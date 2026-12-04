@@ -1644,6 +1644,17 @@ const serverFixOf = (entry, publicUrl) => {
 };
 
 /*
+ * Where a finding the server answered is explained, with the commands that
+ * confirm and fix it (#12794): its guide, on a line of its own, unless its
+ * fix line ends with it already.
+ */
+const serverGuideOf = (entry, fix) => {
+  const guide = entry.guidePath ? `${GUIDES_ORIGIN}${entry.guidePath}` : null;
+
+  return guide && String(fix || "").indexOf(guide) === -1 ? guide : null;
+};
+
+/*
  * Pure: what to say about the server's own answer to POST
  * /api/admin/health/doctor: each of its findings, or why it did not answer.
  */
@@ -1695,11 +1706,17 @@ const serverFindings = (response, publicUrl) => {
       continue;
     }
 
+    const fix = serverFixOf(entry, publicUrl);
+    const guide = serverGuideOf(entry, fix);
+
     findings.push(
-      finding(
-        entry.level,
-        `${entry.title ? `${entry.title}: ` : ""}${entry.sentence}`,
-        serverFixOf(entry, publicUrl),
+      Object.assign(
+        finding(
+          entry.level,
+          `${entry.title ? `${entry.title}: ` : ""}${entry.sentence}`,
+          fix,
+        ),
+        guide ? { guide: guide } : {},
       ),
     );
   }
@@ -2118,6 +2135,11 @@ const linesOf = (entry) => {
 
   if (entry.fix) {
     lines.push(`      Fix: ${entry.fix}`);
+  }
+
+  // Where it is explained, with the commands that confirm and fix it (#12794).
+  if (entry.guide) {
+    lines.push(`      Guide: ${entry.guide}`);
   }
 
   return lines;
@@ -3025,6 +3047,7 @@ module.exports = {
   publicUrlOf,
   ingressFindings,
   serverFixOf,
+  serverGuideOf,
   serverFindings,
   productsFindings,
   addressFindings,

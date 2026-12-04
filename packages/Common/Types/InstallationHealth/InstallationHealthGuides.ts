@@ -1,0 +1,109 @@
+/*
+ * THE GUIDE OF EACH FINDING (#12794).
+ *
+ * Every finding of OneUptime Health links a guide: the docs section that
+ * says what it means, how to confirm it and how to fix it, with the
+ * commands for Docker Compose and for Kubernetes. The Admin Dashboard shows
+ * it as "Read the guide", and `npm run doctor` and diagnose.sh print it
+ * under the finding.
+ *
+ * A finding with a guide of its own elsewhere in the docs links that one
+ * (INSTALLATION_HEALTH_GUIDES); every other links its section of the
+ * OneUptime Health page, self-hosted/oneuptime-health.md, below. Each
+ * catalogue entry names its guide (INSTALLATION_HEALTH_WORDS), and
+ * App/Tests/FeatureSet/Docs/InstallationHealthGuides.test.ts holds each to
+ * a section that exists and covers both installs.
+ *
+ * Paths the server serves itself (/docs/...), so an air-gapped server's
+ * admin can open each.
+ */
+
+// The OneUptime Health page: one section for each finding without a guide of its own.
+export const ONEUPTIME_HEALTH_GUIDE_PAGE: string =
+  "/docs/self-hosted/oneuptime-health";
+
+const sectionOf: (anchor: string) => string = (anchor: string): string => {
+  return `${ONEUPTIME_HEALTH_GUIDE_PAGE}#${anchor}`;
+};
+
+export const ONEUPTIME_HEALTH_GUIDES: {
+  postgres: string;
+  clickhouse: string;
+  valkey: string;
+  postgresConnections: string;
+  postgresLockWaits: string;
+  postgresTransactionIdAge: string;
+  postgresReadReplica: string;
+  postgresSessionSettings: string;
+  valkeyEvictionPolicy: string;
+  valkeyMemory: string;
+  valkeyEvictions: string;
+  valkeyRejectedConnections: string;
+  valkeyPersistence: string;
+  clickhouseInsertBackpressure: string;
+  clickhouseMutations: string;
+  clickhouseActiveParts: string;
+  clickhouseDisk: string;
+  telemetryRefused: string;
+  clocks: string;
+  probeBatching: string;
+  probeIcmp: string;
+  probeSyntheticBrowser: string;
+  probeReplicaHealth: string;
+  sharedVisitorAddress: string;
+  liveUpdates: string;
+  tlsCertificate: string;
+  tlsCertificateVerification: string;
+  environmentConfiguration: string;
+  enterpriseLicense: string;
+  messagingChannel: string;
+  checksThatCouldNotRun: string;
+} = {
+  postgres: sectionOf("postgresql-does-not-answer"),
+  clickhouse: sectionOf("clickhouse-does-not-answer"),
+  // Valkey, and the queue Valkey of VALKEY_QUEUE_HOST.
+  valkey: sectionOf("valkey-does-not-answer"),
+  postgresConnections: sectionOf("postgresql-connections"),
+  postgresLockWaits: sectionOf("postgresql-lock-waits"),
+  postgresTransactionIdAge: sectionOf("postgresql-transaction-id-age"),
+  postgresReadReplica: sectionOf("postgresql-read-replica"),
+  postgresSessionSettings: sectionOf("postgresql-session-settings"),
+  valkeyEvictionPolicy: sectionOf("valkey-eviction-policy"),
+  valkeyMemory: sectionOf("valkey-memory"),
+  valkeyEvictions: sectionOf("valkey-key-evictions"),
+  valkeyRejectedConnections: sectionOf("valkey-rejected-connections"),
+  valkeyPersistence: sectionOf("valkey-persistence"),
+  clickhouseInsertBackpressure: sectionOf("clickhouse-insert-backpressure"),
+  clickhouseMutations: sectionOf("clickhouse-mutations"),
+  clickhouseActiveParts: sectionOf("clickhouse-active-parts"),
+  clickhouseDisk: sectionOf("clickhouse-disk"),
+  // Every project's, one project's, and the further projects'.
+  telemetryRefused: sectionOf("telemetry-refused"),
+  clocks: sectionOf("clocks-disagree"),
+  probeBatching: sectionOf("probe-batching"),
+  probeIcmp: sectionOf("probe-icmp-pings"),
+  probeSyntheticBrowser: sectionOf("probe-synthetic-browser"),
+  probeReplicaHealth: sectionOf("probe-replica-health"),
+  sharedVisitorAddress: sectionOf("shared-visitor-address"),
+  // Both installs' proxies; each install has its own guide too (below).
+  liveUpdates: sectionOf("live-updates"),
+  tlsCertificate: sectionOf("tls-certificate"),
+  tlsCertificateVerification: sectionOf("tls-certificate-verification"),
+  environmentConfiguration: sectionOf("environment-configuration"),
+  enterpriseLicense: sectionOf("enterprise-license"),
+  messagingChannel: sectionOf("messaging-channel"),
+  // The checks OneUptime could not run: clocks, refusals, the key check.
+  checksThatCouldNotRun: sectionOf("checks-that-could-not-run"),
+};
+
+/*
+ * What a proxy in front of OneUptime passes on, live updates' included, on
+ * Kubernetes: an ingress controller of your own, where Docker Compose has
+ * its reverse proxy (INSTALLATION_HEALTH_GUIDES.proxy).
+ */
+export const LIVE_UPDATES_GUIDE_ON_KUBERNETES: string =
+  "/docs/installation/kubernetes#live-updates-do-not-reach-the-browser";
+
+// Rotating ENCRYPTION_SECRET, on Docker Compose and on Kubernetes (#12875).
+export const ENCRYPTION_SECRET_ROTATION_GUIDE: string =
+  "/docs/self-hosted/secrets#rotate-encryption_secret";

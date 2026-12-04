@@ -2299,7 +2299,9 @@ if (!isShippedSecretValue(secret)) {
         if (finding.level !== "fix" && finding.level !== "warn") {
           continue;
         }
-        console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence)].join("|"));
+        // Its guide, when it has one (#12794): a fifth field.
+        const guide = typeof finding.guidePath === "string" && finding.guidePath.indexOf("/") === 0 ? clean("https://oneuptime.com" + finding.guidePath) : "";
+        console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence)].concat(guide ? [guide] : []).join("|"));
       }
       if (answer.products && typeof answer.products === "object") {
         const p = answer.products;
@@ -2353,7 +2355,7 @@ SERVER_FINDINGS_ANSWERED=false
 # Turns the script's lines into findings: fix is CRIT, warn is WARN.
 report_server_findings() {
   local output="$1"
-  local line level title sentence fix found=0 checked=""
+  local line level title sentence fix guide found=0 checked=""
 
   while IFS= read -r line; do
     case "$line" in
@@ -2362,13 +2364,18 @@ report_server_findings() {
         title="${line%%|*}"; line="${line#*|}"
         sentence="${line%%|*}"
         fix="${line#*|}"
+        # The guide that explains it, after its fix (#12794).
+        guide=""
+        case "$fix" in
+          *\|*) guide="${fix#*|}"; fix="${fix%%|*}" ;;
+        esac
         found=$((found+1))
         if [ "$level" = "fix" ]; then
           crit "$title: $sentence"
-          add_finding "CRIT" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}"
+          add_finding "CRIT" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}${guide:+ Guide: $guide}"
         else
           warn "$title: $sentence"
-          add_finding "WARN" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}"
+          add_finding "WARN" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}${guide:+ Guide: $guide}"
         fi
         ;;
       VERSION\|*)

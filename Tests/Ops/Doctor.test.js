@@ -50,6 +50,7 @@ const {
   publicUrlOf,
   ingressFindings,
   serverFixOf,
+  serverGuideOf,
   serverFindings,
   productsFindings,
   addressFindings,
@@ -2357,6 +2358,61 @@ describe("what the server says of itself", () => {
     expect(
       serverFixOf({ id: "postgres", fixSentence: "Check it." }, null),
     ).toBe("Check it.");
+  });
+
+  /*
+   * Every finding links its guide (#12794): the docs section that says how
+   * to confirm and fix it, with the commands for Docker Compose and
+   * Kubernetes. Under the fix, on a line of its own, unless the fix line
+   * ends with it already.
+   */
+  test("a finding's guide is printed under its fix, once", () => {
+    const GUIDE =
+      "https://oneuptime.com/docs/self-hosted/oneuptime-health#clickhouse-disk";
+    const [onAPage] = serverFindings(
+      ok([
+        {
+          id: "clickhouse-disk",
+          level: "warn",
+          title: "ClickHouse disk",
+          sentence: "ClickHouse's disk default has 9 GB free of 100 GB.",
+          fixSentence: "Give the disk more space.",
+          adminPath: "/admin/health/clickhouse",
+          guidePath: "/docs/self-hosted/oneuptime-health#clickhouse-disk",
+        },
+      ]),
+      "http://203.0.113.7",
+    );
+
+    expect(serverGuideOf({ guidePath: null }, "Check it.")).toBe(null);
+    expect(onAPage.guide).toBe(GUIDE);
+    expect(linesOf(onAPage)).toEqual([
+      "  ! ClickHouse disk: ClickHouse's disk default has 9 GB free of 100 GB.",
+      "      Fix: Give the disk more space. http://203.0.113.7/admin/health/clickhouse",
+      `      Guide: ${GUIDE}`,
+    ]);
+
+    // A fix that names no page ends with the guide: it is not said twice.
+    const [inTheFix] = serverFindings(
+      ok([
+        {
+          id: "update-available",
+          level: "warn",
+          title: "Version",
+          sentence: "This server runs OneUptime 14.0.100. 14.0.108 is out.",
+          fixSentence: "Back up, then update with npm run update.",
+          adminPath: null,
+          guidePath: "/docs/installation/upgrading",
+        },
+      ]),
+      null,
+    );
+
+    expect(inTheFix.guide).toBeUndefined();
+    expect(linesOf(inTheFix)).toEqual([
+      "  ! Version: This server runs OneUptime 14.0.100. 14.0.108 is out.",
+      "      Fix: Back up, then update with npm run update. https://oneuptime.com/docs/installation/upgrading",
+    ]);
   });
 
   test("a row that is not a finding is left out", () => {

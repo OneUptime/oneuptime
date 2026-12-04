@@ -1938,6 +1938,11 @@ const DocsNav: NavGroup[] = [
         title: "Architecture",
         url: "/docs/self-hosted/architecture",
       },
+      // Each finding of OneUptime Health: how to confirm and fix it, on Docker Compose and Kubernetes (#12794).
+      {
+        title: "OneUptime Health",
+        url: "/docs/self-hosted/oneuptime-health",
+      },
       {
         title: "Enterprise Edition",
         url: "/docs/self-hosted/enterprise",

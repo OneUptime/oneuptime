@@ -95,6 +95,11 @@ import {
   readServerInstallKind,
 } from "./InstallKindWords";
 import {
+  ENCRYPTION_SECRET_ROTATION_GUIDE,
+  LIVE_UPDATES_GUIDE_ON_KUBERNETES,
+  ONEUPTIME_HEALTH_GUIDES,
+} from "./InstallationHealthGuides";
+import {
   InstallationHealthMigrateJob,
   MigrationFixOn,
   getMigrationFixOn,
@@ -471,15 +476,34 @@ export const ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS: number = 14;
  * `fixOn`: the fix in the words of each install, when its steps differ
  * between Docker Compose and Kubernetes; `fix` then names both, for a
  * server that cannot tell (InstallKindWords, #12793).
+ *
+ * `guide`: where the finding is explained (#12794), a docs section that
+ * says how to confirm and fix it, with the commands for Docker Compose and
+ * for Kubernetes (InstallationHealthGuides); `guideOn`, each install's own,
+ * when each has a page of its own. Every entry has a guide, and an entry
+ * added later must have one too: App/Tests/FeatureSet/Docs/
+ * InstallationHealthGuides.test.ts fails for a guide that is not a section
+ * of the docs, or that leaves out Docker Compose or Kubernetes. Every
+ * finding links its entry's guide (getGuide) unless its builder names
+ * another. The Admin Dashboard shows it as "Read the guide", and
+ * `npm run doctor` and diagnose.sh print it under the finding.
  */
 export const INSTALLATION_HEALTH_WORDS: Readonly<
   Record<
     InstallationHealthFindingId,
-    { title: string; words: string; fix: string; fixOn?: InstallKindWords }
+    {
+      title: string;
+      words: string;
+      fix: string;
+      fixOn?: InstallKindWords;
+      guide: string;
+      guideOn?: InstallKindWords;
+    }
   >
 > = {
   [InstallationHealthFindingId.Postgres]: {
     title: translationKey("PostgreSQL"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgres,
     words: translationKey(
       "PostgreSQL does not answer, so OneUptime cannot read or save anything.",
     ),
@@ -489,6 +513,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.Clickhouse]: {
     title: translationKey("ClickHouse"),
+    guide: ONEUPTIME_HEALTH_GUIDES.clickhouse,
     words: translationKey(
       "ClickHouse does not answer, so logs, metrics, traces and monitor results are not saved.",
     ),
@@ -498,6 +523,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.Valkey]: {
     title: translationKey("Valkey"),
+    guide: ONEUPTIME_HEALTH_GUIDES.valkey,
     words: translationKey(
       "Valkey does not answer, so background jobs and live updates stop.",
     ),
@@ -507,6 +533,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.QueueValkey]: {
     title: translationKey("Queue Valkey"),
+    guide: ONEUPTIME_HEALTH_GUIDES.valkey,
     words: translationKey(
       "Queue Valkey does not answer, so background jobs, telemetry ingestion and probe updates stop.",
     ),
@@ -516,6 +543,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ValkeyEvictionPolicy]: {
     title: translationKey("Valkey eviction policy"),
+    guide: ONEUPTIME_HEALTH_GUIDES.valkeyEvictionPolicy,
     words: translationKey(
       "{{instance}} uses maxmemory-policy {{policy}} instead of noeviction, so it silently evicts BullMQ job state and cron locks.",
     ),
@@ -525,6 +553,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ValkeyMemory]: {
     title: translationKey("Valkey memory"),
+    guide: ONEUPTIME_HEALTH_GUIDES.valkeyMemory,
     words: translationKey(
       "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}). When memory fills, writes fail and jobs stop.",
     ),
@@ -534,6 +563,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ValkeyEvictions]: {
     title: translationKey("Valkey key evictions"),
+    guide: ONEUPTIME_HEALTH_GUIDES.valkeyEvictions,
     words: translationKey(
       "{{instance}} has evicted {{count}} keys, dropping BullMQ jobs, rate-limit counters or distributed locks.",
     ),
@@ -543,6 +573,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ValkeyRejectedConnections]: {
     title: translationKey("Valkey rejected connections"),
+    guide: ONEUPTIME_HEALTH_GUIDES.valkeyRejectedConnections,
     words: translationKey(
       "{{instance}} rejected {{count}} client connections because it reached its client limit.",
     ),
@@ -552,6 +583,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ValkeyPersistenceFailed]: {
     title: translationKey("Valkey persistence"),
+    guide: ONEUPTIME_HEALTH_GUIDES.valkeyPersistence,
     words: translationKey(
       "{{instance}} failed to save to disk, which can trigger MISCONF errors and block all writes.",
     ),
@@ -561,6 +593,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.PostgresConnections]: {
     title: translationKey("PostgreSQL connections"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresConnections,
     words: translationKey(
       "PostgreSQL is using {{active}} of {{max}} connections ({{percent}}%), risking connection refusal under load.",
     ),
@@ -578,6 +611,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.PostgresBlockedQueries]: {
     title: translationKey("PostgreSQL lock waits"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresLockWaits,
     words: translationKey(
       "PostgreSQL queries blocked waiting on locks: {{count}}. Lock waits can stall requests and background jobs.",
     ),
@@ -587,6 +621,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.PostgresWraparound]: {
     title: translationKey("PostgreSQL transaction ID age"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresTransactionIdAge,
     words: translationKey(
       "PostgreSQL transaction ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes.",
     ),
@@ -596,6 +631,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.PostgresReadReplica]: {
     title: translationKey("PostgreSQL read replica"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresReadReplica,
     words: translationKey(
       "The PostgreSQL read replica is unreachable, so read traffic is falling back to the primary database.",
     ),
@@ -605,6 +641,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.PostgresStartupParamsStripped]: {
     title: translationKey("PostgreSQL session settings"),
+    guide: ONEUPTIME_HEALTH_GUIDES.postgresSessionSettings,
     words: translationKey(
       "An external connection pooler stripped PostgreSQL startup settings such as lock_timeout or jit=off, leaving queries without safety timeouts.",
     ),
@@ -614,6 +651,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ClickhouseInsertBackpressure]: {
     title: translationKey("ClickHouse insert backpressure"),
+    guide: ONEUPTIME_HEALTH_GUIDES.clickhouseInsertBackpressure,
     words: translationKey(
       "ClickHouse is refusing telemetry inserts, so ingestion workers are paused under backpressure.",
     ),
@@ -623,6 +661,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ClickhouseFailedMutations]: {
     title: translationKey("ClickHouse mutations"),
+    guide: ONEUPTIME_HEALTH_GUIDES.clickhouseMutations,
     words: translationKey(
       "ClickHouse has failed mutations in system.mutations ({{count}}), which can block background merges and retention deletes.",
     ),
@@ -632,6 +671,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ClickhouseTooManyParts]: {
     title: translationKey("ClickHouse active parts"),
+    guide: ONEUPTIME_HEALTH_GUIDES.clickhouseActiveParts,
     words: translationKey(
       "ClickHouse partition {{partition}} in {{table}} has {{parts}} active parts. ClickHouse rejects inserts at 300 parts.",
     ),
@@ -641,6 +681,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.MigrationFailed]: {
     title: translationKey("Database migrations"),
+    guide: INSTALLATION_HEALTH_GUIDES.runMigrationsAgain,
     words: translationKey(
       "The database migration {{name}} failed on {{time}}: {{reason}}",
     ),
@@ -659,6 +700,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.MigrationsPending]: {
     title: translationKey("Database migrations"),
+    guide: INSTALLATION_HEALTH_GUIDES.runMigrationsAgain,
     words: translationKey(
       "Database migrations are still running: {{count}} left. They run while OneUptime starts.",
     ),
@@ -676,6 +718,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ClickhouseDisk]: {
     title: translationKey("ClickHouse disk"),
+    guide: ONEUPTIME_HEALTH_GUIDES.clickhouseDisk,
     words: translationKey(
       "ClickHouse's disk {{disk}} has {{free}} free of {{total}}. When it fills, ClickHouse stops saving telemetry.",
     ),
@@ -685,6 +728,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.QueueBacklog]: {
     title: translationKey("Background jobs"),
+    guide: INSTALLATION_HEALTH_GUIDES.queueWorkers,
     words: translationKey(
       "{{count}} jobs are waiting in the {{queue}} queue, so the workers are behind.",
     ),
@@ -700,11 +744,13 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
    */
   [InstallationHealthFindingId.NoQueueWorkers]: {
     title: translationKey("Queue workers"),
+    guide: INSTALLATION_HEALTH_GUIDES.queueWorkers,
     words: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS.other,
     fix: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.unknown,
   },
   [InstallationHealthFindingId.ScheduledJobsOverdue]: {
     title: translationKey("Scheduled jobs"),
+    guide: INSTALLATION_HEALTH_GUIDES.queueWorkers,
     words: translationKey(
       "The {{queue}} queue has {{jobs}} due more than five minutes ago, so no server is taking its jobs.",
     ),
@@ -719,6 +765,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
    */
   [InstallationHealthFindingId.OwnChecksNotRunning]: {
     title: translationKey("OneUptime's own checks"),
+    guide: INSTALLATION_HEALTH_GUIDES.queueWorkers,
     words: translationKey(
       "OneUptime's own background checks have not run since {{time}}, so no alert or capacity email can be sent.",
     ),
@@ -733,6 +780,13 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
    */
   [InstallationHealthFindingId.SelfHeartbeatNotTaken]: {
     title: translationKey("Heartbeat"),
+    guide: INSTALLATION_HEALTH_GUIDES.selfHeartbeat,
+    guideOn: {
+      [ServerInstallKind.DockerCompose]:
+        INSTALLATION_HEALTH_GUIDES.selfHeartbeat,
+      [ServerInstallKind.Kubernetes]:
+        INSTALLATION_HEALTH_GUIDES.selfHeartbeatOnKubernetes,
+    },
     words: translationKey(
       "The heartbeat URL did not answer at {{time}}, so whoever watches this server from outside does not hear from it.",
     ),
@@ -746,6 +800,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
    */
   [InstallationHealthFindingId.TelemetryLost]: {
     title: translationKey("Lost telemetry"),
+    guide: RECEIVING_HISTORY_GUIDE,
     words: translationKey(
       "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored.",
     ),
@@ -759,6 +814,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
    */
   [InstallationHealthFindingId.NotReceiving]: {
     title: translationKey("Not receiving"),
+    guide: RECEIVING_HISTORY_GUIDE,
     words: translationKey(
       "OneUptime was not receiving data from {{from}} to {{to}}, for {{duration}}: no process could take it in and store it, as during a restart or an upgrade.",
     ),
@@ -768,6 +824,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ReceivingUnchecked]: {
     title: translationKey("Downtime and lost telemetry"),
+    guide: RECEIVING_HISTORY_GUIDE,
     words: translationKey(
       "OneUptime could not read its record of when it was not receiving and when it lost telemetry, so neither was checked.",
     ),
@@ -777,6 +834,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.TelemetryRefusedAll]: {
     title: translationKey("Telemetry refused"),
+    guide: ONEUPTIME_HEALTH_GUIDES.telemetryRefused,
     words: translationKey(
       "OneUptime is refusing every project's logs, traces, metrics and other telemetry: {{instance}} is using {{percent}}% of its memory, and OneUptime refuses telemetry from {{limit}}% (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT). Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
     ),
@@ -787,6 +845,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   // One a refused project's signal, naming the project and the signal.
   [InstallationHealthFindingId.TelemetryRefusedProject]: {
     title: translationKey("A project's telemetry refused"),
+    guide: ONEUPTIME_HEALTH_GUIDES.telemetryRefused,
     words: translationKey(
       "OneUptime is refusing telemetry from {{project}}: about {{batches}} wait in the telemetry queue, more than the {{limit}} a project may have waiting of one kind (TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT). Only that kind is refused: its senders are told to retry later, and every other project is taken as before.",
     ),
@@ -796,6 +855,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.TelemetryRefusedMoreProjects]: {
     title: translationKey("A project's telemetry refused"),
+    guide: ONEUPTIME_HEALTH_GUIDES.telemetryRefused,
     words: translationKey(
       "OneUptime is also refusing telemetry from {{projects}}, each because too much of one kind of its telemetry waits in the telemetry queue.",
     ),
@@ -805,6 +865,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.TelemetryRefusedUnchecked]: {
     title: translationKey("Telemetry refusals"),
+    guide: ONEUPTIME_HEALTH_GUIDES.checksThatCouldNotRun,
     words: translationKey(
       "OneUptime could not read whether it is refusing any project's telemetry, so that was not checked.",
     ),
@@ -815,6 +876,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   // Its words say the app's clock is ahead; CLOCK_SKEW_BEHIND_WORDS, behind.
   [InstallationHealthFindingId.ClockSkew]: {
     title: translationKey("Clocks disagree"),
+    guide: ONEUPTIME_HEALTH_GUIDES.clocks,
     words: translationKey(
       "The clock of the OneUptime app that checked is {{amount}} ahead of {{datastore}}'s. OneUptime compares the times both write, so monitors and probes can look late or offline, and charts and monitors can miss data.",
     ),
@@ -824,6 +886,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ClockSkewUnchecked]: {
     title: translationKey("Clock comparison"),
+    guide: ONEUPTIME_HEALTH_GUIDES.checksThatCouldNotRun,
     words: translationKey(
       "OneUptime could not read the clocks of its datastores, so it could not check that they agree with its own.",
     ),
@@ -841,6 +904,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
    */
   [InstallationHealthFindingId.GlobalProbeBehind]: {
     title: translationKey("Global probes"),
+    guide: INSTALLATION_HEALTH_GUIDES.probeBehind,
     words: translationKey(
       "{{probe}} is behind: since {{time}}, its monitors have waited more than a minute past their check time, so they are checked less often than set.",
     ),
@@ -858,6 +922,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.GlobalProbeDevicesBehind]: {
     title: translationKey("Global probes"),
+    guide: INSTALLATION_HEALTH_GUIDES.probeBehind,
     words: translationKey(
       "{{probe}} is behind on its network devices: since {{time}}, they have waited more than a minute past their poll time, so they are polled less often than set.",
     ),
@@ -875,6 +940,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ProbeWorkRefused]: {
     title: translationKey("Probe scheduling"),
+    guide: INSTALLATION_HEALTH_GUIDES.probeBehind,
     words: translationKey(
       "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.",
     ),
@@ -884,6 +950,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ProbeInvertedBatching]: {
     title: translationKey("Probe batching"),
+    guide: ONEUPTIME_HEALTH_GUIDES.probeBatching,
     words: translationKey(
       "Probe {{probe}} runs {{workers}} monitoring workers with a fetch limit of {{fetchLimit}}, multiplying monitor claim load on PostgreSQL.",
     ),
@@ -893,6 +960,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ProbeIcmpUnavailable]: {
     title: translationKey("Probe ICMP pings"),
+    guide: ONEUPTIME_HEALTH_GUIDES.probeIcmp,
     words: translationKey(
       "Probe {{probe}} cannot send native ICMP pings: {{reason}}",
     ),
@@ -902,6 +970,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ProbePlaywrightUnavailable]: {
     title: translationKey("Probe synthetic browser"),
+    guide: ONEUPTIME_HEALTH_GUIDES.probeSyntheticBrowser,
     words: translationKey(
       "Probe {{probe}} cannot reliably run synthetic browser checks: {{reason}}",
     ),
@@ -911,6 +980,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ProbeReplicaDegraded]: {
     title: translationKey("Probe replica health"),
+    guide: ONEUPTIME_HEALTH_GUIDES.probeReplicaHealth,
     words: translationKey(
       "Probe {{probe}} has degraded replicas experiencing batcher drops, saturated check queues or event-loop stalls.",
     ),
@@ -920,6 +990,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.SharedVisitorAddresses]: {
     title: translationKey("Shared visitor address"),
+    guide: ONEUPTIME_HEALTH_GUIDES.sharedVisitorAddress,
     words: translationKey(
       "Multiple users are signing in from the same private proxy address ({{ip}}), which breaks per-client rate limits and IP allowlists.",
     ),
@@ -941,6 +1012,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
    */
   [InstallationHealthFindingId.AddressMismatch]: {
     title: translationKey("Address"),
+    guide: INSTALLATION_HEALTH_GUIDES.address,
     words: translationKey(
       "You opened OneUptime at {{openedAt}} (HOST {{openedHost}}, HTTP_PROTOCOL {{openedProtocol}}), but HOST is {{host}} and HTTP_PROTOCOL is {{httpProtocol}}, so links in emails and SMS point to {{linksAt}}.",
     ),
@@ -950,6 +1022,11 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.LiveUpdatesWebSocketBlocked]: {
     title: translationKey("Live updates"),
+    guide: ONEUPTIME_HEALTH_GUIDES.liveUpdates,
+    guideOn: {
+      [ServerInstallKind.DockerCompose]: INSTALLATION_HEALTH_GUIDES.proxy,
+      [ServerInstallKind.Kubernetes]: LIVE_UPDATES_GUIDE_ON_KUBERNETES,
+    },
     words: translationKey(
       "Live updates cannot use WebSocket from this browser: a proxy in front of OneUptime does not forward the Upgrade header for {{path}}. Pages use long-polling meanwhile, which is slower and needs each page's requests to reach the same App server.",
     ),
@@ -959,6 +1036,11 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.LiveUpdatesCutOff]: {
     title: translationKey("Live updates"),
+    guide: ONEUPTIME_HEALTH_GUIDES.liveUpdates,
+    guideOn: {
+      [ServerInstallKind.DockerCompose]: INSTALLATION_HEALTH_GUIDES.proxy,
+      [ServerInstallKind.Kubernetes]: LIVE_UPDATES_GUIDE_ON_KUBERNETES,
+    },
     words: translationKey(
       "A live updates connection from this browser to {{path}} was closed after {{duration}}: something between this browser and OneUptime, such as a proxy, closes connections that stay open, so pages stop updating until they reconnect.",
     ),
@@ -968,6 +1050,11 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.LiveUpdatesUnreachable]: {
     title: translationKey("Live updates"),
+    guide: ONEUPTIME_HEALTH_GUIDES.liveUpdates,
+    guideOn: {
+      [ServerInstallKind.DockerCompose]: INSTALLATION_HEALTH_GUIDES.proxy,
+      [ServerInstallKind.Kubernetes]: LIVE_UPDATES_GUIDE_ON_KUBERNETES,
+    },
     words: translationKey(
       "This browser could not open a live updates connection to {{address}}, over WebSocket or long-polling, so pages do not update on their own.",
     ),
@@ -981,6 +1068,11 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
    */
   [InstallationHealthFindingId.RealtimeConnectionErrors]: {
     title: translationKey("Live updates"),
+    guide: ONEUPTIME_HEALTH_GUIDES.liveUpdates,
+    guideOn: {
+      [ServerInstallKind.DockerCompose]: INSTALLATION_HEALTH_GUIDES.proxy,
+      [ServerInstallKind.Kubernetes]: LIVE_UPDATES_GUIDE_ON_KUBERNETES,
+    },
     words: translationKey(
       "{{connections}} to {{path}} failed in the last hour, so some pages do not update on their own.",
     ),
@@ -995,6 +1087,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
    */
   [InstallationHealthFindingId.NetworkDnsFailed]: {
     title: translationKey("DNS"),
+    guide: INSTALLATION_HEALTH_GUIDES.network,
     words: translationKey(
       "The DNS servers this server uses ({{resolvers}}) gave no address for {{hosts}}, so OneUptime cannot connect there.",
     ),
@@ -1004,6 +1097,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.NetworkUnreachable]: {
     title: translationKey("Network"),
+    guide: INSTALLATION_HEALTH_GUIDES.network,
     words: translationKey(
       "OneUptime could not connect to {{host}} on port {{port}} ({{error}}).",
     ),
@@ -1013,6 +1107,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.NetworkTlsFailed]: {
     title: translationKey("Network"),
+    guide: INSTALLATION_HEALTH_GUIDES.network,
     words: translationKey(
       "OneUptime reached {{host}}, but does not trust the certificate it was shown, issued by {{issuer}}: something on this network, such as a proxy, may be intercepting TLS.",
     ),
@@ -1022,6 +1117,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.NetworkProxyFailed]: {
     title: translationKey("Network"),
+    guide: INSTALLATION_HEALTH_GUIDES.network,
     words: translationKey(
       "The outbound proxy did not connect OneUptime to {{host}} on port {{port}} ({{error}}).",
     ),
@@ -1031,6 +1127,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.InsecureTlsBypass]: {
     title: translationKey("TLS certificate verification"),
+    guide: ONEUPTIME_HEALTH_GUIDES.tlsCertificateVerification,
     words: translationKey(
       "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate verification for all outbound HTTPS connections.",
     ),
@@ -1040,6 +1137,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ShippedEncryptionSecret]: {
     title: translationKey("Encryption secret"),
+    guide: ENCRYPTION_SECRET_ROTATION_GUIDE,
     words: translationKey(
       "ENCRYPTION_SECRET is still unset or set to a placeholder shipped in the repository, so encrypted credentials use a public key.",
     ),
@@ -1058,6 +1156,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.EncryptionSecretMismatch]: {
     title: translationKey("Encryption secret"),
+    guide: INSTALLATION_HEALTH_GUIDES.encryptionSecretMismatch,
     words: translationKey(
       "ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.",
     ),
@@ -1067,6 +1166,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.EncryptionSecretUnchecked]: {
     title: translationKey("Encryption secret"),
+    guide: ONEUPTIME_HEALTH_GUIDES.checksThatCouldNotRun,
     words: translationKey(
       "OneUptime could not check whether ENCRYPTION_SECRET is the key this database was encrypted with.",
     ),
@@ -1076,6 +1176,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.TelemetryFireAndForget]: {
     title: translationKey("Telemetry writes"),
+    guide: INSTALLATION_HEALTH_GUIDES.changedDefaults,
     words: translationKey(
       "TELEMETRY_WAIT_FOR_ASYNC_INSERT is off, so OneUptime acknowledges telemetry, audit log entries and metrics before ClickHouse has stored them: a write ClickHouse refuses, or holds when it stops, is lost.",
     ),
@@ -1093,6 +1194,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.InvalidEnvironmentConfig]: {
     title: translationKey("Environment configuration"),
+    guide: ONEUPTIME_HEALTH_GUIDES.environmentConfiguration,
     words: translationKey(
       "Invalid environment variable values fell back to defaults: {{vars}}.",
     ),
@@ -1110,6 +1212,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.TlsCertificateExpiry]: {
     title: translationKey("TLS certificate"),
+    guide: ONEUPTIME_HEALTH_GUIDES.tlsCertificate,
     words: translationKey(
       "The TLS certificate for {{domain}} has expired, so browsers will reject HTTPS connections.",
     ),
@@ -1119,6 +1222,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.EnterpriseLicenseExpiring]: {
     title: translationKey("Enterprise license"),
+    guide: ONEUPTIME_HEALTH_GUIDES.enterpriseLicense,
     words: translationKey(
       "The OneUptime Enterprise license has expired or is invalid, so Enterprise features are restricted.",
     ),
@@ -1128,6 +1232,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.ExtendedSendingChannelFailing]: {
     title: translationKey("Messaging channel"),
+    guide: ONEUPTIME_HEALTH_GUIDES.messagingChannel,
     words: translationKey("{{channel}} notifications are failing: {{error}}"),
     fix: translationKey(
       "Verify the {{channel}} credentials and configuration in the Admin Dashboard under Settings.",
@@ -1135,6 +1240,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
   [InstallationHealthFindingId.UpdateAvailable]: {
     title: translationKey("Version"),
+    guide: INSTALLATION_HEALTH_GUIDES.upgrading,
     words: translationKey(
       "This server runs OneUptime {{current}}. {{latest}} is out.",
     ),
@@ -1981,7 +2087,11 @@ export default class InstallationHealthUtil {
       fix: data.fix,
       values: values,
       adminPath: data.adminPath || null,
-      guidePath: data.guidePath || null,
+      // Its catalogue entry's guide, unless it names its own (#12794).
+      guidePath:
+        data.guidePath === undefined
+          ? InstallationHealthUtil.getGuide(data.id, undefined)
+          : data.guidePath || null,
       sentence: fillTemplate(data.words, values),
       fixSentence: data.fix ? fillTemplate(data.fix, values) : null,
     };
@@ -2024,7 +2134,10 @@ export default class InstallationHealthUtil {
       plurals: data.plurals,
       times: data.times,
       adminPath: data.adminPath,
-      guidePath: data.guidePath,
+      guidePath:
+        data.guidePath === undefined
+          ? InstallationHealthUtil.getGuide(data.id, data.installKind)
+          : data.guidePath,
     });
   }
 
@@ -2042,6 +2155,52 @@ export default class InstallationHealthUtil {
       both: INSTALLATION_HEALTH_WORDS[id].fix,
       byInstallKind: INSTALLATION_HEALTH_WORDS[id].fixOn,
     });
+  }
+
+  /*
+   * A finding's guide for this install (#12794): its own on Docker Compose
+   * or on Kubernetes when its entry has one (`guideOn`), otherwise the one
+   * that covers both. A finding that is one of many of its kind
+   * ("queue-backlog-<queue>") has its kind's guide; one that is no kind of
+   * the catalogue, a step of the server setup checklist, has none.
+   */
+  public static getGuide(
+    id: string,
+    installKind: ServerInstallKind | null | undefined,
+  ): string | null {
+    const kind: InstallationHealthFindingId | null =
+      InstallationHealthUtil.getCatalogueId(id);
+
+    if (!kind) {
+      return null;
+    }
+
+    return getInstallKindWords({
+      installKind: installKind,
+      both: INSTALLATION_HEALTH_WORDS[kind].guide,
+      byInstallKind: INSTALLATION_HEALTH_WORDS[kind].guideOn,
+    });
+  }
+
+  /*
+   * The catalogue entry a finding is of: the longest id it is, or starts
+   * with followed by "-", so "valkey-memory-queue" is a "valkey-memory".
+   */
+  private static getCatalogueId(
+    id: string,
+  ): InstallationHealthFindingId | null {
+    let found: InstallationHealthFindingId | null = null;
+
+    for (const candidate of Object.values(InstallationHealthFindingId)) {
+      if (
+        (id === candidate || id.startsWith(`${candidate}-`)) &&
+        (!found || candidate.length > found.length)
+      ) {
+        found = candidate;
+      }
+    }
+
+    return found;
   }
 
   // The datastores: each one that does not answer is something to fix.
@@ -2925,7 +3084,11 @@ export default class InstallationHealthUtil {
             ...INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
           },
         },
-        guidePath: INSTALLATION_HEALTH_GUIDES.proxy,
+        // The proxy of this install: Docker Compose's, or the ingress controller's (#12794).
+        guidePath: InstallationHealthUtil.getGuide(
+          InstallationHealthFindingId.RealtimeConnectionErrors,
+          facts.installKind,
+        ),
       }),
     ];
   }

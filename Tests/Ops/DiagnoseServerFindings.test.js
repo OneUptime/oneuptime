@@ -229,6 +229,48 @@ describe("the script the app pod runs", () => {
     },
   );
 
+  /*
+   * A finding's guide (#12794), the docs section that says how to confirm
+   * and fix it: a fifth field, on oneuptime.com. A finding without one, or
+   * from an app older than its guides, keeps its four.
+   */
+  test("a finding with a guide prints it as a fifth field", async () => {
+    const original = ANSWER.findings;
+    ANSWER.findings = [
+      {
+        id: "clickhouse-disk",
+        level: "warn",
+        title: "ClickHouse disk",
+        sentence: "ClickHouse's disk default has 9 GB free of 100 GB.",
+        fixSentence: "Give the disk more space.",
+        guidePath: "/docs/self-hosted/oneuptime-health#clickhouse-disk",
+      },
+      // Never a guide that is not one of the docs' own paths.
+      {
+        id: "valkey",
+        level: "fix",
+        title: "Valkey",
+        sentence: "Valkey does not answer.",
+        fixSentence: "Check that Valkey is running.",
+        guidePath: "https://elsewhere.example.com/",
+      },
+    ];
+
+    try {
+      const output = await runNode(podScript(), {
+        PORT: String(port),
+        ONEUPTIME_SECRET: SECRET,
+      });
+
+      expect(output.trim().split("\n").slice(0, 2)).toEqual([
+        "warn|ClickHouse disk|ClickHouse's disk default has 9 GB free of 100 GB.|Give the disk more space.|https://oneuptime.com/docs/self-hosted/oneuptime-health#clickhouse-disk",
+        "fix|Valkey|Valkey does not answer.|Check that Valkey is running.",
+      ]);
+    } finally {
+      ANSWER.findings = original;
+    }
+  });
+
   test("an app that refuses says why", async () => {
     status = 400;
 
@@ -535,6 +577,22 @@ describeWithBash("diagnose.sh reads them", () => {
     expect(result.stdout).toContain("info  OneUptime 14.0.100");
     // Inside the app pod, with node.
     expect(result.args.startsWith("oneuptime-app-abc node -e ")).toBe(true);
+  });
+
+  test("a finding's guide follows its fix, and its action without one (#12794)", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "warn|ClickHouse disk|ClickHouse's disk default has 9 GB free of 100 GB.|Give the disk more space.|https://oneuptime.com/docs/self-hosted/oneuptime-health#clickhouse-disk",
+        "warn|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.||https://oneuptime.com/docs/installation/upgrading",
+        "VERSION|14.0.100",
+      ].join("\n"),
+    );
+
+    expect(findingsOf(result.stdout)).toEqual([
+      "WARN|ClickHouse disk|ClickHouse's disk default has 9 GB free of 100 GB.|Give the disk more space. Guide: https://oneuptime.com/docs/self-hosted/oneuptime-health#clickhouse-disk",
+      "WARN|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.|See Admin > OneUptime Health. Guide: https://oneuptime.com/docs/installation/upgrading",
+    ]);
   });
 
   test("nothing wrong is one passing line", () => {
