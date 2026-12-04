@@ -3554,6 +3554,15 @@ values are set. Secrets can come from an existing Kubernetes secret.
       key: encryption-secret
   {{- end }}
   {{- end }}
+{{- $previousEncryptionSecret := ((($.Values.encryptionSecretRotation).previousSecret).existingSecret) | default dict }}
+{{- if $previousEncryptionSecret.name }}
+# The key encryptionSecret replaces, while it is rotated (#12875): read, never written with.
+- name: ENCRYPTION_SECRET_PREVIOUS
+  valueFrom:
+    secretKeyRef:
+      name: {{ $previousEncryptionSecret.name }}
+      key: {{ $previousEncryptionSecret.passwordKey | default "encryption-secret" }}
+{{- end }}
 
 {{- $chAltinity := $.Values.clickhouseOperator.altinity }}
 - name: CLICKHOUSE_USER

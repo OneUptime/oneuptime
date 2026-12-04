@@ -69,6 +69,40 @@
                 "null"
             ]
         },
+        "encryptionSecretRotation": {
+            "type": "object",
+            "description": "Rotating encryptionSecret on an install that holds data: the Secret holding the key it replaces (ENCRYPTION_SECRET_PREVIOUS), and the Job that encrypts every stored value again with the new key.",
+            "properties": {
+                "previousSecret": {
+                    "type": "object",
+                    "properties": {
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "passwordKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "runJob": {
+                    "type": "boolean"
+                }
+            },
+            "additionalProperties": false
+        },
         "ipWhitelist": {
             "type": [
                 "string",
