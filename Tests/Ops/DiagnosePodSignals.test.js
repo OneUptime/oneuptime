@@ -103,7 +103,7 @@ describe("diagnose.sh's pod checks", () => {
         severity: "CRIT",
         component: worker.metadata.name,
         message:
-          "Init container wait-for-valkey is in CrashLoopBackOff, so the pod never starts",
+          "Init container wait-for-valkey is in CrashLoopBackOff, so the pod never starts: its last run ended with exit code 1",
         action: expect.stringContaining(
           `kubectl -n oneuptime logs ${worker.metadata.name} -c wait-for-valkey --previous`,
         ),
@@ -308,7 +308,7 @@ describe("diagnose.sh's pod checks", () => {
         severity: "WARN",
         component: "pods",
         message:
-          "1 pod was evicted from their nodes: oneuptime-ingest-6d9c7b8f5-9x9q (The node was low on resource: memory. Threshold quantity: 100Mi, available: 52Mi.)",
+          "1 pod was evicted from its node: oneuptime-ingest-6d9c7b8f5-9x9q (The node was low on resource: memory. Threshold quantity: 100Mi, available: 52Mi.)",
         action: expect.stringContaining(
           "kubectl -n oneuptime delete pod --field-selector=status.phase=Failed",
         ),

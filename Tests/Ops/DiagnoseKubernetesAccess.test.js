@@ -43,7 +43,8 @@ const GUIDE = fs.readFileSync(
 
 const EXEC_CHECKS =
   "OneUptime's own checks, the address people open, PostgreSQL, ClickHouse, Valkey, and how full their volumes are";
-const LOGS_CHECKS = "the app, worker and probe logs, and nginx's access log";
+const LOGS_CHECKS =
+  "the app, worker and probe logs, nginx's access log, and the log of a container that stopped";
 
 const callsOf = (result) => {
   return result.calls.split("\n").filter(Boolean);

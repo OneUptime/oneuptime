@@ -5,6 +5,18 @@ script. It inspects pods, databases (PostgreSQL, ClickHouse, Valkey), storage,
 logs, autoscaling, and the ingress, then prints a ranked list of findings with
 concrete action steps.
 
+It reads every container of every pod in OneUptime's namespace, init
+containers included. A container that cannot start is a finding that says
+why: for one in a crash loop, how its last run ended and the first error line
+of that run's log, with the log's last lines under it (what
+`kubectl logs --previous` shows); for the others, the image it cannot pull or
+the Secret it lacks. So are a container OOM-killed in the last day, a pod
+Running but not Ready for more than five minutes (with its readiness probe's
+last failure), evicted pods, volumes that would not mount, a
+PersistentVolumeClaim stuck in Pending, and a node that runs OneUptime's pods
+and is NotReady or short of memory or disk. The checks it runs inside a pod
+run in a Ready replica when there is one.
+
 It also prints what OneUptime says is wrong with itself, asked from inside the
 app pod: PostgreSQL, ClickHouse and Valkey answer, the migrations, ClickHouse's
 disks, the queues, the version, and the server's setup steps such as email and
@@ -125,6 +137,12 @@ A Role cannot list pods in every namespace, so with it pass `--namespace`, or
 set the namespace in your context: the script looks there when Kubernetes
 does not let it look everywhere. `kubectl auth can-i --list -n oneuptime`
 shows what you may do.
+
+Nodes belong to the cluster rather than to a namespace, so a Role cannot let
+the script read their conditions (`nodes`: get, list), or read how full a
+crashed database's volume is from its node (`nodes/proxy`: get). Without
+them it says so in a line and goes on; they are not counted under COULD NOT
+CHECK.
 
 ## Output
 

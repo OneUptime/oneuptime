@@ -211,7 +211,7 @@ ACCESS_PVCS=yes
 
 # What each needs, for the checks that skip without it.
 EXEC_CHECKS="OneUptime's own checks, the address people open, PostgreSQL, ClickHouse, Valkey, and how full their volumes are"
-LOGS_CHECKS="the app, worker and probe logs, and nginx's access log"
+LOGS_CHECKS="the app, worker and probe logs, nginx's access log, and the log of a container that stopped"
 EVENTS_CHECKS="the namespace's recent warning events"
 PVCS_CHECKS="the PersistentVolumeClaims, and how full they are"
 
@@ -276,12 +276,18 @@ could_not() {
     "Run this again. If it fails the same way, kubectl's error says what stopped it."
 }
 
-# Return the first ready pod matching a label selector, or empty.
+# The first pod of a label selector whose Ready condition is True, else the
+# first Running one, or empty. A pod in CrashLoopBackOff stays Running: the
+# checks that run in a pod run in a healthy replica when there is one.
 first_ready_pod() {
-  local selector="$1"
-  kc get pod -l "$selector" \
-    -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}{"\n"}{end}' \
-    2>/dev/null | head -n1
+  local selector="$1" pods
+  pods=$(kc get pod -l "$selector" \
+    -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}{range .status.conditions[?(@.type=="Ready")]}|{.status}{end}{"\n"}{end}' \
+    2>/dev/null)
+  {
+    printf '%s\n' "$pods" | grep '|True$'
+    printf '%s\n' "$pods"
+  } | grep -v '^$' | head -n 1 | cut -d '|' -f 1
 }
 
 # Get a secret value (b64 decoded) safely. Fails, with kubectl's error kept
@@ -597,11 +603,77 @@ latest_event() {
 # Every pod in the namespace, a line each (P), then one per init container
 # (I) and container (C), then its Ready condition (R). The namespace whole:
 # ClickHouse's pods and CloudNativePG's carry no appname label.
-POD_SIGNALS_JSONPATH='{range .items[*]}P|{.metadata.name}|{.status.phase}|{.status.reason}|{.spec.nodeName}|{.metadata.deletionTimestamp}|{.status.message}{"\n"}{range .status.initContainerStatuses[*]}I|{.name}|{.restartCount}|{.state.waiting.reason}|{.state.terminated.reason}|{.lastState.terminated.reason}|{.lastState.terminated.finishedAt}|{.state.waiting.message}{"\n"}{end}{range .status.containerStatuses[*]}C|{.name}|{.restartCount}|{.state.waiting.reason}|{.state.terminated.reason}|{.lastState.terminated.reason}|{.lastState.terminated.finishedAt}|{.state.waiting.message}{"\n"}{end}{range .status.conditions[?(@.type=="Ready")]}R|{.status}|{.lastTransitionTime}{"\n"}{end}{end}'
+POD_SIGNALS_JSONPATH='{range .items[*]}P|{.metadata.name}|{.status.phase}|{.status.reason}|{.spec.nodeName}|{.metadata.deletionTimestamp}|{.status.message}{"\n"}{range .status.initContainerStatuses[*]}I|{.name}|{.restartCount}|{.state.waiting.reason}|{.state.terminated.reason}|{.lastState.terminated.reason}|{.lastState.terminated.finishedAt}|{.lastState.terminated.exitCode}|{.state.waiting.message}{"\n"}{end}{range .status.containerStatuses[*]}C|{.name}|{.restartCount}|{.state.waiting.reason}|{.state.terminated.reason}|{.lastState.terminated.reason}|{.lastState.terminated.finishedAt}|{.lastState.terminated.exitCode}|{.state.waiting.message}{"\n"}{end}{range .status.conditions[?(@.type=="Ready")]}R|{.status}|{.lastTransitionTime}{"\n"}{end}{end}'
 
 # The nodes the namespace's pods run on, space-separated, as
 # check_pod_signals found them.
 POD_NODES=""
+
+# A line of a log that reports an error, as npm run doctor finds one: one of
+# these words, whole.
+ERROR_WORDS='(^|[^[:alnum:]_])(error|fatal|exception|panic|failed|unhandled)([^[:alnum:]_]|$)'
+
+# How many lines of a stopped container's log are shown under its finding.
+CRASH_LOG_LINES=20
+
+# Why a container stopped, printed under its finding as npm run doctor
+# prints a restarting service's last lines: how its last run ended, the
+# message it left, and the last lines of that run's log, its error lines
+# first. The first error line, of the log or else of the message, is put in
+# CRASH_LINE for the finding to quote. $1 = pod, $2 = container, $3 = I for
+# an init container, $4 = the seconds since its last run ended, $5 = how
+# it ended ("exit code 1").
+CRASH_LINE=""
+
+crash_cause() {
+  local pod="$1" container="$2" statuses="containerStatuses" ended="" left log="" errors=""
+  CRASH_LINE=""
+  if [ "$3" = "I" ]; then
+    statuses="initContainerStatuses"
+  fi
+  if [ -n "$4" ]; then
+    ended=" $(span_words "$4") ago"
+  fi
+  if [ -n "$ended" ] || [ -n "$5" ]; then
+    step "        Its last run ended$ended${5:+ with $5}."
+  fi
+  # What it wrote to its termination message file (or, with
+  # FallbackToLogsOnError, its log's end): kept in the pod's status, it reads
+  # without pods/log.
+  left=$(kc get pod "$pod" \
+    -o jsonpath="{.status.${statuses}[?(@.name==\"${container}\")].lastState.terminated.message}" \
+    2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 5 | cut -c 1-300)
+  if [ -n "$left" ]; then
+    step "        The message it left:"
+    printf '%s\n' "$left" | sed 's/^/          /'
+  fi
+  if [ "$ACCESS_LOGS" = "no" ]; then
+    step "        Its log was not read: Kubernetes does not let you read pod logs in $NAMESPACE."
+  elif ! log=$(kc logs "$pod" -c "$container" --previous --tail=200 2>"$KUBE_ERR_FILE"); then
+    log=""
+    if kube_refused; then
+      ACCESS_LOGS=no
+      refused_access "read pod logs" "get pods --subresource=log" "$LOGS_CHECKS" "$(kube_error)"
+    else
+      step "        Its log could not be read: $(kube_error)"
+    fi
+  fi
+  log=$(printf '%s\n' "$log" | grep -v '^[[:space:]]*$')
+  if [ -n "$log" ]; then
+    # Its error lines, without the stack frames under them.
+    errors=$(printf '%s\n' "$log" | grep -iE "$ERROR_WORDS" | grep -vE '^[[:space:]]+at ')
+    step "        Its last lines, errors first (kubectl -n $NAMESPACE logs $pod -c $container --previous):"
+    {
+      printf '%s\n' "$errors" | head -n 5
+      printf '%s\n' "$log" | tail -n "$CRASH_LOG_LINES"
+    } | grep -v '^$' | awk '!seen[$0]++' | head -n "$CRASH_LOG_LINES" | cut -c 1-300 | sed 's/^/          /'
+  fi
+  if [ -z "$errors" ]; then
+    errors=$(printf '%s\n' "$left" | grep -iE "$ERROR_WORDS")
+  fi
+  # A finding is one line, its fields split by |.
+  CRASH_LINE=$(printf '%s\n' "$errors" | grep -v '^$' | head -n 1 | sed 's/^[[:space:]]*//' | tr '|' '/' | cut -c 1-300)
+}
 
 # What stops OneUptime's pods, container by container: a container or init
 # container that cannot start (CrashLoopBackOff, an image it cannot pull, a
@@ -619,8 +691,9 @@ check_pod_signals() {
   POD_NODES=""
 
   local line tag pod="" phase reason node deleting message flagged=0 waiting_pods=" "
-  local kind name restarts waiting terminated last_reason last_finished waiting_message
+  local kind name restarts waiting terminated last_reason last_finished last_exit waiting_message
   local at since killed ready since_ready probe evicted="" n_evicted=0
+  local how ended crashing recent times last_run
   while IFS= read -r line; do
     tag="${line%%|*}"
     case "$tag" in
@@ -650,7 +723,7 @@ check_pod_signals() {
         ;;
       I|C)
         [ -n "$pod" ] || continue
-        IFS='|' read -r tag name restarts waiting terminated last_reason last_finished waiting_message <<< "$line"
+        IFS='|' read -r tag name restarts waiting terminated last_reason last_finished last_exit waiting_message <<< "$line"
         kind="Container"
         if [ "$tag" = "I" ]; then
           kind="Init container"
@@ -660,20 +733,52 @@ check_pod_signals() {
             *) [ -z "$waiting" ] && waiting="$terminated" ;;
           esac
         fi
+        # How its last run ended ("exit code 137 (OOMKilled)"), and how many
+        # seconds ago.
+        how=""
+        if [ -n "$last_exit" ]; then
+          how="exit code $last_exit"
+        fi
+        case "$last_reason" in
+          ""|Error) ;;
+          *)
+            if [ -n "$how" ]; then
+              how="$how ($last_reason)"
+            else
+              how="$last_reason"
+            fi
+            ;;
+        esac
+        ended=""
+        at=$(iso_epoch "$last_finished")
+        if [ -n "$at" ]; then
+          # A clock behind the API server's would make it negative.
+          ended=$((now > at ? now - at : 0))
+        fi
+        times="${restarts:-0} times"
+        if [ "${restarts:-0}" = 1 ]; then
+          times="once"
+        fi
+        crashing=0
         case "$waiting" in
           CrashLoopBackOff|RunContainerError|Error|OOMKilled|ContainerCannotRun|StartError)
             flagged=1
-            crit "$pod: $kind $name is in $waiting"
-            if [ "$tag" = "I" ]; then
-              add_finding "CRIT" "$pod" \
-                "$kind $name is in $waiting, so the pod never starts" \
-                "Read why it stopped: kubectl -n $NAMESPACE logs $pod -c $name --previous. OneUptime's init containers wait for PostgreSQL, ClickHouse or Valkey: one that keeps failing has not reached them."
-            else
-              add_finding "CRIT" "$pod" \
-                "$kind $name is in $waiting" \
-                "Read why it stopped: kubectl -n $NAMESPACE logs $pod -c $name --previous, and kubectl -n $NAMESPACE describe pod $pod. It is usually a setting or Secret it needs, a migration that failed, or a database it cannot reach."
+            crashing=1
+            # One killed for its memory gets the OOMKilled finding below.
+            if [ "$last_reason" != "OOMKilled" ]; then
+              crit "$pod: $kind $name is in $waiting"
+              crash_cause "$pod" "$name" "$tag" "$ended" "$how"
+              if [ "$tag" = "I" ]; then
+                add_finding "CRIT" "$pod" \
+                  "$kind $name is in $waiting, so the pod never starts${how:+: its last run ended with $how}${CRASH_LINE:+. Its log says: $CRASH_LINE}" \
+                  "Read why it stopped: kubectl -n $NAMESPACE logs $pod -c $name --previous. OneUptime's init containers wait for PostgreSQL, ClickHouse or Valkey: one that keeps failing has not reached them."
+              else
+                add_finding "CRIT" "$pod" \
+                  "$kind $name is in $waiting${how:+: its last run ended with $how}${CRASH_LINE:+. Its log says: $CRASH_LINE}" \
+                  "Read why it stopped: kubectl -n $NAMESPACE logs $pod -c $name --previous, and kubectl -n $NAMESPACE describe pod $pod. It is usually a setting or Secret it needs, a migration that failed, or a database it cannot reach."
+              fi
+              continue
             fi
-            continue
             ;;
           ErrImagePull|ImagePullBackOff|ErrImageNeverPull|InvalidImageName)
             flagged=1
@@ -700,22 +805,35 @@ check_pod_signals() {
           if [ -n "$at" ]; then
             since=$((now - at))
           fi
-          if { [ -n "$since" ] && [ "$since" -le 86400 ]; } || [ "${restarts:-0}" -ge 5 ]; then
+          if { [ -n "$since" ] && [ "$since" -le 86400 ]; } || [ "${restarts:-0}" -ge 5 ] || [ "$crashing" = 1 ]; then
             killed=""
             if [ -n "$since" ]; then
               killed=", killed $(span_words "$since") ago"
             fi
-            crit "$pod: OOMKilled ($kind $name${killed}, restarted ${restarts:-0} times)"
+            crit "$pod: OOMKilled ($kind $name${killed}, restarted $times)"
             add_finding "CRIT" "$pod" \
               "OOMKilled — container memory limit too low ($kind $name${killed}, restarted ${restarts:-0}x)" \
               "Raise the container's memory limit in values.yaml for this component and run 'helm upgrade'. For clickhouse/postgresql/valkey, also raise the JVM/buffer-cache settings if applicable."
             continue
           fi
         fi
-        if [ "${restarts:-0}" -ge 5 ]; then
-          warn "$pod: $kind $name restarted ${restarts} times (last: ${last_reason:-unknown})"
+        # Restarted often, or in the last hour: then why it stopped, too.
+        recent=""
+        if [ "${restarts:-0}" -ge 1 ] && [ -n "$ended" ] && [ "$ended" -le 3600 ]; then
+          recent=$(span_words "$ended")
+        fi
+        if [ "${restarts:-0}" -ge 5 ] || [ -n "$recent" ]; then
+          last_run=""
+          if [ -n "$recent" ]; then
+            last_run="; it last stopped $recent ago${how:+ with $how}"
+          fi
+          warn "$pod: $kind $name restarted $times (last: ${last_reason:-unknown})"
+          CRASH_LINE=""
+          if [ -n "$recent" ]; then
+            crash_cause "$pod" "$name" "$tag" "$ended" "$how"
+          fi
           add_finding "WARN" "$pod" \
-            "$kind $name restarted ${restarts} times (last reason: ${last_reason:-unknown})" \
+            "$kind $name restarted $times (last reason: ${last_reason:-unknown})$last_run${CRASH_LINE:+. Its log says: $CRASH_LINE}" \
             "Check 'kubectl -n $NAMESPACE logs $pod -c $name --previous' and 'kubectl -n $NAMESPACE describe pod $pod' for the termination cause."
         fi
         ;;
@@ -743,15 +861,16 @@ check_pod_signals() {
   done <<< "$signals"
 
   if [ "$n_evicted" -gt 0 ]; then
-    local were="pods were"
+    local were="pods were" nodes="their nodes"
     if [ "$n_evicted" -eq 1 ]; then
       were="pod was"
+      nodes="its node"
     elif [ "$n_evicted" -gt 3 ]; then
       evicted="$evicted; and $((n_evicted - 3)) more"
     fi
     warn "$n_evicted $were evicted"
     add_finding "WARN" "pods" \
-      "$n_evicted $were evicted from their nodes: $evicted" \
+      "$n_evicted $were evicted from $nodes: $evicted" \
       "Kubernetes evicts pods when a node runs short of memory or disk: give OneUptime's components memory requests near what they use (resources.requests in values.yaml), or add nodes. Evicted pods stay listed until deleted: kubectl -n $NAMESPACE delete pod --field-selector=status.phase=Failed"
   fi
 

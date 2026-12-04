@@ -27,9 +27,19 @@ const { spawnSync } = require("child_process");
 
 const {
   DIAGNOSE,
+  HOUR,
+  MINUTE,
+  ago,
+  component,
+  event,
   healthyCluster,
+  node,
   podOf,
+  pvc,
   runDiagnose,
+  status,
+  terminated,
+  waiting,
 } = require("./Utils/FakeKubectl");
 const { stepCommand } = require("./Utils/WorkflowStep");
 
@@ -163,6 +173,165 @@ const POSTGRES_WARNING = {
 
 const appPod = (cluster) => {
   return podOf(cluster, "oneuptime-app-").metadata.name;
+};
+
+/*
+ * A cluster in trouble, so that the checks of the pods' containers take
+ * their branches (#12812, #12814): an app replica crash-looping on
+ * PostgreSQL's password, its previous run's log read, listed before a
+ * healthy one; the worker held by an init container; ClickHouse
+ * OOM-killed; the probe Running and not Ready; an evicted pod, and one no
+ * node was found for; the node under DiskPressure; and a claim Pending.
+ * With events to quote, as kubelet and the scheduler write them.
+ */
+const clusterInTrouble = () => {
+  const cluster = clusterWithAWarning();
+  const worker = podOf(cluster, "oneuptime-worker-");
+  const probe = podOf(cluster, "oneuptime-probe-");
+  const clickhouse = podOf(cluster, "oneuptime-clickhouse-");
+  const crashing = component("oneuptime", "app", {
+    name: "oneuptime-app-6d9c7b8f5-crash",
+    readySince: ago(HOUR),
+    containers: [
+      status("oneuptime-app", {
+        state: waiting("CrashLoopBackOff", "back-off 2m40s"),
+        lastState: terminated("Error", 1, ago(3 * MINUTE)),
+        restartCount: 4,
+        ready: false,
+      }),
+    ],
+  });
+
+  cluster.pods.unshift(crashing);
+  cluster.logs[`${crashing.metadata.name}/oneuptime-app:previous`] = [
+    "Server starting on port 3002",
+    'error: password authentication failed for user "postgres"',
+    "    at Parser.parseErrorMessage (pg-protocol/dist/parser.js:283:98)",
+    "Node.js v22.11.0",
+  ].join("\n");
+
+  worker.status.phase = "Pending";
+  worker.status.initContainerStatuses = [
+    status("wait-for-valkey", {
+      state: waiting("CrashLoopBackOff", "back-off 1m20s"),
+      lastState: terminated("Error", 2, ago(MINUTE)),
+      restartCount: 3,
+      ready: false,
+    }),
+  ];
+  worker.status.containerStatuses = [
+    status("oneuptime-worker", {
+      state: waiting("PodInitializing"),
+      ready: false,
+    }),
+  ];
+
+  clickhouse.status.containerStatuses[0] = status("clickhouse", {
+    lastState: terminated("OOMKilled", 137, ago(3 * HOUR)),
+    restartCount: 1,
+  });
+
+  probe.status.containerStatuses[0].ready = false;
+  Object.assign(
+    probe.status.conditions.find((condition) => {
+      return condition.type === "Ready";
+    }),
+    { status: "False", lastTransitionTime: ago(2 * HOUR) },
+  );
+
+  cluster.pods.push(
+    component("oneuptime", "worker", {
+      name: "oneuptime-worker-6d9c7b8f5-evict",
+      phase: "Failed",
+      reason: "Evicted",
+      message: "The node was low on resource: memory.",
+      containers: [
+        status("oneuptime-worker", {
+          state: terminated("Error", 137, ago(3 * HOUR)),
+          ready: false,
+        }),
+      ],
+    }),
+    component("oneuptime", "home", {
+      name: "oneuptime-home-6d9c7b8f5-wait",
+      phase: "Pending",
+      node: "",
+    }),
+  );
+  cluster.nodes = [node("node-1", { DiskPressure: "True" })];
+  cluster.pvcs.push(pvc("data-oneuptime-clickhouse-1", "Pending"));
+  cluster.events.push(
+    event({
+      name: probe.metadata.name,
+      reason: "Unhealthy",
+      message: "Readiness probe failed: HTTP probe failed with statuscode: 503",
+      last: MINUTE,
+      count: 40,
+    }),
+    event({
+      name: "oneuptime-home-6d9c7b8f5-wait",
+      reason: "FailedScheduling",
+      message:
+        "0/1 nodes are available: 1 Insufficient memory. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.",
+      asNewEvent: true,
+    }),
+    event({
+      kind: "PersistentVolumeClaim",
+      name: "data-oneuptime-clickhouse-1",
+      reason: "ProvisioningFailed",
+      message: 'storageclass.storage.k8s.io "fast" not found',
+    }),
+  );
+  return cluster;
+};
+
+// Findings without the times they give in words: two runs of one cluster
+// are seconds apart.
+const timeless = (findings) => {
+  return JSON.parse(
+    JSON.stringify(findings).replace(
+      /\b\d+ (seconds|minutes|hours|days)\b/g,
+      "N $1",
+    ),
+  );
+};
+
+// What a run of the cluster in trouble says, under whichever bash it was.
+const expectTheTroubledRun = (result, cluster, bashVersion) => {
+  const text = `${result.report}\n${result.stdout}\n${result.stderr}`;
+  const healthyApp = cluster.pods.find((entry) => {
+    return (
+      entry.metadata.labels.app === "oneuptime-app" &&
+      entry.status.containerStatuses[0].ready
+    );
+  });
+
+  expect(result.report).toContain(`bash         : ${bashVersion}`);
+  expect(result.report).toContain("\n  NEXT STEPS\n");
+  expect(
+    result.findings.map((finding) => {
+      return `${finding.severity} ${finding.component}`;
+    }),
+  ).toEqual([
+    "CRIT scheduler",
+    "CRIT oneuptime-app-6d9c7b8f5-crash",
+    `CRIT ${podOf(cluster, "oneuptime-worker-").metadata.name}`,
+    `CRIT ${podOf(cluster, "oneuptime-probe-").metadata.name}`,
+    "CRIT oneuptime-clickhouse-0",
+    "CRIT storage",
+    "WARN pods",
+    "WARN node/node-1",
+    "WARN postgresql",
+  ]);
+  expect(result.findings[1].message).toContain(
+    'Its log says: error: password authentication failed for user "postgres"',
+  );
+  // OneUptime's own checks ran node in the Ready app replica.
+  expect(result.calls).toContain(
+    `-n oneuptime exec ${healthyApp.metadata.name} -- node -e `,
+  );
+  expect(text).not.toContain("unbound variable");
+  expect(text).not.toMatch(/command not found|bad substitution|syntax error/);
 };
 
 // What a run that went the whole way says, under whichever bash it was.
@@ -391,6 +560,28 @@ describe("diagnose.sh, run whole against a fake cluster", () => {
       expect(result.calls).toBe(here.calls);
     },
   );
+
+  test("goes the whole way with a cluster in trouble, each of its pods' findings made", () => {
+    const cluster = clusterInTrouble();
+    const result = runDiagnose(cluster, []);
+
+    expectTheTroubledRun(result, cluster, HOST_BASH);
+    expect(result.status).toBe(1);
+    expect(result.unanswered).toBe("");
+  });
+
+  (busybox ? test : test.skip)(
+    "...and with BusyBox's tools, to the same findings by the same calls",
+    () => {
+      const cluster = clusterInTrouble();
+      const here = runDiagnose(cluster, []);
+      const result = runDiagnose(cluster, [], { userland: "busybox" });
+
+      expectTheTroubledRun(result, cluster, HOST_BASH);
+      expect(timeless(result.findings)).toEqual(timeless(here.findings));
+      expect(result.calls).toBe(here.calls);
+    },
+  );
 });
 
 describe("Ops Config Test runs it under the old bash images on every pull request", () => {
@@ -457,6 +648,18 @@ describe("Ops Config Test runs it under the old bash images on every pull reques
       // The same calls, answered the same, came to the same findings.
       expect(result.calls).toBe(result.here.calls);
       expect(result.findings).toEqual(result.here.findings);
+      expect(result.status).toBe(result.here.status);
+    });
+
+    test("goes the whole way with a cluster in trouble, to the same findings by the same calls", () => {
+      const cluster = clusterInTrouble();
+      const result = runDiagnose(cluster, [], { image: image });
+      const tag = image.slice(image.lastIndexOf(":") + 1);
+
+      expect(result.error).toBeUndefined();
+      expectTheTroubledRun(result, cluster, `${tag}.`);
+      expect(result.calls).toBe(result.here.calls);
+      expect(timeless(result.findings)).toEqual(timeless(result.here.findings));
       expect(result.status).toBe(result.here.status);
     });
   },
