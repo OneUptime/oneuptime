@@ -66,6 +66,8 @@ const FIRST_PART: Array<string> = [
   "Keep your keys and passwords",
   "Pin versions",
   "Back up your data",
+  // Someone outside hears when OneUptime stops (#12784).
+  "Watch OneUptime from outside",
   "Stay current",
 ];
 

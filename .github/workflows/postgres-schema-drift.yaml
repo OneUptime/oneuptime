@@ -604,6 +604,7 @@ jobs:
           Tests/Server/Infrastructure/Postgres/AddCodeRepositoryProductionReviewLlmProviderPostgres.test.ts
           Tests/Server/API/MarkdownFilesPostgres.test.ts
           Tests/Server/Services/OnCallRosterActiveHoursPostgres.test.ts
+          Tests/Server/Services/OnCallScheduleOnCallHoursPostgres.test.ts
           Tests/Server/Services/TelemetryExceptionActivityPostgres.test.ts
           Tests/Server/Services/SignInStatementsPostgres.test.ts
           Tests/Server/Utils/Measurement/MeasurementBackfillProgressPostgres.test.ts
@@ -2239,6 +2240,7 @@ jobs:
           Tests/Server/API/DashboardHomeOverviewPostgres.test.ts
           Tests/Server/API/DashboardHomeOverviewSignalsPostgres.test.ts
           Tests/Server/API/DataObservabilityIssuesPostgres.test.ts
+          Tests/Server/API/HomeOwnerFilterPostgres.test.ts
           Tests/Server/Utils/DataSecurity/DataSecurityDiscoveryWritesPostgres.test.ts
           Tests/Server/Utils/DataObservability/TableUsageWritesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ReadReplicaRoutingPostgres.test.ts

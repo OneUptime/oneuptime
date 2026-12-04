@@ -13,6 +13,9 @@ import InstallationHealthUtil, {
   InstallationHealthLevel,
   InstallationHealthPlural,
 } from "Common/Types/InstallationHealth/InstallationHealth";
+import SelfHeartbeatHealthUtil, {
+  InstallationHealthSelfHeartbeat,
+} from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
 import { JSONObject } from "Common/Types/JSON";
 import {
   composedValue,
@@ -249,6 +252,39 @@ export const FindingRow: FunctionComponent<{
   );
 };
 
+/*
+ * The heartbeat someone outside watches (#12784), under what needs
+ * attention: when the last was sent, to which host, and the HTTP status it
+ * answered with - never the URL, which holds the monitor's key. Only on a
+ * server that sends one. A heartbeat the URL did not take is a finding too.
+ */
+export const SelfHeartbeatLine: FunctionComponent<{
+  heartbeat: InstallationHealthSelfHeartbeat;
+}> = (props: { heartbeat: InstallationHealthSelfHeartbeat }): ReactElement => {
+  const translator: Translator = useTranslator();
+  const line: {
+    words: string;
+    values: Record<string, string>;
+    time: string | null;
+  } = SelfHeartbeatHealthUtil.getLine(props.heartbeat);
+  const values: TemplateValues = { ...line.values };
+
+  if (line.time) {
+    values["time"] = OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+      OneUptimeDate.fromString(line.time),
+    );
+  }
+
+  return (
+    <p
+      className="mt-3 break-words text-xs text-gray-500"
+      data-testid="installation-health-heartbeat"
+    >
+      {translator.translateTemplate(line.words, values)}
+    </p>
+  );
+};
+
 const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
   const [state, setState] = useState<InstallationHealthState>({
@@ -445,6 +481,11 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
               )}
             </ul>
           </div>
+        )}
+        {state.kind === "answer" && state.answer.selfHeartbeat ? (
+          <SelfHeartbeatLine heartbeat={state.answer.selfHeartbeat} />
+        ) : (
+          <></>
         )}
       </div>
     </Card>

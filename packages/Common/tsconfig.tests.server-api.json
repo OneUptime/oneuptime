@@ -1,0 +1,27 @@
+{
+  /*
+   * Tests/Server/API as one program: the tests of Common's server APIs -
+   * most of them the Postgres suites that route a page's reads to a real
+   * database - and the sources they import. Editors and ESLint's typed
+   * linting use it for the folder (its tsconfig.json extends this), and
+   * `npm run compile-tests` (Scripts/compile-tests.js) type-checks it in two
+   * parts by name, tsconfig.tests.server-api-a-o.json and
+   * tsconfig.tests.server-api-p-z.json. The folder was split from
+   * tsconfig.tests.server.json on 2026-12-04 (#12701), when that part used
+   * 91% of its 8 GiB heap.
+   *
+   * Everything but "include" is inherited, so these tests are held to exactly
+   * the rules of the whole program.
+   */
+  "extends": "./tsconfig.tests.json",
+  "include": [
+    "Tests/Server/API/**/*.ts",
+    "Tests/Server/API/**/*.tsx",
+    // jest runs it before every test file (setupFilesAfterEnv), so the
+    // global types it brings in belong to every program, not only to the one
+    // whose include happens to match it.
+    "Tests/jest.setup.ts",
+    "Typings/**/*.d.ts",
+    "UI/index.d.ts"
+  ]
+}

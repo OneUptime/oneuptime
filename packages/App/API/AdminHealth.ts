@@ -35,6 +35,15 @@ import {
   getRedisInfoSnapshot,
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
+import OwnCheckRuns from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
+import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
+import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
+import {
+  InstallationHealthOwnChecks,
+  InstallationHealthQueue,
+  InstallationHealthQueueWorkers,
+} from "Common/Types/InstallationHealth/QueueWorkersHealth";
+import { InstallationHealthSelfHeartbeat } from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 import GreenlockUtil, {
@@ -1124,6 +1133,15 @@ export interface InstallationHealthReaders {
   migrations: () => Promise<JSONObject>;
   clickhouseDisks: () => Promise<InstallationHealthFacts["clickhouseDisks"]>;
   queues: () => Promise<JSONArray>;
+  // Who works the queues on this install, for the fixes (#12927).
+  queueWorkers?: () => InstallationHealthQueueWorkers;
+  // OneUptime's own checks that are late (#12927); null when their runs could not be read.
+  ownChecks?: () => Promise<InstallationHealthOwnChecks | null>;
+  /*
+   * The heartbeat someone outside watches (#12784); null on a server that
+   * sends none, or while it could not be read.
+   */
+  selfHeartbeat?: () => Promise<InstallationHealthSelfHeartbeat | null>;
   latestVersion: () => Promise<string | null>;
   serverSetup: () => Promise<ServerSetupChecklistAnswer>;
   // Which products the server switches off (#7481): what Settings > Products reads.
@@ -1511,6 +1529,15 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   queues: (): Promise<JSONArray> => {
     return getQueueStats();
   },
+  queueWorkers: (): InstallationHealthQueueWorkers => {
+    return readQueueWorkersContext();
+  },
+  ownChecks: (): Promise<InstallationHealthOwnChecks | null> => {
+    return OwnCheckRuns.getOwnChecks();
+  },
+  selfHeartbeat: (): Promise<InstallationHealthSelfHeartbeat | null> => {
+    return SelfHeartbeat.getSelfHeartbeat();
+  },
   latestVersion: async (): Promise<string | null> => {
     const config: GlobalConfig | null = await GlobalConfigService.findOneById({
       id: ObjectID.getZeroObjectID(),
@@ -1892,6 +1919,42 @@ export async function getInstallationHealthFacts(
       : Promise.resolve(null),
   ]);
 
+  /*
+   * Who works the queues here, and OneUptime's own checks' last runs, which
+   * are in Valkey (#12927).
+   */
+  let queueWorkers: InstallationHealthQueueWorkers | null = null;
+
+  if (readers.queueWorkers) {
+    try {
+      queueWorkers = readers.queueWorkers();
+    } catch (err) {
+      logger.error(
+        "AdminHealth: could not read who works the queues for the doctor",
+      );
+      logger.error(err);
+    }
+  }
+
+  const ownChecks: InstallationHealthOwnChecks | null =
+    isValkeyConnected && readers.ownChecks
+      ? await readOr<InstallationHealthOwnChecks | null>(
+          readers.ownChecks,
+          null,
+          "when OneUptime's own checks last ran",
+        )
+      : null;
+
+  // The heartbeat last sent, which is in Valkey too (#12784).
+  const selfHeartbeat: InstallationHealthSelfHeartbeat | null =
+    isValkeyConnected && readers.selfHeartbeat
+      ? await readOr<InstallationHealthSelfHeartbeat | null>(
+          readers.selfHeartbeat,
+          null,
+          "the heartbeat last sent",
+        )
+      : null;
+
   const postgresMigrations: JSONObject | undefined = migrations?.[
     "postgres"
   ] as JSONObject | undefined;
@@ -1926,17 +1989,24 @@ export async function getInstallationHealthFacts(
       : null,
     clickhouseDisks: clickhouseDisks,
     queues: queues
-      .map((queue: unknown): { name: string; waiting: number } => {
+      .map((queue: unknown): InstallationHealthQueue => {
         const row: JSONObject = (queue || {}) as JSONObject;
 
         return {
           name: String(row["name"] || ""),
           waiting: toNumberOrNull(row["waiting"]) || 0,
+          // Null when Valkey would not say (#12927): never read as none.
+          workers: toNumberOrNull(row["workers"]),
+          overdue: toNumberOrNull(row["overdue"]),
         };
       })
       .filter((queue: { name: string }): boolean => {
         return Boolean(queue.name);
       }),
+    queueWorkers: queueWorkers,
+    ownChecks: ownChecks,
+    // Only on a server that sends one: facts without it are as before.
+    ...(selfHeartbeat ? { selfHeartbeat: selfHeartbeat } : {}),
     globalProbesBehind: globalProbesBehind,
     probeWorkRefusals: probeWorkRefusals,
     probeFleetDiagnostics: probeFleetDiagnostics,

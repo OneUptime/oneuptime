@@ -4429,6 +4429,13 @@ values are set. Secrets can come from an existing Kubernetes secret.
   value: {{ default false (($.Values.instanceCheckIn).disabled) | squote }}
 
 {{/*
+  The heartbeat someone outside OneUptime watches: a URL the workers call
+  every minute while OneUptime is well. Empty: no call is made.
+*/}}
+- name: SELF_HEARTBEAT_URL
+  value: {{ default "" (($.Values.selfMonitoring).heartbeatUrl) | quote }}
+
+{{/*
   Keep Forgejo, Gitea and Git repositories off global Runners (as OneUptime
   Cloud does), and the GitLab ones GitLab makes no short-lived token for, for a
   self-hosted install that serves several tenants whose code must stay apart.

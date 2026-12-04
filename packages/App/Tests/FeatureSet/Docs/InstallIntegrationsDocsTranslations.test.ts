@@ -490,6 +490,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     // ClickHouse backup modes alongside PostgreSQL (#11758).
     "Small instances",
     "Large telemetry volumes (native `BACKUP DATABASE`)",
+    // Watch OneUptime from outside (#12784): the production checklist's row.
+    "Outside watch",
   ],
   [SIZING]: [
     "little CPU and memory",

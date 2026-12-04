@@ -110,6 +110,7 @@ function scheduleColumns(
     schedule_projectId: PROJECT,
     schedule_name: "Payments primary",
     schedule_timezone: timezone,
+    schedule_coversOnlyActiveHours: false,
     schedule_shiftConfigVersion: 7,
     schedule_createdAt: CREATED_AT,
   };
@@ -330,6 +331,7 @@ describe("the statement", () => {
       `"schedule"."projectId"`,
       `"schedule"."name"`,
       `"schedule"."timezone"`,
+      `"schedule"."coversOnlyActiveHours"`,
       `"schedule"."shiftConfigVersion"`,
       `"schedule"."createdAt"`,
       `"layer"."projectId"`,
@@ -363,6 +365,26 @@ describe("the rows read", () => {
     expect(entry.schedule.timezone).toBe("UTC");
     expect(entry.schedule.shiftConfigVersion).toBe(7);
     expect(entry.schedule.createdAt).toEqual(CREATED_AT);
+    // It covers around the clock (#12654).
+    expect(entry.schedule.coversOnlyActiveHours).toBe(false);
+  });
+
+  test("a schedule that covers only its layers' active hours says so; anything but true covers around the clock (#12654)", () => {
+    for (const [stored, covers] of [
+      [true, true],
+      [false, false],
+      [null, false],
+      [undefined, false],
+    ] as Array<[boolean | null | undefined, boolean]>) {
+      const rows: Array<Row> = scheduleRows().map((row: Row): Row => {
+        return { ...row, schedule_coversOnlyActiveHours: stored };
+      });
+
+      expect(
+        ScheduleLayersSnapshot.fromRows(rows).get(SCHEDULE)!.schedule
+          .coversOnlyActiveHours,
+      ).toBe(covers);
+    }
   });
 
   test("each layer once, however many people it has, with its rotation and restrictions as the model reads them", () => {

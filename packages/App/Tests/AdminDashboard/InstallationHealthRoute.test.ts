@@ -8,7 +8,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { SpyInstance } from "jest-mock";
+import { Mock, SpyInstance } from "jest-mock";
 import { createServer, Server } from "http";
 import { AddressInfo } from "net";
 import AdminHealthRouter, {
@@ -74,7 +74,15 @@ import {
   ServerProductsAnswer,
   ServerProductsSource,
 } from "Common/Types/Product/ServerProductsAnswer";
-import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import {
+  ServerInstallKind,
+  ServerSetupChecklistAnswer,
+} from "Common/Types/ServerSetup/ServerSetupChecklist";
+import {
+  INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
+  InstallationHealthOwnChecks,
+  InstallationHealthQueueWorkers,
+} from "Common/Types/InstallationHealth/QueueWorkersHealth";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -202,9 +210,10 @@ describe("the facts", () => {
 
     expect(facts.isPostgresConnected).toBe(true);
     expect(facts.migrations).toEqual({ pending: 0, failure: null });
+    // Whether a server works them, not read here, is unknown: never none (#12927).
     expect(facts.queues).toEqual([
-      { name: "Worker", waiting: 2 },
-      { name: "Telemetry", waiting: 0 },
+      { name: "Worker", waiting: 2, workers: null, overdue: null },
+      { name: "Telemetry", waiting: 0, workers: null, overdue: null },
     ]);
     expect(facts.serverSetup).toEqual(EMPTY_CHECKLIST);
     expect(facts.serverProducts).toEqual(MONITORING_ONLY);
@@ -265,6 +274,104 @@ describe("the facts", () => {
       }
     },
   );
+
+  /*
+   * #12927: with no consumer, a scheduled-job queue shows nothing waiting
+   * while nothing runs: each queue's workers say it instead, with the fix
+   * for how the server was installed, and OneUptime's own checks that have
+   * not run for 15 minutes.
+   */
+  test("a queue no server works, and OneUptime's own checks not run, are things to fix, the fix for the install", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        queues: async (): Promise<JSONArray> => {
+          return [
+            { name: "WorkerCritical", waiting: 0, workers: 0, overdue: 12 },
+            { name: "Telemetry", waiting: 0, workers: 3, overdue: 0 },
+          ];
+        },
+        queueWorkers: (): InstallationHealthQueueWorkers => {
+          return {
+            installKind: ServerInstallKind.DockerCompose,
+            queuesWorkedHere: [],
+            workerDeployment: null,
+            hasTelemetryWriters: false,
+          };
+        },
+        ownChecks: async (): Promise<InstallationHealthOwnChecks | null> => {
+          return {
+            alertsLateSince: "2026-11-18T09:40:00.000Z",
+            capacityLateSince: null,
+          };
+        },
+      }),
+    );
+
+    expect(facts.queues).toEqual([
+      { name: "WorkerCritical", waiting: 0, workers: 0, overdue: 12 },
+      { name: "Telemetry", waiting: 0, workers: 3, overdue: 0 },
+    ]);
+
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(facts);
+
+    expect(
+      findings.map(
+        (
+          finding: InstallationHealthFinding,
+        ): [string, string, string | null] => {
+          return [finding.id, finding.level, finding.fix];
+        },
+      ),
+    ).toEqual([
+      [
+        InstallationHealthFindingId.NoQueueWorkers,
+        InstallationHealthLevel.Fix,
+        INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.dockerCompose,
+      ],
+      [
+        InstallationHealthFindingId.OwnChecksNotRunning,
+        InstallationHealthLevel.Fix,
+        expect.any(String) as unknown as string,
+      ],
+    ]);
+  });
+
+  test("who works the queues and OneUptime's own checks, unread, leave the answer as it was", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        queueWorkers: (): InstallationHealthQueueWorkers => {
+          throw new Error("not a Kubernetes pod");
+        },
+        ownChecks: async (): Promise<InstallationHealthOwnChecks | null> => {
+          throw new Error("ETIMEDOUT");
+        },
+      }),
+    );
+
+    expect(facts.queueWorkers).toBe(null);
+    expect(facts.ownChecks).toBe(null);
+    expect(InstallationHealthUtil.evaluate(facts)).toEqual([]);
+
+    // With Valkey down, its runs are not asked for.
+    const ownChecks: Mock<() => Promise<InstallationHealthOwnChecks | null>> =
+      jest.fn(async (): Promise<InstallationHealthOwnChecks | null> => {
+        return { alertsLateSince: null, capacityLateSince: null };
+      });
+
+    const withoutValkey: InstallationHealthFacts =
+      await getInstallationHealthFacts(
+        readers({
+          isValkeyConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          ownChecks: ownChecks,
+        }),
+      );
+
+    expect(ownChecks).not.toHaveBeenCalled();
+    expect(withoutValkey.ownChecks).toBe(null);
+  });
 
   test("the products switched off on the server are read, and are no finding: a choice is not a fault (#7481)", async () => {
     const facts: InstallationHealthFacts =

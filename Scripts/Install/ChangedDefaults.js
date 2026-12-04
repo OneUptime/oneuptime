@@ -99,7 +99,7 @@ const CHANGED_DEFAULTS = [
     key: "LOG_LEVEL",
     oldShipped: ["ERROR"],
     newDefault: "WARN",
-    lastShippedIn: "18.3.0",
+    lastShippedIn: "18.4.0",
     why: "OneUptime's warnings reach its log too, such as telemetry it could not store or a setting it could not read",
     migrate: "auto",
   },
@@ -152,7 +152,7 @@ const CHANGED_DEFAULTS = [
     key: "DATABASE_RESTORE_FILENAME",
     oldShipped: ["db-31.backup"],
     newDefault: "",
-    lastShippedIn: "18.3.0",
+    lastShippedIn: "18.4.0",
     why: "npm run restore restores the newest backup when it is empty, and shows when that backup was made before it asks, where db-31.backup could be two months old",
     migrate: "auto",
   },
@@ -167,7 +167,7 @@ const CHANGED_DEFAULTS = [
     key: "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
     oldShipped: ["4"],
     newDefault: "",
-    lastShippedIn: "18.3.0",
+    lastShippedIn: "18.4.0",
     why: "probe-1 fits its synthetic checks to its memory limit, which npm start gives it on a server with less than 16 GB only while both settings are empty; with no limit it runs 4 at once of up to 1.5 GiB, as these values say",
     migrate: "tell",
   },
@@ -175,7 +175,7 @@ const CHANGED_DEFAULTS = [
     key: "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
     oldShipped: ["1610612736"],
     newDefault: "",
-    lastShippedIn: "18.3.0",
+    lastShippedIn: "18.4.0",
     why: "probe-1 fits its synthetic checks to its memory limit, which npm start gives it on a server with less than 16 GB only while both settings are empty; with no limit it runs 4 at once of up to 1.5 GiB, as these values say",
     migrate: "tell",
   },
@@ -183,7 +183,7 @@ const CHANGED_DEFAULTS = [
     key: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
     oldShipped: ["4"],
     newDefault: "",
-    lastShippedIn: "18.3.0",
+    lastShippedIn: "18.4.0",
     why: "probe-2 fits its synthetic checks to a memory limit you give it, and with none runs 4 at once of up to 1.5 GiB, as before",
     migrate: "auto",
   },
@@ -191,7 +191,7 @@ const CHANGED_DEFAULTS = [
     key: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
     oldShipped: ["1610612736"],
     newDefault: "",
-    lastShippedIn: "18.3.0",
+    lastShippedIn: "18.4.0",
     why: "probe-2 fits its synthetic checks to a memory limit you give it, and with none runs 4 at once of up to 1.5 GiB, as before",
     migrate: "auto",
   },
@@ -381,7 +381,7 @@ const shipsNow = (group) => {
 
 /*
  * What config.env holds, and what OneUptime ships now, and why:
- * "LOG_LEVEL in config.env is ERROR, the default up to OneUptime 18.3.0.
+ * "LOG_LEVEL in config.env is ERROR, the default up to OneUptime 18.4.0.
  * OneUptime ships WARN now: ...".
  */
 const standsSentence = (group) => {

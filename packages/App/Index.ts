@@ -16,6 +16,7 @@ import AIDocsLibrary from "Common/Server/Utils/AI/Docs/AIDocsLibrary";
 import AppRole, { AppRoleSettings } from "./Utils/AppRole";
 import AppMetricsAPI from "./API/Metrics";
 import AdminHealthAPI from "./API/AdminHealth";
+import StatusHealthAPI from "./API/StatusHealth";
 import IngressCertificatesAPI from "./API/IngressCertificates";
 import EnterpriseLoader from "./Utils/EnterpriseLoader";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
@@ -465,6 +466,13 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * POST, which takes the cluster key (App/API/AdminHealth.ts).
      */
     expressApp.use("/api/admin/health", AdminHealthAPI);
+
+    /*
+     * GET /status/health: 200 while OneUptime Health has nothing to fix, 503
+     * while it has, for a monitor outside OneUptime (#12784). It takes no
+     * token and says nothing more (App/API/StatusHealth.ts).
+     */
+    expressApp.use("/", StatusHealthAPI);
 
     /*
      * The TLS certificates nginx serves, for the ingress's certificate fetch

@@ -1116,12 +1116,33 @@ const serverFindings = (response, publicUrl) => {
   }
 
   if (findings.length === 0) {
+    /*
+     * The queues are moving only when the server read that a server takes
+     * jobs from each of them and their scheduled jobs are on time (#12927):
+     * it lists "queue-workers" as checked. Where Valkey refuses CLIENT
+     * LIST, or from a server older than that check, nobody knows.
+     */
+    const isQueueWorkersChecked =
+      Array.isArray(answer.checked) &&
+      answer.checked.indexOf("queue-workers") !== -1;
+
     findings.push(
       finding(
         "ok",
-        "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up.",
+        isQueueWorkersChecked
+          ? "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up."
+          : "PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up.",
       ),
     );
+
+    if (!isQueueWorkersChecked) {
+      findings.push(
+        finding(
+          "note",
+          "Whether a server takes jobs from the background queues could not be read: Valkey may not list its connections (CLIENT LIST), or OneUptime is older than this check.",
+        ),
+      );
+    }
   }
 
   const version = answer.version || {};

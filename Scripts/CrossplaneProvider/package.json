@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/crossplane-provider-generator",
-  "version": "18.3.0",
+  "version": "18.4.0",
   "description": "Generates the OneUptime Crossplane provider from the Terraform provider",
   "private": true,
   "repository": {
