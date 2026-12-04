@@ -23,6 +23,7 @@ import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngest
 import VercelMarketplaceConnectionService from "Common/Server/Services/VercelMarketplaceConnectionService";
 import VercelMarketplaceInstallationService from "Common/Server/Services/VercelMarketplaceInstallationService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import ServerProducts from "Common/Server/Utils/ServerProducts/ServerProducts";
 import MarketplacePurchaseClaim from "../MarketplacePurchaseClaim";
@@ -329,7 +330,9 @@ export default class VercelMarketplaceResources {
    * still there - its delete failed, or the process stopped - gets it
    * deleted now.
    */
-  public static async deleteProjectsOfEndedResources(): Promise<void> {
+  public static async deleteProjectsOfEndedResources(
+    deadline?: JobDeadline | undefined,
+  ): Promise<void> {
     const ended: Array<MarketplaceSubscription> =
       await MarketplaceSubscriptionService.findBy({
         query: {
@@ -344,6 +347,11 @@ export default class VercelMarketplaceResources {
       });
 
     for (const purchase of ended) {
+      // Past the hourly run's deadline: the next run deletes the rest.
+      if (deadline?.hasPassed()) {
+        return;
+      }
+
       try {
         await VercelMarketplaceResources.deleteProject(purchase.projectId!);
       } catch (err) {
