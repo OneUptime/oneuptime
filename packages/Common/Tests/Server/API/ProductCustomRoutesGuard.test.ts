@@ -226,6 +226,9 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       // The monitors that watch a service on a host (#12433).
       "`${new this.entityType().getCrudApiPath()?.toString()}${HOST_SERVICE_MONITORS_PATH}`":
         READ,
+      // The open incidents and alerts of a monitor's listed series (#12680).
+      "`${new this.entityType().getCrudApiPath()?.toString()}${MONITOR_SERIES_OPEN_RECORDS_PATH}`":
+        READ,
     },
   },
   "packages/Common/Server/API/MonitorGroupAPI.ts": {

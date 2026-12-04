@@ -1834,6 +1834,7 @@ jobs:
           Tests/Server/API/KubernetesWarningEventsMonitorsPostgres.test.ts
           Tests/Server/API/SecurityWatchlistReadersPostgres.test.ts
           Tests/Server/API/HostServiceMonitorsPostgres.test.ts
+          Tests/Server/API/MonitorSeriesOpenRecordsPostgres.test.ts
           Tests/Server/API/ListFiltersPastTheCapPostgres.test.ts
           Tests/Server/API/CloudAccountRecommendationsPostgres.test.ts
           Tests/Server/Utils/SecurityEvent/TurnOnRecommendedPostgres.test.ts
