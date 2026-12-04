@@ -619,6 +619,9 @@ jobs:
           CLOUD_STREAM_KEY_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           CLOUD_STREAM_KEY_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           CLOUD_STREAM_KEY_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          CNAME_CHECK_SWEEP_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          CNAME_CHECK_SWEEP_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          CNAME_CHECK_SWEEP_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           DATABASE_SERVER_SQL_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           DATABASE_SERVER_SQL_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           DATABASE_SERVER_SQL_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -673,6 +676,7 @@ jobs:
           RUN_POSTGRES_CLOUD_COST_REPORT_TESTS: "true"
           RUN_POSTGRES_CLOUD_RESOURCE_SWEEP_TESTS: "true"
           RUN_POSTGRES_CLOUD_STREAM_KEY_TESTS: "true"
+          RUN_POSTGRES_CNAME_CHECK_SWEEP_TESTS: "true"
           RUN_POSTGRES_DATABASE_SERVER_SQL_TESTS: "true"
           RUN_POSTGRES_DEFAULT_PAGING_LADDER_TESTS: "true"
           RUN_POSTGRES_DROP_DELETED_BY_USER_COLUMNS_TESTS: "true"
@@ -749,6 +753,7 @@ jobs:
           Tests/Server/Services/UserSignupIdTakeoverPostgres.test.ts
           Tests/Server/Services/ReminderRuleLookupPostgres.test.ts
           Tests/Server/Services/StatusPageSubscriberNotificationTemplateLookupPostgres.test.ts
+          Tests/Server/Services/CnameCheckSweepPostgres.test.ts
           --forceExit
 
       - name: Run shard 2 Common Postgres suites (batch 2/3)

@@ -964,6 +964,8 @@ describe("StatusPageDomainService.verifyCnameWhoseCnameisNotVerified", () => {
     // What each orderCertIfMissing call was handed.
     orderOptions: Array<Record<string, unknown> | undefined>;
     recordedAsOrdered: Array<string>;
+    // The CNAME answers the sweep wrote: only those that changed a row.
+    cnameWrites: Array<{ domain: string; cnameStatus: boolean }>;
   };
 
   /*
@@ -981,6 +983,7 @@ describe("StatusPageDomainService.verifyCnameWhoseCnameisNotVerified", () => {
       ordered: [],
       orderOptions: [],
       recordedAsOrdered: [],
+      cnameWrites: [],
     };
 
     const byId: Map<string, DomainRow> = new Map<string, DomainRow>(
@@ -1006,6 +1009,15 @@ describe("StatusPageDomainService.verifyCnameWhoseCnameisNotVerified", () => {
         }
 
         return data.verified.includes(fullDomain);
+      }) as never);
+
+    jest
+      .spyOn(StatusPageDomainService, "updateCnameStatusForStatusPageDomain")
+      .mockImplementation((async (write: {
+        domain: string;
+        cnameStatus: boolean;
+      }): Promise<void> => {
+        verify.cnameWrites.push(write);
       }) as never);
 
     jest
@@ -1069,10 +1081,15 @@ describe("StatusPageDomainService.verifyCnameWhoseCnameisNotVerified", () => {
 
     await StatusPageDomainService.verifyCnameWhoseCnameisNotVerified();
 
-    expect(verify.findByCalls[0]!.query).toEqual({ isCnameVerified: false });
+    // The domains due a check (CnameCheckSweep.test.ts holds it to the schedule).
+    expect(verify.findByCalls[0]!.query).toEqual({
+      isCnameVerified: false,
+      updatedAt: expect.anything(),
+    });
     expect(verify.findByCalls[0]!.select).toEqual(
       expect.objectContaining({
         fullDomain: true,
+        cnameVerificationToken: true,
         isCustomCertificate: true,
         isSslOrdered: true,
       }),
@@ -1083,6 +1100,8 @@ describe("StatusPageDomainService.verifyCnameWhoseCnameisNotVerified", () => {
       "broken.example.com",
     ]);
     expect(verify.ordered).toEqual([]);
+    // Not found again: the rows already say so.
+    expect(verify.cnameWrites).toEqual([]);
   });
 
   /*
@@ -1104,6 +1123,9 @@ describe("StatusPageDomainService.verifyCnameWhoseCnameisNotVerified", () => {
     await StatusPageDomainService.verifyCnameWhoseCnameisNotVerified();
 
     expect(verify.ordered).toEqual(["live-now.example.com"]);
+    expect(verify.cnameWrites).toEqual([
+      { domain: "live-now.example.com", cnameStatus: true },
+    ]);
   });
 
   test("a domain on an uploaded certificate is verified, and nothing is ordered for it", async () => {
