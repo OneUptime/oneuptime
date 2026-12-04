@@ -110,9 +110,18 @@ describe("the note is true to the install", () => {
     expect(source("HelmChart/Public/oneuptime/values.yaml")).toContain(
       "globalRunner:\n  enabled: true\n",
     );
-    expect(
-      source("HelmChart/Public/oneuptime/templates/secrets.yaml"),
-    ).toContain("global-runner-key: {{ randAlphaNum 32 | quote }}");
+    /*
+     * global-runner-key is one of the keys the chart generates
+     * (templates/_secrets.tpl): unless the values or a Secret of yours set it,
+     * the copy the cluster keeps, else a new random one.
+     */
+    const generated: string = source(
+      "HelmChart/Public/oneuptime/templates/_secrets.tpl",
+    );
+    expect(generated).toContain(
+      '{{- $keys = append $keys (dict "key" "global-runner-key") -}}',
+    );
+    expect(generated).toContain("{{- randAlphaNum 32 | quote -}}");
   });
 
   it("npm start gives GLOBAL_RUNNER_KEY a random value", () => {

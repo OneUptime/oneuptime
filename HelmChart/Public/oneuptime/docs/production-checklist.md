@@ -49,8 +49,11 @@ goes through the same steps in order, from installing the chart to a test page.
 ### Keep your keys and passwords
 
 The chart makes OneUptime's keys and the database passwords on the first
-`helm install`, and keeps them on every `helm upgrade`. Set them yourself, so
-that nothing can replace them, and keep a copy outside the cluster.
+`helm install`, and keeps them on every `helm upgrade`. `helm uninstall`
+leaves them in their Secrets, beside the databases' volumes, so installing
+again under the same name reuses them (see
+[Uninstalling](installation.md#uninstalling)). Set them yourself, so that
+nothing can replace them, and keep a copy outside the cluster.
 
 - [ ] **Set the keys and passwords in your values:**
 

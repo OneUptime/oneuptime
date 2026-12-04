@@ -20,6 +20,43 @@ host is {{ $.Values.host }}, so only this computer can open OneUptime. To open i
   kubectl get svc --namespace {{ $.Release.Namespace }} {{ $.Release.Name }}-nginx
   helm upgrade {{ $.Release.Name }} oneuptime/oneuptime --namespace {{ $.Release.Namespace }} --reset-then-reuse-values --set host=<that address>
 {{- end }}
+{{- /*
+  `helm uninstall` keeps the Secrets of the keys and database passwords, and
+  the databases' volumes. An install under the same name in the same
+  namespace takes its keys and passwords from those Secrets, so it reads the
+  data the volumes keep (oneuptime.reusedSecrets, #12852). Said, with how to
+  start fresh instead: deleting the Secrets alone would leave new keys and
+  passwords in front of the old data
+  (tests/secrets-reinstall_test.yaml).
+*/}}
+{{- $reusedSecrets := (include "oneuptime.reusedSecrets" $ | fromYaml).secrets | default list }}
+{{- if $reusedSecrets }}
+{{- $reusedNames := list }}
+{{- $reusedNamespaces := list }}
+{{- range $reusedSecrets }}
+{{- $reusedNames = append $reusedNames .name }}
+{{- $reusedNamespaces = append $reusedNamespaces .namespace | uniq }}
+{{- end }}
+
+Reused the keys and database passwords kept from an earlier install of {{ $.Release.Name }}, in {{ join ", " $reusedNames }}. `helm uninstall` keeps those Secrets and the databases' volumes, so this install reads the data the earlier one wrote.
+
+To start fresh instead, with new keys and empty databases, uninstall, then delete those Secrets and the databases' volumes together before you install again. Deleting only the Secrets locks OneUptime out of the data the volumes keep.
+
+  helm uninstall {{ $.Release.Name }} --namespace {{ $.Release.Namespace }}
+{{- range $namespace := $reusedNamespaces }}
+{{- $names := list }}
+{{- range $reusedSecrets }}{{- if eq .namespace $namespace }}{{- $names = append $names .name }}{{- end }}{{- end }}
+  kubectl delete secret --namespace {{ $namespace }} {{ join " " $names }}
+{{- end }}
+  kubectl get pvc --namespace {{ $.Release.Namespace }} -o name | grep -E '/data-{{ $.Release.Name }}-(postgresql|clickhouse-shard0|clickhouse-keeper|valkey|valkey-queue|vllm)-[0-9]+$' | xargs kubectl delete --namespace {{ $.Release.Namespace }}
+{{- if $.Values.postgresOperator.cnpg.enabled }}
+  kubectl delete cluster --namespace {{ $.Release.Namespace }} {{ $.Release.Name }}-postgresql-cnpg
+{{- end }}
+{{- if $.Values.clickhouseOperator.altinity.enabled }}
+  kubectl delete clickhouseinstallation --namespace {{ $.Release.Namespace }} {{ $.Release.Name }}-clickhouse-altinity
+  kubectl delete pvc --namespace {{ $.Release.Namespace }} -l clickhouse.altinity.com/chi={{ $.Release.Name }}-clickhouse-altinity
+{{- end }}
+{{- end }}
 {{- $legacyCacheKeys := list }}
 {{- if .Values.redis }}{{- $legacyCacheKeys = append $legacyCacheKeys "redis" }}{{- end }}
 {{- if .Values.externalRedis }}{{- $legacyCacheKeys = append $legacyCacheKeys "externalRedis" }}{{- end }}

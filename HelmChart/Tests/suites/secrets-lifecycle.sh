@@ -2,15 +2,16 @@
 #
 # Cluster-backed lifecycle tests for the chart's Secret handling.
 #
-# The helm-unittest suites (the `unit` suite) render without a cluster, which
-# means `lookup` always comes back empty and only the "regenerate" leg of
-# templates/secrets.yaml is ever exercised. The behaviour that file exists to
-# provide is the opposite one: an upgrade must NOT change a secret it already
-# generated. That needs a real API server, so it lives here.
+# The helm-unittest suites (the `unit` suite) render without a cluster: what
+# `lookup` reads there is what a test fakes (kubernetesProvider), or nothing.
+# The behaviour templates/secrets.yaml exists to provide is that a release
+# must NOT change a secret it already generated, on an upgrade or on an
+# install after `helm uninstall`. Whether a real API server and Helm's
+# adoption of the kept Secrets give that needs a cluster, so it lives here.
 #
 # Covered:
 #   1. helm upgrade preserves every chart-generated secret byte for byte
-#      (the `lookup` -> `index $existingSecretData` recovery path).
+#      (the `lookup` -> kept copy recovery path, templates/_secrets.tpl).
 #   2. Values that YAML would mangle survive the recovery path (the `| quote`s).
 #   3. With externalSecrets configured, the chart-managed Secret carries no copy
 #      of those keys, and pods read them from the user's own Secret instead.
@@ -21,6 +22,11 @@
 #      this chart rendered its credentials keeps the password its operator runs
 #      with, and is told what to do; a password set in values replaces it; a
 #      fresh install gets a random one of its own, kept on upgrade.
+#   7. helm uninstall keeps the Secrets, and installing again under the same
+#      name takes every key and password back from them, and says so; with
+#      the Secrets deleted, it makes new ones (#12852). That OneUptime then
+#      starts on its kept data is HelmChart/Tests/index.sh's to check: it runs
+#      the images.
 #
 # No container images are pulled: the release is installed without --wait and
 # without hooks, so only the manifests have to apply.
@@ -323,6 +329,68 @@ assert_present "the operator reads that Secret, by its config" \
     "name: '${OPERATOR_SECRET}'"
 helm upgrade "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" "${OPERATOR_ARGS[@]}" >/dev/null
 assert_eq "an upgrade keeps the fresh install's password" "$OPERATOR_0" "$(secret_value "$OPERATOR_SECRET" 'password')"
+
+echo
+echo "=== 8. installing again after helm uninstall keeps every key and password (#12852) ==="
+# helm uninstall keeps the chart's Secrets (helm.sh/resource-policy: keep), and
+# the databases' volumes with them. Installing again under the same name adopts
+# the kept Secrets and writes what the chart renders into them. An install used
+# to render new random values there: the kept PostgreSQL refused the new
+# password, and a new encryption key could not read what the old one wrote.
+GENERATED=(
+    "${CHART_SECRET}:oneuptime-secret"
+    "${CHART_SECRET}:encryption-secret"
+    "${CHART_SECRET}:register-probe-key"
+    "${CHART_SECRET}:probe-one"
+    "${CHART_SECRET}:global-runner-key"
+    "${RELEASE}-valkey:valkey-password"
+    "${RELEASE}-postgresql:postgres-password"
+    "${RELEASE}-clickhouse:admin-password"
+)
+# One "<secret>:<key> <value>" line for each key a stock install generates.
+generated_values() {
+    local entry
+    for entry in "${GENERATED[@]}"; do
+        printf '%s %s\n' "$entry" "$(secret_value "${entry%%:*}" "${entry#*:}")"
+    done
+}
+REUSED_NOTE="Reused the keys and database passwords kept from an earlier install of ${RELEASE}, in ${CHART_SECRET}, ${RELEASE}-valkey, ${RELEASE}-postgresql, ${RELEASE}-clickhouse."
+
+reset_release
+FIRST_OUTPUT=$(helm install "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" 2>&1)
+FIRST_VALUES=$(generated_values)
+for entry in "${GENERATED[@]}"; do
+    value=$(secret_value "${entry%%:*}" "${entry#*:}")
+    if [ ${#value} -eq 32 ]; then
+        pass "the first install generates ${entry} (32 chars)"
+    else
+        fail "the first install should generate ${entry} as a 32 char value, got ${#value} chars"
+    fi
+done
+assert_absent "the first install's notes reuse nothing" "$FIRST_OUTPUT" "Reused the keys"
+
+helm uninstall "$RELEASE" -n "$NAMESPACE" >/dev/null
+assert_eq "helm uninstall keeps the Secrets, with every value" "$FIRST_VALUES" "$(generated_values)"
+
+REINSTALL_OUTPUT=$(helm install "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" 2>&1)
+assert_eq "installing again under the same name keeps every key and password" "$FIRST_VALUES" "$(generated_values)"
+assert_present "its notes say which Secrets it reused" "$REINSTALL_OUTPUT" "$REUSED_NOTE"
+assert_present "and how to start fresh instead" "$REINSTALL_OUTPUT" \
+    "kubectl delete secret --namespace ${NAMESPACE} ${CHART_SECRET} ${RELEASE}-valkey ${RELEASE}-postgresql ${RELEASE}-clickhouse"
+assert_present "the Secrets are the new release's" "$(helm get manifest "$RELEASE" -n "$NAMESPACE")" "name: ${CHART_SECRET}"
+
+# Started fresh, as the notes say: the Secrets deleted after the uninstall, the
+# next install makes new values, and its notes say nothing of reusing.
+helm uninstall "$RELEASE" -n "$NAMESPACE" >/dev/null
+kubectl -n "$NAMESPACE" delete secret "$CHART_SECRET" "${RELEASE}-valkey" "${RELEASE}-postgresql" "${RELEASE}-clickhouse" >/dev/null
+FRESH_OUTPUT=$(helm install "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" 2>&1)
+FRESH_ENCRYPTION=$(secret_value "$CHART_SECRET" 'encryption-secret')
+if [ ${#FRESH_ENCRYPTION} -eq 32 ] && ! grep -qF -- "${CHART_SECRET}:encryption-secret ${FRESH_ENCRYPTION}" <<<"$FIRST_VALUES"; then
+    pass "with the Secrets deleted, installing again makes a new encryption key"
+else
+    fail "with the Secrets deleted, installing again should make a new 32 char encryption key"
+fi
+assert_absent "and its notes reuse nothing" "$FRESH_OUTPUT" "Reused the keys"
 
 reset_release
 

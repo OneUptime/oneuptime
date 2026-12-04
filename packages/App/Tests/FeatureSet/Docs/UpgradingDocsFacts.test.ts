@@ -517,13 +517,24 @@ describe("Upgrading from 12 → 13: the cache rename, held to the code", () => {
       "Set `valkey.legacyServiceAlias: false` to drop it once every workload has rolled.",
     );
 
+    /*
+     * templates/_secrets.tpl names <release>-redis's redis-password as where
+     * <release>-valkey's valkey-password is kept when it holds none, and
+     * reads it there; templates/secrets.yaml writes what that finds.
+     */
+    const generated: string = source(`${CHART}/templates/_secrets.tpl`);
+
+    expect(generated).toContain(
+      '{{- $entry := dict "key" "valkey-password" "fallback" (dict "secret" (printf "%s-redis" $release) "key" "redis-password") -}}',
+    );
+    expect(generated).toContain(
+      '{{- $data = index (((lookup "v1" "Secret" .Namespace $entry.fallback.secret).data) | default dict) $entry.fallback.key -}}',
+    );
+
     const secrets: string = source(`${CHART}/templates/secrets.yaml`);
 
     expect(secrets).toContain(
-      '(lookup "v1" "Secret" $.Release.Namespace (printf "%s-redis" $.Release.Name))',
-    );
-    expect(secrets).toContain(
-      'valkey-password: {{ index $existingRedisSecretData "redis-password" | b64dec | quote }}',
+      '{{ $entry.key }}: {{ include "oneuptime.generatedSecretValue" (dict "Entry" $entry "Kept" $kept "Secret" $secret.name "Namespace" $secret.namespace) }}',
     );
     expect(secrets).toContain('"helm.sh/resource-policy": "keep"');
 
