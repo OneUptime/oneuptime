@@ -61,6 +61,8 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "telemetry writes shed per minute, for the instance's health",
   "packages/Common/Server/Utils/SessionReplay/SessionReplayHealthCounters.ts":
     "session replay refusals per project and reason, for its health page",
+  "packages/Common/Server/Utils/Realtime/RealtimeConnectionErrors.ts":
+    "the live updates connections every App server refused, per five-minute window and why, for the doctor (#12776): what was refused, never who connected",
   "packages/App/FeatureSet/Telemetry/Utils/SessionReplayRateLimiter.ts":
     "session replay chunks and bytes per project and application",
   "packages/App/FeatureSet/Telemetry/Utils/IncomingRequestPendingStore.ts":
