@@ -207,7 +207,9 @@ const ENTERPRISE_ROUTES: Array<string> = [
  * the API reference does not list it (VisitorAddressesRoute.test.ts).
  * /doctor (what is wrong with the installation, #6826) answers a POST too,
  * which takes the cluster key instead, for `npm run doctor` and diagnose.sh
- * (InstallationHealthRoute.test.ts).
+ * (InstallationHealthRoute.test.ts). /network (what the last Network check
+ * found, #12778) takes a master admin's session only too, and answers a
+ * POST that runs one (AdminHealthNetwork.test.ts).
  */
 const COMMUNITY_ROUTES: Array<string> = [
   "/capacity",
@@ -215,6 +217,7 @@ const COMMUNITY_ROUTES: Array<string> = [
   "/doctor",
   "/instance-health-logs",
   "/migrations",
+  "/network",
   "/support-bundle",
   "/visitor-addresses",
 ];
@@ -955,6 +958,7 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "instance",
           "logs",
           "migrations",
+          "network",
           "postgres",
           "postgresClusterHealth",
           "postgresDiagnostics",

@@ -49,6 +49,7 @@ import SelfHeartbeatHealthUtil, {
   SelfHeartbeatAttempt,
 } from "./SelfHeartbeatHealth";
 import ServerSetupChecklistUtil, {
+  ServerInstallKind,
   ServerSetupCheckDefinition,
   ServerSetupCheckResult,
   ServerSetupCheckTier,
@@ -56,6 +57,7 @@ import ServerSetupChecklistUtil, {
   ServerSetupStatus,
   SERVER_SETUP_ADMIN_PATHS,
   ServerInstallKind,
+  SERVER_SETUP_GUIDES,
 } from "../ServerSetup/ServerSetupChecklist";
 import {
   InstallKindWords,
@@ -83,6 +85,18 @@ import {
   getQueuesWaitRead,
 } from "./QueueBacklog";
 import { QueueJobsRunBy } from "../InstanceCapacity/QueueWait";
+import { InstallationHealthAddressMismatch } from "./OpenedAddress";
+import RealtimeConnectionErrorsUtil, {
+  REALTIME_PATH,
+  RealtimeConnectionErrorCounts,
+  RealtimeConnectionErrorKind,
+} from "../Realtime/RealtimeConnectionErrors";
+import NetworkCheckUtil, {
+  NetworkCheckHostResult,
+  NetworkCheckOutcome,
+  NetworkCheckResult,
+  NetworkCheckService,
+} from "./NetworkCheck";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -200,6 +214,34 @@ export enum InstallationHealthFindingId {
   ProbePlaywrightUnavailable = "probe-playwright-unavailable",
   ProbeReplicaDegraded = "probe-replica-degraded",
   SharedVisitorAddresses = "shared-visitor-addresses",
+  /*
+   * The Admin Dashboard opened at another address than HTTP_PROTOCOL://HOST
+   * (#12777, OpenedAddress): only in the answer to the Admin Dashboard's
+   * GET, which says where it was opened, and in the card itself.
+   */
+  AddressMismatch = "address-mismatch",
+  /*
+   * Live updates, tested from the admin's browser (#12776,
+   * LiveUpdatesCheck): made by the Admin Dashboard only, never the server.
+   */
+  LiveUpdatesWebSocketBlocked = "live-updates-websocket-blocked",
+  LiveUpdatesCutOff = "live-updates-cut-off",
+  LiveUpdatesUnreachable = "live-updates-unreachable",
+  /*
+   * Live updates connections the App servers refused in the last hour
+   * (#12776, Types/Realtime/RealtimeConnectionErrors).
+   */
+  RealtimeConnectionErrors = "realtime-connection-errors",
+  /*
+   * What the last Network check found (#12778, NetworkCheck): names that do
+   * not resolve, a host that cannot be connected to, a certificate that is
+   * not trusted, a proxy that does not open the way. A host's own carries
+   * `-<service>-<host>-<port>`.
+   */
+  NetworkDnsFailed = "network-dns-failed",
+  NetworkUnreachable = "network-unreachable",
+  NetworkTlsFailed = "network-tls-failed",
+  NetworkProxyFailed = "network-proxy-failed",
   InsecureTlsBypass = "insecure-tls-bypass",
   ShippedEncryptionSecret = "shipped-encryption-secret",
   /*
@@ -242,6 +284,8 @@ export enum InstallationHealthCheck {
   QueueWorkers = "queue-workers",
   // Whether OneUptime's own checks ran lately (#12927): listed only when read.
   OwnChecks = "own-checks",
+  // Live updates connections the App servers refused (#12776).
+  RealtimeConnections = "realtime-connections",
   GlobalProbes = "global-probes",
   ProbeFleet = "probe-fleet",
   RuntimeConfig = "runtime-config",
@@ -288,6 +332,9 @@ export const INSTALLATION_HEALTH_GUIDES: {
   selfHeartbeatOnKubernetes: string;
   encryptionSecretMismatch: string;
   runMigrationsAgain: string;
+  address: string;
+  proxy: string;
+  network: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   upgrading: "/docs/installation/upgrading",
@@ -305,6 +352,13 @@ export const INSTALLATION_HEALTH_GUIDES: {
     "/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
   // A failed or unfinished migration, on each install (#12889).
   runMigrationsAgain: "/docs/installation/upgrading#run-the-migrations-again",
+  // HOST and HTTP_PROTOCOL, on Docker Compose and in the Helm values, side by side.
+  address: SERVER_SETUP_GUIDES.https,
+  // What a proxy in front of OneUptime passes on, live updates' included.
+  proxy: "/docs/installation/docker-compose#configure-the-proxy",
+  // What OneUptime's server connects to, and through which proxy (#12778).
+  network:
+    "/docs/self-hosted/private-network-access#other-outbound-connections",
 };
 
 /*
@@ -721,6 +775,100 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
     },
   },
+  /*
+   * The fix while the server cannot tell how it was installed: both. One
+   * that can says its own (INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX).
+   */
+  [InstallationHealthFindingId.AddressMismatch]: {
+    title: translationKey("Address"),
+    words: translationKey(
+      "You opened OneUptime at {{openedAt}} (HOST {{openedHost}}, HTTP_PROTOCOL {{openedProtocol}}), but HOST is {{host}} and HTTP_PROTOCOL is {{httpProtocol}}, so links in emails and SMS point to {{linksAt}}.",
+    ),
+    fix: translationKey(
+      "If people open OneUptime at {{openedAt}}, set HOST to {{openedHost}} and HTTP_PROTOCOL to {{openedProtocol}}: in config.env, then run npm start, on Docker Compose; as host and httpProtocol in the Helm values, then run helm upgrade, on Kubernetes. Otherwise, open OneUptime at {{linksAt}}.",
+    ),
+  },
+  [InstallationHealthFindingId.LiveUpdatesWebSocketBlocked]: {
+    title: translationKey("Live updates"),
+    words: translationKey(
+      "Live updates cannot use WebSocket from this browser: a proxy in front of OneUptime does not forward the Upgrade header for {{path}}. Pages use long-polling meanwhile, which is slower and needs each page's requests to reach the same App server.",
+    ),
+    fix: translationKey(
+      "Have the proxy forward the Upgrade and Connection headers for {{path}}, as the proxy guide shows.",
+    ),
+  },
+  [InstallationHealthFindingId.LiveUpdatesCutOff]: {
+    title: translationKey("Live updates"),
+    words: translationKey(
+      "A live updates connection from this browser to {{path}} was closed after {{duration}}: something between this browser and OneUptime, such as a proxy, closes connections that stay open, so pages stop updating until they reconnect.",
+    ),
+    fix: translationKey(
+      "Have the proxy keep WebSocket connections to {{path}} open for longer than a minute, as the proxy guide shows.",
+    ),
+  },
+  [InstallationHealthFindingId.LiveUpdatesUnreachable]: {
+    title: translationKey("Live updates"),
+    words: translationKey(
+      "This browser could not open a live updates connection to {{address}}, over WebSocket or long-polling, so pages do not update on their own.",
+    ),
+    fix: translationKey(
+      "Check that the proxy in front of OneUptime passes requests for {{address}} on to OneUptime, as the proxy guide shows.",
+    ),
+  },
+  /*
+   * While no one reason is behind most of them. One that is says its own
+   * (INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS).
+   */
+  [InstallationHealthFindingId.RealtimeConnectionErrors]: {
+    title: translationKey("Live updates"),
+    words: translationKey(
+      "{{connections}} to {{path}} failed in the last hour, so some pages do not update on their own.",
+    ),
+    fix: translationKey(
+      "Check the proxy in front of OneUptime against the proxy guide: it forwards the Upgrade and Connection headers for {{path}}, and keeps each page's long-polling requests on one App server.",
+    ),
+  },
+  /*
+   * The Network check's findings (#12778). A host's title is the feature
+   * it is for (INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES), and its words
+   * say why, by what happened (INSTALLATION_HEALTH_NETWORK_WORDS).
+   */
+  [InstallationHealthFindingId.NetworkDnsFailed]: {
+    title: translationKey("DNS"),
+    words: translationKey(
+      "The DNS servers this server uses ({{resolvers}}) gave no address for {{hosts}}, so OneUptime cannot connect there.",
+    ),
+    fix: translationKey(
+      "Check that the DNS servers OneUptime's containers ask ({{resolvers}}, from /etc/resolv.conf) can resolve {{hosts}}.",
+    ),
+  },
+  [InstallationHealthFindingId.NetworkUnreachable]: {
+    title: translationKey("Network"),
+    words: translationKey(
+      "OneUptime could not connect to {{host}} on port {{port}} ({{error}}).",
+    ),
+    fix: translationKey(
+      "Allow OneUptime's server to connect to {{host}} on port {{port}} in the firewall, the security group or the Kubernetes NetworkPolicy, or set HTTPS_PROXY to the outbound proxy this network requires.",
+    ),
+  },
+  [InstallationHealthFindingId.NetworkTlsFailed]: {
+    title: translationKey("Network"),
+    words: translationKey(
+      "OneUptime reached {{host}}, but does not trust the certificate it was shown, issued by {{issuer}}: something on this network, such as a proxy, may be intercepting TLS.",
+    ),
+    fix: translationKey(
+      "If this network inspects TLS, have OneUptime trust its certificate authority with NODE_EXTRA_CA_CERTS; otherwise check that {{host}} is the right address.",
+    ),
+  },
+  [InstallationHealthFindingId.NetworkProxyFailed]: {
+    title: translationKey("Network"),
+    words: translationKey(
+      "The outbound proxy did not connect OneUptime to {{host}} on port {{port}} ({{error}}).",
+    ),
+    fix: translationKey(
+      "Check that the outbound proxy set in HTTPS_PROXY lets OneUptime's server reach {{host}} on port {{port}}.",
+    ),
+  },
   [InstallationHealthFindingId.InsecureTlsBypass]: {
     title: translationKey("TLS certificate verification"),
     words: translationKey(
@@ -881,6 +1029,19 @@ export const INSTALLATION_HEALTH_PROBES: InstallationHealthPluralWords = {
   other: translationKey("{{count}} probes"),
 };
 
+// How long a live updates connection stayed open (#12776).
+export const INSTALLATION_HEALTH_SECONDS: InstallationHealthPluralWords = {
+  one: translationKey("{{count}} second"),
+  other: translationKey("{{count}} seconds"),
+};
+
+// How many live updates connections the App servers refused (#12776).
+export const INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} live updates connection"),
+    other: translationKey("{{count}} live updates connections"),
+  };
+
 /*
  * A behind global probe's fix while App replicas refuse the probes their
  * work: nothing on the probe would help (#11322).
@@ -994,6 +1155,114 @@ export const INSTALLATION_HEALTH_LICENSE_GRACE_WORDS: string = translationKey(
 // Variant wording for an Enterprise license expiring within the warning window.
 export const INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS: string =
   translationKey("The OneUptime Enterprise license expires in {{expiresIn}}.");
+
+/*
+ * The fix of an address mismatch (#12777) on a server that can tell how it
+ * was installed (ServerInstallKind): its own settings, and how to apply them.
+ */
+export const INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX: Readonly<{
+  dockerCompose: string;
+  kubernetes: string;
+}> = {
+  dockerCompose: translationKey(
+    "If people open OneUptime at {{openedAt}}, set HOST={{openedHost}} and HTTP_PROTOCOL={{openedProtocol}} in config.env, then run npm start. Otherwise, open OneUptime at {{linksAt}}.",
+  ),
+  kubernetes: translationKey(
+    "If people open OneUptime at {{openedAt}}, set host to {{openedHost}} and httpProtocol to {{openedProtocol}} in your Helm values, then run helm upgrade. Otherwise, open OneUptime at {{linksAt}}.",
+  ),
+};
+
+/*
+ * The live updates connections the App servers refused (#12776), when one
+ * reason is behind most of them: a proxy that drops WebSockets' Upgrade
+ * header, or a load balancer that sends long-polling requests to any App
+ * server.
+ */
+export const INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS: Readonly<{
+  upgradeNotForwarded: { words: string; fix: string };
+  unknownSession: { words: string; fix: string };
+}> = {
+  upgradeNotForwarded: {
+    words: translationKey(
+      "{{connections}} to {{path}} failed in the last hour, most of them WebSocket requests that reached OneUptime without their Upgrade header: a proxy in front of OneUptime does not forward WebSocket connections, so browsers fall back to long-polling.",
+    ),
+    fix: translationKey(
+      "Have the proxy forward the Upgrade and Connection headers for {{path}}, as the proxy guide shows.",
+    ),
+  },
+  unknownSession: {
+    words: translationKey(
+      "{{connections}} to {{path}} failed in the last hour, most of them long-polling requests that reached an App server other than the one that opened them: a load balancer in front of OneUptime does not keep each page on one App server.",
+    ),
+    fix: translationKey(
+      "Turn on sticky sessions for {{path}} on the load balancer, or let WebSocket connections through it, so pages do not need long-polling.",
+    ),
+  },
+};
+
+/*
+ * A host the Network check found something wrong with (#12778), titled by
+ * the feature it is for.
+ */
+export const INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES: Readonly<
+  Record<NetworkCheckService, string>
+> = {
+  [NetworkCheckService.Email]: translationKey("Email"),
+  [NetworkCheckService.SmsAndCalls]: translationKey("SMS and calls"),
+  [NetworkCheckService.WhatsApp]: translationKey("WhatsApp"),
+  [NetworkCheckService.Telegram]: translationKey("Telegram"),
+  [NetworkCheckService.Slack]: translationKey("Slack"),
+  [NetworkCheckService.MicrosoftTeams]: translationKey("Microsoft Teams"),
+  [NetworkCheckService.Certificates]: translationKey("Let's Encrypt"),
+  [NetworkCheckService.Updates]: translationKey("Update check"),
+  [NetworkCheckService.Ai]: translationKey("AI provider"),
+  [NetworkCheckService.License]: translationKey("License server"),
+};
+
+/*
+ * What the Network check found, by what happened (#12778): the words of a
+ * connection refused, dropped, with no route or failed otherwise, of a
+ * TLS handshake that failed with no certificate to show, and of names
+ * that do not resolve when no resolver could be read; the fix of SMTP,
+ * which never goes through an outbound proxy.
+ */
+export const INSTALLATION_HEALTH_NETWORK_WORDS: Readonly<{
+  refused: string;
+  timedOut: string;
+  noRoute: string;
+  directFix: string;
+  tlsHandshake: { words: string; fix: string };
+  dnsWithoutResolvers: { words: string; fix: string };
+}> = {
+  refused: translationKey(
+    "OneUptime could not connect to {{host}} on port {{port}}: the connection was refused.",
+  ),
+  timedOut: translationKey(
+    "OneUptime could not connect to {{host}} on port {{port}}: nothing answered in time, as when a firewall drops the connection.",
+  ),
+  noRoute: translationKey(
+    "OneUptime could not connect to {{host}} on port {{port}}: this server has no network route to it.",
+  ),
+  directFix: translationKey(
+    "Allow OneUptime's server to connect to {{host}} on port {{port}} in the firewall, the security group or the Kubernetes NetworkPolicy: email over SMTP never goes through an outbound proxy.",
+  ),
+  tlsHandshake: {
+    words: translationKey(
+      "OneUptime reached {{host}} on port {{port}}, but the TLS handshake failed ({{error}}).",
+    ),
+    fix: translationKey(
+      "Check that {{host}} speaks TLS on port {{port}}, and that nothing on this network interrupts the connection.",
+    ),
+  },
+  dnsWithoutResolvers: {
+    words: translationKey(
+      "The DNS servers this server uses gave no address for {{hosts}}, so OneUptime cannot connect there.",
+    ),
+    fix: translationKey(
+      "Check that the DNS servers OneUptime's containers ask, in /etc/resolv.conf, can resolve {{hosts}}.",
+    ),
+  },
+};
 
 /*
  * A count's two English sentences, as a PluralTemplate holds them: `other`
@@ -1270,6 +1539,24 @@ export interface InstallationHealthFacts {
     | Array<InstallationHealthSharedVisitorAddress>
     | null
     | undefined;
+  /*
+   * Where the Admin Dashboard that asks was opened, when HOST and
+   * HTTP_PROTOCOL make OneUptime's links point elsewhere (#12777,
+   * OpenedAddress). Read for its GET only: left out for every other reader.
+   */
+  addressMismatch?: InstallationHealthAddressMismatch | null | undefined;
+  /*
+   * The live updates connections every App server refused in the last hour,
+   * by why (#12776, RealtimeConnectionErrors). Null when Valkey could not
+   * be read; left out by a reader that does not ask.
+   */
+  realtimeConnectionErrors?: RealtimeConnectionErrorCounts | null | undefined;
+  /*
+   * What the last Network check found, while it is fresh (#12778,
+   * NetworkCheck): an admin runs it, the doctor only reads it. Null when
+   * none ran in the last day; left out by a reader that does not ask.
+   */
+  networkCheck?: NetworkCheckResult | null | undefined;
   runtimeConfig?: InstallationHealthRuntimeConfig | null | undefined;
   tlsCertificateIssues?:
     | Array<InstallationHealthTlsCertificateIssue>
@@ -2288,6 +2575,226 @@ export default class InstallationHealthUtil {
           );
         }
       }
+    }
+
+    return findings;
+  }
+
+  // The Admin Dashboard opened at another address than its links (#12777).
+  public static addressFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    return facts.addressMismatch
+      ? [InstallationHealthUtil.addressMismatchFinding(facts.addressMismatch)]
+      : [];
+  }
+
+  /*
+   * An address mismatch's finding: the server's, with the fix for how it was
+   * installed, and the Admin Dashboard's own, made in the browser, with both.
+   */
+  public static addressMismatchFinding(
+    mismatch: InstallationHealthAddressMismatch,
+  ): InstallationHealthFinding {
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.AddressMismatch];
+
+    let fix: string = words.fix;
+
+    if (mismatch.installKind === ServerInstallKind.DockerCompose) {
+      fix = INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.dockerCompose;
+    } else if (mismatch.installKind === ServerInstallKind.Kubernetes) {
+      fix = INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.kubernetes;
+    }
+
+    return InstallationHealthUtil.finding({
+      id: InstallationHealthFindingId.AddressMismatch,
+      level: InstallationHealthLevel.Warn,
+      title: words.title,
+      words: words.words,
+      fix: fix,
+      values: {
+        openedAt: mismatch.openedAt,
+        host: mismatch.host,
+        httpProtocol: mismatch.httpProtocol,
+        linksAt: mismatch.linksAt,
+        openedHost: mismatch.openedHost,
+        openedProtocol: mismatch.openedProtocol,
+      },
+      guidePath: INSTALLATION_HEALTH_GUIDES.address,
+    });
+  }
+
+  /*
+   * Live updates connections the App servers refused, past
+   * REALTIME_CONNECTION_ERRORS_WARN_COUNT in the last hour (#12776): with
+   * the reason behind most of them, when one is.
+   */
+  public static realtimeConnectionFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const counts: RealtimeConnectionErrorCounts | null | undefined =
+      facts.realtimeConnectionErrors;
+
+    if (!counts || !RealtimeConnectionErrorsUtil.isTooMany(counts)) {
+      return [];
+    }
+
+    const kind: RealtimeConnectionErrorKind | null =
+      RealtimeConnectionErrorsUtil.getMostCommonKind(counts);
+    const isMost: boolean =
+      kind !== null && (counts.byKind[kind] || 0) * 2 > counts.total;
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.RealtimeConnectionErrors
+      ];
+
+    let words: { words: string; fix: string } = catalogue;
+
+    if (isMost && kind === RealtimeConnectionErrorKind.UpgradeNotForwarded) {
+      words =
+        INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.upgradeNotForwarded;
+    } else if (isMost && kind === RealtimeConnectionErrorKind.UnknownSession) {
+      words =
+        INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession;
+    }
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.RealtimeConnectionErrors,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: words.words,
+        fix: words.fix,
+        values: { path: REALTIME_PATH },
+        plurals: {
+          connections: {
+            count: counts.total,
+            ...INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
+          },
+        },
+        guidePath: INSTALLATION_HEALTH_GUIDES.proxy,
+      }),
+    ];
+  }
+
+  /*
+   * What the last Network check found (#12778): the names that do not
+   * resolve, in one finding with the resolvers asked, then each host that
+   * could not be connected to, whose certificate is not trusted, or that
+   * the proxy did not open the way to - titled by the feature it is for.
+   * The check asks only about features that are set up (NetworkCheckTargets).
+   */
+  public static networkFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const result: NetworkCheckResult | null | undefined = facts.networkCheck;
+
+    if (!result) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const unresolved: Array<string> = Array.from(
+      new Set(
+        result.hosts
+          .filter((host: NetworkCheckHostResult): boolean => {
+            return host.outcome === NetworkCheckOutcome.DnsFailed;
+          })
+          .map((host: NetworkCheckHostResult): string => {
+            return host.host;
+          }),
+      ),
+    );
+
+    if (unresolved.length > 0) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.NetworkDnsFailed];
+      const words: { words: string; fix: string } =
+        result.resolvers.length > 0
+          ? catalogue
+          : INSTALLATION_HEALTH_NETWORK_WORDS.dnsWithoutResolvers;
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.NetworkDnsFailed,
+          level: InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: words.words,
+          fix: words.fix,
+          values: {
+            hosts: unresolved.join(", "),
+            resolvers: result.resolvers.join(", "),
+          },
+          guidePath: INSTALLATION_HEALTH_GUIDES.network,
+        }),
+      );
+    }
+
+    for (const host of result.hosts) {
+      const id: InstallationHealthFindingId | null =
+        NetworkCheckUtil.isFailure(host.outcome) &&
+        host.outcome !== NetworkCheckOutcome.DnsFailed
+          ? host.outcome === NetworkCheckOutcome.TlsFailed
+            ? InstallationHealthFindingId.NetworkTlsFailed
+            : host.outcome === NetworkCheckOutcome.ProxyFailed
+              ? InstallationHealthFindingId.NetworkProxyFailed
+              : InstallationHealthFindingId.NetworkUnreachable
+          : null;
+
+      if (!id) {
+        continue;
+      }
+
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[id];
+      let words: string = catalogue.words;
+      let fix: string = catalogue.fix;
+
+      if (id === InstallationHealthFindingId.NetworkUnreachable) {
+        words =
+          host.outcome === NetworkCheckOutcome.Refused
+            ? INSTALLATION_HEALTH_NETWORK_WORDS.refused
+            : host.outcome === NetworkCheckOutcome.TimedOut
+              ? INSTALLATION_HEALTH_NETWORK_WORDS.timedOut
+              : host.outcome === NetworkCheckOutcome.NoRoute
+                ? INSTALLATION_HEALTH_NETWORK_WORDS.noRoute
+                : catalogue.words;
+        fix = host.usesProxy
+          ? catalogue.fix
+          : INSTALLATION_HEALTH_NETWORK_WORDS.directFix;
+      } else if (
+        id === InstallationHealthFindingId.NetworkTlsFailed &&
+        !host.issuer
+      ) {
+        words = INSTALLATION_HEALTH_NETWORK_WORDS.tlsHandshake.words;
+        fix = INSTALLATION_HEALTH_NETWORK_WORDS.tlsHandshake.fix;
+      }
+
+      const values: Record<string, string> = {
+        host: host.host,
+        port: String(host.port),
+      };
+
+      if (words.includes("{{error}}")) {
+        values["error"] = host.error || "-";
+      }
+
+      if (words.includes("{{issuer}}")) {
+        values["issuer"] = host.issuer || "-";
+      }
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${id}-${host.service}-${host.host}-${host.port}`,
+          level: InstallationHealthLevel.Warn,
+          title: INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES[host.service],
+          words: words,
+          fix: fix,
+          values: values,
+          guidePath: INSTALLATION_HEALTH_GUIDES.network,
+        }),
+      );
     }
 
     return findings;
@@ -3341,6 +3848,9 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.tlsCertificateFindings(facts),
       ...InstallationHealthUtil.enterpriseLicenseFindings(facts),
       ...InstallationHealthUtil.runtimeConfigFindings(facts),
+      ...InstallationHealthUtil.addressFindings(facts),
+      ...InstallationHealthUtil.realtimeConnectionFindings(facts),
+      ...InstallationHealthUtil.networkFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),

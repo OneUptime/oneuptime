@@ -16,6 +16,7 @@ import {
   getEnvironmentConfigWarnings,
   GitSha,
   Host,
+  HttpProtocol,
   IsBillingEnabled,
   IsDevelopment,
   IsEncryptionSecretInsecure,
@@ -89,6 +90,10 @@ import { getMigrateJob } from "Common/Server/Utils/ServerSetup/MigrateJob";
 import { readQueueWaits } from "Common/Server/Utils/InstanceHealth/InstanceCapacity";
 import { readQueueJobsRunBy } from "Common/Types/InstanceCapacity/QueueWait";
 import { QueueWaitReading } from "Common/Types/InstallationHealth/QueueBacklog";
+import OpenedAddressUtil, {
+  InstallationHealthAddressMismatch,
+} from "Common/Types/InstallationHealth/OpenedAddress";
+import Protocol from "Common/Types/API/Protocol";
 import BackupScriptRuns from "Common/Server/Utils/ServerSetup/BackupScriptRuns";
 import EnterpriseBackupSchedule from "Common/Server/Utils/Backup/EnterpriseBackupSchedule";
 import ServerProducts from "Common/Server/Utils/ServerProducts/ServerProducts";
@@ -119,6 +124,11 @@ import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
 import { ProbeFleetDiagnosticsSummary } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
+import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConnectionErrors";
+import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
+import NetworkCheckStore from "Common/Server/Utils/Network/NetworkCheckStore";
+import { NetworkCheckResult } from "Common/Types/InstallationHealth/NetworkCheck";
+import { answerNetworkCheck } from "./AdminHealthNetwork";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
   ClickhouseDoctorHealthSnapshot,
@@ -1173,6 +1183,17 @@ export interface InstallationHealthReaders {
    * could not be read.
    */
   probeWorkRefusals: () => Promise<ProbeWorkRefusals | null>;
+  /*
+   * The live updates connections every App server refused in the last hour
+   * (#12776), from the counts each writes to Valkey; null when they could
+   * not be read.
+   */
+  realtimeConnectionErrors?: () => Promise<RealtimeConnectionErrorCounts | null>;
+  /*
+   * What the last Network check found, while it is fresh (#12778): never a
+   * new check. Null when none ran in the last day.
+   */
+  networkCheck?: () => Promise<NetworkCheckResult | null>;
   probeFleetDiagnostics?: () => Promise<ProbeFleetDiagnosticsSummary | null>;
   sharedVisitorAddresses?: () => Promise<Array<InstallationHealthSharedVisitorAddress> | null>;
   runtimeConfig?: () => Promise<InstallationHealthRuntimeConfig | null>;
@@ -1581,6 +1602,13 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   probeWorkRefusals: (): Promise<ProbeWorkRefusals | null> => {
     return ProbeSchedulingFleetMetrics.readWorkRefusals();
   },
+  realtimeConnectionErrors:
+    (): Promise<RealtimeConnectionErrorCounts | null> => {
+      return RealtimeConnectionErrors.read();
+    },
+  networkCheck: (): Promise<NetworkCheckResult | null> => {
+    return NetworkCheckStore.read();
+  },
   probeFleetDiagnostics:
     async (): Promise<ProbeFleetDiagnosticsSummary | null> => {
       return await readProbeFleetDiagnostics();
@@ -1808,6 +1836,26 @@ export async function getInstallationHealthFacts(
   const canReadQueues: boolean = isQueueValkeySeparate
     ? isQueueValkeyConnected === true
     : isValkeyConnected;
+
+  // Every App server counts them in Valkey (#12776); read beside the rest.
+  const realtimeConnectionErrorsRead: Promise<RealtimeConnectionErrorCounts | null> =
+    isValkeyConnected && readers.realtimeConnectionErrors
+      ? readOr<RealtimeConnectionErrorCounts | null>(
+          readers.realtimeConnectionErrors,
+          null,
+          "the live updates connections refused",
+        )
+      : Promise.resolve(null);
+
+  // What the last Network check found (#12778), kept in Valkey or this process.
+  const networkCheckRead: Promise<NetworkCheckResult | null> =
+    readers.networkCheck
+      ? readOr<NetworkCheckResult | null>(
+          readers.networkCheck,
+          null,
+          "the last Network check",
+        )
+      : Promise.resolve(null);
 
   const [
     migrations,
@@ -2055,6 +2103,8 @@ export async function getInstallationHealthFacts(
     queueWaits: queueWaits,
     globalProbesBehind: globalProbesBehind,
     probeWorkRefusals: probeWorkRefusals,
+    realtimeConnectionErrors: await realtimeConnectionErrorsRead,
+    networkCheck: await networkCheckRead,
     probeFleetDiagnostics: probeFleetDiagnostics,
     sharedVisitorAddresses: sharedVisitorAddresses,
     runtimeConfig: runtimeConfig,
@@ -2089,14 +2139,38 @@ type InstallationHealthHandler = (
 ) => Promise<void>;
 
 /*
+ * Where the Admin Dashboard that asks was opened (its `openedAt`, the
+ * browser's window.location.origin), when HOST and HTTP_PROTOCOL make the
+ * links OneUptime builds point elsewhere (#12777, OpenedAddress), with the
+ * fix for how this server was installed. Null when they agree, and when no
+ * address, or no address that reads as one, was sent.
+ */
+export const getOpenedAddressMismatch: (
+  openedAt: unknown,
+) => InstallationHealthAddressMismatch | null = (
+  openedAt: unknown,
+): InstallationHealthAddressMismatch | null => {
+  return OpenedAddressUtil.getMismatch({
+    openedAt: openedAt,
+    host: Host,
+    httpProtocol: HttpProtocol === Protocol.HTTPS ? "https" : "http",
+    installKind: getServerInstallKind(process.env),
+  });
+};
+
+/*
  * Both routes answer the same findings. Only the doctor's answer carries the
  * address proof: the doctor asks HOST for it from outside the containers, to
- * tell this OneUptime from another server at that address.
+ * tell this OneUptime from another server at that address. Only the Admin
+ * Dashboard's GET says where it was opened: the doctor's POST, made from
+ * the server, never compares an address.
  */
 const answerInstallationHealth: (options: {
   withAddressProof: boolean;
+  withOpenedAddress: boolean;
 }) => InstallationHealthHandler = (options: {
   withAddressProof: boolean;
+  withOpenedAddress: boolean;
 }): InstallationHealthHandler => {
   return async (
     req: ExpressRequest,
@@ -2104,9 +2178,15 @@ const answerInstallationHealth: (options: {
     next: NextFunction,
   ): Promise<void> => {
     try {
+      const facts: InstallationHealthFacts = await getInstallationHealthFacts();
+
+      if (options.withOpenedAddress) {
+        facts.addressMismatch = getOpenedAddressMismatch(req.query["openedAt"]);
+      }
+
       const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
         {
-          facts: await getInstallationHealthFacts(),
+          facts: facts,
           addressProof: options.withAddressProof
             ? CustomDomainServerReadiness.createProof()
             : null,
@@ -2129,14 +2209,38 @@ const answerInstallationHealth: (options: {
 router.get(
   "/doctor",
   MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
-  answerInstallationHealth({ withAddressProof: false }),
+  answerInstallationHealth({
+    withAddressProof: false,
+    withOpenedAddress: true,
+  }),
 );
 
 // `npm run doctor` and HelmChart/Public/diagnose.sh, with the cluster key.
 router.post(
   "/doctor",
   ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
-  answerInstallationHealth({ withAddressProof: true }),
+  answerInstallationHealth({
+    withAddressProof: true,
+    withOpenedAddress: false,
+  }),
+);
+
+/*
+ * The Health page's Network check (#12778, AdminHealthNetwork): what the
+ * last one found, kept for a day, and a new one when the admin asks for
+ * it - only the POST runs one, never loading the page. A master admin's
+ * session only.
+ */
+router.get(
+  "/network",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  answerNetworkCheck({ runsCheck: false }),
+);
+
+router.post(
+  "/network",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  answerNetworkCheck({ runsCheck: true }),
 );
 
 /*
@@ -2220,6 +2324,15 @@ router.get(
   ): Promise<void> => {
     try {
       const generatedAt: string = OneUptimeDate.getCurrentDate().toISOString();
+      // What the last Network check found (#12778): the bundle runs none.
+      const networkCheckRead: Promise<NetworkCheckResult | null> =
+        readOr<NetworkCheckResult | null>(
+          (): Promise<NetworkCheckResult | null> => {
+            return NetworkCheckStore.read();
+          },
+          null,
+          "the last Network check for support bundle",
+        );
       const [
         migrations,
         postgresSchema,
@@ -2349,6 +2462,9 @@ router.get(
         doctor: doctorAnswer
           ? (JSON.parse(JSON.stringify(doctorAnswer)) as JSONObject)
           : null,
+        network: JSON.parse(
+          JSON.stringify(await networkCheckRead),
+        ) as JSONObject | null,
         visitorAddresses,
         globalProbesBehind: JSON.parse(
           JSON.stringify(globalProbesBehind),
