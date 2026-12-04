@@ -30,6 +30,7 @@ const {
   refusalLines,
 } = require("./RollbackCheck");
 const { readLedgerAt, reviewBreakingChanges } = require("./BreakingChanges");
+const { postgresGoingBackRefusal } = require("./PostgresDataVersion");
 
 /*
  * WHY
@@ -1098,6 +1099,36 @@ const goingBack = (options) => {
   const from = options.from;
   const target = options.target;
   const plan = options.plan;
+
+  // #12893: a release from before POSTGRES_VERSION runs PostgreSQL 15 on the postgres volume.
+  let settings = new Map();
+
+  try {
+    settings = readSettings(
+      (options.fileSystem || fs).readFileSync(
+        `${options.cwd}/config.env`,
+        "utf8",
+      ),
+    );
+  } catch (_error) {
+    settings = new Map();
+  }
+
+  const postgres = postgresGoingBackRefusal({
+    runGit: options.runGit,
+    cwd: options.cwd,
+    ref: plan.kind !== "not-a-checkout" ? plan.move || "HEAD" : null,
+    settings: settings,
+    target: target,
+  });
+
+  if (postgres) {
+    log(stop(postgres));
+    log(
+      `    Stay on ${from}, or go back to a release from after POSTGRES_VERSION came. How to roll back: ${ROLLING_BACK_URL}`,
+    );
+    return false;
+  }
 
   if (options.restoring) {
     log(

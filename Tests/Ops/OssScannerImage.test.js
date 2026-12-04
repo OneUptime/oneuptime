@@ -596,9 +596,11 @@ describe("the image is built on the versions the repository runs", () => {
   });
 
   test("Postgres is the major docker-compose.base.yml runs, everywhere the image names it", () => {
-    const composeMajor = /^postgres:(?<major>\d+)/.exec(
-      composeServices("docker-compose.base.yml").postgres.image,
-    ).groups.major;
+    // postgres:${POSTGRES_VERSION:-15}: the default, which an install made before POSTGRES_VERSION runs (#12893).
+    const composeMajor =
+      /^postgres:(?:\$\{POSTGRES_VERSION:-)?(?<major>\d+)/.exec(
+        composeServices("docker-compose.base.yml").postgres.image,
+      ).groups.major;
     const majors = [
       ...DOCKERFILE_TEXT.matchAll(/postgresql-(\d+)|pg_\w+ (\d+) main/g),
       ...read(START_SERVICES).matchAll(/pg_\w+ (\d+) main/g),

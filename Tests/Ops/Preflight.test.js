@@ -2662,6 +2662,10 @@ describe("run as a script", () => {
       "StartOutput.js",
       "MemoryBudget.js",
       "ScaleTiers.js",
+      // #12893: the major version of PostgreSQL's data.
+      "PostgresDataVersion.js",
+      "UpgradePostgres.js",
+      "EditConfig.js",
     ]) {
       fs.copyFileSync(
         path.join(REPO_ROOT, "Scripts", "Install", file),

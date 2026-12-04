@@ -111,6 +111,8 @@ function facts(
         work: ProbeBehindWork.DevicePolls,
       },
     ],
+    // PostgreSQL 15, read once its end of life is near (#12893).
+    datastoreVersions: { postgres: "15.10", readOn: "2027-06-01" },
     ...overrides,
   };
 }
@@ -252,6 +254,8 @@ describe("OneUptime Health's fixes", () => {
         // #12889: the migrate Job on Kubernetes, a restart on Docker Compose.
         InstallationHealthFindingId.MigrationFailed,
         InstallationHealthFindingId.MigrationsPending,
+        // #12893: npm run upgrade-postgres, or the chart's CloudNativePG.
+        InstallationHealthFindingId.DatastoreVersionEndOfLife,
       ].sort(),
     );
   });

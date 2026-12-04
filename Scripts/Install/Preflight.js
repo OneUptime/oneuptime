@@ -21,6 +21,7 @@ const {
   usesLowRamOverride,
 } = require("./MemoryBudget");
 const { startFindings, hasOverrideFileIn } = require("./ScaleTiers");
+const { postgresDataFindings } = require("./PostgresDataVersion");
 
 /*
  * WHY
@@ -49,6 +50,9 @@ const { startFindings, hasOverrideFileIn } = require("./ScaleTiers");
  *     (DISABLE_QUEUE_WORKERS=true, DATABASE_HOST=pgbouncer, ...) is a service
  *     of the Compose project, as COMPOSE_FILE and COMPOSE_PROFILES in
  *     config.env make it (Scripts/Install/ScaleTiers.js says why).
+ *   - PostgreSQL: the major version POSTGRES_VERSION runs is the one its
+ *     data was made by, or config.env is set to that one
+ *     (Scripts/Install/PostgresDataVersion.js says why).
  *   - HOST, HTTP_PROTOCOL and PROVISION_SSL: the shapes that break sign-in or
  *     certificates, an IPv6 HOST without brackets, a name with a character
  *     no domain name has, and HOST's DNS.
@@ -1654,6 +1658,18 @@ const run = async (options) => {
         }),
       );
     }
+
+    // The PostgreSQL about to run, against the major version of its data (#12893).
+    report(
+      postgresDataFindings({
+        runCommand: runInCwd,
+        env: composeEnv,
+        config: composeConfig,
+        settings: settings,
+        fileSystem: fs,
+        configPath: path.join(cwd, CONFIG_FILE),
+      }),
+    );
   }
 
   if (settings.size > 0) {

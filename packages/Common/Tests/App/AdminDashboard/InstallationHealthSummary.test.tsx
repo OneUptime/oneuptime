@@ -92,6 +92,10 @@ import {
   INSTALLATION_HEALTH_UPDATE_WORDS,
   InstallationHealthUpdate,
 } from "../../../Types/InstallationHealth/UpdateAvailableHealth";
+import {
+  DATASTORE_VERSION_TITLE,
+  DATASTORE_VERSION_WORDS,
+} from "../../../Types/InstallationHealth/DatastoreVersionHealth";
 import { JSONObject } from "../../../Types/JSON";
 import {
   ServerSendingChannel,
@@ -916,6 +920,13 @@ const CARD_WORDS: Array<string> = [
   // A newer release, by what lies in between (#12885).
   ...Object.values(INSTALLATION_HEALTH_UPDATE_WORDS),
   INSTALLATION_HEALTH_BREAKING_CHANGES.other,
+  // A datastore's version, by what it is and where it runs (#12893).
+  DATASTORE_VERSION_TITLE,
+  ...Object.values(DATASTORE_VERSION_WORDS).flatMap(
+    (words: Record<string, string>): Array<string> => {
+      return Object.values(words);
+    },
+  ),
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];

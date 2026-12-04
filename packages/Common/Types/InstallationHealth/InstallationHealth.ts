@@ -103,6 +103,15 @@ import UpdateAvailableHealthUtil, {
   InstallationHealthUpdate,
   UpdateAvailableReason,
 } from "./UpdateAvailableHealth";
+import DatastoreVersionHealthUtil, {
+  DATASTORE_VERSIONS_GUIDE,
+  DATASTORE_VERSION_TITLE,
+  DATASTORE_VERSION_WORDS,
+  DatastoreVersionReading,
+  DatastoreVersionVerdict,
+  InstallationHealthDatastoreVersions,
+} from "./DatastoreVersionHealth";
+import { Datastore } from "../Datastore/SupportedVersions";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -112,6 +121,8 @@ import UpdateAvailableHealthUtil, {
  * (/api/admin/health/doctor, App/API/AdminHealth.ts):
  *
  *   - PostgreSQL, ClickHouse and Valkey answer;
+ *   - each runs a version OneUptime runs on, short of its end of life
+ *     (#12893, DatastoreVersionHealth);
  *   - the database migrations have all run, and none failed;
  *   - ClickHouse's disks have room;
  *   - the background queues are moving: a server takes jobs from each, its
@@ -177,6 +188,14 @@ export enum InstallationHealthFindingId {
   Clickhouse = "clickhouse",
   Valkey = "valkey",
   QueueValkey = "queue-valkey",
+  /*
+   * A datastore's version against those OneUptime runs on (#12893,
+   * DatastoreVersionHealth): its finding's id is this and the datastore's
+   * ("datastore-version-end-of-life-postgresql"), one finding a datastore.
+   */
+  DatastoreVersionUnsupported = "datastore-version-unsupported",
+  DatastoreVersionEndOfLife = "datastore-version-end-of-life",
+  DatastoreVersionUntested = "datastore-version-untested",
   ValkeyEvictionPolicy = "valkey-eviction-policy",
   ValkeyMemory = "valkey-memory",
   ValkeyEvictions = "valkey-evictions",
@@ -455,6 +474,28 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Check that the Valkey configured by VALKEY_QUEUE_HOST is running and reachable, and read its log for the reason.",
     ),
+  },
+  // A datastore's version (#12893): DatastoreVersionHealth has the words.
+  [InstallationHealthFindingId.DatastoreVersionUnsupported]: {
+    title: DATASTORE_VERSION_TITLE,
+    words: DATASTORE_VERSION_WORDS.unsupported.words,
+    fix: DATASTORE_VERSION_WORDS.unsupported.fix,
+  },
+  [InstallationHealthFindingId.DatastoreVersionEndOfLife]: {
+    title: DATASTORE_VERSION_TITLE,
+    words: DATASTORE_VERSION_WORDS.endOfLife.words,
+    fix: DATASTORE_VERSION_WORDS.endOfLife.fix,
+    fixOn: {
+      [ServerInstallKind.DockerCompose]:
+        DATASTORE_VERSION_WORDS.endOfLife.fixOnDockerCompose,
+      [ServerInstallKind.Kubernetes]:
+        DATASTORE_VERSION_WORDS.endOfLife.fixOnKubernetes,
+    },
+  },
+  [InstallationHealthFindingId.DatastoreVersionUntested]: {
+    title: DATASTORE_VERSION_TITLE,
+    words: DATASTORE_VERSION_WORDS.untested.words,
+    fix: DATASTORE_VERSION_WORDS.untested.fix,
   },
   [InstallationHealthFindingId.ValkeyEvictionPolicy]: {
     title: translationKey("Valkey eviction policy"),
@@ -1505,6 +1546,11 @@ export interface InstallationHealthFacts {
   queueValkeyHealth?: InstallationHealthValkeySnapshot | null | undefined;
   postgresHealth?: InstallationHealthPostgresSnapshot | null | undefined;
   clickhouseHealth?: InstallationHealthClickhouseSnapshot | null | undefined;
+  /*
+   * The version each datastore that answers says it runs (#12893,
+   * DatastoreVersionHealth). Left out by a reader that does not ask.
+   */
+  datastoreVersions?: InstallationHealthDatastoreVersions | null | undefined;
   // Null when PostgreSQL does not answer: nothing can be said.
   migrations: {
     pending: number;
@@ -2285,6 +2331,58 @@ export default class InstallationHealthUtil {
     }
 
     return findings;
+  }
+
+  /*
+   * The datastores' versions against those OneUptime runs on (#12893,
+   * DatastoreVersionHealth), one finding a datastore: older than the
+   * oldest is something to fix; at its end of life, or within
+   * END_OF_LIFE_WARNING_MONTHS of it, worth a look; newer than the newest
+   * tested, worth knowing.
+   */
+  public static datastoreVersionFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    return DatastoreVersionHealthUtil.getReadings(facts.datastoreVersions).map(
+      (reading: DatastoreVersionReading): InstallationHealthFinding => {
+        let id: InstallationHealthFindingId =
+          InstallationHealthFindingId.DatastoreVersionUntested;
+        let level: InstallationHealthLevel = InstallationHealthLevel.Info;
+
+        if (reading.verdict === DatastoreVersionVerdict.Unsupported) {
+          id = InstallationHealthFindingId.DatastoreVersionUnsupported;
+          level = InstallationHealthLevel.Fix;
+        } else if (reading.verdict === DatastoreVersionVerdict.EndOfLife) {
+          id = InstallationHealthFindingId.DatastoreVersionEndOfLife;
+          level = InstallationHealthLevel.Warn;
+        }
+
+        const catalogue: { title: string; words: string } =
+          INSTALLATION_HEALTH_WORDS[id];
+
+        /*
+         * The end of life's own fix names PostgreSQL's ways to move; another
+         * datastore's is moved as the upgrade guide says.
+         */
+        const fix: string =
+          id === InstallationHealthFindingId.DatastoreVersionEndOfLife &&
+          reading.name !== Datastore.PostgreSQL
+            ? DATASTORE_VERSION_WORDS.unsupported.fix
+            : InstallationHealthUtil.getFix(id, facts.installKind);
+
+        return InstallationHealthUtil.finding({
+          id: `${id}-${reading.name.toLowerCase()}`,
+          level: level,
+          title: catalogue.title,
+          words: reading.isPastEndOfLife
+            ? DATASTORE_VERSION_WORDS.endOfLife.wordsAfter
+            : catalogue.words,
+          fix: fix,
+          values: DatastoreVersionHealthUtil.getValues(reading),
+          guidePath: DATASTORE_VERSIONS_GUIDE,
+        });
+      },
+    );
   }
 
   public static clickhouseHealthFindings(
@@ -3962,6 +4060,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.valkeyHealthFindings(facts),
       ...InstallationHealthUtil.postgresHealthFindings(facts),
       ...InstallationHealthUtil.clickhouseHealthFindings(facts),
+      ...InstallationHealthUtil.datastoreVersionFindings(facts),
       ...InstallationHealthUtil.migrationFindings(facts),
       ...InstallationHealthUtil.queueWorkerFindings(facts),
       ...InstallationHealthUtil.ownCheckFindings(facts),

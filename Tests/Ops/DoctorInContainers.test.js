@@ -968,7 +968,10 @@ describe("the disk each datastore's volume is on", () => {
       // Its named volume's target, not the configuration files it mounts.
       const targets = compose.services[service].volumes
         .map((volume) => {
-          return String(volume).split(":");
+          // ${POSTGRES_VOLUME:-postgres}: the volume an install without the setting uses (#12893).
+          return String(volume)
+            .replace(/\$\{[A-Z0-9_]+:?-([^}]*)\}/g, "$1")
+            .split(":");
         })
         .filter((parts) => {
           return Object.keys(compose.volumes).indexOf(parts[0]) !== -1;

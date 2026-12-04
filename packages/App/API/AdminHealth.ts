@@ -40,6 +40,11 @@ import OwnCheckRuns from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
 import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
 import {
+  DatastoresAnswering,
+  readDatastoreVersions,
+} from "Common/Server/Utils/InstanceHealth/DatastoreVersions";
+import { InstallationHealthDatastoreVersions } from "Common/Types/InstallationHealth/DatastoreVersionHealth";
+import {
   InstallationHealthOwnChecks,
   InstallationHealthQueue,
   InstallationHealthQueueWorkers,
@@ -1154,6 +1159,10 @@ export interface InstallationHealthReaders {
   queueValkeyHealth?: () => Promise<InstallationHealthValkeySnapshot | null>;
   postgresHealth?: () => Promise<InstallationHealthPostgresSnapshot | null>;
   clickhouseHealth?: () => Promise<InstallationHealthClickhouseSnapshot | null>;
+  // What each datastore that answered says it runs (#12893).
+  datastoreVersions?: (
+    answering: DatastoresAnswering,
+  ) => Promise<InstallationHealthDatastoreVersions>;
   migrations: () => Promise<JSONObject>;
   clickhouseDisks: () => Promise<InstallationHealthFacts["clickhouseDisks"]>;
   queues: () => Promise<JSONArray>;
@@ -1554,6 +1563,7 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
         maxPartsPerPartition: doctorStats?.maxPartsPerPartition ?? null,
       };
     },
+  datastoreVersions: readDatastoreVersions,
   migrations: (): Promise<JSONObject> => {
     return getMigrationStatus();
   },
@@ -1908,6 +1918,23 @@ export async function getInstallationHealthFacts(
         )
       : Promise.resolve(null);
 
+  // The version each datastore that answered runs (#12893), read beside the rest.
+  const datastoreVersionsRead: Promise<InstallationHealthDatastoreVersions | null> =
+    readers.datastoreVersions &&
+    (isPostgresConnected || isClickhouseConnected || isValkeyConnected)
+      ? readOr<InstallationHealthDatastoreVersions | null>(
+          (): Promise<InstallationHealthDatastoreVersions> => {
+            return readers.datastoreVersions!({
+              postgres: isPostgresConnected,
+              clickhouse: isClickhouseConnected,
+              valkey: isValkeyConnected,
+            });
+          },
+          null,
+          "the datastores' versions",
+        )
+      : Promise.resolve(null);
+
   // What lies between this version and the latest (#12885), for the version's finding.
   const updateRead: Promise<InstallationHealthUpdate | null> =
     readers.update && isPostgresConnected
@@ -2132,6 +2159,7 @@ export async function getInstallationHealthFacts(
     queueValkeyHealth: queueValkeyHealth,
     postgresHealth: postgresHealth,
     clickhouseHealth: clickhouseHealth,
+    datastoreVersions: await datastoreVersionsRead,
     migrations: migrations
       ? {
           pending: pendingOf(postgresMigrations) + pendingOf(dataMigrations),
