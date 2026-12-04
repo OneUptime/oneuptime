@@ -120,7 +120,7 @@ curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.co
 docker compose -f compose.quickstart.yml up -d
 ```
 
-首次啟動時，`init-secrets` 會在持久化的 Docker 磁碟區中產生隨機 256 位元密鑰，重新啟動時會自動重複使用；ClickHouse 設定也已直接內嵌在 Compose 檔案中。探針會像完整安裝中一樣，在受限環境中執行你的合成監控器的瀏覽器，所用的 seccomp 設定檔是 `compose.quickstart.seccomp.json`：請把它放在同一個資料夾中，否則啟動會在做出任何變更之前停止。
+首次啟動時，`init-secrets` 會在持久化的 Docker 磁碟區中產生隨機 256 位元密鑰，重新啟動時會自動重複使用；ClickHouse 設定也已直接內嵌在 Compose 檔案中。探針會像完整安裝中一樣，在受限環境中執行你的合成監測器的瀏覽器，所用的 seccomp 設定檔是 `compose.quickstart.seccomp.json`：請把它放在同一個資料夾中，否則啟動會在做出任何變更之前停止。
 
 若要設定自訂 `HOST`、HTTPS、連接埠、電子郵件或自己的密鑰，請在 `compose.quickstart.yml` 同目錄放置標準 `.env` 檔案，然後再次執行 `docker compose -f compose.quickstart.yml up -d`。[`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) 中為應用程式、入口、探針和執行器提供的每項設定都可以在這裡使用，預設值與完整安裝中相同。值中含有 `$` 或 `#` 時，請用單引號括起來，例如 `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`：否則 Compose 會把 `$` 當作變數的開頭，把 `#` 當作註解的開頭。
 
