@@ -382,6 +382,14 @@ const SETTINGS = {
   COMPOSE_PROJECT_NAME: {
     reason: "Docker Compose's name for this install's containers and volumes",
   },
+  ONEUPTIME_COMPOSE_OVERLAY: {
+    reason:
+      "the overlay npm start adds to docker-compose.yml on this server (docker-compose.low-ram.yml): on Kubernetes, the chart's scale sizes the pods, and SERVER_PRODUCTS, which is carried, chooses the products",
+  },
+  ONEUPTIME_MEMORY_SIZED_FOR: {
+    reason:
+      "the memory npm start sized Docker's limits for on this server: on Kubernetes, the chart's scale and each service's resources size the pods",
+  },
   APP_NODE_MAX_HEAP_MB: { path: "app.nodeMaxHeapMb", as: asInteger },
   INGRESS_NODE_MAX_HEAP_MB: { path: "nginx.nodeMaxHeapMb", as: asInteger },
   GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: {

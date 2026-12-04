@@ -73,6 +73,8 @@ Kies de grootte van de server op basis van wat u erop gaat draaien. Telemetrie (
 
 Het minimum voor een homelab is geschikt voor persoonlijk en experimenteel gebruik — sommigen draaien OneUptime op een Raspberry Pi.
 
+Docker keeps OneUptime's databases under its data root, `/var/lib/docker`, on the system disk unless you move it. When the server's large disk is another one, see [Put OneUptime's data on its own disk](#put-oneuptimes-data-on-its-own-disk) before the first start.
+
 U hebt ook nodig:
 
 - **Docker** met de plugin **Docker Compose v2** (het commando `docker compose`).
@@ -96,6 +98,8 @@ Op een nieuwe Ubuntu-, Debian- of op RHEL gebaseerde server kan één commando d
 ```bash
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
+
+On a server with systemd, the installer also has Docker start at every boot (`systemctl enable docker`), so OneUptime comes back after a reboot.
 
 Zo draait u OneUptime in productie: het installatieprogramma zet de [volledige installatie vanuit de repository](#volledige-installatie-vanuit-de-repository) hieronder op, die `npm run update`, `npm run backup`, `npm run restore` en `npm run doctor` draaiende houden. De [zelfstandige snelstart](#zelfstandige-snelstart-geen-clone-geen-nodejs) is om OneUptime uit te proberen.
 
@@ -413,10 +417,11 @@ Docker Compose draait van elke service één exemplaar op één server, wat past
 | **Registraties** | Zodra uw team accounts heeft, schakelt u **Registratie toestaan** uit onder **Instellingen > Authenticatie** in het Admin Dashboard. |
 | **Inloglinks** | De inlogpagina biedt aan mensen een link te mailen waarmee ze inloggen, en daarvoor is een mailserver nodig. Wilt u dat niet, schakel dan **Inloggen met een gemailde link toestaan** uit onder **Instellingen > Authenticatie** in het Admin Dashboard. Zie [Inloggen met een gemailde link](/docs/introduction/your-account#inloggen-met-een-gemailde-link). |
 | **Firewall** | Alleen poort 80 en 443 (en SSH) staan open naar internet. OneUptime publiceert poort 5400 van PostgreSQL alleen op `127.0.0.1`. Sluit elke andere poort die u publiceert af met de firewall van uw cloudprovider: `ufw`-regels gelden niet voor poorten die Docker publiceert. |
+| **Start at boot** | Docker starts at every boot, so OneUptime comes back after a reboot. On a server with systemd, `systemctl is-enabled docker` prints `enabled`; if it does not, run `sudo systemctl enable docker`. The installer turns this on, and `npm start` and `npm run doctor` say when it is off. |
 | **Adressen van bezoekers** | De pagina **OneUptime-gezondheid** van het Admin Dashboard meldt niet dat meerdere mensen zich aanmelden vanaf één adres. Zie [Adressen van bezoekers](#adressen-van-bezoekers). |
 | **Back-ups** | PostgreSQL wordt elke dag geback-upt en de kopieën verlaten de server. Zie [Back-up en herstel](#back-up-en-herstel). A restore has been rehearsed: see [Disaster Recovery](/docs/installation/disaster-recovery#rehearse-a-restore). |
 | **E-mail** | Er is een mailserver ingesteld onder **Instellingen > Meldingen > E-mails** in het Admin Dashboard, zodat OneUptime uitnodigingen en meldingen kan versturen. Zie [SMTP](/docs/emails/smtp). |
-| **Schijf** | De vrije ruimte wordt bewaakt. ClickHouse groeit met de telemetrie die u bewaart (zie [Sizing en capaciteitsplanning](/docs/installation/sizing)); het log van elke container is begrensd op 50 MB (3 geroteerde bestanden). |
+| **Schijf** | De vrije ruimte wordt bewaakt. ClickHouse groeit met de telemetrie die u bewaart (zie [Sizing en capaciteitsplanning](/docs/installation/sizing)); het log van elke container is begrensd op 50 MB (3 geroteerde bestanden). Docker's data root is on a disk with room to grow: see [Put OneUptime's data on its own disk](#put-oneuptimes-data-on-its-own-disk). |
 | **Updates** | OneUptime wordt minstens één keer per week bijgewerkt. Releases verschijnen vaak. Zie [OneUptime bijwerken](#oneuptime-bijwerken). |
 | **Hoge beschikbaarheid** | Als u die nodig hebt, stap dan over op de [Helm-chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) op Kubernetes. See [Move OneUptime](/docs/installation/move). |
 
@@ -596,9 +601,26 @@ Op een server waar Docker minder dan 16 GB geheugen heeft, geeft `npm start` elk
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` is 2048 MB op elke server waar het wordt ingesteld: ruimte voor de sonde en één synthetische uitvoering van maximaal 1,5 GiB, zodat `probe-1` zijn synthetische uitvoeringen één voor één doet, wat zijn log bij het starten meldt. Het telt niet mee in de vier vijfde, want de browser van een uitvoering, meestal 600 tot 900 MiB, neemt zijn geheugen alleen in zolang de uitvoering loopt. Zolang `config.env` `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` of `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` instelt, geeft `npm start` `probe-1` geen limiet, en meldt het dat bij elke start: een `config.env` uit release 18.3.0 of eerder stelt ze in op `4` en `1610612736`, vier uitvoeringen tegelijk van elk maximaal 1,5 GiB, wat niet in 2048 MB past. Maak beide leeg om de limiet te laten instellen.
 
-`npm start` vult alleen een instelling die leeg is of ontbreekt: een waarde die u instelt blijft staan, en een instelling die u leegmaakt, wordt bij de volgende start opnieuw berekend. Met 16 GB of meer stelt het er geen in, en elke service houdt haar eigen standaard. Met de overlay voor weinig RAM stelt het er ook geen in, want die begrenst elke container zelf. Een installatie van vóór deze instellingen heeft `VALKEY_MAX_MEMORY=2gb` in `config.env`, dat `npm start` laat staan: meldt het dat de limieten samen een te groot deel van het geheugen zijn, maak die instelling dan leeg.
+`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. Met 16 GB of meer stelt het er geen in, en elke service houdt haar eigen standaard. Met de overlay voor weinig RAM stelt het er ook geen in, want die begrenst elke container zelf. Een installatie van vóór deze instellingen heeft `VALKEY_MAX_MEMORY=2gb` in `config.env`, dat `npm start` laat staan: meldt het dat de limieten samen een te groot deel van het geheugen zijn, maak die instelling dan leeg.
 
-Een Node.js-service die meer nodig heeft dan haar limiet, stopt met `JavaScript heap out of memory` in haar logs en start opnieuw. Blijft ze herstarten, dan noemt `npm run doctor` de instelling die u moet verhogen. ClickHouse weigert een query die het boven zijn limiet zou brengen, en een volle Valkey weigert schrijfacties, die de afzenders van telemetrie opnieuw proberen. De services `worker` en `telemetry-writer` van de schaal-overlay, en `probe-2`, lezen `WORKER_NODE_MAX_HEAP_MB`, `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` en `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, die `npm start` aan u overlaat.
+`npm start` also writes the memory it sized the limits for into `config.env`, as `ONEUPTIME_MEMORY_SIZED_FOR`. When Docker's memory moves by more than 5%, as when you resize the server, it sizes again each limit that still has the value it wrote. With 16 GB or more, and without the scale overlay, it empties them, so each service takes its own default again. It prints each limit it changed. A limit you changed stays as you set it; when it is less than half of what `npm start` would give it, `npm start` says so at every start.
+
+Een Node.js-service die meer nodig heeft dan haar limiet, stopt met `JavaScript heap out of memory` in haar logs en start opnieuw. Blijft ze herstarten, dan noemt `npm run doctor` de instelling die u moet verhogen. ClickHouse weigert een query die het boven zijn limiet zou brengen, en een volle Valkey weigert schrijfacties, die de afzenders van telemetrie opnieuw proberen. `probe-2` takes `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, which `npm start` leaves to you.
+
+With the scale overlay, `npm start` sizes the limits on every server, 16 GB or more too, and the heaps of the overlay's `worker` and `telemetry-writer` services with them. Its Valkey takes `SCALE_VALKEY_MAX_MEMORY`, 4 GB when empty, instead of `VALKEY_MAX_MEMORY`, and PostgreSQL 1 GB of shared buffers. So the others take smaller shares, a heap once for each replica, and ClickHouse takes what is left of 85% of the memory. No heap gets more than 8096 MB, the images' own default.
+
+| Setting | What it limits | Share of the memory | At least |
+| --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | The Node.js heap of `app`, in MB | 1/8 | 1536 MB |
+| `WORKER_NODE_MAX_HEAP_MB` | The Node.js heap of each `worker`, in MB | 1/28 | 512 MB |
+| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | The Node.js heap of each `telemetry-writer`, in MB | 1/40 | 384 MB |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, in bytes | The rest of 85% | 1024 MB |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | The Node.js heap of `probe-1`, in MB | 1/32 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | All of `probe-1`: its Node.js process and its synthetic checks' browsers | 1/8 | 2048 MB |
+| `INGRESS_NODE_MAX_HEAP_MB` | The Node.js heap of `ingress`, in MB | 1/40 | 384 MB |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | The Node.js heap of each `global-runner`, in MB | 1/40 | 384 MB |
+
+On a 16 GB server with both tiers at their two replicas, the limits come to 85% of the memory. `probe-1` runs one synthetic check at a time on a 16 GB server, two at once on 32 GB, and four on 64 GB. When `WORKER_REPLICAS` or `TELEMETRY_WRITER_REPLICAS` runs more replicas and takes the limits past nine tenths of the memory, `npm start` names the setting to lower. Take the overlay out on a server of 16 GB or more, and `npm start` empties the limits it wrote.
 
 ## Profielen voor weinig RAM en opschaling
 
@@ -608,13 +630,20 @@ Naast `docker-compose.yml` worden twee Compose-overlaybestanden meegeleverd om O
 
 Laag `docker-compose.low-ram.yml` eroverheen om containergeheugen te begrenzen, PostgreSQL af te stemmen (`shared_buffers=128MB`, `effective_cache_size=384MB`, `max_connections=100`), Valkey (`VALKEY_MAX_MEMORY=256mb`) en ClickHouse-markcaches (`64 MiB` / `32 MiB`) te begrenzen, telemetrie-inname uit te schakelen en `global-runner` over te slaan:
 
+```ini title="config.env"
+ONEUPTIME_COMPOSE_OVERLAY=low-ram
+SERVER_PRODUCTS=monitoring-and-status-pages
+```
+
 ```bash
-COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+npm start
 ```
 
 De overlay beperkt `ingress` tot 512 MiB en nginx daarin tot twee workers in plaats van één per core, zodat het op een server met meer cores niet meer geheugen nodig heeft. Voor een ander aantal zet u `NGINX_WORKER_PROCESSES` in `config.env` en voert u het commando hierboven opnieuw uit: elke worker gebruikt ongeveer 7 MiB, en met vier gebruikte `ingress` 359 MiB op release 18.3.0.
 
-That command runs the overlay once: `npm run update` and the next `npm start` leave it out. To keep it, put `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml` in `config.env`, then run `npm start`.
+`npm start`, `npm run update` and the other npm scripts add the overlay while `config.env` names it, with a `docker-compose.override.yml` after it when you keep one. `SERVER_PRODUCTS=monitoring-and-status-pages` gives every project the products the overlay is sized for: monitoring, status pages, incidents and on-call. Telemetry ingestion stays off with the overlay, whatever `SERVER_PRODUCTS` says.
+
+Where Docker has less than 8 GB, the installer asks whether to run this profile, and so does `npm start` in a terminal: the answer goes in `config.env`, and `ONEUPTIME_COMPOSE_OVERLAY=none` keeps a no, so neither asks again. To run the full stack, set `ONEUPTIME_COMPOSE_OVERLAY=none`, and `SERVER_PRODUCTS` to the products you want, then run `npm start`. A `config.env` that names the overlay in `COMPOSE_FILE`, as this guide used to say, keeps working.
 
 ### Schaal-overlay en optionele profielen (servers met 16+ GB)
 
@@ -629,7 +658,7 @@ DATABASE_HOST=pgbouncer
 DATABASE_PORT=6432
 ```
 
-Put these in `config.env`, keeping only the profiles you use and their settings from the table below, then run `npm start`. `npm start` and `npm run update` run Compose with `config.env`, so both keep the overlay and its profiles. `COMPOSE_PROFILES` lists every profile you use: with the bundled ClamAV, `COMPOSE_PROFILES=clamav,worker`. If you keep a `docker-compose.override.yml`, name it last, as in `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml:docker-compose.override.yml`: Compose reads it by itself only while `COMPOSE_FILE` is unset.
+Put these in `config.env`, keeping only the profiles you use and their settings from the table below, then run `npm start`. `npm start` and `npm run update` run Compose with `config.env`, so both keep the overlay and its profiles. `COMPOSE_PROFILES` lists every profile you use: with the bundled ClamAV, `COMPOSE_PROFILES=clamav,worker`. They keep a `docker-compose.override.yml` too: Compose reads it by itself only while `COMPOSE_FILE` is unset, so they add it after the files `COMPOSE_FILE` names.
 
 | Profiel | Wat het toevoegt | Bijbehorende instellingen in `config.env` |
 | --- | --- | --- |
@@ -641,9 +670,90 @@ Put these in `config.env`, keeping only the profiles you use and their settings 
 
 De `worker`-containers starten alleen de wachtrijworkers (`APP_ROLE=worker`), en de `telemetry-writer`-containers alleen de telemetrie-endpoints (`APP_ROLE=telemetry-writer`): geen van beide bedient de API, de UI of de documentatie, of luistert naar OTLP via gRPC of naar MQTT. Wilt u dat een ervan ook de API, de UI en de documentatie start, zet dan `WORKER_APP_ROLE=all` of `TELEMETRY_WRITER_APP_ROLE=all` in `config.env`.
 
+With the overlay, `npm start` sizes each service's memory limit to the server, the heaps of `worker` and `telemetry-writer` included, as the memory limits section above says.
+
 You can also fine-tune datastore limits directly in `config.env` via `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE`, and Valkey's memory: under this overlay that is `SCALE_VALKEY_MAX_MEMORY` (`4gb` when empty), not `VALKEY_MAX_MEMORY`.
 
 To keep the overlay and its profiles on through `npm start` and `npm run update`, set them in `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, and `COMPOSE_PROFILES` with the profiles you run, such as `worker,pgbouncer`. `config.example.env` lists every setting the overlay reads.
+
+## Put OneUptime's data on its own disk
+
+PostgreSQL, ClickHouse, Valkey and ClamAV keep their data in Docker volumes, under Docker's data root: `/var/lib/docker` unless you moved it. On most cloud servers that is on the small system disk, even when a larger disk is attached for data, so OneUptime fills the system disk and leaves the larger one empty. `npm start` warns when Docker's data root is on a disk under 100 GB while a larger one is mounted, and `npm start` and `npm run doctor` warn when less than a fifth of its disk is free. To see where Docker keeps its data, and how much room that disk has:
+
+```bash
+df -h "$(docker info --format '{{.DockerRootDir}}')"
+```
+
+These steps move Docker's data root, and OneUptime's data with it, to a disk mounted at `/data`: put your disk's mount point in its place. OneUptime is down from the first step until it starts again, and the copy takes longer the more data there is. If Docker uses the containerd image store, images stay in `/var/lib/containerd`, on the system disk: OneUptime's data moves all the same. On a new server there is nothing to copy: before the first `npm start`, set `data-root` as the third step says, then run `sudo systemctl restart docker`.
+
+:::steps
+### Stop OneUptime and Docker
+
+In the `oneuptime` folder:
+
+```bash
+npm stop
+sudo systemctl stop docker docker.socket
+```
+
+### Copy Docker's data to the disk
+
+```bash
+sudo mkdir -p /data/docker
+sudo rsync -aHAX --numeric-ids /var/lib/docker/ /data/docker/
+sudo mv /var/lib/docker /var/lib/docker.old
+```
+
+`rsync` keeps each file's owner and permissions: install it first if the server lacks it. The old data root stays, renamed, until OneUptime runs from the new one.
+
+### Point Docker at it
+
+Set `data-root` in `/etc/docker/daemon.json`. If the file is not there, create it with this:
+
+```json title="/etc/docker/daemon.json"
+{
+  "data-root": "/data/docker"
+}
+```
+
+If it is, add the `data-root` line inside its braces, with a comma between it and the line before it.
+
+### Start Docker and OneUptime
+
+```bash
+sudo systemctl start docker
+docker info --format '{{.DockerRootDir}}'
+npm start
+```
+
+The second command prints `/data/docker`. If Docker or OneUptime does not start, put things back as they were: run `sudo systemctl stop docker docker.socket`, take the `data-root` line out of `/etc/docker/daemon.json`, run `sudo mv /var/lib/docker.old /var/lib/docker` and `sudo systemctl start docker`, then `npm start`.
+
+### Delete the old copy
+
+Once OneUptime shows your monitors, incidents and telemetry as before:
+
+```bash
+sudo rm -rf /var/lib/docker.old
+```
+:::
+
+### Grow the disk
+
+When the disk Docker keeps its data on fills, a cloud server can grow it in place while OneUptime runs. Enlarge the disk in your provider's console, then grow its partition and its file system on the server. To see which they are:
+
+```bash
+df -hT "$(docker info --format '{{.DockerRootDir}}')"
+lsblk
+```
+
+For an ext4 file system on partition 1 of `/dev/nvme0n1`:
+
+```bash
+sudo growpart /dev/nvme0n1 1
+sudo resize2fs /dev/nvme0n1p1
+```
+
+For XFS, grow the file system with `sudo xfs_growfs` and its mount point instead, such as `sudo xfs_growfs /`. A disk with no partitions needs only its file system grown. With LVM, grow the partition, then the physical volume and the logical volume with its file system, such as `sudo pvresize /dev/sda2` and `sudo lvextend -r -l +100%FREE /dev/mapper/rl-root`. `growpart` comes with the `cloud-guest-utils` package (`cloud-utils-growpart` on RHEL-based systems).
 
 ## OneUptime bijwerken
 
@@ -733,7 +843,7 @@ Als iets niet werkt, voer dan de doctor uit in de map `oneuptime`:
 npm run doctor
 ```
 
-Hij somt op wat er mis is, het ernstigste eerst, elke regel met de precieze oplossing, en eindigt met **Everything looks right.** of met het aantal dingen dat u moet oplossen. Hij controleert elke container en toont de laatste regels van het log van elke container die niet draait, `config.env`, of `HOST` deze server bereikt en of een proxy ervoor de hostnaam en `X-Forwarded-Proto` doorgeeft, het certificaat als `PROVISION_SSL` aan staat, en de vrije schijfruimte. Hij vraagt ook aan OneUptime wat het van zichzelf ziet: PostgreSQL, ClickHouse en Valkey, de migraties, de wachtrijen, de versie en de installatiestappen van de server, zoals e-mail en sondes. Regels met • zijn goed om te weten maar geen fout, en tellen niet mee: welke producten op deze server zijn uitgeschakeld, en waar dat is ingesteld. Een naam in `SERVER_PRODUCTS` die OneUptime niet kent, krijgt ! als iets om naar te kijken. `npm start` eindigt met dezelfde controles en noemt alleen wat aandacht nodig heeft.
+Hij somt op wat er mis is, het ernstigste eerst, elke regel met de precieze oplossing, en eindigt met **Everything looks right.** of met het aantal dingen dat u moet oplossen. Hij controleert elke container en toont de laatste regels van het log van elke container die niet draait, `config.env`, of `HOST` deze server bereikt en of een proxy ervoor de hostnaam en `X-Forwarded-Proto` doorgeeft, het certificaat als `PROVISION_SSL` aan staat, en de vrije schijfruimte. Hij vraagt ook aan OneUptime wat het van zichzelf ziet: PostgreSQL, ClickHouse en Valkey, de migraties, de wachtrijen, de versie en de installatiestappen van de server, zoals e-mail en sondes. Regels met • zijn goed om te weten maar geen fout, en tellen niet mee: welke producten op deze server zijn uitgeschakeld, en waar dat is ingesteld. Een naam in `SERVER_PRODUCTS` die OneUptime niet kent, krijgt ! als iets om naar te kijken. `npm start` eindigt met dezelfde controles en noemt alleen wat aandacht nodig heeft. The doctor also warns when Docker does not start at boot, so OneUptime would not come back after a reboot, and marks with • a server where it cannot tell.
 
 When a start fails, because Docker Compose could not start a container or OneUptime did not answer in time, `npm start` runs the doctor before it stops: the last thing on screen is what is wrong, with the fix. It still ends with an error, so a script that runs `npm start` stops too. `npm run update` ends with `npm start`, so the same goes for an update.
 

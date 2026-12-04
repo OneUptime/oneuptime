@@ -58,7 +58,6 @@ const { rewriteConfig } = require("./WriteConfig");
 const {
   CONFIG_FILE,
   dockerFindings,
-  freeDiskBytes,
   hostFindings,
   isIpAddress,
   isValidLetsEncryptEmail,
@@ -69,11 +68,14 @@ const {
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
+const { diskAt } = require("./DataDisk");
 const {
   datastoreWaitFindingOf,
   linesSinceDatastoreWait,
 } = require("./DatastoreWaitLine");
-const { runningFindings, hasOverrideFileIn } = require("./ScaleTiers");
+const { runningFindings } = require("./ScaleTiers");
+const { composeEnvOf } = require("./ComposeFiles");
+const { outOfMemoryAdvice } = require("./LowRamProfile");
 const {
   changedDefaultFindings,
   readTemplateSettings,
@@ -364,7 +366,12 @@ const http2Findings = (settings) => {
   return [];
 };
 
-const FROM_PREFLIGHT_LEVEL = { stop: "fix", warn: "warn", ok: "ok" };
+const FROM_PREFLIGHT_LEVEL = {
+  stop: "fix",
+  warn: "warn",
+  ok: "ok",
+  note: "note",
+};
 
 const fromPreflight = (list) => {
   return list.map((entry) => {
@@ -1167,7 +1174,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
         finding(
           "fix",
           `The ${service} service was killed by the out-of-memory killer (OOMKilled). Its last lines:`,
-          `Give Docker more RAM, or run OneUptime with the low-RAM override (COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start) or set SERVER_PRODUCTS=monitoring-and-status-pages in ${CONFIG_FILE}.`,
+          outOfMemoryAdvice(settings),
           serviceLogs,
         ),
       );
@@ -2118,8 +2125,8 @@ const certificateFindings = (hostname, certificate, now, sslLog) => {
   ];
 };
 
-// Pure: free disk where Docker keeps its images and volumes.
-const diskFindings = (freeBytes, rootDirectory) => {
+// Pure: free disk where Docker keeps its images and volumes, of a disk of `totalBytes` when df said its size.
+const diskFindings = (freeBytes, rootDirectory, totalBytes) => {
   if (
     freeBytes !== null &&
     freeBytes !== undefined &&
@@ -2134,7 +2141,9 @@ const diskFindings = (freeBytes, rootDirectory) => {
     ];
   }
 
-  return fromPreflight(resourceFindings(0, freeBytes, rootDirectory));
+  return fromPreflight(
+    resourceFindings(0, freeBytes, rootDirectory, null, totalBytes),
+  );
 };
 
 // "1 thing to fix.", "3 things to fix, and 2 worth a look.", "Everything looks right."
@@ -2354,7 +2363,8 @@ const succeeded = (result) => {
  * interfaces, now, backupSchedule (BackupSchedule.js's scheduleBackups'
  * signature), offsiteCheck (BackupOffsiteCheck.js's checkOffsite's), and
  * for --fix: ask(question) (resolves the answer, or null when no one can
- * answer), fileSystem (config.env's writes).
+ * answer), fileSystem (config.env's writes), host (this machine, as
+ * Preflight.js's dockerBootFindings takes it).
  */
 const run = async (options) => {
   const given = options || {};
@@ -2515,11 +2525,13 @@ const run = async (options) => {
   const settings = readSettings(rawConfig);
   // Compose gets config.env's settings over the shell's, as npm start exports them.
   const composeEnv = Object.assign({}, env, Object.fromEntries(settings));
+  // ...and the files WithConfig.sh hands it (ComposeFiles.js).
+  const filesEnv = composeEnvOf(composeEnv, cwd);
   const runInCwd = (command, args, extra) => {
     return (given.runCommand || defaultRunCommand)(
       command,
       args,
-      Object.assign({ cwd: cwd, env: composeEnv }, extra || {}),
+      Object.assign({ cwd: cwd, env: filesEnv }, extra || {}),
     );
   };
   // A command's output a line at a time, for --logs.
@@ -2530,7 +2542,7 @@ const run = async (options) => {
         ? streamOverRunCommand(given.runCommand)
         : defaultStreamCommand);
 
-    return stream(command, args, { cwd: cwd, env: composeEnv }, onLine);
+    return stream(command, args, { cwd: cwd, env: filesEnv }, onLine);
   };
   // What a finding shows of a service's log (logDetailsOf).
   const logsOf = (service, lines) => {
@@ -2586,7 +2598,7 @@ const run = async (options) => {
    */
   const docker = afterStart
     ? { findings: [], docker: null }
-    : dockerFindings(runInCwd);
+    : dockerFindings(runInCwd, Object.assign({ untold: true }, given.host));
   add(fromPreflight(docker.findings));
 
   const dockerWorks =
@@ -2720,7 +2732,6 @@ const run = async (options) => {
           containers: parsedContainers,
           runCommand: runInCwd,
           cwd: cwd,
-          hasOverrideFile: hasOverrideFileIn(cwd, fs),
         }).map((entry) => {
           return finding(entry.level, entry.message, entry.fix);
         }),
@@ -2746,9 +2757,11 @@ const run = async (options) => {
       add(probeUrlFindings(rawConfig, parsedContainers, finding));
     }
 
+    const rootDiskSpace = diskAt(runInCwd, docker.docker.rootDirectory);
     const rootDisk = diskFindings(
-      freeDiskBytes(runInCwd, docker.docker.rootDirectory),
+      rootDiskSpace ? rootDiskSpace.freeBytes : null,
       docker.docker.rootDirectory,
+      rootDiskSpace ? rootDiskSpace.totalBytes : null,
     );
 
     add(rootDisk);

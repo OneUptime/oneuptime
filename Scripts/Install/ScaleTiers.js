@@ -2,7 +2,6 @@
 // server's Compose project runs them: for npm start's checks (Preflight.js)
 // and npm run doctor (Doctor.js).
 
-const path = require("path");
 const url = require("url");
 const { listed } = require("./StartOutput");
 
@@ -28,8 +27,10 @@ const { listed } = require("./StartOutput");
  * WithConfig.sh, so npm start stops before it starts anything while
  * config.env hands work to a tier its Compose project would not run, and
  * says what to add to config.env. COMPOSE_PROFILES keeps the profiles it
- * already lists, such as clamav, and COMPOSE_FILE the files Compose reads
- * now, docker-compose.override.yml among them.
+ * already lists, such as clamav, and COMPOSE_FILE the files it names.
+ * WithConfig.sh adds docker-compose.override.yml to a COMPOSE_FILE that
+ * leaves it out (ComposeFiles.js), so the suggestion never names it: named,
+ * a deleted override would stop every Compose command.
  *
  * A tier on another server - workers that share this server's Valkey, say -
  * is named in ONEUPTIME_TIERS_ON_OTHER_HOSTS, and not looked for here.
@@ -41,8 +42,6 @@ const { listed } = require("./StartOutput");
 const ELSEWHERE_SETTING = "ONEUPTIME_TIERS_ON_OTHER_HOSTS";
 const SCALE_OVERLAY = "docker-compose.scale.yml";
 const BASE_COMPOSE_FILE = "docker-compose.yml";
-// What Compose reads besides docker-compose.yml while COMPOSE_FILE is unset.
-const OVERRIDE_COMPOSE_FILE = "docker-compose.override.yml";
 
 // The host name of a URL, in lower case, or "" for no URL.
 const hostnameOf = (address) => {
@@ -155,13 +154,12 @@ const tiersHandedWork = (values) => {
 /*
  * What to add to config.env for Compose to run `services` as well:
  * ["COMPOSE_FILE=...", "COMPOSE_PROFILES=..."], only what changes.
- * COMPOSE_FILE keeps the files it names; unset, the files Compose reads
- * now (docker-compose.yml, and docker-compose.override.yml when there is
- * one, which a COMPOSE_FILE that leaves it out would drop). The overlay goes
- * right after docker-compose.yml, so an override still has the last word.
- * COMPOSE_PROFILES keeps the profiles it lists, such as clamav.
+ * COMPOSE_FILE keeps the files it names; unset, docker-compose.yml. The
+ * overlay goes right after docker-compose.yml, so a file of yours after it
+ * still has the last word, and WithConfig.sh adds the override after them
+ * all. COMPOSE_PROFILES keeps the profiles it lists, such as clamav.
  */
-const composeSettingsFor = (values, services, hasOverrideFile) => {
+const composeSettingsFor = (values, services) => {
   const separator = textOf(values.COMPOSE_PATH_SEPARATOR) || ":";
   const named = textOf(values.COMPOSE_FILE);
   const files = named
@@ -171,9 +169,7 @@ const composeSettingsFor = (values, services, hasOverrideFile) => {
           return file.trim();
         })
         .filter(Boolean)
-    : [BASE_COMPOSE_FILE].concat(
-        hasOverrideFile ? [OVERRIDE_COMPOSE_FILE] : [],
-      );
+    : [BASE_COMPOSE_FILE];
   const settings = [];
 
   if (services.length === 0) {
@@ -245,10 +241,8 @@ const unknownFindings = (values, level) => {
  * --format json` renders it with config.env, before Compose starts anything:
  * a ✗ for each tier `values` hand work to that the project has no service
  * of, or no replica of. Preflight's findings: { level, message }.
- * options.hasOverrideFile: whether docker-compose.override.yml is there.
  */
-const startFindings = (values, config, options) => {
-  const given = options || {};
+const startFindings = (values, config) => {
   const services = (config && config.services) || {};
   const findings = unknownFindings(values, "warn");
   const handed = tiersHandedWork(values);
@@ -263,7 +257,6 @@ const startFindings = (values, config, options) => {
     missing.map((entry) => {
       return entry.tier.service;
     }),
-    given.hasOverrideFile,
   );
   const running = [];
 
@@ -344,7 +337,6 @@ const runningFindings = (options) => {
     missing.map((entry) => {
       return entry.tier.service;
     }),
-    options.hasOverrideFile,
   );
 
   const runs = (service) => {
@@ -397,19 +389,9 @@ const runningFindings = (options) => {
   return findings;
 };
 
-// Whether docker-compose.override.yml is in `cwd`, for composeSettingsFor.
-const hasOverrideFileIn = (cwd, fileSystem) => {
-  try {
-    return fileSystem.existsSync(path.join(cwd, OVERRIDE_COMPOSE_FILE));
-  } catch (_error) {
-    return false;
-  }
-};
-
 module.exports = {
   ELSEWHERE_SETTING,
   SCALE_OVERLAY,
-  OVERRIDE_COMPOSE_FILE,
   TIERS,
   hostnameOf,
   elsewhereOf,
@@ -418,5 +400,4 @@ module.exports = {
   replicasOf,
   startFindings,
   runningFindings,
-  hasOverrideFileIn,
 };

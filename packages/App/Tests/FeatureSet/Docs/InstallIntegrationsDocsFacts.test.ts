@@ -1891,6 +1891,16 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(install).toContain(
       "It installs Docker, Git and Node.js where they are missing, clones the release branch into a `oneuptime` folder, asks for the address people will use and runs `npm start`:",
     );
+
+    // ...and has Docker start at every boot where systemd runs it (#12846).
+    expect(install).toContain(
+      "On a server with systemd, the installer also has Docker start at every boot (`systemctl enable docker`), so OneUptime comes back after a reboot.",
+    );
+    expect(installer).toContain("\nensure_docker_at_boot() {");
+    expect(installer).toContain(
+      "    ensure_docker\n    ensure_docker_at_boot\n",
+    );
+    expect(installer).toContain("as_root systemctl enable docker;");
   });
 
   it("npm start runs the Docker CLI tab's command, then the status check", () => {

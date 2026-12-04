@@ -113,6 +113,15 @@ const READ_ELSEWHERE = {
     "npm run generate-postgres-migration and npm run check-postgres-schema-drift, on this machine",
   DATABASE_MIGRATIONS_PORT:
     "npm run generate-postgres-migration and npm run check-postgres-schema-drift, on this machine",
+  /*
+   * Merged with #12848 and #12842, which added these two to the template
+   * beside this test: npm start and the npm scripts read them outside the
+   * containers.
+   */
+  ONEUPTIME_COMPOSE_OVERLAY:
+    "Scripts/Install/WithConfig.sh, which adds docker-compose.low-ram.yml to the files Compose reads when it is low-ram, and npm start and the installer, which write the low-RAM profile's answer to it (#12848)",
+  ONEUPTIME_MEMORY_SIZED_FOR:
+    "npm start (Scripts/Install/MemoryBudget.js), which writes the memory it sized the memory limits for and sizes them again when Docker's memory changes (#12842)",
   SERVER_APP_HOSTNAME:
     "no one from config.env: Docker Compose sets it to app, the app service's name, which the line shows",
 };
