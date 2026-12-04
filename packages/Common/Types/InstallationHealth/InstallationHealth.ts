@@ -44,6 +44,11 @@ import ServerSetupChecklistUtil, {
   SERVER_SETUP_GUIDES,
 } from "../ServerSetup/ServerSetupChecklist";
 import { InstallationHealthAddressMismatch } from "./OpenedAddress";
+import RealtimeConnectionErrorsUtil, {
+  REALTIME_PATH,
+  RealtimeConnectionErrorCounts,
+  RealtimeConnectionErrorKind,
+} from "../Realtime/RealtimeConnectionErrors";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -151,6 +156,18 @@ export enum InstallationHealthFindingId {
    * GET, which says where it was opened, and in the card itself.
    */
   AddressMismatch = "address-mismatch",
+  /*
+   * Live updates, tested from the admin's browser (#12776,
+   * LiveUpdatesCheck): made by the Admin Dashboard only, never the server.
+   */
+  LiveUpdatesWebSocketBlocked = "live-updates-websocket-blocked",
+  LiveUpdatesCutOff = "live-updates-cut-off",
+  LiveUpdatesUnreachable = "live-updates-unreachable",
+  /*
+   * Live updates connections the App servers refused in the last hour
+   * (#12776, Types/Realtime/RealtimeConnectionErrors).
+   */
+  RealtimeConnectionErrors = "realtime-connection-errors",
   InsecureTlsBypass = "insecure-tls-bypass",
   ShippedEncryptionSecret = "shipped-encryption-secret",
   InvalidEnvironmentConfig = "invalid-environment-config",
@@ -172,6 +189,8 @@ export enum InstallationHealthCheck {
   Migrations = "migrations",
   ClickhouseDisk = "clickhouse-disk",
   Queues = "queues",
+  // Live updates connections the App servers refused (#12776).
+  RealtimeConnections = "realtime-connections",
   GlobalProbes = "global-probes",
   ProbeFleet = "probe-fleet",
   RuntimeConfig = "runtime-config",
@@ -213,11 +232,14 @@ export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
   upgrading: string;
   address: string;
+  proxy: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   upgrading: "/docs/installation/upgrading",
   // HOST and HTTP_PROTOCOL, on Docker Compose and in the Helm values, side by side.
   address: SERVER_SETUP_GUIDES.https,
+  // What a proxy in front of OneUptime passes on, live updates' included.
+  proxy: "/docs/installation/docker-compose#configure-the-proxy",
 };
 
 /*
@@ -545,6 +567,46 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "If people open OneUptime at {{openedAt}}, set HOST to {{openedHost}} and HTTP_PROTOCOL to {{openedProtocol}}: in config.env, then run npm start, on Docker Compose; as host and httpProtocol in the Helm values, then run helm upgrade, on Kubernetes. Otherwise, open OneUptime at {{linksAt}}.",
     ),
   },
+  [InstallationHealthFindingId.LiveUpdatesWebSocketBlocked]: {
+    title: translationKey("Live updates"),
+    words: translationKey(
+      "Live updates cannot use WebSocket from this browser: a proxy in front of OneUptime does not forward the Upgrade header for {{path}}. Pages use long-polling meanwhile, which is slower and needs each page's requests to reach the same App server.",
+    ),
+    fix: translationKey(
+      "Have the proxy forward the Upgrade and Connection headers for {{path}}, as the proxy guide shows.",
+    ),
+  },
+  [InstallationHealthFindingId.LiveUpdatesCutOff]: {
+    title: translationKey("Live updates"),
+    words: translationKey(
+      "A live updates connection from this browser to {{path}} was closed after {{duration}}: something between this browser and OneUptime, such as a proxy, closes connections that stay open, so pages stop updating until they reconnect.",
+    ),
+    fix: translationKey(
+      "Have the proxy keep WebSocket connections to {{path}} open for longer than a minute, as the proxy guide shows.",
+    ),
+  },
+  [InstallationHealthFindingId.LiveUpdatesUnreachable]: {
+    title: translationKey("Live updates"),
+    words: translationKey(
+      "This browser could not open a live updates connection to {{address}}, over WebSocket or long-polling, so pages do not update on their own.",
+    ),
+    fix: translationKey(
+      "Check that the proxy in front of OneUptime passes requests for {{address}} on to OneUptime, as the proxy guide shows.",
+    ),
+  },
+  /*
+   * While no one reason is behind most of them. One that is says its own
+   * (INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS).
+   */
+  [InstallationHealthFindingId.RealtimeConnectionErrors]: {
+    title: translationKey("Live updates"),
+    words: translationKey(
+      "{{connections}} to {{path}} failed in the last hour, so some pages do not update on their own.",
+    ),
+    fix: translationKey(
+      "Check the proxy in front of OneUptime against the proxy guide: it forwards the Upgrade and Connection headers for {{path}}, and keeps each page's long-polling requests on one App server.",
+    ),
+  },
   [InstallationHealthFindingId.InsecureTlsBypass]: {
     title: translationKey("TLS certificate verification"),
     words: translationKey(
@@ -653,6 +715,19 @@ export const INSTALLATION_HEALTH_PROBES: InstallationHealthPluralWords = {
   one: translationKey("{{count}} probe"),
   other: translationKey("{{count}} probes"),
 };
+
+// How long a live updates connection stayed open (#12776).
+export const INSTALLATION_HEALTH_SECONDS: InstallationHealthPluralWords = {
+  one: translationKey("{{count}} second"),
+  other: translationKey("{{count}} seconds"),
+};
+
+// How many live updates connections the App servers refused (#12776).
+export const INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} live updates connection"),
+    other: translationKey("{{count}} live updates connections"),
+  };
 
 /*
  * A behind global probe's fix while App replicas refuse the probes their
@@ -781,6 +856,34 @@ export const INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX: Readonly<{
   kubernetes: translationKey(
     "If people open OneUptime at {{openedAt}}, set host to {{openedHost}} and httpProtocol to {{openedProtocol}} in your Helm values, then run helm upgrade. Otherwise, open OneUptime at {{linksAt}}.",
   ),
+};
+
+/*
+ * The live updates connections the App servers refused (#12776), when one
+ * reason is behind most of them: a proxy that drops WebSockets' Upgrade
+ * header, or a load balancer that sends long-polling requests to any App
+ * server.
+ */
+export const INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS: Readonly<{
+  upgradeNotForwarded: { words: string; fix: string };
+  unknownSession: { words: string; fix: string };
+}> = {
+  upgradeNotForwarded: {
+    words: translationKey(
+      "{{connections}} to {{path}} failed in the last hour, most of them WebSocket requests that reached OneUptime without their Upgrade header: a proxy in front of OneUptime does not forward WebSocket connections, so browsers fall back to long-polling.",
+    ),
+    fix: translationKey(
+      "Have the proxy forward the Upgrade and Connection headers for {{path}}, as the proxy guide shows.",
+    ),
+  },
+  unknownSession: {
+    words: translationKey(
+      "{{connections}} to {{path}} failed in the last hour, most of them long-polling requests that reached an App server other than the one that opened them: a load balancer in front of OneUptime does not keep each page on one App server.",
+    ),
+    fix: translationKey(
+      "Turn on sticky sessions for {{path}} on the load balancer, or let WebSocket connections through it, so pages do not need long-polling.",
+    ),
+  },
 };
 
 /*
@@ -1017,6 +1120,12 @@ export interface InstallationHealthFacts {
    * OpenedAddress). Read for its GET only: left out for every other reader.
    */
   addressMismatch?: InstallationHealthAddressMismatch | null | undefined;
+  /*
+   * The live updates connections every App server refused in the last hour,
+   * by why (#12776, RealtimeConnectionErrors). Null when Valkey could not
+   * be read; left out by a reader that does not ask.
+   */
+  realtimeConnectionErrors?: RealtimeConnectionErrorCounts | null | undefined;
   runtimeConfig?: InstallationHealthRuntimeConfig | null | undefined;
   tlsCertificateIssues?:
     | Array<InstallationHealthTlsCertificateIssue>
@@ -1983,6 +2092,59 @@ export default class InstallationHealthUtil {
     });
   }
 
+  /*
+   * Live updates connections the App servers refused, past
+   * REALTIME_CONNECTION_ERRORS_WARN_COUNT in the last hour (#12776): with
+   * the reason behind most of them, when one is.
+   */
+  public static realtimeConnectionFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const counts: RealtimeConnectionErrorCounts | null | undefined =
+      facts.realtimeConnectionErrors;
+
+    if (!counts || !RealtimeConnectionErrorsUtil.isTooMany(counts)) {
+      return [];
+    }
+
+    const kind: RealtimeConnectionErrorKind | null =
+      RealtimeConnectionErrorsUtil.getMostCommonKind(counts);
+    const isMost: boolean =
+      kind !== null && (counts.byKind[kind] || 0) * 2 > counts.total;
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.RealtimeConnectionErrors
+      ];
+
+    let words: { words: string; fix: string } = catalogue;
+
+    if (isMost && kind === RealtimeConnectionErrorKind.UpgradeNotForwarded) {
+      words =
+        INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.upgradeNotForwarded;
+    } else if (isMost && kind === RealtimeConnectionErrorKind.UnknownSession) {
+      words =
+        INSTALLATION_HEALTH_REALTIME_CONNECTION_ERRORS_WORDS.unknownSession;
+    }
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.RealtimeConnectionErrors,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: words.words,
+        fix: words.fix,
+        values: { path: REALTIME_PATH },
+        plurals: {
+          connections: {
+            count: counts.total,
+            ...INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
+          },
+        },
+        guidePath: INSTALLATION_HEALTH_GUIDES.proxy,
+      }),
+    ];
+  }
+
   public static tlsCertificateFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
@@ -2670,6 +2832,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.enterpriseLicenseFindings(facts),
       ...InstallationHealthUtil.runtimeConfigFindings(facts),
       ...InstallationHealthUtil.addressFindings(facts),
+      ...InstallationHealthUtil.realtimeConnectionFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),

@@ -107,6 +107,8 @@ import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
 import { ProbeFleetDiagnosticsSummary } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
+import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConnectionErrors";
+import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
   ClickhouseDoctorHealthSnapshot,
@@ -1144,6 +1146,12 @@ export interface InstallationHealthReaders {
    * could not be read.
    */
   probeWorkRefusals: () => Promise<ProbeWorkRefusals | null>;
+  /*
+   * The live updates connections every App server refused in the last hour
+   * (#12776), from the counts each writes to Valkey; null when they could
+   * not be read.
+   */
+  realtimeConnectionErrors?: () => Promise<RealtimeConnectionErrorCounts | null>;
   probeFleetDiagnostics?: () => Promise<ProbeFleetDiagnosticsSummary | null>;
   sharedVisitorAddresses?: () => Promise<Array<InstallationHealthSharedVisitorAddress> | null>;
   runtimeConfig?: () => Promise<InstallationHealthRuntimeConfig | null>;
@@ -1537,6 +1545,10 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   probeWorkRefusals: (): Promise<ProbeWorkRefusals | null> => {
     return ProbeSchedulingFleetMetrics.readWorkRefusals();
   },
+  realtimeConnectionErrors:
+    (): Promise<RealtimeConnectionErrorCounts | null> => {
+      return RealtimeConnectionErrors.read();
+    },
   probeFleetDiagnostics:
     async (): Promise<ProbeFleetDiagnosticsSummary | null> => {
       return await readProbeFleetDiagnostics();
@@ -1759,6 +1771,16 @@ export async function getInstallationHealthFacts(
     ? isQueueValkeyConnected === true
     : isValkeyConnected;
 
+  // Every App server counts them in Valkey (#12776); read beside the rest.
+  const realtimeConnectionErrorsRead: Promise<RealtimeConnectionErrorCounts | null> =
+    isValkeyConnected && readers.realtimeConnectionErrors
+      ? readOr<RealtimeConnectionErrorCounts | null>(
+          readers.realtimeConnectionErrors,
+          null,
+          "the live updates connections refused",
+        )
+      : Promise.resolve(null);
+
   const [
     migrations,
     clickhouseDisks,
@@ -1942,6 +1964,7 @@ export async function getInstallationHealthFacts(
       }),
     globalProbesBehind: globalProbesBehind,
     probeWorkRefusals: probeWorkRefusals,
+    realtimeConnectionErrors: await realtimeConnectionErrorsRead,
     probeFleetDiagnostics: probeFleetDiagnostics,
     sharedVisitorAddresses: sharedVisitorAddresses,
     runtimeConfig: runtimeConfig,

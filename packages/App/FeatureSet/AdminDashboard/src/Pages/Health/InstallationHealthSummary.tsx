@@ -5,6 +5,7 @@ import {
   getOpenedAt,
   withBrowserFindings,
 } from "./BrowserHealthFindings";
+import { useLiveUpdatesCheck } from "./UseLiveUpdatesCheck";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -65,8 +66,10 @@ import React, {
  *
  * Beside the server's findings, the ones only this browser can make
  * (BrowserHealthFindings): where the page was opened, against HOST and
- * HTTP_PROTOCOL (#12777). They are said even when the server's answer
- * could not be read, which they often explain.
+ * HTTP_PROTOCOL (#12777), and, on the Health page, whether live updates
+ * reach this browser through the proxies in front of OneUptime (#12776,
+ * UseLiveUpdatesCheck). They are said even when the server's answer could
+ * not be read, which they often explain.
  */
 
 export const INSTALLATION_HEALTH_API_ROUTE: string = "/admin/health/doctor";
@@ -287,7 +290,17 @@ export const FindingList: FunctionComponent<{
   );
 };
 
-const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
+export interface InstallationHealthSummaryProps {
+  /*
+   * Test live updates from this browser too (#12776): a connection held
+   * open for about a minute, which the Health page's card opens.
+   */
+  checkLiveUpdates?: boolean | undefined;
+}
+
+const InstallationHealthSummary: FunctionComponent<
+  InstallationHealthSummaryProps
+> = (props: InstallationHealthSummaryProps): ReactElement => {
   const translator: Translator = useTranslator();
   const [state, setState] = useState<InstallationHealthState>({
     kind: "loading",
@@ -318,6 +331,10 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
     };
   }, [attempt]);
 
+  // Tested again at each Re-check, as the server's findings are read again.
+  const liveUpdatesFindings: Array<InstallationHealthFinding> =
+    useLiveUpdatesCheck(attempt, props.checkLiveUpdates === true);
+
   const handleRecheck: () => void = (): void => {
     setIsRechecking(true);
     setAttempt((count: number): number => {
@@ -328,7 +345,7 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
   // The server's findings and this browser's own, worst first.
   const findings: Array<InstallationHealthFinding> = withBrowserFindings(
     state.kind === "answer" ? state.answer.findings : [],
-    getAddressFindings(),
+    [...getAddressFindings(), ...liveUpdatesFindings],
   );
   const fixCount: number = findings.filter(
     (finding: InstallationHealthFinding): boolean => {
