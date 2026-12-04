@@ -63,6 +63,10 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "session replay refusals per project and reason, for its health page",
   "packages/Common/Server/Utils/Realtime/RealtimeConnectionErrors.ts":
     "the live updates connections every App server refused, per five-minute window and why, for the doctor (#12776): what was refused, never who connected",
+  "packages/Common/Server/Utils/InstanceHealth/QueueJobFailures.ts":
+    "the background jobs that failed for good, per queue, job name and minute, for OneUptime Health (#12932): which job failed, never who added it",
+  "packages/Common/Server/Utils/InstanceHealth/ScheduledJobRuns.ts":
+    "each scheduled job's runs skipped or failed in a row, for OneUptime Health (#12929): a job's own runs, never a client",
   "packages/App/FeatureSet/Telemetry/Utils/SessionReplayRateLimiter.ts":
     "session replay chunks and bytes per project and application",
   "packages/App/FeatureSet/Telemetry/Utils/IncomingRequestPendingStore.ts":
