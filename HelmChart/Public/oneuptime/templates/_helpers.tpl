@@ -1910,11 +1910,78 @@ into ConfigMaps or ClickHouseInstallation CRDs.
 {{- end -}}
 
 {{/*
+The cold tier's secrets that the values set inline: s3.secretAccessKey,
+gcs.secretAccessKey, azure.connectionString or azure.accountKey, whichever
+oneuptime.clickhouse.tieredStorageEnv hands the ClickHouse pods. As JSON, by
+their key in <release>-secrets, each trimmed as oneuptime.envValue trims it:
+
+  {"<KeyPrefix>-s3-secret-access-key": {"setting": "<ValuePrefix>.s3.secretAccessKey", "value": "..."}}
+
+oneuptime.generatedSecrets keeps them in <release>-secrets, and the pods read
+them from there, so that no pod spec holds them (#12865). None when the tier
+reads its credentials from its environment (useEnvironmentCredentials,
+useWorkloadIdentity) or from a Secret of the user's (existingSecret.name).
+The ids that go with them (accessKeyId, accountName) stay in the spec.
+
+  include "oneuptime.clickhouse.tieredStorageInline" (dict "Storage" .Values.clickhouse.tieredStorage
+    "KeyPrefix" "clickhouse-tiered-storage" "ValuePrefix" "clickhouse.tieredStorage") | fromJson
+*/}}
+{{- define "oneuptime.clickhouse.tieredStorageInline" -}}
+{{- $storage := .Storage | default dict -}}
+{{- $keyPrefix := .KeyPrefix | default "clickhouse-tiered-storage" -}}
+{{- $valuePrefix := .ValuePrefix | default "clickhouse.tieredStorage" -}}
+{{- $inline := dict -}}
+{{- if $storage.enabled -}}
+{{- $type := trim (toString ($storage.type | default "s3")) | lower -}}
+{{- $secret := list -}}
+{{- if eq $type "s3" -}}
+{{- $s3 := $storage.s3 | default dict -}}
+{{- $useEnvCreds := true -}}
+{{- if kindIs "bool" $s3.useEnvironmentCredentials -}}{{- $useEnvCreds = $s3.useEnvironmentCredentials -}}{{- end -}}
+{{- if and (not $useEnvCreds) (not (($s3.existingSecret).name)) -}}
+{{- $secret = list "s3-secret-access-key" "s3.secretAccessKey" $s3.secretAccessKey -}}
+{{- end -}}
+{{- else if eq $type "gcs" -}}
+{{- $gcs := $storage.gcs | default dict -}}
+{{- $useEnvCreds := false -}}
+{{- if kindIs "bool" $gcs.useEnvironmentCredentials -}}{{- $useEnvCreds = $gcs.useEnvironmentCredentials -}}{{- end -}}
+{{- if and (not $useEnvCreds) (not (($gcs.existingSecret).name)) -}}
+{{- $secret = list "gcs-secret-access-key" "gcs.secretAccessKey" $gcs.secretAccessKey -}}
+{{- end -}}
+{{- else if eq $type "azure" -}}
+{{- $azure := $storage.azure | default dict -}}
+{{- $useWi := false -}}
+{{- if kindIs "bool" $azure.useWorkloadIdentity -}}{{- $useWi = $azure.useWorkloadIdentity -}}{{- end -}}
+{{- if and (not $useWi) (not (($azure.existingSecret).name)) -}}
+{{- if trim (toString (default "" $azure.connectionString)) -}}
+{{- $secret = list "azure-connection-string" "azure.connectionString" $azure.connectionString -}}
+{{- else -}}
+{{- $secret = list "azure-account-key" "azure.accountKey" $azure.accountKey -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $secret -}}
+{{- $value := trim (toString (default "" (index $secret 2))) -}}
+{{- if $value -}}
+{{- $_ := set $inline (printf "%s-%s" $keyPrefix (index $secret 0)) (dict "setting" (printf "%s.%s" $valuePrefix (index $secret 1)) "value" $value) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $inline -}}
+{{- end -}}
+
+{{/*
 Env entries supplying ClickHouse cold-tier credentials referenced via `from_env`
-in `oneuptime.clickhouse.tieredStorageXml`.
+in `oneuptime.clickhouse.tieredStorageXml`. A secret set inline is read from
+<release>-secrets (oneuptime.clickhouse.tieredStorageInline; Release is
+.Release, KeyPrefix and ValuePrefix as there), and ONEUPTIME_SECRETS_REVISION
+restarts the pods when it changes.
 */}}
 {{- define "oneuptime.clickhouse.tieredStorageEnv" -}}
 {{- $storage := .Storage | default dict -}}
+{{- $inline := include "oneuptime.clickhouse.tieredStorageInline" . | fromJson -}}
+{{- $secretName := printf "%s-secrets" .Release.Name -}}
+{{- $keyPrefix := .KeyPrefix | default "clickhouse-tiered-storage" -}}
 {{- if $storage.enabled -}}
 {{- $type := trim (toString ($storage.type | default "s3")) | lower -}}
 {{- if eq $type "s3" -}}
@@ -1937,6 +2004,11 @@ in `oneuptime.clickhouse.tieredStorageXml`.
     secretKeyRef:
       name: {{ $s3.existingSecret.name | quote }}
       key: {{ ($s3.existingSecret.secretAccessKeyKey | default "secret-access-key") | quote }}
+  {{- else if hasKey $inline (printf "%s-s3-secret-access-key" $keyPrefix) }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ printf "%s-s3-secret-access-key" $keyPrefix | quote }}
   {{- else }}
   value: {{ include "oneuptime.envValue" $s3.secretAccessKey }}
   {{- end }}
@@ -1961,6 +2033,11 @@ in `oneuptime.clickhouse.tieredStorageXml`.
     secretKeyRef:
       name: {{ $gcs.existingSecret.name | quote }}
       key: {{ ($gcs.existingSecret.secretAccessKeyKey | default "secret-access-key") | quote }}
+  {{- else if hasKey $inline (printf "%s-gcs-secret-access-key" $keyPrefix) }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ printf "%s-gcs-secret-access-key" $keyPrefix | quote }}
   {{- else }}
   value: {{ include "oneuptime.envValue" $gcs.secretAccessKey }}
   {{- end }}
@@ -1978,6 +2055,11 @@ in `oneuptime.clickhouse.tieredStorageXml`.
     secretKeyRef:
       name: {{ $azure.existingSecret.name | quote }}
       key: {{ ($azure.existingSecret.connectionStringKey | default "connection-string") | quote }}
+  {{- else if hasKey $inline (printf "%s-azure-connection-string" $keyPrefix) }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ printf "%s-azure-connection-string" $keyPrefix | quote }}
   {{- else }}
   value: {{ include "oneuptime.envValue" $azure.connectionString }}
   {{- end }}
@@ -1997,11 +2079,20 @@ in `oneuptime.clickhouse.tieredStorageXml`.
     secretKeyRef:
       name: {{ $azure.existingSecret.name | quote }}
       key: {{ ($azure.existingSecret.accountKeyKey | default "account-key") | quote }}
+  {{- else if hasKey $inline (printf "%s-azure-account-key" $keyPrefix) }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ printf "%s-azure-account-key" $keyPrefix | quote }}
   {{- else }}
   value: {{ include "oneuptime.envValue" $azure.accountKey }}
   {{- end }}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+{{- if $inline }}
+- name: ONEUPTIME_SECRETS_REVISION
+  value: {{ toJson $inline | sha256sum | quote }}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -2706,15 +2797,19 @@ the next boot removes the row, so no project lists a global Runner nobody runs.
 Where the bundled global Runner's key comes from, as an env var's value: the
 literal globalRunner.key, a Secret the user manages
 (globalRunner.existingSecret), or the release Secret's global-runner-key,
-which templates/secrets.yaml generates once and keeps. The literal key goes
-through oneuptime.envValue, without the whitespace around it: the server trims
-GLOBAL_RUNNER_KEY before it keeps the Runner's row, so a key read from a file
-with its final newline left the Runner presenting a key the server refused
-(#7337).
+which templates/secrets.yaml generates once and keeps. The literal key is kept
+in the release Secret too, and read from there, so that no pod spec holds it
+(oneuptime.releaseKeys.inline, #12865); it is kept without the whitespace
+around it, as oneuptime.envValue wrote it: the server trims GLOBAL_RUNNER_KEY
+before it keeps the Runner's row, so a key read from a file with its final
+newline left the Runner presenting a key the server refused (#7337).
 */}}
 {{- define "oneuptime.globalRunnerKeyValue" }}
 {{- if $.Values.globalRunner.key }}
-value: {{ include "oneuptime.envValue" $.Values.globalRunner.key }}
+valueFrom:
+  secretKeyRef:
+    name: {{ include "oneuptime.releaseKeys.secretName" $ }}
+    key: global-runner-key
 {{- else if (($.Values.globalRunner.existingSecret).name) }}
 valueFrom:
   secretKeyRef:
@@ -2772,10 +2867,19 @@ GLOBAL_LLM_PROVIDER_API_KEY is rendered only when an API key is configured.
 {{- end }}
 {{- end }}
 
+{{- /*
+  oneuptimeSecret, registerProbeKey and encryptionSecret set in the values are
+  read from the release Secret, which holds them trimmed, as oneuptime.envValue
+  trims them, so that no pod spec holds them (oneuptime.releaseKeys.inline,
+  #12865).
+*/}}
 {{- define "oneuptime.env.oneuptimeSecret" }}
 - name: ONEUPTIME_SECRET
   {{- if $.Values.oneuptimeSecret }}
-  value: {{ include "oneuptime.envValue" $.Values.oneuptimeSecret }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "oneuptime.releaseKeys.secretName" $ }}
+      key: oneuptime-secret
   {{- else }}
   {{- if ((($.Values.externalSecrets).oneuptimeSecret).existingSecret).name }}
   valueFrom:
@@ -2794,7 +2898,10 @@ GLOBAL_LLM_PROVIDER_API_KEY is rendered only when an API key is configured.
 {{- define "oneuptime.env.registerProbeKey" }}
 - name: REGISTER_PROBE_KEY
   {{- if $.Values.registerProbeKey }}
-  value: {{ include "oneuptime.envValue" $.Values.registerProbeKey }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "oneuptime.releaseKeys.secretName" $ }}
+      key: register-probe-key
   {{- else }}
   {{- if ((($.Values.externalSecrets).registerProbeKey).existingSecret).name }}
   valueFrom:
@@ -3735,8 +3842,12 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- end }}
 
 - name: ENCRYPTION_SECRET
+  {{- /* From the release Secret when set in the values, as ONEUPTIME_SECRET is (oneuptime.env.oneuptimeSecret). */}}
   {{- if $.Values.encryptionSecret }}
-  value: {{ include "oneuptime.envValue" $.Values.encryptionSecret }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "oneuptime.releaseKeys.secretName" $ }}
+      key: encryption-secret
   {{- else }}
   {{- if ((($.Values.externalSecrets).encryptionSecret).existingSecret).name }}
   valueFrom:
@@ -4896,6 +5007,10 @@ spec:
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
             {{- include "oneuptime.env.runtime" . | nindent 12 }}
+            {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
+            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             {{- if $.Env }}
             {{- range $key, $val := $.Env }}
             - name: {{ $key }}

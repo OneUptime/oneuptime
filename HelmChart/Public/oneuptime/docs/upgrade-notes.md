@@ -29,6 +29,22 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
   Provider, none of which it reads, so it restarts once in any case. See
   [Integration credentials](configuration.md#integration-credentials).
 
+- **Unreleased (after 18.3.0)** — **The keys set in your values move out of
+  the pods' spec too**, into `<release>-secrets`, which the pods read them
+  from as they read a key the chart generates: `oneuptimeSecret`,
+  `encryptionSecret`, `registerProbeKey`, `globalRunner.key`, each probe's
+  `key`, and the secret of ClickHouse's cold tier (`s3.secretAccessKey`,
+  `gcs.secretAccessKey`, `azure.connectionString` or `azure.accountKey`). Each
+  keeps its value, trimmed as before, and wins over a Secret of yours as
+  before. **Where one of them is set, the pods that read it restart once on
+  this upgrade**, and after it whenever it changes. With `migrate.hook: true`,
+  the migrate Job of an upgrade reads `oneuptimeSecret`, `encryptionSecret` and
+  `globalRunner.key` from `<release>-migrate-keys`, a Secret Helm makes just
+  before it and deletes once the upgrade's hooks succeed. `helm uninstall`
+  leaves `<release>-secrets` in place, as it always did, now with
+  `globalRunner.key` and the cold tier's secret in it too. See
+  [Application secrets](configuration.md#application-secrets).
+
 - **Unreleased (after 18.3.0)** — **A database's `password` and
   `existingSecret` together are refused.** For `externalPostgres`,
   `externalClickhouse`, `externalValkey` and `externalValkey.queue`, the

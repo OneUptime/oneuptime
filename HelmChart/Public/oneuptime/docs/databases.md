@@ -427,7 +427,11 @@ clickhouse: # or clickhouseOperator.altinity (using key `storage:`)
 ```
 
 Credentials are injected via environment variables (`from_env`), never stored in
-plaintext ConfigMaps or ClickHouseInstallation specs.
+plaintext ConfigMaps or ClickHouseInstallation specs. A secret set in the values
+(`s3.secretAccessKey`, `gcs.secretAccessKey`, `azure.connectionString` or
+`azure.accountKey`) is kept in `<release>-secrets`, which the ClickHouse pods
+read it from, so no pod spec holds it either, and the pods restart when it
+changes; `existingSecret.name` keeps it out of your values as well.
 
 ### Operator-managed (high availability)
 

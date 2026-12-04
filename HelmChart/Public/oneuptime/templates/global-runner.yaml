@@ -162,6 +162,10 @@ spec:
               value: "00000000-0000-0000-0000-000000000002"
             - name: ONEUPTIME_RUNNER_KEY
               {{- include "oneuptime.globalRunnerKeyValue" $ | nindent 14 }}
+            {{- /* Restarts the Runner when globalRunner.key, set in the values, changes. */}}
+            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "global-runner-key")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             - name: ONEUPTIME_RUNNER_CONCURRENCY
               value: {{ $.Values.globalRunner.concurrency | squote }}
             {{- /*

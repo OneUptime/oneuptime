@@ -34,6 +34,21 @@ in three ways, in this order of precedence:
    With Argo CD, set `gitops: argocd` so that it is made in the cluster
    instead: see [Argo CD and `helm template`](#argo-cd-and-helm-template).
 
+A key set inline is kept in `<release>-secrets` too, and every pod reads it
+from there, as it reads a generated one. No Deployment, StatefulSet, Job or
+CronJob spec holds it, so whoever can read those and not Secrets (Kubernetes'
+`view` role, `kubectl describe`, Argo CD's UI) cannot read the key. The same
+goes for each probe's `key`, `globalRunner.key` and the secret of ClickHouse's
+cold tier (see [Databases](databases.md#s3--gcs--azure-cold-tiering)). A pod
+that reads such a key restarts when you change it, as it did while the key was
+in its spec. With `migrate.hook: true`, the migrate Job of an upgrade runs
+before Helm writes `<release>-secrets`, so it reads the keys it takes
+(`oneuptimeSecret`, `encryptionSecret`, `globalRunner.key`) from
+`<release>-migrate-keys`, a Secret Helm makes just before the Job and deletes
+once the upgrade's hooks succeed. `helm uninstall` leaves `<release>-secrets`
+in place, with the keys set inline in it: delete it yourself if you want them
+gone, once you no longer need the encrypted data or the keys.
+
 | Parameter                                              | Description                                                       | Default |
 |--------------------------------------------------------|-------------------------------------------------------------------|---------|
 | `externalSecrets.oneuptimeSecret.existingSecret.name`  | Name of an existing Secret holding `ONEUPTIME_SECRET`.             | `nil`   |
@@ -130,8 +145,9 @@ a key it does not recognise. They are configured per component rather than in
 | `globalRunner.existingSecret.name`           | Name of an existing Secret holding the bundled global Runner's key (`GLOBAL_RUNNER_KEY`). | `nil`   |
 | `globalRunner.existingSecret.passwordKey`    | Key inside that Secret.                                             | `nil`   |
 
-An inline `probes.<key>.key` / `globalRunner.key` still wins; with neither set,
-the chart generates the value into `<release>-secrets` as before. As with
+An inline `probes.<key>.key` / `globalRunner.key` still wins, and is kept in
+`<release>-secrets`, which the pods read it from; with neither set, the chart
+generates the value into `<release>-secrets` as before. As with
 `externalSecrets`, a key you serve yourself is not written into the
 chart-managed Secret at all.
 

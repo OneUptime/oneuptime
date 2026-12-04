@@ -172,7 +172,7 @@ spec:
         - name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT
           value: "1"
         {{- if (.Values.clickhouse.tieredStorage).enabled }}
-        {{- include "oneuptime.clickhouse.tieredStorageEnv" (dict "Storage" .Values.clickhouse.tieredStorage) | nindent 8 }}
+        {{- include "oneuptime.clickhouse.tieredStorageEnv" (dict "Storage" .Values.clickhouse.tieredStorage "Release" .Release "KeyPrefix" "clickhouse-tiered-storage" "ValuePrefix" "clickhouse.tieredStorage") | nindent 8 }}
         {{- end }}
         # ClickHouse can be slow to answer /ping while it loads a large number of
         # data parts at startup, or replays/cleans up merges that were interrupted

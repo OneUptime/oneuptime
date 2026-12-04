@@ -204,6 +204,10 @@ testHook:
 # with its newline. The first upgrade that still sets the key here stores it
 # without; take a key out of these values only on a later upgrade, or the pods
 # switch to the copy stored with the newline, which is a different key.
+#
+# Set here, each of these keys (each probe's key and globalRunner.key too) is
+# kept in `<release>-secrets`, and every pod reads it from there: no pod spec
+# holds it, and a pod that reads one restarts when it changes.
 oneuptimeSecret:
 registerProbeKey:
 encryptionSecret:
