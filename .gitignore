@@ -140,6 +140,8 @@ config.env.temp
 config.env.bak-*
 config.env.tmp-*
 logs.txt
+# What npm run doctor -- --bundle and diagnose.sh --bundle write: logs and settings, never to commit (#12797).
+oneuptime-support-*.tar.gz
 # The release npm start last started (Scripts/Install/RunningVersion.js).
 /.oneuptime/
 

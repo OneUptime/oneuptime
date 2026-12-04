@@ -26,6 +26,7 @@ const {
   volumeDiskFindings,
   volumeDisksOf,
 } = require("./DoctorInContainers");
+const { keepWhatIsSaid, writeSupportBundle } = require("./SupportBundle");
 const {
   DEFAULT_REFERENCE_SINCE,
   DEFAULT_SINCE,
@@ -170,6 +171,13 @@ const { checkOffsite } = require("./BackupOffsiteCheck");
  *                                it whole or not at all), then offers each
  *                                fix it can make, made on a yes: --yes says
  *                                yes to all (DoctorFixes.js, #12826)
+ *   npm run doctor -- --bundle   and writes what it said, the containers,
+ *                                their logs, config.env without its secrets,
+ *                                the versions and OneUptime's own support
+ *                                bundle into oneuptime-support-<host>-<UTC
+ *                                time>.tar.gz, here, to attach to a support
+ *                                request; it sends nothing anywhere
+ *                                (SupportBundle.js, #12797)
  *
  * `npm start` ends with `--after-start`: the configuration checks and the
  * server's answer (its preflight checked Docker and the disk, and the
@@ -2252,7 +2260,9 @@ const run = async (options) => {
   const given = options || {};
   const cwd = given.cwd || process.cwd();
   const env = given.env || process.env;
-  const log = given.log || console.log;
+  // What it says, kept for --bundle's report.txt (SupportBundle.js, #12797).
+  const said = [];
+  const log = keepWhatIsSaid(given.log || console.log, said);
   const argv = given.argv || process.argv.slice(2);
   const request = given.request || defaultRequest;
   const certificate = given.certificate || defaultCertificate;
@@ -2267,6 +2277,8 @@ const run = async (options) => {
   const shouldFix = argv.indexOf("--fix") !== -1;
   // Yes to every fix --fix offers, without asking: for scripts (#12826).
   const answerYes = argv.indexOf("--yes") !== -1;
+  // Everything support asks for, in one archive to attach (#12797).
+  const writeBundle = argv.indexOf("--bundle") !== -1;
   // --since and --reference read the logs too, as --logs does (#12824).
   const givenSince = optionValueOf(argv, "--since");
   const givenReference = optionValueOf(argv, "--reference");
@@ -2654,6 +2666,8 @@ const run = async (options) => {
   const publicUrl = hostIsAnAddress ? publicUrlOf(settings) : null;
   const secret = String(settings.get("ONEUPTIME_SECRET") || "").trim();
   let addressProof = null;
+  // The app's answer to its checks, for --bundle's doctor.json.
+  let serverAnswer = null;
   // Whether the Enterprise Edition's scheduled backups are on (#12897); undefined when not asked.
   let areScheduledBackupsOn;
 
@@ -2670,6 +2684,7 @@ const run = async (options) => {
     });
 
     add(serverFindings(withoutFindingsSaid(answer, findings), publicUrl));
+    serverAnswer = answer;
 
     if (answer && answer.status === 200 && answer.json) {
       addressProof = answer.json.addressProof || null;
@@ -2690,6 +2705,8 @@ const run = async (options) => {
       !isPlaceholderValue(secret)
         ? askTheApp(runInCwd, DOCTOR_PATH)
         : null;
+
+    serverAnswer = inside;
 
     if (inside && inside.status === 200 && inside.json) {
       add(serverFindings(inside, publicUrl));
@@ -2895,6 +2912,27 @@ const run = async (options) => {
         log: log,
       },
     );
+  }
+
+  // --bundle: what it said, and what support asks for next, in one archive (SupportBundle.js).
+  if (
+    writeBundle &&
+    !(await writeSupportBundle({
+      cwd: cwd,
+      settings: settings,
+      rawConfig: rawConfig,
+      run: runInCwd,
+      request: given.request,
+      dockerWorks: dockerWorks,
+      serviceNames: serviceNames,
+      runningServices: runningServices,
+      serverAnswer: serverAnswer,
+      said: said,
+      now: now,
+      log: log,
+    }))
+  ) {
+    return 2;
   }
 
   return problems.some((entry) => {

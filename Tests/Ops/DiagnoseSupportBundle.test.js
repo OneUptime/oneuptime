@@ -1,0 +1,751 @@
+/*
+ * `./diagnose.sh --bundle` (#12797): one archive to attach to a support
+ * request, written from the operator's computer whether OneUptime answers
+ * or not - the layout `npm run doctor -- --bundle` writes on Docker Compose.
+ *
+ *   - What it hides is SecretPatterns.json's, which the app and the doctor
+ *     read: diagnose.sh, which runs alone, holds a copy, held here to the
+ *     JSON, and its scrub gives each line of the corpus both command-line
+ *     bundles share as the doctor's gives it, under every awk it may meet.
+ *   - It collects the describe output, the events and the previous logs of
+ *     the pods that are not ready, every container's log, the Helm values and
+ *     the app's environment redacted, the versions, and OneUptime's own
+ *     bundle and checks when the app answers.
+ *   - No value of a secret it can read - the release's Secrets, the secret
+ *     settings of the Helm values and of the app's environment - is anywhere
+ *     in it, and nothing is sent anywhere.
+ *   - The SQL text of running queries, which holds users' data, is left out
+ *     unless --include-queries is given.
+ *
+ * It runs against the fake kubectl and helm of Tests/Ops/Utils/FakeKubectl,
+ * with this machine's tools and with BusyBox's, and, where Ops Config Test
+ * sets RUN_DIAGNOSE_OLD_BASH_TESTS=1, under bash 3.2 and 4.2.
+ */
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawnSync } = require("child_process");
+const yaml = require("js-yaml");
+const F = require("./Utils/FakeKubectl");
+const {
+  REDACTED,
+  SHORTEST_HIDDEN_VALUE,
+} = require("../../Scripts/Install/SupportBundle");
+
+const REPO_ROOT = path.resolve(__dirname, "../..");
+const PATTERNS = JSON.parse(
+  fs.readFileSync(
+    path.join(REPO_ROOT, "packages/Common/Server/Utils/SecretPatterns.json"),
+    "utf8",
+  ),
+);
+const CORPUS = JSON.parse(
+  fs.readFileSync(
+    path.join(
+      REPO_ROOT,
+      "packages/Common/Tests/Server/Utils/SecretPatternsCorpus.json",
+    ),
+    "utf8",
+  ),
+);
+const DIAGNOSE_TEXT = fs.readFileSync(F.DIAGNOSE, "utf8");
+const IMAGES = [
+  "public.ecr.aws/docker/library/bash:3.2",
+  "public.ecr.aws/docker/library/bash:4.2",
+];
+const RUN_IMAGES = process.env.RUN_DIAGNOSE_OLD_BASH_TESTS === "1";
+
+const which = (tool) => {
+  return spawnSync("bash", ["--norc", "-c", `command -v ${tool}`], {
+    encoding: "utf8",
+  }).stdout.trim();
+};
+
+const BUSYBOX = which("busybox");
+
+// The release's secrets: each its own, so the archive can be searched for each.
+const SECRETS = {
+  oneuptimeSecret: "Zq8xK2mP9vL4nR7tW1yB6cD3fG5hJ0aS",
+  encryptionSecret: "enc-Secret-Value-77aa",
+  postgres: "pg-Pa55word-xyz9",
+  clickhouse: "ch-Pa55word-abc7",
+  valkey: "vk-Pa55word-def3",
+  smtp: "smtp-Pa55word-q1",
+  extraEnv: "extra-env-secret-42",
+  plainEnv: "plain-env-Pa55-77",
+};
+
+// What a value given in the Helm values or the Deployment holds, as the chart writes them.
+const VALUES = [
+  "host: oneuptime.example.com",
+  `oneuptimeSecret: ${SECRETS.oneuptimeSecret}`,
+  `encryptionSecret: "${SECRETS.encryptionSecret}"`,
+  "postgresql:",
+  "  auth:",
+  "    username: postgres",
+  `    password: ${SECRETS.postgres}`,
+  "smtp:",
+  "  host: smtp.example.com",
+  `  password: ${SECRETS.smtp}`,
+  "  enabled: true",
+  "extraEnv:",
+  "- name: LOG_LEVEL",
+  "  value: debug",
+  "- name: MY_API_TOKEN",
+  `  value: ${SECRETS.extraEnv}`,
+  "ssl:",
+  "  certificate: |",
+  "    -----BEGIN CERTIFICATE-----",
+  "    MIIBszCCAVmgAwIBAgIUFakeFakeFake",
+  "    -----END CERTIFICATE-----",
+  "",
+].join("\n");
+
+const WORKER = "oneuptime-worker-6d9c7b8f5-6x9q";
+
+/*
+ * A release whose worker crash-loops, its last run's log naming the
+ * secrets, and whose app answers with its bundle, which quotes one; the
+ * Secrets hold the others. `patternsAlone`: the logs and the bundle name a
+ * secret only where a setting names it or a pattern finds it, for a run
+ * that reads neither the Secrets nor the Helm values. `bundleQuotes`: the
+ * secret the bundle quotes, the Helm values' SMTP password unless given.
+ */
+const releaseInTrouble = (options) => {
+  const given = options || {};
+  const cluster = F.healthyCluster();
+  const app = F.podOf(cluster, "oneuptime-app-");
+  const environment = [
+    { name: "HOST", value: "oneuptime.example.com" },
+    { name: "SMTP_PASSWORD", value: SECRETS.plainEnv },
+    {
+      name: "ONEUPTIME_SECRET",
+      valueFrom: {
+        secretKeyRef: { name: "oneuptime-secrets", key: "oneuptime-secret" },
+      },
+    },
+  ];
+
+  app.spec.containers[0].env = environment;
+  cluster.secrets["oneuptime/oneuptime-secrets"] = {
+    "oneuptime-secret": SECRETS.oneuptimeSecret,
+    "encryption-secret": SECRETS.encryptionSecret,
+  };
+  cluster.secrets["oneuptime/oneuptime-postgresql"]["postgres-password"] =
+    SECRETS.postgres;
+  cluster.secrets["oneuptime/oneuptime-clickhouse"]["admin-password"] =
+    SECRETS.clickhouse;
+  cluster.secrets["oneuptime/oneuptime-valkey"]["valkey-password"] =
+    SECRETS.valkey;
+  cluster.deployments = [
+    {
+      apiVersion: "apps/v1",
+      kind: "Deployment",
+      metadata: {
+        name: "oneuptime-app",
+        namespace: "oneuptime",
+        creationTimestamp: F.ago(F.DAY),
+      },
+      spec: {
+        template: {
+          spec: {
+            containers: [{ name: "oneuptime-app", env: environment }],
+          },
+        },
+      },
+    },
+  ];
+
+  const worker = F.podOf(cluster, "oneuptime-worker-");
+
+  worker.status.containerStatuses[0] = F.status("oneuptime-worker", {
+    state: F.waiting(
+      "CrashLoopBackOff",
+      "back-off 5m0s restarting failed container",
+    ),
+    ready: false,
+    restartCount: 7,
+    lastState: F.terminated("Error", 1),
+  });
+  worker.status.conditions = worker.status.conditions.map((condition) => {
+    return condition.type === "Ready" || condition.type === "ContainersReady"
+      ? Object.assign({}, condition, { status: "False" })
+      : condition;
+  });
+  cluster.logs[`${WORKER}/oneuptime-worker:previous`] = given.patternsAlone
+    ? `Error: connect postgres://postgres:${SECRETS.postgres}@oneuptime-postgresql:5432/oneuptimedb\nVALKEY_PASSWORD=${SECRETS.valkey} refused\n`
+    : `Error: connect postgres://postgres:${SECRETS.postgres}@oneuptime-postgresql:5432/oneuptimedb\nkey was ${SECRETS.oneuptimeSecret}\nAuthorization: Bearer abc.def.ghi\n`;
+  cluster.logs[`${WORKER}/oneuptime-worker`] = given.patternsAlone
+    ? "starting\n"
+    : `starting with ENCRYPTION_SECRET=${SECRETS.encryptionSecret}\nclickhouse said ${SECRETS.clickhouse}\n`;
+  cluster.events.push(
+    F.event({
+      name: WORKER,
+      reason: "BackOff",
+      message: "Back-off restarting failed container",
+    }),
+  );
+  cluster.exec.unshift({
+    pod: "^oneuptime-app-",
+    command: "admin/health/support-bundle",
+    stdout:
+      given.appAnswer !== undefined
+        ? given.appAnswer
+        : `BUNDLE\n${JSON.stringify(
+            {
+              version: "18.4.0",
+              note: given.patternsAlone
+                ? "a b"
+                : `a ${given.bundleQuotes || SECRETS.smtp} b`,
+              doctor: { findings: [], checked: ["postgres"] },
+            },
+            null,
+            2,
+          )}\nDOCTOR\n${JSON.stringify(
+            { findings: [], checked: ["postgres"] },
+            null,
+            2,
+          )}\n`,
+  });
+
+  return cluster;
+};
+
+// An archive's entries by their paths in its folder.
+const filesOf = (archive) => {
+  const folder = `${archive.name.replace(/\.tar\.gz$/, "")}/`;
+  const files = {};
+
+  for (const entry of archive.entries) {
+    if (entry.type === "file") {
+      files[entry.path.slice(folder.length)] = entry.text;
+    }
+  }
+
+  return files;
+};
+
+// Each secret found in a file of the archive, as it is or as JSON writes it.
+const leaksOf = (archive) => {
+  const leaks = [];
+
+  for (const entry of archive.entries) {
+    for (const value of Object.values(SECRETS)) {
+      for (const form of [value, JSON.stringify(value).slice(1, -1)]) {
+        if (entry.text.indexOf(form) !== -1) {
+          leaks.push(`${entry.path}: ${value}`);
+        }
+      }
+    }
+  }
+
+  return leaks;
+};
+
+// The files every run of a release in trouble writes, besides the Helm values.
+const FILES_OF_A_RELEASE_IN_TROUBLE = [
+  "bundle.json",
+  "config/app-environment.txt",
+  "containers/events.txt",
+  "containers/get.txt",
+  "containers/oneuptime-app-6d9c7b8f5-3x9q.oneuptime-app.log",
+  "containers/oneuptime-app-6d9c7b8f5-3x9q.wait-for-postgres.log",
+  "containers/oneuptime-clickhouse-0.clickhouse.log",
+  "containers/oneuptime-nginx-6d9c7b8f5-5x9q.oneuptime-nginx.log",
+  "containers/oneuptime-postgresql-0.oneuptime-postgresql.log",
+  "containers/oneuptime-probe-1-6d9c7b8f5-7x9q.oneuptime-probe-1.log",
+  "containers/oneuptime-valkey-0.oneuptime-valkey.log",
+  `containers/${WORKER}.describe.txt`,
+  `containers/${WORKER}.oneuptime-worker.log`,
+  `containers/${WORKER}.oneuptime-worker.previous.log`,
+  "doctor.json",
+  "report.txt",
+  "versions.txt",
+];
+
+describe("diagnose.sh's copy of what is secret", () => {
+  const shellValue = (name) => {
+    const assignment = new RegExp(`^${name}='([^']*)'$`, "m").exec(
+      DIAGNOSE_TEXT,
+    );
+
+    return assignment ? assignment[1] : null;
+  };
+
+  test("its secret setting names, their exceptions and each rule's posix form are SecretPatterns.json's", () => {
+    expect(shellValue("SECRET_SETTING_NAMES")).toBe(
+      PATTERNS.secretSettingNames.pattern,
+    );
+    // Matched as grep -Ei and awk match on a name in upper case.
+    expect(PATTERNS.secretSettingNames.flags).toBe("i");
+    expect(shellValue("SECRET_SETTING_EXCEPTIONS")).toBe(
+      PATTERNS.secretSettingNames.exceptions.join(" "),
+    );
+
+    const rules =
+      /^secret_text_rules\(\) \{\n {2}cat <<'RULES'\n([\s\S]*?)\nRULES\n\}$/m.exec(
+        DIAGNOSE_TEXT,
+      );
+
+    expect(rules).not.toBeNull();
+    expect(rules[1].split("\n")).toEqual(
+      PATTERNS.secretsInText.reduce((lines, rule) => {
+        return lines.concat([
+          rule.name,
+          rule.posix.match,
+          rule.posix.keep,
+          rule.posix.separator,
+          rule.posix.mask,
+        ]);
+      }, []),
+    );
+
+    // What the doctor's scrub hides, as diagnose.sh does.
+    expect(
+      Number(/^BUNDLE_SHORTEST_VALUE=(\d+)$/m.exec(DIAGNOSE_TEXT)[1]),
+    ).toBe(SHORTEST_HIDDEN_VALUE);
+    expect(DIAGNOSE_TEXT).toContain(`"${REDACTED}"`);
+  });
+
+  test("each rule's posix form is an extended regular expression every awk reads: lower case, no escape, no interval, no lookaround", () => {
+    for (const rule of PATTERNS.secretsInText) {
+      for (const part of [
+        rule.posix.match,
+        rule.posix.keep,
+        rule.posix.separator,
+      ]) {
+        expect({
+          rule: rule.name,
+          part,
+          lower: part === part.toLowerCase(),
+        }).toEqual({
+          rule: rule.name,
+          part,
+          lower: true,
+        });
+        expect({ rule: rule.name, part }).not.toEqual({
+          rule: rule.name,
+          part: expect.stringMatching(/\\|\(\?|\{[0-9]/),
+        });
+      }
+    }
+  });
+
+  const AWKS = [
+    ["this machine's awk", which("awk")],
+    ["gawk", which("gawk")],
+    ["mawk", which("mawk")],
+    ["BusyBox's awk", BUSYBOX ? "busybox" : ""],
+  ].filter((entry) => {
+    return entry[1] !== "";
+  });
+
+  test.each(AWKS)(
+    "under %s, scrub_text gives each line of the corpus as the doctor's scrub does",
+    (_label, awk) => {
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), "scrub-text-"));
+      const bin = path.join(folder, "bin");
+
+      try {
+        fs.mkdirSync(bin);
+
+        if (awk === "busybox") {
+          fs.writeFileSync(
+            path.join(bin, "awk"),
+            `#!/bin/sh\nexec '${BUSYBOX}' awk "$@"\n`,
+            { mode: 0o755 },
+          );
+        } else {
+          fs.symlinkSync(awk, path.join(bin, "awk"));
+        }
+
+        fs.writeFileSync(
+          path.join(folder, "lines.txt"),
+          `${CORPUS.lines
+            .map((line) => {
+              return line.text;
+            })
+            .join("\n")}\n`,
+        );
+
+        // Its functions alone (DIAGNOSE_SOURCE_ONLY), with the values it would have read.
+        const result = spawnSync(
+          "bash",
+          [
+            "--norc",
+            "-c",
+            'script="$1"; lines="$2"; set --; . "$script"; BUNDLE_SECRET_VALUES="$VALUES"; scrub_text < "$lines"',
+            "scrub",
+            F.DIAGNOSE,
+            path.join(folder, "lines.txt"),
+          ],
+          {
+            cwd: folder,
+            encoding: "utf8",
+            env: {
+              PATH: `${bin}:${process.env.PATH}`,
+              DIAGNOSE_SOURCE_ONLY: "1",
+              VALUES: CORPUS.hidden.join("\n"),
+              LC_ALL: "C",
+            },
+          },
+        );
+
+        expect(result.stderr).toBe("");
+        expect(result.stdout.split("\n").slice(0, CORPUS.lines.length)).toEqual(
+          CORPUS.lines.map((line) => {
+            return line.scrubbed;
+          }),
+        );
+      } finally {
+        fs.rmSync(folder, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe("./diagnose.sh --bundle", () => {
+  const expectTheArchiveOfARelease = (result) => {
+    expect(result.archives.length).toBe(1);
+
+    const archive = result.archives[0];
+
+    expect(archive.name).toMatch(
+      /^oneuptime-support-oneuptime\.example\.com-[0-9]{8}T[0-9]{6}Z\.tar\.gz$/,
+    );
+    // Its owner's alone, each file and folder in it too.
+    expect(archive.mode).toBe(0o600);
+    expect(
+      archive.entries
+        .filter((entry) => {
+          return entry.mode !== (entry.type === "folder" ? 0o700 : 0o600);
+        })
+        .map((entry) => {
+          return `${entry.path} ${entry.mode.toString(8)}`;
+        }),
+    ).toEqual([]);
+    expect(leaksOf(archive)).toEqual([]);
+    expect(result.stdout).toContain(
+      "Nothing was sent anywhere: attach it to your support request yourself.",
+    );
+
+    return filesOf(archive);
+  };
+
+  test("a release whose worker crash-loops: its describe, the events and its previous log, every container's log, the Helm values and the app's environment redacted, the versions, and OneUptime's own bundle", () => {
+    const result = F.runDiagnose(releaseInTrouble(), ["--bundle"], {
+      helm: { values: VALUES },
+    });
+    const files = expectTheArchiveOfARelease(result);
+
+    expect(result.unanswered).toBe("");
+    expect(Object.keys(files).sort()).toEqual(
+      FILES_OF_A_RELEASE_IN_TROUBLE.concat(["config/values.yaml"]).sort(),
+    );
+
+    // The pod that is not ready: why, what Kubernetes said, and what it said before it last stopped.
+    expect(files[`containers/${WORKER}.describe.txt`]).toContain(
+      "Restart Count:  7",
+    );
+    expect(files[`containers/${WORKER}.describe.txt`]).toContain(
+      "CrashLoopBackOff",
+    );
+    expect(files["containers/events.txt"]).toContain(
+      `BackOff   pod/${WORKER}   Back-off restarting failed container`,
+    );
+    expect(files[`containers/${WORKER}.oneuptime-worker.previous.log`]).toBe(
+      [
+        `$ kubectl logs ${WORKER} -c oneuptime-worker --previous --tail=1000 --timestamps`,
+        "Error: connect postgres://postgres:***REDACTED***@oneuptime-postgresql:5432/oneuptimedb",
+        `key was ${REDACTED}`,
+        "Authorization: Bearer ***REDACTED***",
+        "",
+      ].join("\n"),
+    );
+    expect(files["containers/get.txt"]).toContain("$ kubectl get pods -o wide");
+    expect(files["containers/get.txt"]).toContain(
+      `${WORKER}   0/1   CrashLoopBackOff   7`,
+    );
+
+    // The Helm values and the app's environment: each secret's value [redacted], the rest as it is.
+    expect(files["config/values.yaml"]).toBe(
+      [
+        "# helm get values oneuptime -n oneuptime: [redacted] stands for each value that is secret",
+        "host: oneuptime.example.com",
+        `oneuptimeSecret: ${REDACTED}`,
+        `encryptionSecret: ${REDACTED}`,
+        "postgresql:",
+        "  auth:",
+        `    username: ${REDACTED}`,
+        `    password: ${REDACTED}`,
+        "smtp:",
+        "  host: smtp.example.com",
+        `  password: ${REDACTED}`,
+        "  enabled: true",
+        "extraEnv:",
+        "- name: LOG_LEVEL",
+        "  value: debug",
+        "- name: MY_API_TOKEN",
+        `  value: ${REDACTED}`,
+        "ssl:",
+        `  certificate: ${REDACTED}`,
+        `    ${REDACTED}`,
+        `    ${REDACTED}`,
+        `    ${REDACTED}`,
+        "",
+      ].join("\n"),
+    );
+    expect(files["config/app-environment.txt"]).toBe(
+      [
+        "# The environment the oneuptime-app Deployment gives its containers, as kubectl describe shows it: [redacted] stands for each value that is secret",
+        "HOST:  oneuptime.example.com",
+        `SMTP_PASSWORD:  ${REDACTED}`,
+        "ONEUPTIME_SECRET:  <set to the key 'oneuptime-secret' in secret/oneuptime-secrets>",
+        "",
+      ].join("\n"),
+    );
+
+    // OneUptime's own bundle and checks, still JSON.
+    expect(JSON.parse(files["bundle.json"])).toEqual({
+      version: "18.4.0",
+      note: `a ${REDACTED} b`,
+      doctor: { findings: [], checked: ["postgres"] },
+    });
+    expect(JSON.parse(files["doctor.json"])).toEqual({
+      findings: [],
+      checked: ["postgres"],
+    });
+
+    expect(files["versions.txt"]).toContain("v3.16.2");
+    expect(files["versions.txt"]).toContain("oneuptime-18.4.0");
+    expect(files["versions.txt"]).toContain("oneuptime/app:18.4.0");
+    expect(result.helm).toContain("get values oneuptime -n oneuptime -o yaml");
+
+    // What the script said, and what the archive holds.
+    expect(files["report.txt"]).toContain("  SUMMARY");
+    expect(files["report.txt"]).toContain(
+      `This is ${result.archives[0].name}, written by diagnose.sh --bundle at`,
+    );
+    expect(files["report.txt"]).toContain(
+      `  ${"containers/".padEnd(18)} kubectl get of the release's pods`,
+    );
+  });
+
+  (BUSYBOX ? test : test.skip)("with BusyBox's tools, the same archive", () => {
+    const here = F.runDiagnose(releaseInTrouble(), ["--bundle"], {
+      helm: { values: VALUES },
+    });
+    const result = F.runDiagnose(releaseInTrouble(), ["--bundle"], {
+      helm: { values: VALUES },
+      userland: "busybox",
+    });
+    const files = expectTheArchiveOfARelease(result);
+    const hereFiles = filesOf(here.archives[0]);
+
+    expect(Object.keys(files).sort()).toEqual(Object.keys(hereFiles).sort());
+
+    // The same, but for what names the time and the tools.
+    for (const name of Object.keys(files)) {
+      if (name !== "report.txt" && name !== "versions.txt") {
+        expect({ name, text: files[name] }).toEqual({
+          name,
+          text: hereFiles[name],
+        });
+      }
+    }
+  });
+
+  test("with no helm, and a Role that reads no Secret: what it could not read is named, and the secrets the settings and patterns find are still hidden", () => {
+    const cluster = releaseInTrouble({ patternsAlone: true });
+
+    cluster.refused = (cluster.refused || []).concat(["get secrets"]);
+
+    const result = F.runDiagnose(cluster, ["--bundle"]);
+    const files = expectTheArchiveOfARelease(result);
+
+    expect(Object.keys(files)).not.toContain("config/values.yaml");
+    expect(files["report.txt"]).toContain(
+      "  Not in it: config/values.yaml, the Helm values, as helm is not installed on this computer.",
+    );
+    expect(files["report.txt"]).toContain(
+      "  Kubernetes did not let it read the Secrets oneuptime-secrets, oneuptime-postgresql,",
+    );
+    expect(
+      files[`containers/${WORKER}.oneuptime-worker.previous.log`],
+    ).toContain(`VALKEY_PASSWORD = ${REDACTED} refused`);
+  });
+
+  /*
+   * The troubleshooting guide's Role reads no Secret but the databases', and
+   * lists no Deployment, StatefulSet or Job: the archive says what it could
+   * not read, and the secrets the databases' Secrets hold, the settings name
+   * and the patterns find are still hidden. (A value of <release>-secrets
+   * written bare in a log is not: the Role keeps the cluster key from
+   * whoever runs the script, and so from the script.)
+   */
+  test("under the troubleshooting guide's Role, with no helm: what the Role did not let it read is named, and no secret is in the archive", () => {
+    const guide = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "HelmChart/Public/oneuptime/docs/troubleshooting.md",
+      ),
+      "utf8",
+    );
+    const fence = (guide.match(/```yaml\n[\s\S]*?```/g) || [])[0];
+    const role = yaml
+      .loadAll(fence.replace(/^```yaml\n|```$/g, ""))
+      .find((document) => {
+        return document.kind === "Role";
+      });
+    const cluster = releaseInTrouble({ patternsAlone: true });
+
+    cluster.rules = role.rules;
+    cluster.contextNamespace = "oneuptime";
+
+    const result = F.runDiagnose(cluster, ["--bundle"]);
+    const files = expectTheArchiveOfARelease(result);
+
+    expect(files["containers/get.txt"]).toContain(
+      "$ kubectl get statefulsets -o wide\n(failed: ",
+    );
+    expect(files["report.txt"]).toContain(
+      "  Kubernetes did not let it read the Secrets oneuptime-secrets, oneuptime-postgresql-cnpg-superuser,",
+    );
+    expect(files["config/app-environment.txt"]).toContain(
+      `SMTP_PASSWORD:  ${REDACTED}`,
+    );
+    expect(Object.keys(files)).toContain(
+      `containers/${WORKER}.oneuptime-worker.previous.log`,
+    );
+  });
+
+  test("when the app pod cannot give its bundle: the archive says why, and holds the rest", () => {
+    const result = F.runDiagnose(
+      releaseInTrouble({
+        appAnswer: "ERROR|the app answered HTTP 503\n",
+      }),
+      ["--bundle"],
+      { helm: { values: VALUES } },
+    );
+    const files = expectTheArchiveOfARelease(result);
+
+    expect(Object.keys(files)).not.toContain("bundle.json");
+    expect(Object.keys(files)).not.toContain("doctor.json");
+    expect(files["report.txt"]).toContain(
+      "  Not in it: doctor.json and bundle.json, as the app answered HTTP 503.",
+    );
+    expect(Object.keys(files)).toContain(
+      `containers/${WORKER}.oneuptime-worker.previous.log`,
+    );
+  });
+
+  test("without --bundle, it writes no archive, and says it can", () => {
+    const result = F.runDiagnose(releaseInTrouble(), []);
+
+    expect(result.archives).toEqual([]);
+    expect(result.stdout).toContain(
+      "Or run this again with --bundle, and attach the one archive it writes",
+    );
+  });
+});
+
+/*
+ * The SQL of a running query holds what users searched for and wrote: the
+ * report names each query's kind, unless --include-queries is given.
+ */
+describe("the queries running in PostgreSQL and ClickHouse", () => {
+  const withQueries = () => {
+    const cluster = F.healthyCluster();
+
+    cluster.exec.unshift(
+      {
+        pod: "^oneuptime-postgresql-0$",
+        command: "left\\(query, 200\\)",
+        stdout:
+          " 4242 |   95 | active | SELECT * FROM \"User\" WHERE email = 'jane@example.com'\n",
+      },
+      {
+        pod: "^oneuptime-postgresql-0$",
+        command: "upper\\(substring\\(query from '\\[A-Za-z\\]\\+'\\)\\)",
+        stdout: " 4242 |   95 | active | SELECT\n",
+      },
+      {
+        pod: "^oneuptime-clickhouse-0$",
+        command: "left\\(query, 160\\) FROM system.processes",
+        stdout:
+          "45.2\t1.20 GiB\tSELECT body FROM Log WHERE body LIKE '%jane%'\n",
+      },
+      {
+        pod: "^oneuptime-clickhouse-0$",
+        command:
+          "upper\\(extract\\(query, '\\[A-Za-z\\]\\+'\\)\\) FROM system.processes",
+        stdout: "45.2\t1.20 GiB\tSELECT\n",
+      },
+    );
+
+    return cluster;
+  };
+
+  test("by default, the kind of each query alone: its text is never asked for", () => {
+    const result = F.runDiagnose(withQueries(), []);
+
+    expect(result.report).toContain(
+      "Top in-flight queries (pid | seconds | state | kind of query; --include-queries shows its text):",
+    );
+    expect(result.report).toContain("4242 |   95 | active | SELECT\n");
+    expect(result.report).toContain(
+      "Top in-flight Clickhouse queries (secs | memory | kind of query; --include-queries shows its text):",
+    );
+    expect(result.report).not.toContain("jane");
+    expect(result.calls).not.toContain("left(query");
+  });
+
+  test("with --include-queries, their text", () => {
+    const result = F.runDiagnose(withQueries(), ["--include-queries"]);
+
+    expect(result.report).toContain(
+      "Top in-flight queries (pid | seconds | state | query):",
+    );
+    expect(result.report).toContain(
+      "SELECT * FROM \"User\" WHERE email = 'jane@example.com'",
+    );
+    expect(result.report).toContain(
+      "SELECT body FROM Log WHERE body LIKE '%jane%'",
+    );
+  });
+});
+
+(RUN_IMAGES ? describe.each(IMAGES) : describe.skip.each(IMAGES))(
+  "./diagnose.sh --bundle in %s",
+  (image) => {
+    test("writes the same archive with bash and BusyBox alone, but for the Helm values, as the image has no helm", () => {
+      // What the bundle quotes is a Secret's, which it reads without helm.
+      const result = F.runDiagnose(
+        releaseInTrouble({ bundleQuotes: SECRETS.postgres }),
+        ["--bundle"],
+        { helm: { values: VALUES }, image: image },
+      );
+
+      expect(result.error).toBeUndefined();
+      expect(result.archives.length).toBe(1);
+
+      const files = expectTheImageArchive(result.archives[0]);
+
+      expect(Object.keys(files).sort()).toEqual(
+        FILES_OF_A_RELEASE_IN_TROUBLE.slice().sort(),
+      );
+      expect(files["report.txt"]).toContain(
+        "  Not in it: config/values.yaml, the Helm values, as helm is not installed on this computer.",
+      );
+    });
+  },
+);
+
+// An image run's archive: its owner's alone, with no secret in it.
+const expectTheImageArchive = (archive) => {
+  expect(archive.mode).toBe(0o600);
+  expect(leaksOf(archive)).toEqual([]);
+
+  return filesOf(archive);
+};

@@ -228,6 +228,39 @@ directory. Attach this file to support tickets at
 [oneuptime.com/support](https://oneuptime.com/support) so we can help diagnose
 faster.
 
+### The support bundle
+
+When you ask for help, in a GitHub issue or at
+[oneuptime.com/support](https://oneuptime.com/support), run it with `--bundle`
+and attach the one archive it writes in your current directory,
+`oneuptime-support-<host>-<UTC time>.tar.gz`. It is written while OneUptime is
+down as well, in the layout `npm run doctor -- --bundle` writes on Docker
+Compose:
+
+| File | What it holds |
+|---|---|
+| `report.txt` | What the script printed. |
+| `doctor.json` | OneUptime's own checks, when the app answers. |
+| `bundle.json` | OneUptime's support bundle, the one a master admin downloads from the Admin Dashboard, when the app answers. |
+| `containers/` | `kubectl get` of the release's pods, deployments, statefulsets, jobs, volumes and autoscalers; the events; `kubectl describe` of each pod that is not ready or has restarted; and the last 1,000 lines of each container's log, and of its run before the last restart. |
+| `config/` | The Helm values (`helm get values`, when `helm` is installed) and the app's environment. |
+| `versions.txt` | The versions of kubectl, Kubernetes, Helm, the chart and each container's image. |
+
+Every secret is replaced by `[redacted]`: each value of the release's Secrets
+the script can read, each Helm value and environment variable whose name says
+it is secret, and what the app's own support bundle hides in text, such as the
+password of a connection string or the token of an `Authorization` header.
+The Role above reads only the databases' Secrets and not the Helm values,
+which helm keeps in Secrets: the archive then says what it could not read, and
+those values are hidden where a setting names them or a pattern finds them.
+Only you can read the archive, and it is sent nowhere: you attach it
+yourself. The logs can still name your users and what they monitor, so read
+it before you share it.
+
+The report names each query running in PostgreSQL and ClickHouse by its kind
+alone, such as `SELECT`, because its text can hold your users' data;
+`--include-queries` shows the text.
+
 ## Exit codes
 
 It exits the way `npm run doctor` does on Docker Compose, so a pipeline, a
@@ -248,6 +281,8 @@ still exits `2`.
 ./diagnose.sh --help              # show all flags
 ./diagnose.sh --no-color          # plain text (for piping/logging)
 ./diagnose.sh --output report.txt # custom report file path to send to OneUptime support
+./diagnose.sh --bundle            # also write the support bundle to attach
+./diagnose.sh --include-queries   # show the SQL of the queries running
 ./diagnose.sh --context staging   # check the cluster of another kubectl context
 ./diagnose.sh --exit-zero         # exit 0 whatever it finds
 ```

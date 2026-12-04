@@ -70,6 +70,10 @@ import Express, {
 } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
+import {
+  SECRET_SETTING_NAME_EXCEPTIONS,
+  SECRET_SETTING_NAME_PATTERN,
+} from "Common/Server/Utils/SecretPatterns";
 import OneUptimeDate from "Common/Types/Date";
 import PaymentRequiredException from "Common/Types/Exception/PaymentRequiredException";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
@@ -788,9 +792,10 @@ export const SUPPORT_CONFIG_ALLOW_LIST: Array<string> = [
  * Defence-in-depth: even though the allow-list above is curated, drop any key
  * that looks like a credential. This guarantees the "no secrets" promise holds
  * even if a sensitive key is mistakenly added to the allow-list in the future.
+ * The rule, and the carve-out below, are Common/Server/Utils/SecretPatterns.json's,
+ * which the command-line support bundles read too (#12797).
  */
-const SECRET_KEY_PATTERN: RegExp =
-  /PASSWORD|SECRET|TOKEN|PRIVATE|CREDENTIAL|APIKEY|_KEY|HEADERS|CERT|_CA$|_SSL|AUTH/i;
+const SECRET_KEY_PATTERN: RegExp = SECRET_SETTING_NAME_PATTERN;
 
 /*
  * Allow-listed keys that trip SECRET_KEY_PATTERN on a substring but are not
@@ -799,14 +804,12 @@ const SECRET_KEY_PATTERN: RegExp =
  * is a small integer (requests per window), never a token. The two
  * DISABLE_MCP_OAUTH switches match "AUTH" inside "OAUTH"; each is a boolean
  * that says whether MCP clients can sign in at all, which is the first thing
- * support needs to read when they cannot. Add a key here only when its VALUE
- * is provably non-secret.
+ * support needs to read when they cannot. Add a key to the exceptions of
+ * SecretPatterns.json only when its VALUE is provably non-secret.
  */
-export const SECRET_KEY_PATTERN_EXCEPTIONS: Set<string> = new Set<string>([
-  "ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW",
-  "DISABLE_MCP_OAUTH",
-  "DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS",
-]);
+export const SECRET_KEY_PATTERN_EXCEPTIONS: Set<string> = new Set<string>(
+  SECRET_SETTING_NAME_EXCEPTIONS,
+);
 
 export function getRedactedConfig(): JSONObject {
   const config: JSONObject = {};
@@ -2366,11 +2369,13 @@ router.get(
  * health history (`history`, SupportBundleHistory) (#12796), and goes out
  * gzipped, never cached (SupportBundleResponse). OneUptime Health > Support
  * Bundle lists each of its sections (SupportBundleContents).
+ *
+ * The command-line bundles - `npm run doctor -- --bundle` and
+ * `./diagnose.sh --bundle` - put it in their archive beside what only the
+ * host sees, asked with the cluster key, as the doctor's POST (#12797).
  */
-router.get(
-  "/support-bundle",
-  MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
-  async (
+function answerSupportBundle(): InstallationHealthHandler {
+  return async (
     req: ExpressRequest,
     res: ExpressResponse,
     next: NextFunction,
@@ -2591,7 +2596,26 @@ router.get(
     } catch (err) {
       return next(err);
     }
-  },
+  };
+}
+
+// The Admin Dashboard's download: a master admin's session, or the master API key.
+router.get(
+  "/support-bundle",
+  MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
+  answerSupportBundle(),
+);
+
+/*
+ * `npm run doctor -- --bundle` and `./diagnose.sh --bundle`, with the
+ * cluster key, as the doctor's POST takes it: the same bundle, asked on the
+ * server itself, so it comes when no one can sign in - PostgreSQL down, or
+ * no master admin at hand (#12797).
+ */
+router.post(
+  "/support-bundle",
+  ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
+  answerSupportBundle(),
 );
 
 /*

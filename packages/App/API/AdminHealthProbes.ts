@@ -11,6 +11,7 @@ import QueueLiveness, {
 } from "Common/Server/Infrastructure/QueueLiveness";
 import { ClickhouseDatabase as ClickhouseDatabaseName } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
+import { getSecretTextPattern } from "Common/Server/Utils/SecretPatterns";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
 import { getClickhouseClusterName } from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
 import {
@@ -117,8 +118,9 @@ export function toIsoOrNull(value: unknown): string | null {
  * engines can embed credentials, so we redact defensively to keep the bundle's
  * "no secrets" guarantee.
  */
-const DDL_SECRET_PATTERN: RegExp =
-  /(password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)(\s*=\s*|\s+)('(?:[^']|'')*'|"[^"]*"|`[^`]*`|[^\s,)]+)/gi;
+const DDL_SECRET_PATTERN: RegExp = getSecretTextPattern("credentialSetting");
+// AWS-style access keys (AKIA and 16 more): masked after the settings.
+const AWS_ACCESS_KEY_PATTERN: RegExp = getSecretTextPattern("awsAccessKey");
 
 export function redactDdlSecrets(ddl: string): string {
   if (!ddl) {
@@ -133,7 +135,7 @@ export function redactDdlSecrets(ddl: string): string {
         return `${keyword}${joiner}'***REDACTED***'`;
       },
     )
-    .replace(/\bAKIA[0-9A-Z]{16}\b/g, "***REDACTED***");
+    .replace(AWS_ACCESS_KEY_PATTERN, "***REDACTED***");
 }
 
 export async function getPostgresStats(): Promise<JSONObject> {
@@ -507,7 +509,7 @@ const MAX_JOB_VALUE_BYTES: number = 32768;
  * text reads exactly as it did.
  */
 const CONNECTION_STRING_SECRET_PATTERN: RegExp =
-  /([a-z][a-z0-9+.-]{0,63}:\/\/[^:@\s/]+):[^\s/]+@/gi;
+  getSecretTextPattern("connectionString");
 
 /*
  * Auth material that the keyword='value' DDL scrubber misses: HTTP auth headers
@@ -515,9 +517,8 @@ const CONNECTION_STRING_SECRET_PATTERN: RegExp =
  * raw JWTs (three base64url segments starting `eyJ`). These commonly show up in
  * job stack traces and log lines from failed outbound HTTP calls.
  */
-const AUTH_HEADER_SECRET_PATTERN: RegExp =
-  /\b(authorization|proxy-authorization|x-api-key|x-auth-token|x-functions-key|api[-_]?key|access[-_]?token)\b(\s*[:=]\s*)(bearer\s+|basic\s+|token\s+)?([^\s,;"']+)/gi;
-const BEARER_TOKEN_PATTERN: RegExp = /\b(bearer)\s+[A-Za-z0-9._~+/=-]+/gi;
+const AUTH_HEADER_SECRET_PATTERN: RegExp = getSecretTextPattern("authHeader");
+const BEARER_TOKEN_PATTERN: RegExp = getSecretTextPattern("bearerToken");
 /*
  * A JWT, looked for once per run of the characters it is made of, at the
  * first place in the run one may begin (the run's start, or just after a "-"
@@ -526,8 +527,7 @@ const BEARER_TOKEN_PATTERN: RegExp = /\b(bearer)\s+[A-Za-z0-9._~+/=-]+/gi;
  * from every word boundary, while each run is read a bounded number of
  * times: in time in line with the text's length.
  */
-const JWT_PATTERN: RegExp =
-  /(?<![A-Za-z0-9_-])(?=((?:[A-Za-z0-9_-]*?-)??)eyJ)\1eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
+const JWT_PATTERN: RegExp = getSecretTextPattern("jwt");
 
 export function scrubSecretsFromText(text: string): string {
   if (!text) {

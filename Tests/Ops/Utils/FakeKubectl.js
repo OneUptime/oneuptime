@@ -18,6 +18,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const { entriesOfTarGz } = require("./TarArchive");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
 const DIAGNOSE = path.join(REPO_ROOT, "HelmChart", "Public", "diagnose.sh");
@@ -32,13 +33,17 @@ const TOOLS = [
   "cut",
   "date",
   "grep",
+  "gzip",
   "head",
   "md5sum",
+  "mkdir",
   "mktemp",
   "rm",
   "sed",
+  "sleep",
   "sort",
   "tail",
+  "tar",
   "tee",
   "tr",
   "uniq",
@@ -550,6 +555,53 @@ const fakeCurl = (folder) => {
 };
 
 /*
+ * A helm that answers what diagnose.sh --bundle asks it (#12797): the
+ * release's values, from <folder>/helm-values.yaml, or the error in
+ * <folder>/helm-error.txt; its version; the release in its list. It logs
+ * what it was asked.
+ */
+const fakeHelm = (folder) => {
+  return [
+    "#!/usr/bin/env bash",
+    `d='${folder}'`,
+    'printf \'%s\\n\' "$*" >> "$d/helm.log"',
+    'case " $* " in',
+    "  *' get values '*)",
+    '    if [ -f "$d/helm-error.txt" ]; then cat "$d/helm-error.txt" >&2; exit 1; fi',
+    '    cat "$d/helm-values.yaml"; exit 0 ;;',
+    "  *' version '*) echo 'v3.16.2+g13654a5'; exit 0 ;;",
+    "  *' list '*)",
+    "    printf 'NAME\\tNAMESPACE\\tREVISION\\tUPDATED\\tSTATUS\\tCHART\\tAPP VERSION\\n'",
+    "    printf 'oneuptime\\toneuptime\\t3\\t2026-12-01 10:00:00 +0000 UTC\\tdeployed\\toneuptime-18.4.0\\t18.4.0\\n'",
+    "    exit 0 ;;",
+    "esac",
+    "printf 'fake helm: nothing answers %s\\n' \"$*\" >&2",
+    "exit 1",
+  ];
+};
+
+/*
+ * The support bundles a run wrote in its folder (diagnose.sh --bundle), as
+ * { name, mode, entries } (Tests/Ops/Utils/TarArchive.js's entries).
+ */
+const archivesIn = (folder) => {
+  return fs
+    .readdirSync(folder)
+    .filter((name) => {
+      return /^oneuptime-support-.*\.tar\.gz$/.test(name);
+    })
+    .map((name) => {
+      const file = path.join(folder, name);
+
+      return {
+        name: name,
+        mode: fs.statSync(file).mode & 0o777,
+        entries: entriesOfTarGz(fs.readFileSync(file)),
+      };
+    });
+};
+
+/*
  * A kubectl in bash alone, for an image without node: it gives the answer
  * the node one recorded for the same arguments (their md5), and fails a
  * call it never saw, logging it.
@@ -627,8 +679,11 @@ const summaryOf = (report) => {
  * "host" (this machine's tools, the default) or "busybox". options.image:
  * run it in that Docker image instead, replaying the answers of a run here
  * with the same arguments, made first. options.kubectl: false runs it with
- * no kubectl on its PATH. Returns { status, stdout, stderr, report, calls,
- * findings, curl, unanswered }, and for an image `here`, the run here.
+ * no kubectl on its PATH. options.helm: { values } gives it a helm that
+ * answers helm get values with that YAML, or { error } one that fails it
+ * so; left out, it has no helm. Returns { status, stdout, stderr, report,
+ * calls, findings, curl, unanswered, helm, archives }, and for an image
+ * `here`, the run here (the image has no helm), and the image's archives.
  */
 const runDiagnose = (cluster, args, options) => {
   const given = options || {};
@@ -666,6 +721,20 @@ const runDiagnose = (cluster, args, options) => {
     }
     writeExecutable(path.join(bin, "curl"), fakeCurl(folder));
 
+    if (given.helm) {
+      fs.writeFileSync(
+        path.join(folder, "helm-values.yaml"),
+        given.helm.values || "",
+      );
+      if (given.helm.error) {
+        fs.writeFileSync(
+          path.join(folder, "helm-error.txt"),
+          `${given.helm.error}\n`,
+        );
+      }
+      writeExecutable(path.join(bin, "helm"), fakeHelm(folder));
+    }
+
     const scriptArgs = [
       "--no-color",
       "--output",
@@ -689,6 +758,8 @@ const runDiagnose = (cluster, args, options) => {
       calls: readIf(path.join(folder, "calls.log")),
       curl: readIf(path.join(folder, "curl.log")),
       unanswered: readIf(path.join(folder, "unanswered.log")),
+      helm: readIf(path.join(folder, "helm.log")),
+      archives: archivesIn(folder),
     };
 
     if (!given.image) {
@@ -697,6 +768,11 @@ const runDiagnose = (cluster, args, options) => {
 
     // The same run in the image: bash and BusyBox, with the recorded answers.
     const replayBin = path.join(folder, "replay-bin");
+
+    // The image's run writes its own archive here: the first run's goes first.
+    for (const archive of here.archives) {
+      fs.rmSync(path.join(folder, archive.name), { force: true });
+    }
 
     fs.mkdirSync(replayBin);
     writeExecutable(path.join(replayBin, "kubectl"), replayKubectl(folder));
@@ -749,6 +825,7 @@ const runDiagnose = (cluster, args, options) => {
       curl: readIf(path.join(folder, "curl.log")),
       findings: summaryOf(report),
       error: result.error,
+      archives: archivesIn(folder),
     };
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });

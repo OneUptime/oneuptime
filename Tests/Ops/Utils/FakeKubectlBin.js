@@ -147,6 +147,12 @@ const RESOURCES = {
   deployment: "deployments",
   deployments: "deployments",
   deploy: "deployments",
+  // What diagnose.sh --bundle lists of the release (#12797).
+  statefulset: "statefulsets",
+  statefulsets: "statefulsets",
+  sts: "statefulsets",
+  job: "jobs",
+  jobs: "jobs",
   ingress: "ingresses",
   ingresses: "ingresses",
   ing: "ingresses",
@@ -161,6 +167,8 @@ const KIND = {
   secrets: "Secret",
   services: "Service",
   deployments: "Deployment",
+  statefulsets: "StatefulSet",
+  jobs: "Job",
   ingresses: "Ingress",
 };
 
@@ -176,6 +184,8 @@ const RBAC_NAME = {
   secrets: { resource: "secrets", group: "" },
   services: { resource: "services", group: "" },
   deployments: { resource: "deployments", group: "apps" },
+  statefulsets: { resource: "statefulsets", group: "apps" },
+  jobs: { resource: "jobs", group: "batch" },
   ingresses: { resource: "ingresses", group: "networking.k8s.io" },
 };
 
@@ -266,6 +276,16 @@ const accessOf = (request) => {
       verb: request.positional[2] ? "get" : "list",
       name: request.positional[2],
       clusterScoped: CLUSTER_SCOPED.includes(kind),
+    });
+  }
+
+  // kubectl describe pod reads the pod, then the events about it.
+  if (verb === "describe") {
+    return Object.assign({}, where, {
+      verb: "get",
+      resource: "pods",
+      group: "",
+      name: request.positional[2],
     });
   }
 
@@ -618,6 +638,71 @@ const logs = (request) => {
   return finish(0);
 };
 
+/*
+ * What kubectl describe pod prints, roughly: the pod, each container's
+ * state, restarts and environment - a value as the pod gives it, and an
+ * entry from a Secret as kubectl names it, never its value - and the
+ * events about the pod.
+ */
+const describe = (request) => {
+  const name = request.positional[2];
+  const object = podNamed(request, name);
+
+  if (request.positional[1] !== "pod" || !object) {
+    return fail(`Error from server (NotFound): pods "${name}" not found`);
+  }
+
+  const lines = [
+    `Name:             ${object.metadata.name}`,
+    `Namespace:        ${object.metadata.namespace}`,
+    `Status:           ${object.status.phase}`,
+    "Containers:",
+  ];
+  const statuses = object.status.containerStatuses || [];
+
+  for (const container of object.spec.containers) {
+    const status =
+      statuses.find((entry) => {
+        return entry.name === container.name;
+      }) || {};
+    const state = Object.keys(status.state || {})[0] || "unknown";
+
+    lines.push(`  ${container.name}:`);
+    lines.push(`    Image:          ${container.image}`);
+    lines.push(
+      `    State:          ${state[0].toUpperCase()}${state.slice(1)}`,
+    );
+    if (state === "waiting" && status.state.waiting.reason) {
+      lines.push(`      Reason:       ${status.state.waiting.reason}`);
+    }
+    lines.push(`    Ready:          ${status.ready ? "True" : "False"}`);
+    lines.push(`    Restart Count:  ${status.restartCount || 0}`);
+    lines.push("    Environment:");
+    for (const entry of container.env || []) {
+      const from = entry.valueFrom && entry.valueFrom.secretKeyRef;
+
+      lines.push(
+        from
+          ? `      ${entry.name}:  <set to the key '${from.key}' in secret '${from.name}'>  Optional: false`
+          : `      ${entry.name}:  ${entry.value}`,
+      );
+    }
+  }
+
+  lines.push("Events:");
+  lines.push("  Type     Reason   Age   From     Message");
+  for (const event of cluster.events || []) {
+    if (event.involvedObject.name === name) {
+      lines.push(
+        `  ${event.type}  ${event.reason}  ${ageOf(event)}  kubelet  ${event.message}`,
+      );
+    }
+  }
+
+  stdout += `${lines.join("\n")}\n`;
+  return finish(0);
+};
+
 const exec = (request) => {
   const pod = request.positional[1];
   const command = request.command.join(" ");
@@ -725,6 +810,16 @@ const main = () => {
 
   if (verb === "get") {
     return get(request);
+  }
+
+  if (verb === "describe") {
+    return describe(request);
+  }
+
+  if (verb === "version") {
+    stdout +=
+      "Client Version: v1.31.4\nKustomize Version: v5.4.2\nServer Version: v1.31.4\n";
+    return finish(0);
   }
 
   if (verb === "logs") {

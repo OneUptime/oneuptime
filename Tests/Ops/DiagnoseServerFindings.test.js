@@ -644,14 +644,22 @@ describeWithBash("diagnose.sh reads them", () => {
     );
   });
 
-  test("the script diagnose.sh hands the pod never names the key's value, and the shell around it never names the key", () => {
+  test("the scripts diagnose.sh hands the pod never name the key's value, and the shell around them never names the key", () => {
     // The pod script reads it from the pod's own environment, once.
     expect(podScript().match(/process\.env\.ONEUPTIME_SECRET/g).length).toBe(1);
     expect(podScript()).toContain(
       'const secret = process.env.ONEUPTIME_SECRET || "";',
     );
 
+    // So does the one --bundle hands it for the support bundle (#12797).
+    const bundleScript = /SUPPORT_BUNDLE_SCRIPT='([\s\S]*?)'\n/.exec(SOURCE)[1];
+
+    expect(bundleScript.match(/process\.env\.ONEUPTIME_SECRET/g).length).toBe(
+      1,
+    );
+
     const shell = SOURCE.replace(podScript(), "")
+      .replace(bundleScript, "")
       .split("\n")
       .filter((line) => {
         return !line.trim().startsWith("#");
