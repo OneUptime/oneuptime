@@ -1668,6 +1668,31 @@ describe("step 1 carries a release across with the bundle script", () => {
     expect(repoPathExists("Tests/Ops/AirGapBundleScript.test.js")).toBe(true);
     expect(AirGappedSteps[0]!.link!.href).toBe(AirGappedDocs.installation);
   });
+
+  test("every image includes the kubectl Jobs', which render only against a cluster, and none is a floating tag", () => {
+    /*
+     * The hook that grows a data volume and the one-pass Job never show in
+     * `helm template` (#12862). They run the image the cleanup CronJobs run,
+     * so the script renders those alone, turned on, to list it.
+     */
+    expect(AirGappedSteps[0]!.description).toContain(
+      "writes every image a release's chart runs",
+    );
+    expectFileToSay(SCRIPT, "--set cronJobs.cleanup.enabled=true \\");
+    expectFileToSay(SCRIPT, "--show-only templates/cleanup-cron-job.yaml");
+    // That image is the release's own Runner, pinned and signed with it.
+    expectFileToSay(
+      `${CHART}/templates/_kubectl.tpl`,
+      '{{- include "oneuptime.image" (dict "Values" .Values "ServiceName" "runner") -}}',
+    );
+    expectFileToSay(
+      `${CHART}/templates/storage-grow.yaml`,
+      'image: {{ include "oneuptime.kubectlImage" . | quote }}',
+    );
+    // Held for every image the chart can run, and to a tag that is not latest.
+    expect(repoPathExists("Tests/Ops/AirGapImagesComplete.test.js")).toBe(true);
+    expect(repoPathExists(`${CHART}/tests/image-tags_test.yaml`)).toBe(true);
+  });
 });
 
 describe("the evidence a security review gets", () => {

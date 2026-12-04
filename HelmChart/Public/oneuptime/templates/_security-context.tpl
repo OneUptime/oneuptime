@@ -62,7 +62,8 @@ The user and group each image's processes run as, from the image itself:
               (USER node), and the Probe and E2E images, which start as root
               and have the same node user.
   probe       the Probe, as node, with ping's sysctl.
-  kubectl     the image the chart's kubectl Jobs run: bitnami/kubectl, 1001.
+  kubectl     the image the chart's kubectl Jobs run (_kubectl.tpl): the
+              Runner's, as node.
   nginx       OneUptime's ingress image: nginx, 101.
   postgres    postgres: 999 in the Debian image, 70 in the Alpine one.
   clickhouse  clickhouse/clickhouse-server and clickhouse-keeper: 101.
@@ -85,7 +86,9 @@ probe:
   runAsGroup: 1000
   fsGroup: 1000
 kubectl:
-  runAsUser: 1001
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
 nginx:
   runAsUser: 101
   runAsGroup: 101

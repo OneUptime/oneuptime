@@ -8,9 +8,10 @@ global:
   # it to the registry you mirror the images into, as an air-gapped install
   # does (registry.example.com, or with a path, registry.example.com/mirror).
   # OneUptime's images then come from <imageRegistry>/<image.repository>/<name>
-  # (image.registry is not used), and the bundled PostgreSQL, ClickHouse,
-  # Valkey, PgBouncer, vLLM and kubectl images from <imageRegistry>/<their
-  # repository>, so keep the names and tags when you mirror. A repository that
+  # (image.registry is not used; the chart's kubectl Jobs run the Runner's),
+  # and the bundled PostgreSQL, ClickHouse, Valkey, PgBouncer and vLLM images
+  # from <imageRegistry>/<their repository>, so keep the names and tags when
+  # you mirror. A repository that
   # already names a registry (ghcr.io/..., or one you wrote yourself) and every
   # entry of image.overrides and global.azure.images are used as written. The
   # operators this chart can install (KEDA, CloudNativePG and the Altinity
@@ -4866,3 +4867,12 @@ altinity-clickhouse-operator:
     create: false
     username: clickhouse_operator
     password: ""
+  # The Job that installs the operator's CRDs before each install and upgrade
+  # runs kubectl. The operator chart's own default, bitnami/kubectl:latest, is
+  # a tag that changes under an install, and the only one Bitnami still
+  # publishes, so it is pinned here as every other image of this chart is
+  # (#12862). An air-gapped install mirrors it with the operator's images.
+  crdHook:
+    image:
+      repository: alpine/kubectl
+      tag: "1.37.3"

@@ -223,7 +223,7 @@ fetch_chart() {
 # Every image the chart runs at this release and edition, with the user's
 # values: what its templates render as image or imageName, once each.
 list_images() {
-    local chart_file="$1" image_type="community-edition" rendered
+    local chart_file="$1" image_type="community-edition" rendered kubectl_jobs
 
     if [ "$EDITION" = "enterprise" ]; then
         image_type="enterprise-edition"
@@ -241,7 +241,21 @@ list_images() {
         ${values_args[@]+"${values_args[@]}"})" ||
         die "helm could not render the chart"
 
-    printf '%s\n' "$rendered" |
+    # The chart's kubectl Jobs - the hook that grows a data volume, the Job
+    # that applies the KEDA and CloudNativePG objects, the database moves -
+    # render only against a cluster, or with what is off, so the render above
+    # never shows their image. The cleanup CronJobs run the same image: render
+    # them alone, with the same values, so it is listed whatever is turned on.
+    kubectl_jobs="$(helm template oneuptime "$chart_file" \
+        --set "image.tag=${VERSION}" \
+        --set "image.type=${image_type}" \
+        ${values_args[@]+"${values_args[@]}"} \
+        --set deployment.disableDeployments=false \
+        --set cronJobs.cleanup.enabled=true \
+        --show-only templates/cleanup-cron-job.yaml)" ||
+        die "helm could not render the chart's kubectl Jobs"
+
+    printf '%s\n%s\n' "$rendered" "$kubectl_jobs" |
         sed -n -E 's/^[[:space:]]*(-[[:space:]]+)?(image|imageName):[[:space:]]*//p' |
         tr -d "\"'" |
         sed -E 's/[[:space:]]+$//; /^$/d' |

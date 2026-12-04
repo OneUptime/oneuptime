@@ -6028,9 +6028,11 @@ spec:
       {{- end }}
       containers:
         - name: apply
-          image: {{ include "oneuptime.imageReference" (dict "Values" $root.Values "Key" "kubectl" "Default" "bitnami/kubectl:latest") | quote }}
+          image: {{ include "oneuptime.kubectlImage" $root | quote }}
           imagePullPolicy: {{ $root.Values.image.pullPolicy }}
           {{- include "oneuptime.securityContext.container" (dict "Values" $root.Values "Indent" 10) }}
+          resources:
+            {{- include "oneuptime.kubectlResources" $root | nindent 12 }}
           command:
             - /bin/bash
             - -c

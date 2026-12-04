@@ -39,7 +39,7 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 #   here would reach only whichever half of an install happened to be
 #   standalone -- a knob that works half the time is worse than no knob.
 #
-#   the cleanup CronJobs run bitnami/kubectl against the in-cluster API server,
+#   the cleanup CronJobs run kubectl against the in-cluster API server,
 #   which is trusted through the ServiceAccount CA the kubelet projects. There
 #   is no external endpoint for an operator's CA to apply to.
 #

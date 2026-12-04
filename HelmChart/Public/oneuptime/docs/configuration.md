@@ -249,9 +249,10 @@ gitops: argocd
     made from then on. It deletes no pod and no claim, and no StatefulSet
     whose template stays the same.
 
-The Jobs run the chart's `kubectl` image (`image.overrides.kubectl` replaces
-it). The keys Job runs as a ServiceAccount whose Role reads and patches only
-these Secrets, by name. Kubernetes cannot limit creating to names, so it may
+The Jobs run the chart's `kubectl` image, the release's Runner image, which
+carries a pinned kubectl (`image.overrides.kubectl` replaces it). The keys Job
+runs as a ServiceAccount whose Role reads and patches only these Secrets, by
+name. Kubernetes cannot limit creating to names, so it may
 also create Secrets in their namespace. The storage Job's Role reads only the
 release's database StatefulSets, their claims and the operators' databases,
 by name, and deletes and patches only those StatefulSets and claims. Argo CD
@@ -743,7 +744,7 @@ visits load them from the gateway, also while the app restarts. They have a
 
 | Parameter             | Description                                                                              | Default              |
 |-----------------------|------------------------------------------------------------------------------------------|----------------------|
-| `global.imageRegistry` | One registry for every image the chart runs, such as the registry an air-gapped install mirrors into (`registry.example.com`, or with a path). OneUptime's images come from `<imageRegistry>/<image.repository>/<name>` in place of `image.registry`, and the bundled PostgreSQL, ClickHouse, Valkey, PgBouncer, vLLM and kubectl images from `<imageRegistry>/<their repository>`, so mirror them under the same names and tags. A repository that already names a registry, `image.overrides` and `global.azure.images` are used as written; the KEDA, CloudNativePG and Altinity operator subcharts take their registry from their own values. | `""` |
+| `global.imageRegistry` | One registry for every image the chart runs, such as the registry an air-gapped install mirrors into (`registry.example.com`, or with a path). OneUptime's images (the Runner's among them, which the chart's kubectl Jobs also run) come from `<imageRegistry>/<image.repository>/<name>` in place of `image.registry`, and the bundled PostgreSQL, ClickHouse, Valkey, PgBouncer and vLLM images from `<imageRegistry>/<their repository>`, so mirror them under the same names and tags. A repository that already names a registry, `image.overrides` and `global.azure.images` are used as written; the KEDA, CloudNativePG and Altinity operator subcharts take their registry from their own values. | `""` |
 | `image.registry`      | Docker image registry for OneUptime's own images, when `global.imageRegistry` is empty.   | `docker.io`          |
 | `image.repository`    | Docker image repository.                                                                 | `oneuptime`          |
 | `image.tag`           | Docker image tag. Pin this in production (see [Production checklist](production-checklist.md)). | `release`     |
@@ -1025,7 +1026,7 @@ files they already have:
 | Pods | User and group |
 |------|----------------|
 | OneUptime's services, the probe, the migrate Job, the `helm test` pod | `1000` (`node`) |
-| The chart's kubectl Jobs (`image.overrides.kubectl`) | `1001` |
+| The chart's kubectl Jobs (the Runner image, or `image.overrides.kubectl`) | `1000` (`node`) |
 | nginx | `101` |
 | PostgreSQL | `999` (`70` for an `alpine` image) |
 | ClickHouse and ClickHouse Keeper | `101` |
@@ -1267,7 +1268,7 @@ Keeper) and the `cronJobs.cleanup` jobs deliberately do not take these. The
 databases are servers rather than clients, already expose their TLS and tuning
 settings as first-class values, and have operator-managed twins whose pods come
 from a CR rather than from these templates — so the setting would apply to only
-half of an install. The cleanup jobs run `bitnami/kubectl` against the
+half of an install. The cleanup jobs run kubectl against the
 in-cluster API server, which is trusted through the ServiceAccount CA.
 
 ### Example: trust an internal CA
