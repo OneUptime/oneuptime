@@ -2577,9 +2577,12 @@ describe("Home Page & Shortcuts", () => {
       "ScheduledMaintenance",
       "ServiceLevelObjective",
     ]);
-    // Each kind is one part, heard on its own, at the pace the sentence says.
+    /*
+     * Each kind is one part, heard on its own, at the pace the sentence
+     * says - with its owner tables while Home is filtered by owner (below).
+     */
     expect(hook).toContain(
-      "useLiveRefresh({ modelTypes: [data.section.modelType],",
+      "const modelTypes: Array<{ new (): BaseModel }> = data.isFilteredByOwner ? [data.section.modelType, ...(data.section.ownerModelTypes || [])] : [data.section.modelType]; useLiveRefresh({ modelTypes: modelTypes,",
     );
     expect(hook).toContain(
       "minIntervalInMs: HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS, });",
@@ -2599,7 +2602,7 @@ describe("Home Page & Shortcuts", () => {
       "SLOS_SECTION",
     ]) {
       expect(hook).toContain(
-        `useSectionFollowsChanges({ section: ${section}, projectIdString, readAfterChange: readSectionAfterChange, });`,
+        `useSectionFollowsChanges({ section: ${section}, projectIdString, isFilteredByOwner, readAfterChange: readSectionAfterChange, });`,
       );
     }
 
@@ -2625,6 +2628,49 @@ describe("Home Page & Shortcuts", () => {
       "SLO",
     ]) {
       expect(sectionOf(HOME, "### The headline")).toContain(kind);
+    }
+  });
+
+  /*
+   * Filtered by owner (#12701), who owns a record decides whether it counts:
+   * the owner tables that announce what is added to and taken off them -
+   * incidents' and alerts' (#12591) - are heard as changes of their part,
+   * and only while Home is filtered.
+   */
+  it("says a filtered Home follows owners added to and taken off incidents and alerts, as the overview hears them", () => {
+    expect(sectionOf(HOME, "### Filtering Home by owner")).toContain(
+      "They still update as things change, including when someone adds an owner to an incident or alert, or removes one.",
+    );
+
+    const hook: string = oneLine(
+      dashboard("Components/Home/UseHomeOverview.ts"),
+    );
+
+    expect(hook).toContain(
+      "const INCIDENTS_SECTION: HomeOverviewSection = { modelType: Incident, ownerModelTypes: [IncidentOwnerUser, IncidentOwnerTeam],",
+    );
+    expect(hook).toContain(
+      "const ALERTS_SECTION: HomeOverviewSection = { modelType: Alert, ownerModelTypes: [AlertOwnerUser, AlertOwnerTeam],",
+    );
+    // The other kinds' owner tables announce nothing, so none is listed.
+    expect(hook.match(/ownerModelTypes: \[/g)).toHaveLength(2);
+    // Heard only while the Owner chip filters something.
+    expect(hook).toContain(
+      'const isFilteredByOwner: boolean = ownerFilterKey !== "";',
+    );
+
+    // And each of those tables announces an owner added and one taken off.
+    for (const ownerTable of [
+      "IncidentOwnerUser",
+      "IncidentOwnerTeam",
+      "AlertOwnerUser",
+      "AlertOwnerTeam",
+    ]) {
+      expect(
+        oneLine(
+          readSource(COMMON_DIR, `Models/DatabaseModels/${ownerTable}.ts`),
+        ),
+      ).toContain("enableRealtimeEventsOn: { create: true, delete: true, }");
     }
   });
 
