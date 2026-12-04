@@ -1,3 +1,4 @@
+import HolidayCalendar from "../HolidayCalendar";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
 import ColumnLength from "../../../Types/Database/ColumnLength";
 import ColumnType from "../../../Types/Database/ColumnType";
@@ -7,8 +8,9 @@ import Dictionary from "../../../Types/Dictionary";
 import OnCallPageAs from "../../../Types/OnCallDutyPolicy/OnCallPageAs";
 import OnCallRuleWhenToPage from "../../../Types/OnCallDutyPolicy/OnCallRuleWhenToPage";
 import RestrictionTimes from "../../../Types/OnCallDutyPolicy/RestrictionTimes";
+import ObjectID from "../../../Types/ObjectID";
 import Timezone from "../../../Types/Timezone";
-import { Column } from "typeorm";
+import { Column, JoinColumn, ManyToOne } from "typeorm";
 import RuleBaseModel from "./RuleBaseModel";
 
 /*
@@ -18,6 +20,11 @@ import RuleBaseModel from "./RuleBaseModel";
  * working hours, read on the clock of a time zone of the rule's own
  * (WorkingHours). A record that matches the rule outside its hours gets a
  * run that waits, and pages when they begin (OnCallDutyPolicyRunWait).
+ *
+ * Working hours can leave out the holidays of a holiday calendar
+ * (HolidayCalendar, #12639): a holiday is outside them, so a record that
+ * matches the rule on Christmas Day is paged about on the first working day
+ * after it. Deleting the calendar leaves every day a working day again.
  *
  * An alert or incident rule can instead let OneUptime AI respond first, for
  * at most its hold time (OnCallPolicyAiHold).
@@ -80,6 +87,43 @@ export default class OnCallRuleBaseModel extends RuleBaseModel {
   })
   public workingHoursTimezone?: Timezone = undefined;
 
+  @TableColumn({
+    manyToOneRelationColumn: "workingHoursHolidayCalendarId",
+    type: TableColumnType.Entity,
+    modelType: HolidayCalendar,
+    title: "Holiday Calendar",
+    description:
+      "The holiday calendar whose holidays are outside the working hours of this rule, when When to Page is Working Hours.",
+  })
+  @ManyToOne(
+    () => {
+      return HolidayCalendar;
+    },
+    {
+      eager: false,
+      nullable: true,
+      onDelete: "SET NULL",
+      orphanedRowAction: "nullify",
+    },
+  )
+  @JoinColumn({ name: "workingHoursHolidayCalendarId" })
+  public workingHoursHolidayCalendar?: HolidayCalendar = undefined;
+
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ObjectID,
+    title: "Holiday Calendar ID",
+    description:
+      "When When to Page is Working Hours: the ID of a holiday calendar whose holidays are outside the working hours of this rule. A record that matches it on a holiday is paged about when the working hours after the holiday begin. Empty: every day of the working hours is a working day.",
+    example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1f",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ObjectID,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public workingHoursHolidayCalendarId?: ObjectID = undefined;
+
   /*
    * How long OneUptime AI may hold a page, when When to Page is After
    * OneUptime AI (OnCallPolicyAiHold). Empty is the default, 10 minutes;
@@ -134,6 +178,8 @@ export default class OnCallRuleBaseModel extends RuleBaseModel {
       "whenToPage",
       "workingHours",
       "workingHoursTimezone",
+      "workingHoursHolidayCalendar",
+      "workingHoursHolidayCalendarId",
       "aiHoldTimeInMinutes",
       "pageAs",
     ]) {

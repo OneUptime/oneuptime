@@ -86,6 +86,7 @@ const SNAPSHOT_SQL: string = [
   `"layer"."handOffTime" AS "layer_handOffTime",`,
   `"layer"."rotation" AS "layer_rotation",`,
   `"layer"."restrictionTimes" AS "layer_restrictionTimes",`,
+  `"layer"."holidayCalendarId" AS "layer_holidayCalendarId",`,
   `"layer"."updatedAt" AS "layer_updatedAt",`,
   `"layerUser"."_id" AS "layerUser_id",`,
   `"layerUser"."projectId" AS "layerUser_projectId",`,
@@ -464,6 +465,15 @@ export default class ScheduleLayersSnapshot {
     );
     if (restrictionTimes) {
       layer.restrictionTimes = restrictionTimes;
+    }
+
+    // The holiday calendar the layer is off on, if any (#12639).
+    const holidayCalendarId: ObjectID | undefined = readObjectID(
+      row,
+      "layer_holidayCalendarId",
+    );
+    if (holidayCalendarId) {
+      layer.holidayCalendarId = holidayCalendarId;
     }
 
     const updatedAt: Date | undefined = readDate(row, "layer_updatedAt");

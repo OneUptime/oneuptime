@@ -54,7 +54,7 @@ Die Desktop-App ist das Dashboard selbst, in einem eigenen Fenster. Sie zeigt Be
 Holen Sie die App auf einem iPhone oder iPad aus dem [App Store](https://apps.apple.com/us/app/oneuptime-on-call/id6759615391), oder auf Android von [Google Play](https://play.google.com/store/apps/details?id=com.oneuptime.oncall). Für ein Android-Telefon ohne Google Play installieren Sie stattdessen das [APK](https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-on-call-android-app.apk). Dieselben Links finden Sie im Dashboard unter **Projekteinstellungen → Benachrichtigungen → Mobile Apps**.
 
 ### Mit Ihrem OneUptime verbinden
-Öffnen Sie die App, behalten Sie `https://oneuptime.com` für OneUptime Cloud oder geben Sie die Adresse Ihres eigenen OneUptime ein, und melden Sie sich mit Ihrem Passwort, einem Passkey oder Single Sign-On an.
+Öffnen Sie die App: Sie öffnet sich auf dem Anmeldebildschirm von OneUptime Cloud, `https://oneuptime.com`. Tippen Sie bei einem selbst gehosteten OneUptime auf **Using self-hosted? Change server**, und geben Sie die Adresse Ihres eigenen OneUptime ein. Melden Sie sich dann mit Ihrem Passwort, einem Passkey oder Single Sign-On an, oder mit Google oder Microsoft, wenn Ihr OneUptime sie anbietet.
 
 ### Benachrichtigungen erlauben
 Erlauben Sie sie, wenn das Telefon fragt. Die App registriert das Telefon in jedem Ihrer Projekte, und Ihre Bereitschaftsalarme erreichen es von da an.

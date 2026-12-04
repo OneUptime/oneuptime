@@ -87,7 +87,7 @@ Den første policyen i et prosjekt kan gjøre dette allerede når den opprettes:
 | Seksjon | Sider |
 | --- | --- |
 | **Policyer** | **Vaktpolicyer**, **Beredskap**: hvem policyene dine faktisk kan nå, og **Policyer for innkommende anrop**: et telefonnummer som ringer til den som har vakt |
-| **Tidsplaner** | **Vaktplaner**, **Tidslinje for vaktplaner**, **Brukeroverstyringer**: hvem som dekker for noen mens de er borte, og **Kalenderfeeder** |
+| **Tidsplaner** | **Vaktplaner**, **Tidslinje for vaktplaner**, **Brukeroverstyringer**: hvem som dekker for noen mens de er borte, **Helligdagskalendere**: helligdager lagt inn én gang for lagene og arbeidstidene som hopper over dem, og **Kalenderfeeder** |
 | **Avansert** | **Utførelseslogger** og **Arkiverte policyer** |
 | **Rapporter** | **Brukerens vakttid**: hvor lenge hver person hadde vakt |
 | **Arbeidsområde** | **Slack**, **Microsoft Teams** og **Mattermost**: regler som legger ut vakthendelser i en kanal |

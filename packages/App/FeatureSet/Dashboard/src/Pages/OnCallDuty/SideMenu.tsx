@@ -126,6 +126,20 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           icon: IconProp.User,
         },
         /*
+         * The days a team does not work, kept once (#12639): a layer can be
+         * off on them, and a rule can leave them out of its working hours.
+         * Beside User Overrides, the other way a schedule leaves someone off.
+         */
+        {
+          link: {
+            title: "Holiday Calendars",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.ON_CALL_DUTY_HOLIDAY_CALENDARS] as Route,
+            ),
+          },
+          icon: IconProp.Sun,
+        },
+        /*
          * Next to the schedules it exports: the project-wide feed and the
          * pointers to the personal and per-schedule links live here.
          */

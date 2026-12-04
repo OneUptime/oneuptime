@@ -31,6 +31,12 @@ const WORKFLOWS_DIR = ".github/workflows";
 const TEST_ROOTS = ["packages/Common/Tests", "packages/App/Tests", "ee/Tests"];
 const TEST_FILE = /\.test\.[jt]sx?$/;
 const URL_READ = /["']TEST_CLICKHOUSE_URL["']/;
+/*
+ * Block comments, emptied first: a comment's prose quoting LIKE's `\` read as
+ * a template literal that ran on to the next backtick, and hid the suite's
+ * read of the URL from this (#12724).
+ */
+const BLOCK_COMMENT = /\/\*[\s\S]*?\*\//g;
 // Template literals, emptied before the variable is looked for: they quote code.
 const TEMPLATE_LITERAL = /`(?:\\[\s\S]|[^`\\])*`/g;
 const PACKAGE_TEST_SCRIPT = /\bnpm (?:run )?test(?:\s|$)/;
@@ -61,6 +67,7 @@ const SUITES = TEST_ROOTS.flatMap(testFilesUnder)
     return URL_READ.test(
       fs
         .readFileSync(path.join(REPO_ROOT, file), "utf8")
+        .replace(BLOCK_COMMENT, "")
         .replace(TEMPLATE_LITERAL, "``"),
     );
   })
@@ -175,9 +182,16 @@ describe("the helpers this suite reads the tests and workflows with", () => {
     expect(SUITES).toContain(
       "packages/Common/Tests/Server/Utils/Monitor/MonitorStepWindowsClickhouseIntegration.test.ts",
     );
-    // Names TEST_CLICKHOUSE_URL in its comments only, and reads a URL of its own.
+    // Names TEST_CLICKHOUSE_URL in a comment only: a unit suite, which asks no server.
     expect(SUITES).not.toContain(
-      "packages/Common/Tests/Server/Utils/SecurityEvent/GoogleSecOpsSeverityRepairClickhouseIntegration.test.ts",
+      "packages/App/Tests/Workers/DataMigrations/MergeBackExceptionsSplitByFailedLookups.test.ts",
+    );
+  });
+
+  test("read a suite whose comments hold a lone backtick", () => {
+    // Its header quotes LIKE's `\`, which once hid the read that follows it.
+    expect(SUITES).toContain(
+      "packages/Common/Tests/Server/Utils/CloudConnection/CloudTagCoverageClickhouseIntegration.test.ts",
     );
   });
 
@@ -226,6 +240,25 @@ describe("Common's test-clickhouse script", () => {
         named: true,
       });
     }
+  });
+
+  test("every file it runs reads the URL, so none skips itself where it runs", () => {
+    /*
+     * Three read a URL of their own, which nothing set: the script ran them
+     * in CI and in the nightly versions job, and each skipped itself, so
+     * none of them ran anywhere (#12724).
+     */
+    const pattern = new RegExp(CLICKHOUSE_PATTERN);
+    const run = testFilesUnder(`${COMMON}/Tests`).filter((file) => {
+      return pattern.test(file);
+    });
+
+    expect(run.length).toBeGreaterThanOrEqual(30);
+    expect(
+      run.filter((file) => {
+        return !SUITES.includes(file);
+      }),
+    ).toEqual([]);
   });
 
   test("runs where a ClickHouse service runs, on every shard", () => {
@@ -278,7 +311,8 @@ describe("every ClickHouse suite runs in a workflow", () => {
  *     refused an alias bound as a parameter (#12724).
  * App's list is pinned, so a suite cannot drop out of it unnoticed, and
  * each one it names reads the URL, so none of them skips itself there;
- * Common's pattern names every Common suite that reads it (above).
+ * Common's pattern names every Common suite that reads it, and every file
+ * it names reads it (above).
  */
 describe("the nightly ClickHouse versions job", () => {
   const JOB = `${WORKFLOWS_DIR}/test.app.yaml: clickhouse-versions: `;

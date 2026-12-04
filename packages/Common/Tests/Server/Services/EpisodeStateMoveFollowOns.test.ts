@@ -10,20 +10,26 @@ import IncidentEpisodeMember from "../../../Models/DatabaseModels/IncidentEpisod
 import IncidentEpisodeStateTimeline from "../../../Models/DatabaseModels/IncidentEpisodeStateTimeline";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import AlertEpisodeMemberService from "../../../Server/Services/AlertEpisodeMemberService";
-import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
+import AlertEpisodeService, {
+  MemberAlertsMoved,
+} from "../../../Server/Services/AlertEpisodeService";
 import AlertEpisodeStateTimelineService from "../../../Server/Services/AlertEpisodeStateTimelineService";
 import AlertService from "../../../Server/Services/AlertService";
 import AlertStateService from "../../../Server/Services/AlertStateService";
 import IncidentEpisodeMemberService from "../../../Server/Services/IncidentEpisodeMemberService";
-import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeService";
+import IncidentEpisodeService, {
+  MemberIncidentsMoved,
+} from "../../../Server/Services/IncidentEpisodeService";
 import IncidentEpisodeStateTimelineService from "../../../Server/Services/IncidentEpisodeStateTimelineService";
 import IncidentService from "../../../Server/Services/IncidentService";
 import IncidentStateService from "../../../Server/Services/IncidentStateService";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import AlertStatesChange, {
+  AlertMovedTogether,
   AlertStatesChangeResult,
 } from "../../../Server/Utils/Alert/AlertStatesChange";
 import IncidentStatesChange, {
+  IncidentMovedTogether,
   IncidentStatesChangeResult,
 } from "../../../Server/Utils/Incident/IncidentStatesChange";
 import ProjectScopedReferenceValidator from "../../../Server/Utils/Database/ProjectScopedReferenceValidator";
@@ -81,6 +87,34 @@ interface States {
   resolved: ObjectID;
   closed: ObjectID;
   all: Array<IncidentState | AlertState>;
+}
+
+// The alerts a move took together, as what is said of their move names them (#12717).
+function alertsMovedTogether(
+  alertIds: Array<ObjectID>,
+): Array<AlertMovedTogether> {
+  return alertIds.map((alertId: ObjectID): AlertMovedTogether => {
+    return {
+      alertId: alertId,
+      previousStateId: alertId,
+      numberDisplay: `#${alertId.toString().slice(-4)}`,
+      link: `https://oneuptime.test/alerts/${alertId.toString()}`,
+    };
+  });
+}
+
+// The incidents a move took together, as what is said of their move names them (#12717).
+function incidentsMovedTogether(
+  incidentIds: Array<ObjectID>,
+): Array<IncidentMovedTogether> {
+  return incidentIds.map((incidentId: ObjectID): IncidentMovedTogether => {
+    return {
+      incidentId: incidentId,
+      previousStateId: incidentId,
+      numberDisplay: `#${incidentId.toString().slice(-4)}`,
+      link: `https://oneuptime.test/incidents/${incidentId.toString()}`,
+    };
+  });
 }
 
 function statesOf<T extends IncidentState | AlertState>(
@@ -273,6 +307,7 @@ const INCIDENT_EPISODE: EpisodeKind = {
 
         return {
           movedIncidentIds: data.incidentIds,
+          movedIncidents: incidentsMovedTogether(data.incidentIds),
           movedAloneIncidentIds: [],
           failedIncidentIds: [],
           followUp: Promise.resolve(),
@@ -282,12 +317,14 @@ const INCIDENT_EPISODE: EpisodeKind = {
 
     return moves;
   },
-  cascade: (stateId: ObjectID): Promise<number> => {
-    return IncidentEpisodeService.cascadeStateToMemberIncidents({
-      projectId: PROJECT_ID,
-      episodeId: EPISODE_ID,
-      incidentStateId: stateId,
-    });
+  cascade: async (stateId: ObjectID): Promise<number> => {
+    return (
+      await IncidentEpisodeService.cascadeStateToMemberIncidents({
+        projectId: PROJECT_ID,
+        episodeId: EPISODE_ID,
+        incidentStateId: stateId,
+      })
+    ).count;
   },
   episodeService: IncidentEpisodeService,
   timelineService: IncidentEpisodeStateTimelineService,
@@ -408,6 +445,7 @@ const ALERT_EPISODE: EpisodeKind = {
 
       return {
         movedAlertIds: data.alertIds,
+        movedAlerts: alertsMovedTogether(data.alertIds),
         movedAloneAlertIds: [],
         failedAlertIds: [],
         followUp: Promise.resolve(),
@@ -416,12 +454,14 @@ const ALERT_EPISODE: EpisodeKind = {
 
     return moves;
   },
-  cascade: (stateId: ObjectID): Promise<number> => {
-    return AlertEpisodeService.cascadeStateToMemberAlerts({
-      projectId: PROJECT_ID,
-      episodeId: EPISODE_ID,
-      alertStateId: stateId,
-    });
+  cascade: async (stateId: ObjectID): Promise<number> => {
+    return (
+      await AlertEpisodeService.cascadeStateToMemberAlerts({
+        projectId: PROJECT_ID,
+        episodeId: EPISODE_ID,
+        alertStateId: stateId,
+      })
+    ).count;
   },
   episodeService: AlertEpisodeService,
   timelineService: AlertEpisodeStateTimelineService,
@@ -906,6 +946,7 @@ describe("an alert episode's alerts are moved together", () => {
     ALERT_EPISODE.stubProjectStates(states);
     change = getJestSpyOn(AlertStatesChange, "change").mockResolvedValue({
       movedAlertIds: [],
+      movedAlerts: alertsMovedTogether([]),
       movedAloneAlertIds: [],
       failedAlertIds: [],
       followUp: Promise.resolve(),
@@ -982,12 +1023,14 @@ describe("an alert episode's alerts are moved together", () => {
    * is posted (#12682): each alert's move is posted to its own channels only.
    */
   describe("says how many of its alerts moved", () => {
-    function cascadeCounting(stateId: ObjectID): Promise<number> {
-      return AlertEpisodeService.cascadeStateToMemberAlerts({
-        projectId: PROJECT_ID,
-        episodeId: EPISODE_ID,
-        alertStateId: stateId,
-      });
+    async function cascadeCounting(stateId: ObjectID): Promise<number> {
+      return (
+        await AlertEpisodeService.cascadeStateToMemberAlerts({
+          projectId: PROJECT_ID,
+          episodeId: EPISODE_ID,
+          alertStateId: stateId,
+        })
+      ).count;
     }
 
     test("together and on their own, every page of them; not those that failed", async () => {
@@ -1003,6 +1046,7 @@ describe("an alert episode's alerts are moved together", () => {
       }): Promise<AlertStatesChangeResult> => {
         return {
           movedAlertIds: data.alertIds.slice(2),
+          movedAlerts: alertsMovedTogether(data.alertIds.slice(2)),
           movedAloneAlertIds: data.alertIds.slice(0, 1),
           failedAlertIds: data.alertIds.slice(1, 2),
           followUp: Promise.resolve(),
@@ -1024,6 +1068,7 @@ describe("an alert episode's alerts are moved together", () => {
       }): Promise<AlertStatesChangeResult> => {
         return {
           movedAlertIds: data.alertIds,
+          movedAlerts: alertsMovedTogether(data.alertIds),
           movedAloneAlertIds: [],
           failedAlertIds: [],
           followUp: Promise.resolve(),
@@ -1053,6 +1098,7 @@ describe("an alert episode's alerts are moved together", () => {
 
         return {
           movedAlertIds: data.alertIds,
+          movedAlerts: alertsMovedTogether(data.alertIds),
           movedAloneAlertIds: [],
           failedAlertIds: [],
           followUp: Promise.resolve(),
@@ -1067,6 +1113,49 @@ describe("an alert episode's alerts are moved together", () => {
       ALERT_EPISODE.stubMembers([]);
 
       await expect(cascadeCounting(states.resolved)).resolves.toBe(0);
+    });
+
+    test("hands back the alerts moved together, every page of them, for the channels that hear of them (#12717)", async () => {
+      ALERT_EPISODE.stubMembers(
+        Array.from({ length: 2500 }, (): ObjectID => {
+          return states.created;
+        }),
+      );
+
+      // Of each page: one moved on its own, one failed, the rest together.
+      change.mockImplementation((async (data: {
+        alertIds: Array<ObjectID>;
+      }): Promise<AlertStatesChangeResult> => {
+        return {
+          movedAlertIds: data.alertIds.slice(2),
+          movedAlerts: alertsMovedTogether(data.alertIds.slice(2)),
+          movedAloneAlertIds: data.alertIds.slice(0, 1),
+          failedAlertIds: data.alertIds.slice(1, 2),
+          followUp: Promise.resolve(),
+        };
+      }) as never);
+
+      const moved: MemberAlertsMoved =
+        await AlertEpisodeService.cascadeStateToMemberAlerts({
+          projectId: PROJECT_ID,
+          episodeId: EPISODE_ID,
+          alertStateId: states.resolved,
+        });
+
+      expect(moved.count).toBe(2500 - 3);
+
+      /*
+       * Those moved together, three pages of them: one moved on its own
+       * told its channels itself, and one that failed did not move.
+       */
+      expect(moved.together).toHaveLength(2500 - 6);
+      expect(
+        new Set(
+          moved.together.map((alert: AlertMovedTogether): string => {
+            return alert.alertId.toString();
+          }),
+        ).size,
+      ).toBe(2500 - 6);
     });
   });
 });
@@ -1090,6 +1179,7 @@ describe("an incident episode's incidents are moved together", () => {
       }): Promise<IncidentStatesChangeResult> => {
         return {
           movedIncidentIds: data.incidentIds,
+          movedIncidents: incidentsMovedTogether(data.incidentIds),
           movedAloneIncidentIds: [],
           failedIncidentIds: [],
           followUp: Promise.resolve(),
@@ -1157,6 +1247,7 @@ describe("an incident episode's incidents are moved together", () => {
     }): Promise<IncidentStatesChangeResult> => {
       return {
         movedIncidentIds: data.incidentIds.slice(2),
+        movedIncidents: incidentsMovedTogether(data.incidentIds.slice(2)),
         movedAloneIncidentIds: data.incidentIds.slice(0, 1),
         failedIncidentIds: data.incidentIds.slice(1, 2),
         followUp: Promise.resolve(),
@@ -1166,6 +1257,46 @@ describe("an incident episode's incidents are moved together", () => {
     await expect(INCIDENT_EPISODE.cascade(states.resolved)).resolves.toBe(
       1500 - 2,
     );
+  });
+
+  test("hands back the incidents moved together, every page of them, for the channels that hear of them (#12717)", async () => {
+    INCIDENT_EPISODE.stubMembers(
+      Array.from({ length: 1500 }, (): ObjectID => {
+        return states.created;
+      }),
+    );
+
+    // Of each page: one moved on its own, one failed, the rest together.
+    change.mockImplementation((async (data: {
+      incidentIds: Array<ObjectID>;
+    }): Promise<IncidentStatesChangeResult> => {
+      return {
+        movedIncidentIds: data.incidentIds.slice(2),
+        movedIncidents: incidentsMovedTogether(data.incidentIds.slice(2)),
+        movedAloneIncidentIds: data.incidentIds.slice(0, 1),
+        failedIncidentIds: data.incidentIds.slice(1, 2),
+        followUp: Promise.resolve(),
+      };
+    }) as never);
+
+    const moved: MemberIncidentsMoved =
+      await IncidentEpisodeService.cascadeStateToMemberIncidents({
+        projectId: PROJECT_ID,
+        episodeId: EPISODE_ID,
+        incidentStateId: states.resolved,
+      });
+
+    expect(moved.count).toBe(1500 - 2);
+
+    // Those moved together, two pages of them.
+    expect(moved.together).toHaveLength(1500 - 4);
+    expect(
+      new Set(
+        moved.together.map((incident: IncidentMovedTogether): string => {
+          return incident.incidentId.toString();
+        }),
+      ).size,
+    ).toBe(1500 - 4);
   });
 
   test("a page that cannot be moved counts none, and the next page is still moved and counted", async () => {
@@ -1188,6 +1319,7 @@ describe("an incident episode's incidents are moved together", () => {
 
       return {
         movedIncidentIds: data.incidentIds,
+        movedIncidents: incidentsMovedTogether(data.incidentIds),
         movedAloneIncidentIds: [],
         failedIncidentIds: [],
         followUp: Promise.resolve(),
@@ -1243,7 +1375,7 @@ describe.each(KINDS)(
         kind === INCIDENT_EPISODE
           ? "cascadeStateToMemberIncidents"
           : "cascadeStateToMemberAlerts",
-      ).mockResolvedValue(undefined as never);
+      ).mockResolvedValue({ count: 0, together: [] } as never);
 
       await kind.changeEpisodeState({ stateId: states.resolved });
 

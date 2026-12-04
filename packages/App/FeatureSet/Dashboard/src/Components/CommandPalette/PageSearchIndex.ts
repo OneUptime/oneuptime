@@ -1918,6 +1918,19 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             keywords: ["vacation", "time off", "cover", "swap shift"],
           },
           {
+            page: PageMap.ON_CALL_DUTY_HOLIDAY_CALENDARS,
+            title: "Holiday Calendars",
+            icon: IconProp.Sun,
+            keywords: [
+              "holidays",
+              "public holidays",
+              "bank holidays",
+              "christmas",
+              "days off",
+              "ics",
+            ],
+          },
+          {
             page: PageMap.ON_CALL_DUTY_CALENDAR_FEEDS,
             title: "Calendar Feeds",
             icon: IconProp.Link,

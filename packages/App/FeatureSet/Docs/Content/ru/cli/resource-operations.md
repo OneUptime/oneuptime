@@ -1,6 +1,6 @@
 # Операции с ресурсами
 
-Каждый вид записей — отдельная команда, например `incident`, `monitor` или `status-page`, с теми операциями, которые API для неё принимает: у большинства это `list`, `get`, `create`, `update`, `delete` и `count`. Эта страница показывает каждую операцию с фильтрами, постраничным выводом и флагами, которыми записывается запись, а также команды, которые делают то же, что кнопки панели управления.
+Каждый вид записей — отдельная команда, например `incident`, `monitor` или `status-page`, с теми операциями, которые API для неё принимает: у большинства это `list`, `get`, `create`, `update`, `delete`, `count` и `count-by-group`. Эта страница показывает каждую операцию с фильтрами, постраничным выводом и флагами, которыми записывается запись, а также команды, которые делают то же, что кнопки панели управления.
 
 :::cards
 - [Найдите команду для записи](#найдите-команду-для-записи): oneuptime resources выводит их все.
@@ -39,7 +39,7 @@ oneuptime resources
 
 Выведите один тип командой `oneuptime resources --type database` или `--type analytics`. [Справочник команд](/docs/cli/command-reference#ресурсы) перечисляет все команды.
 
-Ресурс принимает те операции, которые API для него принимает. Большинство принимают все шесть; ресурс, который OneUptime пишет сам, например журнал писем, доступен только для чтения. `oneuptime <resource> --help` выводит подкоманды ресурса.
+Ресурс принимает те операции, которые API для него принимает. Большинство принимают все семь; ресурс, который OneUptime пишет сам, например журнал писем, доступен только для чтения. `oneuptime <resource> --help` выводит подкоманды ресурса.
 
 ## Поля ресурса
 
@@ -236,6 +236,22 @@ oneuptime incident count --query '{"currentIncidentState":{"isResolvedState":fal
 ```
 
 CLI выводит одно число, одинаковое в таблице и в JSON, поэтому скрипт может прочитать его как есть.
+
+## Подсчёт записей по полю
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+```bash
+# How many incidents are in each state
+oneuptime incident count-by-group --group-by currentIncidentStateId
+
+# Monitors by status and type, archived ones left out
+oneuptime monitor count-by-group --group-by currentMonitorStatusId,monitorType --query '{"isArchived":false}'
+```
+
+`--group-by` принимает от одного до трёх полей через запятую, а `oneuptime <resource> count-by-group --help` выводит поля, по которым группируется ресурс. CLI выводит строку для каждого значения с его числом, сначала самые большие; в JSON выводится ответ OneUptime с его `groups` и `hasMore`. Если групп больше 1 000, выводятся 1 000 самых больших и сообщается, что есть ещё. Записи, которые ключ не может читать, не считаются.
 
 ## Устранение неполадок
 

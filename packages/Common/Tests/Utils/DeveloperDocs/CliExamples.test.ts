@@ -3,6 +3,7 @@ import CustomRole from "../../../Models/DatabaseModels/CustomRole";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import Label from "../../../Models/DatabaseModels/Label";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
+import Alert from "../../../Models/DatabaseModels/Alert";
 import TeamMember from "../../../Models/DatabaseModels/TeamMember";
 import { JSONObject } from "../../../Types/JSON";
 import {
@@ -15,6 +16,8 @@ import {
   formatCliCommand,
   getCliActionExample,
   getCliConnectCommands,
+  getCliCountByGroupExample,
+  getCliCountByGroupExampleField,
   getCliCountExample,
   getCliCreateExample,
   getCliDeleteChoiceArgs,
@@ -226,6 +229,43 @@ describe("reads", () => {
     expect(getCliFieldsExample(Incident).command).toBe(
       "oneuptime incident fields",
     );
+  });
+
+  /*
+   * A grouped count (#12709): by a record's state or status where it has
+   * one, else its severity or kind, else a field besides who wrote it - and
+   * none for a record the API documents no grouped count for.
+   */
+  test("a grouped count: an incident by its state, a monitor by its status, an alert not at all", () => {
+    expect(getCliCountByGroupExampleField(Incident)).toBe(
+      "currentIncidentStateId",
+    );
+    expect(getCliCountByGroupExampleField(Monitor)).toBe(
+      "currentMonitorStatusId",
+    );
+    // A label has no state, severity or kind: its first field besides who wrote it.
+    expect(getCliCountByGroupExampleField(Label)).toBe("name");
+    expect(getCliCountByGroupExample({ modelType: Incident })?.command).toBe(
+      "oneuptime incident count-by-group --group-by currentIncidentStateId",
+    );
+    expect(
+      getCliCountByGroupExample({
+        modelType: Monitor,
+        groupBy: ["currentMonitorStatusId", "monitorType"],
+        query: { isArchived: false },
+      })?.args,
+    ).toEqual([
+      "monitor",
+      CliOperation.CountByGroup,
+      "--group-by",
+      "currentMonitorStatusId,monitorType",
+      "--query",
+      '{"isArchived":false}',
+    ]);
+
+    // Alerts' service refuses a grouped count (CountByGroupFacts).
+    expect(getCliCountByGroupExampleField(Alert)).toBeNull();
+    expect(getCliCountByGroupExample({ modelType: Alert })).toBeNull();
   });
 
   test("a dashboard button: acknowledge, and a public note", () => {

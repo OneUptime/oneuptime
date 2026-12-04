@@ -38,6 +38,15 @@ export function getOnCallDutyBreadcrumbs(
       "On-Call",
       "Calendar Feeds",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.ON_CALL_DUTY_HOLIDAY_CALENDARS, [
+      "Project",
+      "On-Call",
+      "Holiday Calendars",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.ON_CALL_DUTY_HOLIDAY_CALENDAR_VIEW,
+      ["Project", "On-Call", "Holiday Calendars", "View Holiday Calendar"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.ON_CALL_DUTY_SCHEDULE_TIMELINE, [
       "Project",
       "On-Call",

@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident, monitor<br/>и каждый ресурс"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## Команды ресурсов
 
-`<resource>` — это команда вида записей из таблицы раздела [Ресурсы](#ресурсы), например `incident` или `monitor`. У ресурса те операции, которые API для него принимает, у большинства все шесть, а `oneuptime <resource> --help` выводит его собственные. Примеры см. в разделе [Операции с ресурсами](/docs/cli/resource-operations).
+`<resource>` — это команда вида записей из таблицы раздела [Ресурсы](#ресурсы), например `incident` или `monitor`. У ресурса те операции, которые API для него принимает, у большинства все семь, а `oneuptime <resource> --help` выводит его собственные. Примеры см. в разделе [Операции с ресурсами](/docs/cli/resource-operations).
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | Параметр | Обязателен | Что это |
 | --- | --- | --- |
+| `--query <json>` | Нет | Фильтр в виде JSON. Без него — все записи, которые может читать ключ |
+
+### `oneuptime <resource> count-by-group`
+
+Считает записи по значениям от одного до трёх полей и выводит строку для каждого значения с его числом, сначала самые большие, до 1 000 строк.
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| Параметр | Обязателен | Что это |
+| --- | --- | --- |
+| `--group-by <fields>` | Да | От одного до трёх полей через запятую, например `currentIncidentStateId`. `oneuptime <resource> count-by-group --help` выводит поля, по которым группируется ресурс |
 | `--query <json>` | Нет | Фильтр в виде JSON. Без него — все записи, которые может читать ключ |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ CLI выпускается вместе с OneUptime, поэтому `oneuptime 
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | Нет, или `miscDataProps` с `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` и `groupBy` |
 
 Действие читает состояния вашего проекта и запись, затем создаёт строку в хронологии состояний записи, как кнопка панели управления: `acknowledge` для инцидента создаёт `incident-state-timeline`. `add-note` создаёт `incident-internal-note`, а с `--public` — `incident-public-note`. Флаг почты сначала выводит участников команд проекта с этим адресом. Когда OneUptime отклоняет поле, которое ключ не может читать, список или чтение запрашивает снова без него.
 

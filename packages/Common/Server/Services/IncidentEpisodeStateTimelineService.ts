@@ -29,13 +29,20 @@ import IncidentEpisodeFeedService from "./IncidentEpisodeFeedService";
 import WorkspaceStateChangePosting from "../Utils/Workspace/WorkspaceStateChangePosting";
 import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
 import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
-import NotificationRuleUpdates from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
+import NotificationRuleUpdates, {
+  NotificationRuleUpdateKind,
+} from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
+import IncidentStatesChange, {
+  IncidentMovedTogether,
+} from "../Utils/Incident/IncidentStatesChange";
 import { IncidentEpisodeFeedEventType } from "../../Models/DatabaseModels/IncidentEpisodeFeed";
 import { SemaphoreMutex } from "../Infrastructure/Semaphore";
 import StateChangeLock from "../Utils/StateChangeLock";
 import StateChangeFollowOn from "../Utils/StateChangeFollowOn";
 import Exception from "../../Types/Exception/Exception";
-import IncidentEpisodeService from "./IncidentEpisodeService";
+import IncidentEpisodeService, {
+  MemberIncidentsMoved,
+} from "./IncidentEpisodeService";
 import IncidentEpisodeInternalNote from "../../Models/DatabaseModels/IncidentEpisodeInternalNote";
 import IncidentEpisodeInternalNoteService from "./IncidentEpisodeInternalNoteService";
 import { JSONObject } from "../../Types/JSON";
@@ -440,10 +447,11 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
       });
 
     /*
-     * How many of its incidents moved with it: its own change says so, once,
-     * wherever it is posted (#12683).
+     * Its incidents that moved with it: its own change says how many, once,
+     * wherever it is posted (#12683), and the channels their rules name that
+     * do not hear of it are told of them after it (#12717).
      */
-    let incidentsMoved: number = 0;
+    let incidentsMoved: MemberIncidentsMoved = { count: 0, together: [] };
 
     // Update episode's current state if this is the latest timeline entry
     if (!createdItem.endsAt) {
@@ -596,7 +604,7 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
         stateEmoji: stateEmoji,
         episodeDisplayNumber: episodeDisplayNumber,
         stateName: stateName,
-        incidentsMoved: incidentsMoved,
+        incidentsMoved: incidentsMoved.count,
       }),
       moreInformationInMarkdown: createdItem.rootCause
         ? mdText`**Cause:** \n${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
@@ -628,6 +636,32 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
         ],
       },
     });
+
+    /*
+     * The channels its incidents' rules name that do not hear of the
+     * episode - #incidents, with no episode rule - told once of the
+     * incidents it moved (#12717). In the background: it never delays or
+     * fails the change.
+     */
+    if (incidentsMoved.together.length > 0 && createdItem.projectId) {
+      this.tellIncidentsSharedChannelsInBackground({
+        projectId: createdItem.projectId,
+        episodeId: createdItem.incidentEpisodeId,
+        incidentStateId: createdItem.incidentStateId,
+        incidents: incidentsMoved.together,
+        episodeDisplayNumber: episodeDisplayNumber,
+        isPosted: WorkspaceStateChangePosting.postsToWorkspace({
+          stateBeforeThis: onCreate.carryForward.statusTimelineBeforeThisStatus,
+          stateAfterThis: onCreate.carryForward.statusTimelineAfterThisStatus,
+        }),
+        updateKinds: [
+          NotificationRuleUpdates.getStateChangeKind({
+            isResolved: isResolvedState,
+            wasResolved: wasResolved,
+          }),
+        ],
+      });
+    }
 
     if (
       !createdItem.endsAt &&
@@ -716,6 +750,53 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
     }
 
     return createdItem;
+  }
+
+  /*
+   * The channels the episode's incidents' rules name that do not hear the
+   * episode's own change - which counts the incidents - told of the
+   * incidents it moved together (IncidentStatesChange.tellSharedChannels,
+   * #12717). In the background, after the change is saved and posted: it
+   * never delays or fails it, and what fails is logged.
+   */
+  private tellIncidentsSharedChannelsInBackground(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+    incidentStateId: ObjectID;
+    incidents: Array<IncidentMovedTogether>;
+    episodeDisplayNumber: string;
+    // Whether the episode's change is posted, and as which updates.
+    isPosted: boolean;
+    updateKinds: Array<NotificationRuleUpdateKind>;
+  }): void {
+    const tell: () => Promise<void> = async (): Promise<void> => {
+      await IncidentStatesChange.tellSharedChannels({
+        projectId: data.projectId,
+        incidentStateId: data.incidentStateId,
+        incidents: data.incidents,
+        movedWith: {
+          notificationFor: { incidentEpisodeId: data.episodeId },
+          displayName: `Episode ${data.episodeDisplayNumber}`,
+          link: (
+            await IncidentEpisodeService.getEpisodeLinkInDashboard(
+              data.projectId,
+              data.episodeId,
+            )
+          ).toString(),
+          postedAs: data.isPosted ? { updateKinds: data.updateKinds } : null,
+        },
+      });
+    };
+
+    tell().catch((error: Error) => {
+      logger.error(
+        `Could not tell the channels that hear of the incidents episode ${data.episodeId.toString()} moved: ${error}`,
+        {
+          projectId: data.projectId.toString(),
+          incidentEpisodeId: data.episodeId.toString(),
+        } as LogAttributes,
+      );
+    });
   }
 
   /*

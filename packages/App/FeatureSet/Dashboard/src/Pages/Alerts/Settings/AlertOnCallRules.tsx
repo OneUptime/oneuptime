@@ -110,6 +110,7 @@ const AlertRulesTable: FunctionComponent = (): ReactElement => {
         whenToPage: true,
         workingHours: true,
         workingHoursTimezone: true,
+        workingHoursHolidayCalendarId: true,
         pageAs: true,
       }}
       filters={[
@@ -303,6 +304,7 @@ const EpisodeRulesTable: FunctionComponent = (): ReactElement => {
         whenToPage: true,
         workingHours: true,
         workingHoursTimezone: true,
+        workingHoursHolidayCalendarId: true,
         pageAs: true,
       }}
       filters={[

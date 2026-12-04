@@ -19,6 +19,7 @@ import AlertOwnerTeamService from "./AlertOwnerTeamService";
 import AlertOwnerUserService from "./AlertOwnerUserService";
 import AlertService from "./AlertService";
 import AlertStatesChange, {
+  AlertMovedTogether,
   AlertStatesChangeResult,
 } from "../Utils/Alert/AlertStatesChange";
 import AlertStateService from "./AlertStateService";
@@ -397,6 +398,8 @@ export interface LinkedAlertsMoved {
   alertState: AlertState;
   isResolving: boolean;
   moved: number;
+  // Those moved together: the channels their rules name are told of them (#12717).
+  together: Array<AlertMovedTogether>;
 }
 
 /*
@@ -407,6 +410,14 @@ export interface LinkedAlertsMoved {
 export interface IncidentStateChangePosting {
   sendWorkspaceNotification: boolean;
   updateKinds: Array<NotificationRuleUpdateKind>;
+  /*
+   * Whether the channels the alerts' rules name that do not hear the
+   * incident are told of the alerts it moved (#12717): yes unless false.
+   * Not for an incident its episode moved with others (IncidentStatesChange):
+   * each incident's alerts would be told apart - one message an incident,
+   * the flood again.
+   */
+  tellAlertsSharedChannels?: boolean | undefined;
 }
 
 // A link row as the delete hooks carry it from before to after the delete.
@@ -2111,7 +2122,9 @@ export class Service extends ProjectReferencesService<Model> {
    * state change is posted, as the same update (stateChangePosting), so a
    * channel that hears of the incident hears of its alerts once, not once
    * an alert. Each alert's own channels are told of its own move
-   * (AlertStatesChange). Without stateChangePosting the entry is only filed.
+   * (AlertStatesChange), and a channel the alerts' rules name that does not
+   * hear the incident is told of them in one message (#12717). Without
+   * stateChangePosting the entry is only filed, and no channel is left out.
    */
   @CaptureSpan()
   public async cascadeIncidentStateToLinkedAlerts(data: {
@@ -2214,10 +2227,15 @@ export class Service extends ProjectReferencesService<Model> {
             const key: string = normalizeId(moved.alertState._id || "");
             const before: LinkedAlertsMoved | undefined = movedByState.get(key);
 
-            movedByState.set(key, {
-              ...moved,
-              moved: (before?.moved || 0) + moved.moved,
-            });
+            if (before) {
+              before.moved += moved.moved;
+              before.together.push(...moved.together);
+            } else {
+              movedByState.set(key, {
+                ...moved,
+                together: [...moved.together],
+              });
+            }
           }
 
           return true;
@@ -2226,6 +2244,15 @@ export class Service extends ProjectReferencesService<Model> {
 
       if (incidentNumber !== null) {
         await this.createLinkedAlertsMovedFeedItem({
+          projectId: data.projectId,
+          incidentId: data.incidentId,
+          incidentNumber: incidentNumber,
+          moved: Array.from(movedByState.values()),
+          stateChangePosting: data.stateChangePosting,
+        });
+
+        // Never throws.
+        await this.tellLinkedAlertsSharedChannels({
           projectId: data.projectId,
           incidentId: data.incidentId,
           incidentNumber: incidentNumber,
@@ -2586,6 +2613,7 @@ export class Service extends ProjectReferencesService<Model> {
           alertState: move.alertState,
           isResolving: move.isResolving,
           moved: result.movedAlertIds.length + result.movedAloneAlertIds.length,
+          together: result.movedAlerts,
         });
       } catch (error) {
         logger.error(
@@ -2599,6 +2627,70 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return moved;
+  }
+
+  /*
+   * The channels the linked alerts' rules name that do not hear the
+   * incident's entry counting them - #alerts, with no incident rule - told
+   * once of the alerts each state took (AlertStatesChange.tellSharedChannels,
+   * #12717), once every link has moved. Those moved on their own told them
+   * themselves. Not for an incident its episode moved with others
+   * (stateChangePosting.tellAlertsSharedChannels). Never throws.
+   */
+  private async tellLinkedAlertsSharedChannels(data: {
+    projectId: ObjectID;
+    incidentId: ObjectID;
+    incidentNumber: string;
+    moved: Array<LinkedAlertsMoved>;
+    stateChangePosting: IncidentStateChangePosting | undefined;
+  }): Promise<void> {
+    if (data.stateChangePosting?.tellAlertsSharedChannels === false) {
+      return;
+    }
+
+    const toTell: Array<LinkedAlertsMoved> = data.moved.filter(
+      (entry: LinkedAlertsMoved): boolean => {
+        return entry.together.length > 0 && Boolean(entry.alertState._id);
+      },
+    );
+
+    if (toTell.length === 0) {
+      return;
+    }
+
+    try {
+      const incidentLink: string = (
+        await IncidentService.getIncidentLinkInDashboard(
+          data.projectId,
+          data.incidentId,
+        )
+      ).toString();
+
+      for (const entry of toTell) {
+        await AlertStatesChange.tellSharedChannels({
+          projectId: data.projectId,
+          alertStateId: new ObjectID(entry.alertState._id!.toString()),
+          alerts: entry.together,
+          movedWith: {
+            notificationFor: { incidentId: data.incidentId },
+            displayName: withNumber("Incident", data.incidentNumber),
+            link: incidentLink,
+            // Where its entry counting them goes, as its change is posted.
+            postedAs: data.stateChangePosting?.sendWorkspaceNotification
+              ? { updateKinds: data.stateChangePosting.updateKinds }
+              : null,
+          },
+        });
+      }
+    } catch (error) {
+      logger.error(
+        `IncidentAlertService could not tell the channels that hear of the linked alerts an incident state change moved: ${error}`,
+        {
+          projectId: data.projectId.toString(),
+          incidentId: data.incidentId.toString(),
+        } as LogAttributes,
+      );
+    }
   }
 
   /*

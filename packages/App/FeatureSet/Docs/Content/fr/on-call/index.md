@@ -87,7 +87,7 @@ Ouvrez **Astreinte** depuis le menu **Produits** de la barre supérieure. Il s'o
 | Section | Pages |
 | --- | --- |
 | **Politiques** | **Politiques d'astreinte**, **Disponibilité** : qui vos politiques peuvent réellement joindre, et **Politiques d'appels entrants** : un numéro de téléphone qui fait sonner la personne d'astreinte |
-| **Plannings** | **Plannings d'astreinte**, **Chronologie des astreintes**, **Remplacements d'utilisateur** : qui remplace quelqu'un pendant son absence, et **Flux de calendrier** |
+| **Plannings** | **Plannings d'astreinte**, **Chronologie des astreintes**, **Remplacements d'utilisateur** : qui remplace quelqu'un pendant son absence, **Calendriers de jours fériés** : les jours fériés, enregistrés une seule fois pour les couches et les heures ouvrées qui les excluent, et **Flux de calendrier** |
 | **Avancé** | **Journaux d'exécution** et **Politiques archivées** |
 | **Rapports** | **Temps d'astreinte de l'utilisateur** : combien de temps chaque personne a été d'astreinte |
 | **Espace de travail** | **Slack**, **Microsoft Teams** et **Mattermost** : des règles qui publient les événements d'astreinte dans un canal |

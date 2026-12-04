@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident、monitor<br/>等每種資源"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## 資源命令
 
-`<resource>` 是某種記錄的命令，來自 [資源](#資源) 表格，例如 `incident` 或 `monitor`。資源帶有 API 為它接受的操作，大多數是全部六種，`oneuptime <resource> --help` 會列出它自己的操作。範例請參閱 [資源操作](/docs/cli/resource-operations)。
+`<resource>` 是某種記錄的命令，來自 [資源](#資源) 表格，例如 `incident` 或 `monitor`。資源帶有 API 為它接受的操作，大多數是全部七種，`oneuptime <resource> --help` 會列出它自己的操作。範例請參閱 [資源操作](/docs/cli/resource-operations)。
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | 選項 | 必要 | 說明 |
 | --- | --- | --- |
+| `--query <json>` | 否 | JSON 形式的篩選。不給出時為金鑰可讀取的所有記錄 |
+
+### `oneuptime <resource> count-by-group`
+
+依一到三個欄位的值統計記錄，每個值印出一列及其數量，數量最多的在前，最多 1,000 列。
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| 選項 | 必要 | 說明 |
+| --- | --- | --- |
+| `--group-by <fields>` | 是 | 一到三個欄位，以逗號分隔，例如 `currentIncidentStateId`。`oneuptime <resource> count-by-group --help` 會列出資源可以分組的欄位 |
 | `--query <json>` | 否 | JSON 形式的篩選。不給出時為金鑰可讀取的所有記錄 |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ CLI 與 OneUptime 一同發布，因此 `oneuptime resources` 列出的是你所
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | 無，或在提供 `--workflows-run-as` 時為 `miscDataProps` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` 和 `groupBy` |
 
 動作會讀取專案的各個狀態和該記錄，然後像儀表板按鈕那樣在記錄的狀態時間軸上建立一列：對事件執行 `acknowledge` 會建立一個 `incident-state-timeline`。`add-note` 建立一個 `incident-internal-note`，加上 `--public` 時則建立一個 `incident-public-note`。電子郵件旗標會先列出專案中使用該地址的團隊成員。當 OneUptime 拒絕金鑰無法讀取的欄位時，列出或讀取會去掉該欄位重新請求。
 

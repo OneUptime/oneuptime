@@ -98,6 +98,9 @@ const DAY: number = 24 * 60 * 60 * 1000;
 const A_DELETE: RegExp = /^DELETE FROM/i;
 const ENDED_BEFORE_THE_CUTOFF: RegExp = /"endsAt" < \$\d+/;
 const A_SCAN_OF_THE_TABLE: RegExp = /Seq Scan on "?MonitorStatusTimeline"?/;
+// The purge's statement for the feed, and what its plan must not do (#12733).
+const WRITTEN_BEFORE_THE_CUTOFF: RegExp = /"createdAt" < \$\d+/;
+const A_SCAN_OF_THE_FEED: RegExp = /Seq Scan on "?MonitorFeed"?/;
 
 // The tables the purge reads and writes, with the foreign keys between them.
 const TABLES: Array<string> = [
@@ -804,6 +807,75 @@ describePostgres(
           usesEndsAtIndex: plan.includes(endsAtIndexes[0]!.indexname),
           scansTheTable: A_SCAN_OF_THE_TABLE.test(plan),
         }).toEqual({ plan, usesEndsAtIndex: true, scansTheTable: false });
+      } finally {
+        await runner.rollbackTransaction();
+        await runner.release();
+      }
+    });
+
+    /*
+     * The feed's batch reads every project's items written before the
+     * cutoff: the ("createdAt") B-tree serves it (IndexMonitorFeedCreatedAt,
+     * #12733). Without it, a batch that found nothing read the whole table.
+     * The statement is the one the purge sent, explained and not run.
+     */
+    test("the purge's read of the feed goes by its createdAt index", async () => {
+      await setLength(400);
+
+      const monitorId: string = await addMonitor();
+
+      await addFeedItem({ monitorId, createdDaysAgo: 500 });
+      await addFeedItem({ monitorId, createdDaysAgo: 10 });
+
+      statements = [];
+      await runAsTheJob(buildServices(false), false);
+      const sent: Array<Statement> = statements;
+      statements = null;
+
+      const read: Statement | undefined = sent.find(
+        (statement: Statement): boolean => {
+          return (
+            A_DELETE.test(statement.sql) &&
+            statement.sql.includes('"MonitorFeed"') &&
+            WRITTEN_BEFORE_THE_CUTOFF.test(statement.sql)
+          );
+        },
+      );
+
+      expect(read).toBeDefined();
+
+      const createdAtIndexes: Array<{ indexname: string }> = await query(
+        `SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = 'MonitorFeed' AND indexdef ILIKE '%btree ("createdAt")'`,
+        [schema],
+      );
+
+      expect(createdAtIndexes.length).toBe(1);
+
+      const runner: QueryRunner = database.createQueryRunner();
+      await runner.connect();
+
+      try {
+        await runner.startTransaction();
+        await runner.query(`SET LOCAL enable_seqscan = off`);
+
+        const plan: string = (
+          (await runner.query(
+            `EXPLAIN ${read!.sql}`,
+            read!.parameters,
+          )) as Array<{
+            "QUERY PLAN": string;
+          }>
+        )
+          .map((line: { "QUERY PLAN": string }): string => {
+            return line["QUERY PLAN"];
+          })
+          .join("\n");
+
+        expect({
+          plan,
+          usesCreatedAtIndex: plan.includes(createdAtIndexes[0]!.indexname),
+          scansTheFeed: A_SCAN_OF_THE_FEED.test(plan),
+        }).toEqual({ plan, usesCreatedAtIndex: true, scansTheFeed: false });
       } finally {
         await runner.rollbackTransaction();
         await runner.release();

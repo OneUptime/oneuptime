@@ -25,6 +25,8 @@ import {
 } from "Common/Utils/DeveloperDocs/CliCommands";
 import {
   CliExample,
+  getCliCountByGroupExample,
+  getCliCountByGroupExampleField,
   getCliCreateExample,
   getCliDeleteExample,
   getCliGetExample,
@@ -123,6 +125,10 @@ function answerLikeOneUptime(): void {
             user: { _id: FIXTURE_USER_ID, email: FIXTURE_USER_EMAIL },
           },
         ];
+      }
+
+      if (options.operation === "count-by-group") {
+        return { groups: [], hasMore: false };
       }
 
       return options.operation === "list" ? [] : { _id: FIXTURE_RECORD_ID };
@@ -337,6 +343,33 @@ describe("the Developer > CLI pages' commands", () => {
       expect(request.operation).toBe("read");
       expect(request.id).toBe(FIXTURE_RECORD_ID);
       expect(request.select).toEqual(select);
+    },
+  );
+
+  it.each(PROFILED)(
+    "count %s by a field as its Count topic shows (#12709)",
+    async (_tableName: string, modelType: DatabaseBaseModelType) => {
+      if (
+        !getCliDatabaseOperations(modelType).includes(CliOperation.CountByGroup)
+      ) {
+        return;
+      }
+
+      const command: CliExample | null = getCliCountByGroupExample({
+        modelType,
+      });
+
+      // A resource that counts by group has a field to show it with.
+      expect(command).not.toBeNull();
+      expectReadsBack(command as CliExample);
+
+      const request: ApiRequestOptions = await requestOf(command as CliExample);
+
+      expect(request.operation).toBe("count-by-group");
+      expect(request.groupBy).toEqual([
+        getCliCountByGroupExampleField(modelType),
+      ]);
+      expect(request.query).toBeUndefined();
     },
   );
 

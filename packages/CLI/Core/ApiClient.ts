@@ -7,6 +7,7 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import Protocol from "Common/Types/API/Protocol";
 import Hostname from "Common/Types/API/Hostname";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
+import { COUNT_BY_GROUP_ROUTE } from "Common/Types/Database/CountByGroup";
 
 export type ApiOperation =
   | "create"
@@ -14,7 +15,8 @@ export type ApiOperation =
   | "list"
   | "update"
   | "delete"
-  | "count";
+  | "count"
+  | "count-by-group";
 
 export interface ApiRequestOptions {
   apiUrl: string;
@@ -28,6 +30,8 @@ export interface ApiRequestOptions {
   skip?: number | undefined;
   limit?: number | undefined;
   sort?: JSONObject | undefined;
+  // A grouped count's fields: from one to three (Types/Database/CountByGroup).
+  groupBy?: Array<string> | undefined;
   /*
    * What a create sends beside its data: a team member named by an
    * address nobody in the project has is invited by it (`email`), as the
@@ -114,6 +118,9 @@ function buildApiRoute(
     case "count":
       fullPath = `/api${apiPath}/count`;
       break;
+    case "count-by-group":
+      fullPath = `/api${apiPath}${COUNT_BY_GROUP_ROUTE}`;
+      break;
     case "list":
       fullPath = `/api${apiPath}/get-list`;
       break;
@@ -158,6 +165,11 @@ function buildRequestData(options: ApiRequestOptions): JSONObject | undefined {
     case "read":
       return {
         select: options.select || {},
+      } as JSONObject;
+    case "count-by-group":
+      return {
+        query: options.query || {},
+        groupBy: options.groupBy || [],
       } as JSONObject;
     /*
      * A delete sends a body only when it says something besides the
@@ -298,6 +310,7 @@ export async function executeApiRequest(
     case "count":
     case "list":
     case "read":
+    case "count-by-group":
       response = await API.post(data ? { ...baseOptions, data } : baseOptions);
       break;
     case "update":

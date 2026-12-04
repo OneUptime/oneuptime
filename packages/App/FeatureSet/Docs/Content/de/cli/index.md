@@ -107,7 +107,7 @@ Die Liste zeigt jede Art von Datensatz, mit der Sie arbeiten können, und ihren 
 | `oneuptime data-checks apply` | Bringt die Datenprüfungen des Projekts mit einer Datei in Ihrem Repository in Übereinstimmung | [Befehlsreferenz](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Sendet die Artefakte eines dbt-Projekts nach einem Build an Data Observability | [Befehlsreferenz](/docs/cli/command-reference#oneuptime-dbt-upload) |
 | `oneuptime dsym upload <paths...>` | Sendet die dSYMs einer iOS-App nach einem Build, damit sich ihre Abstürze und Hänger nach Funktionen lesen lassen | [Einrichtung für Mobilgeräte](/docs/rum/mobile-setup#ihre-dsyms-hochladen) |
-| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | Arbeitet mit einer Art von Datensatz | [Ressourcenoperationen](/docs/cli/resource-operations) |
+| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group` | Arbeitet mit einer Art von Datensatz | [Ressourcenoperationen](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | Listet die Felder einer Ressource auf und die Flags, die sie setzen | [Ressourcenoperationen](/docs/cli/resource-operations#die-felder-einer-ressource-sehen) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | Tut, was die Schaltflächen des Dashboards bei Vorfällen, Warnungen und geplanten Wartungen tun | [Ressourcenoperationen](/docs/cli/resource-operations#bestätigen-beheben-und-notizen-hinzufügen) |
 | `oneuptime <resource> breakdown`, `export` | Schlüsselt die Cloud-Ausgaben eines Zeitraums auf oder exportiert sie als FOCUS-1.2-Datei, für `cloud-cost` | [Berichte und Exporte](/docs/telemetry/cloud-costs#berichte-und-exporte) |

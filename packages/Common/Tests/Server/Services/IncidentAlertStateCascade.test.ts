@@ -13,6 +13,7 @@ import IncidentService from "../../../Server/Services/IncidentService";
 import IncidentStateService from "../../../Server/Services/IncidentStateService";
 import ProjectService from "../../../Server/Services/ProjectService";
 import AlertStatesChange, {
+  AlertMovedTogether,
   AlertStatesChangeResult,
 } from "../../../Server/Utils/Alert/AlertStatesChange";
 import logger from "../../../Server/Utils/Logger";
@@ -159,6 +160,7 @@ interface StateChange {
 let changes: Array<StateChange>;
 // AlertStatesChange.change: one call for each set of alerts moved together.
 let changeAlertState: jest.SpyInstance;
+let sharedChannelsTold: jest.SpyInstance;
 // An alert moved on its own, as a person's change moves one.
 let changeOneAlertState: jest.SpyInstance;
 let incidentStateLookup: jest.SpyInstance;
@@ -416,11 +418,17 @@ beforeEach(() => {
 
       return {
         movedAlertIds: data.alertIds,
+        movedAlerts: movedTogether(data.alertIds),
         movedAloneAlertIds: [],
         failedAlertIds: [],
         followUp: Promise.resolve(),
       };
     }) as never);
+
+  // The channels the alerts' rules name, told of those moved together (#12717).
+  sharedChannelsTold = jest
+    .spyOn(AlertStatesChange, "tellSharedChannels")
+    .mockResolvedValue(undefined as never);
 
   changeOneAlertState = jest
     .spyOn(AlertService, "changeAlertState")
@@ -448,6 +456,18 @@ function setSwitches(
   resolve: boolean | undefined,
 ): void {
   tables.switches = { acknowledge, resolve };
+}
+
+// The alerts a move took together, as what is said of their move names them.
+function movedTogether(alertIds: Array<ObjectID>): Array<AlertMovedTogether> {
+  return alertIds.map((alertId: ObjectID): AlertMovedTogether => {
+    return {
+      alertId: alertId,
+      previousStateId: alertId,
+      numberDisplay: `#${alertId.toString().slice(-2)}`,
+      link: `https://oneuptime.test/alerts/${alertId.toString()}`,
+    };
+  });
 }
 
 async function cascade(
@@ -1158,6 +1178,7 @@ describe("the incident's entry that counts its linked alerts moved", () => {
     }): Promise<AlertStatesChangeResult> => {
       return {
         movedAlertIds: [data.alertIds[0]!],
+        movedAlerts: movedTogether([data.alertIds[0]!]),
         movedAloneAlertIds: [data.alertIds[1]!],
         failedAlertIds: data.alertIds.slice(2),
         followUp: Promise.resolve(),
@@ -1250,6 +1271,162 @@ describe("the incident's entry that counts its linked alerts moved", () => {
 
     expect(moved()).toEqual([[CREATED_ALERT, "Resolved"]]);
     expect(incidentFeedEntries).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * A CHANNEL THAT HEARS OF THE ALERTS BUT NOT OF THE INCIDENT (#12717): an
+ * alert rule's #alerts, with no incident rule naming it, heard nothing when
+ * the incident moved its alerts - not one message an alert, nor the
+ * incident's entry counting them. Now it is told once of the alerts each
+ * state took, once every link has moved.
+ */
+describe("the channels that hear of the linked alerts, but not of the incident", () => {
+  const RESOLVE_POSTED: IncidentStateChangePosting = {
+    sendWorkspaceNotification: true,
+    updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+  };
+
+  interface Told {
+    projectId: ObjectID;
+    alertStateId: ObjectID;
+    alerts: Array<AlertMovedTogether>;
+    movedWith: {
+      notificationFor: { incidentId?: ObjectID };
+      displayName: string;
+      link: string;
+      postedAs: { updateKinds: Array<NotificationRuleUpdateKind> } | null;
+    };
+  }
+
+  function told(): Array<Told> {
+    return sharedChannelsTold.mock.calls.map((call: Array<unknown>): Told => {
+      return call[0] as Told;
+    });
+  }
+
+  function alertIdsOf(entry: Told): Array<string> {
+    return entry.alerts.map((alert: AlertMovedTogether): string => {
+      return alert.alertId.toString();
+    });
+  }
+
+  test("REGRESSION: resolving the incident tells them once of the alerts it moved, except where the incident's entry goes", async () => {
+    setSwitches(true, true);
+    linkEveryAlert();
+    link(SECOND_CREATED_ALERT);
+
+    await cascade(INCIDENT_RESOLVED, RESOLVE_POSTED);
+
+    expect(told()).toHaveLength(1);
+    expect(told()[0]!.projectId).toEqual(PROJECT_ID);
+    expect(told()[0]!.alertStateId.toString()).toBe(ALERT_RESOLVED.id);
+    expect([...alertIdsOf(told()[0]!)].sort()).toEqual(
+      changes
+        .map((change: StateChange): string => {
+          return change.alertId;
+        })
+        .sort(),
+    );
+    expect(told()[0]!.movedWith).toEqual({
+      notificationFor: { incidentId: INCIDENT_ID },
+      displayName: "Incident INC-42",
+      link: INCIDENT_LINK,
+      // A channel that hears the incident's entry counting them is left out.
+      postedAs: {
+        updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+      },
+    });
+  });
+
+  test("the alerts each state took are told apart: the resolved ones, then those another open incident holds", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    link(SECOND_CREATED_ALERT);
+    link(SECOND_CREATED_ALERT, OPEN_INCIDENT_ID);
+
+    await cascade(INCIDENT_RESOLVED, RESOLVE_POSTED);
+
+    expect(
+      told().map((entry: Told): string => {
+        return entry.alertStateId.toString();
+      }),
+    ).toEqual([ALERT_RESOLVED.id, ALERT_ACKNOWLEDGED.id]);
+    expect(alertIdsOf(told()[0]!)).toEqual([CREATED_ALERT.toString()]);
+    expect(alertIdsOf(told()[1]!)).toEqual([SECOND_CREATED_ALERT.toString()]);
+  });
+
+  test("a state change that is not posted - the incident's first state - leaves no channel out", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+
+    await cascade(INCIDENT_RESOLVED, {
+      sendWorkspaceNotification: false,
+      updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+    });
+
+    expect(told()).toHaveLength(1);
+    expect(told()[0]!.movedWith.postedAs).toBeNull();
+  });
+
+  test("an incident its episode moved with others tells none: each incident's alerts would be told apart", async () => {
+    setSwitches(true, true);
+    linkEveryAlert();
+
+    await cascade(INCIDENT_RESOLVED, {
+      sendWorkspaceNotification: false,
+      updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+      tellAlertsSharedChannels: false,
+    });
+
+    // The alerts still move, and the count entry is still filed.
+    expect(changes.length).toBeGreaterThan(0);
+    expect(incidentFeedEntries).toHaveBeenCalledTimes(1);
+    expect(sharedChannelsTold).not.toHaveBeenCalled();
+  });
+
+  test("alerts moved on their own told their channels themselves: only those moved together are told here", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    link(SECOND_CREATED_ALERT);
+
+    changeAlertState.mockImplementation((async (data: {
+      alertIds: Array<ObjectID>;
+    }): Promise<AlertStatesChangeResult> => {
+      return {
+        movedAlertIds: [],
+        movedAlerts: [],
+        movedAloneAlertIds: data.alertIds,
+        failedAlertIds: [],
+        followUp: Promise.resolve(),
+      };
+    }) as never);
+
+    await cascade(INCIDENT_RESOLVED, RESOLVE_POSTED);
+
+    expect(sharedChannelsTold).not.toHaveBeenCalled();
+  });
+
+  test("no alert moved - each was there already - tells nothing", async () => {
+    setSwitches(true, true);
+    link(RESOLVED_ALERT);
+
+    await cascade(INCIDENT_RESOLVED, RESOLVE_POSTED);
+
+    expect(sharedChannelsTold).not.toHaveBeenCalled();
+  });
+
+  test("telling them fails: logged, never thrown, and the count entry is still filed", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    sharedChannelsTold.mockRejectedValue(new Error("Slack is down") as never);
+
+    await expect(
+      cascade(INCIDENT_RESOLVED, RESOLVE_POSTED),
+    ).resolves.toBeUndefined();
+
+    expect(incidentFeedEntries).toHaveBeenCalledTimes(1);
+    expect(errorLog).toHaveBeenCalled();
   });
 });
 

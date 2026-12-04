@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident, monitor<br/>y cada recurso"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## Comandos de recursos
 
-`<resource>` es el comando de un tipo de registro, de la tabla de [Recursos](#recursos), como `incident` o `monitor`. Un recurso tiene las operaciones que la API admite para él, la mayoría las seis, y `oneuptime <resource> --help` lista las suyas. Consulte [Operaciones de recursos](/docs/cli/resource-operations) para ver ejemplos.
+`<resource>` es el comando de un tipo de registro, de la tabla de [Recursos](#recursos), como `incident` o `monitor`. Un recurso tiene las operaciones que la API admite para él, la mayoría las siete, y `oneuptime <resource> --help` lista las suyas. Consulte [Operaciones de recursos](/docs/cli/resource-operations) para ver ejemplos.
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | Opción | Obligatorio | Qué es |
 | --- | --- | --- |
+| `--query <json>` | No | Un filtro, en JSON. Sin él, cada registro que la clave puede leer |
+
+### `oneuptime <resource> count-by-group`
+
+Cuenta registros por los valores de uno a tres campos e imprime una fila por cada valor con su número, los mayores primero, hasta 1.000 filas.
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| Opción | Obligatorio | Qué es |
+| --- | --- | --- |
+| `--group-by <fields>` | Sí | De uno a tres campos, separados por comas, como `currentIncidentStateId`. `oneuptime <resource> count-by-group --help` lista los campos por los que agrupa un recurso |
 | `--query <json>` | No | Un filtro, en JSON. Sin él, cada registro que la clave puede leer |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ Cada operación es una solicitud a la API, con la clave en la cabecera `APIKey`.
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | Ninguno, o `miscDataProps` con `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` y `groupBy` |
 
 Una acción lee los estados de su proyecto y el registro, y luego crea una fila en la línea de tiempo de estados del registro, como hace el botón del panel: `acknowledge` en un incidente crea un `incident-state-timeline`. `add-note` crea un `incident-internal-note`, o con `--public` un `incident-public-note`. Una opción de correo lista primero los miembros de equipo del proyecto con esa dirección. Cuando OneUptime rechaza un campo que la clave no puede leer, una lista o una lectura vuelve a pedir sin él.
 

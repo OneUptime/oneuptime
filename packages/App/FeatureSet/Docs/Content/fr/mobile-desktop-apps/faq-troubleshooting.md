@@ -20,7 +20,7 @@ Sur les iPhone et iPad sous iOS ou iPadOS 16.4 ou version ultérieure, et sur le
 :::
 
 :::details Fonctionne-t-elle avec un OneUptime auto-hébergé ?
-Oui. Saisissez l'adresse `https://` de votre OneUptime au démarrage de l'application, ou touchez **Change Server** sur l'écran de connexion. Par défaut, votre serveur envoie les alertes aux téléphones par le relais push de OneUptime : il n'a donc besoin d'aucun compte Apple, Google ou Expo : voir [Notifications push](/docs/self-hosted/push-notifications).
+Oui. Sur l'écran de connexion, touchez **Using self-hosted? Change server** et saisissez l'adresse `https://` de votre OneUptime. Par défaut, votre serveur envoie les alertes aux téléphones par le relais push de OneUptime : il n'a donc besoin d'aucun compte Apple, Google ou Expo : voir [Notifications push](/docs/self-hosted/push-notifications).
 :::
 
 :::details Puis-je l'utiliser avec plusieurs projets ?

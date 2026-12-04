@@ -4,7 +4,7 @@
 
 :::cards
 - [安装应用](#安装应用): 从 Google Play 安装，或在没有 Google Play 的手机上安装 APK。
-- [登录](#登录): 先输入你的 OneUptime 地址，再登录账号。
+- [登录](#登录): 先选 OneUptime Cloud 或你自己的 OneUptime，再登录账号。
 - [确认呼叫能送达手机](#确认呼叫能送达手机): 在仪表板中找到这部手机并测试。
 - [穿透静音模式](#穿透静音模式): 关键提醒和警报声。
 - [故障排除](#故障排除): 登录、通知和安装问题。
@@ -38,24 +38,25 @@ APK 不会自动更新：请不时在其上覆盖安装最新的 APK。你的登
 
 ```mermaid title="你登录时应用会做什么"
 flowchart TB
-    Address["你输入你的<br/>OneUptime 地址"]
-    Check["应用检查你的<br/>OneUptime 是否响应"]
-    SignIn["你登录：密码、<br/>通行密钥或 SSO"]
+    Cloud["应用打开<br/>OneUptime Cloud<br/>的登录屏幕"]
+    Server["自托管时：你更换<br/>服务器，应用检查你的<br/>OneUptime 是否响应"]
+    SignIn["你登录：密码、<br/>Google、Microsoft、<br/>通行密钥或 SSO"]
     Allow["你允许通知"]
     Register["应用在你的每个<br/>项目中注册这部手机"]
     Rules["每个项目都列出这部手机，<br/>并带有默认值班规则"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### 输入你的 OneUptime 地址
-打开应用。在 **Connect your workspace** 上，使用 OneUptime Cloud 时保留 `https://oneuptime.com`，否则输入你自己的 OneUptime 地址，然后点按 **Connect**。`https://<your-oneuptime>/api/status` 响应后，应用就会继续。
+### 连接到你的 OneUptime
+打开应用。应用会打开 **Welcome back**，即 OneUptime Cloud（`https://oneuptime.com`）的登录屏幕：使用 OneUptime Cloud 时无需更改。使用自托管的 OneUptime 时，点按底部的 **Using self-hosted? Change server**，在 **Connect your workspace** 上输入你的 OneUptime 地址，然后点按 **Connect**。`https://<your-oneuptime>/api/status` 响应后，应用就会继续。之后，登录屏幕会在 **Connected server** 下显示你的 OneUptime。
 
 ### 登录你的账号
 使用你的账号支持的登录方式：
 
 - 你的电子邮件和密码，然后点按 **Sign In**。**Forgot password?** 会通过电子邮件给你发送一个设置新密码的链接。
 - **Sign in with SSO**，如果你的组织使用单点登录。选择你的身份提供商，或输入你的工作电子邮件并点按 **Continue**。会打开一个安全浏览器，登录后你会回到应用。
+- **Continue with Google** 或 **Sign in with Microsoft**，如果你的 OneUptime 提供它们（OneUptime Cloud 就提供）。会打开一个安全浏览器，登录后你会回到应用。
 - **Sign in with a passkey**，前提是你已在仪表板中添加了通行密钥：参见 [添加通行密钥](/docs/introduction/your-account#添加通行密钥)。浏览器会打开以确认它，然后把你带回应用。
 
 开启双因素身份验证后，输入身份验证器应用中的六位数验证码，或你的一个备用代码。应用中无法使用安全密钥。如果管理员要求双因素身份验证而你还没有设置，应用会先和你一起设置身份验证器应用。

@@ -6,6 +6,13 @@ import {
 } from "../Commands/ResourceCommands";
 import { ResourceInfo } from "../Types/CLITypes";
 import { CliOperation } from "Common/Utils/DeveloperDocs/CliCommands";
+import {
+  CliResource,
+  getCliDatabaseModelType,
+  getCliResource,
+} from "Common/Utils/DeveloperDocs/CliResources";
+import { getCountByGroupColumns } from "Common/Utils/DeveloperDocs/CountByGroupFacts";
+import { DatabaseBaseModelType } from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import * as fs from "fs";
 import { isBuiltin } from "module";
 import * as os from "os";
@@ -209,6 +216,29 @@ function respond(request: RecordedRequest): Answer {
     return { body: { count: 3 } };
   }
 
+  if (request.path.endsWith("/count-by-group")) {
+    const groupBy: Array<string> =
+      ((request.body as { groupBy?: Array<string> } | null)?.groupBy as
+        | Array<string>
+        | undefined) || [];
+
+    return {
+      body: {
+        groups: [
+          {
+            values: Object.fromEntries(
+              groupBy.map((field: string): [string, string] => {
+                return [field, RECORD_ID];
+              }),
+            ),
+            count: 3,
+          },
+        ],
+        hasMore: false,
+      },
+    };
+  }
+
   if (request.path.endsWith("/get-list")) {
     return {
       body: {
@@ -246,6 +276,24 @@ const ALWAYS_SAMPLED: ReadonlyArray<string> = [
   "team",
   "team-member",
 ];
+
+/*
+ * The first field a resource counts by group, as the sources read the
+ * model (#12709): the packed CLI must take it too, read from the model as
+ * the bundle compiled it.
+ */
+function firstGroupableField(resource: ResourceInfo): string {
+  const found: CliResource | null = getCliResource(resource.name);
+  const modelType: DatabaseBaseModelType | null = found
+    ? getCliDatabaseModelType(found)
+    : null;
+
+  if (!modelType) {
+    throw new Error(`${resource.name} has no model to count by group`);
+  }
+
+  return getCountByGroupColumns(new modelType())[0] as string;
+}
 
 function sampledResources(): Array<ResourceInfo> {
   return discoverResources().filter(
@@ -559,11 +607,30 @@ describe("the CLI installed from it", () => {
         return [
           [resource.name, "list", "--limit", "5", "--output", "json"],
           [resource.name, "count", "--output", "json"],
+          // A grouped count of the main products' records, by its first field (#12709).
+          ...(ALWAYS_SAMPLED.includes(resource.name) &&
+          resource.operations.includes(CliOperation.CountByGroup)
+            ? [
+                [
+                  resource.name,
+                  "count-by-group",
+                  "--group-by",
+                  firstGroupableField(resource),
+                  "--output",
+                  "table",
+                ],
+              ]
+            : []),
         ];
       },
     );
 
     expect(resources.length).toBeGreaterThan(60);
+    expect(
+      commands.filter((command: Array<string>): boolean => {
+        return command[1] === "count-by-group";
+      }).length,
+    ).toBeGreaterThan(5);
 
     const packedRuns: Array<{ key: string; result: RunResult }> =
       await eachAtOnce(

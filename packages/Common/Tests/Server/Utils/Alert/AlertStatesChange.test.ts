@@ -18,6 +18,8 @@ import WorkspaceLiveMessageService from "../../../../Server/Services/WorkspaceLi
 import WorkspaceNotificationRuleService from "../../../../Server/Services/WorkspaceNotificationRuleService";
 import InvestigationGrader from "../../../../Server/Utils/AI/SRE/InvestigationGrader";
 import AlertStatesChange, {
+  AlertMovedTogether,
+  AlertsMovedWith,
   AlertStatesChangeResult,
 } from "../../../../Server/Utils/Alert/AlertStatesChange";
 import FormFollowUp from "../../../../Server/Utils/Form/FormFollowUp";
@@ -35,6 +37,7 @@ import OneUptimeDate from "../../../../Types/Date";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import FormTargetType from "../../../../Types/Form/FormTargetType";
 import ObjectID from "../../../../Types/ObjectID";
+import NotificationRuleEventType from "../../../../Types/Workspace/NotificationRules/EventType";
 import { NotificationRuleUpdateKind } from "../../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import NotificationRuleWorkspaceChannel from "../../../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 import { WorkspaceLiveMessageAnnouncementRecordType } from "../../../../Types/Workspace/WorkspaceLiveMessageKey";
@@ -1647,5 +1650,305 @@ describe("each moved alert's own channels", () => {
     expect(events.indexOf(`told:${keyOf(id)}`)).toBeLessThan(
       events.indexOf("metrics"),
     );
+  });
+});
+
+/*
+ * THE CHANNELS THAT HEAR OF THE ALERTS, BUT NOT OF WHAT MOVED THEM (#12717).
+ *
+ * #alerts - named by alert rules, by no episode rule - heard nothing
+ * when an episode moved its alerts. Now, once the episode has moved them
+ * all, it is told once: of one alert by that alert's own line, of several
+ * in one message that names them.
+ */
+describe("the channels that hear of the alerts, but not of what moved them", () => {
+  const EPISODE_ID: ObjectID = new ObjectID(
+    "12717000-0000-4000-8000-0000000000e1",
+  );
+  const MOVED_WITH: AlertsMovedWith = {
+    notificationFor: { alertEpisodeId: EPISODE_ID },
+    displayName: "Episode #12",
+    link: "https://oneuptime.test/episodes/12",
+    postedAs: {
+      updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+    },
+  };
+
+  interface SharedMessage {
+    alert: AlertMovedTogether;
+    sayTogetherAs: string;
+    notification: {
+      projectId: ObjectID;
+      notificationFor: { alertId: ObjectID };
+      feedInfoInMarkdown: string;
+      workspaceNotification: {
+        sendWorkspaceNotification: boolean;
+        onlyRecordChannels?: boolean;
+        updateKinds?: Array<NotificationRuleUpdateKind>;
+      };
+    };
+  }
+
+  interface TogetherCall {
+    projectId: ObjectID;
+    notifications: Array<SharedMessage>;
+    getMarkdownOfMany: (notifications: Array<SharedMessage>) => string;
+    sharedChannelsOnly?: boolean;
+    exceptWhereHeard?: unknown;
+    skipRecordsNotAnnounced?: boolean;
+  }
+
+  let hasSharedRules: jest.SpyInstance;
+  let together: jest.SpyInstance;
+
+  beforeEach(() => {
+    hasSharedRules = jest
+      .spyOn(
+        WorkspaceNotificationRuleService,
+        "hasRulesPostingToSharedChannels",
+      )
+      .mockResolvedValue(true as never);
+    together = jest
+      .spyOn(
+        WorkspaceNotificationRuleService,
+        "sendWorkspaceMarkdownNotificationsTogether",
+      )
+      .mockResolvedValue(undefined as never);
+  });
+
+  function movedAlert(n: number, from: AlertState): AlertMovedTogether {
+    const id: ObjectID = alertIdOf(n);
+
+    return {
+      alertId: id,
+      previousStateId: stateIdOf(from),
+      numberDisplay: `ALR-${n}`,
+      link: linkOf(id),
+    };
+  }
+
+  async function tell(
+    alerts: Array<AlertMovedTogether>,
+    movedWith: AlertsMovedWith = MOVED_WITH,
+  ): Promise<void> {
+    await AlertStatesChange.tellSharedChannels({
+      projectId: PROJECT_ID,
+      alertStateId: stateIdOf(RESOLVED),
+      alerts: alerts,
+      movedWith: movedWith,
+    });
+  }
+
+  function sent(): TogetherCall {
+    expect(together).toHaveBeenCalledTimes(1);
+    return together.mock.calls[0]![0] as TogetherCall;
+  }
+
+  test("the moves' result names the alerts moved together, as what is said of their move names them", async () => {
+    const first: ObjectID = addAlert(5, CREATED, { numberWithPrefix: "ALR-5" });
+    const second: ObjectID = addAlert(6, ACKNOWLEDGED, {
+      numberWithPrefix: "ALR-6",
+    });
+    // No open row: moved on its own, and not named here.
+    const alone: ObjectID = addAlert(7, null);
+
+    const result: AlertStatesChangeResult = await move(
+      [first, second, alone],
+      RESOLVED,
+    );
+    await result.followUp;
+
+    expect(result.movedAlerts).toEqual([
+      {
+        alertId: first,
+        previousStateId: stateIdOf(CREATED),
+        numberDisplay: "ALR-5",
+        link: linkOf(first),
+      },
+      {
+        alertId: second,
+        previousStateId: stateIdOf(ACKNOWLEDGED),
+        numberDisplay: "ALR-6",
+        link: linkOf(second),
+      },
+    ]);
+  });
+
+  test("REGRESSION: told in the channels their rules name, each by its own line - not where the episode's post goes", async () => {
+    const alerts: Array<AlertMovedTogether> = [
+      movedAlert(1, ACKNOWLEDGED),
+      movedAlert(2, CREATED),
+    ];
+
+    await tell(alerts);
+
+    expect(hasSharedRules).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      eventType: NotificationRuleEventType.Alert,
+    });
+
+    const call: TogetherCall = sent();
+    expect(call.projectId).toEqual(PROJECT_ID);
+    // Only the channels and chats their rules name: their own are told apart.
+    expect(call.sharedChannelsOnly).toBe(true);
+    // Not where the episode's own post, which counts them, goes.
+    expect(call.exceptWhereHeard).toEqual({
+      notificationFor: { alertEpisodeId: EPISODE_ID },
+      updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+    });
+    // Of none whose Created message is not out yet.
+    expect(call.skipRecordsNotAnnounced).toBe(true);
+
+    // Each by its own line, as its own move posts it, and the update it is.
+    expect(
+      call.notifications.map((message: SharedMessage): unknown => {
+        return message.notification;
+      }),
+    ).toEqual(
+      alerts.map((alert: AlertMovedTogether): unknown => {
+        return {
+          projectId: PROJECT_ID,
+          notificationFor: { alertId: alert.alertId },
+          feedInfoInMarkdown: AlertStateTimelineService.getStateChangeFeedText({
+            stateEmoji: "✅",
+            alertNumberDisplay: alert.numberDisplay,
+            alertLink: alert.link,
+            stateName: "Resolved",
+            rootCause: undefined,
+          }).feedInfoInMarkdown,
+          workspaceNotification: {
+            sendWorkspaceNotification: true,
+            updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+          },
+        };
+      }),
+    );
+
+    // All said together: a channel that hears of both is sent one message.
+    expect(
+      new Set(
+        call.notifications.map((message: SharedMessage): string => {
+          return message.sayTogetherAs;
+        }),
+      ).size,
+    ).toBe(1);
+    expect(call.getMarkdownOfMany(call.notifications)).toBe(
+      AlertStatesChange.getMarkdownOfMany({
+        stateEmoji: "✅",
+        stateName: "Resolved",
+        alerts: alerts,
+        movedWith: MOVED_WITH,
+      }),
+    );
+  });
+
+  test("a change that was not posted - the episode's first state - leaves no channel out", async () => {
+    await tell([movedAlert(1, ACKNOWLEDGED)], {
+      ...MOVED_WITH,
+      postedAs: null,
+    });
+
+    expect(sent().exceptWhereHeard).toBeUndefined();
+  });
+
+  test("a project whose alert rules post to no existing channel or chat: nothing is read or sent", async () => {
+    hasSharedRules.mockResolvedValue(false as never);
+    statesRead.mockClear();
+    stateRead.mockClear();
+
+    await tell([movedAlert(1, ACKNOWLEDGED)]);
+
+    expect(together).not.toHaveBeenCalled();
+    expect(statesRead).not.toHaveBeenCalled();
+    expect(stateRead).not.toHaveBeenCalled();
+  });
+
+  test("none moved together: nothing is even asked", async () => {
+    await tell([]);
+
+    expect(hasSharedRules).not.toHaveBeenCalled();
+    expect(together).not.toHaveBeenCalled();
+  });
+
+  test("never throws: what cannot be told is logged", async () => {
+    together.mockRejectedValue(new Error("Slack is down") as never);
+
+    await expect(tell([movedAlert(1, ACKNOWLEDGED)])).resolves.toBeUndefined();
+
+    expect(logger.error).toHaveBeenCalled();
+  });
+});
+
+describe("AlertStatesChange.getMarkdownOfMany", () => {
+  function many(count: number): Array<AlertMovedTogether> {
+    return Array.from(
+      { length: count },
+      (_value: unknown, index: number): AlertMovedTogether => {
+        const id: ObjectID = alertIdOf(index + 1);
+
+        return {
+          alertId: id,
+          previousStateId: stateIdOf(ACKNOWLEDGED),
+          numberDisplay: `ALR-${index + 1}`,
+          link: linkOf(id),
+        };
+      },
+    );
+  }
+
+  const WITH: { displayName: string; link: string } = {
+    displayName: "Episode #12",
+    link: "https://oneuptime.test/episodes/12",
+  };
+
+  test("names each by its number - never its title - with what moved them", () => {
+    const markdown: string = AlertStatesChange.getMarkdownOfMany({
+      stateEmoji: "✅",
+      stateName: "Resolved",
+      alerts: many(2),
+      movedWith: WITH,
+    });
+
+    expect(markdown).toBe(
+      `✅ Changed the State of **2 Alerts** to **Resolved** with **[Episode #12](https://oneuptime.test/episodes/12)**:\n- [Alert ALR-1](${linkOf(alertIdOf(1))})\n- [Alert ALR-2](${linkOf(alertIdOf(2))})`,
+    );
+  });
+
+  test("one is one alert", () => {
+    expect(
+      AlertStatesChange.getMarkdownOfMany({
+        stateEmoji: "👀",
+        stateName: "Acknowledged",
+        alerts: many(1),
+        movedWith: WITH,
+      }),
+    ).toContain("**1 Alert** to **Acknowledged**");
+  });
+
+  test("names the first ALERTS_NAMED and counts the rest", () => {
+    const markdown: string = AlertStatesChange.getMarkdownOfMany({
+      stateEmoji: "✅",
+      stateName: "Resolved",
+      alerts: many(1000),
+      movedWith: WITH,
+    });
+
+    expect(AlertStatesChange.ALERTS_NAMED).toBe(20);
+    expect(markdown).toContain("**1000 Alerts**");
+    expect(markdown.match(/^- \[/gm)).toHaveLength(20);
+    expect(markdown).toContain("[Alert ALR-20]");
+    expect(markdown).not.toContain("[Alert ALR-21]");
+    expect(markdown.endsWith("_And 980 more._")).toBe(true);
+  });
+
+  test("a state named with Markdown is said as text", () => {
+    expect(
+      AlertStatesChange.getMarkdownOfMany({
+        stateEmoji: "➡️",
+        stateName: "Investigating *now*",
+        alerts: many(1),
+        movedWith: WITH,
+      }),
+    ).toContain("to **Investigating \\*now\\***");
   });
 });

@@ -281,6 +281,15 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     table: "SecurityBlockDestinationConfirmation",
     migration: "1809188930000-AddSecurityBlockDestinationConfirmation.ts",
   },
+  // A project's holiday calendars and the holidays in them (#12639).
+  ...["HolidayCalendar", "Holiday"].map(
+    (table: string): { table: string; migration: string } => {
+      return {
+        table,
+        migration: "1809189480000-AddHolidayCalendars.ts",
+      };
+    },
+  ),
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

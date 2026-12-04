@@ -42,7 +42,9 @@ import IncidentStatusPageScope, {
   ResolvedIncidentStatusPages,
 } from "../Utils/StatusPage/IncidentStatusPageScope";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
-import OnCallRulePagingHoldUtil from "../Utils/OnCall/OnCallRulePagingHold";
+import OnCallRulePagingHoldUtil, {
+  OnCallRuleHolidays,
+} from "../Utils/OnCall/OnCallRulePagingHold";
 import AlertEpisodeLabelRuleEngineService from "./AlertEpisodeLabelRuleEngineService";
 import AlertEpisodeLabelRuleService from "./AlertEpisodeLabelRuleService";
 import AlertEpisodeOnCallRuleEngineService from "./AlertEpisodeOnCallRuleEngineService";
@@ -62,6 +64,7 @@ import AlertOwnerRuleService from "./AlertOwnerRuleService";
 import AlertPrivacyRuleEngineService from "./AlertPrivacyRuleEngineService";
 import AlertPrivacyRuleService from "./AlertPrivacyRuleService";
 import AlertSeverityService from "./AlertSeverityService";
+import HolidayService from "./HolidayService";
 import IncidentEpisodeLabelRuleEngineService from "./IncidentEpisodeLabelRuleEngineService";
 import IncidentEpisodeLabelRuleService from "./IncidentEpisodeLabelRuleService";
 import IncidentEpisodeOnCallRuleEngineService from "./IncidentEpisodeOnCallRuleEngineService";
@@ -3402,13 +3405,19 @@ export class WhoIsToldService {
     isNamed: boolean;
     rules: Array<PagingRule>;
     now: Date;
+    // The holidays the rules' working hours leave out (#12639).
+    holidays: OnCallRuleHolidays;
   }): boolean {
     if (data.isNamed) {
       return true;
     }
 
     return data.rules.some((rule: PagingRule): boolean => {
-      return OnCallRulePagingHoldUtil.isPagingNow(rule, data.now);
+      return OnCallRulePagingHoldUtil.isPagingNow(
+        rule,
+        data.now,
+        data.holidays,
+      );
     });
   }
 
@@ -3482,6 +3491,12 @@ export class WhoIsToldService {
 
     const now: Date = OneUptimeDate.getCurrentDate();
 
+    // A holiday is outside a rule's working hours, as the engines read it (#12639).
+    const holidays: OnCallRuleHolidays =
+      order.length > 0
+        ? await HolidayService.getHolidaysOfRules(data.rules)
+        : new Map();
+
     for (const policyId of order) {
       const isNamed: boolean = namedIds.includes(policyId);
 
@@ -3503,6 +3518,7 @@ export class WhoIsToldService {
             return policy.ruleIds.includes(idText(rule.id));
           }),
           now: now,
+          holidays: holidays,
         }),
       });
     }

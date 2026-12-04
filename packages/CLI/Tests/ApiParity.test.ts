@@ -38,13 +38,12 @@ import { COUNT_BY_GROUP_ROUTE } from "Common/Types/Database/CountByGroup";
  * with nothing written for it - and this fails if anyone ever gives the API
  * a request by another rule, or the CLI a resource the API lacks.
  *
- * Two kinds of request are left out, on purpose, and named here. The list
+ * One kind of request is left out, on purpose, and named here: the list
  * and count of a resource only its own user may read (a user's sessions,
- * their two-factor keys): the spec documents those two for every model,
+ * their two-factor keys). The spec documents those two for every model,
  * but the API refuses them to every API key, so the CLI makes no command a
- * key could never run. And a grouped count, POST <path>/count-by-group
- * (#12670): the CLI counts one query at a time with count, and has no
- * subcommand for a grouped count yet (#12709).
+ * key could never run. A grouped count, POST <path>/count-by-group
+ * (#12670), is the CLI's count-by-group (#12709).
  */
 
 interface SpecRequest {
@@ -57,16 +56,20 @@ interface SpecRequest {
 
 const ID_SEGMENT: string = "/{id}";
 
-// A grouped count's path: the CLI has no subcommand for it yet (above).
-function isGroupedCount(path: string): boolean {
-  return path.endsWith(COUNT_BY_GROUP_ROUTE);
-}
-
 // A path and method of the spec, as the CLI's operation on a resource.
 function toSpecRequest(method: string, path: string): SpecRequest {
   const at: (suffix: string) => string = (suffix: string): string => {
     return path.slice(0, path.length - suffix.length);
   };
+
+  if (method === "post" && path.endsWith(COUNT_BY_GROUP_ROUTE)) {
+    return {
+      method,
+      path,
+      apiPath: at(COUNT_BY_GROUP_ROUTE),
+      operation: CliOperation.CountByGroup,
+    };
+  }
 
   if (method === "post" && path.endsWith("/get-list")) {
     return {
@@ -135,7 +138,6 @@ function readsOnlyForItsUser(
 
 describe("the CLI and the API", () => {
   let requests: Array<SpecRequest>;
-  let groupedCounts: Array<string>;
   let resources: Array<ResourceInfo>;
   let byApiPath: Map<string, ResourceInfo>;
 
@@ -143,18 +145,15 @@ describe("the CLI and the API", () => {
     const spec: JSONObject = OpenAPIUtil.buildOpenAPISpec();
     const paths: JSONObject = spec["paths"] as JSONObject;
 
-    groupedCounts = Object.keys(paths).filter(isGroupedCount);
-    requests = Object.entries(paths)
-      .filter(([path]: [string, unknown]): boolean => {
-        return !isGroupedCount(path);
-      })
-      .flatMap(([path, item]: [string, unknown]): Array<SpecRequest> => {
+    requests = Object.entries(paths).flatMap(
+      ([path, item]: [string, unknown]): Array<SpecRequest> => {
         return Object.keys(item as JSONObject).map(
           (method: string): SpecRequest => {
             return toSpecRequest(method, path);
           },
         );
-      });
+      },
+    );
     resources = discoverResources();
     byApiPath = new Map(
       resources.map((resource: ResourceInfo): [string, ResourceInfo] => {
@@ -237,21 +236,44 @@ describe("the CLI and the API", () => {
   });
 
   /*
-   * Left out above: a grouped count (#12670). Each is a POST of a resource
-   * the CLI has a command for, so nothing else is hidden by it.
+   * A grouped count (#12670) is held above and below like every request:
+   * count-by-group on each resource the API documents one for, and on no
+   * other (#12709). Hundreds of them, telemetry none.
    */
-  it("leaves out only the grouped counts, each of a resource it has a command for", () => {
-    expect(groupedCounts.length).toBeGreaterThan(400);
-
-    const orphans: Array<string> = groupedCounts.filter(
-      (path: string): boolean => {
-        return !byApiPath.has(
-          path.slice(0, path.length - COUNT_BY_GROUP_ROUTE.length),
-        );
+  it("counts by group every resource the API documents a grouped count for", () => {
+    const groupedCounts: Array<string> = requests
+      .filter((request: SpecRequest): boolean => {
+        return request.operation === CliOperation.CountByGroup;
+      })
+      .map((request: SpecRequest): string => {
+        return request.apiPath;
+      });
+    const counted: Array<ResourceInfo> = resources.filter(
+      (resource: ResourceInfo): boolean => {
+        return resource.operations.includes(CliOperation.CountByGroup);
       },
     );
 
-    expect(orphans).toEqual([]);
+    expect(groupedCounts.length).toBeGreaterThan(400);
+    expect(
+      counted
+        .map((resource: ResourceInfo): string => {
+          return resource.apiPath;
+        })
+        .sort(),
+    ).toEqual([...groupedCounts].sort());
+    expect(
+      counted.every((resource: ResourceInfo): boolean => {
+        return resource.modelType === "database";
+      }),
+    ).toBe(true);
+    // Incidents among them, alerts not (CountByGroupFacts).
+    expect(byApiPath.get("/incident")?.operations).toContain(
+      CliOperation.CountByGroup,
+    );
+    expect(byApiPath.get("/alert")?.operations).not.toContain(
+      CliOperation.CountByGroup,
+    );
   });
 
   it("has no subcommand for a request the API does not document", () => {

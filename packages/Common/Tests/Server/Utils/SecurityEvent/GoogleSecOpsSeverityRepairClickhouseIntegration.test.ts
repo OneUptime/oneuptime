@@ -4,10 +4,6 @@ import {
 } from "timers";
 import { createClient, ClickHouseClient } from "@clickhouse/client";
 import SecurityEvent from "../../../../Models/AnalyticsModels/SecurityEvent";
-import {
-  ClickhouseUsername,
-  ClickhousePassword,
-} from "../../../../Server/EnvironmentConfig";
 import GoogleSecOpsSeverityRepair from "../../../../Server/Utils/SecurityEvent/GoogleSecOpsSeverityRepair";
 import Projection from "../../../../Types/AnalyticsDatabase/Projection";
 import { JSONObject, JSONValue } from "../../../../Types/JSON";
@@ -40,12 +36,20 @@ import {
  * The table carries the model's real severity projection, so the suite also
  * shows ClickHouse keeps the projection in step with the rewritten rows.
  *
- * Opt in against a local development ClickHouse server. The suite creates and
- * removes only its own uniquely named database, never application tables.
- * Load local credentials with DOTENV_CONFIG_PATH=../../config.env node -r dotenv/config.
- * Set SECOPS_TEST_CLICKHOUSE_URL=http://localhost:8189 to enable the suite.
+ * It runs against the server TEST_CLICKHOUSE_URL names, credentials in the
+ * URL, as Common's other ClickHouse suites do, so CI's ClickHouse job and
+ * the nightly versions job run it. It read a variable of its own, which
+ * nothing set, so it ran nowhere (#12724). Opt in locally the same way:
+ *
+ *   docker run -d --rm --name secops-ch -p 18238:8123 \
+ *     -e CLICKHOUSE_PASSWORD=test clickhouse/clickhouse-server:26.7
+ *   TEST_CLICKHOUSE_URL=http://default:test@localhost:18238 \
+ *     npx jest Tests/Server/Utils/SecurityEvent/GoogleSecOpsSeverityRepairClickhouseIntegration.test.ts
+ *
+ * The suite creates and removes only its own uniquely named database, never
+ * application tables.
  */
-const endpoint: string | undefined = process.env["SECOPS_TEST_CLICKHOUSE_URL"];
+const endpoint: string | undefined = process.env["TEST_CLICKHOUSE_URL"];
 jest.setTimeout(180000);
 
 const integration: typeof describe.skip = endpoint ? describe : describe.skip;
@@ -351,9 +355,9 @@ integration("Google SecOps severity repair against ClickHouse", () => {
       );
     }
     client = createClient({
-      url: endpoint!,
-      username: ClickhouseUsername,
-      password: ClickhousePassword,
+      url: `${url.protocol}//${url.host}`,
+      username: decodeURIComponent(url.username) || "default",
+      password: decodeURIComponent(url.password),
       request_timeout: 120000,
     });
 

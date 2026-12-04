@@ -67,6 +67,10 @@ import {
   useScheduleUserOverrides,
 } from "./ScheduleOverrides";
 import TimezoneSelectButton from "./TimezoneSelectButton";
+import useHolidayCalendars, {
+  HolidayCalendars,
+  getHolidaysOfLayer,
+} from "../HolidayCalendar/UseHolidayCalendars";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
@@ -174,6 +178,8 @@ const Layers: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  // The project's holiday calendars: a layer's Holidays menu, and the previews (#12639).
+  const holidayCalendars: HolidayCalendars = useHolidayCalendars();
   const [isLoading, setIsLoading] = React.useState<boolean>(true);
 
   // The layers as they are saved, in priority order.
@@ -437,6 +443,7 @@ const Layers: FunctionComponent<ComponentProps> = (
             onCallDutyPolicyScheduleId: true,
             projectId: true,
             handOffTime: true,
+            holidayCalendarId: true,
           },
           sort: {
             order: SortOrder.Ascending,
@@ -1382,7 +1389,11 @@ const Layers: FunctionComponent<ComponentProps> = (
                 handOffTime: stamped.handOffTime,
                 rotation: stamped.rotation,
                 restrictionTimes: stamped.restrictionTimes,
-              },
+                // Off on a calendar's holidays, or on every day (#12639).
+                holidayCalendarId: stamped.holidayCalendarId
+                  ? stamped.holidayCalendarId.toString()
+                  : null,
+              } as JSONObject,
             });
           }
         }
@@ -1659,6 +1670,10 @@ const Layers: FunctionComponent<ComponentProps> = (
           rotation: layer.rotation!,
           restrictionTimes: layer.restrictionTimes!,
           timezone: scheduleTimezone,
+          holidays: getHolidaysOfLayer(
+            layer.holidayCalendarId,
+            holidayCalendars.holidaysByCalendar,
+          ),
         };
       },
     );
@@ -1695,6 +1710,7 @@ const Layers: FunctionComponent<ComponentProps> = (
     scheduleTimezone,
     overrideResolution.records,
     overrideResolution.policyContextId,
+    holidayCalendars.holidaysByCalendar,
   ]);
 
   /*
@@ -2112,6 +2128,7 @@ const Layers: FunctionComponent<ComponentProps> = (
               }
               marksUnsavedChanges={marksUnsavedChanges}
               timezone={scheduleTimezone}
+              holidayCalendars={holidayCalendars}
               overrides={overrideResolution.records}
               overridePolicyContextId={overrideResolution.policyContextId}
               overrideUserInfo={overrideResolution.userInfoById}
@@ -2198,6 +2215,7 @@ const Layers: FunctionComponent<ComponentProps> = (
             layers={keptLayers}
             allLayerUsers={keptLayerUsers}
             timezone={scheduleTimezone}
+            holidaysByCalendar={holidayCalendars.holidaysByCalendar}
             onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
             overridesRefreshKey={overrideRefreshKey}
           />

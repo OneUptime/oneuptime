@@ -544,8 +544,8 @@ describe("the Kubernetes detail pages' charts, grouped by what they read", () =>
 
 /*
  * And the pages build their queries from these keys and series: no
- * Kubernetes detail page groups by a whole map, but the three whose
- * cluster-wide charts wait on #12713.
+ * Kubernetes page groups by a whole map but through the cluster charts'
+ * counter reads (KubernetesClusterMetricRead, #12713).
  */
 describe("the Kubernetes detail pages read through these keys", () => {
   const VIEW: string = path.resolve(
@@ -586,13 +586,15 @@ describe("the Kubernetes detail pages read through these keys", () => {
     }
   });
 
+  // Each chart reads by the kind of metric it is (KubernetesClusterMetricRead, #12713).
   test.each(["ControlPlane", "ServiceMesh"])(
-    "%s still groups by the whole map, until #12713 decides what it draws",
+    "%s reads each chart by the kind of metric it is, never the whole map",
     (page: string) => {
       const source: string = read(page);
 
-      expect(source.match(WHOLE_MAP)).toHaveLength(1);
-      expect(source).toContain("#12713");
+      expect(source.match(WHOLE_MAP)).toBeNull();
+      expect(source).toContain("...read.grouping,");
+      expect(source).toContain("...read.drawing,");
     },
   );
 

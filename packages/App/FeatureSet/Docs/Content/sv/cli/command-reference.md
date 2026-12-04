@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident, monitor<br/>och varje resurs"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## Resurskommandon
 
-`<resource>` är kommandot för en sorts post, från tabellen under [Resurser](#resurser), till exempel `incident` eller `monitor`. En resurs har de operationer som API:et tar för den, de flesta alla sex, och `oneuptime <resource> --help` listar dess egna. Se [Resursoperationer](/docs/cli/resource-operations) för exempel.
+`<resource>` är kommandot för en sorts post, från tabellen under [Resurser](#resurser), till exempel `incident` eller `monitor`. En resurs har de operationer som API:et tar för den, de flesta alla sju, och `oneuptime <resource> --help` listar dess egna. Se [Resursoperationer](/docs/cli/resource-operations) för exempel.
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | Alternativ | Krävs | Vad det är |
 | --- | --- | --- |
+| `--query <json>` | Nej | Ett filter, som JSON. Utan filter varje post som nyckeln får läsa |
+
+### `oneuptime <resource> count-by-group`
+
+Räknar poster efter värdena i ett till tre fält och skriver ut en rad för varje värde med dess antal, de största först, upp till 1 000 rader.
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| Alternativ | Krävs | Vad det är |
+| --- | --- | --- |
+| `--group-by <fields>` | Ja | Ett till tre fält, åtskilda med kommatecken, till exempel `currentIncidentStateId`. `oneuptime <resource> count-by-group --help` listar de fält som en resurs grupperas efter |
 | `--query <json>` | Nej | Ett filter, som JSON. Utan filter varje post som nyckeln får läsa |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ Varje operation är en begäran till API:et, med nyckeln i headern `APIKey`. `<p
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | Ingen, eller `miscDataProps` med `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` och `groupBy` |
 
 En åtgärd läser ditt projekts tillstånd och posten och skapar sedan en rad i postens tillståndstidslinje, som knappen i instrumentpanelen gör: `acknowledge` på en incident skapar en `incident-state-timeline`. `add-note` skapar en `incident-internal-note`, eller med `--public` en `incident-public-note`. En e-postflagga listar först projektets teammedlemmar med den adressen. När OneUptime avvisar ett fält som nyckeln inte får läsa frågar en lista eller en läsning igen utan fältet.
 

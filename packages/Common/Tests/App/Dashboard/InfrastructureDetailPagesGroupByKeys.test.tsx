@@ -711,8 +711,8 @@ describe("a chart that names its own lines, or takes a rate per series: by the k
 /*
  * And no Dashboard read groups by a whole map but the ones that say why:
  * counters whose series nothing tells apart, a monitor's and a custom
- * metric's own series, and the Kubernetes cluster charts waiting on
- * #12713.
+ * metric's own series, and the Kubernetes cluster charts' counter rates,
+ * each taken per series (#12713).
  */
 describe("what still groups by each series' whole map, and says why", () => {
   const SRC: string = path.resolve(
@@ -742,9 +742,11 @@ describe("what still groups by each series' whole map, and says why", () => {
     "Pages/Database/Utils/DatabaseServerTelemetryQueries.ts": "#12507",
     "Components/Monitor/MonitorMetricQueryConfig.ts": "#12507",
     "Components/Monitor/MonitorCustomMetrics.tsx": "#12507",
-    // A cluster's Insights page groups each chart by what it draws now (#12713).
-    "Pages/Kubernetes/View/ControlPlane.tsx": "#12713",
-    "Pages/Kubernetes/View/ServiceMesh.tsx": "#12713",
+    /*
+     * A cluster's Insights page groups each chart by what it draws now (#12713).
+     * A counter's rate is taken per series: the cluster charts' counter reads (#12713).
+     */
+    "Pages/Kubernetes/Utils/KubernetesClusterMetricRead.ts": "#12713",
   };
 
   test("only these files, each saying why beside every such read", () => {

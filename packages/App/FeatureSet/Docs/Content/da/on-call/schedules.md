@@ -9,6 +9,7 @@ En vagtplan bestemmer, hvem der har vagt på ethvert tidspunkt. Folk skiftes i d
 - [Hvem der skiftes](#hvem-der-skiftes): Opret en vagtplan med dens første rotation.
 - [Lag](#lag): Stabl rotationer, begræns vagttimerne, og tilføj reservedækning.
 - [Når nogen er fraværende](#når-nogen-er-fraværende): Spring nogen over i rotationen, til de er tilbage.
+- [Helligdage](#helligdage): Registrér dit teams helligdage én gang, og tag et lag af vagt på dem.
 - [API og Terraform](#opret-vagtplaner-med-apiet-eller-terraform): Opret vagtplaner og deres rotationer som kode.
 :::
 
@@ -70,8 +71,9 @@ flowchart TB
 | **Skift hver** | Hvor ofte vagten går videre til den næste person i laget. |
 | **Tidspunkt for første overdragelse** | Den første overdragelse til den næste person, ved eller efter starten. Senere overdragelser følger hvert rotationsinterval. |
 | **Begrænsninger** | De timer, laget har vagt (**Aktive timer**): **Ingen begrænsninger**, **Bestemte tidspunkter på dagen** eller **Bestemte tidspunkter i ugen**, i vagtplanens tidszone. Uden for dem tager lavere lag over. |
+| **Helligdage** | En helligdagskalender, på hvis helligdage laget har fri, eller **Ingen: også på vagt på helligdage**. Se [Helligdage](#helligdage). |
 
-Et tidsrum under **Bestemte tidspunkter i ugen** løber fra dagen og klokkeslættet under **Fra:** til dagen og klokkeslættet under **Til:**, og de dage, det viser, er de dage, det har vagt. Et tidsrum, hvis tider falder på andre dage end dem, det blev gemt med, såsom et, der er skrevet via API'et med tiderne dateret på andre dage, eller et, der blev gemt, før vagtplanens tidszone blev ændret, er markeret med **Aktive timer at tjekke** på sit lag og viser under sig, hvilke dage det blev gemt som. Det har fortsat vagt de viste dage, og **Gem lag** holder det dér: vælg de dage, du mener, før du gemmer.
+Et tidsrum under **Bestemte tidspunkter i ugen** løber fra dagen og klokkeslættet under **Fra:** til dagen og klokkeslættet under **Til:**, og de dage, det viser, er de dage, det har vagt. Et tidsrum, hvis tider falder på andre dage end dem, det blev gemt med, såsom et, der er skrevet via API'et med tiderne dateret på andre dage, eller et, der blev gemt, før vagtplanens tidszone blev ændret, er markeret med **Aktive timer at tjekke** på sit lag og viser under sig, hvilke dage det blev gemt som. Det har fortsat vagt de viste dage, og **Gem ændringer** holder det dér: vælg de dage, du mener, før du gemmer.
 
 Med aktive timer er hvert tidsrum en vagt for sig. Fra 17:00 til 07:00 er én vagt, der slutter kl. 07:00 næste morgen: i **Tidslinje for vagtplaner**, i e-mailene, i mobilappen og i Slack og Microsoft Teams, i vagtplanens tidszone og også de nætter, hvor uret stilles om. En persons tørn er alle vedkommendes tidsrum frem til næste overdragelse, og vedkommende får besked én gang hver vej: "You are now on-call", når tørnens første tidsrum begynder, med hvornår tidsrummet slutter, og hvornår tørnen gør, og "You are no longer on-call", når dens sidste tidsrum slutter, ikke ved hvert tidsrum. Vil du påmindes før hvert tidsrum, så vælg et tidspunkt under **Påmind mig før vagter**, som [Kalenderfeeds](/docs/on-call/calendar-feeds#påmindelser-og-meddelelser-om-ny-tildeling) beskriver. Har en anden vagten mellem to af tidsrummene, gennem en tilsidesættelse eller et lavere lag, eller giver en ændring af lagene det næste tidsrum til en anden, er det en overdragelse og meldes som en. Vagttiden registreres stadig tidsrum for tidsrum, og vagtpolitikkens kanaler og feed siger stadig hver gang, hvem der har vagt.
 
@@ -86,7 +88,7 @@ For at ændre, hvilket lag der kommer først, skal du bruge pilene på et lags k
 
 **Gem ændringer** gemmer alle ændringerne på én gang. Hvem der har vagt, beregnes derefter én gang, for lagene som gemt: Den, der går på eller af vagt eller er den næste, får besked én gang, ikke én gang for hver ændring. **Kasser** sætter lagene tilbage til, som de sidst blev gemt. Hvis du forlader siden, før du gemmer, bliver du spurgt først: **Gem ændringer** gemmer og forlader derefter siden, **Fortsæt med at redigere** bliver på siden, og **Kassér ændringer** forlader den uden at gemme.
 
-Hvis en anden har ændret lagene, efter du åbnede siden, gemmes dine ændringer ikke oven i deres. Bjælken siger det, og **Genindlæs lag** viser lagene, som de er nu, så du kan foretage dine ændringer igen. **Tilføj lag** tilføjer laget med det samme, og et lags indstillinger gemmes med lagets egen knap **Gem lag**.
+Hvis en anden har ændret lagene, efter du åbnede siden, gemmes dine ændringer ikke oven i deres. Bjælken siger det, og **Genindlæs lag** viser lagene, som de er nu, så du kan foretage dine ændringer igen. Et lag, der tilføjes med **Tilføj lag**, og en ændring af et lags indstillinger venter også på **Gem ændringer**.
 
 Hver person beholder én farve overalt, så du kan følge personen med et blik: i hvert lag, i den endelige vagtplan og dens overrides og på **Tidslinje for vagtplaner**.
 
@@ -109,6 +111,27 @@ Via API'et springer en brugeroverride (`/api/on-call-duty-policy-user-override`)
 
 En vagtplans **Oversigt** har et kort **Bruges af**: de vagtpolitikker, hvis eskaleringsregler tilkalder den, der har vagt, med de regler, der gør det. Gør ingen det, siger kortet det og linker til vagtpolitikkerne. Når du sletter vagtplanen, på dens side eller fra listen, siges det først, hvilke politikker der tilkalder via den. Politikker, du ikke må åbne, tælles, men nævnes ikke. En vagtplan, der har samme navn som en anden vagtplan fra dengang, navne ikke behøvede at være forskellige, er markeret med **Samme navn som en anden tidsplan** på listen **Vagtplaner**, som viser, hvor mange der er: sammenlign deres lag, og omdøb så én af dem med **Omdøb** i dens række.
 
+## Helligdage
+
+Helligdage registreres én gang, i en helligdagskalender, i stedet for som en override for hver person på hver helligdag:
+
+:::steps
+1. Gå til **Vagt** > **Helligdagskalendere**, og klik på **Opret Helligdagskalender**. Giv den et **Navn**, fx "Danmark".
+2. Klik på **Tilføj Helligdag** på kalenderens side for hver helligdag, med dens **Navn** og **Første dag** og, for en helligdag på mere end én dag, **Sidste dag**.
+3. Fold et lag ud på en vagtplans side **Lag**, vælg kalenderen under **Helligdage**, og klik på **Gem ændringer**.
+:::
+
+I stedet for at indtaste helligdagene kan en kalender følge en offentlig helligdagskalender: under **Kalenderlink** på dens side skal du klikke på **Tilføj link** og indsætte den kalenders iCal-link (.ics). OneUptime læser linket med det samme og derefter hver dag og gemmer kalenderens heldagsbegivenheder som helligdage, så næste års helligdage er der, uden at nogen skal indtaste dem. Linket gemmes krypteret og vises aldrig igen: kortet viser det websted, det læses fra, hvornår det sidst blev læst, og hvad der gik galt, hvis en læsning mislykkedes.
+
+På hver helligdag har ingen i laget vagt, fra dagens start til dens slutning efter vagtplanens ur:
+
+- Lagene under det tager over, som de gør uden for dets aktive timer. Er der intet lag under, tilkaldes ingen.
+- Tørnene fortsætter som normalt: en helligdag flytter ingens tørn.
+- Den, der kommer med i laget senere, har fri på helligdagene med det samme, uden at der skal tilføjes noget for vedkommende.
+- Lagets kort nævner kalenderen, og laget, den endelige vagtplan, **Tidslinje for vagtplaner** og kalenderfeeds udelader helligdagene.
+
+Et lag, der har vagt mandag til fredag fra 08:00 til 16:00 i Europe/Copenhagen og fri på helligdagene i en kalender med 25. december, har for eksempel ingen på vagt fredag den 25. december 2026 og har vagt igen fra kl. 08:00 mandag den 28. december. En vagtregel, der kun tilkalder i arbejdstiden, kan udelade de samme helligdage: se [Advarselsregler og indstillinger](/docs/alerts/settings) og [Hændelsesindstillinger og automatisering](/docs/incidents/settings).
+
 ## Opret vagtplaner med API'et eller Terraform
 
 Vagtplaner er ressourcen `/api/on-call-duty-policy-schedule`; deres lag og personerne i dem er ressourcerne `/api/on-call-duty-schedule-layer` og `/api/on-call-duty-schedule-layer-user`.
@@ -116,6 +139,7 @@ Vagtplaner er ressourcen `/api/on-call-duty-policy-schedule`; deres lag og perso
 - At oprette en vagtplan med `firstLayerUsers` (en liste med bruger-id'er i den rækkefølge, de skiftes) i dens `miscDataProps` giver den dens første lag, ligesom dashboardet gør: **Layer 1**, på vagt fra nu, døgnet rundt. `firstLayerRotation` siger, hvor længe hver tørn varer, som en rotation som `{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}`; uden den en uge. Hver bruger skal være medlem af projektet, og kalderen skal have lov til at oprette lag, ellers oprettes vagtplanen ikke.
 - En vagtplan, der oprettes uden dem, har ingen lag, som før; Terraforms ressource for vagtplaner sender dem ikke.
 - Et lag, der oprettes uden `rotation`, overdrager hver uge, og et lag uden `restrictionTimes` har vagt døgnet rundt, som et nyt lag i dashboardet begynder.
+- Helligdagskalendere er ressourcen `/api/holiday-calendar`, og deres helligdage ressourcen `/api/holiday`: en helligdags `startsOn` og `endsOn` er datoer som `2026-12-25`, og en kalenders `calendarUrl`, dens iCal-link, kan skrives, men læses aldrig tilbage. Et lags `holidayCalendarId` er den kalender, det har fri på; `null` sætter det på vagt på helligdage igen.
 - Et lags `restrictionTimes`, dets aktive timer, angiver typen under `restrictionType`: `None` (vagt døgnet rundt), `Daily` eller `Weekly`. `restictionType`, den ældre stavemåde uden det andet "r", læses også, og hvert svar angiver typen under begge, så en klient eller en Terraform-konfiguration skrevet med en af dem fortsat virker; laget gemmes med `restrictionType`. `restictionType` i svar er forældet: svar angiver det indtil den første hovedversion, der udgives den 1. juni 2027 eller senere, og skrivninger vil altid læse det. Skriv `restrictionType`.
 - Et `Weekly`-tidsrum, `{"startDay", "startTime", "endDay", "endTime"}`, har vagt de dage, det nævner: dets `startTime` og `endTime` skal falde på dets `startDay` og `endDay` i vagtplanens tidszone. Et tidsrum, hvis tid falder på en anden dag, afvises med en `400`, der nævner tidsrummet, den dag, tiden falder på, og et tidspunkt på den nævnte dag, der kan sendes i stedet. En dag, der udelades, er den dag, tiden falder på. Et tidsrum, der sendes tilbage præcis, som laget har det, vurderes ikke igen, så en klient, der læser et lag og skriver det tilbage, afvises ikke af den grund. I en vagtplan uden tidszone, hvis tider læses i serverens, afvises et tidspunkt kun, når det ikke falder på sin dag i nogen tidszone.
 - En opgradering af OneUptime flytter hvert gemt tidsrum, hvis tider falder på andre dage end dem, det nævner, og ikke på de dage i nogen tidszone, over på de dage, det nævner, på samme klokkeslæt, og finder igen ud af, hvem der har vagt. Et tidsrum, hvis tider falder på dets dage i en anden tidszone, som de kan for et tidsrum, der er sat i en anden zone eller gemt, før vagtplanens tidszone blev ændret, lades uændret, så det tilkalder som hidtil, og markeres med **Aktive timer at tjekke**.

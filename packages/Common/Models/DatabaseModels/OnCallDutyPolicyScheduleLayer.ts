@@ -1,3 +1,4 @@
+import HolidayCalendar from "./HolidayCalendar";
 import OnCallDutyPolicySchedule from "./OnCallDutyPolicySchedule";
 import Project from "./Project";
 import User from "./User";
@@ -613,4 +614,108 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     transformer: RestrictionTimes.getDatabaseTransformer(),
   })
   public restrictionTimes?: RestrictionTimes = undefined;
+
+  /*
+   * THE HOLIDAYS THE LAYER IS OFF ON (#12639).
+   *
+   * A layer can be off on the holidays of one of the project's holiday
+   * calendars: on them it covers nobody, and the layers below it take over,
+   * as they do outside its restriction times. Whose turn it is goes on as it
+   * would have, and whoever joins the layer is off on them too - no override
+   * per person per holiday. Empty, the layer is on every day its restriction
+   * times say; deleting the calendar empties it.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.CreateOnCallDutyPolicyScheduleLayer,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.OnCallViewer,
+      Permission.ReadOnCallDutyPolicyScheduleLayer,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.EditOnCallDutyPolicyScheduleLayer,
+    ],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "holidayCalendarId",
+    type: TableColumnType.Entity,
+    modelType: HolidayCalendar,
+    title: "Holiday Calendar",
+    description: "The holiday calendar whose holidays this layer is off on.",
+  })
+  @ManyToOne(
+    () => {
+      return HolidayCalendar;
+    },
+    {
+      eager: false,
+      nullable: true,
+      onDelete: "SET NULL",
+      orphanedRowAction: "nullify",
+    },
+  )
+  @JoinColumn({ name: "holidayCalendarId" })
+  public holidayCalendar?: HolidayCalendar = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.CreateOnCallDutyPolicyScheduleLayer,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.OnCallViewer,
+      Permission.ReadOnCallDutyPolicyScheduleLayer,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.EditOnCallDutyPolicyScheduleLayer,
+    ],
+  })
+  @Index()
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    canReadOnRelationQuery: true,
+    title: "Holiday Calendar ID",
+    description:
+      "The ID of a holiday calendar whose holidays this layer is off on: on them nobody in the layer is on call, and the layers below it take over. The rotation goes on as it would have. Empty: the layer is on every day its restriction times say.",
+    example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1f",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public holidayCalendarId?: ObjectID = undefined;
 }

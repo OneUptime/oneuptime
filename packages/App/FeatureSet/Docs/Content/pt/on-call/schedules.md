@@ -9,6 +9,7 @@ Um agendamento de plantão decide quem está de plantão a cada momento. As pess
 - [Quem se reveza](#quem-se-reveza): Crie um agendamento com a primeira rotação.
 - [Camadas](#camadas): Empilhe rotações, limite os horários de plantão e adicione uma cobertura de reserva.
 - [Quando alguém está ausente](#quando-alguém-está-ausente): Pular alguém na rotação até a pessoa voltar.
+- [Feriados](#feriados): Guarde os feriados da sua equipe uma única vez e deixe uma camada sem plantão neles.
 - [API e Terraform](#criar-agendamentos-com-a-api-ou-o-terraform): Crie agendamentos e rotações como código.
 :::
 
@@ -70,8 +71,9 @@ flowchart TB
 | **Alternar a cada** | Com que frequência o plantão passa para a próxima pessoa da camada. |
 | **Horário da primeira passagem** | A primeira passagem para a próxima pessoa, no início ou depois. As passagens seguintes acompanham cada intervalo de rotação. |
 | **Restrições** | Os horários em que a camada fica de plantão (**Horário ativo**): **Sem Restrições**, **Horários específicos do dia** ou **Horários específicos da semana**, no fuso horário do agendamento. Fora deles, as camadas inferiores assumem. |
+| **Feriados** | Um calendário de feriados, nos quais a camada fica sem plantão, ou **Nenhum: de plantão também nos feriados**. Veja [Feriados](#feriados). |
 
-Uma janela de **Horários específicos da semana** vai do dia e horário em **De:** até o dia e horário em **Até:**, e os dias que ela mostra são os dias em que fica de plantão. Uma janela cujos horários caem em dias diferentes daqueles com que foi salva, como uma escrita pela API com os horários datados em outros dias, ou uma salva antes de o fuso horário do seu agendamento mudar, é marcada com **Horário ativo a verificar** na sua camada e diz abaixo com quais dias foi salva. Ela continua de plantão nos dias mostrados, e **Salvar camada** a mantém ali: escolha os dias que você quer antes de salvar.
+Uma janela de **Horários específicos da semana** vai do dia e horário em **De:** até o dia e horário em **Até:**, e os dias que ela mostra são os dias em que fica de plantão. Uma janela cujos horários caem em dias diferentes daqueles com que foi salva, como uma escrita pela API com os horários datados em outros dias, ou uma salva antes de o fuso horário do seu agendamento mudar, é marcada com **Horário ativo a verificar** na sua camada e diz abaixo com quais dias foi salva. Ela continua de plantão nos dias mostrados, e **Salvar alterações** a mantém ali: escolha os dias que você quer antes de salvar.
 
 Com horário ativo, cada janela é um turno próprio. Das 17:00 às 07:00 é um turno, que termina às 07:00 da manhã seguinte: na **Linha do tempo de plantões**, nos e-mails, no aplicativo móvel e no Slack e no Microsoft Teams da mesma forma, no fuso horário do agendamento e também nas noites em que o relógio muda. A vez de uma pessoa são todas as suas janelas até a próxima passagem de turno, e ela é avisada uma vez em cada sentido: "You are now on-call" quando a primeira janela da sua vez começa, com quando essa janela termina e quando a sua vez termina, e "You are no longer on-call" quando a última janela termina, não a cada janela. Para ser lembrado antes de cada janela, escolha um horário em **Lembrar-me antes dos turnos**, como descreve [Feeds de calendário](/docs/on-call/calendar-feeds#lembretes-e-avisos-de-reatribuição). Quando outra pessoa fica de plantão entre duas das suas janelas, por uma substituição ou uma camada inferior, ou uma mudança nas camadas dá a próxima janela a outra pessoa, isso é uma passagem de turno e é avisado como tal. O tempo de plantão continua sendo registrado janela a janela, e os canais e o feed da política de plantão continuam dizendo a cada vez quem está de plantão.
 
@@ -86,7 +88,7 @@ As mudanças em quem se reveza esperam até você salvá-las, para você poder f
 
 **Salvar alterações** salva todas as mudanças de uma vez. Quem está de plantão é então calculado uma única vez, para as camadas como foram salvas: quem entra ou sai do plantão, ou é o próximo, é avisado uma vez, e não uma vez por mudança. **Descartar** devolve as camadas ao estado em que foram salvas pela última vez. Sair da página antes de salvar pergunta primeiro: **Salvar alterações** salva e depois sai, **Continuar Editando** fica na página, e **Descartar alterações** sai sem salvar.
 
-Se outra pessoa alterou as camadas depois que você abriu a página, suas mudanças não são salvas por cima das dela. A barra avisa, e **Recarregar camadas** mostra as camadas como estão agora, para você refazer suas mudanças. **Adicionar camada** adiciona a camada na hora, e as configurações de uma camada são salvas com o próprio botão **Salvar camada**.
+Se outra pessoa alterou as camadas depois que você abriu a página, suas mudanças não são salvas por cima das dela. A barra avisa, e **Recarregar camadas** mostra as camadas como estão agora, para você refazer suas mudanças. Uma camada adicionada com **Adicionar camada** e uma mudança nas configurações de uma camada também esperam por **Salvar alterações**.
 
 Cada pessoa mantém uma única cor em todo lugar, para você acompanhá-la num relance: em cada camada, no agendamento final e nas substituições dele, e na **Linha do tempo de plantões**.
 
@@ -109,6 +111,27 @@ Com a API, uma substituição de usuário (`/api/on-call-duty-policy-user-overri
 
 A **Visão geral** de um agendamento tem um cartão **Usado por**: as políticas de plantão cujas regras de escalonamento acionam quem está de plantão, com as regras que fazem isso. Quando nenhuma faz, ele diz isso e leva às políticas de plantão. Excluir o agendamento, em sua página ou pela lista, diz primeiro quais políticas acionam por ele. As políticas que você não pode abrir são contadas, não nomeadas. Um agendamento que tem o mesmo nome que outro agendamento, de antes de os nomes precisarem ser diferentes, é marcado com **Mesmo nome que outro agendamento** na lista **Agendamentos de plantão**, que diz quantos são: compare as camadas deles e depois renomeie um com **Renomear** na linha dele.
 
+## Feriados
+
+Os feriados são guardados uma única vez, em um calendário de feriados, em vez de uma substituição para cada pessoa em cada feriado:
+
+:::steps
+1. Vá em **Plantão** > **Calendários de feriados** e clique em **Criar: Calendário de feriados**. Dê a ele um **Nome**, como "Dinamarca".
+2. Na página do calendário, clique em **Adicionar: Feriado** para cada feriado, com o **Nome** e o **Primeiro dia**, e um **Último dia** para um feriado de mais de um dia.
+3. Na página **Camadas** de um agendamento, expanda uma camada, escolha o calendário em **Feriados** e clique em **Salvar alterações**.
+:::
+
+Em vez de digitar os feriados, um calendário pode seguir um calendário público de feriados: em **Link do calendário**, na página dele, clique em **Adicionar link** e cole o link iCal (.ics) desse calendário. O OneUptime o lê na hora e depois todos os dias, e mantém os eventos de dia inteiro dele como feriados, então os do próximo ano já estão lá sem ninguém precisar digitá-los. O link é armazenado criptografado e nunca mais é mostrado: o cartão mostra o site de onde ele é lido, quando foi lido pela última vez e o que deu errado se uma leitura falhou.
+
+Em cada feriado, do início do dia até o fim dele no relógio do agendamento, ninguém da camada fica de plantão:
+
+- As camadas abaixo dela assumem, como fazem fora do horário ativo dela. Sem nenhuma camada abaixo, ninguém é acionado.
+- Os turnos seguem como de costume: um feriado não move o turno de ninguém.
+- Quem entra na camada depois já fica sem plantão nos feriados, sem nada a adicionar para essa pessoa.
+- O cartão da camada nomeia o calendário, e a camada, o agendamento final, a **Linha do tempo de plantões** e os feeds de calendário deixam os feriados de fora.
+
+Por exemplo, uma camada de plantão de segunda a sexta, das 08:00 às 16:00, em Europe/Copenhagen, sem plantão nos feriados de um calendário com 25 de dezembro, não tem ninguém de plantão na sexta-feira, 25 de dezembro de 2026, e volta a ficar de plantão a partir das 08:00 de segunda-feira, 28 de dezembro. Uma regra de plantão que aciona somente em horário comercial pode deixar de fora os mesmos feriados: veja [Regras e configurações de alertas](/docs/alerts/settings) e [Configurações e automação de incidentes](/docs/incidents/settings).
+
 ## Criar agendamentos com a API ou o Terraform
 
 Os agendamentos de plantão são o recurso `/api/on-call-duty-policy-schedule`; as camadas deles e as pessoas nelas são os recursos `/api/on-call-duty-schedule-layer` e `/api/on-call-duty-schedule-layer-user`.
@@ -116,6 +139,7 @@ Os agendamentos de plantão são o recurso `/api/on-call-duty-policy-schedule`; 
 - Criar um agendamento com `firstLayerUsers` (uma lista de IDs de usuário, na ordem em que se revezam) nos `miscDataProps` dá a ele a primeira camada, como faz o painel: **Layer 1**, de plantão a partir de agora, 24 horas por dia. `firstLayerRotation` diz quanto dura cada turno, como uma rotação do tipo `{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}`; sem ela, uma semana. Todo usuário precisa ser membro do projeto e quem chama precisa poder criar camadas, senão o agendamento não é criado.
 - Um agendamento criado sem eles não tem camadas, como antes; o recurso de agendamento do Terraform não os envia.
 - Uma camada criada sem `rotation` passa o turno toda semana, e uma sem `restrictionTimes` fica de plantão 24 horas por dia, como começa uma camada nova no painel.
+- Os calendários de feriados são o recurso `/api/holiday-calendar`, e os feriados deles, o recurso `/api/holiday`: os `startsOn` e `endsOn` de um feriado são datas como `2026-12-25`, e o `calendarUrl` de um calendário, o link iCal dele, pode ser escrito, mas nunca é devolvido na leitura. O `holidayCalendarId` de uma camada é o calendário em cujos feriados ela fica sem plantão; `null` a coloca de plantão nos feriados de novo.
 - Os `restrictionTimes` de uma camada, o seu horário ativo, indicam o tipo em `restrictionType`: `None` (de plantão 24 horas por dia), `Daily` ou `Weekly`. `restictionType`, a grafia antiga sem o segundo "r", também é lido, e toda resposta traz o tipo nas duas, de modo que um cliente ou uma configuração do Terraform escritos com qualquer uma continuam funcionando; a camada é salva com `restrictionType`. `restictionType` nas respostas está obsoleto: as respostas o trazem até a primeira versão principal lançada em 1º de junho de 2027 ou depois, e as escritas sempre o lerão. Escreva `restrictionType`.
 - Uma janela `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, fica de plantão nos dias que nomeia: seus `startTime` e `endTime` devem cair em seus `startDay` e `endDay` no fuso horário do agendamento. Uma janela cujo horário cai em outro dia é recusada com um `400` que nomeia a janela, o dia em que o horário cai e um horário no dia nomeado para enviar no lugar. Um dia omitido é o dia em que o horário cai. Uma janela enviada de volta exatamente como a camada a guarda não é julgada de novo, então um cliente que lê uma camada e a escreve de volta não é recusado por isso. Em um agendamento sem fuso horário, cujos horários são lidos no do servidor, um horário só é recusado quando não cai no seu dia em nenhum fuso horário.
 - Ao atualizar o OneUptime, cada janela guardada cujos horários caem em dias diferentes dos que nomeia, e em nenhum fuso horário nesses dias, é movida para os dias que nomeia, no mesmo horário do dia, e quem está de plantão é calculado de novo. Uma janela cujos horários caem nos seus dias em outro fuso horário, como pode acontecer com uma definida em outro fuso ou salva antes de o fuso horário do seu agendamento mudar, é deixada como está, acionando como antes, e marcada com **Horário ativo a verificar**.

@@ -3,10 +3,6 @@ import {
   clearTimeout as nodeClearTimeout,
 } from "timers";
 import { createClient, ClickHouseClient } from "@clickhouse/client";
-import {
-  ClickhouseUsername,
-  ClickhousePassword,
-} from "../../../../../../Server/EnvironmentConfig";
 import Semaphore from "../../../../../../Server/Infrastructure/Semaphore";
 import OTelIngestService from "../../../../../../Server/Services/OpenTelemetryIngestService";
 import SecurityEventConnectionService from "../../../../../../Server/Services/SecurityEventConnectionService";
@@ -47,12 +43,22 @@ import {
  * Google / Google SecOps names, plus one real poll whose duplicate check
  * reads that server.
  *
- * Opt in against a local development ClickHouse server. The suite creates and
- * removes only its own uniquely named database, never application tables.
- * Load local credentials with DOTENV_CONFIG_PATH=../../config.env node -r dotenv/config.
- * Set SECOPS_TEST_CLICKHOUSE_URL=http://localhost:8189 to enable the suite.
+ * It runs against the server TEST_CLICKHOUSE_URL names, credentials in the
+ * URL, as Common's other ClickHouse suites do, so CI's ClickHouse job and
+ * the nightly versions job run it. It read a variable of its own, which
+ * nothing set, so it ran nowhere (#12724). The duplicate check reads every
+ * replica of the cluster: the suite names the one a disposable server ships
+ * with. Opt in locally the same way:
+ *
+ *   docker run -d --rm --name secops-ch -p 18238:8123 \
+ *     -e CLICKHOUSE_PASSWORD=test clickhouse/clickhouse-server:26.7
+ *   TEST_CLICKHOUSE_URL=http://default:test@localhost:18238 \
+ *     npx jest Tests/Server/Utils/SecurityEvent/Connectors/GoogleSecOps/GoogleSecOpsPollingClickhouseIntegration.test.ts
+ *
+ * The suite creates and removes only its own uniquely named database, never
+ * application tables.
  */
-const endpoint: string | undefined = process.env["SECOPS_TEST_CLICKHOUSE_URL"];
+const endpoint: string | undefined = process.env["TEST_CLICKHOUSE_URL"];
 jest.setTimeout(180000);
 
 const integration: typeof describe.skip = endpoint ? describe : describe.skip;
@@ -69,6 +75,10 @@ const GOOGLE: SecurityEventConnectorDefinition =
     SecurityEventConnectorProvider.GoogleSecOps,
   )!;
 const originalDatabase: string | undefined = process.env["CLICKHOUSE_DATABASE"];
+// The cluster a disposable server ships with, which the check's read of every replica names.
+const CLUSTER: string = "default";
+const originalCluster: string | undefined =
+  process.env["CLICKHOUSE_CLUSTER_NAME"];
 /*
  * When the stored detections happened: three minutes before the poll below,
  * as its "existing" detection did. The poll looks each detection up around
@@ -102,9 +112,9 @@ integration("Google SecOps duplicate lookup against ClickHouse", () => {
       );
     }
     client = createClient({
-      url: endpoint!,
-      username: ClickhouseUsername,
-      password: ClickhousePassword,
+      url: `${url.protocol}//${url.host}`,
+      username: decodeURIComponent(url.username) || "default",
+      password: decodeURIComponent(url.password),
       request_timeout: 120000,
     });
     await client.command({ query: `CREATE DATABASE ${database}` });
@@ -112,6 +122,7 @@ integration("Google SecOps duplicate lookup against ClickHouse", () => {
       query: `CREATE TABLE ${database}.${table} (projectId String, time DateTime64(9), eventUid String, vendorName String, productName String) ENGINE = MergeTree ORDER BY (projectId, time, eventUid)`,
     });
     process.env["CLICKHOUSE_DATABASE"] = database;
+    process.env["CLICKHOUSE_CLUSTER_NAME"] = CLUSTER;
     jest
       .spyOn(SecurityEventService, "executeQuery")
       .mockImplementation(
@@ -191,6 +202,11 @@ integration("Google SecOps duplicate lookup against ClickHouse", () => {
       delete process.env["CLICKHOUSE_DATABASE"];
     } else {
       process.env["CLICKHOUSE_DATABASE"] = originalDatabase;
+    }
+    if (originalCluster === undefined) {
+      delete process.env["CLICKHOUSE_CLUSTER_NAME"];
+    } else {
+      process.env["CLICKHOUSE_CLUSTER_NAME"] = originalCluster;
     }
     if (client) {
       try {

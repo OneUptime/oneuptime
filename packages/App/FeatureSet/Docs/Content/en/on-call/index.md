@@ -87,7 +87,7 @@ Open **On-Call** from the **Products** menu in the top bar. It opens on **On-Cal
 | Section | Pages |
 | --- | --- |
 | **Policies** | **On-Call Policies**, **Readiness**: who your policies can actually reach, and **Incoming Call Policies**: a phone number that rings whoever is on call |
-| **Schedules** | **On-Call Schedules**, **Schedule Timeline**, **User Overrides**: who covers for someone while they are away, and **Calendar Feeds** |
+| **Schedules** | **On-Call Schedules**, **Schedule Timeline**, **User Overrides**: who covers for someone while they are away, **Holiday Calendars**: public holidays kept once for the layers and working hours that leave them out, and **Calendar Feeds** |
 | **Advanced** | **Execution Logs** and **Archived Policies** |
 | **Reports** | **User On-Call Time**: how long each person was on call |
 | **Workspace** | **Slack**, **Microsoft Teams** and **Mattermost**: rules that post on-call events to a channel |

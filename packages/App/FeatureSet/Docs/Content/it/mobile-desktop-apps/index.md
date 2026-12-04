@@ -54,7 +54,7 @@ L'app desktop è la dashboard stessa, in una finestra tutta sua. Mostra notifich
 Scaricala dall'[App Store](https://apps.apple.com/us/app/oneuptime-on-call/id6759615391) su un iPhone o iPad, o da [Google Play](https://play.google.com/store/apps/details?id=com.oneuptime.oncall) su Android. Per un telefono Android senza Google Play, installa invece l'[APK](https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-on-call-android-app.apk). Gli stessi link si trovano nella dashboard, in **Impostazioni del progetto → Notifiche → App mobili**.
 
 ### Collegarla al tuo OneUptime
-Apri l'app, lascia `https://oneuptime.com` per OneUptime Cloud o inserisci l'indirizzo del tuo OneUptime, e accedi con la password, una passkey o il single sign-on.
+Apri l'app: si apre sulla schermata di accesso di OneUptime Cloud, `https://oneuptime.com`. Su un OneUptime self-hosted, tocca **Using self-hosted? Change server** e inserisci l'indirizzo del tuo OneUptime. Poi accedi con la password, una passkey o il single sign-on, oppure con Google o Microsoft quando il tuo OneUptime li offre.
 
 ### Consentire le notifiche
 Consentile quando il telefono lo chiede. L'app registra il telefono in ciascuno dei tuoi progetti, e i tuoi avvisi di reperibilità iniziano ad arrivargli.

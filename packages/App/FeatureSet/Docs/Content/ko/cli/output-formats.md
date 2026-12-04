@@ -149,6 +149,7 @@ NO_COLOR=1 oneuptime incident list
 | 아무것도 찾지 못한 `list` | `No results found.` | `[]` |
 | `get` 또는 `create` | 필드마다 한 행 | 레코드 |
 | `count` | 숫자 | 숫자 |
+| `count-by-group` | 그룹마다 한 행과 그 개수 | `groups`와 `hasMore` |
 | `update` | 빈 줄 | `{}` |
 | `delete` | `Monitor <id> deleted successfully.` | 레코드의 `_id`와 `"deleted": true` |
 | `acknowledge`, `resolve`, `start`, `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | 레코드의 `_id`, `action`, 바뀌었는지를 나타내는 `changed`, `state` |

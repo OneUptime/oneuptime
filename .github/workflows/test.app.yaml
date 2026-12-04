@@ -260,7 +260,8 @@ jobs:
               wget -qO- "http://localhost:$port/ping" >/dev/null 2>&1 && break
               sleep 2
             done
-            echo "::group::ClickHouse $(wget -qO- "http://default:test@localhost:$port/?query=SELECT%20version()")"
+            # wget sends a URL's credentials only when the server asks, and ClickHouse never asks.
+            echo "::group::ClickHouse $(wget -qO- --auth-no-challenge "http://default:test@localhost:$port/?query=SELECT%20version()")"
             TEST_CLICKHOUSE_URL="http://default:test@localhost:$port" \
               NODE_OPTIONS=--max-old-space-size=4096 \
               node node_modules/.bin/jest Tests/Telemetry/SecurityScanQueriesClickhouse.test.ts Tests/Telemetry/SecurityScanArrivalsClickhouse.test.ts Tests/Telemetry/PersonalValuesClickhouse.test.ts Tests/Workers/DataMigrations/DropReplacedHistogramProjectionsClickhouse.test.ts Tests/Workers/DataMigrations/DropTraceByIdAndExceptionGroupProjectionsClickhouse.test.ts Tests/Workers/DataMigrations/MaterializeAttributeValuesIndexClickhouse.test.ts Tests/Workers/DataMigrations/MaterializeAttributeMapKeysIndexClickhouse.test.ts --runInBand --forceExit \
@@ -284,7 +285,8 @@ jobs:
               wget -qO- "http://localhost:$port/ping" >/dev/null 2>&1 && break
               sleep 2
             done
-            echo "::group::ClickHouse $(wget -qO- "http://default:test@localhost:$port/?query=SELECT%20version()")"
+            # wget sends a URL's credentials only when the server asks, and ClickHouse never asks.
+            echo "::group::ClickHouse $(wget -qO- --auth-no-challenge "http://default:test@localhost:$port/?query=SELECT%20version()")"
             TEST_CLICKHOUSE_URL="http://default:test@localhost:$port" \
               NODE_OPTIONS=--max-old-space-size=4096 \
               node node_modules/.bin/jest ClickhouseIntegration.test.ts --forceExit --maxWorkers=2 \

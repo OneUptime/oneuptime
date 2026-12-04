@@ -87,7 +87,7 @@ Die erste Richtlinie eines Projekts kann das schon beim Anlegen: Lassen Sie **Be
 | Abschnitt | Seiten |
 | --- | --- |
 | **Richtlinien** | **Bereitschaftsrichtlinien**, **Einsatzbereitschaft**: wen Ihre Richtlinien wirklich erreichen, und **Richtlinien für eingehende Anrufe**: eine Telefonnummer, unter der klingelt, wer Bereitschaft hat |
-| **Zeitpläne** | **Bereitschaftspläne**, **Zeitachse der Bereitschaftspläne**, **Benutzerüberschreibungen**: wer jemanden vertritt, solange er abwesend ist, und **Kalender-Feeds** |
+| **Zeitpläne** | **Bereitschaftspläne**, **Zeitachse der Bereitschaftspläne**, **Benutzerüberschreibungen**: wer jemanden vertritt, solange er abwesend ist, **Feiertagskalender**: Feiertage, einmal hinterlegt für die Ebenen und Arbeitszeiten, die sie auslassen, und **Kalender-Feeds** |
 | **Erweitert** | **Ausführungsprotokolle** und **Archivierte Richtlinien** |
 | **Berichte** | **Bereitschaftszeit des Benutzers**: wie lange jede Person Bereitschaft hatte |
 | **Arbeitsbereich** | **Slack**, **Microsoft Teams** und **Mattermost**: Regeln, die Bereitschaftsereignisse in einem Kanal posten |

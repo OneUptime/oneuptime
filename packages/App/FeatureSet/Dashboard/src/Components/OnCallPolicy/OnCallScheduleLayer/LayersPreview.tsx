@@ -20,6 +20,10 @@ import {
   getUserDisplayName,
 } from "./OverridePresentation";
 import TimezoneSelectButton from "./TimezoneSelectButton";
+import {
+  HolidaysByCalendar,
+  getHolidaysOfLayer,
+} from "../HolidayCalendar/UseHolidayCalendars";
 import { SCHEDULE_FINAL_SCHEDULE_DESCRIPTION } from "./ScheduleOverviewCopy";
 import CalendarEvent from "Common/Types/Calendar/CalendarEvent";
 import OneUptimeDate from "Common/Types/Date";
@@ -181,6 +185,12 @@ export interface ComponentProps {
    * just skipped on the layers above), so they are read again at once.
    */
   overridesRefreshKey?: number | undefined;
+  /*
+   * The holidays of the project's holiday calendars (#12639): a layer off on
+   * a calendar's holidays covers nobody on them, and the layers below take
+   * over, as the server pages. Left out, no layer is off on any.
+   */
+  holidaysByCalendar?: HolidaysByCalendar | undefined;
 }
 
 interface UserInfo {
@@ -504,6 +514,10 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         rotation: layer.rotation!,
         restrictionTimes: layer.restrictionTimes!,
         timezone: props.timezone,
+        holidays: getHolidaysOfLayer(
+          layer.holidayCalendarId,
+          props.holidaysByCalendar,
+        ),
       });
     }
     return layerProps;
@@ -580,6 +594,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     props.layers,
     props.allLayerUsers,
     props.timezone,
+    props.holidaysByCalendar,
     overrideRecords,
     policyContextIdString,
     now,
@@ -745,6 +760,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     props.layers,
     props.allLayerUsers,
     props.timezone,
+    props.holidaysByCalendar,
     startTime,
     endTime,
     computeStartTime,

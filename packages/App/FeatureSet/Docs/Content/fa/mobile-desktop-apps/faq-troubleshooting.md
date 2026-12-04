@@ -20,7 +20,7 @@ iPhone و iPad با iOS یا iPadOS 16.4 یا جدیدتر، و گوشی‌ها 
 :::
 
 :::details آیا با یک OneUptime خودمیزبان کار می‌کند؟
-بله. وقتی اپلیکیشن شروع می‌شود نشانی `https://` OneUptime خودتان را وارد کنید، یا در صفحهٔ ورود روی **Change Server** ضربه بزنید. به‌طور پیش‌فرض سرور شما فراخوان‌ها را از راه رلهٔ پوش OneUptime به گوشی‌ها می‌فرستد، پس به هیچ حساب Apple، Google یا Expo نیاز ندارد: [اعلان‌های پوش](/docs/self-hosted/push-notifications) را ببینید.
+بله. در صفحهٔ ورود روی **Using self-hosted? Change server** ضربه بزنید و نشانی `https://` OneUptime خودتان را وارد کنید. به‌طور پیش‌فرض سرور شما فراخوان‌ها را از راه رلهٔ پوش OneUptime به گوشی‌ها می‌فرستد، پس به هیچ حساب Apple، Google یا Expo نیاز ندارد: [اعلان‌های پوش](/docs/self-hosted/push-notifications) را ببینید.
 :::
 
 :::details آیا می‌توانم آن را با چند پروژه به کار ببرم؟
