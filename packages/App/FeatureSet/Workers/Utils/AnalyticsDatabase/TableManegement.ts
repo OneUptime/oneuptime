@@ -35,6 +35,13 @@ type ExistingColumn = {
   codec: string;
 };
 
+/*
+ * The table setting that lets a lightweight DELETE run on a table with
+ * projections (reconcileLightweightDeleteProjectionMode, #12235).
+ */
+const LIGHTWEIGHT_DELETE_PROJECTION_MODE: string =
+  "lightweight_mutation_projection_mode";
+
 export default class AnalyticsTableManagement {
   /*
    * Read system.* schema metadata from the primary ClickhouseMigrationInstance
@@ -139,6 +146,136 @@ export default class AnalyticsTableManagement {
        * matches.
        */
       await this.reconcileDistributedTable(service, onEveryHost);
+    }
+
+    await this.reconcileLightweightDeleteProjectionMode(services);
+  }
+
+  /*
+   * A LIGHTWEIGHT DELETE ON A TABLE WITH PROJECTIONS, ON EVERY HOST (#12235).
+   *
+   * ClickHouse 26.7 takes a lightweight DELETE on a table with projections
+   * only when the table's lightweight_mutation_projection_mode says what to
+   * do with them, and refuses it otherwise. RowDeletion then deletes the
+   * rows with the mutation that rewrites every part they are in. The data
+   * migration LetLightweightDeletesRebuildProjections set 'rebuild' once,
+   * on the tables there were. Two kinds of table never got it:
+   *   - a host's, added to the cluster later: boot creates its tables from
+   *     the models;
+   *   - an install's that ran the migration on ClickHouse 24.8, which has no
+   *     such setting (the migration then set nothing and was done), and
+   *     moved to 26.7 since.
+   * So every boot gives it to each table of a model with projections that
+   * some host's copy lacks, where this server has the setting. The models
+   * cannot declare it: 24.8 would refuse their CREATE.
+   *
+   * One read of every host's definitions, and an ALTER only for a table
+   * some host lacks it on, so a boot that finds it everywhere sends no DDL
+   * (#12138). A mode already set, to anything, is left as it is. A failure
+   * is only logged: the mutation still deletes the rows.
+   */
+  private static async reconcileLightweightDeleteProjectionMode(
+    services: Array<AnalyticsDatabaseService<AnalyticsBaseModel>>,
+  ): Promise<void> {
+    const projected: Array<AnalyticsDatabaseService<AnalyticsBaseModel>> =
+      services.filter(
+        (service: AnalyticsDatabaseService<AnalyticsBaseModel>): boolean => {
+          return (service.model.projections || []).length > 0;
+        },
+      );
+    const first: AnalyticsDatabaseService<AnalyticsBaseModel> | undefined =
+      projected[0];
+
+    if (!first) {
+      return;
+    }
+
+    try {
+      const setting: Array<JSONObject> = await this.selectRows(
+        first,
+        `SELECT count() AS found FROM system.merge_tree_settings WHERE name = ${toStringLiteral(LIGHTWEIGHT_DELETE_PROJECTION_MODE)}`,
+      );
+
+      // ClickHouse 24.8: no such setting, and no lightweight DELETE on these tables.
+      if (Number(setting[0]?.["found"] ?? 0) === 0) {
+        return;
+      }
+
+      const hostRows: Array<JSONObject> = await this.selectRows(
+        first,
+        getClusterHostsQuery(),
+      );
+      const hosts: number = Number(hostRows[0]?.["hosts"] ?? 0);
+
+      // Not a cluster this server knows: an ALTER ON CLUSTER could not go out.
+      if (!Number.isInteger(hosts) || hosts < 1) {
+        return;
+      }
+
+      const definitions: string =
+        hosts === 1 && Number(hostRows[0]?.["isLocal"] ?? 0) === 1
+          ? "system.tables"
+          : `clusterAllReplicas(${toStringLiteral(getClickhouseClusterName())}, system.tables)`;
+
+      const byDatabase: Map<
+        string,
+        Array<AnalyticsDatabaseService<AnalyticsBaseModel>>
+      > = new Map<
+        string,
+        Array<AnalyticsDatabaseService<AnalyticsBaseModel>>
+      >();
+
+      for (const service of projected) {
+        const databaseName: string =
+          service.database.getDatasourceOptions().database || "";
+
+        if (databaseName) {
+          byDatabase.set(databaseName, [
+            ...(byDatabase.get(databaseName) || []),
+            service,
+          ]);
+        }
+      }
+
+      for (const [databaseName, inDatabase] of byDatabase) {
+        const localNames: Array<string> = inDatabase.map(
+          (service: AnalyticsDatabaseService<AnalyticsBaseModel>): string => {
+            return getStorageTableName(service.model.tableName);
+          },
+        );
+
+        const lacking: Array<JSONObject> = await this.selectRows(
+          first,
+          `SELECT DISTINCT name FROM ${definitions} WHERE database = ${toStringLiteral(databaseName)} AND name IN (${localNames.map(toStringLiteral).join(", ")}) AND position(create_table_query, ${toStringLiteral(LIGHTWEIGHT_DELETE_PROJECTION_MODE)}) = 0 ORDER BY name`,
+        );
+
+        for (const row of lacking) {
+          const localName: string = String(row["name"]);
+          const service: AnalyticsDatabaseService<AnalyticsBaseModel> =
+            inDatabase[localNames.indexOf(localName)] || first;
+
+          try {
+            await service.execute(
+              `ALTER TABLE ${this.escapeIdentifier(databaseName)}.${this.escapeIdentifier(localName)}${onClusterClause()} MODIFY SETTING ${LIGHTWEIGHT_DELETE_PROJECTION_MODE} = 'rebuild'`,
+              MigrationExecuteOptions,
+            );
+
+            logger.info(
+              `${localName} had no ${LIGHTWEIGHT_DELETE_PROJECTION_MODE} on some host: set it to 'rebuild' on every host, so a lightweight DELETE rebuilds its projections.`,
+            );
+          } catch (error) {
+            logger.warn({
+              message: `Could not set ${LIGHTWEIGHT_DELETE_PROJECTION_MODE} on ${localName}: its rows are deleted by the mutation, which rewrites their parts.`,
+              error: (error as Error).message,
+            });
+          }
+        }
+      }
+    } catch (error) {
+      logger.warn({
+        message: `Could not read which tables lack ${LIGHTWEIGHT_DELETE_PROJECTION_MODE}: tables without it delete rows by the mutation, which rewrites their parts.`,
+        error: (error as Error).message,
+      });
     }
   }
 

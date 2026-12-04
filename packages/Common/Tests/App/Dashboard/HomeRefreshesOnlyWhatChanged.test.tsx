@@ -26,10 +26,17 @@ import { act, cleanup, renderHook } from "@testing-library/react";
  * once every five minutes after they were last read, and at once while
  * there are none.
  *
+ * And each read is ONE request (#12710): the batch, a part, a part with its
+ * total, or a total, read on the server, which works out the states a part
+ * is scoped to - no state list is read from here. A request that read a
+ * part names it "<table> list" (its rows and its count, as a list's answer
+ * gave them), and one that read a total "<table> count".
+ *
  * Everything below the hook is real - the batch, each part's read, the
- * state lists' cache - down to ModelAPI, which stands in for the server:
- * each getList or count it answers is one request. The app's live
- * connection is faked where Home asks for it (LiveConnection).
+ * request - and so is the server's code that answers it
+ * (HomeOverviewServerStandIn): only its database stands in for the server,
+ * answering from what it holds. The app's live connection is faked where
+ * Home asks for it (LiveConnection).
  */
 
 interface Subscription {
@@ -100,8 +107,13 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import AlertState from "../../../Models/DatabaseModels/AlertState";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
-import ListResult from "../../../Types/BaseDatabase/ListResult";
 import ObjectID from "../../../Types/ObjectID";
+import {
+  HomeOverviewRequestSeen,
+  HomeOverviewServerStandIn,
+  HomeOverviewTableRead,
+  standInForHomeOverviewServer,
+} from "../../Helpers/HomeOverviewServerStandIn";
 import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 
 const PROJECT_ID: string = "65f00000000000000000eeee";
@@ -122,14 +134,32 @@ interface Server {
 
 let server: Server;
 
-// One request the server answered: its table, a list or a count, and when.
-interface Request {
-  table: string;
-  kind: "list" | "count";
-  at: number;
-}
+// Every request Home sent, in order: what it asked for, and when.
+let standIn: HomeOverviewServerStandIn;
+let requests: Array<HomeOverviewRequestSeen> = [];
 
-let requests: Array<Request> = [];
+// The table each part and total reads.
+const TABLE_OF: Record<string, string> = {
+  activeIncidents: "Incident",
+  activeAlerts: "Alert",
+  notOperationalMonitors: "Monitor",
+  ongoingMaintenance: "ScheduledMaintenance",
+  slosNeedingAttention: "ServiceLevelObjective",
+  totalMonitors: "Monitor",
+  totalSlos: "ServiceLevelObjective",
+};
+
+// What a request read: "<table> list" for each part, "<table> count" for each total.
+function readsOf(request: HomeOverviewRequestSeen): Array<string> {
+  return [
+    ...request.parts.map((part: string): string => {
+      return `${TABLE_OF[part]} list`;
+    }),
+    ...request.totals.map((total: string): string => {
+      return `${TABLE_OF[total]} count`;
+    }),
+  ];
+}
 // A read held mid-flight by a test, released when it says.
 let holdNext: ((table: string) => boolean) | null = null;
 let held: Array<() => void> = [];
@@ -315,13 +345,11 @@ async function mountHome(): Promise<Mounted> {
 }
 
 /*
- * The requests sent after the first `mark` of them, as "<table> <list|count>":
- * a test takes its mark as requests.length.
+ * What the requests sent after the first `mark` of them read, as
+ * "<table> <list|count>": a test takes its mark as requests.length.
  */
 function sentAfter(mark: number): Array<string> {
-  return requests.slice(mark).map((request: Request): string => {
-    return `${request.table} ${request.kind}`;
-  });
+  return requests.slice(mark).flatMap(readsOf);
 }
 
 function timesSent(mark: number, sent: string): number {
@@ -358,7 +386,7 @@ function numbersShown(mounted: Mounted): Server {
 function perMinute(
   from: number,
   minutes: number,
-  isCounted: (request: Request) => boolean = (): boolean => {
+  isCounted: (request: HomeOverviewRequestSeen) => boolean = (): boolean => {
     return true;
   },
 ): Array<number> {
@@ -442,45 +470,52 @@ beforeEach(() => {
     totalSlos: 6,
   };
 
-  jest.spyOn(ModelAPI, "getList").mockImplementation(((options: {
-    modelType: { new (): BaseModel };
-    limit?: number;
-  }): Promise<ListResult<BaseModel>> => {
-    const table: string = new options.modelType().tableName || "";
-    requests.push({ table: table, kind: "list", at: Date.now() });
+  /*
+   * The server, down to its database: a part's page and count from what it
+   * holds of the part, a total from its total, and the project's states.
+   * A test holds back or fails a read of one table, and with it the
+   * request that read it.
+   */
+  standIn = standInForHomeOverviewServer({
+    incidentStates: (): Array<unknown> => {
+      return STATES["IncidentState"]!;
+    },
+    alertStates: (): Array<unknown> => {
+      return STATES["AlertState"]!;
+    },
+    maintenanceStates: (): Array<unknown> => {
+      return STATES["ScheduledMaintenanceState"]!;
+    },
+    findBy: (read: HomeOverviewTableRead): Promise<Array<BaseModel>> => {
+      const table: string = new read.modelType().tableName || "";
 
-    return answer<ListResult<BaseModel>>(table, (): ListResult<BaseModel> => {
-      const states: Array<BaseModel> | undefined = STATES[table];
+      return answer<Array<BaseModel>>(table, (): Array<BaseModel> => {
+        return rowsOf(read.modelType, partCountOf(table), read.limit || 5);
+      });
+    },
+    countBy: (read: HomeOverviewTableRead): Promise<number> => {
+      const table: string = new read.modelType().tableName || "";
+      // A total counts every one not archived; a part, what it lists.
+      const isTotal: boolean =
+        Object.keys(read.query).sort().join(",") === "isArchived,projectId";
 
-      if (states) {
-        return {
-          data: states,
-          count: states.length,
-          skip: 0,
-          limit: states.length,
-        };
-      }
+      return answer<number>(table, (): number => {
+        if (!isTotal) {
+          return partCountOf(table);
+        }
 
-      const count: number = partCountOf(table);
+        return table === "Monitor" ? server.totalMonitors : server.totalSlos;
+      });
+    },
+  });
+  requests = standIn.requests;
 
-      return {
-        data: rowsOf(options.modelType, count, options.limit || 5),
-        count: count,
-        skip: 0,
-        limit: options.limit || 5,
-      };
-    });
+  // Home reads through its one request now: a list or a count beside it is a bug.
+  jest.spyOn(ModelAPI, "getList").mockImplementation((() => {
+    throw new Error("Home read a list past its one request.");
   }) as never);
-
-  jest.spyOn(ModelAPI, "count").mockImplementation(((options: {
-    modelType: { new (): BaseModel };
-  }): Promise<number> => {
-    const table: string = new options.modelType().tableName || "";
-    requests.push({ table: table, kind: "count", at: Date.now() });
-
-    return answer<number>(table, (): number => {
-      return table === "Monitor" ? server.totalMonitors : server.totalSlos;
-    });
+  jest.spyOn(ModelAPI, "count").mockImplementation((() => {
+    throw new Error("Home read a count past its one request.");
   }) as never);
 });
 
@@ -511,23 +546,22 @@ describe("what each part follows", () => {
     ).toEqual(["", "", "totalMonitors", "", "totalSlos"]);
   });
 
-  test("the first load reads the whole batch: every part, both totals and the state lists", async () => {
+  test("the first load reads the whole batch in one request: every part and both totals, and no state list", async () => {
     await mountHome();
 
+    expect(requests).toHaveLength(1);
     expect(sentAfter(0).sort()).toEqual(
       [
-        "IncidentState list",
         "Incident list",
-        "AlertState list",
         "Alert list",
         "Monitor list",
-        "ScheduledMaintenanceState list",
         "ScheduledMaintenance list",
         "ServiceLevelObjective list",
         "Monitor count",
         "ServiceLevelObjective count",
       ].sort(),
     );
+    expect(requests[0]!.tenantId).toBe(PROJECT_ID);
   });
 });
 
@@ -561,6 +595,7 @@ describe("a change reads only the part it moves", () => {
 
       await announce(modelName, eventType);
 
+      expect(requests.length - mark).toBe(1);
       expect(sentAfter(mark)).toEqual([request]);
     },
   );
@@ -586,14 +621,16 @@ describe("a change reads only the part it moves", () => {
     );
   });
 
-  test("the state lists come from their cache: an incident change is one request, not two", async () => {
+  test("an incident change is one request, and reads no state list: the server works out the open states", async () => {
     await mountHome();
     const mark: number = requests.length;
 
     await announce("Incident", "Update");
-    await advance(PACE);
+    // A minute on: the state list would have left its cache by now.
+    await advance(MINUTE);
     await announce("Incident", "Update");
 
+    expect(requests.length - mark).toBe(2);
     expect(sentAfter(mark)).toEqual(["Incident list", "Incident list"]);
   });
 });
@@ -620,7 +657,7 @@ describe("at a summary's pace", () => {
     expect(sentAfter(mark)).toHaveLength(2);
   });
 
-  test("an outage - ten changes a second of incidents, alerts and monitors for ten minutes - is at most 10 requests in any minute", async () => {
+  test("an outage - ten changes a second of incidents, alerts and monitors for ten minutes - is at most 7 requests in any minute", async () => {
     await mountHome();
     // The first load's requests are its own: the minutes start after it.
     await advance(1000);
@@ -635,20 +672,52 @@ describe("at a summary's pace", () => {
     const minutes: Array<number> = perMinute(from, 10);
 
     /*
-     * Each of the three parts twice a minute, the incident and alert state
-     * lists once a minute as their cache runs out, and the monitors' total
-     * once in five minutes. The whole batch every five seconds was 7
-     * requests a time here: 84 a minute.
+     * Each of the three parts twice a minute, and the monitors' total once
+     * in five minutes: 62 requests. No state list (#12710): the incident
+     * and alert ones were read once a minute each as their cache ran out,
+     * 80 requests in ten minutes then. The whole batch every five seconds
+     * was 7 requests a time here: 84 a minute.
      */
-    expect(Math.max(...minutes)).toBeLessThanOrEqual(10);
+    expect(Math.max(...minutes)).toBeLessThanOrEqual(7);
     expect(
       minutes.reduce((sum: number, count: number): number => {
         return sum + count;
       }, 0),
-    ).toBeLessThanOrEqual(85);
+    ).toBeLessThanOrEqual(62);
+    expect(sentAfter(0)).not.toContain("IncidentState list");
   });
 
-  test("whatever kinds change, each part is read at most twice a minute, each state list at most once, and a total at most once in five", async () => {
+  test("every kind changing at once, for ten minutes, is at most 12 requests in any minute: each part twice, and no state list", async () => {
+    await mountHome();
+    await advance(1000);
+    const from: number = Date.now();
+
+    await stream({
+      kinds: HOME_OVERVIEW_LIVE_MODEL_TYPES.map(
+        (modelType: { new (): BaseModel }): string => {
+          return modelType.name;
+        },
+      ),
+      seconds: 600,
+      seed: 2026,
+    });
+
+    const minutes: Array<number> = perMinute(from, 10);
+
+    /*
+     * Five parts twice a minute, and each total once in five minutes: 104
+     * requests. With a state list for incidents, alerts and maintenance once
+     * a minute each, it was 15 a minute at most and 131 in ten minutes.
+     */
+    expect(Math.max(...minutes)).toBeLessThanOrEqual(12);
+    expect(
+      minutes.reduce((sum: number, count: number): number => {
+        return sum + count;
+      }, 0),
+    ).toBeLessThanOrEqual(104);
+  });
+
+  test("whatever kinds change, each part is read at most twice a minute, no state list ever, and a total at most once in five", async () => {
     await mountHome();
     await advance(1000);
     const from: number = Date.now();
@@ -671,44 +740,38 @@ describe("at a summary's pace", () => {
       "ServiceLevelObjective",
     ]) {
       for (let minute: number = 0; minute < 10; minute++) {
-        const lists: number = requests.filter((request: Request): boolean => {
-          return (
-            request.table === table &&
-            request.kind === "list" &&
-            request.at >= from + minute * MINUTE &&
-            request.at < from + (minute + 1) * MINUTE
-          );
-        }).length;
+        const lists: number = requests.filter(
+          (request: HomeOverviewRequestSeen): boolean => {
+            return (
+              readsOf(request).includes(`${table} list`) &&
+              request.at >= from + minute * MINUTE &&
+              request.at < from + (minute + 1) * MINUTE
+            );
+          },
+        ).length;
 
         expect(lists).toBeLessThanOrEqual(2);
       }
     }
 
-    for (const table of [
+    // The states are the server's to work out: no state list is read here.
+    for (const state of [
       "IncidentState",
       "AlertState",
       "ScheduledMaintenanceState",
     ]) {
-      expect(
-        Math.max(
-          ...perMinute(from, 10, (request: Request): boolean => {
-            return request.table === table;
-          }),
-        ),
-      ).toBeLessThanOrEqual(1);
+      expect(sentAfter(0).join(" ")).not.toContain(state);
     }
 
     // Ten minutes: each total twice at most, five minutes apart.
     for (const table of ["Monitor", "ServiceLevelObjective"]) {
       const counts: Array<number> = requests
-        .filter((request: Request): boolean => {
+        .filter((request: HomeOverviewRequestSeen): boolean => {
           return (
-            request.table === table &&
-            request.kind === "count" &&
-            request.at >= from
+            readsOf(request).includes(`${table} count`) && request.at >= from
           );
         })
-        .map((request: Request): number => {
+        .map((request: HomeOverviewRequestSeen): number => {
           return request.at;
         });
 
@@ -800,6 +863,8 @@ describe("the totals", () => {
     server.totalMonitors = 1;
     await announce("Monitor", "Create");
 
+    // The part and its total, in one request.
+    expect(requests.length - mark).toBe(1);
     expect(sentAfter(mark).sort()).toEqual(["Monitor count", "Monitor list"]);
     expect(shown(mounted).totalMonitors).toBe(1);
 
@@ -832,6 +897,7 @@ describe("the totals", () => {
     await settle();
 
     // The load said none: the change reads the total with its part, before React draws.
+    expect(requests.length - mark).toBe(1);
     expect(sentAfter(mark).sort()).toEqual(["Monitor count", "Monitor list"]);
     expect(shown(mounted).totalMonitors).toBe(1);
   });
@@ -846,6 +912,7 @@ describe("the totals", () => {
     server.ServiceLevelObjective = 1;
     await announce("ServiceLevelObjective", "Update");
 
+    expect(requests.length - mark).toBe(1);
     expect(sentAfter(mark).sort()).toEqual(
       ["ServiceLevelObjective count", "ServiceLevelObjective list"].sort(),
     );

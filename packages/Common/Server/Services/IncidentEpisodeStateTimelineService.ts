@@ -41,7 +41,10 @@ import IncidentEpisodeInternalNoteService from "./IncidentEpisodeInternalNoteSer
 import { JSONObject } from "../../Types/JSON";
 import StateChangeNote from "../Utils/StateChangeNote";
 import StateChangeFeedEmoji from "../Utils/StateChangeFeedEmoji";
-import FeedMarkdown, { mdText } from "../../Utils/Markdown/FeedMarkdown";
+import FeedMarkdown, {
+  MarkdownText,
+  mdText,
+} from "../../Utils/Markdown/FeedMarkdown";
 import StateMoveCheck from "../Utils/StateMoveCheck";
 import WorkspaceNotificationRuleService from "./WorkspaceNotificationRuleService";
 import { StateMoveRecord, StateMoveState } from "../../Utils/StateMove";
@@ -436,6 +439,12 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
         incidentStateId: createdItem.incidentStateId,
       });
 
+    /*
+     * How many of its incidents moved with it: its own change says so, once,
+     * wherever it is posted (#12683).
+     */
+    let incidentsMoved: number = 0;
+
     // Update episode's current state if this is the latest timeline entry
     if (!createdItem.endsAt) {
       const updateData: {
@@ -484,17 +493,20 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
         props: StateChangeFollowOn.getEventWriteProps(onCreate.createBy.props),
       });
 
-      // Cascade state change to all member incidents
+      /*
+       * Its incidents move with it, together, as OneUptime
+       * (IncidentStatesChange, #12683): a few statements a few hundred of
+       * them, so the episode's lock is held for that, and what else each
+       * move does runs once the change is answered.
+       */
       if (createdItem.projectId) {
         try {
-          await IncidentEpisodeService.cascadeStateToMemberIncidents({
-            projectId: createdItem.projectId,
-            episodeId: createdItem.incidentEpisodeId,
-            incidentStateId: createdItem.incidentStateId,
-            props: {
-              isRoot: true,
-            },
-          });
+          incidentsMoved =
+            await IncidentEpisodeService.cascadeStateToMemberIncidents({
+              projectId: createdItem.projectId,
+              episodeId: createdItem.incidentEpisodeId,
+              incidentStateId: createdItem.incidentStateId,
+            });
         } catch (error) {
           logger.error(
             `Failed to cascade state change to member incidents: ${error}`,
@@ -580,8 +592,12 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
       incidentEpisodeFeedEventType:
         IncidentEpisodeFeedEventType.EpisodeStateChanged,
       displayColor: incidentState?.color,
-      feedInfoInMarkdown:
-        mdText`${stateEmoji} Changed **Episode ${episodeDisplayNumber} State** to **${stateName}**`.toString(),
+      feedInfoInMarkdown: this.getStateChangeFeedInfo({
+        stateEmoji: stateEmoji,
+        episodeDisplayNumber: episodeDisplayNumber,
+        stateName: stateName,
+        incidentsMoved: incidentsMoved,
+      }),
       moreInformationInMarkdown: createdItem.rootCause
         ? mdText`**Cause:** \n${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
         : undefined,
@@ -700,6 +716,33 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
     }
 
     return createdItem;
+  }
+
+  /*
+   * An episode's state change, as its feed and its channels read it: the
+   * state it moved into and - when it moved any - how many of its incidents
+   * moved with it (#12683). A channel that hears of the episode and of its
+   * incidents hears of them all in this one line: each incident's move is
+   * posted only to its own channels (IncidentStatesChange).
+   *
+   *   ✅ Changed **Episode #12 State** to **Resolved**. **40 incidents** in
+   *   it moved to **Resolved** too.
+   */
+  public getStateChangeFeedInfo(data: {
+    stateEmoji: string;
+    episodeDisplayNumber: string;
+    stateName: string;
+    incidentsMoved: number;
+  }): string {
+    const change: MarkdownText = mdText`${data.stateEmoji} Changed **Episode ${data.episodeDisplayNumber} State** to **${data.stateName}**`;
+
+    if (data.incidentsMoved <= 0) {
+      return change.toString();
+    }
+
+    return mdText`${change}. **${data.incidentsMoved} ${
+      data.incidentsMoved === 1 ? "incident" : "incidents"
+    }** in it moved to **${data.stateName}** too.`.toString();
   }
 
   /*

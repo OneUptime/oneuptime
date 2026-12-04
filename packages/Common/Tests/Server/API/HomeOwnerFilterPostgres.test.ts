@@ -1,37 +1,31 @@
 import { mockRouter } from "./Helpers";
 import PostgresListRouteHarness, {
-  CountRequest,
   ListRequest,
 } from "./PostgresListRouteHarness";
 import AlertAPI from "../../../Server/API/AlertAPI";
 import ArchivableValueAPI from "../../../Server/API/ArchivableValueAPI";
+import DashboardHomeOverviewAPI from "../../../Server/API/DashboardHomeOverviewAPI";
 import IncidentAPI from "../../../Server/API/IncidentAPI";
 import MonitorAPI from "../../../Server/API/MonitorAPI";
 import ScheduledMaintenanceAPI from "../../../Server/API/ScheduledMaintenanceAPI";
 import ServiceLevelObjectiveAPI from "../../../Server/API/ServiceLevelObjectiveAPI";
-import AlertStateService, {
-  Service as AlertStateServiceType,
-} from "../../../Server/Services/AlertStateService";
-import IncidentStateService, {
-  Service as IncidentStateServiceType,
-} from "../../../Server/Services/IncidentStateService";
 import ScheduledMaintenanceStateService, {
   Service as ScheduledMaintenanceStateServiceType,
 } from "../../../Server/Services/ScheduledMaintenanceStateService";
-import Alert from "../../../Models/DatabaseModels/Alert";
-import AlertState from "../../../Models/DatabaseModels/AlertState";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../Models/DatabaseModels/Incident";
-import IncidentState from "../../../Models/DatabaseModels/IncidentState";
-import Monitor from "../../../Models/DatabaseModels/Monitor";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
-import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
 import OwnedBy, {
   OWNED_BY_QUERY_KEY,
 } from "../../../Types/BaseDatabase/OwnedBy";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
+import {
+  HOME_OVERVIEW_PARTS,
+  HOME_OVERVIEW_TOTALS,
+} from "../../../Types/Dashboard/DashboardHomeOverview";
 import Dictionary from "../../../Types/Dictionary";
+import { JSONObject } from "../../../Types/JSON";
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
@@ -46,7 +40,11 @@ import {
 import { isHomeOwnerFilterRefused } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOwnerFilter";
 import { fetchUpcomingMaintenance } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/UpcomingMaintenance";
 import { FilterOperator } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdownTypes";
-import { buildOwnerFacetQuery } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/OwnerFacetQuery";
+import {
+  buildOwnerFacetQuery,
+  OWNER_ME_KEY,
+  OWNER_MY_TEAMS_KEY,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/OwnerFacetQuery";
 import { getJestSpyOn } from "../../Spy";
 import {
   afterAll,
@@ -68,13 +66,14 @@ import {
  * matches. Here Home's own read code (fetchHomeOverview and
  * fetchUpcomingMaintenance, the Dashboard's) runs as it runs in the
  * browser, with the filter the chip's own code builds from what was picked
- * (buildOwnerFacetQuery), and every read it sends - the state lists, the
- * five lists, the two totals - is answered by the route the app registers
- * for it, as a person of the project (PostgresListRouteHarness): the user
- * middleware reading their teams and permission rows from the tables, the
- * permission pipeline, each kind's own service and TypeORM, on migrated
- * Postgres. So each number below is what a person in that project would
- * read on Home:
+ * (buildOwnerFacetQuery), and every request it sends - the one request for
+ * the five parts and the two totals (#12710), which carries the filter, and
+ * Upcoming maintenance's state list and list - is answered by the route the
+ * app registers for it, as a person of the project
+ * (PostgresListRouteHarness): the user middleware reading their teams and
+ * permission rows from the tables, the permission pipeline, each kind's own
+ * service and TypeORM, on migrated Postgres. So each number below is what a
+ * person in that project would read on Home:
  *
  *   - by a person, a team, a person and a team, two teams, not a team,
  *     nobody (Owner is empty) and anyone (Owner is not empty): the records
@@ -82,6 +81,9 @@ import {
  *     once, a team's records not its members', an owner row marked deleted
  *     no owner - and nothing closed, resolved, ended, healthy, archived,
  *     switched off or of another project, whoever owns it;
+ *   - Me and My teams (#12735) are read for whoever opens Home: the same
+ *     filter shows Ada her records and Bob his, and My teams what their
+ *     team owns;
  *   - the totals that tell "nothing is wrong" from "nothing is set up" stay
  *     the project's, and are read without the filter;
  *   - the filter never shows more than the reader could see without it: a
@@ -386,12 +388,15 @@ const ROLES: Array<[Reader, boolean]> = [
   ],
 ];
 
-// What one reading of Home answered, and what it asked.
+/*
+ * What one reading of Home answered, and what it asked: the bodies of its
+ * one request for the batch, and Upcoming maintenance's list reads.
+ */
 interface HomeRead {
   overview: HomeOverviewData;
   upcoming: { items: Array<ScheduledMaintenance>; count: number };
+  posts: Array<JSONObject>;
   reads: Array<ListRequest>;
-  counts: Array<CountRequest>;
 }
 
 describePostgres(
@@ -402,20 +407,16 @@ describePostgres(
       tables: TABLES,
     });
 
-    // The routes Home reads through, as the app registers them.
+    /*
+     * The routes Home reads through, as the app registers them: its one
+     * request (DashboardHomeOverviewAPI, registered as it is imported), and
+     * the lists Upcoming maintenance and the chip's permission check read.
+     */
     new IncidentAPI();
     new AlertAPI();
     new MonitorAPI();
     new ScheduledMaintenanceAPI();
     new ServiceLevelObjectiveAPI();
-    new ArchivableValueAPI<IncidentState, IncidentStateServiceType>(
-      IncidentState,
-      IncidentStateService,
-    );
-    new ArchivableValueAPI<AlertState, AlertStateServiceType>(
-      AlertState,
-      AlertStateService,
-    );
     new ArchivableValueAPI<
       ScheduledMaintenanceState,
       ScheduledMaintenanceStateServiceType
@@ -725,14 +726,14 @@ describePostgres(
       reader: Reader,
       ownedBy: OwnedBy | null,
     ): Promise<HomeRead> => {
-      // The state lists are read again, as this reader.
+      // Upcoming maintenance's state list is read again, as this reader.
       ModelListCache.invalidateAll();
 
-      const reads: Array<ListRequest> = harness.routeModelAPIReads({
+      const posts: Array<JSONObject> = harness.routeHomeOverviewPosts({
         userId: reader.userId,
         projectId: projectId,
       });
-      const counts: Array<CountRequest> = harness.routeModelAPICounts({
+      const reads: Array<ListRequest> = harness.routeModelAPIReads({
         userId: reader.userId,
         projectId: projectId,
       });
@@ -745,7 +746,7 @@ describePostgres(
       const upcoming: { items: Array<ScheduledMaintenance>; count: number } =
         await fetchUpcomingMaintenance(projectId, ownedBy);
 
-      return { overview, upcoming, reads, counts };
+      return { overview, upcoming, posts, reads };
     };
 
     /*
@@ -762,11 +763,11 @@ describePostgres(
     ): Promise<{ isAnswered: boolean; refusal: unknown }> => {
       ModelListCache.invalidateAll();
 
-      const reads: Array<ListRequest> = harness.routeModelAPIReads({
+      harness.routeHomeOverviewPosts({
         userId: reader.userId,
         projectId: projectId,
       });
-      harness.routeModelAPICounts({
+      const reads: Array<ListRequest> = harness.routeModelAPIReads({
         userId: reader.userId,
         projectId: projectId,
       });
@@ -778,8 +779,8 @@ describePostgres(
         ]);
 
       /*
-       * A refusal ends the batch before the reads its other lists chain
-       * off their states are sent: wait until none is left to send.
+       * A refusal of its state list ends Upcoming maintenance before its
+       * list is sent: wait until none is left to send.
        */
       let sent: number = -1;
 
@@ -997,6 +998,17 @@ describePostgres(
           });
         }
       }
+
+      // Ada and Bob read Home as Project Members, through the SRE team.
+      await insertRow("TeamPermission", {
+        _id: ObjectID.generate(),
+        projectId: projectId,
+        teamId: sreTeamId,
+        permission: Permission.ProjectMember,
+        isBlockPermission: false,
+        scope: PermissionScope.All,
+        version: 1,
+      });
 
       for (const [name, order, flags] of [
         ["Identified", 1, { isCreatedState: true }],
@@ -1251,7 +1263,7 @@ describePostgres(
       },
     );
 
-    test("each read of the five kinds carries the chip's filter, once; the states and the totals are read without it", async () => {
+    test("the batch is one request that carries the chip's filter; Upcoming maintenance's list carries it, its state list not", async () => {
       const ownedBy: OwnedBy = chipOf("is", [SRE]);
       const home: HomeRead = await readHome(MEMBER, ownedBy);
 
@@ -1261,66 +1273,149 @@ describePostgres(
         return new modelType().crudApiPath!.toString();
       };
 
-      const filtered: Array<string> = home.reads
-        .filter((read: ListRequest): boolean => {
-          return read.query[OWNED_BY_QUERY_KEY] !== undefined;
-        })
-        .map((read: ListRequest): string => {
-          expect(read.query[OWNED_BY_QUERY_KEY]).toBe(ownedBy);
+      // Every part and both totals in one request, with the filter as a list sends it.
+      expect(home.posts).toEqual([
+        {
+          parts: [...HOME_OVERVIEW_PARTS],
+          totals: [...HOME_OVERVIEW_TOTALS],
+          owners: ownedBy.toJSON(),
+        },
+      ]);
 
-          return read.path;
-        })
-        .sort();
-
-      // Maintenance twice: what is in progress, and what is coming up.
-      expect(filtered).toEqual(
-        [
-          pathOf(Incident),
-          pathOf(Alert),
-          pathOf(Monitor),
-          pathOf(ScheduledMaintenance),
-          pathOf(ScheduledMaintenance),
-          pathOf(ServiceLevelObjective),
-        ].sort(),
-      );
-
-      /*
-       * The state lists, read first, are the project's. The maintenance
-       * states once: what is in progress and what is coming up are found in
-       * the same list, which the list cache hands to both.
-       */
+      // Upcoming maintenance: its states, the project's, then its list, filtered.
       expect(
-        home.reads
-          .filter((read: ListRequest): boolean => {
-            return read.query[OWNED_BY_QUERY_KEY] === undefined;
-          })
-          .map((read: ListRequest): string => {
-            return read.path;
-          })
-          .sort(),
-      ).toEqual(
-        [
-          pathOf(IncidentState),
-          pathOf(AlertState),
-          pathOf(ScheduledMaintenanceState),
-        ].sort(),
-      );
-
-      expect(
-        home.counts.map((count: CountRequest): unknown => {
+        home.reads.map((read: ListRequest): unknown => {
           return {
-            path: count.path,
-            owners: count.query[OWNED_BY_QUERY_KEY],
+            path: read.path,
+            owners: read.query[OWNED_BY_QUERY_KEY],
           };
         }),
-      ).toEqual(
-        expect.arrayContaining([
-          { path: pathOf(Monitor), owners: undefined },
-          { path: pathOf(ServiceLevelObjective), owners: undefined },
-        ]),
-      );
-      expect(home.counts).toHaveLength(2);
+      ).toEqual([
+        { path: pathOf(ScheduledMaintenanceState), owners: undefined },
+        { path: pathOf(ScheduledMaintenance), owners: ownedBy },
+      ]);
+
+      // Unfiltered, the request carries no filter at all.
+      const unfiltered: HomeRead = await readHome(MEMBER, null);
+
+      expect(unfiltered.posts).toEqual([
+        {
+          parts: [...HOME_OVERVIEW_PARTS],
+          totals: [...HOME_OVERVIEW_TOTALS],
+        },
+      ]);
     });
+
+    test("a filter the server cannot read is refused, never read as the whole project", async () => {
+      await expect(
+        harness.postJsonObject({
+          uri: "/dashboard/home-overview",
+          body: {
+            parts: [...HOME_OVERVIEW_PARTS],
+            totals: [...HOME_OVERVIEW_TOTALS],
+            owners: { _type: "OwnedBy", match: "AnyOf" },
+          },
+          userId: MEMBER.userId,
+          projectId: projectId,
+        }),
+      ).rejects.toThrow("names at least one person");
+
+      await expect(
+        harness.postJsonObject({
+          uri: "/dashboard/home-overview",
+          body: {
+            parts: [...HOME_OVERVIEW_PARTS],
+            totals: [],
+            owners: "team:sre",
+          },
+          userId: MEMBER.userId,
+          projectId: projectId,
+        }),
+      ).rejects.toThrow("is the Owner filter");
+
+      // Registered as the app registers it, as it was imported.
+      expect(DashboardHomeOverviewAPI).toBeDefined();
+    });
+
+    // Ada and Bob, both of the SRE team, read Home as Project Members.
+    const ADA_READER: Reader = {
+      name: "Ada",
+      userId: adaId,
+      teamId: sreTeamId,
+      permissions: [Permission.ProjectMember],
+    };
+    const BOB_READER: Reader = {
+      name: "Bob",
+      userId: bobId,
+      teamId: sreTeamId,
+      permissions: [Permission.ProjectMember],
+    };
+
+    test.each([
+      [
+        "Ada, Owner is Me: what she owns",
+        ADA_READER,
+        [OWNER_ME_KEY],
+        ["ada", "adaAndSre"],
+      ],
+      [
+        "Bob, Owner is Me: the same filter, what he owns",
+        BOB_READER,
+        [OWNER_ME_KEY],
+        ["bob"],
+      ],
+      [
+        "Ada, Owner is My teams: what the SRE team owns, not what its members own",
+        ADA_READER,
+        [OWNER_MY_TEAMS_KEY],
+        ["sre", "adaAndSre"],
+      ],
+      [
+        "Bob, Owner is Me or My teams: what he or the SRE team owns, each once",
+        BOB_READER,
+        [OWNER_ME_KEY, OWNER_MY_TEAMS_KEY],
+        ["sre", "bob", "adaAndSre"],
+      ],
+    ] as Array<[string, Reader, Array<string>, Array<Owners>]>)(
+      "%s - read for whoever opens Home",
+      async (
+        _case: string,
+        reader: Reader,
+        keys: Array<string>,
+        expected: Array<Owners>,
+      ) => {
+        const ownedBy: OwnedBy = chipOf("is", keys);
+        const home: HomeRead = await readHome(reader, ownedBy);
+
+        // Words travel, not ids: the server reads them for the person asking.
+        expect(home.posts).toHaveLength(1);
+        expect(home.posts[0]!["owners"]).toEqual(ownedBy.toJSON());
+        expect(JSON.stringify(home.posts)).not.toContain(
+          reader.userId.toString(),
+        );
+        expect(JSON.stringify(home.posts)).not.toContain(
+          sreTeamId.toString(),
+        );
+
+        for (const kind of HOME_KINDS) {
+          const list: HomeList<BaseModel> = home.overview[kind.list];
+
+          expect({
+            list: kind.list,
+            count: list.count,
+            names: namesOf(list, kind),
+          }).toEqual({
+            list: kind.list,
+            count: expected.length,
+            names: namesOfOwners(kind.noun, expected),
+          });
+        }
+
+        expect(home.upcoming.count).toBe(expected.length);
+        expect(home.overview.totalMonitors).toBe(totalMonitors);
+        expect(home.overview.totalSlos).toBe(totalSlos);
+      },
+    );
 
     test("a private incident stays its own: filtered by the team that owns it, a Project Member is not shown it, a Project Owner is", async () => {
       const byPayments: OwnedBy = chipOf("is", [PAYMENTS]);

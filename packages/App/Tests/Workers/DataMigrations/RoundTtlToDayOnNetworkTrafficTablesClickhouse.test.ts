@@ -395,10 +395,14 @@ integration("RoundTtlToDayOnNetworkTrafficTables against ClickHouse", () => {
   async function ttlMergesOf(d: Day): Promise<TtlMerges> {
     await client.command({ query: "SYSTEM FLUSH LOGS" });
 
+    /*
+     * A part TTL drops whole is a TTLDropMerge on 26.7. ClickHouse 24.8 has
+     * no such reason, and lists it as a TTLDeleteMerge that writes no row.
+     */
     const result: Array<TtlMerges> = await rows<TtlMerges>(
-      `SELECT toUInt32(countIf(merge_reason = 'TTLDeleteMerge')) AS deletes,
-        toUInt32(countIf(merge_reason = 'TTLDropMerge')) AS drops,
-        toUInt32(sumIf(rows, merge_reason = 'TTLDeleteMerge')) AS written
+      `SELECT toUInt32(countIf(toString(merge_reason) = 'TTLDeleteMerge' AND rows > 0)) AS deletes,
+        toUInt32(countIf(toString(merge_reason) = 'TTLDropMerge' OR (toString(merge_reason) = 'TTLDeleteMerge' AND rows = 0))) AS drops,
+        toUInt32(sumIf(rows, toString(merge_reason) = 'TTLDeleteMerge')) AS written
       FROM system.part_log
       WHERE database = '${database}' AND table = '${d.table}' AND event_type = 'MergeParts'
         AND partition_id = '${await partitionOf(d)}'`,
@@ -438,7 +442,7 @@ integration("RoundTtlToDayOnNetworkTrafficTables against ClickHouse", () => {
     await client.command({ query: "SYSTEM FLUSH LOGS" });
 
     return value(
-      `(SELECT count() FROM system.part_log WHERE database = '${database}' AND event_type IN ('MutatePart', 'MutatePartStart'))`,
+      `(SELECT count() FROM system.part_log WHERE database = '${database}' AND toString(event_type) IN ('MutatePart', 'MutatePartStart'))`,
     );
   }
 

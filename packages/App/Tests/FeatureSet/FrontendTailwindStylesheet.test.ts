@@ -268,7 +268,7 @@ describe("the frontend server", () => {
 
   it("has a status page load the runtime where its own code is served, in every answer", () => {
     expect(code).toContain(
-      '(await statusPageLoadsTailwindRuntime({ req: req, statusPageData: statusPageData, isPreviewPage: isPreviewPage, getStylesheetClasses: (): ReadonlySet<string> | null => { return getTailwindStylesheetClasses({ routePrefix: "/status-page", publicPath: StatusPagePublicPath, }); }, })) ? { tailwindStylesheetHref: null } : {}',
+      "(await statusPageLoadsTailwindRuntime({ req: req, statusPageData: statusPageData, isPreviewPage: isPreviewPage, getStylesheetClasses: (): ReadonlySet<string> | null => { return getTailwindStylesheetClasses(StatusPageFrontendConfig); }, })) ? { tailwindStylesheetHref: null } : {}",
     );
     // Unless the status page app's own stylesheet holds every class the page's HTML writes (#12502).
     expect(code).toContain(

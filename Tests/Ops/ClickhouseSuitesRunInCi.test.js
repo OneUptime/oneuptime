@@ -267,21 +267,22 @@ describe("every ClickHouse suite runs in a workflow", () => {
 
 /*
  * The nightly ClickHouse versions job (test.app.yaml: clickhouse-versions)
- * runs some of App's and Common's suites again, against each older
- * ClickHouse a self-hosted install may run, one server at a time, with the
- * URL set in each step's own shell: the security scans' reads, the reads of
- * a person's values, the data migrations that drop projections, which a
- * 24.8 server without system.projections failed (#12666), and those that
- * build the attribute indexes on every install's tables (#12623), and the
- * reads that ask ClickHouse's match() for patterns - LogQL's and PromQL's
- * label matchers, and the detector prefilters - one of which 24.8 read as
- * matching nothing (#12718). The lists are pinned, so a suite cannot drop
- * out of them unnoticed, and each one they name reads the URL, so none of
- * them skips itself there.
+ * runs suites again against each older ClickHouse a self-hosted install may
+ * run, one server at a time, with the URL set in each step's own shell:
+ *   - App's, by name: the security scans' reads, the reads of a person's
+ *     values, the data migrations that drop projections, which a 24.8
+ *     server without system.projections failed (#12666), and those that
+ *     build the attribute indexes on every install's tables (#12623);
+ *   - every one of Common's, by its test-clickhouse script's own pattern:
+ *     24.8 read a LogQL =~ matcher as matching nothing (#12718), and
+ *     refused an alias bound as a parameter (#12724).
+ * App's list is pinned, so a suite cannot drop out of it unnoticed, and
+ * each one it names reads the URL, so none of them skips itself there;
+ * Common's pattern names every Common suite that reads it (above).
  */
 describe("the nightly ClickHouse versions job", () => {
   const JOB = `${WORKFLOWS_DIR}/test.app.yaml: clickhouse-versions: `;
-  const NIGHTLY_SUITES = [
+  const NIGHTLY_APP_SUITES = [
     "packages/App/Tests/Telemetry/PersonalValuesClickhouse.test.ts",
     "packages/App/Tests/Telemetry/SecurityScanArrivalsClickhouse.test.ts",
     "packages/App/Tests/Telemetry/SecurityScanQueriesClickhouse.test.ts",
@@ -289,9 +290,6 @@ describe("the nightly ClickHouse versions job", () => {
     "packages/App/Tests/Workers/DataMigrations/DropTraceByIdAndExceptionGroupProjectionsClickhouse.test.ts",
     "packages/App/Tests/Workers/DataMigrations/MaterializeAttributeMapKeysIndexClickhouse.test.ts",
     "packages/App/Tests/Workers/DataMigrations/MaterializeAttributeValuesIndexClickhouse.test.ts",
-    "packages/Common/Tests/Server/Utils/DataSecurity/Telemetry/DetectorPrefilterClickhouseIntegration.test.ts",
-    "packages/Common/Tests/Server/Utils/LogQL/LogQLClickhouseIntegration.test.ts",
-    "packages/Common/Tests/Server/Utils/PromQL/PromQLMetricSeriesSourceClickhouseIntegration.test.ts",
   ];
   const jestSteps = STEPS.filter((step) => {
     return (
@@ -300,33 +298,42 @@ describe("the nightly ClickHouse versions job", () => {
     );
   });
 
-  test("runs its suites from their packages' folders, each against a server's URL", () => {
+  test("runs App's suites by name and every one of Common's, each from its package's folder against a server's URL", () => {
     expect(
       jestSteps.map((step) => {
         return step.directory;
       }),
     ).toEqual(["packages/App", "packages/Common"]);
 
-    const named = jestSteps
-      .flatMap((step) => {
-        expect(step.run).toContain(
-          'TEST_CLICKHOUSE_URL="http://default:test@localhost:$port"',
-        );
+    for (const step of jestSteps) {
+      expect(step.run).toContain(
+        'TEST_CLICKHOUSE_URL="http://default:test@localhost:$port"',
+      );
+    }
 
-        return [
-          ...step.run.matchAll(/(?:^|\s)(Tests\/\S+\.test\.ts)(?=\s)/g),
-        ].map((match) => {
-          return `${step.directory}/${match[1]}`;
-        });
+    const [app, common] = jestSteps;
+    const named = [...app.run.matchAll(/(?:^|\s)(Tests\/\S+\.test\.ts)(?=\s)/g)]
+      .map((match) => {
+        return `packages/App/${match[1]}`;
       })
       .sort();
 
-    expect(named).toEqual(NIGHTLY_SUITES);
+    expect(named).toEqual(NIGHTLY_APP_SUITES);
+    // Common's: the pattern its test-clickhouse script runs, so every suite of the kind.
+    expect(CLICKHOUSE_PATTERN).toBe("ClickhouseIntegration.test.ts");
+    expect(common.run).toContain(
+      `node node_modules/.bin/jest ${CLICKHOUSE_PATTERN} `,
+    );
+    expect(
+      SUITES.filter((file) => {
+        return file.startsWith(`${COMMON}/`);
+      }).length,
+    ).toBeGreaterThanOrEqual(30);
   });
 
   test("names only suites that read the server's URL, so none skips itself there", () => {
     expect(
-      NIGHTLY_SUITES.filter((file) => {
+      NIGHTLY_APP_SUITES.filter((file) => {
         return !SUITES.includes(file);
       }),
     ).toEqual([]);

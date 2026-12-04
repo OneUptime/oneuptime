@@ -68955,6 +68955,8 @@
   "Saved view: {{name}} (unsaved changes)": "Opgeslagen weergave: {{name}} (niet-opgeslagen wijzigingen)",
   "Full-screen postmortem": "Postmortem op volledig scherm",
   "Monitor Status History Retention (Days)": "Bewaring van statusgeschiedenis van monitoren (dagen)",
+  "Me": "Ik",
+  "You are not in any team": "Je zit in geen enkel team",
   "Anything the filter leaves out is not listed here.": "Wat het filter weglaat, wordt hier niet getoond.",
   "Clear the filter to see the whole project.": "Wis het filter om het hele project te zien.",
   "Counting only what matches the owner filter.": "Alleen wat overeenkomt met het eigenaarsfilter wordt geteld.",

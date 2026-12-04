@@ -1929,7 +1929,7 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         type: "Array<ObjectID>",
         required: false,
         description:
-          "The people whose records match, by their user IDs. With AnyOf or NoneOf, userIds and teamIds together name at least one; with AnyOwner or NoOwner, neither is sent.",
+          "The people whose records match, by their user IDs. With AnyOf or NoneOf, userIds, teamIds, me and myTeams together name at least one; with AnyOwner or NoOwner, none of them is sent.",
       },
       {
         name: "teamIds",
@@ -1937,6 +1937,24 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         required: false,
         description:
           "The teams whose records match, by their team IDs, as with userIds. Ownership is direct: a team's members are not owners of what the team owns.",
+      },
+      /*
+       * Read for each request (#12702): OwnedBy.withReader, from
+       * OwnedByFilter.readForCaller before the permission checks.
+       */
+      {
+        name: "me",
+        type: "boolean",
+        required: false,
+        description:
+          "true: the person who sends the request, as if their user ID were in userIds. It is read each time the request is made, so a query kept and sent again by someone else matches their records. An API key is no person: a filter with me sent with one is refused with a 400.",
+      },
+      {
+        name: "myTeams",
+        type: "boolean",
+        required: false,
+        description:
+          "true: the teams the person who sends the request is a member of in the project, as if their team IDs were in teamIds - none while they are in no team. Read each time, as me is, so it follows them as they join and leave teams. An API key has no teams: a filter with myTeams sent with one is refused with a 400.",
       },
       {
         name: "match",

@@ -287,6 +287,7 @@ jobs:
           Tests/Server/Infrastructure/Postgres/CascadeRunsAndFixesWithTheirRecordPostgres.test.ts
           Tests/Server/Services/EpisodeMembersBulkAddPostgres.test.ts
           Tests/Server/Services/EpisodeStateCascadePostgres.test.ts
+          Tests/Server/Services/IncidentEpisodeStateCascadePostgres.test.ts
           Tests/Server/Services/EpisodeCountByIncrementPostgres.test.ts
           Tests/Server/Services/OnCallHistoryKeptPostgres.test.ts
           Tests/Server/Utils/Database/ContiguousOrderMovePostgres.test.ts
@@ -2230,6 +2231,7 @@ jobs:
           Tests/Server/API/SsoAwaitedProjectReadsPostgres.test.ts
           Tests/Server/API/ActiveIncidentsAcrossProjectsPostgres.test.ts
           Tests/Server/API/CountByGroupReadsWhatAListReadsPostgres.test.ts
+          Tests/Server/API/DashboardHomeOverviewPostgres.test.ts
           Tests/Server/API/HomeOwnerFilterPostgres.test.ts
           Tests/Server/Utils/DataSecurity/DataSecurityDiscoveryWritesPostgres.test.ts
           Tests/Server/Utils/DataObservability/TableUsageWritesPostgres.test.ts

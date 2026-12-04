@@ -29,9 +29,13 @@ import { act, cleanup, renderHook } from "@testing-library/react";
  *   dropped.
  * - The same filter built again on every render reads nothing more.
  *
- * Everything below the hook is real down to ModelAPI, which stands in for
- * the server: it counts what the filter in each read matches. The app's
- * live connection is faked where Home asks for it (LiveConnection).
+ * Everything below the hook is real - the batch, each part's read, the one
+ * request each is (#12710) - and so is the server's code that answers it
+ * (HomeOverviewServerStandIn), which puts the filter the request carries in
+ * each part's query. Only its database stands in: it counts what the filter
+ * in each read matches. A read of a part is recorded as its list (its count
+ * reads the same query, beside it), a total as its count. The app's live
+ * connection is faked where Home asks for it (LiveConnection).
  */
 
 interface Subscription {
@@ -90,18 +94,21 @@ import useHomeOverview, {
   UseHomeOverviewResult,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/UseHomeOverview";
 import { HomeOverviewData } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData";
-import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ModelListCache from "../../../UI/Utils/ModelListCache";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import AlertState from "../../../Models/DatabaseModels/AlertState";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
-import ListResult from "../../../Types/BaseDatabase/ListResult";
 import OwnedBy, {
   OWNED_BY_QUERY_KEY,
   OwnedByMatch,
 } from "../../../Types/BaseDatabase/OwnedBy";
 import ObjectID from "../../../Types/ObjectID";
+import {
+  HomeOverviewServerStandIn,
+  HomeOverviewTableRead,
+  standInForHomeOverviewServer,
+} from "../../Helpers/HomeOverviewServerStandIn";
 
 const PROJECT_ID: string = "65f00000000000000000dddd";
 const SRE_TEAM_ID: string = "0193a1b2-3c4d-4e5f-8a9b-0000000c0001";
@@ -141,7 +148,11 @@ interface Server {
 
 let server: Server;
 
-// One request the server answered, and the owner filter it carried ("" for none).
+/*
+ * One read of the database, and the owner filter its query carried ("" for
+ * none): a part's rows ("list", its count reads the same query beside it),
+ * or a total ("count").
+ */
 interface Request {
   table: string;
   kind: "list" | "count";
@@ -149,6 +160,8 @@ interface Request {
 }
 
 let requests: Array<Request> = [];
+// The requests the Dashboard sent, as the server read them.
+let standIn: HomeOverviewServerStandIn;
 // A read held mid-flight by a test, released when it says.
 let holdNext: ((table: string) => boolean) | null = null;
 let held: Array<() => void> = [];
@@ -437,53 +450,47 @@ beforeEach(() => {
     totalSlos: 6,
   };
 
-  jest.spyOn(ModelAPI, "getList").mockImplementation(((options: {
-    modelType: { new (): BaseModel };
-    query?: unknown;
-    limit?: number;
-  }): Promise<ListResult<BaseModel>> => {
-    const table: string = new options.modelType().tableName || "";
-    const owners: string = ownersIn(options.query);
-    requests.push({ table: table, kind: "list", owners: owners });
+  standIn = standInForHomeOverviewServer({
+    incidentStates: (): Array<unknown> => {
+      return STATES["IncidentState"]!;
+    },
+    alertStates: (): Array<unknown> => {
+      return STATES["AlertState"]!;
+    },
+    maintenanceStates: (): Array<unknown> => {
+      return STATES["ScheduledMaintenanceState"]!;
+    },
+    findBy: (read: HomeOverviewTableRead): Promise<Array<BaseModel>> => {
+      const table: string = new read.modelType().tableName || "";
+      const owners: string = ownersIn(read.query);
+      requests.push({ table: table, kind: "list", owners: owners });
 
-    return answer<ListResult<BaseModel>>(table, (): ListResult<BaseModel> => {
-      const states: Array<BaseModel> | undefined = STATES[table];
+      return answer<Array<BaseModel>>(table, (): Array<BaseModel> => {
+        return rowsOf(read.modelType, countOf(table, owners), read.limit || 5);
+      });
+    },
+    countBy: (read: HomeOverviewTableRead): Promise<number> | number => {
+      const table: string = new read.modelType().tableName || "";
+      const owners: string = ownersIn(read.query);
+      // A total reads every monitor or SLO; a part, those with a problem.
+      const isTotal: boolean =
+        (table === "Monitor" &&
+          read.query["currentMonitorStatus"] === undefined) ||
+        (table === "ServiceLevelObjective" &&
+          read.query["sloStatus"] === undefined);
 
-      if (states) {
-        return {
-          data: states,
-          count: states.length,
-          skip: 0,
-          limit: states.length,
-        };
+      if (!isTotal) {
+        // A part's count: beside its list, which stands for both.
+        return countOf(table, owners);
       }
 
-      const count: number = countOf(table, owners);
+      requests.push({ table: table, kind: "count", owners: owners });
 
-      return {
-        data: rowsOf(options.modelType, count, options.limit || 5),
-        count: count,
-        skip: 0,
-        limit: options.limit || 5,
-      };
-    });
-  }) as never);
-
-  jest.spyOn(ModelAPI, "count").mockImplementation(((options: {
-    modelType: { new (): BaseModel };
-    query?: unknown;
-  }): Promise<number> => {
-    const table: string = new options.modelType().tableName || "";
-    requests.push({
-      table: table,
-      kind: "count",
-      owners: ownersIn(options.query),
-    });
-
-    return answer<number>(table, (): number => {
-      return table === "Monitor" ? server.totalMonitors : server.totalSlos;
-    });
-  }) as never);
+      return answer<number>(table, (): number => {
+        return table === "Monitor" ? server.totalMonitors : server.totalSlos;
+      });
+    },
+  });
 });
 
 afterEach(() => {
@@ -713,6 +720,10 @@ describe("every other read carries the filter too", () => {
   test("the first load: each part's list, and the totals without it", async () => {
     await mountHome(SRE);
 
+    // One request, which carries the filter as a list's query does.
+    expect(standIn.requests).toHaveLength(1);
+    expect(standIn.requests[0]!.owners).toEqual(SRE.toJSON());
+
     const parts: Array<Request> = requests.filter(
       (request: Request): boolean => {
         return PARTS.includes(request.table as Part) && request.kind === "list";
@@ -850,6 +861,9 @@ describe("another filter is another page", () => {
     for (const request of sentAfter(mark)) {
       expect(request.owners).toBe("");
     }
+    expect(standIn.requests[standIn.requests.length - 1]!.owners).toBe(
+      undefined,
+    );
 
     // And a change after it reads the part for the whole project.
     countsFor(null).Alert = 11;

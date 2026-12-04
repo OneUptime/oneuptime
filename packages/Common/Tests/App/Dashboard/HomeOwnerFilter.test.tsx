@@ -35,6 +35,12 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * as the server does (OwnedBy: any of the people and teams, none of them,
  * nobody, anybody), so what the page draws is what a filtered read returns.
  *
+ * Home's open work is one request (#12710), answered here by the server's
+ * own code (HomeOverviewServerStandIn): the filter the page sends is read
+ * and put in each part's query by DashboardHomeOverviewAPI, and only the
+ * database under it stands in. The chip's names, Upcoming maintenance and
+ * the products' own open work are list reads of their own.
+ *
  * What only the page can show: the Owner chip sits over the health card,
  * the filter a link brings in Home's address narrows the headline, the
  * strip, Needs attention and Upcoming maintenance - and every number and
@@ -297,6 +303,11 @@ import ProductKey from "../../../Types/Product/ProductKey";
 import { ProductUsage } from "../../../Types/Product/ProductUsage";
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
 import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
+import {
+  HomeOverviewServerStandIn,
+  HomeOverviewTableRead,
+  standInForHomeOverviewServer,
+} from "../../Helpers/HomeOverviewServerStandIn";
 
 const PROJECT_ID: string = "65f00000000000000000cccc";
 let currentProjectId: ObjectID | null = new ObjectID(PROJECT_ID);
@@ -494,13 +505,22 @@ function sharedProject(): ProjectData {
 
 let project: ProjectData = sharedProject();
 
+/*
+ * Every read of a table: a list's rows ("list"), a part's count ("count"),
+ * one of the two totals, which say whether the project has monitors and
+ * SLOs at all ("total"), or a count of Your project's, which the browser
+ * reads itself ("projectCount").
+ */
 interface Recorded {
-  type: "list" | "count";
+  type: "list" | "count" | "total" | "projectCount";
   modelType: unknown;
   query: Record<string, unknown>;
 }
 
 let recorded: Array<Recorded> = [];
+
+// The one request each read of Home's open work is, as the server saw it.
+let standIn: HomeOverviewServerStandIn;
 
 /*
  * Reads whose answer waits: while set, a read with an owner filter is
@@ -547,7 +567,108 @@ function matchesOwners(id: string, ownedBy: OwnedBy): boolean {
   return false;
 }
 
+// The rows of a part, as the database holds them, and of the kind asked.
+function partRowsOf(modelType: unknown): Array<BaseModel> {
+  if (modelType === Incident) {
+    return project.incidents;
+  }
+  if (modelType === Alert) {
+    return project.alerts;
+  }
+  if (modelType === Monitor) {
+    return project.notOperationalMonitors;
+  }
+  if (modelType === ServiceLevelObjective) {
+    return project.slosAtRisk;
+  }
+  if (modelType === ScheduledMaintenance) {
+    // The server reads the events in progress: the Ongoing state's.
+    return project.ongoing;
+  }
+  throw new Error(`Unexpected read of ${String(modelType)}`);
+}
+
+// What a database read answers: at once, or once released while held.
+function databaseAnswer<T>(value: T, isFiltered: boolean): Promise<T> {
+  if (isFiltered && isHoldingFilteredReads) {
+    return new Promise((resolve: (answered: T) => void) => {
+      heldReads.push(() => {
+        resolve(value);
+      });
+    });
+  }
+
+  return Promise.resolve(value);
+}
+
+function filteredRows(
+  rows: Array<BaseModel>,
+  query: Record<string, unknown>,
+): Array<BaseModel> {
+  const ownedBy: unknown = query[OWNED_BY_QUERY_KEY];
+
+  if (!(ownedBy instanceof OwnedBy)) {
+    return rows;
+  }
+
+  return rows.filter((row: BaseModel): boolean => {
+    return matchesOwners(String(row._id), ownedBy);
+  });
+}
+
 function answer(): void {
+  standIn = standInForHomeOverviewServer({
+    incidentStates: (): Array<unknown> => {
+      return UNRESOLVED_LIST;
+    },
+    alertStates: (): Array<unknown> => {
+      return UNRESOLVED_LIST;
+    },
+    maintenanceStates: (): Array<unknown> => {
+      return SM_STATES;
+    },
+    findBy: (read: HomeOverviewTableRead): Promise<Array<BaseModel>> => {
+      recorded.push({
+        type: "list",
+        modelType: read.modelType,
+        query: read.query,
+      });
+
+      return databaseAnswer(
+        filteredRows(partRowsOf(read.modelType), read.query).slice(
+          0,
+          read.limit,
+        ),
+        read.query[OWNED_BY_QUERY_KEY] !== undefined,
+      );
+    },
+    countBy: (read: HomeOverviewTableRead): Promise<number> => {
+      // A total reads every monitor or SLO; a part, those with a problem.
+      const isTotal: boolean =
+        (read.modelType === Monitor &&
+          read.query["currentMonitorStatus"] === undefined) ||
+        (read.modelType === ServiceLevelObjective &&
+          read.query["sloStatus"] === undefined);
+
+      recorded.push({
+        type: isTotal ? "total" : "count",
+        modelType: read.modelType,
+        query: read.query,
+      });
+
+      if (isTotal) {
+        return Promise.resolve(
+          read.modelType === Monitor ? project.totalMonitors : project.totalSlos,
+        );
+      }
+
+      return databaseAnswer(
+        filteredRows(partRowsOf(read.modelType), read.query).length,
+        read.query[OWNED_BY_QUERY_KEY] !== undefined,
+      );
+    },
+  });
+
   cacheListMock.mockImplementation((...args: Array<unknown>) => {
     const request: { modelType: unknown } = args[0] as { modelType: unknown };
     const rows: Array<unknown> =
@@ -599,15 +720,8 @@ function answer(): void {
 
     let rows: Array<BaseModel> = [];
 
-    if (request.modelType === Incident) {
-      rows = project.incidents;
-    } else if (request.modelType === Alert) {
-      rows = project.alerts;
-    } else if (request.modelType === Monitor) {
-      rows = project.notOperationalMonitors;
-    } else if (request.modelType === ServiceLevelObjective) {
-      rows = project.slosAtRisk;
-    } else if (request.modelType === ScheduledMaintenance) {
+    // Upcoming maintenance reads its own list: the windows yet to start.
+    if (request.modelType === ScheduledMaintenance) {
       const ids: Array<string> = (
         request.query["currentScheduledMaintenanceStateId"] as Includes
       ).values.map((value: unknown): string => {
@@ -653,22 +767,19 @@ function answer(): void {
       args[0] as { modelType: unknown; query: Record<string, unknown> };
 
     recorded.push({
-      type: "count",
+      type: "projectCount",
       modelType: request.modelType,
       query: request.query,
     });
 
-    if (request.modelType === Monitor) {
-      return Promise.resolve(project.totalMonitors);
-    }
-    if (request.modelType === ServiceLevelObjective) {
-      return Promise.resolve(project.totalSlos);
-    }
     return Promise.resolve(0);
   });
 }
 
-// The reads of the five kinds Home counts, as the batch sends them.
+/*
+ * The reads of four of the kinds Home counts, as the server makes them for
+ * the batch (maintenance has two reads: the batch's, and its card's).
+ */
 const BATCH_KINDS: Array<{ new (): BaseModel }> = [
   Incident,
   Alert,
@@ -777,6 +888,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // The server's services and API.post, as they were.
+  jest.restoreAllMocks();
   getListMock.mockReset();
   countMock.mockReset();
   cacheListMock.mockReset();
@@ -836,7 +949,7 @@ describe("a link filtered by the SRE team", () => {
     openWithOwners({ selectedOwnerKeys: [SRE], ownerOperator: "is" });
   });
 
-  test("asks every kind Home counts for what the team owns, in the same reads", async () => {
+  test("asks every kind Home counts for what the team owns, in the one request", async () => {
     await renderHome();
 
     const sreFilter: Record<string, unknown> = new OwnedBy({
@@ -844,6 +957,13 @@ describe("a link filtered by the SRE team", () => {
       teamIds: [SRE_TEAM_ID],
     }).toJSON();
 
+    // Every part and both totals in one request, which carries the filter.
+    expect(standIn.requests).toHaveLength(1);
+    expect(standIn.requests[0]!.parts).toHaveLength(5);
+    expect(standIn.requests[0]!.totals).toHaveLength(2);
+    expect(standIn.requests[0]!.owners).toEqual(sreFilter);
+
+    // The server puts it in each part's own query.
     for (const modelType of BATCH_KINDS) {
       expect(ownerFilterSent(lastListReadOf(modelType))).toEqual(sreFilter);
       // One read of each kind: the filter rides in the read, not a second one.
@@ -868,12 +988,45 @@ describe("a link filtered by the SRE team", () => {
 
     const totals: Array<Recorded> = recorded.filter(
       (entry: Recorded): boolean => {
+        return entry.type === "total";
+      },
+    );
+
+    expect(
+      totals.map((entry: Recorded): unknown => {
+        return entry.modelType;
+      }),
+    ).toEqual(expect.arrayContaining([Monitor, ServiceLevelObjective]));
+    for (const entry of totals) {
+      expect(entry.query[OWNED_BY_QUERY_KEY]).toBeUndefined();
+    }
+
+    // Each part counts what the team owns, as its rows are.
+    const partCounts: Array<Recorded> = recorded.filter(
+      (entry: Recorded): boolean => {
         return entry.type === "count";
       },
     );
 
-    expect(totals.length).toBeGreaterThan(0);
-    for (const entry of totals) {
+    expect(partCounts).toHaveLength(5);
+    for (const entry of partCounts) {
+      expect(ownerFilterSent(entry)).toEqual(
+        new OwnedBy({
+          match: OwnedByMatch.AnyOf,
+          teamIds: [SRE_TEAM_ID],
+        }).toJSON(),
+      );
+    }
+
+    // Your project counts the whole project's, whoever owns what.
+    const projectCounts: Array<Recorded> = recorded.filter(
+      (entry: Recorded): boolean => {
+        return entry.type === "projectCount";
+      },
+    );
+
+    expect(projectCounts.length).toBeGreaterThan(0);
+    for (const entry of projectCounts) {
       expect(entry.query[OWNED_BY_QUERY_KEY]).toBeUndefined();
     }
   });
@@ -1213,6 +1366,9 @@ describe("Clear all", () => {
     });
     expect(screen.queryByTestId("home-health-owner-scope")).toBeNull();
     expect(ownerFilterSent(lastListReadOf(Incident))).toBeUndefined();
+    expect(standIn.requests[standIn.requests.length - 1]!.owners).toBe(
+      undefined,
+    );
     expect(address.get("home-facets")).toBeNull();
     expect(
       hrefOf("home-stat-active-incidents-tile").includes(
@@ -1289,6 +1445,9 @@ describe("who is offered the chip", () => {
     await renderHome();
 
     expect(screen.queryByTestId("home-owner-filter")).toBeNull();
+    for (const request of standIn.requests) {
+      expect(request.owners).toBeUndefined();
+    }
     for (const modelType of BATCH_KINDS) {
       expect(ownerFilterSent(lastListReadOf(modelType))).toBeUndefined();
     }

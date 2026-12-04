@@ -516,16 +516,21 @@ export default class MetricUtil {
            * request cache/dedup key (buildAggregateCacheKey stringifies the
            * whole AggregateBy) busts automatically when it changes.
            */
-          const queryTopN: number | undefined =
-            topNOverrideByQueryKey.get(
-              MetricUtil.getQueryConfigTopNKey(
-                queryConfig,
-                queryIndex,
-                data.topNOverrideScope,
-              ),
-            ) ??
-            queryConfig.metricQueryData.topN ??
-            (data.defaultTopN ? DEFAULT_TOP_N_SERIES : undefined);
+          /*
+           * A query whose groups are added up into one line (sumSeries,
+           * #12713) reads every group: a total of the top ten is no total.
+           */
+          const queryTopN: number | undefined = queryConfig.sumSeries
+            ? SHOW_ALL_SERIES_TOP_N
+            : topNOverrideByQueryKey.get(
+                MetricUtil.getQueryConfigTopNKey(
+                  queryConfig,
+                  queryIndex,
+                  data.topNOverrideScope,
+                ),
+              ) ??
+              queryConfig.metricQueryData.topN ??
+              (data.defaultTopN ? DEFAULT_TOP_N_SERIES : undefined);
 
           return dedupedAggregate(
             {

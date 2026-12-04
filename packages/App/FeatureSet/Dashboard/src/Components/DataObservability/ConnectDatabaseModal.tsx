@@ -33,7 +33,6 @@ import React, {
   useState,
 } from "react";
 import FleetBaselineAlertsPanel from "../Recommendations/FleetBaselineAlertsPanel";
-import { enableMissingFleetBaselineAlerts } from "../Recommendations/FleetBaselineAlertsUtil";
 
 export interface ComponentProps {
   onClose: () => void;
@@ -268,6 +267,14 @@ const ConnectDatabaseModal: FunctionComponent<ComponentProps> = (
           );
           if (enableBaselineAlerts && engine) {
             try {
+              /*
+               * Loaded when they are created, not with the page that holds
+               * the dialog (#12704): they are built from every monitor
+               * type's alert templates.
+               */
+              const { enableMissingFleetBaselineAlerts } = await import(
+                "../Recommendations/FleetBaselineAlertsUtil"
+              );
               await enableMissingFleetBaselineAlerts({
                 resourceType: MonitorRecommendationResourceType.DatabaseServer,
                 context: {

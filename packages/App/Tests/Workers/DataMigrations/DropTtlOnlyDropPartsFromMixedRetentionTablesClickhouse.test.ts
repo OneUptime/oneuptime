@@ -535,9 +535,16 @@ integration(
         { points: MONITOR_ROWS, total: MONITOR_VALUE_TOTAL },
       ]);
 
-      // The Fatal logs, every one of them.
+      /*
+       * The Fatal logs, every one of them: the rows themselves, not the
+       * severity histogram's projection. ClickHouse 24.8 does not rebuild an
+       * aggregate projection in the TTL merge that deletes rows, so there
+       * the projection goes on counting them until their part is dropped
+       * whole, as it counted them while they stayed on disk before this
+       * migration. 26.7 rebuilds it.
+       */
       const logs: Array<{ severityText: string; lines: number }> = await rows(
-        `SELECT severityText, toUInt32(count()) AS lines FROM ${database}.${LOG_TABLE} GROUP BY severityText`,
+        `SELECT severityText, toUInt32(count()) AS lines FROM ${database}.${LOG_TABLE} GROUP BY severityText SETTINGS optimize_use_projections = 0`,
       );
 
       expect(logs).toEqual([

@@ -30,6 +30,10 @@ import { DOCKER_SWARM_INSIGHTS_CHART_DESCRIPTIONS } from "../../../Components/Me
 import { chartWordsInReadersLanguage } from "../../../Components/Metrics/Utils/ChartWordsInReadersLanguage";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  CONTAINER_NAME_SERIES_KEYS,
+  getSeriesNamedBy,
+} from "../../../Utils/MetricSeriesKeys";
 
 /*
  * Curated MetricView presets sharing one time-range state — explicitly
@@ -85,14 +89,14 @@ function buildQuery(
         aggregateBy: {},
       },
       /*
-       * Still each series' whole map (#12507): with no getSeries this chart
-       * draws every series of the fleet as one line, and what it should draw
-       * instead - a line each, or one total - is #12723.
+       * One line per container, as each chart says, named for it, and
+       * MetricView's top 10 of them by default (#12723). Grouped by each
+       * series' whole map with no getSeries, the chart drew every
+       * container as one zig-zag line.
        */
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: CONTAINER_NAME_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(CONTAINER_NAME_SERIES_KEYS, spec.legend),
     yAxisValueFormatter: spec.yAxisFormatter,
   };
 }

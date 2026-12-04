@@ -68955,6 +68955,8 @@
   "Saved view: {{name}} (unsaved changes)": "Lagret visning: {{name}} (ulagrede endringer)",
   "Full-screen postmortem": "Etteranalyse i fullskjerm",
   "Monitor Status History Retention (Days)": "Oppbevaring av statushistorikk for monitorer (dager)",
+  "Me": "Meg",
+  "You are not in any team": "Du er ikke med i noe team",
   "Anything the filter leaves out is not listed here.": "Det filteret utelater, vises ikke her.",
   "Clear the filter to see the whole project.": "Fjern filteret for å se hele prosjektet.",
   "Counting only what matches the owner filter.": "Bare det som samsvarer med eierfilteret, telles med.",

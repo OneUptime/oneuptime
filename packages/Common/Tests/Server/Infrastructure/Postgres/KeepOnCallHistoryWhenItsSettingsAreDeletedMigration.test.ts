@@ -24,6 +24,7 @@ import { AddEscalationRuleOrderAndNameToOnCallTimeline1809182500000 } from "../.
 import { KeepOnCallHistoryWhenItsSettingsAreDeleted1809182510000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809182510000-KeepOnCallHistoryWhenItsSettingsAreDeleted";
 import { KeepOwnersWhenTheirPictureFileIsDeleted1809182520000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809182520000-KeepOwnersWhenTheirPictureFileIsDeleted";
 import { KeepNotificationLogsWhenOnCallSettingsAreDeleted1809182530000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809182530000-KeepNotificationLogsWhenOnCallSettingsAreDeleted";
+import { WHO_DID_IT_KEYS } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189200000-DropWhoDidItKeysToUser";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import {
@@ -313,6 +314,20 @@ function relationOf(
   };
 }
 
+/*
+ * A column saying who did something - who acknowledged a page, who took
+ * over a shift - keeps no key to "User" since #12212: the history keeps
+ * naming them, and DropWhoDidItKeysToUser drops the key set here.
+ */
+function isWhoDidItKey(key: HistoryKey): boolean {
+  return Boolean(WHO_DID_IT_KEYS[key.table]?.[key.column]);
+}
+
+// What the model declares for a key now: SET NULL, or no key at all.
+function onDeleteNow(key: HistoryKey): string | undefined {
+  return isWhoDidItKey(key) ? undefined : "SET NULL";
+}
+
 afterEach(() => {
   jest.restoreAllMocks();
 });
@@ -426,11 +441,11 @@ describe("KeepOnCallHistoryWhenItsSettingsAreDeleted1809182510000", () => {
   });
 
   test.each(HISTORY_KEYS)(
-    "the model declares $column of $table SET NULL, to $references",
+    "the model declares $column of $table SET NULL, to $references, or no key where it says who did something (#12212)",
     (key: HistoryKey) => {
       expect(relationOf(key)).toEqual({
         target: key.references,
-        onDelete: "SET NULL",
+        onDelete: onDeleteNow(key),
       });
     },
   );
@@ -504,11 +519,11 @@ function describeKeyReplacement(data: {
     });
 
     test.each(data.keys)(
-      "the model declares $column of $table SET NULL, to $references",
+      "the model declares $column of $table SET NULL, to $references, or no key where it says who did something (#12212)",
       (key: HistoryKey) => {
         expect(relationOf(key)).toEqual({
           target: key.references,
-          onDelete: "SET NULL",
+          onDelete: onDeleteNow(key),
         });
       },
     );

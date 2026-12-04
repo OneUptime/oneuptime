@@ -666,12 +666,34 @@ export class Statement implements BaseQueryParams {
   }
 }
 
+// Letters, digits and _, not starting with a digit: no quote, space or operator.
+const BARE_IDENTIFIER: RegExp = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/*
+ * A name written into a statement as it is, rather than bound as an
+ * Identifier parameter: an alias, which ClickHouse 24.8 cannot read bound -
+ * `AS {p0:Identifier}` is a syntax error there, where 26.7 reads it (#12724).
+ * Only a bare identifier is written; anything else is refused, so nothing
+ * written so can be read as more than a name.
+ */
+export function bareIdentifier(name: string): string {
+  if (!BARE_IDENTIFIER.test(name)) {
+    throw new Error(
+      `${JSON.stringify(name)} is not a bare identifier: letters, digits and _, not starting with a digit.`,
+    );
+  }
+
+  return name;
+}
+
 /**
  * ClickHouse SQL template literal tag.
  *
  * String substitution values are interpereted as Identifiers (e.g. table or column names),
  * QualifiedColumn values compile to `table.column` identifier pairs,
- * other substitution values must be StatementParameters.
+ * other substitution values must be StatementParameters. An alias is not
+ * one of them: ClickHouse 24.8 cannot read `AS {p0:Identifier}`, so an alias
+ * is appended as text, through bareIdentifier (#12724).
  */
 export function SQL(
   strings: TemplateStringsArray,

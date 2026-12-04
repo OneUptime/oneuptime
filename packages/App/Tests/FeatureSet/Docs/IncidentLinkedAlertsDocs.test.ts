@@ -3085,7 +3085,7 @@ describe("Incident Linked Alerts docs", () => {
         "workspace-connections/microsoft-teams",
       ]) {
         expect(readPage(page)).toContain(
-          "An alert moved by its episode, or by the incident it is linked to, is the exception: its state change is posted only to its own channel, if it has one, and the episode or incident says in one message how many of its alerts moved.",
+          "An alert or incident moved by its episode, or an alert moved by the incident it is linked to, is the exception: its state change is posted only to its own channel, if it has one, and the episode or incident says in one message how many moved.",
         );
       }
     });

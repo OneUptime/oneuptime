@@ -1,4 +1,8 @@
-import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
+import {
+  bareIdentifier,
+  SQL,
+  Statement,
+} from "../Utils/AnalyticsDatabase/Statement";
 import { rowsWithAttribute } from "../Utils/AnalyticsDatabase/AttributeKeyPrefilter";
 import TelemetryHistogramBuckets from "../Utils/Telemetry/TelemetryHistogramBuckets";
 import { getAnalyticsDimensionAlias } from "../Utils/Telemetry/AnalyticsDimensionAlias";
@@ -2698,7 +2702,7 @@ export class TraceAggregationService {
    * #12543).
    */
   private static groupByAlias(key: string, index: number): string {
-    return getAnalyticsDimensionAlias(key, index);
+    return bareIdentifier(getAnalyticsDimensionAlias(key, index));
   }
 
   /*
@@ -2721,12 +2725,20 @@ export class TraceAggregationService {
       } else if (TraceAggregationService.isTopLevelColumn(key)) {
         statement.append(`, toString(${key}) AS ${alias}`);
       } else {
+        /*
+         * The key is bound; the alias, letters, digits and _ alone
+         * (getAnalyticsDimensionAlias, checked by bareIdentifier), is
+         * written as it is, as the other dimensions' are. Bound as an
+         * Identifier parameter it was a syntax error on ClickHouse 24.8
+         * (#12724).
+         */
         statement.append(
           SQL`, attributes[${{
             type: TableColumnType.Text,
             value: key,
-          }}] AS ${alias}`,
+          }}]`,
         );
+        statement.append(` AS ${alias}`);
       }
     }
   }

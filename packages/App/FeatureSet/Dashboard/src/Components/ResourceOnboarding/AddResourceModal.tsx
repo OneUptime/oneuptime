@@ -1,6 +1,6 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import FleetAlertPolicyBuilder from "Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
+import { isFleetScopedResourceType } from "Common/Types/Monitor/Recommendation/FleetScopedResourceTypes";
 import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import FleetBaselineAlertsPanel from "../Recommendations/FleetBaselineAlertsPanel";
@@ -21,9 +21,12 @@ export interface ComponentProps {
 const AddResourceModal: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  /*
+   * Asked without the alert templates, which come with the panel only
+   * once it is drawn (FleetScopedResourceTypes, #12704).
+   */
   const fleetResourceType: MonitorRecommendationResourceType | undefined =
-    props.onboarding.resourceType &&
-    FleetAlertPolicyBuilder.supportsFleetScope(props.onboarding.resourceType)
+    isFleetScopedResourceType(props.onboarding.resourceType)
       ? props.onboarding.resourceType
       : undefined;
 

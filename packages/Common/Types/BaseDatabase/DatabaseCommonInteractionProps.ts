@@ -31,7 +31,8 @@ export default interface DatabaseCommonInteractionProps {
    * scope does not read it: each permission row names the team it is
    * granted on (UserPermission.teamId), and an Owned row reaches what the
    * user and that team own - not what the user's other teams own
-   * (OwnedScopePermission.getOwningTeamIds).
+   * (OwnedScopePermission.getOwningTeamIds). A filter by owners that says
+   * myTeams reads it: the teams of the person asking (OwnedBy.withReader).
    */
   userTeamIds?: Array<ObjectID> | undefined;
   /*

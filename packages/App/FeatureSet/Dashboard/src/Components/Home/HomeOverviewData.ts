@@ -1,36 +1,43 @@
-import { SLO_STATUSES_AT_RISK } from "../Slo/SloStatusSummaryTiles";
 import DataObservabilityApi from "../DataObservability/DataObservabilityApi";
 import {
   getSecurityCaseValues,
   SecurityCaseValueLists,
 } from "../SecurityCase/SecurityCaseValues";
-import AlertStateUtil from "../../Utils/AlertState";
-import IncidentStateUtil from "../../Utils/IncidentState";
-import ScheduledMaintenanceStateUtil from "../../Utils/ScheduledMaintenanceState";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
+import URL from "Common/Types/API/URL";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
+import ListResult from "Common/Types/BaseDatabase/ListResult";
 import OwnedBy, { OWNED_BY_QUERY_KEY } from "Common/Types/BaseDatabase/OwnedBy";
 import Query from "Common/Types/BaseDatabase/Query";
-import ListResult from "Common/Types/BaseDatabase/ListResult";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import {
+  DASHBOARD_HOME_OVERVIEW_ROUTE,
+  HOME_ATTENTION_LIST_LIMIT,
+  HOME_OVERVIEW_PARTS,
+  HOME_OVERVIEW_TOTALS,
+  HomeOverviewPart,
+  HomeOverviewTotal,
+} from "Common/Types/Dashboard/DashboardHomeOverview";
+import BadDataException from "Common/Types/Exception/BadDataException";
+import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { APP_API_URL } from "Common/UI/Config";
+import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate from "Common/UI/Utils/PermissionGate";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import Alert from "Common/Models/DatabaseModels/Alert";
-import AlertState from "Common/Models/DatabaseModels/AlertState";
 import DataSecurityIssue from "Common/Models/DatabaseModels/DataSecurityIssue";
 import Incident from "Common/Models/DatabaseModels/Incident";
-import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
-import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
 import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
 import SecurityPlaybookRun from "Common/Models/DatabaseModels/SecurityPlaybookRun";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
-import NotOperationalMonitorQuery from "Common/Utils/Monitor/NotOperationalMonitorQuery";
 import SecurityCaseStatuses from "Common/Utils/SecurityCase/SecurityCaseStatuses";
 import AIInsightStatus from "Common/Types/AI/AIInsightStatus";
 import { DataObservabilityIssuesResponse } from "Common/Types/DataObservability/DataObservabilityApiTypes";
@@ -41,31 +48,37 @@ import SecurityPlaybookRunStatus from "Common/Types/SecurityPlaybook/SecurityPla
 
 /*
  * Everything Home's health card, stat strip and "Needs attention" list show,
- * read in ONE parallel batch.
+ * read in ONE request (#12710).
  *
- * Each open-work list is a getList with a small limit: the API answers a list
- * with the rows AND the total that matches its query, so one request gives
- * the stat strip its number and the attention list its rows. Counting and
- * listing separately would ask the database the same question twice on every
- * Home visit.
+ * The five parts - open incidents and alerts, monitors that are not
+ * operational, maintenance in progress, SLOs at risk - and the two totals
+ * are read on the server, in one POST that names what it wants
+ * (DashboardHomeOverviewAPI). Each part answers its first rows AND how many
+ * match, so the stat strip has its number and the attention list its rows;
+ * the server resolves the states a part is scoped to and reads every part
+ * in parallel, with the reader's own permissions.
  *
- * Only the incident, alert and maintenance lists need a state list before
- * their query can be scoped, so each of those fetches its own states (through
- * the ModelListCache the side menu and header share) and chains its list off
- * them. Nothing in fetchHomeOverview awaits a state list itself: the monitor
- * and SLO reads go out at once, next to those three chains, not behind them.
+ * They were 7 to 10 requests: a list per part, a count per total, and the
+ * incident, alert and maintenance state lists whenever ModelListCache had
+ * let them go - every time someone opened Home, pressed Refresh or looked at
+ * a Home tab again after a minute. A part read after a change is one request
+ * now too, with its total when it needs it, and no state list.
  *
- * Filtered by owner (#12701), each read of a kind with owners - incidents,
- * alerts, monitors, maintenance and SLOs - carries the Owner chip's filter,
- * and the server answers it inside that same query (OwnedBy): the same
- * requests, each narrowed to what the chip matches, and held to every
- * permission the unfiltered read is held to and to a read of the owner
- * tables. The filter only ever narrows a read; it never shows a record the
- * reader could not see without it.
+ * The product-gated signals (Security Events, Data Security, Data
+ * Observability, Exceptions, AI Insights) are read beside it, only for the
+ * products the project uses.
+ *
+ * Filtered by owner (#12701), the request carries the Owner chip's filter,
+ * and the server narrows each part to it inside the part's own query, as the
+ * list the part opens is narrowed (OwnedBy): held to every permission the
+ * unfiltered read is held to, and to a read of the owner tables. The filter
+ * only ever narrows a part; it never shows a record the reader could not see
+ * without it. The totals, and the products' signals, are not filtered: the
+ * totals stay the project's, and the signals are not read at all.
  */
 
-// How many rows of each kind the attention list shows before "View all".
-export const HOME_ATTENTION_LIST_LIMIT: number = 5;
+// How many rows of each part the attention list shows before "View all".
+export { HOME_ATTENTION_LIST_LIMIT };
 
 export interface HomeList<TModel> {
   // The first HOME_ATTENTION_LIST_LIMIT rows, most relevant first.
@@ -140,10 +153,10 @@ export interface HomeCounts {
 }
 
 /*
- * The Owner chip's filter as a read's query adds it: under "owners", or
+ * The Owner chip's filter as a list's query adds it: under "owners", or
  * nothing when Home is not filtered. The same key every list's chip writes
- * (OwnerFacetQuery), so Home's numbers and the lists they open count one set
- * of records.
+ * (OwnerFacetQuery), so a card that reads its own list beside the batch
+ * (Upcoming maintenance) counts what the list it opens shows.
  */
 export const getOwnedByQuery: <TModel extends BaseModel>(
   ownedBy: OwnedBy | null | undefined,
@@ -177,266 +190,202 @@ const toHomeList: ToHomeListFunction = <TModel extends BaseModel>(
   };
 };
 
-type IdsOfStatesFunction = (
-  states: Array<{ id?: ObjectID | null | undefined }>,
-) => Array<ObjectID>;
+// The five parts and the two totals: what the server reads in one request.
+export type HomeOverviewCore = Pick<
+  HomeOverviewData,
+  | "activeIncidents"
+  | "activeAlerts"
+  | "notOperationalMonitors"
+  | "ongoingMaintenance"
+  | "slosNeedingAttention"
+  | "totalMonitors"
+  | "totalSlos"
+>;
 
-const idsOfStates: IdsOfStatesFunction = (
-  states: Array<{ id?: ObjectID | null | undefined }>,
-): Array<ObjectID> => {
-  return states
-    .map((state: { id?: ObjectID | null | undefined }) => {
-      return state.id;
-    })
-    .filter((id: ObjectID | null | undefined): id is ObjectID => {
-      return Boolean(id);
-    });
+// What one read of the server asks for: some parts, some totals, or both.
+export interface HomeOverviewRead {
+  parts: ReadonlyArray<HomeOverviewPart>;
+  totals: ReadonlyArray<HomeOverviewTotal>;
+}
+
+// Everything: Home's first load, Refresh, a tab looked at again.
+export const WHOLE_HOME_OVERVIEW: HomeOverviewRead = {
+  parts: HOME_OVERVIEW_PARTS,
+  totals: HOME_OVERVIEW_TOTALS,
 };
 
 /*
- * Open incidents: in a state above the project's resolved state. Newest
- * first, as the Active Incidents list sorts them.
+ * A part of the answer, its rows read back as models. An answer without a
+ * part that was asked for, or with one that will not read, is an answer
+ * Home cannot read: never "nothing open".
  */
-export const fetchActiveIncidents: (
-  projectId: ObjectID,
-  ownedBy?: OwnedBy | null,
-) => Promise<HomeList<Incident>> = async (
-  projectId: ObjectID,
-  ownedBy: OwnedBy | null = null,
-): Promise<HomeList<Incident>> => {
-  const unresolvedIncidentStates: Array<IncidentState> =
-    await IncidentStateUtil.getUnresolvedIncidentStates(projectId);
+const readPartAnswer: <TModel extends BaseModel>(
+  answer: JSONObject,
+  part: HomeOverviewPart,
+  modelType: { new (): TModel },
+) => HomeList<TModel> = <TModel extends BaseModel>(
+  answer: JSONObject,
+  part: HomeOverviewPart,
+  modelType: { new (): TModel },
+): HomeList<TModel> => {
+  const value: unknown = answer[part];
+  const items: unknown =
+    value && typeof value === "object"
+      ? (value as JSONObject)["items"]
+      : undefined;
+  const count: unknown =
+    value && typeof value === "object"
+      ? (value as JSONObject)["count"]
+      : undefined;
 
-  // No open state, nothing open: no request.
-  if (unresolvedIncidentStates.length === 0) {
-    return emptyList<Incident>();
-  }
-
-  return toHomeList<Incident>(
-    await ModelAPI.getList<Incident>({
-      modelType: Incident,
-      query: {
-        projectId: projectId,
-        currentIncidentStateId: new Includes(
-          idsOfStates(unresolvedIncidentStates),
-        ),
-        ...getOwnedByQuery<Incident>(ownedBy),
-      },
-      select: {
-        _id: true,
-        title: true,
-        incidentNumber: true,
-        incidentNumberWithPrefix: true,
-        isPrivate: true,
-        declaredAt: true,
-        createdAt: true,
-        currentIncidentState: {
-          _id: true,
-          name: true,
-          color: true,
-        },
-        incidentSeverity: {
-          _id: true,
-          name: true,
-          color: true,
-        },
-      },
-      sort: {
-        createdAt: SortOrder.Descending,
-      },
-      limit: HOME_ATTENTION_LIST_LIMIT,
-      skip: 0,
-    }),
-  );
-};
-
-// Open alerts, the same way: above the resolved state, newest first.
-export const fetchActiveAlerts: (
-  projectId: ObjectID,
-  ownedBy?: OwnedBy | null,
-) => Promise<HomeList<Alert>> = async (
-  projectId: ObjectID,
-  ownedBy: OwnedBy | null = null,
-): Promise<HomeList<Alert>> => {
-  const unresolvedAlertStates: Array<AlertState> =
-    await AlertStateUtil.getUnresolvedAlertStates(projectId);
-
-  if (unresolvedAlertStates.length === 0) {
-    return emptyList<Alert>();
-  }
-
-  return toHomeList<Alert>(
-    await ModelAPI.getList<Alert>({
-      modelType: Alert,
-      query: {
-        projectId: projectId,
-        currentAlertStateId: new Includes(idsOfStates(unresolvedAlertStates)),
-        ...getOwnedByQuery<Alert>(ownedBy),
-      },
-      select: {
-        _id: true,
-        title: true,
-        alertNumber: true,
-        alertNumberWithPrefix: true,
-        createdAt: true,
-        currentAlertState: {
-          _id: true,
-          name: true,
-          color: true,
-        },
-        alertSeverity: {
-          _id: true,
-          name: true,
-          color: true,
-        },
-      },
-      sort: {
-        createdAt: SortOrder.Descending,
-      },
-      limit: HOME_ATTENTION_LIST_LIMIT,
-      skip: 0,
-    }),
-  );
-};
-
-/*
- * Monitors whose current status is not operational, such as Degraded or
- * Offline. Archived monitors and monitors with monitoring turned off are
- * left out of this list and of the total: they are not checked, so a frozen
- * "Offline" is not a problem, and the Not Operational list these numbers
- * open leaves them out too (NotOperationalMonitorQuery).
- */
-export const fetchNotOperationalMonitors: (
-  projectId: ObjectID,
-  ownedBy?: OwnedBy | null,
-) => Promise<HomeList<Monitor>> = async (
-  projectId: ObjectID,
-  ownedBy: OwnedBy | null = null,
-): Promise<HomeList<Monitor>> => {
-  return toHomeList<Monitor>(
-    await ModelAPI.getList<Monitor>({
-      modelType: Monitor,
-      query: {
-        projectId: projectId,
-        ...NotOperationalMonitorQuery.getQuery(projectId),
-        ...getOwnedByQuery<Monitor>(ownedBy),
-      },
-      select: {
-        _id: true,
-        name: true,
-        monitorType: true,
-        currentMonitorStatus: {
-          _id: true,
-          name: true,
-          color: true,
-        },
-      },
-      sort: {
-        name: SortOrder.Ascending,
-      },
-      limit: HOME_ATTENTION_LIST_LIMIT,
-      skip: 0,
-    }),
-  );
-};
-
-/*
- * In progress: in the project's ongoing state, or in a state of its own
- * placed between Ongoing and Ended, such as "Verifying"
- * (Common/Utils/ScheduledMaintenanceStart) - the events the Ongoing list
- * shows. The state list comes through ModelListCache, the same read the
- * Scheduled Maintenance menu's Ongoing Events badge and that list make.
- */
-export const fetchOngoingMaintenance: (
-  projectId: ObjectID,
-  ownedBy?: OwnedBy | null,
-) => Promise<HomeList<ScheduledMaintenance>> = async (
-  projectId: ObjectID,
-  ownedBy: OwnedBy | null = null,
-): Promise<HomeList<ScheduledMaintenance>> => {
-  const inProgressStates: Array<ScheduledMaintenanceState> =
-    await ScheduledMaintenanceStateUtil.getInProgressScheduledMaintenanceStates(
-      projectId,
+  if (!Array.isArray(items) || typeof count !== "number") {
+    throw new BadDataException(
+      `Home could not read its ${part} from the server's answer. Refresh the page and try again.`,
     );
-
-  if (inProgressStates.length === 0) {
-    return emptyList<ScheduledMaintenance>();
   }
 
-  return toHomeList<ScheduledMaintenance>(
-    await ModelAPI.getList<ScheduledMaintenance>({
-      modelType: ScheduledMaintenance,
-      query: {
-        projectId: projectId,
-        currentScheduledMaintenanceStateId: new Includes(
-          idsOfStates(inProgressStates),
-        ),
-        ...getOwnedByQuery<ScheduledMaintenance>(ownedBy),
-      },
-      select: {
-        _id: true,
-        title: true,
-        startsAt: true,
-        endsAt: true,
-        currentScheduledMaintenanceState: {
-          _id: true,
-          name: true,
-          color: true,
-        },
-      },
-      sort: {
-        startsAt: SortOrder.Ascending,
-      },
-      limit: HOME_ATTENTION_LIST_LIMIT,
-      skip: 0,
-    }),
-  );
+  return {
+    items: BaseModel.fromJSONArray(items as JSONArray, modelType),
+    count: count,
+  };
+};
+
+const readTotalAnswer: (
+  answer: JSONObject,
+  total: HomeOverviewTotal,
+) => number = (answer: JSONObject, total: HomeOverviewTotal): number => {
+  const value: unknown = answer[total];
+
+  if (typeof value !== "number") {
+    throw new BadDataException(
+      `Home could not read its ${total} from the server's answer. Refresh the page and try again.`,
+    );
+  }
+
+  return value;
 };
 
 /*
- * At Risk and Budget Exhausted are the two statuses that mean a reliability
- * target is in trouble (SLO_STATUSES_AT_RISK). Misconfigured and Paused are
- * deliberately excluded: they are a setup problem, not a burning budget, and
- * mixing them in would make the number impossible to act on.
- *
- * Disabled and archived SLOs are left out: the worker no longer evaluates
- * them, so their status is frozen at the moment they were switched off, and
- * the SLOs list does not show archived ones either. The least budget left
- * comes first. The number opens the SLOs list with the chips that show these
- * same SLOs (SloListFacetRoute), so the two read one set of statuses.
+ * Reads the parts and totals asked for, in one request, for the project
+ * given: the server reads each as its list reads it, with the reader's own
+ * permissions (DashboardHomeOverviewAPI). Only what was asked for comes
+ * back. A request that fails throws, as a list read that failed did; a
+ * project that needs SSO the session has not signed in with opens its SSO
+ * page, as every read does (ModelAPI.checkStatusCode). With `ownedBy`, the
+ * parts are what the Owner chip matches (#12701); the totals never are.
  */
-export const fetchSlosNeedingAttention: (
+export const fetchHomeOverviewParts: (
+  projectId: ObjectID,
+  read: HomeOverviewRead,
+  ownedBy?: OwnedBy | null,
+) => Promise<Partial<HomeOverviewCore>> = async (
+  projectId: ObjectID,
+  read: HomeOverviewRead,
+  ownedBy: OwnedBy | null = null,
+): Promise<Partial<HomeOverviewCore>> => {
+  const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+    await API.post<JSONObject>({
+      url: URL.fromString(APP_API_URL.toString()).addRoute(
+        DASHBOARD_HOME_OVERVIEW_ROUTE,
+      ),
+      data: {
+        parts: [...read.parts],
+        totals: [...read.totals],
+        // As a list's query sends it, words such as Me included.
+        ...(ownedBy ? { owners: ownedBy.toJSON() } : {}),
+      },
+      headers: {
+        // The project this read is for, whichever project is open now.
+        tenantid: projectId.toString(),
+      },
+    });
+
+  if (response instanceof HTTPErrorResponse || !response.isSuccess()) {
+    ModelAPI.checkStatusCode(response);
+    throw response;
+  }
+
+  const answer: JSONObject = (response.data || {}) as JSONObject;
+  const asks: (part: HomeOverviewPart) => boolean = (
+    part: HomeOverviewPart,
+  ): boolean => {
+    return read.parts.includes(part);
+  };
+  const result: Partial<HomeOverviewCore> = {};
+
+  if (asks(HomeOverviewPart.ActiveIncidents)) {
+    result.activeIncidents = readPartAnswer<Incident>(
+      answer,
+      HomeOverviewPart.ActiveIncidents,
+      Incident,
+    );
+  }
+
+  if (asks(HomeOverviewPart.ActiveAlerts)) {
+    result.activeAlerts = readPartAnswer<Alert>(
+      answer,
+      HomeOverviewPart.ActiveAlerts,
+      Alert,
+    );
+  }
+
+  if (asks(HomeOverviewPart.NotOperationalMonitors)) {
+    result.notOperationalMonitors = readPartAnswer<Monitor>(
+      answer,
+      HomeOverviewPart.NotOperationalMonitors,
+      Monitor,
+    );
+  }
+
+  if (asks(HomeOverviewPart.OngoingMaintenance)) {
+    result.ongoingMaintenance = readPartAnswer<ScheduledMaintenance>(
+      answer,
+      HomeOverviewPart.OngoingMaintenance,
+      ScheduledMaintenance,
+    );
+  }
+
+  if (asks(HomeOverviewPart.SlosNeedingAttention)) {
+    result.slosNeedingAttention = readPartAnswer<ServiceLevelObjective>(
+      answer,
+      HomeOverviewPart.SlosNeedingAttention,
+      ServiceLevelObjective,
+    );
+  }
+
+  if (read.totals.includes(HomeOverviewTotal.TotalMonitors)) {
+    result.totalMonitors = readTotalAnswer(
+      answer,
+      HomeOverviewTotal.TotalMonitors,
+    );
+  }
+
+  if (read.totals.includes(HomeOverviewTotal.TotalSlos)) {
+    result.totalSlos = readTotalAnswer(answer, HomeOverviewTotal.TotalSlos);
+  }
+
+  return result;
+};
+
+/*
+ * Every part and both totals, in one request: what the first load, Refresh
+ * and a tab looked at again read - the parts narrowed to `ownedBy`, if any.
+ */
+export const fetchWholeHomeOverview: (
   projectId: ObjectID,
   ownedBy?: OwnedBy | null,
-) => Promise<HomeList<ServiceLevelObjective>> = async (
+) => Promise<HomeOverviewCore> = async (
   projectId: ObjectID,
   ownedBy: OwnedBy | null = null,
-): Promise<HomeList<ServiceLevelObjective>> => {
-  return toHomeList<ServiceLevelObjective>(
-    await ModelAPI.getList<ServiceLevelObjective>({
-      modelType: ServiceLevelObjective,
-      query: {
-        projectId: projectId,
-        isEnabled: true,
-        isArchived: false,
-        sloStatus: new Includes([...SLO_STATUSES_AT_RISK]),
-        ...getOwnedByQuery<ServiceLevelObjective>(ownedBy),
-      },
-      select: {
-        _id: true,
-        name: true,
-        sloStatus: true,
-        targetPercentage: true,
-        currentSliPercentage: true,
-        errorBudgetRemainingPercentage: true,
-      },
-      sort: {
-        errorBudgetRemainingPercentage: SortOrder.Ascending,
-      },
-      limit: HOME_ATTENTION_LIST_LIMIT,
-      skip: 0,
-    }),
+): Promise<HomeOverviewCore> => {
+  const read: Partial<HomeOverviewCore> = await fetchHomeOverviewParts(
+    projectId,
+    WHOLE_HOME_OVERVIEW,
+    ownedBy,
   );
+
+  // fetchHomeOverviewParts read every one of them, or threw.
+  return read as HomeOverviewCore;
 };
 
 export const fetchOpenSecurityCases: (
@@ -721,46 +670,15 @@ export const fetchProductAttentionSignals: (
 };
 
 /*
- * The two totals tell "nothing is wrong" apart from "nothing is set up", and
- * the headline counts the monitors that are operational. Every monitor that
- * is not archived. The project's, whoever owns them: they are never read
- * with the owner filter (#12701).
- */
-export const fetchTotalMonitors: (projectId: ObjectID) => Promise<number> = (
-  projectId: ObjectID,
-): Promise<number> => {
-  return ModelAPI.count<Monitor>({
-    modelType: Monitor,
-    query: {
-      projectId: projectId,
-      isArchived: false,
-    },
-  });
-};
-
-/*
- * Disabled SLOs still count as set up (they are paused by someone); archived
- * ones are gone from the SLOs list, so they do not.
- */
-export const fetchTotalSlos: (projectId: ObjectID) => Promise<number> = (
-  projectId: ObjectID,
-): Promise<number> => {
-  return ModelAPI.count<ServiceLevelObjective>({
-    modelType: ServiceLevelObjective,
-    query: {
-      projectId: projectId,
-      isArchived: false,
-    },
-  });
-};
-
-/*
- * The batch, for the whole project or - `ownedBy` - for what the Owner chip
- * matches (#12701). Filtered, the five kinds with owners are read narrowed
- * to it, and the products' own open work is not read at all: a security
- * case, a playbook run, a data issue, an exception and an AI insight have no
- * owners, so none of them is anyone's in particular. The two totals stay the
- * project's: they say whether the project has monitors and SLOs at all.
+ * Home's whole batch: every part and both totals in one request, and beside
+ * it - never behind it - the signals of the products the project uses
+ * (none, and no request, for a project that uses none of them).
+ *
+ * Filtered by owner - `ownedBy` (#12701) - the five parts are what the Owner
+ * chip matches, and the products' own open work is not read at all: a
+ * security case, a playbook run, a data issue, an exception and an AI
+ * insight have no owners, so none of them is anyone's in particular. The two
+ * totals stay the project's: they say whether it has monitors and SLOs.
  */
 export const fetchHomeOverview: (
   projectId: ObjectID,
@@ -771,48 +689,17 @@ export const fetchHomeOverview: (
   activeProducts: ReadonlyArray<ProductKey> = [],
   ownedBy: OwnedBy | null = null,
 ): Promise<HomeOverviewData> => {
-  const [
-    activeIncidents,
-    activeAlerts,
-    notOperationalMonitors,
-    ongoingMaintenance,
-    slosNeedingAttention,
-    totalMonitors,
-    totalSlos,
-    productSignals,
-  ]: [
-    HomeList<Incident>,
-    HomeList<Alert>,
-    HomeList<Monitor>,
-    HomeList<ScheduledMaintenance>,
-    HomeList<ServiceLevelObjective>,
-    number,
-    number,
+  const [core, productSignals]: [
+    HomeOverviewCore,
     HomeProductAttentionSignals,
   ] = await Promise.all([
-    fetchActiveIncidents(projectId, ownedBy),
-    fetchActiveAlerts(projectId, ownedBy),
-    fetchNotOperationalMonitors(projectId, ownedBy),
-    fetchOngoingMaintenance(projectId, ownedBy),
-    fetchSlosNeedingAttention(projectId, ownedBy),
-    /*
-     * The two totals ride in the same batch, so a new project pays for them
-     * in parallel, not in a second round trip.
-     */
-    fetchTotalMonitors(projectId),
-    fetchTotalSlos(projectId),
+    fetchWholeHomeOverview(projectId, ownedBy),
     fetchProductAttentionSignals(projectId, ownedBy ? [] : activeProducts),
   ]);
 
   return {
-    activeIncidents,
-    activeAlerts,
-    notOperationalMonitors,
-    ongoingMaintenance,
-    slosNeedingAttention,
+    ...core,
     ...productSignals,
-    totalMonitors,
-    totalSlos,
   };
 };
 

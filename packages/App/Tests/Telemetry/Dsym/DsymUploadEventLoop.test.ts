@@ -1,5 +1,4 @@
 import { describe, expect, test } from "@jest/globals";
-import { performance } from "perf_hooks";
 import {
   ExpressRequest,
   ExpressResponse,
@@ -39,8 +38,17 @@ import { countStoredAppleSymbols } from "Common/Utils/Telemetry/AppleSymbols";
  * all waited until it was done. Here an upload of the size an app and one
  * of its frameworks send, read by the route's handler, while a timer ticks
  * every 2 ms on this thread: the reading is done in the upload's thread,
- * and the timer is never held up for long. Read here instead, the same
- * upload holds it up for all of the reading.
+ * and this thread is never busy for long between two of the timer's turns.
+ * Read here instead, the same upload keeps it busy for all of the reading.
+ *
+ * Busy is counted in this thread's own CPU time (process.threadCpuUsage),
+ * not by the clock. On a loaded machine, a thread can wait a long time for
+ * a core without running anything, and the clock counts that wait as a
+ * pause. Beside a parallel test shard this suite once saw 243 ms of such
+ * waiting against its limit of 100. A thread that waits uses no CPU, so
+ * load cannot make a stretch of its own work look longer. A long
+ * synchronous step is CPU this thread spends without the timer getting a
+ * turn, however the machine is loaded.
  */
 
 jest.mock("Common/Server/Utils/Response", () => {
@@ -222,14 +230,25 @@ function largeUpload(): Buffer {
   ]);
 }
 
-// The longest this thread went without running a 2 ms timer, while `run` ran.
-async function longestPauseWhile(
+// The CPU time this thread has used, in milliseconds: its own, not the upload thread's.
+function threadCpuNow(): number {
+  const usage: NodeJS.CpuUsage = process.threadCpuUsage();
+
+  return (usage.user + usage.system) / 1000;
+}
+
+/*
+ * The most CPU time this thread spent without running a 2 ms timer, while
+ * `run` ran: its longest synchronous step. Time it spent waiting for a
+ * core is not counted.
+ */
+async function longestBusyStretchWhile(
   run: () => Promise<void> | void,
 ): Promise<number> {
-  let last: number = performance.now();
+  let last: number = threadCpuNow();
   let longest: number = 0;
   const ticker: NodeJS.Timeout = setInterval((): void => {
-    const now: number = performance.now();
+    const now: number = threadCpuNow();
 
     longest = Math.max(longest, now - last);
     last = now;
@@ -241,7 +260,7 @@ async function longestPauseWhile(
     clearInterval(ticker);
   }
 
-  return Math.max(longest, performance.now() - last);
+  return Math.max(longest, threadCpuNow() - last);
 }
 
 describe("a large dSYM upload, read while the pod serves other requests", () => {
@@ -279,7 +298,7 @@ describe("a large dSYM upload, read while the pod serves other requests", () => 
     } as unknown as ExpressRequest;
     const next: jest.Mock = jest.fn();
 
-    const whileUploaded: number = await longestPauseWhile(async () => {
+    const whileUploaded: number = await longestBusyStretchWhile(async () => {
       await DsymIngestService.uploadDsyms(
         req,
         {} as ExpressResponse,
@@ -302,7 +321,7 @@ describe("a large dSYM upload, read while the pod serves other requests", () => 
     ).toEqual([`CartKit ${FRAMEWORK_FUNCTIONS}`, `MyApp ${APP_FUNCTIONS}`]);
 
     // The same upload, read on this thread, as the route read it before.
-    const whileReadHere: number = await longestPauseWhile(() => {
+    const whileReadHere: number = await longestBusyStretchWhile(() => {
       DsymIngestService.normalizeSymbolFiles(
         DsymIngestService.readSymbolFilesFromParts([
           { fieldname: "dsym", originalname: "dSYMs.zip", buffer: zip },
@@ -310,7 +329,9 @@ describe("a large dSYM upload, read while the pod serves other requests", () => 
       );
     });
 
+    // Milliseconds of this thread's CPU at a stretch: the reading, all at once.
     expect(whileReadHere).toBeGreaterThan(150);
+    // Handing the upload over and storing what comes back, a little at a time.
     expect(whileUploaded).toBeLessThan(100);
   });
 });

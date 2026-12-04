@@ -34,6 +34,7 @@ import {
   FeedApiKeyActor,
   UNNAMED_API_KEY_NAME,
 } from "../Utils/Feed/FeedApiKeyActor";
+import { WorkflowEventOfRow } from "./DatabaseService";
 
 /*
  * What creating a feed item posted (postIncidentFeedItem): the item, and
@@ -43,6 +44,17 @@ import {
 export interface IncidentFeedItemPosted {
   feedId: ObjectID;
   messages: Array<WorkspacePostedMessage>;
+}
+
+// The feed entry of one incident moved into a new state with others (createStateChangeFeedItems).
+export interface IncidentStateChangeFeedItem {
+  incidentId: ObjectID;
+  projectId: ObjectID;
+  feedInfoInMarkdown: string;
+  moreInformationInMarkdown?: string | undefined;
+  displayColor?: Color | undefined;
+  // When the incident moved.
+  postedAt: Date;
 }
 
 export class Service extends ProjectReferencesService<IncidentFeed> {
@@ -111,6 +123,93 @@ export class Service extends ProjectReferencesService<IncidentFeed> {
       deleteBy.props,
     );
     return { deleteBy, carryForward: null };
+  }
+
+  /*
+   * THE FEED ENTRIES OF INCIDENTS MOVED INTO A NEW STATE TOGETHER, BY
+   * ONEUPTIME (IncidentStatesChange, #12683): each worded as the incident's
+   * own state change words it, written with one INSERT for every few
+   * hundred, each with its On Create workflow event, as createIncidentFeedItem's
+   * create posts it. None is posted to Slack or Microsoft Teams here: each
+   * incident's own channels are told of its move afterwards, and the
+   * episode that moved them says how many moved, once, where it is posted.
+   * Credited to nobody: OneUptime moved them. Never throws: entries that
+   * cannot be written are logged, as createIncidentFeedItem logs one.
+   */
+  @CaptureSpan()
+  public async createStateChangeFeedItems(
+    items: Array<IncidentStateChangeFeedItem>,
+  ): Promise<void> {
+    if (items.length === 0) {
+      return;
+    }
+
+    try {
+      const rows: Array<IncidentFeed> = items.map(
+        (item: IncidentStateChangeFeedItem): IncidentFeed => {
+          const incidentFeed: IncidentFeed = new IncidentFeed();
+          incidentFeed.incidentId = item.incidentId;
+          incidentFeed.projectId = item.projectId;
+          incidentFeed.incidentFeedEventType =
+            IncidentFeedEventType.IncidentStateChanged;
+          incidentFeed.feedInfoInMarkdown = item.feedInfoInMarkdown;
+          incidentFeed.displayColor = item.displayColor || Blue500;
+          incidentFeed.postedAt = item.postedAt;
+
+          if (item.moreInformationInMarkdown) {
+            incidentFeed.moreInformationInMarkdown =
+              item.moreInformationInMarkdown;
+          }
+
+          return incidentFeed;
+        },
+      );
+
+      const created: Array<IncidentFeed> = await this.createMany({
+        items: rows,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      if (!this.getModel().enableWorkflowOn?.create) {
+        return;
+      }
+
+      const written: Array<{ id: ObjectID; projectId: ObjectID }> = [];
+
+      for (const row of created) {
+        if (row.id && row.projectId) {
+          written.push({ id: row.id, projectId: row.projectId });
+        }
+      }
+
+      // Whether a workflow listens, asked once for them all.
+      const events: Map<string, WorkflowEventOfRow> =
+        await this.getWorkflowEventsOfRows({
+          rows: written,
+          triggerType: "on-create",
+        });
+
+      for (const row of written) {
+        await this.triggerWorkflowAfterWrite({
+          id: row.id,
+          projectId: row.projectId,
+          triggerType: "on-create",
+          event: events.get(row.id.toString().toLowerCase()),
+        });
+      }
+    } catch (error) {
+      logger.error(
+        `IncidentFeedService.createStateChangeFeedItems: the feed entries of ${items.length} incidents moved into a new state could not be written.`,
+        {
+          projectId: items[0]?.projectId?.toString(),
+        } as LogAttributes,
+      );
+      logger.error(error, {
+        projectId: items[0]?.projectId?.toString(),
+      } as LogAttributes);
+    }
   }
 
   @CaptureSpan()

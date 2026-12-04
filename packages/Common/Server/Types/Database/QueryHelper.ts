@@ -1670,7 +1670,11 @@ export default class QueryHelper {
 
     return Raw((alias: string) => {
       if (branches.length === 0) {
-        // Nothing named (OwnedBy refuses it): no record, or every record.
+        /*
+         * Nobody named - the teams of a person in no team (OwnedBy.myTeams);
+         * OwnedBy refuses any other filter that names nobody: no record, or
+         * every record.
+         */
         return isPositive ? "(FALSE)" : "(TRUE)";
       }
 

@@ -193,6 +193,30 @@ export default class AIIncidentPostmortemRunner {
     );
   }
 
+  /*
+   * Whether a resolve in the project may get a draft at all: the server's
+   * Incidents on, and the project's two switches - what
+   * draftPostmortemOnResolve asks first. Asked once for the incidents an
+   * episode resolves together (IncidentStatesChange, #12683), so with
+   * drafting off nothing is read for each of them.
+   */
+  public static async mayDraftInProject(projectId: ObjectID): Promise<boolean> {
+    if (await AIIncidentPostmortemRunner.isIncidentsSwitchedOff()) {
+      return false;
+    }
+
+    const project: Project | null = await ProjectService.findOneById({
+      id: projectId,
+      select: {
+        enableAi: true,
+        enableAutomaticPostmortemDraft: true,
+      },
+      props: { isRoot: true },
+    });
+
+    return AIIncidentPostmortemRunner.isDraftingOn(project);
+  }
+
   @CaptureSpan()
   public static async draftPostmortemOnResolve(data: {
     incidentId: ObjectID;

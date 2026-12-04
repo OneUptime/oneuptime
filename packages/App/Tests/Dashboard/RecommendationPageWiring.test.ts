@@ -240,7 +240,7 @@ describe("an App Platforms app's Recommendations are a tab of its page", () => {
 
   test("the shell reads the resource it is handed before the route's", () => {
     expect(
-      readCode("Components", "Recommendations", "RecommendationsPage.tsx"),
+      readCode("Components", "Recommendations", "RecommendationsPageBody.tsx"),
     ).toContain(
       squash(
         "const modelId: ObjectID = props.resourceId || Navigation.getLastParamAsObjectID(1);",
@@ -380,7 +380,8 @@ describe("an Esper connection's Recommendations are opened from its row", () => 
  * forgotten select does not error — the identifier comes back undefined and the
  * page renders its "No telemetry yet" empty state on a resource that has been
  * reporting for months. The fetch and the select now live once, in
- * RecommendationsPage, so these assert both halves: the page delegates, and the
+ * RecommendationsPage (its body, RecommendationsPageBody, which the page loads
+ * when it is drawn: #12704), so these assert both halves: the page delegates, and the
  * fetch it used to do is really gone rather than left behind as a second
  * source of truth.
  */
@@ -452,7 +453,7 @@ describe("every resource type routes its Recommendations page through the shared
     const shell: string = readSource(
       "Components",
       "Recommendations",
-      "RecommendationsPage.tsx",
+      "RecommendationsPageBody.tsx",
     );
 
     expect(shell).toContain(
@@ -488,7 +489,7 @@ describe("every resource type routes its Recommendations page through the shared
     const shell: string = readCode(
       "Components",
       "Recommendations",
-      "RecommendationsPage.tsx",
+      "RecommendationsPageBody.tsx",
     );
 
     expect(shell).toContain(
@@ -647,14 +648,37 @@ describe("the Recommendations side-menu badge cannot break the menu", () => {
     "RecommendationsSideMenuItem.tsx",
   );
 
+  /*
+   * What it counts, which the badge loads with its first count rather than
+   * with the page: it is built from every monitor type's alert templates
+   * (#12704). It answers undefined, no count, on every failure.
+   */
+  const COUNT_CODE: string = readCode(
+    "Components",
+    "Recommendations",
+    "RecommendationsSideMenuCount.ts",
+  );
+
   test("every network call that computes the count is inside the try", () => {
     const tryBody: string = BADGE_CODE.split("try {")[1]!.split("} catch")[0]!;
 
-    expect(tryBody).toContain("await ModelAPI.getItem({");
-    expect(tryBody).toContain("await Promise.all([");
-    expect(tryBody).toContain("RecommendationDismissalUtil.getDismissals({");
+    // Loading what counts, and the count, which make the network calls.
+    expect(tryBody).toContain(
+      squash('await import( "./RecommendationsSideMenuCount" )'),
+    );
+    expect(tryBody).toContain("await countActionableRecommendations({");
     // Including the write: a throw from the state setter is still a throw.
     expect(tryBody).toContain("setCount(");
+
+    const countTryBody: string =
+      COUNT_CODE.split("try {")[1]!.split("} catch")[0]!;
+
+    expect(countTryBody).toContain("await ModelAPI.getItem({");
+    expect(countTryBody).toContain("await Promise.all([");
+    expect(countTryBody).toContain(
+      "RecommendationDismissalUtil.getDismissals({",
+    );
+    expect(COUNT_CODE.split("} catch")[1]!).toContain("return undefined;");
   });
 
   /*
@@ -663,11 +687,11 @@ describe("the Recommendations side-menu badge cannot break the menu", () => {
    * with the language-agnostic count while the page listed the full set.
    */
   test("the badge fetches the resource before it asks the catalog", () => {
-    const fetchIndex: number = BADGE_CODE.indexOf("await ModelAPI.getItem({");
-    const contextIndex: number = BADGE_CODE.indexOf(
+    const fetchIndex: number = COUNT_CODE.indexOf("await ModelAPI.getItem({");
+    const contextIndex: number = COUNT_CODE.indexOf(
       "await RecommendationResourceRegistry.loadContext({",
     );
-    const catalogIndex: number = BADGE_CODE.indexOf(
+    const catalogIndex: number = COUNT_CODE.indexOf(
       "MonitorRecommendationCatalog.getRecommendations(",
     );
 
@@ -677,9 +701,9 @@ describe("the Recommendations side-menu badge cannot break the menu", () => {
   });
 
   test("the badge narrows its catalog call by the context it just read", () => {
-    expect(BADGE_CODE).toContain(
+    expect(COUNT_CODE).toContain(
       squash(
-        "MonitorRecommendationCatalog.getRecommendations( props.resourceType, resourceContext, )",
+        "MonitorRecommendationCatalog.getRecommendations( data.resourceType, resourceContext, )",
       ),
     );
   });

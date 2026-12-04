@@ -330,7 +330,7 @@ integration(
       await client.command({ query: "SYSTEM FLUSH LOGS" });
 
       return value(
-        `(SELECT count() FROM system.part_log WHERE database = '${database}' AND event_type IN ('MutatePart', 'MutatePartStart'))`,
+        `(SELECT count() FROM system.part_log WHERE database = '${database}' AND toString(event_type) IN ('MutatePart', 'MutatePartStart'))`,
       );
     }
 

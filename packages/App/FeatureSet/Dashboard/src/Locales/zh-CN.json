@@ -68955,6 +68955,8 @@
   "Saved view: {{name}} (unsaved changes)": "已保存的视图：{{name}}（未保存的更改）",
   "Full-screen postmortem": "全屏事后分析",
   "Monitor Status History Retention (Days)": "监视器状态历史保留期（天）",
+  "Me": "我",
+  "You are not in any team": "您不在任何团队中",
   "Anything the filter leaves out is not listed here.": "被过滤器排除的内容不会在此列出。",
   "Clear the filter to see the whole project.": "清除过滤器即可查看整个项目。",
   "Counting only what matches the owner filter.": "仅统计符合所有者过滤器的内容。",

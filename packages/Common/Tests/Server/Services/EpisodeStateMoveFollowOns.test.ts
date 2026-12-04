@@ -23,6 +23,9 @@ import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import AlertStatesChange, {
   AlertStatesChangeResult,
 } from "../../../Server/Utils/Alert/AlertStatesChange";
+import IncidentStatesChange, {
+  IncidentStatesChangeResult,
+} from "../../../Server/Utils/Incident/IncidentStatesChange";
 import ProjectScopedReferenceValidator from "../../../Server/Utils/Database/ProjectScopedReferenceValidator";
 import logger from "../../../Server/Utils/Logger";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
@@ -246,30 +249,44 @@ const INCIDENT_EPISODE: EpisodeKind = {
   ): Array<{ memberId: string; stateId: string }> => {
     const moves: Array<{ memberId: string; stateId: string }> = [];
 
-    getJestSpyOn(IncidentService, "changeIncidentState").mockImplementation(
+    getJestSpyOn(IncidentStatesChange, "change").mockImplementation(
       (async (data: {
-        incidentId: ObjectID;
+        incidentIds: Array<ObjectID>;
         incidentStateId: ObjectID;
-      }): Promise<void> => {
-        if (failOn?.([data.incidentId.toString()])) {
+      }): Promise<IncidentStatesChangeResult> => {
+        const memberIds: Array<string> = data.incidentIds.map(
+          (incidentId: ObjectID): string => {
+            return incidentId.toString();
+          },
+        );
+
+        if (failOn?.(memberIds)) {
           throw new Error("The database went away.");
         }
 
-        moves.push({
-          memberId: data.incidentId.toString(),
-          stateId: data.incidentStateId.toString(),
-        });
+        for (const memberId of memberIds) {
+          moves.push({
+            memberId: memberId,
+            stateId: data.incidentStateId.toString(),
+          });
+        }
+
+        return {
+          movedIncidentIds: data.incidentIds,
+          movedAloneIncidentIds: [],
+          failedIncidentIds: [],
+          followUp: Promise.resolve(),
+        };
       }) as never,
     );
 
     return moves;
   },
-  cascade: (stateId: ObjectID): Promise<void> => {
+  cascade: (stateId: ObjectID): Promise<number> => {
     return IncidentEpisodeService.cascadeStateToMemberIncidents({
       projectId: PROJECT_ID,
       episodeId: EPISODE_ID,
       incidentStateId: stateId,
-      props: { isRoot: true },
     });
   },
   episodeService: IncidentEpisodeService,
@@ -1051,6 +1068,154 @@ describe("an alert episode's alerts are moved together", () => {
 
       await expect(cascadeCounting(states.resolved)).resolves.toBe(0);
     });
+  });
+});
+
+/*
+ * AN INCIDENT EPISODE'S INCIDENTS ARE MOVED TOGETHER TOO (#12683): a page of
+ * them at a time (IncidentStatesChange), as OneUptime - as they always
+ * were - with the episode as the cause, and how many moved said back for
+ * the episode's own change to say.
+ */
+describe("an incident episode's incidents are moved together", () => {
+  let states: States;
+  let change: ReturnType<typeof getJestSpyOn>;
+
+  beforeEach(() => {
+    states = INCIDENT_EPISODE.states();
+    INCIDENT_EPISODE.stubProjectStates(states);
+    change = getJestSpyOn(IncidentStatesChange, "change").mockImplementation(
+      (async (data: {
+        incidentIds: Array<ObjectID>;
+      }): Promise<IncidentStatesChangeResult> => {
+        return {
+          movedIncidentIds: data.incidentIds,
+          movedAloneIncidentIds: [],
+          failedIncidentIds: [],
+          followUp: Promise.resolve(),
+        };
+      }) as never,
+    );
+  });
+
+  test("REGRESSION: a page of them at a time, as OneUptime, with the episode as the cause - not one change each", async () => {
+    const ids: Array<ObjectID> = INCIDENT_EPISODE.stubMembers(
+      Array.from({ length: 2500 }, (): ObjectID => {
+        return states.created;
+      }),
+    );
+    const eachOnItsOwn: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+      IncidentService,
+      "changeIncidentState",
+    ).mockResolvedValue(undefined as never);
+
+    await INCIDENT_EPISODE.cascade(states.resolved);
+
+    expect(
+      change.mock.calls.map((call: Array<{ incidentIds: Array<ObjectID> }>) => {
+        return call[0]!.incidentIds.length;
+      }),
+    ).toEqual([1000, 1000, 500]);
+    expect(change.mock.calls[0]![0]).toEqual({
+      projectId: PROJECT_ID,
+      incidentStateId: states.resolved,
+      incidentIds: ids.slice(0, 1000),
+      rootCause: STATE_CHANGED_BY_EPISODE,
+    });
+    expect(eachOnItsOwn).not.toHaveBeenCalled();
+  });
+
+  test("an incident there already, or past it, is not handed on; a page of them all there hands on nothing", async () => {
+    const [open] = INCIDENT_EPISODE.stubMembers([
+      states.created,
+      states.resolved,
+      states.closed,
+    ]) as [ObjectID, ObjectID, ObjectID];
+
+    await INCIDENT_EPISODE.cascade(states.resolved);
+
+    expect(change).toHaveBeenCalledTimes(1);
+    expect(change.mock.calls[0]![0].incidentIds).toEqual([open]);
+
+    change.mockClear();
+    INCIDENT_EPISODE.stubMembers([states.resolved, states.closed]);
+
+    await INCIDENT_EPISODE.cascade(states.resolved);
+
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  test("says how many moved, together and on their own, every page of them; not those that failed", async () => {
+    INCIDENT_EPISODE.stubMembers(
+      Array.from({ length: 1500 }, (): ObjectID => {
+        return states.created;
+      }),
+    );
+
+    change.mockImplementation((async (data: {
+      incidentIds: Array<ObjectID>;
+    }): Promise<IncidentStatesChangeResult> => {
+      return {
+        movedIncidentIds: data.incidentIds.slice(2),
+        movedAloneIncidentIds: data.incidentIds.slice(0, 1),
+        failedIncidentIds: data.incidentIds.slice(1, 2),
+        followUp: Promise.resolve(),
+      };
+    }) as never);
+
+    await expect(INCIDENT_EPISODE.cascade(states.resolved)).resolves.toBe(
+      1500 - 2,
+    );
+  });
+
+  test("a page that cannot be moved counts none, and the next page is still moved and counted", async () => {
+    INCIDENT_EPISODE.stubMembers(
+      Array.from({ length: 1500 }, (): ObjectID => {
+        return states.created;
+      }),
+    );
+
+    let pages: number = 0;
+
+    change.mockImplementation((async (data: {
+      incidentIds: Array<ObjectID>;
+    }): Promise<IncidentStatesChangeResult> => {
+      pages += 1;
+
+      if (pages === 1) {
+        throw new Error("The database went away.");
+      }
+
+      return {
+        movedIncidentIds: data.incidentIds,
+        movedAloneIncidentIds: [],
+        failedIncidentIds: [],
+        followUp: Promise.resolve(),
+      };
+    }) as never);
+
+    await expect(INCIDENT_EPISODE.cascade(states.resolved)).resolves.toBe(500);
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("the project's states are read once, however many pages; an episode with no incidents reads none and moves none", async () => {
+    INCIDENT_EPISODE.stubMembers(
+      Array.from({ length: 2001 }, (): ObjectID => {
+        return states.created;
+      }),
+    );
+
+    await INCIDENT_EPISODE.cascade(states.resolved);
+
+    expect(change).toHaveBeenCalledTimes(3);
+    expect(IncidentStateService.getAllIncidentStates).toHaveBeenCalledTimes(1);
+
+    jest.clearAllMocks();
+    INCIDENT_EPISODE.stubMembers([]);
+
+    await expect(INCIDENT_EPISODE.cascade(states.resolved)).resolves.toBe(0);
+    expect(IncidentStateService.getAllIncidentStates).not.toHaveBeenCalled();
+    expect(change).not.toHaveBeenCalled();
   });
 });
 

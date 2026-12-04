@@ -841,11 +841,16 @@ export default class QueryPermission {
 
     const tablesRead: Array<OwnerTable> = [];
 
-    if (readsEveryOwner || data.ownedBy.userIds.length > 0) {
+    /*
+     * People named by id or as me, the person asking, read the people's
+     * table; teams by id or as myTeams, their teams, the teams' table - even
+     * for someone in no team, whose teams the filter reads all the same.
+     */
+    if (readsEveryOwner || data.ownedBy.namesPeople) {
       tablesRead.push(tables.userTable);
     }
 
-    if (readsEveryOwner || data.ownedBy.teamIds.length > 0) {
+    if (readsEveryOwner || data.ownedBy.namesTeams) {
       tablesRead.push(tables.teamTable);
     }
 

@@ -68955,6 +68955,8 @@
   "Saved view: {{name}} (unsaved changes)": "Vue enregistrée : {{name}} (modifications non enregistrées)",
   "Full-screen postmortem": "Post-mortem en plein écran",
   "Monitor Status History Retention (Days)": "Rétention de l'historique de statut des moniteurs (jours)",
+  "Me": "Moi",
+  "You are not in any team": "Vous n'êtes dans aucune équipe",
   "Anything the filter leaves out is not listed here.": "Ce que le filtre exclut n'est pas listé ici.",
   "Clear the filter to see the whole project.": "Effacez le filtre pour voir tout le projet.",
   "Counting only what matches the owner filter.": "Seul ce qui correspond au filtre de propriétaire est compté.",
