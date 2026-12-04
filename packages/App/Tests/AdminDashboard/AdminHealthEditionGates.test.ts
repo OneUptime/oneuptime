@@ -978,6 +978,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "logs",
           "migrations",
           "network",
+          // The outbound proxy, without its password (#12973).
+          "outboundProxy",
           "postgres",
           "postgresClusterHealth",
           "postgresDiagnostics",

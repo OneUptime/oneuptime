@@ -282,6 +282,7 @@ spec:
               value: "true"
             {{- end }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "Resources" $migrateEffResources) | nindent 12 }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $migrateExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $migrateExtraEnv }}
             {{- $migrateExtraEnv | nindent 12 }}
             {{- end }}

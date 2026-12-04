@@ -1,0 +1,297 @@
+suite: the outbound proxy, set with one value, reaches every pod that runs OneUptime's code
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # The chart had no value for the proxy: it took extraEnv on each workload,
+  # and the global Runner and the probes apart, and NO_PROXY had to name
+  # OneUptime's own services, or their calls to each other went to the proxy
+  # (#12973). outboundProxy now renders HTTPS_PROXY, HTTP_PROXY and NO_PROXY
+  # on each pod, with the cluster's Services in NO_PROXY.
+
+  # --- the stock values ---------------------------------------------------------------
+  - it: renders no proxy, and no NO_PROXY, on any pod by default
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/ingest.yaml
+      - templates/nginx.yaml
+      - templates/home.yaml
+      - templates/probe.yaml
+      - templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      worker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+      home.enabled: true
+      globalRunner.enabled: true
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTP_PROXY
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+          any: true
+
+  - it: renders nothing for noProxy alone, which names no proxy
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      outboundProxy.noProxy: .corp.example
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+          any: true
+
+  # --- outboundProxy set ----------------------------------------------------------------
+  - it: gives every Deployment that runs OneUptime's code, the global Runner and the probe included, the proxy and a NO_PROXY naming the cluster's Services
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/ingest.yaml
+      - templates/nginx.yaml
+      - templates/home.yaml
+      - templates/probe.yaml
+      - templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      worker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+      home.enabled: true
+      globalRunner.enabled: true
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+      outboundProxy.httpProxy: http://proxy.corp.example:3128
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+            value: http://proxy.corp.example:3128
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTP_PROXY
+            value: http://proxy.corp.example:3128
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+            value: localhost,127.0.0.1,::1,.svc,.cluster.local
+
+  - it: gives the migrate Job the same
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+            value: http://proxy.corp.example:3128
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+            value: localhost,127.0.0.1,::1,.svc,.cluster.local
+
+  - it: gives the key-rotation Job the same
+    templates:
+      - templates/rotate-encryption-secret-job.yaml
+    set:
+      encryptionSecretRotation.runJob: true
+      encryptionSecretRotation.previousSecret.existingSecret.name: oneuptime-encryption-secret-previous
+      encryptionSecretRotation.previousSecret.existingSecret.passwordKey: encryption-secret
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+            value: http://proxy.corp.example:3128
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+            value: localhost,127.0.0.1,::1,.svc,.cluster.local
+
+  - it: puts noProxy's hosts first, and names the cluster by its own domain
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      global.clusterDomain: k8s.corp.example
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+      outboundProxy.noProxy: " .corp.example, 10.0.0.0/8 ,localhost"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+            value: .corp.example,10.0.0.0/8,localhost,127.0.0.1,::1,.svc,.k8s.corp.example
+
+  - it: renders HTTP_PROXY alone when only httpProxy is set, as the variables are read for each scheme
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      outboundProxy.httpProxy: http://proxy.corp.example:3128
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTP_PROXY
+            value: http://proxy.corp.example:3128
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+            value: localhost,127.0.0.1,::1,.svc,.cluster.local
+
+  # --- what an install already sets wins ---------------------------------------------------
+  - it: leaves a name extraEnv sets to it, such as a proxy with a password from a Secret
+    templates:
+      - templates/app.yaml
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+      extraEnv:
+        - name: HTTPS_PROXY
+          valueFrom:
+            secretKeyRef:
+              name: oneuptime-outbound-proxy
+              key: url
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-outbound-proxy
+                key: url
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+            value: http://proxy.corp.example:3128
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+            value: localhost,127.0.0.1,::1,.svc,.cluster.local
+
+  - it: leaves NO_PROXY to a service's own extraEnv
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+      worker.extraEnv:
+        - name: NO_PROXY
+          value: .corp.example
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+            value: .corp.example
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+            value: localhost,127.0.0.1,::1,.svc,.cluster.local
+
+  - it: leaves the global Runner's to globalRunner.extraEnv
+    templates:
+      - templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      globalRunner.enabled: true
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+      globalRunner.extraEnv:
+        - name: HTTPS_PROXY
+          value: http://runner-proxy.corp.example:3128
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+            value: http://runner-proxy.corp.example:3128
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+            value: http://proxy.corp.example:3128
+
+  - it: leaves a probe with a proxy of its own to it alone
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+      probes.one.proxy.httpsProxyUrl: http://probe-proxy.corp.example:8080
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY_URL
+            value: http://probe-proxy.corp.example:8080
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+          any: true

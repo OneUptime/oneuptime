@@ -928,7 +928,7 @@ Configured per probe under `probes.<key>`.
 | `probes.<key>.customCodeMonitorScriptTimeoutInMs` | Timeout for custom code monitor scripts.                              | `60000` |
 | `probes.<key>.proxy.httpProxyUrl`                 | HTTP proxy URL for HTTP requests made by the probe (optional).        | `nil`   |
 | `probes.<key>.proxy.httpsProxyUrl`                | HTTPS proxy URL for HTTPS requests made by the probe (optional).      | `nil`   |
-| `probes.<key>.proxy.noProxy`                      | Comma-separated hosts that bypass the proxy (optional).               | `nil`   |
+| `probes.<key>.proxy.noProxy`                      | Comma-separated hosts that bypass the proxy (optional). A probe that sets none of these three takes the chart's [outbound proxy](#behind-an-outbound-proxy), when one is set. | `nil`   |
 | `probes.<key>.additionalContainers`              | Additional containers to add to the probe pod.                        | `nil`   |
 | `probes.<key>.resources`                          | Pod resources (limits, requests). Empty: requests 100m CPU and 256Mi memory and a 4Gi memory limit; see [Resources](#resources). | `nil`   |
 | `probes.<key>.dnsConfig`                          | Per-probe [`dnsConfig`](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#pod-dns-config) override. Unset by default — the probe inherits the chart-wide `dnsConfig` (see below). A per-probe value fully replaces the chart-wide default (not merged). | `nil` (inherits chart-wide) |
@@ -1002,7 +1002,7 @@ every boot.
 | `globalRunner.existingSecret.name`     | Read the key from a Secret you manage instead. See [Probe and Runner identity keys](#probe-and-runner-identity-keys). | `nil` |
 | `globalRunner.existingSecret.passwordKey` | Key inside that Secret.                                                  | `nil`   |
 | `globalRunner.resources`               | Pod resources (limits, requests). Empty: requests 100m CPU and 256Mi memory and a 1Gi memory limit; see [Resources](#resources). | `nil`   |
-| `globalRunner.extraEnv`, `globalRunner.extraVolumes`, `globalRunner.extraVolumeMounts` | Extra environment variables and volumes for the global Runner alone, for example `HTTPS_PROXY` when it reaches the internet through a proxy. | `[]` |
+| `globalRunner.extraEnv`, `globalRunner.extraVolumes`, `globalRunner.extraVolumeMounts` | Extra environment variables and volumes for the global Runner alone. It takes `outboundProxy` (see [Behind an outbound proxy](#behind-an-outbound-proxy)); an `HTTPS_PROXY` set here, such as one from a Secret, wins. | `[]` |
 | `globalRunner.keda.enabled`            | Scale the global Runner with KEDA on the AI code-fix tasks waiting for a Runner (`oneuptime_ai_agent_queue_size`, read from its own `/metrics/queue-size`). Needs `keda.enabled` too. | `false` |
 | `globalRunner.keda.minReplicas`, `globalRunner.keda.maxReplicas` | The fewest and the most global Runners KEDA runs.  | `1`, `100` |
 | `globalRunner.keda.queueSizeThreshold` | Waiting tasks per global Runner before KEDA adds one.                       | `5`     |
@@ -1526,6 +1526,93 @@ for the full picture.
 | `webhooks.allowPrivateNetwork`            | Let workflows, project webhooks, on-call user webhooks and the status page webhook subscribers your team adds reach private ranges. Subscribers who sign up on a status page are never covered.   | `false` |
 | `webhooks.privateNetworkAllowlist`        | Comma-separated hosts, wildcards, IPs and CIDRs webhooks may reach regardless of range. Never list `169.254.169.254`.                | `""`    |
 | `outboundConnections.blockPrivateNetwork` | Refuse private ranges for everything that is not a webhook, too (`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`). Always on when `billing.enabled` is `true`. With it on, a refused host name, webhooks included, is reported without saying what it resolved to. | `false` |
+
+## Behind an outbound proxy
+
+When the cluster reaches the internet only through a proxy, name it once:
+
+```yaml
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+  noProxy: .corp.example,10.0.0.0/8
+```
+
+The chart then sets `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` on every pod
+that runs OneUptime's code: the app, worker, telemetry writer, ingest, nginx,
+home, the migrate Job, the global Runner and the probes. Email and SMS
+providers, Slack, Microsoft Teams, webhooks, AI providers and Let's Encrypt
+are reached through the proxy.
+
+OneUptime's own services are always reached directly, whatever `NO_PROXY`
+says. `NO_PROXY` is `noProxy`, then `localhost`, `127.0.0.1`, `::1`, `.svc`
+and `.<global.clusterDomain>` (`.cluster.local` unless you set it). The other
+programs in the pods read it too, such as the browser of a probe's synthetic
+monitors.
+
+| Parameter                  | Description | Default |
+|----------------------------|-------------|---------|
+| `outboundProxy.httpsProxy` | The proxy for `https://` requests, which are nearly all of them. A user name and password go in the URL, percent-encoded: `http://user:p%40ss@proxy.corp.example:3128` for the password `p@ss`. | `""` |
+| `outboundProxy.httpProxy`  | The proxy for `http://` requests. Most proxies take both: set both to the same URL. | `""` |
+| `outboundProxy.noProxy`    | More hosts to reach directly, separated by commas: a name, a suffix such as `.corp.example`, or a range such as `10.0.0.0/8`. Used only with `httpsProxy` or `httpProxy`. | `""` |
+
+- A probe that sets any of `probes.<key>.proxy` keeps its own settings and
+  takes none of these.
+- A variable you set in `extraEnv`, a service's own `extraEnv` or
+  `globalRunner.extraEnv` wins over the one the chart sets. An install that
+  sets the proxy there keeps working as before.
+- Each node's container runtime pulls the images, through a proxy of its own.
+  Set it on the nodes, or mirror the images to a registry the nodes reach
+  (`global.imageRegistry`).
+
+A password in `httpsProxy` is in the pods' specs, which anyone who can read
+the Deployments sees. To keep it in a Secret, set `HTTPS_PROXY` and
+`HTTP_PROXY` from the Secret in `extraEnv` and `globalRunner.extraEnv`. Leave
+`httpsProxy` and `httpProxy` as the proxy's URL without the password, so the
+chart still sets `NO_PROXY`:
+
+```bash
+kubectl create secret generic oneuptime-outbound-proxy \
+  --namespace oneuptime \
+  --from-literal=url='http://user:p%40ss@proxy.corp.example:3128'
+```
+
+```yaml
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+
+extraEnv:
+  - name: HTTPS_PROXY
+    valueFrom:
+      secretKeyRef:
+        name: oneuptime-outbound-proxy
+        key: url
+  - name: HTTP_PROXY
+    valueFrom:
+      secretKeyRef:
+        name: oneuptime-outbound-proxy
+        key: url
+
+globalRunner:
+  extraEnv:
+    - name: HTTPS_PROXY
+      valueFrom:
+        secretKeyRef:
+          name: oneuptime-outbound-proxy
+          key: url
+    - name: HTTP_PROXY
+      valueFrom:
+        secretKeyRef:
+          name: oneuptime-outbound-proxy
+          key: url
+```
+
+To see what the server uses, open the Support Bundle in the Admin Dashboard.
+Its `outboundProxy` names the proxy by host and port, never its user name or
+password, and lists the hosts reached directly whatever `NO_PROXY` says. See
+[Private Network Access](https://oneuptime.com/docs/self-hosted/private-network-access#behind-an-outbound-proxy)
+for which connections use the proxy.
 
 ## Update check
 

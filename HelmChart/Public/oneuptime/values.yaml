@@ -2282,6 +2282,31 @@ outboundConnections:
   # logs the reason.
   blockPrivateNetwork: false
 
+# The outbound proxy, for a cluster that reaches the internet only through one
+# (#12973). Email and SMS providers, Slack, Microsoft Teams, webhooks, AI
+# providers and Let's Encrypt are then reached through it. Rendered as
+# HTTPS_PROXY, HTTP_PROXY and NO_PROXY on every pod that runs OneUptime's code:
+# the app, worker, telemetry writer, ingest, nginx, home, the migrate Job, the
+# global Runner, and each probe that sets no probes.<key>.proxy of its own.
+# OneUptime's own services are always reached directly, whatever NO_PROXY says.
+# A name set in extraEnv (chart-wide, a service's own, or
+# globalRunner.extraEnv) wins over the one rendered here.
+outboundProxy:
+  # For https:// requests, which are nearly all of them, such as
+  # "http://proxy.corp.example:3128". A user name and password go in the URL,
+  # percent-encoded: http://user:p%40ss@proxy.corp.example:3128 for the
+  # password p@ss. To keep the password out of the pods' specs, set
+  # HTTPS_PROXY and HTTP_PROXY from a Secret in extraEnv instead (see "Behind
+  # an outbound proxy" in docs/configuration.md).
+  httpsProxy: ""
+  # For http:// requests. Most proxies take both: set both to the same URL.
+  httpProxy: ""
+  # More hosts to reach directly, separated by commas: a name, a suffix such
+  # as .corp.example, or a range such as 10.0.0.0/8. NO_PROXY is these, then
+  # localhost, 127.0.0.1, ::1, .svc and .<global.clusterDomain>. Rendered
+  # only with httpsProxy or httpProxy.
+  noProxy: ""
+
 # VAPID Configuration for Web Push Notifications
 # Generate VAPID keys using: npx web-push generate-vapid-keys
 vapid:

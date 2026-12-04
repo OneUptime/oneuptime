@@ -1116,6 +1116,15 @@ services:
       # links the steps it can run, such as npm run backup. Not a setting:
       # the Helm chart's pods are told apart by Kubernetes itself.
       INSTALLED_WITH: docker-compose
+      # The outbound proxy the server's requests to the internet go through
+      # - email and SMS providers, Slack, webhooks, LLMs - and the hosts they
+      # reach directly: NO_PROXY in config.env, then OneUptime's own
+      # services, which are always reached directly. Empty: no proxy. The
+      # worker and telemetry writer of docker-compose.scale.yml extend this
+      # (#12973).
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav"
       # Set to true when running dedicated `worker` containers via
       # docker-compose.scale.yml (--profile worker) so the API container does
       # not compete with background queue processing.
@@ -1443,6 +1452,11 @@ services:
       # stop_grace_period less 5 seconds, in milliseconds (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       ONEUPTIME_URL: http://app:${APP_PORT}
+      # The app's outbound proxy, for what a Runner reaches on the internet;
+      # the app itself, and the rest of OneUptime, directly (#12973).
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav"
       ONEUPTIME_RUNNER_ID: "00000000-0000-0000-0000-000000000002"
       ONEUPTIME_RUNNER_KEY: ${GLOBAL_RUNNER_KEY}
       ONEUPTIME_RUNNER_CONCURRENCY: ${GLOBAL_RUNNER_CONCURRENCY:-4}

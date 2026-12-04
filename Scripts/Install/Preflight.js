@@ -22,6 +22,7 @@ const {
 } = require("./MemoryBudget");
 const { startFindings, hasOverrideFileIn } = require("./ScaleTiers");
 const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
+const { outboundProxyFindings } = require("./OutboundProxyPreflight");
 const {
   makePrivate,
   sharedFindingOf,
@@ -1695,6 +1696,18 @@ const run = async (options) => {
       }).findings,
     );
   }
+
+  /*
+   * Behind an outbound proxy: the Docker daemon's own, for the pulls that
+   * follow, and config.env's, for the containers (OutboundProxyPreflight).
+   */
+  report(
+    outboundProxyFindings({
+      env: env,
+      settings: settings,
+      runCommand: dockerWorks ? runInCwd : null,
+    }),
+  );
 
   if (dockerWorks && settings.size > 0) {
     const composeConfig = renderedComposeConfig(runInCwd, composeEnv);

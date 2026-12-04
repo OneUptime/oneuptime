@@ -163,6 +163,7 @@ spec:
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.ingest.nodeMaxHeapMb "Resources" $ingestEffResources) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.ingest.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "PreStopSleepSeconds" $.Values.ingest.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $ingestExtraEnv) | nindent 12 }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $ingestExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $ingestExtraEnv }}
             {{- $ingestExtraEnv | nindent 12 }}
             {{- end }}

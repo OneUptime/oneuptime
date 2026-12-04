@@ -410,6 +410,67 @@ It prints `"EnableIPv6": true,`.
 
 When several people sign in from one private network address, the **OneUptime Health** page of the Admin Dashboard says so, with the setting that changes it.
 
+## Behind an outbound proxy
+
+When this server reaches the internet only through a proxy, three parts of OneUptime need it. Each takes it from a place of its own:
+
+| What reaches the internet | Where its proxy is set |
+| --- | --- |
+| OneUptime's app and global Runner, and the worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, AI providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
+| The probe, for the sites it monitors | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` and `GLOBAL_PROBE_1_NO_PROXY` in `config.env` |
+| Docker, as it pulls OneUptime's images | The Docker daemon's own proxy |
+
+Before it pulls anything, `npm start` warns when a proxy is set but the Docker daemon has none, and when your shell has a proxy that `config.env` does not name.
+
+:::steps
+### Set the proxy in config.env
+
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+
+A user name and password go in the URL, percent-encoded: `http://user:p%40ss@proxy.corp.example:3128` for the password `p@ss`. Name the proxy by an address the containers reach. Inside a container, `127.0.0.1` and `localhost` are the container itself, not this server.
+
+OneUptime's own services are always reached directly. `NO_PROXY` names the other hosts to reach directly, separated by commas: a name, a suffix such as `.corp.example`, or a range such as `10.0.0.0/8`. A `config.env` from before these lines does not have them: `npm run update` adds them.
+
+### Give the Docker daemon the proxy
+
+On Linux, open a drop-in for Docker's service:
+
+```bash
+sudo systemctl edit docker
+```
+
+Add these lines and save:
+
+```ini
+[Service]
+Environment="HTTPS_PROXY=http://proxy.corp.example:3128"
+Environment="HTTP_PROXY=http://proxy.corp.example:3128"
+Environment="NO_PROXY=localhost,127.0.0.1"
+```
+
+Restart Docker. OneUptime's containers stop while it restarts:
+
+```bash
+sudo systemctl restart docker
+```
+
+`docker info` now shows the proxy as `HTTP Proxy` and `HTTPS Proxy`. On Docker Desktop, set it in Docker Desktop's own settings instead, under Resources, then Proxies.
+
+### Start OneUptime
+
+```bash
+npm start
+```
+
+The containers are created again with the proxy. `docker compose restart` does not read `config.env` again.
+:::
+
+To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says. See [Private Network Access](/docs/self-hosted/private-network-access#behind-an-outbound-proxy) for which connections use the proxy.
+
 ## Production checklist
 
 Docker Compose runs one copy of every service on one server, which suits small teams and homelabs. Before you rely on it, work through this list.

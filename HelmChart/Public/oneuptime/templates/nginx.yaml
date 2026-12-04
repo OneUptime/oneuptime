@@ -279,6 +279,7 @@ spec:
               value: {{ $.Values.nginx.disableTelemetryCollection | quote }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.nginx.nodeMaxHeapMb "Resources" $nginxEffResources) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.nginx.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "PreStopSleepSeconds" $.Values.nginx.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $nginxExtraEnv) | nindent 12 }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $nginxExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $nginxExtraEnv }}
             {{- $nginxExtraEnv | nindent 12 }}
             {{- end }}

@@ -3976,6 +3976,30 @@
             },
             "additionalProperties": false
         },
+        "outboundProxy": {
+            "type": "object",
+            "properties": {
+                "httpsProxy": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "httpProxy": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "noProxy": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                }
+            },
+            "additionalProperties": false
+        },
         "vapid": {
             "type": "object",
             "properties": {

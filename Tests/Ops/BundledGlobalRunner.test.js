@@ -132,6 +132,11 @@ describe("the bundled global Runner in Docker Compose", () => {
         // Its shutdown ends before Docker kills it: stop_grace_period less 5
         // seconds (#12921).
         "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS",
+        // The app's outbound proxy, for what it reaches on the internet, and
+        // the hosts it reaches directly: the app among them (#12973).
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "NO_PROXY",
         "LOG_LEVEL",
         // What its lines look like: text or json (#12829).
         "LOG_FORMAT",

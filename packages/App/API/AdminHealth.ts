@@ -166,6 +166,7 @@ import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConne
 import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
 import NetworkCheckStore from "Common/Server/Utils/Network/NetworkCheckStore";
 import { NetworkCheckResult } from "Common/Types/InstallationHealth/NetworkCheck";
+import OutboundProxySummary from "Common/Server/Utils/OutboundProxySummary";
 import { answerNetworkCheck } from "./AdminHealthNetwork";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
@@ -3081,6 +3082,14 @@ router.get(
         network: JSON.parse(
           JSON.stringify(await networkCheckRead),
         ) as JSONObject | null,
+        /*
+         * The outbound proxy, as host:port and never its user name or
+         * password, NO_PROXY, and what goes directly whatever NO_PROXY says
+         * (#12973).
+         */
+        outboundProxy: JSON.parse(
+          JSON.stringify(OutboundProxySummary.read()),
+        ) as JSONObject,
         visitorAddresses,
         globalProbesBehind: JSON.parse(
           JSON.stringify(globalProbesBehind),

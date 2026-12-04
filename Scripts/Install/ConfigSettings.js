@@ -67,7 +67,9 @@ const READ_OUTSIDE_CONTAINERS_PATTERNS = [/^COMPOSE_/, /^DOCKER_/];
  *   - platform: set by the operating system, Node.js, the container image,
  *     a cloud provider or Kubernetes. A value from the shell npm start runs
  *     in must not leak into the containers: a host's PATH, TZ or proxy, or
- *     an operator's own AWS credentials.
+ *     an operator's own AWS credentials. The outbound proxy reaches the app
+ *     and the global Runner from config.env's HTTPS_PROXY, HTTP_PROXY and
+ *     NO_PROXY alone (#12973); the other spellings stay out.
  *   - internal: OneUptime's compose files set it for each container.
  *   - probe and runner: the probes and the runner Compose starts take their
  *     own GLOBAL_PROBE_1_..., GLOBAL_PROBE_2_... and GLOBAL_RUNNER_...
@@ -87,8 +89,6 @@ const NOT_PASSED = {
     "HELM_RELEASE_NAME",
     "HOME",
     "HOSTNAME",
-    "HTTPS_PROXY",
-    "HTTP_PROXY",
     "JEST_WORKER_ID",
     "K8S_CLUSTER_NAME",
     "K8S_DEPLOYMENT_NAME",
@@ -99,7 +99,6 @@ const NOT_PASSED = {
     "NODE_NAME",
     "NODE_OPTIONS",
     "NODE_TLS_REJECT_UNAUTHORIZED",
-    "NO_PROXY",
     "ONEUPTIME_EDITION",
     "ONEUPTIME_EE_DIR",
     "PATH",

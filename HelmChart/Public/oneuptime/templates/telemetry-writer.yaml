@@ -224,6 +224,7 @@ spec:
               value: {{ $.Values.telemetryWriter.clickhouseIngestMaxOpenConnections | default ($.Values.telemetryWriter.clickhouseMaxOpenConnections | default 100) | squote }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.telemetryWriter.nodeMaxHeapMb "Resources" $twEffResources) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.telemetryWriter.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "PreStopSleepSeconds" $.Values.telemetryWriter.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $twExtraEnv) | nindent 12 }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $twExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $twExtraEnv }}
             {{- $twExtraEnv | nindent 12 }}
             {{- end }}

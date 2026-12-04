@@ -2124,6 +2124,9 @@ describe("over HTTP", () => {
     ).toEqual(EVERY_DATASTORE_DOWN);
 
     expect(body).toHaveProperty("visitorAddresses");
+    // The outbound proxy and what goes directly (#12973).
+    expect(body).toHaveProperty("outboundProxy.isSet");
+    expect(body).toHaveProperty("outboundProxy.directWhateverNoProxySays");
     expect(body).toHaveProperty("globalProbesBehind");
     expect(body).toHaveProperty("probeWorkRefusals");
     expect(body).toHaveProperty("probeFleetDiagnostics");
