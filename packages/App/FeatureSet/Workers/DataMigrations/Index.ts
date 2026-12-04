@@ -250,6 +250,7 @@ import AddIconsToNetworkDeviceRoles from "./AddIconsToNetworkDeviceRoles";
 import DropTraceByIdAndExceptionGroupProjections from "./DropTraceByIdAndExceptionGroupProjections";
 import TightenRumSessionIdBloomFilter from "./TightenRumSessionIdBloomFilter";
 import LetLightweightDeletesRebuildProjections from "./LetLightweightDeletesRebuildProjections";
+import SetMeasuredCodecsOnTelemetryColumns from "./SetMeasuredCodecsOnTelemetryColumns";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1983,6 +1984,16 @@ const DataMigrations: Array<DataMigrationBase> = [
    * idempotent. Before the two slots kept last.
    */
   new LetLightweightDeletesRebuildProjections(),
+  /*
+   * Gives the columns #12232 measured the codec their model declares now:
+   * createdAt on every table, DoubleDelta then ZSTD(1), and the exception,
+   * audit log, network flow and Kubernetes cost tables' ids, names,
+   * counters and fingerprints, ZSTD(1) (T64 first for a flow's counters).
+   * MODIFY COLUMN ... CODEC on each local table, ON CLUSTER: metadata
+   * only, no part rewritten; merges write the new codecs. Idempotent.
+   * Before the two slots kept last.
+   */
+  new SetMeasuredCodecsOnTelemetryColumns(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

@@ -64,6 +64,11 @@ describe("AnalyticsBaseModel base-column policy", () => {
       level: 1,
     });
     expect(model.getTableColumn("createdAt")?.type).toBe(TableColumnType.Date);
+    // The second a row was written, nearly in order (#12232).
+    expect(model.getTableColumn("createdAt")?.codec).toEqual([
+      { codec: "DoubleDelta" },
+      { codec: "ZSTD", level: 1 },
+    ]);
 
     // Construction copies the caller's array instead of mutating it.
     expect(
