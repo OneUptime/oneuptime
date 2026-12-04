@@ -1,8 +1,10 @@
 import { QueueJob } from "../../Infrastructure/Queue";
 import AlertEpisodeMemberService from "../../Services/AlertEpisodeMemberService";
+import AlertEpisodeService from "../../Services/AlertEpisodeService";
 import AlertService from "../../Services/AlertService";
 import AlertStateTimelineService from "../../Services/AlertStateTimelineService";
 import IncidentEpisodeMemberService from "../../Services/IncidentEpisodeMemberService";
+import IncidentEpisodeService from "../../Services/IncidentEpisodeService";
 import IncidentService from "../../Services/IncidentService";
 import IncidentStateTimelineService from "../../Services/IncidentStateTimelineService";
 import { JSONObject } from "../../../Types/JSON";
@@ -16,7 +18,8 @@ import WorkspaceCreatedMessageFirst from "../Workspace/WorkspaceCreatedMessageFi
 import CreatedFollowUpSteps, {
   CreatedFollowUpProgress,
 } from "./CreatedFollowUpSteps";
-import {
+import RecordCreatedFollowUp, {
+  CreatedRecordKey,
   CreatedRecordType,
   RECORD_CREATED_FOLLOW_UP_JOB,
   RecordCreatedFollowUpStage,
@@ -28,7 +31,8 @@ import RecordStateChangeFollowUp, {
 /*
  * RUNS A NEW RECORD'S FOLLOW-UP JOB (RecordCreatedFollowUp, #12323) on a
  * worker: the rest of its steps, or every step when the server that made it
- * stopped before handing them over.
+ * stopped before handing them over. The record is an incident, an alert, or
+ * an incident or alert episode (#12531), run by its own service.
  *
  * A run that throws is run again by BullMQ, after a backoff, and starts at
  * the first step not done (CreatedFollowUpSteps). When its last attempt
@@ -55,13 +59,12 @@ export default class RecordCreatedFollowUpRun {
     const recordIdText: unknown = data["recordId"];
 
     if (
-      (recordType !== CreatedRecordType.Incident &&
-        recordType !== CreatedRecordType.Alert) ||
+      !RecordCreatedFollowUp.isRecordType(recordType) ||
       typeof recordIdText !== "string" ||
       !recordIdText
     ) {
       logger.warn(
-        `${RECORD_CREATED_FOLLOW_UP_JOB}: a job that does not say which incident or alert it is for was dropped.`,
+        `${RECORD_CREATED_FOLLOW_UP_JOB}: a job that does not say which incident, alert or episode it is for was dropped.`,
       );
       return;
     }
@@ -69,6 +72,17 @@ export default class RecordCreatedFollowUpRun {
     const recordId: ObjectID = new ObjectID(recordIdText);
 
     if (job.name === RECORD_STATE_CHANGE_FOLLOW_UP_JOB) {
+      // Only an incident's or an alert's state changes wait in a line.
+      if (
+        recordType !== CreatedRecordType.Incident &&
+        recordType !== CreatedRecordType.Alert
+      ) {
+        logger.warn(
+          `${RECORD_STATE_CHANGE_FOLLOW_UP_JOB}: a job for a ${recordType} was dropped: only an incident's or an alert's state changes are posted in order.`,
+        );
+        return;
+      }
+
       await this.postWaitingStateChanges({
         job: job,
         recordType: recordType,
@@ -87,11 +101,12 @@ export default class RecordCreatedFollowUpRun {
         : {};
     const isTakeOver: boolean =
       data["stage"] !== RecordCreatedFollowUpStage.Rest;
+    const recordKey: CreatedRecordKey =
+      RecordCreatedFollowUp.getRecordKey(recordType);
     const logAttributes: LogAttributes = {
       projectId:
         typeof data["projectId"] === "string" ? data["projectId"] : undefined,
-      [recordType === CreatedRecordType.Incident ? "incidentId" : "alertId"]:
-        recordIdText,
+      [recordKey]: recordIdText,
     };
 
     const steps: CreatedFollowUpSteps = new CreatedFollowUpSteps({
@@ -103,38 +118,77 @@ export default class RecordCreatedFollowUpRun {
     });
 
     try {
-      if (recordType === CreatedRecordType.Incident) {
-        await IncidentService.runCreatedFollowUpJob({
-          incidentId: recordId,
-          context: context,
-          isTakeOver: isTakeOver,
-          steps: steps,
-        });
-      } else {
-        await AlertService.runCreatedFollowUpJob({
-          alertId: recordId,
-          context: context,
-          isTakeOver: isTakeOver,
-          steps: steps,
-        });
-      }
+      await this.runCreatedFollowUp({
+        recordType: recordType,
+        recordId: recordId,
+        context: context,
+        isTakeOver: isTakeOver,
+        steps: steps,
+      });
     } catch (err) {
       logger.error(
-        `${RECORD_CREATED_FOLLOW_UP_JOB}: a run of a new ${recordType.toLowerCase()}'s follow-up job failed${this.isFinalAttempt(job) ? ", for the last time" : ", and is run again later"}: ${err}`,
+        `${RECORD_CREATED_FOLLOW_UP_JOB}: a run of a new ${this.describe(recordType)}'s follow-up job failed${this.isFinalAttempt(job) ? ", for the last time" : ", and is run again later"}: ${err}`,
         logAttributes,
       );
 
       if (this.isFinalAttempt(job)) {
         // Never throws.
-        await WorkspaceCreatedMessageFirst.postHeld(
-          recordType === CreatedRecordType.Incident
-            ? { incidentId: recordId }
-            : { alertId: recordId },
-        );
+        await WorkspaceCreatedMessageFirst.postHeld({ [recordKey]: recordId });
       }
 
       throw err;
     }
+  }
+
+  // The record's own service runs its steps.
+  private static async runCreatedFollowUp(data: {
+    recordType: CreatedRecordType;
+    recordId: ObjectID;
+    context: JSONObject;
+    isTakeOver: boolean;
+    steps: CreatedFollowUpSteps;
+  }): Promise<void> {
+    const run: {
+      context: JSONObject;
+      isTakeOver: boolean;
+      steps: CreatedFollowUpSteps;
+    } = {
+      context: data.context,
+      isTakeOver: data.isTakeOver,
+      steps: data.steps,
+    };
+
+    switch (data.recordType) {
+      case CreatedRecordType.Incident:
+        await IncidentService.runCreatedFollowUpJob({
+          incidentId: data.recordId,
+          ...run,
+        });
+        return;
+      case CreatedRecordType.Alert:
+        await AlertService.runCreatedFollowUpJob({
+          alertId: data.recordId,
+          ...run,
+        });
+        return;
+      case CreatedRecordType.IncidentEpisode:
+        await IncidentEpisodeService.runCreatedFollowUpJob({
+          incidentEpisodeId: data.recordId,
+          ...run,
+        });
+        return;
+      case CreatedRecordType.AlertEpisode:
+        await AlertEpisodeService.runCreatedFollowUpJob({
+          alertEpisodeId: data.recordId,
+          ...run,
+        });
+        return;
+    }
+  }
+
+  // The record's type as a log line names it: "incident episode".
+  private static describe(recordType: CreatedRecordType): string {
+    return recordType.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
   }
 
   /*

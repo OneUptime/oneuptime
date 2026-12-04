@@ -3,7 +3,8 @@
  * #12323): the rest of its steps once its server handed them over, or every
  * step when that server stopped first and the job's lease ran out. A run
  * that fails is run again by BullMQ, from the first step not done; its last
- * lets go of the messages held behind the record's "Created" message.
+ * lets go of the messages held behind the record's "Created" message. The
+ * record is an incident, an alert, or an incident or alert episode (#12531).
  *
  * The same worker runs a record's state-change job (RecordStateChangeFollowUp,
  * #12321): the state changes a monitor's evaluation made, posted in order by
@@ -24,8 +25,10 @@ jest.mock("../../../../Server/Utils/Logger", () => {
 });
 
 import { QueueJob } from "../../../../Server/Infrastructure/Queue";
+import AlertEpisodeService from "../../../../Server/Services/AlertEpisodeService";
 import AlertService from "../../../../Server/Services/AlertService";
 import AlertStateTimelineService from "../../../../Server/Services/AlertStateTimelineService";
+import IncidentEpisodeService from "../../../../Server/Services/IncidentEpisodeService";
 import IncidentService from "../../../../Server/Services/IncidentService";
 import IncidentStateTimelineService from "../../../../Server/Services/IncidentStateTimelineService";
 import CreatedFollowUpSteps from "../../../../Server/Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
@@ -54,6 +57,8 @@ type Mock = ReturnType<typeof jest.fn>;
 interface RunArgs {
   incidentId?: ObjectID;
   alertId?: ObjectID;
+  incidentEpisodeId?: ObjectID;
+  alertEpisodeId?: ObjectID;
   context: Record<string, unknown>;
   isTakeOver: boolean;
   steps: CreatedFollowUpSteps;
@@ -61,6 +66,8 @@ interface RunArgs {
 
 let incidentRun: Mock;
 let alertRun: Mock;
+let incidentEpisodeRun: Mock;
+let alertEpisodeRun: Mock;
 let postHeld: Mock;
 
 function job(data: {
@@ -89,6 +96,8 @@ function job(data: {
 beforeEach(() => {
   incidentRun = jest.fn(async () => {});
   alertRun = jest.fn(async () => {});
+  incidentEpisodeRun = jest.fn(async () => {});
+  alertEpisodeRun = jest.fn(async () => {});
   postHeld = jest.fn(async () => {});
 
   jest
@@ -97,6 +106,12 @@ beforeEach(() => {
   jest
     .spyOn(AlertService, "runCreatedFollowUpJob")
     .mockImplementation(alertRun as never);
+  jest
+    .spyOn(IncidentEpisodeService, "runCreatedFollowUpJob")
+    .mockImplementation(incidentEpisodeRun as never);
+  jest
+    .spyOn(AlertEpisodeService, "runCreatedFollowUpJob")
+    .mockImplementation(alertEpisodeRun as never);
   jest
     .spyOn(WorkspaceCreatedMessageFirst, "postHeld")
     .mockImplementation(postHeld as never);
@@ -207,6 +222,95 @@ describe("RecordCreatedFollowUpRun.run", () => {
     ).toBe(incidentId.toString());
   });
 
+  test("REGRESSION: an incident episode handed over: its own service runs the rest of its steps, with its create's context (#12531)", async () => {
+    const incidentEpisodeId: ObjectID = ObjectID.generate();
+
+    await RecordCreatedFollowUpRun.run(
+      job({
+        recordType: CreatedRecordType.IncidentEpisode,
+        recordId: incidentEpisodeId.toString(),
+      }),
+    );
+
+    expect(incidentRun).not.toHaveBeenCalled();
+    expect(alertRun).not.toHaveBeenCalled();
+    expect(alertEpisodeRun).not.toHaveBeenCalled();
+    expect(incidentEpisodeRun).toHaveBeenCalledTimes(1);
+    const args: RunArgs = incidentEpisodeRun.mock.calls[0]![0] as RunArgs;
+    expect(args.incidentEpisodeId!.toString()).toBe(
+      incidentEpisodeId.toString(),
+    );
+    expect(args.context).toEqual({ startingStage: "Open" });
+    expect(args.isTakeOver).toBe(false);
+  });
+
+  test("REGRESSION: an alert episode's job still at its first steps - its server stopped before handing them over - takes every step over (#12531)", async () => {
+    const alertEpisodeId: ObjectID = ObjectID.generate();
+
+    await RecordCreatedFollowUpRun.run(
+      job({
+        recordType: CreatedRecordType.AlertEpisode,
+        recordId: alertEpisodeId.toString(),
+        stage: RecordCreatedFollowUpStage.FirstSteps,
+        progress: { done: ["privacy"], values: {} },
+      }),
+    );
+
+    expect(incidentEpisodeRun).not.toHaveBeenCalled();
+    expect(alertRun).not.toHaveBeenCalled();
+    const args: RunArgs = alertEpisodeRun.mock.calls[0]![0] as RunArgs;
+    expect(args.alertEpisodeId!.toString()).toBe(alertEpisodeId.toString());
+    expect(args.isTakeOver).toBe(true);
+    // What its server told the job it had done is not done again.
+    expect(args.steps.isDone("privacy")).toBe(true);
+    expect(args.steps.isDone("paging")).toBe(false);
+  });
+
+  test.each([
+    [CreatedRecordType.IncidentEpisode, "incidentEpisodeId"],
+    [CreatedRecordType.AlertEpisode, "alertEpisodeId"],
+  ])(
+    'an episode\'s last run that fails lets go of the messages held behind its "Created", by its own key - %s',
+    async (recordType: CreatedRecordType, key: string) => {
+      const episodeId: ObjectID = ObjectID.generate();
+      incidentEpisodeRun.mockRejectedValue(new Error("The database is gone"));
+      alertEpisodeRun.mockRejectedValue(new Error("The database is gone"));
+
+      await expect(
+        RecordCreatedFollowUpRun.run(
+          job({
+            recordType: recordType,
+            recordId: episodeId.toString(),
+            attemptsMade: 5,
+            attempts: 6,
+          }),
+        ),
+      ).rejects.toThrow("The database is gone");
+
+      expect(postHeld).toHaveBeenCalledTimes(1);
+      const released: Record<string, ObjectID> = postHeld.mock
+        .calls[0]![0] as Record<string, ObjectID>;
+      expect(Object.keys(released)).toEqual([key]);
+      expect(released[key]!.toString()).toBe(episodeId.toString());
+    },
+  );
+
+  test("an episode's run that fails, not for the last time, keeps its held messages held for the next", async () => {
+    incidentEpisodeRun.mockRejectedValue(new Error("The database is gone"));
+
+    await expect(
+      RecordCreatedFollowUpRun.run(
+        job({
+          recordType: CreatedRecordType.IncidentEpisode,
+          recordId: ObjectID.generate().toString(),
+          attemptsMade: 1,
+        }),
+      ),
+    ).rejects.toThrow("The database is gone");
+
+    expect(postHeld).not.toHaveBeenCalled();
+  });
+
   test.each([
     ["no record type", { recordId: ObjectID.generate().toString() }],
     [
@@ -224,6 +328,8 @@ describe("RecordCreatedFollowUpRun.run", () => {
 
       expect(incidentRun).not.toHaveBeenCalled();
       expect(alertRun).not.toHaveBeenCalled();
+      expect(incidentEpisodeRun).not.toHaveBeenCalled();
+      expect(alertEpisodeRun).not.toHaveBeenCalled();
     },
   );
 });
@@ -339,6 +445,25 @@ describe("RecordCreatedFollowUpRun.run - a record's state-change job (#12321)", 
       post: { feedInfoInMarkdown: "x" },
     });
   });
+
+  test.each([
+    CreatedRecordType.IncidentEpisode,
+    CreatedRecordType.AlertEpisode,
+  ])(
+    "a state-change job for an episode - whose state changes wait in no line - is dropped: %s",
+    async (recordType: CreatedRecordType) => {
+      await RecordCreatedFollowUpRun.run(
+        stateChangeJob({
+          recordType: recordType,
+          recordId: ObjectID.generate(),
+        }),
+      );
+
+      expect(postWaiting).not.toHaveBeenCalled();
+      expect(incidentEpisodeRun).not.toHaveBeenCalled();
+      expect(alertEpisodeRun).not.toHaveBeenCalled();
+    },
+  );
 
   test("tells the line whether this is the job's last attempt", async () => {
     await RecordCreatedFollowUpRun.run(

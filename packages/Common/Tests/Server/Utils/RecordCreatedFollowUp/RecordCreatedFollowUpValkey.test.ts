@@ -2,10 +2,24 @@
  * @jest-environment-options {"customExportConditions": ["node", "require", "default"]}
  */
 import type * as BullMQ from "bullmq";
+import AlertEpisode from "../../../../Models/DatabaseModels/AlertEpisode";
 import Incident from "../../../../Models/DatabaseModels/Incident";
+import IncidentEpisode from "../../../../Models/DatabaseModels/IncidentEpisode";
 import Queue, { QueueJob } from "../../../../Server/Infrastructure/Queue";
 import Redis, { ClientType } from "../../../../Server/Infrastructure/Redis";
+import AlertEpisodeLabelRuleEngineService from "../../../../Server/Services/AlertEpisodeLabelRuleEngineService";
+import AlertEpisodeOnCallRuleEngineService from "../../../../Server/Services/AlertEpisodeOnCallRuleEngineService";
+import AlertEpisodeOwnerRuleEngineService from "../../../../Server/Services/AlertEpisodeOwnerRuleEngineService";
+import AlertEpisodePrivacyRuleEngineService from "../../../../Server/Services/AlertEpisodePrivacyRuleEngineService";
+import AlertEpisodeService from "../../../../Server/Services/AlertEpisodeService";
+import AlertEpisodeStateTimelineService from "../../../../Server/Services/AlertEpisodeStateTimelineService";
 import AutoRemediationRuleEngineService from "../../../../Server/Services/AutoRemediationRuleEngineService";
+import IncidentEpisodeLabelRuleEngineService from "../../../../Server/Services/IncidentEpisodeLabelRuleEngineService";
+import IncidentEpisodeOnCallRuleEngineService from "../../../../Server/Services/IncidentEpisodeOnCallRuleEngineService";
+import IncidentEpisodeOwnerRuleEngineService from "../../../../Server/Services/IncidentEpisodeOwnerRuleEngineService";
+import IncidentEpisodePrivacyRuleEngineService from "../../../../Server/Services/IncidentEpisodePrivacyRuleEngineService";
+import IncidentEpisodeService from "../../../../Server/Services/IncidentEpisodeService";
+import IncidentEpisodeStateTimelineService from "../../../../Server/Services/IncidentEpisodeStateTimelineService";
 import IncidentGroupingEngineService from "../../../../Server/Services/IncidentGroupingEngineService";
 import IncidentLabelRuleEngineService from "../../../../Server/Services/IncidentLabelRuleEngineService";
 import IncidentOnCallRuleEngineService from "../../../../Server/Services/IncidentOnCallRuleEngineService";
@@ -16,6 +30,7 @@ import IncidentSlaService from "../../../../Server/Services/IncidentSlaService";
 import IncidentStateTimelineService from "../../../../Server/Services/IncidentStateTimelineService";
 import RunbookExecutionService from "../../../../Server/Services/RunbookExecutionService";
 import RunbookRuleEngineService from "../../../../Server/Services/RunbookRuleEngineService";
+import { OnCreate } from "../../../../Server/Types/Database/Hooks";
 import AiFirstResponder from "../../../../Server/Utils/AI/FirstResponder/AiFirstResponder";
 import AIIncidentInvestigationRunner from "../../../../Server/Utils/AI/SRE/IncidentInvestigationRunner";
 import RecordCreatedFollowUp, {
@@ -25,6 +40,7 @@ import RecordCreatedFollowUp, {
   RecordCreatedFollowUpStage,
 } from "../../../../Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 import RecordCreatedFollowUpRun from "../../../../Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUpRun";
+import OwnerRuleAssignment from "../../../../Server/Utils/Rules/OwnerRuleAssignment";
 import VideoCallRuleExecutor from "../../../../Server/Utils/VideoCall/VideoCallRuleExecutor";
 import ChannelMembersNotAddedNotice from "../../../../Server/Utils/Workspace/LiveMessages/ChannelMembersNotAddedNotice";
 import WorkspaceCreatedMessageFirst from "../../../../Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
@@ -50,7 +66,8 @@ import {
 jest.mock("../../../../Server/Utils/Logger");
 
 /*
- * A NEW INCIDENT'S FOLLOW-UP JOB ON A REAL BULLMQ QUEUE (#12323).
+ * A NEW INCIDENT'S FOLLOW-UP JOB ON A REAL BULLMQ QUEUE (#12323) - AND A NEW
+ * EPISODE'S (#12531).
  *
  * RecordCreatedFollowUp.test.ts checks what the server that made a record
  * asks of its job; only BullMQ and Valkey answer what then happens to it:
@@ -581,3 +598,230 @@ describe("a new incident's follow-up job on BullMQ", () => {
     ).toContain(quiet.incidentId.toString());
   });
 });
+
+interface EpisodeKind {
+  name: string;
+  service: typeof IncidentEpisodeService | typeof AlertEpisodeService;
+  recordType: CreatedRecordType;
+  episode: (
+    episodeId: ObjectID,
+    projectId: ObjectID,
+  ) => IncidentEpisode | AlertEpisode;
+  privacyRules: unknown;
+  ownerRules: unknown;
+  labelRules: unknown;
+  onCallRules: unknown;
+  timeline: unknown;
+}
+
+const EPISODE_KINDS: Array<EpisodeKind> = [
+  {
+    name: "incident episode",
+    service: IncidentEpisodeService,
+    recordType: CreatedRecordType.IncidentEpisode,
+    episode: (episodeId: ObjectID, projectId: ObjectID): IncidentEpisode => {
+      const episode: IncidentEpisode = new IncidentEpisode();
+      episode.id = episodeId;
+      episode.projectId = projectId;
+      episode.currentIncidentStateId = ObjectID.generate();
+      episode.createdAt = new Date();
+      return episode;
+    },
+    privacyRules: IncidentEpisodePrivacyRuleEngineService,
+    ownerRules: IncidentEpisodeOwnerRuleEngineService,
+    labelRules: IncidentEpisodeLabelRuleEngineService,
+    onCallRules: IncidentEpisodeOnCallRuleEngineService,
+    timeline: IncidentEpisodeStateTimelineService,
+  },
+  {
+    name: "alert episode",
+    service: AlertEpisodeService,
+    recordType: CreatedRecordType.AlertEpisode,
+    episode: (episodeId: ObjectID, projectId: ObjectID): AlertEpisode => {
+      const episode: AlertEpisode = new AlertEpisode();
+      episode.id = episodeId;
+      episode.projectId = projectId;
+      episode.currentAlertStateId = ObjectID.generate();
+      episode.createdAt = new Date();
+      return episode;
+    },
+    privacyRules: AlertEpisodePrivacyRuleEngineService,
+    ownerRules: AlertEpisodeOwnerRuleEngineService,
+    labelRules: AlertEpisodeLabelRuleEngineService,
+    onCallRules: AlertEpisodeOnCallRuleEngineService,
+    timeline: AlertEpisodeStateTimelineService,
+  },
+];
+
+describe.each(EPISODE_KINDS)(
+  "a new $name's follow-up job on BullMQ (#12531)",
+  (kind: EpisodeKind) => {
+    test("REGRESSION (AC1): the server stops part-way through the episode's first steps - its job takes every step not done over once the lease runs out: its first state, owners, rules, pages, channels and Episode Created", async () => {
+      const steps: Array<string> = [];
+      const log: (name: string) => () => Promise<undefined> = (
+        name: string,
+      ): (() => Promise<undefined>) => {
+        return async (): Promise<undefined> => {
+          steps.push(name);
+          return undefined;
+        };
+      };
+      // Stands a step in: logged, answering `result`.
+      const standIn: (
+        target: unknown,
+        method: string,
+        run: () => Promise<unknown>,
+      ) => void = (
+        target: unknown,
+        method: string,
+        run: () => Promise<unknown>,
+      ): void => {
+        jest
+          .spyOn(target as Record<string, () => Promise<unknown>>, method)
+          .mockImplementation(run as never);
+      };
+
+      const projectId: ObjectID = project();
+      const episodeId: ObjectID = ObjectID.generate();
+      const episode: IncidentEpisode | AlertEpisode = kind.episode(
+        episodeId,
+        projectId,
+      );
+
+      // The handle the create's own begin answers, to stop its lease with.
+      const realBegin: typeof RecordCreatedFollowUp.begin =
+        RecordCreatedFollowUp.begin.bind(RecordCreatedFollowUp);
+      let handle: RecordCreatedFollowUpHandle | undefined = undefined;
+      jest
+        .spyOn(RecordCreatedFollowUp, "begin")
+        .mockImplementation(
+          (data: Parameters<typeof RecordCreatedFollowUp.begin>[0]) => {
+            handle = realBegin(data);
+            return handle;
+          },
+        );
+
+      standIn(kind.privacyRules, "applyRulesToEpisode", log("privacy"));
+      /*
+       * Its first state: where the episode was made, it never finishes -
+       * that server stopped there. Its job writes it.
+       */
+      let serverStopped: boolean = false;
+      standIn(kind.service, "changeEpisodeState", async (): Promise<void> => {
+        if (!serverStopped) {
+          serverStopped = true;
+          steps.push("first state, as the server stopped");
+          return new Promise<void>(() => {
+            // never answers
+          });
+        }
+        steps.push("first state");
+      });
+      standIn(
+        OwnerRuleAssignment,
+        "addOwnersPickedOnCreate",
+        log("owners picked"),
+      );
+      standIn(kind.ownerRules, "applyRulesToEpisode", log("owner rules"));
+      standIn(kind.labelRules, "applyRulesToEpisode", log("label rules"));
+      standIn(kind.onCallRules, "applyRulesToEpisode", log("on-call rules"));
+      standIn(
+        kind.service,
+        "executeEpisodeOnCallDutyPoliciesAsync",
+        log("paging"),
+      );
+      standIn(
+        kind.service,
+        "handleEpisodeWorkspaceOperationsAsync",
+        async (): Promise<Array<never>> => {
+          steps.push("channels");
+          return [];
+        },
+      );
+      standIn(kind.service, "createEpisodeCreatedFeed", log("Episode Created"));
+      standIn(ChannelMembersNotAddedNotice, "noteAll", log("note"));
+      standIn(WorkspaceCreatedMessageFirst, "hold", async () => {});
+      standIn(WorkspaceCreatedMessageFirst, "postHeld", log("held messages"));
+
+      // What the job reads.
+      standIn(kind.service, "readCreatedEpisodeForFollowUp", async () => {
+        return episode;
+      });
+      standIn(kind.service, "isEpisodeResolved", async () => {
+        return false;
+      });
+      standIn(kind.timeline, "countBy", async () => {
+        return new PositiveNumber(0);
+      });
+
+      startWorker(2);
+
+      const onCreate: OnCreate<IncidentEpisode | AlertEpisode> = {
+        createBy: {
+          data: episode,
+          props: { isRoot: true },
+        },
+        carryForward: { startingStage: StartingStage.Open },
+      };
+      await (
+        kind.service as unknown as {
+          onCreateSuccess: (
+            onCreate: OnCreate<IncidentEpisode | AlertEpisode>,
+            createdItem: IncidentEpisode | AlertEpisode,
+          ) => Promise<unknown>;
+        }
+      ).onCreateSuccess(onCreate, episode);
+
+      expect(handle).toBeDefined();
+      expect(await handle!.isQueued()).toBe(true);
+
+      // Its privacy was done there, and told to its job.
+      const jobId: string = RecordCreatedFollowUp.getJobId(
+        kind.recordType,
+        episodeId,
+      );
+      let toldDone: Array<string> = [];
+      for (let read: number = 0; read < 200; read++) {
+        const job: BullMQ.Job | undefined = await queue.getJob(jobId);
+        toldDone = ((job?.progress as { done?: Array<string> } | undefined)
+          ?.done || []) as Array<string>;
+        if (serverStopped && toldDone.includes("privacy")) {
+          break;
+        }
+        await sleep(25);
+      }
+      expect(toldDone).toEqual(["privacy"]);
+      expect(steps).toEqual(["privacy", "first state, as the server stopped"]);
+
+      // The server stops: its lease is no longer kept, and nothing is handed over.
+      (handle! as unknown as { stopHeartbeat: () => void }).stopHeartbeat();
+      const stoppedAt: number = Date.now();
+
+      await waitUntil(() => {
+        return steps.includes("held messages");
+      }, LEASE_MS + 5000);
+
+      // Not before the lease ran out: the server might still have handed it over.
+      expect(Date.now() - stoppedAt).toBeGreaterThanOrEqual(LEASE_MS - 50);
+
+      // Every step not done, once, in order - its privacy not again.
+      expect(steps).toEqual([
+        "privacy",
+        "first state, as the server stopped",
+        "first state",
+        "owners picked",
+        "owner rules",
+        "label rules",
+        "on-call rules",
+        "paging",
+        "channels",
+        "Episode Created",
+        "note",
+        "held messages",
+      ]);
+
+      // Should the server come back to it, the job has taken over: it does nothing more.
+      expect(await handle!.handOver()).toBe(HandOverResult.TakenOver);
+    });
+  },
+);
