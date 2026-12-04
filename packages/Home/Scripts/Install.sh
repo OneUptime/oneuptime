@@ -452,6 +452,8 @@ configure_host() {
     local is_fresh_config="false"
     if [ ! -f config.env ]; then
         cp config.example.env config.env
+        # It holds every password and key: readable by this user alone, as npm start makes it.
+        chmod 600 config.env
         is_fresh_config="true"
         done_line "Created config.env from config.example.env"
     fi

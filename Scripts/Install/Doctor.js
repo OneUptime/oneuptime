@@ -11,6 +11,7 @@ const {
   GENERATED_SECRETS,
   assignedKeyOf,
   datastorePasswordDecisions,
+  isConfigValueUnused,
   isPlaceholderValue,
   isValidLetsEncryptAccountKey,
   readSettings,
@@ -70,6 +71,12 @@ const {
   readTemplateSettings,
   withoutFindingsSaid,
 } = require("./ChangedDefaults");
+const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
+const {
+  makePrivate,
+  sharedFindingOf,
+  unreadableFindingOf,
+} = require("./ConfigFileAccess");
 const { logLevelFindings } = require("./LogLevel");
 const { readableLogLine } = require("./LogLineText");
 const {
@@ -389,8 +396,15 @@ const ENCRYPTION_SECRET_MISMATCH_LINE =
  * Pure: one finding when a service that is not running says, in its last
  * lines, that ENCRYPTION_SECRET is not the key the database was encrypted
  * with - the app and every service of its image stop at start - or none.
+ * keyFile: the file config.env names for the key (ENCRYPTION_SECRET_FILE,
+ * #12881), whose contents the app read instead; empty when none.
  */
-const encryptionSecretMismatchFindings = (services, containers, logsOf) => {
+const encryptionSecretMismatchFindings = (
+  services,
+  containers,
+  logsOf,
+  keyFile,
+) => {
   const stopped = services.filter((service) => {
     const container = containers.find((entry) => {
       return entry.Service === service;
@@ -408,6 +422,16 @@ const encryptionSecretMismatchFindings = (services, containers, logsOf) => {
 
   if (stopped.length === 0) {
     return [];
+  }
+
+  if (keyFile) {
+    return [
+      finding(
+        "fix",
+        `ENCRYPTION_SECRET, read from ${keyFile} (ENCRYPTION_SECRET_FILE in ${CONFIG_FILE}), is not the key this database was encrypted with, so ${stopped.join(", ")} stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.`,
+        `Put the value ENCRYPTION_SECRET had when the data was written (your config.env backup or your secret store) back in that file, then run npm start. ${GUIDES_ORIGIN}/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database`,
+      ),
+    ];
   }
 
   return [
@@ -589,8 +613,13 @@ const sslConfigFindings = (settings) => {
   const email = String(
     settings.get("LETS_ENCRYPT_NOTIFICATION_EMAIL") || "",
   ).trim();
+  // A key read from a file (LETS_ENCRYPT_ACCOUNT_KEY_FILE) is not in config.env.
+  const keyInConfig = !isConfigValueUnused(
+    settings,
+    "LETS_ENCRYPT_ACCOUNT_KEY",
+  );
 
-  if (!accountKey) {
+  if (keyInConfig && !accountKey) {
     findings.push(
       finding(
         "fix",
@@ -598,7 +627,7 @@ const sslConfigFindings = (settings) => {
         "Run npm run doctor -- --fix (or npm start) to generate and save a valid ACME account key in config.env.",
       ),
     );
-  } else if (!isValidLetsEncryptAccountKey(accountKey)) {
+  } else if (keyInConfig && !isValidLetsEncryptAccountKey(accountKey)) {
     findings.push(
       finding(
         "fix",
@@ -641,9 +670,14 @@ const configFindings = (settings, interfaces) => {
     pickedPortFindings(settings).concat(hostFindings(settings, interfaces)),
   ).concat(sslConfigFindings(settings));
 
+  // One OneUptime reads from a file instead (NAME_FILE) is the file's, whatever config.env holds.
   const isPlaceholder = (name) => {
     const value = settings.get(name);
-    return typeof value === "string" && isPlaceholderValue(value.trim());
+    return (
+      typeof value === "string" &&
+      isPlaceholderValue(value.trim()) &&
+      !isConfigValueUnused(settings, name)
+    );
   };
 
   // What npm start gives a value of its own on any start.
@@ -2340,6 +2374,14 @@ const run = async (options) => {
     return afterStart ? 0 : 1;
   }
 
+  // A config.env this user cannot read: whose it is (ConfigFileAccess.js).
+  const unreadable = unreadableFindingOf(configPath, "npm run doctor");
+
+  if (unreadable) {
+    log(linesOf(finding("fix", unreadable.message, unreadable.fix)).join("\n"));
+    return afterStart ? 0 : 1;
+  }
+
   let rawConfig = fs.readFileSync(configPath, "utf8");
   // What --fix changed in config.env, for the services that use it (DoctorFixes.js).
   let configChanges = [];
@@ -2349,6 +2391,16 @@ const run = async (options) => {
       makeSecret: given.makeSecret,
       makeLetsEncryptKey: given.makeLetsEncryptKey,
     });
+    // config.env made its owner's alone, when others can read it.
+    const madePrivate = makePrivate(configPath);
+
+    if (madePrivate) {
+      log(
+        madePrivate.changed
+          ? `  ${MARKS.ok} Fixed: ${madePrivate.line}`
+          : `  ${MARKS.warn} ${madePrivate.line}`,
+      );
+    }
 
     if (fixed.fixes.length > 0) {
       /*
@@ -2379,7 +2431,7 @@ const run = async (options) => {
           `  ${NOTE_MARK} Run npm start so running containers pick up the updated ${CONFIG_FILE}.`,
         );
       }
-    } else {
+    } else if (!madePrivate) {
       log(
         `  ${MARKS.ok} No safe automatic fixes were needed in ${CONFIG_FILE}.`,
       );
@@ -2423,6 +2475,22 @@ const run = async (options) => {
   };
 
   add(configFindings(settings, interfaces));
+
+  // A config.env other users of this server can read (ConfigFileAccess.js).
+  const shared = sharedFindingOf(configPath);
+
+  if (shared) {
+    add([finding("warn", shared.message, shared.fix)]);
+  }
+
+  // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
+  add(
+    settingNameFindings(settings, knownSettingNames(cwd, settings)).map(
+      (entry) => {
+        return finding(entry.level, entry.message, entry.fix);
+      },
+    ),
+  );
 
   // Settings still at a default a release changed on purpose (ChangedDefaults.js).
   if (!afterStart) {
@@ -2596,6 +2664,7 @@ const run = async (options) => {
             .filter(notWaiting),
           parsedContainers,
           logsOnce,
+          String(settings.get("ENCRYPTION_SECRET_FILE") || "").trim(),
         ),
       );
 

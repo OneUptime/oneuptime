@@ -21,6 +21,12 @@ const {
   usesLowRamOverride,
 } = require("./MemoryBudget");
 const { startFindings, hasOverrideFileIn } = require("./ScaleTiers");
+const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
+const {
+  makePrivate,
+  sharedFindingOf,
+  unreadableFindingOf,
+} = require("./ConfigFileAccess");
 
 /*
  * WHY
@@ -1494,13 +1500,45 @@ const defaultRunCommand = (command, args, options) => {
 };
 
 /*
+ * One line of a ConfigFileAccess.js finding, as a check of this script says
+ * it.
+ */
+const accessFindingOf = (found) => {
+  return { level: found.level, message: `${found.message} ${found.fix}` };
+};
+
+/*
+ * Whether no npm start has given config.env its secrets yet: ONEUPTIME_SECRET
+ * is still the placeholder config.example.env ships, as after the README's
+ * `cp config.example.env config.env`. Every start gives it a value of its
+ * own (ReplacePlaceholderSecrets.js), so only a new config.env holds it, and
+ * npm start makes that one private, as it makes the one it creates, before
+ * it writes the secrets into it (#12881).
+ */
+const isNewConfig = (settings) => {
+  return isPlaceholderValue(
+    String(settings.get("ONEUPTIME_SECRET") || "").trim(),
+  );
+};
+
+/*
  * config.env, created from config.example.env when it is missing or holds
  * no setting at all (an empty file `touch` made): { finding, settings }.
+ * Created private (mode 600), as it holds every password and key; one this
+ * user cannot read stops the start, saying whose it is (ConfigFileAccess.js).
  */
 const prepareConfig = (cwd) => {
   const configPath = path.join(cwd, CONFIG_FILE);
   const templatePath = path.join(cwd, CONFIG_TEMPLATE);
   const exists = fs.existsSync(configPath);
+  const unreadable = exists
+    ? unreadableFindingOf(configPath, "npm start")
+    : null;
+
+  if (unreadable) {
+    return { finding: accessFindingOf(unreadable), settings: new Map() };
+  }
+
   const settings = exists
     ? readSettings(fs.readFileSync(configPath, "utf8"))
     : new Map();
@@ -1520,6 +1558,7 @@ const prepareConfig = (cwd) => {
   }
 
   fs.copyFileSync(templatePath, configPath);
+  makePrivate(configPath);
 
   return {
     finding: {
@@ -1587,6 +1626,29 @@ const run = async (options) => {
 
   if (config.finding) {
     report([config.finding]);
+  }
+
+  /*
+   * Who can read config.env (ConfigFileAccess.js): a new one is made
+   * private, as the one npm start creates is; an older one other users of
+   * this server can read is said, and npm run doctor -- --fix makes it
+   * private.
+   */
+  const configPath = path.join(cwd, CONFIG_FILE);
+  const madePrivate = isNewConfig(config.settings)
+    ? makePrivate(configPath)
+    : null;
+  const shared = madePrivate ? null : sharedFindingOf(configPath);
+
+  if (madePrivate) {
+    report([
+      {
+        level: madePrivate.changed ? "ok" : "warn",
+        message: madePrivate.line,
+      },
+    ]);
+  } else if (shared) {
+    report([accessFindingOf(shared)]);
   }
 
   const settings = config.settings;
@@ -1660,6 +1722,14 @@ const run = async (options) => {
     report(pickedPortFindings(settings));
     report(hostFindings(settings, interfaces));
     report(sslFindings(settings));
+    // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
+    report(
+      settingNameFindings(settings, knownSettingNames(cwd, settings)).map(
+        (finding) => {
+          return { level: finding.level, message: finding.message };
+        },
+      ),
+    );
     report(await dnsFindings(settings, given.lookupHost));
   }
 

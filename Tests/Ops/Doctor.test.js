@@ -151,8 +151,11 @@ const healthyConfig = (overrides) => {
 const workspace = (config) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "doctor-"));
 
+  // Readable by its owner alone, as npm start makes it (#12881).
   if (config !== null) {
-    fs.writeFileSync(path.join(directory, "config.env"), config);
+    fs.writeFileSync(path.join(directory, "config.env"), config, {
+      mode: 0o600,
+    });
   }
 
   return directory;
@@ -466,8 +469,9 @@ const VALID_CERTIFICATE = {
 
 /*
  * Runs the doctor with stubs; { code, output, docker, network, certificates,
- * files }, certificates the "hostname:port" of each certificate it asked
- * for, files what the folder holds after it: { name: contents }. ask(question,
+ * files, configMode }, certificates the "hostname:port" of each certificate
+ * it asked for, files what the folder holds after it: { name: contents },
+ * configMode config.env's mode after it (#12881). ask(question,
  * { output, calls }) is given what was said and run before each question.
  */
 const runDoctor = async (options) => {
@@ -479,6 +483,13 @@ const runDoctor = async (options) => {
   // Files beside config.env, such as config.example.env: { name: contents }.
   for (const name of Object.keys(given.files || {})) {
     fs.writeFileSync(path.join(directory, name), given.files[name]);
+  }
+
+  const configPath = path.join(directory, "config.env");
+
+  // config.env's mode, when the test is of who can read it (#12881).
+  if (given.configMode !== undefined) {
+    fs.chmodSync(configPath, given.configMode);
   }
 
   const docker = fakeDocker(given.docker);
@@ -523,6 +534,16 @@ const runDoctor = async (options) => {
       offsiteCheck: given.offsiteCheck,
     });
 
+    // config.env's mode as the doctor left it (#12881), read before `files` reads it.
+    const configMode = fs.existsSync(configPath)
+      ? fs.statSync(configPath).mode & 0o777
+      : null;
+
+    if (configMode !== null && (configMode & 0o400) === 0) {
+      // One the test made unreadable, readable again for `files` below.
+      fs.chmodSync(configPath, configMode | 0o600);
+    }
+
     const files = {};
 
     for (const name of fs.readdirSync(directory)) {
@@ -537,6 +558,7 @@ const runDoctor = async (options) => {
       certificates: certificates,
       cwd: directory,
       files: files,
+      configMode: configMode,
     };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -778,6 +800,114 @@ describe("config.env", () => {
       "ONEUPTIME_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
     );
   });
+
+  test("ENCRYPTION_SECRET and the ACME account key OneUptime reads from files, NAME_FILE, are the files': what config.env holds for them says nothing (#12881)", () => {
+    const findings = configFindings(
+      settingsOf(
+        healthyConfig([
+          "ENCRYPTION_SECRET=please-change-this-to-random-value",
+          "ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret",
+          "LETS_ENCRYPT_ACCOUNT_KEY=",
+          "LETS_ENCRYPT_ACCOUNT_KEY_FILE=/run/secrets/acme_account_key",
+        ]).split("\n"),
+      ),
+      {},
+    );
+
+    expect(findings).toEqual([]);
+  });
+
+  test("a secret other containers read from config.env is still said, file or not: the ingress reads ONEUPTIME_SECRET there", () => {
+    const messages = configFindings(
+      settingsOf(
+        healthyConfig([
+          "ONEUPTIME_SECRET=please-change-this-to-random-value",
+          "ONEUPTIME_SECRET_FILE=/run/secrets/oneuptime_secret",
+        ]).split("\n"),
+      ),
+      {},
+    ).map((entry) => {
+      return entry.message;
+    });
+
+    expect(messages).toContain(
+      "ONEUPTIME_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
+    );
+  });
+
+  test("the same placeholders, with no file named, are still said", () => {
+    const messages = configFindings(
+      settingsOf(
+        healthyConfig([
+          "ENCRYPTION_SECRET=please-change-this-to-random-value",
+          "LETS_ENCRYPT_ACCOUNT_KEY=",
+        ]).split("\n"),
+      ),
+      {},
+    ).map((entry) => {
+      return entry.message;
+    });
+
+    expect(messages).toContain(
+      "ENCRYPTION_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
+    );
+    expect(messages).toContain(
+      "PROVISION_SSL=true, but LETS_ENCRYPT_ACCOUNT_KEY in config.env is empty, so Let's Encrypt certificate orders cannot reuse a pinned account key across restarts.",
+    );
+  });
+});
+
+describe("who can read config.env (#12881)", () => {
+  test("one other users of this server can read is worth a look, and is left as it is", async () => {
+    const result = await runDoctor({ configMode: 0o644 });
+
+    expect(result.output).toContain(
+      "  ! Other users of this server can read config.env (mode 644), and it holds OneUptime's passwords and keys.",
+    );
+    expect(result.output).toContain(
+      "      Fix: Run chmod 600 config.env, or npm run doctor -- --fix, so only you can.",
+    );
+    expect(result.configMode).toBe(0o644);
+  });
+
+  test("one only its owner can read says nothing", async () => {
+    const result = await runDoctor({});
+
+    expect(result.output).not.toContain("config.env (mode");
+    expect(result.configMode).toBe(0o600);
+  });
+
+  test("--fix makes it its owner's alone, says so, and leaves its settings as they were", async () => {
+    const result = await runDoctor({ argv: ["--fix"], configMode: 0o664 });
+
+    expect(result.output).toMatch(
+      /  ✓ Fixed: Made config\.env private: only .+ can read and change it now \(mode 600\)\./,
+    );
+    expect(result.output).not.toContain("No safe automatic fixes");
+    expect(result.output).not.toContain("Other users of this server");
+    expect(result.configMode).toBe(0o600);
+    expect(result.output).toContain("Everything looks right.");
+  });
+
+  const runsAsRoot =
+    typeof process.getuid === "function" && process.getuid() === 0;
+
+  // Root reads every file, so only another user can run this.
+  (runsAsRoot ? test.skip : test)(
+    "one this user cannot read stops the check, saying what to run",
+    async () => {
+      const result = await runDoctor({ configMode: 0o000 });
+
+      expect(result.code).toBe(1);
+      expect(result.output).toBe(
+        [
+          "  ✗ config.env is here, but its mode, 000, lets nobody read it.",
+          "      Fix: Run chmod 600 config.env: then only you can.",
+        ].join("\n"),
+      );
+      expect(result.docker.calls).toEqual([]);
+    },
+  );
 });
 
 describe("the services", () => {
@@ -5872,6 +6002,25 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     ]);
   });
 
+  test("with the key read from the file ENCRYPTION_SECRET_FILE names, the finding names the file, and the fix is the file's (#12881)", () => {
+    expect(
+      encryptionSecretMismatchFindings(
+        ["app"],
+        [running("app", { State: "restarting" })],
+        () => {
+          return ENCRYPTION_SECRET_MISMATCH_LOG;
+        },
+        "/run/secrets/encryption_secret",
+      ),
+    ).toEqual([
+      finding(
+        "fix",
+        "ENCRYPTION_SECRET, read from /run/secrets/encryption_secret (ENCRYPTION_SECRET_FILE in config.env), is not the key this database was encrypted with, so app stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.",
+        "Put the value ENCRYPTION_SECRET had when the data was written (your config.env backup or your secret store) back in that file, then run npm start. https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
+      ),
+    ]);
+  });
+
   test("a running service that logged it - started anyway with ALLOW_ENCRYPTION_SECRET_MISMATCH - is the server's to say, and a stopped one that did not is not this", () => {
     expect(
       encryptionSecretMismatchFindings(["app"], [running("app")], () => {
@@ -5914,6 +6063,29 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     );
     expect(result.output).toContain(
       "Set ENCRYPTION_SECRET in config.env back to the value it had when the data was written",
+    );
+  });
+
+  test("npm run doctor names the file when config.env has the app read the key from one (#12881)", async () => {
+    const result = await runDoctor({
+      config: `${healthyConfig()}\nENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret\n`,
+      docker: {
+        containers: SERVICES.map((service) => {
+          return service === "app"
+            ? running(service, { State: "restarting" })
+            : running(service);
+        }),
+        logs: { app: `${ENCRYPTION_SECRET_MISMATCH_LOG.join("\n")}\n` },
+      },
+      network: { ready: { error: "ECONNREFUSED" } },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "ENCRYPTION_SECRET, read from /run/secrets/encryption_secret (ENCRYPTION_SECRET_FILE in config.env), is not the key this database was encrypted with, so app stopped at start",
+    );
+    expect(result.output).not.toContain(
+      "Set ENCRYPTION_SECRET in config.env back",
     );
   });
 
@@ -6429,5 +6601,49 @@ describe("settings still at a default a release changed on purpose (#12836)", ()
         `  ! Telemetry writes: ${TELEMETRY_OFF_WORDS}`,
       ]);
     }
+  });
+});
+
+describe("a name in config.env that reaches no part of OneUptime (#12878)", () => {
+  const CHECKOUT = {
+    "config.example.env": TEMPLATE,
+    "docker-compose.base.yml": fs.readFileSync(
+      path.join(REPO_ROOT, "docker-compose.base.yml"),
+      "utf8",
+    ),
+  };
+
+  test("is said with the setting it was likely meant to be, and how to fix it", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(["PORT=4000", "PROVISON_SSL=true"]),
+      files: CHECKOUT,
+    });
+
+    expect(result.output).toContain(
+      "PORT in config.env is not a setting OneUptime reads, so it does nothing. Did you mean ONEUPTIME_HTTP_PORT?",
+    );
+    expect(result.output).toContain(
+      "Rename PORT to ONEUPTIME_HTTP_PORT in config.env, then run npm start.",
+    );
+    expect(result.output).toContain(
+      "PROVISON_SSL in config.env is not a setting OneUptime reads, so it does nothing. Did you mean PROVISION_SSL?",
+    );
+  });
+
+  test("a setting only the probes read is said to be theirs, not unknown", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(["PROBE_MONITOR_RETRY_LIMIT=5"]),
+      files: CHECKOUT,
+    });
+
+    expect(result.output).toContain(
+      "PROBE_MONITOR_RETRY_LIMIT in config.env does not reach the probes Docker Compose runs",
+    );
+  });
+
+  test("the doctor's own healthy config.env has no such name", async () => {
+    const result = await runDoctor({ files: CHECKOUT });
+
+    expect(result.output).not.toContain("is not a setting OneUptime reads");
   });
 });

@@ -994,6 +994,86 @@ test("--once copies each set once and exits 0, or 78 when the app has no route f
   assert.match(refused.stderr, /has no route for the ingress's certificates/);
 });
 
+/*
+ * The key from a file, as Docker secrets or a CSI volume mount it (#12881):
+ * ONEUPTIME_SECRET_FILE wins over ONEUPTIME_SECRET, as in the app.
+ */
+test("asks with the key in the file ONEUPTIME_SECRET_FILE names, over ONEUPTIME_SECRET", async () => {
+  freshRequests();
+  app.answer = certificatesAnswer([], "etag-1");
+  const directory = fs.mkdtempSync(
+    path.join(os.tmpdir(), "certificate-fetch-secret-"),
+  );
+  const file = path.join(directory, "oneuptime_secret");
+  fs.writeFileSync(file, `${KEY}\n`, { mode: 0o600 });
+
+  try {
+    const copied = await runScript(["--once"], {
+      SERVER_APP_HOSTNAME: "127.0.0.1",
+      APP_PORT: String(app.port),
+      ONEUPTIME_SECRET: "please-change-this-to-random-value",
+      ONEUPTIME_SECRET_FILE: file,
+    });
+
+    assert.equal(copied.code, 0, copied.stderr);
+    assert.equal(app.requests.length, 1);
+    assert.equal(app.requests[0].headers.clusterkey, encodeURIComponent(KEY));
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a file ONEUPTIME_SECRET_FILE names that cannot be read: said, the app not asked, and the database sidecar's work", async () => {
+  freshRequests();
+  app.answer = unchangedAnswer("etag-1");
+  const missing = path.join(os.tmpdir(), "certificate-fetch-no-such-secret");
+
+  const run = await runScript([], {
+    SERVER_APP_HOSTNAME: "127.0.0.1",
+    APP_PORT: String(app.port),
+    PORT: "0",
+    ONEUPTIME_SECRET: KEY,
+    ONEUPTIME_SECRET_FILE: missing,
+  });
+
+  assert.equal(run.code, CertificateFetch.FALL_BACK_EXIT_STATUS);
+  assert.ok(
+    run.stderr.includes(
+      `[ingress] Cannot read ONEUPTIME_SECRET_FILE, ${missing}: ENOENT`,
+    ),
+    run.stderr,
+  );
+  assert.equal(app.requests.length, 0);
+});
+
+test("secretOf: the file's key, trimmed, when ONEUPTIME_SECRET_FILE is set; ONEUPTIME_SECRET otherwise", () => {
+  const directory = fs.mkdtempSync(
+    path.join(os.tmpdir(), "certificate-fetch-secret-"),
+  );
+  const file = path.join(directory, "oneuptime_secret");
+  fs.writeFileSync(file, `  ${KEY}\n`, { mode: 0o600 });
+
+  try {
+    assert.equal(
+      CertificateFetch.secretOf({
+        ONEUPTIME_SECRET: "from-the-variable",
+        ONEUPTIME_SECRET_FILE: ` ${file} `,
+      }),
+      KEY,
+    );
+    assert.equal(
+      CertificateFetch.secretOf({
+        ONEUPTIME_SECRET: "from-the-variable",
+        ONEUPTIME_SECRET_FILE: "  ",
+      }),
+      "from-the-variable",
+    );
+    assert.equal(CertificateFetch.secretOf({}), "");
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 async function freePort() {
   const probe = http.createServer();
   await new Promise((resolve) => {

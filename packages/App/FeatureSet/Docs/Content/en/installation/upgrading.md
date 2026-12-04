@@ -55,7 +55,7 @@ Find them in [the table below](#find-the-notes-for-your-version), and do what th
 git checkout release
 npm run update
 ```
-`npm run update` adds new settings to your `config.env` without changing yours, pulls the new images and restarts OneUptime. It updates this folder's files too, once it has checked the version that runs: when the update would skip a major version, it stops before it changes anything and prints the command for each major version in turn.
+`npm run update` adds new settings to your `config.env` without changing yours, each under the comment from `config.example.env` that explains it, and prints their names. It pulls the new images and restarts OneUptime. It updates this folder's files too, once it has checked the version that runs: when the update would skip a major version, it stops before it changes anything and prints the command for each major version in turn.
 @tab Kubernetes
 ```bash
 helm repo update

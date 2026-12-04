@@ -148,6 +148,35 @@ const isPlaceholderValue = (value) => {
 };
 
 /*
+ * THE SECRETS ONEUPTIME READS FROM A FILE INSTEAD (#12881)
+ *
+ * With NAME_FILE set, OneUptime reads NAME from that file
+ * (Common/Server/Utils/SecretFiles.ts). With Docker Compose, of the secrets
+ * npm start and npm run doctor look at, only ENCRYPTION_SECRET and
+ * LETS_ENCRYPT_ACCOUNT_KEY can be the file's alone: the app reads them, and
+ * the ingress ENCRYPTION_SECRET, which the Hardening Guide gives the same
+ * file. With their NAME_FILE set, nothing uses what config.env holds for
+ * them, so nothing here gives them a value or judges the one they hold. The
+ * others it can read from a file, other containers read from config.env as
+ * well - ONEUPTIME_SECRET the ingress, REGISTER_PROBE_KEY the probes,
+ * CLICKHOUSE_PASSWORD and VALKEY_PASSWORD the ClickHouse and Valkey Compose
+ * runs, DATABASE_PASSWORD its PostgreSQL - so they keep their values of
+ * their own, and their checks.
+ */
+const READ_FROM_FILE_INSTEAD = [
+  "ENCRYPTION_SECRET",
+  "LETS_ENCRYPT_ACCOUNT_KEY",
+];
+
+// Whether nothing uses config.env's `name`: OneUptime reads it from NAME_FILE.
+const isConfigValueUnused = (settings, name) => {
+  return (
+    READ_FROM_FILE_INSTEAD.indexOf(name) !== -1 &&
+    String(settings.get(`${name}_FILE`) || "").trim() !== ""
+  );
+};
+
+/*
  * config.env's settings, as `npm start` exports them: comments skipped,
  * surrounding quotes removed, and the last assignment of a name wins.
  */
@@ -285,8 +314,9 @@ const isValidLetsEncryptAccountKey = (value) => {
  * more than once gets one value, and so do all the names of one datastore's
  * password, so whichever line the shell reads last, the containers agree.
  * Everything else - comments, other settings, a value an operator chose, a
- * blank value, line endings - is returned exactly as it came, so a second run
- * changes nothing.
+ * blank value, an ACME account key OneUptime reads from a file
+ * (isConfigValueUnused), line endings - is returned exactly as it came, so a
+ * second run changes nothing.
  */
 const replacePlaceholderSecrets = (
   contents,
@@ -303,7 +333,9 @@ const replacePlaceholderSecrets = (
     settings.get(LETS_ENCRYPT_ACCOUNT_KEY_SETTING) || "",
   ).trim();
   const needsLetsEncryptKey =
-    provisionSsl && (!currentAcmeKey || isPlaceholderValue(currentAcmeKey));
+    provisionSsl &&
+    !isConfigValueUnused(settings, LETS_ENCRYPT_ACCOUNT_KEY_SETTING) &&
+    (!currentAcmeKey || isPlaceholderValue(currentAcmeKey));
 
   // Each setting this run may set, with the group whose one value it takes.
   const groupOf = {};
@@ -545,6 +577,7 @@ module.exports = {
   SHIPPED_FALLBACK,
   PLACEHOLDER_MARK,
   isPlaceholderValue,
+  isConfigValueUnused,
   isValidLetsEncryptAccountKey,
   generateLetsEncryptAccountKey,
   assignedKeyOf,

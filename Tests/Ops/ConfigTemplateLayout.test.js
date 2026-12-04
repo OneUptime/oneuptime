@@ -31,10 +31,17 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const yaml = require("js-yaml");
 const {
   RENAMED_FROM,
+  REMOVED_SETTINGS,
   mergeEnvTemplate,
 } = require("../../Scripts/Install/MergeEnvTemplate");
+const {
+  knownSettingNames,
+  settingNameFindings,
+  settingsComposeReads,
+} = require("../../Scripts/Install/ConfigSettings");
 const {
   GENERATED_SECRETS,
   PLACEHOLDER_MARK,
@@ -77,6 +84,38 @@ const READERS = [
   // BACKUP_OFFSITE_*: where each backup is copied off the server (#12899).
   "Scripts/Install/BackupOffsite.sh",
 ];
+
+// The compose files npm start runs, which hand settings to the containers.
+const COMPOSE_READERS = [
+  "docker-compose.base.yml",
+  "docker-compose.yml",
+  "docker-compose.scale.yml",
+  "docker-compose.low-ram.yml",
+];
+
+// The scripts that read config.env themselves.
+const SCRIPT_READERS = [
+  "backup.sh",
+  "restore.sh",
+  // The nightly backup npm start schedules (#12897), and where each backup is copied off the server (#12899).
+  "Scripts/Install/BackupSchedule.js",
+  "Scripts/Install/BackupOffsite.sh",
+];
+
+/*
+ * The settings of config.example.env no compose file hands a container and
+ * no script of SCRIPT_READERS reads, each with what reads it instead. Any
+ * other such setting fails the test that reads the whole file (#12877).
+ */
+const READ_ELSEWHERE = {
+  COMPOSE_PROJECT_NAME: "Docker Compose itself, as the name of the stack",
+  DATABASE_MIGRATIONS_HOST:
+    "npm run generate-postgres-migration and npm run check-postgres-schema-drift, on this machine",
+  DATABASE_MIGRATIONS_PORT:
+    "npm run generate-postgres-migration and npm run check-postgres-schema-drift, on this machine",
+  SERVER_APP_HOSTNAME:
+    "no one from config.env: Docker Compose sets it to app, the app service's name, which the line shows",
+};
 
 function read(relativePath) {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
@@ -296,6 +335,85 @@ describe("config.example.env opens on what a self-hoster needs", () => {
   });
 });
 
+describe("every setting of config.example.env is read by something (#12877)", () => {
+  /*
+   * A setting nothing reads does nothing in config.env, without a word:
+   * SESSION_REPLAY_INGEST_ENABLED, the kill switch the template documents,
+   * was one until the app took it by name. Each setting of the whole file is
+   * handed to a container by a compose file npm start runs, read by a backup
+   * script, or named here with what reads it instead.
+   */
+  const unreadSettings = (templateText) => {
+    const composeReads = new Set();
+
+    for (const file of COMPOSE_READERS) {
+      for (const name of settingsComposeReads(read(file))) {
+        composeReads.add(name);
+      }
+    }
+    const scripts = SCRIPT_READERS.map(read).join("\n");
+
+    return keysOf(templateText).filter((key) => {
+      return (
+        !composeReads.has(key) &&
+        !new RegExp(`\\b${key}\\b`).test(scripts) &&
+        !(key in READ_ELSEWHERE)
+      );
+    });
+  };
+
+  test("by a compose file, by a backup script, or by what READ_ELSEWHERE names", () => {
+    expect(keysOf(TEMPLATE).length).toBeGreaterThan(350);
+    expect(unreadSettings(TEMPLATE)).toEqual([]);
+  });
+
+  test("a setting none of them names fails it", () => {
+    const withMadeUp = `${TEMPLATE}\n# Read by nothing.\nMADE_UP_SETTING=1\n`;
+
+    expect(unreadSettings(withMadeUp)).toEqual(["MADE_UP_SETTING"]);
+  });
+
+  test("each name READ_ELSEWHERE lists is in the template, and no compose file hands it on", () => {
+    const keys = keysOf(TEMPLATE);
+    const composeText = COMPOSE_READERS.map(read).join("\n");
+
+    for (const name of Object.keys(READ_ELSEWHERE)) {
+      expect({ name, inTemplate: keys.includes(name) }).toEqual({
+        name,
+        inTemplate: true,
+      });
+      expect({
+        name,
+        interpolated: composeText.includes(`\${${name}`),
+      }).toEqual({ name, interpolated: false });
+    }
+  });
+
+  test("the session replay settings are among them: the app container takes each one", () => {
+    const replay = keysOf(TEMPLATE).filter((key) => {
+      return /SESSION_REPLAY/.test(key);
+    });
+    const appEnvironment = yaml.load(read("docker-compose.base.yml")).services
+      .app.environment;
+
+    expect(replay).toEqual(
+      expect.arrayContaining([
+        "SESSION_REPLAY_INGEST_ENABLED",
+        "SESSION_REPLAY_ENABLED_BY_DEFAULT",
+        "TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY",
+      ]),
+    );
+    expect(replay.length).toBeGreaterThanOrEqual(9);
+
+    for (const key of replay) {
+      expect({ key, inApp: key in appEnvironment }).toEqual({
+        key,
+        inApp: true,
+      });
+    }
+  });
+});
+
 describe("a config.env made from an older copy keeps working", () => {
   const before = assignmentsOf(FIXTURE);
   const now = new Map(
@@ -311,17 +429,43 @@ describe("a config.env made from an older copy keeps working", () => {
     );
   });
 
-  test("every name it holds is still in the template, or renamed with its old name kept", () => {
+  test("every name it holds is still in the template, renamed with its old name kept, or removed with a reason npm run update says", () => {
     const renamedFrom = new Set(Object.values(RENAMED_FROM));
+    const removed = new Set(
+      REMOVED_SETTINGS.map((entry) => {
+        return entry.name;
+      }),
+    );
     const gone = before
       .map((assignment) => {
         return assignment.key;
       })
       .filter((key) => {
-        return !now.has(key) && !renamedFrom.has(key);
+        return !now.has(key) && !renamedFrom.has(key) && !removed.has(key);
       });
 
     expect(gone).toEqual([]);
+
+    // A removed setting is gone from the template, and the merge names it.
+    for (const entry of REMOVED_SETTINGS) {
+      expect({ name: entry.name, inTemplate: now.has(entry.name) }).toEqual({
+        name: entry.name,
+        inTemplate: false,
+      });
+    }
+    expect(
+      mergeEnvTemplate(TEMPLATE, FIXTURE).noLongerRead.map((entry) => {
+        return entry.name;
+      }),
+    ).toEqual(["FLUENT_LOGS_CONCURRENCY"]);
+  });
+
+  test("over the fixture and the template itself, npm start and npm run doctor find no name OneUptime does not read", () => {
+    const known = knownSettingNames(REPO_ROOT, new Map());
+
+    expect(known).not.toBeNull();
+    expect(settingNameFindings(readSettings(FIXTURE), known)).toEqual([]);
+    expect(settingNameFindings(readSettings(TEMPLATE), known)).toEqual([]);
   });
 
   test("npm run update's merge keeps every line of it, in its order, and adds only names the template gained", () => {
@@ -337,8 +481,70 @@ describe("a config.env made from an older copy keeps working", () => {
     for (const key of added) {
       expect({ key, new: !known.has(key) }).toEqual({ key, new: true });
     }
+    // npm run update names each one (#12878).
+    expect(merged.added).toEqual(added);
+    expect(added.length).toBeGreaterThan(0);
     expect(merged.carriedOver).toEqual([]);
     expect(merged.imageTagChanges).toEqual([]);
+  });
+
+  test("each setting the merge adds sits under the comment the template explains it by, below one header naming the release", () => {
+    const merged = mergeEnvTemplate(TEMPLATE, FIXTURE, { release: "18.4.0" });
+    const fixtureLines = FIXTURE.replace(/\n$/, "").split("\n");
+    const appended = merged.contents.split("\n").slice(fixtureLines.length);
+    const isComment = (line) => {
+      return line.startsWith("#");
+    };
+    // The comment lines above `index`, past the settings of its group.
+    const commentAbove = (lines, index) => {
+      let at = index - 1;
+
+      while (at >= 0 && ASSIGNMENT.test(lines[at])) {
+        at--;
+      }
+
+      const end = at + 1;
+
+      while (at >= 0 && isComment(lines[at])) {
+        at--;
+      }
+
+      return lines.slice(at + 1, end);
+    };
+
+    expect(appended.slice(0, 2)).toEqual([
+      "",
+      "# --- Added by npm run update to 18.4.0 ---",
+    ]);
+    expect(
+      appended.filter((line) => {
+        return line.startsWith("# --- Added by");
+      }),
+    ).toHaveLength(1);
+
+    let withComment = 0;
+
+    for (const key of merged.added) {
+      const inTemplate = LINES.findIndex((line) => {
+        return line.startsWith(`${key}=`);
+      });
+      const inMerged = appended.findIndex((line) => {
+        return line.startsWith(`${key}=`);
+      });
+      const comment = commentAbove(LINES, inTemplate);
+
+      expect({ key, line: appended[inMerged] }).toEqual({
+        key,
+        line: LINES[inTemplate],
+      });
+      expect({ key, comment: commentAbove(appended, inMerged) }).toEqual({
+        key,
+        comment: comment.length > 0 ? comment : expect.any(Array),
+      });
+      withComment += comment.length > 0 ? 1 : 0;
+    }
+
+    expect(withComment).toBeGreaterThan(0);
   });
 
   test("regrouping changed no default: what the template held then, it holds now", () => {

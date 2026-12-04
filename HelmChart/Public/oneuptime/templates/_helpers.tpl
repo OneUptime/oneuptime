@@ -4533,6 +4533,40 @@ values are set. Secrets can come from an existing Kubernetes secret.
   value: {{ dig "valkeyMemoryLimitPercent" 85 ($.Values.telemetry | default dict) | int64 | squote }}
 
 {{- /*
+  Session replay (#12877): the app answers the recorders, the ingest pods
+  take their uploads and the worker stores them, so every pod reads the same
+  block. Off unless sessionReplay.enabledByDefault is true, as Docker
+  Compose's config.env and the code ship it. Read through `dig` so a values
+  file written before the block existed still renders, and `int64` so a
+  large number is not written in exponent form. An extraEnv entry of the
+  same name comes after these, and wins.
+*/}}
+{{- $sessionReplay := ($.Values.sessionReplay | default dict) }}
+- name: SESSION_REPLAY_ENABLED_BY_DEFAULT
+  value: {{ include "oneuptime.envValue" (dig "enabledByDefault" false $sessionReplay) }}
+
+- name: SESSION_REPLAY_INGEST_ENABLED
+  value: {{ include "oneuptime.envValue" (dig "ingestEnabled" true $sessionReplay) }}
+
+- name: SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY
+  value: {{ dig "maxBytesPerProjectPerDay" 1073741824 $sessionReplay | int64 | squote }}
+
+- name: SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE
+  value: {{ dig "maxChunksPerProjectPerMinute" 20000 $sessionReplay | int64 | squote }}
+
+- name: SESSION_REPLAY_DEBUG
+  value: {{ include "oneuptime.envValue" (dig "debug" false $sessionReplay) }}
+
+- name: SESSION_REPLAY_TRUSTED_GEO_HEADER
+  value: {{ include "oneuptime.envValue" (dig "trustedGeoHeader" "" $sessionReplay) }}
+
+- name: SESSION_REPLAY_INLINE_STAGING_MAX_BYTES
+  value: {{ dig "inlineStagingMaxBytes" 65536 $sessionReplay | int64 | squote }}
+
+- name: SESSION_REPLAY_WORKER_CONCURRENCY
+  value: {{ dig "workerConcurrency" 20 $sessionReplay | int64 | squote }}
+
+{{- /*
   The products every project offers as the server starts (#6815): a starting
   value for Admin Dashboard > Settings > Products, which wins once saved.
 */}}
