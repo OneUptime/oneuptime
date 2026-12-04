@@ -24,6 +24,7 @@ import AppBodyParsers, {
   urlEncodedBodyParserOptions,
 } from "../Middleware/AppBodyParsers";
 import UnreadRequestBody from "../Middleware/UnreadRequestBody";
+import NoStoreByDefault from "../Middleware/NoStoreByDefault";
 import {
   CORS_EXPOSED_HEADERS,
   CORS_PREFLIGHT_MAX_AGE_SECONDS,
@@ -252,6 +253,13 @@ app.use((req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
   HttpMetricsMiddleware(req, res, next);
 });
 app.use(setDefaultHeaders);
+
+/*
+ * An answer under /api that says nothing about caching is kept by nothing:
+ * no-store, unless its route says what may be kept (NoStoreByDefault,
+ * #12732). Ahead of every route, so it sees every answer.
+ */
+app.use("/api", NoStoreByDefault.middleware);
 
 /*
  * Add limit of 10 MB to avoid "Request Entity too large error"
