@@ -94,6 +94,12 @@ export interface ComponentProps {
   onCommentPositionsChange?:
     | ((positions: Map<string, number>) => void)
     | undefined;
+  /*
+   * An Escape pressed in the editor that nothing of the editor's own used -
+   * no "/" or "@" list was open - for the page: true when the page used it
+   * (PageEscape).
+   */
+  onEscape?: ((event: KeyboardEvent) => boolean) | undefined;
 }
 /* eslint-enable react/no-unused-prop-types */
 
@@ -165,6 +171,12 @@ const CollaborativeEditor: FunctionComponent<ComponentProps> = (
         slashStore: slashStore,
         getSlashItems: (): Array<SlashCommandItem> => {
           return propsRef.current.getSlashItems();
+        },
+        onEscape: (event: KeyboardEvent): boolean => {
+          const onEscape: ((event: KeyboardEvent) => boolean) | undefined =
+            propsRef.current.onEscape;
+
+          return onEscape ? onEscape(event) : false;
         },
       }),
       editable: props.isEditable,
