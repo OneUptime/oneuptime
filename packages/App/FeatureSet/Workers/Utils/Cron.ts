@@ -1,5 +1,6 @@
 import JobDictionary from "./JobDictionary";
 import CronLock, { CronLockTake, CronLockTakeResult } from "./CronLock";
+import CronRunReport from "./CronRunReport";
 import Queue, { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
 import {
   AppVersion,
@@ -277,8 +278,17 @@ export function startupRunOptions(
  * deadline.hasPassed() between pages and items and stops there. RunCron
  * always hands it one; optional so a job can still be run, and typed, as a
  * function of no arguments - give it a default (JobDeadline.none()).
+ *
+ * And its report (CronRunReport, #12930): a run that goes on past a failure
+ * tells it, and ends as failed once it returns. A run that throws ends as
+ * failed too. One that catches its error and only logs it would end as
+ * completed, and look fine everywhere but its log line: a guard test refuses
+ * such a job (NoSwallowedCronErrorsGuard.test.ts).
  */
-export type CronRunFunction = (deadline?: JobDeadline) => Promise<void>;
+export type CronRunFunction = (
+  deadline?: JobDeadline,
+  report?: CronRunReport,
+) => Promise<void>;
 
 /*
  * A job that runs jobs only when they have work, at their schedule, in place
@@ -331,7 +341,8 @@ type RunCronFunction = (
 
 /*
  * The function the Worker queue runs for a scheduled job: one run at a time
- * (CronLock), each handed its deadline.
+ * (CronLock), each handed its deadline and its report. A run that reported a
+ * failure ends as failed, after its lock is released.
  */
 export function buildCronJobFunction(data: {
   jobName: string;
@@ -369,6 +380,20 @@ export function buildCronJobFunction(data: {
 
     const startNs: bigint = process.hrtime.bigint();
     let outcome: "success" | "error" | "skipped" = "success";
+    const report: CronRunReport = new CronRunReport();
+
+    /*
+     * Ends the run as failed when it reported a failure: thrown once the run
+     * function has returned and its lock is released, so the queue job
+     * fails and the run counter records outcome=error.
+     */
+    const throwWhatTheRunReported: () => void = (): void => {
+      const failure: Error | null = report.getFailure();
+
+      if (failure) {
+        throw failure;
+      }
+    };
 
     const recordCronMetrics: () => void = (): void => {
       try {
@@ -401,7 +426,8 @@ export function buildCronJobFunction(data: {
 
     try {
       if (data.options.allowOverlap) {
-        await data.runFunction(runDeadline);
+        await data.runFunction(runDeadline, report);
+        throwWhatTheRunReported();
         return;
       }
 
@@ -434,10 +460,12 @@ export function buildCronJobFunction(data: {
       }
 
       try {
-        await data.runFunction(runDeadline);
+        await data.runFunction(runDeadline, report);
       } finally {
         await lock.release();
       }
+
+      throwWhatTheRunReported();
     } catch (err) {
       outcome = "error";
       throw err;

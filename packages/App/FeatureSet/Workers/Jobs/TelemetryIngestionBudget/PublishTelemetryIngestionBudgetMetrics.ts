@@ -65,7 +65,7 @@ RunCron(
       logger.error(
         `${PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS_JOB_NAME}: the sweep failed.`,
       );
-      logger.error(err);
+      throw err;
     }
   },
 );

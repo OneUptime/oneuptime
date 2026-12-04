@@ -7,7 +7,6 @@ import { EVERY_FIFTEEN_MINUTE, EVERY_MINUTE } from "Common/Utils/CronTime";
 import { IsDevelopment } from "Common/Server/EnvironmentConfig";
 import DataMigrationService from "Common/Server/Services/DataMigrationService";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
-import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 
 /*
@@ -38,9 +37,11 @@ RunCron(
     } catch (err) {
       /*
        * Described, never logged whole: a driver's error carries its
-       * statement's parameters (EncryptColumnInPlace.describeError).
+       * statement's parameters (EncryptColumnInPlace.describeError). The
+       * run ends as failed with the description, never with the driver's
+       * error itself, which its queue job would keep (#12930).
        */
-      logger.error(
+      throw new Error(
         `${CREDENTIALS_AT_REST_JOB_NAME}: encrypting the credentials stored as written failed; the next run tries again, and every credential keeps working meanwhile: ${EncryptColumnInPlace.describeError(err)}`,
       );
     }
