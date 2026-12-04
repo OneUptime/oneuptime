@@ -460,7 +460,7 @@ ClickHouse 把遙測資料保存在 Docker 磁碟區 `oneuptime_clickhouse` 中�
 - **小型執行個體**：傳入 `--with-clickhouse`（執行 `npm run backup -- --with-clickhouse`，或在 `config.env` 中設定 `BACKUP_CLICKHOUSE=true`），將每個 ClickHouse 資料表匯出到 `Backups/clickhouse-<day>/`。
 - **大量遙測資料（原生 `BACKUP DATABASE`）**：在 `config.env` 中將 `CLICKHOUSE_BACKUP_DESTINATION` 設為 ClickHouse 備份目標，例如 `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` 或 `Disk('backups', 'clickhouse-{DAY}')`，然後執行 `npm run backup -- --clickhouse-native-backup`（或設定 `CLICKHOUSE_NATIVE_BACKUP=true`）。ClickHouse 會直接寫入物件儲存或備份磁碟，而不經由 stdout 串流資料列；`{DAY}` 與 `{TIMESTAMP}` 預留位置會自動展開。
 
-若要還原 PostgreSQL，請保持 PostgreSQL 執行中，在 `config.env` 中設定 `DATABASE_RESTORE_*`（`DATABASE_RESTORE_PASSWORD` 留空會自動沿用 `DATABASE_PASSWORD`），並將 `DATABASE_RESTORE_FILENAME` 設為要還原的備份，例如 `db-31.backup`。然後執行 `npm run restore`（或 `bash restore.sh`）。目標資料庫必須已經存在；在執行中的安裝上，它是存在的。
+To restore PostgreSQL, keep PostgreSQL running, set `DATABASE_RESTORE_*` in `config.env` (leaving `DATABASE_RESTORE_PASSWORD` empty reuses `DATABASE_PASSWORD`), and set `DATABASE_RESTORE_FILENAME` to the backup to restore, such as `db-31.backup`. Then run `npm run restore` (or `bash restore.sh`). The database it restores into has to exist already; on a running installation it does. Before it changes anything, it checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops when it is not: set `ENCRYPTION_SECRET` to the value it had on the installation that made the backup, then run it again.
 
 > [!CAUTION]
 > `restore.sh` 會先從目標資料庫刪除備份中的每個物件，再重新建立它們。它在開始前會進行確認；請核對它顯示的資料庫名稱。
