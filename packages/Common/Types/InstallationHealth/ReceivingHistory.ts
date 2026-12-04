@@ -163,7 +163,7 @@ export const TELEMETRY_LOST_WORDS: Readonly<
       "OneUptime accepted telemetry between {{from}} and {{to}} and could not store it: ClickHouse refused it until OneUptime gave up.",
     ),
     fix: translationKey(
-      "Find why ClickHouse refused it in the ClickHouse findings here, on the ClickHouse page of OneUptime Health and in ClickHouse's log, such as a full disk or too many parts.",
+      "Find why ClickHouse refused it, such as a full disk or too many parts: read the ClickHouse findings here, the disk under ClickHouse capacity and the mutations under Mutations and merges on the ClickHouse page of OneUptime Health, and ClickHouse's log.",
     ),
   },
   [TelemetryIngestLossReason.QueueLost]: {

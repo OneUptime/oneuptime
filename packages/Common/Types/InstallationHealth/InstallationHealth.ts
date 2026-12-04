@@ -112,6 +112,7 @@ import {
   getInvertedBatchingFixOnDeployment,
   getProbeFixOnDeployment,
 } from "./ProbeFixOnDeployment";
+import { getProbeReplicaDegradedFindings } from "./ProbeReplicaDegraded";
 import {
   INSTALLATION_HEALTH_QUEUE_WAITED_WORDS,
   QueueBehind,
@@ -371,7 +372,13 @@ export enum InstallationHealthCheck {
   ServerSetup = "server-setup",
 }
 
-// The Admin Dashboard pages the findings are fixed on.
+/*
+ * The Admin Dashboard pages the findings are fixed on: each a route of the
+ * Admin Dashboard (InstallationHealthAdminPaths.test.ts). A finding no page
+ * is about - the visitor addresses, TLS and environment settings - links
+ * none, and its guide says how instead: /admin/settings/host, where six of
+ * them pointed, draws Settings > Authentication (#12791).
+ */
 export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   postgres: string;
   redis: string;
@@ -379,7 +386,6 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   queues: string;
   migrations: string;
   probes: string;
-  host: string;
   license: string;
   whatsapp: string;
   telegram: string;
@@ -391,7 +397,6 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   queues: "/admin/health/queues",
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
-  host: "/admin/settings/host",
   license: "/admin/settings/license",
   whatsapp: "/admin/settings/whatsapp",
   telegram: "/admin/settings/telegram",
@@ -657,7 +662,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "ClickHouse is refusing telemetry inserts, so ingestion workers are paused under backpressure.",
     ),
     fix: translationKey(
-      "Check ClickHouse disk space, active merges and insert concurrency on the ClickHouse page of OneUptime Health.",
+      "Check the disk under ClickHouse capacity, and the merges running and the insert settings under Mutations and merges, on the ClickHouse page of OneUptime Health.",
     ),
   },
   [InstallationHealthFindingId.ClickhouseFailedMutations]: {
@@ -667,7 +672,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "ClickHouse has failed mutations in system.mutations ({{count}}), which can block background merges and retention deletes.",
     ),
     fix: translationKey(
-      "Inspect system.mutations on the ClickHouse page of OneUptime Health and resolve or kill stuck mutations.",
+      "Under Mutations and merges on the ClickHouse page of OneUptime Health, read why each mutation failed and fix that, often a full disk. Then kill one that cannot succeed with the statement shown there.",
     ),
   },
   [InstallationHealthFindingId.ClickhouseTooManyParts]: {
@@ -724,7 +729,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "ClickHouse's disk {{disk}} has {{free}} free of {{total}}. When it fills, ClickHouse stops saving telemetry.",
     ),
     fix: translationKey(
-      "Give the disk more space, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+      "Give the disk more space, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
     ),
   },
   [InstallationHealthFindingId.QueueBacklog]: {
@@ -986,7 +991,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Probe {{probe}} has degraded replicas experiencing batcher drops, saturated check queues or event-loop stalls.",
     ),
     fix: translationKey(
-      "Inspect the probe's CPU, memory and concurrency settings on the Probes page of OneUptime Health.",
+      "See which of its copies, and what each is short of, under Probe replicas on the Global Probes page of OneUptime Health.",
     ),
   },
   /*
@@ -2836,25 +2841,26 @@ export default class InstallationHealthUtil {
         );
       }
 
-      if (
-        (counts[ProbeReplicaIssueKind.BatcherDrops] || 0) > 0 ||
-        (counts[ProbeReplicaIssueKind.SyntheticSaturated] || 0) > 0 ||
-        (counts[ProbeReplicaIssueKind.DevicePollSaturated] || 0) > 0 ||
-        (counts[ProbeReplicaIssueKind.HighEventLoopDrift] || 0) > 0
-      ) {
-        const words: { title: string; words: string; fix: string } =
-          INSTALLATION_HEALTH_WORDS[
-            InstallationHealthFindingId.ProbeReplicaDegraded
-          ];
-
+      /*
+       * One finding for each kind of trouble its copies have, naming them,
+       * with the one setting for that kind (#12791, ProbeReplicaDegraded).
+       */
+      for (const degraded of getProbeReplicaDegradedFindings({
+        probe: probeEntry,
+        secondsWords: INSTALLATION_HEALTH_SECONDS,
+      })) {
         findings.push(
           InstallationHealthUtil.finding({
-            id: `${InstallationHealthFindingId.ProbeReplicaDegraded}-${probeEntry.probeId}`,
+            id: `${InstallationHealthFindingId.ProbeReplicaDegraded}-${degraded.idPart}-${probeEntry.probeId}`,
             level: InstallationHealthLevel.Warn,
-            title: words.title,
-            words: words.words,
-            fix: words.fix,
-            values: { probe: probeName },
+            title:
+              INSTALLATION_HEALTH_WORDS[
+                InstallationHealthFindingId.ProbeReplicaDegraded
+              ].title,
+            words: degraded.words,
+            fix: degraded.fix,
+            values: { probe: probeName, ...degraded.values },
+            plurals: degraded.plurals,
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
           }),
         );
@@ -2879,7 +2885,6 @@ export default class InstallationHealthUtil {
           id: InstallationHealthFindingId.SharedVisitorAddresses,
           level: InstallationHealthLevel.Warn,
           values: { ip: facts.sharedVisitorAddresses[0].address },
-          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
           installKind: facts.installKind,
         }),
       );
@@ -2894,7 +2899,6 @@ export default class InstallationHealthUtil {
           InstallationHealthUtil.ofCatalogue({
             id: InstallationHealthFindingId.InsecureTlsBypass,
             level: InstallationHealthLevel.Fix,
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
           }),
         );
       }
@@ -2971,7 +2975,6 @@ export default class InstallationHealthUtil {
               id: InstallationHealthFindingId.InvalidEnvironmentConfig,
               level: InstallationHealthLevel.Warn,
               values: { vars: uniqueVars.join(", ") },
-              adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
               installKind: facts.installKind,
             }),
           );
@@ -3265,7 +3268,6 @@ export default class InstallationHealthUtil {
             words: catalogue.words,
             fix: catalogue.fix,
             values: { domain },
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
           }),
         );
         continue;
@@ -3280,7 +3282,6 @@ export default class InstallationHealthUtil {
             words: INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
             fix: catalogue.fix,
             values: { domain },
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
           }),
         );
         continue;
@@ -3303,7 +3304,6 @@ export default class InstallationHealthUtil {
                 ...INSTALLATION_HEALTH_BEHIND_BY.day,
               },
             },
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
           }),
         );
       }

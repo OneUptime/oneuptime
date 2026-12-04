@@ -215,17 +215,23 @@ const ENTERPRISE_ROUTES: Array<string> = [
  * receiving, and the telemetry it lost, #12761) takes a master admin's
  * session only, as /capacity does. /network (what the last Network check
  * found, #12778) takes a master admin's session only too, and answers a
- * POST that runs one (AdminHealthNetwork.test.ts).
+ * POST that runs one (AdminHealthNetwork.test.ts). /clickhouse-mutations
+ * (ClickHouse's unfinished and failed mutations and its merges) and
+ * /probe-replicas (each copy of each probe), where the mutation, insert
+ * and probe findings send the admin (#12791), take a master admin's
+ * session only too.
  */
 const COMMUNITY_ROUTES: Array<string> = [
   "/capacity",
   "/clickhouse-capacity",
+  "/clickhouse-mutations",
   "/doctor",
   "/findings-history",
   "/instance-health-logs",
   "/logs",
   "/migrations",
   "/network",
+  "/probe-replicas",
   "/receiving",
   "/support-bundle",
   "/visitor-addresses",

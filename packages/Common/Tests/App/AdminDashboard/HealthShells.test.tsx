@@ -27,9 +27,9 @@ import React, { FunctionComponent, ReactElement } from "react";
  *     from the enterprise plugin, or an upsell on the Community Edition -
  *     decided from the edition the server runs (env.js), never from a
  *     per-page flag;
- *   - ClickHouse capacity and its settings, the Health log, the diagnostic
- *     logs (#12830), migrations and the support bundle render on every
- *     edition;
+ *   - ClickHouse capacity and its settings, ClickHouse's mutations and
+ *     merges (#12791), the Health log, the diagnostic logs (#12830),
+ *     migrations and the support bundle render on every edition;
  *   - the landing page is useful on the Community Edition (what needs
  *     attention, capacity), with a quiet line about the Enterprise Edition at
  *     its end, not an upsell; it repeats none of the side menu (#12795);
@@ -114,6 +114,24 @@ jest.mock(
       default: (): ReactElement => {
         return react.createElement("div", {
           "data-testid": "clickhouse-capacity",
+        });
+      },
+    };
+  },
+);
+
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ClickhouseMutations",
+  () => {
+    const react: typeof import("react") = jest.requireActual(
+      "react",
+    ) as typeof import("react");
+
+    return {
+      __esModule: true,
+      default: (): ReactElement => {
+        return react.createElement("div", {
+          "data-testid": "clickhouse-mutations-card",
         });
       },
     };
@@ -427,13 +445,22 @@ describe("Health > Query Console on OneUptime Cloud", () => {
 });
 
 describe("Health > ClickHouse", () => {
-  test("the Community Edition gets capacity and its settings, with the cluster section as an upsell", () => {
+  test("the Community Edition gets capacity, the mutations and merges, and the settings, with the cluster section as an upsell", () => {
     enterpriseEditionForTest = false;
     const testId: string = installPlugin("HealthClickhouseCluster");
 
     render(<HealthClickhouse />);
 
-    expect(screen.getByTestId("clickhouse-capacity")).toBeInTheDocument();
+    const capacity: HTMLElement = screen.getByTestId("clickhouse-capacity");
+    // The mutation and insert findings send the admin here (#12791).
+    const mutations: HTMLElement = screen.getByTestId(
+      "clickhouse-mutations-card",
+    );
+
+    expect(
+      capacity.compareDocumentPosition(mutations) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(
       screen.getByTestId("clickhouse-capacity-settings"),
     ).toBeInTheDocument();
@@ -445,7 +472,7 @@ describe("Health > ClickHouse", () => {
     ).not.toBeInTheDocument();
   });
 
-  test("the Enterprise Edition gets capacity, the cluster plugin and the settings, in that order", async () => {
+  test("the Enterprise Edition gets capacity, the mutations and merges, the cluster plugin and the settings, in that order", async () => {
     enterpriseEditionForTest = true;
     const testId: string = installPlugin("HealthClickhouseCluster");
 
@@ -453,12 +480,19 @@ describe("Health > ClickHouse", () => {
 
     const cluster: HTMLElement = await screen.findByTestId(testId);
     const capacity: HTMLElement = screen.getByTestId("clickhouse-capacity");
+    const mutations: HTMLElement = screen.getByTestId(
+      "clickhouse-mutations-card",
+    );
     const settings: HTMLElement = screen.getByTestId(
       "clickhouse-capacity-settings",
     );
 
     expect(
-      capacity.compareDocumentPosition(cluster) &
+      capacity.compareDocumentPosition(mutations) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      mutations.compareDocumentPosition(cluster) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(

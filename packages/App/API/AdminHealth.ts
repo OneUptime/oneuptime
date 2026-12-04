@@ -144,6 +144,7 @@ import InstallationHealthSetupReason from "Common/Types/InstallationHealth/Insta
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
 import { ProbeFleetDiagnosticsSummary } from "Common/Types/Probe/ProbeReplicaDiagnostics";
+import { getProbeReplicasAnswer } from "Common/Types/InstallationHealth/ProbeReplicas";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
 import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConnectionErrors";
 import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
@@ -174,6 +175,7 @@ import {
   toIsoOrNull,
   toNumberOrNull,
 } from "./AdminHealthProbes";
+import { getClickhouseMutations } from "./AdminHealthClickhouseMutations";
 
 /*
  * The OneUptime Health API that ships with every edition: ClickHouse
@@ -956,6 +958,77 @@ router.get(
         req,
         res,
         await getClickhouseStats(),
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * The ClickHouse mutations that are unfinished or failed, why each failed,
+ * the merges running and the settings that bound inserts (#12791,
+ * Common/Types/InstallationHealth/ClickhouseMutations): what the
+ * ClickHouse page's "Mutations and merges" card shows, and where the
+ * mutation and insert findings send the admin. Every edition: they can be
+ * followed on any. Never a mutation's command, which can hold the values
+ * of rows. A master admin's session only, as /capacity: the page is this
+ * route's reader, and the support bundle carries the same.
+ */
+router.get(
+  "/clickhouse-mutations",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(
+          JSON.stringify(await getClickhouseMutations()),
+        ) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * Each copy of each connected probe that reported in the last 5 minutes:
+ * its hostname, version, last report and what is wrong with it (#12791,
+ * Common/Types/InstallationHealth/ProbeReplicas). What the Global Probes
+ * page's "Probe replicas" card shows, and where the finding about a
+ * probe's copies sends the admin. Every edition. `checked` is false while
+ * PostgreSQL or Valkey, which keep them, do not answer. A master admin's
+ * session only, as /capacity: the page is this route's reader, and the
+ * support bundle carries the same.
+ */
+router.get(
+  "/probe-replicas",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      let fleet: ProbeFleetDiagnosticsSummary | null = null;
+
+      try {
+        fleet = await readProbeFleetDiagnostics();
+      } catch (err) {
+        logger.error("AdminHealth: failed to read the probes' replicas");
+        logger.error(err);
+      }
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(getProbeReplicasAnswer(fleet))) as JSONObject,
       );
     } catch (err) {
       return next(err);

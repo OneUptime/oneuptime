@@ -36,6 +36,7 @@ import InstallationHealthUtil, {
   VALKEY_MEMORY_WARN_PERCENT,
   VALKEY_REJECTED_CONNECTIONS_FIX_COUNT,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/InstallationHealthGuides";
 import InstallationHealthSetupReason, {
   INSTALLATION_HEALTH_SETUP_REASON_WORDS,
   MAX_INSTALLATION_HEALTH_SETUP_REASON_LENGTH,
@@ -2074,7 +2075,8 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
         `${InstallationHealthFindingId.ProbeInvertedBatching}-p-1`,
         `${InstallationHealthFindingId.ProbeIcmpUnavailable}-p-1`,
         `${InstallationHealthFindingId.ProbePlaywrightUnavailable}-p-1`,
-        `${InstallationHealthFindingId.ProbeReplicaDegraded}-p-1`,
+        // One for each kind of trouble, named for it (#12791).
+        `${InstallationHealthFindingId.ProbeReplicaDegraded}-dropped-results-p-1`,
       ]);
 
       for (const finding of findings) {
@@ -2087,12 +2089,16 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(findings[0]!.sentence).toContain("5");
       expect(findings[1]!.fixSentence).toContain("CAP_NET_RAW");
       expect(findings[2]!.fixSentence).toContain("/dev/shm");
-      expect(findings[3]!.sentence).toContain("degraded replicas");
+      // The copy it was on, how many results it lost, and where to read why.
+      expect(findings[3]!.sentence).toBe(
+        "Probe US-East dropped 14 check results it could not hand to OneUptime, on probe-pod-1: their monitors missed those checks.",
+      );
+      expect(findings[3]!.fixSentence).toContain("the probe's log says which");
     });
   });
 
   describe("Runtime config, TLS, License, Sending & Proxy traps", () => {
-    test("shared visitor addresses warn and point to Host settings", () => {
+    test("shared visitor addresses warn, and link their guide rather than a page that is not about them", () => {
       const finding: InstallationHealthFinding = only(
         healthyFacts({
           sharedVisitorAddresses: [{ address: "10.0.0.1", people: 6 }],
@@ -2104,7 +2110,11 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(finding.level).toBe(InstallationHealthLevel.Warn);
       expect(finding.sentence).toContain("10.0.0.1");
       expect(finding.fixSentence).toContain("TRUSTED_PROXY_HOPS");
-      expect(finding.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.host);
+      // /admin/settings/host draws Settings > Authentication (#12791).
+      expect(finding.adminPath).toBe(null);
+      expect(finding.guidePath).toBe(
+        ONEUPTIME_HEALTH_GUIDES.sharedVisitorAddress,
+      );
     });
 
     test("insecure TLS bypass, shipped encryption secret (non-dev only), and invalid env vars", () => {
