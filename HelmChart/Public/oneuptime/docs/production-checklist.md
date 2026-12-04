@@ -115,8 +115,11 @@ nothing can replace them, and keep a copy outside the cluster.
   `globalRunner.existingSecret`, `postgresql.auth.existingSecret`,
   `clickhouse.auth.existingSecret`, `valkey.auth.existingSecret`,
   `letsEncrypt.existingSecret`, and for web push `vapid.existingSecret.name`.
-  See [Application secrets](configuration.md#application-secrets) and
-  [Web push notifications](configuration.md#web-push-notifications).
+  The integrations' credentials and the other secrets you set take an
+  `existingSecret` too, block by block.
+  See [Application secrets](configuration.md#application-secrets),
+  [Web push notifications](configuration.md#web-push-notifications) and
+  [Integration credentials](configuration.md#integration-credentials).
 
 ### Pin versions
 

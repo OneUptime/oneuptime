@@ -177,8 +177,16 @@ spec:
               {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.openTelemetryExporter).existingSecret "KeyOf" "headersKey" "Key" "headers") }}
               {{- . | nindent 14 }}
               {{- else }}
+              {{- /* From <release>-integrations when set, and the revision restarts the probe when they change (#12865). */}}
+              {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "OPENTELEMETRY_EXPORTER_OTLP_HEADERS") }}
+              {{- . | nindent 14 }}
+              {{- else }}
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}
               {{- end }}
+              {{- end }}
+            {{- with include "oneuptime.integrations.revisionEnv" (dict "Values" $.Values "Names" (list "OPENTELEMETRY_EXPORTER_OTLP_HEADERS")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             - name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}
             {{- if $.Values.openTelemetryExporter.metricsTemporality }}
@@ -244,8 +252,12 @@ spec:
             - name: PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS
               value: {{ $val.customCodeMonitorScriptTimeoutInMs | squote }}
             - name: PROBE_KEY
+              {{- /* The key set in the values, from the release Secret, which holds it trimmed (oneuptime.releaseKeys.inline, #12865). */}}
               {{- if $val.key }}
-              value: {{ include "oneuptime.envValue" $val.key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "oneuptime.releaseKeys.secretName" $ }}
+                  key: {{ printf "probe-%s" $key }}
               {{- else if (($val.existingSecret).name) }}
               valueFrom:
                 secretKeyRef:
@@ -257,6 +269,10 @@ spec:
                   name: {{ printf "%s-%s" $.Release.Name "secrets"  }}
                   key: {{printf "probe-%s" $key}}
               {{- end }}
+            {{- /* Restarts the probe when its key or registerProbeKey, set in the values, changes. */}}
+            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list (printf "probe-%s" $key) "register-probe-key")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             - name: PROBE_MONITOR_FETCH_LIMIT
               value: {{ $val.monitorFetchLimit | squote }}
             {{- if $val.networkDevicePollConcurrency }}

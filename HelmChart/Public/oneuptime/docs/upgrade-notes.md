@@ -11,13 +11,39 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
 
 ## Upgrade notes
 
-- **Unreleased (after 18.3.0)** — The GitHub App's and billing's credentials
-  set in your values move out of the pods' spec into the Secret
-  `<release>-integrations`, which the pods read: with them set, the pods that
-  run the server's code restart once on this upgrade. `gitHubApp`, `billing`
-  and `openTelemetryExporter` take an `existingSecret`. The nginx gateway no
-  longer gets the integrations' settings, so it restarts once in any case. See
+- **Unreleased (after 18.3.0)** — **The credentials set in your values move
+  out of the pods' spec** into the Secret `<release>-integrations`, which the
+  pods read: the integrations' (the GitHub App, Slack, Microsoft Teams, Zoom,
+  Google Meet, the sign-in apps, Cloud Connect, the cloud marketplaces,
+  Twilio, email, billing), `openTelemetryExporter.headers`, and the secrets of
+  web push (`vapid.privateKey`), Let's Encrypt, CAPTCHA, Google Analytics,
+  the marketing and inbound email webhooks, Expo, the queue dashboard and the
+  e2e cron. With any of them set, the pods that read them restart once on
+  this upgrade, and after it whenever one of them changes. `gitHubApp`,
+  `billing`, `openTelemetryExporter`, `captcha`, `analytics.googleAnalytics`,
+  `marketing.webhook`, `inboundEmail`, `expo`, `queueDashboard` and
+  `cronJobs.e2e` take an `existingSecret`, as the others already did. The
+  nginx gateway no longer gets the integrations' settings, the CAPTCHA secret
+  key, the Google Analytics secret, the VAPID private key, the Expo token, the
+  marketing, inbound email and queue dashboard secrets or the Global LLM
+  Provider, none of which it reads, so it restarts once in any case. See
   [Integration credentials](configuration.md#integration-credentials).
+
+- **Unreleased (after 18.3.0)** — **The keys set in your values move out of
+  the pods' spec too**, into `<release>-secrets`, which the pods read them
+  from as they read a key the chart generates: `oneuptimeSecret`,
+  `encryptionSecret`, `registerProbeKey`, `globalRunner.key`, each probe's
+  `key`, and the secret of ClickHouse's cold tier (`s3.secretAccessKey`,
+  `gcs.secretAccessKey`, `azure.connectionString` or `azure.accountKey`). Each
+  keeps its value, trimmed as before, and wins over a Secret of yours as
+  before. **Where one of them is set, the pods that read it restart once on
+  this upgrade**, and after it whenever it changes. With `migrate.hook: true`,
+  the migrate Job of an upgrade reads `oneuptimeSecret`, `encryptionSecret` and
+  `globalRunner.key` from `<release>-migrate-keys`, a Secret Helm makes just
+  before it and deletes once the upgrade's hooks succeed. `helm uninstall`
+  leaves `<release>-secrets` in place, as it always did, now with
+  `globalRunner.key` and the cold tier's secret in it too. See
+  [Application secrets](configuration.md#application-secrets).
 
 - **Unreleased (after 18.3.0)** — **A database's `password` and
   `existingSecret` together are refused.** For `externalPostgres`,
@@ -29,7 +55,9 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
   built-in database turned off without the address of yours
   (`externalPostgres.host`, `externalClickhouse.host`, `externalValkey.host`),
   which left OneUptime looking for hosts named `postgres`, `clickhouse` and
-  `redis`. See [Databases](databases.md).
+  `redis`, and PgBouncer in front of your PostgreSQL without its `password`
+  or `existingSecret`, whose pods waited for ever for a password no Secret
+  held. See [Databases](databases.md).
 
 - **Unreleased (after 18.3.0)** — **With Argo CD, set `gitops: argocd`.**
   Argo CD renders the chart with `helm template`, which cannot read the keys

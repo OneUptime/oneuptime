@@ -36,6 +36,21 @@ in three ways, in this order of precedence:
    With Argo CD, set `gitops: argocd` so that it is made in the cluster
    instead: see [Argo CD and `helm template`](#argo-cd-and-helm-template).
 
+A key set inline is kept in `<release>-secrets` too, and every pod reads it
+from there, as it reads a generated one. No Deployment, StatefulSet, Job or
+CronJob spec holds it, so whoever can read those and not Secrets (Kubernetes'
+`view` role, `kubectl describe`, Argo CD's UI) cannot read the key. The same
+goes for each probe's `key`, `globalRunner.key` and the secret of ClickHouse's
+cold tier (see [Databases](databases.md#s3--gcs--azure-cold-tiering)). A pod
+that reads such a key restarts when you change it, as it did while the key was
+in its spec. With `migrate.hook: true`, the migrate Job of an upgrade runs
+before Helm writes `<release>-secrets`, so it reads the keys it takes
+(`oneuptimeSecret`, `encryptionSecret`, `globalRunner.key`) from
+`<release>-migrate-keys`, a Secret Helm makes just before the Job and deletes
+once the upgrade's hooks succeed. `helm uninstall` leaves `<release>-secrets`
+in place, with the keys set inline in it: delete it yourself if you want them
+gone, once you no longer need the encrypted data or the keys.
+
 | Parameter                                              | Description                                                       | Default |
 |--------------------------------------------------------|-------------------------------------------------------------------|---------|
 | `externalSecrets.oneuptimeSecret.existingSecret.name`  | Name of an existing Secret holding `ONEUPTIME_SECRET`.             | `nil`   |
@@ -145,8 +160,9 @@ a key it does not recognise. They are configured per component rather than in
 | `globalRunner.existingSecret.name`           | Name of an existing Secret holding the bundled global Runner's key (`GLOBAL_RUNNER_KEY`). | `nil`   |
 | `globalRunner.existingSecret.passwordKey`    | Key inside that Secret.                                             | `nil`   |
 
-An inline `probes.<key>.key` / `globalRunner.key` still wins; with neither set,
-the chart generates the value into `<release>-secrets` as before. As with
+An inline `probes.<key>.key` / `globalRunner.key` still wins, and is kept in
+`<release>-secrets`, which the pods read it from; with neither set, the chart
+generates the value into `<release>-secrets` as before. As with
 `externalSecrets`, a key you serve yourself is not written into the
 chart-managed Secret at all.
 
@@ -919,7 +935,8 @@ every boot.
 | Parameter                | Description                                                                                                        | Default |
 |--------------------------|--------------------------------------------------------------------------------------------------------------------|---------|
 | `queueDashboard.enabled` | Mount the BullMQ (Bull Board) queue inspector UI at `/worker/inspect/queue/<queueDashboard.secret>`. Requires a non-empty `secret`. | `false` |
-| `queueDashboard.secret`  | URL path segment used to reach the queue dashboard. Set to a long random string. Not mounted while empty.         | `nil`   |
+| `queueDashboard.secret`  | URL path segment used to reach the queue dashboard. Set to a long random string. Not mounted while empty. Kept in the Secret `<release>-integrations`, which the pods read. | `nil`   |
+| `queueDashboard.existingSecret.name` | A Secret of yours that holds it instead, under `existingSecret.secretKey` (empty: `secret`). Takes the place of `secret`. See [Integration credentials](#integration-credentials). | `nil`   |
 
 ## Security & scheduling
 
@@ -1620,7 +1637,7 @@ switch is flipped in the Admin Dashboard. See
 | Parameter                      | Description                                                                                       | Default |
 |--------------------------------|---------------------------------------------------------------------------------------------------|---------|
 | `twilio.accountSid`            | The Account SID (it starts with `AC`). Setting it makes OneUptime read the account's other values.  | `nil`   |
-| `twilio.authToken`             | The account's auth token. Or leave it empty and name a Secret in `twilio.existingSecret.name`.   | `nil`   |
+| `twilio.authToken`             | The account's auth token, kept in the Secret `<release>-integrations`, which the pods read. Or leave it empty and name a Secret in `twilio.existingSecret.name`. | `nil`   |
 | `twilio.existingSecret.name`   | A Secret of your own that holds the auth token, under `twilio.existingSecret.authTokenKey`.      | `nil`   |
 | `twilio.usedFor`               | `calls-and-sms` (what empty means), `sms-only` or `calls-only`.                                  | `nil`   |
 | `twilio.primaryPhoneNumber`    | The number calls go out from, with its country code, quoted: `"+14155550100"`.                     | `nil`   |
@@ -1655,9 +1672,12 @@ it changes. See
 | `vapid.existingSecret.name`          | Read the private key from a Secret you manage instead of `vapid.privateKey`.     | `nil`                          |
 | `vapid.existingSecret.privateKeyKey` | The key of that Secret that holds the private key.                               | `privateKey`                   |
 
-`vapid.privateKey` keeps the key in the release's values, which Helm stores with
-every revision. To keep it out of them, put the key in a Secret in the
-release's namespace and name that Secret instead:
+Set in `vapid.privateKey`, the key is kept in the Secret
+`<release>-integrations`, which the pods read, and in no pod spec (see
+[Integration credentials](#integration-credentials)). It is still in the
+release's values, which Helm stores with every revision. To keep it out of
+them, put the key in a Secret in the release's namespace and name that Secret
+instead:
 
 ```console
 kubectl create secret generic oneuptime-vapid -n oneuptime --from-literal=privateKey=<private key>
@@ -1671,8 +1691,8 @@ vapid:
 ```
 
 Every pod that is given `VAPID_PRIVATE_KEY` (app, worker, telemetry writer,
-nginx, home, test server and the migrate Job) then reads it from that Secret,
-and the chart writes no copy of it. Set `vapid.privateKey` or
+home, test server and the migrate Job; not the nginx gateway, which sends no
+web push) then reads it from that Secret, and the chart writes no copy of it. Set `vapid.privateKey` or
 `vapid.existingSecret.name`, not both: the chart refuses the two together and
 says which to clear. The public key stays in `vapid.publicKey`.
 
@@ -1756,7 +1776,7 @@ settings. See
 |-----------|-------------|---------|
 | `openTelemetryExporter.endpoint` | The OTLP endpoint, such as `https://oneuptime.example.com/otlp`. OneUptime adds `/v1/traces`, `/v1/metrics` and `/v1/logs` itself. | `nil` |
 | `openTelemetryExporter.headers` | The headers it is sent with, each `name=value`, separated by `;`, or by `,` as in `OTEL_EXPORTER_OTLP_HEADERS`, such as `x-oneuptime-token=<a Server ingestion key>`. A signal is sent only with a header: one set here, or one set in `OTEL_EXPORTER_OTLP_HEADERS` or that signal's `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (with `extraEnv`), which the exporters send as well. | `nil` |
-| `openTelemetryExporter.existingSecret.name` | A Secret of yours that holds the headers, under `existingSecret.headersKey` (empty: `headers`), so the token they carry is in no pod spec. Takes the place of `headers`. | `nil` |
+| `openTelemetryExporter.existingSecret.name` | A Secret of yours that holds the headers, under `existingSecret.headersKey` (empty: `headers`), so the token they carry is not in the values Helm stores either. Takes the place of `headers`, which are otherwise kept in the Secret `<release>-integrations`, in no pod spec. | `nil` |
 | `openTelemetryExporter.metricsTemporality` | How its counters and histograms are sent: empty, the OpenTelemetry default, for running totals; `delta` for what happened since the last point, which a OneUptime project reads exactly. Sets `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`. Keep it empty for a backend that reads running totals itself, such as Prometheus. | `nil` |
 | `openTelemetryExporter.tracesSampleRatio` | The share of its own requests, jobs and cron runs whose traces are sent, from `0` to `1` (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`). Empty sends them all. A trace is sent whole or not at all, decided alike in every pod; a job is traced when the request that queued it was, and OneUptime AI's own calls are always sent. Lower it on a busy installation to spend less CPU and memory on tracing; errors are still logged and counted. `OTEL_TRACES_SAMPLER`, set with `extraEnv`, replaces both ratios. | `nil` (`1`) |
 | `openTelemetryExporter.ingestTracesSampleRatio` | The share of telemetry ingest requests (OTLP, logs, the compatible endpoints, uploads, probe collections) whose traces are sent, from `0` to `1` (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`). Empty sends one in ten: they are most of the requests, and all alike. | `nil` (`0.1`) |
@@ -1765,28 +1785,82 @@ settings. See
 
 ## Integration credentials
 
-The GitHub App's `clientSecret`, `privateKey` and `webhookSecret`, and
-billing's `privateKey` and `webhookSecret`, set in your values, are kept in
-the Secret `<release>-integrations`, which the pods read: none is in a pod
-spec, where anyone who can read a Deployment could read it. The Secret is kept
-on `helm uninstall`, as the chart's other Secrets are, and the pods restart
-when one of them changes. Or keep them in a Secret of yours:
+The credentials you set in your values are kept in the Secret
+`<release>-integrations`, each under the name of the variable that reads it,
+and the pods read them there: none is in a pod spec, where anyone who can read
+a Deployment, a Job or a CronJob could read it (Kubernetes' `view` role, which
+cannot read Secrets, `kubectl describe`, Argo CD's UI). They are:
+
+- the integrations' secrets: `gitHubApp`, `slackApp`, `microsoftTeamsApp`,
+  `zoomApp`, `googleMeetApp`, `microsoftTeamsMeetingsApp`,
+  `microsoftSignInApp`, `googleSignInApp`, `cloudConnect.aws`, each of
+  `cloudMarketplace`'s, `twilio.authToken`, the password or key of `email`,
+  and `billing`'s;
+- `openTelemetryExporter.headers`, the token of OneUptime's own telemetry;
+- `vapid.privateKey`, `letsEncrypt.accountKey`, `captcha.secretKey`,
+  `analytics.googleAnalytics.measurementProtocolApiSecret`,
+  `marketing.webhook.secret`, `inboundEmail.webhookSecret`,
+  `expo.accessToken`, `queueDashboard.secret` and
+  `cronJobs.e2e.registeredUserPassword`.
+
+The LLM's `vllm.apiKey` and `vllm.huggingFace.token` are kept in
+`<release>-vllm` the same way. A pod restarts when a credential it reads
+changes, as it did while the credential was in its spec. The Secret is kept on
+`helm uninstall`, as the chart's other Secrets are. A credential you clear, or
+move to a Secret of yours, can stay in it unread: to drop it, delete the
+Secret (`kubectl delete secret <release>-integrations`) and run `helm upgrade`
+right after, which writes it again with what is still set. With
+`migrate.hook: true`, the migrate Job of an upgrade runs before Helm writes
+the Secret: it reads the credentials as they were before that upgrade, and
+none that the upgrade adds.
+
+The nginx gateway gets only the two it reads, from the Secret: the telemetry
+headers and the Let's Encrypt account key. It checks no CAPTCHA and sends no
+web push, mobile push or analytics, so it gets no CAPTCHA secret key, VAPID
+private key, Expo token or Google Analytics secret, nor any integration's
+settings, the Global LLM Provider, or the marketing, inbound email and queue
+dashboard secrets. The CAPTCHA site key and the VAPID public key, which every
+browser is given, stay plain values.
+
+Or keep any of them in a Secret of yours, in the release's namespace, and name
+it in the block's `existingSecret`: the pods read it there, and the chart
+keeps no copy. They read it when they start, so restart them after you change
+it.
 
 ```yaml
 gitHubApp:
   existingSecret:
     name: github-app            # keys: clientSecret, privateKey, webhookSecret
     privateKeyKey: private-key.pem   # a key of another name, for any of them
-billing:
+captcha:
   existingSecret:
-    name: stripe                # keys: privateKey, webhookSecret
+    name: hcaptcha              # key: secretKey
 ```
 
-The other integrations take an `existingSecret` of their own (`slackApp`,
-`microsoftTeamsApp`, `zoomApp`, `googleMeetApp`, `microsoftTeamsMeetingsApp`,
-`microsoftSignInApp`, `googleSignInApp`, `twilio`, `email`): set inline, their
-credentials are still plain values in the pods' spec. The nginx gateway gets
-no integration's settings or credentials.
+| `existingSecret` of         | The keys it reads, unless you name others                                        |
+|-----------------------------|----------------------------------------------------------------------------------|
+| `gitHubApp`                 | `clientSecret`, `privateKey`, `webhookSecret` (`clientSecretKey`, `privateKeyKey`, `webhookSecretKey`) |
+| `billing`                   | `privateKey`, `webhookSecret` (`privateKeyKey`, `webhookSecretKey`)              |
+| `openTelemetryExporter`     | `headers` (`headersKey`)                                                         |
+| `captcha`                   | `secretKey` (`secretKeyKey`)                                                     |
+| `analytics.googleAnalytics` | `measurementProtocolApiSecret` (`measurementProtocolApiSecretKey`)               |
+| `marketing.webhook`         | `secret` (`secretKey`)                                                           |
+| `inboundEmail`              | `webhookSecret` (`webhookSecretKey`)                                             |
+| `expo`                      | `accessToken` (`accessTokenKey`)                                                 |
+| `queueDashboard`            | `secret` (`secretKey`)                                                           |
+| `cronJobs.e2e`              | `registeredUserPassword` (`registeredUserPasswordKey`)                           |
+| `vapid`                     | `privateKey` (`privateKeyKey`): see [Web push notifications](#web-push-notifications) |
+| `letsEncrypt`               | `accountKey` (`accountKeyKey`)                                                   |
+| `twilio`                    | `authToken` (`authTokenKey`): see [SMS and calls (Twilio)](#sms-and-calls-twilio) |
+| `email`                     | the one password or key the settings read: `smtpPassword`, `smtpOAuthClientSecret`, `sendgridApiKey`, `amazonSesSecretAccessKey`, `mailgunApiKey`, `postmarkServerToken` or `resendApiKey` (`key`) |
+
+The Secret takes the place of the value: set in both, the value is not read.
+For `vapid`, `letsEncrypt`, `twilio` and `email`, the chart refuses the two
+together and says which to clear. `slackApp`, `microsoftTeamsApp`, `zoomApp`,
+`googleMeetApp`, `microsoftTeamsMeetingsApp`, `microsoftSignInApp`,
+`googleSignInApp`, `cloudConnect.aws` and each of `cloudMarketplace`'s take an
+`existingSecret` too, with every key named, as the comment of each block in
+`values.yaml` shows.
 
 ## Other
 

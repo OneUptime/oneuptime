@@ -20,7 +20,7 @@
 {{- end }}
 {{- $altStorageEnv := "" }}
 {{- if ($altinity.storage).enabled }}
-{{- $altStorageEnv = include "oneuptime.clickhouse.tieredStorageEnv" (dict "Storage" $altinity.storage) | trim }}
+{{- $altStorageEnv = include "oneuptime.clickhouse.tieredStorageEnv" (dict "Storage" $altinity.storage "Release" .Release "KeyPrefix" "clickhouse-altinity-storage" "ValuePrefix" "clickhouseOperator.altinity.storage") | trim }}
 {{- end }}
 apiVersion: clickhouse.altinity.com/v1
 kind: ClickHouseInstallation

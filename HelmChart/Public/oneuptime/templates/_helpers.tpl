@@ -1910,11 +1910,78 @@ into ConfigMaps or ClickHouseInstallation CRDs.
 {{- end -}}
 
 {{/*
+The cold tier's secrets that the values set inline: s3.secretAccessKey,
+gcs.secretAccessKey, azure.connectionString or azure.accountKey, whichever
+oneuptime.clickhouse.tieredStorageEnv hands the ClickHouse pods. As JSON, by
+their key in <release>-secrets, each trimmed as oneuptime.envValue trims it:
+
+  {"<KeyPrefix>-s3-secret-access-key": {"setting": "<ValuePrefix>.s3.secretAccessKey", "value": "..."}}
+
+oneuptime.generatedSecrets keeps them in <release>-secrets, and the pods read
+them from there, so that no pod spec holds them (#12865). None when the tier
+reads its credentials from its environment (useEnvironmentCredentials,
+useWorkloadIdentity) or from a Secret of the user's (existingSecret.name).
+The ids that go with them (accessKeyId, accountName) stay in the spec.
+
+  include "oneuptime.clickhouse.tieredStorageInline" (dict "Storage" .Values.clickhouse.tieredStorage
+    "KeyPrefix" "clickhouse-tiered-storage" "ValuePrefix" "clickhouse.tieredStorage") | fromJson
+*/}}
+{{- define "oneuptime.clickhouse.tieredStorageInline" -}}
+{{- $storage := .Storage | default dict -}}
+{{- $keyPrefix := .KeyPrefix | default "clickhouse-tiered-storage" -}}
+{{- $valuePrefix := .ValuePrefix | default "clickhouse.tieredStorage" -}}
+{{- $inline := dict -}}
+{{- if $storage.enabled -}}
+{{- $type := trim (toString ($storage.type | default "s3")) | lower -}}
+{{- $secret := list -}}
+{{- if eq $type "s3" -}}
+{{- $s3 := $storage.s3 | default dict -}}
+{{- $useEnvCreds := true -}}
+{{- if kindIs "bool" $s3.useEnvironmentCredentials -}}{{- $useEnvCreds = $s3.useEnvironmentCredentials -}}{{- end -}}
+{{- if and (not $useEnvCreds) (not (($s3.existingSecret).name)) -}}
+{{- $secret = list "s3-secret-access-key" "s3.secretAccessKey" $s3.secretAccessKey -}}
+{{- end -}}
+{{- else if eq $type "gcs" -}}
+{{- $gcs := $storage.gcs | default dict -}}
+{{- $useEnvCreds := false -}}
+{{- if kindIs "bool" $gcs.useEnvironmentCredentials -}}{{- $useEnvCreds = $gcs.useEnvironmentCredentials -}}{{- end -}}
+{{- if and (not $useEnvCreds) (not (($gcs.existingSecret).name)) -}}
+{{- $secret = list "gcs-secret-access-key" "gcs.secretAccessKey" $gcs.secretAccessKey -}}
+{{- end -}}
+{{- else if eq $type "azure" -}}
+{{- $azure := $storage.azure | default dict -}}
+{{- $useWi := false -}}
+{{- if kindIs "bool" $azure.useWorkloadIdentity -}}{{- $useWi = $azure.useWorkloadIdentity -}}{{- end -}}
+{{- if and (not $useWi) (not (($azure.existingSecret).name)) -}}
+{{- if trim (toString (default "" $azure.connectionString)) -}}
+{{- $secret = list "azure-connection-string" "azure.connectionString" $azure.connectionString -}}
+{{- else -}}
+{{- $secret = list "azure-account-key" "azure.accountKey" $azure.accountKey -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $secret -}}
+{{- $value := trim (toString (default "" (index $secret 2))) -}}
+{{- if $value -}}
+{{- $_ := set $inline (printf "%s-%s" $keyPrefix (index $secret 0)) (dict "setting" (printf "%s.%s" $valuePrefix (index $secret 1)) "value" $value) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $inline -}}
+{{- end -}}
+
+{{/*
 Env entries supplying ClickHouse cold-tier credentials referenced via `from_env`
-in `oneuptime.clickhouse.tieredStorageXml`.
+in `oneuptime.clickhouse.tieredStorageXml`. A secret set inline is read from
+<release>-secrets (oneuptime.clickhouse.tieredStorageInline; Release is
+.Release, KeyPrefix and ValuePrefix as there), and ONEUPTIME_SECRETS_REVISION
+restarts the pods when it changes.
 */}}
 {{- define "oneuptime.clickhouse.tieredStorageEnv" -}}
 {{- $storage := .Storage | default dict -}}
+{{- $inline := include "oneuptime.clickhouse.tieredStorageInline" . | fromJson -}}
+{{- $secretName := printf "%s-secrets" .Release.Name -}}
+{{- $keyPrefix := .KeyPrefix | default "clickhouse-tiered-storage" -}}
 {{- if $storage.enabled -}}
 {{- $type := trim (toString ($storage.type | default "s3")) | lower -}}
 {{- if eq $type "s3" -}}
@@ -1937,6 +2004,11 @@ in `oneuptime.clickhouse.tieredStorageXml`.
     secretKeyRef:
       name: {{ $s3.existingSecret.name | quote }}
       key: {{ ($s3.existingSecret.secretAccessKeyKey | default "secret-access-key") | quote }}
+  {{- else if hasKey $inline (printf "%s-s3-secret-access-key" $keyPrefix) }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ printf "%s-s3-secret-access-key" $keyPrefix | quote }}
   {{- else }}
   value: {{ include "oneuptime.envValue" $s3.secretAccessKey }}
   {{- end }}
@@ -1961,6 +2033,11 @@ in `oneuptime.clickhouse.tieredStorageXml`.
     secretKeyRef:
       name: {{ $gcs.existingSecret.name | quote }}
       key: {{ ($gcs.existingSecret.secretAccessKeyKey | default "secret-access-key") | quote }}
+  {{- else if hasKey $inline (printf "%s-gcs-secret-access-key" $keyPrefix) }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ printf "%s-gcs-secret-access-key" $keyPrefix | quote }}
   {{- else }}
   value: {{ include "oneuptime.envValue" $gcs.secretAccessKey }}
   {{- end }}
@@ -1978,6 +2055,11 @@ in `oneuptime.clickhouse.tieredStorageXml`.
     secretKeyRef:
       name: {{ $azure.existingSecret.name | quote }}
       key: {{ ($azure.existingSecret.connectionStringKey | default "connection-string") | quote }}
+  {{- else if hasKey $inline (printf "%s-azure-connection-string" $keyPrefix) }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ printf "%s-azure-connection-string" $keyPrefix | quote }}
   {{- else }}
   value: {{ include "oneuptime.envValue" $azure.connectionString }}
   {{- end }}
@@ -1997,11 +2079,20 @@ in `oneuptime.clickhouse.tieredStorageXml`.
     secretKeyRef:
       name: {{ $azure.existingSecret.name | quote }}
       key: {{ ($azure.existingSecret.accountKeyKey | default "account-key") | quote }}
+  {{- else if hasKey $inline (printf "%s-azure-account-key" $keyPrefix) }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ printf "%s-azure-account-key" $keyPrefix | quote }}
   {{- else }}
   value: {{ include "oneuptime.envValue" $azure.accountKey }}
   {{- end }}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+{{- if $inline }}
+- name: ONEUPTIME_SECRETS_REVISION
+  value: {{ toJson $inline | sha256sum | quote }}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -2279,14 +2370,17 @@ its userlist at startup.
       {{- end }}
   {{- else }}
   {{- $external := include "oneuptime.externalPasswordSecret" (dict "Path" "externalPostgres" "Config" .Values.externalPostgres "Secret" (printf "%s-external-postgres" .Release.Name)) }}
+  {{- /*
+    Without a password or a Secret of the user's, there is no key to read:
+    <release>-external-postgres holds password only when
+    externalPostgres.password is set, and the pods waited for it for ever.
+  */}}
+  {{- if not $external }}
+  {{- fail "pgbouncer is on (pgbouncer.enabled, or the scale profile), but externalPostgres.password and externalPostgres.existingSecret.name are both empty: pgbouncer signs the app in to your PostgreSQL with its password, and its pods do not start without one. Set externalPostgres.password, or externalPostgres.existingSecret.name to a Secret that holds it." }}
+  {{- end }}
   valueFrom:
     secretKeyRef:
-      {{- if $external }}
       {{- $external | nindent 6 }}
-      {{- else }}
-      name: {{ printf "%s-external-postgres" .Release.Name }}
-      key: password
-      {{- end }}
   {{- end }}
 {{- end -}}
 
@@ -2368,6 +2462,8 @@ ServiceName and ImageName are oneuptime.image's; SecurityContext is optional.
 {{- end -}}
 
 {{- define "oneuptime.env.common" }}
+{{- /* The credentials set in the values, which the pods read from <release>-integrations (templates/_integrations.tpl, #12865). */}}
+{{- $integrations := include "oneuptime.integrations.inline" $ | fromJson }}
 {{- $isEnterpriseEdition := eq (default "community-edition" $.Values.image.type) "enterprise-edition" }}
 {{- $provisionSSL := false -}}
 {{- if kindIs "map" $.Values.ssl }}
@@ -2420,7 +2516,11 @@ or dod. Not a secret: the Dashboard reads it too, for its links to Teams.
   {{- $headersFromSecret | nindent 2 }}
 {{- else if $.Values.openTelemetryExporter.headers }}
 - name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "OPENTELEMETRY_EXPORTER_OTLP_HEADERS" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}
+  {{- end }}
 {{- end }}
 {{- /*
 How OneUptime's own metrics are sent: the OTLP metric exporter reads the
@@ -2590,13 +2690,39 @@ entry either way, where a LOG_LEVEL in a service's extraEnv adds a second one
   value: {{ include "oneuptime.envValue" $.Values.analytics.host }}
 - name: MARKETING_WEBHOOK_URL
   value: {{ default "" ((($.Values.marketing).webhook).url) | quote }}
+{{- /*
+  The marketing webhook's secret, the Google Analytics API secret and the
+  inbound email webhook's secret: from their existingSecret, else from
+  <release>-integrations when set (#12865). Not for the nginx gateway
+  (WithoutIntegrations), which reads none of them.
+*/}}
+{{- if not $.WithoutIntegrations }}
 - name: MARKETING_WEBHOOK_SECRET
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" (($.Values.marketing).webhook).existingSecret "KeyOf" "secretKey" "Key" "secret") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "MARKETING_WEBHOOK_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" ((($.Values.marketing).webhook).secret) | quote }}
+  {{- end }}
+  {{- end }}
+{{- end }}
 {{- $googleTagManagerEnabled := ((($.Values.analytics).googleTagManager).enabled) }}
 - name: GOOGLE_TAG_MANAGER_ENABLED
   value: {{ if kindIs "invalid" $googleTagManagerEnabled }}"true"{{ else }}{{ ternary "true" "false" $googleTagManagerEnabled | quote }}{{ end }}
+{{- if not $.WithoutIntegrations }}
 - name: GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" (($.Values.analytics).googleAnalytics).existingSecret "KeyOf" "measurementProtocolApiSecretKey" "Key" "measurementProtocolApiSecret") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" ((($.Values.analytics).googleAnalytics).measurementProtocolApiSecret) | quote }}
+  {{- end }}
+  {{- end }}
+{{- end }}
 - name: CAPTCHA_ENABLED
   value: {{ ternary "true" "false" (default false $.Values.captcha.enabled) | quote }}
 - name: CAPTCHA_SITE_KEY
@@ -2620,8 +2746,18 @@ entry either way, where a LOG_LEVEL in a service's extraEnv adds a second one
   value: {{ default "SendGrid" $.Values.inboundEmail.provider | quote }}
 - name: INBOUND_EMAIL_DOMAIN
   value: {{ default "" $.Values.inboundEmail.domain | quote }}
+{{- if not $.WithoutIntegrations }}
 - name: INBOUND_EMAIL_WEBHOOK_SECRET
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" $.Values.inboundEmail.existingSecret "KeyOf" "webhookSecretKey" "Key" "webhookSecret") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "INBOUND_EMAIL_WEBHOOK_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" $.Values.inboundEmail.webhookSecret | quote }}
+  {{- end }}
+  {{- end }}
+{{- end }}
 - name: SERVER_HOME_HOSTNAME
   value: {{ $.Release.Name }}-home.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}
 - name: SERVER_APP_HOSTNAME
@@ -2641,7 +2777,10 @@ entry either way, where a LOG_LEVEL in a service's extraEnv adds a second one
   value: {{ ternary "false" "true" (eq (toString $.Values.telemetryWaitForAsyncInsert) "false") | quote }}
 - name: IP_WHITELIST
   value: {{ default "" $.Values.ipWhitelist | quote }}
+{{- /* The server's startup seeds the provider, with its API key: the nginx gateway (WithoutIntegrations) runs no such startup (#12865). */}}
+{{- if not $.WithoutIntegrations }}
 {{- include "oneuptime.env.globalLlmProvider" $ }}
+{{- end }}
 {{- include "oneuptime.env.globalRunner" $ }}
 {{- end }}
 
@@ -2666,15 +2805,19 @@ the next boot removes the row, so no project lists a global Runner nobody runs.
 Where the bundled global Runner's key comes from, as an env var's value: the
 literal globalRunner.key, a Secret the user manages
 (globalRunner.existingSecret), or the release Secret's global-runner-key,
-which templates/secrets.yaml generates once and keeps. The literal key goes
-through oneuptime.envValue, without the whitespace around it: the server trims
-GLOBAL_RUNNER_KEY before it keeps the Runner's row, so a key read from a file
-with its final newline left the Runner presenting a key the server refused
-(#7337).
+which templates/secrets.yaml generates once and keeps. The literal key is kept
+in the release Secret too, and read from there, so that no pod spec holds it
+(oneuptime.releaseKeys.inline, #12865); it is kept without the whitespace
+around it, as oneuptime.envValue wrote it: the server trims GLOBAL_RUNNER_KEY
+before it keeps the Runner's row, so a key read from a file with its final
+newline left the Runner presenting a key the server refused (#7337).
 */}}
 {{- define "oneuptime.globalRunnerKeyValue" }}
 {{- if $.Values.globalRunner.key }}
-value: {{ include "oneuptime.envValue" $.Values.globalRunner.key }}
+valueFrom:
+  secretKeyRef:
+    name: {{ include "oneuptime.releaseKeys.secretName" $ }}
+    key: global-runner-key
 {{- else if (($.Values.globalRunner.existingSecret).name) }}
 valueFrom:
   secretKeyRef:
@@ -2732,10 +2875,19 @@ GLOBAL_LLM_PROVIDER_API_KEY is rendered only when an API key is configured.
 {{- end }}
 {{- end }}
 
+{{- /*
+  oneuptimeSecret, registerProbeKey and encryptionSecret set in the values are
+  read from the release Secret, which holds them trimmed, as oneuptime.envValue
+  trims them, so that no pod spec holds them (oneuptime.releaseKeys.inline,
+  #12865).
+*/}}
 {{- define "oneuptime.env.oneuptimeSecret" }}
 - name: ONEUPTIME_SECRET
   {{- if $.Values.oneuptimeSecret }}
-  value: {{ include "oneuptime.envValue" $.Values.oneuptimeSecret }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "oneuptime.releaseKeys.secretName" $ }}
+      key: oneuptime-secret
   {{- else }}
   {{- if ((($.Values.externalSecrets).oneuptimeSecret).existingSecret).name }}
   valueFrom:
@@ -2754,7 +2906,10 @@ GLOBAL_LLM_PROVIDER_API_KEY is rendered only when an API key is configured.
 {{- define "oneuptime.env.registerProbeKey" }}
 - name: REGISTER_PROBE_KEY
   {{- if $.Values.registerProbeKey }}
-  value: {{ include "oneuptime.envValue" $.Values.registerProbeKey }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "oneuptime.releaseKeys.secretName" $ }}
+      key: register-probe-key
   {{- else }}
   {{- if ((($.Values.externalSecrets).registerProbeKey).existingSecret).name }}
   valueFrom:
@@ -2991,7 +3146,12 @@ refused at install rather than read by the server as no.
       name: {{ $secretName | quote }}
       key: {{ $secretKey | quote }}
   {{- else }}
+  {{- /* From <release>-integrations when set (#12865). */}}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" .Values "Release" .Release "Name" "GLOBAL_TWILIO_AUTH_TOKEN" "Optional" .IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $twilio.authToken }}
+  {{- end }}
   {{- end }}
 
 - name: GLOBAL_TWILIO_USED_FOR
@@ -3185,6 +3345,8 @@ and defaults, so values from before email existed (helm upgrade
 
 - name: GLOBAL_EMAIL_MAILGUN_REGION
   value: {{ include "oneuptime.envValue" $mailgun.region }}
+{{- /* A password or key set in the values is read from <release>-integrations (#12865). */}}
+{{- $integrations := include "oneuptime.integrations.inline" . | fromJson }}
 {{- range $secret := $secrets }}
 
 - name: {{ index $secret 1 }}
@@ -3194,7 +3356,11 @@ and defaults, so values from before email existed (helm upgrade
       name: {{ $secretName | quote }}
       key: {{ $secretKey | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" (index $secret 1) "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" (index $secret 2) }}
+  {{- end }}
   {{- end }}
 {{- end }}
 {{- end }}
@@ -3260,6 +3426,10 @@ why: ""
 
 {{- define "oneuptime.env.runtime" }}
 {{- $vapidPrivateKeySecret := include "oneuptime.vapid.existingSecretName" $ }}
+{{- /* The credentials set in the values, which the pods read from <release>-integrations (templates/_integrations.tpl, #12865). */}}
+{{- $integrations := include "oneuptime.integrations.inline" $ | fromJson }}
+{{- /* Signs web push, which the nginx gateway (WithoutIntegrations) never sends. */}}
+{{- if not $.WithoutIntegrations }}
 
 - name: VAPID_PRIVATE_KEY
   {{- if $vapidPrivateKeySecret }}
@@ -3268,8 +3438,13 @@ why: ""
       name: {{ $vapidPrivateKeySecret | quote }}
       key: {{ include "oneuptime.vapid.privateKeyKey" $ | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "VAPID_PRIVATE_KEY" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.vapid.privateKey }}
   {{- end }}
+  {{- end }}
+{{- end }}
 
 {{- /*
 Malware scanning (clamav): the in-cluster ClamAV when clamav.enabled, else a
@@ -3281,8 +3456,20 @@ clamd of your own at clamav.host, else none - and then nothing is scanned.
 - name: CLAMAV_PORT
   value: {{ ternary 3310 (($.Values.clamav).port | default 3310) (($.Values.clamav).enabled | default false) | toString | quote }}
 
+{{- /* Sends push notifications to the mobile app, which the nginx gateway never sends (#12865). */}}
+{{- if not $.WithoutIntegrations }}
+
 - name: EXPO_ACCESS_TOKEN
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" $.Values.expo.existingSecret "KeyOf" "accessTokenKey" "Key" "accessToken") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "EXPO_ACCESS_TOKEN" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" $.Values.expo.accessToken | quote }}
+  {{- end }}
+  {{- end }}
+{{- end }}
 
 - name: PUSH_NOTIFICATION_RELAY_URL
   value: {{ default "https://oneuptime.com/api/notification/push-relay/send" $.Values.pushNotification.relayUrl | quote }}
@@ -3295,14 +3482,19 @@ to `default`, and would render as unset - a relay again where billing is on.
 - name: PUSH_NOTIFICATION_RELAY_SERVER_ENABLED
   value: {{ if kindIs "bool" ($.Values.pushNotification).relayServerEnabled }}{{ ternary "true" "false" ($.Values.pushNotification).relayServerEnabled | quote }}{{ else }}""{{ end }}
 {{- /*
-  The integrations' settings and credentials, from here to the cloud
-  marketplaces', and billing's further down: WithoutIntegrations leaves them
-  out of the nginx gateway, which reads none of them (#12865).
+  The integrations' settings and credentials, from here to CAPTCHA's secret,
+  and billing's further down: WithoutIntegrations leaves them out of the
+  nginx gateway, which reads none of them (#12865).
 */}}
 {{- if not $.WithoutIntegrations }}
 {{- include "oneuptime.env.twilio" $ }}
 {{- include "oneuptime.env.email" $ }}
 
+{{- /*
+  Each credential below comes from the integration's existingSecret, else from
+  <release>-integrations when the values set it (#12865), else is the empty
+  value it always was.
+*/}}
 - name: SLACK_APP_CLIENT_SECRET
   {{- if $.Values.slackApp.existingSecret }}
   valueFrom:
@@ -3310,7 +3502,11 @@ to `default`, and would render as unset - a relay again where billing is on.
       name: {{ $.Values.slackApp.existingSecret.name }}
       key: {{ $.Values.slackApp.existingSecret.clientSecretKey }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "SLACK_APP_CLIENT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.slackApp.clientSecret }}
+  {{- end }}
   {{- end }}
 
 - name: SLACK_APP_SIGNING_SECRET
@@ -3320,7 +3516,11 @@ to `default`, and would render as unset - a relay again where billing is on.
       name: {{ $.Values.slackApp.existingSecret.name }}
       key: {{ $.Values.slackApp.existingSecret.signingSecretKey }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "SLACK_APP_SIGNING_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ $.Values.slackApp.signingSecret | quote }}
+  {{- end }}
   {{- end }}
 
 - name: MICROSOFT_TEAMS_APP_CLIENT_SECRET
@@ -3330,7 +3530,11 @@ to `default`, and would render as unset - a relay again where billing is on.
       name: {{ $.Values.microsoftTeamsApp.existingSecret.name | quote }}
       key: {{ $.Values.microsoftTeamsApp.existingSecret.clientSecretKey | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "MICROSOFT_TEAMS_APP_CLIENT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.microsoftTeamsApp.clientSecret }}
+  {{- end }}
   {{- end }}
 
 - name: ZOOM_APP_CLIENT_SECRET
@@ -3340,7 +3544,11 @@ to `default`, and would render as unset - a relay again where billing is on.
       name: {{ $.Values.zoomApp.existingSecret.name | quote }}
       key: {{ $.Values.zoomApp.existingSecret.clientSecretKey | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "ZOOM_APP_CLIENT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" $.Values.zoomApp.clientSecret | quote }}
+  {{- end }}
   {{- end }}
 
 - name: ZOOM_APP_WEBHOOK_SECRET_TOKEN
@@ -3350,7 +3558,11 @@ to `default`, and would render as unset - a relay again where billing is on.
       name: {{ $.Values.zoomApp.existingSecret.name | quote }}
       key: {{ $.Values.zoomApp.existingSecret.webhookSecretTokenKey | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "ZOOM_APP_WEBHOOK_SECRET_TOKEN" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" $.Values.zoomApp.webhookSecretToken | quote }}
+  {{- end }}
   {{- end }}
 
 - name: GOOGLE_MEET_APP_CLIENT_SECRET
@@ -3360,7 +3572,11 @@ to `default`, and would render as unset - a relay again where billing is on.
       name: {{ $.Values.googleMeetApp.existingSecret.name | quote }}
       key: {{ $.Values.googleMeetApp.existingSecret.clientSecretKey | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "GOOGLE_MEET_APP_CLIENT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" $.Values.googleMeetApp.clientSecret | quote }}
+  {{- end }}
   {{- end }}
 
 - name: MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_SECRET
@@ -3370,7 +3586,11 @@ to `default`, and would render as unset - a relay again where billing is on.
       name: {{ $.Values.microsoftTeamsMeetingsApp.existingSecret.name | quote }}
       key: {{ $.Values.microsoftTeamsMeetingsApp.existingSecret.clientSecretKey | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" $.Values.microsoftTeamsMeetingsApp.clientSecret | quote }}
+  {{- end }}
   {{- end }}
 
 {{- /*
@@ -3414,7 +3634,11 @@ they have one; without one either, AWS accounts connect with an access key.
       name: {{ $.Values.cloudConnect.aws.existingSecret.name | quote }}
       key: {{ $.Values.cloudConnect.aws.existingSecret.secretAccessKeyKey | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" (($.Values.cloudConnect).aws).secretAccessKey | quote }}
+  {{- end }}
   {{- end }}
 
 {{- /* From gitHubApp.existingSecret, else from <release>-integrations when set (#12865). */}}
@@ -3422,7 +3646,7 @@ they have one; without one either, AWS accounts connect with an access key.
   {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.gitHubApp).existingSecret "KeyOf" "clientSecretKey" "Key" "clientSecret") }}
   {{- . | nindent 2 }}
   {{- else }}
-  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "GITHUB_APP_CLIENT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "GITHUB_APP_CLIENT_SECRET" "Optional" $.IntegrationsOptional) }}
   {{- . | nindent 2 }}
   {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.gitHubApp.clientSecret }}
@@ -3433,7 +3657,7 @@ they have one; without one either, AWS accounts connect with an access key.
   {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.gitHubApp).existingSecret "KeyOf" "privateKeyKey" "Key" "privateKey") }}
   {{- . | nindent 2 }}
   {{- else }}
-  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "GITHUB_APP_PRIVATE_KEY" "Optional" $.IntegrationsOptional) }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "GITHUB_APP_PRIVATE_KEY" "Optional" $.IntegrationsOptional) }}
   {{- . | nindent 2 }}
   {{- else }}
   value: {{ $.Values.gitHubApp.privateKey | quote }}
@@ -3444,7 +3668,7 @@ they have one; without one either, AWS accounts connect with an access key.
   {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.gitHubApp).existingSecret "KeyOf" "webhookSecretKey" "Key" "webhookSecret") }}
   {{- . | nindent 2 }}
   {{- else }}
-  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "GITHUB_APP_WEBHOOK_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "GITHUB_APP_WEBHOOK_SECRET" "Optional" $.IntegrationsOptional) }}
   {{- . | nindent 2 }}
   {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.gitHubApp.webhookSecret }}
@@ -3458,7 +3682,11 @@ they have one; without one either, AWS accounts connect with an access key.
       name: {{ $.Values.microsoftSignInApp.existingSecret.name | quote }}
       key: {{ $.Values.microsoftSignInApp.existingSecret.clientSecretKey | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "MICROSOFT_SIGN_IN_CLIENT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" ($.Values.microsoftSignInApp).clientSecret | quote }}
+  {{- end }}
   {{- end }}
 
 - name: GOOGLE_SIGN_IN_CLIENT_SECRET
@@ -3468,7 +3696,11 @@ they have one; without one either, AWS accounts connect with an access key.
       name: {{ $.Values.googleSignInApp.existingSecret.name | quote }}
       key: {{ $.Values.googleSignInApp.existingSecret.clientSecretKey | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "GOOGLE_SIGN_IN_CLIENT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" ($.Values.googleSignInApp).clientSecret | quote }}
+  {{- end }}
   {{- end }}
 
 {{- /*
@@ -3485,7 +3717,11 @@ values are set. Secrets can come from an existing Kubernetes secret.
       name: {{ $.Values.cloudMarketplace.aws.existingSecret.name | quote }}
       key: {{ $.Values.cloudMarketplace.aws.existingSecret.secretAccessKeyKey | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "AWS_MARKETPLACE_SECRET_ACCESS_KEY" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" ((($.Values.cloudMarketplace).aws).secretAccessKey) | quote }}
+  {{- end }}
   {{- end }}
 - name: AWS_MARKETPLACE_PRODUCT_CODE
   value: {{ default "" ((($.Values.cloudMarketplace).aws).productCode) | quote }}
@@ -3496,7 +3732,11 @@ values are set. Secrets can come from an existing Kubernetes secret.
       name: {{ $.Values.cloudMarketplace.aws.existingSecret.name | quote }}
       key: {{ $.Values.cloudMarketplace.aws.existingSecret.eventsSecretKey | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "AWS_MARKETPLACE_EVENTS_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" ((($.Values.cloudMarketplace).aws).eventsSecret) | quote }}
+  {{- end }}
   {{- end }}
 - name: AZURE_MARKETPLACE_TENANT_ID
   value: {{ default "" ((($.Values.cloudMarketplace).azure).tenantId) | quote }}
@@ -3509,7 +3749,11 @@ values are set. Secrets can come from an existing Kubernetes secret.
       name: {{ $.Values.cloudMarketplace.azure.existingSecret.name | quote }}
       key: {{ $.Values.cloudMarketplace.azure.existingSecret.clientSecretKey | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "AZURE_MARKETPLACE_CLIENT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" ((($.Values.cloudMarketplace).azure).clientSecret) | quote }}
+  {{- end }}
   {{- end }}
 - name: GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID
   value: {{ default "" ((($.Values.cloudMarketplace).googleCloud).providerId) | quote }}
@@ -3520,7 +3764,11 @@ values are set. Secrets can come from an existing Kubernetes secret.
       name: {{ $.Values.cloudMarketplace.googleCloud.existingSecret.name | quote }}
       key: {{ $.Values.cloudMarketplace.googleCloud.existingSecret.serviceAccountKeyKey | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" ((($.Values.cloudMarketplace).googleCloud).serviceAccountKey) | quote }}
+  {{- end }}
   {{- end }}
 - name: GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME
   value: {{ default "" ((($.Values.cloudMarketplace).googleCloud).serviceName) | quote }}
@@ -3541,12 +3789,28 @@ values are set. Secrets can come from an existing Kubernetes secret.
       name: {{ $.Values.cloudMarketplace.vercel.existingSecret.name | quote }}
       key: {{ $.Values.cloudMarketplace.vercel.existingSecret.clientSecretKey | quote }}
   {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "VERCEL_MARKETPLACE_CLIENT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" ((($.Values.cloudMarketplace).vercel).clientSecret) | quote }}
   {{- end }}
-{{- end }}
+  {{- end }}
 
+{{- /*
+  Checks a sign-up's CAPTCHA, which the nginx gateway never does; the site key
+  is public, and stays in oneuptime.env.common (#12865).
+*/}}
 - name: CAPTCHA_SECRET_KEY
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" $.Values.captcha.existingSecret "KeyOf" "secretKeyKey" "Key" "secretKey") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "CAPTCHA_SECRET_KEY" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" $.Values.captcha.secretKey | quote }}
+  {{- end }}
+  {{- end }}
+{{- end }}
 
 - name: OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL
   value: {{ default "" $.Values.openSourceDeployment.webhookUrl | quote }}
@@ -3577,12 +3841,21 @@ values are set. Secrets can come from an existing Kubernetes secret.
       name: {{ $leExistingSecret }}
       key: {{ include "oneuptime.letsEncrypt.accountKeyKey" $ }}
   {{- else }}
+  {{- /* From <release>-integrations when set (#12865). The nginx gateway keeps it: its certificate jobs share the code that reads it. */}}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "LETS_ENCRYPT_ACCOUNT_KEY" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.letsEncrypt.accountKey }}
+  {{- end }}
   {{- end }}
 
 - name: ENCRYPTION_SECRET
+  {{- /* From the release Secret when set in the values, as ONEUPTIME_SECRET is (oneuptime.env.oneuptimeSecret). */}}
   {{- if $.Values.encryptionSecret }}
-  value: {{ include "oneuptime.envValue" $.Values.encryptionSecret }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "oneuptime.releaseKeys.secretName" $ }}
+      key: encryption-secret
   {{- else }}
   {{- if ((($.Values.externalSecrets).encryptionSecret).existingSecret).name }}
   valueFrom:
@@ -4194,7 +4467,7 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.billing).existingSecret "KeyOf" "privateKeyKey" "Key" "privateKey") }}
   {{- . | nindent 2 }}
   {{- else }}
-  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "BILLING_PRIVATE_KEY" "Optional" $.IntegrationsOptional) }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "BILLING_PRIVATE_KEY" "Optional" $.IntegrationsOptional) }}
   {{- . | nindent 2 }}
   {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.billing.privateKey }}
@@ -4205,13 +4478,16 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.billing).existingSecret "KeyOf" "webhookSecretKey" "Key" "webhookSecret") }}
   {{- . | nindent 2 }}
   {{- else }}
-  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "BILLING_WEBHOOK_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "BILLING_WEBHOOK_SECRET" "Optional" $.IntegrationsOptional) }}
   {{- . | nindent 2 }}
   {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.billing.webhookSecret }}
   {{- end }}
   {{- end }}
-{{- include "oneuptime.integrations.revisionEnv" $ }}
+{{- include "oneuptime.integrations.revisionEnv" (dict "Inline" $integrations) }}
+{{- else }}
+{{- /* The nginx gateway reads two of them: the exporter's headers (oneuptime.env.common) and the Let's Encrypt account key. */}}
+{{- include "oneuptime.integrations.revisionEnv" (dict "Inline" $integrations "Names" (list "OPENTELEMETRY_EXPORTER_OTLP_HEADERS" "LETS_ENCRYPT_ACCOUNT_KEY")) }}
 {{- end }}
 
 - name: DISABLE_AUTOMATIC_INCIDENT_CREATION
@@ -4423,8 +4699,20 @@ values are set. Secrets can come from an existing Kubernetes secret.
 - name: ENABLE_QUEUE_DASHBOARD
   value: {{ ternary "true" "false" (default false $.Values.queueDashboard.enabled) | squote }}
 
+{{- /* The queue dashboard's path is the worker's, never the nginx gateway's to read (#12865). */}}
+{{- if not $.WithoutIntegrations }}
+
 - name: QUEUE_DASHBOARD_SECRET
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" $.Values.queueDashboard.existingSecret "KeyOf" "secretKey" "Key" "secret") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "QUEUE_DASHBOARD_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ default "" $.Values.queueDashboard.secret | quote }}
+  {{- end }}
+  {{- end }}
+{{- end }}
 
 {{- include "oneuptime.env.oneuptimeSecret" . }}
 {{- end }}
@@ -4735,6 +5023,10 @@ spec:
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
             {{- include "oneuptime.env.runtime" . | nindent 12 }}
+            {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
+            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             {{- if $.Env }}
             {{- range $key, $val := $.Env }}
             - name: {{ $key }}

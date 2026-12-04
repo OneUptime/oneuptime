@@ -209,10 +209,11 @@ const CONFIG_LINE: RegExp = /^([A-Z][A-Z0-9_]*)=(.*)$/;
 
 /*
  * The chart's lines for VAPID_PRIVATE_KEY: the Secret the helper names, under
- * the key it names, or else vapid.privateKey as it always was.
+ * the key it names, or else vapid.privateKey, which the pods read from the
+ * Secret <release>-integrations when it is set (#12865).
  */
 const VAPID_PRIVATE_KEY_FROM_SECRET_OR_VALUE: RegExp =
-  /^ *\{\{- if \$vapidPrivateKeySecret \}\}\n *valueFrom:\n *secretKeyRef:\n *name: \{\{ \$vapidPrivateKeySecret \| quote \}\}\n *key: \{\{ include "oneuptime\.vapid\.privateKeyKey" \$ \| quote \}\}\n *\{\{- else \}\}\n *value: \{\{ include "oneuptime\.envValue" \$\.Values\.vapid\.privateKey \}\}\n *\{\{- end \}\}\n*$/;
+  /^ *\{\{- if \$vapidPrivateKeySecret \}\}\n *valueFrom:\n *secretKeyRef:\n *name: \{\{ \$vapidPrivateKeySecret \| quote \}\}\n *key: \{\{ include "oneuptime\.vapid\.privateKeyKey" \$ \| quote \}\}\n *\{\{- else \}\}\n *\{\{- with include "oneuptime\.integrations\.valueFrom" \(dict "Inline" \$integrations "Release" \$\.Release "Name" "VAPID_PRIVATE_KEY" "Optional" \$\.IntegrationsOptional\) \}\}\n *\{\{- \. \| nindent 2 \}\}\n *\{\{- else \}\}\n *value: \{\{ include "oneuptime\.envValue" \$\.Values\.vapid\.privateKey \}\}\n *\{\{- end \}\}\n *\{\{- end \}\}\n*$/;
 
 // "  services:" and each "  name:" under it, in a compose file.
 const COMPOSE_SERVICE: RegExp = /^ {2}([a-z0-9-]+):$/;
@@ -1198,7 +1199,8 @@ describe("Push Notifications, against the server, the chart and the mobile app",
     /*
      * VAPID_PRIVATE_KEY is named once, and comes from the Secret the helper
      * names - under the key it names, privateKey when none is - or else from
-     * vapid.privateKey, never from both.
+     * vapid.privateKey, kept in <release>-integrations (#12865), never from
+     * both.
      */
     const blocks: Array<Array<string>> = chartEnvBlocks(
       helpers,
@@ -1208,10 +1210,17 @@ describe("Push Notifications, against the server, the chart and the mobile app",
     expect(blocks).toHaveLength(1);
 
     const block: string = (blocks[0] as Array<string>).join("\n");
-
-    expect(helpers).toContain(
-      '{{- $vapidPrivateKeySecret := include "oneuptime.vapid.existingSecretName" $ }}\n\n- name: VAPID_PRIVATE_KEY\n',
+    const secretVariable: number = helpers.indexOf(
+      '{{- $vapidPrivateKeySecret := include "oneuptime.vapid.existingSecretName" $ }}\n',
     );
+    // Not in the nginx gateway's env (WithoutIntegrations), which sends no web push.
+    const entry: number = helpers.indexOf(
+      "{{- if not $.WithoutIntegrations }}\n\n- name: VAPID_PRIVATE_KEY\n",
+    );
+
+    expect(secretVariable).toBeGreaterThan(-1);
+    expect(entry).toBeGreaterThan(secretVariable);
+    expect(helpers.slice(secretVariable, entry)).not.toContain("{{- define");
     expect(block).toMatch(VAPID_PRIVATE_KEY_FROM_SECRET_OR_VALUE);
 
     const secretName: string = textBetween(
