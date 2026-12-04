@@ -76,6 +76,7 @@ const {
   migrationInProgressOf,
   migrationInProgressFinding,
 } = require("./MigrationProgress");
+const { containerRunFindings } = require("./ContainerRuns");
 
 /*
  * WHY
@@ -2564,6 +2565,29 @@ const run = async (options) => {
           ),
           waiting,
         ),
+      );
+
+      /*
+       * A running service that restarted in the last day, how its last run
+       * ended, and one close to its memory limit: its state now does not
+       * say (ContainerRuns.js, #12815).
+       */
+      add(
+        containerRunFindings({
+          runCommand: runInCwd,
+          services: serviceNames.filter(notWaiting),
+          containers: parsedContainers,
+          settings: settings,
+          now: now,
+          composeFile: composeEnv.COMPOSE_FILE,
+          composePathSeparator: composeEnv.COMPOSE_PATH_SEPARATOR,
+          heapHint: heapOutOfMemoryHint,
+          linesOf: (output) => {
+            return logDetailsOf(logLinesOf(output, ERROR_SEARCH_LINES));
+          },
+        }).map((entry) => {
+          return finding(entry.level, entry.message, entry.fix, entry.details);
+        }),
       );
 
       // The scale overlay's tiers config.env hands work to (ScaleTiers.js).

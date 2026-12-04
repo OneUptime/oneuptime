@@ -173,7 +173,8 @@ const running = (service, extra) => {
  * its volume, inside its container; the disk at Docker's root unless
  * given }, rendered (what `docker compose config --format json` renders),
  * composeUp (its result), images (`docker image ls`'s lines), imagesInUse
- * (`docker ps --all`'s) } -> runCommand(command, args, options), recording
+ * (`docker ps --all`'s), answer: (args, options) => the result of any
+ * other command, or undefined } -> runCommand(command, args, options), recording
  * each call, and what each was given on standard input (null for nothing)
  * in `inputs`, and the options of each in `options`.
  */
@@ -207,6 +208,15 @@ const fakeDocker = (state) => {
         (arg !== "-f" && givenArgs[index - 1] !== "-f")
       );
     });
+
+    // A command a test answers itself, such as docker inspect (#12815).
+    if (given.answer) {
+      const answered = given.answer(args, options || {});
+
+      if (answered !== undefined) {
+        return answered;
+      }
+    }
 
     if (args[0] === "compose" && args[1] === "up") {
       return given.composeUp === undefined ? ok("") : given.composeUp;
@@ -6236,5 +6246,209 @@ describe("settings still at a default a release changed on purpose (#12836)", ()
         `  ! Telemetry writes: ${TELEMETRY_OFF_WORDS}`,
       ]);
     }
+  });
+});
+
+/*
+ * A running service that restarted in the last day, and one close to its
+ * memory limit, are worth a look: their state now does not say (#12815).
+ * Each case of what Docker answers has its suite in ContainerRuns.test.js;
+ * here, the doctor asks it and says it.
+ */
+describe("npm run doctor, of a service that restarted", () => {
+  // Every service runs, in a container named as Compose names it.
+  const NAMED = SERVICES.map((service) => {
+    return running(service, { Name: `oneuptime-${service}-1` });
+  });
+  const LAST_START = new Date(NOW.getTime() - 12 * 60 * 1000);
+  const ok = (stdout) => {
+    return { status: 0, stdout: stdout, stderr: "" };
+  };
+
+  /*
+   * Docker's answers: `docker inspect` of every running container, each
+   * with its restarts ({ service: count }) and memory limit ({ service:
+   * bytes }); app's last run killed for memory, in its events; and
+   * `docker stats` with how much of its limit each uses ({ service:
+   * percent }).
+   */
+  const docker = (restarts, limits, percents) => {
+    const serviceOf = (name) => {
+      return name.replace(/^oneuptime-/, "").replace(/-1$/, "");
+    };
+
+    return {
+      containers: NAMED,
+      answer: (args) => {
+        if (args[0] === "inspect" && args[1] !== "--format") {
+          return ok(
+            JSON.stringify(
+              args.slice(1).map((name) => {
+                const service = serviceOf(name);
+
+                return {
+                  Id: `${service}-id`,
+                  Name: `/${name}`,
+                  RestartCount: restarts[service] || 0,
+                  State: {
+                    Status: "running",
+                    StartedAt: restarts[service]
+                      ? LAST_START.toISOString()
+                      : "2026-11-01T08:00:00.000Z",
+                    OOMKilled: false,
+                    ExitCode: 0,
+                  },
+                  HostConfig: { Memory: limits[service] || 0 },
+                  Config: { Image: "oneuptime/app:release", Labels: {} },
+                };
+              }),
+            ),
+          );
+        }
+
+        if (args[0] === "events") {
+          const at = (ms) => {
+            return {
+              time: Math.floor(ms / 1000),
+              timeNano: ms * 1000000,
+            };
+          };
+
+          return ok(
+            [
+              Object.assign(
+                {
+                  Type: "container",
+                  Action: "oom",
+                  Actor: {
+                    ID: "app-id",
+                    Attributes: { name: "oneuptime-app-1" },
+                  },
+                },
+                at(LAST_START.getTime() - 3000),
+              ),
+              Object.assign(
+                {
+                  Type: "container",
+                  Action: "die",
+                  Actor: {
+                    ID: "app-id",
+                    Attributes: { exitCode: "137", name: "oneuptime-app-1" },
+                  },
+                },
+                at(LAST_START.getTime() - 2000),
+              ),
+            ]
+              .map((event) => {
+                return JSON.stringify(event);
+              })
+              .join("\n"),
+          );
+        }
+
+        if (args[0] === "logs") {
+          return ok("Processing the telemetry of 40000 spans\n");
+        }
+
+        if (args[0] === "stats") {
+          return ok(
+            args
+              .filter((arg) => {
+                return arg.indexOf("oneuptime-") === 0;
+              })
+              .map((name) => {
+                return JSON.stringify({
+                  Name: name,
+                  MemPerc: `${percents[serviceOf(name)] || 0}%`,
+                });
+              })
+              .join("\n"),
+          );
+        }
+
+        return undefined;
+      },
+    };
+  };
+
+  const warned = (output) => {
+    return output.split("\n").filter((line) => {
+      return line.startsWith("  ! ");
+    });
+  };
+
+  test("a service killed for memory and started again 12 minutes ago is worth a look: how many times, how its last run ended, its last lines and the setting that sizes it", async () => {
+    const result = await runDoctor({
+      argv: ["--all"],
+      docker: docker({ app: 3 }, {}, {}),
+    });
+
+    expect(result.code).toBe(0);
+    expect(warned(result.output)).toEqual([
+      "  ! The app service restarted 3 times: it last started 12 minutes ago, after it was killed for running out of memory (exit code 137). Its last lines before that:",
+    ]);
+    expect(result.output).toContain(
+      "        Processing the telemetry of 40000 spans",
+    );
+    expect(result.output).toContain(
+      "      Fix: The server ran out of memory: give it more, or lower APP_NODE_MAX_HEAP_MB in config.env and run npm start.",
+    );
+    // It runs now, as the line of every service says.
+    expect(result.output).toContain("✓ Every service is running");
+    expect(result.output).toContain("Nothing to fix. 1 thing worth a look.");
+    // Its lines from the minute before it started again.
+    expect(result.docker.calls).toContain(
+      `docker logs --since 2026-11-12T09:47:00.000Z --until 2026-11-12T09:48:00.000Z --tail 200 oneuptime-app-1`,
+    );
+  });
+
+  test("a service above 90% of its memory limit is worth a look, with the setting that sizes the limit", async () => {
+    const result = await runDoctor({
+      docker: docker(
+        {},
+        { "probe-1": 2 * 1024 * 1024 * 1024 },
+        { "probe-1": 95.4 },
+      ),
+    });
+
+    expect(warned(result.output)).toEqual([
+      "  ! The probe-1 service uses 95% of its 2 GiB memory limit, so it is close to being killed for memory.",
+    ]);
+    expect(result.output).toContain(
+      "      Fix: Its container may use 2 GiB: raise GLOBAL_PROBE_1_MEMORY_LIMIT in config.env, then run npm start.",
+    );
+  });
+
+  test("nothing restarted: one docker inspect of every running service, and every service is running", async () => {
+    const result = await runDoctor({
+      argv: ["--all"],
+      docker: docker({}, {}, {}),
+    });
+
+    expect(warned(result.output)).toEqual([]);
+    expect(result.output).toContain("✓ Every service is running");
+    expect(result.output).toContain("Everything looks right.");
+    expect(
+      result.docker.calls.filter((call) => {
+        return /^docker (inspect|events|logs|stats) /.test(call);
+      }),
+    ).toEqual([
+      `docker inspect ${NAMED.map((container) => {
+        return container.Name;
+      }).join(" ")}`,
+    ]);
+  });
+
+  test("Docker does not answer docker inspect: a note says the restarts could not be read, and why, never counted", async () => {
+    const result = await runDoctor({ docker: { containers: NAMED } });
+
+    expect(result.output).toBe(
+      [
+        "Checking this OneUptime:",
+        "  • Whether a service restarted, or runs close to its memory limit, could not be read (docker inspect: unexpected docker).",
+        "",
+        "Everything looks right.",
+      ].join("\n"),
+    );
   });
 });

@@ -650,6 +650,8 @@ When OneUptime is not ready, the doctor asks the app what it sees of itself from
 
 Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix removes the images no container uses, such as those of earlier OneUptime versions, and never a volume.
 
+A service that runs now may have stopped and started again in the night. When a container restarted in the last 24 hours, the doctor says how many times, when it last started and how its last run ended, with the lines it printed in the minute before. When it was killed for running out of memory, it names the setting in `config.env` that sizes its memory. A service that uses more than 90% of its container's memory limit is worth a look too, before it is killed.
+
 To see the recent errors of every service as well, each with the service named:
 
 ```bash
