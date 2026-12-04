@@ -561,7 +561,8 @@ export default class MonitorProbe extends BaseModel {
    * them without decompressing the log (MonitorProbeLastCheckTimes, #12493).
    * Null where the log was written without it: the list reads the log then.
    * Only the server writes or reads it, and it is not indexed, so a probe's
-   * result is still a HOT update.
+   * result is still a HOT update. Not volatile: no one reads it through the
+   * API, so no Terraform resource or data source ever holds it.
    */
   @ColumnAccessControl({
     create: [],
@@ -569,7 +570,6 @@ export default class MonitorProbe extends BaseModel {
     update: [],
   })
   @TableColumn({
-    volatile: true,
     isDefaultValueColumn: false,
     required: false,
     type: TableColumnType.JSON,
