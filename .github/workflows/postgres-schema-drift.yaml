@@ -701,6 +701,7 @@ jobs:
           RUN_POSTGRES_RETIRED_COLUMNS_TESTS: "true"
           RUN_POSTGRES_SCHEDULE_LAYER_CHANGES_TESTS: "true"
           RUN_POSTGRES_SIGNUP_ID_TESTS: "true"
+          RUN_POSTGRES_SSL_PROVISIONING_SWEEP_TESTS: "true"
           RUN_POSTGRES_SUBSCRIBER_TEMPLATE_LOOKUP_TESTS: "true"
           RUN_POSTGRES_UPDATE_IF_UNLOCKED_TESTS: "true"
           RUN_POSTGRES_WHO_IS_TOLD_OWNERS_TESTS: "true"
@@ -712,6 +713,9 @@ jobs:
           SIGNUP_ID_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SIGNUP_ID_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SIGNUP_ID_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          SSL_PROVISIONING_SWEEP_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          SSL_PROVISIONING_SWEEP_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          SSL_PROVISIONING_SWEEP_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           SUBSCRIBER_TEMPLATE_LOOKUP_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SUBSCRIBER_TEMPLATE_LOOKUP_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SUBSCRIBER_TEMPLATE_LOOKUP_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -759,6 +763,7 @@ jobs:
           Tests/Server/Services/ReminderRuleLookupPostgres.test.ts
           Tests/Server/Services/StatusPageSubscriberNotificationTemplateLookupPostgres.test.ts
           Tests/Server/Services/CnameCheckSweepPostgres.test.ts
+          Tests/Server/Services/SslProvisioningSweepPostgres.test.ts
           --forceExit
 
       - name: Run shard 2 Common Postgres suites (batch 2/3)
@@ -2205,6 +2210,7 @@ jobs:
         run: >-
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Server/API/MonitorListTelemetryPostgres.test.ts
+          Tests/Server/API/OnCallTimeByUserPostgres.test.ts
           Tests/Server/API/ParallelListCountPostgres.test.ts
           Tests/Server/API/SelectedColumnsEveryReaderReadsPostgres.test.ts
           Tests/Server/API/SsoAwaitedProjectReadsPostgres.test.ts

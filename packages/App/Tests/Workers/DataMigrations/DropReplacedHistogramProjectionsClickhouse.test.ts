@@ -46,6 +46,10 @@ import {
  * even the mutation over every part a DROP PROJECTION IF EXISTS of a
  * missing projection would queue.
  *
+ * It passes on ClickHouse 24.8 as on 26.7. 24.8 has no system.projections,
+ * so there the migration, boot and this suite read each table's
+ * projections from its definition (#12666).
+ *
  * The parts are made wide whatever their size (min_bytes_for_wide_part =
  * 0), as the parts that hold most of a large table are; a compact part,
  * under 10 MiB, is rewritten whole by the drop. The CI server is a single
@@ -97,6 +101,7 @@ import TraceAggregationService from "Common/Server/Services/TraceAggregationServ
 import logger from "Common/Server/Utils/Logger";
 import AnalyticsTableManagement from "../../../FeatureSet/Workers/Utils/AnalyticsDatabase/TableManegement";
 import DropReplacedHistogramProjections from "../../../FeatureSet/Workers/DataMigrations/DropReplacedHistogramProjections";
+import ClickHouseMigrationUtil from "../../../FeatureSet/Workers/DataMigrations/ClickHouseMigrationUtil";
 
 const endpoint: string | undefined = process.env["TEST_CLICKHOUSE_URL"];
 
@@ -223,14 +228,13 @@ integration("DropReplacedHistogramProjections against ClickHouse", () => {
     return Number(result[0]?.v);
   }
 
+  /*
+   * The projections a table declares, as the migration reads them: from
+   * system.projections, or from the table's definition on a server without
+   * it (ClickHouse 24.8).
+   */
   async function projectionsOf(table: TableUnderTest): Promise<Array<string>> {
-    const result: Array<{ name: string }> = await rows<{ name: string }>(
-      `SELECT name FROM system.projections WHERE database = '${database}' AND table = '${table.localTable}' ORDER BY name`,
-    );
-
-    return result.map((row: { name: string }): string => {
-      return row.name;
-    });
+    return ClickHouseMigrationUtil.getProjectionNames(table.localTable);
   }
 
   // The parts that hold rows; a mutated part comes back under a new name.

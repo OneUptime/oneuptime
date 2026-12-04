@@ -740,11 +740,13 @@ describe("StatusPageDomainService.updateSslProvisioningStatusForAllDomains", () 
     ordered: Array<string>;
     // Every isSslProvisioned write, by domain.
     written: Map<string, boolean>;
+    // Reads of one domain's row.
+    rowReads: number;
   };
 
   /*
    * served: the domains whose HTTPS probe succeeds. throwsFor: the domains
-   * whose row cannot even be read.
+   * whose CNAME check fails outright.
    */
   function setUpSweep(data: {
     rows: Array<DomainRow>;
@@ -757,6 +759,7 @@ describe("StatusPageDomainService.updateSslProvisioningStatusForAllDomains", () 
       cnameChecks: [],
       ordered: [],
       written: new Map<string, boolean>(),
+      rowReads: 0,
     };
 
     const byId: Map<string, DomainRow> = new Map<string, DomainRow>(
@@ -769,16 +772,12 @@ describe("StatusPageDomainService.updateSslProvisioningStatusForAllDomains", () 
       .spyOn(StatusPageDomainService, "findBy")
       .mockResolvedValue(data.rows as never);
 
+    // The sweep checks each domain as it read it: no row is read again.
     jest
       .spyOn(StatusPageDomainService, "findOneBy")
-      .mockImplementation((async (call: { query: { _id: string } }) => {
-        const row: DomainRow | undefined = byId.get(call.query._id);
-
-        if (row && (data.throwsFor || []).includes(row.fullDomain)) {
-          throw new Error(`could not read ${row.fullDomain}`);
-        }
-
-        return row || null;
+      .mockImplementation((async () => {
+        sweep.rowReads++;
+        return null;
       }) as never);
 
     jest
@@ -804,6 +803,11 @@ describe("StatusPageDomainService.updateSslProvisioningStatusForAllDomains", () 
       .spyOn(StatusPageDomainService, "isCnameValid")
       .mockImplementation((async (fullDomain: string): Promise<boolean> => {
         sweep.cnameChecks.push(fullDomain);
+
+        if ((data.throwsFor || []).includes(fullDomain)) {
+          throw new Error(`could not check ${fullDomain}`);
+        }
+
         return data.cnameValid ?? true;
       }) as never);
 
@@ -851,6 +855,7 @@ describe("StatusPageDomainService.updateSslProvisioningStatusForAllDomains", () 
       true,
     );
     expect(sweep.cnameChecks).toEqual([]);
+    expect(sweep.rowReads).toBe(0);
   });
 
   /*
@@ -947,6 +952,12 @@ describe("StatusPageDomainService.updateSslProvisioningStatusForAllDomains", () 
     expect(call.query).toEqual({
       isSslOrdered: true,
       isCustomCertificate: false,
+    });
+    expect(call.select).toEqual({
+      _id: true,
+      fullDomain: true,
+      cnameVerificationToken: true,
+      isSslProvisioned: true,
     });
     expect(call.props).toEqual({ isRoot: true });
   });

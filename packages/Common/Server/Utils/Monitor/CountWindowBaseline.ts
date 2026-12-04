@@ -1,12 +1,19 @@
 import OneUptimeDate from "../../../Types/Date";
 import { JSONObject } from "../../../Types/JSON";
 import { EXCEPTION_BASELINE_MINIMUM_WEEKS } from "../../../Types/Monitor/ExceptionMonitor/ExceptionMonitorEvaluation";
+import GlobalCache from "../../Infrastructure/GlobalCache";
 import { MetricBaselineService } from "../../Services/MetricBaselineService";
+import {
+  getQuerySettings,
+  INTERACTIVE_READ_TIME_LIMIT,
+} from "../AnalyticsDatabase/QuerySettingsHelper";
+import logger from "../Logger";
 import MetricHourBaseline from "./MetricHourBaseline";
 import CountAnomaly, {
   CountBaselineStats,
   CountBaselineSummary,
 } from "./Criteria/CountAnomaly";
+import crypto from "crypto";
 
 /*
  * WHAT IS NORMAL FOR A WINDOW OF A LOGS OR TRACES MONITOR.
@@ -57,11 +64,39 @@ import CountAnomaly, {
  * Asked for in the code's numbers, a window found the next weekday's rows,
  * which fall outside it, so its baseline was all zeros, and a Sunday's found
  * no rows at all.
+ *
+ * A monitor is checked every minute, and the weeks it reads do not change in
+ * the hour (#12275). So what a statement read is kept for an hour, under the
+ * statement itself, and each check works its answer out of those rows again:
+ * the windows move on with the check, and are folded as a read of its own
+ * would fold them. A statement names the days and the hours of the week it
+ * reads, which move on about once an hour, so an hour of checks of one scope
+ * makes one read of the windows, and monitors that ask the same share it. A
+ * read is only kept if nothing it read can change within the hour; see
+ * readKept. Each statement stops at a search's 45 seconds instead of holding
+ * a check until the client's own timeout (getReadSettings).
  */
 
 const MINUTE_IN_MS: number = 60 * 1000;
 const HOUR_IN_MS: number = 60 * MINUTE_IN_MS;
-const WEEK_IN_MS: number = 7 * 24 * HOUR_IN_MS;
+const DAY_IN_MS: number = 24 * HOUR_IN_MS;
+const WEEK_IN_MS: number = 7 * DAY_IN_MS;
+
+export const COUNT_BASELINE_CACHE_NAMESPACE: string = "count-window-baseline";
+
+/*
+ * An hour. The rows a statement read are kept, not what a check made of
+ * them, so a check that finds them judges as a read of its own would.
+ */
+export const COUNT_BASELINE_CACHE_SECONDS: number = 60 * 60;
+
+/*
+ * A read is kept only if it reads nothing older than this many days. The
+ * rollups drop a day 90 days after it (their TTL), by the server's clock and
+ * in its zone, so a day two short of that is still there at the end of the
+ * hour, and a read of nothing older answers the same all that hour.
+ */
+export const COUNT_BASELINE_SETTLED_DAYS: number = 88;
 
 /*
  * How much of each earlier week is read, centred on the time of the window
@@ -332,9 +367,15 @@ export default class CountWindowBaseline {
       return null;
     }
 
-    const rows: Array<JSONObject> = await data.query(
-      CountWindowBaseline.getWindowsSql({ ...data, plan }),
-    );
+    const rows: Array<JSONObject> = await CountWindowBaseline.readKept({
+      tableName: data.tableName,
+      statement: CountWindowBaseline.getWindowsSql({ ...data, plan }),
+      query: data.query,
+      // Every day it reads is one the rollup still holds an hour from now.
+      isSettled: (): boolean => {
+        return plan.firstDay >= CountWindowBaseline.getSettledSince();
+      },
+    });
 
     const weeks: Array<CountBaselineWeekCounts> =
       CountWindowBaseline.toWeekCounts({
@@ -354,21 +395,16 @@ export default class CountWindowBaseline {
       return null;
     }
 
-    const sampleInMs: number = plan.windowMinutes * MINUTE_IN_MS;
-
     return CountWindowBaseline.summarize({
       plan,
       minSamples: data.minSamples,
-      weeks: weeks
-        .filter((week: CountBaselineWeekCounts): boolean => {
-          const weekEnd: number =
-            (week.week.firstWindow + week.week.windowCount) * sampleInMs;
-
-          return weekEnd > firstHeardFrom;
-        })
-        .map((week: CountBaselineWeekCounts): Array<number> => {
-          return week.counts;
-        }),
+      weeks: CountWindowBaseline.getWeeksHeardFrom({
+        plan,
+        weeks,
+        firstHeardFrom,
+      }).map((week: CountBaselineWeekCounts): Array<number> => {
+        return week.counts;
+      }),
     });
   }
 
@@ -378,6 +414,9 @@ export default class CountWindowBaseline {
    * every week after, and it reads nothing more. Only a quiet or a new scope
    * asks, and it has few rows to ask of. As far back as the rollup holds, not
    * just the weeks read: a service that has been quiet through them is not new.
+   *
+   * It also asks for the first day the rollup still holds an hour from now,
+   * which says whether the answer can be kept (isFirstHeardSettled).
    */
   private static async getFirstHeardFrom(data: {
     plan: CountBaselinePlan;
@@ -390,14 +429,28 @@ export default class CountWindowBaseline {
       return 0;
     }
 
-    const rows: Array<JSONObject> = await data.query(`
+    const settledSince: string = CountWindowBaseline.getSettledSince();
+
+    const rows: Array<JSONObject> = await CountWindowBaseline.readKept({
+      tableName: data.tableName,
+      statement: `
       SELECT
         count() AS c,
-        toString(min(toDate(day))) AS firstDay
+        toString(min(toDate(day))) AS firstDay,
+        countIf(day >= toDate('${settledSince}')) AS settledCount,
+        toString(minIf(toDate(day), day >= toDate('${settledSince}'))) AS firstSettledDay
       FROM ${data.tableName}
       WHERE ${data.scopeClause}
         AND day <= toDate('${data.plan.lastDay}')
-    `);
+    `,
+      query: data.query,
+      isSettled: (answer: Array<JSONObject>): boolean => {
+        return CountWindowBaseline.isFirstHeardSettled({
+          ...data,
+          row: answer[0],
+        });
+      },
+    });
 
     const row: JSONObject | undefined = rows[0];
 
@@ -405,7 +458,152 @@ export default class CountWindowBaseline {
       return null;
     }
 
-    return Date.parse(`${String(row["firstDay"])}T00:00:00Z`);
+    return CountWindowBaseline.toDayStart(row["firstDay"]);
+  }
+
+  /*
+   * Whether what a scope was first heard from holds for the hour it would be
+   * kept. Nothing heard holds: only a row that arrives days late could change
+   * it. Otherwise the rollup may drop the days it holds before the first it
+   * still holds an hour from now, so the scope's first day can move that far,
+   * and the answer holds if the same weeks are heard from either way. A scope
+   * heard from only on days that may go is read again.
+   */
+  private static isFirstHeardSettled(data: {
+    plan: CountBaselinePlan;
+    weeks: Array<CountBaselineWeekCounts>;
+    row: JSONObject | undefined;
+  }): boolean {
+    if (!data.row || CountWindowBaseline.toNumber(data.row["c"]) === 0) {
+      return true;
+    }
+
+    if (CountWindowBaseline.toNumber(data.row["settledCount"]) === 0) {
+      return false;
+    }
+
+    const weeksHeardFrom: (day: unknown) => number = (day: unknown): number => {
+      return CountWindowBaseline.getWeeksHeardFrom({
+        plan: data.plan,
+        weeks: data.weeks,
+        firstHeardFrom: CountWindowBaseline.toDayStart(day),
+      }).length;
+    };
+
+    return (
+      weeksHeardFrom(data.row["firstDay"]) ===
+      weeksHeardFrom(data.row["firstSettledDay"])
+    );
+  }
+
+  // The weeks that end after the scope was first heard from.
+  private static getWeeksHeardFrom(data: {
+    plan: CountBaselinePlan;
+    weeks: Array<CountBaselineWeekCounts>;
+    firstHeardFrom: number;
+  }): Array<CountBaselineWeekCounts> {
+    const sampleInMs: number = data.plan.windowMinutes * MINUTE_IN_MS;
+
+    return data.weeks.filter((week: CountBaselineWeekCounts): boolean => {
+      const weekEnd: number =
+        (week.week.firstWindow + week.week.windowCount) * sampleInMs;
+
+      return weekEnd > data.firstHeardFrom;
+    });
+  }
+
+  /*
+   * What a statement reads: kept from a check before, or read now with the
+   * baseline's limits (getReadSettings). It is kept for the hour only if
+   * `isSettled` says nothing could change it in that time. The key is the
+   * statement, which names the scope, the count, the window's minutes and
+   * the days and hours read. The cache only saves a read: without it, a
+   * check still reads and judges, and a read that fails is not kept.
+   */
+  private static async readKept(data: {
+    tableName: string;
+    statement: string;
+    query: (sql: string) => Promise<Array<JSONObject>>;
+    isSettled: (rows: Array<JSONObject>) => boolean;
+  }): Promise<Array<JSONObject>> {
+    const key: string = `${data.tableName}:${crypto
+      .createHash("sha256")
+      .update(data.statement)
+      .digest("hex")}`;
+
+    const kept: Array<JSONObject> | null =
+      await CountWindowBaseline.getKept(key);
+
+    if (kept) {
+      return kept;
+    }
+
+    const rows: Array<JSONObject> = await data.query(
+      `${data.statement}${CountWindowBaseline.getReadSettings()}`,
+    );
+
+    if (data.isSettled(rows)) {
+      await CountWindowBaseline.keep(key, rows);
+    }
+
+    return rows;
+  }
+
+  private static async getKept(key: string): Promise<Array<JSONObject> | null> {
+    try {
+      const kept: JSONObject | null = await GlobalCache.getJSONObject(
+        COUNT_BASELINE_CACHE_NAMESPACE,
+        key,
+      );
+      const rows: unknown = kept?.["rows"];
+
+      return Array.isArray(rows) ? (rows as Array<JSONObject>) : null;
+    } catch (err) {
+      logger.debug("Could not read a count baseline's rows from cache");
+      logger.debug(err);
+      return null;
+    }
+  }
+
+  private static async keep(
+    key: string,
+    rows: Array<JSONObject>,
+  ): Promise<void> {
+    try {
+      await GlobalCache.setJSON(
+        COUNT_BASELINE_CACHE_NAMESPACE,
+        key,
+        { rows },
+        { expiresInSeconds: COUNT_BASELINE_CACHE_SECONDS },
+      );
+    } catch (err) {
+      logger.debug("Could not cache a count baseline's rows");
+      logger.debug(err);
+    }
+  }
+
+  /*
+   * The limits a statement is sent with: a search's 45 seconds, after which
+   * it fails, instead of holding a check until the client gives up at 58. Not
+   * the interactive tier's caps on how much a search may read: a baseline
+   * reads what its scope's history holds, not what a person asked to see, so
+   * a cap would leave a large scope with no baseline at all, refused again at
+   * every check. On ClickHouse 26.7 (#12275), a monitor of every service of a
+   * project that judges a day against 90 days read 0.9 GB a check for 50
+   * services logging every minute, which the tier's 10 GiB refuses at about
+   * 590 such services, and at about 400 with ids of 36 characters. Kept, it
+   * is read once an hour.
+   */
+  public static getReadSettings(): string {
+    return getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT });
+  }
+
+  // The first day the rollup still holds an hour from now.
+  private static getSettledSince(): string {
+    return CountWindowBaseline.toDayText(
+      OneUptimeDate.getCurrentDate().getTime() -
+        COUNT_BASELINE_SETTLED_DAYS * DAY_IN_MS,
+    );
   }
 
   private static getWindowsSql(data: {
@@ -512,6 +710,11 @@ export default class CountWindowBaseline {
   // The calendar day of an instant, as the text ingest wrote it.
   private static toDayText(time: number): string {
     return OneUptimeDate.toClickhouseDateTime(new Date(time)).substring(0, 10);
+  }
+
+  // The start of a day the rollup names, in UTC as ingest wrote it.
+  private static toDayStart(day: unknown): number {
+    return Date.parse(`${String(day)}T00:00:00Z`);
   }
 
   private static toNumber(value: unknown): number {

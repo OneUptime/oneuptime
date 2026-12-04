@@ -26,7 +26,10 @@ import {
   LOKI_DEFAULT_LIMIT,
   LOKI_MAX_ENTRIES_LIMIT,
 } from "Common/Server/Utils/LogQL/LokiHttpApi";
-import { COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE } from "Common/Server/Middleware/CompatibleQueryRateLimit";
+import {
+  COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE,
+  COMPATIBLE_QUERY_DEFAULT_REQUEST_LIMIT_PER_MINUTE,
+} from "Common/Server/Middleware/CompatibleQueryRateLimit";
 import CompatibleQueryAnswerCache, {
   CompatibleQueryAnswerApi,
   CompatibleQueryAnswerRoute,
@@ -118,7 +121,11 @@ describe("LogQL docs: the limits are the code's", () => {
     ["Logs one read hands back", `${LOGQL_MAX_RESULT_BYTES / 1024 / 1024} MB`],
     ["Time a read may take", `${LOGQL_QUERY_TIMEOUT_SECONDS} seconds`],
     [
-      "Queries a project may send each minute",
+      "Requests a project may send each minute",
+      formatCount(COMPATIBLE_QUERY_DEFAULT_REQUEST_LIMIT_PER_MINUTE),
+    ],
+    [
+      "Requests each minute not answered from what was kept",
       formatCount(COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE),
     ],
   ])("%s: %s", (name: string, value: string) => {
@@ -219,7 +226,7 @@ describe("LogQL docs: how long an answer is kept is how long the API keeps it", 
       `A metric query whose time, or whose range's end, is now is worked out at most once every ${keptSeconds(HOUR_MS)} seconds and shared by everyone who asks it and may read the same services; a range of more than an hour is worked out at most every ${keptSeconds(HOUR_MS + 1)} seconds, of more than a day every ${keptSeconds(DAY_MS + 1)}, and of a week or more every ${keptSeconds(7 * DAY_MS)}.`,
     );
     expect(keptParagraph(ENGLISH)).toContain(
-      `Every query counts toward the ${formatCount(COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE)} a minute.`,
+      `A metric query answered from what was kept counts toward the ${formatCount(COMPATIBLE_QUERY_DEFAULT_REQUEST_LIMIT_PER_MINUTE)} requests a minute, not toward the ${formatCount(COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE)}.`,
     );
   });
 
@@ -271,6 +278,59 @@ describe("LogQL docs: how long an answer is kept is how long the API keeps it", 
       }
 
       expect(paragraph).toMatch(lang === "fa" ? /۱٬۲۰۰/ : /1[.,\s]?200/);
+      expect(paragraph).toMatch(lang === "fa" ? /۱۲٬۰۰۰/ : /12[.,\s]?000/);
+    },
+  );
+});
+
+/*
+ * WHAT THE RATE COUNTS (#12690): every request is one of the project's
+ * 12,000 a minute, and only a request not answered from what was kept is
+ * one of its 1,200 - a log query every time - as the Limits table and the
+ * troubleshooting entry say.
+ */
+describe("LogQL docs: an answer kept is a request, not a query worked out", () => {
+  test("query and query_range count a query only when they work one out", () => {
+    expect(API_SOURCE).toContain("countsQueryInRoute: true,");
+    expect(API_SOURCE).toContain("await CompatibleQueryRateLimit.countQuery({");
+
+    for (const route of ["query", "query_range"]) {
+      for (const method of ["get", "post"]) {
+        expect(API_SOURCE).toMatch(
+          new RegExp(
+            `router\\.${method}\\(\\s*\`\\$\\{LOKI_API_PATH\\}/${route}\`,\\s*\\.\\.\\.requireLogQueryAccess,`,
+          ),
+        );
+      }
+    }
+
+    // Every other route is a query each time.
+    expect(API_SOURCE).toContain(
+      "router.get(`${LOKI_API_PATH}/labels`, ...requireLogReadAccess, labels);",
+    );
+  });
+
+  test("the troubleshooting entry gives both limits", () => {
+    expect(ENGLISH).toContain(
+      `sent more than ${formatCount(COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE)} requests this minute that were not answered from what was kept, or more than ${formatCount(COMPATIBLE_QUERY_DEFAULT_REQUEST_LIMIT_PER_MINUTE)} in all.`,
+    );
+  });
+
+  test.each(["en", ...TRANSLATED_LANGUAGES])(
+    "%s gives both limits in its troubleshooting entry",
+    (lang: string) => {
+      const lines: Array<string> = readPage(lang, PAGE).split("\n");
+      const entry: number = lines.findIndex((line: string): boolean => {
+        return line.includes(
+          '"This project sent more queries this minute than OneUptime answers."',
+        );
+      });
+
+      expect(entry).toBeGreaterThan(-1);
+      expect(lines[entry + 1]).toMatch(lang === "fa" ? /۱٬۲۰۰/ : /1[.,\s]?200/);
+      expect(lines[entry + 1]).toMatch(
+        lang === "fa" ? /۱۲٬۰۰۰/ : /12[.,\s]?000/,
+      );
     },
   );
 });

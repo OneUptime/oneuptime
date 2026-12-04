@@ -208,7 +208,7 @@ export default class TelemetryBodyStore {
           // Ignore metric errors.
         }
         logger.warn(
-          `TelemetryBodyStore: body key not found or expired (${key}). Its batch cannot be stored, and its job fails.`,
+          `TelemetryBodyStore: body key not found or expired (${key}). What its job stored under it is gone.`,
           { service: "telemetry" },
         );
         return null;

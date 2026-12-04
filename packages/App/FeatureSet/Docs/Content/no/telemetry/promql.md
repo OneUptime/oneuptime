@@ -125,7 +125,7 @@ API-et svarer på rutene i Prometheus' HTTP-API, med `GET` eller `POST`, under `
 
 Tidspunkter er Unix-sekunder eller RFC 3339, varigheter er sekunder eller en varighet som `15s`, og svarene er i Prometheus-formatet. `/api/v1/status/buildinfo` svarer som en Prometheus 3-server; regler og varsler er tomme, fordi OneUptime varsler med [monitorer](/docs/monitor/metrics-monitor).
 
-Svar blir tatt vare på i noen få sekunder. En spørring der tidspunktet er nå, eller der intervallet slutter nå, regnes ut høyst én gang hvert 15. sekund og deles av alle som stiller den og har lov til å lese de samme tjenestene; et intervall på mer enn en time regnes ut høyst hvert 30. sekund, på mer enn et døgn hvert 45. og på en uke eller mer hvert 60. Derfor deler de som ser på et dashbord ett svar, og det nyeste punktet kan være så mange sekunder gammelt. En spørring om et tidligere tidspunkt eller intervall svarer for nøyaktig det tidspunktet den spør om. Hver spørring teller med i de 1 200 i minuttet.
+Svar blir tatt vare på i noen få sekunder. En spørring der tidspunktet er nå, eller der intervallet slutter nå, regnes ut høyst én gang hvert 15. sekund og deles av alle som stiller den og har lov til å lese de samme tjenestene; et intervall på mer enn en time regnes ut høyst hvert 30. sekund, på mer enn et døgn hvert 45. og på en uke eller mer hvert 60. Derfor deler de som ser på et dashbord ett svar, og det nyeste punktet kan være så mange sekunder gammelt. En spørring om et tidligere tidspunkt eller intervall svarer for nøyaktig det tidspunktet den spør om. En spørring som besvares med et svar det er tatt vare på, teller med i de 12 000 forespørslene i minuttet, men ikke i de 1 200.
 
 ## Hva PromQL dekker
 
@@ -149,7 +149,8 @@ Hver spørring er avgrenset, slik at et dashbord med mange paneler ikke kan over
 | Tid evalueringen kan ta | 30 sekunder |
 | Hvor langt tilbake en selektor ser etter den siste verdien i en serie | 5 minutter |
 | Steget til en underspørring når spørringen utelater det | 1 minutt |
-| Spørringer et prosjekt kan sende hvert minutt | 1 200 |
+| Forespørsler et prosjekt kan sende hvert minutt | 12 000 |
+| Forespørsler hvert minutt som ikke besvares med et svar det er tatt vare på | 1 200 |
 
 ## Feilsøking
 
@@ -166,7 +167,7 @@ Spørringen ber om mer enn en lesing kan romme. Legg til etikettfiltre, forkort 
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Prosjektets dashbord, Grafana og skript sendte til sammen mer enn 1 200 spørringer til API-et dette minuttet. Panelene lastes igjen neste minutt; oppdater dashbord sjeldnere for å holde deg under grensen.
+Prosjektets dashbord, Grafana og skript sendte til sammen mer enn 1 200 forespørsler dette minuttet som ikke ble besvart med et svar det er tatt vare på, eller mer enn 12 000 i alt. Panelene lastes igjen neste minutt; oppdater dashbord sjeldnere for å holde deg under grensen.
 :::
 
 ## Neste steg

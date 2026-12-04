@@ -298,6 +298,14 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
     products: [ProductKey.OnCall],
     leftAlone: {},
   },
+  "packages/Common/Server/API/OnCallDutyPolicyTimeLogAPI.ts": {
+    products: [ProductKey.OnCall],
+    leftAlone: {
+      // User On-Call Time's minutes on call, by person (#12444).
+      "`${new this.entityType().getCrudApiPath()?.toString()}${ON_CALL_TIME_BY_USER_PATH}`":
+        READ,
+    },
+  },
   "packages/Common/Server/API/OnCallDutyPolicyUserOverrideAPI.ts": {
     products: [ProductKey.OnCall],
     leftAlone: {},

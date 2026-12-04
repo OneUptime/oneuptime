@@ -52,7 +52,10 @@ import ObjectID from "../../../Types/ObjectID";
  * out again.
  *
  * What a project may send a minute (CompatibleQueryRateLimit) counts every
- * request, an answer from here included, as the docs say it does.
+ * request, an answer from here included; its queries count only the ones
+ * `work` is called for, as the docs say (#12690). The APIs count a query
+ * from inside `work`, so a request answered from here, or by another's
+ * evaluation on this pod, is not one.
  */
 
 export enum CompatibleQueryAnswerApi {

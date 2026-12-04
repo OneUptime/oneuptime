@@ -29,6 +29,11 @@ import {
   SET_ASIDE_SPREAD_IN_MINUTES,
 } from "../../../Server/Utils/Probe/ClaimSetAside";
 import VMwareVCenterConnection from "../../../Server/Utils/VMware/VMwareVCenterConnection";
+import ProbePendingWorkHints from "../../../Server/Utils/Probe/ProbePendingWorkHints";
+import ProjectsServedAgain, {
+  PROBE_WORK_TABLES,
+  ProbeWorkTable,
+} from "../../../Server/Utils/Probe/ProjectsServedAgain";
 import { holdRow } from "../TestingUtils/Postgres/ClaimRowLocks";
 import { Gray500 } from "../../../Types/BrandColors";
 import {
@@ -36,6 +41,7 @@ import {
   DataStoreProvider,
 } from "../../../Types/DataSecurity/DataStoreKind";
 import ObjectID from "../../../Types/ObjectID";
+import { ProbePendingWorkFeature } from "../../../Types/Probe/ProbePendingWork";
 import OpenStackCollectionMethod from "../../../Types/OpenStack/OpenStackCollectionMethod";
 import VMwareCollectionMethod from "../../../Types/VMware/VMwareCollectionMethod";
 import type { SpyInstance } from "jest-mock";
@@ -87,6 +93,11 @@ const TABLES: Array<string> = [
   "VMwareVCenter",
   "OpenStackCloud",
   "OpenStackCloudCheck",
+  // The rest of the tables a project served again makes due (ProjectsServedAgain, #12697).
+  "MonitorProbe",
+  "NetworkDevice",
+  "XcpNgConnection",
+  "StorageArrayConnection",
 ];
 
 const DASHES: RegExp = /-/g;
@@ -908,6 +919,80 @@ describePostgres(
           await indexDefinitionOf(orderedScans[0]!["Index Name"]!),
         ).toContain(kind.indexColumns);
       });
+
+      /*
+       * OneUptime issue #12697: a project unblocked had its rows set aside
+       * up to twenty minutes on, and its probes were told nothing.
+       */
+      test("a row set aside while its project was blocked is due again the moment the project is unblocked, its probe told; one due later keeps its time", async () => {
+        await database.query(
+          `UPDATE "${schema}"."Project" SET "isBlocked" = true WHERE "_id" = $1`,
+          [projectId.toString()],
+        );
+
+        const setAside: ObjectID = await kind.insert({
+          claimable: true,
+          due: minutesFromNow(-5),
+        });
+        const later: ObjectID = await kind.insert({
+          claimable: true,
+          due: minutesFromNow(120),
+        });
+        const laterDue: Date | null = await due(later);
+
+        const claimedAt: number = Date.now();
+
+        expect(await kind.claim(10)).toEqual([]);
+        await expectSetAside(setAside, claimedAt);
+
+        const servedBefore: Set<string> | null =
+          await ProjectsServedAgain.readServedBefore([projectId], {
+            isBlocked: false,
+          });
+
+        expect(servedBefore).toEqual(new Set());
+
+        await database.query(
+          `UPDATE "${schema}"."Project" SET "isBlocked" = false WHERE "_id" = $1`,
+          [projectId.toString()],
+        );
+
+        const told: Array<[string, ProbePendingWorkFeature]> = [];
+
+        jest
+          .spyOn(ProbePendingWorkHints, "markPendingWithoutWaiting")
+          .mockImplementation(
+            (
+              probe: ObjectID | string | null | undefined,
+              feature: ProbePendingWorkFeature,
+            ): void => {
+              told.push([probe ? probe.toString() : "", feature]);
+            },
+          );
+
+        const resumedAt: number = Date.now();
+
+        await ProjectsServedAgain.resume({
+          projectIds: [projectId],
+          servedBefore: servedBefore,
+        });
+
+        const dueNow: number = (await due(setAside))!.getTime();
+
+        expect(dueNow).toBeGreaterThanOrEqual(resumedAt - 1000);
+        expect(dueNow).toBeLessThanOrEqual(Date.now());
+        expect(await due(later)).toEqual(laterDue);
+
+        for (const feature of PROBE_WORK_TABLES.find(
+          (table: ProbeWorkTable): boolean => {
+            return table.table === kind.table;
+          },
+        )!.features) {
+          expect(told).toContainEqual([probeId.toString(), feature]);
+        }
+
+        expect(await kind.claim(10)).toEqual([setAside.toString()]);
+      });
     });
 
     /*
@@ -997,6 +1082,303 @@ describePostgres(
             otherProjects,
           ))!.getTime(),
         ).toBeGreaterThan(Date.now());
+      });
+
+      test("a project served again (#12697)", async () => {
+        const store: ObjectID = await insertStore({
+          dueColumn: "nextTableHealthCollectionAt",
+          claimable: true,
+          due: minutesFromNow(-10),
+        });
+        const setAside: QueryRunner = await setAsideInFlight(
+          "DataStore",
+          "nextTableHealthCollectionAt",
+          store,
+        );
+
+        let isSettled: boolean = false;
+        const bringBack: Promise<void> = ProjectsServedAgain.resume({
+          projectIds: [projectId],
+          servedBefore: new Set(),
+        }).then(() => {
+          isSettled = true;
+        });
+
+        await new Promise((resolve: (value: unknown) => void) => {
+          setTimeout(resolve, 300);
+        });
+        expect(isSettled).toBe(false);
+
+        await setAside.commitTransaction();
+        await setAside.release();
+        await bringBack;
+
+        expect(
+          (await readDue(
+            "DataStore",
+            "nextTableHealthCollectionAt",
+            store,
+          ))!.getTime(),
+        ).toBeLessThanOrEqual(Date.now());
+      });
+    });
+
+    describe("a project served again (OneUptime issue #12697)", () => {
+      async function setProject(
+        id: ObjectID,
+        set: string,
+        values: Array<unknown> = [],
+      ): Promise<void> {
+        await database.query(
+          `UPDATE "${schema}"."Project" SET ${set} WHERE "_id" = $1`,
+          [id.toString(), ...values],
+        );
+      }
+
+      // A row of a table with only the columns the statements read.
+      async function insertRow(
+        table: string,
+        values: Record<string, unknown>,
+      ): Promise<ObjectID> {
+        const id: ObjectID = ObjectID.generate();
+        const columns: Array<string> = ["_id", ...Object.keys(values)];
+
+        await database.query(
+          `INSERT INTO "${schema}"."${table}" (${columns
+            .map((column: string): string => {
+              return `"${column}"`;
+            })
+            .join(", ")}) VALUES (${columns
+            .map((_column: string, index: number): string => {
+              return `$${index + 1}`;
+            })
+            .join(", ")})`,
+          [id.toString(), ...Object.values(values)],
+        );
+
+        return id;
+      }
+
+      test("is read by the claims' rule: not deleted, not blocked, and neither subscription inactive", async () => {
+        const blocked: ObjectID = ObjectID.generate();
+        const canceled: ObjectID = ObjectID.generate();
+        const meteredUnpaid: ObjectID = ObjectID.generate();
+        const pastDue: ObjectID = ObjectID.generate();
+        const deleted: ObjectID = ObjectID.generate();
+
+        for (const id of [blocked, canceled, meteredUnpaid, pastDue, deleted]) {
+          await insertProject(id);
+        }
+
+        await setProject(blocked, `"isBlocked" = true`);
+        await setProject(canceled, `"paymentProviderSubscriptionStatus" = $2`, [
+          "canceled",
+        ]);
+        await setProject(
+          meteredUnpaid,
+          `"paymentProviderSubscriptionStatus" = $2, "paymentProviderMeteredSubscriptionStatus" = $3`,
+          ["active", "unpaid"],
+        );
+        await setProject(
+          pastDue,
+          `"paymentProviderSubscriptionStatus" = $2, "paymentProviderMeteredSubscriptionStatus" = $2`,
+          ["past_due"],
+        );
+        await setProject(deleted, `"deletedAt" = now()`);
+
+        await expect(
+          ProjectsServedAgain.readServed([
+            projectId,
+            blocked,
+            canceled,
+            meteredUnpaid,
+            pastDue,
+            deleted,
+          ]),
+        ).resolves.toEqual(new Set([projectId.toString(), pastDue.toString()]));
+      });
+
+      test("every table's rows a set-aside may have moved are due now; a row due later, switched off, of another project or that no probe works keeps its time", async () => {
+        const setAsideAt: Date = minutesFromNow(17);
+        const laterAt: Date = minutesFromNow(120);
+
+        const rows: Array<{
+          table: string;
+          column: string;
+          id: ObjectID;
+          isMadeDue: boolean;
+        }> = [];
+
+        async function row(
+          table: string,
+          column: string,
+          isMadeDue: boolean,
+          values: Record<string, unknown>,
+        ): Promise<void> {
+          rows.push({
+            table,
+            column,
+            isMadeDue,
+            id: await insertRow(table, values),
+          });
+        }
+
+        // Monitor probes: set aside, due later, switched off, another project's.
+        await row("MonitorProbe", "nextPingAt", true, {
+          projectId: projectId.toString(),
+          monitorId: ObjectID.generate().toString(),
+          probeId: probeId.toString(),
+          isEnabled: true,
+          nextPingAt: setAsideAt,
+        });
+        await row("MonitorProbe", "nextPingAt", false, {
+          projectId: projectId.toString(),
+          monitorId: ObjectID.generate().toString(),
+          probeId: probeId.toString(),
+          isEnabled: true,
+          nextPingAt: laterAt,
+        });
+        await row("MonitorProbe", "nextPingAt", false, {
+          projectId: projectId.toString(),
+          monitorId: ObjectID.generate().toString(),
+          probeId: probeId.toString(),
+          isEnabled: false,
+          nextPingAt: setAsideAt,
+        });
+        await row("MonitorProbe", "nextPingAt", false, {
+          projectId: otherProjectId.toString(),
+          monitorId: ObjectID.generate().toString(),
+          probeId: otherProbeId.toString(),
+          isEnabled: true,
+          nextPingAt: setAsideAt,
+        });
+
+        // Network devices: set aside, and one no probe polls.
+        await row("NetworkDevice", "nextPollAt", true, {
+          projectId: projectId.toString(),
+          probeId: probeId.toString(),
+          nextPollAt: setAsideAt,
+        });
+        await row("NetworkDevice", "nextPollAt", false, {
+          projectId: projectId.toString(),
+          probeId: null,
+          nextPollAt: setAsideAt,
+        });
+
+        // XCP-ng and storage array connections, the second collected otherwise.
+        await row("XcpNgConnection", "nextCollectionAt", true, {
+          projectId: projectId.toString(),
+          collectionProbeId: probeId.toString(),
+          nextCollectionAt: setAsideAt,
+        });
+        await row("StorageArrayConnection", "nextCollectionAt", true, {
+          projectId: projectId.toString(),
+          collectionProbeId: probeId.toString(),
+          nextCollectionAt: null,
+        });
+        await row("StorageArrayConnection", "nextCollectionAt", false, {
+          projectId: projectId.toString(),
+          collectionProbeId: null,
+          nextCollectionAt: setAsideAt,
+        });
+
+        // A store a worker scans: its schedule is the workers'.
+        await row("DataStore", "nextContentScanAt", false, {
+          projectId: projectId.toString(),
+          scanProbeId: null,
+          nextContentScanAt: setAsideAt,
+          nextTableHealthCollectionAt: setAsideAt,
+        });
+
+        // An OpenStack check that names no probe, of a cloud this probe collects.
+        const cloud: ObjectID = await insertRow("OpenStackCloud", {
+          projectId: projectId.toString(),
+          collectionProbeId: probeId.toString(),
+          nextCollectionAt: laterAt,
+        });
+        await row("OpenStackCloudCheck", "nextLifecycleCheckAt", true, {
+          projectId: projectId.toString(),
+          openStackCloudId: cloud.toString(),
+          probeId: null,
+          nextApiCheckAt: laterAt,
+          nextLifecycleCheckAt: setAsideAt,
+        });
+
+        const before: Map<string, Date | null> = new Map();
+
+        for (const each of rows) {
+          before.set(
+            each.id.toString(),
+            await readDue(each.table, each.column, each.id),
+          );
+        }
+
+        const told: Array<[string, ProbePendingWorkFeature]> = [];
+
+        jest
+          .spyOn(ProbePendingWorkHints, "markPendingWithoutWaiting")
+          .mockImplementation(
+            (
+              probe: ObjectID | string | null | undefined,
+              feature: ProbePendingWorkFeature,
+            ): void => {
+              told.push([probe ? probe.toString() : "", feature]);
+            },
+          );
+
+        await ProjectsServedAgain.resume({
+          projectIds: [projectId],
+          servedBefore: new Set(),
+        });
+
+        for (const each of rows) {
+          const dueAt: Date | null = await readDue(
+            each.table,
+            each.column,
+            each.id,
+          );
+
+          if (each.isMadeDue) {
+            expect({
+              table: each.table,
+              isDue: dueAt!.getTime() <= Date.now(),
+            }).toEqual({ table: each.table, isDue: true });
+          } else {
+            expect({ table: each.table, dueAt }).toEqual({
+              table: each.table,
+              dueAt: before.get(each.id.toString()),
+            });
+          }
+        }
+
+        // The check's other kind, and its cloud, are due later: kept.
+        expect(
+          await readDue("OpenStackCloud", "nextCollectionAt", cloud),
+        ).toEqual(laterAt);
+
+        expect(told).toEqual(
+          expect.arrayContaining([
+            [probeId.toString(), ProbePendingWorkFeature.Monitors],
+            [probeId.toString(), ProbePendingWorkFeature.NetworkDevices],
+            [probeId.toString(), ProbePendingWorkFeature.XcpNg],
+            [probeId.toString(), ProbePendingWorkFeature.StorageArray],
+            [probeId.toString(), ProbePendingWorkFeature.OpenStackChecks],
+          ]),
+        );
+        expect(
+          told.filter((each: [string, ProbePendingWorkFeature]): boolean => {
+            return each[0] !== probeId.toString();
+          }),
+        ).toEqual([]);
+        // Nothing was made due of a vCenter or of a probe's store: not told.
+        expect(
+          told.filter((each: [string, ProbePendingWorkFeature]): boolean => {
+            return (
+              each[1] === ProbePendingWorkFeature.VMware ||
+              each[1] === ProbePendingWorkFeature.DataSecurity
+            );
+          }),
+        ).toEqual([]);
       });
     });
 

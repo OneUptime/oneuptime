@@ -318,8 +318,8 @@ describe("Home's one batch", () => {
     expect(entries[2]).toContain("fetchNotOperationalMonitors(");
     expect(entries[3]).toContain("fetchOngoingMaintenance(");
     expect(entries[4]).toContain("fetchSlosNeedingAttention(");
-    expect(entries[5]).toContain("ModelAPI.count<Monitor>");
-    expect(entries[6]).toContain("ModelAPI.count<ServiceLevelObjective>");
+    expect(entries[5]).toContain("fetchTotalMonitors(");
+    expect(entries[6]).toContain("fetchTotalSlos(");
     expect(entries[7]).toContain("fetchProductAttentionSignals(");
   });
 
@@ -327,17 +327,34 @@ describe("Home's one batch", () => {
     const entries: Array<string> = promiseAllEntries(BATCH_BODY);
 
     /*
+     * Each total has a reader of its own, which Home also reads after a
+     * change of its kind (#12439); the batch reads both through them.
+     */
+    expect(entries[5]).toContain("fetchTotalMonitors(projectId)");
+    expect(entries[6]).toContain("fetchTotalSlos(projectId)");
+
+    const monitors: string = arrowFunctionBody(
+      OVERVIEW_DATA_SOURCE,
+      "export const fetchTotalMonitors",
+    );
+    const slos: string = arrowFunctionBody(
+      OVERVIEW_DATA_SOURCE,
+      "export const fetchTotalSlos",
+    );
+
+    expect(monitors).toContain("ModelAPI.count<Monitor>");
+    expect(slos).toContain("ModelAPI.count<ServiceLevelObjective>");
+
+    /*
      * Every monitor that is not archived, whatever its status or whether it
      * is enabled: zero means the project has none in its Monitors list.
      */
-    expect(queryOf(entries[5]!)).toBe(
+    expect(queryOf(monitors)).toBe(
       "{ projectId: projectId, isArchived: false }",
     );
 
     // Archived SLOs are gone from the SLOs list; disabled ones are set up.
-    expect(queryOf(entries[6]!)).toBe(
-      "{ projectId: projectId, isArchived: false }",
-    );
+    expect(queryOf(slos)).toBe("{ projectId: projectId, isArchived: false }");
   });
 
   test("the batch never waits on a state list itself", () => {
@@ -468,17 +485,28 @@ describe("Home and its cards", () => {
   test("the batch and every card key their fetch effects on the id's string form", () => {
     /*
      * Belt and braces on the consumer side: a caller that rebuilds the
-     * ObjectID every render must not re-fire the requests.
+     * ObjectID every render must not re-fire the requests. Home's owner
+     * filter (#12701) likewise: the batch and Upcoming maintenance read
+     * again when it changes, keyed on its string form, never on the
+     * OwnedBy built again on each render.
      */
     const hookEffect: string = useEffectContaining(
       OVERVIEW_HOOK_SOURCE,
       "load({ isRefresh: false })",
     );
 
-    expect(hookEffect).toMatch(/\[\s*projectIdString\s*\]\s*\)$/);
+    expect(hookEffect).toMatch(
+      /\[\s*projectIdString\s*,\s*ownerFilterKey\s*\]\s*\)$/,
+    );
     expect(OVERVIEW_HOOK_SOURCE).toMatch(
       /projectIdString[^;]*=[^;]*projectId\.toString\(\)/,
     );
+
+    for (const source of [OVERVIEW_HOOK_SOURCE, UPCOMING_SOURCE]) {
+      expect(source).toMatch(
+        /ownerFilterKey: string = ownedBy \? ownedBy\.toString\(\) : "";/,
+      );
+    }
 
     const keyedOnProjectAndRefresh: RegExp =
       /\[\s*projectIdString\s*,\s*props\.refreshKey\s*\]\s*\)$/;
@@ -487,7 +515,7 @@ describe("Home and its cards", () => {
      * changes, too (#8963): its own key, bumped as it hears one.
      */
     const keyedOnProjectRefreshAndChanges: RegExp =
-      /\[\s*projectIdString\s*,\s*props\.refreshKey\s*,\s*liveRefreshKey\s*\]\s*\)$/;
+      /\[\s*projectIdString\s*,\s*ownerFilterKey\s*,\s*props\.refreshKey\s*,\s*liveRefreshKey\s*\]\s*\)$/;
 
     for (const [name, source, needle, keyedOn] of [
       [

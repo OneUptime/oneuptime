@@ -8,7 +8,9 @@ import {
 import logger from "../Utils/Logger";
 import ClientRateLimitCounter, {
   ClientRateLimitRefusal,
+  FixedRateLimitCounterSpec,
 } from "../Utils/RateLimit/ClientRateLimitCounter";
+import TooManyRequestsException from "../../Types/Exception/TooManyRequestsException";
 import ObjectID from "../../Types/ObjectID";
 
 /*
@@ -23,17 +25,37 @@ import ObjectID from "../../Types/ObjectID";
  * five seconds is 480 queries a minute, and a script in a loop is as many
  * as it likes.
  *
- * One counter per project and API, in fixed windows of a minute
+ * Counters per project and API, in fixed windows of a minute
  * (ClientRateLimitCounter.countFixed): the queries are the project's, read
  * with its keys, so the project is what is counted - many people, and many
- * dashboards, read one project's telemetry. 1,200 a minute by default
- * (COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE), twenty a second, far above
- * what a team's dashboards ask. A refused query is answered 429 with
+ * dashboards, read one project's telemetry. 1,200 queries a minute by
+ * default (COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE), twenty a second, far
+ * above what a team's dashboards ask. A refused query is answered 429 with
  * Retry-After, in the API's own shape (Prometheus' error envelope, Loki's
  * plain text), and Grafana shows that panel's error until the window ends.
  *
  * Every request is counted, a refused one included, so a client that keeps
  * asking keeps its window pinned rather than being handed a fresh one.
+ *
+ * A QUERY ANSWERED FROM WHAT WAS KEPT IS A REQUEST, NOT A QUERY (#12690).
+ * query and query_range keep their answers for a few seconds
+ * (CompatibleQueryAnswerCache), and a kept answer costs one Valkey read:
+ * nothing is read from ClickHouse and nothing is evaluated. Three viewers
+ * of a forty-panel dashboard refreshing every five seconds send 1,440
+ * queries a minute, about 160 of them worked out (each panel's window moves
+ * to its next slot every 15 seconds); counted alike, the third viewer was
+ * refused. So each project and API is counted twice a minute:
+ *
+ *   - its queries, 1,200 by default: the requests that are worked out,
+ *     which is every request but a query answered from what was kept - a
+ *     label, series or metadata lookup, a log query, a query whose answer
+ *     is not kept yet. query and query_range count theirs where they work
+ *     one out (countQuery, from inside the work an answer is kept from, so
+ *     identical requests that one pod answers with one evaluation are one
+ *     query); every other route counts its own here, with its request.
+ *   - its requests, every one, COMPATIBLE_QUERY_REQUESTS_PER_QUERY times as
+ *     many (12,000 by default), so a client looping on one kept answer is
+ *     still held, and refused before that answer is read.
  *
  * THIS FAILS OPEN. When Valkey cannot be reached, queries are let through
  * with a throttled warning: each is still held to its engine's limits, and
@@ -48,7 +70,24 @@ export enum CompatibleQueryApi {
 
 export const COMPATIBLE_QUERY_WINDOW_SECONDS: number = 60;
 
+// A project's queries a minute, per API: the requests that are worked out.
 export const COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE: number = 1200;
+
+// A project's requests a minute, per API, for each query it may send.
+export const COMPATIBLE_QUERY_REQUESTS_PER_QUERY: number = 10;
+
+export const COMPATIBLE_QUERY_DEFAULT_REQUEST_LIMIT_PER_MINUTE: number =
+  COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE *
+  COMPATIBLE_QUERY_REQUESTS_PER_QUERY;
+
+/*
+ * What a request is counted as: every one is a request, and one that is
+ * worked out (not answered from what was kept) is a query as well.
+ */
+export enum CompatibleQueryCount {
+  Request = "request",
+  Query = "query",
+}
 
 const KEY_PREFIX: string = "compatquery:rl:";
 
@@ -72,6 +111,8 @@ export interface CompatibleQueryRateLimitDecision {
   outcome: CompatibleQueryRateLimitOutcome;
   retryAfterSeconds?: number | undefined;
   isFirstRejectionInWindow?: boolean | undefined;
+  // The count that refused it.
+  refusedCount?: CompatibleQueryCount | undefined;
 }
 
 // What a refused query is told, in the API's own shape.
@@ -83,6 +124,27 @@ export type CompatibleQueryRefusal = (data: {
 
 export const COMPATIBLE_QUERY_TOO_MANY_MESSAGE: string =
   "This project sent more queries this minute than OneUptime answers. Wait for the next minute, or refresh dashboards less often.";
+
+/*
+ * A query the project may not have worked out this minute (countQuery).
+ * Thrown from inside the work an answer is kept from, where there is no
+ * response to write on, so it carries when to come back; the API answers
+ * it with answerRefusal, in its own shape.
+ */
+export class CompatibleQueryRateLimitedException extends TooManyRequestsException {
+  public readonly retryAfterSeconds: number;
+
+  public constructor(retryAfterSeconds: number) {
+    super(COMPATIBLE_QUERY_TOO_MANY_MESSAGE);
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+// One count of a request: its counter, and what it counts.
+interface CountedAs {
+  count: CompatibleQueryCount;
+  spec: FixedRateLimitCounterSpec<string>;
+}
 
 const readLimit: () => number = (): number => {
   const raw: string | undefined =
@@ -102,18 +164,30 @@ export default class CompatibleQueryRateLimit {
     return readLimit();
   }
 
+  // A minute's requests per project: as many for each query it may send.
+  public static getRequestLimitPerMinute(): number {
+    return readLimit() * COMPATIBLE_QUERY_REQUESTS_PER_QUERY;
+  }
+
   /*
    * The project the request is counted for, or null when it names none.
    * Lowercased, and only ever a UUID: never a caller's text in a key.
    */
   public static resolveProjectKey(req: ExpressRequest): string | null {
-    const tenantId: ObjectID | undefined = (req as OneUptimeRequest).tenantId;
+    return CompatibleQueryRateLimit.projectKeyOf(
+      (req as OneUptimeRequest).tenantId,
+    );
+  }
 
-    if (!tenantId) {
+  // The key a project is counted under, as resolveProjectKey reads it.
+  public static projectKeyOf(
+    projectId: ObjectID | null | undefined,
+  ): string | null {
+    if (!projectId) {
       return null;
     }
 
-    const key: string = tenantId.toString().toLowerCase();
+    const key: string = projectId.toString().toLowerCase();
 
     return ObjectID.isValidUUID(key) ? key : null;
   }
@@ -123,10 +197,14 @@ export default class CompatibleQueryRateLimit {
     return Math.max(1, Math.ceil((windowMs - (nowMs % windowMs)) / 1000));
   }
 
-  // Counts one query of the project to the API, and decides.
+  /*
+   * Counts one request of the project to the API as what it is - a
+   * request, a query, or by default both - in one round trip, and decides.
+   */
   public static async consume(data: {
     api: CompatibleQueryApi;
     projectKey: string | null;
+    counts?: Array<CompatibleQueryCount> | undefined;
   }): Promise<CompatibleQueryRateLimitDecision> {
     if (!data.projectKey) {
       return { outcome: CompatibleQueryRateLimitOutcome.NotCounted };
@@ -141,19 +219,28 @@ export default class CompatibleQueryRateLimit {
     const windowIndex: number = Math.floor(
       Date.now() / (COMPATIBLE_QUERY_WINDOW_SECONDS * 1000),
     );
+    const projectKey: string = data.projectKey;
+    const counters: Array<CountedAs> = (
+      data.counts || [CompatibleQueryCount.Request, CompatibleQueryCount.Query]
+    ).map((count: CompatibleQueryCount): CountedAs => {
+      return CompatibleQueryRateLimit.counterOf({
+        api: data.api,
+        count,
+        projectKey,
+        windowIndex,
+      });
+    });
 
     try {
-      const refusal: ClientRateLimitRefusal<CompatibleQueryApi> | null =
-        await ClientRateLimitCounter.countFixed<CompatibleQueryApi>({
+      const refusal: ClientRateLimitRefusal<string> | null =
+        await ClientRateLimitCounter.countFixed<string>({
           redis: client,
           ttlSeconds: COMPATIBLE_QUERY_WINDOW_SECONDS * TTL_MULTIPLIER,
-          counters: [
-            {
-              scope: data.api,
-              key: `${KEY_PREFIX}${data.api}:p:${data.projectKey}:${windowIndex}`,
-              limit: readLimit(),
+          counters: counters.map(
+            (counter: CountedAs): FixedRateLimitCounterSpec<string> => {
+              return counter.spec;
             },
-          ],
+          ),
         });
 
       if (!refusal) {
@@ -164,11 +251,121 @@ export default class CompatibleQueryRateLimit {
         outcome: CompatibleQueryRateLimitOutcome.RateLimited,
         retryAfterSeconds: CompatibleQueryRateLimit.getSecondsUntilWindowEnd(),
         isFirstRejectionInWindow: refusal.isFirstRefusalInWindow,
+        refusedCount: counters.find((counter: CountedAs): boolean => {
+          return counter.spec.scope === refusal.scope;
+        })?.count,
       };
     } catch (err) {
       CompatibleQueryRateLimit.logCounterUnavailable(err);
       return { outcome: CompatibleQueryRateLimitOutcome.CounterUnavailable };
     }
+  }
+
+  /*
+   * Counts a query that query or query_range works out - its answer was
+   * not kept - and throws CompatibleQueryRateLimitedException when the
+   * project has had its queries this minute. The request was counted by
+   * the route's middleware (getMiddleware with countsQueryInRoute). Fails
+   * open, as the middleware does.
+   */
+  public static async countQuery(data: {
+    api: CompatibleQueryApi;
+    projectId: ObjectID;
+  }): Promise<void> {
+    const projectKey: string | null = CompatibleQueryRateLimit.projectKeyOf(
+      data.projectId,
+    );
+    const decision: CompatibleQueryRateLimitDecision =
+      await CompatibleQueryRateLimit.consume({
+        api: data.api,
+        projectKey,
+        counts: [CompatibleQueryCount.Query],
+      });
+
+    if (decision.outcome === CompatibleQueryRateLimitOutcome.RateLimited) {
+      CompatibleQueryRateLimit.logRefusal({
+        api: data.api,
+        projectKey,
+        decision,
+      });
+
+      throw new CompatibleQueryRateLimitedException(
+        decision.retryAfterSeconds ||
+          CompatibleQueryRateLimit.getSecondsUntilWindowEnd(),
+      );
+    }
+
+    if (
+      decision.outcome === CompatibleQueryRateLimitOutcome.CounterUnavailable
+    ) {
+      CompatibleQueryRateLimit.logCounterUnavailable();
+    }
+  }
+
+  // Answers a refused request: Retry-After, then the API's own refusal.
+  public static answerRefusal(data: {
+    req: ExpressRequest;
+    res: ExpressResponse;
+    retryAfterSeconds: number | undefined;
+    refuse: CompatibleQueryRefusal;
+  }): void {
+    if (data.retryAfterSeconds) {
+      data.res.setHeader("Retry-After", String(data.retryAfterSeconds));
+    }
+
+    data.refuse({
+      req: data.req,
+      res: data.res,
+      message: COMPATIBLE_QUERY_TOO_MANY_MESSAGE,
+    });
+  }
+
+  // A count's counter: a query's is the one counted before #12690.
+  private static counterOf(data: {
+    api: CompatibleQueryApi;
+    count: CompatibleQueryCount;
+    projectKey: string;
+    windowIndex: number;
+  }): CountedAs {
+    if (data.count === CompatibleQueryCount.Query) {
+      return {
+        count: data.count,
+        spec: {
+          scope: data.api,
+          key: `${KEY_PREFIX}${data.api}:p:${data.projectKey}:${data.windowIndex}`,
+          limit: CompatibleQueryRateLimit.getLimitPerMinute(),
+        },
+      };
+    }
+
+    return {
+      count: data.count,
+      spec: {
+        scope: `${data.api}_requests`,
+        key: `${KEY_PREFIX}${data.api}:requests:p:${data.projectKey}:${data.windowIndex}`,
+        limit: CompatibleQueryRateLimit.getRequestLimitPerMinute(),
+      },
+    };
+  }
+
+  // The first refusal of a project's window, once.
+  private static logRefusal(data: {
+    api: CompatibleQueryApi;
+    projectKey: string | null;
+    decision: CompatibleQueryRateLimitDecision;
+  }): void {
+    if (!data.decision.isFirstRejectionInWindow) {
+      return;
+    }
+
+    const over: string =
+      data.decision.refusedCount === CompatibleQueryCount.Request
+        ? `${CompatibleQueryRateLimit.getRequestLimitPerMinute()} requests`
+        : `${CompatibleQueryRateLimit.getLimitPerMinute()} queries worked out`;
+
+    logger.warn(
+      `CompatibleQueryRateLimit: refused ${data.api} queries from project ${data.projectKey} for the rest of this minute: more than ${over}`,
+    );
   }
 
   private static logCounterUnavailable(err?: unknown): void {
@@ -195,15 +392,25 @@ export default class CompatibleQueryRateLimit {
    * Express middleware for one API. Register after the user middleware
    * (the counter is the request's project) and before the handler, so a
    * flood is refused before it reads a row.
+   *
+   * countsQueryInRoute is for query and query_range, which keep their
+   * answers: the request alone is counted here, and the route counts a
+   * query when it works one out (countQuery). Every other route is a
+   * query each time, counted here with its request.
    */
   public static getMiddleware(data: {
     api: CompatibleQueryApi;
     refuse: CompatibleQueryRefusal;
+    countsQueryInRoute?: boolean | undefined;
   }): (
     req: ExpressRequest,
     res: ExpressResponse,
     next: NextFunction,
   ) => Promise<void> {
+    const counts: Array<CompatibleQueryCount> = data.countsQueryInRoute
+      ? [CompatibleQueryCount.Request]
+      : [CompatibleQueryCount.Request, CompatibleQueryCount.Query];
+
     return async (
       req: ExpressRequest,
       res: ExpressResponse,
@@ -212,23 +419,24 @@ export default class CompatibleQueryRateLimit {
       const projectKey: string | null =
         CompatibleQueryRateLimit.resolveProjectKey(req);
       const decision: CompatibleQueryRateLimitDecision =
-        await CompatibleQueryRateLimit.consume({ api: data.api, projectKey });
+        await CompatibleQueryRateLimit.consume({
+          api: data.api,
+          projectKey,
+          counts,
+        });
 
       if (decision.outcome === CompatibleQueryRateLimitOutcome.RateLimited) {
-        if (decision.retryAfterSeconds) {
-          res.setHeader("Retry-After", String(decision.retryAfterSeconds));
-        }
+        CompatibleQueryRateLimit.logRefusal({
+          api: data.api,
+          projectKey,
+          decision,
+        });
 
-        if (decision.isFirstRejectionInWindow) {
-          logger.warn(
-            `CompatibleQueryRateLimit: refused ${data.api} queries from project ${projectKey} for the rest of this minute`,
-          );
-        }
-
-        return data.refuse({
+        return CompatibleQueryRateLimit.answerRefusal({
           req,
           res,
-          message: COMPATIBLE_QUERY_TOO_MANY_MESSAGE,
+          retryAfterSeconds: decision.retryAfterSeconds,
+          refuse: data.refuse,
         });
       }
 

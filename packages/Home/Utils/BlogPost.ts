@@ -7,6 +7,7 @@ import Markdown, { MarkdownContentType } from "Common/Server/Types/Markdown";
 import BlogTag from "./BlogTag";
 import { getUpdatedDateAfterPublishing } from "./BlogPostUpdatedDate";
 import {
+  BlogAuthorResolver,
   BlogHistoryCommit,
   BlogPostHistory,
   addCommitsToBlogPostHistory,
@@ -21,7 +22,11 @@ import {
   buildRelatedPostsIndex,
   findRelatedPosts,
 } from "./BlogRelatedPosts";
-import { BlogRootPath } from "./Config";
+import { BlogHistoryPath, BlogRootPath } from "./Config";
+import {
+  ShippedBlogHistory,
+  readShippedBlogHistory,
+} from "./ShippedBlogHistory";
 import LocalFile from "Common/Server/Utils/LocalFile";
 import DatabaseConfig from "Common/Server/DatabaseConfig";
 import CodeRepositoryUtil from "Common/Server/Utils/CodeRepository/CodeRepository";
@@ -135,8 +140,9 @@ export default class BlogPostUtil {
    * (Utils/BlogPostHistory.ts). Read only by the background warm (see
    * warmContributors), never on the request path, which reads this
    * best-effort and falls back to the declared author and the publish date
-   * while it is null. A pull keeps it, and the next warm adds just the
-   * commits the pull brought.
+   * while it is null. The first warm starts it from the history the image's
+   * build read (Utils/ShippedBlogHistory.ts). A pull keeps it, and the next
+   * warm adds just the commits the pull brought.
    */
   private static gitHistory: BlogPostHistory<BlogPostContributor> | null = null;
   /*
@@ -748,9 +754,10 @@ export default class BlogPostUtil {
 
   /*
    * Read the blog's git history in the background so the blog list/post pages
-   * never pay for a `git log` on the request path. The first walk reads the
-   * whole history, which takes minutes; a walk after a pull reads only the
-   * commits it brought (readGitHistory). Idempotent and concurrency-safe: a
+   * never pay for a `git log` on the request path. The first walk starts from
+   * the history the image's build read, and reads the whole history only
+   * where there is none, which takes minutes; a walk after a pull reads only
+   * the commits it brought (readGitHistory). Idempotent and concurrency-safe: a
    * single walk is shared across callers, a call while one runs waits for it
    * and then reads what a pull brought meanwhile, and once a walk changes
    * what posts show, the derived list/post caches are dropped so they rebuild
@@ -803,7 +810,8 @@ export default class BlogPostUtil {
    * Brings the git history (Utils/BlogPostHistory.ts) up to the blog's
    * checkout: nothing to read when it is there already; only the commits a
    * pull brought when the checkout moved forward from it; the whole history
-   * otherwise, the first time or when the blog's history was rewritten.
+   * otherwise, when the blog's history was rewritten, or the first time where
+   * the image's build read none (readShippedGitHistory starts it from that).
    * Bounded by `timeoutInMS` (the child is killed on timeout). Only invoked
    * by the background warm. Keeps what it had when a walk fails (timeout /
    * shallow clone / not a repo / git missing), so a later warm can retry;
@@ -812,6 +820,8 @@ export default class BlogPostUtil {
    */
   private static async readGitHistory(timeoutInMS: number): Promise<boolean> {
     const resets: number = this.gitHistoryResets;
+    const shipped: boolean =
+      !this.gitHistory && (await this.readShippedGitHistory(resets));
 
     try {
       // git ends its answer with a newline, which no hash has.
@@ -824,7 +834,7 @@ export default class BlogPostUtil {
         this.gitHistory;
 
       if (known && known.commit === head) {
-        return false;
+        return shipped;
       }
 
       const readFrom: string | null =
@@ -848,44 +858,17 @@ export default class BlogPostUtil {
 
       const history: BlogPostHistory<BlogPostContributor> =
         known && readFrom ? known : createBlogPostHistory();
-      /*
-       * Each name and email resolved once, from copies that hold on to none
-       * of git's output, so the history keeps one contributor for all of a
-       * person's posts rather than one per post and person: 112,000 of them
-       * for 64,000 posts.
-       */
-      const authors: Map<
-        string,
-        { key: string; contributor: BlogPostContributor } | null
-      > = new Map();
 
       addCommitsToBlogPostHistory({
         history,
         commits,
         commit: head,
-        resolveAuthor: (
-          authorName: string,
-          authorEmail: string,
-        ): { key: string; contributor: BlogPostContributor } | null => {
-          const id: string = `${authorName}\x1f${authorEmail}`;
-
-          if (!authors.has(id)) {
-            authors.set(
-              id,
-              this.resolveContributor(
-                copyOfString(authorName),
-                copyOfString(authorEmail),
-              ),
-            );
-          }
-
-          return authors.get(id) || null;
-        },
+        resolveAuthor: this.createAuthorResolver(),
       });
 
       this.gitHistory = history;
 
-      return history !== known || commits.length > 0;
+      return shipped || history !== known || commits.length > 0;
     } catch (err) {
       /*
        * Walk failed (timed out / shallow clone / not a repo / git missing).
@@ -894,8 +877,79 @@ export default class BlogPostUtil {
        */
       logger.debug("BlogPost: unable to read the blog's git history");
       logger.debug(err);
+      return shipped;
+    }
+  }
+
+  /*
+   * Starts the git history from the one the image's build read
+   * (Utils/ShippedBlogHistory.ts), which readGitHistory then brings up to
+   * the checkout: only the commits after it, not the whole history again.
+   * True when it did; false where there is none (a development server) or
+   * it cannot be used, and readGitHistory reads the whole history.
+   */
+  private static async readShippedGitHistory(resets: number): Promise<boolean> {
+    try {
+      const shipped: ShippedBlogHistory | null =
+        await readShippedBlogHistory(BlogHistoryPath);
+
+      // Everything was dropped while it was read, or a walk got there first.
+      if (!shipped || resets !== this.gitHistoryResets || this.gitHistory) {
+        return false;
+      }
+
+      const history: BlogPostHistory<BlogPostContributor> =
+        createBlogPostHistory();
+
+      addCommitsToBlogPostHistory({
+        history,
+        commits: shipped.commits,
+        commit: shipped.commit,
+        resolveAuthor: this.createAuthorResolver(),
+      });
+
+      this.gitHistory = history;
+
+      return true;
+    } catch (err) {
+      logger.debug(
+        "BlogPost: unable to read the blog's history the image was built with; reading it with git",
+      );
+      logger.debug(err);
       return false;
     }
+  }
+
+  /*
+   * resolveContributor for one read of the history: each name and email
+   * resolved once, from copies that hold on to none of git's output, so the
+   * history keeps one contributor for all of a person's posts rather than
+   * one per post and person: 112,000 of them for 64,000 posts.
+   */
+  private static createAuthorResolver(): BlogAuthorResolver<BlogPostContributor> {
+    const authors: Map<
+      string,
+      { key: string; contributor: BlogPostContributor } | null
+    > = new Map();
+
+    return (
+      authorName: string,
+      authorEmail: string,
+    ): { key: string; contributor: BlogPostContributor } | null => {
+      const id: string = `${authorName}\x1f${authorEmail}`;
+
+      if (!authors.has(id)) {
+        authors.set(
+          id,
+          this.resolveContributor(
+            copyOfString(authorName),
+            copyOfString(authorEmail),
+          ),
+        );
+      }
+
+      return authors.get(id) || null;
+    };
   }
 
   /*

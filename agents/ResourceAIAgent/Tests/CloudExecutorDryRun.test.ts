@@ -240,6 +240,7 @@ describe("AWS: a dry run reads and stops before the change", () => {
     assert.deepStrictEqual(h.aws.callsTo("ecs:UpdateService"), []);
     assert.deepStrictEqual(h.aws.policyDenials, []);
     assert.deepStrictEqual(h.aws.signatureFailures, []);
+    assert.deepStrictEqual(h.aws.formatMismatches(), []);
   });
 
   test("its session of the write role holds the reads alone, under a dry run's name", async () => {

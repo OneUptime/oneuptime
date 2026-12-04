@@ -721,6 +721,40 @@ export const fetchProductAttentionSignals: (
 };
 
 /*
+ * The two totals tell "nothing is wrong" apart from "nothing is set up", and
+ * the headline counts the monitors that are operational. Every monitor that
+ * is not archived. The project's, whoever owns them: they are never read
+ * with the owner filter (#12701).
+ */
+export const fetchTotalMonitors: (projectId: ObjectID) => Promise<number> = (
+  projectId: ObjectID,
+): Promise<number> => {
+  return ModelAPI.count<Monitor>({
+    modelType: Monitor,
+    query: {
+      projectId: projectId,
+      isArchived: false,
+    },
+  });
+};
+
+/*
+ * Disabled SLOs still count as set up (they are paused by someone); archived
+ * ones are gone from the SLOs list, so they do not.
+ */
+export const fetchTotalSlos: (projectId: ObjectID) => Promise<number> = (
+  projectId: ObjectID,
+): Promise<number> => {
+  return ModelAPI.count<ServiceLevelObjective>({
+    modelType: ServiceLevelObjective,
+    query: {
+      projectId: projectId,
+      isArchived: false,
+    },
+  });
+};
+
+/*
  * The batch, for the whole project or - `ownedBy` - for what the Owner chip
  * matches (#12701). Filtered, the five kinds with owners are read narrowed
  * to it, and the products' own open work is not read at all: a security
@@ -762,28 +796,11 @@ export const fetchHomeOverview: (
     fetchOngoingMaintenance(projectId, ownedBy),
     fetchSlosNeedingAttention(projectId, ownedBy),
     /*
-     * The two totals tell "nothing is wrong" apart from "nothing is set up".
-     * They ride in the same batch, so a new project pays for them in
-     * parallel, not in a second round trip.
+     * The two totals ride in the same batch, so a new project pays for them
+     * in parallel, not in a second round trip.
      */
-    ModelAPI.count<Monitor>({
-      modelType: Monitor,
-      query: {
-        projectId: projectId,
-        isArchived: false,
-      },
-    }),
-    /*
-     * Disabled SLOs still count as set up (they are paused by someone);
-     * archived ones are gone from the SLOs list, so they do not.
-     */
-    ModelAPI.count<ServiceLevelObjective>({
-      modelType: ServiceLevelObjective,
-      query: {
-        projectId: projectId,
-        isArchived: false,
-      },
-    }),
+    fetchTotalMonitors(projectId),
+    fetchTotalSlos(projectId),
     fetchProductAttentionSignals(projectId, ownedBy ? [] : activeProducts),
   ]);
 
