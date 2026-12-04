@@ -17,6 +17,7 @@ import {
 import Telemetry, { Span, SpanKind, SpanStatusCode } from "../Utils/Telemetry";
 import Redis from "./Redis";
 import { getQueueWorkerName } from "./QueueLiveness";
+import QueueJobFailures from "../Utils/InstanceHealth/QueueJobFailures";
 import { AppVersion } from "../EnvironmentConfig";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
@@ -497,6 +498,25 @@ export default class QueueWorker {
         })`,
       );
       logger.error(error);
+
+      /*
+       * Counted by its name once BullMQ gives up on it - a job that removes
+       * itself when done too, which leaves no failed job - so OneUptime
+       * Health can say which jobs keep failing (#12932). Not waited for.
+       */
+      if (job && QueueJobFailures.isFinalFailure(job)) {
+        QueueJobFailures.record({
+          queueName: queueName,
+          jobName: job.name,
+          error: error,
+          at:
+            typeof job.finishedOn === "number"
+              ? new Date(job.finishedOn)
+              : new Date(),
+        }).catch(() => {
+          // record() never throws: a count that cannot be written is dropped.
+        });
+      }
     });
 
     worker.on("stalled", (jobId: string, prev: string) => {

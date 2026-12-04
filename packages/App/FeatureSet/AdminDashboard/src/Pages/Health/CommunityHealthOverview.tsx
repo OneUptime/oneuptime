@@ -1,5 +1,6 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import BackgroundJobFailuresSummary from "./BackgroundJobFailuresSummary";
 import ClickhouseCapacitySummary from "./ClickhouseCapacitySummary";
 import VisitorAddressesSummary from "./VisitorAddressesSummary";
 import Route from "Common/Types/API/Route";
@@ -80,7 +81,9 @@ export const EVERY_EDITION_HEALTH_TOOLS: ReadonlyArray<HealthTool> = [
  * Edition it is the landing page (under a short Enterprise note); on the
  * Enterprise Edition it sits under the live cluster-health overview. Above
  * them, only when OneUptime sees several people at one private address, the
- * card that says what to set (VisitorAddressesSummary).
+ * card that says what to set (VisitorAddressesSummary), and only when
+ * background jobs failed in the last hour, the card that says which and
+ * why (BackgroundJobFailuresSummary, #12932).
  */
 const CommunityHealthOverview: FunctionComponent = (): ReactElement => {
   /*
@@ -92,6 +95,8 @@ const CommunityHealthOverview: FunctionComponent = (): ReactElement => {
   return (
     <div>
       <VisitorAddressesSummary />
+
+      <BackgroundJobFailuresSummary />
 
       <ClickhouseCapacitySummary />
 

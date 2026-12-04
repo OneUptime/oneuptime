@@ -289,6 +289,21 @@ const CAPACITY: JSONObject = {
   ],
 };
 
+// What GET /admin/health/job-failures answers when no job failed (#12932).
+const NO_FAILED_JOBS: JSONObject = {
+  isChecked: true,
+  checkedAt: "2026-12-04T12:40:30.000Z",
+  jobs: [],
+};
+
+const isJobFailuresRequest: (request: {
+  url: { toString: () => string };
+}) => boolean = (request: { url: { toString: () => string } }): boolean => {
+  return new URL(String(request.url)).pathname.endsWith(
+    "/admin/health/job-failures",
+  );
+};
+
 beforeEach(() => {
   billingEnabledForTest = false;
   enterpriseEditionForTest = false;
@@ -298,9 +313,18 @@ beforeEach(() => {
   }
 
   apiGet.mockReset();
-  apiGet.mockImplementation(async (): Promise<{ data: JSONObject }> => {
-    return { data: CAPACITY };
-  });
+  apiGet.mockImplementation(
+    async (request: {
+      url: { toString: () => string };
+    }): Promise<{ data: JSONObject }> => {
+      // No background job failed in the last hour (#12932).
+      if (isJobFailuresRequest(request)) {
+        return { data: NO_FAILED_JOBS };
+      }
+
+      return { data: CAPACITY };
+    },
+  );
 });
 
 afterEach(() => {
@@ -543,10 +567,13 @@ describe("Health > Overview (the landing page)", () => {
 
     await screen.findByText("Available on every edition");
     await waitFor(() => {
-      expect(apiGet).toHaveBeenCalledTimes(3);
+      expect(apiGet).toHaveBeenCalledTimes(4);
     });
 
-    // What needs attention (#6826), ClickHouse capacity, and where people sign in from.
+    /*
+     * What needs attention (#6826), ClickHouse capacity, where people sign
+     * in from, and the background jobs that failed (#12932).
+     */
     const routes: Array<string> = apiGet.mock.calls
       .map((call: Array<unknown>): string => {
         const pathname: string = new URL(
@@ -560,14 +587,27 @@ describe("Health > Overview (the landing page)", () => {
     expect(routes).toEqual([
       "/admin/health/clickhouse-capacity",
       "/admin/health/doctor",
+      "/admin/health/job-failures",
       "/admin/health/visitor-addresses",
     ]);
   });
 
   test("shows the capacity endpoint's error instead of numbers", async () => {
-    apiGet.mockImplementation(async (): Promise<never> => {
-      throw new Error("ClickHouse capacity is unavailable");
-    });
+    apiGet.mockImplementation(
+      async (request: {
+        url: { toString: () => string };
+      }): Promise<{ data: JSONObject }> => {
+        /*
+         * The background jobs that failed (#12932) are read: a card that
+         * failed its read would say the same error, below the capacity's.
+         */
+        if (isJobFailuresRequest(request)) {
+          return { data: NO_FAILED_JOBS };
+        }
+
+        throw new Error("ClickHouse capacity is unavailable");
+      },
+    );
 
     render(<HealthLanding />);
 

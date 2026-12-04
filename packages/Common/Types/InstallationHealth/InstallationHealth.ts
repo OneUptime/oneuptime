@@ -43,6 +43,10 @@ import QueueWorkersHealthUtil, {
   InstallationHealthQueueWorkers,
   QueueWorkersVerdict,
 } from "./QueueWorkersHealth";
+import QueueJobFailuresHealthUtil, {
+  INSTALLATION_HEALTH_BACKGROUND_JOBS_FAILING_WORDS,
+  QueueJobFailureFindingWords,
+} from "./QueueJobFailuresHealth";
 import ScheduledJobsHealthUtil, {
   INSTALLATION_HEALTH_SCHEDULED_JOB_FAILING_WORDS,
   INSTALLATION_HEALTH_SCHEDULED_JOB_NOT_RUNNING_WORDS,
@@ -81,6 +85,8 @@ import ServerSetupChecklistUtil, {
  *     QueueWorkersHealth);
  *   - each scheduled job runs, and its runs do not keep failing or being
  *     skipped (#12929, ScheduledJobsHealth);
+ *   - no queue's jobs keep failing: ten failures in the last 15 minutes,
+ *     counted by job name (#12932, QueueJobFailuresHealth);
  *   - the heartbeat someone outside watches, where one is set up, reached
  *     its URL (#12784, SelfHeartbeatHealth);
  *   - the global probes keep up: none is behind, its monitors checked or
@@ -152,6 +158,8 @@ export enum InstallationHealthFindingId {
   MigrationsPending = "migrations-pending",
   ClickhouseDisk = "clickhouse-disk",
   QueueBacklog = "queue-backlog",
+  // A queue whose jobs keep failing: ten failures or more in the last 15 minutes (#12932).
+  BackgroundJobsFailing = "background-jobs-failing",
   /*
    * Queues no server takes jobs from (#12927): one finding naming them,
    * something to fix when paging or notifications stop.
@@ -227,6 +235,11 @@ export enum InstallationHealthCheck {
    * only when the records of their runs were read.
    */
   ScheduledJobs = "scheduled-jobs",
+  /*
+   * Whether any queue's jobs keep failing (#12932): listed only when each
+   * queue's failures were read.
+   */
+  QueueJobFailures = "queue-job-failures",
   // Whether OneUptime's own checks ran lately (#12927): listed only when read.
   OwnChecks = "own-checks",
   GlobalProbes = "global-probes",
@@ -245,6 +258,8 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   redis: string;
   clickhouse: string;
   queues: string;
+  overview: string;
+  capacity: string;
   scheduledJobs: string;
   migrations: string;
   probes: string;
@@ -258,6 +273,13 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   redis: "/admin/health/redis",
   clickhouse: "/admin/health/clickhouse",
   queues: "/admin/health/queues",
+  /*
+   * Where a queue's findings link on the Community Edition, which has no
+   * Background Queues page (#12932): the overview lists the jobs that
+   * failed, Capacity how long jobs wait.
+   */
+  overview: "/admin/health",
+  capacity: "/admin/health/capacity",
   // Every scheduled job and how its runs went, on every edition (#12929).
   scheduledJobs: "/admin/health/scheduled-jobs",
   migrations: "/admin/health/migrations",
@@ -275,6 +297,7 @@ export const INSTALLATION_HEALTH_GUIDES: {
   changedDefaults: string;
   queueWorkers: string;
   scheduledJobs: string;
+  backgroundJobsFailing: string;
   selfHeartbeat: string;
   selfHeartbeatOnKubernetes: string;
 } = {
@@ -288,6 +311,9 @@ export const INSTALLATION_HEALTH_GUIDES: {
   // A scheduled job that stops, or keeps failing (#12929).
   scheduledJobs:
     "/docs/self-hosted/architecture#when-a-scheduled-job-stops-or-keeps-failing",
+  // A queue whose jobs keep failing (#12932).
+  backgroundJobsFailing:
+    "/docs/self-hosted/architecture#when-background-jobs-keep-failing",
   // Watching OneUptime from outside, and its heartbeat (#12784), on Docker Compose and on Kubernetes.
   selfHeartbeat:
     "/docs/installation/docker-compose#watch-oneuptime-from-outside",
@@ -525,6 +551,17 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Give the workers more memory and CPU, and read the app's log for jobs that keep failing.",
+    ),
+  },
+  /*
+   * A queue whose jobs keep failing (#12932). These are the words for one
+   * queue; those for several are QueueJobFailuresHealth's.
+   */
+  [InstallationHealthFindingId.BackgroundJobsFailing]: {
+    title: translationKey("Background jobs"),
+    words: INSTALLATION_HEALTH_BACKGROUND_JOBS_FAILING_WORDS.one,
+    fix: translationKey(
+      'Read why the jobs fail on OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as "Queue job failed". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.',
     ),
   },
   /*
@@ -1124,6 +1161,12 @@ export interface InstallationHealthFacts {
    * by a reader that does not ask: the catalogue's fixes then.
    */
   queueWorkers?: InstallationHealthQueueWorkers | null | undefined;
+  /*
+   * Whether the server runs the Enterprise Edition, whose OneUptime Health
+   * has the Background Queues page the queues' findings link to (#12932).
+   * Left out by a reader that does not ask: they link to it then.
+   */
+  isEnterpriseEdition?: boolean | undefined;
   /*
    * OneUptime's own checks that are late (#12927). Null when they could not
    * be read; left out by a reader that does not ask.
@@ -2452,8 +2495,68 @@ export default class InstallationHealthUtil {
             behind.name,
           ) || catalogue.fix,
         values: { count: String(behind.waiting), queue: behind.name },
-        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+        // How long jobs wait, on the Community Edition (#12932).
+        adminPath: InstallationHealthUtil.getQueuesAdminPath(
+          facts,
+          INSTALLATION_HEALTH_ADMIN_PATHS.capacity,
+        ),
         guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
+      }),
+    ];
+  }
+
+  /*
+   * The page a queue's finding links to: the Background Queues page, which
+   * only the Enterprise Edition has, or the given page of every edition on
+   * the Community Edition (#12932).
+   */
+  public static getQueuesAdminPath(
+    facts: InstallationHealthFacts,
+    communityPath: string,
+  ): string {
+    return facts.isEnterpriseEdition === false
+      ? communityPath
+      : INSTALLATION_HEALTH_ADMIN_PATHS.queues;
+  }
+
+  /*
+   * The queue whose jobs keep failing now - ten failures or more in the
+   * last 15 minutes, counted by job name, the jobs that remove themselves
+   * when done too (#12932) - with the job that failed last and why, and
+   * the other queues failing now. Worth a look: OneUptime works, but what
+   * those jobs do does not happen. A queue whose failures could not be
+   * read is never said to be failing.
+   */
+  public static queueJobFailureFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const words: QueueJobFailureFindingWords | null =
+      QueueJobFailuresHealthUtil.getFailingWords(facts.queues);
+
+    if (!words) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.BackgroundJobsFailing
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.BackgroundJobsFailing,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: words.words,
+        fix: catalogue.fix,
+        values: words.values,
+        plurals: words.plurals,
+        // The jobs that failed, on the overview of the Community Edition.
+        adminPath: InstallationHealthUtil.getQueuesAdminPath(
+          facts,
+          INSTALLATION_HEALTH_ADMIN_PATHS.overview,
+        ),
+        guidePath: INSTALLATION_HEALTH_GUIDES.backgroundJobsFailing,
       }),
     ];
   }
@@ -3044,6 +3147,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
+      ...InstallationHealthUtil.queueJobFailureFindings(facts),
       ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),
       ...InstallationHealthUtil.probeFleetFindings(facts),
@@ -3084,6 +3188,8 @@ export default class InstallationHealthUtil {
             return QueueWorkersHealthUtil.isChecked(facts.queues);
           case InstallationHealthCheck.ScheduledJobs:
             return Boolean(facts.scheduledJobs);
+          case InstallationHealthCheck.QueueJobFailures:
+            return QueueJobFailuresHealthUtil.isChecked(facts.queues);
           case InstallationHealthCheck.OwnChecks:
             return Boolean(facts.ownChecks);
           default:

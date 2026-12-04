@@ -206,7 +206,9 @@ const ENTERPRISE_ROUTES: Array<string> = [
  * from) takes a master admin's session only, never the master API key, so
  * the API reference does not list it (VisitorAddressesRoute.test.ts); so
  * does /scheduled-jobs (each scheduled job's last run, #12929,
- * ScheduledJobsHealthRoute.test.ts). /doctor (what is wrong with the
+ * ScheduledJobsHealthRoute.test.ts), and /job-failures (the background
+ * jobs that failed in the last hour, #12932, JobFailuresHealthRoute.test.ts).
+ * /doctor (what is wrong with the
  * installation, #6826) answers a POST too, which takes the cluster key
  * instead, for `npm run doctor` and diagnose.sh
  * (InstallationHealthRoute.test.ts).
@@ -216,6 +218,7 @@ const COMMUNITY_ROUTES: Array<string> = [
   "/clickhouse-capacity",
   "/doctor",
   "/instance-health-logs",
+  "/job-failures",
   "/migrations",
   "/scheduled-jobs",
   "/support-bundle",

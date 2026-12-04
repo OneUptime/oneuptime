@@ -92,6 +92,8 @@ describe("AdminHealthProbes — all 13 BullMQ queues & split Queue Valkey (#1202
       workers: null,
       workerReleases: [],
       overdue: null,
+      // And which of its jobs failed lately (#12932): unknown, never none.
+      recentFailures: null,
       error: false,
     });
 
@@ -180,6 +182,8 @@ describe("AdminHealthProbes — all 13 BullMQ queues & split Queue Valkey (#1202
         { release: null, workers: 1 },
       ],
       overdue: 0,
+      // And which of its jobs failed lately, unknown here (#12932).
+      recentFailures: null,
       error: true,
     });
   });
