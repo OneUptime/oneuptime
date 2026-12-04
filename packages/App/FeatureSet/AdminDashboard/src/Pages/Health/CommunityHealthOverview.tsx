@@ -1,5 +1,6 @@
 import BackgroundJobFailuresSummary from "./BackgroundJobFailuresSummary";
 import ClickhouseCapacitySummary from "./ClickhouseCapacitySummary";
+import MonitorOneUptimeCard from "./MonitorOneUptimeCard";
 import ReceivingHistorySummary from "./ReceivingHistorySummary";
 import {
   InstallationHealthFindingsState,
@@ -41,10 +42,12 @@ export const isVisitorAddressesCardShown: (
  * address and What needs attention does not say so already, the card that
  * says what to set (VisitorAddressesSummary), and only when background jobs
  * failed in the last hour, the card that says which and why
- * (BackgroundJobFailuresSummary, #12932).
+ * (BackgroundJobFailuresSummary, #12932). At its foot, the card that opens
+ * the docs page on watching OneUptime from outside it (MonitorOneUptimeCard,
+ * #12832).
  *
- * It links no other page: the side menu lists every one, and a grid of the
- * same links here was a second menu (#12795).
+ * It links no other OneUptime Health page: the side menu lists every one,
+ * and a grid of the same links here was a second menu (#12795).
  */
 const CommunityHealthOverview: FunctionComponent = (): ReactElement => {
   const findings: InstallationHealthFindingsState | null =
@@ -63,6 +66,8 @@ const CommunityHealthOverview: FunctionComponent = (): ReactElement => {
       <ClickhouseCapacitySummary />
 
       <ReceivingHistorySummary />
+
+      <MonitorOneUptimeCard />
     </div>
   );
 };

@@ -182,6 +182,9 @@ spec:
               value: {{ $.Values.billing.callDefaultValueInCentsPerMinute | quote }}
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.worker.disableTelemetryCollection | quote }}
+            {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $.Values.worker.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             - name: ENABLE_PROFILING
               value: {{ $.Values.worker.enableProfiling | quote }}
             - name: TELEMETRY_CONCURRENCY
@@ -232,6 +235,9 @@ spec:
             - containerPort: {{ $.Values.worker.ports.http }}
               protocol: TCP
               name: http
+            {{- with (include "oneuptime.metrics.containerPort" (dict "Values" $.Values "DisableTelemetry" $.Values.worker.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- if $workerEffResources }}
           resources:
             {{- toYaml $workerEffResources | nindent 12 }}

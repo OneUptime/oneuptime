@@ -510,6 +510,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Large telemetry volumes (native `BACKUP DATABASE`)",
     // Watch OneUptime from outside (#12784): the production checklist's row.
     "Outside watch",
+    // Monitor OneUptime (#12832): the production checklist's row.
+    "Own metrics",
   ],
   [SIZING]: [
     "little CPU and memory",

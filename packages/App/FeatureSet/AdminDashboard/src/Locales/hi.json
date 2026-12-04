@@ -3410,6 +3410,8 @@
   "Download a diagnostic bundle to share with support.": "सपोर्ट के साथ साझा करने के लिए डायग्नोस्टिक बंडल डाउनलोड करें।",
   "Available on every edition": "हर संस्करण में उपलब्ध",
   "Capacity, maintenance and support tools for this OneUptime instance.": "इस OneUptime इंस्टेंस के लिए क्षमता, रखरखाव और सपोर्ट टूल।",
+  "Monitor OneUptime": "Monitor OneUptime",
+  "Send OneUptime's own metrics, traces and logs to another OneUptime project, an OpenTelemetry Collector, Datadog or Prometheus, and alert on them there.": "Send OneUptime's own metrics, traces and logs to another OneUptime project, an OpenTelemetry Collector, Datadog or Prometheus, and alert on them there.",
   "Datastore health alerts": "डेटास्टोर स्वास्थ्य अलर्ट",
   "PostgreSQL and Valkey storage, connection and memory alerts before you run out.": "PostgreSQL और Valkey की स्टोरेज, कनेक्शन और मेमोरी खत्म होने से पहले अलर्ट।",
   "Query console": "क्वेरी कंसोल",
