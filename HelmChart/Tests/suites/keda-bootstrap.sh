@@ -124,18 +124,60 @@ scaledobject_names() {
     kubectl -n "$NAMESPACE" get scaledobjects.keda.sh -o name 2>/dev/null || true
 }
 
+# The keda.sh CRDs on the cluster, by name.
+keda_crds() {
+    kubectl get crd -o name 2>/dev/null | grep '\.keda\.sh$' || true
+}
+
+# Takes the finalizers off every object of a keda.sh kind still on the cluster.
+release_keda_objects() {
+    local crd kind namespace name
+    for crd in $(keda_crds); do
+        kind="${crd#*/}"
+        while read -r namespace name; do
+            [ -n "$name" ] || continue
+            if [ "$namespace" = "<none>" ]; then
+                kubectl patch "$kind" "$name" --type=merge \
+                    -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
+            else
+                kubectl -n "$namespace" patch "$kind" "$name" --type=merge \
+                    -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
+            fi
+        done < <(kubectl get "$kind" --all-namespaces --no-headers \
+            -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name 2>/dev/null || true)
+    done
+}
+
 # Puts the cluster back to "no KEDA at all". The CRDs are cluster-scoped and
 # outlive the namespace, and deleting them cascades every custom resource of
 # theirs, so this has to run before the first test as well as after the last:
 # run.sh shares one KinD cluster between suites, and KEEP_CLUSTER=true hands a
 # dirty one to the next run.
+#
+# KEDA's operator puts its finalizer on each ScaledObject and
+# TriggerAuthentication it takes - case 1's hook waits until it has - and
+# takes it off once the object is deleted. The uninstall deletes the operator
+# along with those objects, and when the operator goes first nothing is left
+# to take the finalizer off: the objects stay, so their CRDs do too, and the
+# next case finds the last one's. On 2026-12-04 case 2's "no ScaledObject is
+# rendered" read case 1's ou-worker-scaledobject, after the CRD deletes this
+# reset made had each waited out their 60 seconds. So once the CRDs are being
+# deleted, whatever of theirs is left is let go of here: the deletes come
+# first so that an operator still running puts no finalizer back on an object
+# that is not being deleted. Bounded at a minute, never a block: a CRD that
+# outlives it is the next case's failure to report, not a hang.
 reset_cluster() {
     helm uninstall "$RELEASE" -n "$NAMESPACE" >/dev/null 2>&1 || true
-    # --timeout matters: kubectl's default is 0s, which it reads as "wait
-    # forever", so a CRD stuck on a finalizer would hang the suite with no output
-    # rather than fail it. `|| true` cannot rescue a block, only a non-zero exit.
-    for crd in $(kubectl get crd -o name 2>/dev/null | grep '\.keda\.sh$'); do
-        kubectl delete "$crd" --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1 || true
+    local crd
+    for crd in $(keda_crds); do
+        kubectl delete "$crd" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    done
+    for _ in $(seq 1 30); do
+        release_keda_objects
+        if [ -z "$(keda_crds)" ]; then
+            return 0
+        fi
+        sleep 2
     done
 }
 

@@ -24,6 +24,12 @@ import {
   test,
 } from "@jest/globals";
 import type { Mock } from "jest-mock";
+import ServerSendingOutcomes, {
+  ServerSendingOutcome,
+} from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
+import { ServerDeliveryFailureKind } from "Common/Types/ServerSending/ServerDeliveryHealth";
+import { ServerExtendedSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
+import { HIDDEN_PHONE_NUMBER } from "Common/Types/CallAndSMS/TwilioSendFailure";
 import OnCallTimelineRows, {
   StoredOnCallNotification,
 } from "Common/Tests/Server/TestingUtils/OnCallTimelineRows";
@@ -1943,4 +1949,118 @@ describe("isStaleWhatsAppStatus", () => {
       }
     },
   );
+});
+
+/*
+ * WHETHER THE SERVER'S WHATSAPP MESSAGES ARRIVE (#12936).
+ *
+ * The webhook that moves a message's log into its final status tells
+ * ServerSendingOutcomes how it ended - once - in OneUptime's words for
+ * Meta's code, never Meta's own when it has them.
+ */
+describe("what the server's WhatsApp channel is told", () => {
+  let outcomes: Array<ServerSendingOutcome>;
+
+  beforeEach(() => {
+    outcomes = [];
+    ServerSendingOutcomes.register(
+      async (outcome: ServerSendingOutcome): Promise<void> => {
+        outcomes.push(outcome);
+      },
+    );
+  });
+
+  afterEach(() => {
+    ServerSendingOutcomes.register(null);
+  });
+
+  test("delivered, then read: told once that it arrived, to the number it went to", async () => {
+    await webhook(statuses(status("delivered")));
+    await webhook(statuses(status("read")));
+
+    expect(outcomes).toEqual([
+      {
+        channel: ServerExtendedSendingChannel.WhatsApp,
+        succeeded: true,
+        delivery: {},
+        recipient: `+${RECIPIENT}`,
+      },
+    ]);
+  });
+
+  test("failed with 131026: that number's, in OneUptime's words", async () => {
+    await webhook(statuses(status("failed", UNDELIVERABLE)));
+
+    expect(outcomes).toEqual([
+      {
+        channel: ServerExtendedSendingChannel.WhatsApp,
+        succeeded: false,
+        reason:
+          "Meta error 131026: Meta could not deliver the message to this number, for example because it does not use WhatsApp.",
+        delivery: { kind: ServerDeliveryFailureKind.Recipient },
+        recipient: `+${RECIPIENT}`,
+      },
+    ]);
+  });
+
+  test.each([
+    [
+      131042,
+      "Meta error 131042: Meta refused the message because of a payment problem with the WhatsApp Business account.",
+    ],
+    [
+      131031,
+      "Meta error 131031: Meta has locked the WhatsApp Business account.",
+    ],
+    [190, "Meta error 190: Meta did not accept the WhatsApp access token."],
+  ])("failed with %s: the account's", async (code: number, reason: string) => {
+    await webhook(
+      statuses(
+        status("failed", {
+          errors: [{ code: code, title: "Something went wrong" }],
+        }),
+      ),
+    );
+
+    expect(outcomes).toEqual([
+      {
+        channel: ServerExtendedSendingChannel.WhatsApp,
+        succeeded: false,
+        reason: reason,
+        delivery: { kind: ServerDeliveryFailureKind.Account },
+        recipient: `+${RECIPIENT}`,
+      },
+    ]);
+  });
+
+  test("failed with a code OneUptime has no words for: Meta's title, without a number it names", async () => {
+    await webhook(
+      statuses(
+        status("failed", {
+          errors: [
+            { code: 131000, title: "Something failed for +15555550123" },
+          ],
+        }),
+      ),
+    );
+
+    expect(outcomes[0]).toMatchObject({
+      succeeded: false,
+      reason: `Something failed for ${HIDDEN_PHONE_NUMBER} (Meta error 131000)`,
+      delivery: { kind: ServerDeliveryFailureKind.Unclear },
+    });
+  });
+
+  test("failed, sent again by Meta: told once", async () => {
+    await webhook(statuses(status("failed", UNDELIVERABLE)));
+    await webhook(statuses(status("failed", UNDELIVERABLE)));
+
+    expect(outcomes).toHaveLength(1);
+  });
+
+  test("sent: on its way, nothing told", async () => {
+    await webhook(statuses(status("sent")));
+
+    expect(outcomes).toEqual([]);
+  });
 });

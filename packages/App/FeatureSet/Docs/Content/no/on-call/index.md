@@ -101,7 +101,7 @@ Når du har vakt for en policy, viser klokken øverst til høyre det. Klikk på 
 ## Feilsøking
 
 :::details Ingen ble tilkalt for en ny hendelse
-Åpne siden **Vaktutførelser** for hendelsen. Er den tom, hadde hendelsen ingen vaktpolicy: ingen ble valgt på den, og ingen vaktregel passet. En kjøring med **Utførelse fullført - ingen varslet** gikk gjennom alle eskaleringsregler uten å finne noen: som regel en vaktplan der ingen har vakt. Se [Utførelseslogger](/docs/on-call/policies#utførelseslogger). En kjøring med **Venter** venter på arbeidstiden for en vaktregel satt til **Bare i arbeidstiden** og tilkaller ingen før den begynner.
+Åpne siden **Vaktutførelser** for hendelsen. Er den tom, hadde hendelsen ingen vaktpolicy: ingen ble valgt på den, og ingen vaktregel passet. En kjøring med **Utførelse fullført - ingen varslet** gikk gjennom alle eskaleringsregler uten å finne noen: som regel en vaktplan der ingen har vakt. Se [Utførelseslogger](/docs/on-call/policies#utførelseslogger). En kjøring med **Venter** venter på arbeidstiden for en vaktregel satt til **Bare i arbeidstiden** og tilkaller ingen før den begynner. En kjøring som ikke fant noen mens en vaktplan var utenfor vakttid, venter i stedet på [vakttidene](/docs/on-call/schedules#vakttider) til den vaktplanen.
 :::
 
 :::details Noen ble tilkalt på feil kanal, eller ikke i det hele tatt

@@ -78,6 +78,7 @@ jest.mock("../../../UI/Config", () => {
 import InstallationHealthSummary, {
   INSTALLATION_HEALTH_API_ROUTE,
   INSTALLATION_HEALTH_COPY,
+  INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstallationHealthSummary";
 import {
   FINDINGS_HISTORY_API_ROUTE,
@@ -101,6 +102,7 @@ import URL from "../../../Types/API/URL";
 import InstallationHealthUtil, {
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
@@ -109,7 +111,9 @@ import InstallationHealthUtil, {
   InstallationHealthAnswer,
   InstallationHealthFacts,
   InstallationHealthFindingId,
+  InstallationHealthLevel,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import { INSTALLATION_HEALTH_SETUP_REASON_WORDS } from "../../../Types/InstallationHealth/InstallationHealthSetupReason";
 import { JSONObject } from "../../../Types/JSON";
 import {
   ServerSendingChannel,
@@ -118,8 +122,22 @@ import {
 import ServerSetupChecklistUtil, {
   SERVER_SETUP_CHECKS,
   SERVER_SETUP_STATUS_WORDS,
+  ServerInstallKind,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import {
+  INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
+  INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
+  INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
+  INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX,
+  INSTALLATION_HEALTH_SCHEDULED_JOBS,
+} from "../../../Types/InstallationHealth/QueueWorkersHealth";
+import {
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE,
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+} from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
+import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../Types/InstallationHealth/InstallKindWords";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import { withPlainSpaces } from "../../../Types/NoBreakSpaces";
 import {
   getUnexplainedServerErrorMessage,
   ERROR_REFERENCE_FIELD,
@@ -514,6 +532,77 @@ describe("the card", () => {
     );
   });
 
+  /*
+   * #12784: the heartbeat someone outside watches - when the last was sent,
+   * to which host, and what it answered, never the URL; one the URL did not
+   * take is something to look at too. A server that sends none says nothing
+   * of it.
+   */
+  test("a server that sends a heartbeat says when the last went, to which host, and what it answered", async () => {
+    respond({
+      findings: [],
+      checked: [],
+      version: {},
+      checkedAt: EARLIER,
+      selfHeartbeat: {
+        host: "oneuptime.com",
+        lastAttempt: { at: EARLIER, statusCode: 200, error: null },
+      },
+    });
+
+    await renderIn("en");
+
+    expect(
+      screen.getByTestId("installation-health-all-right"),
+    ).toHaveTextContent("Everything looks right.");
+    expect(
+      withoutIsolateMarks(
+        screen.getByTestId("installation-health-heartbeat").textContent || "",
+      ),
+    ).toMatch(/^Heartbeat sent .+ to oneuptime\.com, which answered 200\.$/);
+  });
+
+  test("a heartbeat the URL did not take is something to look at", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        selfHeartbeat: {
+          host: "oneuptime.com",
+          lastAttempt: { at: EARLIER, statusCode: 404, error: null },
+        },
+      }),
+    );
+
+    await renderIn("en");
+
+    const row: HTMLElement = screen.getByTestId(
+      `installation-health-${InstallationHealthFindingId.SelfHeartbeatNotTaken}`,
+    );
+
+    expect(row).toHaveAttribute("data-level", InstallationHealthLevel.Warn);
+    expect(
+      withoutIsolateMarks(
+        within(row).getByTestId("installation-health-finding-words")
+          .textContent || "",
+      ),
+    ).toMatch(
+      /^The heartbeat URL answered 404 at .+, so whoever watches this server from outside does not hear from it\.$/,
+    );
+    expect(
+      withoutIsolateMarks(
+        screen.getByTestId("installation-health-heartbeat").textContent || "",
+      ),
+    ).toContain("which answered 404.");
+  });
+
+  test("a server that sends no heartbeat says nothing of one", async () => {
+    respond({ findings: [], checked: [], version: {}, checkedAt: EARLIER });
+
+    await renderIn("en");
+
+    expect(screen.queryByTestId("installation-health-heartbeat")).toBe(null);
+  });
+
   test("a word too long for the line breaks in the card, rather than run out of it", async () => {
     respond(answerOf(busyFacts()));
 
@@ -546,6 +635,80 @@ describe("the card", () => {
     expect(within(command).getByRole("button")).toHaveAccessibleName("Copy");
     // "5 minutes" is held on one line, as a page holds a figure to its unit.
     expect(readText(description)).toBe(INSTALLATION_HEALTH_COPY.description);
+  });
+
+  /*
+   * #12793: a Kubernetes install has no npm run doctor; its check is
+   * diagnose.sh. A server that cannot tell names both, each with its install.
+   */
+  test.each([
+    {
+      installKind: ServerInstallKind.Kubernetes as const,
+      commands: ["./diagnose.sh"],
+    },
+    {
+      installKind: ServerInstallKind.Unknown as const,
+      commands: ["npm run doctor", "./diagnose.sh"],
+    },
+  ])(
+    "on $installKind, its description names the check of that install",
+    async ({
+      installKind,
+      commands,
+    }: {
+      installKind: ServerInstallKind.Kubernetes | ServerInstallKind.Unknown;
+      commands: Array<string>;
+    }) => {
+      process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] = installKind;
+
+      try {
+        respond(answerOf(busyFacts()));
+
+        await renderIn("en");
+
+        const description: HTMLElement = screen.getByTestId(
+          "installation-health-description",
+        );
+
+        expect(
+          within(description)
+            .getAllByTestId("error-where-to-look-command")
+            .map((command: HTMLElement): string => {
+              return command.querySelector("code")?.textContent || "";
+            }),
+        ).toEqual(commands);
+        /*
+         * Drawn with "5 minutes" held on one line (NoBreakSpaces): the card
+         * is served the answer the Workers check every 5 minutes (#12786).
+         */
+        expect(withPlainSpaces(description.textContent || "")).toBe(
+          INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL[installKind],
+        );
+      } finally {
+        delete process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY];
+      }
+    },
+  );
+
+  test("on Docker Compose, its description is as it was", async () => {
+    process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] =
+      ServerInstallKind.DockerCompose;
+
+    try {
+      respond(answerOf(busyFacts()));
+
+      await renderIn("en");
+
+      // "5 minutes" held on one line, as above.
+      expect(
+        withPlainSpaces(
+          screen.getByTestId("installation-health-description").textContent ||
+            "",
+        ),
+      ).toBe(INSTALLATION_HEALTH_COPY.description);
+    } finally {
+      delete process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY];
+    }
   });
 
   test("a step of the server setup checklist, in its own words, sends the admin to Server setup", async () => {
@@ -1307,6 +1470,18 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
+  // Whether a server works the queues, and its fix for the install (#12927).
+  ...Object.values(INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS),
+  ...Object.values(INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX),
+  ...Object.values(INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX),
+  INSTALLATION_HEALTH_SCHEDULED_JOBS.other,
+  INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
+  // The heartbeat someone outside watches (#12784).
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+  ...Object.values(INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE),
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
+  // A failing channel's words with why (#12942).
+  ...Object.values(INSTALLATION_HEALTH_SETUP_REASON_WORDS),
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];

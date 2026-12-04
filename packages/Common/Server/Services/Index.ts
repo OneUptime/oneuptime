@@ -24,6 +24,7 @@ import InstanceReceivingPeriodService from "./InstanceReceivingPeriodService";
 import InstanceIngestLossPeriodService from "./InstanceIngestLossPeriodService";
 import InstanceTokenSigningKeyService from "./InstanceTokenSigningKeyService";
 import InstanceSamlSigningKeyService from "./InstanceSamlSigningKeyService";
+import InstanceEncryptionKeyCheckService from "./InstanceEncryptionKeyCheckService";
 import DomainService from "./DomainService";
 import EmailLogService from "./EmailLogService";
 import EmailVerificationTokenService from "./EmailVerificationTokenService";
@@ -747,6 +748,7 @@ const services: Array<BaseService> = [
   InstanceIngestLossPeriodService,
   InstanceTokenSigningKeyService,
   InstanceSamlSigningKeyService,
+  InstanceEncryptionKeyCheckService,
   DomainService,
 
   EmailLogService,

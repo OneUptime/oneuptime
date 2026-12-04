@@ -211,7 +211,9 @@ const ENTERPRISE_ROUTES: Array<string> = [
  * /doctor (what is wrong with the installation, #6826) answers a POST too,
  * which takes the cluster key instead, for `npm run doctor` and diagnose.sh
  * (InstallationHealthRoute.test.ts). /findings-history is its record: what
- * needed attention, and when (#12786).
+ * needed attention, and when (#12786). /network (what the last Network check
+ * found, #12778) takes a master admin's session only too, and answers a
+ * POST that runs one (AdminHealthNetwork.test.ts).
  */
 const COMMUNITY_ROUTES: Array<string> = [
   "/capacity",
@@ -220,6 +222,7 @@ const COMMUNITY_ROUTES: Array<string> = [
   "/findings-history",
   "/instance-health-logs",
   "/migrations",
+  "/network",
   "/support-bundle",
   "/visitor-addresses",
 ];
@@ -971,6 +974,7 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "instance",
           "logs",
           "migrations",
+          "network",
           "postgres",
           "postgresClusterHealth",
           "postgresDiagnostics",

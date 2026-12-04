@@ -40,6 +40,17 @@ export interface ComponentProps {
    * leaves out what only a schedule with shifts can use until it has some.
    */
   onLayersLoaded?: ((count: number) => void) | undefined;
+  /*
+   * Whether the schedule covers only its layers' active hours (#12654), as
+   * the page's switch has it now: the Final Schedule reads the schedule
+   * again the moment the switch moves. Left out, as the schedule was read.
+   */
+  coversOnlyActiveHours?: boolean | undefined;
+  /*
+   * Brings the switch into view on this page, for the Final Schedule's
+   * suggestion to cover only the layers' active hours.
+   */
+  onShowOnCallHoursSwitch?: (() => void) | undefined;
 }
 
 const Layers: FunctionComponent<ComponentProps> = (
@@ -60,6 +71,10 @@ const Layers: FunctionComponent<ComponentProps> = (
   const [scheduleTimezone, setScheduleTimezone] = React.useState<
     string | undefined
   >(undefined);
+
+  // Whether the schedule covers only its layers' active hours, as read.
+  const [readCoversOnlyActiveHours, setReadCoversOnlyActiveHours] =
+    React.useState<boolean>(false);
 
   const [error, setError] = React.useState<string>("");
 
@@ -85,10 +100,12 @@ const Layers: FunctionComponent<ComponentProps> = (
           id: props.onCallDutyPolicyScheduleId,
           select: {
             timezone: true,
+            coversOnlyActiveHours: true,
           },
         });
 
       setScheduleTimezone(schedule?.timezone?.toString() || undefined);
+      setReadCoversOnlyActiveHours(schedule?.coversOnlyActiveHours === true);
 
       const layers: ListResult<OnCallDutyPolicyScheduleLayer> =
         await ModelAPI.getList<OnCallDutyPolicyScheduleLayer>({
@@ -230,6 +247,13 @@ const Layers: FunctionComponent<ComponentProps> = (
             timezone={scheduleTimezone}
             onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
             holidaysByCalendar={holidayCalendars.holidaysByCalendar}
+            coversOnlyActiveHours={
+              props.coversOnlyActiveHours ?? readCoversOnlyActiveHours
+            }
+            onCallHoursSuggestion={{
+              scheduleId: props.onCallDutyPolicyScheduleId,
+              onShowSwitch: props.onShowOnCallHoursSwitch,
+            }}
           />
         </Card>
       )}

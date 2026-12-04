@@ -774,10 +774,15 @@ function misread(
 
     seen.add(entry.name);
 
-    if (entry.value !== expected[entry.name] || entry.valueFrom) {
+    // An entry that reads a Secret of the render, as the integrations'
+    // credentials read <release>-integrations (#12865), holds what the
+    // Secret holds; one that reads a Secret the render does not have, nothing.
+    const read = entry.valueFrom ? podValue(documents, entry) : entry.value;
+
+    if (read !== expected[entry.name]) {
       wrong.push(
         `${workload} ${entry.name}: ${JSON.stringify(
-          entry.valueFrom ? { valueFrom: entry.valueFrom } : entry.value,
+          entry.valueFrom ? { valueFrom: entry.valueFrom, read } : entry.value,
         )}`,
       );
     }
@@ -942,7 +947,9 @@ describe("the oneuptime chart hands every credential and free-text setting to it
 
       for (const [workload, entry] of envEntries(documents)) {
         if (entry.name === "OPENTELEMETRY_EXPORTER_OTLP_HEADERS") {
-          expect({ workload, value: entry.value }).toEqual({
+          // Read from <release>-integrations (#12865): what the pod reads is
+          // what the Secret holds.
+          expect({ workload, value: podValue(documents, entry) }).toEqual({
             workload,
             value: headers,
           });

@@ -49,7 +49,11 @@ import NotificationDeliveryMetrics, {
   NotificationDispatch,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import ServerSendingOutcomes from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
-import { ServerExtendedSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
+import {
+  ServerExtendedSendingChannel,
+  ServerSendingFailureScope,
+} from "Common/Types/ServerSending/ServerSendingStatus";
+import WhatsAppSendFailure from "Common/Types/WhatsApp/WhatsAppSendFailure";
 
 const SENSITIVE_MESSAGE_PLACEHOLDER: string =
   "This message is sensitive and is not logged";
@@ -100,6 +104,8 @@ export default class WhatsAppService {
   ): Promise<void> {
     let sendError: Error | null = null;
     let hasReachedProvider: boolean = false;
+    // The code Meta refused the message with: whose the refusal is (#12941).
+    let providerErrorCode: unknown = undefined;
     const whatsAppLog: WhatsAppLog = new WhatsAppLog();
     /*
      * Set once the log is written, just before the message is handed to
@@ -507,6 +513,8 @@ export default class WhatsAppService {
             "message"
           ] as string | undefined);
 
+        providerErrorCode = errorObject?.["code"];
+
         throw new BadDataException(
           detailedErrorMessage || "Failed to send WhatsApp message.",
         );
@@ -558,10 +566,29 @@ export default class WhatsAppService {
         error && error.message ? error.message.toString() : `${error}`;
       whatsAppLog.statusMessage = errorMessage;
 
+      /*
+       * Whose it is, by Meta's code: one number's is kept with that number,
+       * and never says the server's WhatsApp fails (#12941).
+       */
       if (hasReachedProvider) {
+        const scope: ServerSendingFailureScope =
+          WhatsAppSendFailure.getScope(providerErrorCode);
+
         await ServerSendingOutcomes.recordFailed(
           ServerExtendedSendingChannel.WhatsApp,
-          errorMessage,
+          scope === ServerSendingFailureScope.Recipient
+            ? WhatsAppSendFailure.describe({
+                code: providerErrorCode,
+                message: errorMessage,
+              })
+            : errorMessage,
+          {
+            scope: scope,
+            recipient:
+              scope === ServerSendingFailureScope.Recipient
+                ? message.to?.toString()
+                : undefined,
+          },
         );
       }
 

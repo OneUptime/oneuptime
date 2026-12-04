@@ -119,6 +119,14 @@ describe("records with no labels of their own", () => {
        * label scope PermissionScopeNarrowing offers for those permissions.
        */
       DataSecurityComplianceSetting: ["resourceId"],
+      /*
+       * The row of a credential kept only as a hash of the previous
+       * ENCRYPTION_SECRET, not hashed again yet (credentialId), which table
+       * its credentialTable column says (#12875). Only OneUptime reads the
+       * table (every access list is empty, and it has no API), so no read
+       * of it runs under a block.
+       */
+      EncryptionSecretPendingRehash: ["credentialId"],
       InventoryItem: ["resourceId"],
       /*
        * The incident or alert an owner notification is about (resourceId),

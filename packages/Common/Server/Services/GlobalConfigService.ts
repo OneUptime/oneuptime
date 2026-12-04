@@ -286,6 +286,16 @@ export const ROOT_ONLY_UPDATE_CHECK_COLUMNS: ReadonlyArray<keyof Model> = [
 ];
 
 /*
+ * The version the database is migrated to (Utils/Database/
+ * MigratedVersion), written as the data migrations finish. The migrate Job
+ * compares the next upgrade with it: through the CRUD API a master admin
+ * could let an upgrade skip major versions, or refuse one that skips none.
+ */
+export const ROOT_ONLY_MIGRATED_VERSION_COLUMNS: ReadonlyArray<keyof Model> = [
+  "lastMigratedVersion",
+];
+
+/*
  * What the server remembers of its own last sends (Types/ServerSending/
  * ServerSendingStatus): written by the senders and by this service when a
  * channel's settings are saved, all as OneUptime itself (isRoot). Master
@@ -1612,6 +1622,37 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Refuses any write to ROOT_ONLY_MIGRATED_VERSION_COLUMNS that does not
+   * come from OneUptime itself. An explicit null counts as a write: it lets
+   * the next upgrade through unchecked.
+   */
+  public assertMigratedVersionWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_MIGRATED_VERSION_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "The version this database is migrated to (lastMigratedVersion) is written by OneUptime as its migrations complete, and cannot be changed.",
+    );
+  }
+
+  /*
    * Refuses any write to ROOT_ONLY_SENDING_HEALTH_COLUMNS that does not come
    * from OneUptime itself. An explicit null counts as a write.
    */
@@ -2480,6 +2521,7 @@ export class Service extends DatabaseService<Model> {
       createBy.data,
       createBy.props,
     );
+    this.assertMigratedVersionWrittenByRootOnly(createBy.data, createBy.props);
     this.assertSendingHealthWrittenByRootOnly(createBy.data, createBy.props);
     this.assertServerSetupChoicesWrittenByRootOnly(
       createBy.data,
@@ -2542,6 +2584,7 @@ export class Service extends DatabaseService<Model> {
       updateBy.data,
       updateBy.props,
     );
+    this.assertMigratedVersionWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertSendingHealthWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertServerSetupChoicesWrittenByRootOnly(
       updateBy.data,

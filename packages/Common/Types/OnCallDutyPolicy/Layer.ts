@@ -521,6 +521,86 @@ export default class LayerUtil {
     return { events, truncated };
   }
 
+  /*
+   * THE HOURS A LAYER IS ON CALL - ITS ACTIVE HOURS - OVER A WINDOW (#12654).
+   *
+   * Whoever's turn it is, a layer can only have somebody on call inside its
+   * restriction times, from the moment its rotation starts, and off its
+   * holidays: the three cuts getEvents makes to every turn, made here to the
+   * whole window at once - so with no rotation to step through, and nobody
+   * in the layer needed. A schedule that covers only its layers' active
+   * hours is meant to have somebody on call exactly then
+   * (ScheduleOnCallHours): a moment outside them is off hours, not a
+   * coverage gap.
+   *
+   * In order, none overlapping, each [startTime, endTime). Nothing for a
+   * window that is no window, or one that ends before the layer starts.
+   */
+  public getActiveWindows(data: {
+    startDateTimeOfLayer: Date;
+    restrictionTimes: RestrictionTimes;
+    timezone?: string | undefined;
+    holidays?: Array<HolidayDates> | undefined;
+    from: Date;
+    until: Date;
+  }): Array<StartAndEndTime> {
+    const restrictionTimes: RestrictionTimes =
+      data.restrictionTimes instanceof RestrictionTimes
+        ? data.restrictionTimes
+        : RestrictionTimes.fromJSON(data.restrictionTimes);
+
+    const layerStart: Date = OneUptimeDate.fromString(
+      data.startDateTimeOfLayer,
+    );
+    const until: Date = OneUptimeDate.fromString(data.until);
+    let from: Date = OneUptimeDate.fromString(data.from);
+
+    if (
+      isNaN(layerStart.getTime()) ||
+      isNaN(until.getTime()) ||
+      isNaN(from.getTime())
+    ) {
+      return [];
+    }
+
+    if (OneUptimeDate.isAfter(layerStart, from)) {
+      from = layerStart;
+    }
+
+    if (!OneUptimeDate.isBefore(from, until)) {
+      return [];
+    }
+
+    this.timezone = data.timezone;
+
+    const trimmed: Array<StartAndEndTime> =
+      this.trimStartAndEndTimesBasedOnRestrictionTimes({
+        eventStartTime: from,
+        eventEndTime: until,
+        restrictionTimes: restrictionTimes,
+      }).filter((time: StartAndEndTime): boolean => {
+        return OneUptimeDate.isBefore(time.startTime, time.endTime);
+      });
+
+    const holidayPeriods: Array<HolidayPeriod> = HolidayCalendarUtil.getPeriods(
+      {
+        holidays: data.holidays,
+        timezone: data.timezone,
+        from: from,
+        until: until,
+      },
+    );
+
+    return this.mergeOverlappingStartAndEndTimes(
+      HolidayCalendarUtil.cutOut(
+        this.mergeOverlappingStartAndEndTimes(trimmed),
+        holidayPeriods,
+      ),
+    ).filter((time: StartAndEndTime): boolean => {
+      return OneUptimeDate.isBefore(time.startTime, time.endTime);
+    });
+  }
+
   private sanitizeData(data: EventProps): EventProps {
     if (!(data.restrictionTimes instanceof RestrictionTimes)) {
       data.restrictionTimes = RestrictionTimes.fromJSON(data.restrictionTimes);

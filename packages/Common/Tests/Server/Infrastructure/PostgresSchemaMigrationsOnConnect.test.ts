@@ -2,12 +2,14 @@ import Database from "../../../Server/Infrastructure/PostgresDatabase";
 import DatabaseDataSourceOptions from "../../../Server/Infrastructure/Postgres/DataSourceOptions";
 import SchemaMigrationList from "../../../Server/Infrastructure/Postgres/SchemaMigrationList";
 import SchemaMigrationRunner, {
+  SCHEMA_MIGRATION_LOCK_POLICY,
   SchemaMigrationLockTimeoutError,
 } from "../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
 import SchemaMigrationWait, {
   SchemaMigrationWaitPolicy,
   SchemaMigrationWaitTimeoutError,
 } from "../../../Server/Infrastructure/Postgres/SchemaMigrationWait";
+import { SchemaMigrationRunnerLockTimeoutError } from "../../../Server/Infrastructure/Postgres/SchemaMigrationRunnerLock";
 import * as MigrationFailureLog from "../../../Server/Utils/Database/MigrationFailureLog";
 import GracefulShutdown from "../../../Server/Utils/GracefulShutdown";
 import logger from "../../../Server/Utils/Logger";
@@ -157,7 +159,10 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
     const dataSource: DataSource = await Database.connect();
 
     expect(events).toEqual(["initialize", "migrate"]);
-    expect(runner).toHaveBeenCalledWith(options);
+    // The pool watches the migrations' heartbeat for lock waits (#12884).
+    expect(runner).toHaveBeenCalledWith(options, SCHEMA_MIGRATION_LOCK_POLICY, {
+      observer: dataSource,
+    });
     expect(Database.getDataSource()).toBe(dataSource);
   });
 
@@ -315,6 +320,28 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
 
     expect(events).toEqual(["initialize", "migrate", "destroy"]);
     expect(sleep).not.toHaveBeenCalled();
+    expect(record).toHaveBeenCalledWith(options, failure);
+    expect(Database.getDataSource()).toBeNull();
+  });
+
+  test("a process that waited its whole turn while another applied them fails the boot at once (#12890)", async () => {
+    const options: DataSourceOptions = useOptions(true);
+    const failure: SchemaMigrationRunnerLockTimeoutError =
+      new SchemaMigrationRunnerLockTimeoutError({
+        waitedInMs: 900_000,
+        holder: "Postgres session 4711 from 10.0.3.7",
+      });
+    runner.mockImplementation(async () => {
+      events.push("migrate");
+      throw failure;
+    });
+
+    await expect(Database.connect()).rejects.toBe(failure);
+
+    // Not retried: that would wait 4 x 15 min for the same process.
+    expect(events).toEqual(["initialize", "migrate", "destroy"]);
+    expect(sleep).not.toHaveBeenCalled();
+    // The failure log records nothing for it (MigrationFailureLog.test.ts).
     expect(record).toHaveBeenCalledWith(options, failure);
     expect(Database.getDataSource()).toBeNull();
   });

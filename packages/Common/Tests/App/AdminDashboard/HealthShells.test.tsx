@@ -580,12 +580,14 @@ describe("Health > Overview (the landing page)", () => {
 
     await screen.findByTestId("enterprise-health-note");
     await waitFor(() => {
-      expect(apiGet).toHaveBeenCalledTimes(4);
+      expect(apiGet).toHaveBeenCalledTimes(5);
     });
 
     /*
      * What needs attention (#6826) and the Workers' record of it (#12786),
-     * ClickHouse capacity, and where people sign in from.
+     * ClickHouse capacity, where people sign in from, and what the last
+     * Network check found (#12778) - never a new one: only its button runs
+     * one.
      */
     const routes: Array<string> = apiGet.mock.calls
       .map((call: Array<unknown>): string => {
@@ -601,6 +603,7 @@ describe("Health > Overview (the landing page)", () => {
       "/admin/health/clickhouse-capacity",
       "/admin/health/doctor",
       "/admin/health/findings-history",
+      "/admin/health/network",
       "/admin/health/visitor-addresses",
     ]);
   });

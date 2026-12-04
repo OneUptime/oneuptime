@@ -291,6 +291,15 @@ jobs:
             grep -qx "  tag: \"${IMAGE_TAG}\"" oneuptime/values.yaml
             sed -i 's/^  pullPolicy: Always$/  pullPolicy: IfNotPresent/' oneuptime/values.yaml
             grep -qx '  pullPolicy: IfNotPresent' oneuptime/values.yaml
+            # chartDefaultsVersion, as the kubernetes-agent chart's below: the
+            # version of the chart its values.yaml comes with. The notes
+            # compare it with the chart's version and warn a release that
+            # renders with an older chart's defaults - what
+            # `helm upgrade --reuse-values` does - so it kept that chart's
+            # image.tag and still runs the old OneUptime. The step fails if
+            # the stamp does not land.
+            sed -i 's/^chartDefaultsVersion: .*/chartDefaultsVersion: "${{needs.read-version.outputs.major_minor}}"/' oneuptime/values.yaml
+            grep -qx 'chartDefaultsVersion: "${{needs.read-version.outputs.major_minor}}"' oneuptime/values.yaml
             helm lint oneuptime
             helm package --sign --key 'key@oneuptime.com' --keyring ~/.gnupg/secring.gpg oneuptime --version ${{needs.read-version.outputs.major_minor}} --app-version ${{needs.read-version.outputs.major_minor}}
             echo "OneUptime Helm Chart Package created successfully"

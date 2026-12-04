@@ -541,6 +541,31 @@ describe("the restore dialog", () => {
       return previewOf({
         warnings: [
           {
+            code: "older-version",
+            message: "An older OneUptime made it.",
+          },
+        ],
+      });
+    };
+
+    await openRestore();
+
+    expect(screen.getByTestId("restore-backup-warnings")).toHaveTextContent(
+      "An older version of OneUptime made this backup.",
+    );
+    expect(
+      screen.queryByTestId("restore-backup-encryption-secret-checkbox"),
+    ).toBeNull();
+
+    await type("restore");
+    expect(submit()).toBeEnabled();
+  });
+
+  test("a backup made with another ENCRYPTION_SECRET restores only once that is ticked, and says so to the server (#12874)", async () => {
+    preview = (): RestorePreview => {
+      return previewOf({
+        warnings: [
+          {
             code: "encryption-secret-differs",
             message: "Another ENCRYPTION_SECRET.",
           },
@@ -554,8 +579,32 @@ describe("the restore dialog", () => {
       "This backup was made with another ENCRYPTION_SECRET.",
     );
 
+    const acknowledged: HTMLElement = screen.getByTestId(
+      "restore-backup-encryption-secret-checkbox",
+    );
+
+    expect(acknowledged).not.toBeChecked();
+    expect(
+      screen.getByTestId("restore-backup-encryption-secret"),
+    ).toHaveTextContent(
+      "until ENCRYPTION_SECRET is set to the value this backup was made with",
+    );
+
+    // The word alone is not enough.
     await type("restore");
+    expect(submit()).toBeDisabled();
+
+    await click(acknowledged);
     expect(submit()).toBeEnabled();
+
+    await click(submit());
+
+    await waitFor(() => {
+      expect(postsTo("/restore")).toHaveLength(1);
+    });
+    expect(postsTo("/restore")[0]!["acknowledgedWarnings"]).toEqual([
+      "encryption-secret-differs",
+    ]);
   });
 
   test("a check the server cannot make says why, and Restore waits", async () => {

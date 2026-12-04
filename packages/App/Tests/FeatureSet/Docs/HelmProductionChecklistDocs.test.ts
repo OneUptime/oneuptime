@@ -66,6 +66,8 @@ const FIRST_PART: Array<string> = [
   "Keep your keys and passwords",
   "Pin versions",
   "Back up your data",
+  // Someone outside hears when OneUptime stops (#12784).
+  "Watch OneUptime from outside",
   "Stay current",
 ];
 
@@ -104,6 +106,41 @@ const NOT_IN_VALUES: Record<string, { parent: string; reason: string }> = {
       "commented out in values.yaml, so that it follows keda.enabled until someone sets it",
   },
 };
+
+/*
+ * Values the checklist sets that values.yaml leaves unset on purpose, each
+ * with its reason; values.schema.json declares each. A path the checklist no
+ * longer sets leaves the list.
+ */
+const UNSET_IN_VALUES: Record<string, string> = {
+  "postgresOperator.cnpg.enabled":
+    "commented out in values.yaml: unset, highAvailability decides for a new install",
+  "clickhouseOperator.altinity.enabled":
+    "commented out in values.yaml: unset, highAvailability decides for a new install",
+};
+
+const SCHEMA: unknown = JSON.parse(
+  repoFile("HelmChart/Public/oneuptime/values.schema.json"),
+);
+
+// Whether values.schema.json declares a value, by its path.
+function schemaDeclares(valuePath: string): boolean {
+  let node: unknown = SCHEMA;
+
+  for (const key of valuePath.split(".")) {
+    const properties: Record<string, unknown> | undefined = (
+      node as { properties?: Record<string, unknown> } | undefined
+    )?.properties;
+
+    if (!properties || !(key in properties)) {
+      return false;
+    }
+
+    node = properties[key];
+  }
+
+  return true;
+}
 
 /*
  * The keys and passwords the checklist says to copy on an install that
@@ -382,10 +419,22 @@ describe("the Helm chart's production readiness checklist", () => {
       ]),
     );
     for (const value of set) {
-      expect({ value, inChart: CHART_PATHS.has(value) }).toEqual({
+      expect({
+        value,
+        inChart:
+          CHART_PATHS.has(value) ||
+          (value in UNSET_IN_VALUES && schemaDeclares(value)),
+      }).toEqual({
         value,
         inChart: true,
       });
+    }
+    for (const value of Object.keys(UNSET_IN_VALUES)) {
+      expect({
+        value,
+        stillSet: set.includes(value),
+        inValues: CHART_PATHS.has(value),
+      }).toEqual({ value, stillSet: true, inValues: false });
     }
   });
 
@@ -454,26 +503,31 @@ describe("the keys and passwords the checklist says to keep", () => {
     3,
     "Keep your keys and passwords",
   );
+  /*
+   * The Secrets the chart generates, one after another in
+   * oneuptime.generatedSecrets (templates/_secrets.tpl), each added to the
+   * list once its keys are made. templates/secrets.yaml writes every one.
+   */
   const template: string = repoFile(
-    "HelmChart/Public/oneuptime/templates/secrets.yaml",
+    "HelmChart/Public/oneuptime/templates/_secrets.tpl",
   );
+  const ADDED: string = "{{- $secrets = append $secrets ";
 
-  // The Secret the chart names `<release>-<secret>`, as its template writes it.
+  /*
+   * What makes the Secret the chart names `<release>-<secret>`: its keys,
+   * from the Secret added before it to the line that adds it.
+   */
   function secretTemplate(secret: string): string {
-    const documents: Array<string> = template.split(/^---[ \t]*$/m);
-    const found: Array<string> = documents.filter(
-      (document: string): boolean => {
-        return (
-          document.includes(
-            `name: {{ printf "%s-%s" $.Release.Name "${secret}"`,
-          ) ||
-          new RegExp(
-            `^  name: \\{\\{ \\.Release\\.Name \\}\\}-${secret}$`,
-            "m",
-          ).test(document)
-        );
-      },
-    );
+    const parts: Array<string> = template.split(ADDED);
+    const found: Array<string> = parts
+      .map((part: string, index: number): string => {
+        return part.startsWith(`(dict "name" (printf "%s-${secret}" $release)`)
+          ? (parts[index - 1] as string)
+          : "";
+      })
+      .filter((part: string): boolean => {
+        return part !== "";
+      });
 
     expect({ secret, documents: found.length }).toEqual({
       secret,
@@ -488,8 +542,8 @@ describe("the keys and passwords the checklist says to keep", () => {
       const document: string = secretTemplate(copied.secret);
       const written: boolean =
         copied.key === "probe-<name>"
-          ? document.includes('{{printf "probe-%s" $key}}:')
-          : new RegExp(`^\\s+${copied.key}:`, "m").test(document);
+          ? document.includes('(printf "probe-%s" $name)')
+          : document.includes(`"${copied.key}"`);
 
       expect({ ...copied, written }).toEqual({ ...copied, written: true });
     }

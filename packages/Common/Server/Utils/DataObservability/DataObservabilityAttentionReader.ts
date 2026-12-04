@@ -18,6 +18,7 @@ import {
   getDataAssetLateBefore,
 } from "../../../Types/DataObservability/DataAssetFreshness";
 import {
+  DATA_CHECK_RUN_STATUSES_NEEDING_ATTENTION,
   DataAttentionAlert,
   DataAttentionItem,
   DataAttentionKind,
@@ -201,6 +202,19 @@ function describeStop(reasons: Array<DataCircuitBreakerReason>): string | null {
   }`;
 }
 
+// A count that cannot be read counts none, and says why in the log.
+async function countOrNothing(
+  what: string,
+  count: () => Promise<number>,
+): Promise<number> {
+  try {
+    return await count();
+  } catch (error) {
+    logger.error(`Data Observability: could not count ${what}: ${error}`);
+    return 0;
+  }
+}
+
 // A source that cannot be read is left out of the answer, never the reason it fails.
 async function readOrNothing<T>(
   what: string,
@@ -265,6 +279,7 @@ export default class DataObservabilityAttentionReader {
       {
         checks: Array<DataCheck>;
         checkHealth: Map<string, DataCheckHealthAnswer>;
+        checkCount: number;
       },
       Array<DataProduct>,
       Array<DataReconciliation>,
@@ -419,9 +434,7 @@ export default class DataObservabilityAttentionReader {
     return {
       items: sortDataAttentionItems(items),
       failingCheckCount,
-      checkCount: checks.filter((check: DataCheck) => {
-        return check.checkType !== DataCheckType.DbtTest;
-      }).length,
+      checkCount: checksRead.checkCount,
       pipelineCount: pipelines.length,
       storeIdByCheckId,
     };
@@ -469,7 +482,13 @@ export default class DataObservabilityAttentionReader {
     };
   }
 
-  // The checks its reader may read, and how each stands now.
+  /*
+   * The checks its reader may read that can need someone, how each stands
+   * now, and how many checks a person made. Only a check with an alert - its
+   * monitor - or whose last run failed or errored can be failing or unable
+   * to run (canDataCheckNeedAttention), so only those are read (#12988): the
+   * rest are passing, waiting or off for every reader, and are counted.
+   */
   private static async readChecks(data: {
     projectId: ObjectID;
     reader: DatabaseCommonInteractionProps;
@@ -477,31 +496,74 @@ export default class DataObservabilityAttentionReader {
   }): Promise<{
     checks: Array<DataCheck>;
     checkHealth: Map<string, DataCheckHealthAnswer>;
+    checkCount: number;
   }> {
-    const checks: Array<DataCheck> = await readOrNothing("checks", async () => {
-      return await DataCheckService.findBy({
-        // A reconciliation's two checks are told of as the reconciliation.
-        query: withConditions<DataCheck>(data.scope.checkQuery, {
-          dataReconciliationId: QueryHelper.isNull(),
-        }),
-        select: {
-          _id: true,
-          name: true,
-          checkType: true,
-          dataAssetId: true,
-          dataStoreId: true,
-          dataAsset: { assetKey: true },
-          isEnabled: true,
-          lastRunAt: true,
-          lastRunStatus: true,
-          lastRunMessage: true,
-          monitorId: true,
-        },
-        skip: 0,
-        limit: MAX_ATTENTION_RECORDS_READ,
-        props: { isRoot: true },
+    // A reconciliation's two checks are told of as the reconciliation.
+    const readCandidates: (
+      conditions: Query<DataCheck>,
+    ) => Promise<Array<DataCheck>> = async (
+      conditions: Query<DataCheck>,
+    ): Promise<Array<DataCheck>> => {
+      return await readOrNothing("checks", async () => {
+        return await DataCheckService.findBy({
+          query: withConditions<DataCheck>(data.scope.checkQuery, {
+            dataReconciliationId: QueryHelper.isNull(),
+            ...conditions,
+          }),
+          select: {
+            _id: true,
+            name: true,
+            checkType: true,
+            dataAssetId: true,
+            dataStoreId: true,
+            dataAsset: { assetKey: true },
+            isEnabled: true,
+            lastRunAt: true,
+            lastRunStatus: true,
+            lastRunMessage: true,
+            monitorId: true,
+          },
+          skip: 0,
+          limit: MAX_ATTENTION_RECORDS_READ,
+          props: { isRoot: true },
+        });
       });
-    });
+    };
+
+    const [withAlert, withFailedRun, checkCount]: [
+      Array<DataCheck>,
+      Array<DataCheck>,
+      number,
+    ] = await Promise.all([
+      readCandidates({ monitorId: QueryHelper.notNull() }),
+      readCandidates({
+        monitorId: QueryHelper.isNull(),
+        lastRunStatus: new Includes([
+          ...DATA_CHECK_RUN_STATUSES_NEEDING_ATTENTION,
+        ]),
+      }),
+      // The checks a person made, for the Overview's setup: dbt's tests are dbt's.
+      countOrNothing("checks", async () => {
+        return (
+          await DataCheckService.countBy({
+            query: withConditions<DataCheck>(data.scope.checkQuery, {
+              dataReconciliationId: QueryHelper.isNull(),
+              checkType: QueryHelper.notEquals(DataCheckType.DbtTest),
+            }),
+            props: { isRoot: true },
+          })
+        ).toNumber();
+      }),
+    ]);
+    // In the order one read of every check had them: by id.
+    const checks: Array<DataCheck> = [...withAlert, ...withFailedRun].sort(
+      (a: DataCheck, b: DataCheck): number => {
+        const left: string = a.id?.toString().toLowerCase() || "";
+        const right: string = b.id?.toString().toLowerCase() || "";
+
+        return left < right ? -1 : left > right ? 1 : 0;
+      },
+    );
 
     return {
       checks,
@@ -510,6 +572,7 @@ export default class DataObservabilityAttentionReader {
         reader: data.reader,
         checks,
       }),
+      checkCount,
     };
   }
 

@@ -286,6 +286,11 @@ function read(url) {
     return ok(findingsHistory());
   }
 
+  // No Network check has run yet: its card offers to run one (#12778).
+  if (url.endsWith("/admin/health/network")) {
+    return ok({ result: null });
+  }
+
   return null;
 }
 

@@ -35,6 +35,7 @@ import { BACKUP_SCRIPT_RUN_URL_PATH } from "Common/Types/Backup/BackupScriptRun"
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import ServerSetupChecklistUtil, {
+  SERVER_SETUP_BACKUP_SCRIPT_WORDS,
   ServerSetupCheckId,
   ServerSetupCheckResult,
   ServerSetupChecklistAnswer,
@@ -54,7 +55,8 @@ import ServerSetupChecklistUtil, {
  *     size, and nothing else the body holds; a body that does not say
  *     whether it succeeded is refused, and nothing is written.
  *   - Once a run is recorded, the checklist reads it: done while it is
- *     fresh, failing when pg_dump failed. A server never told reads as it
+ *     fresh, failing when pg_dump failed, or when the ClickHouse part it
+ *     was asked for failed (#12910). A server never told reads as it
  *     did - an older script calls nothing.
  *
  * Real HTTP through the real router and the real check, with the session a
@@ -262,6 +264,59 @@ describe("over HTTP", () => {
       sizeInBytes: null,
     });
     expect((await backups()).status).toBe(ServerSetupStatus.Failing);
+  });
+
+  /*
+   * #12910: a run asked to back up ClickHouse says how that went beside
+   * pg_dump's outcome. PostgreSQL backed up and ClickHouse failed is kept
+   * as such, and Server Setup calls it failing, naming ClickHouse.
+   */
+  test("a run whose ClickHouse part failed is kept so, and the Backups item is failing, naming ClickHouse", async () => {
+    const result: Asked = await tell(
+      ClusterKeyAuthorization.getClusterKeyHeaders(),
+      { succeeded: true, sizeInBytes: 7340032, clickhouse: "failed" },
+    );
+
+    expect(result.status).toBe(200);
+    expect(writes[0]).toEqual({
+      at: writes[0]!["at"],
+      succeeded: true,
+      sizeInBytes: 7340032,
+      clickhouse: "failed",
+    });
+
+    const measured: ServerSetupCheckResult = await backups();
+
+    expect(measured.status).toBe(ServerSetupStatus.Failing);
+    expect(measured.backupMadeBy).toBe("script");
+    expect(measured.reason).toBe(
+      SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed,
+    );
+    expect(measured.reason).toContain("ClickHouse");
+  });
+
+  test("a run without ClickHouse, or from a script that never said, is done as before", async () => {
+    for (const body of [
+      { succeeded: true, sizeInBytes: 10, clickhouse: "skipped" },
+      { succeeded: true, sizeInBytes: 10, clickhouse: "ok" },
+      { succeeded: true, sizeInBytes: 10 },
+      { succeeded: true, sizeInBytes: 10, clickhouse: "not a word it knows" },
+    ]) {
+      const result: Asked = await tell(
+        ClusterKeyAuthorization.getClusterKeyHeaders(),
+        body,
+      );
+
+      expect(result.status).toBe(200);
+      // Each run replaces the last; the checklist reads the one just kept.
+      expect(stored).toEqual(writes[writes.length - 1]);
+      expect((await backups()).status).toBe(ServerSetupStatus.Done);
+    }
+
+    // A word it does not know is not kept.
+    expect(Object.keys(writes[writes.length - 1]!).sort()).toEqual(
+      ["at", "sizeInBytes", "succeeded"].sort(),
+    );
   });
 
   test("only how it went is kept: a time, a path or a password the body holds is not", async () => {

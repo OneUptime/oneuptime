@@ -11,6 +11,12 @@ import HistoryPeriodRow from "./HistoryPeriodRow";
 import { ChangedShortlyBefore } from "./InstanceChangeWords";
 import { InstallationHealthFindingsState } from "../../Utils/InstallationHealthFindings";
 import { VisitorAddressesInFinding } from "./VisitorAddressesSummary";
+import {
+  getAddressFindings,
+  getOpenedAt,
+  withBrowserFindings,
+} from "./BrowserHealthFindings";
+import { useLiveUpdatesCheck } from "./UseLiveUpdatesCheck";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -37,6 +43,9 @@ import {
   getInstanceChangesShortlyBefore,
   InstanceChange,
 } from "Common/Types/InstallationHealth/InstanceChanges";
+import SelfHeartbeatHealthUtil, {
+  InstallationHealthSelfHeartbeat,
+} from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
 import { JSONObject } from "Common/Types/JSON";
 import {
   composedValue,
@@ -54,10 +63,14 @@ import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { getPageServerInstallKind } from "Common/UI/Utils/ServerInstallKind";
+import { getInstallKindWords } from "Common/Types/InstallationHealth/InstallKindWords";
+import { ServerInstallKind } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useMemo,
   useState,
 } from "react";
 
@@ -85,6 +98,13 @@ import React, {
  * when each finding has been there, how often it was there in the last 7
  * days, and what cleared in the last 24 hours, so a finding that came and
  * went overnight is still on the page in the morning.
+ *
+ * Beside the server's findings, the ones only this browser can make
+ * (BrowserHealthFindings): where the page was opened, against HOST and
+ * HTTP_PROTOCOL (#12777), and, on the Health page, whether live updates
+ * reach this browser through the proxies in front of OneUptime (#12776,
+ * UseLiveUpdatesCheck). They are said even when the server's answer could
+ * not be read, which they often explain.
  */
 
 export const INSTALLATION_HEALTH_API_ROUTE: string = "/admin/health/doctor";
@@ -127,6 +147,45 @@ export const INSTALLATION_HEALTH_COPY: {
 };
 
 /*
+ * The description on an install that has no npm run doctor (#12793): on
+ * Kubernetes, OneUptime's check is diagnose.sh; a server that cannot tell
+ * how it was installed names both. Docker Compose's is the description
+ * above.
+ */
+export const INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL: Readonly<
+  Record<ServerInstallKind.Kubernetes | ServerInstallKind.Unknown, string>
+> = {
+  [ServerInstallKind.Kubernetes]: translationKey(
+    "Checked every 5 minutes, worst first. On Kubernetes, ./diagnose.sh also checks the pods, the address and the certificate.",
+  ),
+  [ServerInstallKind.Unknown]: translationKey(
+    "Checked every 5 minutes, worst first. On the server, npm run doctor (Docker Compose) or ./diagnose.sh (Kubernetes) also checks the containers, the address and the certificate.",
+  ),
+};
+
+// The description for the install the page's server says it is; undefined: Docker Compose's.
+export const getInstallationHealthDescription: (
+  installKind: ServerInstallKind | undefined,
+) => string = (installKind: ServerInstallKind | undefined): string => {
+  return installKind
+    ? getInstallKindWords({
+        installKind: installKind,
+        both: INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL[
+          ServerInstallKind.Unknown
+        ],
+        byInstallKind: {
+          [ServerInstallKind.DockerCompose]:
+            INSTALLATION_HEALTH_COPY.description,
+          [ServerInstallKind.Kubernetes]:
+            INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL[
+              ServerInstallKind.Kubernetes
+            ],
+        },
+      })
+    : INSTALLATION_HEALTH_COPY.description;
+};
+
+/*
  * The card's state: still loading, the answer, or a read that failed, with
  * what to say: the server's answer as API.getFriendlyMessage words it, so a
  * failure nobody explained gives its reference and, on a self-hosted
@@ -138,18 +197,26 @@ export type InstallationHealthState =
   | { kind: "failed"; message: string };
 
 /*
- * The answer the Workers checked in the last 5 minutes; `live` checks again
- * (Re-check), unless an answer is only seconds old.
+ * The doctor's answer: the one the Workers checked in the last 5 minutes,
+ * and with `live` a new one (Re-check), unless an answer is only seconds
+ * old (#12786). `openedAt`, where this page was opened, lets the server say
+ * an address mismatch with the fix for how it was installed (#12777).
  */
 export const readInstallationHealth: (options?: {
+  openedAt?: string | null | undefined;
   live?: boolean | undefined;
 }) => Promise<InstallationHealthState> = async (options?: {
+  openedAt?: string | null | undefined;
   live?: boolean | undefined;
 }): Promise<InstallationHealthState> => {
   try {
     const url: URL = URL.fromString(APP_API_URL.toString()).addRoute(
       INSTALLATION_HEALTH_API_ROUTE,
     );
+
+    if (options?.openedAt) {
+      url.addQueryParam("openedAt", options.openedAt, true);
+    }
 
     if (options?.live) {
       url.addQueryParam("live", "true");
@@ -396,7 +463,81 @@ export const FindingRow: FunctionComponent<{
   );
 };
 
-export interface ComponentProps {
+/*
+ * The heartbeat someone outside watches (#12784), under what needs
+ * attention: when the last was sent, to which host, and the HTTP status it
+ * answered with - never the URL, which holds the monitor's key. Only on a
+ * server that sends one. A heartbeat the URL did not take is a finding too.
+ */
+export const SelfHeartbeatLine: FunctionComponent<{
+  heartbeat: InstallationHealthSelfHeartbeat;
+}> = (props: { heartbeat: InstallationHealthSelfHeartbeat }): ReactElement => {
+  const translator: Translator = useTranslator();
+  const line: {
+    words: string;
+    values: Record<string, string>;
+    time: string | null;
+  } = SelfHeartbeatHealthUtil.getLine(props.heartbeat);
+  const values: TemplateValues = { ...line.values };
+
+  if (line.time) {
+    values["time"] = OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+      OneUptimeDate.fromString(line.time),
+    );
+  }
+
+  return (
+    <p
+      className="mt-3 break-words text-xs text-gray-500"
+      data-testid="installation-health-heartbeat"
+    >
+      {translator.translateTemplate(line.words, values)}
+    </p>
+  );
+};
+
+/*
+ * Findings, worst first, one row each, with what the Workers' record says
+ * of each (#12786) when it was read.
+ */
+export const FindingList: FunctionComponent<{
+  findings: Array<InstallationHealthFinding>;
+  history?: InstallationHealthHistoryAnswer | null | undefined;
+  now?: Date | undefined;
+}> = (props: {
+  findings: Array<InstallationHealthFinding>;
+  history?: InstallationHealthHistoryAnswer | null | undefined;
+  now?: Date | undefined;
+}): ReactElement => {
+  const now: Date = props.now || OneUptimeDate.getCurrentDate();
+
+  return (
+    <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
+      {props.findings.map(
+        (finding: InstallationHealthFinding): ReactElement => {
+          return (
+            <FindingRow
+              key={finding.id}
+              finding={finding}
+              history={getFindingRowHistory({
+                history: props.history || null,
+                findingKey: finding.id,
+                now: now,
+              })}
+            />
+          );
+        },
+      )}
+    </ul>
+  );
+};
+
+export interface InstallationHealthSummaryProps {
+  /*
+   * Test live updates from this browser too (#12776): a connection held
+   * open for about a minute, which the Health page's card opens.
+   */
+  checkLiveUpdates?: boolean | undefined;
   /*
    * What it found, for the cards under it on the landing page (#12795):
    * told on every answer, and when a read fails.
@@ -404,9 +545,9 @@ export interface ComponentProps {
   onFindings?: ((state: InstallationHealthFindingsState) => void) | undefined;
 }
 
-const InstallationHealthSummary: FunctionComponent<ComponentProps> = (
-  props: ComponentProps,
-): ReactElement => {
+const InstallationHealthSummary: FunctionComponent<
+  InstallationHealthSummaryProps
+> = (props: InstallationHealthSummaryProps): ReactElement => {
   const translator: Translator = useTranslator();
   const [state, setState] = useState<InstallationHealthState>({
     kind: "loading",
@@ -425,7 +566,7 @@ const InstallationHealthSummary: FunctionComponent<ComponentProps> = (
   useEffect(() => {
     let isCurrent: boolean = true;
 
-    readInstallationHealth({ live: attempt > 0 })
+    readInstallationHealth({ openedAt: getOpenedAt(), live: attempt > 0 })
       .then((next: InstallationHealthState): void => {
         if (isCurrent) {
           setState(next);
@@ -465,6 +606,19 @@ const InstallationHealthSummary: FunctionComponent<ComponentProps> = (
     };
   }, []);
 
+  // Tested again at each Re-check, as the server's findings are read again.
+  const liveUpdatesFindings: Array<InstallationHealthFinding> =
+    useLiveUpdatesCheck(attempt, props.checkLiveUpdates === true);
+
+  // The server's findings and this browser's own, worst first.
+  const findings: Array<InstallationHealthFinding> =
+    useMemo((): Array<InstallationHealthFinding> => {
+      return withBrowserFindings(
+        state.kind === "answer" ? state.answer.findings : [],
+        [...getAddressFindings(), ...liveUpdatesFindings],
+      );
+    }, [state, liveUpdatesFindings]);
+
   const onFindings:
     | ((state: InstallationHealthFindingsState) => void)
     | undefined = props.onFindings;
@@ -474,13 +628,16 @@ const InstallationHealthSummary: FunctionComponent<ComponentProps> = (
       return;
     }
 
-    // A Re-check keeps the answer it replaces until the new one comes.
+    /*
+     * What the card lists, this browser's findings too. A Re-check keeps
+     * the answer it replaces until the new one comes.
+     */
     if (state.kind === "answer") {
-      onFindings({ kind: "answer", findings: state.answer.findings });
+      onFindings({ kind: "answer", findings: findings });
     } else if (state.kind === "failed") {
       onFindings({ kind: "failed" });
     }
-  }, [state, onFindings]);
+  }, [state, findings, onFindings]);
 
   const handleRecheck: () => void = (): void => {
     setIsRechecking(true);
@@ -489,22 +646,16 @@ const InstallationHealthSummary: FunctionComponent<ComponentProps> = (
     });
   };
 
-  const fixCount: number =
-    state.kind === "answer"
-      ? state.answer.findings.filter(
-          (finding: InstallationHealthFinding): boolean => {
-            return finding.level === InstallationHealthLevel.Fix;
-          },
-        ).length
-      : 0;
-  const warnCount: number =
-    state.kind === "answer"
-      ? state.answer.findings.filter(
-          (finding: InstallationHealthFinding): boolean => {
-            return finding.level === InstallationHealthLevel.Warn;
-          },
-        ).length
-      : 0;
+  const fixCount: number = findings.filter(
+    (finding: InstallationHealthFinding): boolean => {
+      return finding.level === InstallationHealthLevel.Fix;
+    },
+  ).length;
+  const warnCount: number = findings.filter(
+    (finding: InstallationHealthFinding): boolean => {
+      return finding.level === InstallationHealthLevel.Warn;
+    },
+  ).length;
   const now: Date = OneUptimeDate.getCurrentDate();
   const record: InstallationHealthHistoryAnswer | null =
     history.kind === "answer" ? history.history : null;
@@ -513,7 +664,7 @@ const InstallationHealthSummary: FunctionComponent<ComponentProps> = (
     record && state.kind === "answer"
       ? getInstallationHealthClearedRecently({
           history: record,
-          listedKeys: state.answer.findings.map(
+          listedKeys: findings.map(
             (finding: InstallationHealthFinding): string => {
               return finding.id;
             },
@@ -532,7 +683,7 @@ const InstallationHealthSummary: FunctionComponent<ComponentProps> = (
    */
   const firstOpenedAt: string | null =
     state.kind === "answer" && record
-      ? state.answer.findings.reduce(
+      ? findings.reduce(
           (
             first: string | null,
             finding: InstallationHealthFinding,
@@ -571,7 +722,7 @@ const InstallationHealthSummary: FunctionComponent<ComponentProps> = (
         <p data-testid="installation-health-description">
           <WhereToLookWords
             text={translator.translateTemplate(
-              INSTALLATION_HEALTH_COPY.description,
+              getInstallationHealthDescription(getPageServerInstallKind()),
             )}
           />
         </p>
@@ -596,16 +747,20 @@ const InstallationHealthSummary: FunctionComponent<ComponentProps> = (
           /*
            * What failed, then the server's own answer: why and what to do,
            * and for a failure nobody explained, its reference and where to
-           * look. Try again reads it again.
+           * look. Try again reads it again. Below it, what this browser
+           * found itself, which is often why.
            */
-          <ErrorMessage
-            message={state.message}
-            whatFailed={translator.translateTemplate(
-              INSTALLATION_HEALTH_COPY.loadFailed,
-            )}
-            onRefreshClick={handleRecheck}
-          />
-        ) : state.answer.findings.length === 0 ? (
+          <div className="space-y-3">
+            <ErrorMessage
+              message={state.message}
+              whatFailed={translator.translateTemplate(
+                INSTALLATION_HEALTH_COPY.loadFailed,
+              )}
+              onRefreshClick={handleRecheck}
+            />
+            {findings.length > 0 ? <FindingList findings={findings} /> : <></>}
+          </div>
+        ) : findings.length === 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div
               className="flex items-center gap-2 text-sm text-gray-700"
@@ -730,24 +885,13 @@ const InstallationHealthSummary: FunctionComponent<ComponentProps> = (
                 <></>
               )}
             </div>
-            <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
-              {state.answer.findings.map(
-                (finding: InstallationHealthFinding): ReactElement => {
-                  return (
-                    <FindingRow
-                      key={finding.id}
-                      finding={finding}
-                      history={getFindingRowHistory({
-                        history: record,
-                        findingKey: finding.id,
-                        now: now,
-                      })}
-                    />
-                  );
-                },
-              )}
-            </ul>
+            <FindingList findings={findings} history={record} now={now} />
           </div>
+        )}
+        {state.kind === "answer" && state.answer.selfHeartbeat ? (
+          <SelfHeartbeatLine heartbeat={state.answer.selfHeartbeat} />
+        ) : (
+          <></>
         )}
         {clearedRecently.length > 0 ? (
           <div

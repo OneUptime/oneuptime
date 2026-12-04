@@ -46,9 +46,10 @@
 # stack-trace support every start command requires first
 # (Common/Server/Utils/TsNode/PrecompiledSourceMaps.js) and, for the
 # Enterprise Edition, from ee/'s entry, which the Enterprise loader requires,
-# and from Migrate.ts, which the Helm chart's migrate job runs (npm run
-# migrate). Tests/Ops/ContainerImageHardening.test.js holds the stages to
-# this.
+# from Migrate.ts, which the Helm chart's migrate job runs (npm run
+# migrate), and from RotateEncryptionSecret.ts, which npm run
+# rotate-encryption-secret and the chart's rotation Job run (#12875).
+# Tests/Ops/ContainerImageHardening.test.js holds the stages to this.
 
 # Pull base image nodejs image.
 # Floating on the 26.x patch + alpine3.24 so each rebuild picks up the latest
@@ -433,6 +434,7 @@ COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.
 RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \
         --entry /usr/src/app/Migrate.ts \
+        --entry /usr/src/app/RotateEncryptionSecret.ts \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
         --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
         --entry /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs \
@@ -528,6 +530,7 @@ COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.
 RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \
         --entry /usr/src/app/Migrate.ts \
+        --entry /usr/src/app/RotateEncryptionSecret.ts \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
         --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
         --entry /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs \
