@@ -68940,7 +68940,7 @@
   "Paste the iCal (.ics) link of a public holiday calendar. It is read at once, and every day after that.": "貼上國定假日行事曆的 iCal (.ics) 連結。它會立即讀取，之後每天讀取。",
   "Public holidays of our Copenhagen office.": "我們哥本哈根辦公室的國定假日。",
   "Read it now instead of tomorrow.": "立即讀取，不必等到明天。",
-  "Stop following this calendar link? The holidays read from it are forgotten. The holidays typed in stay.": "停止訂閱此行事曆連結？從中讀取的假日將被捨棄。手動輸入的假日會保留。",
+  "Stop following the link to {{host}}? The holidays read from it are forgotten. The holidays typed in stay.": "停止訂閱指向 {{host}} 的連結？從中讀取的假日將被捨棄。手動輸入的假日會保留。",
   "The all-day events of the calendar link, read every day. Change them in the calendar itself.": "行事曆連結中的全天事件，每天讀取。請在該行事曆中變更它們。",
   "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "預算的貨幣，三個字母：USD、EUR、GBP。以該貨幣計費的成本計入預算；以 USD 計的預算也會計入已換算為美元的成本。",
   "Next Rollup Due At": "下次彙總時間",

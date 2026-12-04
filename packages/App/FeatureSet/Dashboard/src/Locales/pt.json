@@ -68940,7 +68940,7 @@
   "Paste the iCal (.ics) link of a public holiday calendar. It is read at once, and every day after that.": "Cole o link iCal (.ics) de um calendário público de feriados. Ele é lido na hora e, depois disso, todos os dias.",
   "Public holidays of our Copenhagen office.": "Feriados do nosso escritório de Copenhague.",
   "Read it now instead of tomorrow.": "Leia agora em vez de amanhã.",
-  "Stop following this calendar link? The holidays read from it are forgotten. The holidays typed in stay.": "Deixar de seguir este link de calendário? Os feriados lidos dele são esquecidos. Os feriados adicionados manualmente permanecem.",
+  "Stop following the link to {{host}}? The holidays read from it are forgotten. The holidays typed in stay.": "Deixar de seguir o link para {{host}}? Os feriados lidos dele são esquecidos. Os feriados adicionados manualmente permanecem.",
   "The all-day events of the calendar link, read every day. Change them in the calendar itself.": "Os eventos de dia inteiro do link do calendário, lidos todos os dias. Altere-os no próprio calendário.",
   "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "A moeda do orçamento, com três letras: USD, EUR, GBP. Custos faturados nela contam; um orçamento em USD também conta custos convertidos para dólares americanos.",
   "Next Rollup Due At": "Próxima agregação prevista em",
