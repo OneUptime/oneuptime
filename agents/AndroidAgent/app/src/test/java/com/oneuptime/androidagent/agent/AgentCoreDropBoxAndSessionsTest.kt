@@ -80,6 +80,9 @@ class AgentCoreDropBoxAndSessionsTest {
     private val sessionRequests: MutableList<String> = mutableListOf()
     private var sessionAnswer: TransportResult = TransportResult.Answered(200, body = """{"sessions":[]}""")
 
+    // What OneUptime's OTLP endpoint answers the uploads.
+    private var otlpAnswer: TransportResult = TransportResult.Answered(200)
+
     private val sessionLogcat =
         object : SessionLogcat {
             override fun unavailable(): LogSessionUnavailable? = null
@@ -101,7 +104,7 @@ class AgentCoreDropBoxAndSessionsTest {
         val transport =
             OtlpTransport { url, _, body ->
                 sent.add(Sent(url, parseJson(String(Outbox.gunzip(body)))))
-                TransportResult.Answered(200)
+                otlpAnswer
             }
         sessions = LogSessionManager(clock, 34, sessionLogcat)
         core =
@@ -307,5 +310,59 @@ class AgentCoreDropBoxAndSessionsTest {
         core.cycle(byService = true)
 
         assertEquals(1, sessionRequests.size)
+    }
+
+    @Test
+    fun `while OneUptime is down the device does not ask it for log sessions, and asks again once its reports go through (#12460)`() {
+        otlpAnswer = TransportResult.Answered(503)
+        sessionAnswer = TransportResult.Answered(503)
+
+        // An hour of 503s, a cycle a minute: each cycle's upload fails first, so the uploads are waiting when it would ask.
+        repeat(60) {
+            core.cycle(byService = true)
+            clock.advance(60_000)
+        }
+
+        assertTrue("uploads tried ${sent.size} times", sent.size in 5..16)
+        assertEquals(0, sessionRequests.size)
+
+        // Back: the first cycle whose upload goes through asks, and the request reaches the device.
+        otlpAnswer = TransportResult.Answered(200)
+        sessionAnswer =
+            TransportResult.Answered(
+                200,
+                body = """{"sessions":[{"id":"s1","status":"Requested","durationMinutes":30,"minimumLevel":"info","requestedByName":"Jane Doe"}]}""",
+            )
+        var cycles = 0
+        while (sessionRequests.isEmpty() && cycles < 16) {
+            core.cycle(byService = true)
+            clock.advance(60_000)
+            cycles += 1
+        }
+
+        assertEquals(1, sessionRequests.size)
+        assertEquals(LogSessionStatus.AWAITING_APPROVAL, sessions.current()!!.status)
+    }
+
+    @Test
+    fun `a busy log-session endpoint is asked again after its Retry-After, while the reports go on (#12460)`() {
+        sessionAnswer = TransportResult.Answered(429, retryAfterMillis = 10 * 60_000)
+
+        core.cycle(byService = true)
+        assertEquals(1, sessionRequests.size)
+
+        // The next nine cycles send their reports and leave the endpoint alone.
+        repeat(9) {
+            clock.advance(60_000)
+            core.cycle(byService = true)
+        }
+        assertEquals(1, sessionRequests.size)
+        assertEquals(10, sent.count { it.url.endsWith("/v1/metrics") })
+
+        // Ten minutes after it asked to wait, it is asked again.
+        clock.advance(60_000)
+        sessionAnswer = TransportResult.Answered(200, body = """{"sessions":[]}""")
+        core.cycle(byService = true)
+        assertEquals(2, sessionRequests.size)
     }
 }

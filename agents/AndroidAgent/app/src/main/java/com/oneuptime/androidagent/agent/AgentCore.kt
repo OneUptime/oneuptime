@@ -127,6 +127,7 @@ class AgentCore(
         val settings: Pair<OtlpEndpoint?, String?> = config.endpoint to config.token
         if (lastEndpointAndToken != null && lastEndpointAndToken != settings) {
             uploader.resetBackoff()
+            logSessionClient?.resetBackoff()
         }
         lastEndpointAndToken = settings
 
@@ -216,6 +217,11 @@ class AgentCore(
      * Asks OneUptime for the log sessions waiting for this device, and tells
      * it what became of the ones it has (LogSessionManager). Every cycle, so
      * a request reaches the device within a minute; never without a network.
+     *
+     * Not while the uploads wait after a failure, and not while its own last
+     * exchange's wait runs (LogSessionClient): when OneUptime is down or
+     * shedding load, the device leaves it alone until it would send its
+     * reports again (#12460).
      */
     @Synchronized
     fun exchangeLogSessions(config: AgentConfig = environment.loadConfig()) {
@@ -224,7 +230,7 @@ class AgentCore(
         val endpoint: OtlpEndpoint = config.endpoint ?: return
         val token: String = config.token?.takeIf { it.isNotBlank() } ?: return
         manager.tick()
-        if (!environment.networkAvailable() || client.isPaused()) {
+        if (!environment.networkAvailable() || uploader.isWaiting() || client.isPaused()) {
             return
         }
         val reports: List<LogSessionReport> = manager.reportsToSend()
