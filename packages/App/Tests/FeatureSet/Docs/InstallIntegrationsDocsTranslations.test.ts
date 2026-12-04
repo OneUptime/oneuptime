@@ -311,6 +311,10 @@ const ADMIN_KEYS: Record<string, string> = {
   Disconnected: "common.disconnected",
   // The Health page, which says when several people sign in from one address.
   "OneUptime Health": "OneUptime Health",
+  // Its Diagnostic Logs page raises one service's log level for a while (#12835).
+  "Diagnostic Logs": "Diagnostic Logs",
+  "Back to LOG_LEVEL now": "Back to LOG_LEVEL now",
+  "Instance Logs": "Instance Logs",
   // The setup page, which says when the Slack or Teams app stops working (#12944).
   "Server Setup": "Server Setup",
   // Settings > Products: the products every project on the server offers (#6815).
@@ -343,6 +347,9 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Settings > Notifications > Emails",
     "Settings > Shared with All Projects > Global Probes",
     "OneUptime Health",
+    "OneUptime Health > Diagnostic Logs",
+    "Back to LOG_LEVEL now",
+    "Instance Logs",
     "Settings > Products",
     "Monitoring and status pages",
     "Incident response",
@@ -501,6 +508,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     // ClickHouse backup modes alongside PostgreSQL (#11758).
     "Small instances",
     "Large telemetry volumes (native `BACKUP DATABASE`)",
+    // Watch OneUptime from outside (#12784): the production checklist's row.
+    "Outside watch",
   ],
   [SIZING]: [
     "little CPU and memory",
@@ -531,6 +540,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "single instances",
     "3 instances",
     "2 or more replicas per shard",
+    "single pod",
     "3 nodes",
     "ClickHouse TTL counted in days",
     "retention days + 1",

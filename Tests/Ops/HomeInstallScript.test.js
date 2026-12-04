@@ -85,6 +85,7 @@ function writeStub(directory, name, body) {
  *   existing      "clone" (an earlier install), "folder" (not a clone) or null
  *   osId          the ID /etc/os-release gives ("ubuntu", "rocky", ...)
  *   systemctl     "ok", or "fails" as it does where systemd does not run
+ *   npmExit       what npm start exits with (0)
  */
 function sandbox(options) {
   const given = Object.assign(
@@ -99,6 +100,7 @@ function sandbox(options) {
       existingHost: "oneuptime.example.com",
       osId: "ubuntu",
       systemctl: "ok",
+      npmExit: 0,
     },
     options || {},
   );
@@ -162,6 +164,7 @@ function sandbox(options) {
       record,
       `echo "npm-cwd $(pwd)" >> "${calls}"`,
       `echo "npm-host $(grep '^HOST=' config.env | tail -n 1)" >> "${calls}"`,
+      `exit ${given.npmExit}`,
     ].join("\n"),
   );
 
@@ -303,6 +306,9 @@ function run(options, env) {
       config: fs.existsSync(configPath)
         ? fs.readFileSync(configPath, "utf8")
         : null,
+      configMode: fs.existsSync(configPath)
+        ? fs.statSync(configPath).mode & 0o777
+        : null,
       home: box.home,
     };
   } finally {
@@ -357,6 +363,12 @@ describe("a server with everything installed", () => {
       template.replace("HOST=localhost", "HOST=203.0.113.5"),
     );
     expect(result.config).toContain("please-change-this-to-random-value");
+  });
+
+  test("config.env is its owner's alone, mode 600: it will hold every password and key (#12881)", () => {
+    const result = run({ answers: "203.0.113.5\n" });
+
+    expect(result.configMode).toBe(0o600);
   });
 
   test("it asks the question with this server's address as the answer to take", () => {
@@ -668,6 +680,61 @@ describe("a user Docker refuses", () => {
   });
 });
 
+/*
+ * npm start runs the doctor itself when Compose or its status check fails;
+ * the installer then says how to run it again, with the folder, since the
+ * person is in another folder (#12806).
+ */
+describe("when npm start fails", () => {
+  test("it prints the exact command that runs the doctor, with the folder, and exits as npm start did", () => {
+    const result = run({ answers: null, npmExit: 3 });
+
+    expect(result.status).toBe(3);
+    expect(callsOf(result, "npm")).toEqual(["npm start"]);
+    expect(result.output).toContain(
+      "✗ OneUptime did not start. To see what is wrong and how to fix it, run the doctor in the folder it is in:",
+    );
+    expect(result.output).toContain(
+      `\n    cd ${path.join(result.home, "oneuptime")} && npm run doctor\n`,
+    );
+    expect(result.output).toContain(
+      "Fix what it names, then run npm start in that folder, or this installer again.",
+    );
+  });
+
+  test("a folder with a space in its name is written so the command still works", () => {
+    const result = run(
+      { answers: null, npmExit: 1 },
+      { ONEUPTIME_DIR: "my oneuptime" },
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.output).toContain(
+      `    cd ${path.join(result.home, "my\\ oneuptime")} && npm run doctor\n`,
+    );
+  });
+
+  test("a user just added to the docker group is given the command with that group", () => {
+    const result = run({ docker: "permission", answers: null, npmExit: 1 });
+
+    expect(result.status).toBe(1);
+    expect(callsOf(result, "sg")).toEqual(["sg docker -c npm start"]);
+    expect(result.output).toContain(
+      `    cd ${path.join(result.home, "oneuptime")} && sg docker -c "npm run doctor"\n`,
+    );
+    expect(result.output).toContain(
+      'Fix what it names, then run sg docker -c "npm start" in that folder, or this installer again.',
+    );
+  });
+
+  test("a start that works says nothing of the doctor", () => {
+    const result = run({ answers: null });
+
+    expect(result.status).toBe(0);
+    expect(result.output).not.toContain("npm run doctor");
+  });
+});
+
 describe("the script", () => {
   const source = fs.readFileSync(SCRIPT, "utf8");
 
@@ -740,5 +807,165 @@ describe("interactive HTTPS and product profile wizard (#11687)", () => {
     expect(result.config).toContain("PROVISION_SSL=false\n");
     expect(result.config).toContain("TRUSTED_PROXY_HOPS=2\n");
     expect(result.config).toContain("SERVER_PRODUCTS=incident-response\n");
+  });
+});
+
+/*
+ * #1358, #12837: the admin account, created as OneUptime starts
+ * (ONEUPTIME_FIRST_ADMIN_EMAIL and ONEUPTIME_FIRST_ADMIN_PASSWORD in
+ * config.env), so nobody else can sign up first. Asked after the product
+ * profile, or taken from the environment; without them, npm start prints
+ * the sign-up link that creates it.
+ */
+describe("the admin account (#12837)", () => {
+  const PASSWORD = "violet river lantern $&#\\ 'quoted' word";
+
+  function settingOf(config, key) {
+    return config
+      .split("\n")
+      .filter((line) => {
+        return line.startsWith(`${key}=`);
+      })
+      .pop();
+  }
+
+  test("an email and a password typed are written to config.env exactly as typed, in the template's place", () => {
+    const result = run({
+      answers: ["203.0.113.5", "", "", "Ada@Example.com", PASSWORD, ""].join(
+        "\n",
+      ),
+    });
+    const template = fs.readFileSync(TEMPLATE, "utf8");
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("Create the admin account now?");
+    expect(result.config).toBe(
+      template
+        .replace("HOST=localhost", "HOST=203.0.113.5")
+        .replace("ONEUPTIME_FIRST_ADMIN_EMAIL=\n", () => {
+          return "ONEUPTIME_FIRST_ADMIN_EMAIL=Ada@Example.com\n";
+        })
+        .replace("ONEUPTIME_FIRST_ADMIN_PASSWORD=\n", () => {
+          return `ONEUPTIME_FIRST_ADMIN_PASSWORD=${PASSWORD}\n`;
+        }),
+    );
+    expect(result.output).toContain(
+      "OneUptime creates the admin account Ada@Example.com as it starts",
+    );
+    // The password is never shown.
+    expect(result.output).not.toContain(PASSWORD);
+    expect(callsOf(result, "npm")).toEqual(["npm start"]);
+  });
+
+  test("pressing Enter leaves it to the sign-up link npm start prints", () => {
+    const result = run({ answers: ["203.0.113.5", "", "", "", ""].join("\n") });
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(
+      "press Enter to create it in your browser with the sign-up link npm start prints",
+    );
+    expect(settingOf(result.config, "ONEUPTIME_FIRST_ADMIN_EMAIL")).toBe(
+      "ONEUPTIME_FIRST_ADMIN_EMAIL=",
+    );
+    expect(settingOf(result.config, "ONEUPTIME_FIRST_ADMIN_PASSWORD")).toBe(
+      "ONEUPTIME_FIRST_ADMIN_PASSWORD=",
+    );
+  });
+
+  test.each([
+    [
+      "an email that is not one",
+      "ada",
+      "violet river lantern",
+      '"ada" is not an email address',
+    ],
+    [
+      "no password",
+      "ada@example.com",
+      "",
+      "No password was given for the admin account ada@example.com",
+    ],
+    [
+      "a short password",
+      "ada@example.com",
+      "short",
+      "needs 15 to 100 characters",
+    ],
+    [
+      "a password with a space at its end",
+      "ada@example.com",
+      "violet river lantern ",
+      "starts or ends with a space",
+    ],
+  ])(
+    "%s sets nothing up, says why, and OneUptime still starts",
+    (_name, email, password, why) => {
+      const result = run({
+        answers: ["203.0.113.5", "", "", email, password, ""].join("\n"),
+      });
+
+      expect(result.status).toBe(0);
+      expect(result.output).toContain(why);
+      expect(result.output).toContain(
+        "Create it with the sign-up link npm start prints.",
+      );
+      expect(settingOf(result.config, "ONEUPTIME_FIRST_ADMIN_EMAIL")).toBe(
+        "ONEUPTIME_FIRST_ADMIN_EMAIL=",
+      );
+      expect(settingOf(result.config, "ONEUPTIME_FIRST_ADMIN_PASSWORD")).toBe(
+        "ONEUPTIME_FIRST_ADMIN_PASSWORD=",
+      );
+      expect(callsOf(result, "npm")).toEqual(["npm start"]);
+    },
+  );
+
+  test("without questions, the environment's email and password are written", () => {
+    const result = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "oneuptime.example.com",
+        ONEUPTIME_FIRST_ADMIN_EMAIL: "ops@example.com",
+        ONEUPTIME_FIRST_ADMIN_PASSWORD: "violet river lantern",
+      },
+    );
+
+    expect(result.status).toBe(0);
+    expect(settingOf(result.config, "ONEUPTIME_FIRST_ADMIN_EMAIL")).toBe(
+      "ONEUPTIME_FIRST_ADMIN_EMAIL=ops@example.com",
+    );
+    expect(settingOf(result.config, "ONEUPTIME_FIRST_ADMIN_PASSWORD")).toBe(
+      "ONEUPTIME_FIRST_ADMIN_PASSWORD=violet river lantern",
+    );
+  });
+
+  test("run again on an earlier install, the environment's email and password are written once each", () => {
+    const result = run(
+      { existing: "clone", answers: null },
+      {
+        ONEUPTIME_FIRST_ADMIN_EMAIL: "ops@example.com",
+        ONEUPTIME_FIRST_ADMIN_PASSWORD: "violet river lantern",
+      },
+    );
+    const emails = result.config.split("\n").filter((line) => {
+      return line.startsWith("ONEUPTIME_FIRST_ADMIN_EMAIL=");
+    });
+
+    expect(result.status).toBe(0);
+    expect(emails).toEqual(["ONEUPTIME_FIRST_ADMIN_EMAIL=ops@example.com"]);
+  });
+
+  test("the settings it writes are the ones the server reads", () => {
+    const server = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "packages/Common/Server/Utils/FirstAdmin/FirstAdminFromConfiguration.ts",
+      ),
+      "utf8",
+    );
+
+    expect(server).toContain(
+      'export const FIRST_ADMIN_EMAIL_SETTING: string = "ONEUPTIME_FIRST_ADMIN_EMAIL";',
+    );
+    expect(server).toContain('"ONEUPTIME_FIRST_ADMIN_PASSWORD"');
   });
 });

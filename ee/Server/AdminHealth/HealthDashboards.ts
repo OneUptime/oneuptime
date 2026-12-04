@@ -132,6 +132,9 @@ export async function getHealthSummary(): Promise<JSONObject> {
   let healthyQueues: number = 0;
   let failingQueues: number = 0;
   let unavailableQueues: number = 0;
+  let withoutWorkersQueues: number = 0;
+  let overdueQueues: number = 0;
+  let workersUnknownQueues: number = 0;
   let failedJobs: number = 0;
   let waitingJobs: number = 0;
   let delayedJobs: number = 0;
@@ -139,6 +142,13 @@ export async function getHealthSummary(): Promise<JSONObject> {
   for (const queue of queues) {
     const queueObject: JSONObject = queue as JSONObject;
     totalQueues++;
+
+    // Null where Valkey would not say who works it (#12927): shown as unknown.
+    const workers: number | null = toNumberOrNull(queueObject["workers"]);
+
+    if (workers === null) {
+      workersUnknownQueues++;
+    }
 
     if (queueObject["error"]) {
       unavailableQueues++;
@@ -150,7 +160,16 @@ export async function getHealthSummary(): Promise<JSONObject> {
     waitingJobs += toNumberOrNull(queueObject["waiting"]) || 0;
     delayedJobs += toNumberOrNull(queueObject["delayed"]) || 0;
 
-    if (failed > 0) {
+    /*
+     * A queue no server takes jobs from has nothing that fails, and one
+     * whose scheduled jobs are overdue has a worker that stopped taking
+     * them: neither is healthy (#12927).
+     */
+    if (workers === 0) {
+      withoutWorkersQueues++;
+    } else if ((toNumberOrNull(queueObject["overdue"]) || 0) > 0) {
+      overdueQueues++;
+    } else if (failed > 0) {
       failingQueues++;
     } else {
       healthyQueues++;
@@ -184,6 +203,9 @@ export async function getHealthSummary(): Promise<JSONObject> {
       healthyQueues,
       failingQueues,
       unavailableQueues,
+      withoutWorkersQueues,
+      overdueQueues,
+      workersUnknownQueues,
       failedJobs,
       waitingJobs,
       delayedJobs,

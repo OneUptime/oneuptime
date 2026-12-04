@@ -170,8 +170,9 @@ describe("the README quick start", () => {
   test("the English README says what npm start does before it starts anything", () => {
     expect(paragraphAfterQuickStart("README.md")).toBe(
       "`npm start` checks the server, gives every secret in `config.env` its own random value and starts OneUptime. " +
-        "When it prints **OneUptime is up!**, open `http://localhost`, or your server's address, and sign up. " +
-        "The first account becomes the instance's admin.",
+        "When it prints **OneUptime is up!**, it prints the sign-up link that creates the instance's admin account, " +
+        "on `http://localhost` or your server's address: open it and sign up. " +
+        "Only that link, which holds your server's setup token, can create the first account.",
     );
   });
 
@@ -179,9 +180,9 @@ describe("the README quick start", () => {
     expect(read("Tests/Scripts/status-check.sh")).toContain(
       `echo "🚀 ${UP_LINE} 🚀"`,
     );
-    // Then only the doctor's quiet run, which says what needs attention (#6826).
+    // Then only the doctor's quiet run, which says what needs attention (#6826); its full run when the check fails (#12806).
     expect(startSteps().slice(-2)).toEqual([
-      "npm run status-check",
+      "sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check",
       "node ./Scripts/Install/Doctor.js --after-start",
     ]);
   });

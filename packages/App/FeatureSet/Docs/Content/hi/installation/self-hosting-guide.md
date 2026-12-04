@@ -91,14 +91,14 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-इसके बजाय TLS को अपने ingress controller पर ख़त्म करने के लिए, `ssl.provision` बंद रखें और सिर्फ़ `httpProtocol: https` सेट करें।
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **काम कर गया जब** `https://oneuptime.example.com` बिना सर्टिफ़िकेट चेतावनी के खुले। पहला सर्टिफ़िकेट आमतौर पर कुछ मिनटों में आ जाता है। OneUptime को `localhost` पर आज़मा रहे हैं? यह चरण छोड़ दें: सर्टिफ़िकेट के लिए डोमेन नाम चाहिए।
 
 ## एडमिन खाता बनाएँ
 
-अपना पता खोलें, जैसे `https://oneuptime.example.com`, और साइन अप करें। नए सर्वर का पहला खाता उसका मास्टर एडमिन बनता है, जो `/admin` पर Admin Dashboard खोल सकता है।
+Open the sign-up link that holds your server's setup token, and sign up. नए सर्वर का पहला खाता उसका मास्टर एडमिन बनता है, जो `/admin` पर Admin Dashboard खोल सकता है। Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **काम कर गया जब** `/admin` Admin Dashboard खोले। जब तक ईमेल, HTTPS या साइन-अप का फ़ैसला बाक़ी है, वह **इस सर्वर का सेटअप पूरा करें** पर खुलता है।
 
@@ -143,7 +143,7 @@ npm run doctor
 चार्ट की डायग्नोस्टिक स्क्रिप्ट अपने क्लस्टर पर चलाएँ, जैसा [चार्ट की समस्या निवारण गाइड](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) में बताया गया है। वह सिर्फ़ पढ़ती है, और जो मिला उसके सारांश के साथ ख़त्म होती है, सबसे गंभीर पहले।
 :::
 
-**काम कर गया जब** doctor **Everything looks right.** के साथ ख़त्म हो और `0` के साथ बाहर निकले। कुछ ठीक करना हो तो वह `1` के साथ, और जाँच न चला पाए तो `2` के साथ बाहर निकलता है। Kubernetes पर, सारांश में कोई `CRITICAL` निष्कर्ष नहीं होता।
+**काम कर गया जब** doctor **Everything looks right.** के साथ ख़त्म हो और `0` के साथ बाहर निकले। कुछ ठीक करना हो तो वह `1` के साथ, और जाँच न चला पाए तो `2` के साथ बाहर निकलता है। On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## कुछ मॉनिटर करें और अलर्ट पाएँ
 

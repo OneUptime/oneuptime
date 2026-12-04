@@ -19,8 +19,16 @@ const { isPlaceholderValue } = require("./ReplacePlaceholderSecrets");
  *
  * WHAT IT SENDS, AND TO WHOM
  *
- * Whether pg_dump finished and wrote a dump that is not empty, and the
- * dump's size: { succeeded, sizeInBytes }. Never a path, a host or a
+ * Whether pg_dump finished and wrote a dump that is not empty, the dump's
+ * size, how the ClickHouse part went - ok, failed, or skipped when it was
+ * not asked for (#12910) - why a run that made no dump was refused:
+ * no-room, the backup folder had no room for it (#12897) - and how its copy
+ * off the server went: ok, failed, or skipped when BACKUP_OFFSITE_DESTINATION
+ * is empty or there was no dump to copy (#12899):
+ * { succeeded, sizeInBytes, clickhouse, refused, offsite }. `succeeded`
+ * stays PostgreSQL's alone, so a copy that failed is no failed backup, and
+ * an older server, which reads `succeeded` and `sizeInBytes` and nothing
+ * else, takes it as it did. Never a path, a host, a destination or a
  * password. The server keeps the time it was told.
  *
  * It asks the ingress on this server (ONEUPTIME_HTTP_PORT, as `npm run
@@ -39,7 +47,11 @@ const { isPlaceholderValue } = require("./ReplacePlaceholderSecrets");
  * answers 404, a key it does not take - is said in one line, and the backup
  * stays in its folder.
  *
- *   node Scripts/Install/BackupScriptRun.js <pg_dump's exit status> <the dump>
+ *   node Scripts/Install/BackupScriptRun.js <pg_dump's exit status> <the dump> [--clickhouse=ok|failed|skipped] [--refused=no-room] [--offsite=ok|failed|skipped]
+ *
+ * Anything after the dump is an option, --name=value, so what a later run
+ * reports (the offsite copy, #12899) is one more option rather than one more
+ * position. An option it does not know is ignored.
  *
  * backup.sh runs it through Scripts/Install/WithConfig.sh, so config.env's
  * settings are in its environment. CommonJS with no dependencies and no
@@ -52,20 +64,70 @@ const BACKUP_SCRIPT_RUN_PATH = "/api/admin/health/backup-run";
 
 const REQUEST_TIMEOUT_MS = 10 * 1000;
 
+// How the ClickHouse part of a run went: Common/Types/Backup/BackupScriptRun's BackupScriptClickhouseOutcome.
+const CLICKHOUSE_OUTCOMES = ["ok", "failed", "skipped"];
+
+// Why a run made no dump: Common/Types/Backup/BackupScriptRun's BackupScriptRefusal.
+const REFUSALS = ["no-room"];
+
+// How the copy off the server went: Common/Types/Backup/BackupScriptRun's BackupScriptOffsiteOutcome.
+const OFFSITE_OUTCOMES = ["ok", "failed", "skipped"];
+
 /*
- * Pure: how the run went, from pg_dump's exit status and the dump's size
- * (null when there is no dump to measure).
+ * Pure: the --name=value options after the dump, as { name: value }. An
+ * argument that is not one is ignored.
  */
-const backupOutcomeOf = (exitStatus, sizeInBytes) => {
+const optionsOf = (args) => {
+  const options = {};
+
+  for (const arg of args || []) {
+    const match = /^--([a-z][a-z-]*)=(.*)$/.exec(String(arg));
+
+    if (match) {
+      options[match[1]] = match[2];
+    }
+  }
+
+  return options;
+};
+
+/*
+ * Pure: how the run went, from pg_dump's exit status, the dump's size (null
+ * when there is no dump to measure), how the ClickHouse part went, why the
+ * run was refused, and how its copy off the server went. A ClickHouse or
+ * offsite outcome that is not ok, failed or skipped is left out, as a
+ * backup.sh from before it said one leaves it out, and so is a refusal that
+ * is not one, or of a run that made its dump.
+ */
+const backupOutcomeOf = (
+  exitStatus,
+  sizeInBytes,
+  clickhouse,
+  refused,
+  offsite,
+) => {
   const succeeded =
     String(exitStatus).trim() === "0" &&
     typeof sizeInBytes === "number" &&
     sizeInBytes > 0;
-
-  return {
+  const outcome = {
     succeeded: succeeded,
     sizeInBytes: succeeded ? sizeInBytes : null,
   };
+
+  if (CLICKHOUSE_OUTCOMES.indexOf(clickhouse) !== -1) {
+    outcome.clickhouse = clickhouse;
+  }
+
+  if (!succeeded && REFUSALS.indexOf(refused) !== -1) {
+    outcome.refused = refused;
+  }
+
+  if (OFFSITE_OUTCOMES.indexOf(offsite) !== -1) {
+    outcome.offsite = offsite;
+  }
+
+  return outcome;
 };
 
 // The size of the dump, or null when it is not there.
@@ -90,12 +152,24 @@ const describeAnswer = (answer, outcome, ingressUrl) => {
   }
 
   if (answer.status === 200) {
-    return {
-      told: true,
-      line: outcome.succeeded
-        ? "OneUptime was told about this backup: Server Setup in the Admin Dashboard shows when the last one finished."
-        : "OneUptime was told that this backup failed: Server Setup in the Admin Dashboard says so until a backup succeeds.",
-    };
+    let line =
+      "OneUptime was told about this backup: Server Setup in the Admin Dashboard shows when the last one finished.";
+
+    if (outcome.refused === "no-room") {
+      line =
+        "OneUptime was told that this backup failed for lack of disk space: Server Setup in the Admin Dashboard says so until a backup succeeds.";
+    } else if (!outcome.succeeded) {
+      line =
+        "OneUptime was told that this backup failed: Server Setup in the Admin Dashboard says so until a backup succeeds.";
+    } else if (outcome.clickhouse === "failed") {
+      line =
+        "OneUptime was told that the ClickHouse part of this backup failed: Server Setup in the Admin Dashboard says so until a backup succeeds.";
+    } else if (outcome.offsite === "failed") {
+      line =
+        "OneUptime was told that this backup succeeded, and that copying it off the server failed: Server Setup in the Admin Dashboard says so until a backup is copied.";
+    }
+
+    return { told: true, line: line };
   }
 
   if (answer.status === 404) {
@@ -201,7 +275,14 @@ const run = async (given) => {
   const sizeOf = given.sizeOf || defaultSizeOf;
 
   const file = argv[1] ? String(argv[1]) : "";
-  const outcome = backupOutcomeOf(argv[0], file ? sizeOf(file) : null);
+  const options = optionsOf(argv.slice(2));
+  const outcome = backupOutcomeOf(
+    argv[0],
+    file ? sizeOf(file) : null,
+    options.clickhouse,
+    options.refused,
+    options.offsite,
+  );
   const secret = String(env.ONEUPTIME_SECRET || "").trim();
   const ingress = ingressRequestOf(env.ONEUPTIME_HTTP_PORT);
   const ingressUrl = ingress ? ingress.url : "http://localhost";
@@ -236,8 +317,12 @@ const run = async (given) => {
 
 module.exports = {
   BACKUP_SCRIPT_RUN_PATH,
+  CLICKHOUSE_OUTCOMES,
+  OFFSITE_OUTCOMES,
+  REFUSALS,
   backupOutcomeOf,
   describeAnswer,
+  optionsOf,
   run,
 };
 

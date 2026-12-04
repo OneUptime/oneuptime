@@ -30,7 +30,8 @@ const MIGRATION_BASE_NAME: string =
   "AddMetricAndTraceRecordingRuleComputedUntil";
 const MIGRATION_CLASS_NAME: string = `${MIGRATION_BASE_NAME}${MIGRATION_TIMESTAMP}`;
 // The last migration registered before it.
-const PREVIOUS_MIGRATION: string = "DropIndexesOnMarkdownAndCiphertext1809188830000";
+const PREVIOUS_MIGRATION: string =
+  "DropIndexesOnMarkdownAndCiphertext1809188830000";
 const PREVIOUS_TIMESTAMP: number = 1809188830000;
 
 const MIGRATION_DIRECTORY: string = path.join(

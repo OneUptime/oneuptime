@@ -74,6 +74,7 @@ import {
   TwilioMessageKind,
 } from "Common/Utils/Project/TwilioAccount";
 import TwilioSendError, { TwilioSendKind } from "../Utils/TwilioSendError";
+import { TwilioSendFailureOutcome } from "Common/Types/CallAndSMS/TwilioSendFailure";
 import { withProviderConfig } from "../Utils/StatusCallbackProviderConfig";
 import { withRetryOnServerError } from "../Utils/StatusCallbackRetry";
 import {
@@ -905,8 +906,14 @@ export default class CallService {
 
         dispatch.markSucceeded();
 
-        // The server's own call went out (ServerSendingStatus).
-        await ServerSendingOutcomes.recordSucceeded(ServerSendingChannel.Call);
+        /*
+         * The server's own call went out (ServerSendingStatus): to this
+         * number too, so a refusal of it kept before is taken off (#12941).
+         */
+        await ServerSendingOutcomes.recordSucceeded(
+          ServerSendingChannel.Call,
+          callRequest.to.toString(),
+        );
 
         callLog.status = CallStatus.Success;
         callLog.statusMessage = result.message;
@@ -1056,10 +1063,11 @@ export default class CallService {
 
         dispatch.markSucceeded();
 
-        // The server's own Twilio account took it (ServerSendingStatus).
+        // The server's own Twilio account took it (ServerSendingStatus), to this number too.
         if (isServersOwnCall) {
           await ServerSendingOutcomes.recordSucceeded(
             ServerSendingChannel.Call,
+            callRequest.to.toString(),
           );
         }
 
@@ -1132,11 +1140,23 @@ export default class CallService {
       logger.error("Call Request failed.");
       logger.error(callLog.statusMessage);
 
-      // The server's own gateway or Twilio account refused it, or was not reached.
+      /*
+       * The server's own gateway or Twilio account refused it, or was not
+       * reached: whose it is by Twilio's code, so one number's refusal is
+       * kept with that number and never says calls fail (#12941).
+       */
       if (hasReachedProvider && isServersOwnCall) {
+        const failure: TwilioSendFailureOutcome =
+          TwilioSendError.getServerSendFailure({
+            error: e,
+            statusMessage: callLog.statusMessage!,
+            recipient: callRequest.to.toString(),
+          });
+
         await ServerSendingOutcomes.recordFailed(
           ServerSendingChannel.Call,
-          callLog.statusMessage,
+          failure.reason,
+          { scope: failure.scope, recipient: failure.recipient },
         );
       }
 

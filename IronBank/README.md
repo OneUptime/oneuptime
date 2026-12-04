@@ -136,7 +136,9 @@ do, so the findings are known before a merge request reaches Repo1:
    - fetches the manifest's resources as Iron Bank's pipeline does;
    - builds the image on Iron Bank's base image with the manifest's labels;
    - for the App, checks it is the Enterprise Edition and boots it with
-     PostgreSQL, ClickHouse and Valkey (`Tests/Ops/AppImageRuntime.test.js`);
+     PostgreSQL, ClickHouse and Valkey, under the release's own
+     `Tests/Ops/AppImageRuntime.test.js`, run in a checkout of its tag: a
+     newer suite checks what newer images add;
    - for the others, runs their smoke tests (`Scripts/IronBank/smoke_test.sh`):
      nginx loads its configuration, the runner's tools run, the probe's SQL
      Server driver and browsers work;

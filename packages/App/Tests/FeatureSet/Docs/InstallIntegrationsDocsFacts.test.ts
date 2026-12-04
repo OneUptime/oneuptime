@@ -45,6 +45,7 @@ import NotFoundException from "Common/Types/Exception/NotFoundException";
 import Permission, { PermissionProps } from "Common/Types/Permission";
 import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS } from "Common/Types/Telemetry/TelemetryRetentionConfig";
+import { SERVER_SETUP_BACKUP_SCRIPT_WORDS } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import MicrosoftTeamsCloudUtil, {
   MICROSOFT_TEAMS_CLOUD_HOSTS,
@@ -141,6 +142,11 @@ const SOURCES: Record<string, string> = {
   addressNotSetUp:
     "packages/App/FeatureSet/StatusPage/src/Utils/AddressNotSetUp.ts",
   backup: "backup.sh",
+  backupDumps: "Scripts/Install/BackupDumps.sh",
+  backupSchedule: "Scripts/Install/BackupSchedule.js",
+  backupOffsite: "Scripts/Install/BackupOffsite.sh",
+  backupOffsiteCheck: "Scripts/Install/BackupOffsiteCheck.js",
+  doctor: "Scripts/Install/Doctor.js",
   restore: "restore.sh",
   ingressConfig: "packages/Nginx/default.conf.template",
   ingressTemplates: "packages/Nginx/envsubst-on-templates.sh",
@@ -148,6 +154,9 @@ const SOURCES: Record<string, string> = {
     "packages/App/FeatureSet/Workers/Jobs/CoreSsl/ProvisionPrimaryDomain.ts",
   environmentConfig: `${COMMON_SERVER}/EnvironmentConfig.ts`,
   userService: `${COMMON_SERVER}/Services/UserService.ts`,
+  firstAdminFromConfiguration: `${COMMON_SERVER}/Utils/FirstAdmin/FirstAdminFromConfiguration.ts`,
+  globalConfigFromEnv:
+    "packages/App/FeatureSet/Workers/DataMigrations/UpdateGlobalCongfigFromEnv.ts",
   startServer: `${COMMON_SERVER}/Utils/StartServer.ts`,
   serviceRoute: "packages/Common/ServiceRoute.ts",
   accountsApiPaths: "packages/App/FeatureSet/Accounts/src/Utils/ApiPaths.ts",
@@ -162,6 +171,7 @@ const SOURCES: Record<string, string> = {
   chartAppHeadlessService: `${CHART}/templates/app-headless-service.yaml`,
   chartNginx: `${CHART}/templates/nginx.yaml`,
   chartIngress: `${CHART}/templates/ingress.yaml`,
+  chartEdge: `${CHART}/templates/_edge.tpl`,
   chartProbe: `${CHART}/templates/probe.yaml`,
   chartManifest: `${CHART}/Chart.yaml`,
   cnpgScheduledBackup: `${CHART}/templates/postgresql-cnpg-scheduledbackup.yaml`,
@@ -203,6 +213,7 @@ const SOURCES: Record<string, string> = {
   incomingCallApi: `${NOTIFICATION}/API/IncomingCall.ts`,
   callTimelineApi: `${COMMON_SERVER}/API/UserOnCallLogTimelineAPI.ts`,
   twilioWebhookSignature: `${COMMON_SERVER}/Utils/TwilioWebhookSignature.ts`,
+  twilioCallbackRefusalLog: `${COMMON_SERVER}/Utils/TwilioCallbackRefusalLog.ts`,
   callTimelineModel:
     "packages/Common/Models/DatabaseModels/UserOnCallLogTimeline.ts",
   callSmsConfigTable: `${DASHBOARD}/Components/CallSMS/CallSMSConfigTable.tsx`,
@@ -1395,15 +1406,30 @@ describe("Local Development, against the scripts it runs", () => {
     );
   });
 
-  it("the first account to sign up becomes the master admin, and the Admin Dashboard is at /admin", () => {
-    expect(readSource("userService")).toContain(
-      "data.user.isMasterAdmin = await this.isInstanceAwaitingFirstUser();",
+  /*
+   * #12837: the first account becomes the master admin, and only a sign-up
+   * that holds the server's setup token creates it. The App writes the link
+   * that holds it to its log while the server has no account, and npm start
+   * prints it once OneUptime is up.
+   */
+  it("the first account becomes the master admin, only through the link that holds the setup token, and the Admin Dashboard is at /admin", () => {
+    const userService: string = readSource("userService");
+
+    expect(userService).toContain(
+      "FirstAdminSetupToken.assertMatches(data.setupToken);",
     );
+    expect(userService).toContain("data.user.isMasterAdmin = isFirstAccount;");
     expect(readSource("serviceRoute")).toContain(
       'export const AdminDashboardRoute: Route = new Route("/admin");',
     );
     expect(page).toContain(
       "The first account becomes the master admin, who can open the Admin Dashboard at `http://localhost/admin`.",
+    );
+    expect(page).toContain(
+      "Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up.",
+    );
+    expect(readSource("firstAdminFromConfiguration")).toContain(
+      "`Create the admin account at ${",
     );
     expect(english(COMPOSE)).toContain(
       "The first account on a new instance becomes its master admin, who can open the Admin Dashboard at `/admin`.",
@@ -1428,6 +1454,58 @@ describe("Local Development, against the scripts it runs", () => {
 
 describe("Docker Compose, against the compose files and scripts", () => {
   const page: string = english(COMPOSE);
+
+  it("npm start prints the link that creates the admin account, and npm run status-check prints it again", () => {
+    const statusCheck: string = readSource("statusCheck");
+
+    expect(page).toContain(
+      "Open the sign-up link `npm start` prints after **OneUptime is up!**, such as `http://localhost/accounts/register?setup=...`, and sign up.",
+    );
+    expect(page).toContain("`npm run status-check` prints the link again.");
+    expect(scriptsOf("rootPackage")["status-check"]).toBe(
+      "bash ./Tests/Scripts/status-check.sh",
+    );
+    expect(scriptsOf("rootPackage")["start"]).toContain("npm run status-check");
+    expect(statusCheck).toContain(
+      '/accounts/register?setup=$(url_encode "$SETUP_TOKEN")',
+    );
+    expect(statusCheck).toContain(
+      "SETUP_TOKEN=$(read_setting ONEUPTIME_SETUP_TOKEN)",
+    );
+  });
+
+  it("the admin account can be created without a browser, from config.env, as the installer asks", () => {
+    const configExample: string = readSource("configExample");
+
+    expect(page).toContain(
+      "To create the account without a browser, set `ONEUPTIME_FIRST_ADMIN_EMAIL` and `ONEUPTIME_FIRST_ADMIN_PASSWORD` (15 to 100 characters) in `config.env` before the first start",
+    );
+    for (const setting of [
+      "ONEUPTIME_FIRST_ADMIN_EMAIL=",
+      "ONEUPTIME_FIRST_ADMIN_PASSWORD=",
+      "DISABLE_SIGNUP=false",
+    ]) {
+      expect(configExample.split("\n")).toContain(setting);
+    }
+    expect(readSource("homeInstaller")).toContain(
+      'set_config_literal "ONEUPTIME_FIRST_ADMIN_PASSWORD" "$password"',
+    );
+    expect(readSource("baseCompose")).toContain(
+      "ONEUPTIME_FIRST_ADMIN_PASSWORD: ${ONEUPTIME_FIRST_ADMIN_PASSWORD:-}",
+    );
+  });
+
+  it("DISABLE_SIGNUP turns sign-up off from the first start, and the Admin Dashboard's switch decides after", () => {
+    expect(page).toContain(
+      "To have sign-up off from the first start, set `DISABLE_SIGNUP=true` in `config.env` before it: OneUptime reads it once, while the server is new, and the switch decides from then on.",
+    );
+    expect(readSource("baseCompose")).toContain(
+      "DISABLE_SIGNUP: ${DISABLE_SIGNUP:-false}",
+    );
+    expect(readSource("globalConfigFromEnv")).toContain(
+      'disableSignup: process.env["DISABLE_SIGNUP"] === "true",',
+    );
+  });
 
   it("each service in the table runs the image the table names", () => {
     const release: Record<string, ComposeService> = composeServices("compose");
@@ -1703,7 +1781,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     ].sort();
     const start: string = scriptsOf("rootPackage")["start"] as string;
 
-    expect(shipped.length).toBe(9);
+    expect(shipped.length).toBe(10);
     expect(named).toEqual(shipped);
     expect(setByNpmStart).toEqual(shipped);
     for (const step of [
@@ -1821,9 +1899,9 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(scripts["start"]).toContain(
       "sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d",
     );
-    // Then the doctor's quiet run (#6826).
+    // Then the doctor's quiet run (#6826), and its full run when the check fails (#12806).
     expect(scripts["start"]).toMatch(
-      /&& npm run status-check && node \.\/Scripts\/Install\/Doctor\.js --after-start$/,
+      /&& sh \.\/Scripts\/Install\/DoctorOnFailure\.sh npm run status-check && node \.\/Scripts\/Install\/Doctor\.js --after-start$/,
     );
     expect(scripts["status-check"]).toBe(
       "bash ./Tests/Scripts/status-check.sh",
@@ -2210,7 +2288,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
   });
 
-  it("the backup reads config.env as text, runs docker without sudo, reuses DATABASE_PASSWORD when blank, and writes one file per day of the month", () => {
+  it("the backup reads config.env as text, runs docker without sudo, reuses DATABASE_PASSWORD when blank, names each dump for when it was made, and keeps BACKUP_KEEP_DAYS days of them", () => {
     const backup: string = readSource("backup");
     const config: Map<string, string> = configExample();
 
@@ -2218,15 +2296,34 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(scriptsOf("rootPackage")["restore"]).toBe("bash ./restore.sh");
     // config.env read as text, value by value (Scripts/Install/WithConfig.sh).
     expect(backup).toContain(
-      'exec sh ./Scripts/Install/WithConfig.sh bash "$0" "$@"',
+      'exec sh ./Scripts/Install/WithConfig.sh bash "./${0##*/}" "$@"',
     );
     expect(backup).not.toContain("sudo docker run");
     expect(backup).toContain("docker run --net=host --rm");
-    // One name a run, worked out once: a backup past midnight is reported under the name it wrote.
-    expect(backup).toContain('BACKUP_FILE_NAME="db-$(date +%d).backup"');
+    /*
+     * One name a run, worked out once: a backup past midnight is reported
+     * under the name it wrote. When it started, in UTC, and the version that
+     * made it (#12903).
+     */
     expect(backup).toContain(
-      '--file="/var/lib/postgresql/data/$BACKUP_FILE_NAME"',
+      'BACKUP_FILE_NAME="$(backup_dump_name "$(backup_dump_now)" "$(backup_dumps_installed_version)")"',
     );
+    expect(backup).toContain(
+      '--file="/var/lib/postgresql/data/$BACKUP_PARTIAL_NAME"',
+    );
+    expect(readSource("backupDumps")).toContain(
+      'printf \'%s-%sZ-v%s.backup\\n\' "${3:-db}" "$1" "${2:-unknown}"',
+    );
+    // After a good dump, BACKUP_KEEP_DAYS days of them; a run without room is refused.
+    expect(backup).toContain('BACKUP_KEEP_DAYS="${BACKUP_KEEP_DAYS:-14}"');
+    expect(backup).toContain(
+      'backup_dumps_prune "$BACKUP_FOLDER" "$((10#$BACKUP_KEEP_DAYS))" "$BACKUP_FILE_NAME"',
+    );
+    expect(backup).toContain(
+      'if ! BACKUP_ROOM="$(backup_dumps_have_room "$BACKUP_FOLDER" "$BACKUP_RESERVE" "$BACKUP_ESTIMATE")"; then',
+    );
+    expect(readSource("backupDumps")).toContain("needed=$((size + size / 5))");
+    expect(config.get("BACKUP_KEEP_DAYS")).toBe("14");
     expect(config.get("DATABASE_BACKUP_DIRECTORY")).toBe("./Backups");
     expect(config.get("DATABASE_BACKUP_PASSWORD")).toBe("");
 
@@ -2234,7 +2331,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
       "Leave `DATABASE_BACKUP_PASSWORD` empty in `config.env` to reuse `DATABASE_PASSWORD` automatically",
     );
     expect(page).toContain(
-      "It runs Docker directly without `sudo` and writes `Backups/db-<day of the month>.backup`, so daily backups replace the ones from a month earlier.",
+      "It runs Docker directly without `sudo` and writes `Backups/db-<date>T<time>Z-v<version>.backup`, named for when it started, in UTC, and the OneUptime version that made it. After a good backup it deletes the ones made more than `BACKUP_KEEP_DAYS` days before it (14 by default; 0 keeps them all), and it refuses to start when the folder has less room than the last backup's size and a fifth more",
     );
   });
 
@@ -2247,7 +2344,10 @@ describe("Docker Compose, against the compose files and scripts", () => {
     const backup: string = readSource("backup");
 
     expect(backup).toContain(
-      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" || true',
+      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" "${BACKUP_REPORT_OPTIONS[@]}" || true',
+    );
+    expect(backup).toContain(
+      'BACKUP_REPORT_OPTIONS=(--clickhouse="$CLICKHOUSE_OUTCOME" --offsite="$OFFSITE_OUTCOME")',
     );
     expect(backup).toContain('exit "$BACKUP_EXIT"');
     expect(backup).toContain("BACKUP_EXIT=1");
@@ -2257,24 +2357,272 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
   });
 
-  it("the restore asks first, drops what it restores, and restores into a database that exists", () => {
+  /*
+   * #12897: npm start schedules the nightly backup, where and when the page
+   * says, and the page says how to move it, turn it off and see it.
+   */
+  it("npm start schedules the backup every night, where and when the page says, and how to change it", () => {
+    const schedule: string = readSource("backupSchedule");
+    const backup: string = readSource("backup");
+    const config: Map<string, string> = configExample();
+
+    // 03:00 by default, in config.example.env and in what npm start reads.
+    expect(config.get("BACKUP_SCHEDULE")).toBe("daily");
+    expect(config.get("BACKUP_AT")).toBe("03:00");
+    expect(schedule).toContain('const DEFAULT_TIME = "03:00";');
+    // Where it goes, in order: systemd as root, /etc/cron.d, the crontab.
+    expect(schedule).toContain('const SCHEDULE_NAME = "oneuptime-backup";');
+    expect(schedule).toContain('const CRON_DIRECTORY = "/etc/cron.d";');
+    expect(schedule).toContain("Persistent=true");
+    expect(schedule).toContain('"--scheduled"');
+    // The log, and the room a scheduled run leaves.
+    expect(backup).toContain('BACKUP_LOG="$BACKUP_FOLDER/backup.log"');
+    expect(readSource("backupDumps")).toContain(
+      "BACKUP_DUMPS_RESERVE_BYTES=2147483648",
+    );
+    expect(readSource("backupDumps")).toContain(
+      'if [ $((disk / 10)) -lt "$BACKUP_DUMPS_RESERVE_BYTES" ]; then',
+    );
+    // Run from anywhere, as cron and systemd start it.
+    expect(backup).toContain('cd "$(dirname "$0")"');
+
+    expect(page).toContain(
+      "`npm start` schedules `npm run backup` every day at 03:00, this server's time: with a systemd timer, `oneuptime-backup.timer`, when it runs as root, else in `/etc/cron.d/oneuptime-backup`, else in your crontab.",
+    );
+    expect(page).toContain(
+      "Each scheduled run writes what it did to `Backups/backup.log`, and leaves 2 GB free on the disk besides its dump (a tenth of a disk smaller than 20 GB): when there is less room, it makes no dump, and Server Setup says the backup failed for lack of disk space.",
+    );
+    expect(page).toContain("systemctl list-timers oneuptime-backup.timer");
+    expect(page).toContain("In a crontab, `crontab -l` shows it.");
+    expect(page).toContain(
+      "To back up at another time, set `BACKUP_AT` in `config.env` (such as `BACKUP_AT=01:30`) and run `npm start`. To turn the schedule off, set `BACKUP_SCHEDULE=off` and run `npm start`.",
+    );
+    expect(page).toContain(
+      "`npm run doctor` says when the schedule is missing or out of date, and `npm run doctor -- --fix` puts it back.",
+    );
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.failedForRoom).toContain(
+      "for lack of disk space",
+    );
+  });
+
+  /*
+   * #12910: a run asked to back up ClickHouse tells OneUptime how that part
+   * went, and Server Setup calls a failed one failing, as the page says.
+   */
+  it("a run whose ClickHouse part failed ends with an error, and Server Setup says ClickHouse failed", () => {
+    const backup: string = readSource("backup");
+
+    expect(backup).toContain('CLICKHOUSE_OUTCOME="failed"');
+    expect(backup).toContain('CLICKHOUSE_OUTCOME="ok"');
+    expect(backup).toContain('CLICKHOUSE_OUTCOME="skipped"');
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed).toContain(
+      "PostgreSQL was backed up, but the ClickHouse backup failed.",
+    );
+
+    expect(page).toContain(
+      "When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.",
+    );
+  });
+
+  /*
+   * #12899: with BACKUP_OFFSITE_DESTINATION set, each backup is copied off
+   * the server, to the places and in the way the page says; a failed copy
+   * fails the run and Server Setup says so; and config.env goes too when
+   * asked, encrypted, read back with the command the page shows.
+   */
+  it("each backup is copied off the server where BACKUP_OFFSITE_DESTINATION says, as the page says, and config.env reads back with the page's command", () => {
+    const offsite: string = readSource("backupOffsite");
+    const backup: string = readSource("backup");
+    const config: Map<string, string> = configExample();
+
+    // Empty as it ships, so nothing leaves the server; each named on the page.
+    for (const name of [
+      "BACKUP_OFFSITE_DESTINATION",
+      "BACKUP_OFFSITE_ENDPOINT",
+      "BACKUP_OFFSITE_REGION",
+      "BACKUP_OFFSITE_ACCESS_KEY_ID",
+      "BACKUP_OFFSITE_SECRET_ACCESS_KEY",
+      "BACKUP_OFFSITE_SSH_KEY",
+      "BACKUP_OFFSITE_PASSPHRASE",
+    ]) {
+      expect({ name, value: config.get(name) }).toEqual({ name, value: "" });
+      expect({ name, named: page.includes(`\`${name}\``) }).toEqual({
+        name,
+        named: true,
+      });
+    }
+    expect(config.get("BACKUP_OFFSITE_INCLUDE_CONFIG")).toBe("false");
+
+    // After a good dump, in a pinned rclone image; a failed copy fails the run.
+    expect(offsite).toMatch(
+      /^BACKUP_OFFSITE_IMAGE="rclone\/rclone:\d+\.\d+\.\d+"$/m,
+    );
+    expect(backup).toContain(
+      'if [ "$BACKUP_DUMPED" = "true" ] && [ -n "${BACKUP_OFFSITE_DESTINATION:-}" ]; then',
+    );
+    expect(backup).toContain(
+      'if backup_offsite_copy "$BACKUP_FOLDER" "$BACKUP_FILE_NAME" "$BACKUP_KEEP_DAYS"; then',
+    );
+    expect(blockFrom(backup, 'OFFSITE_OUTCOME="failed"', "fi")).toContain(
+      "BACKUP_EXIT=1",
+    );
+    // The copy's size, and the copies kept there, by BACKUP_KEEP_DAYS, never the one just made.
+    expect(offsite).toContain('if [ "$copied" != "$size" ]; then');
+    expect(offsite).toContain('[ "$name" = "$kept" ]');
+    // The four places, as the page lists them.
+    expect(offsite).toContain('"RCLONE_CONFIG_OFFSITE_PROVIDER=AWS"');
+    expect(offsite).toContain('"RCLONE_CONFIG_OFFSITE_ENDPOINT=$endpoint"');
+    expect(offsite).toContain('"RCLONE_CONFIG_OFFSITE_ENV_AUTH=true"');
+    expect(offsite).toContain(
+      "for candidate in id_ed25519 id_ecdsa id_rsa; do",
+    );
+    expect(offsite).toContain('known_hosts="$home/.ssh/known_hosts"');
+    expect(offsite).toContain('"--volume=$path:/offsite"');
+    // Keys by name only, never on a command line.
+    expect(offsite).toContain('names+=(-e "${assignment%%=*}")');
+    expect(offsite).toContain("-pass env:BACKUP_OFFSITE_PASSPHRASE");
+
+    // config.env, encrypted as the page's command decrypts it, beside its backup.
+    const cipherLine: RegExp = /^BACKUP_OFFSITE_CIPHER=\((.+)\)$/m;
+    const decryptLine: RegExp = /^BACKUP_OFFSITE_DECRYPT="(.+)"$/m;
+    const cipher: string = cipherLine.exec(offsite)![1]!;
+    const decrypt: string = decryptLine.exec(offsite)![1]!;
+
+    expect(decrypt).toBe(`openssl enc -d ${cipher}`);
+    expect(offsite).toContain(
+      "printf 'config-%s.env.enc\\n' \"${stem%.backup}\"",
+    );
+
+    // npm run doctor tries it.
+    expect(readSource("doctor")).toContain(
+      'const { checkOffsite } = require("./BackupOffsiteCheck");',
+    );
+    expect(readSource("backupOffsiteCheck")).toContain(
+      'return spawnSync("bash", [SCRIPT, "--test"], {',
+    );
+    for (const step of ["rcat", "cat", "lsf", "deletefile"]) {
+      expect(blockFrom(offsite, "backup_offsite_test() {", "\n}\n")).toContain(
+        `-- ${step} `,
+      );
+    }
+
+    // Server Setup, in the words the page gives it.
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.failedCopy).toContain(
+      "was not copied off the server.",
+    );
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.doneCopied).toContain(
+      "copied off the server.",
+    );
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.doneHereOnly).toContain(
+      "on this server only.",
+    );
+
+    expect(page).toContain(
+      "Set `BACKUP_OFFSITE_DESTINATION` in `config.env`, and `npm run backup` copies each backup it makes there, checks that the copy is the backup's size, and deletes the copies there made more than `BACKUP_KEEP_DAYS` days before it, never the one it just made. It copies with rclone, in the `rclone/rclone` Docker image, so there is nothing to install. Left empty, as it ships, the backups stay on this server only.",
+    );
+    expect(page).toContain(
+      "It signs in with the private key `BACKUP_OFFSITE_SSH_KEY` names, else `~/.ssh/id_ed25519`, `id_ecdsa` or `id_rsa`, and only to a server whose key is in `~/.ssh/known_hosts`",
+    );
+    expect(page).toContain(
+      "`npm run doctor` does each of these with a test file, and says which failed",
+    );
+    expect(page).toContain(
+      "When a copy fails, the backup stays in the `Backups` folder, the run says why and ends with an error, and Server Setup shows the backup as failing: it says the last backup was not copied off the server. Otherwise Server Setup says whether the last backup was copied off the server, or is on this server only.",
+    );
+    expect(page).toContain(
+      "Beside each backup, `config.env` is copied encrypted with that passphrase, as `config-<date>T<time>Z-v<version>.env.enc`.",
+    );
+    expect(page).toContain(
+      `${decrypt} -in config-<date>T<time>Z-v<version>.env.enc -out config.env`,
+    );
+  });
+
+  it("the restore asks first, restores the newest backup unless told which, into a new database that takes OneUptime's database's place once it is ready", () => {
     const restore: string = readSource("restore");
-    const command: string = blockFrom(restore, "/usr/bin/pg_restore", "\n");
+    const command: string = blockFrom(
+      restore,
+      "/usr/bin/pg_restore --no-owner",
+      "\n",
+    );
     const config: Map<string, string> = configExample();
 
     expect(restore).toContain(
       'read -r -p "Do you want to restore into $DATABASE_RESTORE_NAME? [y/N] " response',
     );
-    expect(command).toContain("--clean --if-exists");
-    expect(command).not.toContain("--create");
-    expect(config.get("DATABASE_RESTORE_FILENAME")).toBe("db-31.backup");
+    // Into a new database, stopping at the first error, as the Enterprise restore does (#12896).
+    expect(command).toContain("--exit-on-error");
+    expect(command).toContain('/$RESTORED_DATABASE" ');
+    expect(command).not.toContain("--clean");
+    expect(restore).toContain(
+      'RESTORED_DATABASE="$(restore_suffixed_name "$DATABASE_RESTORE_NAME" "_restore_$RESTORE_TIME")"',
+    );
+    expect(restore).toContain(
+      'SET_ASIDE_DATABASE="$(restore_suffixed_name "$DATABASE_RESTORE_NAME" "_old_$RESTORE_TIME")"',
+    );
+    // Saved first, unless --no-safety-backup; brought up to this release; then switched.
+    expect(restore).toContain(
+      'SAFETY_NAME="$(backup_dump_name "$(backup_dump_now)" "$INSTALLED_VERSION" before-restore)"',
+    );
+    expect(restore).toContain('--no-safety-backup) SAFETY_BACKUP="false" ;;');
+    expect(restore).toContain(
+      'docker compose run --rm -T -e DATABASE_NAME="$RESTORED_DATABASE" app npm run migrate',
+    );
+    expect(restore).toContain(
+      '"ALTER DATABASE \\"$live\\" RENAME TO \\"$aside\\"; ALTER DATABASE \\"$incoming\\" RENAME TO \\"$live\\""',
+    );
+    // The user may create databases (in the Enterprise restore's words) and rename this one, as the page says.
+    expect(restore).toContain(
+      "may not create databases, which a restore needs: it restores into a new database beside the current one. Run ALTER USER $DATABASE_RESTORE_USERNAME CREATEDB; and try again.",
+    );
+    expect(restore).toContain("pg_has_role(current_user, datdba, 'USAGE')");
+    // Empty: the newest backup in the folder (#12903).
+    expect(config.get("DATABASE_RESTORE_FILENAME")).toBe("");
+    expect(restore).toContain(
+      'DUMP_NAME="$(backup_dumps_newest "$RESTORE_FOLDER")"',
+    );
+    expect(restore).toContain(
+      "backup_dumps_newest_first \"$RESTORE_FOLDER\" | awk 'NR <= 5'",
+    );
     expect(config.get("DATABASE_RESTORE_PASSWORD")).toBe("");
 
     expect(page).toContain(
-      "`DATABASE_RESTORE_FILENAME` to the backup to restore, such as `db-31.backup`. Then run `npm run restore` (or `bash restore.sh`). The database it restores into has to exist already",
+      "Then run `npm run restore` (or `bash restore.sh`): it restores the newest backup in the `Backups` folder, and before it asks, it shows when that backup was made, how old it is, its size and the version that made it, and lists the five newest. To restore another one, name it: `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`, or set `DATABASE_RESTORE_FILENAME` to its name. Backups an older release named `db-<day of the month>.backup` restore the same way.",
     );
     expect(page).toContain(
-      "`restore.sh` drops every object in the backup from the target database before recreating it. It asks before it starts; check the database name it shows.",
+      "The restore stops OneUptime itself, and starts it again at the end, so leave it running. Before it changes anything, it saves the database as it is to `Backups/before-restore-<date>T<time>Z-v<version>.backup` (`npm run restore -- --no-safety-backup` skips this). It restores the backup into a new database, brings that up to the version of OneUptime installed, and only then puts it in the place of OneUptime's database, which it keeps as `oneuptimedb_old_<time>`. If a step fails, it says which, and OneUptime's database stays as it was.",
+    );
+    expect(page).toContain(
+      "A backup restores onto the version of OneUptime that made it, or a newer one. To go back to an older version, set `APP_TAG` in `config.env` to it and run `npm run update` first, then restore a backup that version made. With PostgreSQL of your own (`DATABASE_RESTORE_HOST`), its user needs the right to create databases (`ALTER USER <user> CREATEDB;`), and has to own OneUptime's database or be a superuser.",
+    );
+    expect(page).toContain(
+      "`restore.sh` replaces the whole database with the backup: whatever changed since the backup was made is gone from OneUptime. It asks before it starts; check the backup and the database name it shows.",
+    );
+    // It no longer drops the backup's objects from the database it restores into.
+    expect(page).not.toContain("drops every object in the backup");
+  });
+
+  /*
+   * #12874: the restore reads the backup's key check before it asks, so
+   * before it stops OneUptime or restores anything, and stops when
+   * ENCRYPTION_SECRET is not its key. The page says so, as the script does
+   * it.
+   */
+  it("the restore checks ENCRYPTION_SECRET against the backup before it asks, and stops when it is not the backup's key", () => {
+    const restore: string = readSource("restore");
+    const check: number = restore.indexOf(
+      "node ./Scripts/Install/EncryptionKeyCheck.js",
+    );
+
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(restore.indexOf("read -r -p "));
+    expect(check).toBeLessThan(
+      restore.indexOf("/usr/bin/pg_restore --no-owner"),
+    );
+    expect(restore).toContain('if [ "$KEY_CHECK_STATUS" -eq 3 ]; then');
+    expect(restore).toContain("exit 3");
+
+    expect(page).toContain(
+      "Before it asks, it also checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops when it is not: set `ENCRYPTION_SECRET` to the value it had on the installation that made the backup, then run it again.",
     );
   });
 
@@ -2306,6 +2654,21 @@ describe("Docker Compose, against the compose files and scripts", () => {
       "`npm run update` adds any new settings from `config.example.env` to your `config.env` (your own values stay), pulls the new images and restarts OneUptime.",
     );
     expect(sectionOf(page, "## Update OneUptime")).not.toContain("sudo");
+
+    // npm run update fetches and moves the checkout itself, after its guard (#12882).
+    expect(sectionOf(page, "## Update OneUptime")).toContain(
+      "```bash\ngit checkout release\nnpm run update\n```",
+    );
+    expect(page).toContain(
+      "To move to one release and stay on it, run `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: it checks out that release's files and sets `APP_TAG` to it, so the release's images run with its own files.",
+    );
+    expect(readSource("update")).toMatch(
+      /updateTo: String\(environment\.ONEUPTIME_UPDATE_TO/,
+    );
+    expect(readSource("update")).toMatch(
+      /"checkout",\s*"--quiet",\s*plan\.tag/,
+    );
+    expect(readSource("update")).toMatch(/setSetting\(before,\s*"APP_TAG"/);
   });
 
   it("APP_TAG picks the image, release by default, with enterprise- in front for the Enterprise Edition", () => {
@@ -2813,8 +3176,12 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     expect(readSource("chartAppHeadlessService")).toContain(
       "  clusterIP: None\n",
     );
+    // The Ingress's backend: the gateway, or the app with nginx.enabled false (oneuptime.ingress.backend).
     expect(readSource("chartIngress")).toContain(
-      '{{- $defaultServiceName := ternary (printf "%s-nginx" .Release.Name) (printf "%s-app" .Release.Name) .Values.nginx.enabled }}',
+      '{{- $backend := include "oneuptime.ingress.backend" . | fromYaml }}',
+    );
+    expect(readSource("chartEdge")).toContain(
+      "{{- $name := $ingress.serviceName | default (ternary $gateway $app .Values.nginx.enabled) -}}",
     );
 
     expect(page).toContain(
@@ -2828,7 +3195,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     );
   });
 
-  it("both operators are bundled, start as single instances, and take the keys the page names", () => {
+  it("both operators are bundled, off unless highAvailability or their own key turns them on, start as single instances, and take the keys the page names", () => {
     const dependencies: Array<{ name: string; condition?: string }> = (
       yamlOf("chartManifest") as {
         dependencies: Array<{ name: string; condition?: string }>;
@@ -2842,13 +3209,23 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       })?.condition;
     };
 
-    expect(conditionOf("cloudnative-pg")).toBe("postgresOperator.cnpg.enabled");
-    expect(conditionOf("altinity-clickhouse-operator")).toBe(
-      "clickhouseOperator.altinity.enabled",
+    /*
+     * Each operator's own key decides when it is set, and values.yaml leaves
+     * it unset, so the condition falls through to highAvailability, off by
+     * default.
+     */
+    expect(conditionOf("cloudnative-pg")).toBe(
+      "postgresOperator.cnpg.enabled,highAvailability",
     );
-    expect(valueAt(values, "postgresOperator.cnpg.enabled")).toBe(false);
+    expect(conditionOf("altinity-clickhouse-operator")).toBe(
+      "clickhouseOperator.altinity.enabled,highAvailability",
+    );
+    expect(valueAt(values, "highAvailability")).toBe(false);
+    expect(valueAt(values, "postgresOperator.cnpg.enabled")).toBeUndefined();
     expect(valueAt(values, "postgresOperator.cnpg.instances")).toBe(1);
-    expect(valueAt(values, "clickhouseOperator.altinity.enabled")).toBe(false);
+    expect(
+      valueAt(values, "clickhouseOperator.altinity.enabled"),
+    ).toBeUndefined();
     expect(
       valueAt(values, "clickhouseOperator.altinity.cluster.replicasCount"),
     ).toBe(1);
@@ -2861,12 +3238,14 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     expect(valueAt(values, "externalValkey.host")).toBeNull();
 
     for (const key of [
+      "highAvailability: true",
       "postgresOperator.cnpg.enabled",
       "postgresOperator.cnpg.instances",
       "clickhouseOperator.altinity.enabled",
       "clickhouseOperator.altinity.cluster.replicasCount",
       "shardsCount",
       "externalValkey",
+      "externalValkey.sentinel",
     ]) {
       expect({ key, onPage: page.includes(`\`${key}\``) }).toEqual({
         key,
@@ -2875,8 +3254,13 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     }
 
     expect(page).toContain(
-      "The chart's built-in datastores run as **single instances** by default.",
+      "The chart's built-in datastores run as **single instances** by default, under every `scale` profile.",
     );
+    // The cache Valkey stays one pod, highAvailability or not, and says so.
+    expect(page).toContain(
+      "the chart does not replicate Valkey: the cache stays a **single pod**.",
+    );
+    expect(page).not.toContain("OneUptime connects to a single host and port");
     expect(page).toContain(
       "Its bundled ClickHouse Keeper runs **3 nodes** for quorum.",
     );
@@ -4505,8 +4889,9 @@ describe("Twilio Integration, against the notification server and the forms", ()
     expect(page).toContain("`X-Twilio-Signature` header through proxies");
   });
 
-  it("a callback whose signature does not match is refused with a 403, changes nothing, and is logged as the page quotes it (#9979)", () => {
+  it("a callback whose signature does not match is refused with a 403, changes nothing, and is logged as the page quotes it (#9979, #12762)", () => {
     const signature: string = readSource("twilioWebhookSignature");
+    const refusalLog: string = readSource("twilioCallbackRefusalLog");
 
     for (const source of [
       readSource("smsApi"),
@@ -4515,21 +4900,27 @@ describe("Twilio Integration, against the notification server and the forms", ()
     ]) {
       // Refused before anything is written: right after the check.
       expect(source).toMatch(
-        /if \(!signed\.account\) \{\s*logger\.warn\(\s*getTwilioCallbackRefusedMessage\(\{[\s\S]*?\}\),\s*\);\s*res\.status\(403\)\.send\("Forbidden"\);\s*return;\s*\}/,
+        /if \(!signed\.account\) \{\s*TwilioCallbackRefusalLog\.record\(\{\s*kind: TwilioCallbackKind\.\w+,[\s\S]*?\}\);\s*res\.status\(403\)\.send\("Forbidden"\);\s*return;\s*\}/,
       );
     }
 
     expect(signature).toContain(
       'export const TWILIO_CALLBACK_REFUSED: string = "Twilio callback refused";',
     );
+    // The line starts with it, is said at every LOG_LEVEL but OFF, and once a minute a kind.
+    expect(refusalLog).toContain("getTwilioCallbackRefusedMessage({");
+    expect(refusalLog).toContain("logger.warn(line, OPERATOR_NOTICE);");
+    expect(refusalLog).toContain(
+      "export const TWILIO_CALLBACK_REFUSAL_LOG_INTERVAL_MS: number = 60 * 1000;",
+    );
     expect(page).toContain(
       "A callback whose signature does not match is refused with a 403 and changes nothing.",
     );
     expect(page).toContain(
-      "the server's log has a line that starts with `Twilio callback refused`",
+      "the server's log has a line whose message starts with `Twilio callback refused` and says why, without the tokens or the auth token, at every log level unless logging is turned off. Each kind of callback gets at most one such line a minute, with how many of that kind were refused",
     );
     expect(page).toContain(
-      "A 403 means OneUptime refused the callback: the server's log says why, in a line that starts with `Twilio callback refused`.",
+      "A 403 means OneUptime refused the callback: the server's log says why, in a line whose message starts with `Twilio callback refused`, at most once a minute for each kind of callback.",
     );
   });
 

@@ -158,6 +158,8 @@ const TOKEN_SIGNING_KEY_USERS: Array<string> = [
   "packages/Common/Server/Utils/AI/Toolbox/WorkflowBuilderTools.ts",
   // Derives, under a label of its own, the key a custom domain's readiness proof is signed with.
   "packages/Common/Server/Utils/CustomDomain/CustomDomainServerReadiness.ts",
+  // Derives, under a label of its own, a new self-hosted server's setup token, which its first sign-up must hold (#12837).
+  "packages/Common/Server/Utils/FirstAdmin/FirstAdminSetupToken.ts",
   "packages/Common/Server/Utils/JsonWebToken.ts",
   "packages/Common/Server/Utils/Mcp/McpOAuthSignedToken.ts",
   // Derives, under a label of its own, the key a wrong component key's digest is made with.

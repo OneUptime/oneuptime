@@ -1,15 +1,37 @@
-// The first step of `npm run update`: brings a Docker Compose install's files
-// up to date - the branch it follows, version-jump guard, config.env merge,
-// and pre-update backup check - before the new images are pulled and npm start
-// starts them.
+// The first step of `npm run update`: reads which release runs here, works
+// out where the checkout goes without moving it, stops a jump across major
+// versions, offers a backup, and only then moves the checkout and merges
+// config.env - before the new images are pulled and npm start starts them.
 
 const fs = require("fs");
+const path = require("path");
 const { spawnSync } = require("child_process");
 const {
   mergeEnvTemplate,
   describeEnterpriseImageTagChanges,
+  describeAddedSettings,
+  describeNoLongerRead,
+  ENTERPRISE_TAG_PREFIX,
 } = require("./MergeEnvTemplate");
-const { ok, warn, stop } = require("./StartOutput");
+const { ok, warn, stop, listed } = require("./StartOutput");
+const {
+  parseVersion,
+  compareVersions,
+  readRunningVersion,
+  previousVersion,
+  writeRunningVersion,
+} = require("./RunningVersion");
+const { setSetting } = require("./EditConfig");
+const { readSettings } = require("./ReplacePlaceholderSecrets");
+const { applyChangedDefaults } = require("./ChangedDefaults");
+const {
+  ROLLING_BACK_URL,
+  checkGoingBack,
+  backupsFolderOf,
+  backupsMadeBy,
+  refusalLines,
+} = require("./RollbackCheck");
+const { PRIVATE_MODE } = require("./ConfigFileAccess");
 
 /*
  * WHY
@@ -18,30 +40,61 @@ const { ok, warn, stop } = require("./StartOutput");
  * Scripts/Install/configure.sh: a developer's setup that asks for the sudo
  * password, installs gomplate and ts-node machine-wide and renders every
  * Dockerfile.tpl - none of which an install that pulls released images
- * needs. Of what it did, an update needs:
+ * needs. Of what it did, an update needs, in this order:
  *
- *   - `git pull --ff-only` on the branch the install follows (release, as the
- *     Docker Compose guide clones it), so the compose files match the images
- *     about to be pulled. A checkout at a fixed commit - a release tag an
- *     operator pinned - is left where it is, and said so. A pull that cannot
- *     fast-forward (files changed by hand) stops the update before anything
- *     is pulled or restarted.
- *   - A major-version jump guard: skipping across multiple major versions in
- *     one jump (for example 14.x -> 18.x) can break database migrations and
- *     removed settings. When a multi-major jump is detected, Update.js stops
- *     with step-by-step upgrade guidance before pulling new images unless
- *     `--allow-major-skip` / `ONEUPTIME_ALLOW_MAJOR_SKIP=true` is set.
- *   - Scripts/Install/MergeEnvTemplate.js: the settings config.example.env
- *     gained are added to config.env, with their defaults; the operator's own
- *     values stay.
- *   - A pre-update backup prompt/reminder so operators do not pull new images
- *     and run destructive migrations without a PostgreSQL + config.env backup.
+ *   1. The release that runs here (RunningVersion.js): the app container's
+ *      version, OneUptime's /version, or what npm start recorded - never the
+ *      checkout's package.json, which a `git pull` run by hand may already
+ *      have moved to the new release (#12882). With nothing running (a new
+ *      install), the release a pinned APP_TAG names, or the checkout's.
+ *   2. Where the checkout goes, found without moving it: `git fetch`, then
+ *      the version in package.json at the upstream of the branch the install
+ *      follows (release, as the Docker Compose guide clones it). A checkout
+ *      at a fixed commit - a release tag an operator pinned - stays where it
+ *      is, and says so. ONEUPTIME_UPDATE_TO=<version> picks a release
+ *      instead: its tag.
+ *   3. A major-version jump guard: skipping a major version in one update
+ *      (14.x -> 18.x) skips the database migrations and setting changes of
+ *      the ones between. Update.js stops it with one command for each major
+ *      version in turn, unless `--allow-major-skip` /
+ *      `ONEUPTIME_ALLOW_MAJOR_SKIP=true` is set; going up one major version,
+ *      it warns, with the link to that version's notes.
+ *
+ *      Going back to an older release is a rollback, which no guard stops
+ *      (#12887). It leaves the database as the newer release left it, so
+ *      the schema migrations since the older release are read first
+ *      (RollbackCheck.js): one that drops or changes what the older release
+ *      uses stops the update, naming the backup that release made to go
+ *      back with instead (npm run rollback). APP_TAG set back by hand to a
+ *      release older than the one that runs - the upgrade guide's way back
+ *      before npm run rollback - goes back to it as ONEUPTIME_UPDATE_TO
+ *      would, with its files as well as its images.
+ *   4. A pre-update backup prompt/reminder, so operators do not pull new
+ *      images and run their migrations without a PostgreSQL + config.env
+ *      backup.
+ *   5. Only then does the checkout move: `git merge --ff-only` to the
+ *      upstream (what `git pull --ff-only` did), or `git checkout <tag>`
+ *      with APP_TAG set to it. A guard or a backup that stops the update
+ *      leaves the checkout at the commit it started from, next to the
+ *      containers that still run it. A move git refuses (files changed by
+ *      hand) stops the update before anything is pulled or restarted.
+ *   6. Scripts/Install/MergeEnvTemplate.js: the settings config.example.env
+ *      gained are added to config.env, with their defaults; the operator's
+ *      own values stay. Then ChangedDefaults.js: a setting still at a
+ *      default a release has since changed on purpose moves to the new
+ *      default, or is named with what changed and why (#12836), unless
+ *      ONEUPTIME_KEEP_OLD_DEFAULTS (config.env's, this update's, or
+ *      `--keep-old-defaults`) keeps it.
  *
  * npm run update then pulls the images and runs npm start, which checks the
  * server and gives every new placeholder secret its own value.
  */
 
 const UPGRADING_DOCS_URL = "https://oneuptime.com/docs/installation/upgrading";
+
+// What every release of OneUptime has (Scripts/Install/WithConfig.sh came in 14.0.94).
+const PIN_COMMAND = "node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG";
+const OLDEST_FILE_NEEDED = "Scripts/Install/WithConfig.sh";
 
 const isTruthy = (value) => {
   const text = String(value || "")
@@ -53,7 +106,8 @@ const isTruthy = (value) => {
 /*
  * Parses CLI flags and environment overrides. Because `npm run update -- ...`
  * forwards CLI args to the last command in package.json's `&&` chain, every
- * option also has an environment variable equivalent.
+ * option also has an environment variable equivalent, and
+ * ONEUPTIME_UPDATE_TO has nothing else.
  */
 const parseUpdateFlags = (argv, env) => {
   const args = Array.isArray(argv) ? argv : [];
@@ -69,6 +123,16 @@ const parseUpdateFlags = (argv, env) => {
     runBackup:
       args.indexOf("--run-backup") !== -1 ||
       isTruthy(environment.ONEUPTIME_RUN_BACKUP),
+    /*
+     * The settings to keep at an old default this time (ChangedDefaults.js):
+     * "true" for all of them, or their names.
+     */
+    keepOldDefaults:
+      args.indexOf("--keep-old-defaults") !== -1
+        ? "true"
+        : String(environment.ONEUPTIME_KEEP_OLD_DEFAULTS || "").trim(),
+    // The release to move to, instead of the newest on the branch followed.
+    updateTo: String(environment.ONEUPTIME_UPDATE_TO || "").trim(),
   };
 };
 
@@ -119,9 +183,8 @@ const readPackageVersion = (cwd, fileSystem) => {
 };
 
 /*
- * Minimal self-contained reader for a single setting in config.env so
- * Update.js carries no extra module dependencies beyond StartOutput and
- * MergeEnvTemplate.
+ * Minimal self-contained reader for a single setting in config.env, as
+ * WithConfig.sh reads it: the last assignment wins.
  */
 const readConfigSetting = (cwd, key, fileSystem) => {
   const fsImpl = fileSystem || fs;
@@ -178,11 +241,18 @@ const readConfigSetting = (cwd, key, fileSystem) => {
   return value;
 };
 
+// The upgrade guide's section on going from one major version to the next.
+const upgradeNotesUrl = (fromMajor, toMajor) => {
+  return `${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-${fromMajor}-${toMajor}`;
+};
+
 /*
  * Checks whether upgrading from `currentVersion` to `targetVersion` skips one
  * or more major versions (targetMajor - currentMajor > 1).
  *
- * Returns { blocked, warning, currentMajor, targetMajor, steps, message }.
+ * Returns { blocked, warning, currentMajor, targetMajor, steps, skipped,
+ * message }: steps the major versions to go through ("v15", ...), skipped
+ * the ones a single update would skip (15, ...).
  */
 const checkMajorVersionJump = (
   currentVersion,
@@ -191,68 +261,144 @@ const checkMajorVersionJump = (
 ) => {
   const currentMajor = parseMajorVersion(currentVersion);
   const targetMajor = parseMajorVersion(targetVersion);
+  const decision = {
+    blocked: false,
+    warning: null,
+    currentMajor: currentMajor,
+    targetMajor: targetMajor,
+    steps: [],
+    skipped: [],
+    message: null,
+  };
 
   if (
     currentMajor === null ||
     targetMajor === null ||
     targetMajor <= currentMajor
   ) {
-    return {
-      blocked: false,
-      warning: null,
-      currentMajor: currentMajor,
-      targetMajor: targetMajor,
-      steps: [],
-      message: null,
-    };
+    return decision;
   }
-
-  const gap = targetMajor - currentMajor;
-
-  if (gap === 1) {
-    return {
-      blocked: false,
-      warning: `Major version upgrade detected (${currentVersion} -> ${targetVersion}). Review the release notes before continuing: ${UPGRADING_DOCS_URL}`,
-      currentMajor: currentMajor,
-      targetMajor: targetMajor,
-      steps: [`v${targetMajor}`],
-      message: null,
-    };
-  }
-
-  const steps = [];
 
   for (let major = currentMajor + 1; major <= targetMajor; major += 1) {
-    steps.push(`v${major}`);
+    decision.steps.push(`v${major}`);
+
+    if (major < targetMajor) {
+      decision.skipped.push(major);
+    }
   }
 
-  const chain = [`v${currentMajor}`].concat(steps).join(" -> ");
+  if (targetMajor - currentMajor === 1) {
+    decision.warning = `Major version upgrade: this update moves OneUptime from ${currentVersion} to ${targetVersion}. Read what ${targetMajor} asks of you before it starts: ${upgradeNotesUrl(currentMajor, targetMajor)}`;
+
+    return decision;
+  }
+
+  const skipped = listed(decision.skipped.map(String));
 
   if (allowMajorSkip) {
-    return {
-      blocked: false,
-      warning: `Skipping multiple major versions (${currentVersion} -> ${targetVersion}: ${chain}) because --allow-major-skip / ONEUPTIME_ALLOW_MAJOR_SKIP=true is set. Ensure you have a verified database backup first.`,
-      currentMajor: currentMajor,
-      targetMajor: targetMajor,
-      steps: steps,
-      message: null,
-    };
+    decision.warning = `Skipping major version${decision.skipped.length === 1 ? "" : "s"} ${skipped} (${currentVersion} -> ${targetVersion}), as --allow-major-skip / ONEUPTIME_ALLOW_MAJOR_SKIP=true asks: their database migrations and setting changes all run at once. Have a backup you have checked, and read every version's notes: ${UPGRADING_DOCS_URL}`;
+
+    return decision;
   }
 
-  const message =
-    `Refusing to skip multiple major versions in one update (${currentVersion} -> ${targetVersion}). ` +
-    `Upgrade one major version at a time (${chain}) so each release's database migrations and config renames run cleanly: ` +
-    `pin APP_TAG in config.env to the latest release of each major version in order (${steps.join(", ")}) and run npm start between steps. ` +
-    `See ${UPGRADING_DOCS_URL}. To override this safety check anyway, run ONEUPTIME_ALLOW_MAJOR_SKIP=true npm run update (or pass --allow-major-skip to Update.js).`;
+  decision.blocked = true;
+  decision.message = `This update would take OneUptime from ${currentVersion} to ${targetVersion}, skipping ${skipped}. Upgrade one major version at a time, so each one's database migrations and setting changes run in turn. Nothing was updated or restarted. To skip them anyway, run ONEUPTIME_ALLOW_MAJOR_SKIP=true npm run update (or pass --allow-major-skip to Update.js).`;
 
-  return {
-    blocked: true,
-    warning: null,
-    currentMajor: currentMajor,
-    targetMajor: targetMajor,
-    steps: steps,
-    message: message,
-  };
+  return decision;
+};
+
+/*
+ * The steps from `currentMajor` to the target, one major version at a time:
+ * [{ major, version, notes, branch, command }]. A step checks out its
+ * release's files and pins APP_TAG to it, then runs npm run update, so each
+ * release's images run with that release's compose files and config.env
+ * template. A step's command runs in the checkout the step before left, with
+ * that release's npm run update: until every release along the way reads
+ * ONEUPTIME_UPDATE_TO, each step is written with git checkout and
+ * ReplaceValueInConfig.js, which every release has.
+ *
+ * options:
+ *   currentMajor, targetMajor, targetVersion
+ *   newestRelease(major): the newest release of that major version this
+ *     checkout has a tag for, or null
+ *   understandsUpdateTo(version): whether that release's npm run update
+ *     reads ONEUPTIME_UPDATE_TO
+ *   branch: the branch the last step goes back to, with APP_TAG back at
+ *     release (enterprise-release), when the install follows one; null pins
+ *     the target release
+ *   tagPrefix: "enterprise-" for the Enterprise Edition's images, else ""
+ */
+const upgradeSteps = (options) => {
+  const steps = [];
+
+  for (
+    let major = options.currentMajor + 1;
+    major <= options.targetMajor;
+    major += 1
+  ) {
+    const last = major === options.targetMajor;
+
+    steps.push({
+      major: major,
+      version: last ? options.targetVersion : options.newestRelease(major),
+      notes: upgradeNotesUrl(major - 1, major),
+      branch: last ? options.branch || null : null,
+    });
+  }
+
+  // Step 1 runs in this checkout, whose npm run update reads it.
+  const short = steps.slice(0, -1).every((step) => {
+    return step.version !== null && options.understandsUpdateTo(step.version);
+  });
+  const prefix = options.tagPrefix || "";
+
+  return steps.map((step) => {
+    let command = "";
+
+    if (step.branch) {
+      command = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}release && npm run update`;
+    } else if (short && step.version) {
+      command = `ONEUPTIME_UPDATE_TO=${step.version} npm run update`;
+    } else {
+      const version = step.version || "<version>";
+
+      command = `git checkout ${version} && ${PIN_COMMAND} ${prefix}${version} && npm run update`;
+    }
+
+    return Object.assign(step, { command: command });
+  });
+};
+
+/*
+ * The lines under a blocked update's ✗ line: what to run, step by step. A
+ * folder that is not a git checkout has no release to check out: its files
+ * are fetched by hand.
+ */
+const describeUpgradeSteps = (steps, isCheckout) => {
+  if (!isCheckout) {
+    return [
+      `    This folder is not a git checkout, so for ${listed(
+        steps.map((step) => {
+          return String(step.major);
+        }),
+      )} in turn: put that release's files here, set APP_TAG in config.env to it, read its notes (${UPGRADING_DOCS_URL}) and run npm run update.`,
+    ];
+  }
+
+  const lines = [
+    "    Back up before each step and read its notes, then run each command from this folder in turn:",
+  ];
+
+  steps.forEach((step, index) => {
+    const release = step.version
+      ? `OneUptime ${step.version}${step.branch ? `, back on the ${step.branch} branch` : ""}`
+      : `The newest OneUptime ${step.major} release, which git tag --list '${step.major}.*' lists`;
+
+    lines.push(`    ${index + 1}. ${release}. Its notes: ${step.notes}`);
+    lines.push(`       ${step.command}`);
+  });
+
+  return lines;
 };
 
 const runGitCommand = (args, options) => {
@@ -307,22 +453,180 @@ const succeeded = (result) => {
   return Boolean(result) && !result.error && result.status === 0;
 };
 
+// What a git command printed, trimmed, or null when it failed.
+const gitText = (runGit, cwd, args) => {
+  const result = runGit(args, { cwd: cwd });
+
+  return succeeded(result) ? String(result.stdout || "").trim() : null;
+};
+
+// The newest release of a major version this checkout has a tag for, or null.
+const newestReleaseOf = (runGit, cwd, major) => {
+  const releases = String(
+    gitText(runGit, cwd, ["tag", "--list", `${major}.*`]) || "",
+  )
+    .split("\n")
+    .map((tag) => {
+      return tag.trim();
+    })
+    .filter((tag) => {
+      return /^\d+\.\d+\.\d+$/.test(tag) && parseMajorVersion(tag) === major;
+    })
+    .sort(compareVersions);
+
+  return releases.length > 0 ? releases[releases.length - 1] : null;
+};
+
+// The version in package.json at a commit, or null.
+const versionAt = (runGit, cwd, commit) => {
+  try {
+    return parseVersion(
+      JSON.parse(gitText(runGit, cwd, ["show", `${commit}:package.json`]))
+        .version,
+    );
+  } catch (_error) {
+    return null;
+  }
+};
+
+// Whether a release's npm run update reads ONEUPTIME_UPDATE_TO.
+const understandsUpdateTo = (runGit, cwd, version) => {
+  const source = gitText(runGit, cwd, [
+    "show",
+    `${version}:Scripts/Install/Update.js`,
+  ]);
+
+  return Boolean(source) && source.indexOf("ONEUPTIME_UPDATE_TO") !== -1;
+};
+
+const handEditedFilesMessage = (what) => {
+  return `${what}, so nothing was updated or restarted. Files changed in this folder by hand are the usual reason (git status shows them): put them in docker-compose.override.yml or config.env instead, then run npm run update again.`;
+};
+
 /*
- * Pulls the branch the checkout follows. Returns "pulled", "not-a-checkout",
- * "detached" or "failed".
+ * ONEUPTIME_UPDATE_TO's release: a version (18.3.0, v18.3.0,
+ * enterprise-18.3.0) or a major version (18) for its newest release, after
+ * `git fetch --tags`. { kind: "release", tag, target, move } or
+ * { stopped: true }.
  */
-const pullRepository = (options) => {
+const planRelease = (options) => {
+  const runGit = options.runGit;
+  const log = options.log;
+  const cwd = options.cwd;
+  const wanted = options.updateTo
+    .replace(/^enterprise-/i, "")
+    .replace(/^v/i, "");
+  const isMajor = /^\d+$/.test(wanted) && Number(wanted) > 0;
+
+  if (!isMajor && !/^\d+\.\d+\.\d+$/.test(wanted)) {
+    log(
+      stop(
+        `ONEUPTIME_UPDATE_TO is ${options.updateTo}, which names no release, so nothing was updated or restarted. Write a release's version, such as 18.3.0, or a major version, such as 18, for its newest release.`,
+      ),
+    );
+    return { stopped: true };
+  }
+
+  if (!succeeded(runGit(["fetch", "--tags"], { cwd: cwd, inherit: true }))) {
+    log(
+      warn(
+        "git fetch --tags failed, so only the releases this checkout already has can be picked.",
+      ),
+    );
+  }
+
+  const tag = isMajor ? newestReleaseOf(runGit, cwd, Number(wanted)) : wanted;
+  const commit = tag
+    ? gitText(runGit, cwd, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        `refs/tags/${tag}^{commit}`,
+      ])
+    : null;
+
+  if (!commit) {
+    log(
+      stop(
+        isMajor
+          ? `This checkout has no release of OneUptime ${wanted} (git tag --list '${wanted}.*' lists them), so nothing was updated or restarted.`
+          : `This checkout has no release ${wanted} (git tag --list lists the ones it has), so nothing was updated or restarted.`,
+      ),
+    );
+    return { stopped: true };
+  }
+
+  if (
+    !succeeded(
+      runGit(["cat-file", "-e", `${commit}:${OLDEST_FILE_NEEDED}`], {
+        cwd: cwd,
+      }),
+    )
+  ) {
+    log(
+      stop(
+        `${tag} is older than the releases npm run update can move to, so nothing was updated or restarted. Follow the upgrade guide for it instead: ${UPGRADING_DOCS_URL}`,
+      ),
+    );
+    return { stopped: true };
+  }
+
+  return {
+    kind: "release",
+    tag: tag,
+    target: versionAt(runGit, cwd, commit) || tag,
+    move: commit,
+  };
+};
+
+/*
+ * Where the checkout goes, found without moving it: { kind, target, move,
+ * branch, upstream, tag }, or { stopped: true } once a ✗ line has said why
+ * the update cannot go on. kind is "not-a-checkout", "detached", "branch" or
+ * "release" (ONEUPTIME_UPDATE_TO); target the version the update takes
+ * OneUptime to; move the commit the checkout moves to once the guards pass,
+ * or null when it stays.
+ */
+const planCheckout = (options) => {
   const runGit = options.runGit || runGitCommand;
   const log = options.log || console.log;
   const cwd = options.cwd;
+  const localVersion = options.localVersion || null;
 
   if (!succeeded(runGit(["rev-parse", "--is-inside-work-tree"], { cwd }))) {
+    if (options.pinnedBack) {
+      log(
+        stop(
+          `This folder is not a git checkout, so its files cannot go back to ${options.updateTo}'s with the images, and nothing was updated or restarted. Put ${options.updateTo}'s files in this folder, keeping config.env, then run npm run update again.`,
+        ),
+      );
+      return { stopped: true };
+    }
+
+    if (options.updateTo) {
+      log(
+        stop(
+          "ONEUPTIME_UPDATE_TO picks a release by its git tag, and this folder is not a git checkout, so nothing was updated or restarted. Set APP_TAG in config.env to the release instead, and run npm run update without ONEUPTIME_UPDATE_TO.",
+        ),
+      );
+      return { stopped: true };
+    }
+
     log(
       warn(
         "This folder is not a git checkout, so its files were not updated: only config.env and the images are.",
       ),
     );
-    return "not-a-checkout";
+    return { kind: "not-a-checkout", target: localVersion, move: null };
+  }
+
+  if (options.updateTo) {
+    return planRelease({
+      runGit: runGit,
+      log: log,
+      cwd: cwd,
+      updateTo: options.updateTo,
+    });
   }
 
   const branch = runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], {
@@ -332,30 +636,194 @@ const pullRepository = (options) => {
   if (!succeeded(branch)) {
     log(
       warn(
-        "This checkout is at a fixed commit, not on a branch, so it was not pulled. To update, check out the release branch (git checkout release) and run npm run update again; to keep this version, set APP_TAG in config.env to it.",
+        "This checkout is at a fixed commit, not on a branch, so it was not pulled. To move it to another release, run ONEUPTIME_UPDATE_TO=<version> npm run update; to follow the latest release, check out the release branch (git checkout release) and run npm run update again.",
       ),
     );
-    return "detached";
+    return { kind: "detached", target: localVersion, move: null };
   }
 
   const name = String(branch.stdout || "").trim();
+  const upstream = gitText(runGit, cwd, [
+    "rev-parse",
+    "--abbrev-ref",
+    "--symbolic-full-name",
+    "@{u}",
+  ]);
 
-  if (!succeeded(runGit(["pull", "--ff-only"], { cwd, inherit: true }))) {
+  if (!upstream) {
     log(
       stop(
-        `git pull could not bring ${name} up to date, so nothing was updated or restarted. Files changed in this folder by hand are the usual reason (git status shows them): put them in docker-compose.override.yml or config.env instead, then run npm run update again.`,
+        `${name} follows no branch of a remote, so npm run update cannot tell which release to update to, and nothing was updated or restarted. Check out the release branch (git checkout release), then run npm run update again.`,
       ),
     );
-    return "failed";
+    return { stopped: true };
   }
 
-  log(ok(`Pulled the latest ${name}.`));
-  return "pulled";
+  if (!succeeded(runGit(["fetch"], { cwd: cwd, inherit: true }))) {
+    log(
+      stop(
+        `git fetch could not get ${upstream}, so nothing was updated or restarted. git says why above; once it can reach it, run npm run update again.`,
+      ),
+    );
+    return { stopped: true };
+  }
+
+  const head = gitText(runGit, cwd, ["rev-parse", "HEAD"]);
+  const latest = gitText(runGit, cwd, ["rev-parse", "@{u}"]);
+  const plan = {
+    kind: "branch",
+    branch: name,
+    upstream: upstream,
+    target: localVersion,
+    move: null,
+  };
+
+  // Up to date, or ahead with commits of its own and nothing new to pull.
+  if (
+    !head ||
+    !latest ||
+    head === latest ||
+    succeeded(
+      runGit(["merge-base", "--is-ancestor", latest, "HEAD"], { cwd: cwd }),
+    )
+  ) {
+    return plan;
+  }
+
+  // Commits of its own beside new ones, which a fast-forward cannot keep.
+  if (
+    !succeeded(
+      runGit(["merge-base", "--is-ancestor", "HEAD", latest], { cwd: cwd }),
+    )
+  ) {
+    log(
+      stop(
+        handEditedFilesMessage(`git pull could not bring ${name} up to date`),
+      ),
+    );
+    return { stopped: true };
+  }
+
+  plan.target = versionAt(runGit, cwd, latest);
+  plan.move = latest;
+
+  return plan;
 };
 
 /*
- * Adds what config.example.env gained to config.env (MergeEnvTemplate.js).
- * Returns whether it wrote config.env.
+ * Moves the checkout where planCheckout said. Returns false, once a ✗ line
+ * has said why, when git refuses: the checkout is then where it was.
+ */
+const moveCheckout = (plan, options) => {
+  const runGit = options.runGit || runGitCommand;
+  const log = options.log || console.log;
+  const cwd = options.cwd;
+
+  if (plan.kind === "branch") {
+    if (!plan.move) {
+      log(ok(`This checkout already has the latest ${plan.branch}.`));
+      return true;
+    }
+
+    if (
+      !succeeded(
+        runGit(["merge", "--ff-only", "--quiet", plan.move], {
+          cwd: cwd,
+          inherit: true,
+        }),
+      )
+    ) {
+      log(
+        stop(
+          handEditedFilesMessage(
+            `git pull could not bring ${plan.branch} up to date`,
+          ),
+        ),
+      );
+      return false;
+    }
+
+    log(ok(`Pulled the latest ${plan.branch}.`));
+    return true;
+  }
+
+  if (plan.kind === "release") {
+    if (
+      !succeeded(
+        runGit(
+          ["-c", "advice.detachedHead=false", "checkout", "--quiet", plan.tag],
+          { cwd: cwd, inherit: true },
+        ),
+      )
+    ) {
+      log(
+        stop(
+          handEditedFilesMessage(
+            `git checkout ${plan.tag} could not move this checkout`,
+          ),
+        ),
+      );
+      return false;
+    }
+
+    log(ok(`Checked out ${plan.tag}.`));
+  }
+
+  return true;
+};
+
+/*
+ * Sets APP_TAG in config.env to the release ONEUPTIME_UPDATE_TO picked, so
+ * npm start runs its images. Without config.env, makes it from the release's
+ * config.example.env first, as npm start would: private, mode 600, as it
+ * holds every password and key (ConfigFileAccess.js).
+ */
+const pinAppTag = (options) => {
+  const fileSystem = options.fileSystem || fs;
+  const log = options.log || console.log;
+  const configPath = path.join(options.cwd, "config.env");
+  const templatePath = path.join(options.cwd, "config.example.env");
+
+  if (!fileSystem.existsSync(configPath)) {
+    if (!fileSystem.existsSync(templatePath)) {
+      return false;
+    }
+
+    fileSystem.writeFileSync(
+      configPath,
+      fileSystem.readFileSync(templatePath, "utf8"),
+      { mode: PRIVATE_MODE },
+    );
+    log(
+      ok(
+        "Created config.env from config.example.env. Your settings live there.",
+      ),
+    );
+  }
+
+  const before = fileSystem.readFileSync(configPath, "utf8");
+  const after = setSetting(before, "APP_TAG", options.tag);
+
+  if (after !== before) {
+    fileSystem.writeFileSync(configPath, after);
+  }
+
+  log(
+    ok(
+      `APP_TAG in config.env is ${options.tag}, so npm start runs its images.`,
+    ),
+  );
+
+  return true;
+};
+
+/*
+ * Adds what config.example.env gained to config.env (MergeEnvTemplate.js),
+ * and moves a setting still at a default a release changed on purpose to
+ * the new one, or names it (ChangedDefaults.js). `release`: the release
+ * being updated to, which the comment above a moved setting names; `keep`:
+ * this update's ONEUPTIME_KEEP_OLD_DEFAULTS. Returns whether it wrote
+ * config.env.
  */
 const mergeConfig = (options) => {
   const fileSystem = options.fileSystem || fs;
@@ -372,10 +840,10 @@ const mergeConfig = (options) => {
   }
 
   const before = fileSystem.readFileSync(configPath, "utf8");
-  const merged = mergeEnvTemplate(
-    fileSystem.readFileSync(templatePath, "utf8"),
-    before,
-  );
+  const template = fileSystem.readFileSync(templatePath, "utf8");
+  const merged = mergeEnvTemplate(template, before, {
+    release: options.release,
+  });
 
   if (merged.carriedOver.length > 0) {
     log(
@@ -389,18 +857,32 @@ const mergeConfig = (options) => {
     log(describeEnterpriseImageTagChanges(merged.imageTagChanges));
   }
 
-  if (merged.contents === before) {
-    return false;
+  const moved = applyChangedDefaults({
+    contents: merged.contents,
+    templateSettings: readSettings(template),
+    release: options.release,
+    keep: options.keep,
+  });
+
+  if (moved.contents !== before) {
+    fileSystem.writeFileSync(configPath, moved.contents);
   }
 
-  fileSystem.writeFileSync(configPath, merged.contents);
-  log(
-    ok(
-      "Added the settings config.example.env gained to config.env, with their defaults. Your own values stay.",
-    ),
-  );
+  // Each setting added, by name: it sits under the template's comment.
+  if (merged.added.length > 0) {
+    log(ok(describeAddedSettings(merged.added)));
+  }
 
-  return true;
+  // A setting a release removed: said, and its line left to the operator.
+  for (const removed of merged.noLongerRead) {
+    log(ok(describeNoLongerRead(removed)));
+  }
+
+  for (const said of moved.said) {
+    log(said.level === "ok" ? ok(said.text) : warn(said.text));
+  }
+
+  return moved.contents !== before;
 };
 
 /*
@@ -493,58 +975,355 @@ const handlePreUpdateBackup = (options) => {
 };
 
 /*
- * Runs pull, major-version jump check, config merge, and pre-update backup
- * guard. Returns 1 when any guard stops the update, so npm run update stops
- * before pulling images or restarting anything.
+ * What `given.getRunningVersion` or RunningVersion.js answered, as
+ * { version, source, answered, containers }: a test may answer with a
+ * version alone, or null for nothing running.
  */
-const run = (options) => {
+const runningVersionOf = async (given, cwd, env) => {
+  const answer =
+    typeof given.getRunningVersion === "function"
+      ? await given.getRunningVersion()
+      : await readRunningVersion({
+          cwd: cwd,
+          env: env,
+          fileSystem: given.fileSystem,
+        });
+
+  if (answer && typeof answer === "object") {
+    return answer;
+  }
+
+  return {
+    version: parseVersion(answer),
+    source: parseVersion(answer) ? "container" : null,
+    answered: true,
+    containers: parseVersion(answer) ? 1 : 0,
+  };
+};
+
+/*
+ * The version the update starts from: the one that runs here; with nothing
+ * running, a release APP_TAG pins, or else the checkout's own, as it was
+ * before anything moved it.
+ */
+const startingPointOf = (running, appTag, checkoutVersion) => {
+  if (running.version) {
+    return { version: running.version, runs: true };
+  }
+
+  return {
+    version: parseVersion(appTag) || checkoutVersion,
+    runs: false,
+  };
+};
+
+/*
+ * The release APP_TAG pins when it is older than the one that runs here and
+ * the checkout is not at it: set back by hand to go back to it, as the
+ * upgrade guide once said to (#12887). null otherwise.
+ */
+const pinnedBackTo = (running, appTag, checkoutVersion) => {
+  const pinned = parseVersion(appTag);
+
+  if (
+    !pinned ||
+    !running.version ||
+    compareVersions(pinned, running.version) >= 0
+  ) {
+    return null;
+  }
+
+  return parseVersion(checkoutVersion) &&
+    compareVersions(pinned, checkoutVersion) === 0
+    ? null
+    : pinned;
+};
+
+// A folder as the lines npm run update prints name it: relative to the checkout when inside it.
+const shownFolder = (cwd, folder) => {
+  const relative = path.relative(cwd, folder);
+
+  return relative && !relative.startsWith("..") && !path.isAbsolute(relative)
+    ? relative
+    : folder;
+};
+
+/*
+ * The newest backup `version` made, as ONEUPTIME_ROLLBACK_RESTORE takes it:
+ * its name, in the folder restore.sh reads (DATABASE_RESTORE_DIRECTORY), or
+ * its path, in the one backup.sh writes to; null when neither has one.
+ * `folder` is the one to name when there is none.
+ */
+const newestBackupBy = (cwd, version, fileSystem) => {
+  const restoreFolder = backupsFolderOf(
+    cwd,
+    readConfigSetting(cwd, "DATABASE_RESTORE_DIRECTORY", fileSystem),
+    fileSystem,
+  );
+  const backupFolder = backupsFolderOf(
+    cwd,
+    readConfigSetting(cwd, "DATABASE_BACKUP_DIRECTORY", fileSystem),
+    fileSystem,
+  );
+  const restorable = backupsMadeBy(restoreFolder, version, fileSystem);
+
+  if (restorable.length > 0) {
+    return { backup: restorable[0], folder: restoreFolder };
+  }
+
+  const written =
+    backupFolder === restoreFolder
+      ? []
+      : backupsMadeBy(backupFolder, version, fileSystem);
+
+  return {
+    backup:
+      written.length > 0
+        ? shownFolder(cwd, path.join(backupFolder, written[0]))
+        : null,
+    folder: restoreFolder,
+  };
+};
+
+/*
+ * What going back from `from` to the older release `target` says, and
+ * whether it may go on (#12887). The database stays as the newer release
+ * left it, so the schema migrations since `target` are read: one that
+ * breaks it stops the update, with the backup to go back with instead.
+ * Going back on a backup `target` made (`restoring`, npm run rollback with
+ * ONEUPTIME_ROLLBACK_RESTORE) needs no check: the backup has its schema.
+ */
+const goingBack = (options) => {
+  const log = options.log;
+  const from = options.from;
+  const target = options.target;
+  const plan = options.plan;
+
+  if (options.restoring) {
+    log(
+      ok(
+        `${target} is older than ${from}, which runs here. The backup ${options.restoring}, which ${target} made, takes the database's place before ${target} starts, so ${from}'s schema migrations go, with what was written since that backup.`,
+      ),
+    );
+    return true;
+  }
+
+  /*
+   * The newest release that ran on this database: an earlier rollback that
+   * restored nothing left its schema migrations there too.
+   */
+  const before = previousVersion(options.cwd, options.fileSystem);
+  const newest = before && compareVersions(before, from) > 0 ? before : from;
+  const isCheckout = plan.kind !== "not-a-checkout";
+  const check = checkGoingBack({
+    runGit: options.runGit,
+    cwd: options.cwd,
+    from: {
+      version: newest,
+      ref: !isCheckout
+        ? null
+        : parseVersion(options.checkoutVersion) &&
+            compareVersions(newest, options.checkoutVersion) === 0
+          ? "HEAD"
+          : newest,
+    },
+    to: { version: target, ref: isCheckout ? plan.move || "HEAD" : null },
+    unreadable: "this folder is not a git checkout",
+  });
+
+  if (!check.checked) {
+    log(
+      warn(
+        `${target} is older than ${from}, which runs here. Going back does not undo ${from}'s database migrations, and whether ${target} runs on them could not be checked (${check.reason}): if OneUptime does not start, restore the backup you took before upgrading to ${from}. How to roll back: ${ROLLING_BACK_URL}`,
+      ),
+    );
+    return true;
+  }
+
+  if (check.breaking.length === 0) {
+    log(
+      ok(
+        check.since === 0
+          ? `${target} is older than ${from}, which runs here, and no schema migration came after it: going back leaves the database as it is, with what was written since.`
+          : `${target} is older than ${from}, which runs here. Going back leaves the database as ${newest} left it, with what was written since: none of the ${check.since} schema migrations since ${target} removes or changes what ${target} uses.`,
+      ),
+    );
+    return true;
+  }
+
+  const found = newestBackupBy(options.cwd, target, options.fileSystem);
+
+  log(
+    stop(
+      `Going back to ${target} would leave it on a database it cannot use, so nothing was updated or restarted, and the checkout is where it was.`,
+    ),
+  );
+
+  for (const line of refusalLines({
+    target: target,
+    from: from,
+    check: check,
+    backup: found.backup,
+    folder: shownFolder(options.cwd, found.folder),
+  })) {
+    log(line);
+  }
+
+  return false;
+};
+
+/*
+ * Reads what runs, plans the checkout's move, runs the major-version guard
+ * (or, going back, the rollback check) and the pre-update backup, then moves
+ * the checkout and merges config.env. Resolves to 1 when any of them stops
+ * the update, so npm run update stops before pulling images or restarting
+ * anything.
+ *
+ * `rollback`, from npm run rollback (Rollback.js), which says what it does
+ * itself: { backup, restore }. restore() puts the backup that `backup` names
+ * in the database's place once every check has passed, and returns false,
+ * having said why, when it did not.
+ */
+const run = async (options) => {
   const given = options || {};
   const cwd = given.cwd || process.cwd();
   const log = given.log || console.log;
   const fileSystem = given.fileSystem || fs;
+  const env = given.env !== undefined ? given.env : process.env;
+  const runGit = given.runGit || runGitCommand;
   const flags = parseUpdateFlags(
     given.argv !== undefined ? given.argv : process.argv.slice(2),
-    given.env !== undefined ? given.env : process.env,
+    env,
   );
 
-  const beforePackageVersion = readPackageVersion(cwd, fileSystem);
-  const pinnedAppTag = readConfigSetting(cwd, "APP_TAG", fileSystem);
+  const checkoutVersion = readPackageVersion(cwd, fileSystem);
+  const appTag = readConfigSetting(cwd, "APP_TAG", fileSystem);
+  const tagPrefix =
+    appTag.toLowerCase().startsWith(ENTERPRISE_TAG_PREFIX) ||
+    readConfigSetting(cwd, "IS_ENTERPRISE_EDITION", fileSystem) === "true"
+      ? ENTERPRISE_TAG_PREFIX
+      : "";
 
-  log("Updating OneUptime:");
+  const rollback = given.rollback || null;
+  const restoring = rollback && rollback.restore ? rollback.backup : null;
 
-  const pulled = pullRepository({ cwd, log, runGit: given.runGit });
+  if (!rollback) {
+    log("Updating OneUptime:");
+  }
 
-  if (pulled === "failed") {
+  const running = await runningVersionOf(given, cwd, env);
+  const pinnedBack = flags.updateTo
+    ? null
+    : pinnedBackTo(running, appTag, checkoutVersion);
+
+  if (pinnedBack) {
+    log(
+      warn(
+        `APP_TAG in config.env is ${appTag}, older than ${running.version}, which runs here, so this update goes back to ${pinnedBack}, with ${pinnedBack}'s files as well as its images.`,
+      ),
+    );
+  }
+
+  const plan = planCheckout({
+    cwd: cwd,
+    log: log,
+    runGit: runGit,
+    updateTo: flags.updateTo || pinnedBack || "",
+    pinnedBack: Boolean(pinnedBack),
+    localVersion: checkoutVersion,
+  });
+
+  if (plan.stopped) {
     return 1;
   }
 
-  const runningVersion =
-    typeof given.getRunningVersion === "function"
-      ? given.getRunningVersion()
-      : null;
-  const currentVersion =
-    runningVersion ||
-    (parseMajorVersion(pinnedAppTag) !== null ? pinnedAppTag : null) ||
-    beforePackageVersion;
-  const targetVersion =
-    given.targetVersion || readPackageVersion(cwd, fileSystem);
+  const from = startingPointOf(running, appTag, checkoutVersion);
+  const targetVersion = given.targetVersion || plan.target;
+
+  if (
+    !from.runs &&
+    (running.answered === false || running.containers > 0) &&
+    typeof fileSystem.existsSync === "function" &&
+    fileSystem.existsSync(`${cwd}/config.env`)
+  ) {
+    log(
+      warn(
+        `Could not tell which release of OneUptime runs here (${running.answered === false ? "Docker did not answer" : "its app container names no version"}), so the major-version check starts from ${from.version || "nothing"}. If a git pull has already moved this checkout, check the upgrade guide yourself: ${UPGRADING_DOCS_URL}`,
+      ),
+    );
+  }
 
   const jump = checkMajorVersionJump(
-    currentVersion,
+    from.version,
     targetVersion,
     flags.allowMajorSkip,
   );
 
   if (jump.blocked) {
-    log(stop(jump.message));
+    const floating = parseMajorVersion(appTag) === null;
+    const steps = upgradeSteps({
+      currentMajor: jump.currentMajor,
+      targetMajor: jump.targetMajor,
+      targetVersion: parseVersion(targetVersion) || targetVersion,
+      newestRelease: (major) => {
+        return newestReleaseOf(runGit, cwd, major);
+      },
+      understandsUpdateTo: (version) => {
+        return understandsUpdateTo(runGit, cwd, version);
+      },
+      branch: plan.kind === "branch" && floating ? plan.branch : null,
+      tagPrefix: tagPrefix,
+    });
+
+    log(
+      stop(
+        `${from.runs ? `OneUptime ${from.version} runs here, and this update would take it to ${targetVersion}` : `This update would take OneUptime from ${from.version} to ${targetVersion}`}, skipping ${listed(jump.skipped.map(String))}. Upgrade one major version at a time, so each one's database migrations and setting changes run in turn. Nothing was updated or restarted, and the checkout is where it was.`,
+      ),
+    );
+
+    for (const line of describeUpgradeSteps(
+      steps,
+      plan.kind !== "not-a-checkout",
+    )) {
+      log(line);
+    }
+
+    log(
+      "    To skip them anyway, with a backup you have checked: ONEUPTIME_ALLOW_MAJOR_SKIP=true npm run update",
+    );
+
     return 1;
   }
 
   if (jump.warning) {
     log(warn(jump.warning));
+  } else if (
+    from.runs &&
+    parseVersion(targetVersion) &&
+    compareVersions(targetVersion, from.version) < 0
+  ) {
+    if (
+      !goingBack({
+        cwd: cwd,
+        log: log,
+        runGit: runGit,
+        fileSystem: given.fileSystem,
+        from: from.version,
+        target: parseVersion(targetVersion),
+        checkoutVersion: checkoutVersion,
+        plan: plan,
+        restoring: restoring,
+      })
+    ) {
+      return 1;
+    }
+  } else if (
+    from.version &&
+    parseVersion(targetVersion) &&
+    compareVersions(targetVersion, from.version) !== 0
+  ) {
+    log(ok(`Updating OneUptime ${from.version} to ${targetVersion}.`));
   }
-
-  mergeConfig({ cwd, log, fileSystem: given.fileSystem });
 
   const backupResult = handlePreUpdateBackup({
     cwd: cwd,
@@ -559,6 +1338,52 @@ const run = (options) => {
     return 1;
   }
 
+  if (restoring && !rollback.restore()) {
+    return 1;
+  }
+
+  if (!moveCheckout(plan, { cwd: cwd, log: log, runGit: runGit })) {
+    if (restoring) {
+      log(
+        `    The database is the backup ${restoring} now, and OneUptime is stopped. Once git can check out ${plan.tag} (git status shows what is in the way), start ${plan.tag} on it: git checkout ${plan.tag} && ${PIN_COMMAND} ${tagPrefix}${plan.tag} && npm start`,
+      );
+    }
+
+    return 1;
+  }
+
+  if (plan.kind === "release") {
+    pinAppTag({
+      cwd: cwd,
+      log: log,
+      fileSystem: given.fileSystem,
+      tag: `${tagPrefix}${plan.tag}`,
+    });
+  }
+
+  mergeConfig({
+    cwd: cwd,
+    log: log,
+    fileSystem: given.fileSystem,
+    // The checkout has moved: its package.json is the release updated to.
+    release: readPackageVersion(cwd, fileSystem) || "",
+    keep: flags.keepOldDefaults,
+  });
+
+  /*
+   * The release that ran until now, as read from it: npm start moves it to
+   * .oneuptime/previous-version once it records the one it starts, for
+   * npm run rollback to go back to - also when the release that ran was one
+   * whose npm start recorded nothing (#12887).
+   */
+  if (running.version && running.source !== "recorded") {
+    try {
+      writeRunningVersion(cwd, running.version, fileSystem);
+    } catch (_error) {
+      // npm start still records the release it starts.
+    }
+  }
+
   return 0;
 };
 
@@ -568,7 +1393,20 @@ const run = (options) => {
  * functions.
  */
 if (require.main === module) {
-  process.exitCode = run();
+  run().then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (error) => {
+      // eslint-disable-next-line no-console
+      console.log(
+        stop(
+          `npm run update stopped before pulling images or restarting anything: ${(error && error.message) || error}`,
+        ),
+      );
+      process.exitCode = 1;
+    },
+  );
 }
 
 module.exports = {
@@ -577,9 +1415,16 @@ module.exports = {
   parseMajorVersion,
   readPackageVersion,
   readConfigSetting,
+  upgradeNotesUrl,
   checkMajorVersionJump,
+  upgradeSteps,
+  describeUpgradeSteps,
   handlePreUpdateBackup,
-  pullRepository,
+  newestReleaseOf,
+  runningVersionOf,
+  planCheckout,
+  moveCheckout,
+  pinAppTag,
   mergeConfig,
   run,
 };

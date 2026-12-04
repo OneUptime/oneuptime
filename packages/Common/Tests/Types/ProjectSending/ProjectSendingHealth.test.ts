@@ -7,6 +7,7 @@ import ProjectSendingHealthUtil, {
   TWILIO_CONFIG_SENDING_PARTS,
 } from "../../../Types/ProjectSending/ProjectSendingHealth";
 import ProjectTwilioFailureUtil from "../../../Types/ProjectSending/ProjectTwilioFailure";
+import TwilioSendFailure from "../../../Types/CallAndSMS/TwilioSendFailure";
 import TwilioConfig from "../../../Types/CallAndSMS/TwilioConfig";
 import TwilioConfigJSON from "../../../Types/CallAndSMS/TwilioConfigJSON";
 import { TwilioConfigUse } from "../../../Types/CallAndSMS/TwilioConfigUse";
@@ -444,6 +445,9 @@ describe("whose problem a refusal Twilio gave is (#12941's rules)", () => {
   test("a number that is not one, or a person who opted out: that recipient's", () => {
     for (const code of [
       21211, 21214, 21217, 21408, 21608, 21610, 21612, 21614,
+      // A call's own (#12941): a country the account may not call, a trial account's unverified number.
+      21215,
+      21219,
     ]) {
       expect(
         ProjectTwilioFailureUtil.classify(restException(400, code)),
@@ -472,6 +476,17 @@ describe("whose problem a refusal Twilio gave is (#12941's rules)", () => {
         scope: ServerSendingFailureScope.Throttled,
         isAccountWide: false,
       });
+    }
+  });
+
+  test("reads whose a code is as the server's own account does (#12941)", () => {
+    for (const code of [
+      21211, 21214, 21215, 21217, 21219, 21408, 21608, 21610, 21612, 21614,
+      20429, 14107, 20003, 20005, 21606, 21659, 30007,
+    ]) {
+      expect(
+        ProjectTwilioFailureUtil.classify(restException(400, code)).scope,
+      ).toBe(TwilioSendFailure.getScope(code));
     }
   });
 

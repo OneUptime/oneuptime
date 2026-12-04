@@ -23,6 +23,11 @@ import {
   test,
 } from "@jest/globals";
 import type { Mock } from "jest-mock";
+import ServerSendingOutcomes, {
+  ServerSendingOutcome,
+} from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
+import { ServerDeliveryFailureKind } from "Common/Types/ServerSending/ServerDeliveryHealth";
+import { ServerSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
 import OnCallTimelineRows, {
   StoredOnCallNotification,
 } from "Common/Tests/Server/TestingUtils/OnCallTimelineRows";
@@ -130,6 +135,8 @@ jest.mock("Common/Server/Utils/Logger", () => {
     },
     getLogAttributesFromRequest: jest.fn().mockReturnValue({}),
     EXTERNAL_FAULT: {},
+    // Said at every LOG_LEVEL but OFF (#12762).
+    OPERATOR_NOTICE: { "oneuptime.log.notice": true },
   };
 });
 
@@ -193,6 +200,7 @@ import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSCo
 import ProjectCallSMSConfig from "Common/Models/DatabaseModels/ProjectCallSMSConfig";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import Phone from "Common/Types/Phone";
+import TwilioCallbackRefusalLog from "Common/Server/Utils/TwilioCallbackRefusalLog";
 import {
   serverTwilioRow,
   signedTwilioRequest,
@@ -454,6 +462,8 @@ function onlyDeliveryTime(): number {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Each refused callback is its kind's first: logged as its line.
+  TwilioCallbackRefusalLog.counter.clear();
   deliveryCounterCalls.length = 0;
   deliveryDurationCalls.length = 0;
 
@@ -691,6 +701,7 @@ describe("the token and Twilio's signature lock the route (#9979)", () => {
       expect.stringContaining(
         `Twilio callback refused: the SMS status callback for log ${SMS_LOG_ID.toString()}. Its X-Twilio-Signature does not match the one Twilio account AC…1111 makes for https://oneuptime.example.com/notification/sms/status-callback/${SMS_LOG_ID.toString()}/…?providerConfig=…`,
       ),
+      { "oneuptime.log.notice": true },
     );
 
     const logged: string = JSON.stringify(warn.mock.calls);
@@ -1423,4 +1434,115 @@ describe("isStaleSmsStatus", () => {
       expect(isStaleSmsStatus({ current, next })).toBe(false);
     },
   );
+});
+
+/*
+ * WHETHER THE SERVER'S OWN SMS ARRIVE (#12936).
+ *
+ * The callback that moves an SMS of the server's own Twilio account into
+ * its final status tells ServerSendingOutcomes how it ended - once, and
+ * never for an SMS of a project's own account.
+ */
+describe("what the server's SMS channel is told", () => {
+  const SENT_FROM: string = "+14155550100";
+
+  let outcomes: Array<ServerSendingOutcome>;
+
+  beforeEach(() => {
+    outcomes = [];
+    ServerSendingOutcomes.register(
+      async (outcome: ServerSendingOutcome): Promise<void> => {
+        outcomes.push(outcome);
+      },
+    );
+  });
+
+  afterEach(() => {
+    ServerSendingOutcomes.register(null);
+  });
+
+  test("delivered: told so, on the number it went out from, to the number it went to", async () => {
+    await callback(twilio("delivered", { From: SENT_FROM }));
+
+    expect(outcomes).toEqual([
+      {
+        channel: ServerSendingChannel.SMS,
+        succeeded: true,
+        delivery: { path: SENT_FROM },
+        recipient: TO_NUMBER,
+      },
+    ]);
+  });
+
+  test("undelivered with 30034: the sending number's, in what 30034 means - never Twilio's words", async () => {
+    await callback(
+      twilio("undelivered", { ErrorCode: "30034", From: SENT_FROM }),
+    );
+
+    expect(outcomes).toEqual([
+      {
+        channel: ServerSendingChannel.SMS,
+        succeeded: false,
+        reason:
+          "Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
+        delivery: { kind: ServerDeliveryFailureKind.Sender, path: SENT_FROM },
+        recipient: TO_NUMBER,
+      },
+    ]);
+  });
+
+  test("undelivered with 30003: that number's", async () => {
+    await callback(
+      twilio("undelivered", { ErrorCode: "30003", From: SENT_FROM }),
+    );
+
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({
+      succeeded: false,
+      reason: "Twilio error 30003: The phone is off or out of reach.",
+      delivery: { kind: ServerDeliveryFailureKind.Recipient },
+      recipient: TO_NUMBER,
+    });
+  });
+
+  test("failed with no code: unclear, which only a pattern makes the server's", async () => {
+    await callback(twilio("failed", { From: SENT_FROM }));
+
+    expect(outcomes[0]).toMatchObject({
+      succeeded: false,
+      reason: "The SMS was not delivered, and Twilio gave no error code.",
+      delivery: { kind: ServerDeliveryFailureKind.Unclear },
+    });
+  });
+
+  test("an SMS of the project's own Twilio account: never told", async () => {
+    addProjectConfig(PROJECT_ACCOUNT);
+
+    await callback(
+      twilio("undelivered", { ErrorCode: "30034", From: SENT_FROM }),
+      { providerConfig: "project" },
+      {},
+      { account: PROJECT_ACCOUNT },
+    );
+
+    expect(stored!.status).toBe(SmsStatus.Undelivered);
+    expect(outcomes).toEqual([]);
+  });
+
+  test("the same final status sent again by Twilio: told once", async () => {
+    await callback(
+      twilio("undelivered", { ErrorCode: "30034", From: SENT_FROM }),
+    );
+    await callback(
+      twilio("undelivered", { ErrorCode: "30034", From: SENT_FROM }),
+    );
+
+    expect(outcomes).toHaveLength(1);
+  });
+
+  test("a status on the way: nothing told", async () => {
+    await callback(twilio("sent", { From: SENT_FROM }));
+
+    expect(outcomes).toEqual([]);
+  });
 });

@@ -1,27 +1,76 @@
 #!/usr/bin/env bash
 #
 # Restores a PostgreSQL backup produced by backup.sh (`npm run restore`).
+#
+#   npm run restore                         the newest backup in Backups
+#   npm run restore -- <file>               that backup: a name in Backups, or a path
+#   npm run restore -- --no-safety-backup   without saving the current database first
+#   npm run restore -- --with-clickhouse    and the ClickHouse export beside the backup
+#   npm run restore -- --rollback <file>    for the release that made it: npm run rollback's step
+#
 # Configure DATABASE_RESTORE_* in config.env (leaving DATABASE_RESTORE_PASSWORD
-# empty automatically reuses DATABASE_PASSWORD, and set DATABASE_RESTORE_FILENAME
-# to the dump file to restore, such as db-31.backup).
+# empty automatically reuses DATABASE_PASSWORD). DATABASE_RESTORE_FILENAME
+# names the backup to restore when the command line does not; empty, as
+# config.example.env ships it, is the newest in the folder (#12903). Before it
+# asks, it says when the backup was made, how old it is, its size and the
+# OneUptime that made it, and lists the five newest. Set
+# DATABASE_RESTORE_ASSUME_YES=1 to skip the question, for unattended restores.
 #
-# IMPORTANT:
-#   - PostgreSQL MUST be running (`docker compose up -d postgres`).
-#   - Stop the OneUptime app before restoring (`docker compose stop app`) so
-#     nothing writes to the database while objects are dropped and recreated,
-#     then start OneUptime again with `npm start`.
-#   - Make sure the target database (DATABASE_RESTORE_NAME) already exists and
-#     that ENCRYPTION_SECRET in config.env matches the installation that created
-#     the backup.
+# PostgreSQL MUST be running (`docker compose up -d postgres`), and its user
+# (DATABASE_RESTORE_USERNAME) must be allowed to create databases, and own
+# the database it restores (or be a superuser), to rename it. Check that
+# ENCRYPTION_SECRET in config.env is the one of the installation that made the
+# backup: without it, the secrets the backup holds cannot be read. The restore
+# checks it before it asks, and stops when it does not match
+# (Scripts/Install/EncryptionKeyCheck.js, #12874).
 #
-# DESTRUCTIVE: pg_restore below runs with --clean --if-exists, so it DROPs every
-# object contained in the dump from DATABASE_RESTORE_NAME before recreating it.
-# Point this at the wrong database — or at one that is already populated — and
-# that data is gone, with no undo and no prompt from pg_restore itself.
+# HOW IT RESTORES (#12896)
 #
-# Set DATABASE_RESTORE_ASSUME_YES=1 to skip the prompt for unattended restores.
-# Pass --with-clickhouse (or set RESTORE_CLICKHOUSE=true) to also restore a
-# ClickHouse backup directory produced by `backup.sh --with-clickhouse`.
+# It used to run pg_restore --clean --if-exists straight into the live
+# database. --clean drops only what the dump holds, so a table a newer
+# release added - nearly every one has a foreign key to Project or User -
+# kept the tables it refers to from being dropped, pg_restore carried on past
+# the errors, and the database became a mix of two points in time: rolling
+# back an upgrade, or restoring onto a newer install, broke it, at times with
+# no error at all. Now it restores as the Enterprise Edition's restore does
+# (ee/Server/Backup/Postgres/PostgresBackupEngine.ts), and leaves the current
+# database as it is until the end:
+#
+#   1. Checks the backup (pg_restore reads it, and no newer OneUptime than
+#      this one made it) and PostgreSQL (its user may create databases, and
+#      rename the current one).
+#   2. Asks, unless DATABASE_RESTORE_ASSUME_YES=1.
+#   3. Stops OneUptime - the app, the ingress, the probes and the runner - so
+#      nothing writes to the database while it is replaced. PostgreSQL,
+#      Valkey and ClickHouse keep running: the steps below need them.
+#   4. Saves the current database to
+#      Backups/before-restore-<date>T<time>Z-v<version>.backup, unless
+#      --no-safety-backup.
+#   5. Restores the backup into a new, empty database beside the current one,
+#      <name>_restore_<time>, and stops at the first error.
+#   6. Restores ClickHouse, with --with-clickhouse.
+#   7. Brings the new database up to the OneUptime installed here: npm run
+#      migrate, in the app's image - the migrations the app runs when it
+#      starts, so it starts on the restored data with none left to run.
+#   8. Switches: the current database becomes <name>_old_<time>, and the
+#      restored one takes its name, in one transaction.
+#   9. Clears the permissions OneUptime cached in Valkey from the data before
+#      (Scripts/Install/ClearPermissionCaches.sh).
+#  10. Starts OneUptime again with npm start, which waits until it is ready.
+#
+# A step that fails says which it was, and leaves the database as it was:
+# until step 8 nothing touched it, and the new database is dropped; if
+# OneUptime does not start on the restored data, the switch is undone. Once
+# satisfied, drop <name>_old_<time>: the last lines say how.
+#
+# Restoring into a database OneUptime does not use (DATABASE_RESTORE_NAME is
+# not DATABASE_NAME) leaves OneUptime running: steps 3, 7, 9 and 10 are not
+# for it.
+#
+# --rollback is for going back to the release that made the backup
+# (`npm run rollback` runs it, #12887): the backup keeps that release's
+# schema, without step 7, and OneUptime stays stopped, without step 10, for
+# npm run rollback to check that release out and start it on the backup.
 
 set -euo pipefail
 
@@ -29,14 +78,50 @@ set -euo pipefail
 # a * in it included - read the way npm start reads them: the script runs
 # itself again through Scripts/Install/WithConfig.sh. It used to export
 # $(grep -v '^#' config.env | xargs), which split values at their spaces.
+#
+# It runs from its own folder, wherever it was started (#12897), so
+# config.env, Scripts/Install and ./Backups are this installation's. A backup
+# named by a relative path is made absolute first, from where it was started.
 if [ "${ONEUPTIME_WITH_CONFIG:-}" != "1" ]; then
-    ONEUPTIME_WITH_CONFIG=1 exec sh ./Scripts/Install/WithConfig.sh bash "$0" "$@"
+    RESTORE_ARGUMENTS=()
+    for arg in "$@"; do
+        case "$arg" in
+            -* | /*) RESTORE_ARGUMENTS+=("$arg") ;;
+            */*) RESTORE_ARGUMENTS+=("$PWD/$arg") ;;
+            *) RESTORE_ARGUMENTS+=("$arg") ;;
+        esac
+    done
+
+    set -- ${RESTORE_ARGUMENTS[@]+"${RESTORE_ARGUMENTS[@]}"}
+
+    cd "$(dirname "$0")"
+    ONEUPTIME_WITH_CONFIG=1 exec sh ./Scripts/Install/WithConfig.sh bash "./${0##*/}" "$@"
 fi
 
+# What backups are called, and when each was made and by which version (#12903).
+# shellcheck source=Scripts/Install/BackupDumps.sh
+. ./Scripts/Install/BackupDumps.sh
+
 WITH_CLICKHOUSE="${RESTORE_CLICKHOUSE:-false}"
+SAFETY_BACKUP="true"
+ROLLBACK="false"
+DUMP_ARGUMENT=""
 for arg in "$@"; do
     case "$arg" in
         --with-clickhouse) WITH_CLICKHOUSE="true" ;;
+        --no-safety-backup) SAFETY_BACKUP="false" ;;
+        --rollback) ROLLBACK="true" ;;
+        -*)
+            echo "Restore aborted: restore.sh does not take $arg. It takes the backup to restore, --no-safety-backup, --with-clickhouse and --rollback. Nothing was changed." >&2
+            exit 1
+            ;;
+        *)
+            if [ -n "$DUMP_ARGUMENT" ]; then
+                echo "Restore aborted: name one backup to restore, not both $DUMP_ARGUMENT and $arg. Nothing was changed." >&2
+                exit 1
+            fi
+            DUMP_ARGUMENT="$arg"
+            ;;
     esac
 done
 
@@ -46,7 +131,7 @@ DATABASE_RESTORE_PORT="${DATABASE_RESTORE_PORT:-${DATABASE_PUBLISHED_PORT:-5400}
 DATABASE_RESTORE_HOST="${DATABASE_RESTORE_HOST:-host.docker.internal}"
 DATABASE_RESTORE_NAME="${DATABASE_RESTORE_NAME:-oneuptimedb}"
 DATABASE_RESTORE_USERNAME="${DATABASE_RESTORE_USERNAME:-postgres}"
-DATABASE_RESTORE_FILENAME="${DATABASE_RESTORE_FILENAME:-db-31.backup}"
+DATABASE_RESTORE_FILENAME="${DATABASE_RESTORE_FILENAME:-}"
 
 # Resolve DATABASE_RESTORE_PASSWORD: empty or an unexpanded literal
 # "${DATABASE_PASSWORD}" / "$DATABASE_PASSWORD" falls back to DATABASE_PASSWORD.
@@ -70,16 +155,441 @@ resolve_restore_directory() {
     esac
 }
 
-RESTORE_FOLDER="$(resolve_restore_directory "${DATABASE_RESTORE_DIRECTORY:-./Backups}")"
-DUMP_PATH="$RESTORE_FOLDER/$DATABASE_RESTORE_FILENAME"
+# The backups folder, where the current database is saved before the restore,
+# and the folder of the backup to restore: the same, unless a path names one
+# kept elsewhere.
+BACKUPS_FOLDER="$(resolve_restore_directory "${DATABASE_RESTORE_DIRECTORY:-./Backups}")"
+RESTORE_FOLDER="$BACKUPS_FOLDER"
 
-echo "WARNING: this restore is DESTRUCTIVE."
+# Which backup (#12903): the one named on the command line, else
+# DATABASE_RESTORE_FILENAME, else - both empty, as config.example.env ships
+# it - the newest in the folder. One named by a path is read where it is.
+#
+# The default used to be db-31.backup, which is up to two months old after a
+# short month, and npm run update keeps it in the config.env of an install
+# from before: no choice of anyone's, so it is taken as empty. The command
+# line still restores db-31.backup.
+SHIPPED_DEFAULT=""
+if [ -z "$DUMP_ARGUMENT" ] && [ "$DATABASE_RESTORE_FILENAME" = "db-31.backup" ]; then
+    SHIPPED_DEFAULT="$DATABASE_RESTORE_FILENAME"
+    DATABASE_RESTORE_FILENAME=""
+fi
+
+DUMP_NAME="${DUMP_ARGUMENT:-$DATABASE_RESTORE_FILENAME}"
+
+case "$DUMP_NAME" in
+    */*)
+        RESTORE_FOLDER="$(resolve_restore_directory "$(dirname "$DUMP_NAME")")"
+        DUMP_NAME="$(basename "$DUMP_NAME")"
+        ;;
+esac
+
+if [ -n "$DUMP_ARGUMENT" ]; then
+    DUMP_CHOSEN_AS="named on the command line"
+elif [ -n "$DUMP_NAME" ]; then
+    DUMP_CHOSEN_AS="DATABASE_RESTORE_FILENAME in config.env"
+else
+    DUMP_NAME="$(backup_dumps_newest "$RESTORE_FOLDER")"
+    DUMP_CHOSEN_AS="the newest backup in the folder, as DATABASE_RESTORE_FILENAME is empty"
+
+    if [ -n "$SHIPPED_DEFAULT" ]; then
+        DUMP_CHOSEN_AS="the newest backup in the folder: DATABASE_RESTORE_FILENAME=$SHIPPED_DEFAULT is the default older releases shipped, not a choice (npm run restore -- $SHIPPED_DEFAULT restores that one)"
+    fi
+
+    if [ -z "$DUMP_NAME" ]; then
+        echo "Restore failed: there is no backup in $RESTORE_FOLDER. npm run backup writes them there; to restore one kept somewhere else, run npm run restore -- <its path>." >&2
+        exit 1
+    fi
+fi
+
+DUMP_PATH="$RESTORE_FOLDER/$DUMP_NAME"
+
+# The five newest backups in the folder, a line each, and how to pick another.
+list_backups() {
+    local name newest
+
+    newest="$(backup_dumps_newest_first "$RESTORE_FOLDER" | awk 'NR <= 5')"
+
+    if [ -z "$newest" ]; then
+        return 0
+    fi
+
+    echo "The newest backups in $RESTORE_FOLDER:"
+    while IFS= read -r name; do
+        echo "  $name: $(backup_dump_describe "$RESTORE_FOLDER" "$name")"
+    done <<< "$newest"
+    echo "To restore another one, run npm run restore -- <its file name>."
+}
+
+if [ ! -s "$DUMP_PATH" ]; then
+    echo "Restore failed: backup file not found or empty: $DUMP_PATH" >&2
+    list_backups
+    exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# The names the restore works with. Each is written into SQL in double
+# quotes, so it may hold letters, digits, _, . and - only - as OneUptime's own
+# do - and 63 of them at most, PostgreSQL's limit.
+restore_check_name() {
+    if ! [[ "$2" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || [ "${#2}" -gt 63 ]; then
+        echo "Restore aborted: $1 is \"$2\". restore.sh takes a name of letters, digits, _, . and - only, 63 at most. Nothing was changed." >&2
+        exit 1
+    fi
+}
+
+restore_check_name DATABASE_RESTORE_NAME "$DATABASE_RESTORE_NAME"
+
+# A database name with a suffix, cut on the name's side to PostgreSQL's 63
+# characters, as the Enterprise restore does: oneuptimedb_restore_20261204021500.
+restore_suffixed_name() {
+    printf '%s%s\n' "${1:0:$((63 - ${#2}))}" "$2"
+}
+
+RESTORE_TIME="$(date -u +%Y%m%d%H%M%S)"
+RESTORED_DATABASE="$(restore_suffixed_name "$DATABASE_RESTORE_NAME" "_restore_$RESTORE_TIME")"
+SET_ASIDE_DATABASE="$(restore_suffixed_name "$DATABASE_RESTORE_NAME" "_old_$RESTORE_TIME")"
+
+# Whether this is the database OneUptime runs on: then OneUptime is stopped
+# while it is replaced, and the restored data brought up to its version.
+RESTORE_IS_ONEUPTIME="false"
+if [ "$DATABASE_RESTORE_NAME" = "${DATABASE_NAME:-oneuptimedb}" ]; then
+    RESTORE_IS_ONEUPTIME="true"
+fi
+
+# A rollback puts back the database OneUptime runs on, for the release that
+# made the backup.
+if [ "$ROLLBACK" = "true" ] && [ "$RESTORE_IS_ONEUPTIME" != "true" ]; then
+    echo "Restore aborted: --rollback restores the database OneUptime runs on, ${DATABASE_NAME:-oneuptimedb}, and DATABASE_RESTORE_NAME is $DATABASE_RESTORE_NAME. Nothing was changed." >&2
+    exit 1
+fi
+
+# Who owns what is restored: the user OneUptime connects as. pg_restore
+# writes no owner of the backup's own, so with a restore user of its own (a
+# superuser, say) it acts as that user (--role).
+RESTORE_OWNER=""
+if [ "$RESTORE_IS_ONEUPTIME" = "true" ] && [ -n "${DATABASE_USERNAME:-}" ] && [ "$DATABASE_USERNAME" != "$DATABASE_RESTORE_USERNAME" ]; then
+    restore_check_name DATABASE_USERNAME "$DATABASE_USERNAME"
+    RESTORE_OWNER="$DATABASE_USERNAME"
+fi
+
+INSTALLED_VERSION="$(backup_dumps_installed_version)"
+DUMP_VERSION="$(backup_dump_version_of "$DUMP_NAME")"
+NEWEST_DUMP="$(backup_dumps_newest "$RESTORE_FOLDER")"
+
+echo "WARNING: this restore replaces the database $DATABASE_RESTORE_NAME with the backup."
 echo "  Target database : $DATABASE_RESTORE_NAME on $DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT"
 echo "  Dump file       : $DUMP_PATH"
+echo "  Made            : $(backup_dump_describe "$RESTORE_FOLDER" "$DUMP_NAME")"
+echo "  Chosen          : $DUMP_CHOSEN_AS"
+if [ -n "$NEWEST_DUMP" ] && [ "$NEWEST_DUMP" != "$DUMP_NAME" ]; then
+    echo "  Not the newest  : $NEWEST_DUMP is newer: $(backup_dump_describe "$RESTORE_FOLDER" "$NEWEST_DUMP")"
+fi
 echo ""
-echo "pg_restore runs with --clean --if-exists: every object in that dump is DROPPED"
-echo "from the target database and recreated. Anything currently in that database"
-echo "that the dump also defines will be destroyed. There is no undo."
+list_backups
+
+# psql on <database> as DATABASE_RESTORE_USERNAME, from the postgres:15 image
+# (the server's own version): runs each statement given in turn, stops at the
+# first error, and prints the rows, a line each, their fields joined by |.
+#
+# host.docker.internal (the DATABASE_RESTORE_HOST config.example.env ships) is
+# this server's own loopback address: the container shares the server's
+# network, and docker-compose.yml publishes PostgreSQL on 127.0.0.1 only.
+#
+# The password rides in PGPASSWORD via `-e PGPASSWORD` (never in argv or
+# --dbname) so special characters work without URL-encoding and `ps` never
+# exposes credentials.
+restore_psql() {
+    local database="$1"
+    local statement
+    local commands=()
+
+    shift
+    for statement in "$@"; do
+        commands+=("--command=$statement")
+    done
+
+    PGPASSWORD="$DATABASE_RESTORE_PASSWORD" docker run --net=host --rm \
+        -e PGPASSWORD \
+        --add-host=host.docker.internal:127.0.0.1 \
+        postgres:15 /usr/bin/psql --no-psqlrc --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 \
+        --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$database" \
+        "${commands[@]}"
+}
+
+# SQL that ends every connection to the databases named, and waits until
+# they are gone, 30 seconds at most.
+restore_end_connections_sql() {
+    local names="" name
+
+    for name in "$@"; do
+        names="$names${names:+, }'$name'"
+    done
+
+    printf '%s\n' "DO \$\$ DECLARE deadline timestamptz := clock_timestamp() + interval '30 seconds'; BEGIN LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ($names) AND pid <> pg_backend_pid(); PERFORM pg_stat_clear_snapshot(); EXIT WHEN NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname IN ($names) AND pid <> pg_backend_pid()); IF clock_timestamp() > deadline THEN RAISE EXCEPTION 'Connections to $1 did not close within 30 seconds.'; END IF; PERFORM pg_sleep(0.25); END LOOP; END \$\$"
+}
+
+# Drops the database <name>, ending what is connected to it first.
+restore_drop_database() {
+    restore_psql "$RESTORE_MAINTENANCE_DATABASE" "$(restore_end_connections_sql "$1")" "DROP DATABASE IF EXISTS \"$1\"" > /dev/null
+}
+
+# Puts the database <incoming> in <live>'s place, and sets <live> aside as
+# <aside>: both renames in one transaction, once every connection to either
+# has ended, while <live> takes no new ones. Fails with <live> as it was.
+restore_switch() {
+    local live="$1" incoming="$2" aside="$3" renamed
+
+    if restore_psql "$RESTORE_MAINTENANCE_DATABASE" \
+        "ALTER DATABASE \"$live\" WITH ALLOW_CONNECTIONS false" \
+        "$(restore_end_connections_sql "$live" "$incoming")" \
+        "ALTER DATABASE \"$live\" RENAME TO \"$aside\"; ALTER DATABASE \"$incoming\" RENAME TO \"$live\"" \
+        "ALTER DATABASE \"$aside\" WITH ALLOW_CONNECTIONS true" > /dev/null; then
+        return 0
+    fi
+
+    # Whatever its name now, the database that was live takes connections again.
+    restore_psql "$RESTORE_MAINTENANCE_DATABASE" "ALTER DATABASE \"$live\" WITH ALLOW_CONNECTIONS true" > /dev/null 2>&1 || true
+    restore_psql "$RESTORE_MAINTENANCE_DATABASE" "ALTER DATABASE \"$aside\" WITH ALLOW_CONNECTIONS true" > /dev/null 2>&1 || true
+
+    # Only the last statement failed when <incoming> has gone: the renames went through.
+    renamed="$(restore_psql "$RESTORE_MAINTENANCE_DATABASE" "SELECT NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '$incoming')::text" 2> /dev/null || true)"
+    [ "$renamed" = "true" ]
+}
+
+# The services Docker Compose runs that use the database - the app, the
+# ingress, the probes and the runner - as running now: every one but the
+# datastores, which the restore needs, and ClamAV, which uses none of them.
+restore_running_services() {
+    local service
+
+    for service in $(docker compose ps --services --status running 2> /dev/null || true); do
+        case "$service" in
+            postgres | valkey | clickhouse | clamav) ;;
+            *) printf '%s ' "$service" ;;
+        esac
+    done
+}
+
+# ---------------------------------------------------------------------------
+# The steps, and what undoes them.
+RESTORE_STEP=""
+RESTORE_STOPPED_SERVICES=""
+RESTORE_CREATED_DATABASE=""
+RESTORE_MAINTENANCE_DATABASE=""
+
+restore_step() {
+    RESTORE_STEP="$1"
+    echo ""
+    echo "==> $1"
+}
+
+# Starts again what the restore stopped.
+restore_start_stopped() {
+    if [ -n "$RESTORE_STOPPED_SERVICES" ]; then
+        # shellcheck disable=SC2086
+        if ! docker compose start $RESTORE_STOPPED_SERVICES; then
+            echo "Could not start $RESTORE_STOPPED_SERVICES again: run npm start." >&2
+        fi
+    fi
+}
+
+# Says which step failed and why, drops the new database, starts again what
+# was stopped, and ends the restore with an error: <status>, or 1. Every
+# step it is called for comes before the switch, so the database was not
+# touched.
+restore_fail() {
+    trap - INT TERM
+    echo "" >&2
+    echo "Restore failed at: $RESTORE_STEP." >&2
+    echo "$1" >&2
+
+    if [ -n "$RESTORE_CREATED_DATABASE" ]; then
+        if restore_drop_database "$RESTORE_CREATED_DATABASE"; then
+            echo "The new database $RESTORE_CREATED_DATABASE was dropped." >&2
+        else
+            echo "Could not drop the new database $RESTORE_CREATED_DATABASE. Drop it yourself: DROP DATABASE \"$RESTORE_CREATED_DATABASE\";" >&2
+        fi
+    fi
+
+    # A copy of the current database that was stopped half way is no backup.
+    if [ -n "${SAFETY_NAME:-}" ]; then
+        rm -f "$BACKUPS_FOLDER/$SAFETY_NAME.partial" 2> /dev/null || true
+    fi
+
+    restore_start_stopped
+    echo "$DATABASE_RESTORE_NAME was not changed." >&2
+    exit "${2:-1}"
+}
+
+# ---------------------------------------------------------------------------
+restore_step "Checking the backup"
+
+# No `git pull` here, for the reasons in backup.sh: restoring does not update
+# OneUptime, and a recovery should neither move the checkout to a newer
+# release nor depend on reaching GitHub.
+
+if ! docker run --rm \
+    --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
+    postgres:15 /usr/bin/pg_restore --list "/var/lib/postgresql/data/$DUMP_NAME" > /dev/null; then
+    restore_fail "pg_restore cannot read $DUMP_PATH: it is no dump backup.sh made (pg_dump --format=custom), or it is damaged."
+fi
+
+# As the Enterprise restore does: a newer OneUptime's data is no use to this
+# one, which cannot run on it, and an older one's is brought up to it.
+if [ -n "$DUMP_VERSION" ] && [ -n "$INSTALLED_VERSION" ] && backup_dump_version_is_newer "$DUMP_VERSION" "$INSTALLED_VERSION"; then
+    restore_fail "OneUptime $DUMP_VERSION made this backup, which is newer than this installation ($INSTALLED_VERSION). Update OneUptime first (set APP_TAG in config.env and run npm run update), then restore."
+fi
+
+echo "pg_restore reads it."
+if [ "$ROLLBACK" = "true" ] && [ -n "$DUMP_VERSION" ]; then
+    echo "OneUptime $DUMP_VERSION made it, and goes back on it as it is."
+elif [ "$ROLLBACK" = "true" ]; then
+    echo "The release that made it goes back on it as it is."
+elif [ -n "$DUMP_VERSION" ] && [ -n "$INSTALLED_VERSION" ] && backup_dump_version_is_newer "$INSTALLED_VERSION" "$DUMP_VERSION" && [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
+    echo "OneUptime $DUMP_VERSION made it. The restore brings its data up to $INSTALLED_VERSION."
+fi
+
+# Whether ENCRYPTION_SECRET in config.env is the key this backup was
+# encrypted with (#12874), asked before the restore asks, so before anything
+# is stopped or dropped. pg_restore, with no database to connect to, writes
+# the data of the backup's key check (and, for a backup made before it, of a
+# few small tables with credentials) to its standard output;
+# Scripts/Install/EncryptionKeyCheck.js decrypts it with ENCRYPTION_SECRET
+# and answers 0 (it is the key), 3 (it is not) or anything else (it cannot
+# tell). A restore with the wrong key reads every credential as empty, fails
+# every password sign-in, and OneUptime then will not start on it, so 3
+# stops here. ALLOW_ENCRYPTION_SECRET_MISMATCH=true restores anyway.
+KEY_CHECK_STATUS=0
+if command -v node >/dev/null 2>&1; then
+    # node's answer is the pipeline's, whatever pg_restore's was.
+    (
+        set +o pipefail
+        docker run --rm \
+            --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
+            postgres:15 /usr/bin/pg_restore --data-only \
+            --table=InstanceEncryptionKeyCheck \
+            --table=GlobalConfig \
+            --table=ProjectSMTPConfig \
+            --table=ProjectCallSMSConfig \
+            --table=Probe \
+            --table=TelemetryIngestionKey \
+            --table=ProjectOIDC \
+            --table=GlobalOIDC \
+            --table=WorkflowVariable \
+            --table=MonitorSecret \
+            "/var/lib/postgresql/data/$DUMP_NAME" 2>/dev/null \
+            | node ./Scripts/Install/EncryptionKeyCheck.js
+    ) || KEY_CHECK_STATUS=$?
+else
+    echo "Node.js is not installed on this server, so this backup's ENCRYPTION_SECRET was not checked."
+    KEY_CHECK_STATUS=2
+fi
+
+if [ "$KEY_CHECK_STATUS" -eq 3 ]; then
+    if [ "${ALLOW_ENCRYPTION_SECRET_MISMATCH:-}" = "true" ]; then
+        echo "ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with, and ALLOW_ENCRYPTION_SECRET_MISMATCH is true: restoring anyway. Its stored credentials will read as empty, password sign-ins will fail, and API, probe and ingestion keys will not match until ENCRYPTION_SECRET is the backup's."
+    else
+        echo "Restore stopped, and nothing was changed: ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with. Restored, its stored credentials would read as empty, password sign-ins would fail, and API, probe and ingestion keys would not match." >&2
+        echo "Set ENCRYPTION_SECRET in config.env to the value it had on the installation that made this backup (your config.env backup, or your secret store), then run npm run restore again. To restore anyway, set ALLOW_ENCRYPTION_SECRET_MISMATCH=true in config.env." >&2
+        exit 3
+    fi
+elif [ "$KEY_CHECK_STATUS" -ne 0 ]; then
+    echo "Could not tell whether ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: make sure it is, or the restored credentials cannot be read."
+fi
+
+restore_step "Checking PostgreSQL"
+
+# The database the restore works from: postgres, else template1, as the
+# Enterprise restore does - never the one it replaces, which it renames.
+RESTORE_CONNECT_ERROR=""
+for candidate in postgres template1; do
+    if [ "$candidate" = "$DATABASE_RESTORE_NAME" ]; then
+        continue
+    fi
+    if RESTORE_CONNECT_ERROR="$(restore_psql "$candidate" "SELECT 1" 2>&1 > /dev/null)"; then
+        RESTORE_MAINTENANCE_DATABASE="$candidate"
+        break
+    fi
+done
+
+if [ -z "$RESTORE_MAINTENANCE_DATABASE" ]; then
+    restore_fail "Could not connect to PostgreSQL at $DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT as $DATABASE_RESTORE_USERNAME: ${RESTORE_CONNECT_ERROR:-no answer}. Check DATABASE_RESTORE_* in config.env, and that PostgreSQL is running (docker compose up -d postgres)."
+fi
+
+# Whether the user may create databases | the current database's encoding,
+# empty when there is no such database | how many of the names the restore
+# takes are taken | whether the user may rename the current database (it is
+# its owner, or a superuser; true when there is none) | who owns it.
+RESTORE_FACTS="$(restore_psql "$RESTORE_MAINTENANCE_DATABASE" "SELECT (SELECT (rolsuper OR rolcreatedb)::text FROM pg_roles WHERE rolname = current_user) || '|' || COALESCE((SELECT pg_encoding_to_char(encoding) FROM pg_database WHERE datname = '$DATABASE_RESTORE_NAME'), '') || '|' || (SELECT count(*) FROM pg_database WHERE datname IN ('$RESTORED_DATABASE', '$SET_ASIDE_DATABASE'))::text || '|' || COALESCE((SELECT pg_has_role(current_user, datdba, 'USAGE')::text || '|' || pg_get_userbyid(datdba) FROM pg_database WHERE datname = '$DATABASE_RESTORE_NAME'), 'true|')")" ||
+    restore_fail "Could not read the databases PostgreSQL holds at $DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT."
+
+IFS='|' read -r RESTORE_CAN_CREATE RESTORE_LIVE_ENCODING RESTORE_TAKEN RESTORE_MAY_RENAME RESTORE_LIVE_OWNER <<< "$RESTORE_FACTS"
+
+if [ "$RESTORE_CAN_CREATE" != "true" ]; then
+    restore_fail "The database user $DATABASE_RESTORE_USERNAME may not create databases, which a restore needs: it restores into a new database beside the current one. Run ALTER USER $DATABASE_RESTORE_USERNAME CREATEDB; and try again."
+fi
+
+# Found now, not once the backup is restored: the switch renames the current
+# database, which only its owner, or a superuser, may do.
+if [ "$RESTORE_MAY_RENAME" != "true" ]; then
+    restore_fail "The database user $DATABASE_RESTORE_USERNAME may not rename $DATABASE_RESTORE_NAME, which a restore needs: it puts the restored database in its place. $DATABASE_RESTORE_NAME belongs to ${RESTORE_LIVE_OWNER:-another user}: set DATABASE_RESTORE_USERNAME and DATABASE_RESTORE_PASSWORD in config.env to that user, or to a superuser, and try again."
+fi
+
+if [ "$RESTORE_TAKEN" != "0" ]; then
+    restore_fail "A database named $RESTORED_DATABASE or $SET_ASIDE_DATABASE is there already. Run the restore again."
+fi
+
+# The new database takes the current one's encoding; UTF8 when there is none.
+RESTORE_LIVE_EXISTS="false"
+RESTORE_ENCODING="UTF8"
+if [ -n "$RESTORE_LIVE_ENCODING" ]; then
+    RESTORE_LIVE_EXISTS="true"
+
+    if [[ "$RESTORE_LIVE_ENCODING" =~ ^[A-Za-z0-9_]+$ ]]; then
+        RESTORE_ENCODING="$RESTORE_LIVE_ENCODING"
+    fi
+else
+    # Nothing to save, and nothing to set aside.
+    SAFETY_BACKUP="false"
+fi
+
+echo "PostgreSQL at $DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT answers, and $DATABASE_RESTORE_USERNAME may create databases."
+
+SAFETY_NAME="$(backup_dump_name "$(backup_dump_now)" "$INSTALLED_VERSION" before-restore)"
+
+# ---------------------------------------------------------------------------
+echo ""
+echo "How it restores:"
+if [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
+    echo "  - OneUptime stops: its app, ingress, probes and runner. PostgreSQL, Valkey and ClickHouse keep running."
+fi
+if [ "$SAFETY_BACKUP" = "true" ]; then
+    echo "  - The current database is saved to $BACKUPS_FOLDER/$SAFETY_NAME."
+fi
+echo "  - The backup is restored into a new database, $RESTORED_DATABASE."
+if [ "$WITH_CLICKHOUSE" = "true" ]; then
+    echo "  - ClickHouse's tables are replaced with the export beside the backup."
+fi
+if [ "$ROLLBACK" = "true" ]; then
+    echo "  - It keeps the schema of the release that made it: nothing brings it up to OneUptime ${INSTALLED_VERSION:-as installed here}."
+elif [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
+    echo "  - It is brought up to OneUptime ${INSTALLED_VERSION:-as installed here}, with npm run migrate."
+fi
+if [ "$RESTORE_LIVE_EXISTS" = "true" ]; then
+    echo "  - Only then does it take the place of $DATABASE_RESTORE_NAME, which is kept as $SET_ASIDE_DATABASE."
+else
+    echo "  - Only then is it named $DATABASE_RESTORE_NAME: there is no such database now."
+fi
+if [ "$ROLLBACK" = "true" ]; then
+    echo "  - OneUptime stays stopped, for the release that made the backup to start on it."
+elif [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
+    echo "  - OneUptime starts again."
+fi
+echo "If a step fails, $DATABASE_RESTORE_NAME stays as it is."
+if [ "$KEY_CHECK_STATUS" -ne 0 ]; then
+    echo "Check that ENCRYPTION_SECRET in config.env is the one of the installation that made the backup."
+fi
 echo ""
 
 if [ "${DATABASE_RESTORE_ASSUME_YES:-}" = "1" ]; then
@@ -96,56 +606,94 @@ else
     fi
 fi
 
-if [ ! -s "$DUMP_PATH" ]; then
-    echo "Restore failed: backup file not found or empty: $DUMP_PATH" >&2
-    exit 1
+echo "Starting restore...."
+trap 'restore_fail "It was stopped before it finished." 130' INT TERM
+
+# ---------------------------------------------------------------------------
+if [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
+    restore_step "Stopping OneUptime"
+
+    RESTORE_STOPPED_SERVICES="$(restore_running_services)"
+    RESTORE_STOPPED_SERVICES="${RESTORE_STOPPED_SERVICES% }"
+
+    if [ -n "$RESTORE_STOPPED_SERVICES" ]; then
+        # shellcheck disable=SC2086
+        docker compose stop $RESTORE_STOPPED_SERVICES ||
+            restore_fail "docker compose stop did not stop $RESTORE_STOPPED_SERVICES."
+        echo "Stopped $RESTORE_STOPPED_SERVICES."
+    else
+        echo "OneUptime is not running: nothing to stop."
+    fi
 fi
 
-echo "Starting restore...."
+# ---------------------------------------------------------------------------
+if [ "$SAFETY_BACKUP" = "true" ]; then
+    restore_step "Saving the current database to $SAFETY_NAME"
 
-# No `git pull` here, for the reasons in backup.sh: restoring does not update
-# OneUptime, and a recovery should neither move the checkout to a newer
-# release nor depend on reaching GitHub.
+    mkdir -p "$BACKUPS_FOLDER"
 
-# DATABASE_RESTORE_FILENAME must name a custom-format (-Fc) dump produced by
-# backup.sh — i.e. db-(date of the month).backup.
-#
-# --clean --if-exists drops each object before recreating it. --create is
-# intentionally NOT passed: this connects straight to DATABASE_RESTORE_NAME,
-# which must already exist.
-#
-# host.docker.internal (the DATABASE_RESTORE_HOST config.example.env ships) is
-# this server's own loopback address: the container shares the server's
-# network, and docker-compose.yml publishes PostgreSQL on 127.0.0.1 only.
-#
-# The postgres:15 image matches docker-compose.base.yml's PostgreSQL 15 server.
-# The password rides in PGPASSWORD via `-e PGPASSWORD` (never in argv or
-# --dbname) so special characters work without URL-encoding and `ps` never
-# exposes credentials.
+    if ! RESTORE_ROOM="$(backup_dumps_have_room "$BACKUPS_FOLDER")"; then
+        restore_fail "$RESTORE_ROOM Free some space there, or run npm run restore -- --no-safety-backup to restore without saving it: the current database is kept beside the restored one either way."
+    fi
+
+    # backup.sh's dump, written as backup.sh writes it.
+    SAFETY_STATUS=0
+    PGPASSWORD="$DATABASE_RESTORE_PASSWORD" docker run --net=host --rm \
+        -e PGPASSWORD \
+        --add-host=host.docker.internal:127.0.0.1 \
+        --volume="$BACKUPS_FOLDER:/var/lib/postgresql/data" \
+        postgres:15 /usr/bin/pg_dump --format=custom --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$DATABASE_RESTORE_NAME" --file="/var/lib/postgresql/data/$SAFETY_NAME.partial" || SAFETY_STATUS=$?
+
+    if [ "$SAFETY_STATUS" -ne 0 ] || [ ! -s "$BACKUPS_FOLDER/$SAFETY_NAME.partial" ] || ! mv -f "$BACKUPS_FOLDER/$SAFETY_NAME.partial" "$BACKUPS_FOLDER/$SAFETY_NAME"; then
+        restore_fail "pg_dump did not save the current database (it exited with $SAFETY_STATUS)."
+    fi
+
+    echo "Saved: $BACKUPS_FOLDER/$SAFETY_NAME"
+fi
+
+# ---------------------------------------------------------------------------
+restore_step "Restoring the backup into a new database, $RESTORED_DATABASE"
+
+restore_psql "$RESTORE_MAINTENANCE_DATABASE" "CREATE DATABASE \"$RESTORED_DATABASE\"${RESTORE_OWNER:+ OWNER \"$RESTORE_OWNER\"} TEMPLATE template0 ENCODING '$RESTORE_ENCODING'" > /dev/null ||
+    restore_fail "PostgreSQL did not create the database $RESTORED_DATABASE."
+RESTORE_CREATED_DATABASE="$RESTORED_DATABASE"
+
+# DUMP_NAME names a custom-format (-Fc) dump, as backup.sh writes them. It is
+# restored as the Enterprise restore restores one: into a new, empty
+# database, where no table of a newer release is in the way; with no owner,
+# privileges or comments of the backup's own, so what is restored belongs to
+# the user OneUptime connects as; and stopping at the first error, so
+# nothing is left half restored. The postgres:15 image matches
+# docker-compose.base.yml's PostgreSQL 15 server.
 RESTORE_STATUS=0
 PGPASSWORD="$DATABASE_RESTORE_PASSWORD" docker run --net=host --rm \
     -e PGPASSWORD \
     --add-host=host.docker.internal:127.0.0.1 \
     --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
-    postgres:15 /usr/bin/pg_restore --clean --if-exists --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$DATABASE_RESTORE_NAME" "/var/lib/postgresql/data/$DATABASE_RESTORE_FILENAME" || RESTORE_STATUS=$?
+    postgres:15 /usr/bin/pg_restore --no-owner --no-acl --no-comments --no-publications --no-subscriptions --no-security-labels --exit-on-error ${RESTORE_OWNER:+"--role=$RESTORE_OWNER"} --dbname="postgresql://$DATABASE_RESTORE_USERNAME@$DATABASE_RESTORE_HOST:$DATABASE_RESTORE_PORT/$RESTORED_DATABASE" "/var/lib/postgresql/data/$DUMP_NAME" || RESTORE_STATUS=$?
 
 if [ "$RESTORE_STATUS" -ne 0 ]; then
-    echo "Restore failed: pg_restore exited with $RESTORE_STATUS. Check DATABASE_RESTORE_* in config.env and that PostgreSQL is running." >&2
-    exit "$RESTORE_STATUS"
+    restore_fail "pg_restore exited with $RESTORE_STATUS: its error is above." "$RESTORE_STATUS"
 fi
 
-# Optional ClickHouse analytics restore (--with-clickhouse or RESTORE_CLICKHOUSE=true).
+echo "Restored into $RESTORED_DATABASE."
+
+# ---------------------------------------------------------------------------
+# Optional ClickHouse analytics restore (--with-clickhouse or
+# RESTORE_CLICKHOUSE=true), from the export backup.sh --with-clickhouse made
+# beside the dump, before the migrations: they bring ClickHouse's tables up
+# to this version too. It replaces ClickHouse's tables as it goes, so one that
+# fails leaves ClickHouse partly restored.
 if [ "$WITH_CLICKHOUSE" = "true" ]; then
-    CH_DAY="${DATABASE_RESTORE_FILENAME#db-}"
-    CH_DAY="${CH_DAY%.backup}"
-    CLICKHOUSE_DIR="${CLICKHOUSE_RESTORE_DIRECTORY:-$RESTORE_FOLDER/clickhouse-$CH_DAY}"
+    restore_step "Restoring ClickHouse"
+
+    CLICKHOUSE_DIR="${CLICKHOUSE_RESTORE_DIRECTORY:-$RESTORE_FOLDER/$(backup_dump_clickhouse_folder "$DUMP_NAME")}"
     CLICKHOUSE_DB="${CLICKHOUSE_DATABASE:-oneuptime}"
     CLICKHOUSE_USER_NAME="${CLICKHOUSE_USER:-default}"
     CLICKHOUSE_PASS="${CLICKHOUSE_PASSWORD:-}"
 
     if [ ! -d "$CLICKHOUSE_DIR" ]; then
-        echo "ClickHouse restore failed: directory not found: $CLICKHOUSE_DIR" >&2
-        exit 1
+        restore_fail "ClickHouse restore failed: directory not found: $CLICKHOUSE_DIR"
     fi
 
     echo "Starting ClickHouse restore for database $CLICKHOUSE_DB from $CLICKHOUSE_DIR...."
@@ -156,18 +704,159 @@ if [ "$WITH_CLICKHOUSE" = "true" ]; then
 
         docker compose exec -T clickhouse \
             clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
-            --database="$CLICKHOUSE_DB" --query="DROP TABLE IF EXISTS \`$table\`"
+            --database="$CLICKHOUSE_DB" --query="DROP TABLE IF EXISTS \`$table\`" ||
+            restore_fail "ClickHouse did not drop $table, and may be partly restored."
         docker compose exec -T clickhouse \
             clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
-            --database="$CLICKHOUSE_DB" < "$schema_file"
+            --database="$CLICKHOUSE_DB" < "$schema_file" ||
+            restore_fail "ClickHouse did not create $table, and is partly restored."
         if [ -s "$native_file" ]; then
             docker compose exec -T clickhouse \
                 clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
-                --database="$CLICKHOUSE_DB" --query="INSERT INTO \`$table\` FORMAT Native" < "$native_file"
+                --database="$CLICKHOUSE_DB" --query="INSERT INTO \`$table\` FORMAT Native" < "$native_file" ||
+                restore_fail "ClickHouse did not take the rows of $table, and is partly restored."
         fi
     done
     echo "ClickHouse restore completed successfully."
 fi
 
-echo "Restore Completed"
-echo "Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup, then run npm start."
+# ---------------------------------------------------------------------------
+if [ "$RESTORE_IS_ONEUPTIME" = "true" ] && [ "$ROLLBACK" != "true" ]; then
+    restore_step "Bringing $RESTORED_DATABASE up to OneUptime ${INSTALLED_VERSION:-as installed here}"
+
+    # The migrations the app runs when it starts - the Helm chart's migrate
+    # job runs the same - once, in the app's image, on the restored database,
+    # while the current one is still in its place: one that fails leaves it
+    # there. A restore onto a newer release, or before APP_TAG is set back,
+    # brings the data up to the release that runs on it.
+    docker compose run --rm -T -e DATABASE_NAME="$RESTORED_DATABASE" app npm run migrate ||
+        restore_fail "npm run migrate did not bring the restored database up to this OneUptime: its output above says why."
+fi
+
+# ---------------------------------------------------------------------------
+# The switch itself is not stopped half way.
+trap '' INT TERM
+
+if [ "$RESTORE_LIVE_EXISTS" = "true" ]; then
+    restore_step "Switching $DATABASE_RESTORE_NAME to the restored database"
+
+    restore_switch "$DATABASE_RESTORE_NAME" "$RESTORED_DATABASE" "$SET_ASIDE_DATABASE" ||
+        restore_fail "PostgreSQL did not rename the databases: its error is above."
+    echo "$DATABASE_RESTORE_NAME is the restored database. The one before is kept as $SET_ASIDE_DATABASE."
+else
+    restore_step "Naming the restored database $DATABASE_RESTORE_NAME"
+
+    restore_psql "$RESTORE_MAINTENANCE_DATABASE" "ALTER DATABASE \"$RESTORED_DATABASE\" RENAME TO \"$DATABASE_RESTORE_NAME\"" > /dev/null ||
+        restore_fail "PostgreSQL did not rename $RESTORED_DATABASE to $DATABASE_RESTORE_NAME."
+fi
+RESTORE_CREATED_DATABASE=""
+trap - INT TERM
+
+# ---------------------------------------------------------------------------
+# Deletes the permissions OneUptime cached in Valkey from the data before,
+# as the Enterprise restore does (ee/Server/Backup/BackupCaches.ts), in the
+# Valkey container. Valkey that does not answer leaves them to expire.
+restore_clear_caches() {
+    local cleared
+    # As docker-compose.base.yml reads them: the REDIS_* names still work.
+    local host="${VALKEY_HOST:-${REDIS_HOST:-valkey}}"
+    local database="${VALKEY_DB:-${REDIS_DB:-0}}"
+
+    case "$host" in
+        valkey | redis) ;;
+        *)
+            echo "Valkey is at $host, not in this Docker Compose, so the cached permissions were not cleared. They expire on their own within a day. To clear them sooner, delete from Valkey each key that starts with project-permissions-, and each user-<user id> key."
+            return 0
+            ;;
+    esac
+
+    if cleared="$(docker compose exec -T -e RESTORE_VALKEY_DB="$database" valkey sh -s < ./Scripts/Install/ClearPermissionCaches.sh)"; then
+        echo "Cleared ${cleared:-0} cached permission sets."
+    else
+        echo "Valkey did not answer, so the cached permissions were not cleared. They expire on their own within a day. To clear them sooner, delete from Valkey each key that starts with project-permissions-, and each user-<user id> key."
+    fi
+}
+
+if [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
+    restore_step "Clearing the permissions OneUptime cached from the data before"
+    restore_clear_caches
+fi
+
+# ---------------------------------------------------------------------------
+if [ -n "$RESTORE_STOPPED_SERVICES" ] && [ "$ROLLBACK" != "true" ]; then
+    restore_step "Starting OneUptime"
+
+    # npm start waits until OneUptime is ready (/status/ready behind the
+    # ingress); without Node.js, Docker Compose waits for the health checks.
+    RESTORE_START_STATUS=0
+    if command -v npm > /dev/null 2>&1; then
+        npm start || RESTORE_START_STATUS=$?
+    else
+        docker compose up --remove-orphans -d --wait || RESTORE_START_STATUS=$?
+    fi
+
+    if [ "$RESTORE_START_STATUS" -ne 0 ]; then
+        echo "" >&2
+        echo "Restore failed at: $RESTORE_STEP." >&2
+        echo "OneUptime did not start on the restored data (exit status $RESTORE_START_STATUS): the output above says why." >&2
+
+        if [ "$RESTORE_LIVE_EXISTS" != "true" ]; then
+            echo "$DATABASE_RESTORE_NAME is the restored database: there was none before it. Run npm run doctor to see why OneUptime does not start." >&2
+            exit 1
+        fi
+
+        # The database from before goes back in its place, and the restored
+        # one aside, under the name it was restored as.
+        trap '' INT TERM
+        RESTORE_RUNNING="$(restore_running_services)"
+        if [ -n "$RESTORE_RUNNING" ]; then
+            # shellcheck disable=SC2086
+            docker compose stop $RESTORE_RUNNING || true
+        fi
+
+        if restore_switch "$DATABASE_RESTORE_NAME" "$SET_ASIDE_DATABASE" "$RESTORED_DATABASE"; then
+            restore_clear_caches
+            restore_start_stopped
+            echo "The database from before the restore is back as $DATABASE_RESTORE_NAME, and OneUptime was started on it. The restored one is kept as $RESTORED_DATABASE. Run npm run doctor to see why OneUptime did not start on it." >&2
+        else
+            echo "The database from before the restore could not be put back: it is kept as $SET_ASIDE_DATABASE, and $DATABASE_RESTORE_NAME is the restored one. Run npm run doctor." >&2
+        fi
+        exit 1
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+echo ""
+echo "Restore Completed: $DATABASE_RESTORE_NAME holds the backup $DUMP_NAME."
+if [ "$ROLLBACK" = "true" ]; then
+    # That release's files and images, as npm run rollback checks them out;
+    # npm start alone would start this release, which brings the data up to it.
+    ROLLBACK_RELEASE="${DUMP_VERSION:-<its version>}"
+    ROLLBACK_TAG="$ROLLBACK_RELEASE"
+    case "${APP_TAG:-}" in
+        enterprise-*) ROLLBACK_TAG="enterprise-$ROLLBACK_RELEASE" ;;
+    esac
+    echo "OneUptime is stopped. npm run rollback starts ${DUMP_VERSION:-the release that made the backup} on it next. To start it yourself, check out the tag $ROLLBACK_RELEASE, set APP_TAG in config.env to $ROLLBACK_TAG, and run npm start. npm start alone would start ${INSTALLED_VERSION:-the release installed here} on it, and bring the data up to it."
+elif [ "$RESTORE_IS_ONEUPTIME" = "true" ] && [ -z "$RESTORE_STOPPED_SERVICES" ]; then
+    echo "OneUptime was not running: start it with npm start."
+fi
+if [ "$RESTORE_LIVE_EXISTS" = "true" ]; then
+    echo "The database from before the restore is kept as $SET_ASIDE_DATABASE. Once you are satisfied with the restored data, drop it:"
+    case "$DATABASE_RESTORE_HOST" in
+        # This Docker Compose's PostgreSQL.
+        host.docker.internal | localhost | 127.0.0.1)
+            echo "  docker compose exec postgres psql -U $DATABASE_RESTORE_USERNAME -d postgres -c 'DROP DATABASE \"$SET_ASIDE_DATABASE\"'"
+            ;;
+        *)
+            echo "  DROP DATABASE \"$SET_ASIDE_DATABASE\";"
+            ;;
+    esac
+fi
+if [ "$SAFETY_BACKUP" = "true" ]; then
+    echo "It is also saved in $BACKUPS_FOLDER/$SAFETY_NAME: npm run restore -- $SAFETY_NAME restores it."
+fi
+if [ "$KEY_CHECK_STATUS" -eq 0 ]; then
+    echo "ENCRYPTION_SECRET in config.env is this backup's key."
+else
+    echo "Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup."
+fi

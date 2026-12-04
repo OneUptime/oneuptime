@@ -200,7 +200,7 @@ On a self-hosted installation, these environment variables of the OneUptime app 
 | `FORM_SUBMIT_FILE_RATE_LIMIT_WINDOW_SECONDS` | `3600` | The window for the per-form files limit, in seconds. |
 | `FORM_SUBMIT_FILE_RATE_LIMIT_MEGABYTES_PER_FORM_PER_WINDOW` | `200` | Megabytes of files one form may take in per window, from every address together. |
 
-Each variable also reads its old name, with `INCIDENT_FORM_` in front instead of `FORM_` — such as `INCIDENT_FORM_SUBMIT_RATE_LIMIT_PER_FORM_PER_WINDOW` — so an installation that tuned incident forms keeps its limits; the new name wins when both are set. Neither `config.env` nor the Helm chart's values pass them on: add them to the environment of the `app` container yourself — with `app.extraEnv`, or the chart-wide `extraEnv`, in the Helm chart, or in a `docker-compose.override.yml` for Docker Compose. `TRUSTED_PROXY_HOPS` decides which address the per-address limits count.
+Each variable also reads its old name, with `INCIDENT_FORM_` in front instead of `FORM_` — such as `INCIDENT_FORM_SUBMIT_RATE_LIMIT_PER_FORM_PER_WINDOW` — so an installation that tuned incident forms keeps its limits; the new name wins when both are set. On Docker Compose, set them in `config.env` and run `npm start` again. The Helm chart's values do not pass them on: add them to the environment of the `app` container yourself, with `app.extraEnv` or the chart-wide `extraEnv`. `TRUSTED_PROXY_HOPS` decides which address the per-address limits count.
 
 ### Captcha
 

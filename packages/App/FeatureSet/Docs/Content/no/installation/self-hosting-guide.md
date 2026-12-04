@@ -91,14 +91,14 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-For å avslutte TLS i en egen ingress controller i stedet, lar du `ssl.provision` være av og setter bare `httpProtocol: https`.
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **Det virket når** `https://oneuptime.example.com` åpner uten sertifikatadvarsel. Det første sertifikatet kommer som regel i løpet av noen minutter. Prøver du OneUptime på `localhost`? Hopp over dette trinnet: et sertifikat krever et domenenavn.
 
 ## Opprett administratorkontoen
 
-Åpne adressen din, som `https://oneuptime.example.com`, og registrer deg. Den første kontoen på en ny server blir hovedadministratoren, som kan åpne Admin Dashboard på `/admin`.
+Open the sign-up link that holds your server's setup token, and sign up. Den første kontoen på en ny server blir hovedadministratoren, som kan åpne Admin Dashboard på `/admin`. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **Det virket når** `/admin` åpner Admin Dashboard. Så lenge e-post, HTTPS eller valget om registrering fortsatt står åpent, åpner det på **Gjør ferdig oppsettet av denne serveren**.
 
@@ -143,7 +143,7 @@ Den sjekker hver container, `config.env`, at `HOST` når denne serveren, sertifi
 Kjør chartets diagnoseskript mot klyngen din, slik [chartets feilsøkingsveiledning](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) viser. Det bare leser, og slutter med et sammendrag av det det fant, det verste først.
 :::
 
-**Det virket når** doctor slutter med **Everything looks right.** og avslutter med `0`. Den avslutter med `1` når noe må rettes, og med `2` når den ikke kunne kjøre sjekkene sine. På Kubernetes har sammendraget ingen funn `CRITICAL`.
+**Det virket når** doctor slutter med **Everything looks right.** og avslutter med `0`. Den avslutter med `1` når noe må rettes, og med `2` når den ikke kunne kjøre sjekkene sine. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Overvåk noe og bli varslet
 

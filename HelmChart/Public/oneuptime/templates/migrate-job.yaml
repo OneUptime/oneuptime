@@ -9,6 +9,47 @@
   Job to create the schema instead of crash-looping.
 */ -}}
 {{- $useHook := .Values.migrate.hook }}
+{{- /*
+  The keys set in the values that this Job reads from <release>-secrets
+  (oneuptime.releaseKeys.inline, #12865), for an upgrade with migrate.hook. As
+  a pre-upgrade hook, the Job runs before Helm writes this upgrade's values
+  into <release>-secrets, which then holds the last release's, or none
+  (globalRunner.key, kept there since #12865). So they come in a hook Secret
+  of their own, made just before the Job and gone once the upgrade's hooks
+  succeed. On an install the Job is a post-install hook, which runs once
+  <release>-secrets is written: the Secret is made exactly when the Job is a
+  pre-upgrade hook, by the same test as its helm.sh/hook below.
+*/ -}}
+{{- $keysSecret := "" }}
+{{- if and $useHook (not .Release.IsInstall) }}
+{{- $migrateKeys := pick (include "oneuptime.releaseKeys.inline" . | fromJson) "oneuptime-secret" "encryption-secret" "global-runner-key" }}
+{{- if $migrateKeys }}
+{{- $keysSecret = printf "%s-migrate-keys" .Release.Name }}
+{{- $migrateWeight := index (.Values.migrate.annotations | default dict) "helm.sh/hook-weight" | default "-5" }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $keysSecret }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: {{ .Release.Name }}-migrate
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: migrate
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    # Just before the Job, whatever weight migrate.annotations gives it.
+    "helm.sh/hook-weight": {{ sub (atoi (toString $migrateWeight)) 1 | toString | quote }}
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+type: Opaque
+stringData:
+  {{- range $key, $value := $migrateKeys }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+{{- end }}
+{{- end }}
 # =============================================================================
 # Database migration Job.
 #
@@ -56,7 +97,18 @@ metadata:
   # ready, under `helm install --wait` and Argo CD), so on an install those pods
   # do not wait for it (DATABASE_MIGRATION_WAIT_TIMEOUT_MS=0, see _helpers.tpl).
   {{- end }}
-  {{- if or $useHook $annotations }}
+  {{- /*
+    gitops: argocd makes the Job an Argo CD Sync hook, which Argo CD deletes and
+    creates again on each sync (#12853): `helm template` names it
+    <release>-migrate-1 on every render, and the pod template of a Job cannot
+    change, so the sync of a new version failed on it. Sync, not PreSync, which
+    runs before the Secrets and the database it needs exist on a first sync, nor
+    PostSync, which waits for pods that wait for the migrations. Not with
+    migrate.hook (a Helm hook, which Argo CD maps itself), nor when
+    migrate.annotations names an Argo CD hook of its own.
+  */ -}}
+  {{- $argocdHook := and (eq (toString (.Values.gitops | default "")) "argocd") (not $useHook) (not (hasKey $annotations "argocd.argoproj.io/hook")) }}
+  {{- if or $useHook $annotations $argocdHook }}
   annotations:
     {{- if $useHook }}
     "helm.sh/hook": {{ ternary "post-install" "pre-upgrade" .Release.IsInstall }}
@@ -65,6 +117,12 @@ metadata:
     {{- end }}
     {{- if not (hasKey $annotations "helm.sh/hook-delete-policy") }}
     "helm.sh/hook-delete-policy": before-hook-creation
+    {{- end }}
+    {{- end }}
+    {{- if $argocdHook }}
+    argocd.argoproj.io/hook: Sync
+    {{- if not (hasKey $annotations "argocd.argoproj.io/hook-delete-policy") }}
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
     {{- end }}
     {{- end }}
     {{- with $annotations }}
@@ -159,7 +217,7 @@ spec:
               value: {{ include "oneuptime.envValue" (include "oneuptime.postgres.backendHost" .) }}
             - name: PGPORT
               value: {{ include "oneuptime.postgres.backendPort" . | quote }}
-        {{- if or .Values.clickhouse.enabled .Values.clickhouseOperator.altinity.enabled }}
+        {{- if or .Values.clickhouse.enabled (include "oneuptime.altinity.on" .) }}
         # Wait for bundled or Altinity-managed ClickHouse to accept TCP
         # connections before migrating so fresh installs do not burn through
         # backoffLimit racing ClickHouse startup.
@@ -186,13 +244,13 @@ spec:
               echo "clickhouse reachable at $CHHOST:$CHPORT"
           env:
             - name: CHHOST
-              {{- if .Values.clickhouseOperator.altinity.enabled }}
+              {{- if include "oneuptime.clickhouse.onAltinity" . }}
               value: {{ .Release.Name }}-clickhouse-altinity.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
               {{- else }}
               value: {{ .Release.Name }}-clickhouse.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
               {{- end }}
             - name: CHPORT
-              {{- if .Values.clickhouseOperator.altinity.enabled }}
+              {{- if include "oneuptime.clickhouse.onAltinity" . }}
               value: "8123"
               {{- else }}
               value: {{ .Values.clickhouse.service.ports.http | quote }}
@@ -209,13 +267,19 @@ spec:
             {{- toYaml $migrateSecurityContext | nindent 12 }}
           {{- end }}
           env:
-            {{- include "oneuptime.env.common" . | nindent 12 }}
+            {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "IntegrationsOptional" $useHook "ReleaseKeysSecret" $keysSecret) | nindent 12 }}
             {{- /* DirectPostgres bypasses pgbouncer so migrations talk straight to the backend. RUN_DATABASE_MIGRATIONS_ON_BOOT is intentionally NOT set here, so it defaults true and this Job runs migrations. */ -}}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DirectPostgres" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values))) | nindent 12 }}
+            {{- /* IntegrationsOptional: a pre-upgrade hook runs before Helm applies <release>-integrations (templates/_integrations.tpl, #12865). ReleaseKeysSecret: it reads the keys set in the values from the hook Secret above, for the same reason. */ -}}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DirectPostgres" true "IntegrationsOptional" $useHook "ReleaseKeysSecret" $keysSecret "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values))) | nindent 12 }}
             {{- /* Explicit nil check (not `with`): 0 is a meaningful ClickHouse value (enqueue and return immediately) and must render. */ -}}
             {{- if not (kindIs "invalid" .Values.migrate.clickhouseDistributedDdlTaskTimeoutSeconds) }}
             - name: CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS
               value: {{ .Values.migrate.clickhouseDistributedDdlTaskTimeoutSeconds | squote }}
+            {{- end }}
+            {{- /* Lets one upgrade skip a major version (#12864): Common/Server/Utils/Database/MigratedVersion.ts. */ -}}
+            {{- if .Values.migrate.allowMajorSkip }}
+            - name: ONEUPTIME_ALLOW_MAJOR_SKIP
+              value: "true"
             {{- end }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "Resources" $migrateEffResources) | nindent 12 }}
             {{- if $migrateExtraEnv }}

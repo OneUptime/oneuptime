@@ -102,7 +102,13 @@ OneUptime empieza migrando su base de datos, lo que tarda unos minutos en una in
 kubectl get service --namespace <namespace>
 ```
 
-El servicio cuyo nombre termina en `-nginx` tiene una `EXTERNAL-IP`: crea para tu nombre de dominio un registro DNS que apunte a esa dirección. Abre el nombre de dominio y regístrate. La primera cuenta de una instalación nueva pasa a ser su administrador maestro, que puede abrir el Admin Dashboard en `/admin`.
+El servicio cuyo nombre termina en `-nginx` tiene una `EXTERNAL-IP`: crea para tu nombre de dominio un registro DNS que apunte a esa dirección. La primera cuenta de una instalación nueva pasa a ser su administrador maestro, que puede abrir el Admin Dashboard en `/admin`. Only the sign-up link that holds the installation's setup token can create it. This prints the link, with the name you gave the installation in place of `<name>`:
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+Open it and sign up.
 
 En menos de una hora, la etiqueta de edición muestra la Enterprise Edition, con licencia a través de tu marketplace. Los administradores maestros ven la etiqueta de edición en la cabecera del Admin Dashboard y en el pie del Dashboard.
 

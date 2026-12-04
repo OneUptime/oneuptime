@@ -44,6 +44,8 @@ import MobileSsoHandOffService, {
   MobileSsoHandOffRequest,
 } from "Common/Server/Services/MobileSsoHandOffService";
 import AuthenticationEmail from "./AuthenticationEmail";
+import { mayProviderSignInCreateAccount } from "./FirstAccount";
+import { getFirstAdminProviderSignInMessage } from "Common/Types/Accounts/FirstAdminSetup";
 import {
   buildMobileSsoErrorUrl,
   MOBILE_SSO_HAND_OFF_FAILED_ERROR,
@@ -338,6 +340,22 @@ const findOrCreateUser: (
       res,
       "Sign up is disabled.",
       "Sign up is disabled on this OneUptime server. Please contact your server admin.",
+      isMobile,
+    );
+    return null;
+  }
+
+  /*
+   * A self-hosted server with no account yet: only its setup link creates
+   * the first one, its admin (#12837), and this sign-in carries no setup
+   * token.
+   */
+  if (!(await mayProviderSignInCreateAccount())) {
+    renderMessage(
+      req,
+      res,
+      "Create the admin account first.",
+      getFirstAdminProviderSignInMessage(provider.name),
       isMobile,
     );
     return null;

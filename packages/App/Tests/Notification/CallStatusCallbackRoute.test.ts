@@ -21,6 +21,11 @@ import {
   test,
 } from "@jest/globals";
 import type { Mock } from "jest-mock";
+import ServerSendingOutcomes, {
+  ServerSendingOutcome,
+} from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
+import { ServerDeliveryFailureKind } from "Common/Types/ServerSending/ServerDeliveryHealth";
+import { ServerSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
 
 /*
  * POST /notification/call/status-callback/:callLogId/:token - HOW A CALL
@@ -118,6 +123,8 @@ jest.mock("Common/Server/Utils/Logger", () => {
     __esModule: true,
     default: { error: jest.fn(), debug: jest.fn(), warn: jest.fn() },
     getLogAttributesFromRequest: jest.fn().mockReturnValue({}),
+    // Said at every LOG_LEVEL but OFF (#12762).
+    OPERATOR_NOTICE: { "oneuptime.log.notice": true },
   };
 });
 
@@ -185,6 +192,7 @@ import UserOnCallLogTimelineService from "Common/Server/Services/UserOnCallLogTi
 import ProjectCallSMSConfig from "Common/Models/DatabaseModels/ProjectCallSMSConfig";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import Phone from "Common/Types/Phone";
+import TwilioCallbackRefusalLog from "Common/Server/Utils/TwilioCallbackRefusalLog";
 import {
   serverTwilioRow,
   signedTwilioRequest,
@@ -410,6 +418,8 @@ function onlyDeliveryTime(): number {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Each refused callback is its kind's first: logged as its line.
+  TwilioCallbackRefusalLog.counter.clear();
   deliveryCounterCalls.length = 0;
   deliveryDurationCalls.length = 0;
 
@@ -970,6 +980,7 @@ describe("the token and Twilio's signature are the route's locks (#9979)", () =>
       expect.stringContaining(
         `Twilio callback refused: the call status callback for log ${CALL_LOG_ID.toString()}. Its X-Twilio-Signature does not match the one Twilio account AC…1111 makes for https://oneuptime.example.com/notification/call/status-callback/${CALL_LOG_ID.toString()}/…`,
       ),
+      { "oneuptime.log.notice": true },
     );
 
     const logged: string = JSON.stringify(warn.mock.calls);
@@ -1423,5 +1434,105 @@ describe("each call is counted once", () => {
     await callback(ended("no-answer"));
 
     expectNothingCounted();
+  });
+});
+
+/*
+ * WHETHER THE SERVER'S OWN CALLS GET THROUGH (#12936).
+ *
+ * The callback that writes how a call of the server's own Twilio account
+ * ended tells ServerSendingOutcomes - once, and never for a call of a
+ * project's own account.
+ */
+describe("what the server's call channel is told", () => {
+  const PLACED_FROM: string = "+14155550100";
+
+  let outcomes: Array<ServerSendingOutcome>;
+
+  beforeEach(() => {
+    outcomes = [];
+    ServerSendingOutcomes.register(
+      async (outcome: ServerSendingOutcome): Promise<void> => {
+        outcomes.push(outcome);
+      },
+    );
+  });
+
+  afterEach(() => {
+    ServerSendingOutcomes.register(null);
+  });
+
+  test.each(["completed", "no-answer", "busy"])(
+    "%s: it got through, on the number it was placed from",
+    async (callStatus: string) => {
+      await callback(ended(callStatus, { From: PLACED_FROM }));
+
+      expect(outcomes).toEqual([
+        {
+          channel: ServerSendingChannel.Call,
+          succeeded: true,
+          delivery: { path: PLACED_FROM },
+          recipient: CALLED_NUMBER,
+        },
+      ]);
+    },
+  );
+
+  test("failed, with no error code: unclear, which only a pattern across numbers makes the server's", async () => {
+    await callback(ended("failed", { From: PLACED_FROM }));
+
+    expect(outcomes).toEqual([
+      {
+        channel: ServerSendingChannel.Call,
+        succeeded: false,
+        reason:
+          "The call could not be connected, and Twilio gave no error code.",
+        delivery: {
+          kind: ServerDeliveryFailureKind.Unclear,
+          path: PLACED_FROM,
+        },
+        recipient: CALLED_NUMBER,
+      },
+    ]);
+  });
+
+  test("failed with the account's code: the sending number's or the account's", async () => {
+    await callback(ended("failed", { From: PLACED_FROM, ErrorCode: "20003" }));
+
+    expect(outcomes[0]).toMatchObject({
+      succeeded: false,
+      reason:
+        "Twilio error 20003: Twilio did not accept the account's credentials.",
+      delivery: { kind: ServerDeliveryFailureKind.Sender },
+    });
+  });
+
+  test("a call of the project's own Twilio account: never told", async () => {
+    addProjectConfig(PROJECT_ACCOUNT);
+
+    await callback(
+      ended("failed", { From: PLACED_FROM }),
+      {},
+      { providerConfig: "project" },
+      { account: PROJECT_ACCOUNT },
+    );
+
+    expect(writeCallLog).toHaveBeenCalledTimes(1);
+    expect(outcomes).toEqual([]);
+  });
+
+  test("how it ended, sent again by Twilio: told once", async () => {
+    await callback(ended("failed", { From: PLACED_FROM }));
+
+    // What the first wrote, as the second reads it.
+    const written: { status: CallStatus; statusMessage: string } = logWrite()[
+      "data"
+    ] as { status: CallStatus; statusMessage: string };
+    callLog!.status = written.status;
+    callLog!.statusMessage = written.statusMessage;
+
+    await callback(ended("failed", { From: PLACED_FROM }));
+
+    expect(outcomes).toHaveLength(1);
   });
 });

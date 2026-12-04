@@ -605,7 +605,13 @@ describe("summarize", () => {
   test("counts with now in view", () => {
     expect(
       TimelineModel.summarize({ schedules: ALL, window: WINDOW, now: NOW }),
-    ).toEqual({ total: 3, coveredNow: 1, uncoveredNow: 2, withGaps: 2 });
+    ).toEqual({
+      total: 3,
+      coveredNow: 1,
+      uncoveredNow: 2,
+      offHoursNow: 0,
+      withGaps: 2,
+    });
   });
 
   test("with now out of view, the 'now' counts are unknown (null), not zero", () => {
@@ -615,13 +621,25 @@ describe("summarize", () => {
         window: WINDOW,
         now: new Date("2026-10-01T00:00:00Z"),
       }),
-    ).toEqual({ total: 3, coveredNow: null, uncoveredNow: null, withGaps: 2 });
+    ).toEqual({
+      total: 3,
+      coveredNow: null,
+      uncoveredNow: null,
+      offHoursNow: null,
+      withGaps: 2,
+    });
   });
 
   test("nothing computed yet", () => {
     expect(
       TimelineModel.summarize({ schedules: ALL, window: null, now: NOW }),
-    ).toEqual({ total: 3, coveredNow: null, uncoveredNow: null, withGaps: 0 });
+    ).toEqual({
+      total: 3,
+      coveredNow: null,
+      uncoveredNow: null,
+      offHoursNow: null,
+      withGaps: 0,
+    });
   });
 });
 

@@ -2088,6 +2088,30 @@ export default class GlobalConfig extends GlobalConfigModel {
   public latestReleaseCheckedAt?: Date = undefined;
 
   /*
+   * The newest version whose migrations completed here (#12864), written by
+   * OneUptime itself once the data migrations are done; an older version
+   * finishing them later leaves it. The migrate Job refuses an upgrade that
+   * skips a major version from it (Server/Utils/Database/MigratedVersion.ts).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Last Migrated Version",
+    description:
+      "The newest OneUptime version whose database migrations completed on this installation, for example 18.3.0. An upgrade that skips a major version from it is refused. Null until a version that records it has migrated.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public lastMigratedVersion?: string = undefined;
+
+  /*
    * The security advisories OneUptime published on GitHub, as of the last
    * update check that read them (Types/UpdateCheck/SecurityAdvisory.ts):
    * a cache, like the latestRelease* columns, written only by the worker

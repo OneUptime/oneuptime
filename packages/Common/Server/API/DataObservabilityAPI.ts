@@ -20,7 +20,8 @@ import {
   DataStoreKindInfo,
   getDataStoreKindInfo,
 } from "../../Types/DataSecurity/DataStoreKind";
-import { isDataAssetUnused } from "../../Types/DataObservability/DataAssetReads";
+import { getUnusedCutoff } from "../../Types/DataObservability/DataAssetReads";
+import PositiveNumber from "../../Types/PositiveNumber";
 import {
   DataCheckHealthAnswer,
   MAX_DATA_ATTENTION_ITEMS,
@@ -273,6 +274,16 @@ export interface DataObservabilityAttentionState {
   attention: DataObservabilityAttention;
 }
 
+// The Overview's figures of the tables its reader may read (countTables).
+export interface DataObservabilityTableCounts {
+  // Not dropped.
+  assetCount: number;
+  droppedAssetCount: number;
+  // Not dropped, and unread since the unused cutoff (isDataAssetUnused), and how big.
+  unusedAssetCount: number;
+  unusedSizeInBytes: number;
+}
+
 // How many of these late tables each database holds, by its id.
 const countLateTablesOfEachStore: (
   lateTables: Array<DataObservabilityOverviewAsset>,
@@ -293,7 +304,8 @@ const countLateTablesOfEachStore: (
   return counts;
 };
 
-const SCHEMA_CHANGE_EVENTS: Array<DataAssetFeedEventType> = [
+// The events of a table's timeline the Overview counts as schema changes.
+export const SCHEMA_CHANGE_EVENTS: Array<DataAssetFeedEventType> = [
   DataAssetFeedEventType.ColumnAdded,
   DataAssetFeedEventType.ColumnRemoved,
   DataAssetFeedEventType.ColumnRenamed,
@@ -2151,103 +2163,32 @@ export default class DataObservabilityAPI extends BaseAPI<
       reader,
     );
     /*
-     * Its figures - tables, dropped, unused - are worked out from every
-     * table the reader may read, read beside what needs someone.
+     * Read side by side: what needs someone; its figures - tables, dropped,
+     * unused - counted, never read table by table (#12987); the schema
+     * changes of the tables the reader may read; and the owners.
      */
-    const [state, assets, owners]: [
+    const [state, tables, schemaChanges, owners]: [
       DataObservabilityAttentionState,
-      Array<DataAsset>,
+      DataObservabilityTableCounts,
+      {
+        schemaChangeCount: number;
+        recentChanges: Array<DataObservabilityOverviewChange>;
+      },
       { tableOwnerCount: number; ownerRuleCount: number },
     ] = await Promise.all([
       this.readAttentionState({ projectId, now, reader, scope }),
-      this.readAssets(scope.assetQuery),
+      this.countTables({ scope, now }),
+      this.readSchemaChanges({ projectId, scope, now }),
       DataObservabilityAttentionReader.getOwnerCounts(projectId),
     ]);
     const { stores, lateAssets, attention } = state;
-    let assetCount: number = 0;
-    let droppedAssetCount: number = 0;
-    let unusedAssetCount: number = 0;
-    let unusedSizeInBytes: number = 0;
-
-    for (const asset of assets) {
-      if (asset.isDropped) {
-        droppedAssetCount++;
-        continue;
-      }
-
-      assetCount++;
-
-      if (isDataAssetUnused({ unreadSince: asset.unreadSince, now })) {
-        unusedAssetCount++;
-        unusedSizeInBytes += asset.sizeInBytes || 0;
-      }
-    }
-
-    // A length of time, the same on every server (issue #8236).
-    const since: Date = OneUptimeDate.addRemoveDurationInDays(
-      now,
-      -SCHEMA_CHANGE_WINDOW_IN_DAYS,
-    );
-    // A narrowed caller sees the schema changes of the tables they may read (#6553).
-    const feedScope: Query<DataAssetFeed> = scope.isWholeProject
-      ? { projectId }
-      : {
-          projectId,
-          dataAssetId: QueryHelper.any(
-            assets
-              .map((asset: DataAsset): string => {
-                return asset.id?.toString() || "";
-              })
-              .filter(Boolean),
-          ),
-        };
-
-    const schemaChangeCount: number = (
-      await DataAssetFeedService.countBy({
-        query: {
-          ...feedScope,
-          dataAssetFeedEventType: new Includes(SCHEMA_CHANGE_EVENTS),
-          postedAt: QueryHelper.greaterThanEqualTo(since),
-        },
-        props: { isRoot: true },
-      })
-    ).toNumber();
-
-    const recentFeed: Array<DataAssetFeed> = await DataAssetFeedService.findBy({
-      query: {
-        ...feedScope,
-        dataAssetFeedEventType: new Includes(SCHEMA_CHANGE_EVENTS),
-      },
-      select: {
-        _id: true,
-        dataAssetId: true,
-        dataAssetFeedEventType: true,
-        feedInfoInMarkdown: true,
-        postedAt: true,
-        dataAsset: { assetKey: true, dataStoreName: true },
-      },
-      sort: { postedAt: SortOrder.Descending },
-      skip: 0,
-      limit: OVERVIEW_LIST_LENGTH,
-      props: { isRoot: true },
-    });
-
-    const recentChanges: Array<DataObservabilityOverviewChange> = recentFeed
-      .filter((item: DataAssetFeed) => {
-        return Boolean(item.dataAssetId);
-      })
-      .map((item: DataAssetFeed): DataObservabilityOverviewChange => {
-        return {
-          dataAssetId: item.dataAssetId!.toString(),
-          assetKey: item.dataAsset?.assetKey || "",
-          dataStoreName: item.dataAsset?.dataStoreName || "",
-          eventType: item.dataAssetFeedEventType || "",
-          feedInfoInMarkdown: item.feedInfoInMarkdown || "",
-          postedAt: item.postedAt
-            ? OneUptimeDate.fromString(item.postedAt).toISOString()
-            : null,
-        };
-      });
+    const {
+      assetCount,
+      droppedAssetCount,
+      unusedAssetCount,
+      unusedSizeInBytes,
+    } = tables;
+    const { schemaChangeCount, recentChanges } = schemaChanges;
 
     // A database nobody watches needs no alerts: the ones watched do.
     const watchedStores: Array<DataObservabilityStoreSummary> = stores.filter(
@@ -2581,28 +2522,147 @@ export default class DataObservabilityAPI extends BaseAPI<
     return storeIds;
   }
 
-  // The tables of the project its caller may read: their scope's query (DataObservabilityReadScope).
-  private static async readAssets(
+  /*
+   * THE OVERVIEW'S FIGURES OF THE TABLES ITS READER MAY READ (#12987): how
+   * many there are, how many were dropped, and how many are unused and how
+   * big those are (isDataAssetUnused) - counted in one grouped read with the
+   * reader's scope, where every table was read to count them.
+   */
+  public static async countTables(data: {
+    scope: DataObservabilityScope;
+    now: Date;
+  }): Promise<DataObservabilityTableCounts> {
+    const isUnused: string = `"DataAsset"."isDropped" = false AND "DataAsset"."unreadSince" <= :unusedBefore`;
+    const [row]: Array<AggregateRow> = await DataAssetService.aggregateBy({
+      query: data.scope.assetQuery,
+      select: [
+        {
+          expression: `COUNT(*) FILTER (WHERE "DataAsset"."isDropped" = false)`,
+          alias: "assetCount",
+        },
+        {
+          expression: `COUNT(*) FILTER (WHERE "DataAsset"."isDropped" = true)`,
+          alias: "droppedAssetCount",
+        },
+        {
+          expression: `COUNT(*) FILTER (WHERE ${isUnused})`,
+          alias: "unusedAssetCount",
+        },
+        {
+          expression: `COALESCE(SUM("DataAsset"."sizeInBytes") FILTER (WHERE ${isUnused}), 0)`,
+          alias: "unusedSizeInBytes",
+        },
+      ],
+      parameters: { unusedBefore: getUnusedCutoff(data.now) },
+      props: { isRoot: true },
+    });
+
+    return {
+      assetCount: AggregateResultUtil.toNumber(row, "assetCount"),
+      droppedAssetCount: AggregateResultUtil.toNumber(row, "droppedAssetCount"),
+      unusedAssetCount: AggregateResultUtil.toNumber(row, "unusedAssetCount"),
+      unusedSizeInBytes: AggregateResultUtil.toNumber(row, "unusedSizeInBytes"),
+    };
+  }
+
+  /*
+   * The schema changes of the tables its reader may read: how many in the
+   * last SCHEMA_CHANGE_WINDOW_IN_DAYS, and the latest few. A narrowed
+   * caller's are those of the tables they may read (#6553), by those
+   * tables' ids, read alone.
+   */
+  private static async readSchemaChanges(data: {
+    projectId: ObjectID;
+    scope: DataObservabilityScope;
+    now: Date;
+  }): Promise<{
+    schemaChangeCount: number;
+    recentChanges: Array<DataObservabilityOverviewChange>;
+  }> {
+    // A length of time, the same on every server (issue #8236).
+    const since: Date = OneUptimeDate.addRemoveDurationInDays(
+      data.now,
+      -SCHEMA_CHANGE_WINDOW_IN_DAYS,
+    );
+    const feedScope: Query<DataAssetFeed> = data.scope.isWholeProject
+      ? { projectId: data.projectId }
+      : {
+          projectId: data.projectId,
+          dataAssetId: QueryHelper.any(
+            await this.readTableIds(data.scope.assetQuery),
+          ),
+        };
+
+    const [schemaChangeCount, recentFeed]: [number, Array<DataAssetFeed>] =
+      await Promise.all([
+        DataAssetFeedService.countBy({
+          query: {
+            ...feedScope,
+            dataAssetFeedEventType: new Includes(SCHEMA_CHANGE_EVENTS),
+            postedAt: QueryHelper.greaterThanEqualTo(since),
+          },
+          props: { isRoot: true },
+        }).then((count: PositiveNumber): number => {
+          return count.toNumber();
+        }),
+        DataAssetFeedService.findBy({
+          query: {
+            ...feedScope,
+            dataAssetFeedEventType: new Includes(SCHEMA_CHANGE_EVENTS),
+          },
+          select: {
+            _id: true,
+            dataAssetId: true,
+            dataAssetFeedEventType: true,
+            feedInfoInMarkdown: true,
+            postedAt: true,
+            dataAsset: { assetKey: true, dataStoreName: true },
+          },
+          sort: { postedAt: SortOrder.Descending },
+          skip: 0,
+          limit: OVERVIEW_LIST_LENGTH,
+          props: { isRoot: true },
+        }),
+      ]);
+
+    return {
+      schemaChangeCount,
+      recentChanges: recentFeed
+        .filter((item: DataAssetFeed) => {
+          return Boolean(item.dataAssetId);
+        })
+        .map((item: DataAssetFeed): DataObservabilityOverviewChange => {
+          return {
+            dataAssetId: item.dataAssetId!.toString(),
+            assetKey: item.dataAsset?.assetKey || "",
+            dataStoreName: item.dataAsset?.dataStoreName || "",
+            eventType: item.dataAssetFeedEventType || "",
+            feedInfoInMarkdown: item.feedInfoInMarkdown || "",
+            postedAt: item.postedAt
+              ? OneUptimeDate.fromString(item.postedAt).toISOString()
+              : null,
+          };
+        }),
+    };
+  }
+
+  // The ids of the tables of the project its caller may read, dropped ones among them: no other column.
+  private static async readTableIds(
     assetQuery: Query<DataAsset>,
-  ): Promise<Array<DataAsset>> {
-    return await DataAssetService.findBy({
+  ): Promise<Array<string>> {
+    const tables: Array<DataAsset> = await DataAssetService.findBy({
       query: assetQuery,
-      select: {
-        _id: true,
-        assetKey: true,
-        assetKind: true,
-        dataStoreId: true,
-        dataStoreName: true,
-        lastChangedAt: true,
-        updateIntervalInSeconds: true,
-        isDropped: true,
-        unreadSince: true,
-        sizeInBytes: true,
-      },
+      select: { _id: true },
       skip: 0,
       limit: MAX_ASSETS_READ,
       props: { isRoot: true },
     });
+
+    return tables
+      .map((table: DataAsset): string => {
+        return table.id?.toString() || "";
+      })
+      .filter(Boolean);
   }
 
   private post(

@@ -16,7 +16,7 @@ flowchart TB
 
 ## 開始之前
 
-- **一個帳戶。** 在 OneUptime Cloud 上，前往 [oneuptime.com](https://oneuptime.com/accounts/register) 註冊，並開啟寄給你的電子郵件中的連結。在你自己的安裝上，在瀏覽器中開啟它並註冊：第一個帳戶會成為主管理員。若要安裝 OneUptime，請參閱 [Docker Compose](/docs/installation/docker-compose)。
+- **一個帳戶。** 在 OneUptime Cloud 上，前往 [oneuptime.com](https://oneuptime.com/accounts/register) 註冊，並開啟寄給你的電子郵件中的連結。On your own installation, the first account becomes the master admin, and only the sign-up link that holds the installation's setup token can create it: `npm start` prints that link. 若要安裝 OneUptime，請參閱 [Docker Compose](/docs/installation/docker-compose)。
 - **一個要監控的網站。** 任何透過 HTTP 或 HTTPS 回應的位址都可以，例如你公司的首頁。
 
 ## 建立專案

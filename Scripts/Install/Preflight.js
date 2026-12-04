@@ -20,6 +20,13 @@ const {
   applyMemoryBudget,
   usesLowRamOverride,
 } = require("./MemoryBudget");
+const { startFindings, hasOverrideFileIn } = require("./ScaleTiers");
+const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
+const {
+  makePrivate,
+  sharedFindingOf,
+  unreadableFindingOf,
+} = require("./ConfigFileAccess");
 
 /*
  * WHY
@@ -44,6 +51,10 @@ const {
  *     and --services included), is free or held by this install's own
  *     containers, and the ingress's are not left to Docker to pick
  *     (ONEUPTIME_HTTP_PORT=127.0.0.1: names no port).
+ *   - The scale overlay's tiers: each one config.env hands work to
+ *     (DISABLE_QUEUE_WORKERS=true, DATABASE_HOST=pgbouncer, ...) is a service
+ *     of the Compose project, as COMPOSE_FILE and COMPOSE_PROFILES in
+ *     config.env make it (Scripts/Install/ScaleTiers.js says why).
  *   - HOST, HTTP_PROTOCOL and PROVISION_SSL: the shapes that break sign-in or
  *     certificates, an IPv6 HOST without brackets, a name with a character
  *     no domain name has, and HOST's DNS.
@@ -53,7 +64,8 @@ const {
  * program holds, an ingress port Docker would pick, so that nothing here
  * could find it, a HOST no browser can open (such as 2001:db8::1, which a web
  * address writes as [2001:db8::1]) or the app stops at (such as
- * oneuptime,example.com). The rest is said and OneUptime starts. A check
+ * oneuptime,example.com), a tier config.env hands work to that would not
+ * run. The rest is said and OneUptime starts. A check
  * that cannot tell says nothing. ONEUPTIME_SKIP_PREFLIGHT=true skips every
  * check, and a fault of this script's own never stops a start.
  *
@@ -1287,16 +1299,12 @@ const portInUseMessage = (published, holders) => {
 };
 
 /*
- * Every port the stack publishes is free, or held by this install's own
- * running containers. Needs Docker: Compose renders the files with
- * config.env's settings, overrides and --services as `npm start` will.
+ * The Compose project as `npm start` will start it: `docker compose config
+ * --format json` with config.env's settings, COMPOSE_FILE and
+ * COMPOSE_PROFILES among them. null when Compose cannot render it: Compose
+ * itself says what is wrong with the files when it starts them.
  */
-const portFindings = async (options) => {
-  const runCommand = options.runCommand;
-  const isPortInUse = options.isPortInUse || defaultIsPortInUse;
-  const env = options.env;
-  const findings = [];
-
+const renderedComposeConfig = (runCommand, env) => {
   const rendered = runCommand(
     "docker",
     ["compose", "config", "--format", "json"],
@@ -1306,15 +1314,33 @@ const portFindings = async (options) => {
   );
 
   if (!rendered || rendered.error || rendered.status !== 0) {
-    // Compose itself says what is wrong with the files when it starts them.
-    return findings;
+    return null;
   }
 
-  let config;
-
   try {
-    config = JSON.parse(String(rendered.stdout || ""));
+    return JSON.parse(String(rendered.stdout || ""));
   } catch (_error) {
+    return null;
+  }
+};
+
+/*
+ * Every port the stack publishes is free, or held by this install's own
+ * running containers. Needs Docker: Compose renders the files with
+ * config.env's settings, overrides and --services as `npm start` will
+ * (options.config, when run() has rendered them already).
+ */
+const portFindings = async (options) => {
+  const runCommand = options.runCommand;
+  const isPortInUse = options.isPortInUse || defaultIsPortInUse;
+  const env = options.env;
+  const findings = [];
+  const config =
+    options.config !== undefined
+      ? options.config
+      : renderedComposeConfig(runCommand, env);
+
+  if (!config) {
     return findings;
   }
 
@@ -1474,13 +1500,45 @@ const defaultRunCommand = (command, args, options) => {
 };
 
 /*
+ * One line of a ConfigFileAccess.js finding, as a check of this script says
+ * it.
+ */
+const accessFindingOf = (found) => {
+  return { level: found.level, message: `${found.message} ${found.fix}` };
+};
+
+/*
+ * Whether no npm start has given config.env its secrets yet: ONEUPTIME_SECRET
+ * is still the placeholder config.example.env ships, as after the README's
+ * `cp config.example.env config.env`. Every start gives it a value of its
+ * own (ReplacePlaceholderSecrets.js), so only a new config.env holds it, and
+ * npm start makes that one private, as it makes the one it creates, before
+ * it writes the secrets into it (#12881).
+ */
+const isNewConfig = (settings) => {
+  return isPlaceholderValue(
+    String(settings.get("ONEUPTIME_SECRET") || "").trim(),
+  );
+};
+
+/*
  * config.env, created from config.example.env when it is missing or holds
  * no setting at all (an empty file `touch` made): { finding, settings }.
+ * Created private (mode 600), as it holds every password and key; one this
+ * user cannot read stops the start, saying whose it is (ConfigFileAccess.js).
  */
 const prepareConfig = (cwd) => {
   const configPath = path.join(cwd, CONFIG_FILE);
   const templatePath = path.join(cwd, CONFIG_TEMPLATE);
   const exists = fs.existsSync(configPath);
+  const unreadable = exists
+    ? unreadableFindingOf(configPath, "npm start")
+    : null;
+
+  if (unreadable) {
+    return { finding: accessFindingOf(unreadable), settings: new Map() };
+  }
+
   const settings = exists
     ? readSettings(fs.readFileSync(configPath, "utf8"))
     : new Map();
@@ -1500,6 +1558,7 @@ const prepareConfig = (cwd) => {
   }
 
   fs.copyFileSync(templatePath, configPath);
+  makePrivate(configPath);
 
   return {
     finding: {
@@ -1569,6 +1628,29 @@ const run = async (options) => {
     report([config.finding]);
   }
 
+  /*
+   * Who can read config.env (ConfigFileAccess.js): a new one is made
+   * private, as the one npm start creates is; an older one other users of
+   * this server can read is said, and npm run doctor -- --fix makes it
+   * private.
+   */
+  const configPath = path.join(cwd, CONFIG_FILE);
+  const madePrivate = isNewConfig(config.settings)
+    ? makePrivate(configPath)
+    : null;
+  const shared = madePrivate ? null : sharedFindingOf(configPath);
+
+  if (madePrivate) {
+    report([
+      {
+        level: madePrivate.changed ? "ok" : "warn",
+        message: madePrivate.line,
+      },
+    ]);
+  } else if (shared) {
+    report([accessFindingOf(shared)]);
+  }
+
   const settings = config.settings;
   // Compose gets config.env's settings over the shell's, as npm start exports them.
   const composeEnv = Object.assign({}, env, Object.fromEntries(settings));
@@ -1615,19 +1697,39 @@ const run = async (options) => {
   }
 
   if (dockerWorks && settings.size > 0) {
+    const composeConfig = renderedComposeConfig(runInCwd, composeEnv);
+
     report(
       await portFindings({
         runCommand: runInCwd,
         isPortInUse: given.isPortInUse,
         env: composeEnv,
+        config: composeConfig,
       }),
     );
+
+    // The scale overlay's tiers config.env hands work to (ScaleTiers.js).
+    if (composeConfig) {
+      report(
+        startFindings(composeEnv, composeConfig, {
+          hasOverrideFile: hasOverrideFileIn(cwd, fs),
+        }),
+      );
+    }
   }
 
   if (settings.size > 0) {
     report(pickedPortFindings(settings));
     report(hostFindings(settings, interfaces));
     report(sslFindings(settings));
+    // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
+    report(
+      settingNameFindings(settings, knownSettingNames(cwd, settings)).map(
+        (finding) => {
+          return { level: finding.level, message: finding.message };
+        },
+      ),
+    );
     report(await dnsFindings(settings, given.lookupHost));
   }
 
@@ -1709,6 +1811,7 @@ module.exports = {
   runningServicesOf,
   addressesToTry,
   portInUseMessage,
+  renderedComposeConfig,
   portFindings,
   dnsFindings,
   prepareConfig,

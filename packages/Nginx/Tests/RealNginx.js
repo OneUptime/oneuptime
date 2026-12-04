@@ -115,6 +115,40 @@ function renderTemplateWithOutput(environment) {
   }
 }
 
+/*
+ * The folders the rendered default.conf's caches move to in a prefix. The
+ * two the template has keep the names their suites look for
+ * (StatusPageMicroCache, StaticAssetCache); any other is "<folder>-cache".
+ */
+const CACHE_FOLDERS_IN_PREFIX = {
+  "status-page": "status-page-cache",
+  static: "static-asset-cache",
+};
+
+/*
+ * The rendered default.conf with what depends on the image moved into
+ * `prefix`: the log folder its own access_log lines write to, and the folder
+ * of each of its caches - the status page micro-cache's and the frontends'
+ * files' (#12395). nginx makes a cache's folder when it starts, but not the
+ * folders above it, and a runner's nginx has no /var/cache/nginx: a cache
+ * left there stopped every nginx a test started on the runner ("mkdir()
+ * /var/cache/nginx/static failed", the 18.4.0 release branch). Every test
+ * that runs nginx, or nginx -t, on the rendered template writes it through
+ * this.
+ */
+function defaultConfInPrefix(defaultConf, prefix) {
+  return defaultConf
+    .replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`)
+    .replace(
+      /(proxy_cache_path\s+)\/var\/cache\/nginx\/([^\s;]+)/g,
+      (_match, directive, folder) => {
+        const moved = CACHE_FOLDERS_IN_PREFIX[folder] || `${folder}-cache`;
+
+        return `${directive}${prefix}/${moved}`;
+      },
+    );
+}
+
 // nginx.conf with what depends on the image moved into `prefix`.
 function mainConfIn(prefix) {
   return readNginxConf()
@@ -184,18 +218,12 @@ async function startNginx(environment, options = {}) {
     ((config) => {
       return config;
     });
-  const rendered = edit(renderTemplate(environment))
-    .replace(/^(\s*listen\s+)7849\b/gm, `$1127.0.0.1:${httpPort}`)
-    .replace(/^(\s*listen\s+)7850\b/gm, `$1127.0.0.1:${tlsPort}`)
-    .replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`)
-    .replace(
-      "proxy_cache_path /var/cache/nginx/status-page ",
-      `proxy_cache_path ${prefix}/status-page-cache `,
-    )
-    .replace(
-      "proxy_cache_path /var/cache/nginx/static ",
-      `proxy_cache_path ${prefix}/static-asset-cache `,
-    );
+  const rendered = defaultConfInPrefix(
+    edit(renderTemplate(environment))
+      .replace(/^(\s*listen\s+)7849\b/gm, `$1127.0.0.1:${httpPort}`)
+      .replace(/^(\s*listen\s+)7850\b/gm, `$1127.0.0.1:${tlsPort}`),
+    prefix,
+  );
 
   if (options.checkRendered) {
     options.checkRendered(rendered, prefix);
@@ -278,6 +306,7 @@ module.exports = {
   MINIMUM_NGINX_VERSION,
   renderTemplate,
   renderTemplateWithOutput,
+  defaultConfInPrefix,
   mainConfIn,
   startNginx,
   wait,

@@ -236,6 +236,50 @@ export default class OnCallChatText {
   }
 
   /*
+   * Somebody was on call, and now nobody is meant to be: the schedule covers
+   * only its layers' active hours, and is outside them (#12654) - "🌙 Off
+   * hours for Payments until Mon 08:00, when Ana takes over." Not a gap, so
+   * no warning: a page that reaches nobody meanwhile waits for the hours to
+   * begin, and the line says so. Who is next, when nothing will page them,
+   * is the gap ahead, said as the Nobody on call line says it.
+   */
+  public static offHours(data: {
+    policy: MarkdownText;
+    // When the on-call hours begin.
+    until: Date | null;
+    next?: MarkdownText | undefined;
+    // Who is next, when nothing pages them - in place of `next`.
+    nextNotPaged?: OnCallNotPagedPerson | undefined;
+    moment: OnCallMomentText;
+  }): MarkdownText {
+    const next: MarkdownText | undefined =
+      data.next && !data.next.isEmpty() ? data.next : undefined;
+
+    const offHours: MarkdownText = data.until
+      ? mdText`🌙 Off hours for ${data.policy} until ${data.moment(data.until)}`
+      : mdText`🌙 Off hours for ${data.policy}`;
+
+    if (data.nextNotPaged) {
+      const why: MarkdownText = OnCallChatText.whyNotPaged({
+        person: data.nextNotPaged,
+        isNext: true,
+      });
+
+      return mdText`${offHours}. ⚠️ Nobody will be paged then either: ${why}.`;
+    }
+
+    if (!data.until) {
+      return mdText`${offHours}. Pages that reach nobody wait for the on-call hours.`;
+    }
+
+    const then: MarkdownText = next
+      ? mdText`, when ${next} takes over.`
+      : mdText`.`;
+
+    return mdText`${offHours}${then} Pages that reach nobody wait until then.`;
+  }
+
+  /*
    * Somebody on call whom nothing pages (#10586) - only invited to the
    * project, or no longer in it: alerts that reach the schedule page no one
    * until their shift ends. Through which schedule - the policy's other

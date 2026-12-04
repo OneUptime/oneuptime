@@ -11,6 +11,7 @@ import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
@@ -199,7 +200,7 @@ const HolidayCalendarLinkCard: FunctionComponent<ComponentProps> = (
               role="alert"
               data-testid="holiday-calendar-link-error"
             >
-              {error}
+              <ErrorInSentence message={error} showWhereToLook={true} />
             </p>
           ) : (
             <></>
@@ -340,7 +341,11 @@ const HolidayCalendarLinkCard: FunctionComponent<ComponentProps> = (
       {isRemoveOpen ? (
         <ConfirmModal
           title="Remove link"
-          description="Stop following this calendar link? The holidays read from it are forgotten. The holidays typed in stay."
+          // Named by its site, as the card shows it: the link itself is never shown again.
+          description={translator.translateTemplate(
+            "Stop following the link to {{host}}? The holidays read from it are forgotten. The holidays typed in stay.",
+            { host: calendar?.calendarHost || "" },
+          )}
           submitButtonText="Remove link"
           submitButtonType={ButtonStyleType.DANGER}
           isLoading={isRemoving}

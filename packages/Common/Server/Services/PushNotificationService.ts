@@ -1039,6 +1039,7 @@ export default class PushNotificationService {
       devices: request.devices,
       pushLogIds: pushLogIds,
       userOnCallLogTimelineId: options.userOnCallLogTimelineId,
+      deviceType: request.deviceType,
     });
 
     /*
@@ -1261,6 +1262,8 @@ export default class PushNotificationService {
     devices: Array<{ token: string; name?: string }>;
     pushLogIds: Array<string | undefined>;
     userOnCallLogTimelineId?: ObjectID | undefined;
+    // The kind of phone the send went to, for what its receipts say of the server's pushes (#12936).
+    deviceType?: PushDeviceType | string | undefined;
   }): Promise<void> {
     const receipts: Array<PendingExpoPushReceipt> = [];
 
@@ -1302,6 +1305,10 @@ export default class PushNotificationService {
         // As measureDeviceSend said it, for the receipt's delivery metric.
         if (data.userOnCallLogTimelineId) {
           receipt.isOnCallPage = true;
+        }
+
+        if (isExpoPushDeviceType(data.deviceType)) {
+          receipt.deviceType = data.deviceType;
         }
 
         receipts.push(receipt);

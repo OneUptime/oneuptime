@@ -213,7 +213,7 @@ const HEADING_MARK: RegExp = /^#+ /;
 const ASSIGNMENT_LINE: RegExp = /^[A-Z][A-Z0-9_]*=/;
 // Inline code that names a chart value: `ssl.provision`, `httpProtocol: https`.
 const CHART_VALUE_CODE: RegExp =
-  /^(?:global\.storageClass|ssl\.provision|httpProtocol|host)(?::|$)/;
+  /^(?:global\.storageClass|ssl\.provision|httpProtocol|host|ingress\.enabled|ingress\.className|trustedProxyHops)(?::|$)/;
 
 // SETTING or SETTING=value as the guide writes it: the settings it names.
 const SETTING: RegExp = /^([A-Z][A-Z0-9_]*[A-Z0-9])(?:=.*)?$/;
@@ -459,7 +459,13 @@ describe("what the Self-Hosting Guide names is what OneUptime has", () => {
       expect.arrayContaining(["host", "httpProtocol", "ssl.provision"]),
     );
     expect(named).toEqual(
-      expect.arrayContaining(["global.storageClass", "ssl.provision"]),
+      expect.arrayContaining([
+        "global.storageClass",
+        "ssl.provision",
+        "ingress.enabled: true",
+        "ingress.className",
+        "trustedProxyHops",
+      ]),
     );
     for (const value of [
       ...set,

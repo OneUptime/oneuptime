@@ -10,7 +10,7 @@ name: "oneuptime/runner"
 
 # The first tag is the release the Dockerfile copies.
 tags:
-  - "16.0.0"
+  - "18.3.0"
   - "latest"
 
 # The Iron Bank image the Dockerfile builds on. renovate.json moves BASE_TAG
@@ -27,7 +27,7 @@ labels:
   org.opencontainers.image.licenses: "Apache-2.0"
   org.opencontainers.image.url: "https://oneuptime.com"
   org.opencontainers.image.vendor: "OneUptime"
-  org.opencontainers.image.version: "16.0.0"
+  org.opencontainers.image.version: "18.3.0"
   mil.dso.ironbank.image.keywords: "observability, runbooks, automation, kubectl, incident response"
   mil.dso.ironbank.image.type: "opensource"
   mil.dso.ironbank.product.name: "OneUptime"
@@ -36,8 +36,8 @@ labels:
 # pulls it and gives it the name in `tag`, which the Dockerfile's release
 # stage starts from.
 resources:
-  - tag: "oneuptime/runner:16.0.0"
-    url: "docker://docker.io/oneuptime/runner@sha256:0d0001eb37aeea091a5fa8b205c7844d6cadcd40b4cbe830b9c581729548d4f4"
+  - tag: "oneuptime/runner:18.3.0"
+    url: "docker://docker.io/oneuptime/runner@sha256:fd56f2be47faf78e5956f5fef89e4ba9690201f8cb92ac2b80a831b05b6fe8bc"
 
 # The engineers the onboarding request names, by their Platform One (Repo1)
 # usernames.
