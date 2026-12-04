@@ -8,6 +8,9 @@ import React, {
 } from "react";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
+import useDashboardRefresh, {
+  DashboardRefresh,
+} from "Common/UI/Utils/UseDashboardRefresh";
 import DashboardCanvas from "../../Components/DashboardCanvas";
 import DashboardViewConfig, {
   AutoRefreshInterval,
@@ -197,7 +200,30 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
   const [dashboardVariables, setDashboardVariables] = useState<
     Array<DashboardVariable>
   >([]);
-  const [refreshTick, setRefreshTick] = useState<number>(0);
+
+  /*
+   * The board's refresh count, and its refreshes: each one settles once the
+   * reads it sent have all answered, and the auto-refresh sends nothing
+   * while the last one's are still on their way back (UseDashboardRefresh,
+   * #12438). Each refresh shows a brief indicator, and the time the board
+   * was updated.
+   */
+  const showRefreshing: () => void = useCallback((): void => {
+    if (refreshTimeoutRef.current) {
+      clearTimeout(refreshTimeoutRef.current);
+    }
+    setIsRefreshing(true);
+    setLastUpdatedAt(OneUptimeDate.getCurrentDate());
+    refreshTimeoutRef.current = setTimeout(() => {
+      setIsRefreshing(false);
+      refreshTimeoutRef.current = null;
+    }, 500);
+  }, []);
+
+  const dashboardRefresh: DashboardRefresh = useDashboardRefresh({
+    onRefresh: showRefreshing,
+  });
+  const refreshTick: number = dashboardRefresh.refreshTick;
 
   // The board itself: as wide as the page.
   const boardRef: React.RefObject<HTMLDivElement> =
@@ -396,24 +422,14 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
     };
   }, []);
 
-  // Manual and auto-refresh
-  const triggerRefresh: () => void = useCallback(() => {
-    if (refreshTimeoutRef.current) {
-      clearTimeout(refreshTimeoutRef.current);
-    }
-    setIsRefreshing(true);
-    setRefreshTick((prev: number) => {
-      return prev + 1;
-    });
-    setLastUpdatedAt(OneUptimeDate.getCurrentDate());
-    refreshTimeoutRef.current = setTimeout(() => {
-      setIsRefreshing(false);
-      refreshTimeoutRef.current = null;
-    }, 500);
-  }, []);
-
+  /*
+   * Auto-refresh. The interval starts no new refresh while the promise of
+   * its last one is pending: a board whose reads take longer than its
+   * interval skips a refresh instead of sending them all again on top
+   * (#12438).
+   */
   useVisibilityAwareInterval(
-    triggerRefresh,
+    dashboardRefresh.autoRefresh,
     getAutoRefreshIntervalInMs(autoRefreshInterval),
   );
 
@@ -660,7 +676,7 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
                   icon={IconProp.Refresh}
                   buttonStyle={ButtonStyleType.ICON}
                   dataTestId={PUBLIC_REFRESH_BUTTON_TEST_ID}
-                  onClick={triggerRefresh}
+                  onClick={dashboardRefresh.refresh}
                   tooltip="Refresh now"
                   ariaLabel="Refresh"
                   disabled={isRefreshing}
@@ -824,10 +840,7 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
                       setDashboardVariables(updated);
                       DashboardVariableUrlState.writeToBrowserUrl(updated);
                       // Trigger refresh when variable changes
-                      setRefreshTick((prev: number) => {
-                        return prev + 1;
-                      });
-                      setLastUpdatedAt(OneUptimeDate.getCurrentDate());
+                      dashboardRefresh.refresh();
                     }}
                   />
                 </>
