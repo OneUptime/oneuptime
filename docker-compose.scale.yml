@@ -138,6 +138,9 @@ services:
       # (APP_NODE_MAX_HEAP_MB), which it would take from the app it extends.
       # Empty: three quarters of a container limit, or 8096 MB.
       NODE_MAX_HEAP_MB: ${WORKER_NODE_MAX_HEAP_MB:-}
+      # Its own LOG_LEVEL, or LOG_LEVEL - never the app's APP_LOG_LEVEL,
+      # which it would take from the app it extends (#12835).
+      LOG_LEVEL: ${WORKER_LOG_LEVEL:-${LOG_LEVEL:-}}
       # The queues' consumers alone; "all" starts every feature set (#12135).
       APP_ROLE: ${WORKER_APP_ROLE:-worker}
       DISABLE_QUEUE_WORKERS: "false"
@@ -171,6 +174,8 @@ services:
       PORT: ${TELEMETRY_WRITER_PORT:-3002}
       # Its own heap ceiling, in MB, as the worker's above.
       NODE_MAX_HEAP_MB: ${TELEMETRY_WRITER_NODE_MAX_HEAP_MB:-}
+      # Its own LOG_LEVEL, as the worker's above (#12835).
+      LOG_LEVEL: ${TELEMETRY_WRITER_LOG_LEVEL:-${LOG_LEVEL:-}}
       # The Telemetry feature set alone, which mounts the insert endpoint;
       # "all" starts every feature set (#12135).
       APP_ROLE: ${TELEMETRY_WRITER_APP_ROLE:-telemetry-writer}

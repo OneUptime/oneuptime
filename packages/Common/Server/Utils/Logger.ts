@@ -14,6 +14,7 @@ import Exception from "../../Types/Exception/Exception";
 import { JSONObject } from "../../Types/JSON";
 import ConfigLogLevel, {
   isConfigLogLevelEnabled,
+  moreVerboseConfigLogLevel,
   parseConfigLogLevel,
 } from "../Types/ConfigLogLevel";
 import ConfigLogFormat, {
@@ -108,6 +109,16 @@ const CONFIGURED_LOG_LEVEL: ConfigLogLevel =
  */
 const CONFIGURED_LOG_FORMAT: ConfigLogFormat =
   parseConfigLogFormat(LogFormat) || ConfigLogFormat.TEXT;
+
+/*
+ * A level raised for a while in OneUptime Health > Diagnostic Logs (#12835,
+ * RaisedLogLevel.ts): logged at until `untilMs`, and LOG_LEVEL again from
+ * then on, whether or not anything clears it.
+ */
+export interface LogLevelOverride {
+  level: ConfigLogLevel;
+  untilMs: number;
+}
 
 export interface RequestLike {
   requestId?: string;
@@ -251,9 +262,41 @@ export default class logger {
     return this.recentLogs.slice(this.recentLogs.length - limit);
   }
 
-  // The level this process logs at.
-  public static getLogLevel(): ConfigLogLevel {
+  // A raised level and when it ends (#12835): null for none.
+  private static levelOverride: LogLevelOverride | null = null;
+
+  // The level this process was started with: LOG_LEVEL's.
+  public static getConfiguredLogLevel(): ConfigLogLevel {
     return CONFIGURED_LOG_LEVEL;
+  }
+
+  /*
+   * Log at `override.level` until `override.untilMs` (#12835), or at
+   * LOG_LEVEL again for null. A raise only ever adds lines: never less than
+   * LOG_LEVEL logs, and LOG_LEVEL=OFF still prints nothing.
+   */
+  public static setLogLevelOverride(override: LogLevelOverride | null): void {
+    this.levelOverride = override;
+  }
+
+  /*
+   * The level this process logs at: LOG_LEVEL's, or a raised one while it
+   * lasts. Read for every line, so it costs a clock read at most - the raise
+   * itself is read elsewhere, every few seconds.
+   */
+  public static getLogLevel(): ConfigLogLevel {
+    const configured: ConfigLogLevel = this.getConfiguredLogLevel();
+    const override: LogLevelOverride | null = this.levelOverride;
+
+    if (
+      !override ||
+      configured === ConfigLogLevel.OFF ||
+      Date.now() >= override.untilMs
+    ) {
+      return configured;
+    }
+
+    return moreVerboseConfigLogLevel(configured, override.level);
   }
 
   // The shape of the lines this process prints: LOG_FORMAT's.

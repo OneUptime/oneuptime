@@ -122,8 +122,9 @@ spec:
           {{- end }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
+            # Its own, or the chart-wide one (#12835).
             - name: LOG_LEVEL
-              value: {{ include "oneuptime.envValue" $.Values.logLevel }}
+              value: {{ include "oneuptime.envValue" ($.Values.globalRunner.logLevel | default $.Values.logLevel) }}
             - name: LOG_FORMAT
               value: {{ include "oneuptime.envValue" $.Values.logFormat }}
             - name: PORT

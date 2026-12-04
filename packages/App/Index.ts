@@ -16,6 +16,10 @@ import AIDocsLibrary from "Common/Server/Utils/AI/Docs/AIDocsLibrary";
 import AppRole, { AppRoleSettings } from "./Utils/AppRole";
 import AppMetricsAPI from "./API/Metrics";
 import AdminHealthAPI from "./API/AdminHealth";
+import AdminLogLevelAPI from "./API/AdminLogLevel";
+import RaisedLogLevelStore, {
+  raisedLogLevelServicesOf,
+} from "Common/Server/Utils/RaisedLogLevelStore";
 import IngressCertificatesAPI from "./API/IngressCertificates";
 import EnterpriseLoader from "./Utils/EnterpriseLoader";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
@@ -360,6 +364,19 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     }
 
     /*
+     * The log level a master admin raised for a while for this kind of
+     * service, in OneUptime Health > Diagnostic Logs (#12835): read now and
+     * every 10 seconds, so it takes effect without a restart and goes back
+     * by itself.
+     */
+    RaisedLogLevelStore.start(
+      raisedLogLevelServicesOf({
+        appRole: APP_ROLE_SETTINGS.role,
+        runsQueueWorkers: !DisableQueueWorkers,
+      }),
+    );
+
+    /*
      * Connect to Clickhouse database.
      * Non-analytics roles (such as dedicated OTLP/probe ingest or status-page
      * pods, or pods with CLICKHOUSE_CONNECT_NON_FATAL=true) log a warning and
@@ -465,6 +482,12 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * POST, which takes the cluster key (App/API/AdminHealth.ts).
      */
     expressApp.use("/api/admin/health", AdminHealthAPI);
+
+    /*
+     * Raise one kind of service's log level for a while: master admins, in
+     * OneUptime Health > Diagnostic Logs (App/API/AdminLogLevel.ts, #12835).
+     */
+    expressApp.use("/api/admin/log-level", AdminLogLevelAPI);
 
     /*
      * The TLS certificates nginx serves, for the ingress's certificate fetch

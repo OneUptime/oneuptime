@@ -705,6 +705,9 @@ services:
     environment:
       <<: *common-runtime-variables
       PORT: ${APP_PORT}
+      # Its own LOG_LEVEL, or LOG_LEVEL (#12835). docker-compose.scale.yml's
+      # worker and telemetry writer, which extend this, set theirs.
+      LOG_LEVEL: ${APP_LOG_LEVEL:-${LOG_LEVEL:-}}
       # The most memory, in MB, the app's Node.js heap may take: the image's
       # start script takes the smaller of this and three quarters of a
       # container memory limit. Empty is 8096 MB with no container limit.
@@ -897,7 +900,7 @@ services:
       # Its synthetic monitors' browsers run beside it, outside this heap.
       NODE_MAX_HEAP_MB: ${GLOBAL_PROBE_1_NODE_MAX_HEAP_MB:-}
       NODE_ENV: ${ENVIRONMENT}
-      LOG_LEVEL: ${LOG_LEVEL}
+      LOG_LEVEL: ${GLOBAL_PROBE_1_LOG_LEVEL:-${LOG_LEVEL:-}}
       LOG_FORMAT: ${LOG_FORMAT:-text}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_PROBE}
       ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_PROBE}
@@ -973,7 +976,7 @@ services:
       PORT: ${GLOBAL_PROBE_2_PORT}
       NODE_MAX_HEAP_MB: ${GLOBAL_PROBE_2_NODE_MAX_HEAP_MB:-}
       NODE_ENV: ${ENVIRONMENT}
-      LOG_LEVEL: ${LOG_LEVEL}
+      LOG_LEVEL: ${GLOBAL_PROBE_2_LOG_LEVEL:-${LOG_LEVEL:-}}
       LOG_FORMAT: ${LOG_FORMAT:-text}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_PROBE}
       ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_PROBE}
@@ -1019,7 +1022,7 @@ services:
       # The server never serves it AI remediation commands; this says the
       # same here.
       ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS: "false"
-      LOG_LEVEL: ${LOG_LEVEL}
+      LOG_LEVEL: ${GLOBAL_RUNNER_LOG_LEVEL:-${LOG_LEVEL:-}}
       LOG_FORMAT: ${LOG_FORMAT:-text}
       NODE_ENV: ${ENVIRONMENT}
       OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: ${OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT}

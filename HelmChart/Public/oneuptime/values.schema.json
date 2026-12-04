@@ -4353,6 +4353,21 @@
                         "replicaCount": {
                             "type": "integer"
                         },
+                        "logLevel": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "enum": [
+                                null,
+                                "",
+                                "DEBUG",
+                                "INFO",
+                                "WARN",
+                                "ERROR",
+                                "OFF"
+                            ]
+                        },
                         "automountServiceAccountToken": {
                             "type": "boolean"
                         },
@@ -6636,6 +6651,21 @@
                 "replicaCount": {
                     "type": "integer"
                 },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
+                },
                 "databaseMaxOpenConnections": {
                     "type": [
                         "integer",
@@ -7193,6 +7223,21 @@
                 "replicaCount": {
                     "type": "integer"
                 },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
+                },
                 "role": {
                     "type": [
                         "string",
@@ -7698,6 +7743,21 @@
                 "replicaCount": {
                     "type": "integer",
                     "minimum": 1
+                },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
                 },
                 "role": {
                     "type": [
@@ -9002,6 +9062,21 @@
                 "replicaCount": {
                     "type": "integer"
                 },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
+                },
                 "concurrency": {
                     "type": "integer",
                     "minimum": 1
@@ -9853,6 +9928,21 @@
                         "null"
                     ],
                     "minimum": 0
+                },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
                 },
                 "role": {
                     "type": [
