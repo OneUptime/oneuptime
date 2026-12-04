@@ -491,6 +491,71 @@ describe("The Owner chip's Me and My teams: what it lists", () => {
     expect(within(dialog).queryByText("My teams")).toBeNull();
   });
 
+  /*
+   * Who is signed in is read from the browser's cookies and storage, and an
+   * email kept there is checked as it is read: every list with owners draws
+   * this chip, so a detail of Me that cannot be read never stops a list.
+   */
+  test("a picture of the reader that cannot be read leaves Me by their initials", async () => {
+    jest.spyOn(UserUtil, "getProfilePicId").mockImplementation(() => {
+      throw new Error("The profile picture cookie cannot be read.");
+    });
+
+    renderPage();
+
+    const me: HTMLElement = await optionNamed(openChip(), "Me");
+
+    expect(me.textContent).toContain("AL");
+  });
+
+  test("a name that cannot be read leaves Me offered, under its own word", async () => {
+    jest.spyOn(UserUtil, "getName").mockImplementation(() => {
+      throw new Error("The name cookie cannot be read.");
+    });
+
+    renderPage();
+
+    const dialog: HTMLElement = openChip();
+
+    await optionNamed(dialog, "My teams");
+
+    expect(listedNames(dialog).slice(0, 2)).toEqual(["Me", "My teams"]);
+  });
+
+  test("who it is that cannot be read: the list draws, Me is offered - the server knows who asks - and My teams, whose teams it cannot read, is not", async () => {
+    jest.spyOn(UserUtil, "getUserId").mockImplementation(() => {
+      throw new Error("The user id cookie cannot be read.");
+    });
+
+    renderPage();
+
+    const dialog: HTMLElement = openChip();
+
+    await optionNamed(dialog, "Ada Lovelace");
+
+    expect(listedNames(dialog)).toEqual([
+      "Me",
+      "Ada Lovelace",
+      "Grace Hopper",
+      "Payments",
+      "SRE",
+    ]);
+    // Nobody's teams are read for it.
+    expect(membershipReads()).toHaveLength(0);
+
+    await pick("Me");
+
+    await waitFor(() => {
+      expect(ownersOfLatestQuery()).toEqual({
+        _type: "OwnedBy",
+        match: OwnedByMatch.AnyOf,
+        userIds: [],
+        teamIds: [],
+        me: true,
+      });
+    });
+  });
+
   test("a search lists them when it is part of their name", async () => {
     renderPage();
 

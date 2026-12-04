@@ -121,13 +121,32 @@ const OWNER_PICKER_KINDS: Array<PeoplePickerKind> = [
 ];
 
 /*
+ * One detail of the person signed in as the browser keeps it (UserUtil reads
+ * cookies and local storage - an email it keeps is checked as it is read),
+ * or `fallback` when it cannot be read: every list with owners draws this
+ * chip, and a detail of Me never stops one from drawing.
+ */
+const readViewerDetail: <T>(read: () => T, fallback: T) => T = <T,>(
+  read: () => T,
+  fallback: T,
+): T => {
+  try {
+    return read();
+  } catch {
+    return fallback;
+  }
+};
+
+/*
  * The person signed in, as the Owner chip draws Me (#12702): named and
  * pictured as the Owners column names and pictures them. Null for nobody
- * signed in.
+ * signed in, or no one it can read.
  */
 const getOwnerChipViewer: () => OwnerChipViewer | null =
   (): OwnerChipViewer | null => {
-    const userId: string = UserUtil.getUserId()?.toString() || "";
+    const userId: string = readViewerDetail((): string => {
+      return UserUtil.getUserId()?.toString() || "";
+    }, "");
 
     if (!userId) {
       return null;
@@ -135,9 +154,16 @@ const getOwnerChipViewer: () => OwnerChipViewer | null =
 
     return {
       userId: userId,
-      name:
-        UserUtil.getName()?.toString() || UserUtil.getEmail()?.toString() || "",
-      hasProfilePicture: Boolean(UserUtil.getProfilePicId()),
+      name: readViewerDetail((): string => {
+        return (
+          UserUtil.getName()?.toString() ||
+          UserUtil.getEmail()?.toString() ||
+          ""
+        );
+      }, ""),
+      hasProfilePicture: readViewerDetail((): boolean => {
+        return Boolean(UserUtil.getProfilePicId());
+      }, false),
     };
   };
 
