@@ -1006,14 +1006,19 @@ export default class PyroscopeProfiles {
       : { type: 0, unit: 0 };
 
     /*
-     * Generate profile ID: an id as ObjectID.generate() makes one (a
-     * random UUID), without loading ObjectID - and the database types it
-     * brings - into a translation thread.
+     * The profile's id: a random UUID's 16 bytes, the size of OTLP's
+     * profile_id, which the worker stores as 32 hex digits. The UUID is
+     * made as ObjectID.generate() makes one, without loading ObjectID - and
+     * the database types it brings - into a translation thread. Its dashes
+     * are taken out before it is read as hex: Buffer.from(…, "hex") stops
+     * at the first character that is not a hex digit, so the id was the
+     * UUID's first 8 digits, 4 bytes that profiles came to share once
+     * there were tens of thousands of them (#12676).
      */
-    const profileId: string = UUID.generate();
-    const profileIdBase64: string = Buffer.from(profileId, "hex").toString(
-      "base64",
-    );
+    const profileIdBase64: string = Buffer.from(
+      UUID.generate().replace(/-/g, ""),
+      "hex",
+    ).toString("base64");
 
     return {
       resourceProfiles: [
