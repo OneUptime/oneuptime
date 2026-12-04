@@ -19,6 +19,12 @@ import path from "path";
  */
 
 const REPOSITORY: string = path.resolve(__dirname, "..", "..", "..", "..");
+/*
+ * The enterprise edition's pages are read only where the checkout has them:
+ * the Common Test job deletes ee/ before it runs, and the Enterprise Edition
+ * Test workflow (test.ee.yaml) runs this with it.
+ */
+const ENTERPRISE_PRESENT: boolean = fs.existsSync(path.join(REPOSITORY, "ee"));
 const DESCRIPTIONS_FILE: string = path.resolve(
   __dirname,
   "..",
@@ -349,7 +355,7 @@ describe("the descriptions load only where one is shown", () => {
       ...importersOf(path.join(REPOSITORY, "packages", "Common")),
       ...importersOf(path.join(REPOSITORY, "packages", "App")),
       // The enterprise edition's pages are built into the dashboards.
-      ...importersOf(path.join(REPOSITORY, "ee")),
+      ...(ENTERPRISE_PRESENT ? importersOf(path.join(REPOSITORY, "ee")) : []),
     ].sort();
 
     expect(importers).toEqual([...SHOWN_BY].sort());

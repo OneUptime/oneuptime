@@ -285,6 +285,15 @@ jobs:
         if: ${{ !cancelled() && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' }}
         working-directory: packages/Common
         run: node node_modules/.bin/jest Tests/Server/Utils/ExpressRoutersAreGatedGuard.test.ts --forceExit
+      # Common's check that the permissions' descriptions load only on the
+      # pages that list them (#12424) walks ee/ too: the Enterprise pages are
+      # built into the dashboards, so one of them importing the descriptions
+      # would put them back in a first load. The Common Test job deletes ee/
+      # first, so only this run holds ee/ to it. It only reads files.
+      - name: Run Common's permission descriptions check with ee/ present
+        if: ${{ !cancelled() && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' }}
+        working-directory: packages/Common
+        run: node node_modules/.bin/jest Tests/Types/PermissionDescriptions.test.ts --forceExit
       - name: Install ee
         id: install-ee
         if: ${{ !cancelled() && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' }}
