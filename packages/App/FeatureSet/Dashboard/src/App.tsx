@@ -52,6 +52,7 @@ import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import { APP_API_URL, BILLING_ENABLED } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
+import { LazyLibrary } from "Common/UI/Utils/LazyLibrary";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -501,6 +502,48 @@ const TeamsRoutes: LazyRoutes = lazy(() => {
     return import("./Routes/TeamsRoutes");
   });
 });
+
+/*
+ * The command palette and Ask AI, which every page mounts and which draw
+ * nothing until they are opened: each is a file of its own, which a page
+ * fetches once it has settled, or at once when one is opened before then
+ * (#12412). Each is an area, as a section is, so its words come with its
+ * code, not with every language's core before every page's first render
+ * (#12651). What stands in for each (LazyDashboardCommandPalette,
+ * LazyAskAiPanel) is handed it, and imports neither: an import() of one
+ * anywhere else in the first load would make it no area, and its words
+ * would go back to the core (Common/UI/esbuild-locale-areas.js).
+ */
+type AskAiPanel = typeof import("./Components/AIChat/AskAiPanel").default;
+type DashboardCommandPalette =
+  typeof import("./Components/CommandPalette/DashboardCommandPalette").default;
+
+const askAiPanel: LazyLibrary<AskAiPanel> = new LazyLibrary<AskAiPanel>(
+  async (): Promise<AskAiPanel> => {
+    const loaded: { default: AskAiPanel } = await withLocaleArea(
+      "./Components/AIChat/AskAiPanel",
+      () => {
+        return import("./Components/AIChat/AskAiPanel");
+      },
+    );
+
+    return loaded.default;
+  },
+);
+
+const commandPalette: LazyLibrary<DashboardCommandPalette> =
+  new LazyLibrary<DashboardCommandPalette>(
+    async (): Promise<DashboardCommandPalette> => {
+      const loaded: { default: DashboardCommandPalette } = await withLocaleArea(
+        "./Components/CommandPalette/DashboardCommandPalette",
+        () => {
+          return import("./Components/CommandPalette/DashboardCommandPalette");
+        },
+      );
+
+      return loaded.default;
+    },
+  );
 
 const App: () => JSX.Element = () => {
   const location: ReturnType<typeof useLocation> = useLocation();
@@ -958,8 +1001,9 @@ const App: () => JSX.Element = () => {
        * opened: each is fetched once the page has settled, or at once by a
        * way in used before then (#12412).
        */}
-      {isAskAiOffOnServer ? <></> : <LazyAskAiPanel />}
+      {isAskAiOffOnServer ? <></> : <LazyAskAiPanel panel={askAiPanel} />}
       <LazyDashboardCommandPalette
+        palette={commandPalette}
         projects={projects}
         onProjectSelected={onProjectSelected}
         onCreateProject={() => {

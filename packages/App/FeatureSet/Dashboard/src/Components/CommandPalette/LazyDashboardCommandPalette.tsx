@@ -1,9 +1,10 @@
 /*
- * Type-only on purpose: the one place the palette is loaded is the import()
- * below, so it stays out of the first load of every page.
+ * Type-only on purpose: the one place the palette is loaded is App.tsx's
+ * import(), with its words (#12651), so it stays out of the first load of
+ * every page.
  */
 import type DashboardCommandPalette from "./DashboardCommandPalette";
-import type { ComponentProps } from "./DashboardCommandPalette";
+import type { ComponentProps as PaletteProps } from "./DashboardCommandPalette";
 import { isCommandPaletteShortcut } from "./CommandPaletteShortcut";
 import { ShellSurface, useShellSurface } from "../Shell/ShellSurface";
 import EventName from "../../Utils/EventName";
@@ -24,21 +25,17 @@ import React, {
  * So it is a file of its own, fetched once the page has settled
  * (ShellSurface). Cmd/Ctrl + K or the COMMAND_PALETTE_TOGGLE event before
  * then fetch it at once, and open it the moment it is there, with the
- * query asked for.
+ * query asked for. It is drawn with the props the palette is.
  */
-const commandPalette: LazyLibrary<typeof DashboardCommandPalette> =
-  new LazyLibrary<typeof DashboardCommandPalette>(
-    async (): Promise<typeof DashboardCommandPalette> => {
-      return (await import("./DashboardCommandPalette")).default;
-    },
-  );
-
-// Fetches the palette, once however many ask.
-export const loadDashboardCommandPalette: () => Promise<
-  typeof DashboardCommandPalette
-> = (): Promise<typeof DashboardCommandPalette> => {
-  return commandPalette.load();
-};
+export interface ComponentProps extends PaletteProps {
+  /*
+   * The palette, with its words in the reader's language: App.tsx loads it
+   * as an area of its own (withLocaleArea), so its words are not in every
+   * language's core, loaded before every page's first render (#12651). It
+   * is there once both are in, so its first frame is in that language.
+   */
+  palette: LazyLibrary<typeof DashboardCommandPalette>;
+}
 
 // How the palette was asked to open before it was there.
 interface OpenRequest {
@@ -48,8 +45,9 @@ interface OpenRequest {
 const LazyDashboardCommandPalette: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const { palette: paletteCode, ...paletteProps } = props;
   const palette: ShellSurface<typeof DashboardCommandPalette> =
-    useShellSurface(commandPalette);
+    useShellSurface(paletteCode);
   const openRequest: React.MutableRefObject<OpenRequest | null> =
     useRef<OpenRequest | null>(null);
   const isThere: boolean = palette.surface !== null;
@@ -130,7 +128,7 @@ const LazyDashboardCommandPalette: FunctionComponent<ComponentProps> = (
 
   const Palette: typeof DashboardCommandPalette = palette.surface;
 
-  return <Palette {...props} />;
+  return <Palette {...paletteProps} />;
 };
 
 export default LazyDashboardCommandPalette;

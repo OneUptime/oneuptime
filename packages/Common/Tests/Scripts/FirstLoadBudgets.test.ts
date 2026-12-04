@@ -831,7 +831,7 @@ describe("a frontend's languages", () => {
         frontend: "Dashboard",
         locales: "src/Locales",
         fallbackLanguage: "en",
-        ceiling: 601 * 1024,
+        ceiling: 580 * 1024,
       },
     ]);
 
@@ -861,15 +861,36 @@ describe("a frontend's languages", () => {
       Math.ceil((Number(guidedSetups![2]!.replace(/,/g, "")) * 1.02) / 1024),
     ).toBe(800);
 
+    // A later change's note may sit between it and the ceiling, which took more off (#12651).
     const lowered: RegExpMatchArray | null = source.match(
-      /\/\/ 2026-12-03: ([\d,]+) \(Simplified Chinese\) to ([\d,]+) bytes \(Arabic\), the 2,547 sentences no code spells any more taken out of every locale \(#12562[^\n]*The ceiling lowered to about 2% above the heaviest\.\n\s*ceiling: (\d+) \* KIB,/,
+      /\/\/ 2026-12-03: ([\d,]+) \(Simplified Chinese\) to ([\d,]+) bytes \(Arabic\), the 2,547 sentences no code spells any more taken out of every locale \(#12562[^\n]*The ceiling lowered to about 2% above the heaviest\.\n((?:\s*\/\/ [^\n]*\n)*)\s*ceiling: (\d+) \* KIB,/,
     );
 
     expect(lowered).not.toBeNull();
-    expect(Number(lowered![3])).toBe(
+    expect(Number(lowered![4])).toBeLessThanOrEqual(
       Math.ceil((Number(lowered![2]!.replace(/,/g, "")) * 1.02) / 1024),
     );
-    expect(Number(lowered![3]) * 1024).toBe(Budgets.LANGUAGE_CORES[0]!.ceiling);
+    expect(Number(lowered![4]) * 1024).toBe(Budgets.LANGUAGE_CORES[0]!.ceiling);
+
+    /*
+     * Lowered again as the command palette's and Ask AI's words left every
+     * core: each is an area of its own, which brings its words with its
+     * code (#12651). To about 2% above the heaviest it measured, in whole
+     * KiB.
+     */
+    const surfaces: RegExpMatchArray | null = source.match(
+      /\/\/ 2026-12-04: ([\d,]+) \([A-Za-z ]+\) to ([\d,]+) bytes \([A-Za-z ]+\), the command palette's and Ask AI's words loading with them[^\n]*\(#12651\): ([\d,]+) \([A-Za-z ]+\) to ([\d,]+) bytes \([A-Za-z ]+\) less a language[^\n]*The ceiling lowered to about 2% above the heaviest\.\n\s*ceiling: (\d+) \* KIB,/,
+    );
+
+    expect(surfaces).not.toBeNull();
+    // Every language's core lost the two surfaces' words.
+    expect(Number(surfaces![3]!.replace(/,/g, ""))).toBeGreaterThan(0);
+    expect(Number(surfaces![5])).toBe(
+      Math.ceil((Number(surfaces![2]!.replace(/,/g, "")) * 1.02) / 1024),
+    );
+    expect(Number(surfaces![5]) * 1024).toBe(
+      Budgets.LANGUAGE_CORES[0]!.ceiling,
+    );
   });
 });
 

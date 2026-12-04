@@ -1,6 +1,7 @@
 /*
- * Type-only on purpose: the one place the panel is loaded is the import()
- * below, so it stays out of the first load of every page.
+ * Type-only on purpose: the one place the panel is loaded is App.tsx's
+ * import(), with its words (#12651), so it stays out of the first load of
+ * every page.
  */
 import type AskAiPanel from "./AskAiPanel";
 import {
@@ -32,18 +33,15 @@ import React, {
  * moment it is there, as it was asked to: on a prompt, on a conversation,
  * or as it is.
  */
-const askAiPanel: LazyLibrary<typeof AskAiPanel> = new LazyLibrary<
-  typeof AskAiPanel
->(async (): Promise<typeof AskAiPanel> => {
-  return (await import("./AskAiPanel")).default;
-});
-
-// Fetches the panel, once however many ask.
-export const loadAskAiPanel: () => Promise<typeof AskAiPanel> = (): Promise<
-  typeof AskAiPanel
-> => {
-  return askAiPanel.load();
-};
+export interface ComponentProps {
+  /*
+   * The panel, with its words in the reader's language: App.tsx loads it
+   * as an area of its own (withLocaleArea), so its words are not in every
+   * language's core, loaded before every page's first render (#12651). It
+   * is there once both are in, so its first frame is in that language.
+   */
+  panel: LazyLibrary<typeof AskAiPanel>;
+}
 
 // How the panel was asked to open before it was there, and on which page.
 export interface WaitingRequest {
@@ -74,8 +72,10 @@ export function getRequestToReplay(waiting: WaitingRequest): AskAiRequest {
   return request;
 }
 
-const LazyAskAiPanel: FunctionComponent = (): ReactElement => {
-  const panel: ShellSurface<typeof AskAiPanel> = useShellSurface(askAiPanel);
+const LazyAskAiPanel: FunctionComponent<ComponentProps> = (
+  props: ComponentProps,
+): ReactElement => {
+  const panel: ShellSurface<typeof AskAiPanel> = useShellSurface(props.panel);
   /*
    * How the panel was asked to open before it was there. Taken from
    * AskAiEvents too, so the panel reads it from here once, not twice.

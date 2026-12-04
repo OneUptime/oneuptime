@@ -17,6 +17,12 @@ import {
   test,
 } from "@jest/globals";
 import type * as AskAiEventsModule from "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/AskAiEvents";
+import type AskAiPanelType from "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/AskAiPanel";
+import type LazyAskAiPanelType from "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/LazyAskAiPanel";
+import type DashboardCommandPaletteType from "../../../../App/FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPalette";
+import type LazyDashboardCommandPaletteType from "../../../../App/FeatureSet/Dashboard/src/Components/CommandPalette/LazyDashboardCommandPalette";
+import type * as LocaleAreasModule from "../../../../App/FeatureSet/Dashboard/src/Utils/LocaleAreas";
+import type * as LazyLibraryModule from "../../../UI/Utils/LazyLibrary";
 import { isAskAiShortcut } from "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/AskAiShortcut";
 import { isCommandPaletteShortcut } from "../../../../App/FeatureSet/Dashboard/src/Components/CommandPalette/CommandPaletteShortcut";
 import { SHELL_SURFACE_PREFETCH_DELAY_MS } from "../../../../App/FeatureSet/Dashboard/src/Components/Shell/ShellSurface";
@@ -37,6 +43,12 @@ import type GlobalEventsClass from "../../../UI/Utils/GlobalEvents";
  * the first frame of every page after: each test starts from a cold module
  * cache, as a browser that has fetched nothing yet, with every module on
  * the one React the renderer draws with.
+ *
+ * App.tsx hands each stand-in its surface, loaded as an area of its own:
+ * with its words in the reader's language, which every language's core
+ * carried before every page's first render until then (withLocaleArea,
+ * #12651). Each test hands them theirs as App.tsx builds them, from the
+ * same modules; LocaleAreasWiring holds App.tsx to it.
  */
 
 const mockFetched: { palette: number; panel: number } = {
@@ -189,15 +201,27 @@ jest.mock(
   },
 );
 
-type PaletteLauncher = FunctionComponent<{ projects?: Array<never> }>;
+type PaletteLauncher = typeof LazyDashboardCommandPaletteType;
+type PanelLauncher = typeof LazyAskAiPanelType;
 
-// What each test loads afresh: the stand-ins and the events they answer.
+// The areas App.tsx loads the palette and the panel as, named as it imports them.
+const PALETTE_AREA: string =
+  "./Components/CommandPalette/DashboardCommandPalette";
+const PANEL_AREA: string = "./Components/AIChat/AskAiPanel";
+
+/*
+ * What each test loads afresh: the stand-ins, the surfaces they are handed,
+ * the events they answer, and where an area's words are loaded from.
+ */
 interface Shell {
   PaletteLauncher: PaletteLauncher;
-  PanelLauncher: FunctionComponent;
+  PanelLauncher: PanelLauncher;
+  palette: LazyLibraryModule.LazyLibrary<typeof DashboardCommandPaletteType>;
+  panel: LazyLibraryModule.LazyLibrary<typeof AskAiPanelType>;
   askAi: typeof AskAiEventsModule;
   events: typeof GlobalEventsClass;
   names: typeof EventNameEnum;
+  localeAreas: typeof LocaleAreasModule;
 }
 
 let shell: Shell;
@@ -224,6 +248,13 @@ beforeEach(() => {
     return React;
   });
 
+  const lazyLibrary: typeof LazyLibraryModule = jest.requireActual(
+    "../../../UI/Utils/LazyLibrary",
+  ) as typeof LazyLibraryModule;
+  const localeAreas: typeof LocaleAreasModule = jest.requireActual(
+    "../../../../App/FeatureSet/Dashboard/src/Utils/LocaleAreas",
+  ) as typeof LocaleAreasModule;
+
   shell = {
     PaletteLauncher: (
       jest.requireActual(
@@ -233,8 +264,33 @@ beforeEach(() => {
     PanelLauncher: (
       jest.requireActual(
         "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/LazyAskAiPanel",
-      ) as { default: FunctionComponent }
+      ) as { default: PanelLauncher }
     ).default,
+    // As App.tsx builds them: each an area, there once its words are in too.
+    palette: new lazyLibrary.LazyLibrary<typeof DashboardCommandPaletteType>(
+      async (): Promise<typeof DashboardCommandPaletteType> => {
+        const loaded: { default: typeof DashboardCommandPaletteType } =
+          await localeAreas.withLocaleArea(PALETTE_AREA, () => {
+            return import(
+              "../../../../App/FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPalette"
+            );
+          });
+
+        return loaded.default;
+      },
+    ),
+    panel: new lazyLibrary.LazyLibrary<typeof AskAiPanelType>(
+      async (): Promise<typeof AskAiPanelType> => {
+        const loaded: { default: typeof AskAiPanelType } =
+          await localeAreas.withLocaleArea(PANEL_AREA, () => {
+            return import(
+              "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/AskAiPanel"
+            );
+          });
+
+        return loaded.default;
+      },
+    ),
     askAi: jest.requireActual(
       "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/AskAiEvents",
     ) as typeof AskAiEventsModule,
@@ -248,11 +304,13 @@ beforeEach(() => {
         "../../../../App/FeatureSet/Dashboard/src/Utils/EventName",
       ) as { default: typeof EventNameEnum }
     ).default,
+    localeAreas: localeAreas,
   };
 });
 
 afterEach(() => {
   cleanup();
+  shell.localeAreas.setLocaleAreaLoader(undefined);
   jest.useRealTimers();
   document.body.innerHTML = "";
   window.history.replaceState(null, "", "/");
@@ -261,7 +319,9 @@ afterEach(() => {
 describe("the command palette, before and after it is fetched (#12412)", () => {
   test("draws nothing and fetches nothing at first", async () => {
     const Launcher: PaletteLauncher = shell.PaletteLauncher;
-    const view: ReturnType<typeof render> = render(<Launcher />);
+    const view: ReturnType<typeof render> = render(
+      <Launcher palette={shell.palette} />,
+    );
 
     await act(async () => {
       await Promise.resolve();
@@ -273,7 +333,7 @@ describe("the command palette, before and after it is fetched (#12412)", () => {
 
   test("Cmd/Ctrl + K before it is there fetches it and opens it, with the props it is drawn with", async () => {
     const Launcher: PaletteLauncher = shell.PaletteLauncher;
-    render(<Launcher projects={[] as Array<never>} />);
+    render(<Launcher palette={shell.palette} projects={[] as Array<never>} />);
 
     // The shortcut is the palette's from the first frame: the browser's own use of it is held back.
     expect(keyDown(document, "k")).toBe(false);
@@ -288,7 +348,7 @@ describe("the command palette, before and after it is fetched (#12412)", () => {
 
   test("the toggle event before it is there opens it on the query asked for", async () => {
     const Launcher: PaletteLauncher = shell.PaletteLauncher;
-    render(<Launcher />);
+    render(<Launcher palette={shell.palette} />);
 
     act(() => {
       shell.events.dispatchEvent(shell.names.COMMAND_PALETTE_TOGGLE, {
@@ -306,7 +366,7 @@ describe("the command palette, before and after it is fetched (#12412)", () => {
   test("is fetched once the page has settled, and then answers its ways in itself", async () => {
     jest.useFakeTimers();
     const Launcher: PaletteLauncher = shell.PaletteLauncher;
-    render(<Launcher />);
+    render(<Launcher palette={shell.palette} />);
 
     act(() => {
       jest.advanceTimersByTime(SHELL_SURFACE_PREFETCH_DELAY_MS - 1);
@@ -339,7 +399,9 @@ describe("the command palette, before and after it is fetched (#12412)", () => {
 
   test("a palette fetched before is there from the first frame", async () => {
     const Launcher: PaletteLauncher = shell.PaletteLauncher;
-    const first: ReturnType<typeof render> = render(<Launcher />);
+    const first: ReturnType<typeof render> = render(
+      <Launcher palette={shell.palette} />,
+    );
 
     keyDown(document, "k");
 
@@ -348,7 +410,7 @@ describe("the command palette, before and after it is fetched (#12412)", () => {
     });
 
     first.unmount();
-    render(<Launcher />);
+    render(<Launcher palette={shell.palette} />);
 
     expect(screen.getByTestId("palette")).toHaveTextContent("closed");
     expect(mockFetched.palette).toBe(1);
@@ -357,8 +419,10 @@ describe("the command palette, before and after it is fetched (#12412)", () => {
 
 describe("Ask AI, before and after it is fetched (#12412)", () => {
   test("draws nothing and fetches nothing at first", async () => {
-    const Launcher: FunctionComponent = shell.PanelLauncher;
-    const view: ReturnType<typeof render> = render(<Launcher />);
+    const Launcher: PanelLauncher = shell.PanelLauncher;
+    const view: ReturnType<typeof render> = render(
+      <Launcher panel={shell.panel} />,
+    );
 
     await act(async () => {
       await Promise.resolve();
@@ -369,8 +433,8 @@ describe("Ask AI, before and after it is fetched (#12412)", () => {
   });
 
   test("the header's toggle before it is there opens it, once", async () => {
-    const Launcher: FunctionComponent = shell.PanelLauncher;
-    render(<Launcher />);
+    const Launcher: PanelLauncher = shell.PanelLauncher;
+    render(<Launcher panel={shell.panel} />);
 
     act(() => {
       shell.askAi.toggleAskAi();
@@ -383,8 +447,8 @@ describe("Ask AI, before and after it is fetched (#12412)", () => {
   });
 
   test("a prompt asked for before it is there opens it on that prompt", async () => {
-    const Launcher: FunctionComponent = shell.PanelLauncher;
-    render(<Launcher />);
+    const Launcher: PanelLauncher = shell.PanelLauncher;
+    render(<Launcher panel={shell.panel} />);
 
     act(() => {
       shell.askAi.openAskAi({ prompt: "Why is checkout slow?" });
@@ -400,8 +464,8 @@ describe("Ask AI, before and after it is fetched (#12412)", () => {
   test("a request made before anything was listening is not lost", async () => {
     shell.askAi.openAskAi({ prompt: "What changed at 9:00?" });
 
-    const Launcher: FunctionComponent = shell.PanelLauncher;
-    render(<Launcher />);
+    const Launcher: PanelLauncher = shell.PanelLauncher;
+    render(<Launcher panel={shell.panel} />);
 
     await waitFor(() => {
       expect(screen.getByTestId("panel")).toHaveTextContent(
@@ -417,8 +481,8 @@ describe("Ask AI, before and after it is fetched (#12412)", () => {
   test("the chat's address, asking before it is there, opens it on the page it passed the browser on to", async () => {
     window.history.replaceState(null, "", "/dashboard/project/ai/chat");
 
-    const Launcher: FunctionComponent = shell.PanelLauncher;
-    render(<Launcher />);
+    const Launcher: PanelLauncher = shell.PanelLauncher;
+    render(<Launcher panel={shell.panel} />);
 
     act(() => {
       shell.askAi.openAskAi({ isForwarded: true });
@@ -434,8 +498,8 @@ describe("Ask AI, before and after it is fetched (#12412)", () => {
   test("the chat's address, whose forward is still to come when it is there, has it let by", async () => {
     window.history.replaceState(null, "", "/dashboard/project/ai/chat");
 
-    const Launcher: FunctionComponent = shell.PanelLauncher;
-    render(<Launcher />);
+    const Launcher: PanelLauncher = shell.PanelLauncher;
+    render(<Launcher panel={shell.panel} />);
 
     act(() => {
       shell.askAi.openAskAi({ isForwarded: true });
@@ -449,8 +513,8 @@ describe("Ask AI, before and after it is fetched (#12412)", () => {
   });
 
   test("Cmd/Ctrl + I before it is there opens it, but not from a text box or over a dialog", async () => {
-    const Launcher: FunctionComponent = shell.PanelLauncher;
-    render(<Launcher />);
+    const Launcher: PanelLauncher = shell.PanelLauncher;
+    render(<Launcher panel={shell.panel} />);
 
     // Typing: the keys are the editor's italics.
     const textBox: HTMLTextAreaElement = document.createElement("textarea");
@@ -479,8 +543,8 @@ describe("Ask AI, before and after it is fetched (#12412)", () => {
 
   test("is fetched once the page has settled, closed", async () => {
     jest.useFakeTimers();
-    const Launcher: FunctionComponent = shell.PanelLauncher;
-    render(<Launcher />);
+    const Launcher: PanelLauncher = shell.PanelLauncher;
+    render(<Launcher panel={shell.panel} />);
 
     await act(async () => {
       jest.advanceTimersByTime(SHELL_SURFACE_PREFETCH_DELAY_MS);
@@ -493,6 +557,146 @@ describe("Ask AI, before and after it is fetched (#12412)", () => {
       expect(screen.getByTestId("panel")).toHaveTextContent("closed");
     });
     expect(mockFetched.panel).toBe(1);
+  });
+});
+
+/*
+ * Their words load with them, as an area's (#12651): each is there once
+ * its code and its words in the reader's language are both in, so its
+ * first frame is in that language - fetched once the page has settled, or
+ * at once by a way in used before then.
+ */
+describe("their words in the reader's language, which load with them (#12651)", () => {
+  // An area loader as Utils/i18n.ts hands one, holding the words back until released.
+  interface HeldWords {
+    asked: Array<string>;
+    release: () => void;
+  }
+
+  const holdWords: (load?: (area: string) => Promise<void>) => HeldWords = (
+    load?: (area: string) => Promise<void>,
+  ): HeldWords => {
+    let release: () => void = (): void => {};
+    const held: Promise<void> = new Promise<void>((resolve: () => void) => {
+      release = resolve;
+    });
+    const asked: Array<string> = [];
+
+    shell.localeAreas.setLocaleAreaLoader({
+      loadArea: (area: string): Promise<void> => {
+        asked.push(area);
+        return load ? load(area) : held;
+      },
+      loadAreasIn: async (): Promise<void> => {},
+    });
+
+    return {
+      asked: asked,
+      release: (): void => {
+        release();
+      },
+    };
+  };
+
+  test("Ask AI asked for before it is there opens once its words are in, not on its code alone", async () => {
+    const words: HeldWords = holdWords();
+    const Launcher: PanelLauncher = shell.PanelLauncher;
+    render(<Launcher panel={shell.panel} />);
+
+    act(() => {
+      shell.askAi.openAskAi({ prompt: "Why is checkout slow?" });
+    });
+
+    await waitFor(() => {
+      expect(mockFetched.panel).toBe(1);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Its code is in, its words are not: nothing is drawn in English first.
+    expect(screen.queryByTestId("panel")).not.toBeInTheDocument();
+    expect(words.asked).toEqual([PANEL_AREA]);
+
+    await act(async () => {
+      words.release();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("panel")).toHaveTextContent(
+        "open Why is checkout slow?",
+      );
+    });
+  });
+
+  test("Cmd/Ctrl + K before the palette is there opens it once its words are in, not on its code alone", async () => {
+    const words: HeldWords = holdWords();
+    const Launcher: PaletteLauncher = shell.PaletteLauncher;
+    render(<Launcher palette={shell.palette} />);
+
+    expect(keyDown(document, "k")).toBe(false);
+
+    await waitFor(() => {
+      expect(mockFetched.palette).toBe(1);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByTestId("palette")).not.toBeInTheDocument();
+    expect(words.asked).toEqual([PALETTE_AREA]);
+
+    await act(async () => {
+      words.release();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("palette")).toHaveTextContent('open ""');
+    });
+  });
+
+  test("fetched once the page has settled, each brings its words, and each its own", async () => {
+    const words: HeldWords = holdWords(async (): Promise<void> => {});
+    jest.useFakeTimers();
+    const Palette: PaletteLauncher = shell.PaletteLauncher;
+    const Panel: PanelLauncher = shell.PanelLauncher;
+    render(
+      <>
+        <Palette palette={shell.palette} />
+        <Panel panel={shell.panel} />
+      </>,
+    );
+
+    expect(words.asked).toEqual([]);
+
+    await act(async () => {
+      jest.advanceTimersByTime(SHELL_SURFACE_PREFETCH_DELAY_MS);
+      await Promise.resolve();
+    });
+
+    jest.useRealTimers();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("palette")).toHaveTextContent("closed");
+      expect(screen.getByTestId("panel")).toHaveTextContent("closed");
+    });
+    expect([...words.asked].sort()).toEqual([PANEL_AREA, PALETTE_AREA].sort());
+  });
+
+  test("words that cannot be fetched leave it in English: it still opens, as it was asked to", async () => {
+    holdWords(async (): Promise<void> => {
+      throw new Error("Failed to fetch");
+    });
+    const Launcher: PanelLauncher = shell.PanelLauncher;
+    render(<Launcher panel={shell.panel} />);
+
+    act(() => {
+      shell.askAi.toggleAskAi();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("panel")).toHaveTextContent("open as it is");
+    });
   });
 });
 

@@ -31,7 +31,8 @@ const COMPONENTS: string = "Dashboard/src/Components";
  * (packages/Common/Scripts/first-load-budgets.js measures the page). App.tsx
  * mounts what stands in for each now (LazyDashboardCommandPalette,
  * LazyAskAiPanel): a file of its own, fetched once the page has settled, or
- * at once by a way in used before then.
+ * at once by a way in used before then. App.tsx hands each stand-in its
+ * surface, an import() of its own, as an area with its words (#12651).
  *
  * Every page fetches the panel's file, so it brings only what the panel
  * draws: the guided-setup links read the setups' ids (GuidedSetupIds), not
@@ -46,10 +47,10 @@ const COMPONENTS: string = "Dashboard/src/Components";
  * index, which would bring the whole index back with them.
  *
  * Built as the Dashboard builds (the shared esbuild config, for
- * production), with the two stand-ins and the helpers as the entry
- * (Helpers/FirstLoadBuild). Their sources read "Common/..." and their
- * packages through Common, which is all the Common Test workflow installs -
- * but for the packages below.
+ * production), with the two stand-ins, the import() of each surface App.tsx
+ * hands them, and the helpers as the entry (Helpers/FirstLoadBuild). Their
+ * sources read "Common/..." and their packages through Common, which is all
+ * the Common Test workflow installs - but for the packages below.
  */
 
 /*
@@ -76,6 +77,16 @@ beforeAll(() => {
           `${COMPONENTS}/CommandPalette/LazyDashboardCommandPalette`,
         ),
       )};`,
+      // The surfaces, as App.tsx loads them for the stand-ins: each an import() of its own.
+      `export const loadAskAiPanel = () => import(${JSON.stringify(
+        path.join(FEATURE_SETS, `${COMPONENTS}/AIChat/AskAiPanel`),
+      )});`,
+      `export const loadDashboardCommandPalette = () => import(${JSON.stringify(
+        path.join(
+          FEATURE_SETS,
+          `${COMPONENTS}/CommandPalette/DashboardCommandPalette`,
+        ),
+      )});`,
       `export * as PaletteHelpers from ${JSON.stringify(
         path.join(
           FEATURE_SETS,
