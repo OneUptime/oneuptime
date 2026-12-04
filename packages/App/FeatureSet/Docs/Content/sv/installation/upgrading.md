@@ -62,7 +62,7 @@ npm run update
 helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
-Använd ditt eget releasenamn och din egen värdefil. Charten kör databasmigreringarna i ett eget Job innan de nya poddarna hanterar trafik.
+Använd ditt eget releasenamn och din egen värdefil. Charten kör databasmigreringarna i ett eget Job innan de nya poddarna hanterar trafik. `helm upgrade` avvisar en uppgradering som hoppar över en huvudversion, och det gör migrerings-Jobbet också: ta i tur och ordning den senaste charten för varje huvudversion, med `--version`. Vill du ändå hoppa över en, ta då en säkerhetskopia som du har kontrollerat och sätt `migrate.allowMajorSkip: true` för den uppgraderingen.
 :::
 
 ### Kontrollera den nya versionen

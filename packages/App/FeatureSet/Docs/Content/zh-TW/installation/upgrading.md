@@ -62,7 +62,7 @@ npm run update
 helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
-請使用您自己的發行名稱和 values 檔案。chart 會在新的 Pod 處理流量之前，在一個獨立的 Job 中執行資料庫移轉。
+請使用您自己的發行名稱和 values 檔案。chart 會在新的 Pod 處理流量之前，在一個獨立的 Job 中執行資料庫移轉。`helm upgrade` 會拒絕跳過主要版本的升級，移轉 Job 也會拒絕：請用 `--version` 依序升級到每個主要版本的最新 chart。如果仍要跳過，請先準備一份您已確認能夠還原的備份，並只為那一次升級設定 `migrate.allowMajorSkip: true`。
 :::
 
 ### 檢查新版本

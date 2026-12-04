@@ -62,7 +62,7 @@ npm run update
 helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
-Use your own release name and values file. The chart runs the database migrations in a Job of its own before the new pods serve traffic.
+Use your own release name and values file. The chart runs the database migrations in a Job of its own before the new pods serve traffic. `helm upgrade` refuses an upgrade that skips a major version, and so does the migration Job: take the latest chart of each major version in turn, with `--version`. To skip one anyway, with a backup you have checked, set `migrate.allowMajorSkip: true` for that upgrade.
 :::
 
 ### Check the new version

@@ -65,6 +65,16 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
   for at most 15 minutes. See
   [Connection pooling with PgBouncer](../../../Docs/Postgres.md#connection-pooling-with-pgbouncer-optional).
 
+- **Unreleased (after 18.3.0)** — **An upgrade that skips a major version is
+  refused**, as `npm run update` refuses it under Docker Compose. `helm
+  upgrade` stops before it changes anything when the app Deployment runs 16.x
+  and the upgrade brings 18.x, and names the versions to take in turn; under
+  Argo CD, where the chart cannot read the cluster, the migration Job refuses
+  it before it migrates anything, from the version the database is migrated
+  to. That version is recorded from this release on, so the Job checks the
+  upgrades after it. Set `migrate.allowMajorSkip: true` for one upgrade to
+  skip on purpose. See [Upgrading](installation.md#upgrading).
+
 - **Unreleased (after 18.3.0)** — Without a `scale` profile,
   every pod requests CPU and memory, and each Node.js service gets a
   memory limit ([Resources](configuration.md#resources)). Before, a service

@@ -2087,6 +2087,10 @@
                 "hook": {
                     "type": "boolean"
                 },
+                "allowMajorSkip": {
+                    "type": "boolean",
+                    "description": "Let one upgrade skip a major version: the chart's check of the version the app Deployment runs (templates/major-version-guard.yaml) and the migrate Job's check of the version the database is migrated to (ONEUPTIME_ALLOW_MAJOR_SKIP) both let it through."
+                },
                 "gitopsSafeNaming": {
                     "type": "boolean"
                 },

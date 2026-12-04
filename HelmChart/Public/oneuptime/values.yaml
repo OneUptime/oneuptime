@@ -1431,6 +1431,16 @@ migrate:
   # those are applied: size --timeout for them. It does not wait for the Job
   # itself (data migrations included) unless you add --wait-for-jobs.
   hook: false
+  # An upgrade that skips a major version (16.x straight to 18.x) is refused, as
+  # `npm run update` refuses it under Docker Compose: each major's data
+  # migrations and setting renames are written against the state the one before
+  # it leaves, so upgrade one major version at a time. The chart refuses it
+  # before it changes anything, from the version the app Deployment runs (where
+  # lookup reads the cluster: helm upgrade, not helm template or Argo CD), and
+  # the migrate Job before it migrates anything, from the version the database
+  # is migrated to. true lets one such upgrade through: have a verified
+  # database backup, and set it back to false afterwards.
+  allowMajorSkip: false
   # GitOps-safe Job naming (for Argo CD / Flux, where `.Release.Revision` is
   # always 1 under `helm template`). When false (default), the Job is named
   # `<release>-migrate-<revision>`. When true, the Job is named from a short

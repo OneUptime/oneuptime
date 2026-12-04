@@ -9,6 +9,7 @@ import RunDatabaseMigrations from "./FeatureSet/Workers/Utils/DataMigration";
 import RunStartupMigrations from "./FeatureSet/Workers/Utils/StartupMigration";
 import AnalyticsTableManagement from "./FeatureSet/Workers/Utils/AnalyticsDatabase/TableManegement";
 import logger from "Common/Server/Utils/Logger";
+import MigratedVersion from "Common/Server/Utils/Database/MigratedVersion";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 
@@ -33,6 +34,17 @@ const APP_NAME: string = "migrate";
 const migrate: PromiseVoidFunction = async (): Promise<void> => {
   Telemetry.init({
     serviceName: APP_NAME,
+  });
+
+  /*
+   * One major version at a time (#12864): refuse an upgrade that skips one
+   * from the version this database is migrated to, before anything is
+   * migrated, unless ONEUPTIME_ALLOW_MAJOR_SKIP (migrate.allowMajorSkip) is
+   * set. The old pods keep running meanwhile; the new ones wait for the
+   * schema migrations this refuses.
+   */
+  await MigratedVersion.refuseMajorVersionSkip({
+    options: PostgresAppInstance.getDatasourceOptions(),
   });
 
   logger.debug(
