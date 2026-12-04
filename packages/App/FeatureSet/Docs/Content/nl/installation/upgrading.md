@@ -73,6 +73,8 @@ kubectl get pods -n <namespace>
 ```
 
 Controleer daarna opnieuw uw versie, zoals in de eerste stap. Hebt u uw doelversie nog niet bereikt, ga dan terug naar [Maak een back-up van uw gegevens](#maak-een-back-up-van-uw-gegevens) en ga naar de volgende hoofdversie.
+
+Draait later weer een oudere versie (na een rollback, of door een oude `APP_TAG` die in `config.env` is blijven staan), dan meldt **Admin-dashboard → OneUptime-gezondheid** dat een nieuwere versie de database heeft gemigreerd: hoeveel migraties de oudere versie niet kent en, waar de nieuwere versie het heeft vastgelegd, welke versie draaide en sinds wanneer. Zeggen de release notes dat die rollback veilig is, dan hoeft u niets te doen. Anders voert u de nieuwere versie opnieuw uit, of zet u de back-up terug die u vóór de upgrade hebt gemaakt.
 :::
 
 ### De notities voor uw versie vinden

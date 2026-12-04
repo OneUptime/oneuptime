@@ -73,6 +73,8 @@ kubectl get pods -n <namespace>
 ```
 
 Prüfen Sie dann Ihre Version erneut, wie im ersten Schritt. Haben Sie Ihre Zielversion noch nicht erreicht, kehren Sie zu [Sichern Sie Ihre Daten](#sichern-sie-ihre-daten) zurück und nehmen Sie die nächste Hauptversion.
+
+Läuft später wieder eine ältere Version – nach einem Rollback oder weil ein altes `APP_TAG` in `config.env` geblieben ist –, meldet **Admin-Dashboard → OneUptime-Zustand**, dass eine neuere Version die Datenbank migriert hat: wie viele Migrationen die ältere Version nicht kennt und, wo die neuere Version es festgehalten hat, welche Version lief und seit wann. Wenn die Versionshinweise sagen, dass dieses Rollback sicher ist, ist nichts zu tun. Andernfalls führen Sie die neuere Version wieder aus oder stellen das Backup wieder her, das Sie vor dem Upgrade erstellt haben.
 :::
 
 ### Hinweise für Ihre Version finden

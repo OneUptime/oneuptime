@@ -74,7 +74,7 @@ kubectl get pods -n <namespace>
 
 Then check your version again, as in the first step. If you have not reached your target version yet, go back to [Back up your data](#back-up-your-data) and take the next major version.
 
-If an older version runs again later - a rollback, or an old `APP_TAG` left in `config.env` - the **Health** page of the Admin Dashboard says the database was migrated by a newer version: how many migrations the older version does not know and, where the newer version recorded it, which version ran and since when. If the release notes say that rollback is safe, nothing needs doing. Otherwise run the newer version again, or restore the backup you took before the upgrade.
+If an older version runs again later - a rollback, or an old `APP_TAG` left in `config.env` - **Admin Dashboard → OneUptime Health** says the database was migrated by a newer version: how many migrations the older version does not know and, where the newer version recorded it, which version ran and since when. If the release notes say that rollback is safe, nothing needs doing. Otherwise run the newer version again, or restore the backup you took before the upgrade.
 :::
 
 ### Find the notes for your version

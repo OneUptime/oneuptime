@@ -73,6 +73,8 @@ kubectl get pods -n <namespace>
 ```
 
 Después compruebe de nuevo su versión, como en el primer paso. Si todavía no ha llegado a su versión objetivo, vuelva a [Haga una copia de seguridad de sus datos](#haga-una-copia-de-seguridad-de-sus-datos) y pase a la siguiente versión principal.
+
+Si más adelante vuelve a ejecutarse una versión más antigua (una reversión, o un `APP_TAG` antiguo que quedó en `config.env`), **Panel de administración → Estado de OneUptime** indica que una versión más reciente migró la base de datos: cuántas migraciones no conoce la versión más antigua y, cuando la versión más reciente lo registró, qué versión se ejecutó y desde cuándo. Si las notas de la versión dicen que esa reversión es segura, no hay nada que hacer. Si no, vuelva a ejecutar la versión más reciente o restaure la copia de seguridad que hizo antes de la actualización.
 :::
 
 ### Encuentre las notas de su versión
