@@ -24,7 +24,8 @@ import {
  *   - azureMetricStatus: per resource, what the last reads could not read
  *     of its metrics (CloudResourceMetricStatus). A metric Azure Monitor
  *     does not serve for it is left out of the reads until its `until`, a
- *     day on; one it was busy for, or failed, is asked again at the next
+ *     day on - as is every metric of a resource it could not resolve
+ *     (#12990); one it was busy for, or failed, is asked again at the next
  *     read, which clears it once answered. The resource's pages say so.
  *   - azureMetricBatchesOff: who Azure refused to read in batches, and
  *     until when: a subscription (401, 403 - the app has Monitoring Reader
@@ -32,6 +33,9 @@ import {
  *     needs), a type in a Region (400, 404), or every batch of the
  *     connection ("*", the batch API's sign-in was refused). Their
  *     resources are read one at a time until then.
+ *   - azureResourcesWithoutMetrics: the resources the inventory found
+ *     Azure Monitor keeps no metrics of - the network interfaces of
+ *     private endpoints (#12990) - which the reads never ask about.
  *
  * And the read's warnings about them, in the words the connection's
  * status shows.
@@ -43,6 +47,8 @@ export const AZURE_METRIC_STATUS_MAX_AGE_MS: number = 7 * 24 * 60 * 60 * 1000;
 export const AZURE_MAX_METRIC_STATUSES: number = 2000;
 // The key of a refusal of every batch of the connection.
 export const AZURE_ALL_BATCHES_KEY: string = "*";
+// The most resources a connection keeps as having no metrics.
+export const AZURE_MAX_RESOURCES_WITHOUT_METRICS: number = 2000;
 
 const CUT_SHORT_ERROR: string =
   "The read reached its limit before this resource. The next read reads it.";
@@ -284,6 +290,45 @@ export function isAzureMetricBatchOff(data: {
   );
 }
 
+// The resources a connection keeps as having no metrics, read defensively.
+export function readAzureResourcesWithoutMetrics(kept: unknown): Set<string> {
+  const ids: Set<string> = new Set<string>();
+
+  if (!Array.isArray(kept)) {
+    return ids;
+  }
+
+  for (const id of kept) {
+    if (typeof id === "string" && id.trim()) {
+      ids.add(id.trim().toLowerCase());
+    }
+  }
+
+  return ids;
+}
+
+/*
+ * What a connection keeps after an inventory: what it found, where it
+ * listed every resource - a resource it no longer finds is read again -
+ * and what it found added to what was kept where it stopped part way,
+ * AZURE_MAX_RESOURCES_WITHOUT_METRICS at most.
+ */
+export function keepAzureResourcesWithoutMetrics(data: {
+  kept: unknown;
+  found: Array<string>;
+  isComplete: boolean;
+}): Array<string> {
+  const ids: Set<string> = readAzureResourcesWithoutMetrics(data.found);
+
+  if (!data.isComplete) {
+    for (const id of readAzureResourcesWithoutMetrics(data.kept)) {
+      ids.add(id);
+    }
+  }
+
+  return Array.from(ids).slice(0, AZURE_MAX_RESOURCES_WITHOUT_METRICS);
+}
+
 /*
  * What the read's refused batches leave the connection with: who is read
  * a resource at a time, until when - and the warnings that say so, one
@@ -367,6 +412,47 @@ export function rememberAzureMetricBatchRefusals(data: {
   }
 
   return warnings;
+}
+
+// Up to three names and how many more: "a", "a and b", "a, b and c", "a, b, c and 2 more".
+export function nameAzureResources(names: Array<string>): string {
+  const named: Array<string> = names.slice(0, 3);
+  const more: number = names.length - named.length;
+
+  if (more > 0) {
+    return `${named.join(", ")} and ${more} more`;
+  }
+
+  return named.length > 1
+    ? `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`
+    : named[0] || "";
+}
+
+/*
+ * The read's one warning about the resources Azure Monitor could not
+ * resolve (#12990), however many of their metrics it was asked for: which
+ * resources, what Azure said of the first, and that their metrics are not
+ * asked for again until a day has passed - nor said again until then.
+ */
+export function describeAzureUnresolvedResources(data: {
+  names: Array<string>;
+  said: string;
+  now: Date;
+}): string {
+  const count: number = data.names.length;
+  const day: string = new Date(
+    data.now.getTime() + AZURE_UNSUPPORTED_METRIC_RECHECK_MS,
+  )
+    .toISOString()
+    .slice(0, 10);
+
+  return `Azure Monitor could not resolve ${count} ${
+    count === 1 ? "resource" : "resources"
+  }, so it has no metrics of ${count === 1 ? "it" : "them"}: ${nameAzureResources(
+    data.names,
+  )}. ${asSentence(data.said)} ${
+    count === 1 ? "Its" : "Their"
+  } metrics are not asked for again until ${day}.`;
 }
 
 /*
