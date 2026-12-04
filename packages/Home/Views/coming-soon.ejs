@@ -8,7 +8,9 @@
     <meta name="description"
         content="OneUptime monitors websites, APIs, and servers and alerts your team if something goes wrong. It also keeps your customers updated about any downtime.">
         <%- include('head', {
-    enableGoogleTagManager: typeof enableGoogleTagManager !== 'undefined' ? enableGoogleTagManager : false
+    enableGoogleTagManager: typeof enableGoogleTagManager !== 'undefined' ? enableGoogleTagManager : false,
+    // No header here, so none of its menus to preload (head-basic.ejs).
+    withoutNav: true
 }) -%>
 
         <%- include('./Partials/tailwind-stylesheet') -%>

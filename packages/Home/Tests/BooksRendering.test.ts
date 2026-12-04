@@ -742,6 +742,10 @@ describe("books page assets", () => {
       })
       .filter((source: string): boolean => {
         return source.startsWith("/js/");
+      })
+      .filter((source: string): boolean => {
+        // The ones every page loads (Tests/CachedPageScripts.test.ts).
+        return !source.startsWith("/js/site-");
       });
 
     expect(scripts).toEqual([
