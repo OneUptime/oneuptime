@@ -23,6 +23,7 @@ import URL from "../../../../Types/API/URL";
 import OneUptimeDate from "../../../../Types/Date";
 import NotificationSettingEventType from "../../../../Types/NotificationSetting/NotificationSettingEventType";
 import ObjectID from "../../../../Types/ObjectID";
+import PositiveNumber from "../../../../Types/PositiveNumber";
 import {
   MaterializedShift,
   MaterializedShiftPolicy,
@@ -38,8 +39,10 @@ import { matchesQuery } from "./OnCallResolverTestHarness";
  *   - the UserOnCallShiftReminderLog ledger, with the UNIQUE index enforced
  *     the way Postgres would (a duplicate insert throws a unique violation),
  *   - the materializer (answered from fixture MaterializedShifts),
- *   - UserNotificationSetting rows (present / absent per event type) and
- *     sendUserNotification (recorded, optionally failing),
+ *   - UserNotificationSetting rows (present / absent per event type), read
+ *     as hasNotificationSetting reads them - for everybody a pass names at
+ *     once, or for one person - and sendUserNotification (recorded,
+ *     optionally failing),
  *   - GlobalCache (the watermark), Semaphore (the sweep lock), the dashboard
  *     URL and the telemetry counter.
  *
@@ -96,6 +99,18 @@ export interface MetricRecord {
   attributes: Record<string, unknown>;
 }
 
+/*
+ * One read of whether people have a setting for an event
+ * (hasNotificationSetting): for everybody a pass names at once, or for one
+ * person.
+ */
+export interface SettingRead {
+  isForEverybody: boolean;
+  // Whom it was for, lower-cased and sorted.
+  userIds: Array<string>;
+  eventType: NotificationSettingEventType;
+}
+
 export interface ReminderHarness {
   reminders: Array<FakeReminder>;
   ledger: Array<FakeLedgerRow>;
@@ -106,6 +121,8 @@ export interface ReminderHarness {
   candidateSchedules: Map<string, Array<string>>;
   // "userId|projectId|eventType" for every settings row that exists.
   settings: Set<string>;
+  // Every read of those rows, in order.
+  settingReads: Array<SettingRead>;
   cache: Map<string, string>;
   sent: Array<SentNotification>;
   materializeCalls: Array<MaterializeCall>;
@@ -121,6 +138,8 @@ export interface ReminderHarness {
   metrics: Array<MetricRecord>;
   // Return an Error to make the NEXT send throw; null to deliver.
   failSend: (call: SentNotification) => Error | null;
+  // Runs inside every send, before it is recorded: what a test sees of it.
+  onSend: ((userId: ObjectID) => Promise<void>) | null;
   // Throw from every reminder-table read.
   remindersReadError: Error | null;
   // Throw from materializeForSchedules for these schedule ids.
@@ -196,6 +215,7 @@ export function emptyHarness(): ReminderHarness {
     users: [],
     candidateSchedules: new Map<string, Array<string>>(),
     settings: new Set<string>(),
+    settingReads: [],
     cache: new Map<string, string>(),
     sent: [],
     materializeCalls: [],
@@ -206,6 +226,7 @@ export function emptyHarness(): ReminderHarness {
     failSend: (): Error | null => {
       return null;
     },
+    onSend: null,
     remindersReadError: null,
     materializeErrorForSchedules: new Set<string>(),
     lockAvailable: true,
@@ -228,6 +249,66 @@ function toKey(value: unknown): string {
   }
 
   return String(value);
+}
+
+// The ids a QueryHelper.any names (a Raw IN), lower-cased; null for one id.
+function idsNamedBy(value: unknown): Array<string> | null {
+  const parameters: unknown = (
+    value as { objectLiteralParameters?: unknown } | null | undefined
+  )?.objectLiteralParameters;
+
+  if (!parameters || typeof parameters !== "object") {
+    return null;
+  }
+
+  for (const each of Object.values(parameters as Record<string, unknown>)) {
+    if (Array.isArray(each)) {
+      return each.map((item: unknown): string => {
+        return String(item).toLowerCase();
+      });
+    }
+  }
+
+  return null;
+}
+
+/*
+ * The settings rows of `userIds` for an event in a project, as
+ * hasNotificationSetting reads them - any row of theirs - with the read
+ * recorded.
+ */
+function settingRowsOf(
+  harness: ReminderHarness,
+  query: Record<string, unknown>,
+): Array<{ userId: string; projectId: string; eventType: string }> {
+  const named: Array<string> | null = idsNamedBy(query["userId"]);
+  const userIds: Array<string> = named || [
+    toKey(query["userId"]).toLowerCase(),
+  ];
+
+  harness.settingReads.push({
+    isForEverybody: named !== null,
+    userIds: [...userIds].sort(),
+    eventType: query["eventType"] as NotificationSettingEventType,
+  });
+
+  return Array.from(harness.settings)
+    .map((key: string) => {
+      const [userId, projectId, eventType] = key.split("|");
+
+      return {
+        userId: toKey(userId).toLowerCase(),
+        projectId: toKey(projectId).toLowerCase(),
+        eventType: toKey(eventType),
+      };
+    })
+    .filter((row: { userId: string; projectId: string; eventType: string }) => {
+      return (
+        userIds.includes(row.userId) &&
+        row.projectId === toKey(query["projectId"]).toLowerCase() &&
+        row.eventType === toKey(query["eventType"])
+      );
+    });
 }
 
 function truncateToMinute(date: Date): Date {
@@ -613,7 +694,11 @@ function reminderRows(
 function fakeSend(
   harness: ReminderHarness,
 ): (args: Record<string, unknown>) => Promise<void> {
-  return (args: Record<string, unknown>): Promise<void> => {
+  return async (args: Record<string, unknown>): Promise<void> => {
+    if (harness.onSend) {
+      await harness.onSend(args["userId"] as ObjectID);
+    }
+
     const emailEnvelope: Record<string, unknown> = (args["emailEnvelope"] ||
       {}) as Record<string, unknown>;
     const smsMessage: Record<string, unknown> = (args["smsMessage"] ||
@@ -652,12 +737,10 @@ function fakeSend(
     const failure: Error | null = harness.failSend(call);
 
     if (failure) {
-      return Promise.reject(failure);
+      throw failure;
     }
 
     harness.sent.push(call);
-
-    return Promise.resolve();
   };
 }
 
@@ -767,21 +850,29 @@ export function installReminderHarness(harness: ReminderHarness): void {
     return Promise.resolve(matched);
   }) as never);
 
-  // Notification settings + delivery.
+  /*
+   * Notification settings + delivery. Whether a person has a setting for
+   * the event (hasNotificationSetting): read for everybody a pass names at
+   * once, then counted for each one it finds none for - or counted for one
+   * person outside a pass.
+   */
   jest
-    .spyOn(UserNotificationSettingService, "findOneBy")
+    .spyOn(UserNotificationSettingService, "findBy")
     .mockImplementation(((args: { query: Record<string, unknown> }) => {
-      const key: string = settingsKey({
-        userId: toKey(args.query["userId"]),
-        projectId: toKey(args.query["projectId"]),
-        eventType: args.query["eventType"] as NotificationSettingEventType,
-      });
-
-      if (harness.settings.has(key)) {
-        return Promise.resolve({ _id: "setting", id: new ObjectID("setting") });
-      }
-
-      return Promise.resolve(null);
+      return Promise.resolve(
+        settingRowsOf(harness, args.query).map(
+          (row: { userId: string; projectId: string; eventType: string }) => {
+            return { userId: new ObjectID(row.userId) };
+          },
+        ),
+      );
+    }) as never);
+  jest
+    .spyOn(UserNotificationSettingService, "countBy")
+    .mockImplementation(((args: { query: Record<string, unknown> }) => {
+      return Promise.resolve(
+        new PositiveNumber(settingRowsOf(harness, args.query).length),
+      );
     }) as never);
   jest
     .spyOn(UserNotificationSettingService, "sendUserNotification")

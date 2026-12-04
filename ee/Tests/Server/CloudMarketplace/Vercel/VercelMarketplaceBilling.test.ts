@@ -7,6 +7,7 @@ import CloudMarketplace from "Common/Types/Marketplace/CloudMarketplace";
 import MarketplaceSubscriptionStatus from "Common/Types/Marketplace/MarketplaceSubscriptionStatus";
 import VercelInstallationStatus from "Common/Types/Marketplace/VercelInstallationStatus";
 import ObjectID from "Common/Types/ObjectID";
+import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
 import Semaphore from "Common/Server/Infrastructure/Semaphore";
 import MarketplaceUsageReportService from "Common/Server/Services/MarketplaceUsageReportService";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
@@ -22,6 +23,8 @@ import VercelMarketplaceBilling, {
   ResourceUsage,
 } from "../../../../Server/CloudMarketplace/Vercel/VercelMarketplaceBilling";
 import VercelMarketplaceResources from "../../../../Server/CloudMarketplace/Vercel/VercelMarketplaceResources";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
+import { JOB_ROTATION_CURSOR_NAMESPACE } from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 
@@ -930,6 +933,7 @@ describe("VercelMarketplaceBilling.runAll", () => {
     mocked(VercelMarketplaceInstallationService.findBy).mockResolvedValue([
       installation({ installationId: "icfg_active" }),
       installation({
+        _id: "6720a1b2-0000-4000-8000-000000000002",
         installationId: "icfg_pending",
         status: VercelInstallationStatus.DeletePending,
       }),
@@ -967,5 +971,129 @@ describe("VercelMarketplaceBilling.runAll", () => {
     expect(
       VercelMarketplaceResources.deleteProjectsOfEndedResources,
     ).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * The job's run starts no installation once its deadline has passed, and
+   * its next run starts with the ones it did not reach (#12556). The run's
+   * place is kept in memory here, in place of Valkey.
+   */
+  describe("the job's run stops at its deadline, and the next carries on", () => {
+    const JOB: string = "Marketplace:VercelBilling";
+    // Installation rows in the order a run goes through them.
+    const ROW_1: string = "10000000-0000-4000-8000-000000012556";
+    const ROW_2: string = "20000000-0000-4000-8000-000000012556";
+
+    let cursors: Map<string, string>;
+
+    beforeEach(() => {
+      cursors = new Map<string, string>();
+
+      jest
+        .spyOn(GlobalCache, "getString")
+        .mockImplementation(
+          async (namespace: string, key: string): Promise<string | null> => {
+            expect(namespace).toBe(JOB_ROTATION_CURSOR_NAMESPACE);
+            return cursors.get(key) || null;
+          },
+        );
+      jest
+        .spyOn(GlobalCache, "setString")
+        .mockImplementation(
+          async (
+            namespace: string,
+            key: string,
+            value: string,
+          ): Promise<void> => {
+            expect(namespace).toBe(JOB_ROTATION_CURSOR_NAMESPACE);
+            cursors.set(key, value);
+          },
+        );
+
+      // Two teams, each owing October's invoice at 03:15 on 1 November.
+      setNow("2026-11-01T03:15:00.000Z");
+      mocked(VercelMarketplaceInstallationService.findBy).mockResolvedValue([
+        installation({ _id: ROW_2, installationId: "icfg_second" }),
+        installation({ _id: ROW_1, installationId: "icfg_first" }),
+      ]);
+      mocked(
+        VercelMarketplaceInstallationService.findByInstallationId,
+      ).mockImplementation(
+        async (
+          installationId: unknown,
+        ): Promise<VercelMarketplaceInstallation> => {
+          return installation({
+            _id: installationId === "icfg_first" ? ROW_1 : ROW_2,
+            installationId: installationId,
+          });
+        },
+      );
+      mocked(VercelMarketplaceResources.listPurchases).mockImplementation(
+        async (
+          installationId: unknown,
+        ): Promise<Array<MarketplaceSubscription>> => {
+          return [resource("res_1", { externalCustomerId: installationId })];
+        },
+      );
+      mocked(MarketplaceUsageReportService.findBy).mockResolvedValue([
+        report({
+          start: "2026-10-31T23:00:00Z",
+          end: "2026-11-01T00:00:00Z",
+          quantity: 300,
+          breakdown: { planId: "growth_monthly", seatsInUSD: 3, seats: 1 },
+        }),
+      ]);
+    });
+
+    // The invoices sent, by their ID: the team and the month.
+    const invoicesSent: () => Array<string> = (): Array<string> => {
+      return api.submitInvoice.mock.calls.map((call: Array<unknown>) => {
+        return (call[1] as VercelInvoice).externalId;
+      });
+    };
+
+    it("starts no installation once its deadline has passed, and leaves the ended resources' projects to a run with time left", async () => {
+      const stopped: JobDeadline = new JobDeadline();
+      // The time limit runs out as the first team's running totals are sent.
+      api.submitBillingData.mockImplementation(async (): Promise<void> => {
+        stopped.end();
+      });
+
+      await VercelMarketplaceBilling.runAll({
+        jobName: JOB,
+        deadline: stopped,
+      });
+
+      // By row id; the installation in flight is finished.
+      expect(invoicesSent()).toEqual(["oneuptime-icfg_first-2026-10"]);
+      expect(api.submitBillingData).toHaveBeenCalledTimes(1);
+      expect(
+        VercelMarketplaceResources.deleteProjectsOfEndedResources,
+      ).not.toHaveBeenCalled();
+    });
+
+    it("the next run starts with the team the stopped one did not reach, and sends the invoice it did not", async () => {
+      const stopped: JobDeadline = new JobDeadline();
+      api.submitBillingData.mockImplementationOnce(async (): Promise<void> => {
+        stopped.end();
+      });
+
+      await VercelMarketplaceBilling.runAll({
+        jobName: JOB,
+        deadline: stopped,
+      });
+
+      api.submitInvoice.mockClear();
+      setNow("2026-11-01T04:15:00.000Z");
+
+      const next: JobDeadline = new JobDeadline();
+
+      await VercelMarketplaceBilling.runAll({ jobName: JOB, deadline: next });
+
+      expect(invoicesSent()[0]).toBe("oneuptime-icfg_second-2026-10");
+      expect(
+        VercelMarketplaceResources.deleteProjectsOfEndedResources,
+      ).toHaveBeenCalledWith(next);
+    });
   });
 });

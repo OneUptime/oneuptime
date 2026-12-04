@@ -16,14 +16,14 @@ import CaptureSpan from "../Telemetry/CaptureSpan";
  * "Alert Owner is any of Platform" is matched on the alert's owner rows
  * (WorkspaceRecordOwners). An incident's or alert's create chain adds the
  * owners handed over with its create - a monitor's criteria's and the
- * network device's (#12533), an SLO rule's and a network site's (#12642)
- * among them - and those its owner rules add before it opens the record's
- * channels and posts its Created message, so its rules see them. Two more
- * kinds of owner come from outside the chain, which nothing orders it after
+ * network device's (#12533), an SLO rule's and a network site's (#12642),
+ * a grouping rule's for the episode it opens (#12693) among them - and
+ * those its owner rules add before it opens the record's channels and posts
+ * its Created message, so its rules see them. Two more kinds of owner come
+ * from outside the chain, which nothing orders it after
  * (CreatedNotificationHold): its creator, made an owner as the create
  * returns (Create), and the owners the code that made it adds once the
- * create has returned (Caller) - a grouping rule's for the episode it
- * opens, a recurring maintenance event's.
+ * create has returned (Caller) - a recurring maintenance event's.
  *
  * In a project with a rule that asks who owns such a record, the chain
  * waits for them first: a moment - they are in milliseconds after the

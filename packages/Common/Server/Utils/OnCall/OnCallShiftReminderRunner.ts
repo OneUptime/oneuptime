@@ -13,6 +13,7 @@ import PostgresErrorTranslator from "../Database/PostgresErrorTranslator";
 import JobDeadline from "../JobDeadline";
 import logger from "../Logger";
 import PushNotificationUtil from "../PushNotificationUtil";
+import SharedReads from "../SharedReads";
 import { createWhatsAppMessageFromTemplate } from "../WhatsAppTemplateUtil";
 import Telemetry, { TelemetryCounter } from "../Telemetry";
 import CaptureSpan from "../Telemetry/CaptureSpan";
@@ -24,7 +25,6 @@ import OnCallShiftMaterializer, {
 import { OnCallShiftChangeEvent } from "./OnCallShiftChangeListeners";
 import OnCallDutyPolicySchedule from "../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
 import User from "../../../Models/DatabaseModels/User";
-import UserNotificationSetting from "../../../Models/DatabaseModels/UserNotificationSetting";
 import UserOnCallShiftReminder from "../../../Models/DatabaseModels/UserOnCallShiftReminder";
 import UserOnCallShiftReminderLog, {
   UserOnCallShiftReminderLogKind,
@@ -241,6 +241,12 @@ interface ProjectReminderPlan {
   projectId: ObjectID;
   users: Map<string, UserReminderPlan>;
   maxLead: number;
+}
+
+// A reminded user of a project and their shifts in the tick's window.
+interface UserShifts {
+  userPlan: UserReminderPlan;
+  shifts: Array<MaterializedShift>;
 }
 
 interface LedgerRow {
@@ -692,46 +698,57 @@ export default class OnCallShiftReminderRunner {
 
       stats.users = userIds.length;
 
-      for (const userId of userIds) {
-        try {
-          const userKey: string = userId.toString();
-          const userPlan: UserReminderPlan | undefined =
-            plan?.users.get(userKey);
-          const heldShifts: Array<MaterializedShift> =
-            OnCallShiftMaterializer.filterShiftsForUser(
-              result.shifts,
-              userId,
-            ).filter((shift: MaterializedShift) => {
-              return shift.start.getTime() > now.getTime();
-            });
+      /*
+       * One pass that names everybody the change may tell: what their
+       * catch-ups and notices read of each of them - whether they have a
+       * setting for it at all, the setting, their verified emails and
+       * numbers - is read once for all of them (SharedReads, #12689), each
+       * handed what a read of their own finds.
+       */
+      await SharedReads.newPass({ people: userIds }).run(
+        async (): Promise<void> => {
+          for (const userId of userIds) {
+            try {
+              const userKey: string = userId.toString();
+              const userPlan: UserReminderPlan | undefined =
+                plan?.users.get(userKey);
+              const heldShifts: Array<MaterializedShift> =
+                OnCallShiftMaterializer.filterShiftsForUser(
+                  result.shifts,
+                  userId,
+                ).filter((shift: MaterializedShift) => {
+                  return shift.start.getTime() > now.getTime();
+                });
 
-          if (userPlan) {
-            await OnCallShiftReminderRunner.sendCatchUps({
-              userPlan,
-              heldShifts,
-              ledger,
-              context,
-              stats,
-            });
+              if (userPlan) {
+                await OnCallShiftReminderRunner.sendCatchUps({
+                  userPlan,
+                  heldShifts,
+                  ledger,
+                  context,
+                  stats,
+                });
+              }
+
+              await OnCallShiftReminderRunner.sendReassignedNotices({
+                userId,
+                heldShifts,
+                allShifts: result.shifts,
+                ledger,
+                resolvedSchedules,
+                context,
+                stats,
+              });
+            } catch (err) {
+              stats.errors++;
+              logger.error(
+                `${SHIFT_REMINDER_LISTENER_NAME}: change pass failed for user ${userId.toString()} in project ${projectId.toString()}`,
+              );
+              logger.error(err);
+            }
           }
-
-          await OnCallShiftReminderRunner.sendReassignedNotices({
-            userId,
-            heldShifts,
-            allShifts: result.shifts,
-            ledger,
-            resolvedSchedules,
-            context,
-            stats,
-          });
-        } catch (err) {
-          stats.errors++;
-          logger.error(
-            `${SHIFT_REMINDER_LISTENER_NAME}: change pass failed for user ${userId.toString()} in project ${projectId.toString()}`,
-          );
-          logger.error(err);
-        }
-      }
+        },
+      );
     } catch (err) {
       stats.errors++;
       logger.error(
@@ -1265,27 +1282,88 @@ export default class OnCallShiftReminderRunner {
       users: OnCallShiftReminderRunner.toUserMap(result.users),
     };
 
-    for (const userPlan of plan.users.values()) {
-      try {
-        await OnCallShiftReminderRunner.sweepUser({
-          userPlan,
-          shifts: OnCallShiftMaterializer.filterShiftsForUser(
-            result.shifts,
-            userPlan.userId,
-          ),
-          lookbackFrom,
-          ledger,
-          context,
-          stats,
-        });
-      } catch (err) {
-        stats.errors++;
-        logger.error(
-          `${SHIFT_REMINDER_JOB_NAME}: failed to process user ${userPlan.userId.toString()} in project ${plan.projectId.toString()}`,
-        );
-        logger.error(err);
+    const shiftsOfUsers: Array<UserShifts> = Array.from(
+      plan.users.values(),
+    ).map((userPlan: UserReminderPlan): UserShifts => {
+      return {
+        userPlan,
+        shifts: OnCallShiftMaterializer.filterShiftsForUser(
+          result.shifts,
+          userPlan.userId,
+        ),
+      };
+    });
+
+    /*
+     * One pass that names everybody a reminder is due for in this tick, by
+     * sweepUser's own checks (hasReminderDue): what their reminders read of
+     * each of them - whether they have a setting for it at all, the
+     * setting, their verified emails and numbers - is read once for all of
+     * them (SharedReads, #12689), each handed what a read of their own
+     * finds. Not everybody with a reminder: most ticks remind one person or
+     * nobody, and a read for every reminded user of the project would read
+     * hundreds for them.
+     */
+    await SharedReads.newPass({
+      people: shiftsOfUsers
+        .filter((user: UserShifts): boolean => {
+          return OnCallShiftReminderRunner.hasReminderDue({
+            ...user,
+            now,
+            lookbackFrom,
+          });
+        })
+        .map((user: UserShifts): ObjectID => {
+          return user.userPlan.userId;
+        }),
+    }).run(async (): Promise<void> => {
+      for (const { userPlan, shifts } of shiftsOfUsers) {
+        try {
+          await OnCallShiftReminderRunner.sweepUser({
+            userPlan,
+            shifts,
+            lookbackFrom,
+            ledger,
+            context,
+            stats,
+          });
+        } catch (err) {
+          stats.errors++;
+          logger.error(
+            `${SHIFT_REMINDER_JOB_NAME}: failed to process user ${userPlan.userId.toString()} in project ${plan.projectId.toString()}`,
+          );
+          logger.error(err);
+        }
       }
-    }
+    });
+  }
+
+  /*
+   * Whether sweepUser sends a user a reminder in this tick, by its own
+   * checks before it claims one: a shift of theirs due for one of their
+   * leads (isDue) that has not started yet and that a policy pages from.
+   * Whether it goes out is the ledger's to say (sendRegularReminder).
+   */
+  private static hasReminderDue(
+    data: UserShifts & {
+      now: Date;
+      lookbackFrom: Date;
+    },
+  ): boolean {
+    return data.shifts.some((shift: MaterializedShift): boolean => {
+      return (
+        shift.start.getTime() > data.now.getTime() &&
+        shift.policies.length > 0 &&
+        data.userPlan.leads.some((lead: number): boolean => {
+          return OnCallShiftReminderRunner.isDue({
+            start: shift.start,
+            lead,
+            now: data.now,
+            lookbackFrom: data.lookbackFrom,
+          });
+        })
+      );
+    });
   }
 
   private static async sweepUser(data: {
@@ -2259,6 +2337,10 @@ export default class OnCallShiftReminderRunner {
    * UserNotificationSetting row. The DataMigration backfills one for every
    * member, so this should be unreachable — log loudly (once per user, project
    * and day) if it is not, so a silent zero is impossible.
+   *
+   * Any row of theirs counts, member or not. Inside the pass of a sweep or a
+   * change pass, which names everybody it may remind, read once for all of
+   * them (#12689).
    */
   private static async warnIfSettingsMissing(data: {
     userId: ObjectID;
@@ -2266,22 +2348,14 @@ export default class OnCallShiftReminderRunner {
     eventType: NotificationSettingEventType;
     now: Date;
   }): Promise<boolean> {
-    const setting: UserNotificationSetting | null =
-      await UserNotificationSettingService.findOneBy({
-        query: {
-          userId: data.userId,
-          projectId: data.projectId,
-          eventType: data.eventType,
-        },
-        select: {
-          _id: true,
-        },
-        props: {
-          isRoot: true,
-        },
+    const hasSetting: boolean =
+      await UserNotificationSettingService.hasNotificationSetting({
+        userId: data.userId,
+        projectId: data.projectId,
+        eventType: data.eventType,
       });
 
-    if (setting) {
+    if (hasSetting) {
       return true;
     }
 

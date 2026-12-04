@@ -22,6 +22,7 @@ import MarketplaceUsageReportService from "Common/Server/Services/MarketplaceUsa
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import VercelMarketplaceInstallationService from "Common/Server/Services/VercelMarketplaceInstallationService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobRotation, { JobRun } from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
 import QueryDeepPartialEntity from "Common/Types/Database/PartialEntity";
 import MarketplaceApiError from "../MarketplaceApiError";
@@ -104,8 +105,19 @@ export default class VercelMarketplaceBilling {
     return VercelMarketplaceBilling.api;
   }
 
-  // The hourly job.
-  public static async runAll(): Promise<void> {
+  /*
+   * The hourly job. Its run (Marketplace:VercelBilling) starts no
+   * installation once its deadline has passed, and its next run starts with
+   * the installations this one did not reach (JobRotation, #12556). One
+   * passed over loses nothing: the invoices of the months that have ended
+   * are sent from where its last invoice stopped (invoicedUntil), the
+   * running totals are this month's whole, and an uninstalled team's final
+   * invoice is tried again every hour of Vercel's 24. The projects of ended
+   * resources wait for a run that has time left for them. Called without a
+   * job's run (by a test, say), it goes through every installation in the
+   * order read, and keeps no place.
+   */
+  public static async runAll(jobRun?: JobRun | undefined): Promise<void> {
     const installations: Array<VercelMarketplaceInstallation> =
       await VercelMarketplaceInstallationService.findBy({
         query: {
@@ -120,25 +132,48 @@ export default class VercelMarketplaceBilling {
         props: { isRoot: true },
       });
 
-    for (const installation of installations) {
-      try {
-        if (installation.status === VercelInstallationStatus.DeletePending) {
-          await VercelMarketplaceBilling.finishDeletion(installation);
-        } else {
-          await VercelMarketplaceBilling.billInstallation(installation);
+    await JobRotation.forEach({
+      jobName: jobRun?.jobName || "VercelMarketplaceBilling",
+      keepPlace: Boolean(jobRun),
+      deadline: jobRun?.deadline,
+      items: installations,
+      getKey: (
+        installation: VercelMarketplaceInstallation,
+      ): string | undefined => {
+        return installation.id?.toString();
+      },
+      work: async (
+        installation: VercelMarketplaceInstallation,
+      ): Promise<void> => {
+        try {
+          if (installation.status === VercelInstallationStatus.DeletePending) {
+            await VercelMarketplaceBilling.finishDeletion(installation);
+          } else {
+            await VercelMarketplaceBilling.billInstallation(installation);
+          }
+        } finally {
+          // Vercel takes 10 billing calls a minute.
+          await Sleep.sleep(500);
         }
-      } catch (err) {
+      },
+      onError: (
+        installation: VercelMarketplaceInstallation,
+        err: unknown,
+      ): void => {
         logger.error(
           `Vercel billing failed for installation ${installation.installationId}.`,
         );
         logger.error(err);
-      }
+      },
+    });
 
-      // Vercel takes 10 billing calls a minute.
-      await Sleep.sleep(500);
+    if (jobRun?.deadline.hasPassed()) {
+      return;
     }
 
-    await VercelMarketplaceResources.deleteProjectsOfEndedResources();
+    await VercelMarketplaceResources.deleteProjectsOfEndedResources(
+      jobRun?.deadline,
+    );
   }
 
   /*

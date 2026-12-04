@@ -5,6 +5,7 @@ import {
   IsBillingEnabled,
   IsDevelopment,
 } from "Common/Server/EnvironmentConfig";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import MarketplaceUsageReporter from "../MarketplaceUsageReporter";
 
@@ -16,6 +17,10 @@ import MarketplaceUsageReporter from "../MarketplaceUsageReporter";
  * happening; AWS and Microsoft take it for 24 hours. The minute is written
  * out: EVERY_HOUR leaves it to the workers, which could put it at any minute
  * of the hour, and Marketplace:VercelBilling bills the hour at a quarter past.
+ *
+ * A run starts no purchase once its time limit has passed, and the next run
+ * starts with the purchases it did not reach (#12556): each of them is
+ * billed then for all the time since its last report.
  */
 RunCron(
   "Marketplace:ReportUsage",
@@ -24,7 +29,7 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(50),
   },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     if (!IsBillingEnabled) {
       logger.debug(
         "Marketplace:ReportUsage Billing is not enabled. Skipping job.",
@@ -32,6 +37,9 @@ RunCron(
       return;
     }
 
-    await MarketplaceUsageReporter.reportAll();
+    await MarketplaceUsageReporter.reportAll({
+      jobName: "Marketplace:ReportUsage",
+      deadline: deadline,
+    });
   },
 );

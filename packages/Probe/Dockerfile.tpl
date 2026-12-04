@@ -260,12 +260,14 @@ RUN npm run compile
 RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common
 
 # Leave in /usr/src only what the probe runs: Common pruned to the packages its
-# code reaches (see the script's header), and the probe without its own
-# development packages (ts-node and TypeScript go with them: it runs the
-# JavaScript compiled above, and the check after the prune holds it to that),
-# nor the type-check's output. The walk starts from what the probe runs: its
-# entry; the synthetic-check worker, which ProcessRunner forks by a path
-# SyntheticMonitor computes; the names-and-addresses model's worker thread,
+# code reaches and to the modules it loads (--source: the probe loads under
+# 800 of Common's 10,700 modules, and the TypeScript, JavaScript and maps of
+# the rest were about 300 MB; see the script's header), and the probe without
+# its own development packages (ts-node and TypeScript go with them: it runs
+# the JavaScript compiled above, and the check after the prune holds it to
+# that), nor the type-check's output. The walk starts from what the probe
+# runs: its entry; the synthetic-check worker, which ProcessRunner forks by a
+# path SyntheticMonitor computes; the names-and-addresses model's worker thread,
 # which NameAddressModelThread starts and which alone requires ONNX Runtime;
 # and the stack-trace support every start command requires first. SqlMonitor
 # loads the SQL Server trusted-connection driver with createRequire(), from
@@ -283,6 +285,7 @@ RUN node /tmp/PruneUnreachablePackages.js \
         --entry-loader /usr/src/app/Utils/Monitors/MonitorTypes/SqlMonitor.ts \
         --entry-loader /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts \
         --package /usr/src/Common \
+        --source /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
     && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
     && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build \

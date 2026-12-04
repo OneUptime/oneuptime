@@ -37,6 +37,7 @@ import ReachWorld, {
   WorldTeamRow,
   WorldUserRow,
 } from "../Utils/OnCall/EscalationRuleReachWorld";
+import PassesSeen, { idsAsSeen } from "../TestingUtils/PassesSeen";
 import {
   afterEach,
   beforeEach,
@@ -668,5 +669,276 @@ describe("a read that fails tells and logs as before", () => {
 
     expect(toldThat(ADDED)).toEqual(idsOf(ANA, BO));
     expect(world.logsOf(IVY)).toEqual([]);
+  });
+});
+
+/*
+ * EVERYBODY ONE CHANGE TO A RULE TELLS IS TOLD IN ONE PASS THAT NAMES THEM
+ * (#12689).
+ *
+ * Each person a team's add or delete told, or a delete of a rule's people
+ * and schedules, read through their notification their setting for the
+ * event and each channel's verified methods: person by person. Each hook
+ * now tells its people in one pass that names them (SharedReads), so each
+ * of those reads is one for all of them, as for a record's owners (#12334,
+ * #12603). Here every call to tell somebody is seen from inside it
+ * (PassesSeen): which pass it ran in, and whether that pass named them.
+ * Who is told, and what, is as it was.
+ */
+describe("everybody one change to a rule tells, in one pass that names them (#12689)", () => {
+  let seen: PassesSeen;
+
+  beforeEach(() => {
+    seen = new PassesSeen();
+
+    jest
+      .spyOn(UserNotificationSettingService, "sendUserNotification")
+      .mockImplementation((async (data: {
+        userId: ObjectID;
+        eventType: NotificationSettingEventType;
+      }): Promise<void> => {
+        told.push({
+          userId: data.userId.toString(),
+          eventType: data.eventType,
+        });
+        await seen.see(
+          data.eventType === ADDED ? "added" : "removed",
+          data.userId,
+        );
+      }) as never);
+  });
+
+  // Lets the messages a delete does not wait for go out.
+  async function settle(): Promise<void> {
+    for (let turn: number = 0; turn < 10; turn++) {
+      await new Promise<void>((resolve: () => void): void => {
+        setTimeout(resolve, 0);
+      });
+    }
+  }
+
+  // Rows one delete takes together - a rule's, as the rule's delete takes them.
+  async function takeOffTogether(
+    hooks: Hooks,
+    rows: Array<WorldUserRow | WorldTeamRow | WorldScheduleRow>,
+  ): Promise<void> {
+    const deletedItems: Array<BaseModel> = rows.map(
+      (row: WorldUserRow | WorldTeamRow | WorldScheduleRow): BaseModel => {
+        return models.get(row.id.toString())!;
+      },
+    );
+
+    for (const row of rows) {
+      world.remove(row);
+    }
+
+    try {
+      await hooks.onDeleteSuccess(
+        { deleteBy: {}, carryForward: { deletedItems: deletedItems } },
+        [],
+      );
+    } finally {
+      await settle();
+    }
+  }
+
+  test("REGRESSION: a team added to the rule tells everybody it adds in one pass that names them", async () => {
+    await nameTeam(PLATFORM);
+
+    expect(toldThat(ADDED)).toEqual(idsOf(ANA, BO));
+    expect(seen.people("added")).toEqual(idsAsSeen([ANA, BO]));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    // Not Ivy: only invited, she is not told.
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([ANA, BO]));
+  });
+
+  test("a team added where the rule pages one of its people already names only those it adds", async () => {
+    await namePerson(ANA);
+    seen = new PassesSeen();
+    told = [];
+
+    await nameTeam(PLATFORM);
+
+    expect(toldThat(ADDED)).toEqual(idsOf(BO));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([BO]));
+  });
+
+  test("a team added when who the rule pages cannot be read: its accepted members, as before, in one pass that names them", async () => {
+    world.failReads = true;
+
+    await nameTeam(PLATFORM);
+
+    expect(toldThat(ADDED)).toEqual(idsOf(ANA, BO));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([ANA, BO]));
+  });
+
+  test("REGRESSION: a team taken off tells its people in one pass that names those nothing else on the rule pages", async () => {
+    await namePerson(ANA);
+    world.addMember(CY, PLATFORM, true);
+    const team: WorldTeamRow = await nameTeam(PLATFORM);
+    seen = new PassesSeen();
+    told = [];
+
+    await takeOffTogether(teamHooks, [team]);
+
+    expect(toldThat(REMOVED)).toEqual(idsOf(BO, CY));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    // Not Ana, still named on the rule; not Ivy, only invited.
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([BO, CY]));
+  });
+
+  test("a rule's two teams taken off together: each row's people in a pass of its own, and somebody in both told once", async () => {
+    const platform: WorldTeamRow = await nameTeam(PLATFORM);
+    const payments: WorldTeamRow = await nameTeam(PAYMENTS_TEAM);
+    seen = new PassesSeen();
+    told = [];
+
+    await takeOffTogether(teamHooks, [platform, payments]);
+
+    expect(toldThat(REMOVED)).toEqual(idsOf(ANA, BO, CY));
+    expect(seen.passes()).toEqual([1, 2]);
+    expect(seen.isEachNamedByItsPass()).toBe(true);
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([ANA, BO]));
+    // Ana was told of the rule by Platform's row: not named again.
+    expect(seen.namedBy(2)).toEqual(idsAsSeen([CY]));
+  });
+
+  test("REGRESSION: the people named on a rule taken off together - the rule deleted - are told in one pass that names them", async () => {
+    world.onCall.set(PRIMARY.toString(), CY);
+    await nameSchedule(PRIMARY);
+    const rows: Array<WorldUserRow> = [
+      await namePerson(ANA),
+      await namePerson(BO),
+      await namePerson(CY),
+      await namePerson(IVY),
+    ];
+    seen = new PassesSeen();
+    told = [];
+
+    await takeOffTogether(userHooks, rows);
+
+    expect(toldThat(REMOVED)).toEqual(idsOf(ANA, BO));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    // Not Cy, still on call in the rule's schedule; not Ivy, only invited.
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([ANA, BO]));
+  });
+
+  test("REGRESSION: a rule's schedules taken off together tell whoever is on call in each in one pass that names them", async () => {
+    world.onCall.set(PRIMARY.toString(), ANA);
+    world.onCall.set(SECONDARY.toString(), BO);
+    const rows: Array<WorldScheduleRow> = [
+      await nameSchedule(PRIMARY),
+      await nameSchedule(SECONDARY),
+    ];
+    seen = new PassesSeen();
+    told = [];
+    jest
+      .mocked(OnCallDutyPolicyScheduleService.getCurrentUserIdInSchedule)
+      .mockClear();
+
+    await takeOffTogether(scheduleHooks, rows);
+
+    expect(toldThat(REMOVED)).toEqual(idsOf(ANA, BO));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([ANA, BO]));
+    // Each schedule's on-call person is read once, as before.
+    expect(
+      OnCallDutyPolicyScheduleService.getCurrentUserIdInSchedule,
+    ).toHaveBeenCalledTimes(2);
+  });
+
+  test("a schedule whose on-call person the rule still pages names them not, and tells them nothing", async () => {
+    world.onCall.set(PRIMARY.toString(), ANA);
+    world.onCall.set(SECONDARY.toString(), BO);
+    await namePerson(ANA);
+    const rows: Array<WorldScheduleRow> = [
+      await nameSchedule(PRIMARY),
+      await nameSchedule(SECONDARY),
+    ];
+    seen = new PassesSeen();
+    told = [];
+
+    await takeOffTogether(scheduleHooks, rows);
+
+    expect(toldThat(REMOVED)).toEqual(idsOf(BO));
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([BO]));
+  });
+
+  test("who is on call in a schedule, unread before anybody is told, is read again in its row's turn: everybody is told as before", async () => {
+    world.onCall.set(PRIMARY.toString(), ANA);
+    world.onCall.set(SECONDARY.toString(), BO);
+    const rows: Array<WorldScheduleRow> = [
+      await nameSchedule(PRIMARY),
+      await nameSchedule(SECONDARY),
+    ];
+    seen = new PassesSeen();
+    told = [];
+
+    // The first read of Primary's on-call person fails; the next is answered.
+    const answer: (scheduleId: ObjectID) => Promise<ObjectID | null> = jest
+      .mocked(OnCallDutyPolicyScheduleService.getCurrentUserIdInSchedule)
+      .getMockImplementation() as never;
+    let failed: boolean = false;
+    jest
+      .mocked(OnCallDutyPolicyScheduleService.getCurrentUserIdInSchedule)
+      .mockImplementation((async (
+        scheduleId: ObjectID,
+      ): Promise<ObjectID | null> => {
+        if (!failed && scheduleId.toString() === PRIMARY.toString()) {
+          failed = true;
+          throw new Error("The schedule could not be read.");
+        }
+
+        return await answer(scheduleId);
+      }) as never);
+
+    await takeOffTogether(scheduleHooks, rows);
+
+    expect(toldThat(REMOVED)).toEqual(idsOf(ANA, BO));
+    expect(seen.passes()).toEqual([1]);
+    // Ana, read in her turn, reads her own; Bo, named, his part.
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([BO]));
+    expect(
+      seen.calls.map((call: { userId: string; isNamed: boolean }): string => {
+        return `${call.userId} ${call.isNamed ? "named" : "on their own"}`;
+      }),
+    ).toEqual([
+      `${ANA.toString().toLowerCase()} on their own`,
+      `${BO.toString().toLowerCase()} named`,
+    ]);
+  });
+
+  test("who is on call in a schedule that cannot be read at all: the delete fails in its row's turn, as before, the rows before it told", async () => {
+    world.onCall.set(PRIMARY.toString(), ANA);
+    world.onCall.set(SECONDARY.toString(), BO);
+    const rows: Array<WorldScheduleRow> = [
+      await nameSchedule(PRIMARY),
+      await nameSchedule(SECONDARY),
+    ];
+    seen = new PassesSeen();
+    told = [];
+
+    const answer: (scheduleId: ObjectID) => Promise<ObjectID | null> = jest
+      .mocked(OnCallDutyPolicyScheduleService.getCurrentUserIdInSchedule)
+      .getMockImplementation() as never;
+    jest
+      .mocked(OnCallDutyPolicyScheduleService.getCurrentUserIdInSchedule)
+      .mockImplementation((async (
+        scheduleId: ObjectID,
+      ): Promise<ObjectID | null> => {
+        if (scheduleId.toString() === SECONDARY.toString()) {
+          throw new Error("The schedule could not be read.");
+        }
+
+        return await answer(scheduleId);
+      }) as never);
+
+    await expect(takeOffTogether(scheduleHooks, rows)).rejects.toThrow(
+      "The schedule could not be read.",
+    );
+
+    expect(toldThat(REMOVED)).toEqual(idsOf(ANA));
   });
 });

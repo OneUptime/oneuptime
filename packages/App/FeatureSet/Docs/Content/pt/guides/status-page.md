@@ -75,7 +75,7 @@ Mantenha a **Configuração de DNS** aberta e clique em **Verificar agora**. Emb
 - Em **Domínios personalizados**, o **Status** do domínio diz **Certificado emitido, renovado automaticamente.** Por um tempo, mesmo com a página já abrindo, ele pode dizer **Emitindo um certificado gratuito, geralmente em até 15 minutos.**
 - Em **Início**, a lista marca o passo **Publique uma página de status** como feito: ele fica feito assim que uma página de status mostra um monitor. Se era o último passo, a lista desaparece.
 
-Não é preciso mais nada: o OneUptime renova o certificado sozinho. Assim que o domínio aparece na lista, o OneUptime consulta o registro CNAME dele a cada 15 minutos e o verifica quando o registro está no ar, mesmo que você feche a **Configuração de DNS**.
+Não é preciso mais nada: o OneUptime renova o certificado sozinho. Assim que o domínio aparece na lista, o OneUptime consulta o registro CNAME dele a cada 15 minutos, depois com menos frequência, e o verifica quando o registro está no ar, mesmo que você feche a **Configuração de DNS**.
 
 ## O que pode dar errado
 

@@ -565,15 +565,15 @@ describe.each(KINDS)(
       expect(create).not.toHaveBeenCalled();
       /*
        * As the page draws it: a duration's figure held to its word by a
-       * no-break space ("every 15 minutes" on one line, #8770).
+       * no-break space ("every 15 minutes" and "30 days" each on one
+       * line, #8770).
        */
       expect(
         screen.getByTestId(DNS_SETUP_TEST_IDS.whatHappensNext).textContent,
       ).toBe(
-        CustomDomainCopy.dnsSetupWhatHappensNextTwoRecords.replace(
-          "every 15 minutes",
-          "every 15 minutes",
-        ),
+        CustomDomainCopy.dnsSetupWhatHappensNextTwoRecords
+          .replace("every 15 minutes", "every 15\u00A0minutes")
+          .replace("first 30 days", "first 30\u00A0days"),
       );
     });
 

@@ -255,14 +255,14 @@ OneUptime sigue toda la cadena de CNAME, así que cuenta un registro que apunta 
 
 En cuanto se encuentra el registro CNAME, el cuadro de diálogo dice «Tu registro CNAME está verificado.» y qué pasa después con el certificado. El certificado gratuito se pide en ese momento. Si las solicitudes a la dirección siguen sin llegar a OneUptime, por ejemplo porque un proxy delante de un servidor autoalojado no transmite la dirección, el cuadro de diálogo lo indica: el certificado no se puede emitir hasta que lleguen.
 
-OneUptime comprueba el registro CNAME de cada dominio sin verificar cada 15 minutos y verifica el tuyo en cuanto está activo, vuelvas o no. Hasta que un dominio esté verificado y su certificado esté listo, su fila tiene una acción **Configuración de DNS** que abre el mismo cuadro de diálogo. En un dominio verificado cuyo pedido de certificado falla una y otra vez, o cuyo certificado ha caducado, **Comprobar ahora** vuelve a pedirlo ahí y muestra por qué falló el último pedido. Pide como mucho una vez por dominio cada 15 minutos; entretanto, OneUptime sigue intentándolo por su cuenta.
+OneUptime comprueba el registro CNAME de cada dominio sin verificar y verifica el tuyo en cuanto está activo, vuelvas o no: cada 15 minutos durante la primera hora después de añadir el dominio, cada hora durante el primer día, a diario durante los primeros 30 días y cada semana a partir de entonces. Si editas el dominio, o si **Comprobar ahora** no encuentra ningún registro, esto vuelve a empezar. Hasta que un dominio esté verificado y su certificado esté listo, su fila tiene una acción **Configuración de DNS** que abre el mismo cuadro de diálogo. En un dominio verificado cuyo pedido de certificado falla una y otra vez, o cuyo certificado ha caducado, **Comprobar ahora** vuelve a pedirlo ahí y muestra por qué falló el último pedido. Pide como mucho una vez por dominio cada 15 minutos; entretanto, OneUptime sigue intentándolo por su cuenta.
 
 ### Certificados SSL
 
 Cada dominio personalizado recibe un certificado gratuito de Let's Encrypt, emitido y renovado automáticamente. No hay nada que pulsar:
 
 - **Comprobar ahora** pide el certificado en cuanto se encuentra el registro. El cuadro de diálogo dice entonces que el certificado suele estar activo en menos de 15 minutos.
-- Cuando la comprobación de cada 15 minutos verifica un dominio, pide el certificado del dominio en esa misma comprobación.
+- Cuando una comprobación programada verifica un dominio, pide el certificado del dominio en esa misma comprobación.
 - La renovación es automática, mucho antes de que caduque el certificado. Si tu DNS no responde un momento mientras se renueva un certificado, el certificado se sigue sirviendo y se renueva en un intento posterior. Una comprobación de DNS fallida nunca retira un certificado que aún es válido.
 
 Un certificado nuevo se sirve en menos de 15 minutos desde su emisión, porque esa es la frecuencia con la que los certificados se escriben en los servidores que responden por tu dominio. La columna Estado dice _normalmente_ en menos de 15 minutos: cuando muchos dominios esperan a la vez, se procesan de pocos en pocos.
@@ -294,7 +294,7 @@ La columna **Estado** dice en qué punto está cada dominio de su camino a HTTPS
 
 | Lo que dice la columna Estado | Qué significa |
 | --------------------------- | ------------- |
-| Esperando al DNS: añade el registro CNAME. | El registro CNAME aún no se encuentra. Abre **Configuración de DNS** para ver el registro, añádelo en tu proveedor de DNS y después haz clic en **Comprobar ahora** o espera a la comprobación de cada 15 minutos. |
+| Esperando al DNS: añade el registro CNAME. | El registro CNAME aún no se encuentra. Abre **Configuración de DNS** para ver el registro, añádelo en tu proveedor de DNS y después haz clic en **Comprobar ahora** o espera a la próxima comprobación programada. |
 | Emitiendo un certificado gratuito, normalmente en menos de 15 minutos. | El registro está verificado y el certificado se está pidiendo o escribiendo. No hay nada que hacer. |
 | Todavía no se ha podido emitir un certificado gratuito. Lo seguimos intentando. | El registro está verificado, pero el pedido de su certificado falló, por el motivo de la línea de debajo. Corrige la causa, abre **Configuración de DNS** y haz clic en **Comprobar ahora** para volver a pedirlo al momento. |
 | Certificado caducado. Seguimos intentando renovarlo. | El certificado del dominio ha caducado porque sus renovaciones fallaron. Abre **Configuración de DNS** y haz clic en **Comprobar ahora** para renovarlo al momento y ver por qué. |

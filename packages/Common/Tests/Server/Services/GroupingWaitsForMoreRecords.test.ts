@@ -14,11 +14,16 @@ import IncidentGroupingRuleService from "../../../Server/Services/IncidentGroupi
 import IncidentService from "../../../Server/Services/IncidentService";
 import IncidentStateService from "../../../Server/Services/IncidentStateService";
 import { getGroupingWaitKey } from "../../../Server/Utils/Rules/GroupingRuleEpisodeWait";
+import GroupingRuleEpisodeAdditionsUtil, {
+  GroupingRuleEpisodeCreatedEntry,
+} from "../../../Server/Utils/Episode/GroupingRuleEpisodeAdditions";
+import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentGroupingRule from "../../../Models/DatabaseModels/IncidentGroupingRule";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
+import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { MAX_RECORDS_TO_OPEN_EPISODE } from "../../../Utils/Episode/EpisodeOpeningThreshold";
 import {
@@ -1002,23 +1007,41 @@ describe.each(FEED_KINDS)(
   "the $name episode a waiting rule opens",
   (kind: FeedKind) => {
     let feed: Array<{ moreInformationInMarkdown?: string }> = [];
+    let writtenAfterTheCreate: ReturnType<typeof jest.spyOn>;
 
     beforeEach(() => {
       feed = [];
 
+      /*
+       * The entry goes with the episode's create, and the episode's own
+       * first steps write it (GroupingRuleEpisodeAdditions, #12693): read
+       * here as the create hands it over.
+       */
       jest
         .spyOn(kind.episodeService as Record<string, AnyFunction>, "create")
-        .mockImplementation((async (data: { data: { id?: ObjectID } }) => {
+        .mockImplementation((async (data: {
+          data: { id?: ObjectID };
+          miscDataProps?: JSONObject;
+          props: DatabaseCommonInteractionProps;
+        }) => {
           data.data.id = NEW_EPISODE_ID;
+
+          const entry: GroupingRuleEpisodeCreatedEntry | undefined =
+            GroupingRuleEpisodeAdditionsUtil.fromCreate({
+              miscDataProps: data.miscDataProps,
+              props: data.props,
+            })?.createdEntry;
+
+          if (entry) {
+            feed.push(entry);
+          }
+
           return data.data;
         }) as never);
-      jest
+      // The engine writes no entry itself once the create has returned.
+      writtenAfterTheCreate = jest
         .spyOn(kind.feedService as Record<string, AnyFunction>, kind.feedMethod)
-        .mockImplementation((async (item: {
-          moreInformationInMarkdown?: string;
-        }) => {
-          feed.push(item);
-        }) as never);
+        .mockResolvedValue(undefined as never);
     });
 
     test.each([
@@ -1038,6 +1061,7 @@ describe.each(FEED_KINDS)(
         expect(feed[0]?.moreInformationInMarkdown).toContain(
           `**Opened once:** ${count} matching ${kind.name}s were ongoing`,
         );
+        expect(writtenAfterTheCreate).not.toHaveBeenCalled();
       },
     );
 
@@ -1056,6 +1080,7 @@ describe.each(FEED_KINDS)(
 
         expect(feed).toHaveLength(1);
         expect(feed[0]?.moreInformationInMarkdown).not.toContain("Opened once");
+        expect(writtenAfterTheCreate).not.toHaveBeenCalled();
       },
     );
   },
