@@ -334,18 +334,28 @@ const OTHER_TENANT_ID: ObjectID = new ObjectID(
 const MODEL_ID: string = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 /*
- * Realtime only reads a model type's class name, so a named class stands in
- * for the real (and heavy) models.
+ * Realtime only reads a model type's table name, the name the server knows
+ * it by, so a class with a table name stands in for the real (and heavy)
+ * models. Each class is named as a minified build leaves it, "e": a read of
+ * a class's own name would ask for, and listen in, the wrong room (#12419).
  */
-const Incident: { new (): BaseModel } = class Incident {} as unknown as {
-  new (): BaseModel;
+type StandInFunction = <Model>(tableName: string) => { new (): Model };
+
+const standIn: StandInFunction = <Model>(
+  tableName: string,
+): { new (): Model } => {
+  const modelType: { new (): { tableName: string } } = class {
+    public tableName: string = tableName;
+  };
+
+  Object.defineProperty(modelType, "name", { value: "e" });
+
+  return modelType as unknown as { new (): Model };
 };
-const Alert: { new (): BaseModel } = class Alert {} as unknown as {
-  new (): BaseModel;
-};
-const Log: { new (): AnalyticsBaseModel } = class Log {} as unknown as {
-  new (): AnalyticsBaseModel;
-};
+
+const Incident: { new (): BaseModel } = standIn<BaseModel>("Incident");
+const Alert: { new (): BaseModel } = standIn<BaseModel>("Alert");
+const Log: { new (): AnalyticsBaseModel } = standIn<AnalyticsBaseModel>("Log");
 
 type RequestForFunction = (
   modelName: string,
@@ -459,6 +469,44 @@ describe("Realtime (UI) subscriptions", () => {
       expect(() => {
         stop();
       }).not.toThrow();
+    });
+
+    test("a model is asked for and heard by its table's name, which the server names its rooms by, not by its class's (#12419)", () => {
+      // The class is Log; its table, and so its rooms, LogItemV3.
+      const LogItemV3: { new (): AnalyticsBaseModel } =
+        standIn<AnalyticsBaseModel>("LogItemV3");
+      Object.defineProperty(LogItemV3, "name", { value: "Log" });
+
+      Realtime.init();
+      mockSocket.acceptConnection();
+
+      Realtime.listenToAnalyticsModelEvent(
+        {
+          modelType: LogItemV3,
+          eventType: ModelEventType.Create,
+          tenantId: TENANT_ID,
+        },
+        () => {},
+      );
+
+      expect(mockSocket.listenRequests()).toEqual([
+        requestFor(
+          "LogItemV3",
+          ModelEventType.Create,
+          TENANT_ID,
+          DatabaseType.AnalyticsDatabase,
+        ),
+      ]);
+      expect(
+        mockSocket.listenerCount(
+          RealtimeUtil.getRoomId(TENANT_ID, "LogItemV3", ModelEventType.Create),
+        ),
+      ).toBe(1);
+      expect(
+        mockSocket.listenerCount(
+          RealtimeUtil.getRoomId(TENANT_ID, "Log", ModelEventType.Create),
+        ),
+      ).toBe(0);
     });
   });
 
@@ -1362,11 +1410,15 @@ describe("Realtime (UI) subscriptions", () => {
             ].map((eventType: ModelEventType): string => {
               return RealtimeUtil.getRoomId(
                 TENANT_ID,
-                modelType.name,
+                new modelType().tableName as string,
                 eventType,
               );
             }),
-            RealtimeUtil.getRecordRoomId(TENANT_ID, modelType.name, record),
+            RealtimeUtil.getRecordRoomId(
+              TENANT_ID,
+              new modelType().tableName as string,
+              record,
+            ),
           ],
           close: (): void => {
             for (const stop of stops) {

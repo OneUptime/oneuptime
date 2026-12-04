@@ -2494,9 +2494,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const labelFilterConfig: LabelFilterConfig | null = useMemo(() => {
     const filter: Filter<TBaseModel> | undefined = props.filters.find(
       (f: Filter<TBaseModel>) => {
+        // By its table's name: a class's own name is what the bundler left of it (#12419).
         return (
           f.filterEntityType &&
-          (f.filterEntityType as any).name === "Label" &&
+          new f.filterEntityType().tableName === "Label" &&
           f.field &&
           f.filterDropdownField
         );

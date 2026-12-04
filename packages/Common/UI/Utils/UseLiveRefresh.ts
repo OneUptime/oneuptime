@@ -165,12 +165,14 @@ const useLiveRefresh: (options: UseLiveRefreshOptions) => void = (
 
   /*
    * The kinds by name: a caller that builds its list again on every render
-   * hears the same, and nothing is worked out again.
+   * hears the same, and nothing is worked out again. A kind's name is its
+   * table's, which the server knows it by; a class's own name is what the
+   * bundler left of it (#12419).
    */
   const kinds: string = realtime
     ? options.modelTypes
         .map((modelType: { new (): BaseModel }): string => {
-          return modelType.name;
+          return new modelType().tableName || "";
         })
         .join(",")
     : "";
