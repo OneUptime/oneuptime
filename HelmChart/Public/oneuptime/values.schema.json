@@ -7748,6 +7748,7 @@
                         "telemetry-writer",
                         "status-page",
                         "worker",
+                        "critical-worker",
                         null
                     ]
                 },
@@ -7840,6 +7841,7 @@
                         "telemetry-writer",
                         "status-page",
                         "worker",
+                        "critical-worker",
                         null
                     ]
                 },
@@ -8361,6 +8363,7 @@
                         "telemetry-writer",
                         "status-page",
                         "worker",
+                        "critical-worker",
                         null
                     ]
                 },
@@ -10612,6 +10615,7 @@
                         "telemetry-writer",
                         "status-page",
                         "worker",
+                        "critical-worker",
                         null
                     ]
                 },

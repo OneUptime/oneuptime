@@ -17,6 +17,7 @@ import {
 import Telemetry, { Span, SpanKind, SpanStatusCode } from "../Utils/Telemetry";
 import Redis from "./Redis";
 import { getQueueWorkerName } from "./QueueLiveness";
+import WorkerQueues from "./WorkerQueues";
 import { AppVersion } from "../EnvironmentConfig";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
@@ -246,7 +247,19 @@ export default class QueueWorker {
        */
       drainDelay?: number;
     },
-  ): Worker {
+  ): Worker | null {
+    /*
+     * A queue this process leaves to others (WORKER_QUEUES, #12914): no
+     * worker, so BullMQ counts none of this process's among the queue's
+     * workers, and none of its jobs runs here.
+     */
+    if (!WorkerQueues.isWorkedHere(queueName)) {
+      logger.debug(
+        `WORKER_QUEUES leaves out the ${queueName} queue: this process takes none of its jobs.`,
+      );
+      return null;
+    }
+
     const instrumentedJobHandler: (
       job: QueueJob,
       token?: string,

@@ -17,6 +17,7 @@ import OwnCheckRuns, {
   OwnCheck,
 } from "../../../../Server/Utils/InstanceHealth/OwnCheckRuns";
 import {
+  getCriticalWorkerDeploymentName,
   getWorkerDeploymentName,
   readQueueWorkersContext,
 } from "../../../../Server/Utils/InstanceHealth/QueueWorkersContext";
@@ -134,6 +135,24 @@ describe("who works the queues here", () => {
     ).toBe("prod-worker");
     expect(getWorkerDeploymentName({ K8S_DEPLOYMENT_NAME: "app" })).toBeNull();
     expect(getWorkerDeploymentName({})).toBeNull();
+  });
+
+  // Its name also ends in "-worker" (#12914).
+  test("from a critical worker pod, the worker deployment and its own", () => {
+    expect(
+      getWorkerDeploymentName({
+        K8S_DEPLOYMENT_NAME: "oneuptime-critical-worker",
+      }),
+    ).toBe("oneuptime-worker");
+    expect(
+      getCriticalWorkerDeploymentName({
+        K8S_DEPLOYMENT_NAME: "oneuptime-critical-worker",
+      }),
+    ).toBe("oneuptime-critical-worker");
+    expect(
+      getCriticalWorkerDeploymentName({ K8S_DEPLOYMENT_NAME: "prod-app" }),
+    ).toBe("prod-critical-worker");
+    expect(getCriticalWorkerDeploymentName({})).toBeNull();
   });
 
   test("reads the install, the queues this server built a worker for, and the telemetry writers", () => {

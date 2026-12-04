@@ -1,6 +1,7 @@
 import JobDictionary from "./JobDictionary";
 import CronLock, { CronLockTake, CronLockTakeResult } from "./CronLock";
 import Queue, { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
+import WorkerQueues from "Common/Server/Infrastructure/WorkerQueues";
 import {
   AppVersion,
   DisableQueueWorkers,
@@ -546,14 +547,28 @@ const RunCron: RunCronFunction = (
           return;
         }
 
-        logger.debug("Adding job to the queue: " + jobName, {
-          service: "workers",
-        });
-
         const queueName: QueueName = resolveCronQueueName(
           jobName,
           options.queueName,
         );
+
+        /*
+         * A queue this process leaves to others (WORKER_QUEUES, #12914):
+         * the processes that take its jobs register its schedules, claim
+         * them, and queue the runs at startup. JobDictionary is still
+         * populated above.
+         */
+        if (!WorkerQueues.isWorkedHere(queueName)) {
+          logger.debug(
+            `WORKER_QUEUES leaves out the ${queueName} queue: skipping cron registration for ${jobName}`,
+            { service: "workers" },
+          );
+          return;
+        }
+
+        logger.debug("Adding job to the queue: " + jobName, {
+          service: "workers",
+        });
 
         const isCriticalJob: boolean =
           queueName === QueueName.WorkerCritical ||

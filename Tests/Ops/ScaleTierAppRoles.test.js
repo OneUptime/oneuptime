@@ -121,6 +121,8 @@ function renderScaleStack(extraEnv) {
 describe("the App roles the tiers start", () => {
   test("the App knows the worker and telemetry-writer roles", () => {
     expect(appRoles().sort()).toEqual([
+      // The critical queues' own workers (#12914).
+      "critical-worker",
       "ingest",
       "status-page",
       "telemetry-writer",
