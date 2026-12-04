@@ -1335,6 +1335,7 @@ import { AddScheduleOnCallHours1809189520000 } from "./1809189520000-AddSchedule
 import { AddLastMigratedVersionToGlobalConfig1809254000000 } from "./1809254000000-AddLastMigratedVersionToGlobalConfig";
 import { AddInstanceEncryptionKeyCheck1809260000000 } from "./1809260000000-AddInstanceEncryptionKeyCheck";
 import { AddEncryptionSecretRotation1809260010000 } from "./1809260010000-AddEncryptionSecretRotation";
+import { AddNewerReleasesToGlobalConfig1809272000000 } from "./1809272000000-AddNewerReleasesToGlobalConfig";
 
 export default [
   InitialMigration,
@@ -2674,4 +2675,5 @@ export default [
   AddLastMigratedVersionToGlobalConfig1809254000000,
   AddInstanceEncryptionKeyCheck1809260000000,
   AddEncryptionSecretRotation1809260010000,
+  AddNewerReleasesToGlobalConfig1809272000000,
 ];

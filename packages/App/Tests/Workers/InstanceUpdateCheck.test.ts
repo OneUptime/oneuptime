@@ -25,6 +25,9 @@ import Email from "Common/Types/Email";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import NewerReleasesUtil, {
+  NewerReleases,
+} from "Common/Types/UpdateCheck/NewerReleases";
 import SecurityAdvisoryUtil, {
   SecurityAdvisory,
   SecurityAdvisorySeverity,
@@ -50,6 +53,9 @@ import {
  * job to that, with GitHub, the database and the mail service mocked:
  *
  *   - it stores what GitHub answered, and when, and that it asked;
+ *   - while a newer release is out, it reads the releases above the version
+ *     it runs once for each latest release, for the breaking changes their
+ *     notes list (#12885), and forgets them once it runs the latest;
  *   - it emails once per advisory: never again on the runs after, and only
  *     the new advisory when another is published;
  *   - it never asks about advisories, or emails anyone, on OneUptime Cloud;
@@ -182,6 +188,26 @@ const lease: jest.Mock = runWithInstanceHealthLease as unknown as jest.Mock;
 
 let fetchLatestRelease: ReturnType<typeof jest.spyOn>;
 let fetchAdvisories: ReturnType<typeof jest.spyOn>;
+let fetchReleasesAbove: ReturnType<typeof jest.spyOn>;
+
+// The releases above 14.0.60, as GitHub lists them, up to 14.0.80.
+const RELEASES_ABOVE: NewerReleases = {
+  readAbove: "14.0.60",
+  newestRead: "14.0.80",
+  isComplete: true,
+  releases: [
+    {
+      version: "14.0.80",
+      publishedAt: "2026-10-20T00:00:00.000Z",
+      breakingChanges: [],
+    },
+    {
+      version: "14.0.70",
+      publishedAt: "2026-10-10T00:00:00.000Z",
+      breakingChanges: ["Helm: The chart needs Kubernetes 1.29 (#12001)"],
+    },
+  ],
+};
 
 const NOW: Date = new Date("2026-10-30T08:00:00.000Z");
 
@@ -290,6 +316,10 @@ beforeEach(() => {
   fetchAdvisories = jest
     .spyOn(GitHubUpdateCheck, "fetchPublishedSecurityAdvisories")
     .mockResolvedValue({ ok: true, value: [] });
+
+  fetchReleasesAbove = jest
+    .spyOn(GitHubUpdateCheck, "fetchReleasesAbove")
+    .mockResolvedValue({ ok: true, value: RELEASES_ABOVE });
 });
 
 afterEach(() => {
@@ -337,6 +367,7 @@ describe("when it does nothing at all", () => {
     expect(findOneById).not.toHaveBeenCalled();
     expect(fetchLatestRelease).not.toHaveBeenCalled();
     expect(fetchAdvisories).not.toHaveBeenCalled();
+    expect(fetchReleasesAbove).not.toHaveBeenCalled();
     expect(sendMail).not.toHaveBeenCalled();
   });
 
@@ -363,11 +394,13 @@ describe("what it stores", () => {
 
     expect(fetchLatestRelease).toHaveBeenCalledTimes(1);
     expect(fetchAdvisories).toHaveBeenCalledTimes(1);
+    expect(fetchReleasesAbove).toHaveBeenCalledTimes(1);
     expect(writes()[0]).toEqual({
       updateCheckLastAttemptAt: NOW,
       latestReleaseVersion: "14.0.80",
       latestReleaseCheckedAt: NOW,
       latestReleasePublishedAt: new Date("2026-10-20T00:00:00.000Z"),
+      newerReleases: NewerReleasesUtil.toJSON(RELEASES_ABOVE),
       securityAdvisories: [SecurityAdvisoryUtil.toJSON(published)],
       securityAdvisoriesCheckedAt: NOW,
       updateCheckLastFailure: null,
@@ -383,6 +416,10 @@ describe("what it stores", () => {
     expect(String(fetchAdvisories.mock.calls[0]![0])).toBe(
       "https://api.github.com/repos/OneUptime/oneuptime/security-advisories",
     );
+    expect(String(fetchReleasesAbove.mock.calls[0]![0])).toBe(
+      "https://api.github.com/repos/OneUptime/oneuptime/releases",
+    );
+    expect(fetchReleasesAbove.mock.calls[0]![1]).toBe("14.0.60");
   });
 
   test("an empty list of advisories is stored as one", async () => {
@@ -444,6 +481,7 @@ describe("when GitHub cannot be reached", () => {
       latestReleaseVersion: "14.0.80",
       latestReleaseCheckedAt: NOW,
       latestReleasePublishedAt: new Date("2026-10-20T00:00:00.000Z"),
+      newerReleases: NewerReleasesUtil.toJSON(RELEASES_ABOVE),
       updateCheckLastFailure: UpdateCheckFailure.TimedOut,
     });
   });
@@ -534,6 +572,176 @@ describe("how often it asks", () => {
   });
 });
 
+/*
+ * #12885: the releases between the version that runs and the latest, for
+ * the breaking changes their notes list - read once for each latest
+ * release, never while what is stored covers the range.
+ */
+describe("the releases in between", () => {
+  const RECENTLY: Date = OneUptimeDate.addRemoveHours(NOW, -2);
+
+  // Asked about recently: only the releases can be due.
+  const checkedRecently: (overrides?: Partial<GlobalConfig>) => GlobalConfig = (
+    overrides?: Partial<GlobalConfig>,
+  ): GlobalConfig => {
+    return stored({
+      latestReleaseVersion: "14.0.80",
+      latestReleaseCheckedAt: RECENTLY,
+      securityAdvisoriesCheckedAt: RECENTLY,
+      updateCheckLastAttemptAt: RECENTLY,
+      ...(overrides || {}),
+    });
+  };
+
+  test("are not read again while what is stored covers them", async () => {
+    findOneById.mockResolvedValue(
+      checkedRecently({
+        newerReleases: NewerReleasesUtil.toJSON(RELEASES_ABOVE),
+      }) as never,
+    );
+
+    await runUpdateCheck();
+
+    expect(fetchReleasesAbove).not.toHaveBeenCalled();
+    expect(writes()).toEqual([]);
+  });
+
+  test("are read on their own when nothing is stored, without asking for the latest release again", async () => {
+    findOneById.mockResolvedValue(checkedRecently() as never);
+
+    await runUpdateCheck();
+
+    expect(fetchLatestRelease).not.toHaveBeenCalled();
+    expect(fetchAdvisories).not.toHaveBeenCalled();
+    expect(fetchReleasesAbove).toHaveBeenCalledTimes(1);
+    expect(writes()[0]).toEqual({
+      updateCheckLastAttemptAt: NOW,
+      newerReleases: NewerReleasesUtil.toJSON(RELEASES_ABOVE),
+      updateCheckLastFailure: null,
+    });
+  });
+
+  test("are read again once a newer release is out", async () => {
+    findOneById.mockResolvedValue(
+      stored({
+        latestReleaseVersion: "14.0.70",
+        newerReleases: NewerReleasesUtil.toJSON({
+          ...RELEASES_ABOVE,
+          newestRead: "14.0.70",
+          releases: RELEASES_ABOVE.releases.slice(1),
+        }),
+      }) as never,
+    );
+
+    await runUpdateCheck();
+
+    expect(fetchReleasesAbove).toHaveBeenCalledTimes(1);
+    expect(writes()[0]!["newerReleases"]).toEqual(
+      NewerReleasesUtil.toJSON(RELEASES_ABOVE),
+    );
+  });
+
+  test("are read again after a rollback below the version they were read above", async () => {
+    flags.appVersion = "14.0.50";
+    findOneById.mockResolvedValue(
+      checkedRecently({
+        newerReleases: NewerReleasesUtil.toJSON(RELEASES_ABOVE),
+      }) as never,
+    );
+
+    await runUpdateCheck();
+
+    expect(fetchReleasesAbove).toHaveBeenCalledTimes(1);
+    expect(fetchReleasesAbove.mock.calls[0]![1]).toBe("14.0.50");
+  });
+
+  test("are not read when GitHub has just failed to say which release is the latest", async () => {
+    fetchLatestRelease.mockResolvedValue({
+      ok: false,
+      failure: UpdateCheckFailure.RateLimited,
+      detail: "403",
+    });
+    findOneById.mockResolvedValue(
+      stored({ latestReleaseVersion: "14.0.70" }) as never,
+    );
+
+    await runUpdateCheck();
+
+    expect(fetchReleasesAbove).not.toHaveBeenCalled();
+    expect(writes()[0]).not.toHaveProperty("newerReleases");
+    expect(writes()[0]).toMatchObject({
+      updateCheckLastFailure: UpdateCheckFailure.RateLimited,
+    });
+  });
+
+  test("a read that fails keeps what was stored, says why, and is tried again an hour later", async () => {
+    fetchReleasesAbove.mockResolvedValue({
+      ok: false,
+      failure: UpdateCheckFailure.Unreachable,
+      detail: "ECONNRESET",
+    });
+    findOneById.mockResolvedValue(checkedRecently() as never);
+
+    await runUpdateCheck();
+
+    expect(writes()[0]).toEqual({
+      updateCheckLastAttemptAt: NOW,
+      updateCheckLastFailure: UpdateCheckFailure.Unreachable,
+    });
+
+    updateOneById.mockClear();
+    fetchReleasesAbove.mockClear();
+    findOneById.mockResolvedValue(
+      checkedRecently({
+        updateCheckLastAttemptAt: OneUptimeDate.addRemoveMinutes(
+          NOW,
+          -(MIN_MINUTES_BETWEEN_ATTEMPTS - 1),
+        ),
+      }) as never,
+    );
+
+    await runUpdateCheck();
+
+    expect(fetchReleasesAbove).not.toHaveBeenCalled();
+
+    findOneById.mockResolvedValue(
+      checkedRecently({
+        updateCheckLastAttemptAt: OneUptimeDate.addRemoveMinutes(
+          NOW,
+          -(MIN_MINUTES_BETWEEN_ATTEMPTS + 1),
+        ),
+      }) as never,
+    );
+
+    await runUpdateCheck();
+
+    expect(fetchReleasesAbove).toHaveBeenCalledTimes(1);
+  });
+
+  test("are forgotten once the version that runs is the latest", async () => {
+    flags.appVersion = "14.0.80";
+    findOneById.mockResolvedValue(
+      stored({
+        newerReleases: NewerReleasesUtil.toJSON(RELEASES_ABOVE),
+      }) as never,
+    );
+
+    await runUpdateCheck();
+
+    expect(fetchReleasesAbove).not.toHaveBeenCalled();
+    expect(writes()[0]).toMatchObject({ newerReleases: null });
+  });
+
+  test("are never asked about with no newer release out", async () => {
+    flags.appVersion = "14.0.80";
+
+    await runUpdateCheck();
+
+    expect(fetchReleasesAbove).not.toHaveBeenCalled();
+    expect(writes()[0]).not.toHaveProperty("newerReleases");
+  });
+});
+
 describe("on OneUptime Cloud", () => {
   test("reads the latest release - its licenses page needs it - but never the advisories, and emails nobody", async () => {
     flags.billingEnabled = true;
@@ -547,7 +755,9 @@ describe("on OneUptime Cloud", () => {
 
     expect(fetchLatestRelease).toHaveBeenCalledTimes(1);
     expect(fetchAdvisories).not.toHaveBeenCalled();
+    expect(fetchReleasesAbove).not.toHaveBeenCalled();
     expect(writes()[0]).not.toHaveProperty("securityAdvisories");
+    expect(writes()[0]).not.toHaveProperty("newerReleases");
     expect(findUsers).not.toHaveBeenCalled();
     expect(sendMail).not.toHaveBeenCalled();
   });

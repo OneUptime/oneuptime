@@ -9,9 +9,13 @@ import UpdateCheckFailure, {
 } from "../Types/UpdateCheck/UpdateCheckFailure";
 import {
   AffectingAdvisory,
+  MAX_BREAKING_RELEASES_SHOWN,
   UpdateState,
   UpdateStatus,
 } from "../Types/UpdateCheck/UpdateStatus";
+import NewerReleasesUtil, {
+  ReleaseRange,
+} from "../Types/UpdateCheck/NewerReleases";
 
 /*
  * Does a published security advisory affect the version this installation
@@ -63,6 +67,8 @@ export interface BuildUpdateStatusData {
   // GlobalConfig.securityAdvisories, as stored.
   advisories: unknown;
   advisoriesCheckedAt: unknown;
+  // GlobalConfig.newerReleases, as stored; absent where nothing reads it.
+  newerReleases?: unknown;
   lastCheckAttemptedAt: unknown;
   lastCheckFailure: unknown;
 }
@@ -387,6 +393,15 @@ export default class SecurityAdvisoryMatcher {
       data.lastCheckFailure,
     );
 
+    // What lies between this version and the latest (#12885).
+    const range: ReleaseRange | null = isUpdateAvailable
+      ? NewerReleasesUtil.getRange({
+          stored: data.newerReleases,
+          current: currentVersion,
+          latest: latestVersion,
+        })
+      : null;
+
     return {
       state: state,
       currentVersion: currentVersion,
@@ -403,6 +418,12 @@ export default class SecurityAdvisoryMatcher {
           currentVersion: currentVersion,
           latestVersion: latestVersion,
         }),
+      breakingChanges: range
+        ? range.breakingChanges.slice(0, MAX_BREAKING_RELEASES_SHOWN)
+        : [],
+      breakingChangeCount: range ? range.breakingChangeCount : 0,
+      areBreakingChangesKnown: range ? range.isKnown : false,
+      newerReleaseSince: range ? range.newerSince : null,
       recommendedVersion: recommendedVersion,
       advisories: state === UpdateState.Unknown ? [] : affecting,
       latestVersionCheckedAt: isChecking

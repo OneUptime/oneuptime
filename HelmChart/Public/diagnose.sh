@@ -2265,7 +2265,8 @@ check_ingress() {
 # ---------------------------------------------------------------------------
 
 # Run with node inside the app pod. Prints one line a finding,
-# LEVEL|TITLE|WHAT IS WRONG|FIX, then VERSION|<version> and PROOF|<a proof
+# LEVEL|TITLE|WHAT IS WRONG|FIX, each followed by its DETAIL|<line> lines
+# (a newer release's breaking changes), then VERSION|<version> and PROOF|<a proof
 # only this installation answers, for the address check after it>;
 # SKIP|WHY|FIX when the pod's key is one the app refuses, so nothing is
 # asked; ERROR|<why> when the app does not answer.
@@ -2296,10 +2297,15 @@ if (!isShippedSecretValue(secret)) {
       }
       const answer = await response.json();
       for (const finding of answer.findings || []) {
-        if (finding.level !== "fix" && finding.level !== "warn") {
+        if (finding.level !== "fix" && finding.level !== "warn" && finding.level !== "info") {
           continue;
         }
         console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence)].join("|"));
+        for (const detail of Array.isArray(finding.details) ? finding.details : []) {
+          if (typeof detail === "string" && clean(detail)) {
+            console.log("DETAIL|" + clean(detail));
+          }
+        }
       }
       if (answer.products && typeof answer.products === "object") {
         const p = answer.products;
@@ -2350,10 +2356,13 @@ SERVER_ADDRESS_PROOF=""
 # then adds no finding of its own (#12931).
 SERVER_FINDINGS_ANSWERED=false
 
-# Turns the script's lines into findings: fix is CRIT, warn is WARN.
+# Turns the script's lines into findings: fix is CRIT, warn is WARN. Info
+# (#12885) is worth knowing and nothing to fix: said after the rest, never
+# counted.
 report_server_findings() {
   local output="$1"
-  local line level title sentence fix found=0 checked=""
+  local line level title sentence fix found=0 checked="" last_level="" entry
+  local infos=()
 
   while IFS= read -r line; do
     case "$line" in
@@ -2363,12 +2372,28 @@ report_server_findings() {
         sentence="${line%%|*}"
         fix="${line#*|}"
         found=$((found+1))
+        last_level="$level"
         if [ "$level" = "fix" ]; then
           crit "$title: $sentence"
           add_finding "CRIT" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}"
         else
           warn "$title: $sentence"
           add_finding "WARN" "$title" "$sentence" "${fix:-See Admin > OneUptime Health.}"
+        fi
+        ;;
+      info\|*)
+        line="${line#*|}"
+        title="${line%%|*}"; line="${line#*|}"
+        sentence="${line%%|*}"
+        last_level="info"
+        infos+=("INFO|$title: $sentence")
+        ;;
+      DETAIL\|*)
+        # Under the finding before it, as written.
+        if [ "$last_level" = "info" ]; then
+          infos+=("DETAIL|${line#DETAIL|}")
+        elif [ -n "$last_level" ]; then
+          note "        - ${line#DETAIL|}"
         fi
         ;;
       VERSION\|*)
@@ -2416,6 +2441,13 @@ EOF
         ;;
     esac
   fi
+
+  for entry in ${infos[@]+"${infos[@]}"}; do
+    case "$entry" in
+      INFO\|*) info "${entry#INFO|}" ;;
+      DETAIL\|*) note "        - ${entry#DETAIL|}" ;;
+    esac
+  done
 }
 
 check_server_findings() {

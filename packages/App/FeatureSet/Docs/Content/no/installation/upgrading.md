@@ -47,6 +47,8 @@ Ta sikkerhetskopi av PostgreSQL, og av ClickHouse hvis du trenger telemetrien de
 
 Du finner dem i [tabellen nedenfor](#finn-notatene-for-versjonen-din). Gjør det de ber om før du oppgraderer: noen trinn, som å gi Helm-verdier nye navn, må gjøres først.
 
+Minor releases carry breaking changes too: [Breaking changes between releases](#breaking-changes-between-releases) says where OneUptime lists the ones between the release you run and the one you are moving to.
+
 ### Kjør oppgraderingen
 
 :::tabs
@@ -112,6 +114,18 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 | [9 → 10](#oppgradering-fra-oneuptime-9-10) | Ingenting. |
 | [8 → 9](#oppgradering-fra-oneuptime-8-9) | Med Helm: fjern overstyringer av `oneuptimeIngress` fra verdiene dine. |
 | [7 → 8](#oppgradering-fra-oneuptime-7-8) | Med Helm: gå over til den nye verdistrukturen for Postgres, Redis og ClickHouse. Ta en sikkerhetskopi først. |
+
+### Breaking changes between releases
+
+A minor release can carry breaking changes too, not only a major version. Each release's notes list them under Breaking changes, and each title says what to do. Before you upgrade, read the ones between the release you run and the one you are moving to. OneUptime lists them, newest release first:
+
+| Where | When | Read from |
+| --- | --- | --- |
+| `npm run update` | Before it backs anything up, pulls an image or moves this folder's files. At a terminal it asks whether to go on, and `n` stops it with nothing changed. With nobody at the terminal, it goes on. | The list the release it updates to ships |
+| `helm upgrade` | In the notes Helm prints at the end of the upgrade. `helm upgrade --dry-run=server` with the same values prints them before anything changes. | The list the chart ships, from the release the app ran |
+| The edition label and OneUptime Health, in the Admin Dashboard | While a newer release is out | Each release's notes on GitHub, as the daily [update check](/docs/self-hosted/update-checks) reads them |
+
+`npm run update` and `helm upgrade` need no route to GitHub. These lists are new: when you update from a release that does not print them, read the notes of each release in between on [GitHub](https://github.com/OneUptime/oneuptime/releases).
 
 ### Settings whose default changed
 

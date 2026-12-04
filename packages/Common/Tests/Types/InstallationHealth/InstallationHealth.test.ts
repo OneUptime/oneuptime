@@ -77,6 +77,18 @@ import {
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
 } from "../../../Types/Backup/BackupScriptRun";
+import UpdateAvailableHealthUtil, {
+  INSTALLATION_HEALTH_BREAKING_CHANGES,
+  InstallationHealthUpdate,
+  MAX_UPDATE_DETAILS,
+  UPDATE_BEHIND_DAYS,
+  UpdateAvailableReason,
+} from "../../../Types/InstallationHealth/UpdateAvailableHealth";
+import { JSONObject } from "../../../Types/JSON";
+import {
+  UpdateState,
+  UpdateStatus,
+} from "../../../Types/UpdateCheck/UpdateStatus";
 import path from "path";
 
 /*
@@ -989,6 +1001,358 @@ describe("the version", () => {
     expect(finding.fixSentence).toContain("helm upgrade");
     expect(finding.guidePath).toBe(INSTALLATION_HEALTH_GUIDES.upgrading);
   });
+
+  /*
+   * #12885: how much a newer release matters, from what lies between this
+   * version and the latest (UpdateAvailableHealth).
+   */
+  const NEWER: InstallationHealthFacts["version"] = {
+    current: "18.0.0",
+    latest: "18.4.0",
+    isUpdateAvailable: true,
+    isUpdateCheckDisabled: false,
+  };
+
+  const update: (
+    overrides?: Partial<InstallationHealthUpdate>,
+  ) => InstallationHealthUpdate = (
+    overrides?: Partial<InstallationHealthUpdate>,
+  ): InstallationHealthUpdate => {
+    return {
+      breakingChanges: [],
+      breakingChangeCount: 0,
+      areBreakingChangesKnown: true,
+      isSecurityUpdate: false,
+      newerSince: "2026-11-01T09:00:00.000Z",
+      daysBehind: 9,
+      ...(overrides || {}),
+    };
+  };
+
+  test("a newer release with no breaking change is info: the overall status stays all right", () => {
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(
+        healthyFacts({ version: NEWER, update: update() }),
+      );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.level).toBe(InstallationHealthLevel.Info);
+    expect(findings[0]!.sentence).toBe(
+      "This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+    );
+    expect(findings[0]!.fixSentence).toContain("npm run update");
+    expect(findings[0]!.details).toBeUndefined();
+    // Nothing needs attention, so nothing is counted or to fix.
+    expect(
+      findings.filter((finding: InstallationHealthFinding): boolean => {
+        return InstallationHealthUtil.needsAttention(finding);
+      }),
+    ).toEqual([]);
+  });
+
+  test("breaking changes in between are a warning that names each one, newest release first", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        version: NEWER,
+        update: update({
+          breakingChanges: [
+            {
+              version: "18.4.0",
+              breakingChanges: [
+                "Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+                "Helm: A stock install's pods request CPU and memory (#12133)",
+              ],
+            },
+            {
+              version: "18.1.0",
+              breakingChanges: ["SSO: Sign-in needs the IdP's certificate"],
+            },
+          ],
+          breakingChangeCount: 3,
+        }),
+      }),
+    );
+
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.sentence).toBe(
+      "This server runs OneUptime 18.0.0. 18.4.0 is out, with 3 breaking changes in between. Read them before you update.",
+    );
+    expect(finding.plurals).toEqual({
+      changes: { count: 3, ...INSTALLATION_HEALTH_BREAKING_CHANGES },
+    });
+    expect(finding.details).toEqual([
+      "18.4.0: Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+      "18.4.0: Helm: A stock install's pods request CPU and memory (#12133)",
+      "18.1.0: SSO: Sign-in needs the IdP's certificate",
+    ]);
+    expect(finding.guidePath).toBe(INSTALLATION_HEALTH_GUIDES.upgrading);
+  });
+
+  test("lists at most MAX_UPDATE_DETAILS of them, and counts them all", () => {
+    const many: Array<string> = Array.from(
+      { length: MAX_UPDATE_DETAILS + 5 },
+      (_value: unknown, index: number): string => {
+        return `Area: Change ${index + 1}`;
+      },
+    );
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        version: NEWER,
+        update: update({
+          breakingChanges: [{ version: "18.4.0", breakingChanges: many }],
+          breakingChangeCount: many.length,
+        }),
+      }),
+    );
+
+    expect(finding.details).toHaveLength(MAX_UPDATE_DETAILS);
+    expect(finding.sentence).toContain(`${many.length} breaking changes`);
+  });
+
+  test("a security advisory that affects this version is a warning, whatever lies in between", () => {
+    expect(
+      only(
+        healthyFacts({
+          version: NEWER,
+          update: update({ isSecurityUpdate: true }),
+        }),
+      ),
+    ).toMatchObject({
+      level: InstallationHealthLevel.Warn,
+      sentence:
+        "A published security advisory affects OneUptime 18.0.0, which this server runs. 18.4.0 is out.",
+    });
+
+    expect(
+      only(
+        healthyFacts({
+          version: NEWER,
+          update: update({
+            isSecurityUpdate: true,
+            breakingChanges: [
+              { version: "18.1.0", breakingChanges: ["SSO: Sign-in changes"] },
+            ],
+            breakingChangeCount: 1,
+          }),
+        }),
+      ),
+    ).toMatchObject({
+      level: InstallationHealthLevel.Warn,
+      sentence:
+        "A published security advisory affects OneUptime 18.0.0, which this server runs. 18.4.0 is out, with 1 breaking change in between. Read them before you update.",
+      details: ["18.1.0: SSO: Sign-in changes"],
+    });
+  });
+
+  test(`a newer release out for more than ${UPDATE_BEHIND_DAYS} days is a warning, with when it came out`, () => {
+    const behind: InstallationHealthFinding = only(
+      healthyFacts({
+        version: NEWER,
+        update: update({ daysBehind: UPDATE_BEHIND_DAYS + 1 }),
+      }),
+    );
+
+    expect(behind.level).toBe(InstallationHealthLevel.Warn);
+    expect(behind.times).toEqual({ time: "2026-11-01T09:00:00.000Z" });
+    expect(behind.sentence).toBe(
+      "This server runs OneUptime 18.0.0, more than 30 days behind: a newer release came out on 2026-11-01 09:00 UTC. 18.4.0 is the latest.",
+    );
+
+    // On the day itself, still info.
+    expect(
+      only(
+        healthyFacts({
+          version: NEWER,
+          update: update({ daysBehind: UPDATE_BEHIND_DAYS }),
+        }),
+      ).level,
+    ).toBe(InstallationHealthLevel.Info);
+  });
+
+  test("a warning, as before, when what lies in between is not known", () => {
+    for (const unknown of [
+      undefined,
+      null,
+      update({ areBreakingChangesKnown: false }),
+    ]) {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({ version: NEWER, update: unknown }),
+      );
+
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+      expect(finding.sentence).toBe(
+        "This server runs OneUptime 18.0.0. 18.4.0 is out.",
+      );
+    }
+  });
+
+  test("its lines reach a browser as the server sent them, and nothing that is not one", () => {
+    const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer({
+      facts: healthyFacts({
+        version: NEWER,
+        update: update({
+          breakingChanges: [
+            { version: "18.4.0", breakingChanges: ["Helm: <b>bold</b>"] },
+          ],
+          breakingChangeCount: 1,
+        }),
+      }),
+      addressProof: null,
+      checkedAt: EARLIER,
+    });
+    const sent: JSONObject = JSON.parse(JSON.stringify(answer)) as JSONObject;
+
+    expect(InstallationHealthUtil.parseAnswer(sent)!.findings).toEqual(
+      answer.findings,
+    );
+
+    const finding: JSONObject = (sent["findings"] as Array<JSONObject>)[0]!;
+
+    expect(
+      InstallationHealthUtil.parseAnswer({
+        ...sent,
+        findings: [
+          { ...finding, details: ["One", 7, "", "x".repeat(5000)] },
+          { ...finding, id: "other", details: "One" },
+        ],
+      })!.findings.map((parsed: InstallationHealthFinding) => {
+        return parsed.details;
+      }),
+    ).toEqual([["One", "x".repeat(600)], undefined]);
+  });
+
+  test("worst first: info after every warning", () => {
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(
+        healthyFacts({
+          version: NEWER,
+          update: update(),
+          migrations: { pending: 1, failure: null },
+        }),
+      );
+
+    expect(
+      findings.map((finding: InstallationHealthFinding): string => {
+        return finding.level;
+      }),
+    ).toEqual([InstallationHealthLevel.Warn, InstallationHealthLevel.Info]);
+  });
+});
+
+describe("a newer release, as the update status says it (#12885)", () => {
+  const NOW: Date = new Date("2026-12-04T12:00:00.000Z");
+
+  const status: (overrides?: Partial<UpdateStatus>) => UpdateStatus = (
+    overrides?: Partial<UpdateStatus>,
+  ): UpdateStatus => {
+    return {
+      state: UpdateState.UpdateAvailable,
+      currentVersion: "18.0.0",
+      isVersionComparable: true,
+      isUpdateCheckDisabled: false,
+      latestVersion: "18.4.0",
+      latestVersionPublishedAt: "2026-12-03T00:00:00.000Z",
+      isUpdateAvailable: true,
+      isMajorUpgrade: false,
+      breakingChanges: [],
+      breakingChangeCount: 0,
+      areBreakingChangesKnown: true,
+      newerReleaseSince: "2026-11-01T00:00:00.000Z",
+      recommendedVersion: null,
+      advisories: [],
+      latestVersionCheckedAt: "2026-12-04T08:00:00.000Z",
+      advisoriesCheckedAt: "2026-12-04T08:00:00.000Z",
+      lastCheckAttemptedAt: "2026-12-04T08:00:00.000Z",
+      lastCheckFailure: null,
+      ...(overrides || {}),
+    };
+  };
+
+  test("is nothing without an update to take: the check is off, or this is OneUptime Cloud", () => {
+    expect(UpdateAvailableHealthUtil.fromUpdateStatus(null, NOW)).toBeNull();
+    expect(
+      UpdateAvailableHealthUtil.fromUpdateStatus(
+        status({ isUpdateAvailable: false, state: UpdateState.Unknown }),
+        NOW,
+      ),
+    ).toBeNull();
+  });
+
+  test("counts the days since the first release above this one came out", () => {
+    expect(UpdateAvailableHealthUtil.fromUpdateStatus(status(), NOW)).toEqual({
+      breakingChanges: [],
+      breakingChangeCount: 0,
+      areBreakingChangesKnown: true,
+      isSecurityUpdate: false,
+      newerSince: "2026-11-01T00:00:00.000Z",
+      daysBehind: 33,
+    });
+  });
+
+  test("falls back to when the latest came out, and to no date at all", () => {
+    expect(
+      UpdateAvailableHealthUtil.fromUpdateStatus(
+        status({ newerReleaseSince: null }),
+        NOW,
+      ),
+    ).toMatchObject({ newerSince: "2026-12-03T00:00:00.000Z", daysBehind: 1 });
+    expect(
+      UpdateAvailableHealthUtil.fromUpdateStatus(
+        status({ newerReleaseSince: null, latestVersionPublishedAt: null }),
+        NOW,
+      ),
+    ).toMatchObject({ newerSince: null, daysBehind: null });
+  });
+
+  test("a security update or advisory says so", () => {
+    for (const state of [
+      UpdateState.SecurityUpdate,
+      UpdateState.SecurityAdvisory,
+    ]) {
+      expect(
+        UpdateAvailableHealthUtil.fromUpdateStatus(status({ state }), NOW)
+          ?.isSecurityUpdate,
+      ).toBe(true);
+    }
+  });
+
+  test("why: an advisory first, then breaking changes, then how far behind", () => {
+    const reasonOf: (
+      overrides: Partial<InstallationHealthUpdate>,
+    ) => UpdateAvailableReason = (
+      overrides: Partial<InstallationHealthUpdate>,
+    ): UpdateAvailableReason => {
+      return UpdateAvailableHealthUtil.getReason({
+        breakingChanges: [],
+        breakingChangeCount: 0,
+        areBreakingChangesKnown: true,
+        isSecurityUpdate: false,
+        newerSince: null,
+        daysBehind: 2,
+        ...overrides,
+      });
+    };
+
+    expect(UpdateAvailableHealthUtil.getReason(null)).toBe(
+      UpdateAvailableReason.Unknown,
+    );
+    expect(reasonOf({})).toBe(UpdateAvailableReason.Routine);
+    expect(reasonOf({ daysBehind: null })).toBe(UpdateAvailableReason.Routine);
+    expect(reasonOf({ areBreakingChangesKnown: false })).toBe(
+      UpdateAvailableReason.Unknown,
+    );
+    expect(reasonOf({ daysBehind: 31 })).toBe(UpdateAvailableReason.Behind);
+    expect(reasonOf({ daysBehind: 31, breakingChangeCount: 1 })).toBe(
+      UpdateAvailableReason.BreakingChanges,
+    );
+    expect(
+      reasonOf({
+        daysBehind: 31,
+        breakingChangeCount: 1,
+        isSecurityUpdate: true,
+      }),
+    ).toBe(UpdateAvailableReason.SecurityAdvisory);
+  });
 });
 
 describe("the server setup checklist, in its own words", () => {
@@ -1496,8 +1860,9 @@ describe("the answer, read back in a browser", () => {
     const parsed: InstallationHealthAnswer | null =
       InstallationHealthUtil.parseAnswer({
         findings: [
+          { id: "e", level: "info", title: "E", words: "E is out." },
           { id: "a", level: "warn", title: "A", words: "A is slow." },
-          { id: "b", level: "info", title: "B", words: "B." },
+          { id: "b", level: "panic", title: "B", words: "B." },
           { id: "c", level: "fix", title: "C" },
           "nonsense",
           { id: "d", level: "fix", title: "D", words: "D is down." },
@@ -1505,7 +1870,8 @@ describe("the answer, read back in a browser", () => {
         checked: ["postgres", "nonsense"],
       });
 
-    expect(ids(parsed!.findings)).toEqual(["d", "a"]);
+    // A note (#12885) comes after everything worth a look.
+    expect(ids(parsed!.findings)).toEqual(["d", "a", "e"]);
     expect(parsed!.checked).toEqual([InstallationHealthCheck.Postgres]);
     expect(parsed!.version).toEqual({
       current: "",

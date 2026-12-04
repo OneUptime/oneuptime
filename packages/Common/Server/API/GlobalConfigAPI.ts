@@ -167,6 +167,7 @@ export const UPDATE_STATUS_CONFIG_SELECT: Select<GlobalConfig> = {
   securityAdvisoriesCheckedAt: true,
   updateCheckLastAttemptAt: true,
   updateCheckLastFailure: true,
+  newerReleases: true,
 };
 
 export default class GlobalConfigAPI extends BaseAPI<
@@ -1338,6 +1339,7 @@ export default class GlobalConfigAPI extends BaseAPI<
         latestVersionCheckedAt: config?.latestReleaseCheckedAt,
         advisories: config?.securityAdvisories,
         advisoriesCheckedAt: config?.securityAdvisoriesCheckedAt,
+        newerReleases: config?.newerReleases,
         lastCheckAttemptedAt: config?.updateCheckLastAttemptAt,
         lastCheckFailure: config?.updateCheckLastFailure,
       }),

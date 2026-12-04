@@ -11,6 +11,11 @@ migrations are written against the state the one before it leaves, and
 `helm upgrade` and the migration Job refuse a skip. Before each one, do what
 [its notes](#major-versions) ask.
 
+Breaking changes ship in minor releases too, and `helm upgrade` lists the ones
+between the release the app ran and the one it brings at the end of its notes,
+from a list the chart ships. `helm upgrade --dry-run=server` shows them before
+anything changes.
+
 See [Installation & Upgrades](installation.md#upgrading) for the upgrade command.
 
 ## Major versions

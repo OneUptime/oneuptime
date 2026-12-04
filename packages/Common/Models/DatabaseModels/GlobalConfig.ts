@@ -2088,6 +2088,32 @@ export default class GlobalConfig extends GlobalConfigModel {
   public latestReleaseCheckedAt?: Date = undefined;
 
   /*
+   * The releases above the version this installation ran when the update
+   * check last read them, with the breaking changes each one's notes list
+   * (#12885, Types/UpdateCheck/NewerReleases.ts): a cache, like the
+   * latestRelease* columns, written only by the worker
+   * (GlobalConfigService.ROOT_ONLY_UPDATE_CHECK_COLUMNS). What lies between
+   * the version that runs and the latest is worked out when it is read, so
+   * an upgrade shortens the list at once.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Newer Releases",
+    description:
+      "The OneUptime releases newer than the version this installation ran at the last update check, as GitHub listed them: each one's version, when it came out and the breaking changes its release notes list.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public newerReleases?: JSONObject = undefined;
+
+  /*
    * The newest version whose migrations completed here (#12864), written by
    * OneUptime itself once the data migrations are done; an older version
    * finishing them later leaves it. The migrate Job refuses an upgrade that

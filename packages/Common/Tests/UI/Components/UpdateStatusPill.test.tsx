@@ -144,6 +144,10 @@ const status: (overrides?: Partial<UpdateStatus>) => UpdateStatus = (
     latestVersionPublishedAt: "2026-10-20T00:00:00.000Z",
     isUpdateAvailable: true,
     isMajorUpgrade: false,
+    breakingChanges: [],
+    breakingChangeCount: 0,
+    areBreakingChangesKnown: false,
+    newerReleaseSince: null,
     recommendedVersion: null,
     advisories: [],
     latestVersionCheckedAt: "2026-10-30T08:00:00.000Z",
@@ -320,6 +324,36 @@ describe("what the pill says on hover", () => {
   test("an update names the latest release and the one this installation runs", () => {
     expect(describeUpdateStatus(status(), english)).toBe(
       "Version 14.0.80 is available. This installation runs 14.0.60.",
+    );
+  });
+
+  // #12885: minor releases carry breaking changes too.
+  test("an update counts the breaking changes the releases in between list", () => {
+    const withChanges: (count: number) => UpdateStatus = (
+      count: number,
+    ): UpdateStatus => {
+      return status({
+        breakingChanges: [
+          {
+            version: "14.0.70",
+            breakingChanges: Array.from(
+              { length: count },
+              (_value: unknown, index: number): string => {
+                return `Helm: Change ${index + 1}`;
+              },
+            ),
+          },
+        ],
+        breakingChangeCount: count,
+        areBreakingChangesKnown: true,
+      });
+    };
+
+    expect(describeUpdateStatus(withChanges(1), english)).toBe(
+      "Version 14.0.80 is available. This installation runs 14.0.60. 1 breaking change between them: read it before you update.",
+    );
+    expect(describeUpdateStatus(withChanges(3), english)).toBe(
+      "Version 14.0.80 is available. This installation runs 14.0.60. 3 breaking changes between them: read them before you update.",
     );
   });
 

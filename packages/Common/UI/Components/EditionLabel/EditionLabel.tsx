@@ -47,6 +47,7 @@ import CloudMarketplace, {
 import {
   fillTemplate,
   formatList,
+  PluralTemplate,
   Translator,
   translationKey,
 } from "../../Utils/TranslateTemplate";
@@ -62,6 +63,7 @@ import UpdateStatusUtil, {
   UpdateState,
   UpdateStatus,
 } from "../../../Types/UpdateCheck/UpdateStatus";
+import { ReleaseBreakingChanges } from "../../../Types/UpdateCheck/NewerReleases";
 import { getIsolatedLine } from "../IsolatedText/IsolatedLine";
 import { writeReaderDay, writeReaderMoment } from "../../Utils/ReaderMoments";
 import { ReadingDirection } from "../../../Types/ReadingDirection";
@@ -101,6 +103,12 @@ const ENTERPRISE_URL: string = "https://oneuptime.com/enterprise/demo";
 const UPGRADE_GUIDE_URL: string =
   "https://oneuptime.com/docs/installation/upgrading";
 const SALES_MAILTO_URL: string = "mailto:sales@oneuptime.com";
+
+// Over the breaking changes between this version and the latest (#12885).
+const BREAKING_CHANGES_HEADING: PluralTemplate = {
+  one: "{{count}} breaking change between {{current}} and {{latest}}",
+  other: "{{count}} breaking changes between {{current}} and {{latest}}",
+};
 
 const DAY_IN_MS: number = 24 * 60 * 60 * 1000;
 
@@ -773,21 +781,91 @@ const EditionLabel: FunctionComponent<ComponentProps> = (
     });
   }, [currentVersion, latestVersion]);
 
-  // Two whole sentences: when it was released, then what upgrading means.
+  /*
+   * The breaking changes the releases between this version and the latest
+   * list (#12885), as the footer read them (master admins only): each
+   * release's notes' own titles, which say what to do. Minor releases carry
+   * them too (RELEASING.md), so this list, not whether the update crosses a
+   * major, says whether there is anything to read before updating.
+   */
+  const updateRange: UpdateStatus | null =
+    updateStatus && updateStatus.isUpdateAvailable ? updateStatus : null;
+  const breakingChangeCount: number = updateRange
+    ? updateRange.breakingChangeCount
+    : 0;
+  const hasNoBreakingChanges: boolean = Boolean(
+    updateRange &&
+      updateRange.areBreakingChangesKnown &&
+      updateRange.breakingChangeCount === 0,
+  );
+
+  /*
+   * Whole sentences: when it was released, then what upgrading means. A
+   * major version ships a new product (RELEASING.md) and is applied one at
+   * a time; a breaking change is said by the list under this.
+   */
   const updateAdvisoryText: string = [
     latestVersionPublishedAtText
       ? translator.translateTemplate("Released on {{date}}.", {
           date: latestVersionPublishedAtText,
         })
       : "",
-    translator.translateText(
-      isMajorUpgrade
-        ? "Major versions carry breaking changes and have to be applied one at a time, so check the upgrade guide before you start."
-        : "Upgrading picks up the latest fixes and improvements.",
-    ),
+    hasNoBreakingChanges
+      ? translator.translateText(
+          "None of the releases in between lists a breaking change.",
+        )
+      : "",
+    isMajorUpgrade
+      ? translator.translateText(
+          "Major versions have to be applied one at a time, so check the upgrade guide before you start.",
+        )
+      : breakingChangeCount > 0
+        ? ""
+        : translator.translateText(
+            "Upgrading picks up the latest fixes and improvements.",
+          ),
   ]
     .filter(Boolean)
     .join(" ");
+
+  // The list, under the update's words or the security notice's.
+  const breakingChangesElement: ReactElement | null =
+    updateRange && breakingChangeCount > 0 ? (
+      <div className="mt-3" data-testid="edition-breaking-changes">
+        <p className="text-xs font-semibold text-gray-900">
+          {translator.translatePlural(
+            BREAKING_CHANGES_HEADING,
+            breakingChangeCount,
+            {
+              current: updateRange.currentVersion,
+              latest: updateRange.latestVersion || latestVersion,
+            },
+          )}
+        </p>
+        {/*
+         * The notes' own words, as written: never translated. Scrolls
+         * rather than push the dialog's buttons out of sight.
+         */}
+        <ul className="mt-1.5 max-h-48 list-disc space-y-1 overflow-y-auto pl-4 text-xs leading-relaxed text-gray-700">
+          {updateRange.breakingChanges.flatMap(
+            (release: ReleaseBreakingChanges): Array<ReactElement> => {
+              return release.breakingChanges.map(
+                (change: string, index: number): ReactElement => {
+                  return (
+                    <li key={`${release.version}-${index}`}>
+                      <span className="font-medium tabular-nums text-gray-900">
+                        {release.version}
+                      </span>{" "}
+                      {change}
+                    </li>
+                  );
+                },
+              );
+            },
+          )}
+        </ul>
+      </div>
+    ) : null;
 
   /*
    * Null renders no footer at all. Every branch here has to be true of this
@@ -1369,6 +1447,7 @@ const EditionLabel: FunctionComponent<ComponentProps> = (
           <p className="text-xs leading-relaxed text-red-800">
             {describeUpdateStatus(securityStatus, translator)}
           </p>
+          {breakingChangesElement}
           <div className="mt-3">
             <a
               href={getUpgradeGuideUrl()}
@@ -1402,14 +1481,16 @@ const EditionLabel: FunctionComponent<ComponentProps> = (
             <p className="mt-1 text-xs leading-relaxed text-amber-800">
               {updateAdvisoryText}
             </p>
+            {breakingChangesElement}
             {/*
-             * Only a major upgrade gets a call to action. Minor and patch
-             * releases are routine — a button on every one of them trains
-             * administrators to dismiss the banner, and there is nothing to read
-             * before taking them. A major has breaking changes and must be
-             * applied one major at a time, so it earns the interruption.
+             * Only an update with something to read first gets a call to
+             * action: one whose releases list breaking changes - minor
+             * releases carry them too (RELEASING.md) - or one that crosses
+             * a major, which is applied one major at a time. Most releases
+             * have neither, and a button on every one of them would train
+             * administrators to dismiss the banner.
              */}
-            {isMajorUpgrade && (
+            {(isMajorUpgrade || breakingChangeCount > 0) && (
               <div className="mt-3">
                 <a
                   href={UPGRADE_GUIDE_URL}

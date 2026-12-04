@@ -45,6 +45,10 @@ import {
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
 import { InstallationHealthSelfHeartbeat } from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
+import UpdateAvailableHealthUtil, {
+  InstallationHealthUpdate,
+} from "Common/Types/InstallationHealth/UpdateAvailableHealth";
+import SecurityAdvisoryMatcher from "Common/Utils/SecurityAdvisoryMatcher";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 import GreenlockUtil, {
@@ -1165,6 +1169,13 @@ export interface InstallationHealthReaders {
   // How long each queue's oldest job has waited, every queue (#12931).
   queueWaits?: () => Promise<Array<QueueWaitReading>>;
   latestVersion: () => Promise<string | null>;
+  /*
+   * What lies between this version and the latest (#12885): the breaking
+   * changes, a security advisory, how long a newer release has been out.
+   * Null when the update check is off, on OneUptime Cloud, or there is no
+   * update.
+   */
+  update?: () => Promise<InstallationHealthUpdate | null>;
   serverSetup: () => Promise<ServerSetupChecklistAnswer>;
   // Which products the server switches off (#7481): what Settings > Products reads.
   serverProducts: () => Promise<ServerProductsAnswer>;
@@ -1588,6 +1599,36 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
 
     return config?.latestReleaseVersion || null;
   },
+  update: async (): Promise<InstallationHealthUpdate | null> => {
+    const config: GlobalConfig | null = await GlobalConfigService.findOneById({
+      id: ObjectID.getZeroObjectID(),
+      select: {
+        latestReleaseVersion: true,
+        latestReleasePublishedAt: true,
+        securityAdvisories: true,
+        newerReleases: true,
+      },
+      props: { isRoot: true },
+    });
+
+    // As the update notice reads it: nothing when the check is off.
+    return UpdateAvailableHealthUtil.fromUpdateStatus(
+      SecurityAdvisoryMatcher.buildUpdateStatus({
+        currentVersion: AppVersion,
+        isUpdateCheckDisabled: DisableUpdateCheck,
+        isSelfHosted: !IsBillingEnabled,
+        latestVersion: config?.latestReleaseVersion,
+        latestVersionPublishedAt: config?.latestReleasePublishedAt,
+        latestVersionCheckedAt: null,
+        advisories: config?.securityAdvisories,
+        advisoriesCheckedAt: null,
+        newerReleases: config?.newerReleases,
+        lastCheckAttemptedAt: null,
+        lastCheckFailure: null,
+      }),
+      OneUptimeDate.getCurrentDate(),
+    );
+  },
   serverSetup: async (): Promise<ServerSetupChecklistAnswer> => {
     /*
      * What each provider said reaches Admin Health, `npm run doctor` and
@@ -1867,6 +1908,16 @@ export async function getInstallationHealthFacts(
         )
       : Promise.resolve(null);
 
+  // What lies between this version and the latest (#12885), for the version's finding.
+  const updateRead: Promise<InstallationHealthUpdate | null> =
+    readers.update && isPostgresConnected
+      ? readOr<InstallationHealthUpdate | null>(
+          readers.update,
+          null,
+          "the releases since this version",
+        )
+      : Promise.resolve(null);
+
   const [
     migrations,
     clickhouseDisks,
@@ -2130,6 +2181,8 @@ export async function getInstallationHealthFacts(
       }),
       isUpdateCheckDisabled: DisableUpdateCheck,
     },
+    // Only from a reader that asks: facts without it are as before.
+    ...(readers.update ? { update: await updateRead } : {}),
     serverSetup: serverSetup,
     serverProducts: serverProducts,
     areScheduledBackupsOn: areScheduledBackupsOn,

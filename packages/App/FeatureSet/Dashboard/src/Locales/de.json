@@ -69047,5 +69047,13 @@
   "Internal: a known text encrypted with ENCRYPTION_SECRET, which says whether ENCRYPTION_SECRET is the key this database was encrypted with.": "Internal: a known text encrypted with ENCRYPTION_SECRET, which says whether ENCRYPTION_SECRET is the key this database was encrypted with.",
   "Internal: credentials kept only as a hash of the previous ENCRYPTION_SECRET that have not been presented since it was rotated.": "Internal: credentials kept only as a hash of the previous ENCRYPTION_SECRET that have not been presented since it was rotated.",
   "Key Check": "Key Check",
-  "Rotation Key Check": "Rotation Key Check"
+  "Rotation Key Check": "Rotation Key Check",
+  "Last Migrated Version": "Last Migrated Version",
+  "Major versions have to be applied one at a time, so check the upgrade guide before you start.": "Major versions have to be applied one at a time, so check the upgrade guide before you start.",
+  "Newer Releases": "Newer Releases",
+  "None of the releases in between lists a breaking change.": "None of the releases in between lists a breaking change.",
+  "{{count}} breaking changes between them: read them before you update.": "{{count}} breaking changes between them: read them before you update.",
+  "{{count}} breaking changes between them: read them before you update._one": "{{count}} breaking change between them: read it before you update.",
+  "{{count}} breaking changes between {{current}} and {{latest}}": "{{count}} breaking changes between {{current}} and {{latest}}",
+  "{{count}} breaking changes between {{current}} and {{latest}}_one": "{{count}} breaking change between {{current}} and {{latest}}"
 }

@@ -29,6 +29,7 @@ const {
   backupsMadeBy,
   refusalLines,
 } = require("./RollbackCheck");
+const { readLedgerAt, reviewBreakingChanges } = require("./BreakingChanges");
 
 /*
  * WHY
@@ -56,6 +57,14 @@ const {
  *      version in turn, unless `--allow-major-skip` /
  *      `ONEUPTIME_ALLOW_MAJOR_SKIP=true` is set; going up one major version,
  *      it warns, with the link to that version's notes.
+ *
+ *      Going up, the breaking changes of the releases in between are
+ *      printed, with the titles their notes give them, from the list the
+ *      release updated to ships (BreakingChanges.js, #12885) - read from
+ *      git before the checkout moves, so it needs no route to GitHub. At a
+ *      terminal npm run update asks whether to go on; "n" stops it with
+ *      nothing changed. A run with nobody at the terminal prints them and
+ *      goes on.
  *
  *      Going back to an older release is a rollback, which no guard stops
  *      (#12887). It leaves the database as the newer release left it, so
@@ -1314,6 +1323,45 @@ const run = async (options) => {
     compareVersions(targetVersion, from.version) !== 0
   ) {
     log(ok(`Updating OneUptime ${from.version} to ${targetVersion}.`));
+  }
+
+  /*
+   * The breaking changes between the release that runs and the one this
+   * update takes it to (#12885), from the list that release ships, and
+   * whether to go on: before the backup, so an update stopped here has
+   * changed nothing.
+   */
+  if (
+    !rollback &&
+    from.version &&
+    parseVersion(targetVersion) &&
+    compareVersions(targetVersion, from.version) > 0
+  ) {
+    const review = reviewBreakingChanges({
+      log: log,
+      from: from.version,
+      to: parseVersion(targetVersion),
+      ledger: readLedgerAt({
+        runGit: runGit,
+        cwd: cwd,
+        commit: plan.move,
+        fileSystem: fileSystem,
+      }),
+      isInteractive:
+        given.isInteractive !== undefined
+          ? Boolean(given.isInteractive)
+          : Boolean(
+              process.stdin &&
+                process.stdin.isTTY &&
+                process.stdout &&
+                process.stdout.isTTY,
+            ),
+      prompt: given.prompt || readLineFromStdin,
+    });
+
+    if (!review.ok) {
+      return 1;
+    }
   }
 
   const backupResult = handlePreUpdateBackup({

@@ -295,6 +295,7 @@ describe("GET /global-config/update-status", () => {
           "latestReleaseCheckedAt",
           "latestReleasePublishedAt",
           "latestReleaseVersion",
+          "newerReleases",
           "securityAdvisories",
           "securityAdvisoriesCheckedAt",
           "updateCheckLastAttemptAt",
@@ -315,6 +316,9 @@ describe("GET /global-config/update-status", () => {
         [
           "advisories",
           "advisoriesCheckedAt",
+          "areBreakingChangesKnown",
+          "breakingChangeCount",
+          "breakingChanges",
           "currentVersion",
           "isMajorUpgrade",
           "isUpdateAvailable",
@@ -325,6 +329,7 @@ describe("GET /global-config/update-status", () => {
           "latestVersion",
           "latestVersionCheckedAt",
           "latestVersionPublishedAt",
+          "newerReleaseSince",
           "recommendedVersion",
           "state",
         ].sort(),
@@ -343,6 +348,55 @@ describe("GET /global-config/update-status", () => {
         }),
       ).toEqual(["GHSA-aaaa-bbbb-cccc"]);
       expect(status.advisoriesCheckedAt).toBe("2026-10-30T08:00:01.000Z");
+    });
+
+    // #12885: 18.0.0 runs and 18.4.0 is out.
+    it("hands out the breaking changes between the version that runs and the latest", async () => {
+      setAppVersion("18.0.0");
+      (GlobalConfigService.findOneById as jest.Mock).mockResolvedValue(
+        storedConfig({
+          latestReleaseVersion: "18.4.0",
+          securityAdvisories: [],
+          newerReleases: {
+            readAbove: "18.0.0",
+            newestRead: "18.4.0",
+            isComplete: true,
+            releases: [
+              {
+                version: "18.4.0",
+                publishedAt: "2026-12-05T00:00:00.000Z",
+                breakingChanges: [
+                  "Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+                ],
+              },
+              {
+                version: "18.1.0",
+                publishedAt: "2026-11-20T00:00:00.000Z",
+                breakingChanges: ["Helm: The chart needs Helm 3.14 (#12300)"],
+              },
+            ],
+          },
+        }) as never,
+      );
+
+      const status: UpdateStatus = await callHandler();
+
+      expect(status.state).toBe(UpdateState.UpdateAvailable);
+      expect(status.breakingChanges).toEqual([
+        {
+          version: "18.4.0",
+          breakingChanges: [
+            "Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+          ],
+        },
+        {
+          version: "18.1.0",
+          breakingChanges: ["Helm: The chart needs Helm 3.14 (#12300)"],
+        },
+      ]);
+      expect(status.breakingChangeCount).toBe(2);
+      expect(status.areBreakingChangesKnown).toBe(true);
+      expect(status.newerReleaseSince).toBe("2026-11-20T00:00:00.000Z");
     });
 
     it("says why the last check failed, with the last good answer", async () => {

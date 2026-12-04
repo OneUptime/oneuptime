@@ -87,6 +87,11 @@ import InstallationHealthUtil, {
   InstallationHealthLevel,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import { INSTALLATION_HEALTH_SETUP_REASON_WORDS } from "../../../Types/InstallationHealth/InstallationHealthSetupReason";
+import {
+  INSTALLATION_HEALTH_BREAKING_CHANGES,
+  INSTALLATION_HEALTH_UPDATE_WORDS,
+  InstallationHealthUpdate,
+} from "../../../Types/InstallationHealth/UpdateAvailableHealth";
 import { JSONObject } from "../../../Types/JSON";
 import {
   ServerSendingChannel,
@@ -732,6 +737,122 @@ describe("the card", () => {
     expect(screen.queryByTestId("installation-health-warn-count")).toBeNull();
   });
 
+  /*
+   * #12885: a newer release with nothing to read before taking it is worth
+   * knowing, never a warning; one whose releases in between list breaking
+   * changes names each of them.
+   */
+  const versionAnswer: (update: InstallationHealthUpdate) => JSONObject = (
+    update: InstallationHealthUpdate,
+  ): JSONObject => {
+    return JSON.parse(
+      JSON.stringify({
+        findings: InstallationHealthUtil.versionFindings({
+          ...busyFacts(),
+          version: {
+            current: "18.0.0",
+            latest: "18.4.0",
+            isUpdateAvailable: true,
+            isUpdateCheckDisabled: false,
+          },
+          update: update,
+        }),
+        checked: [],
+        version: {},
+        checkedAt: EARLIER,
+      }),
+    ) as JSONObject;
+  };
+
+  test("a newer release with no breaking change is a note under the all-right line, never counted", async () => {
+    respond(
+      versionAnswer({
+        breakingChanges: [],
+        breakingChangeCount: 0,
+        areBreakingChangesKnown: true,
+        isSecurityUpdate: false,
+        newerSince: EARLIER,
+        daysBehind: 2,
+      }),
+    );
+
+    await renderIn("en");
+
+    expect(
+      screen.getByTestId("installation-health-all-right"),
+    ).toHaveTextContent("Everything looks right.");
+
+    const row: HTMLElement = screen.getByTestId(
+      `installation-health-${InstallationHealthFindingId.UpdateAvailable}`,
+    );
+
+    expect(row.getAttribute("data-level")).toBe(InstallationHealthLevel.Info);
+    expect(row).toHaveTextContent(
+      "This server runs OneUptime 18.0.0. 18.4.0 is out, and no release in between lists a breaking change.",
+    );
+    expect(screen.queryByTestId("installation-health-fix-count")).toBeNull();
+    expect(screen.queryByTestId("installation-health-warn-count")).toBeNull();
+  });
+
+  test("breaking changes in between are a warning, with each one under its words as the notes put it", async () => {
+    respond(
+      versionAnswer({
+        breakingChanges: [
+          {
+            version: "18.4.0",
+            breakingChanges: [
+              "Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+            ],
+          },
+          {
+            version: "18.1.0",
+            breakingChanges: ["Helm: <b>The chart</b> needs Helm 3.14"],
+          },
+        ],
+        breakingChangeCount: 2,
+        areBreakingChangesKnown: true,
+        isSecurityUpdate: false,
+        newerSince: EARLIER,
+        daysBehind: 2,
+      }),
+    );
+
+    await renderIn("en");
+
+    expect(screen.queryByTestId("installation-health-all-right")).toBeNull();
+    expect(
+      screen.getByTestId("installation-health-warn-count"),
+    ).toHaveTextContent("1 warning");
+
+    const row: HTMLElement = screen.getByTestId(
+      `installation-health-${InstallationHealthFindingId.UpdateAvailable}`,
+    );
+
+    expect(row.getAttribute("data-level")).toBe(InstallationHealthLevel.Warn);
+    expect(
+      within(row).getByTestId("installation-health-finding-words"),
+    ).toHaveTextContent(
+      "This server runs OneUptime 18.0.0. 18.4.0 is out, with 2 breaking changes in between. Read them before you update.",
+    );
+
+    const details: HTMLElement = within(row).getByTestId(
+      "installation-health-finding-details",
+    );
+
+    expect(
+      within(details)
+        .getAllByRole("listitem")
+        .map((item: HTMLElement): string => {
+          return item.textContent || "";
+        }),
+    ).toEqual([
+      "18.4.0: Retention: A self-hosted server deletes notification logs after 30 days (48cce9c)",
+      "18.1.0: Helm: <b>The chart</b> needs Helm 3.14",
+    ]);
+    // Text, never markup.
+    expect(details.querySelector("b")).toBeNull();
+  });
+
   test("it opens the OneUptime Health page, above everything else", async () => {
     mockGet.mockImplementation(async (data: unknown): Promise<unknown> => {
       const url: string = String((data as { url: URL }).url);
@@ -792,6 +913,9 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   // A failing channel's words with why (#12942).
   ...Object.values(INSTALLATION_HEALTH_SETUP_REASON_WORDS),
+  // A newer release, by what lies in between (#12885).
+  ...Object.values(INSTALLATION_HEALTH_UPDATE_WORDS),
+  INSTALLATION_HEALTH_BREAKING_CHANGES.other,
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];

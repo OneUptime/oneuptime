@@ -16,12 +16,16 @@ import GitHubUpdateCheck, {
   UpdateCheckResult,
 } from "Common/Server/Utils/UpdateCheck/GitHubUpdateCheck";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
+import URL from "Common/Types/API/URL";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import PartialEntity from "Common/Types/Database/PartialEntity";
 import SecurityAdvisoryUtil, {
   SecurityAdvisory,
 } from "Common/Types/UpdateCheck/SecurityAdvisory";
+import NewerReleasesUtil, {
+  NewerReleases,
+} from "Common/Types/UpdateCheck/NewerReleases";
 import UpdateCheckFailure from "Common/Types/UpdateCheck/UpdateCheckFailure";
 import VersionUtil from "Common/Utils/VersionUtil";
 import logger from "Common/Server/Utils/Logger";
@@ -32,7 +36,10 @@ import logger from "Common/Server/Utils/Logger";
  * Once a day this installation asks GitHub two public questions - which
  * OneUptime release is the latest, and which security advisories OneUptime
  * has published for OneUptime/oneuptime (GitHubUpdateCheck) - and keeps the
- * answers on GlobalConfig. Whether a newer release is out, or an advisory
+ * answers on GlobalConfig. While a newer release is out it also reads, once
+ * for each latest release, the releases above the version it runs, for the
+ * breaking changes their notes list (#12885), which the update notice and
+ * OneUptime Health name. Whether a newer release is out, or an advisory
  * affects the version this installation runs, is worked out from them on
  * the server (SecurityAdvisoryMatcher), so no browser ever calls GitHub and
  * nothing about the installation is sent. Master admins see the result in
@@ -43,10 +50,11 @@ import logger from "Common/Server/Utils/Logger";
  * What it never does:
  *
  *   - run when DISABLE_UPDATE_CHECK is set, for a build that reports no
- *     release version (nothing to compare), or ask about advisories on
- *     OneUptime Cloud (IsBillingEnabled), which is not told to upgrade
- *     itself - Cloud still reads the latest release, which its Enterprise
- *     licenses page compares customers' instances against;
+ *     release version (nothing to compare), or ask about advisories or the
+ *     releases in between on OneUptime Cloud (IsBillingEnabled), which is
+ *     not told to upgrade itself - Cloud still reads the latest release,
+ *     which its Enterprise licenses page compares customers' instances
+ *     against;
  *   - ask GitHub again within MIN_HOURS_BETWEEN_CHECKS of an answer, or
  *     within MIN_MINUTES_BETWEEN_ATTEMPTS of any try, so a worker that
  *     restarts in a loop, or GitHub's 60-an-hour limit, never turns into a
@@ -79,8 +87,11 @@ export const MIN_HOURS_BETWEEN_CHECKS: number = 12;
  */
 export const MIN_MINUTES_BETWEEN_ATTEMPTS: number = 60;
 
-// Two requests, ten pages at the most, a 15 second timeout each, and the emails.
-export const UPDATE_CHECK_TIMEOUT_IN_MS: number = 5 * 60 * 1000;
+/*
+ * The latest release, ten pages of releases and ten of advisories at the
+ * most, a 15 second timeout each, and the emails.
+ */
+export const UPDATE_CHECK_TIMEOUT_IN_MS: number = 8 * 60 * 1000;
 
 // Outlives the job, as the lease must (InstanceHealthLock).
 export const UPDATE_CHECK_LEASE_TTL_IN_SECONDS: number = 10 * 60;
@@ -111,6 +122,7 @@ export async function runUpdateCheck(): Promise<void> {
       securityAdvisoriesEmailed: true,
       updateCheckLastAttemptAt: true,
       adminNotificationEmail: true,
+      newerReleases: true,
     },
     props: {
       isRoot: true,
@@ -157,7 +169,28 @@ export async function runUpdateCheck(): Promise<void> {
     config?.securityAdvisories,
   );
 
-  if ((isReleaseDue || areAdvisoriesDue) && mayAskAgain) {
+  /*
+   * Self-hosted only, as the update notice is. A mirror whose address is
+   * not shaped as GitHub's has no list of releases to read.
+   */
+  const releasesUrl: URL | null = isSelfHosted
+    ? GitHubUpdateCheck.getReleasesUrl(LatestReleaseCheckUrl)
+    : null;
+
+  /*
+   * Due when what is stored was read for another range: nothing yet, a
+   * rollback, a newer latest release, or a read that failed after the
+   * latest release had answered.
+   */
+  const areReleasesDue: boolean =
+    Boolean(releasesUrl) &&
+    NewerReleasesUtil.isReadDue({
+      stored: config?.newerReleases,
+      current: AppVersion,
+      latest: latestVersion,
+    });
+
+  if ((isReleaseDue || areAdvisoriesDue || areReleasesDue) && mayAskAgain) {
     let failure: UpdateCheckFailure | null = null;
 
     const update: PartialEntity<GlobalConfig> = {
@@ -182,6 +215,43 @@ export async function runUpdateCheck(): Promise<void> {
           `${UPDATE_CHECK_JOB_NAME}: Could not read the latest release (${release.failure}): ${release.detail}. Keeping the last one read.`,
         );
       }
+    }
+
+    /*
+     * After the latest release, which says whether any lie above, and not
+     * when GitHub has just failed to answer that.
+     */
+    if (
+      releasesUrl &&
+      !failure &&
+      NewerReleasesUtil.isReadDue({
+        stored: config?.newerReleases,
+        current: AppVersion,
+        latest: latestVersion,
+      })
+    ) {
+      const newer: UpdateCheckResult<NewerReleases> =
+        await GitHubUpdateCheck.fetchReleasesAbove(releasesUrl, AppVersion);
+
+      if (newer.ok) {
+        // A plain record, as the advisories below are.
+        (update as Record<string, unknown>)["newerReleases"] =
+          NewerReleasesUtil.toJSON(newer.value);
+      } else {
+        failure = newer.failure;
+        logger.debug(
+          `${UPDATE_CHECK_JOB_NAME}: Could not read the releases above ${AppVersion} (${newer.failure}): ${newer.detail}. Keeping the last ones read.`,
+        );
+      }
+    } else if (
+      config?.newerReleases &&
+      !VersionUtil.isUpdateAvailable({
+        currentVersion: AppVersion,
+        latestVersion: latestVersion,
+      })
+    ) {
+      // Up to date: no release lies above this version.
+      (update as Record<string, unknown>)["newerReleases"] = null;
     }
 
     if (areAdvisoriesDue) {

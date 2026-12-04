@@ -85,12 +85,22 @@ folder.)
 ```bash
 echo 14.0.106 > VERSION
 node Scripts/Install/SyncPackageVersions.js
-git add -A VERSION '*package.json' '*package-lock.json'
+GH_TOKEN=$(gh auth token) node Scripts/Release/WriteBreakingChanges.js --to main
+git add -A VERSION '*package.json' '*package-lock.json' HelmChart/Public/oneuptime/files/breaking-changes.json
 git commit -m "chore: bump version to 14.0.106"
 ```
 
-The commit is `VERSION` and the package.json / package-lock.json pairs, about 55
-files, nothing else.
+The commit is `VERSION`, the package.json / package-lock.json pairs, about 55
+files, and the list of breaking changes, nothing else.
+
+`WriteBreakingChanges.js` adds the release's breaking changes, as its notes will
+list them, to the list every release ships
+(`HelmChart/Public/oneuptime/files/breaking-changes.json`): `npm run update`
+prints the ones between the release that runs and the new one, and so does
+`helm upgrade`, without asking GitHub. After a fix with a `!` lands on the
+release branch, run it again with `--to release-14.0.106` and commit the list.
+`Tests/Ops/BreakingChanges.test.js` fails while the list does not run through
+`VERSION`.
 
 ### 3. Push it and open the release pull request into `release`
 

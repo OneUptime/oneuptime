@@ -97,6 +97,12 @@ import NetworkCheckUtil, {
   NetworkCheckService,
 } from "./NetworkCheck";
 import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
+import UpdateAvailableHealthUtil, {
+  INSTALLATION_HEALTH_BREAKING_CHANGES,
+  INSTALLATION_HEALTH_UPDATE_WORDS,
+  InstallationHealthUpdate,
+  UpdateAvailableReason,
+} from "./UpdateAvailableHealth";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -152,6 +158,9 @@ import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
  *
  *   - fix:  something required fails. `npm run doctor` exits 1.
  *   - warn: worth a look; OneUptime works without it.
+ *   - info: worth knowing, nothing to do yet: a newer release with nothing
+ *     to read before taking it (#12885, UpdateAvailableHealth). Listed
+ *     last, never counted, and the overall status stays all right.
  *
  * Pure, with no Node or browser APIs.
  */
@@ -159,6 +168,8 @@ import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
 export enum InstallationHealthLevel {
   Fix = "fix",
   Warn = "warn",
+  // Worth knowing, nothing to fix (#12885): a reader from before it skips it.
+  Info = "info",
 }
 
 export enum InstallationHealthFindingId {
@@ -1315,6 +1326,12 @@ export interface InstallationHealthFinding {
    */
   plurals?: Record<string, InstallationHealthPlural> | undefined;
   times?: Record<string, string> | undefined;
+  /*
+   * Lines under the words, as written elsewhere and never translated: the
+   * breaking changes of the releases in between (#12885). Left out when
+   * there are none, and by a server from before them.
+   */
+  details?: Array<string> | undefined;
   // Where it is fixed: an Admin Dashboard page, a guide in the docs.
   adminPath: string | null;
   guidePath: string | null;
@@ -1590,6 +1607,14 @@ export interface InstallationHealthFacts {
     isUpdateAvailable: boolean;
     isUpdateCheckDisabled: boolean;
   };
+  /*
+   * What lies between this version and the latest (#12885), as the update
+   * status says it: the breaking changes, a security advisory, how long a
+   * newer release has been out. Null when there is nothing to say - the
+   * check is off, or it could not be read - and left out by a reader that
+   * does not ask: an update is then a warning, as before.
+   */
+  update?: InstallationHealthUpdate | null | undefined;
   // Null when it could not be read (PostgreSQL does not answer).
   serverSetup: ServerSetupChecklistAnswer | null;
   /*
@@ -1700,6 +1725,10 @@ export interface InstallationHealthAnswer {
 
 const GIGABYTE: number = 1000 * 1000 * 1000;
 
+// A finding's lines under its words, read back at most, and each one's length.
+const MAX_FINDING_DETAILS: number = 50;
+const MAX_FINDING_DETAIL_LENGTH: number = 600;
+
 const COUNT_PLACEHOLDER: RegExp = /\{\{count\}\}/g;
 
 // A count's English words: "11 hours", "1 probe".
@@ -1780,6 +1809,7 @@ export default class InstallationHealthUtil {
     values?: Record<string, string> | undefined;
     plurals?: Record<string, InstallationHealthPlural> | undefined;
     times?: Record<string, string> | undefined;
+    details?: Array<string> | undefined;
     adminPath?: string | null | undefined;
     guidePath?: string | null | undefined;
   }): InstallationHealthFinding {
@@ -1812,6 +1842,10 @@ export default class InstallationHealthUtil {
 
     if (data.times && Object.keys(data.times).length > 0) {
       finding.times = data.times;
+    }
+
+    if (data.details && data.details.length > 0) {
+      finding.details = data.details;
     }
 
     return finding;
@@ -3775,6 +3809,13 @@ export default class InstallationHealthUtil {
     ];
   }
 
+  /*
+   * A newer release (#12885, UpdateAvailableHealth): info when there is
+   * nothing to read before taking it. A warning when the releases in
+   * between list breaking changes - each one under the words - when a
+   * security advisory affects this version, when a newer release has been
+   * out for more than 30 days, or when what lies in between is not known.
+   */
   public static versionFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
@@ -3782,16 +3823,57 @@ export default class InstallationHealthUtil {
       return [];
     }
 
+    const update: InstallationHealthUpdate | null | undefined = facts.update;
+    const reason: UpdateAvailableReason =
+      UpdateAvailableHealthUtil.getReason(update);
+    const catalogue: { title: string; words: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.UpdateAvailable];
+    const changes: InstallationHealthPlural | null =
+      update && update.breakingChangeCount > 0
+        ? {
+            count: update.breakingChangeCount,
+            ...INSTALLATION_HEALTH_BREAKING_CHANGES,
+          }
+        : null;
+
+    let words: string = catalogue.words;
+
+    if (reason === UpdateAvailableReason.Routine) {
+      words = INSTALLATION_HEALTH_UPDATE_WORDS.routine;
+    } else if (reason === UpdateAvailableReason.BreakingChanges) {
+      words = INSTALLATION_HEALTH_UPDATE_WORDS.breakingChanges;
+    } else if (reason === UpdateAvailableReason.SecurityAdvisory) {
+      words = changes
+        ? INSTALLATION_HEALTH_UPDATE_WORDS.securityAdvisoryAndBreakingChanges
+        : INSTALLATION_HEALTH_UPDATE_WORDS.securityAdvisory;
+    } else if (reason === UpdateAvailableReason.Behind) {
+      words = INSTALLATION_HEALTH_UPDATE_WORDS.behind;
+    }
+
     return [
-      InstallationHealthUtil.ofCatalogue({
+      InstallationHealthUtil.finding({
         id: InstallationHealthFindingId.UpdateAvailable,
-        level: InstallationHealthLevel.Warn,
+        level:
+          reason === UpdateAvailableReason.Routine
+            ? InstallationHealthLevel.Info
+            : InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: words,
+        fix: InstallationHealthUtil.getFix(
+          InstallationHealthFindingId.UpdateAvailable,
+          facts.installKind,
+        ),
         values: {
           current: facts.version.current,
           latest: facts.version.latest,
         },
+        plurals: changes ? { changes: changes } : undefined,
+        times:
+          reason === UpdateAvailableReason.Behind && update?.newerSince
+            ? { time: update.newerSince }
+            : undefined,
+        details: UpdateAvailableHealthUtil.getDetails(update),
         guidePath: INSTALLATION_HEALTH_GUIDES.upgrading,
-        installKind: facts.installKind,
       }),
     ];
   }
@@ -3903,7 +3985,7 @@ export default class InstallationHealthUtil {
     return InstallationHealthUtil.worstFirst(findings);
   }
 
-  // Fix before warn, keeping each level's order.
+  // Fix before warn, and info last, keeping each level's order.
   public static worstFirst(
     findings: Array<InstallationHealthFinding>,
   ): Array<InstallationHealthFinding> {
@@ -3912,9 +3994,20 @@ export default class InstallationHealthUtil {
         return finding.level === InstallationHealthLevel.Fix;
       }),
       ...findings.filter((finding: InstallationHealthFinding): boolean => {
-        return finding.level !== InstallationHealthLevel.Fix;
+        return (
+          finding.level !== InstallationHealthLevel.Fix &&
+          finding.level !== InstallationHealthLevel.Info
+        );
+      }),
+      ...findings.filter((finding: InstallationHealthFinding): boolean => {
+        return finding.level === InstallationHealthLevel.Info;
       }),
     ];
+  }
+
+  // Whether a finding asks for something to be done: a fix or a warning, not info.
+  public static needsAttention(finding: InstallationHealthFinding): boolean {
+    return finding.level !== InstallationHealthLevel.Info;
   }
 
   /*
@@ -4140,6 +4233,7 @@ export default class InstallationHealthUtil {
           values: values,
           plurals: InstallationHealthUtil.readPlurals(row["plurals"]),
           times: InstallationHealthUtil.readTimes(row["times"]),
+          details: InstallationHealthUtil.readDetails(row["details"]),
           adminPath: InstallationHealthUtil.readPath(row["adminPath"]),
           guidePath: InstallationHealthUtil.readPath(row["guidePath"]),
         }),
@@ -4229,6 +4323,25 @@ export default class InstallationHealthUtil {
     }
 
     return Object.keys(times).length > 0 ? times : undefined;
+  }
+
+  // A finding's lines under its words, read strictly: text, and not many.
+  private static readDetails(value: unknown): Array<string> | undefined {
+    if (!Array.isArray(value)) {
+      return undefined;
+    }
+
+    const details: Array<string> = [];
+
+    for (const entry of value.slice(0, MAX_FINDING_DETAILS)) {
+      const line: string | null = readText(entry, MAX_FINDING_DETAIL_LENGTH);
+
+      if (line) {
+        details.push(line);
+      }
+    }
+
+    return details.length > 0 ? details : undefined;
   }
 
   // A path on this server ("/admin/...", "/docs/..."), never another host's address.

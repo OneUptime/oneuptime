@@ -290,6 +290,15 @@ describe("the update status a browser reads", () => {
     latestVersionPublishedAt: "2026-10-20T00:00:00.000Z",
     isUpdateAvailable: true,
     isMajorUpgrade: false,
+    breakingChanges: [
+      {
+        version: "14.0.70",
+        breakingChanges: ["Helm: The chart needs Kubernetes 1.29 (#12001)"],
+      },
+    ],
+    breakingChangeCount: 1,
+    areBreakingChangesKnown: true,
+    newerReleaseSince: "2026-10-01T00:00:00.000Z",
     recommendedVersion: "14.0.80",
     advisories: [
       {
@@ -331,6 +340,10 @@ describe("the update status a browser reads", () => {
       latestVersionPublishedAt: null,
       isUpdateAvailable: false,
       isMajorUpgrade: false,
+      breakingChanges: [],
+      breakingChangeCount: 0,
+      areBreakingChangesKnown: false,
+      newerReleaseSince: null,
       recommendedVersion: null,
       advisories: [],
       latestVersionCheckedAt: null,
@@ -381,6 +394,54 @@ describe("the update status a browser reads", () => {
 
     expect(read?.advisories[0]?.url).toBeNull();
     expect(read?.advisories[0]?.fixedIn).toBeNull();
+  });
+
+  /*
+   * The breaking changes between the version that runs and the latest
+   * (#12885): plain text the notice draws as text, each release a version.
+   */
+  test("its breaking changes are read without trusting them", () => {
+    const read: UpdateStatus | null = UpdateStatusUtil.fromJSON({
+      ...UpdateStatusUtil.toJSON(STATUS),
+      breakingChanges: [
+        { version: "v14.0.75", breakingChanges: ["  Retention: X  ", 7, ""] },
+        { version: "next", breakingChanges: ["Dropped: not a version"] },
+        { version: "14.0.72", breakingChanges: [] },
+        "14.0.71",
+        { version: "14.0.70", breakingChanges: ["x".repeat(2000)] },
+      ],
+      breakingChangeCount: "3",
+      newerReleaseSince: "last week",
+    });
+
+    expect(read?.breakingChanges).toEqual([
+      { version: "14.0.75", breakingChanges: ["Retention: X"] },
+      { version: "14.0.70", breakingChanges: ["x".repeat(500)] },
+    ]);
+    // Never fewer than it lists.
+    expect(read?.breakingChangeCount).toBe(2);
+    expect(read?.newerReleaseSince).toBeNull();
+    expect(
+      UpdateStatusUtil.fromJSON({
+        ...UpdateStatusUtil.toJSON(STATUS),
+        breakingChangeCount: 240,
+      })?.breakingChangeCount,
+    ).toBe(240);
+  });
+
+  test("knows the breaking changes only of an update there is", () => {
+    expect(
+      UpdateStatusUtil.fromJSON({
+        ...UpdateStatusUtil.toJSON(STATUS),
+        isUpdateAvailable: false,
+      })?.areBreakingChangesKnown,
+    ).toBe(false);
+    expect(
+      UpdateStatusUtil.fromJSON({
+        ...UpdateStatusUtil.toJSON(STATUS),
+        areBreakingChangesKnown: "true",
+      })?.areBreakingChangesKnown,
+    ).toBe(false);
   });
 
   test("says what the footers show: an update or an advisory, never up to date or unknown", () => {

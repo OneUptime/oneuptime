@@ -489,6 +489,121 @@ describe("Upgrading: the notes for each version", () => {
   });
 });
 
+/*
+ * Breaking changes ship in minor releases too (RELEASING.md). npm run
+ * update, helm upgrade and the Admin Dashboard list the ones between the
+ * release that runs and the one an update brings (#12885).
+ */
+describe("Upgrading: breaking changes between releases, held to what lists them (#12885)", () => {
+  const page: string = englishPage();
+  const HEADING: string = "### Breaking changes between releases";
+  const update: string = source("Scripts/Install/Update.js");
+  const review: string = source("Scripts/Install/BreakingChanges.js");
+
+  /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+  const ledgerScript: { LEDGER_PATH: string; RELEASES_URL: string } = require(
+    path.join(REPO_DIR, "Scripts", "Install", "BreakingChanges.js"),
+  );
+  /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+
+  it("is a section of How to upgrade, which the step to read the notes links", () => {
+    const lines: Array<string> = page.split("\n");
+
+    expect(
+      lines.filter((line: string): boolean => {
+        return line === HEADING;
+      }),
+    ).toHaveLength(1);
+    expect(
+      lines
+        .slice(0, lines.indexOf(HEADING))
+        .filter((line: string): boolean => {
+          return line.startsWith("## ");
+        })
+        .pop(),
+    ).toBe("## How to upgrade");
+    expect(page).toContain(
+      `Minor releases carry breaking changes too: [Breaking changes between releases](#${slugifyMarkdownHeading(HEADING.slice(4))}) says where OneUptime lists the ones between the release you run and the one you are moving to.`,
+    );
+  });
+
+  it("has npm run update print them from the release it updates to, and ask, before the backup, the move and the pull", () => {
+    const reviewAt: number = update.indexOf(
+      "const review = reviewBreakingChanges({",
+    );
+
+    expect(reviewAt).toBeGreaterThan(-1);
+    expect(
+      update.indexOf("const backupResult = handlePreUpdateBackup({"),
+    ).toBeGreaterThan(reviewAt);
+    // Read with git from the commit the checkout moves to, before it moves.
+    expect(update).toContain("        commit: plan.move,\n");
+    expect(review).toContain(
+      'given.runGit(["show", `${given.commit}:${LEDGER_PATH}`], {',
+    );
+    // The images are pulled once Update.js is done.
+    expect(
+      (
+        JSON.parse(source("package.json")) as {
+          scripts: Record<string, string>;
+        }
+      ).scripts["update"],
+    ).toMatch(/^node \.\/Scripts\/Install\/Update\.js && /);
+    // "n" stops it; nobody at the terminal goes on.
+    expect(review).toContain('given.prompt("Go on with the update? [Y/n]: ")');
+    expect(review).toContain(
+      'if (answer === "" || answer === "y" || answer === "yes") {',
+    );
+    expect(review).toContain(
+      'if (!given.isInteractive) {\n    return { ok: true, action: "listed" };',
+    );
+    expect(page).toContain(
+      "| `npm run update` | Before it backs anything up, pulls an image or moves this folder's files. At a terminal it asks whether to go on, and `n` stops it with nothing changed. With nobody at the terminal, it goes on. | The list the release it updates to ships |",
+    );
+  });
+
+  it("has helm upgrade print them in its notes, from the list the chart ships and the release the app ran", () => {
+    expect(ledgerScript.LEDGER_PATH).toBe(
+      `${CHART}/files/breaking-changes.json`,
+    );
+    expect(fs.existsSync(path.join(REPO_DIR, ledgerScript.LEDGER_PATH))).toBe(
+      true,
+    );
+    expect(source(`${CHART}/templates/NOTES.txt`)).toContain(
+      '{{- with (include "oneuptime.breakingChangesNotes" .) }}',
+    );
+
+    const template: string = source(`${CHART}/templates/_breaking-changes.tpl`);
+
+    expect(template).toContain(
+      '{{- $ledger := .Files.Get "files/breaking-changes.json" | fromJson -}}',
+    );
+    expect(template).toContain(
+      '{{- $deployment := lookup "apps/v1" "Deployment" .Release.Namespace $deploymentName -}}',
+    );
+    expect(page).toContain(
+      "| `helm upgrade` | In the notes Helm prints at the end of the upgrade. `helm upgrade --dry-run=server` with the same values prints them before anything changes. | The list the chart ships, from the release the app ran |",
+    );
+  });
+
+  it("has the Admin Dashboard list them from the notes the update check reads, and links each release's notes", () => {
+    expect(
+      source("packages/Common/Server/Utils/UpdateCheck/GitHubUpdateCheck.ts"),
+    ).toContain(
+      'breakingChanges: ReleaseNotesUtil.getBreakingChanges(json["body"]),',
+    );
+    expect(
+      source("packages/Common/UI/Components/EditionLabel/EditionLabel.tsx"),
+    ).toContain('data-testid="edition-breaking-changes"');
+    expect(page).toContain(
+      "| The edition label and OneUptime Health, in the Admin Dashboard | While a newer release is out | Each release's notes on GitHub, as the daily [update check](/docs/self-hosted/update-checks) reads them |",
+    );
+    expect(page).toContain(
+      `read the notes of each release in between on [GitHub](${ledgerScript.RELEASES_URL}).`,
+    );
+  });
+});
+
 describe("Upgrading: settings whose default changed, held to the list npm run update reads (#12836)", () => {
   const page: string = englishPage();
   const HEADING: string = "### Settings whose default changed";

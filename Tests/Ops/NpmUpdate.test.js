@@ -37,6 +37,11 @@ const {
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const {
+  LEDGER_PATH,
+  RELEASES_URL,
+  formatLedger,
+} = require("../../Scripts/Install/BreakingChanges");
 const { gitEnvironment } = require("./Utils/DockerfileTemplate");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -1150,6 +1155,226 @@ describe("run: the release that runs, not the checkout, is where an update start
 
     expect(source).toContain('} = require("./RunningVersion");');
     expect(source).toContain(": await readRunningVersion({");
+  });
+});
+
+/*
+ * #12885: breaking changes ship in minor releases too (RELEASING.md). Before
+ * it backs anything up, pulls an image or moves the checkout, npm run
+ * update prints the breaking changes between the release that runs and the
+ * one it updates to, with the titles their notes give them, from the list
+ * that release ships - read with git, so no route to GitHub is needed - and
+ * at a terminal asks whether to go on.
+ */
+describe("the breaking changes in between (#12885)", () => {
+  // The list 18.4.0 ships.
+  const LEDGER = formatLedger({
+    through: "18.4.0",
+    releases: [
+      {
+        version: "18.4.0",
+        breakingChanges: [
+          "Retention: A self-hosted server deletes notification logs after 30 days and run logs after 90 days, unless its admin keeps them longer (48cce9c)",
+          "Deploy: On a server under 16 GB, npm start sizes each service's memory limit (#12131) (18022d3)",
+        ],
+      },
+      {
+        version: "18.1.0",
+        breakingChanges: [
+          "Docker Compose: The ingress listens on 127.0.0.1 unless ONEUPTIME_HTTP_HOST says otherwise (#12207)",
+        ],
+      },
+      {
+        version: "17.3.0",
+        breakingChanges: ["RUM: Not between 18.0.0 and 18.4.0 (#11000)"],
+      },
+    ],
+  });
+
+  // The release branch, moved on to 18.4.0, which ships LEDGER.
+  const toRelease = (ledger) => {
+    return behindUpstream(
+      "18.4.0",
+      ledger === null
+        ? []
+        : [[`show ${LATEST}:${LEDGER_PATH}`, answer(ledger || LEDGER)]],
+    );
+  };
+
+  const LISTED = [
+    "  ! 3 breaking changes between 18.0.0 and 18.4.0. Each title says what to do:",
+    "    18.4.0",
+    "      - Retention: A self-hosted server deletes notification logs after 30 days and run logs after 90 days, unless its admin keeps them longer (48cce9c)",
+    "      - Deploy: On a server under 16 GB, npm start sizes each service's memory limit (#12131) (18022d3)",
+    "    18.1.0",
+    "      - Docker Compose: The ingress listens on 127.0.0.1 unless ONEUPTIME_HTTP_HOST says otherwise (#12207)",
+    `    Each release's notes say more: ${RELEASES_URL}`,
+  ];
+
+  test("prints each one, from the release it updates to, before the backup, the pull or the images", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(),
+      });
+      const lines = result.out.lines;
+      const first = lines.indexOf(LISTED[0]);
+
+      expect(result.code).toBe(0);
+      expect(lines.slice(first, first + LISTED.length)).toEqual(LISTED);
+      // Read from git, before the checkout moves.
+      expect(result.git.commands()).toContain(`show ${LATEST}:${LEDGER_PATH}`);
+      expect(
+        result.git.commands().indexOf(`show ${LATEST}:${LEDGER_PATH}`),
+      ).toBeLessThan(
+        result.git.commands().indexOf(`merge --ff-only --quiet ${LATEST}`),
+      );
+      // Then the backup's reminder and the pull.
+      expect(
+        lines.findIndex((line) => {
+          return line.includes("Reminder: back up PostgreSQL");
+        }),
+      ).toBeGreaterThan(first);
+      expect(lines.indexOf("  ✓ Pulled the latest release.")).toBeGreaterThan(
+        first,
+      );
+    });
+  });
+
+  test("at a terminal, n stops the update before anything is backed up, pulled or moved", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(),
+        isInteractive: true,
+        prompt: (question) => {
+          asked.push(question);
+          return "n";
+        },
+      });
+
+      expect(result.code).toBe(1);
+      expect(asked).toEqual(["Go on with the update? [Y/n]: "]);
+      expect(result.out.lines.slice(-1)).toEqual([
+        "  ✗ Update stopped before anything was backed up, pulled or restarted, and the checkout is where it was. Once the breaking changes are taken care of, run npm run update again.",
+      ]);
+      expect(result.backups).toEqual([]);
+      expect(moved(result.git)).toEqual([]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        "HOST=oneuptime.example.com\n",
+      );
+    });
+  });
+
+  test("at a terminal, Enter goes on, to the backup's own question", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(),
+        isInteractive: true,
+        prompt: (question) => {
+          asked.push(question);
+          return "";
+        },
+      });
+
+      expect(result.code).toBe(0);
+      expect(asked[0]).toBe("Go on with the update? [Y/n]: ");
+      expect(asked[1]).toContain(
+        "Back up PostgreSQL before pulling new images?",
+      );
+      expect(moved(result.git)).toEqual([`merge --ff-only --quiet ${LATEST}`]);
+    });
+  });
+
+  test("none in between: nothing is said, and nothing is asked", () => {
+    return inWorkspace("18.1.0", undefined, async (directory) => {
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.1.0",
+        rules: toRelease(
+          formatLedger({
+            through: "18.4.0",
+            releases: [{ version: "18.1.0", breakingChanges: ["Not above"] }],
+          }),
+        ),
+        isInteractive: true,
+        prompt: (question) => {
+          asked.push(question);
+          return "n";
+        },
+      });
+
+      expect(result.out.text()).not.toContain("breaking change");
+      expect(asked).toEqual([
+        expect.stringContaining(
+          "Back up PostgreSQL before pulling new images?",
+        ),
+      ]);
+    });
+  });
+
+  test("a release from before the list: says to read each release's notes, and goes on", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(null),
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.lines).toContain(
+        `  ! 18.4.0 ships no list of the breaking changes since 18.0.0, so read each release's notes before you go on: ${RELEASES_URL}`,
+      );
+    });
+  });
+
+  test("a list that stops before the release says where", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(
+          formatLedger({
+            through: "18.3.0",
+            releases: [{ version: "18.1.0", breakingChanges: ["SSO: One"] }],
+          }),
+        ),
+      });
+
+      expect(result.out.lines).toContain(
+        `  ! The list of breaking changes that 18.4.0 ships stops at 18.3.0: read the notes of the releases after it before you go on: ${RELEASES_URL}`,
+      );
+    });
+  });
+
+  test("a checkout git pull already moved: the list in its own files", () => {
+    return inWorkspace("18.4.0", undefined, async (directory) => {
+      fs.mkdirSync(path.dirname(path.join(directory, LEDGER_PATH)), {
+        recursive: true,
+      });
+      fs.writeFileSync(path.join(directory, LEDGER_PATH), LEDGER);
+
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: upToDate(),
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.lines).toContain(LISTED[0]);
+    });
+  });
+
+  test("the same release, or going back: nothing to say of them", () => {
+    return inWorkspace("18.4.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.4.0",
+        rules: upToDate(),
+      });
+
+      expect(result.out.text()).not.toContain("breaking change");
+      expect(result.git.commands().join("\n")).not.toContain(LEDGER_PATH);
+    });
   });
 });
 

@@ -1651,21 +1651,35 @@ const serverFindings = (response, publicUrl) => {
 
   const answer = response.json;
   const findings = [];
+  // Info (#12885): worth knowing, nothing to fix - a note, after the rest.
+  const notes = [];
 
   for (const entry of Array.isArray(answer.findings) ? answer.findings : []) {
     if (
       !entry ||
       !entry.sentence ||
-      (entry.level !== "fix" && entry.level !== "warn")
+      (entry.level !== "fix" &&
+        entry.level !== "warn" &&
+        entry.level !== "info")
     ) {
       continue;
     }
 
-    findings.push(
+    // Lines under it, as written: a newer release's breaking changes.
+    const details = (Array.isArray(entry.details) ? entry.details : [])
+      .filter((line) => {
+        return typeof line === "string" && line.trim();
+      })
+      .map((line) => {
+        return `- ${line.trim()}`;
+      });
+
+    (entry.level === "info" ? notes : findings).push(
       finding(
-        entry.level,
+        entry.level === "info" ? "note" : entry.level,
         `${entry.title ? `${entry.title}: ` : ""}${entry.sentence}`,
-        serverFixOf(entry, publicUrl),
+        entry.level === "info" ? null : serverFixOf(entry, publicUrl),
+        details,
       ),
     );
   }
@@ -1713,7 +1727,7 @@ const serverFindings = (response, publicUrl) => {
     );
   }
 
-  return findings;
+  return findings.concat(notes);
 };
 
 // Where the products to run are chosen, and what SERVER_PRODUCTS takes.

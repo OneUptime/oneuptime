@@ -570,6 +570,16 @@ Helm before 3.14:
   {{ $helmUpgrade }} -f values.yaml
 {{- end }}
 {{- /*
+  The breaking changes between the release this upgrade replaces and the one
+  it brings, with the title each release's notes give them (#12885,
+  templates/_breaking-changes.tpl, tests/breaking-changes-notes_test.yaml).
+  helm upgrade --dry-run=server prints them before anything changes.
+*/}}
+{{- with (include "oneuptime.breakingChangesNotes" .) }}
+
+{{ . }}
+{{- end }}
+{{- /*
   The gateway's Service is one visitors reach from outside the cluster, and
   nothing says whether kube-proxy hands them to the gateway from their own
   address (externalTrafficPolicy Local) or from a node's (Cluster, Kubernetes'

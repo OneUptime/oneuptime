@@ -21,8 +21,12 @@ import path from "path";
  * their server may contact GitHub. Each claim is held to the code that
  * makes it true:
  *
- *   - the two requests are GitHub's API, at the addresses the server uses
+ *   - the requests are GitHub's API, at the addresses the server uses
  *     unless told otherwise, with nothing about the installation in them;
+ *   - the list of releases is read only while a newer release is out, from
+ *     the latest release's address without its "/latest", 100 to a page
+ *     and 1,000 at most, and OneUptime Health warns of a newer release only
+ *     for the reasons the page gives (#12885);
  *   - the check runs on startup and daily, and asks again at most every 12
  *     hours, and at most once an hour after a failed attempt;
  *   - only master admins are told, by the footers' pill and the Admin
@@ -103,7 +107,7 @@ describe("Update and Security Checks, in English", () => {
     expect(english.split("\n")[0]).toBe(`# ${NAV_TITLE}`);
   });
 
-  test("names the two requests at the addresses the server asks by default", () => {
+  test("names the requests at the addresses the server asks by default", () => {
     for (const [setting, address] of [
       [
         "LATEST_RELEASE_CHECK_URL",
@@ -127,6 +131,58 @@ describe("Update and Security Checks, in English", () => {
       "| `GET /repos/OneUptime/oneuptime/security-advisories?state=published` |",
     );
     expect(client).toContain('.addQueryParam("state", "published")');
+  });
+
+  // #12885: the breaking changes between the version that runs and the latest.
+  test("reads the list of releases only while a newer release is out, where the page says", () => {
+    const newerReleases: string = source(
+      "Common/Types/UpdateCheck/NewerReleases.ts",
+    );
+
+    expect(english).toContain(
+      "| `GET /repos/OneUptime/oneuptime/releases` | Only while a newer release is out, and once for each latest release:",
+    );
+    expect(job).toContain(
+      "? GitHubUpdateCheck.getReleasesUrl(LatestReleaseCheckUrl)",
+    );
+    expect(job).toContain("NewerReleasesUtil.isReadDue({");
+    expect(newerReleases).toContain(
+      "!VersionUtil.isUpdateAvailable({\n        currentVersion: current,\n        latestVersion: latest,\n      })\n    ) {\n      return false;",
+    );
+
+    // 100 to a page, 1,000 at most, and nothing about the installation.
+    expect(client).toContain("export const RELEASES_PER_PAGE: number = 100;");
+    expect(newerReleases).toContain(
+      "export const MAX_NEWER_RELEASES: number = 1000;",
+    );
+    expect(client).toContain(
+      '.addQueryParam("per_page", String(RELEASES_PER_PAGE))\n        .addQueryParam("page", String(page));',
+    );
+    expect(english).toContain(
+      "GitHub lists the releases newest first, 100 to a page, and the check reads the list until it reaches the version you run, at most 1,000 releases.",
+    );
+
+    // A mirror's address without "/releases/latest" has no list.
+    expect(client).toContain(
+      "const LATEST_RELEASE_SUFFIX: RegExp = /\\/releases\\/latest\\/?$/;",
+    );
+    expect(client).toContain(
+      'address.replace(LATEST_RELEASE_SUFFIX, "/releases")',
+    );
+    expect(english).toContain(
+      "The check reads the list of releases at the latest release's address without its `/latest`. A mirror whose address does not end in `/releases/latest` has no list to read",
+    );
+  });
+
+  test("says when OneUptime Health warns of a newer release, as its finding does", () => {
+    const finding: string = source(
+      "Common/Types/InstallationHealth/UpdateAvailableHealth.ts",
+    );
+
+    expect(finding).toContain("export const UPDATE_BEHIND_DAYS: number = 30;");
+    expect(english).toContain(
+      "It warns while there are any, while an advisory affects your version, while it cannot tell what lies in between, or once a newer release has been out for more than 30 days. Otherwise it notes the release, without a warning.",
+    );
   });
 
   test("sends nothing about the installation: no token, no version, OneUptime as the User-Agent", () => {

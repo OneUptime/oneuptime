@@ -47,6 +47,8 @@ PostgreSQL का बैकअप लें, और अगर आपको Click
 
 वे [नीचे दी गई तालिका](#अपने-संस्करण-के-नोट्स-खोजें) में हैं, और अपग्रेड करने से पहले वह करें जो वे माँगते हैं: कुछ कदम, जैसे Helm मानों का नाम बदलना, पहले होने चाहिए।
 
+Minor releases carry breaking changes too: [Breaking changes between releases](#breaking-changes-between-releases) says where OneUptime lists the ones between the release you run and the one you are moving to.
+
 ### अपग्रेड चलाएँ
 
 :::tabs
@@ -112,6 +114,18 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 | [9 → 10](#oneuptime-9-10-से-अपग्रेड-करना) | कुछ नहीं। |
 | [8 → 9](#oneuptime-8-9-से-अपग्रेड-करना) | Helm पर, अपने values से `oneuptimeIngress` ओवरराइड हटाएँ। |
 | [7 → 8](#oneuptime-7-8-से-अपग्रेड-करना) | Helm पर, Postgres, Redis और ClickHouse के लिए नई values संरचना पर जाएँ। पहले बैकअप लें। |
+
+### Breaking changes between releases
+
+A minor release can carry breaking changes too, not only a major version. Each release's notes list them under Breaking changes, and each title says what to do. Before you upgrade, read the ones between the release you run and the one you are moving to. OneUptime lists them, newest release first:
+
+| Where | When | Read from |
+| --- | --- | --- |
+| `npm run update` | Before it backs anything up, pulls an image or moves this folder's files. At a terminal it asks whether to go on, and `n` stops it with nothing changed. With nobody at the terminal, it goes on. | The list the release it updates to ships |
+| `helm upgrade` | In the notes Helm prints at the end of the upgrade. `helm upgrade --dry-run=server` with the same values prints them before anything changes. | The list the chart ships, from the release the app ran |
+| The edition label and OneUptime Health, in the Admin Dashboard | While a newer release is out | Each release's notes on GitHub, as the daily [update check](/docs/self-hosted/update-checks) reads them |
+
+`npm run update` and `helm upgrade` need no route to GitHub. These lists are new: when you update from a release that does not print them, read the notes of each release in between on [GitHub](https://github.com/OneUptime/oneuptime/releases).
 
 ### Settings whose default changed
 
