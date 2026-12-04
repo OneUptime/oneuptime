@@ -294,6 +294,7 @@ import SecurityProtectedEntity from "./SecurityProtectedEntity";
 import SecurityUserErasureRequest from "./SecurityUserErasureRequest";
 import SecurityBlock from "./SecurityBlock";
 import SecurityBlockEnforcement from "./SecurityBlockEnforcement";
+import SecurityBlockDestinationConfirmation from "./SecurityBlockDestinationConfirmation";
 import SecurityBlockCloudWaf from "./SecurityBlockCloudWaf";
 import SecurityBlocklistFeed from "./SecurityBlocklistFeed";
 import SecurityBlocklistFeedFetch from "./SecurityBlocklistFeedFetch";
@@ -841,6 +842,7 @@ const AllModelTypes: Array<{
   SecurityUserErasureRequest,
   SecurityBlock,
   SecurityBlockEnforcement,
+  SecurityBlockDestinationConfirmation,
   SecurityBlockCloudWaf,
   SecurityBlocklistFeed,
   SecurityBlocklistFeedFetch,

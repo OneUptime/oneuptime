@@ -68926,5 +68926,8 @@
   "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "Внутреннее: JSON загруженных карт исходного кода, сжатый и хранящийся один раз для каждого сервиса для всех релизов, которые загружают одну и ту же карту.",
   "Source Map Contents": "Содержимое карт исходного кода",
   "Fast Model Cost Per Million Tokens (USD Cents)": "Стоимость быстрой модели за миллион токенов (центы USD)",
-  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Стоимость за миллион токенов для вызовов быстрой модели, в центах USD. Оставьте пустым, чтобы списывать за них стоимость за миллион токенов."
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Стоимость за миллион токенов для вызовов быстрой модели, в центах USD. Оставьте пустым, чтобы списывать за них стоимость за миллион токенов.",
+  "Block Destination Confirmation": "Подтверждение места назначения блокировок",
+  "Block Destination Confirmations": "Подтверждения мест назначения блокировок",
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "Служебная запись о том, когда OneUptime в последний раз считал место назначения списка блокировки и нашёл там блокировки, которые оно держит."
 }

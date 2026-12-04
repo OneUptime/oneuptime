@@ -1310,6 +1310,7 @@ import { AddRolledUpSeriesFingerprints1809188890000 } from "./1809188890000-AddR
 import { AddTelemetrySourceMapContent1809188900000 } from "./1809188900000-AddTelemetrySourceMapContent";
 import { AddTelemetrySourceMapContentHashIndex1809188910000 } from "./1809188910000-AddTelemetrySourceMapContentHashIndex";
 import { AddLlmProviderFastModelCost1809188920000 } from "./1809188920000-AddLlmProviderFastModelCost";
+import { AddSecurityBlockDestinationConfirmation1809188930000 } from "./1809188930000-AddSecurityBlockDestinationConfirmation";
 
 export default [
   InitialMigration,
@@ -2624,4 +2625,5 @@ export default [
   AddTelemetrySourceMapContent1809188900000,
   AddTelemetrySourceMapContentHashIndex1809188910000,
   AddLlmProviderFastModelCost1809188920000,
+  AddSecurityBlockDestinationConfirmation1809188930000,
 ];

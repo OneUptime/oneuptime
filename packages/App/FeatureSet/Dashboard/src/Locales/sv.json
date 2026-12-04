@@ -68926,5 +68926,8 @@
   "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "Internt: JSON för uppladdade source maps, komprimerat och lagrat en gång per tjänst för alla releaser som laddar upp samma map.",
   "Source Map Contents": "Source map-innehåll",
   "Fast Model Cost Per Million Tokens (USD Cents)": "Kostnad för snabb modell per miljon tokens (USD-cent)",
-  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Kostnad per miljon tokens för anrop till den snabba modellen, i USD-cent. Lämna tomt för att debitera dem kostnaden per miljon tokens."
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Kostnad per miljon tokens för anrop till den snabba modellen, i USD-cent. Lämna tomt för att debitera dem kostnaden per miljon tokens.",
+  "Block Destination Confirmation": "Bekräftelse av blockeringsmål",
+  "Block Destination Confirmations": "Bekräftelser av blockeringsmål",
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "Intern post för när OneUptime senast läste tillbaka ett mål för blocklistan och hittade de blockeringar det håller där."
 }

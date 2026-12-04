@@ -68926,5 +68926,8 @@
   "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.",
   "Source Map Contents": "Source Map Contents",
   "Fast Model Cost Per Million Tokens (USD Cents)": "Fast Model Cost Per Million Tokens (USD Cents)",
-  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens."
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.",
+  "Block Destination Confirmation": "Block Destination Confirmation",
+  "Block Destination Confirmations": "Block Destination Confirmations",
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds."
 }

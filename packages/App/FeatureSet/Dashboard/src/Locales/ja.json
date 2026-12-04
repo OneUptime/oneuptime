@@ -68926,5 +68926,8 @@
   "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "内部用: アップロードされたソースマップの JSON。圧縮され、同じマップをアップロードするすべてのリリースのために、サービスごとに一度だけ保存されます。",
   "Source Map Contents": "ソースマップの内容",
   "Fast Model Cost Per Million Tokens (USD Cents)": "高速モデルの 100 万トークンあたりのコスト（米セント）",
-  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "高速モデルへの呼び出しの 100 万トークンあたりのコスト (米セント)。空のままにすると、100 万トークンあたりのコストで課金されます。"
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "高速モデルへの呼び出しの 100 万トークンあたりのコスト (米セント)。空のままにすると、100 万トークンあたりのコストで課金されます。",
+  "Block Destination Confirmation": "ブロック宛先の確認",
+  "Block Destination Confirmations": "ブロック宛先の確認",
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "OneUptime がブロックリストの宛先を最後に読み戻し、その宛先が保持するブロックを確認した日時の内部記録です。"
 }

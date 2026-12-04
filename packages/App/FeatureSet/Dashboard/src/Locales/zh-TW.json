@@ -68926,5 +68926,8 @@
   "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "內部：已上傳原始碼對應的 JSON，經過壓縮，每個服務只保存一份，供上傳相同對應的所有版本使用。",
   "Source Map Contents": "原始碼對應內容",
   "Fast Model Cost Per Million Tokens (USD Cents)": "快速模型每百萬權杖成本（USD 分）",
-  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "快速模型呼叫每百萬權杖的成本，以 USD 分為單位。留空則按每百萬權杖成本計費。"
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "快速模型呼叫每百萬權杖的成本，以 USD 分為單位。留空則按每百萬權杖成本計費。",
+  "Block Destination Confirmation": "封鎖目標確認",
+  "Block Destination Confirmations": "封鎖目標確認",
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "OneUptime 最後一次回讀封鎖清單目標並在其中找到其所持有的封鎖的時間的內部記錄。"
 }

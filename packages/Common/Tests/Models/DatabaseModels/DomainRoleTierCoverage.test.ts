@@ -176,6 +176,15 @@ const NOT_READABLE_BY_THEIR_DOMAIN_ROLES: Array<string> = [
   "DataSecurityIssueGroup",
 
   /*
+   * When each blocklist destination was last read back (#12499). Nobody
+   * reads this table through the API: its access lists are empty, and the
+   * blocklist's enforcement rows - which the Security tiers read - carry it
+   * to their readers as each row's confirmation
+   * (SecurityBlockEnforcementService).
+   */
+  "SecurityBlockDestinationConfirmation",
+
+  /*
    * The live document an incident's postmortem is written in together
    * (#12071). Nobody reads this table through the API: its access lists are
    * empty, and the postmortem editor's realtime channel reads it as root for

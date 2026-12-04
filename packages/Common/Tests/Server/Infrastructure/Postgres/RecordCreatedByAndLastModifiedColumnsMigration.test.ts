@@ -271,6 +271,11 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     table: "IncidentPostmortemDocumentEdit",
     migration: "1809188570000-AddIncidentPostmortemDocumentEditLog.ts",
   },
+  // When each blocklist destination was last read back (#12499).
+  {
+    table: "SecurityBlockDestinationConfirmation",
+    migration: "1809188930000-AddSecurityBlockDestinationConfirmation.ts",
+  },
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

@@ -68926,5 +68926,8 @@
   "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "داخلي: ملفات JSON لخرائط المصدر المرفوعة، مضغوطة ومحفوظة مرة واحدة لكل خدمة لجميع الإصدارات التي ترفع الخريطة نفسها.",
   "Source Map Contents": "محتويات خرائط المصدر",
   "Fast Model Cost Per Million Tokens (USD Cents)": "تكلفة النموذج السريع لكل مليون رمز (بالسنت الأمريكي)",
-  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "التكلفة لكل مليون رمز لاستدعاءات النموذج السريع، بالسنت الأمريكي. اتركه فارغًا لاحتسابها بالتكلفة لكل مليون رمز."
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "التكلفة لكل مليون رمز لاستدعاءات النموذج السريع، بالسنت الأمريكي. اتركه فارغًا لاحتسابها بالتكلفة لكل مليون رمز.",
+  "Block Destination Confirmation": "تأكيد وجهة الحظر",
+  "Block Destination Confirmations": "تأكيدات وجهات الحظر",
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "سجل داخلي لآخر مرة قرأ فيها OneUptime وجهة من وجهات قائمة الحظر ووجد فيها الحظر الذي تطبّقه."
 }
