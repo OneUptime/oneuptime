@@ -2525,7 +2525,7 @@ describe("Day 2 readers & secret scrubbing (#12025)", () => {
       InstallationHealthReaders["postgresHealth"]
     > = async () => {
       postgresCalls += 1;
-      return { totalConnections: 92, maxConnections: 100, blockedQueries: 2 };
+      return { totalConnections: 92, maxConnections: 100 };
     };
     const clickhouseHealthReader: NonNullable<
       InstallationHealthReaders["clickhouseHealth"]

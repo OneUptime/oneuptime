@@ -26,6 +26,7 @@ import InstallationHealthUtil, {
   InstallationHealthFinding,
   InstallationHealthFindingId,
   InstallationHealthLevel,
+  InstallationHealthPostgresSnapshot,
   InstallationHealthProduct,
   InstallationHealthProducts,
   InstallationHealthUnchecked,
@@ -2330,18 +2331,42 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       ).toEqual([]);
     });
 
-    test("PostgreSQL blocked queries warn below 5 and are a Fix at 5+", () => {
+    // Of waits longer than 30 seconds, for a lock that is not advisory (#12780).
+    test("PostgreSQL lock waits warn once one has lasted 5 minutes and are a Fix at 5+", () => {
+      const lockWaits: (
+        waitingLong: number,
+        waitingVeryLong: number,
+      ) => InstallationHealthPostgresSnapshot = (
+        waitingLong: number,
+        waitingVeryLong: number,
+      ): InstallationHealthPostgresSnapshot => {
+        return {
+          lockWaits: {
+            waitingLong: waitingLong,
+            waitingVeryLong: waitingVeryLong,
+            longestWaitSeconds: waitingVeryLong > 0 ? 400 : 60,
+            blocker: null,
+            advisoryWaits: 0,
+            advisoryHolder: null,
+          },
+        };
+      };
+
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({ postgresHealth: lockWaits(2, 0) }),
+        ),
+      ).toEqual([]);
+
       const warn: InstallationHealthFinding = only(
-        healthyFacts({ postgresHealth: { blockedQueries: 2 } }),
+        healthyFacts({ postgresHealth: lockWaits(2, 1) }),
       );
       expect(warn.id).toBe(InstallationHealthFindingId.PostgresBlockedQueries);
       expect(warn.level).toBe(InstallationHealthLevel.Warn);
 
       const fix: InstallationHealthFinding = only(
         healthyFacts({
-          postgresHealth: {
-            blockedQueries: POSTGRES_BLOCKED_QUERIES_FIX_COUNT,
-          },
+          postgresHealth: lockWaits(POSTGRES_BLOCKED_QUERIES_FIX_COUNT, 0),
         }),
       );
       expect(fix.level).toBe(InstallationHealthLevel.Fix);

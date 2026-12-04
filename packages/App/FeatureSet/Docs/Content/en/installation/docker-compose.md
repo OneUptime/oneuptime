@@ -857,6 +857,18 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
 The Admin Dashboard lists the probe under **Settings > Shared with All Projects > Global Probes**. It reaches OneUptime at `GLOBAL_PROBE_1_ONEUPTIME_URL`, which is `http://localhost` (port 80) by default. `npm start` moves it to the ingress's port while it points at `localhost`. If you set it to another address, or started OneUptime with the Docker CLI, set it to the ingress's new port, for example `http://localhost:8080`, and restart OneUptime.
 :::
 
+:::details OneUptime Health says PostgreSQL queries wait for a lock
+**OneUptime Health** counts the queries that have waited more than 30 seconds for a lock, and names the session holding it: its process ID, application, user, address and state, such as `pid 4123 (psql, postgres@10.0.0.5, idle in transaction)`. Five such waits are something to fix, and one that has waited more than 5 minutes is worth a look. A wait for one of OneUptime's own advisory locks never counts: a replica waits for one while another runs the migrations, and writes held to a project's limits take turns on purpose.
+
+The usual cause is a session left in a transaction, such as a `psql` left open after `BEGIN`. End it with the process ID the finding names. Its open transaction is rolled back:
+
+```bash
+echo "SELECT pg_terminate_backend(4123);" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
+```
+
+Never end a session that runs a migration: the finding says when the session holding the lock runs one of OneUptime's, and the queries carry on once it is done.
+:::
+
 :::details You need one service's DEBUG lines
 In the Admin Dashboard, open **OneUptime Health > Diagnostic Logs** and raise the log level of one service: the app, the worker, the telemetry writer, the global probes or the global Runner. Choose a level and for how long: 15 minutes, 1 hour or 4 hours. Nothing restarts, so what you are debugging stays as it is. The app, the worker and the telemetry writer log at that level within 10 seconds; the bundled probes and the global Runner do from their next check-in, within a minute. Each goes back to `LOG_LEVEL` by itself when the time is up, or when you choose **Back to LOG_LEVEL now**. **Instance Logs** records who raised which level, and when it went back. DEBUG lines can hold sensitive data, so raise the level only as long as you need it.
 

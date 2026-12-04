@@ -1661,11 +1661,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
           ? { unread: doctorStats.failures }
           : {}),
         totalConnections: doctorStats?.totalConnections ?? null,
-        activeConnections: doctorStats?.activeConnections ?? null,
         maxConnections: doctorStats?.maxConnections ?? null,
         usableConnections: doctorStats?.usableConnections ?? null,
-        blockedQueries: doctorStats?.blockedQueries ?? null,
-        waitingOnLock: doctorStats?.waitingOnLock ?? null,
+        lockWaits: doctorStats?.lockWaits ?? null,
         maxXidAge: doctorStats?.maxXidAge ?? null,
         maxMultiXactIdAge: doctorStats?.maxMultiXactIdAge ?? null,
         readReplica: replicaStatus.configured

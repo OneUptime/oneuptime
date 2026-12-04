@@ -1,3 +1,11 @@
+import { SCHEMA_MIGRATION_ADVISORY_LOCK_ID } from "../../Infrastructure/Postgres/SchemaMigrationRunnerLock";
+import {
+  InstallationHealthPostgresLockWaits,
+  InstallationHealthPostgresSession,
+  POSTGRES_LOCK_WAIT_COUNTED_AFTER_SECONDS,
+  POSTGRES_LOCK_WAIT_WARN_AFTER_SECONDS,
+} from "../../../Types/InstallationHealth/PostgresFindings";
+
 /*
  * WHAT ONEUPTIME READS OF ITS POSTGRESQL, READ ONE WAY EVERYWHERE (#12770).
  *
@@ -7,7 +15,7 @@
  * read PostgreSQL's connections and transaction ID age. Each used to count
  * them its own way, and the edition with the overview counted better than
  * the doctor every edition relies on. They all ask these now, so they cannot
- * drift apart again.
+ * drift apart again. The doctor reads its lock waits here too (#12780).
  *
  * Each read takes the query to run its statement with: the app's pool, or a
  * connection of its own. It throws what the query throws, for its caller to
@@ -138,5 +146,337 @@ export async function readPostgresWraparoundAges(
   return {
     transactionIdAge: toPostgresNumber(row?.["max_xid_age"]),
     multiXactIdAge: toPostgresNumber(row?.["max_mxid_age"]),
+  };
+}
+
+/*
+ * The session advisory locks OneUptime's migrations take their turns
+ * under: the data migrations' (DATA_MIGRATION_ADVISORY_LOCK_ID), the
+ * startup migrations' (STARTUP_MIGRATION_ADVISORY_LOCK_ID) and the schema
+ * migrations' (SCHEMA_MIGRATION_ADVISORY_LOCK_ID). A session that holds one
+ * is running a migration (#12780).
+ */
+export const MIGRATION_ADVISORY_LOCK_IDS: ReadonlyArray<string> = [
+  "8029466109966647297",
+  "8029466109966647298",
+  SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+];
+
+const TWO_TO_THE_32: bigint = BigInt(4294967296);
+
+/*
+ * How pg_locks lists an advisory lock on a bigint key: its high 32 bits as
+ * classid and its low 32 bits as objid (with objsubid 1), both unsigned.
+ */
+export const getAdvisoryLockParts: (lockId: string) => {
+  classId: number;
+  objId: number;
+} = (lockId: string): { classId: number; objId: number } => {
+  const signed: bigint = BigInt(lockId);
+  const key: bigint =
+    signed < BigInt(0) ? signed + TWO_TO_THE_32 * TWO_TO_THE_32 : signed;
+
+  return {
+    classId: Number(key / TWO_TO_THE_32),
+    objId: Number(key % TWO_TO_THE_32),
+  };
+};
+
+const MIGRATION_ADVISORY_LOCKS_SQL: string = MIGRATION_ADVISORY_LOCK_IDS.map(
+  (lockId: string): string => {
+    const parts: { classId: number; objId: number } =
+      getAdvisoryLockParts(lockId);
+
+    return `(${parts.classId}, ${parts.objId})`;
+  },
+).join(", ");
+
+/*
+ * A session as a finding names it, from pg_stat_activity `a`: never its
+ * query, which may hold data. Another role's state, transaction and
+ * address are hidden from a role without pg_read_all_stats, and read null.
+ */
+const POSTGRES_SESSION_COLUMNS_SQL: string = `a.pid,
+  a.usename AS user_name,
+  a.application_name,
+  host(a.client_addr) AS client_address,
+  a.state,
+  EXTRACT(EPOCH FROM (now() - a.xact_start))::float8 AS transaction_seconds,
+  EXISTS (
+    SELECT 1 FROM pg_locks l
+    WHERE l.pid = a.pid
+      AND l.granted
+      AND l.locktype = 'advisory'
+      AND l.objsubid = 1
+      AND (l.classid::bigint, l.objid::bigint) IN (${MIGRATION_ADVISORY_LOCKS_SQL})
+  ) AS is_migration`;
+
+// At most this many lock waits are read: more says enough.
+export const POSTGRES_LOCK_WAITERS_READ: number = 1000;
+
+/*
+ * Every backend of OneUptime's database that waits for a lock now, how
+ * long it has (since its state last changed, as its statement began), and
+ * the sessions it waits for. pg_blocking_pids is asked only of those that
+ * wait.
+ */
+export const POSTGRES_LOCK_WAITERS_SQL: string = `SELECT
+  a.pid,
+  a.wait_event = 'advisory' AS is_advisory,
+  EXTRACT(EPOCH FROM (now() - a.state_change))::float8 AS waited_seconds,
+  pg_blocking_pids(a.pid) AS blocking_pids
+FROM pg_stat_activity a
+WHERE a.wait_event_type = 'Lock'
+  AND a.datname = current_database()
+  AND a.pid <> pg_backend_pid()
+ORDER BY a.state_change
+LIMIT ${POSTGRES_LOCK_WAITERS_READ}`;
+
+// The sessions of these process IDs, as findings name them.
+export const getPostgresSessionsSql: (pids: Array<number>) => string = (
+  pids: Array<number>,
+): string => {
+  return `SELECT ${POSTGRES_SESSION_COLUMNS_SQL}
+FROM pg_stat_activity a
+WHERE a.pid IN (${pids.join(", ")})`;
+};
+
+// A process ID PostgreSQL answered: a whole number, 0 for a prepared transaction.
+const toPid: (value: unknown) => number | null = (
+  value: unknown,
+): number | null => {
+  const pid: number | null = toPostgresNumber(value);
+
+  return pid !== null && Number.isInteger(pid) && pid >= 0 ? pid : null;
+};
+
+// pg_blocking_pids's int[]: an array from node-postgres, its text form otherwise.
+const toPids: (value: unknown) => Array<number> = (
+  value: unknown,
+): Array<number> => {
+  const items: Array<unknown> = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? value.replace(/[{}\s]/g, "").split(",")
+      : [];
+
+  return items.map(toPid).filter((pid: number | null): pid is number => {
+    return pid !== null;
+  });
+};
+
+const toText: (value: unknown) => string | null = (
+  value: unknown,
+): string | null => {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+};
+
+const toSession: (
+  row: PostgresReadRow,
+) => InstallationHealthPostgresSession | null = (
+  row: PostgresReadRow,
+): InstallationHealthPostgresSession | null => {
+  const pid: number | null = toPid(row["pid"]);
+
+  if (pid === null) {
+    return null;
+  }
+
+  return {
+    pid: pid,
+    user: toText(row["user_name"]),
+    application: toText(row["application_name"]),
+    clientAddress: toText(row["client_address"]),
+    state: toText(row["state"]),
+    transactionSeconds: toPostgresNumber(row["transaction_seconds"]),
+    isMigration: row["is_migration"] === true || row["is_migration"] === "t",
+  };
+};
+
+interface PostgresLockWaiter {
+  pid: number;
+  isAdvisory: boolean;
+  waitedSeconds: number;
+  blockingPids: Array<number>;
+}
+
+/*
+ * The sessions at the head of the chains a waiter is in: one it waits for
+ * that does not wait itself. A session ahead in the chain that waits too
+ * would not let go if it were ended, so it is not the one to name.
+ */
+const getHeadsOf: (
+  waiter: PostgresLockWaiter,
+  waiters: Map<number, PostgresLockWaiter>,
+) => Set<number> = (
+  waiter: PostgresLockWaiter,
+  waiters: Map<number, PostgresLockWaiter>,
+): Set<number> => {
+  const heads: Set<number> = new Set<number>();
+  const seen: Set<number> = new Set<number>([waiter.pid]);
+  const next: Array<number> = [...waiter.blockingPids];
+
+  while (next.length > 0) {
+    const pid: number = next.shift()!;
+
+    if (seen.has(pid)) {
+      continue;
+    }
+
+    seen.add(pid);
+
+    const ahead: PostgresLockWaiter | undefined = waiters.get(pid);
+
+    if (ahead && ahead.blockingPids.length > 0) {
+      next.push(...ahead.blockingPids);
+    } else {
+      heads.add(pid);
+    }
+  }
+
+  return heads;
+};
+
+// The head most of these waiters wait behind; null when none was named.
+const getMostWaitedFor: (
+  waiting: Array<PostgresLockWaiter>,
+  waiters: Map<number, PostgresLockWaiter>,
+) => number | null = (
+  waiting: Array<PostgresLockWaiter>,
+  waiters: Map<number, PostgresLockWaiter>,
+): number | null => {
+  const counts: Map<number, number> = new Map<number, number>();
+
+  for (const waiter of waiting) {
+    for (const head of getHeadsOf(waiter, waiters)) {
+      counts.set(head, (counts.get(head) || 0) + 1);
+    }
+  }
+
+  let most: number | null = null;
+
+  for (const [pid, count] of counts) {
+    if (most === null || count > counts.get(most)!) {
+      most = pid;
+    }
+  }
+
+  return most;
+};
+
+/*
+ * PostgreSQL's lock waits, judged as #12780 asks: only a wait on a lock
+ * that is not advisory, and that has lasted, counts - with the session it
+ * waits for, named. A wait on an advisory lock is OneUptime's own, on
+ * purpose (ProjectLimitLock's writes one after another, a replica waiting
+ * while another migrates), and is only counted apart.
+ */
+export async function readPostgresLockWaits(
+  query: PostgresQuery,
+): Promise<InstallationHealthPostgresLockWaits> {
+  const waiters: Map<number, PostgresLockWaiter> = new Map<
+    number,
+    PostgresLockWaiter
+  >();
+
+  for (const row of postgresRowsOf(await query(POSTGRES_LOCK_WAITERS_SQL))) {
+    const pid: number | null = toPid(row["pid"]);
+
+    if (pid === null) {
+      continue;
+    }
+
+    waiters.set(pid, {
+      pid: pid,
+      isAdvisory: row["is_advisory"] === true || row["is_advisory"] === "t",
+      waitedSeconds: Math.max(0, toPostgresNumber(row["waited_seconds"]) ?? 0),
+      blockingPids: toPids(row["blocking_pids"]),
+    });
+  }
+
+  const counted: Array<PostgresLockWaiter> = [...waiters.values()].filter(
+    (waiter: PostgresLockWaiter): boolean => {
+      return (
+        !waiter.isAdvisory &&
+        waiter.waitedSeconds > POSTGRES_LOCK_WAIT_COUNTED_AFTER_SECONDS
+      );
+    },
+  );
+  const advisory: Array<PostgresLockWaiter> = [...waiters.values()].filter(
+    (waiter: PostgresLockWaiter): boolean => {
+      return waiter.isAdvisory;
+    },
+  );
+
+  const blockerPid: number | null = getMostWaitedFor(counted, waiters);
+  const advisoryHolderPid: number | null = getMostWaitedFor(advisory, waiters);
+
+  // A prepared transaction (pid 0) has no session to read.
+  const pids: Array<number> = [
+    ...new Set(
+      [blockerPid, advisoryHolderPid].filter(
+        (pid: number | null): pid is number => {
+          return pid !== null && pid > 0;
+        },
+      ),
+    ),
+  ];
+
+  const sessions: Map<number, InstallationHealthPostgresSession> = new Map<
+    number,
+    InstallationHealthPostgresSession
+  >();
+
+  if (pids.length > 0) {
+    for (const row of postgresRowsOf(
+      await query(getPostgresSessionsSql(pids)),
+    )) {
+      const session: InstallationHealthPostgresSession | null = toSession(row);
+
+      if (session) {
+        sessions.set(session.pid, session);
+      }
+    }
+  }
+
+  // A session gone since, or hidden: named by its process ID alone.
+  const sessionOf: (
+    pid: number | null,
+  ) => InstallationHealthPostgresSession | null = (
+    pid: number | null,
+  ): InstallationHealthPostgresSession | null => {
+    if (pid === null) {
+      return null;
+    }
+
+    return (
+      sessions.get(pid) || {
+        pid: pid,
+        user: null,
+        application: null,
+        clientAddress: null,
+        state: null,
+        transactionSeconds: null,
+        isMigration: false,
+      }
+    );
+  };
+
+  return {
+    waitingLong: counted.length,
+    waitingVeryLong: counted.filter((waiter: PostgresLockWaiter): boolean => {
+      return waiter.waitedSeconds > POSTGRES_LOCK_WAIT_WARN_AFTER_SECONDS;
+    }).length,
+    longestWaitSeconds:
+      counted.length > 0
+        ? Math.max(
+            ...counted.map((waiter: PostgresLockWaiter): number => {
+              return waiter.waitedSeconds;
+            }),
+          )
+        : null,
+    blocker: sessionOf(blockerPid),
+    advisoryWaits: advisory.length,
+    advisoryHolder: sessionOf(advisoryHolderPid),
   };
 }

@@ -255,6 +255,8 @@ const TROUBLESHOOTING_COVERAGE = {
     "Detected: the certificate HOST presents, and the app's CoreSSL lines when it is not issued.",
   "The bundled probe shows Disconnected after you moved the ingress port":
     "Detected: probe-1 not running, and the server's probe check (no global probe reporting).",
+  "OneUptime Health says PostgreSQL queries wait for a lock":
+    "Detected: OneUptime's own check of PostgreSQL's lock waits (#12780), which names the session holding the lock and whether it runs a migration.",
   "You need one service's DEBUG lines":
     "Not: there is nothing to detect. The Admin Dashboard raises one service's log level for a while, in OneUptime Health > Diagnostic Logs.",
 };

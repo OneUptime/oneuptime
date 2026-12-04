@@ -1,8 +1,18 @@
 import {
+  SCHEMA_MIGRATION_ADVISORY_LOCK_CLASS_ID,
+  SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+  SCHEMA_MIGRATION_ADVISORY_LOCK_OBJ_ID,
+} from "../../../../Server/Infrastructure/Postgres/SchemaMigrationRunnerLock";
+import {
+  MIGRATION_ADVISORY_LOCK_IDS,
   POSTGRES_CONNECTION_COUNTS_SQL,
+  POSTGRES_LOCK_WAITERS_SQL,
   POSTGRES_WRAPAROUND_AGES_SQL,
   PostgresQuery,
+  getAdvisoryLockParts,
+  getPostgresSessionsSql,
   readPostgresConnectionCounts,
+  readPostgresLockWaits,
   readPostgresWraparoundAges,
 } from "../../../../Server/Utils/InstanceHealth/PostgresReadings";
 import { describe, expect, jest, test } from "@jest/globals";
@@ -140,5 +150,246 @@ describe("PostgreSQL's wraparound", () => {
         answering([{ max_xid_age: null, max_mxid_age: "x" }]),
       ),
     ).toEqual({ transactionIdAge: null, multiXactIdAge: null });
+  });
+});
+
+/*
+ * A query that answers the lock waits' statement with `waiters`, and the
+ * sessions' with `sessions`, and keeps what it was asked.
+ */
+const lockWaitsAnswering: (
+  waiters: Array<Record<string, unknown>>,
+  sessions?: Array<Record<string, unknown>>,
+) => Mock<PostgresQuery> = (
+  waiters: Array<Record<string, unknown>>,
+  sessions: Array<Record<string, unknown>> = [],
+): Mock<PostgresQuery> => {
+  return jest.fn<PostgresQuery>(async (sql: string): Promise<unknown> => {
+    return sql === POSTGRES_LOCK_WAITERS_SQL ? waiters : sessions;
+  });
+};
+
+const waiter: (
+  pid: number,
+  waitedSeconds: number,
+  blockingPids: unknown,
+  isAdvisory?: boolean,
+) => Record<string, unknown> = (
+  pid: number,
+  waitedSeconds: number,
+  blockingPids: unknown,
+  isAdvisory: boolean = false,
+): Record<string, unknown> => {
+  return {
+    pid: pid,
+    is_advisory: isAdvisory,
+    waited_seconds: waitedSeconds,
+    blocking_pids: blockingPids,
+  };
+};
+
+describe("PostgreSQL's lock waits (#12780)", () => {
+  test("count only the waits for a lock that is not advisory and that have lasted, and name the session they wait for", async () => {
+    const query: Mock<PostgresQuery> = lockWaitsAnswering(
+      [
+        // Five sessions blocked for a minute by an open transaction's row lock.
+        waiter(201, 61, [101]),
+        waiter(202, 62, [101]),
+        waiter(203, 63, [101]),
+        waiter(204, 64, [101]),
+        waiter(205, 65, [101]),
+        // A wait of a moment, gone on reload.
+        waiter(206, 2, [101]),
+        // Replicas waiting their turn while another migrates.
+        waiter(301, 120, [401], true),
+        waiter(302, 121, [401], true),
+        waiter(303, 122, [401], true),
+      ],
+      [
+        {
+          pid: 101,
+          user_name: "postgres",
+          application_name: "psql",
+          client_address: "10.0.0.5",
+          state: "idle in transaction",
+          transaction_seconds: 70.5,
+          is_migration: false,
+        },
+        {
+          pid: 401,
+          user_name: "oneuptime",
+          application_name: "oneuptime",
+          client_address: "10.0.0.9",
+          state: "active",
+          transaction_seconds: 300,
+          is_migration: true,
+        },
+      ],
+    );
+
+    expect(await readPostgresLockWaits(query)).toEqual({
+      waitingLong: 5,
+      waitingVeryLong: 0,
+      longestWaitSeconds: 65,
+      blocker: {
+        pid: 101,
+        user: "postgres",
+        application: "psql",
+        clientAddress: "10.0.0.5",
+        state: "idle in transaction",
+        transactionSeconds: 70.5,
+        isMigration: false,
+      },
+      advisoryWaits: 3,
+      advisoryHolder: {
+        pid: 401,
+        user: "oneuptime",
+        application: "oneuptime",
+        clientAddress: "10.0.0.9",
+        state: "active",
+        transactionSeconds: 300,
+        isMigration: true,
+      },
+    });
+
+    // The sessions are read once, both of them, by process ID.
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(String(query.mock.calls[1]![0])).toBe(
+      getPostgresSessionsSql([101, 401]),
+    );
+  });
+
+  test("count a wait past 5 minutes apart", async () => {
+    const waits: Awaited<ReturnType<typeof readPostgresLockWaits>> =
+      await readPostgresLockWaits(
+        lockWaitsAnswering([waiter(201, 400, [101]), waiter(202, 40, [101])]),
+      );
+
+    expect(waits.waitingLong).toBe(2);
+    expect(waits.waitingVeryLong).toBe(1);
+    expect(waits.longestWaitSeconds).toBe(400);
+  });
+
+  test("name the head of a chain, not a session that waits itself", async () => {
+    // 203 waits for 202, 202 for 201's tuple lock, and 201 for 101's transaction.
+    const query: Mock<PostgresQuery> = lockWaitsAnswering(
+      [waiter(201, 90, [101]), waiter(202, 80, [201]), waiter(203, 70, [202])],
+      [{ pid: 101, user_name: "postgres", is_migration: false }],
+    );
+
+    const waits: Awaited<ReturnType<typeof readPostgresLockWaits>> =
+      await readPostgresLockWaits(query);
+
+    expect(waits.waitingLong).toBe(3);
+    expect(waits.blocker?.pid).toBe(101);
+    expect(String(query.mock.calls[1]![0])).toBe(getPostgresSessionsSql([101]));
+  });
+
+  test("name a prepared transaction, which pg_blocking_pids says as pid 0, without a session to read", async () => {
+    const query: Mock<PostgresQuery> = lockWaitsAnswering([
+      waiter(201, 90, [0]),
+    ]);
+
+    const waits: Awaited<ReturnType<typeof readPostgresLockWaits>> =
+      await readPostgresLockWaits(query);
+
+    expect(waits.blocker).toEqual({
+      pid: 0,
+      user: null,
+      application: null,
+      clientAddress: null,
+      state: null,
+      transactionSeconds: null,
+      isMigration: false,
+    });
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  test("name a session gone since by its process ID alone", async () => {
+    const waits: Awaited<ReturnType<typeof readPostgresLockWaits>> =
+      await readPostgresLockWaits(
+        lockWaitsAnswering([waiter(201, 90, [101])], []),
+      );
+
+    expect(waits.blocker).toEqual({
+      pid: 101,
+      user: null,
+      application: null,
+      clientAddress: null,
+      state: null,
+      transactionSeconds: null,
+      isMigration: false,
+    });
+  });
+
+  test("name a hidden session by what PostgreSQL still says of it", async () => {
+    const waits: Awaited<ReturnType<typeof readPostgresLockWaits>> =
+      await readPostgresLockWaits(
+        lockWaitsAnswering(
+          // pg_blocking_pids's text form, where the driver does not parse int[].
+          [waiter(201, 90, "{101}"), waiter(202, 90, "{102}")],
+          [{ pid: 101, user_name: "postgres", state: null, is_migration: "f" }],
+        ),
+      );
+
+    expect(waits.blocker).toEqual({
+      pid: 101,
+      user: "postgres",
+      application: null,
+      clientAddress: null,
+      state: null,
+      transactionSeconds: null,
+      isMigration: false,
+    });
+  });
+
+  test("with nothing waiting, ask once and name no one", async () => {
+    const query: Mock<PostgresQuery> = lockWaitsAnswering([]);
+
+    expect(await readPostgresLockWaits(query)).toEqual({
+      waitingLong: 0,
+      waitingVeryLong: 0,
+      longestWaitSeconds: null,
+      blocker: null,
+      advisoryWaits: 0,
+      advisoryHolder: null,
+    });
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  test("are read of OneUptime's database, by what is waited for, never by a query's text", () => {
+    expect(POSTGRES_LOCK_WAITERS_SQL).toContain("a.wait_event_type = 'Lock'");
+    expect(POSTGRES_LOCK_WAITERS_SQL).toContain(
+      "a.datname = current_database()",
+    );
+    expect(POSTGRES_LOCK_WAITERS_SQL).toContain("pg_backend_pid()");
+    expect(POSTGRES_LOCK_WAITERS_SQL).toContain("now() - a.state_change");
+    expect(POSTGRES_LOCK_WAITERS_SQL).not.toContain("a.query");
+    expect(getPostgresSessionsSql([101])).not.toContain("a.query");
+  });
+
+  test("tell a migration's session by the migrations' advisory locks, as pg_locks lists them", () => {
+    expect(MIGRATION_ADVISORY_LOCK_IDS).toEqual([
+      // DATA_MIGRATION_ADVISORY_LOCK_ID and STARTUP_MIGRATION_ADVISORY_LOCK_ID (App).
+      "8029466109966647297",
+      "8029466109966647298",
+      SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+    ]);
+    expect(getAdvisoryLockParts(SCHEMA_MIGRATION_ADVISORY_LOCK_ID)).toEqual({
+      classId: SCHEMA_MIGRATION_ADVISORY_LOCK_CLASS_ID,
+      objId: SCHEMA_MIGRATION_ADVISORY_LOCK_OBJ_ID,
+    });
+    expect(getAdvisoryLockParts("8029466109966647297")).toEqual({
+      classId: 0x6f6e64e2,
+      objId: 0x94998001,
+    });
+    // A negative key, as pg_locks lists it: unsigned.
+    expect(getAdvisoryLockParts("-1")).toEqual({
+      classId: 0xffffffff,
+      objId: 0xffffffff,
+    });
+    expect(getPostgresSessionsSql([101])).toContain(
+      "(l.classid::bigint, l.objid::bigint) IN ((1869505762, 2493087745), (1869505762, 2493087746), (1869505762, 2493087747))",
+    );
   });
 });

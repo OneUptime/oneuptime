@@ -127,6 +127,9 @@ import { QueueJobsRunBy } from "../InstanceCapacity/QueueWait";
 import { InstallationHealthAddressMismatch } from "./OpenedAddress";
 import PostgresFindingsUtil, {
   INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS,
+  InstallationHealthPostgresLockWaits,
+  POSTGRES_LOCK_WAITS_FIX_COUNT,
+  PostgresFindingVerdict,
   PostgresWraparoundVerdict,
 } from "./PostgresFindings";
 import RealtimeConnectionErrorsUtil, {
@@ -676,7 +679,9 @@ export const VALKEY_REJECTED_CONNECTIONS_FIX_COUNT: number = 100;
 
 export const POSTGRES_CONNECTIONS_WARN_PERCENT: number = 75;
 export const POSTGRES_CONNECTIONS_FIX_PERCENT: number = 90;
-export const POSTGRES_BLOCKED_QUERIES_FIX_COUNT: number = 5;
+// Of waits longer than 30 seconds, for a lock that is not advisory (#12780).
+export const POSTGRES_BLOCKED_QUERIES_FIX_COUNT: number =
+  POSTGRES_LOCK_WAITS_FIX_COUNT;
 export const POSTGRES_XID_WRAPAROUND_LIMIT: number = 2_000_000_000;
 export const POSTGRES_WRAPAROUND_WARN_PERCENT: number = 50;
 export const POSTGRES_WRAPAROUND_FIX_PERCENT: number = 75;
@@ -798,13 +803,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
     },
   },
+  // Waits that last, for a lock that is not advisory (#12780): PostgresFindings.
   [InstallationHealthFindingId.PostgresBlockedQueries]: {
     title: translationKey("PostgreSQL lock waits"),
     words: translationKey(
-      "PostgreSQL queries blocked waiting on locks: {{count}}. Lock waits can stall requests and background jobs.",
+      "PostgreSQL queries have waited more than 30 seconds for a lock: {{queries}}, the longest for {{waited}}.",
     ),
     fix: translationKey(
-      "Open PostgreSQL activity on the PostgreSQL page of OneUptime Health to identify and end the blocking query.",
+      "Find the session holding the lock with pg_blocking_pids(), and end it with pg_terminate_backend() unless it is running a migration: never end a session that runs a migration, let it finish.",
     ),
   },
   [InstallationHealthFindingId.PostgresWraparound]: {
@@ -2021,8 +2027,12 @@ export interface InstallationHealthPostgresSnapshot {
    * max_connections then.
    */
   usableConnections?: number | null | undefined;
-  blockedQueries?: number | null | undefined;
-  waitingOnLock?: number | null | undefined;
+  /*
+   * The lock waits that last, and the session they wait for (#12780). Left
+   * out by an older reader, whose counts of the waits of a moment, advisory
+   * ones too, are no longer judged.
+   */
+  lockWaits?: InstallationHealthPostgresLockWaits | null | undefined;
   maxXidAge?: number | null | undefined;
   // The largest multixact ID age, judged as transaction ID age is (#12770).
   maxMultiXactIdAge?: number | null | undefined;
@@ -2983,27 +2993,16 @@ export default class InstallationHealthUtil {
       }
     }
 
-    const blockedCount: number = Math.max(
-      typeof pg.blockedQueries === "number" &&
-        Number.isFinite(pg.blockedQueries)
-        ? Math.floor(pg.blockedQueries)
-        : 0,
-      typeof pg.waitingOnLock === "number" && Number.isFinite(pg.waitingOnLock)
-        ? Math.floor(pg.waitingOnLock)
-        : 0,
-    );
+    // Waits that last, never OneUptime's own advisory ones (#12780).
+    const lockWaits: PostgresFindingVerdict | null =
+      PostgresFindingsUtil.getLockWaits(pg.lockWaits);
 
-    if (blockedCount > 0) {
+    if (lockWaits) {
       findings.push(
-        InstallationHealthUtil.ofCatalogue({
-          id: InstallationHealthFindingId.PostgresBlockedQueries,
-          level:
-            blockedCount >= POSTGRES_BLOCKED_QUERIES_FIX_COUNT
-              ? InstallationHealthLevel.Fix
-              : InstallationHealthLevel.Warn,
-          values: { count: String(blockedCount) },
-          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
-        }),
+        InstallationHealthUtil.ofPostgresVerdict(
+          InstallationHealthFindingId.PostgresBlockedQueries,
+          lockWaits,
+        ),
       );
     }
 
@@ -3088,6 +3087,47 @@ export default class InstallationHealthUtil {
     }
 
     return findings;
+  }
+
+  /*
+   * A PostgreSQL finding PostgresFindingsUtil judged (#12780): its
+   * catalogue's title, and its catalogue's words and fix where it has none
+   * of its own. Its lengths of time are said as the clocks' are: whole
+   * seconds under a minute, then whole minutes, hours or days.
+   */
+  private static ofPostgresVerdict(
+    id: InstallationHealthFindingId,
+    verdict: PostgresFindingVerdict,
+  ): InstallationHealthFinding {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[id];
+    const plurals: Record<string, InstallationHealthPlural> = {
+      ...(verdict.counts || {}),
+    };
+
+    for (const [key, seconds] of Object.entries(verdict.durations || {})) {
+      const amount: ClockSkewAmount = ClockSkewUtil.getAmount(seconds * 1000);
+
+      plurals[key] = {
+        count: amount.count,
+        ...(amount.unit === "second"
+          ? INSTALLATION_HEALTH_SECONDS
+          : INSTALLATION_HEALTH_BEHIND_BY[amount.unit]),
+      };
+    }
+
+    return InstallationHealthUtil.finding({
+      id: id,
+      level: verdict.isFix
+        ? InstallationHealthLevel.Fix
+        : InstallationHealthLevel.Warn,
+      title: catalogue.title,
+      words: verdict.words || catalogue.words,
+      fix: verdict.fix || catalogue.fix,
+      values: verdict.values,
+      plurals: plurals,
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+    });
   }
 
   public static clickhouseHealthFindings(

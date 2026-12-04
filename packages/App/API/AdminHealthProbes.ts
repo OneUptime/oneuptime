@@ -30,8 +30,10 @@ import {
   PostgresQuery,
   PostgresWraparoundAges,
   readPostgresConnectionCounts,
+  readPostgresLockWaits,
   readPostgresWraparoundAges,
 } from "Common/Server/Utils/InstanceHealth/PostgresReadings";
+import { InstallationHealthPostgresLockWaits } from "Common/Types/InstallationHealth/PostgresFindings";
 
 /*
  * ---------------------------------------------------------------------------
@@ -1859,12 +1861,11 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
 export interface PostgresDoctorHealthSnapshot {
   // Every role's backends (pg_stat_database.numbackends, #12770).
   totalConnections: number | null;
-  activeConnections: number | null;
   maxConnections: number | null;
   // max_connections less the slots reserved for superusers (#12770).
   usableConnections: number | null;
-  blockedQueries: number | null;
-  waitingOnLock: number | null;
+  // The lock waits that last, and who they wait for (#12780).
+  lockWaits: InstallationHealthPostgresLockWaits | null;
   maxXidAge: number | null;
   // The largest multixact ID age (#12770).
   maxMultiXactIdAge: number | null;
@@ -1877,10 +1878,11 @@ export interface PostgresDoctorHealthSnapshot {
 
 /*
  * Lightweight, bounded PostgreSQL health snapshot for /api/admin/health/doctor:
- * connection saturation, blocked lock waits, and transaction-ID wraparound age
- * in fast aggregate queries (no query text or table-size scans). Connections
- * and wraparound are read as Capacity, the master admins' alerts and the
- * Enterprise check read them (PostgresReadings, #12770).
+ * connection saturation, the lock waits that last (#12780), and
+ * transaction-ID wraparound age in fast queries (no query text or
+ * table-size scans). Connections and wraparound are read as Capacity, the
+ * master admins' alerts and the Enterprise check read them
+ * (PostgresReadings, #12770).
  */
 export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSnapshot | null> {
   const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
@@ -1892,11 +1894,9 @@ export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSna
 
   const snapshot: PostgresDoctorHealthSnapshot = {
     totalConnections: null,
-    activeConnections: null,
     maxConnections: null,
     usableConnections: null,
-    blockedQueries: null,
-    waitingOnLock: null,
+    lockWaits: null,
     maxXidAge: null,
     maxMultiXactIdAge: null,
     failures: [],
@@ -1930,25 +1930,7 @@ export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSna
   }
 
   try {
-    const lockRows: Array<{
-      active: string;
-      waiting_on_lock: string;
-      blocked: string;
-    }> = await dataSource.query(
-      `SELECT
-         count(*) FILTER (WHERE backend_type = 'client backend' AND state = 'active') AS active,
-         count(*) FILTER (WHERE wait_event_type = 'Lock') AS waiting_on_lock,
-         count(*) FILTER (WHERE cardinality(pg_blocking_pids(pid)) > 0) AS blocked
-       FROM pg_stat_activity`,
-    );
-
-    const locks: (typeof lockRows)[number] | undefined = lockRows?.[0];
-
-    if (locks) {
-      snapshot.activeConnections = toNumberOrNull(locks.active);
-      snapshot.waitingOnLock = toNumberOrNull(locks.waiting_on_lock);
-      snapshot.blockedQueries = toNumberOrNull(locks.blocked);
-    }
+    snapshot.lockWaits = await readPostgresLockWaits(query);
   } catch (err) {
     failed("the lock waits", err);
   }

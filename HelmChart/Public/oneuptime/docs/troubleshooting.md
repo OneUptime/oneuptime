@@ -191,6 +191,30 @@ A queue worker that stops taking jobs while nothing stopped it makes
 `/status/live` fail, so Kubernetes restarts that pod too. Its log says which
 queue: `Queue worker for <queue> stopped taking jobs`.
 
+## PostgreSQL queries that wait for a lock
+
+**OneUptime Health** counts the queries that have waited more than 30 seconds
+for a lock, and names the session holding it, at the head of the chain: its
+process ID, application, user, address and state, such as
+`pid 4123 (psql, postgres@10.0.0.5, idle in transaction)`. Five such waits are
+something to fix, and one that has waited more than 5 minutes is worth a look.
+A wait for one of OneUptime's own advisory locks never counts: a replica waits
+for one while another runs the migrations, and writes held to a project's
+limits take turns on purpose.
+
+The usual cause is a session left in a transaction, such as a `psql` left open
+after `BEGIN`. End it with the process ID the finding names. Its open
+transaction is rolled back:
+
+```console
+kubectl -n <namespace> exec <release>-postgresql-0 -- psql -U postgres -d oneuptimedb -c "SELECT pg_terminate_backend(4123)"
+```
+
+With a PostgreSQL of your own, run the same statement as a superuser or as the
+session's own user. Never end a session that runs a migration: the finding says
+when the session holding the lock runs one of OneUptime's, and the queries
+carry on once it is done.
+
 ## Run it
 
 ```console
