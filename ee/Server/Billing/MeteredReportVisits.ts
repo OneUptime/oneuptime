@@ -49,7 +49,9 @@ export interface StatementRunner {
  *   - an active monitor count the payment provider was last told that is
  *     not 0 (Project.paymentProviderActiveMonitorsCount): the report writes
  *     0 once the last monitor is gone, if the write made when it went
- *     failed;
+ *     failed, or once the project may no longer be charged for its
+ *     monitors (ActiveMonitoringMeteredPlan), and then visits it no more
+ *     for this;
  *   - usage that costs something and was never reported, to charge or to
  *     waive;
  *   - no telemetry billing start kept yet (Project.meteredBillingStartsAt),
@@ -102,7 +104,8 @@ export default class MeteredReportVisits {
    * confirms the agreement is read by the visit); or a payment provider
    * customer with a payment method on file, one not read yet, or a "no
    * payment method" answer read before $6. A count the payment provider
-   * still holds leads to a visit whatever the plan.
+   * still holds leads to a visit whatever the plan: the visit tells the
+   * provider 0 when the project may no longer be charged for it.
    */
   public static readonly SOMETHING_TO_REPORT_STATEMENT: string =
     'SELECT p."_id"::text AS "projectId" FROM "Project" p WHERE p."_id" = ANY($1::uuid[]) AND (' +
