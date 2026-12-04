@@ -47,7 +47,7 @@ flowchart TB
 | 状态页、公开仪表板和表单的 IP 允许列表 | 否 | 是 | Scale 套餐及以上 |
 | 状态页访问控制：私有状态页的读者保持登录的时长，以及谁可以订阅 | 否 | 是 | Scale 套餐及以上 |
 | 在状态页上隐藏“Powered by OneUptime” | 否 | 是 | Scale 套餐及以上 |
-| 管理端的 **Health** 仪表板：实例概览、后台队列、实例日志、PostgreSQL、Valkey、ClickHouse 集群、诊断日志和遥测接收 | 否 | 是 | 不适用 |
+| 管理端的 **Health** 仪表板：实例概览、后台队列、PostgreSQL、Valkey、ClickHouse 集群、诊断日志和遥测接收 | 否 | 是 | 不适用 |
 | 管理端的 **Query Console** | 否 | 是 | 不可用 |
 | PostgreSQL 和 Valkey（Redis）健康警报 | 否 | 是 | 不适用 |
 | 按计划将 PostgreSQL 和 ClickHouse [备份](/docs/installation/backups)到你自己的存储，并可恢复 | 否 | 是 | 不适用 |

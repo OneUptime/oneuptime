@@ -23,6 +23,10 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * been there and how often it was there in the last 7 days, what cleared in
  * the last 24 hours is listed under the findings, and a record the Workers
  * stopped writing says since when. Re-check asks for a live answer.
+ *
+ * Its first line is the verdict (#12795): how many need fixing and how many
+ * to watch, and since when. A shared visitor address's row says what the
+ * card the landing page leaves out would have.
  */
 
 const mockGet: MockFunction = getJestMockFunction();
@@ -79,6 +83,11 @@ import {
   formatHistoryMoment,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/FindingsHistoryData";
 import HealthIndex from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Index";
+import {
+  VISITOR_ADDRESSES_API_ROUTE,
+  VISITOR_ADDRESSES_COMPOSE_GUIDE,
+  VISITOR_ADDRESSES_COPY,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/VisitorAddressesSummary";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
@@ -177,6 +186,41 @@ function channel(
 }
 
 // A server with a lot wrong: Valkey down, a disk filling, no email, an update.
+/*
+ * The server setup checklist's answer: a server set up but for email, or
+ * with email working too.
+ */
+function serverSetupOf(
+  email: ServerSendingState,
+): InstallationHealthFacts["serverSetup"] {
+  return ServerSetupChecklistUtil.getAnswer({
+    facts: {
+      isHttpsSetUp: true,
+      areSignupsClosed: true,
+      email: channel(ServerSendingChannel.Email, email),
+      sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+      call: channel(ServerSendingChannel.Call, ServerSendingState.Working),
+      emailSentThrough:
+        email === ServerSendingState.Working ? "smtp.example.com" : null,
+      smsSentThrough: "Twilio",
+      callSentThrough: "Twilio",
+      globalProbes: { total: 1, reporting: 1 },
+      updateChecks: {
+        isDisabled: false,
+        lastCheckedAt: EARLIER,
+        lastFailure: null,
+      },
+      lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
+      hasScheduledBackups: true,
+      isBrowserPushSetUp: true,
+      hasAiProvider: true,
+      hasSingleSignOn: true,
+      choices: { choices: {}, hiddenBy: {} },
+    },
+    readerUserId: null,
+  });
+}
+
 function busyFacts(): InstallationHealthFacts {
   return {
     isPostgresConnected: true,
@@ -663,18 +707,30 @@ describe("the card", () => {
     expect(recheckBtn).not.toBeDisabled();
   });
 
-  test("shows Fix and Warn summary pills, checkedAt timestamp, and Re-check reloads in place", async () => {
+  test("its first line is the verdict, with when it was checked, and Re-check reloads in place", async () => {
     respond(answerOf(busyFacts()));
 
     await renderIn("en");
 
     // busyFacts produces 2 Fix (Valkey, setup-email) and 2 Warn (ClickHouse disk, UpdateAvailable).
+    const verdict: HTMLElement = screen.getByTestId(
+      "installation-health-verdict",
+    );
+
+    expect(verdict).toHaveAttribute("data-level", "fix");
     expect(
-      screen.getByTestId("installation-health-fix-count"),
-    ).toHaveTextContent("2 fixes");
+      within(verdict).getByTestId("installation-health-fix-count"),
+    ).toHaveTextContent("2 need fixing");
     expect(
-      screen.getByTestId("installation-health-warn-count"),
-    ).toHaveTextContent("2 warnings");
+      within(verdict).getByTestId("installation-health-fix-count"),
+    ).toHaveClass("text-red-700");
+    expect(
+      within(verdict).getByTestId("installation-health-warn-count"),
+    ).toHaveTextContent("2 to watch");
+    // Nothing comes before it in the card.
+    expect(
+      screen.getByTestId("installation-health").querySelector("[data-testid]"),
+    ).toBe(verdict);
     expect(
       screen.getByTestId("installation-health-checked-at"),
     ).toHaveTextContent(/Checked /);
@@ -691,7 +747,57 @@ describe("the card", () => {
 
     expect(doctorCalls()).toHaveLength(2);
     expect(screen.getByTestId("installation-health-all-right")).toBeVisible();
+    expect(screen.queryByTestId("installation-health-verdict")).toBeNull();
     expect(screen.queryByTestId("installation-health-fix-count")).toBeNull();
+    expect(screen.queryByTestId("installation-health-warn-count")).toBeNull();
+  });
+
+  test("with only warnings, the verdict says how many to watch, in amber", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        isValkeyConnected: true,
+        serverSetup: serverSetupOf(ServerSendingState.Working),
+      }),
+    );
+
+    await renderIn("en");
+
+    const verdict: HTMLElement = screen.getByTestId(
+      "installation-health-verdict",
+    );
+
+    expect(verdict).toHaveAttribute("data-level", "warn");
+    expect(
+      within(verdict).queryByTestId("installation-health-fix-count"),
+    ).toBeNull();
+    expect(
+      within(verdict).getByTestId("installation-health-warn-count"),
+    ).toHaveTextContent("2 to watch");
+  });
+
+  test("one to fix reads in the singular", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        clickhouseDisks: [
+          { name: "clickhouse default", freeInBytes: 60, totalInBytes: 100 },
+        ],
+        version: {
+          current: "14.0.108",
+          latest: "14.0.108",
+          isUpdateAvailable: false,
+          isUpdateCheckDisabled: false,
+        },
+        serverSetup: serverSetupOf(ServerSendingState.Working),
+      }),
+    );
+
+    await renderIn("en");
+
+    expect(
+      screen.getByTestId("installation-health-fix-count"),
+    ).toHaveTextContent("1 needs fixing");
     expect(screen.queryByTestId("installation-health-warn-count")).toBeNull();
   });
 
@@ -709,16 +815,67 @@ describe("the card", () => {
     await renderIn("en", <HealthIndex />);
 
     const card: HTMLElement = screen.getByTestId("installation-health");
-    const later: Array<HTMLElement> = screen.queryAllByText(
-      "Available on every edition",
-    );
+    // On the Community Edition, the page's last line.
+    const note: HTMLElement = screen.getByTestId("enterprise-health-note");
 
     expect(card).toBeVisible();
-    expect(later.length).toBeGreaterThan(0);
     expect(
-      card.compareDocumentPosition(later[0]!) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      card.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    // The side menu is the way to the other pages: no grid of them here.
+    expect(screen.queryByText("Available on every edition")).toBeNull();
+  });
+
+  test("a shared visitor address's row says what its card would, and the card stays out", async () => {
+    const answer: JSONObject = answerOf({
+      ...busyFacts(),
+      sharedVisitorAddresses: [{ address: "10.0.0.5", people: 4 }],
+    });
+
+    mockGet.mockImplementation(async (data: unknown): Promise<unknown> => {
+      const route: string = routeOf([data]);
+
+      if (route === INSTALLATION_HEALTH_API_ROUTE) {
+        return new HTTPResponse<JSONObject>(200, answer, {});
+      }
+
+      if (route === VISITOR_ADDRESSES_API_ROUTE) {
+        return new HTTPResponse<JSONObject>(
+          200,
+          {
+            checked: true,
+            addresses: [{ address: "10.0.0.5", people: 4 }],
+            addressCount: 1,
+          },
+          {},
+        );
+      }
+
+      return new HTTPErrorResponse(404, {}, {});
+    });
+
+    await renderIn("en", <HealthIndex />);
+    await flush();
+
+    const row: HTMLElement = screen.getByTestId(
+      `installation-health-${InstallationHealthFindingId.SharedVisitorAddresses}`,
+    );
+    // Read once the row is there.
+    const inRow: HTMLElement = await within(row).findByTestId(
+      "visitor-addresses-in-finding",
+    );
+
+    expect(
+      within(inRow).getByTestId("visitor-addresses-list"),
+    ).toHaveTextContent("10.0.0.5");
+    expect(
+      within(inRow).getByRole("link", {
+        name: VISITOR_ADDRESSES_COPY.composeGuide,
+      }),
+    ).toHaveAttribute("href", VISITOR_ADDRESSES_COMPOSE_GUIDE);
+    // Said once: the card that says the same is not on the page.
+    expect(screen.getAllByTestId("visitor-addresses")).toHaveLength(1);
+    expect(screen.queryByText(VISITOR_ADDRESSES_COPY.title)).toBeNull();
   });
 });
 
@@ -933,8 +1090,8 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_COPY.readTheGuide,
   INSTALLATION_HEALTH_COPY.recheck,
   INSTALLATION_HEALTH_COPY.checkedAt,
-  INSTALLATION_HEALTH_COPY.fixCount.other,
-  INSTALLATION_HEALTH_COPY.warnCount.other,
+  INSTALLATION_HEALTH_COPY.needFixing.other,
+  INSTALLATION_HEALTH_COPY.toWatch.other,
   // What the Workers' record says on the card (#12786).
   FINDINGS_HISTORY_COPY.since,
   FINDINGS_HISTORY_COPY.alsoSeen.other,

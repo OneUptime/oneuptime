@@ -47,7 +47,7 @@ Esta página explica o que cada edição inclui, como executar a Enterprise Edit
 | Listas de IPs permitidos para páginas de status, painéis públicos e formulários | Não | Sim | Plano Scale e superiores |
 | Controles de acesso das páginas de status: por quanto tempo os leitores de uma página de status privada continuam conectados, e quem pode se inscrever | Não | Sim | Plano Scale e superiores |
 | Ocultar «Powered by OneUptime» nas páginas de status | Não | Sim | Plano Scale e superiores |
-| Painéis **Health** da administração: visão geral da instância, filas em segundo plano, logs da instância, PostgreSQL, Valkey, cluster ClickHouse, logs de diagnóstico e ingestão de telemetria | Não | Sim | Não se aplica |
+| Painéis **Health** da administração: visão geral da instância, filas em segundo plano, PostgreSQL, Valkey, cluster ClickHouse, logs de diagnóstico e ingestão de telemetria | Não | Sim | Não se aplica |
 | **Query Console** da administração | Não | Sim | Não disponível |
 | Alertas de saúde do PostgreSQL e do Valkey (Redis) | Não | Sim | Não se aplica |
 | [Backups](/docs/installation/backups) do PostgreSQL e do ClickHouse em um armazenamento próprio, com agendamento e restauração | Não | Sim | Não se aplica |

@@ -47,7 +47,7 @@ Questa pagina spiega cosa include ogni edizione, come eseguire la Enterprise Edi
 | Liste di IP consentiti per pagine di stato, dashboard pubbliche e moduli | No | Sì | Piano Scale e superiori |
 | Controlli di accesso delle pagine di stato: per quanto tempo i lettori di una pagina di stato privata restano connessi, e chi può iscriversi | No | Sì | Piano Scale e superiori |
 | Nascondere «Powered by OneUptime» sulle pagine di stato | No | Sì | Piano Scale e superiori |
-| Dashboard **Health** dell'amministrazione: panoramica dell'istanza, code in background, log dell'istanza, PostgreSQL, Valkey, cluster ClickHouse, log di diagnostica e ingestione della telemetria | No | Sì | Non applicabile |
+| Dashboard **Health** dell'amministrazione: panoramica dell'istanza, code in background, PostgreSQL, Valkey, cluster ClickHouse, log di diagnostica e ingestione della telemetria | No | Sì | Non applicabile |
 | **Query Console** dell'amministrazione | No | Sì | Non disponibile |
 | Avvisi sullo stato di salute di PostgreSQL e Valkey (Redis) | No | Sì | Non applicabile |
 | [Backup](/docs/installation/backups) di PostgreSQL e ClickHouse su uno storage di vostra proprietà, secondo una pianificazione, con ripristino | No | Sì | Non applicabile |

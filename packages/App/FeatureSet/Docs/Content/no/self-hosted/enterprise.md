@@ -47,7 +47,7 @@ Denne siden beskriver hva hver utgave inneholder, hvordan du kjører Enterprise 
 | IP-tillatelseslister for statussider, offentlige dashbord og skjemaer | Nei | Ja | Abonnementet Scale og høyere |
 | Tilgangskontroll for statussider: hvor lenge lesere av en privat statusside forblir pålogget, og hvem som kan abonnere | Nei | Ja | Abonnementet Scale og høyere |
 | Skjule "Powered by OneUptime" på statussider | Nei | Ja | Abonnementet Scale og høyere |
-| Administrasjonens **Health**-dashbord: oversikt over instansen, bakgrunnskøer, instanslogger, PostgreSQL, Valkey, ClickHouse-klynge, diagnoselogger og telemetriinntak | Nei | Ja | Ikke aktuelt |
+| Administrasjonens **Health**-dashbord: oversikt over instansen, bakgrunnskøer, PostgreSQL, Valkey, ClickHouse-klynge, diagnoselogger og telemetriinntak | Nei | Ja | Ikke aktuelt |
 | Administrasjonens **Query Console** | Nei | Ja | Ikke tilgjengelig |
 | Helsevarsler for PostgreSQL og Valkey (Redis) | Nei | Ja | Ikke aktuelt |
 | [Sikkerhetskopier](/docs/installation/backups) av PostgreSQL og ClickHouse til din egen lagring, etter en tidsplan, med gjenoppretting | Nei | Ja | Ikke aktuelt |

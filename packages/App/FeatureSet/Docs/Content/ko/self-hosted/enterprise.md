@@ -47,7 +47,7 @@ flowchart TB
 | 상태 페이지, 공개 대시보드, 양식의 IP 허용 목록 | 아니요 | 예 | Scale 요금제 이상 |
 | 상태 페이지 접근 제어: 비공개 상태 페이지의 독자가 로그인 상태를 유지하는 기간과 구독할 수 있는 사람 | 아니요 | 예 | Scale 요금제 이상 |
 | 상태 페이지에서 "Powered by OneUptime" 숨기기 | 아니요 | 예 | Scale 요금제 이상 |
-| 관리 화면의 **Health** 대시보드: 인스턴스 개요, 백그라운드 큐, 인스턴스 로그, PostgreSQL, Valkey, ClickHouse 클러스터, 진단 로그, 텔레메트리 수집 | 아니요 | 예 | 해당 없음 |
+| 관리 화면의 **Health** 대시보드: 인스턴스 개요, 백그라운드 큐, PostgreSQL, Valkey, ClickHouse 클러스터, 진단 로그, 텔레메트리 수집 | 아니요 | 예 | 해당 없음 |
 | 관리 화면의 **Query Console** | 아니요 | 예 | 사용할 수 없음 |
 | PostgreSQL 및 Valkey(Redis) 상태 경고 | 아니요 | 예 | 해당 없음 |
 | 자체 스토리지로의 PostgreSQL 및 ClickHouse 예약 [백업](/docs/installation/backups)과 복원 | 아니요 | 예 | 해당 없음 |

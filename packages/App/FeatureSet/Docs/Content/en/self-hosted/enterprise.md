@@ -47,7 +47,7 @@ This page covers what each edition includes, how to run the Enterprise Edition, 
 | IP allowlists for status pages, public dashboards and forms | No | Yes | Scale plan and above |
 | Status page access controls: how long readers of a private status page stay signed in, and who can subscribe | No | Yes | Scale plan and above |
 | Hiding "Powered by OneUptime" on status pages | No | Yes | Scale plan and above |
-| Admin **Health** dashboards: instance overview, background queues, instance logs, PostgreSQL, Valkey, ClickHouse cluster, diagnostic logs and telemetry ingestion | No | Yes | Not applicable |
+| Admin **Health** dashboards: instance overview, background queues, PostgreSQL, Valkey, ClickHouse cluster, diagnostic logs and telemetry ingestion | No | Yes | Not applicable |
 | Admin **Query Console** | No | Yes | Not available |
 | PostgreSQL and Valkey (Redis) health alerts | No | Yes | Not applicable |
 | [Backups](/docs/installation/backups) of PostgreSQL and ClickHouse to storage you own, on a schedule, with restore | No | Yes | Not applicable |

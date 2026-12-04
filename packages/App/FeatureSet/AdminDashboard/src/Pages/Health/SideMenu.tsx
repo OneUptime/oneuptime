@@ -49,12 +49,25 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
         />
         <SideMenuItem
           link={{
-            title: "Instance Logs",
+            title: "Health log",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.HEALTH_INSTANCE_LOGS] as Route,
             ),
           }}
           icon={IconProp.Logs}
+        />
+        {/*
+         * Five kinds of finding on What needs attention send the admin here,
+         * so it is not folded away under Diagnostics (#12795).
+         */}
+        <SideMenuItem
+          link={{
+            title: "Global Probes",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_PROBES] as Route,
+            ),
+          }}
+          icon={IconProp.Signal}
         />
       </SideMenuSection>
 
@@ -122,15 +135,6 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
             ),
           }}
           icon={IconProp.ChartBar}
-        />
-        <SideMenuItem
-          link={{
-            title: "Global Probes",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.HEALTH_PROBES] as Route,
-            ),
-          }}
-          icon={IconProp.Signal}
         />
       </SideMenuSection>
 

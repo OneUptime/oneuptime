@@ -47,7 +47,7 @@ flowchart TB
 | 狀態頁面、公開儀表板與表單的 IP 允許清單 | 否 | 是 | Scale 方案以上 |
 | 狀態頁面存取控制：私人狀態頁面的讀者保持登入的時間長度，以及誰可以訂閱 | 否 | 是 | Scale 方案以上 |
 | 在狀態頁面上隱藏「Powered by OneUptime」 | 否 | 是 | Scale 方案以上 |
-| 管理端的 **Health** 儀表板：執行個體概覽、背景佇列、執行個體日誌、PostgreSQL、Valkey、ClickHouse 叢集、診斷日誌與遙測擷取 | 否 | 是 | 不適用 |
+| 管理端的 **Health** 儀表板：執行個體概覽、背景佇列、PostgreSQL、Valkey、ClickHouse 叢集、診斷日誌與遙測擷取 | 否 | 是 | 不適用 |
 | 管理端的 **Query Console** | 否 | 是 | 無法使用 |
 | PostgreSQL 與 Valkey（Redis）健康警示 | 否 | 是 | 不適用 |
 | 依排程將 PostgreSQL 與 ClickHouse [備份](/docs/installation/backups)到您自己的儲存空間，並可還原 | 否 | 是 | 不適用 |

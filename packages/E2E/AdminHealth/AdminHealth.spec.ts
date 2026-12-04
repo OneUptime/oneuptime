@@ -557,38 +557,34 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
 });
 
 test.describe("Admin > OneUptime Health on the Community Edition", () => {
-  test("the Enterprise live overview is a short note, and the tools every edition has are a click away, under what needs attention", async ({
+  test("what needs attention comes first, the side menu is the way to the other pages, and the Enterprise Edition is one quiet line at the end", async ({
     page,
   }: {
     page: Page;
   }) => {
     const card: Locator = await open(page);
+    const note: Locator = page.getByTestId("enterprise-health-note");
 
-    await expect(page.getByText("Live instance health")).toBeVisible();
+    await expect(note).toBeVisible();
+    // A line with a link, not a card with a button (#12795).
+    await expect(note.getByRole("button")).toHaveCount(0);
 
-    const tools: Locator = page
-      .getByText("Available on every edition")
-      .locator("xpath=ancestor::div[.//a][1]");
+    // No grid of links repeating the side menu.
+    await expect(page.getByText("Available on every edition")).toHaveCount(0);
 
     for (const [name, route] of [
-      ["ClickHouse", "/admin/health/clickhouse"],
-      ["Instance Logs", "/admin/health/instance-logs"],
+      ["Health log", "/admin/health/instance-logs"],
       ["Global Probes", "/admin/health/probes"],
-      ["Migrations", "/admin/health/migrations"],
-      ["Support Bundle", "/admin/health/support-bundle"],
     ]) {
       await expect(
-        tools.getByRole("link", { name: new RegExp(`^${name}`) }),
+        page.getByRole("link", { name: new RegExp(`^${name}$`) }),
       ).toHaveAttribute("href", route!);
     }
 
-    // What needs attention comes first.
-    const [cardBox, toolsBox] = await boxesInOneFrame([
-      card,
-      page.getByText("Available on every edition"),
-    ]);
+    // What needs attention comes first, the note last.
+    const [cardBox, noteBox] = await boxesInOneFrame([card, note]);
 
-    expect(cardBox!.y).toBeLessThan(toolsBox!.y);
+    expect(cardBox!.y).toBeLessThan(noteBox!.y);
 
     /*
      * The page read the doctor's answer and the Workers' record of it

@@ -8,6 +8,8 @@ import {
   readFindingsHistory,
 } from "./FindingsHistoryData";
 import HistoryPeriodRow from "./HistoryPeriodRow";
+import { InstallationHealthFindingsState } from "../../Utils/InstallationHealthFindings";
+import { VisitorAddressesInFinding } from "./VisitorAddressesSummary";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -18,6 +20,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_ALL_RIGHT,
   InstallationHealthAnswer,
   InstallationHealthFinding,
+  InstallationHealthFindingId,
   InstallationHealthLevel,
   InstallationHealthPlural,
 } from "Common/Types/InstallationHealth/InstallationHealth";
@@ -41,8 +44,6 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import WhereToLookWords from "Common/UI/Components/ErrorMessage/WhereToLookWords";
 import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
-import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
-import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
@@ -92,8 +93,8 @@ export const INSTALLATION_HEALTH_COPY: {
   readTheGuide: string;
   recheck: string;
   checkedAt: string;
-  fixCount: { one: string; other: string };
-  warnCount: { one: string; other: string };
+  needFixing: { one: string; other: string };
+  toWatch: { one: string; other: string };
 } = {
   title: translationKey("What needs attention"),
   description: translationKey(
@@ -109,8 +110,15 @@ export const INSTALLATION_HEALTH_COPY: {
   readTheGuide: translationKey("Read the guide"),
   recheck: translationKey("Re-check"),
   checkedAt: translationKey("Checked {{time}}"),
-  fixCount: { one: "{{count}} fix", other: "{{count}} fixes" },
-  warnCount: { one: "{{count}} warning", other: "{{count}} warnings" },
+  /*
+   * The verdict, the card's first line when something is listed (#12795):
+   * "2 need fixing · 1 to watch".
+   */
+  needFixing: {
+    one: "{{count}} needs fixing",
+    other: "{{count}} need fixing",
+  },
+  toWatch: { one: "{{count}} to watch", other: "{{count}} to watch" },
 };
 
 /*
@@ -339,6 +347,16 @@ export const FindingRow: FunctionComponent<{
           >
             {fix}
           </Link>
+        ) : finding.id ===
+          InstallationHealthFindingId.SharedVisitorAddresses ? (
+          /*
+           * Its addresses and what to set, as the card that steps aside
+           * while it is listed said them (#12795); its own fix until they
+           * are read.
+           */
+          <VisitorAddressesInFinding>
+            {fix ? <p className="text-gray-600">{fix}</p> : <></>}
+          </VisitorAddressesInFinding>
         ) : fix ? (
           <p className="text-gray-600">{fix}</p>
         ) : (
@@ -362,7 +380,17 @@ export const FindingRow: FunctionComponent<{
   );
 };
 
-const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
+export interface ComponentProps {
+  /*
+   * What it found, for the cards under it on the landing page (#12795):
+   * told on every answer, and when a read fails.
+   */
+  onFindings?: ((state: InstallationHealthFindingsState) => void) | undefined;
+}
+
+const InstallationHealthSummary: FunctionComponent<ComponentProps> = (
+  props: ComponentProps,
+): ReactElement => {
   const translator: Translator = useTranslator();
   const [state, setState] = useState<InstallationHealthState>({
     kind: "loading",
@@ -421,6 +449,23 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
     };
   }, []);
 
+  const onFindings:
+    | ((state: InstallationHealthFindingsState) => void)
+    | undefined = props.onFindings;
+
+  useEffect(() => {
+    if (!onFindings) {
+      return;
+    }
+
+    // A Re-check keeps the answer it replaces until the new one comes.
+    if (state.kind === "answer") {
+      onFindings({ kind: "answer", findings: state.answer.findings });
+    } else if (state.kind === "failed") {
+      onFindings({ kind: "failed" });
+    }
+  }, [state, onFindings]);
+
   const handleRecheck: () => void = (): void => {
     setIsRechecking(true);
     setAttempt((count: number): number => {
@@ -464,6 +509,31 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
   const notRecordedSince: string | null =
     record && !record.isRecording && record.lastCheckAt
       ? record.lastCheckAt
+      : null;
+  /*
+   * Since when something has needed attention: the first of the listed
+   * findings the record saw open (#12786), for the verdict (#12795).
+   */
+  const firstOpenedAt: string | null =
+    state.kind === "answer" && record
+      ? state.answer.findings.reduce(
+          (
+            first: string | null,
+            finding: InstallationHealthFinding,
+          ): string | null => {
+            const openedAt: string | undefined = getFindingRowHistory({
+              history: record,
+              findingKey: finding.id,
+              now: now,
+            })?.openedAt;
+
+            return openedAt &&
+              (!first || Date.parse(openedAt) < Date.parse(first))
+              ? openedAt
+              : first;
+          },
+          null,
+        )
       : null;
   const checkedAtText: string | null =
     state.kind === "answer" &&
@@ -551,34 +621,79 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
         ) : (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
+              {/*
+               * The verdict, in one line (#12795): how many need fixing and
+               * how many to watch, red while anything needs fixing, and
+               * since when something has.
+               */}
+              <div
+                className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm"
+                data-testid="installation-health-verdict"
+                data-level={
+                  fixCount > 0
+                    ? InstallationHealthLevel.Fix
+                    : InstallationHealthLevel.Warn
+                }
+              >
+                <Icon
+                  icon={
+                    fixCount > 0
+                      ? IconProp.CircleClose
+                      : IconProp.ExclaimationCircle
+                  }
+                  size={SizeProp.Regular}
+                  className={`h-5 w-5 flex-shrink-0 ${fixCount > 0 ? "text-red-500" : "text-amber-500"}`}
+                />
                 {fixCount > 0 ? (
-                  <Pill
-                    tone={PillTone.Danger}
-                    isDotHidden={true}
-                    isUserContent={true}
-                    size={PillSize.Small}
-                    dataTestId="installation-health-fix-count"
-                    text={translator.translatePlural(
-                      INSTALLATION_HEALTH_COPY.fixCount,
+                  <span
+                    className="font-semibold text-red-700"
+                    data-testid="installation-health-fix-count"
+                  >
+                    {translator.translatePlural(
+                      INSTALLATION_HEALTH_COPY.needFixing,
                       fixCount,
                     )}
-                  />
+                  </span>
+                ) : (
+                  <></>
+                )}
+                {fixCount > 0 && warnCount > 0 ? (
+                  <span aria-hidden="true" className="text-gray-400">
+                    ·
+                  </span>
                 ) : (
                   <></>
                 )}
                 {warnCount > 0 ? (
-                  <Pill
-                    tone={PillTone.Warning}
-                    isDotHidden={true}
-                    isUserContent={true}
-                    size={PillSize.Small}
-                    dataTestId="installation-health-warn-count"
-                    text={translator.translatePlural(
-                      INSTALLATION_HEALTH_COPY.warnCount,
+                  <span
+                    className="font-semibold text-amber-700"
+                    data-testid="installation-health-warn-count"
+                  >
+                    {translator.translatePlural(
+                      INSTALLATION_HEALTH_COPY.toWatch,
                       warnCount,
                     )}
-                  />
+                  </span>
+                ) : (
+                  <></>
+                )}
+                {firstOpenedAt ? (
+                  <span
+                    className="text-xs text-gray-500"
+                    data-testid="installation-health-verdict-since"
+                  >
+                    {translator.translateTemplate(FINDINGS_HISTORY_COPY.since, {
+                      time: formatHistoryMoment(firstOpenedAt),
+                      duration: formatHistoryDuration(
+                        Math.max(
+                          0,
+                          Math.floor(
+                            (now.getTime() - Date.parse(firstOpenedAt)) / 1000,
+                          ),
+                        ),
+                      ),
+                    })}
+                  </span>
                 ) : (
                   <></>
                 )}
