@@ -16,6 +16,7 @@ import {
   getEnvironmentConfigWarnings,
   GitSha,
   Host,
+  HttpProtocol,
   IsBillingEnabled,
   IsDevelopment,
   IsEncryptionSecretInsecure,
@@ -72,6 +73,11 @@ import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import { getClickhouseDiskSnapshots } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
 import CustomDomainServerReadiness from "Common/Server/Utils/CustomDomain/CustomDomainServerReadiness";
 import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
+import { getServerInstallKind } from "Common/Server/Utils/ServerSetup/ServerInstallKind";
+import OpenedAddressUtil, {
+  InstallationHealthAddressMismatch,
+} from "Common/Types/InstallationHealth/OpenedAddress";
+import Protocol from "Common/Types/API/Protocol";
 import BackupScriptRuns from "Common/Server/Utils/ServerSetup/BackupScriptRuns";
 import ServerProducts from "Common/Server/Utils/ServerProducts/ServerProducts";
 import { ServerProductsAnswer } from "Common/Types/Product/ServerProductsAnswer";
@@ -1963,14 +1969,38 @@ type InstallationHealthHandler = (
 ) => Promise<void>;
 
 /*
+ * Where the Admin Dashboard that asks was opened (its `openedAt`, the
+ * browser's window.location.origin), when HOST and HTTP_PROTOCOL make the
+ * links OneUptime builds point elsewhere (#12777, OpenedAddress), with the
+ * fix for how this server was installed. Null when they agree, and when no
+ * address, or no address that reads as one, was sent.
+ */
+export const getOpenedAddressMismatch: (
+  openedAt: unknown,
+) => InstallationHealthAddressMismatch | null = (
+  openedAt: unknown,
+): InstallationHealthAddressMismatch | null => {
+  return OpenedAddressUtil.getMismatch({
+    openedAt: openedAt,
+    host: Host,
+    httpProtocol: HttpProtocol === Protocol.HTTPS ? "https" : "http",
+    installKind: getServerInstallKind(process.env),
+  });
+};
+
+/*
  * Both routes answer the same findings. Only the doctor's answer carries the
  * address proof: the doctor asks HOST for it from outside the containers, to
- * tell this OneUptime from another server at that address.
+ * tell this OneUptime from another server at that address. Only the Admin
+ * Dashboard's GET says where it was opened: the doctor's POST, made from
+ * the server, never compares an address.
  */
 const answerInstallationHealth: (options: {
   withAddressProof: boolean;
+  withOpenedAddress: boolean;
 }) => InstallationHealthHandler = (options: {
   withAddressProof: boolean;
+  withOpenedAddress: boolean;
 }): InstallationHealthHandler => {
   return async (
     req: ExpressRequest,
@@ -1978,9 +2008,15 @@ const answerInstallationHealth: (options: {
     next: NextFunction,
   ): Promise<void> => {
     try {
+      const facts: InstallationHealthFacts = await getInstallationHealthFacts();
+
+      if (options.withOpenedAddress) {
+        facts.addressMismatch = getOpenedAddressMismatch(req.query["openedAt"]);
+      }
+
       const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
         {
-          facts: await getInstallationHealthFacts(),
+          facts: facts,
           addressProof: options.withAddressProof
             ? CustomDomainServerReadiness.createProof()
             : null,
@@ -2003,14 +2039,20 @@ const answerInstallationHealth: (options: {
 router.get(
   "/doctor",
   MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
-  answerInstallationHealth({ withAddressProof: false }),
+  answerInstallationHealth({
+    withAddressProof: false,
+    withOpenedAddress: true,
+  }),
 );
 
 // `npm run doctor` and HelmChart/Public/diagnose.sh, with the cluster key.
 router.post(
   "/doctor",
   ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
-  answerInstallationHealth({ withAddressProof: true }),
+  answerInstallationHealth({
+    withAddressProof: true,
+    withOpenedAddress: false,
+  }),
 );
 
 /*

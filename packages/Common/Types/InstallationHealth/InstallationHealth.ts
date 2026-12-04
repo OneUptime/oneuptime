@@ -34,13 +34,16 @@ import {
 } from "../Probe/ProbeReplicaDiagnostics";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
 import ServerSetupChecklistUtil, {
+  ServerInstallKind,
   ServerSetupCheckDefinition,
   ServerSetupCheckResult,
   ServerSetupCheckTier,
   ServerSetupChecklistAnswer,
   ServerSetupStatus,
   SERVER_SETUP_ADMIN_PATHS,
+  SERVER_SETUP_GUIDES,
 } from "../ServerSetup/ServerSetupChecklist";
+import { InstallationHealthAddressMismatch } from "./OpenedAddress";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -142,6 +145,12 @@ export enum InstallationHealthFindingId {
   ProbePlaywrightUnavailable = "probe-playwright-unavailable",
   ProbeReplicaDegraded = "probe-replica-degraded",
   SharedVisitorAddresses = "shared-visitor-addresses",
+  /*
+   * The Admin Dashboard opened at another address than HTTP_PROTOCOL://HOST
+   * (#12777, OpenedAddress): only in the answer to the Admin Dashboard's
+   * GET, which says where it was opened, and in the card itself.
+   */
+  AddressMismatch = "address-mismatch",
   InsecureTlsBypass = "insecure-tls-bypass",
   ShippedEncryptionSecret = "shipped-encryption-secret",
   InvalidEnvironmentConfig = "invalid-environment-config",
@@ -203,9 +212,12 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
 export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
   upgrading: string;
+  address: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   upgrading: "/docs/installation/upgrading",
+  // HOST and HTTP_PROTOCOL, on Docker Compose and in the Helm values, side by side.
+  address: SERVER_SETUP_GUIDES.https,
 };
 
 /*
@@ -520,6 +532,19 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Set TRUSTED_PROXY_HOPS to match your proxy chain and preserve client IPs on ingress (externalTrafficPolicy: Local on Kubernetes).",
     ),
   },
+  /*
+   * The fix while the server cannot tell how it was installed: both. One
+   * that can says its own (INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX).
+   */
+  [InstallationHealthFindingId.AddressMismatch]: {
+    title: translationKey("Address"),
+    words: translationKey(
+      "You opened OneUptime at {{openedAt}} (HOST {{openedHost}}, HTTP_PROTOCOL {{openedProtocol}}), but HOST is {{host}} and HTTP_PROTOCOL is {{httpProtocol}}, so links in emails and SMS point to {{linksAt}}.",
+    ),
+    fix: translationKey(
+      "If people open OneUptime at {{openedAt}}, set HOST to {{openedHost}} and HTTP_PROTOCOL to {{openedProtocol}}: in config.env, then run npm start, on Docker Compose; as host and httpProtocol in the Helm values, then run helm upgrade, on Kubernetes. Otherwise, open OneUptime at {{linksAt}}.",
+    ),
+  },
   [InstallationHealthFindingId.InsecureTlsBypass]: {
     title: translationKey("TLS certificate verification"),
     words: translationKey(
@@ -741,6 +766,22 @@ export const INSTALLATION_HEALTH_LICENSE_GRACE_WORDS: string = translationKey(
 // Variant wording for an Enterprise license expiring within the warning window.
 export const INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS: string =
   translationKey("The OneUptime Enterprise license expires in {{expiresIn}}.");
+
+/*
+ * The fix of an address mismatch (#12777) on a server that can tell how it
+ * was installed (ServerInstallKind): its own settings, and how to apply them.
+ */
+export const INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX: Readonly<{
+  dockerCompose: string;
+  kubernetes: string;
+}> = {
+  dockerCompose: translationKey(
+    "If people open OneUptime at {{openedAt}}, set HOST={{openedHost}} and HTTP_PROTOCOL={{openedProtocol}} in config.env, then run npm start. Otherwise, open OneUptime at {{linksAt}}.",
+  ),
+  kubernetes: translationKey(
+    "If people open OneUptime at {{openedAt}}, set host to {{openedHost}} and httpProtocol to {{openedProtocol}} in your Helm values, then run helm upgrade. Otherwise, open OneUptime at {{linksAt}}.",
+  ),
+};
 
 /*
  * A count's two English sentences, as a PluralTemplate holds them: `other`
@@ -970,6 +1011,12 @@ export interface InstallationHealthFacts {
     | Array<InstallationHealthSharedVisitorAddress>
     | null
     | undefined;
+  /*
+   * Where the Admin Dashboard that asks was opened, when HOST and
+   * HTTP_PROTOCOL make OneUptime's links point elsewhere (#12777,
+   * OpenedAddress). Read for its GET only: left out for every other reader.
+   */
+  addressMismatch?: InstallationHealthAddressMismatch | null | undefined;
   runtimeConfig?: InstallationHealthRuntimeConfig | null | undefined;
   tlsCertificateIssues?:
     | Array<InstallationHealthTlsCertificateIssue>
@@ -1891,6 +1938,51 @@ export default class InstallationHealthUtil {
     return findings;
   }
 
+  // The Admin Dashboard opened at another address than its links (#12777).
+  public static addressFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    return facts.addressMismatch
+      ? [InstallationHealthUtil.addressMismatchFinding(facts.addressMismatch)]
+      : [];
+  }
+
+  /*
+   * An address mismatch's finding: the server's, with the fix for how it was
+   * installed, and the Admin Dashboard's own, made in the browser, with both.
+   */
+  public static addressMismatchFinding(
+    mismatch: InstallationHealthAddressMismatch,
+  ): InstallationHealthFinding {
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.AddressMismatch];
+
+    let fix: string = words.fix;
+
+    if (mismatch.installKind === ServerInstallKind.DockerCompose) {
+      fix = INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.dockerCompose;
+    } else if (mismatch.installKind === ServerInstallKind.Kubernetes) {
+      fix = INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.kubernetes;
+    }
+
+    return InstallationHealthUtil.finding({
+      id: InstallationHealthFindingId.AddressMismatch,
+      level: InstallationHealthLevel.Warn,
+      title: words.title,
+      words: words.words,
+      fix: fix,
+      values: {
+        openedAt: mismatch.openedAt,
+        host: mismatch.host,
+        httpProtocol: mismatch.httpProtocol,
+        linksAt: mismatch.linksAt,
+        openedHost: mismatch.openedHost,
+        openedProtocol: mismatch.openedProtocol,
+      },
+      guidePath: INSTALLATION_HEALTH_GUIDES.address,
+    });
+  }
+
   public static tlsCertificateFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
@@ -2577,6 +2669,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.tlsCertificateFindings(facts),
       ...InstallationHealthUtil.enterpriseLicenseFindings(facts),
       ...InstallationHealthUtil.runtimeConfigFindings(facts),
+      ...InstallationHealthUtil.addressFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),

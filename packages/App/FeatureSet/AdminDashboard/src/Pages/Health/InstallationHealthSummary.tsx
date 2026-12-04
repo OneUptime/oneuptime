@@ -1,5 +1,10 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import {
+  getAddressFindings,
+  getOpenedAt,
+  withBrowserFindings,
+} from "./BrowserHealthFindings";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -57,6 +62,11 @@ import React, {
  * A finding's counts and times are written the reader's way here
  * (getReaderValues): "behind by 11 hours" in their language, "since" in
  * their zone and on their clock. The terminals read the server's English.
+ *
+ * Beside the server's findings, the ones only this browser can make
+ * (BrowserHealthFindings): where the page was opened, against HOST and
+ * HTTP_PROTOCOL (#12777). They are said even when the server's answer
+ * could not be read, which they often explain.
  */
 
 export const INSTALLATION_HEALTH_API_ROUTE: string = "/admin/health/doctor";
@@ -102,30 +112,43 @@ export type InstallationHealthState =
   | { kind: "answer"; answer: InstallationHealthAnswer }
   | { kind: "failed"; message: string };
 
-export const readInstallationHealth: () => Promise<InstallationHealthState> =
-  async (): Promise<InstallationHealthState> => {
-    try {
-      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-        await API.get<JSONObject>({
-          url: URL.fromString(APP_API_URL.toString()).addRoute(
-            INSTALLATION_HEALTH_API_ROUTE,
-          ),
-        });
+/*
+ * The doctor's answer. `openedAt`, where this page was opened, lets the
+ * server say an address mismatch with the fix for how it was installed.
+ */
+export const readInstallationHealth: (
+  openedAt?: string | null,
+) => Promise<InstallationHealthState> = async (
+  openedAt: string | null = null,
+): Promise<InstallationHealthState> => {
+  try {
+    const url: URL = URL.fromString(APP_API_URL.toString()).addRoute(
+      INSTALLATION_HEALTH_API_ROUTE,
+    );
 
-      if (response instanceof HTTPErrorResponse) {
-        return { kind: "failed", message: API.getFriendlyMessage(response) };
-      }
-
-      const answer: InstallationHealthAnswer | null =
-        InstallationHealthUtil.parseAnswer(response.data);
-
-      return answer
-        ? { kind: "answer", answer: answer }
-        : { kind: "failed", message: INSTALLATION_HEALTH_COPY.loadError };
-    } catch (err) {
-      return { kind: "failed", message: API.getFriendlyMessage(err) };
+    if (openedAt) {
+      url.addQueryParam("openedAt", openedAt, true);
     }
-  };
+
+    const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+      await API.get<JSONObject>({
+        url: url,
+      });
+
+    if (response instanceof HTTPErrorResponse) {
+      return { kind: "failed", message: API.getFriendlyMessage(response) };
+    }
+
+    const answer: InstallationHealthAnswer | null =
+      InstallationHealthUtil.parseAnswer(response.data);
+
+    return answer
+      ? { kind: "answer", answer: answer }
+      : { kind: "failed", message: INSTALLATION_HEALTH_COPY.loadError };
+  } catch (err) {
+    return { kind: "failed", message: API.getFriendlyMessage(err) };
+  }
+};
 
 // A step of the server setup checklist: fixed on its page.
 export const isServerSetupFinding: (
@@ -249,6 +272,21 @@ export const FindingRow: FunctionComponent<{
   );
 };
 
+// Findings, worst first, one row each.
+export const FindingList: FunctionComponent<{
+  findings: Array<InstallationHealthFinding>;
+}> = (props: { findings: Array<InstallationHealthFinding> }): ReactElement => {
+  return (
+    <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
+      {props.findings.map(
+        (finding: InstallationHealthFinding): ReactElement => {
+          return <FindingRow key={finding.id} finding={finding} />;
+        },
+      )}
+    </ul>
+  );
+};
+
 const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
   const [state, setState] = useState<InstallationHealthState>({
@@ -261,7 +299,7 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
   useEffect(() => {
     let isCurrent: boolean = true;
 
-    readInstallationHealth()
+    readInstallationHealth(getOpenedAt())
       .then((next: InstallationHealthState): void => {
         if (isCurrent) {
           setState(next);
@@ -287,22 +325,21 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
     });
   };
 
-  const fixCount: number =
-    state.kind === "answer"
-      ? state.answer.findings.filter(
-          (finding: InstallationHealthFinding): boolean => {
-            return finding.level === InstallationHealthLevel.Fix;
-          },
-        ).length
-      : 0;
-  const warnCount: number =
-    state.kind === "answer"
-      ? state.answer.findings.filter(
-          (finding: InstallationHealthFinding): boolean => {
-            return finding.level === InstallationHealthLevel.Warn;
-          },
-        ).length
-      : 0;
+  // The server's findings and this browser's own, worst first.
+  const findings: Array<InstallationHealthFinding> = withBrowserFindings(
+    state.kind === "answer" ? state.answer.findings : [],
+    getAddressFindings(),
+  );
+  const fixCount: number = findings.filter(
+    (finding: InstallationHealthFinding): boolean => {
+      return finding.level === InstallationHealthLevel.Fix;
+    },
+  ).length;
+  const warnCount: number = findings.filter(
+    (finding: InstallationHealthFinding): boolean => {
+      return finding.level === InstallationHealthLevel.Warn;
+    },
+  ).length;
   const checkedAtText: string | null =
     state.kind === "answer" &&
     state.answer.checkedAt &&
@@ -348,16 +385,20 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
           /*
            * What failed, then the server's own answer: why and what to do,
            * and for a failure nobody explained, its reference and where to
-           * look. Try again reads it again.
+           * look. Try again reads it again. Below it, what this browser
+           * found itself, which is often why.
            */
-          <ErrorMessage
-            message={state.message}
-            whatFailed={translator.translateTemplate(
-              INSTALLATION_HEALTH_COPY.loadFailed,
-            )}
-            onRefreshClick={handleRecheck}
-          />
-        ) : state.answer.findings.length === 0 ? (
+          <div className="space-y-3">
+            <ErrorMessage
+              message={state.message}
+              whatFailed={translator.translateTemplate(
+                INSTALLATION_HEALTH_COPY.loadFailed,
+              )}
+              onRefreshClick={handleRecheck}
+            />
+            {findings.length > 0 ? <FindingList findings={findings} /> : <></>}
+          </div>
+        ) : findings.length === 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div
               className="flex items-center gap-2 text-sm text-gray-700"
@@ -437,13 +478,7 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
                 <></>
               )}
             </div>
-            <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
-              {state.answer.findings.map(
-                (finding: InstallationHealthFinding): ReactElement => {
-                  return <FindingRow key={finding.id} finding={finding} />;
-                },
-              )}
-            </ul>
+            <FindingList findings={findings} />
           </div>
         )}
       </div>
