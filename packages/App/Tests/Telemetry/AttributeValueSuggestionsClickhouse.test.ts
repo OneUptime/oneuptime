@@ -228,8 +228,12 @@ function expectedValues(
 function lookupAsItWas(key: string): Statement {
   const statement: Statement = new Statement();
 
+  /*
+   * Without idx_attribute_map_keys (#12623): that index prunes this
+   * mapContains() too, which the lookup as it was had nothing to prune by.
+   */
   statement.append(
-    `SELECT DISTINCT attributes['${key}'] AS attributeValue FROM ${database}.LogItemV3 WHERE projectId = '${PROJECT_ID.toString()}' AND time >= '${OneUptimeDate.toClickhouseDateTime(WINDOW_START)}' AND time <= '${OneUptimeDate.toClickhouseDateTime(WINDOW_END)}' AND mapContains(attributes, '${key}') ORDER BY attributeValue ASC LIMIT 100 SETTINGS max_execution_time = 45, timeout_overflow_mode = 'throw'`,
+    `SELECT DISTINCT attributes['${key}'] AS attributeValue FROM ${database}.LogItemV3 WHERE projectId = '${PROJECT_ID.toString()}' AND time >= '${OneUptimeDate.toClickhouseDateTime(WINDOW_START)}' AND time <= '${OneUptimeDate.toClickhouseDateTime(WINDOW_END)}' AND mapContains(attributes, '${key}') ORDER BY attributeValue ASC LIMIT 100 SETTINGS max_execution_time = 45, timeout_overflow_mode = 'throw', ignore_data_skipping_indices = 'idx_attribute_map_keys'`,
   );
 
   return statement;
