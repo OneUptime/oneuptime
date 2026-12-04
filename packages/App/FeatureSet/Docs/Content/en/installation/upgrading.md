@@ -2125,7 +2125,7 @@ working mail server.
   `GLOBAL_RUNNER_KEY`, which `npm start` and `npm run update` give a random
   value and the chart generates, and nothing else of the server's. Steps that
   pick a Runner keep it, and an existing runbook secret reaches it only once
-  you turn its **Global Runners can use this secret** switch on. To turn it
+  you turn its **Global Runners can use it** switch on. To turn it
   off, set `GLOBAL_RUNNER_REPLICAS=0` in `config.env`, or `globalRunner.enabled`
   to `false` in the chart. See
   [Global Runners](/docs/runbooks/agents#global-runners).
