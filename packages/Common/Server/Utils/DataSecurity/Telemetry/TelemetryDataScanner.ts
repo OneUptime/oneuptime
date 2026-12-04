@@ -169,10 +169,12 @@ import {
  * database, so no megabyte-long value leaves it, and the engine reads at
  * most MAX_FIELD_VALUE_LENGTH of anything (Docs/notifications/README.md,
  * "Megabyte-long values"). A sample is two statements: which owners have data
- * in the window, and their newest records - the record keys picked from the
- * light columns first (a GLOBAL IN of the newest LIMIT n BY), so the wide
- * columns are read for the sampled records only. Every value in them is bound
- * as a parameter.
+ * in the window, and their newest records. For the wide tables, the owners'
+ * listing also picks the times of each owner's newest records, and the
+ * sample reads its records by those times: the primary key narrows the read
+ * to the granules that hold them, so the wide columns are read for the
+ * sampled records only, and the window is read once, by the listing
+ * (#12640). Every value in them is bound as a parameter.
  *
  * A company AI tool's conversations (LlmConversationPrivacy) are read by
  * owners and admins only, and a finding lands where everyone who reads
@@ -331,7 +333,11 @@ export interface SourceDefinition {
   llmSpans?: boolean | undefined;
   // How the owners' records in the window are counted.
   countExpression: string;
-  // Pick the sampled records' keys from the light columns first.
+  /*
+   * A wide table: its listing picks the times of each owner's newest
+   * records, and its sample reads the records at those times
+   * (buildTelemetrySampleStatement).
+   */
   readsKeysFirst: boolean;
   // The service the reads run through.
   runner: TelemetryQueryRunner;
@@ -901,9 +907,33 @@ function appendColumnsRead(
 }
 
 /*
+ * The times of each owner's newest records, at most `newestPerOwner`, the
+ * newest first, as `newestTimes`: what its sample reads by (#12640).
+ * groupArraySorted keeps the smallest values, so it keeps the times
+ * negated. Each is nanoseconds since the epoch, as text: a JSON number
+ * loses an Int64's last digits in JavaScript. The time column is one the
+ * listing reads for its window anyway.
+ */
+function appendNewestTimes(
+  statement: Statement,
+  source: SourceDefinition,
+  newestPerOwner: number,
+): void {
+  statement.append(
+    SQL`arrayMap(t -> toString(-t), groupArraySorted(${{
+      type: TableColumnType.Number,
+      value: whole(newestPerOwner, 1),
+    }})(-toUnixTimestamp64Nano(`,
+  );
+  statement.append(source.timeColumn);
+  statement.append("))) AS newestTimes, ");
+}
+
+/*
  * The owners - services, RUM applications - with records of a source in
  * the window, the busiest first, and how many records each has there.
- * Only ids and counts leave the database.
+ * Only ids, counts and, when asked, the times of each owner's newest
+ * records leave the database.
  */
 export function buildTelemetryOwnersStatement(
   data: TelemetryReadWindow & {
@@ -911,12 +941,19 @@ export function buildTelemetryOwnersStatement(
     // Lower-case owner ids left out of the read.
     excludedOwnerIds: Array<string>;
     limit: number;
+    // How many of each owner's newest record times to pick (appendNewestTimes).
+    newestPerOwner?: number | undefined;
   },
 ): Statement {
   const source: SourceDefinition = SOURCES[data.source];
   const statement: Statement = SQL`SELECT `;
   statement.append(source.ownerColumn);
   statement.append(" AS ownerId, ");
+
+  if (data.newestPerOwner !== undefined) {
+    appendNewestTimes(statement, source, data.newestPerOwner);
+  }
+
   statement.append(source.countExpression);
   statement.append(" AS records FROM ");
   statement.append(tableOf(source.table));
@@ -1002,7 +1039,8 @@ function haveNoRecordInCommon(
  * (ownerKind), and each source keeps its own owners left out and its own
  * busiest `limit` (LIMIT n BY ownerKind): what each source's own listing
  * answers, from one pass. A record is counted for one source only, so the
- * sources must have none in common.
+ * sources must have none in common. Asked for them, each owner's newest
+ * record times come from the same pass (#12640).
  */
 export function buildTelemetryOwnersOfTableStatement(
   data: TelemetryReadWindow & {
@@ -1012,6 +1050,8 @@ export function buildTelemetryOwnersOfTableStatement(
       excludedOwnerIds: Array<string>;
     }>;
     limit: number;
+    // How many of each owner's newest record times to pick (appendNewestTimes).
+    newestPerOwner?: number | undefined;
   },
 ): Statement {
   const definitions: Array<SourceDefinition> = data.sources.map(
@@ -1062,6 +1102,11 @@ export function buildTelemetryOwnersOfTableStatement(
   statement.append("'') AS ownerKind, ");
   statement.append(first.ownerColumn);
   statement.append(" AS ownerId, ");
+
+  if (data.newestPerOwner !== undefined) {
+    appendNewestTimes(statement, first, data.newestPerOwner);
+  }
+
   statement.append(first.countExpression);
   statement.append(" AS records FROM ");
   statement.append(tableOf(first.table));
@@ -1126,21 +1171,67 @@ export function splitOwnersBySource(
       readText(row["ownerKind"]) as TelemetrySampleSource,
     );
 
-    if (owners) {
-      owners.push({ ownerId: row["ownerId"], records: row["records"] });
+    if (!owners) {
+      continue;
     }
+
+    const owner: JSONObject = {
+      ownerId: row["ownerId"],
+      records: row["records"],
+    };
+
+    // Each owner's newest record times, when the listing picked them.
+    if (row["newestTimes"] !== undefined) {
+      owner["newestTimes"] = row["newestTimes"];
+    }
+
+    owners.push(owner);
   }
 
   return bySource;
 }
 
 /*
+ * Only the records at the given times: nanoseconds since the epoch, as
+ * text, as the owners' listing picked them (appendNewestTimes). The time
+ * column leads the primary key after the project, so the read is narrowed
+ * to the granules that hold those records. ClickHouse builds an IN
+ * subquery's set before it reads the indexes
+ * (use_index_for_in_with_subqueries), and this subquery reads no table, so
+ * a Distributed table's shards each build it for themselves. A read's
+ * times can run to TELEMETRY_SCAN_MAX_RECORDS_PER_READ, about 110 KB of
+ * text: they are sent hex encoded, which Statement cuts into pieces under
+ * the 128 KiB ClickHouse takes of a field.
+ */
+function appendRecordTimesIn(
+  statement: Statement,
+  source: SourceDefinition,
+  recordTimes: Array<string>,
+): void {
+  statement.append(" AND ");
+  statement.append(source.timeColumn);
+  statement.append(
+    SQL` IN (SELECT fromUnixTimestamp64Nano(toInt64(arrayJoin(${{
+      type: TableColumnType.ArrayText,
+      value: recordTimes,
+      sendAsHex: true,
+    }}))))`,
+  );
+}
+
+/*
  * The newest records of the given owners in the window: at most `perOwner`
- * of each (LIMIT n BY), `total` in all, every value cut short. For the
- * wide tables the records are picked by their keys from the light columns
- * first - (owner, time) GLOBAL IN the newest of them - so the database
- * reads the wide columns of the sampled records' granules only, not of
- * the whole window.
+ * of each (LIMIT n BY), `total` in all, every value cut short.
+ *
+ * A wide table's records are read by the times its listing picked
+ * (recordTimes), so the database reads the wide columns of the sampled
+ * records' granules only, and none of the rest of the window. The times
+ * were picked for each owner, but are read for all of them: an owner's
+ * record at a time picked for another is never newer than the oldest
+ * picked for itself, and LIMIT n BY keeps each owner's newest. Until
+ * #12640 the times were picked here, by a subquery reading the window's
+ * light columns: one more read of the window for each source sampled,
+ * more than half of what a scan read.
  */
 export function buildTelemetrySampleStatement(
   data: TelemetryReadWindow & {
@@ -1149,6 +1240,11 @@ export function buildTelemetrySampleStatement(
     perOwner: number;
     total: number;
     caps: TelemetrySampleCaps;
+    /*
+     * A wide table's (readsKeysFirst): the times of the records to read,
+     * the owners' newestTimes - at most `perOwner` of each.
+     */
+    recordTimes?: Array<string> | undefined;
   },
 ): Statement {
   const source: SourceDefinition = SOURCES[data.source];
@@ -1162,20 +1258,7 @@ export function buildTelemetrySampleStatement(
   appendOwnersIn(statement, source, data.ownerIds);
 
   if (source.readsKeysFirst) {
-    statement.append(" AND (");
-    statement.append(source.ownerColumn);
-    statement.append(", ");
-    statement.append(source.timeColumn);
-    statement.append(") GLOBAL IN (SELECT ");
-    statement.append(source.ownerColumn);
-    statement.append(", ");
-    statement.append(source.timeColumn);
-    statement.append(" FROM ");
-    statement.append(tableOf(source.table));
-    appendWhere(statement, source, data);
-    appendOwnersIn(statement, source, data.ownerIds);
-    appendNewestPerOwner(statement, source, data.perOwner, data.total);
-    statement.append(")");
+    appendRecordTimesIn(statement, source, data.recordTimes || []);
   }
 
   appendNewestPerOwner(statement, source, data.perOwner, data.total);
@@ -2824,6 +2907,46 @@ function getExcludedOwnerIds(
   );
 }
 
+// An owner a source's sample reads.
+interface ReadableOwner {
+  ownerId: string;
+  // Its records in the window, as listed.
+  records: number;
+  // A wide table's: the times of its newest records, the newest first.
+  newestTimes: Array<string>;
+}
+
+// Nanoseconds since the epoch, as text: an Int64.
+const NANOSECONDS_TEXT: RegExp = /^-?\d{1,19}$/;
+
+/*
+ * A listing row's newestTimes (appendNewestTimes): each a time in
+ * nanoseconds since the epoch, as text. Anything else in it is left out,
+ * and never read by: a number has already lost its last digits.
+ */
+export function readNewestTimes(value: unknown): Array<string> {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value.filter((item: unknown): item is string => {
+    return typeof item === "string" && NANOSECONDS_TEXT.test(item);
+  });
+}
+
+/*
+ * How many of each owner's newest record times a source's listing picks:
+ * a wide table's, as many as its sample can read of one owner. How many it
+ * does read depends on how many owners are read, known only once they are
+ * listed (sampleSource), so the listing picks the most.
+ */
+function getNewestPerOwner(
+  source: SourceDefinition,
+  context: ScanContext,
+): number | undefined {
+  return source.readsKeysFirst ? context.perOwnerLimit : undefined;
+}
+
 /*
  * A source's owners in the window, the busiest first. Listed with the
  * owners of the sources of the same table read later in the scan, when
@@ -2863,6 +2986,7 @@ async function listOwners(
           restrictedServiceIds,
         ),
         limit: context.maxOwners,
+        newestPerOwner: getNewestPerOwner(source, context),
       }),
     );
   }
@@ -2894,6 +3018,8 @@ async function listOwners(
             },
           ),
           limit: context.maxOwners,
+          // A table's sources are all wide (the log and span tables).
+          newestPerOwner: getNewestPerOwner(source, context),
         }),
       ),
       together,
@@ -2937,7 +3063,7 @@ async function sampleSource(
     return;
   }
 
-  const readable: Array<{ ownerId: string; records: number }> = [];
+  const readable: Array<ReadableOwner> = [];
 
   for (const row of ownerRows) {
     const ownerId: string = readText(row["ownerId"]);
@@ -2958,7 +3084,11 @@ async function sampleSource(
       continue;
     }
 
-    readable.push({ ownerId, records: readCount(row["records"]) });
+    readable.push({
+      ownerId,
+      records: readCount(row["records"]),
+      newestTimes: readNewestTimes(row["newestTimes"]),
+    });
   }
 
   if (readable.length === 0) {
@@ -2975,7 +3105,7 @@ async function sampleSource(
   );
   // Read to the end once every owner has given what it has, up to perOwner.
   const total: number = readable.reduce(
-    (sum: number, owner: { ownerId: string; records: number }): number => {
+    (sum: number, owner: ReadableOwner): number => {
       return sum + Math.min(perOwner, Math.max(1, owner.records));
     },
     0,
@@ -2990,14 +3120,16 @@ async function sampleSource(
       buildTelemetrySampleStatement({
         ...context.window,
         source: source.source,
-        ownerIds: readable.map(
-          (owner: { ownerId: string; records: number }): string => {
-            return owner.ownerId;
-          },
-        ),
+        ownerIds: readable.map((owner: ReadableOwner): string => {
+          return owner.ownerId;
+        }),
         perOwner,
         total,
         caps,
+        // A wide table's records: each owner's newest perOwner, as listed.
+        recordTimes: readable.flatMap((owner: ReadableOwner): Array<string> => {
+          return owner.newestTimes.slice(0, perOwner);
+        }),
       }),
     );
   } catch (error) {
@@ -3016,7 +3148,7 @@ async function sampleSource(
   }
 
   const asked: Set<string> = new Set(
-    readable.map((owner: { ownerId: string; records: number }): string => {
+    readable.map((owner: ReadableOwner): string => {
       return owner.ownerId.toLowerCase();
     }),
   );
