@@ -7,6 +7,7 @@ import android.view.SurfaceView;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.EditText;
@@ -28,6 +29,7 @@ import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.uimanager.RootView;
 import com.facebook.react.uimanager.UIManagerHelper;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.util.Locale;
 
@@ -180,6 +182,30 @@ public final class OneUptimeReplayViewTreeModule extends ReactContextBaseJavaMod
         int truncated = 0;
     }
 
+    /*
+     * Set by every draw of the window the watched replay root is in, and
+     * cleared by a walk of captureViewTreeIfChanged (#12459). A change to
+     * anything a walk reads - a view's position, size, visibility, alpha,
+     * paint or children - invalidates that view, and the window draws
+     * before it shows the change: a window that has not drawn since the
+     * last walk still shows what that walk read. The listener holds the
+     * flag alone, so a window it is left on never keeps this module or its
+     * React context alive. Read and written on the UI thread only.
+     */
+    private static final class RedrawFlag implements ViewTreeObserver.OnDrawListener {
+        boolean drawn = true;
+
+        @Override
+        public void onDraw() {
+            drawn = true;
+        }
+    }
+
+    private final RedrawFlag redrawFlag = new RedrawFlag();
+    /* Weak: watching never keeps a replay root, or a window it left, alive. */
+    private WeakReference<View> watchedRoot = new WeakReference<>(null);
+    private WeakReference<ViewTreeObserver> watchedTreeObserver = new WeakReference<>(null);
+
     OneUptimeReplayViewTreeModule(ReactApplicationContext reactContext) {
         super(reactContext);
     }
@@ -190,43 +216,55 @@ public final class OneUptimeReplayViewTreeModule extends ReactContextBaseJavaMod
         return "OneUptimeReplayViewTree";
     }
 
+    /* The module is going away, on a reload: it stops watching the window. */
+    @Override
+    public void invalidate() {
+        UiThreadUtil.runOnUiThread(this::stopWatchingRedraws);
+        super.invalidate();
+    }
+
     @ReactMethod
     public void captureViewTree(double rootTagValue, Promise promise) {
         final int rootTag = (int) rootTagValue;
         UiThreadUtil.runOnUiThread(() -> {
             try {
-                UIManager uiManager = UIManagerHelper.getUIManagerForReactTag(
-                    getReactApplicationContext(),
-                    rootTag
-                );
-                if (uiManager == null) {
-                    promise.reject("E_UI_MANAGER", "React Native UIManager is unavailable.");
-                    return;
+                View root = resolveReplayRoot(rootTag, promise);
+                if (root != null) {
+                    resolveTree(root, promise);
                 }
+            } catch (Throwable exception) {
+                promise.reject("E_CAPTURE", "Unable to serialize the native view tree.", exception);
+            }
+        });
+    }
 
-                View root = uiManager.resolveView(rootTag);
+    /*
+     * The tree, as captureViewTree gives it, or { unchanged: true } when the
+     * root's window has not drawn since this method last walked that root
+     * (#12459): a screen nothing is changing is not walked, copied across
+     * the bridge and diffed twice a second. A root not watched yet - the
+     * first, another one, or the same one in a new window - is walked, and
+     * watched from then on. captureViewTree leaves the watch alone.
+     */
+    @ReactMethod
+    public void captureViewTreeIfChanged(double rootTagValue, Promise promise) {
+        final int rootTag = (int) rootTagValue;
+        UiThreadUtil.runOnUiThread(() -> {
+            try {
+                View root = resolveReplayRoot(rootTag, promise);
                 if (root == null) {
-                    promise.reject("E_ROOT_VIEW", "Replay root view was not found.");
                     return;
                 }
-
-                int[] rootLocation = new int[2];
-                root.getLocationOnScreen(rootLocation);
-                TraversalState state = new TraversalState();
-                WritableMap serialized = serializeView(
-                    root,
-                    rootLocation[0],
-                    rootLocation[1],
-                    0,
-                    true,
-                    state
-                );
-                if (serialized == null) {
-                    promise.reject("E_EMPTY_ROOT", "Replay root view could not be serialized.");
+                if (watchRedraws(root) && !redrawFlag.drawn) {
+                    WritableMap unchanged = Arguments.createMap();
+                    unchanged.putBoolean("unchanged", true);
+                    promise.resolve(unchanged);
                     return;
                 }
-                serialized.putInt("truncatedNodes", state.truncated);
-                promise.resolve(serialized);
+                if (resolveTree(root, promise)) {
+                    /* Draws run on this thread too: none came during the walk. */
+                    redrawFlag.drawn = false;
+                }
             } catch (Throwable exception) {
                 promise.reject("E_CAPTURE", "Unable to serialize the native view tree.", exception);
             }
@@ -366,6 +404,77 @@ public final class OneUptimeReplayViewTreeModule extends ReactContextBaseJavaMod
                 promise.resolve(Arguments.createArray());
             }
         });
+    }
+
+    /* The replay root, or null once the promise is rejected for want of it. */
+    private View resolveReplayRoot(int rootTag, Promise promise) {
+        UIManager uiManager = UIManagerHelper.getUIManagerForReactTag(
+            getReactApplicationContext(),
+            rootTag
+        );
+        if (uiManager == null) {
+            promise.reject("E_UI_MANAGER", "React Native UIManager is unavailable.");
+            return null;
+        }
+
+        View root = uiManager.resolveView(rootTag);
+        if (root == null) {
+            promise.reject("E_ROOT_VIEW", "Replay root view was not found.");
+        }
+        return root;
+    }
+
+    /* Walks the root and resolves with its tree; false when it rejected. */
+    private boolean resolveTree(View root, Promise promise) {
+        int[] rootLocation = new int[2];
+        root.getLocationOnScreen(rootLocation);
+        TraversalState state = new TraversalState();
+        WritableMap serialized = serializeView(
+            root,
+            rootLocation[0],
+            rootLocation[1],
+            0,
+            true,
+            state
+        );
+        if (serialized == null) {
+            promise.reject("E_EMPTY_ROOT", "Replay root view could not be serialized.");
+            return false;
+        }
+        serialized.putInt("truncatedNodes", state.truncated);
+        promise.resolve(serialized);
+        return true;
+    }
+
+    /*
+     * Puts the redraw flag on the root's window, and says whether it was on
+     * it already: only then does the flag tell anything about this root. A
+     * root out of any window is walked every time, unwatched: an observer
+     * taken from it then is a stand-in its window replaces on attach.
+     */
+    private boolean watchRedraws(View root) {
+        ViewTreeObserver observer = root.getViewTreeObserver();
+        if (watchedRoot.get() == root && watchedTreeObserver.get() == observer
+            && observer.isAlive()) {
+            return true;
+        }
+        stopWatchingRedraws();
+        if (root.isAttachedToWindow() && observer.isAlive()) {
+            observer.addOnDrawListener(redrawFlag);
+            watchedRoot = new WeakReference<>(root);
+            watchedTreeObserver = new WeakReference<>(observer);
+        }
+        return false;
+    }
+
+    private void stopWatchingRedraws() {
+        ViewTreeObserver observer = watchedTreeObserver.get();
+        if (observer != null && observer.isAlive()) {
+            observer.removeOnDrawListener(redrawFlag);
+        }
+        watchedRoot = new WeakReference<>(null);
+        watchedTreeObserver = new WeakReference<>(null);
+        redrawFlag.drawn = true;
     }
 
     private WritableMap serializeView(
