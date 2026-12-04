@@ -199,7 +199,7 @@ Secret. The pods start without it.
 |------------------------------|----------------------------------------------------------------------|----------------|
 | `nginx.ports.http`           | Port the gateway's Service serves OneUptime on. On a port other than 80, put it in `host` as well. See [Serve OneUptime on another port](installation.md#serve-oneuptime-on-another-port). | `80` |
 | `nginx.ports.https`          | Port the gateway's Service serves HTTPS on: status pages on custom domains, and OneUptime itself with `ssl.provision`. | `443` |
-| `nginx.service.type`         | The gateway's Service type: `LoadBalancer`, `NodePort` or `ClusterIP`. Empty: `LoadBalancer`, or `ClusterIP` on a new install with `ingress.enabled`; an upgrade keeps the type the Service has. See [Use your own ingress controller](#use-your-own-ingress-controller). | `""` |
+| `nginx.service.type`         | The gateway's Service type: `LoadBalancer`, `NodePort` or `ClusterIP`. Empty: `LoadBalancer`, or `ClusterIP` on a new install with `ingress.enabled` or `gatewayApi.enabled`; an upgrade keeps the type the Service has. See [Use your own ingress controller](#use-your-own-ingress-controller). | `""` |
 | `nginx.service.loadBalancerIP` | Load balancer IP for the nginx service.                            | `nil`          |
 | `nginx.service.externalTrafficPolicy` | `Local` keeps each visitor's own address on the way to the gateway. Empty keeps Kubernetes' default, `Cluster`. See [Visitor addresses](#visitor-addresses). | `""` |
 | `nginx.listenAddress`        | The one address the gateway listens on inside its pod, such as `0.0.0.0:` (IPv4 only). Empty: every IPv4 and IPv6 address it has. | `""` |
@@ -217,12 +217,23 @@ Secret. The pods start without it.
 | `ingress.serviceName`        | The Service the Ingress forwards to. Empty: the gateway, `<release>-nginx`, or the app, `<release>-app`, with `nginx.enabled: false`. A Service of yours needs `trustedProxyHops`. | `""` |
 | `ingress.servicePort`        | That Service's port. Empty: `nginx.ports.http`, or `app.ports.http` with `nginx.enabled: false`. | `nil` |
 | `ingress.extraProxyHops`     | Proxies in front of your controller that add to `X-Forwarded-For`, such as a CDN or WAF: added to the `trustedProxyHops` the chart sets. | `0` |
+| `gatewayApi.enabled`         | Gateway API routes to the gateway, for a Gateway you already run. It also makes a new install's gateway Service internal and sets `trustedProxyHops` to `2`. See [Use Gateway API](#use-gateway-api). | `false` |
+| `gatewayApi.parentRefs`      | The Gateway the routes attach to, as a route's `parentRefs`: its `name`, and its `namespace`, `sectionName` or `port` as needed. Required. | `[]` |
+| `gatewayApi.hostnames`       | The names the HTTPRoute answers. Empty: `host` without its port, or every name when `host` is an IP address. | `[]` |
+| `gatewayApi.annotations`     | Annotations of every route. | `{}` |
+| `gatewayApi.timeouts`        | The HTTPRoute's `request` and `backendRequest` timeouts, such as `300s`. Empty: your Gateway's own, which is 15 seconds for Envoy Gateway. | `{}` |
+| `gatewayApi.customDomains`   | A second HTTPRoute, without names, for status pages and dashboards on custom domains. | `false` |
+| `gatewayApi.grpcRoute.enabled` | A GRPCRoute for OTLP over gRPC. It needs a name or a listener of its own. | `false` |
+| `gatewayApi.grpcRoute.hostnames` | The GRPCRoute's own names, such as `otlp.example.com`. Empty: the HTTPRoute's, on a listener of its own. | `[]` |
+| `gatewayApi.grpcRoute.parentRefs` | The GRPCRoute's own listener, named by its `sectionName`. Empty: `gatewayApi.parentRefs`. | `[]` |
+| `gatewayApi.extraProxyHops`  | Proxies in front of your Gateway that add to `X-Forwarded-For`, such as a CDN, and `1` for GKE's Gateways: added to the `trustedProxyHops` the chart sets. | `0` |
 | `statusPage.cnameRecord`     | CNAME record for the status page. See [Custom domains](custom-domains.md). | `nil`    |
 
 ## Use your own ingress controller
 
 To bring people in through an ingress controller you already run, turn on the
-chart's Ingress and name the controller's class:
+chart's Ingress and name the controller's class (for a Gateway of Gateway API,
+see [Use Gateway API](#use-gateway-api)):
 
 ```yaml
 ingress:
@@ -329,7 +340,8 @@ does not use.
 
 Changing a `LoadBalancer` Service's type releases its external address, and
 whatever still uses that address stops working. So an upgrade that turns on
-`ingress.enabled` keeps the gateway's `LoadBalancer` or `NodePort` Service, and
+`ingress.enabled` (or `gatewayApi.enabled`, below) keeps the gateway's
+`LoadBalancer` or `NodePort` Service, and
 `helm upgrade` prints ACTION REQUIRED: the Service is a second way in, around
 your controller's TLS and any firewall in front of it. While it is,
 `trustedProxyHops` stays at `1`: with the count your controller needs, whoever
@@ -346,6 +358,156 @@ sees. To switch:
 `helm template`, and tools that deploy with it such as Argo CD, cannot see the
 live Service, so they render as a new install does: there, set
 `nginx.service.type: LoadBalancer` to keep the gateway's address.
+
+## Use Gateway API
+
+To bring people in through a Gateway you already run (Envoy Gateway, Istio,
+Cilium, NGINX Gateway Fabric, Traefik, GKE), turn on the chart's Gateway API
+routes and name the Gateway:
+
+```yaml
+gatewayApi:
+  enabled: true
+  parentRefs:
+    - name: eg
+      namespace: envoy-gateway-system
+```
+
+The chart renders an HTTPRoute, `<release>-http`, for `host` without its port
+(or the names in `gatewayApi.hostnames`), to the gateway's Service on
+`nginx.ports.http`. Your cluster needs Gateway API's CRDs, which your Gateway's
+implementation installs: v1.1 or later for the GRPCRoute below. A Gateway in
+another namespace takes routes from its own namespace alone unless its
+listener's `allowedRoutes` lets OneUptime's attach:
+
+```yaml
+allowedRoutes:
+  namespaces:
+    from: All # or Selector, with a selector for OneUptime's namespace
+```
+
+As with an Ingress, the chart sets up the rest unless your values say
+otherwise:
+
+- **The gateway's Service is internal** on a new install. An upgrade keeps a
+  `LoadBalancer` or `NodePort` Service: see [Existing installs](#existing-installs).
+- **`trustedProxyHops` is `2`.** Your Gateway adds each visitor's address to
+  `X-Forwarded-For`, as Envoy Gateway, Istio, Cilium, NGINX Gateway Fabric and
+  Traefik do, and the gateway then adds the Gateway's. GKE's Gateways add their
+  load balancer's address too: set `gatewayApi.extraProxyHops: 1`, and 1 more
+  for each CDN or proxy in front. With an Ingress as well, the two must need
+  the same count, or `helm install` asks you to set `trustedProxyHops`.
+
+`helm install` and `helm upgrade` say which hop count is in effect, and
+`diagnose.sh` says whether your Gateway accepted each route.
+
+**Timeouts.** Envoy Gateway ends a request after 15 seconds unless the route
+says otherwise, and some of OneUptime's take longer: the gateway itself waits up
+to 300 seconds for AI answers. Give the route as long:
+
+```yaml
+gatewayApi:
+  timeouts:
+    request: 300s
+```
+
+The chart sets no timeout by itself, since some Gateways refuse a route that
+sets one.
+
+**OTLP over gRPC.** OpenTelemetry exporters that send OTLP over gRPC come in by
+a GRPCRoute, `<release>-otlp-grpc`, to the ingest tier when it runs, or to the
+app: the gateway takes gRPC only over HTTPS it serves itself, which a Gateway
+that ends HTTPS does not reach. A Gateway may refuse one of an HTTPRoute and a
+GRPCRoute that share a name on a listener, keeping the older, and that can be
+the HTTPRoute people reach OneUptime through. So the GRPCRoute needs a name of
+its own, pointed at your Gateway (exporters then send to
+`https://otlp.example.com`):
+
+```yaml
+gatewayApi:
+  grpcRoute:
+    enabled: true
+    hostnames:
+      - otlp.example.com
+```
+
+or a listener of its own, such as one on port 4317, with the HTTPRoute's
+listener named too (exporters then send to `https://oneuptime.example.com:4317`):
+
+```yaml
+gatewayApi:
+  parentRefs:
+    - name: eg
+      namespace: envoy-gateway-system
+      sectionName: https
+  grpcRoute:
+    enabled: true
+    parentRefs:
+      - name: eg
+        namespace: envoy-gateway-system
+        sectionName: otlp-grpc
+```
+
+`helm install` stops, and says why, on a GRPCRoute that could share a name and
+a listener with one of the HTTPRoutes.
+
+**Status pages and dashboards on custom domains.**
+`gatewayApi.customDomains: true` adds a second HTTPRoute,
+`<release>-custom-domains`, without names: it takes every name no other route
+on the listener has. Your Gateway then needs a
+listener that takes those names (one without a `hostname`), and for HTTPS a
+certificate for each, from cert-manager for example: the certificates
+OneUptime orders for custom domains are served on the gateway's own HTTPS
+port, which the routes do not use. With it on, the GRPCRoute needs a listener
+of its own.
+
+### Gateways
+
+- **Envoy Gateway** and **Istio** (in its Gateway API mode) serve a Gateway like
+  this one, with `gatewayClassName: eg` (Envoy Gateway's quick start) or
+  `istio`, and a Secret holding the certificate for `host`:
+
+  ```yaml
+  apiVersion: gateway.networking.k8s.io/v1
+  kind: Gateway
+  metadata:
+    name: eg
+    namespace: envoy-gateway-system
+  spec:
+    gatewayClassName: eg
+    listeners:
+      - name: https
+        protocol: HTTPS
+        port: 443
+        hostname: oneuptime.example.com
+        tls:
+          certificateRefs:
+            - name: oneuptime-tls
+        allowedRoutes:
+          namespaces:
+            from: All
+  ```
+
+  Each adds the visitor's address to `X-Forwarded-For` as it comes, so
+  `trustedProxyHops` is `2` with nothing more to set, provided the Gateway's
+  own Service keeps visitors' addresses: see
+  [Visitor addresses](#visitor-addresses).
+- **GKE**'s Gateways add their load balancer's address too
+  (`gatewayApi.extraProxyHops: 1`). Their load balancer waits 30 seconds for an
+  answer and asks `/` whether the gateway is healthy: give the gateway's
+  Service a `GCPBackendPolicy` with `timeoutSec: 300` and a `HealthCheckPolicy`
+  with `requestPath: /status`.
+- **OpenShift**'s router serves an Ingress (`ingress.enabled` with
+  `ingress.className: openshift-default`), or a Route of your own to
+  `<release>-nginx`:
+
+  ```bash
+  oc create route edge --service=<release>-nginx --hostname=oneuptime.example.com
+  ```
+
+  It adds the visitor's address to `X-Forwarded-For`, as its default
+  `forwardedHeaderPolicy`, `Append`, says, so set `trustedProxyHops: 2`, and
+  `nginx.service.type: ClusterIP` with a Route of your own.
 
 ## Status page micro-cache
 
@@ -1115,7 +1277,8 @@ Service in front of it is L4 and does not. Whether the address the gateway
 writes is the visitor's own is up to that Service: see
 [Visitor addresses](#visitor-addresses). With `ingress.enabled`, what your
 controller's class needs: see
-[Use your own ingress controller](#use-your-own-ingress-controller).
+[Use your own ingress controller](#use-your-own-ingress-controller). With
+`gatewayApi.enabled`, `2`: see [Use Gateway API](#use-gateway-api).
 
 **Set it if you put your own HTTP proxy in front.** A CDN or WAF that appends
 to `X-Forwarded-For` — Cloudflare, an AWS ALB, an ingress-nginx of your own —
@@ -1140,7 +1303,7 @@ or servers in one. Both are read from the address `trustedProxyHops` picks.
 
 | Parameter          | Description                                                                                          | Default |
 |--------------------|------------------------------------------------------------------------------------------------------|---------|
-| `trustedProxyHops` | Number of appending reverse proxies you run in front of OneUptime. `0` ignores `X-Forwarded-For` entirely and uses the connecting address. Empty: `1`, or what `ingress.className` needs with `ingress.enabled`. | `nil` |
+| `trustedProxyHops` | Number of appending reverse proxies you run in front of OneUptime. `0` ignores `X-Forwarded-For` entirely and uses the connecting address. Empty: `1`, or what `ingress.className` needs with `ingress.enabled`, or `2` with `gatewayApi.enabled`. | `nil` |
 
 ## Locations in security emails
 

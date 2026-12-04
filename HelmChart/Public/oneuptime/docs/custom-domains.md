@@ -47,3 +47,8 @@ domains reach OneUptime through your ingress controller only once
 Their HTTPS then ends at your controller, which needs a certificate for each
 of them. See
 [Use your own ingress controller](configuration.md#use-your-own-ingress-controller).
+
+Behind a Gateway (`gatewayApi.enabled`), the same holds with
+`gatewayApi.customDomains: true`, which adds a route without names, and a
+listener of your Gateway that takes them. See
+[Use Gateway API](configuration.md#use-gateway-api).

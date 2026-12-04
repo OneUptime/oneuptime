@@ -305,11 +305,12 @@ spec:
 {{- if and $.Values.nginx.enabled (not $.Values.deployment.disableDeployments) }}
 {{- /*
   The Service's type (oneuptime.gateway.service, in _edge.tpl): nginx.service.type,
-  or LoadBalancer, or ClusterIP on a new install that an ingress controller of
-  yours fronts; an upgrade that turns the Ingress on keeps a LoadBalancer or
-  NodePort Service as it is. When the chart made it internal itself, what only
-  a Service visitors reach from outside the cluster takes is left out: a
-  values file can carry it for the LoadBalancer it had before. A GKE Ingress
+  or LoadBalancer, or ClusterIP on a new install that an ingress controller or
+  a Gateway of yours fronts; an upgrade that turns the Ingress or the routes
+  on keeps a LoadBalancer or NodePort Service as it is. When the chart made
+  it internal itself, what only a Service visitors reach from outside the
+  cluster takes is left out: a values file can carry it for the LoadBalancer
+  it had before. A GKE Ingress
   reaches an internal Service only through network endpoint groups
   (cloud.google.com/neg).
 */}}

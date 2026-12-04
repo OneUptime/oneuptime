@@ -1,10 +1,12 @@
 {{/*
 How people reach OneUptime: through the chart's gateway (the nginx Deployment
-and its <release>-nginx Service), on its own or behind an ingress controller
-of yours (ingress.*, #12855). These helpers settle what the values leave open,
-so every template and the notes agree:
+and its <release>-nginx Service), on its own, behind an ingress controller of
+yours (ingress.*, #12855), or behind a Gateway of yours through Gateway API
+routes (gatewayApi.*, #12867). These helpers settle what the values leave
+open, so every template and the notes agree:
 
   - oneuptime.ingress.rendered: whether the chart renders the Ingress.
+  - oneuptime.gatewayApi.rendered: whether it renders Gateway API routes.
   - oneuptime.edge.fronted: whether people come in through a proxy of yours
     that the chart routes to, rather than to the gateway's own Service.
   - oneuptime.gateway.service: the gateway Service's type, and whether
@@ -12,16 +14,23 @@ so every template and the notes agree:
   - oneuptime.trustedProxyHops: how far into X-Forwarded-For OneUptime reads
     each visitor's address (TRUSTED_PROXY_HOPS).
   - oneuptime.ingress.class, .backend and .annotations: what the Ingress says.
+  - oneuptime.gatewayApi.backend, .hostnames, .namesMeet and .listenersMeet:
+    what the routes say, and whether two of them can meet on a listener.
 
-tests/ingress-fronted-gateway_test.yaml holds them to it.
+tests/ingress-fronted-gateway_test.yaml and tests/gateway-api-routes_test.yaml
+hold them to it.
 */}}
 
 {{- define "oneuptime.ingress.rendered" -}}
 {{- if and (.Values.ingress).enabled (not (.Values.deployment).disableDeployments) -}}true{{- end -}}
 {{- end -}}
 
+{{- define "oneuptime.gatewayApi.rendered" -}}
+{{- if and (.Values.gatewayApi).enabled (not (.Values.deployment).disableDeployments) -}}true{{- end -}}
+{{- end -}}
+
 {{- define "oneuptime.edge.fronted" -}}
-{{- if eq (include "oneuptime.ingress.rendered" .) "true" -}}true{{- end -}}
+{{- if or (eq (include "oneuptime.ingress.rendered" .) "true") (eq (include "oneuptime.gatewayApi.rendered" .) "true") -}}true{{- end -}}
 {{- end -}}
 
 {{/*
@@ -87,43 +96,136 @@ own for Google's Application Load Balancers (GKE's gce and gce-internal).
 {{- end -}}
 
 {{/*
+The Service the Gateway API routes forward to, as YAML: the gateway on
+nginx.ports.http, or the app on app.ports.http when nginx.enabled is false;
+via says which (gateway or app), as for the Ingress.
+*/}}
+{{- define "oneuptime.gatewayApi.backend" -}}
+{{- if .Values.nginx.enabled -}}
+name: {{ printf "%s-nginx" .Release.Name }}
+port: {{ int .Values.nginx.ports.http }}
+via: gateway
+{{- else -}}
+name: {{ printf "%s-app" .Release.Name }}
+port: {{ int .Values.app.ports.http }}
+via: app
+{{- end -}}
+{{- end -}}
+
+{{/*
+The names the HTTPRoute for host answers, as a YAML list: gatewayApi.hostnames
+in lower case, or host as oneuptime.edge.hostName gives it, or none - every
+name the Gateway's listener takes - when host is an IP address, which a route
+cannot name.
+*/}}
+{{- define "oneuptime.gatewayApi.hostnames" -}}
+{{- $names := list -}}
+{{- range ((.Values.gatewayApi).hostnames | default list) -}}
+{{- $names = append $names (lower (trim (toString .))) -}}
+{{- end -}}
+{{- if not $names -}}
+{{- with include "oneuptime.edge.hostName" . -}}
+{{- $names = list . -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $names -}}
+{{- end -}}
+
+{{/*
+Whether two route hostnames (list a b) can name the same host: the same name,
+or a wildcard (*.example.com) and a name under it.
+*/}}
+{{- define "oneuptime.gatewayApi.namesMeet" -}}
+{{- $a := index . 0 -}}
+{{- $b := index . 1 -}}
+{{- if or (eq $a $b) (and (hasPrefix "*." $a) (hasSuffix (trimPrefix "*" $a) $b)) (and (hasPrefix "*." $b) (hasSuffix (trimPrefix "*" $b) $a)) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Whether routes with two parentRefs (dict "a" "b" "namespace") can attach to
+the same listener: the same Gateway (a parentRef's namespace is the route's
+when it names none), unless both name a listener, by sectionName or by port,
+and those differ. A parentRef that names neither attaches to every listener
+of its Gateway that takes the route.
+*/}}
+{{- define "oneuptime.gatewayApi.listenersMeet" -}}
+{{- $a := .a -}}
+{{- $b := .b -}}
+{{- $gatewayA := list (default "gateway.networking.k8s.io" $a.group) (default "Gateway" $a.kind) (default .namespace $a.namespace) (toString $a.name) -}}
+{{- $gatewayB := list (default "gateway.networking.k8s.io" $b.group) (default "Gateway" $b.kind) (default .namespace $b.namespace) (toString $b.name) -}}
+{{- if eq (toJson $gatewayA) (toJson $gatewayB) -}}
+{{- $apart := or (and $a.sectionName $b.sectionName (ne (toString $a.sectionName) (toString $b.sectionName))) (and $a.port $b.port (ne (int $a.port) (int $b.port))) -}}
+{{- if not $apart -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 The proxies that append to X-Forwarded-For in front of the app, by the way
 people come in, as YAML:
-  needs     what an ingress controller of a known class needs: the entries
-            its class appends, one for the chart's gateway behind it, and
-            ingress.extraProxyHops for those in front of it.
+  needs     what the ways in the chart routes need, when it knows and they
+            agree. Behind an ingress controller of a known class: the
+            entries its class appends, one for the chart's gateway behind it,
+            and ingress.extraProxyHops for those in front of it. Behind a
+            Gateway: one for the Gateway, which adds the visitor's address as
+            ingress controllers do, one for the chart's gateway, and
+            gatewayApi.extraProxyHops.
   hops      what TRUSTED_PROXY_HOPS is unless trustedProxyHops says: needs,
-            or 1 (the gateway alone) without an Ingress, or while the
-            gateway's own Service takes visitors from outside the cluster too
-            (exposed): past the gateway's own entry, OneUptime would read one
-            that whoever comes in that way writes, and they would choose the
-            address it sees. The notes say how to close that way in.
+            or 1 (the gateway alone) without an Ingress or routes, or while
+            the gateway's own Service takes visitors from outside the cluster
+            too (exposed): past the gateway's own entry, OneUptime would read
+            one that whoever comes in that way writes, and they would choose
+            the address it sees. The notes say how to close that way in.
   exposed   whether that is why hops is 1.
   reason    instead of hops, why the chart cannot tell: the sentence
             oneuptime.trustedProxyHops fails with.
 */}}
 {{- define "oneuptime.edge.derivedHops" -}}
-{{- if eq (include "oneuptime.ingress.rendered" .) "true" -}}
+{{- $ingressOn := eq (include "oneuptime.ingress.rendered" .) "true" -}}
+{{- $routesOn := eq (include "oneuptime.gatewayApi.rendered" .) "true" -}}
+{{- if or $ingressOn $routesOn -}}
+{{- $external := (include "oneuptime.gateway.service" . | fromYaml).external -}}
+{{- $exposed := false -}}
+{{- $needs := list -}}
+{{- $reason := "" -}}
+{{- if $ingressOn -}}
 {{- $class := include "oneuptime.ingress.class" . -}}
 {{- $appended := include "oneuptime.ingress.appendedEntries" . -}}
 {{- $backend := include "oneuptime.ingress.backend" . | fromYaml -}}
 {{- $throughGateway := ternary 1 0 (eq $backend.via "gateway") -}}
 {{- $inFront := int ((.Values.ingress).extraProxyHops | default 0) -}}
-{{- $exposed := and (eq $backend.via "gateway") (include "oneuptime.gateway.service" . | fromYaml).external -}}
 {{- $guide := `See "Use your own ingress controller" in the chart's docs/configuration.md.` -}}
-{{- if and $backend.via $appended }}
-needs: {{ add (int $appended) $throughGateway $inFront }}
+{{- if and (eq $backend.via "gateway") $external -}}
+{{- $exposed = true -}}
+{{- end -}}
+{{- if not $backend.via -}}
+{{- $reason = printf "ingress.serviceName is %q, a Service of yours rather than the chart's gateway (%s-nginx) or app (%s-app), so the chart cannot tell how many proxies add to X-Forwarded-For before OneUptime reads it. Set trustedProxyHops to that number: how far into X-Forwarded-For OneUptime reads each visitor's address. %s" $backend.name .Release.Name .Release.Name $guide -}}
+{{- else if not $appended -}}
+{{- $which := ternary (printf "ingress.className is %q" $class) "ingress.className is empty, so the cluster's default ingress class serves the Ingress" (ne $class "") -}}
+{{- $reason = printf "%s, and the chart does not know how many proxies that ingress controller puts in front of OneUptime, so it cannot set trustedProxyHops: how far into X-Forwarded-For OneUptime reads each visitor's address. Set ingress.className to your controller's class if it is one the chart knows (nginx, traefik, alb, gce or gce-internal), or set trustedProxyHops: %d for a controller that adds the visitor's address to X-Forwarded-For, as most do, and 1 more for each proxy or CDN in front of it. %s" $which (add 1 $throughGateway $inFront) $guide -}}
+{{- else -}}
+{{- $needs = append $needs (add (int $appended) $throughGateway $inFront) -}}
+{{- end -}}
+{{- end -}}
+{{- if $routesOn -}}
+{{- $backend := include "oneuptime.gatewayApi.backend" . | fromYaml -}}
+{{- if and (eq $backend.via "gateway") $external -}}
+{{- $exposed = true -}}
+{{- end -}}
+{{- $needs = append $needs (add 1 (ternary 1 0 (eq $backend.via "gateway")) (int ((.Values.gatewayApi).extraProxyHops | default 0))) -}}
+{{- end -}}
+{{- $agreed := and (not $reason) (eq (len (uniq $needs)) 1) -}}
+{{- if $agreed }}
+needs: {{ first $needs }}
 {{- end }}
 {{- if $exposed }}
 hops: 1
 exposed: true
-{{- else if not $backend.via }}
-reason: {{ printf "ingress.serviceName is %q, a Service of yours rather than the chart's gateway (%s-nginx) or app (%s-app), so the chart cannot tell how many proxies add to X-Forwarded-For before OneUptime reads it. Set trustedProxyHops to that number: how far into X-Forwarded-For OneUptime reads each visitor's address. %s" $backend.name .Release.Name .Release.Name $guide | quote }}
-{{- else if not $appended }}
-{{- $which := ternary (printf "ingress.className is %q" $class) "ingress.className is empty, so the cluster's default ingress class serves the Ingress" (ne $class "") }}
-reason: {{ printf "%s, and the chart does not know how many proxies that ingress controller puts in front of OneUptime, so it cannot set trustedProxyHops: how far into X-Forwarded-For OneUptime reads each visitor's address. Set ingress.className to your controller's class if it is one the chart knows (nginx, traefik, alb, gce or gce-internal), or set trustedProxyHops: %d for a controller that adds the visitor's address to X-Forwarded-For, as most do, and 1 more for each proxy or CDN in front of it. %s" $which (add 1 $throughGateway $inFront) $guide | quote }}
+{{- else if $reason }}
+reason: {{ $reason | quote }}
+{{- else if not $agreed }}
+reason: {{ printf "ingress.enabled and gatewayApi.enabled are both on, and the two ways in need a different trustedProxyHops: %d through your ingress controller (ingress class %s), and %d through your Gateway. OneUptime reads one count for everyone, so set trustedProxyHops yourself: %d, the lower, keeps everyone from choosing the address OneUptime sees, while those who come in the other way show at one of your proxies' addresses. See \"Use Gateway API\" in the chart's docs/configuration.md." (index $needs 0) (include "oneuptime.ingress.class" .) (index $needs 1) (min (index $needs 0) (index $needs 1)) | quote }}
 {{- else }}
-hops: {{ add (int $appended) $throughGateway $inFront }}
+hops: {{ first $needs }}
 {{- end }}
 {{- else -}}
 hops: 1

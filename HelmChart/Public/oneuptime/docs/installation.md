@@ -130,6 +130,8 @@ Before you settle on another port, check these:
   `nginx.ports.http` by itself. Its rule is for `host` without the port,
   which Kubernetes refuses in a rule. See
   [Use your own ingress controller](configuration.md#use-your-own-ingress-controller).
+  Gateway API routes (`gatewayApi.enabled: true`) do the same through a
+  Gateway of yours: see [Use Gateway API](configuration.md#use-gateway-api).
 - **Let's Encrypt.** Let's Encrypt checks that you own a name by connecting to
   it on port 80, so `ssl.provision: true` and certificates for status pages
   on custom domains work only while port 80 reaches the gateway. For HTTPS on

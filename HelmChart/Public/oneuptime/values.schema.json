@@ -434,6 +434,152 @@
             },
             "additionalProperties": false
         },
+        "gatewayApi": {
+            "type": "object",
+            "description": "Gateway API routes (gateway.networking.k8s.io/v1) to the OneUptime gateway, for a Gateway of yours. With it on, a new install's gateway Service is ClusterIP, and trustedProxyHops is 2.",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "parentRefs": {
+                    "description": "The Gateway the routes attach to, as a route's parentRefs. Required with enabled.",
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "name"
+                        ],
+                        "properties": {
+                            "group": {
+                                "type": "string"
+                            },
+                            "kind": {
+                                "type": "string"
+                            },
+                            "namespace": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            },
+                            "sectionName": {
+                                "type": "string"
+                            },
+                            "port": {
+                                "type": "integer"
+                            }
+                        },
+                        "additionalProperties": false
+                    }
+                },
+                "hostnames": {
+                    "description": "The names the HTTPRoute answers. Empty: host, without its port.",
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "annotations": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "timeouts": {
+                    "description": "The HTTPRoute's timeouts, such as request: 300s. Empty: the Gateway's own.",
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "request": {
+                            "type": "string"
+                        },
+                        "backendRequest": {
+                            "type": "string"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "customDomains": {
+                    "description": "A second HTTPRoute, without names, for status pages and dashboards on custom domains.",
+                    "type": [
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "grpcRoute": {
+                    "description": "A GRPCRoute for OTLP over gRPC, with a name (hostnames) or a listener (parentRefs) of its own.",
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "hostnames": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "parentRefs": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "items": {
+                                "type": "object",
+                                "required": [
+                                    "name"
+                                ],
+                                "properties": {
+                                    "group": {
+                                        "type": "string"
+                                    },
+                                    "kind": {
+                                        "type": "string"
+                                    },
+                                    "namespace": {
+                                        "type": "string"
+                                    },
+                                    "name": {
+                                        "type": "string"
+                                    },
+                                    "sectionName": {
+                                        "type": "string"
+                                    },
+                                    "port": {
+                                        "type": "integer"
+                                    }
+                                },
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "extraProxyHops": {
+                    "description": "Proxies in front of your Gateway that add to X-Forwarded-For, such as a CDN, and 1 for GKE's Gateway: added to the trustedProxyHops the chart sets.",
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                }
+            },
+            "additionalProperties": false
+        },
         "nginx": {
             "type": "object",
             "properties": {

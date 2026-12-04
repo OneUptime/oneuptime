@@ -5,7 +5,8 @@
 # an internal gateway by itself; an existing one keeps its Service until
 # nginx.service.type says otherwise, and helm upgrade says how to switch.
 # While it is kept, TRUSTED_PROXY_HOPS stays 1, since whoever comes in around
-# the controller would choose the address OneUptime sees at 2.
+# the controller would choose the address OneUptime sees at 2. An upgrade that
+# turns on Gateway API routes (gatewayApi.enabled, #12867) does the same.
 #
 # The live Service is the one kubernetesProvider holds; ingress-fronted-
 # gateway_test.yaml covers a new install, where lookup finds nothing.
@@ -143,3 +144,53 @@ tests:
           pattern: "ACTION RECOMMENDED -- OneUptime sees visitors at a node's address\\."
       - notMatchRegexRaw:
           pattern: "ACTION REQUIRED"
+
+  # ---------------------------------------------------------------------------
+  # Behind a Gateway (gatewayApi.enabled, #12867), the same
+  # ---------------------------------------------------------------------------
+  - it: keeps the existing LoadBalancer when an upgrade turns on Gateway API routes
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs:
+        - name: eg
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+
+  - it: keeps TRUSTED_PROXY_HOPS at 1 behind the Gateway while it does
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs:
+        - name: eg
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "1"
+
+  - it: says it kept the LoadBalancer around the Gateway, and how to switch
+    templates:
+      - templates/NOTES.txt
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs:
+        - name: eg
+    asserts:
+      - matchRegexRaw:
+          pattern: 'ACTION REQUIRED -- oneuptime-nginx is a second way in to OneUptime, around your Gateway\.'
+      - matchRegexRaw:
+          pattern: 'A new install with gatewayApi\.enabled gets an internal \(ClusterIP\) gateway Service\. This upgrade kept the type the Service already has'
+      - matchRegexRaw:
+          pattern: 'Then run helm upgrade with nginx\.service\.type=ClusterIP: the chart then sets trustedProxyHops to 2\.'

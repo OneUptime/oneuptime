@@ -514,6 +514,63 @@ ingress:
   # trustedProxyHops it sets from className. trustedProxyHops, set, wins.
   extraProxyHops: 0
 
+# Gateway API routes (gateway.networking.k8s.io/v1) to OneUptime's gateway,
+# for a Gateway you already run: Envoy Gateway, Istio, Cilium, NGINX Gateway
+# Fabric, Traefik, GKE. Off by default. Turning it on sets up the rest of the
+# chart for the Gateway, as ingress.enabled does for an ingress controller:
+#   - nginx.service.type: a new install gets an internal (ClusterIP) gateway
+#     Service. An upgrade keeps a LoadBalancer or NodePort Service, and helm
+#     upgrade says how to switch.
+#   - trustedProxyHops: 2, for a Gateway that adds the visitor's address to
+#     X-Forwarded-For, as they do; 1 while the gateway's own Service still
+#     takes visitors from outside the cluster.
+# Your cluster needs Gateway API's CRDs (v1.1 or later for grpcRoute).
+# See "Use Gateway API" in docs/configuration.md.
+gatewayApi:
+  enabled: false
+  # The Gateway the routes attach to, as a route's parentRefs: its name, its
+  # namespace when it is in another one (its listener's allowedRoutes must
+  # then take routes from this namespace), and sectionName for one listener.
+  # Required.
+  parentRefs: []
+  # Example:
+  #   - name: eg
+  #     namespace: envoy-gateway-system
+  # The names the HTTPRoute answers. Empty: host, without its port, or every
+  # name the Gateway's listener takes when host is an IP address.
+  hostnames: []
+  # Annotations of every route.
+  annotations: {}
+  # The HTTPRoute's timeouts: request, and backendRequest, such as 300s, or
+  # 0s for none. Empty: your Gateway's own, which for Envoy Gateway ends any
+  # request after 15 seconds. Some Gateways refuse a route that sets them.
+  timeouts: {}
+  # A second HTTPRoute, without names, which takes every name no other route
+  # has: status pages and dashboards on custom domains. Your Gateway then
+  # needs a listener for those names, and a certificate for each for HTTPS.
+  customDomains: false
+  # OTLP over gRPC from OpenTelemetry exporters, as a GRPCRoute to the
+  # Service that serves it. A Gateway may refuse one of an HTTPRoute and a
+  # GRPCRoute that share a name on a listener, so this one needs a name of
+  # its own in hostnames (pointed at your Gateway), or a listener of its own
+  # in parentRefs, such as one on port 4317, named by its sectionName.
+  grpcRoute:
+    enabled: false
+    # Example:
+    #   hostnames:
+    #     - otlp.example.com
+    hostnames: []
+    # Empty: gatewayApi.parentRefs. Example:
+    #   - name: eg
+    #     namespace: envoy-gateway-system
+    #     sectionName: otlp-grpc
+    parentRefs: []
+  # Proxies in front of your Gateway that add to X-Forwarded-For, such as a
+  # CDN or WAF, and 1 for GKE's Gateway, whose load balancer adds its own
+  # address too: the chart adds them to the trustedProxyHops it sets.
+  # trustedProxyHops, set, wins.
+  extraProxyHops: 0
+
 postgresql:
   enabled: true # Set this to false if you're using an external postgresql database.
   image:
