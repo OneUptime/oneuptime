@@ -261,6 +261,12 @@ export const ROLLUP_CATEGORY_BY_EVENT_TYPE: Record<
   // And the runners that run runbooks' steps (#9758).
   [NotificationSettingEventType.SEND_RUNNER_OWNER_ADDED_NOTIFICATION]:
     RollupCategory.DashboardsAndAutomation,
+  /*
+   * A runner going offline and coming back (#12963): filed with its other
+   * notices, so twenty runners going offline at once roll up together.
+   */
+  [NotificationSettingEventType.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION]:
+    RollupCategory.DashboardsAndAutomation,
 
   /*
    * Incoming Call Policies. A category of its own so a burst of on-call

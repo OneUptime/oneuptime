@@ -2648,19 +2648,17 @@ describe("the IP Addresses page", () => {
     expect(page).toContain("Set the Helm chart's `ipWhitelist` value:");
   });
 
-  it("says config.env does not reach the app, so Docker Compose takes it from an override of the app service", () => {
-    // Neither the app's environment nor the shared runtime variables pass it on.
-    expect(readSource("composeBase")).not.toContain("IP_WHITELIST");
-    expect(readSource("compose")).not.toContain("IP_WHITELIST");
-    expect(readSource("compose")).toMatch(/^ {2}app:\n/m);
+  it("says Docker Compose takes it from config.env, which hands the app every setting it reads (#12878)", () => {
+    // Listed by name alone, so the app gets config.env's value as written.
+    expect(readSource("composeBase")).toMatch(/^ {2}IP_WHITELIST:\n/m);
 
     const page: string = english(IP_ADDRESSES);
 
     expect(page).toContain(
-      "`config.env` does not pass it on to the app. Add it to the environment of the `app` service in a `docker-compose.override.yml` next to `docker-compose.yml`, then start OneUptime again:",
+      "Set `IP_WHITELIST` in `config.env`, then run `npm start` again:",
     );
     expect(page).toContain(
-      'services:\n  app:\n    environment:\n      IP_WHITELIST: "203.0.113.1,203.0.113.2"',
+      '```bash title="config.env"\nIP_WHITELIST=203.0.113.1,203.0.113.2\n```',
     );
   });
 });

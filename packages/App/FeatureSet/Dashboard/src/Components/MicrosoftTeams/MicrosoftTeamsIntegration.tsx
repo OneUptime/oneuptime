@@ -72,6 +72,10 @@ import UninstallWorkspaceConfirm, {
   MANAGE_WORKSPACE_CONNECTION,
 } from "../Workspace/UninstallWorkspaceConfirm";
 import AskToConnectCard from "../Workspace/AskToConnectCard";
+import WorkspaceBrokenStatus, {
+  WorkspaceBrokenScope,
+} from "../Workspace/WorkspaceBrokenStatus";
+import { WORKSPACE_BROKEN_WORDS } from "../Workspace/WorkspaceBrokenWords";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import ConnectAnotherTeamsOrganizationConfirm, {
   CONNECT_ANOTHER_TEAMS_ORGANIZATION_MENU_ITEM,
@@ -244,6 +248,13 @@ const MicrosoftTeamsIntegration: FunctionComponent<ComponentProps> = (
     React.useState<MicrosoftTeamsOrganizationShown | null>(null);
 
   /*
+   * Since when Microsoft Teams refuses OneUptime's posts, and what it said,
+   * when it does (#12939): the project's card says so, with Connect Again.
+   */
+  const [brokenSince, setBrokenSince] = React.useState<Date | null>(null);
+  const [brokenReason, setBrokenReason] = React.useState<string | null>(null);
+
+  /*
    * Moving the project to another organization, asked first
    * (ConnectAnotherTeamsOrganizationConfirm).
    */
@@ -334,6 +345,8 @@ const MicrosoftTeamsIntegration: FunctionComponent<ComponentProps> = (
             _id: true,
             miscData: true,
             workspaceProjectId: true,
+            brokenSince: true,
+            brokenReason: true,
           },
           limit: 1,
           skip: 0,
@@ -347,6 +360,8 @@ const MicrosoftTeamsIntegration: FunctionComponent<ComponentProps> = (
           .miscData! as MicrosoftTeamsMiscData;
 
         setWorkspaceProjectAuthTokenId(projectAuth.data[0]!.id);
+        setBrokenSince(projectAuth.data[0]!.brokenSince || null);
+        setBrokenReason(projectAuth.data[0]!.brokenReason || null);
 
         setOrganization(
           readMicrosoftTeamsOrganization({
@@ -906,6 +921,8 @@ const MicrosoftTeamsIntegration: FunctionComponent<ComponentProps> = (
     setIsAdminConsentCompleted(false); // Reset admin consent when project is disconnected
     setWorkspaceProjectAuthTokenId(null);
     setOrganization(null);
+    setBrokenSince(null);
+    setBrokenReason(null);
     /*
      * Disconnecting unlinks every member's Microsoft Teams account too
      * (WorkspaceProjectAuthTokenService), yours included.
@@ -1107,7 +1124,24 @@ const MicrosoftTeamsIntegration: FunctionComponent<ComponentProps> = (
             }
             buttons={
               isAdminConsentCompleted
-                ? projectCardActions
+                ? brokenSince
+                  ? [
+                      /*
+                       * Microsoft Teams refuses OneUptime's posts (#12939):
+                       * consent granted again connects it again, and
+                       * clears it.
+                       */
+                      {
+                        title: WORKSPACE_BROKEN_WORDS.connectAgain,
+                        buttonStyle: SharedButtonStyle.PRIMARY,
+                        icon: IconProp.MicrosoftTeams,
+                        onClick: () => {
+                          return startAdminConsent();
+                        },
+                      },
+                      ...projectCardActions,
+                    ]
+                  : projectCardActions
                 : [
                     {
                       title: "Grant Admin Consent",
@@ -1125,7 +1159,16 @@ const MicrosoftTeamsIntegration: FunctionComponent<ComponentProps> = (
                     ...(isProjectAccountConnected ? projectCardActions : []),
                   ]
             }
-          />
+          >
+            {isProjectAccountConnected && brokenSince ? (
+              <WorkspaceBrokenStatus
+                scope={WorkspaceBrokenScope.Connection}
+                workspaceType={WorkspaceType.MicrosoftTeams}
+                brokenSince={brokenSince}
+                brokenReason={brokenReason}
+              />
+            ) : undefined}
+          </Card>
         </div>
       )}
 

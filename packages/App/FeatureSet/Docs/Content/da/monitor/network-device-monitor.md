@@ -978,7 +978,7 @@ Modtageren er slået til som standard og lytter på UDP 162. Konfigurér den på
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Hvor mange traps den videresender pr. minut, før den smider resten væk. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | Sondens SNMPv3-engine-ID i hex (5 til 32 oktetter). Sæt den kun for at beholde engine-ID'et for en modtager, som denne sonde erstatter. | Afledt af sondens ID |
 
-Hvis sonden kører i Docker, så publicér UDP-porten, så traps kan nå den:
+With host networking, which every setup on the [Custom Probes](/docs/probe/custom-probe) page uses, the probe takes traps at the host's own address. Without it, publish the UDP port so traps can reach it:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe

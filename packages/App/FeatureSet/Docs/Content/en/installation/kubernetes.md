@@ -74,7 +74,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 The schedule above backs PostgreSQL up every day at 03:00. CloudNativePG does not delete old volume snapshots, so delete the ones you no longer need yourself.
 
-OneUptime cannot see backups made outside it. Once yours run, click **This server is backed up** on the Backups item of the Admin Dashboard's **Server Setup** page.
+OneUptime cannot see backups made outside it. Once yours run, click **This server is backed up** on the Backups item of the Admin Dashboard's **Server Setup** page. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## Keep your keys
 
@@ -110,4 +110,5 @@ Point an HTTP monitor at `https://<host>/status/health` as well. It answers `200
 - [Self-Hosting Guide](/docs/installation/self-hosting-guide): From an empty cluster to a server that pages you.
 - [Upgrading](/docs/installation/upgrading): Back up before every upgrade.
 - [Backups](/docs/installation/backups): The Enterprise Edition's scheduled backups.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

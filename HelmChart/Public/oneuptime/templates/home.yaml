@@ -120,6 +120,7 @@ spec:
             - name: ENABLE_PROFILING
               value: {{ $.Values.home.enableProfiling | quote }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.home.nodeMaxHeapMb "Resources" $homeEffResources) | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.home.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "PreStopSleepSeconds" $.Values.home.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $homeExtraEnv) | nindent 12 }}
             {{- if $homeExtraEnv }}
             {{- $homeExtraEnv | nindent 12 }}
             {{- end }}

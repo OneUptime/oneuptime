@@ -211,6 +211,10 @@ Påloggingsinformasjonen OneUptime lagrer, som nøkkelen til et mål, er krypter
 ## Flytt til en ny server
 
 :::steps
+### Set ENCRYPTION_SECRET first
+
+Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+
 ### Installer OneUptime på den nye serveren
 
 Installer Enterprise Edition, i versjonen som laget sikkerhetskopiene eller en nyere.
@@ -256,4 +260,5 @@ Når du har endret mål, blir sikkerhetskopiene som ble laget i det gamle, ståe
 - [Enterprise Edition](/docs/self-hosted/enterprise): Lisenser, og hva Enterprise Edition legger til.
 - [Oppgradering](/docs/installation/upgrading): Ta en sikkerhetskopi før hver oppgradering.
 - [Docker Compose](/docs/installation/docker-compose): Kjør OneUptime på én server.
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

@@ -57,7 +57,7 @@ flowchart TB
 > [!NOTE]
 > O serviço `valkey` executa o [Valkey](https://valkey.io), o fork com licença BSD do Redis 7.2, configurado pelas configurações `VALKEY_*` do `config.env`. Qualquer servidor que fale o protocolo do Redis funciona — aponte `VALKEY_HOST` para um Redis gerenciado se preferir. Essas configurações se chamavam `REDIS_*` até a 13.0.0; os nomes antigos ainda são lidos, o contêiner ainda responde ao nome de host `redis` e o `npm run update` não os reescreve, então um `config.env` antigo não precisa de alterações.
 
-Para produção em grande escala, ou quando você precisar de alta disponibilidade, use o [chart do Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) no Kubernetes: o Docker Compose executa uma única cópia de cada serviço em um único servidor.
+Para produção em grande escala, ou quando você precisar de alta disponibilidade, use o [chart do Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) no Kubernetes: o Docker Compose executa uma única cópia de cada serviço em um único servidor. See [Move OneUptime](/docs/installation/move) to carry an installation over, with its data and its keys.
 
 ## Requisitos
 
@@ -97,16 +97,28 @@ Em um servidor novo com Ubuntu, Debian ou uma distribuição baseada em RHEL, um
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+É assim que se executa o OneUptime em produção: o instalador prepara a [instalação completa do repositório](#instalação-completa-do-repositório) abaixo, que `npm run update`, `npm run backup`, `npm run restore` e `npm run doctor` mantêm funcionando. O [início rápido independente](#início-rápido-independente-sem-clonar-sem-nodejs) serve para experimentar o OneUptime.
+
 ### Início rápido independente (sem clonar, sem Node.js)
 
-Se você já tem o Docker com o plugin Compose v2 e quer iniciar o OneUptime sem clonar o repositório nem instalar o Node.js no host, baixe o arquivo independente `compose.quickstart.yml` e inicie-o diretamente:
+O início rápido executa o OneUptime a partir de um único arquivo, para experimentá-lo: para um servidor do qual você depende, use o instalador acima. O início rápido não tem nenhuma das ferramentas da instalação completa:
+
+- `npm run update`, que adiciona configurações novas, aplica padrões alterados e para antes que uma atualização pule uma versão principal: [Atualizar o início rápido](#atualizar-o-início-rápido) baixa o arquivo de novo no lugar dele.
+- `npm run backup` e `npm run restore`, e o que Configuração do servidor no Admin Dashboard mostra dos backups deles: [Fazer backup do início rápido](#fazer-backup-do-início-rápido) faz isso à mão.
+- `npm run doctor`, e as verificações que o `npm start` faz antes e depois de iniciar o OneUptime.
+- Limites de memória dimensionados para o servidor: com menos de 16 GB de memória, defina-os você mesmo no `.env`, como mostra o cabeçalho do arquivo.
+- Os overlays low-RAM e scale, o ClamAV incluído e o arquivo append-only do Valkey (`VALKEY_APPEND_ONLY`).
+
+Se você já tem o Docker com o plugin Compose v2 e quer iniciar o OneUptime sem clonar o repositório nem instalar o Node.js no host, baixe o arquivo independente `compose.quickstart.yml`, com o perfil seccomp da sonda ao lado, e inicie-o nessa pasta:
 
 ```bash
-curl -fsSLO https://oneuptime.com/compose.quickstart.yml
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.com/compose.quickstart.seccomp.json
 docker compose -f compose.quickstart.yml up -d
 ```
 
-Na primeira inicialização, `init-secrets` gera segredos aleatórios de 256 bits em volumes persistentes do Docker para que reinicializações os reutilizem automaticamente, e a configuração do ClickHouse já vem embutida no arquivo Compose. Para definir um `HOST` personalizado, HTTPS, portas ou seus próprios segredos, coloque um arquivo `.env` padrão ao lado de `compose.quickstart.yml` e execute `docker compose -f compose.quickstart.yml up -d` novamente.
+Na primeira inicialização, `init-secrets` gera segredos aleatórios de 256 bits em volumes persistentes do Docker para que reinicializações os reutilizem automaticamente, e a configuração do ClickHouse já vem embutida no arquivo Compose. A sonda executa os navegadores dos seus monitores sintéticos isolados como na instalação completa, com o perfil seccomp em `compose.quickstart.seccomp.json`: mantenha-o na mesma pasta, ou a inicialização para antes de mudar qualquer coisa.
+
+Para definir um `HOST` personalizado, HTTPS, portas, e-mail ou seus próprios segredos, coloque um arquivo `.env` padrão ao lado de `compose.quickstart.yml` e execute `docker compose -f compose.quickstart.yml up -d` novamente. Toda configuração que [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) tem para o app, o ingress, a sonda e o runner funciona ali, com o mesmo padrão da instalação completa. Coloque entre aspas simples um valor que tenha um `$` ou um `#`, como `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`: sem elas, o Compose lê o `$` como o início de uma variável e o `#` como o início de um comentário.
 
 Then create the admin account with the sign-up link the app writes to its log once it is up: only that link, which holds the server's setup token, can create the first account. This finds it:
 
@@ -402,11 +414,11 @@ O Docker Compose executa uma única cópia de cada serviço em um único servido
 | **Links de acesso** | A página de login oferece enviar por e-mail um link que faz a pessoa entrar, e isso precisa de um servidor de e-mail. Se você não quiser isso, desative **Permitir entrar com um link enviado por e-mail** em **Configurações > Autenticação** no Admin Dashboard. Veja [Entrar com um link enviado por e-mail](/docs/introduction/your-account#entrar-com-um-link-enviado-por-e-mail). |
 | **Firewall** | Só as portas 80 e 443 (e SSH) estão abertas para a internet. O OneUptime publica a porta 5400 do PostgreSQL só em `127.0.0.1`. Feche qualquer outra porta que você publicar com o firewall do seu provedor de nuvem: as regras do `ufw` não se aplicam às portas que o Docker publica. |
 | **Endereços dos visitantes** | A página **Integridade do OneUptime** do Admin Dashboard não avisa que várias pessoas entram a partir de um mesmo endereço. Veja [Endereços dos visitantes](#endereços-dos-visitantes). |
-| **Backups** | O PostgreSQL tem backup todos os dias e as cópias saem do servidor. Veja [Backup e restauração](#backup-e-restauração). |
+| **Backups** | O PostgreSQL tem backup todos os dias e as cópias saem do servidor. Veja [Backup e restauração](#backup-e-restauração). A restore has been rehearsed: see [Disaster Recovery](/docs/installation/disaster-recovery#rehearse-a-restore). |
 | **E-mail** | Há um servidor de e-mail configurado em **Configurações > Notificações > E-mails** no Admin Dashboard, para que o OneUptime possa enviar convites e notificações. Veja [SMTP](/docs/emails/smtp). |
 | **Disco** | O espaço livre é acompanhado. O ClickHouse cresce com a telemetria que você guarda (veja [Dimensionamento e planejamento de capacidade](/docs/installation/sizing)); o log de cada contêiner é limitado a 50 MB (3 arquivos rotacionados). |
 | **Atualizações** | O OneUptime é atualizado pelo menos uma vez por semana. As versões saem com frequência. Veja [Atualizar o OneUptime](#atualizar-o-oneuptime). |
-| **Alta disponibilidade** | Se precisar, passe para o [chart do Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) no Kubernetes. |
+| **Alta disponibilidade** | Se precisar, passe para o [chart do Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) no Kubernetes. See [Move OneUptime](/docs/installation/move). |
 
 ### Troque a senha do banco de dados
 
@@ -423,7 +435,7 @@ Se você definiu `DATABASE_BACKUP_PASSWORD` e `DATABASE_RESTORE_PASSWORD`, dê a
 
 ## Backup e restauração
 
-PostgreSQL holds everything you configure: monitors, incidents, status pages, users. `npm run backup` dumps it to a file in the `Backups` folder, and `npm start` schedules it every night. The Enterprise Edition can also back up PostgreSQL and ClickHouse on a schedule, to storage you own, from the Admin Dashboard: see [Backups](/docs/installation/backups).
+PostgreSQL holds everything you configure: monitors, incidents, status pages, users. `npm run backup` dumps it to a file in the `Backups` folder, and `npm start` schedules it every night. The Enterprise Edition can also back up PostgreSQL and ClickHouse on a schedule, to storage you own, from the Admin Dashboard: see [Backups](/docs/installation/backups). [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way of backing up can lose, and how to rehearse a restore.
 
 :::steps
 ### Dê ao script de backup a senha do banco de dados
@@ -644,6 +656,8 @@ npm run update
 
 O `npm run update` adiciona ao seu `config.env` as configurações novas do `config.example.env` (seus próprios valores ficam), baixa as imagens novas e reinicia o OneUptime. Como o `npm start`, ele termina com **OneUptime is up!**
 
+Ao reiniciar, o Docker dá ao app um minuto para parar. O app usa esse tempo para terminar os trabalhos em segundo plano que está executando e para salvar os dados que mantém em memória. Um trabalho que ainda esteja em execução perto do fim desse minuto é interrompido, e a fila o inicia de novo depois de alguns minutos.
+
 Passar para uma nova versão principal (da 13 para a 14, por exemplo) pode exigir mais: leia [Atualizar o OneUptime para uma nova versão](/docs/installation/upgrading) antes de começar.
 
 `APP_TAG=release` no `config.env` sempre baixa a versão mais recente da Community Edition. Para ficar em uma versão, defina `APP_TAG` com o número dela, por exemplo `14.0.22`. Para a Enterprise Edition, as tags são `enterprise-release` e `enterprise-14.0.22`.
@@ -670,6 +684,46 @@ Depois apague a pasta `oneuptime`.
 
 > [!CAUTION]
 > `--volumes` apaga para sempre cada monitor, incidente, usuário e toda a telemetria. Faça backup primeiro se você puder precisar de algo disso.
+
+## Operar o início rápido independente
+
+Estes passos são para o [início rápido independente](#início-rápido-independente-sem-clonar-sem-nodejs). Execute-os na pasta que contém o `compose.quickstart.yml`. Para pará-lo, execute `docker compose -f compose.quickstart.yml down`: os dados dele ficam nos volumes, a menos que você adicione `--volumes`, que os apaga para sempre.
+
+### Atualizar o início rápido
+
+Faça backup primeiro. Depois baixe os dois arquivos de novo para a mesma pasta, onde o seu `.env` fica, baixe as imagens novas e inicie-as:
+
+```bash
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.com/compose.quickstart.seccomp.json
+docker compose -f compose.quickstart.yml pull
+docker compose -f compose.quickstart.yml up -d
+```
+
+Baixe o arquivo toda vez: ele traz as configurações de cada versão e os padrões delas, de que as imagens novas precisam. Antes de passar para uma nova versão principal, leia [Atualização](/docs/installation/upgrading).
+
+### Fazer backup do início rápido
+
+O PostgreSQL guarda tudo o que você configura. O início rápido guarda as chaves dele nos volumes `server-secrets` e `agent-secrets`: `ENCRYPTION_SECRET`, que criptografa as senhas que o OneUptime armazena, como a do seu servidor SMTP, a senha do banco de dados e a chave da sonda. Faça backup do banco de dados e das chaves juntos, com o seu `.env`:
+
+```bash
+docker compose -f compose.quickstart.yml exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > oneuptime.dump
+docker compose -f compose.quickstart.yml run --rm -T init-secrets tar -C /run -cf - oneuptime-secrets oneuptime-agent-secrets > oneuptime-secrets.tar
+```
+
+Quem tiver o `oneuptime-secrets.tar` pode ler o que o dump contém: guarde os dois fora do servidor, onde só você possa lê-los. A telemetria do ClickHouse não está neles. Faça backup todos os dias, com o cron por exemplo, e depois confirme **Este servidor tem backup** em Configuração do servidor no Admin Dashboard.
+
+### Restaurar o início rápido
+
+Restaure em um início rápido que nunca foi iniciado: em uma pasta em outro servidor, ou em uma pasta com outro nome neste, já que o Docker Compose dá aos volumes o nome da pasta. Coloque nela os dois arquivos como em [Início rápido independente](#início-rápido-independente-sem-clonar-sem-nodejs), com o seu `.env`, `oneuptime.dump` e `oneuptime-secrets.tar`, e execute:
+
+```bash
+docker compose -f compose.quickstart.yml run --rm -T init-secrets tar -C /run -xf - < oneuptime-secrets.tar
+docker compose -f compose.quickstart.yml up -d postgres
+docker compose -f compose.quickstart.yml exec -T postgres sh -c 'until pg_isready -q -h 127.0.0.1; do sleep 1; done; pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-acl --exit-on-error' < oneuptime.dump
+docker compose -f compose.quickstart.yml up -d
+```
+
+As chaves voltam antes de o PostgreSQL ser criado, então ele é criado com a senha antiga do banco de dados, e o OneUptime lê o que o servidor antigo criptografou, incluindo a sua senha SMTP. Um backup é restaurado na versão do OneUptime que o fez, ou em uma mais nova. Para restaurar em um início rápido que já foi iniciado, apague primeiro os dados dele com `docker compose -f compose.quickstart.yml down --volumes`.
 
 ## Verificar a sua instalação
 
@@ -715,6 +769,18 @@ It first fixes `config.env` as `npm start` would: a key or datastore password st
 In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data, never runs, skips or undoes a migration, never moves OneUptime to an older version, and never switches to or from the low-RAM override. For those it says what to do.
 
 Ele termina com o código `1` quando algo marcado com ✗ precisa de correção, para que um script possa executá-lo. O Admin Dashboard mostra o que o OneUptime vê de si mesmo no topo de **Integridade do OneUptime**, e no Kubernetes o `HelmChart/Public/diagnose.sh` o imprime e depois verifica o endereço que as pessoas abrem e o certificado dele.
+
+OneUptime's background jobs check what it sees of itself every 5 minutes, and keep what they find for 90 days. **Integridade do OneUptime** shows the last check, with since when each problem has been there and what cleared in the last 24 hours, and its History page shows the last 30 days: when each problem began, when it cleared, and each day's share of checks that found nothing to fix. The History also shows what changed on the server: each `app` or `worker` process that started, with the version it runs, each version change, each migration run, and each save of the server settings, with the names of the settings and who saved them, never their values. A problem that began within 2 hours after a version change, a settings change or a migration run is shown with it. If the last check is more than 15 minutes old, both pages say so: check that the `app` service, or the `worker` service of the scale overlay, is running. Re-check on the page, `npm run doctor` and `diagnose.sh` always check right away.
+
+Ao iniciar, o app espera pelo PostgreSQL, pelo Valkey e pelo ClickHouse até que cada um responda, em vez de reiniciar. A cada nova tentativa, o log dele diz por qual está esperando, por quê e o que verificar. O doctor mostra a mesma causa:
+
+```text
+Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
+```
+
+Corrija o que a linha indica e depois execute `npm start`. Para que o app pare após um tempo, defina `DATASTORE_BOOT_WAIT_TIMEOUT_MS` no `config.env` com esse tempo em milissegundos.
+
+Um erro que o código do app não captura para o app, e o Docker o inicia de novo: o app não tem como saber o que o erro deixou pela metade. Antes de parar, ele leva até 10 segundos para terminar o que puder. O log dele passa a ter uma linha que começa com `Uncaught exception` e diz em que ponto do código o erro aconteceu. `npm run doctor -- --logs` a mostra. Para que o app continue em execução depois de um erro assim, defina `EXIT_ON_UNCAUGHT_EXCEPTION=false` no `config.env`.
 
 ## Solução de problemas
 
@@ -794,6 +860,18 @@ O Admin Dashboard lista a sonda em **Configurações > Compartilhado com todos o
 In the Admin Dashboard, open **Integridade do OneUptime > Registros de diagnóstico** and raise the log level of one service: the app, the worker, the telemetry writer, the global probes or the global Runner. Choose a level and for how long: 15 minutes, 1 hour or 4 hours. Nothing restarts, so what you are debugging stays as it is. The app, the worker and the telemetry writer log at that level within 10 seconds; the bundled probes and the global Runner do from their next check-in, within a minute. Each goes back to `LOG_LEVEL` by itself when the time is up, or when you choose **Back to LOG_LEVEL now**. **Registros da instância** records who raised which level, and when it went back. DEBUG lines can hold sensitive data, so raise the level only as long as you need it.
 
 To keep one service at a level of its own, set its variable in `config.env` and run `npm start`: `APP_LOG_LEVEL`, `GLOBAL_PROBE_1_LOG_LEVEL`, `GLOBAL_PROBE_2_LOG_LEVEL` or `GLOBAL_RUNNER_LOG_LEVEL`, and with `docker-compose.scale.yml`, `WORKER_LOG_LEVEL` and `TELEMETRY_WRITER_LOG_LEVEL`. Empty, each follows `LOG_LEVEL`.
+:::
+
+:::details An error message gives a reference
+The reference, such as `1a2b3c4d`, is the start of the id of the request that failed, and OneUptime's answer to that request names the whole id in its `X-Request-Id` header. The ingress and the app both write the id on their lines of the request: the ingress at the end of its access line, as `req=` and the id, and the app after the time and level of each line it writes while answering, as `[ref 1a2b3c4d]`. The app writes an error with its stack, on a line of its own that names the reference, so a search of both logs for the reference shows what failed and where:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+```
+
+With `LOG_FORMAT=json`, each of the app's lines holds the reference in its `reference` field, and the whole id in `requestId`.
+
+A proxy in front of OneUptime can send an id of its own in `X-Request-Id`, so that its logs name the same request. OneUptime keeps an id that starts with eight hexadecimal digits and goes on with up to 120 letters, digits, dots, dashes, underscores or colons, such as a UUID, and replaces any other id with one of its own.
 :::
 
 ## Próximos passos

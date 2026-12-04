@@ -346,6 +346,7 @@ OneUptime AI が承認を求めて提案する修正は、その変更と 3 つ�
 
 - **切断** は自分の Slack アカウントのリンクだけを解除し、あわせて自分の Slack の通知方法を削除します。
 - **プロジェクト設定** > **ワークスペース** > **Slack** の **Slack から OneUptime をアンインストール** は、プロジェクトの接続を解除します。OneUptime は Slack への投稿をやめ、 **ワークスペース** メニューにも表示されなくなります。通知ルールとサマリーは、再接続するときのために保持されます。
+- When a Slack admin uninstalls OneUptime from the workspace or revokes its access, nothing is disconnected in OneUptime. The project's Slack card says **異常** at once, and the プロジェクト所有者 and プロジェクト管理者 are emailed. Press **Connect Again** on the card to install it again: the notification rules and summaries are kept.
 
 > [!WARNING]
 > アンインストールすると、プロジェクトのすべてのメンバーの Slack アカウントのリンクも解除され、Slack の通知方法と、それを使っていたオンコールルールも削除されます。Slack で呼び出されていた人は、Slack を再び追加するまで、ほかの通知方法で呼び出されます。
@@ -366,6 +367,12 @@ OneUptime が保持するもの (ワークスペースの名前、そのチャ�
 
 :::details ルールが何も投稿しない
 **ルールをテスト** でルールの条件を確認します。テストが届くなら、ルールの条件がイベントに一致しなかったということです。届かない場合は、 **テストに失敗しました** が理由を示します。非公開チャネルの場合は、まず Slack で OneUptime のアプリをそのチャネルに招待してください。OneUptime が投稿したすべてのメッセージと、Slack が拒否したすべてのメッセージは、 **プロジェクト設定** > **通知** > **通知ログ** の **ワークスペース** タブに表示されます。Slack が拒否したメッセージは、 **理由** に原因と対処が表示されます。
+:::
+
+:::details The Slack card or a rule says Not working
+The project's Slack card says **異常**, since when and what Slack said, when Slack refuses every post OneUptime makes for the project: the app was uninstalled (`app_uninstalled`), its token was revoked (`token_revoked`), or the workspace was deactivated (`account_inactive`). The プロジェクト所有者 and プロジェクト管理者 are emailed once each time it happens, and **セットアップのヘルス** lists it. Press **Connect Again** on the card: the notification rules are kept, and post again once Slack is connected.
+
+A rule whose channel refuses its posts says **異常** on its card and in **通知ルール**, with the channel and what Slack said: `is_archived`, `channel_not_found` or `not_in_channel`, or `team_access_not_granted` for a workspace of your organization OneUptime was removed from. Unarchive the channel, invite the OneUptime app to it again, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Slack being busy (`ratelimited`, `service_unavailable`) marks nothing.
 :::
 
 :::details ルールのチャネルに参加していない人がいる

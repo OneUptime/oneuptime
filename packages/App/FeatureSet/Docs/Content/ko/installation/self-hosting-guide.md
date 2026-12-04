@@ -44,6 +44,8 @@ npm start
 ```
 
 **제대로 되었다면** `npm start`가 **OneUptime is up!** 와 열어야 할 주소로 끝납니다. 첫 시작은 Docker가 이미지를 내려받는 동안 몇 분 걸립니다. `npm start`가 그 전에 멈추면 무엇을 바꿔야 하는지 알려 줍니다. 자세한 내용은 [Docker Compose](/docs/installation/docker-compose)에 있습니다.
+
+OneUptime을 체험만 하려면 [독립 실행 빠른 시작](/docs/installation/docker-compose#독립-실행-빠른-시작-클론-없음-nodejs-없음)이 파일 하나로 시작합니다. 클론도 Node.js도 필요 없지만, 업데이트, 백업, 점검을 하는 스크립트는 없습니다.
 @tab Kubernetes
 도메인 이름이나 IP 주소를 `http://` 없이 적은 `values.yaml`을 만듭니다:
 

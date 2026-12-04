@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import type { RedisOptions } from "ioredis";
 import type { PostgresConnectionTarget } from "../../../Server/Infrastructure/Postgres/PostgresAdminConnection";
+import DatastoreFailures, {
+  Datastore,
+  DatastoreFailureKind,
+} from "../../../Server/Infrastructure/DatastoreFailure";
 
 /*
  * TLS TO A POSTGRESQL, CLICKHOUSE OR VALKEY OF YOUR OWN, TURNED ON BY ONE
@@ -371,5 +375,37 @@ describe("Valkey: VALKEY_TLS_*", () => {
         key: undefined,
       });
     }
+  });
+});
+
+/*
+ * When TLS fails, the line each round of a connection logs (DatastoreWait,
+ * #12920) says which settings to check: the one that turns TLS on by itself
+ * is among them.
+ */
+describe("a TLS failure's hint", () => {
+  test("names the setting that turns TLS on, beside the CA", () => {
+    expect({
+      postgres: DatastoreFailures.getHint(
+        Datastore.Postgres,
+        DatastoreFailureKind.Tls,
+      ),
+      valkey: DatastoreFailures.getHint(
+        Datastore.Valkey,
+        DatastoreFailureKind.Tls,
+      ),
+      clickhouse: DatastoreFailures.getHint(
+        Datastore.ClickHouse,
+        DatastoreFailureKind.Tls,
+      ),
+    }).toEqual({
+      postgres: expect.stringContaining(
+        "DATABASE_SSL_ENABLED, DATABASE_SSL_CA",
+      ),
+      valkey: expect.stringContaining("VALKEY_TLS_ENABLED, VALKEY_TLS_CA"),
+      clickhouse: expect.stringContaining(
+        "CLICKHOUSE_TLS_ENABLED, CLICKHOUSE_TLS_CA",
+      ),
+    });
   });
 });

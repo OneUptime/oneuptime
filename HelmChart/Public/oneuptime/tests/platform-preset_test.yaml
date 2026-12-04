@@ -33,7 +33,7 @@ templates:
 tests:
   # ---------------------------------------------------------------- restricted
 
-  - it: runs OneUptime's services as node, with no capability and no privilege escalation, their init containers too
+  - it: runs OneUptime's services as node, with no capability and no privilege escalation, and no init container
     template: templates/app.yaml
     documentSelector:
       path: kind
@@ -56,12 +56,13 @@ tests:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
-      - equal:
-          path: spec.template.spec.initContainers[0].securityContext
-          value:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
+      # The services' pods had an init container that waited for PostgreSQL,
+      # under the same securityContext; since #12920 the app waits for its
+      # datastores itself, and the pods have none. One added again needs that
+      # securityContext too: this fails until it is checked here, as
+      # Tests/Ops/HelmPodSecurityPresets.test.js checks every container.
+      - notExists:
+          path: spec.template.spec.initContainers
 
   - it: runs nginx as its image's nginx user
     template: templates/nginx.yaml

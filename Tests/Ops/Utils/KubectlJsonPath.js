@@ -12,8 +12,8 @@
  *   - {.a.b} prints a field, {.a[*].b} every element's, separated by a
  *     space, {.a[0]} one element and {.a[?(@.type=="Ready")].b} the
  *     elements whose field equals a string;
- *   - a field's name may hold a slash, and a dot after a backslash, as an
- *     annotation's does: {.metadata.annotations.example\.com/key};
+ *   - a field's name may hold a / and, after a backslash, a dot, as an
+ *     annotation's does: {.metadata.annotations.deployment\.kubernetes\.io/revision};
  *   - {range <path>}...{end} prints its body for each element, relative to
  *     it, and nests;
  *   - a missing field prints nothing (kubectl's allow-missing-template-keys,
@@ -97,13 +97,14 @@ const stepsOf = (path) => {
 
   while (at < path.length) {
     if (path[at] === ".") {
-      const name = /^(?:\\.|[A-Za-z0-9_$\/-])+/.exec(path.slice(at + 1));
+      const name = /^(?:\\.|[A-Za-z0-9_$/-])+/.exec(path.slice(at + 1));
 
       if (!name) {
         throw new Error(`unsupported jsonpath at "${path.slice(at)}"`);
       }
 
-      steps.push({ field: name[0].replace(/\\(.)/g, "$1") });
+      // kubectl drops the backslashes: \. is a dot of the name.
+      steps.push({ field: name[0].replace(/\\/g, "") });
       at += 1 + name[0].length;
       continue;
     }

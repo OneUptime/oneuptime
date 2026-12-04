@@ -216,6 +216,109 @@ left on it (its oneuptime.com/move-state annotation): "" with no cluster,
 {{- end -}}
 {{- end -}}
 
+{{/*
+The volume-snapshot backup the CloudNativePG cluster starts from
+(postgresOperator.cnpg.recovery, #12905), as YAML: key (backupName or
+volumeSnapshotName), name, and kind (Backup or VolumeSnapshot), or nothing
+when neither is set. The cluster's bootstrap.recovery restores it
+(postgresql-cnpg-cluster.yaml). CloudNativePG reads a cluster's bootstrap
+only when it creates the cluster, so this brings nothing back into a cluster
+that exists: HelmChart/Docs/Postgres.md ("Restore the CloudNativePG cluster
+from a volume snapshot") deletes it first.
+*/}}
+{{- define "oneuptime.cnpg.recovery" -}}
+{{- $recovery := .Values.postgresOperator.cnpg.recovery | default dict -}}
+{{- $backupName := toString (default "" $recovery.backupName) -}}
+{{- $snapshotName := toString (default "" $recovery.volumeSnapshotName) -}}
+{{- if $backupName -}}
+key: backupName
+name: {{ $backupName | quote }}
+kind: Backup
+{{- else if $snapshotName -}}
+key: volumeSnapshotName
+name: {{ $snapshotName | quote }}
+kind: VolumeSnapshot
+{{- end -}}
+{{- end -}}
+
+{{/*
+Refuses postgresOperator.cnpg.recovery values that would restore nothing,
+with what to do instead. Renders nothing. Against a real cluster it also
+looks at what is there: a cluster that exists (CloudNativePG restores only
+into a cluster it creates, so the upgrade would look like a restore and
+change nothing; let through when that cluster was created from the same
+snapshot, so the value can stay after the restore), one still being
+deleted, the volumes of a deleted one (the new cluster would collide with
+them), and a Backup or VolumeSnapshot that is missing or not ready
+(CloudNativePG would wait for it, with no pods and no error). Under `helm
+template` only the values are checked. Tested in tests/cnpg-recovery_test.yaml.
+*/}}
+{{- define "oneuptime.cnpg.validateRecovery" -}}
+{{- $cnpg := .Values.postgresOperator.cnpg -}}
+{{- $recoveryValues := $cnpg.recovery | default dict -}}
+{{- $recovery := include "oneuptime.cnpg.recovery" . | fromYaml -}}
+{{- if $recovery -}}
+{{- $key := printf "postgresOperator.cnpg.recovery.%s" $recovery.key -}}
+{{- $name := $recovery.name -}}
+{{- $cluster := printf "%s-postgresql-cnpg" .Release.Name -}}
+{{- $namespace := .Release.Namespace -}}
+{{- $howto := "HelmChart/Docs/Postgres.md (\"Restore the CloudNativePG cluster from a volume snapshot\")" -}}
+{{- if and $recoveryValues.backupName $recoveryValues.volumeSnapshotName -}}
+{{- fail (printf "postgresOperator.cnpg.recovery sets both backupName (%s) and volumeSnapshotName (%s), but the cluster starts from one snapshot. Keep one of them." $recoveryValues.backupName $recoveryValues.volumeSnapshotName) -}}
+{{- end -}}
+{{- if not (include "oneuptime.cnpg.on" .) -}}
+{{- fail (printf "%s is set, but postgresOperator.cnpg.enabled is not: recovery starts the CloudNativePG cluster from one of its volume snapshots, and OneUptime's PostgreSQL is not on CloudNativePG. Set postgresOperator.cnpg.enabled: true as well, or remove recovery. The built-in PostgreSQL is restored from a pg_dump instead: HelmChart/Docs/Postgres.md (\"Restore the built-in PostgreSQL from a dump\")." $key) -}}
+{{- end -}}
+{{- if $cnpg.migrateFrom -}}
+{{- fail (printf "%s is set, but so is postgresOperator.cnpg.migrateFrom, which fills the CloudNativePG cluster with the built-in PostgreSQL's data instead. Finish the move or go back from it first, then restore." $key) -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $name) -}}
+{{- fail (printf "%s is %q, which is no Kubernetes object name: lower-case letters, digits, - and ., as kubectl get %s lists them." $key $name (ternary "backups" "volumesnapshots" (eq $recovery.kind "Backup"))) -}}
+{{- end -}}
+{{- $live := include "oneuptime.cnpg.liveCluster" . | fromYaml -}}
+{{- if $live -}}
+{{- if (($live).metadata).deletionTimestamp -}}
+{{- fail (printf "%s is %s, but the CloudNativePG cluster %s is still being deleted, and the cluster this upgrade creates would take its place too early. Wait until kubectl get cluster %s --namespace %s says it is not found, then run this upgrade again." $key $name $cluster $cluster $namespace) -}}
+{{- end -}}
+{{- $liveRecovery := ((($live).spec).bootstrap).recovery | default dict -}}
+{{- $liveName := ternary (($liveRecovery.backup).name) ((($liveRecovery.volumeSnapshots).storage).name) (eq $recovery.kind "Backup") -}}
+{{- if ne (toString (default "" $liveName)) $name -}}
+{{- fail (printf "%s is %s, but the CloudNativePG cluster %s exists, and CloudNativePG restores a snapshot only into a cluster it creates: this upgrade would restore nothing. To bring the snapshot back, follow %s: check it in a cluster of its own, then delete this one (kubectl delete cluster %s --namespace %s) and run this upgrade again." $key $name $cluster $howto $cluster $namespace) -}}
+{{- end -}}
+{{- else if include "oneuptime.databaseMove.liveCluster" . -}}
+{{- range ((lookup "v1" "PersistentVolumeClaim" $namespace "").items | default list) -}}
+{{- if eq (index ((.metadata).labels | default dict) "cnpg.io/cluster") $cluster -}}
+{{- fail (printf "%s is %s, but the volume %s of the deleted cluster %s is still there, and the cluster this upgrade creates would collide with it. Wait until kubectl get pvc --namespace %s -l cnpg.io/cluster=%s lists none, then run this upgrade again." $key $name .metadata.name $cluster $namespace $cluster) -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $recovery.kind "Backup" -}}
+{{- $backup := dict -}}
+{{- if $.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1" -}}
+{{- $backup = lookup "postgresql.cnpg.io/v1" "Backup" $namespace $name -}}
+{{- end -}}
+{{- if not $backup -}}
+{{- fail (printf "%s is %s, but there is no Backup %s in the namespace %s, and CloudNativePG would wait for it without starting the cluster. kubectl get backups --namespace %s lists the ones there are; restore a VolumeSnapshot whose Backup is gone with postgresOperator.cnpg.recovery.volumeSnapshotName instead." $key $name $name $namespace $namespace) -}}
+{{- end -}}
+{{- $phase := toString (default "" (($backup).status).phase) -}}
+{{- if ne $phase "completed" -}}
+{{- fail (printf "%s is %s, but that Backup is %s, not completed, so it has no snapshot to restore. Pick a completed one: kubectl get backups --namespace %s." $key $name (default "not started" $phase) $namespace) -}}
+{{- end -}}
+{{- else -}}
+{{- $snapshot := dict -}}
+{{- if $.Capabilities.APIVersions.Has "snapshot.storage.k8s.io/v1" -}}
+{{- $snapshot = lookup "snapshot.storage.k8s.io/v1" "VolumeSnapshot" $namespace $name -}}
+{{- end -}}
+{{- if not $snapshot -}}
+{{- fail (printf "%s is %s, but there is no VolumeSnapshot %s in the namespace %s, and CloudNativePG would wait for it without starting the cluster. kubectl get volumesnapshots --namespace %s lists the ones there are." $key $name $name $namespace $namespace) -}}
+{{- end -}}
+{{- if not (($snapshot).status).readyToUse -}}
+{{- fail (printf "%s is %s, but that VolumeSnapshot is not ready to use yet (kubectl get volumesnapshot %s --namespace %s), and CloudNativePG would wait for it without starting the cluster. Run this upgrade again once it is, or pick another one." $key $name $name $namespace) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "oneuptime.altinity.on" -}}
 {{- $altinity := .Values.clickhouseOperator.altinity -}}
 {{- if not (kindIs "invalid" $altinity.enabled) -}}
@@ -328,6 +431,8 @@ do, and nothing is printed when there is nothing to say.
   dataDurability is preferred. Allowed, as CloudNativePG allows it, but said.
 - migrateFrom: standalone (#12854): the step that comes next, and once the
   move is done, the built-in StatefulSet's volume the chart keeps.
+- recovery (#12905): what to do once the cluster is restored, and to remove
+  the value then.
 */}}
 {{- define "oneuptime.databaseOperators.notes" }}
 {{- $cnpg := .Values.postgresOperator.cnpg }}
@@ -388,6 +493,24 @@ Note: the built-in PostgreSQL's volume data-{{ $release }}-postgresql-0 is still
 there, with OneUptime's data from before it moved to CloudNativePG. Delete it
 once you no longer need it:
 kubectl delete pvc data-{{ $release }}-postgresql-0 --namespace {{ $namespace }}
+{{- end }}
+{{- $recovery := include "oneuptime.cnpg.recovery" . | fromYaml }}
+{{- if and $recovery (include "oneuptime.cnpg.on" .) }}
+
+NEXT STEP -- check the PostgreSQL data restored from a volume snapshot.
+
+postgresOperator.cnpg.recovery.{{ $recovery.key }} is {{ $recovery.name }}: CloudNativePG
+starts the cluster {{ $release }}-postgresql-cnpg from that {{ $recovery.kind }} when it
+creates it. Once
+
+  kubectl get cluster {{ $release }}-postgresql-cnpg --namespace {{ $namespace }}
+
+says "Cluster in healthy state", check the data, clear the permissions
+OneUptime cached, and start OneUptime again, as HelmChart/Docs/Postgres.md
+("Restore the CloudNativePG cluster from a volume snapshot") says. Then
+remove postgresOperator.cnpg.recovery from your values: it changes nothing
+in a running cluster, but a cluster created again later would start from
+that snapshot too.
 {{- end }}
 {{- if include "oneuptime.altinity.cutover" . }}
 

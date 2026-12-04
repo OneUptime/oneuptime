@@ -258,18 +258,15 @@ describe("Telemetry", () => {
 describe("the live overview", () => {
   const overviewSource: string = readHealthSource("Overview.tsx");
 
-  test("offers the enterprise screens as shortcuts", () => {
-    expect(overviewSource).toContain("route(PageMap.HEALTH_TELEMETRY)");
-    expect(overviewSource).toContain("route(PageMap.HEALTH_QUERY)");
-    expect(overviewSource).toContain("route(PageMap.HEALTH_LOGS)");
-  });
-
   /*
-   * Core's landing page lists the tools that work on every edition right under
-   * this overview; repeating them here would show each link twice.
+   * The side menu is the way to every Health page: a grid of shortcuts here
+   * repeated it (#12795). The tiles link only their own datastore's page.
    */
-  test("leaves the every-edition tools to core's landing page", () => {
+  test("links no page the side menu lists, enterprise or every-edition", () => {
     for (const page of [
+      "HEALTH_TELEMETRY",
+      "HEALTH_QUERY",
+      "HEALTH_LOGS",
       "HEALTH_MIGRATIONS",
       "HEALTH_SUPPORT_BUNDLE",
       "HEALTH_PROBES",

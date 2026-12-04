@@ -44,6 +44,8 @@ npm start
 ```
 
 **Ha funcionado cuando** `npm start` termina con **OneUptime is up!** y la dirección que hay que abrir. El primer arranque tarda varios minutos, mientras Docker descarga las imágenes. Si `npm start` se detiene antes, dice qué cambiar. [Docker Compose](/docs/installation/docker-compose) tiene todos los detalles.
+
+Solo para probar OneUptime, el [inicio rápido independiente](/docs/installation/docker-compose#inicio-rápido-independiente-sin-clonar-sin-nodejs) lo inicia desde un solo archivo, sin clonar y sin Node.js, pero sin los scripts que lo actualizan, le hacen copias de seguridad y lo comprueban.
 @tab Kubernetes
 Crea un `values.yaml` con tu nombre de dominio o tu dirección IP, sin `http://`:
 

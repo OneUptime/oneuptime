@@ -211,6 +211,10 @@ OneUptime 存储的凭据（例如目标的密钥）使用 `ENCRYPTION_SECRET` �
 ## 迁移到新服务器
 
 :::steps
+### Set ENCRYPTION_SECRET first
+
+Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+
 ### 在新服务器上安装 OneUptime
 
 安装企业版，版本应为创建这些备份的版本或更新的版本。
@@ -256,4 +260,5 @@ ALTER USER oneuptime CREATEDB;
 - [企业版](/docs/self-hosted/enterprise): 许可证，以及企业版增加的功能。
 - [升级](/docs/installation/upgrading): 每次升级前都先备份。
 - [Docker Compose](/docs/installation/docker-compose): 在一台服务器上运行 OneUptime。
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

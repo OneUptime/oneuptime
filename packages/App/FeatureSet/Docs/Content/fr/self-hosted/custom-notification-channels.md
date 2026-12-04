@@ -187,6 +187,14 @@ Une requête compte comme livrée quand votre service répond avec un statut 2xx
 
 Le résultat de chaque tentative figure dans le journal d'astreinte de la personne, avec le nom du canal et le statut renvoyé par votre service, jamais l'URL. Une alerte non livrée n'arrête pas la politique d'astreinte : si personne ne la prend en compte, elle s'escalade comme d'habitude. Gardez une règle e-mail ou SMS plus loin dans vos règles si votre service est le seul moyen de joindre les personnes.
 
+### When a Channel Stops Delivering
+
+On the **Canaux personnalisés** page, each channel's **Statut** says how its pages go. **En échec** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+
+While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#être-prévenu-quand-le-mail-ou-les-sondes-sarrêtent), and once more when the channels deliver again.
+
+The next page or **Envoyer un test** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+
 ## Requêtes de test
 
 **Envoyer un test**, sur la page de l'Admin Dashboard ou dans les méthodes de notification d'une personne, envoie une requête avec `event` défini sur `test`, la personne qui a appuyé comme `user`, et `notificationId`, `record` et `actions` définis sur `null`. Servez-vous-en pour essayer votre service avant qu'une vraie alerte n'arrive.

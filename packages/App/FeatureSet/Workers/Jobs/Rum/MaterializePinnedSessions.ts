@@ -1248,6 +1248,7 @@ RunCron(
       await materializePinnedSessions();
     } catch (error) {
       logger.error(`${JOB_NAME}: ${getErrorMessage(error)}`);
+      throw error;
     }
   },
 );
@@ -1271,6 +1272,7 @@ RunCron(
       await reconcilePinnedCopies();
     } catch (error) {
       logger.error(`${RECONCILE_JOB_NAME}: ${getErrorMessage(error)}`);
+      throw error;
     }
   },
 );

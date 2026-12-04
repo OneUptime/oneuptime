@@ -54,9 +54,13 @@ const CLAIM_EXPRESSION = "jsonpath={.spec.resources.requests.storage}";
  */
 const OVERRIDE =
   "Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade.";
-const CNPG_ON = `postgresOperator.cnpg.enabled is true, but this install's Postgres data is in the built-in StatefulSet ${RELEASE}-postgresql, and no CloudNativePG cluster holds it yet. This upgrade would start an empty database and point OneUptime at it. Move the data first: HelmChart/Docs/MigratePostgresStandaloneToOperator.md. ${OVERRIDE}`;
-const CNPG_OFF = `postgresOperator.cnpg.enabled is false, but this install's Postgres data is in the CloudNativePG cluster ${RELEASE}-postgresql-cnpg. This upgrade would point OneUptime at the built-in Postgres StatefulSet instead, which does not have it. Set postgresOperator.cnpg.enabled: true again, or copy the data to the built-in Postgres first. ${OVERRIDE}`;
-const ALTINITY_ON = `clickhouseOperator.altinity.enabled is true, but this install's telemetry is in the built-in ClickHouse StatefulSet ${RELEASE}-clickhouse-shard0, and no ClickHouseInstallation holds it yet. This upgrade would start an empty ClickHouse and point OneUptime at it: logs, traces and metrics would be gone from view. Move the data first: HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md. ${OVERRIDE}`;
+const CNPG_ON = `postgresOperator.cnpg.enabled is true, but this install's Postgres data is in the built-in StatefulSet ${RELEASE}-postgresql, and no CloudNativePG cluster holds it yet. This upgrade would start an empty database and point OneUptime at it. To move the data, set postgresOperator.cnpg.migrateFrom: standalone as well: HelmChart/Docs/MigratePostgresStandaloneToOperator.md. ${OVERRIDE}`;
+/*
+ * The hook runs with postgresOperator.cnpg.enabled left out (and highAvailability
+ * off), so the guard names it as not set (#12890's oneuptime.databaseLayoutGuard.off).
+ */
+const CNPG_OFF = `postgresOperator.cnpg.enabled is not set and highAvailability is off, but this install's Postgres data is in the CloudNativePG cluster ${RELEASE}-postgresql-cnpg. This upgrade would point OneUptime at the built-in Postgres StatefulSet instead, which does not have it. Set postgresOperator.cnpg.enabled: true again, or copy the data to the built-in Postgres first. ${OVERRIDE}`;
+const ALTINITY_ON = `clickhouseOperator.altinity.enabled is true, but this install's telemetry is in the built-in ClickHouse StatefulSet ${RELEASE}-clickhouse-shard0, and no ClickHouseInstallation holds it yet. This upgrade would start an empty ClickHouse and point OneUptime at it: logs, traces and metrics would be gone from view. To switch with the telemetry kept, set clickhouseOperator.altinity.migrateFrom: standalone as well: HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md. ${OVERRIDE}`;
 
 const HELM_PROBE = spawnSync("helm", ["version", "--short"], {
   encoding: "utf8",

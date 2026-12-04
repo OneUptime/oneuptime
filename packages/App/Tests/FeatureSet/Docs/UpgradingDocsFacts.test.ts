@@ -1,6 +1,10 @@
 import { readPage } from "./DocsContentSupport";
 import { escapeRegExp } from "./DocsTranslationChecks";
 import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import {
+  MarkdownHeading,
+  readMarkdownHeadings,
+} from "Common/Server/Types/MarkdownHeadings";
 import { INSTALLATION_HEALTH_GUIDES } from "Common/Types/InstallationHealth/InstallationHealth";
 import StateMoveUtil, { StateMoveRecord } from "Common/Utils/StateMove";
 import { describe, expect, it } from "@jest/globals";
@@ -58,6 +62,29 @@ const changedDefaultsScript: {
   KEEP_SETTING: string;
   CHANGED_DEFAULTS: Array<ChangedDefault>;
 } = require(path.join(REPO_DIR, "Scripts", "Install", "ChangedDefaults.js"));
+
+// Where npm run rollback and npm run update link a rollback to, and how they read a backup's name (#12887).
+const rollbackCheckScript: {
+  ROLLING_BACK_URL: string;
+  versionOfBackup: (name: string) => string | null;
+} = require(path.join(REPO_DIR, "Scripts", "Install", "RollbackCheck.js"));
+
+// The datastore images the release notes compare, and where they link to (#12892).
+interface DatastoreImage {
+  datastore: string;
+  install: string;
+}
+
+const releaseNotesScript: {
+  DATASTORE_GUIDE: string;
+  DATASTORE_IMAGES: Array<DatastoreImage>;
+  datastoreImagesIn: (files: {
+    compose: string;
+    chart: string;
+  }) => Array<string | null>;
+} = require(
+  path.join(REPO_DIR, "Scripts", "Release", "GenerateReleaseNotes.js"),
+);
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
 
 const PLACEHOLDER_SECRET: string = "please-change-this-to-random-value";
@@ -269,9 +296,12 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
     // npm run update fetches and moves the checkout itself, after its guard (#12882).
     expect(page).toContain("git checkout release\nnpm run update\n");
     expect(page).toContain(
-      "`npm run update` adds new settings to your `config.env` without changing yours, pulls the new images and restarts OneUptime. It updates this folder's files too, once it has checked the version that runs: when the update would skip a major version, it stops before it changes anything and prints the command for each major version in turn.",
+      "`npm run update` adds new settings to your `config.env` without changing yours, each under the comment from `config.example.env` that explains it, and prints their names. It pulls the new images and restarts OneUptime. It updates this folder's files too, once it has checked the version that runs: when the update would skip a major version, it stops before it changes anything and prints the command for each major version in turn.",
     );
     const update: string = source("Scripts/Install/Update.js");
+
+    // The names it added, said by the merge's own words (#12878).
+    expect(update).toContain("log(ok(describeAddedSettings(merged.added)));");
 
     expect(update).toContain('} = require("./RunningVersion");');
     expect(update).toMatch(/runGit\(\["fetch"\]/);
@@ -314,6 +344,9 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
 
     expect(merged.contents.split("\n")).toEqual([
       "KEPT_SETTING=yours",
+      "",
+      "# --- Added from config.example.env ---",
+      "",
       "NEW_SETTING=template-default",
     ]);
   });
@@ -554,6 +587,431 @@ describe("Upgrading: settings whose default changed, held to the list npm run up
     expect(INSTALLATION_HEALTH_GUIDES.changedDefaults).toBe(
       `/docs/installation/upgrading#${slugifyMarkdownHeading(HEADING.slice(4))}`,
     );
+  });
+});
+
+describe("Upgrading: datastore versions, held to the images each install runs (#12892)", () => {
+  const page: string = englishPage();
+  const HEADING: string = "### Datastore versions";
+  const INSTALLS: Array<string> = [
+    "Docker Compose",
+    "Helm",
+    "Helm with CloudNativePG",
+  ];
+  // A row of the table: "| 17.1.0 | ClickHouse | …".
+  const RELEASE_ROW: RegExp = /^\| \d+\.\d+\.\d+ \|/;
+
+  // Today's image of each of the release notes' datastores, as they read it.
+  const today: Array<string | null> = releaseNotesScript.datastoreImagesIn({
+    compose: source("docker-compose.base.yml"),
+    chart: source(`${CHART}/values.yaml`),
+  });
+
+  const imageOf: (datastore: string, install: string) => string = (
+    datastore: string,
+    install: string,
+  ): string => {
+    const index: number = releaseNotesScript.DATASTORE_IMAGES.findIndex(
+      (image: DatastoreImage): boolean => {
+        return image.datastore === datastore && image.install === install;
+      },
+    );
+
+    expect(index).toBeGreaterThan(-1);
+    expect(today[index]).not.toBeNull();
+
+    return today[index]!;
+  };
+
+  const tagOf: (image: string) => string = (image: string): string => {
+    return image.slice(image.lastIndexOf(":") + 1);
+  };
+
+  // "PostgreSQL, ClickHouse and Redis" and "Docker Compose and Helm" alike.
+  const namesIn: (cell: string) => Array<string> = (
+    cell: string,
+  ): Array<string> => {
+    return cell.split(/, | and /);
+  };
+
+  // The table's rows, newest first: each cell as it is written.
+  const rows: Array<Array<string>> = ((): Array<Array<string>> => {
+    const lines: Array<string> = page.split("\n");
+    const start: number = lines.indexOf(HEADING);
+
+    expect(start).toBeGreaterThan(-1);
+
+    const found: Array<Array<string>> = [];
+
+    for (const line of lines.slice(start + 1)) {
+      if (line.startsWith("#")) {
+        break;
+      }
+
+      if (RELEASE_ROW.test(line)) {
+        found.push(
+          line
+            .slice(2, -2)
+            .split(" | ")
+            .map((cell: string): string => {
+              return cell.trim();
+            }),
+        );
+      }
+    }
+
+    return found;
+  })();
+
+  it("is a section of How to upgrade, where every release's notes link", () => {
+    const lines: Array<string> = page.split("\n");
+
+    expect(
+      lines.filter((line: string): boolean => {
+        return line === HEADING;
+      }),
+    ).toHaveLength(1);
+    expect(
+      lines
+        .slice(0, lines.indexOf(HEADING))
+        .filter((line: string): boolean => {
+          return line.startsWith("## ");
+        })
+        .pop(),
+    ).toBe("## How to upgrade");
+    expect(releaseNotesScript.DATASTORE_GUIDE).toBe(
+      `https://oneuptime.com/docs/installation/upgrading#${slugifyMarkdownHeading(HEADING.slice(4))}`,
+    );
+    expect(page).toContain(
+      "[Datastore versions](#datastore-versions) says which of those moves can go back on the same data.",
+    );
+  });
+
+  it("lists the moves newest first, with the names the release notes give the datastores and the installs", () => {
+    const versions: Array<Array<number>> = rows.map(
+      (cells: Array<string>): Array<number> => {
+        return cells[0]!.split(".").map(Number);
+      },
+    );
+
+    expect(rows.length).toBeGreaterThan(10);
+    versions.slice(1).forEach((version: Array<number>, index: number) => {
+      const newer: Array<number> = versions[index]!;
+      const order: number =
+        newer[0]! - version[0]! ||
+        newer[1]! - version[1]! ||
+        newer[2]! - version[2]!;
+
+      expect({ row: rows[index + 1]![0], newestFirst: order >= 0 }).toEqual({
+        row: rows[index + 1]![0],
+        newestFirst: true,
+      });
+    });
+
+    for (const cells of rows) {
+      expect(cells).toHaveLength(5);
+
+      for (const datastore of namesIn(cells[1]!)) {
+        expect(["PostgreSQL", "ClickHouse", "Valkey", "Redis"]).toContain(
+          datastore,
+        );
+      }
+
+      for (const install of namesIn(cells[2]!)) {
+        expect(INSTALLS).toContain(install);
+      }
+    }
+  });
+
+  it("ends each datastore's moves on each install at the image it runs today", () => {
+    for (const image of releaseNotesScript.DATASTORE_IMAGES) {
+      if (!INSTALLS.includes(image.install)) {
+        continue;
+      }
+
+      const row: Array<string> | undefined = rows.find(
+        (cells: Array<string>): boolean => {
+          return (
+            namesIn(cells[1]!).includes(image.datastore) &&
+            namesIn(cells[2]!).includes(image.install)
+          );
+        },
+      );
+      const running: string = imageOf(image.datastore, image.install);
+
+      expect({ ...image, listed: row !== undefined }).toEqual({
+        ...image,
+        listed: true,
+      });
+      expect([`\`${running}\``, `\`${tagOf(running)}\``]).toContain(row![4]);
+    }
+  });
+
+  it("moves the Altinity operator's ClickHouse with the chart's own", () => {
+    expect(imageOf("ClickHouse", "Helm with the Altinity operator")).toBe(
+      imageOf("ClickHouse", "Helm"),
+    );
+    expect(page).toContain(
+      "On Helm, the Altinity operator's ClickHouse moves with the chart's own:",
+    );
+  });
+
+  it("names today's versions for a datastore of your own, and the chart's settings for one", () => {
+    const line: string | undefined = page.split("\n").find((text: string) => {
+      return text.startsWith("An external PostgreSQL, ClickHouse or Valkey");
+    });
+    const postgres: string = tagOf(imageOf("PostgreSQL", "Docker Compose"));
+    const clickhouse: string = tagOf(imageOf("ClickHouse", "Docker Compose"));
+    const valkey: string = tagOf(imageOf("Valkey", "Docker Compose"));
+
+    expect(line).toBeDefined();
+    expect(tagOf(imageOf("PostgreSQL", "Helm"))).toBe(postgres);
+    expect(line).toContain(`PostgreSQL ${postgres} or newer`);
+    expect(tagOf(imageOf("ClickHouse", "Helm"))).toBe(clickhouse);
+    expect(line).toContain(
+      `ClickHouse \`${clickhouse}\` or a later ${clickhouse.split(".").slice(0, 2).join(".")}`,
+    );
+    expect(tagOf(imageOf("Valkey", "Helm"))).toBe(valkey);
+    expect(line).toContain(`Valkey ${valkey.replace(/-alpine$/, "")},`);
+
+    const values: Record<string, unknown> = yamlOf(`${CHART}/values.yaml`);
+
+    for (const key of [
+      "externalPostgres",
+      "externalClickhouse",
+      "externalValkey",
+    ]) {
+      expect(line).toContain(`\`${key}\``);
+      expect(values[key]).toBeDefined();
+    }
+  });
+
+  it("reads the major version of the chart's PostgreSQL data where the chart keeps it, and keeps it with the values the chart reads", () => {
+    const statefulSet: string = source(
+      `${CHART}/templates/postgresql-statefulset.yaml`,
+    );
+
+    expect(statefulSet).toContain(
+      "kind: StatefulSet\nmetadata:\n  name: {{ .Release.Name }}-postgresql\n",
+    );
+    expect(statefulSet).toContain("      - name: postgresql\n");
+    expect(statefulSet).toContain(
+      '        - name: PGDATA\n          value: "/var/lib/postgresql/data/data"\n',
+    );
+    expect(page).toContain(
+      "```bash\nkubectl exec -n <namespace> my-oneuptime-postgresql-0 -c postgresql -- cat /var/lib/postgresql/data/data/PG_VERSION\n```",
+    );
+    expect(page).toContain(
+      '```yaml\npostgresql:\n  image:\n    tag: "17"\n```',
+    );
+
+    const values: Record<string, unknown> = yamlOf(`${CHART}/values.yaml`);
+
+    expect(objectAt(values, "postgresql", "image")["tag"]).toBe(
+      tagOf(imageOf("PostgreSQL", "Helm")),
+    );
+    expect(objectAt(values, "postgresOperator", "cnpg")["imageName"]).toBe(
+      imageOf("PostgreSQL", "Helm with CloudNativePG"),
+    );
+    expect(page).toContain("and `postgresOperator.cnpg.imageName` keeps it");
+  });
+});
+
+describe("Upgrading: rolling back, held to what does it (#12887)", () => {
+  const page: string = englishPage();
+  const HEADING: string = "### Rolling back";
+  const MAJOR_VERSIONS: string = "#### Going back across a major version";
+  const BACKUP: string = "db-2026-12-01T0215Z-v17.3.0.backup";
+
+  // The lines of the page from `heading` to the next heading.
+  const sectionLines: (heading: string) => Array<string> = (
+    heading: string,
+  ): Array<string> => {
+    const lines: Array<string> = page.split("\n");
+    const start: number = lines.indexOf(heading);
+
+    expect(start).toBeGreaterThan(-1);
+
+    const end: number = lines.findIndex((line: string, index: number) => {
+      return index > start && line.startsWith("#");
+    });
+
+    return lines.slice(start + 1, end);
+  };
+
+  it("is one section of How to upgrade, where npm run rollback and npm run update point", () => {
+    const lines: Array<string> = page.split("\n");
+
+    expect(
+      lines.filter((line: string): boolean => {
+        return line === HEADING;
+      }),
+    ).toHaveLength(1);
+    expect(
+      lines
+        .slice(0, lines.indexOf(HEADING))
+        .filter((line: string): boolean => {
+          return line.startsWith("## ");
+        })
+        .pop(),
+    ).toBe("## How to upgrade");
+    expect(rollbackCheckScript.ROLLING_BACK_URL).toBe(
+      `https://oneuptime.com/docs/installation/upgrading#${slugifyMarkdownHeading(HEADING.slice(4))}`,
+    );
+  });
+
+  it("says what to run, what stays and when to restore instead for Docker Compose, Helm and Helm with CloudNativePG", () => {
+    const rows: Array<Array<string>> = sectionLines(HEADING)
+      .filter((line: string): boolean => {
+        return line.startsWith("| ") && !line.startsWith("| ---");
+      })
+      .map((line: string): Array<string> => {
+        return line
+          .slice(2, -2)
+          .split(" | ")
+          .map((cell: string): string => {
+            return cell.trim();
+          });
+      });
+
+    expect(
+      rows.map((cells: Array<string>): string => {
+        return cells[0]!;
+      }),
+    ).toEqual([
+      "Install",
+      "Docker Compose",
+      "Kubernetes with Helm",
+      "Kubernetes with Helm and CloudNativePG",
+    ]);
+    expect(rows[0]).toEqual([
+      "Install",
+      "What to run",
+      "What stays",
+      "When to restore instead",
+    ]);
+    expect(rows[1]![1]).toBe("`npm run rollback`");
+    expect(rows[1]![3]).toContain(
+      "`ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback`",
+    );
+    expect(rows[2]![1]).toBe("`helm rollback my-oneuptime`");
+    expect(rows[3]![1]).toBe("`helm rollback my-oneuptime`");
+  });
+
+  it("goes back on Docker Compose with npm run rollback: npm run update's chain, with Rollback.js first, which reads the release or the backup to go back to", () => {
+    const scripts: Record<string, string> = (
+      JSON.parse(source("package.json")) as {
+        scripts: Record<string, string>;
+      }
+    ).scripts;
+
+    expect(scripts["rollback"]!.split(" && ")[0]).toBe(
+      "node ./Scripts/Install/Rollback.js",
+    );
+    expect(scripts["rollback"]!.split(" && ").slice(1)).toEqual(
+      scripts["update"]!.split(" && ").slice(1),
+    );
+
+    const rollback: string = source("Scripts/Install/Rollback.js");
+
+    expect(page).toContain(
+      "as in `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`.",
+    );
+    expect(rollback).toContain("env.ONEUPTIME_ROLLBACK_TO");
+    expect(page).toContain(
+      `\`\`\`bash\nONEUPTIME_ROLLBACK_RESTORE=${BACKUP} npm run rollback\n\`\`\``,
+    );
+    expect(rollback).toContain("env.ONEUPTIME_ROLLBACK_RESTORE");
+    // A backup named as backup.sh names one, by the release it names.
+    expect(rollbackCheckScript.versionOfBackup(BACKUP)).toBe("17.3.0");
+    expect(page).toContain("with `restore.sh --rollback`,");
+    expect(source("restore.sh")).toContain('--rollback) ROLLBACK="true" ;;');
+  });
+
+  it("goes back as far as the oldest release npm run update moves to, and further by hand with the scripts every release has", () => {
+    const update: string = source("Scripts/Install/Update.js");
+
+    expect(update).toContain("(Scripts/Install/WithConfig.sh came in 14.0.94)");
+    expect(update).toContain(
+      'const OLDEST_FILE_NEEDED = "Scripts/Install/WithConfig.sh";',
+    );
+    expect(page).toContain(
+      "`npm run rollback` goes back as far as 14.0.94. To go back to an older release, check out its tag, set `APP_TAG` to it, and run `npm run pull` and `npm start`.",
+    );
+    expect(page).toContain(
+      "- **Docker Compose:** check out the 13 release you ran (`git checkout 13.0.8`), set `APP_TAG` to it (`13.0.8`, or `enterprise-13.0.8`), and run `npm run pull` and `npm start`: `npm run rollback` goes back only as far as 14.0.94.",
+    );
+  });
+
+  it("follows the newest release again with the command a blocked npm run update prints for it", () => {
+    const update: string = source("Scripts/Install/Update.js");
+
+    expect(update).toContain(
+      'const PIN_COMMAND = "node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG";',
+    );
+    expect(update).toContain(
+      "command = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}release && npm run update`;",
+    );
+    expect(page).toContain(
+      "```bash\ngit checkout release\nnode ./Scripts/Install/ReplaceValueInConfig.js APP_TAG release\nnpm run update\n```",
+    );
+  });
+
+  it("goes back on Kubernetes with helm rollback, whose images go back while the published chart pins them, and leaves the CloudNativePG cluster", () => {
+    expect(page).toContain("```bash\nhelm rollback my-oneuptime\n```");
+    expect(page).toContain(
+      "The images go back while `image.tag` names a version, as the published chart sets it",
+    );
+    expect(source(".github/workflows/release.yml")).toContain(
+      'sed -i "s/^  tag: release$/  tag: \\"${IMAGE_TAG}\\"/" oneuptime/values.yaml',
+    );
+    expect(source(`${CHART}/templates/postgresql-cnpg-cluster.yaml`)).toContain(
+      "helm.sh/resource-policy: keep",
+    );
+
+    const runbook: string = source("HelmChart/Docs/Postgres.md");
+
+    expect(runbook).toContain("### Backups (CloudNativePG volume snapshots)");
+    expect(runbook).toContain("`bootstrap.recovery`");
+    expect(page).toContain(
+      "(https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots)",
+    );
+  });
+
+  it("links each major version's notes on going back to a heading of the page", () => {
+    const anchors: Array<string> = readMarkdownHeadings(
+      readPage("en", PAGE),
+    ).map((heading: MarkdownHeading): string => {
+      return heading.anchor;
+    });
+    const linked: Array<string> = sectionLines(MAJOR_VERSIONS)
+      .filter((line: string): boolean => {
+        return line.startsWith("| From ");
+      })
+      .map((line: string): Array<string> => {
+        return [...line.matchAll(/\]\(#([^)]+)\)/g)].map(
+          (match: RegExpMatchArray): string => {
+            return match[1]!;
+          },
+        );
+      })
+      .flat();
+
+    expect(linked).toEqual([
+      "what-you-need-to-do-for-16",
+      "rolling-back-to-13",
+      "kubernetes-agent-chart-the-kubernetes-ai-agent",
+      "rolling-back-to-12",
+      "upgrading-from-oneuptime-11-12",
+      "before-upgrading-rename-the-old-tables",
+    ]);
+
+    for (const anchor of linked) {
+      expect({ anchor, heading: anchors.includes(anchor) }).toEqual({
+        anchor,
+        heading: true,
+      });
+    }
   });
 });
 
@@ -829,8 +1287,12 @@ describe("Upgrading from 11 → 12: the Runner merge's Compose and Helm steps", 
       "AI_AGENT_KEY=yours",
     );
 
+    // Appended under the header the merge puts above what it adds (#12878).
     expect(merged.contents.split("\n")).toEqual([
       "AI_AGENT_KEY=yours",
+      "",
+      "# --- Added from config.example.env ---",
+      "",
       `ONEUPTIME_RUNNER_KEY=${PLACEHOLDER_SECRET}`,
     ]);
   });
