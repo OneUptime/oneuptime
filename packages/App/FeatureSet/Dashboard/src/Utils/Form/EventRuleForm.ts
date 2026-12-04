@@ -496,7 +496,7 @@ export const WORKING_HOURS_TIMEZONE_DESCRIPTION: string = translationKey(
 export const WORKING_HOURS_HOLIDAYS_TITLE: string = translationKey("Holidays");
 
 export const WORKING_HOURS_HOLIDAYS_DESCRIPTION: string = translationKey(
-  "A holiday calendar whose holidays are not working days: what matches this rule on one is paged about on the next working day. Add calendars under On-Call > Holiday Calendars.",
+  "A holiday calendar whose holidays are not working days: what matches on one pages on the next working day. Add them under On-Call > Holiday Calendars.",
 );
 
 export const WORKING_HOURS_HOLIDAYS_PLACEHOLDER: string = translationKey(

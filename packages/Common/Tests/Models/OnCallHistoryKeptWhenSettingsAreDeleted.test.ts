@@ -17,6 +17,7 @@ import UserOnCallLogTimeline from "../../Models/DatabaseModels/UserOnCallLogTime
 import WebhookLog from "../../Models/DatabaseModels/WebhookLog";
 import WhatsAppLog from "../../Models/DatabaseModels/WhatsAppLog";
 import WorkspaceNotificationLog from "../../Models/DatabaseModels/WorkspaceNotificationLog";
+import { WHO_DID_IT_KEYS } from "../../Server/Infrastructure/Postgres/SchemaMigrations/1809189200000-DropWhoDidItKeysToUser";
 import { describe, expect, test } from "@jest/globals";
 import { getMetadataArgsStorage } from "typeorm";
 import { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
@@ -31,7 +32,10 @@ import { RelationMetadataArgs } from "typeorm/metadata-args/RelationMetadataArgs
  * clears itself when the setting goes (ON DELETE SET NULL) and the row
  * stays: removing a level of a policy used to remove every run that last
  * reached it, with its timeline, and a run paging on it at that moment.
- * This holds every such relation - one added later too - to that.
+ * This holds every such relation - one added later too - to that. One
+ * that says who did something (who made, triggered, acknowledged or took
+ * over a page) keeps no key at all since #12212: the row stays and keeps
+ * naming the person.
  *
  * Two kinds are left to cascade, on purpose:
  *   - a person's own page and its timeline (UserOnCallLog.userId,
@@ -108,19 +112,44 @@ const toSettings: Array<Reference> = referencesFrom(HISTORY).filter(
   },
 );
 
+// The column a relation joins on.
+function joinColumnOf(reference: Reference): string | undefined {
+  return getMetadataArgsStorage().joinColumns.find(
+    (candidate: { target: unknown; propertyName: string }): boolean => {
+      return (
+        candidate.target === reference.relation.target &&
+        candidate.propertyName === reference.relation.propertyName
+      );
+    },
+  )?.name;
+}
+
+/*
+ * Whether the reference says who did something - who made, triggered,
+ * acknowledged or took over a page - which keeps no key to "User" since
+ * #12212: the row stays, still naming the person (DropWhoDidItKeysToUser).
+ */
+function isWhoDidIt(reference: Reference): boolean {
+  const joinColumn: string | undefined = joinColumnOf(reference);
+
+  return Boolean(
+    joinColumn &&
+      WHO_DID_IT_KEYS[nameOf(reference.relation.target)]?.[joinColumn],
+  );
+}
+
+// No key at all: deleting the account leaves the row, naming them still.
+function expectKeepsNamingThePerson(reference: Reference): void {
+  expect(reference.target).toBe(User);
+  expect(reference.relation.options?.createForeignKeyConstraints).toBe(false);
+  expect(reference.onDelete).toBeUndefined();
+}
+
 // SET NULL needs a column that can be empty: the one the relation joins on.
 function expectClearsItself(reference: Reference): void {
   expect(reference.onDelete).toBe("SET NULL");
 
-  const joinColumn: string | undefined =
-    getMetadataArgsStorage().joinColumns.find(
-      (candidate: { target: unknown; propertyName: string }): boolean => {
-        return (
-          candidate.target === reference.relation.target &&
-          candidate.propertyName === reference.relation.propertyName
-        );
-      },
-    )?.name;
+  const joinColumn: string | undefined = joinColumnOf(reference);
 
   const column: ColumnMetadataArgs | undefined =
     getMetadataArgsStorage().columns.find(
@@ -195,8 +224,13 @@ describe("on-call history and the settings it names", () => {
         return [reference.name, reference];
       }),
   )(
-    "%s clears itself when what it names is deleted, and keeps its row",
+    "%s clears itself when what it names is deleted, and keeps its row - or, saying who did something, keeps naming them (#12212)",
     (_name: string, reference: Reference) => {
+      if (isWhoDidIt(reference)) {
+        expectKeepsNamingThePerson(reference);
+        return;
+      }
+
       expectClearsItself(reference);
     },
   );

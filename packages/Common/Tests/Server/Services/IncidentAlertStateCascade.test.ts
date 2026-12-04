@@ -2,6 +2,7 @@ import AlertService from "../../../Server/Services/AlertService";
 import AlertStateService from "../../../Server/Services/AlertStateService";
 import IncidentAlertService, {
   chooseLinkedAlertTargetState,
+  LinkedAlertsMoved,
   getLinkedAlertStateTargets,
   IncidentStateChangePosting,
   LinkedAlertStateTargets,
@@ -1414,6 +1415,76 @@ describe("the channels that hear of the linked alerts, but not of the incident",
     await cascade(INCIDENT_RESOLVED, RESOLVE_POSTED);
 
     expect(sharedChannelsTold).not.toHaveBeenCalled();
+  });
+
+  test("hands back what it moved, into each state, whether it tells them or leaves that to the episode (#12738)", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    link(SECOND_CREATED_ALERT);
+
+    for (const tellAlertsSharedChannels of [undefined, false]) {
+      sharedChannelsTold.mockClear();
+      changes.length = 0;
+      tables.incidents.set(INCIDENT_ID.toString(), INCIDENT_RESOLVED.id);
+
+      const moved: Array<LinkedAlertsMoved> =
+        await IncidentAlertService.cascadeIncidentStateToLinkedAlerts({
+          projectId: PROJECT_ID,
+          incidentId: INCIDENT_ID,
+          incidentStateId: new ObjectID(INCIDENT_RESOLVED.id),
+          stateChangePosting: {
+            ...RESOLVE_POSTED,
+            ...(tellAlertsSharedChannels === false
+              ? { tellAlertsSharedChannels: false }
+              : {}),
+          },
+        });
+
+      expect(moved).toHaveLength(1);
+      expect(moved[0]!.alertState._id?.toString()).toBe(ALERT_RESOLVED.id);
+      expect(
+        moved[0]!.together
+          .map((alert: AlertMovedTogether): string => {
+            return alert.alertId.toString();
+          })
+          .sort(),
+      ).toEqual(
+        [CREATED_ALERT.toString(), SECOND_CREATED_ALERT.toString()].sort(),
+      );
+      expect(sharedChannelsTold).toHaveBeenCalledTimes(
+        tellAlertsSharedChannels === false ? 0 : 1,
+      );
+    }
+  });
+
+  test("hands back none when the switches move nothing, or the cascade cannot run", async () => {
+    setSwitches(false, false);
+    link(CREATED_ALERT);
+    tables.incidents.set(INCIDENT_ID.toString(), INCIDENT_RESOLVED.id);
+
+    await expect(
+      IncidentAlertService.cascadeIncidentStateToLinkedAlerts({
+        projectId: PROJECT_ID,
+        incidentId: INCIDENT_ID,
+        incidentStateId: new ObjectID(INCIDENT_RESOLVED.id),
+        stateChangePosting: RESOLVE_POSTED,
+      }),
+    ).resolves.toEqual([]);
+
+    setSwitches(true, true);
+    jest
+      .spyOn(IncidentAlertService, "forEachBatchByKeyset")
+      .mockRejectedValue(new Error("The database went away.") as never);
+
+    await expect(
+      IncidentAlertService.cascadeIncidentStateToLinkedAlerts({
+        projectId: PROJECT_ID,
+        incidentId: INCIDENT_ID,
+        incidentStateId: new ObjectID(INCIDENT_RESOLVED.id),
+        stateChangePosting: RESOLVE_POSTED,
+      }),
+    ).resolves.toEqual([]);
+    expect(errorLog).toHaveBeenCalled();
   });
 
   test("telling them fails: logged, never thrown, and the count entry is still filed", async () => {

@@ -1329,6 +1329,8 @@ import { AddMonitorStatusHistoryRetention1809189450000 } from "./1809189450000-A
 import { IndexMonitorFeedCreatedAt1809189460000 } from "./1809189460000-IndexMonitorFeedCreatedAt";
 import { AddHolidayCalendars1809189480000 } from "./1809189480000-AddHolidayCalendars";
 import { AddHolidayCalendarKeys1809189490000 } from "./1809189490000-AddHolidayCalendarKeys";
+import { ReplacePurgeBrinIndexesWithBTrees1809189500000 } from "./1809189500000-ReplacePurgeBrinIndexesWithBTrees";
+import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexDataAssetLateTables";
 import { AddScheduleOnCallHours1809189500000 } from "./1809189500000-AddScheduleOnCallHours";
 
 export default [
@@ -2663,5 +2665,7 @@ export default [
   IndexMonitorFeedCreatedAt1809189460000,
   AddHolidayCalendars1809189480000,
   AddHolidayCalendarKeys1809189490000,
+  ReplacePurgeBrinIndexesWithBTrees1809189500000,
+  IndexDataAssetLateTables1809189510000,
   AddScheduleOnCallHours1809189500000,
 ];

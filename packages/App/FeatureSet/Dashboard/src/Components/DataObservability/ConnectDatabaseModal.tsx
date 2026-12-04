@@ -269,8 +269,8 @@ const ConnectDatabaseModal: FunctionComponent<ComponentProps> = (
             try {
               /*
                * Loaded when they are created, not with the page that holds
-               * the dialog (#12704): they are built from every monitor
-               * type's alert templates.
+               * the dialog (#12704), and then with the database's alert
+               * templates alone (#12734).
                */
               const { enableMissingFleetBaselineAlerts } = await import(
                 "../Recommendations/FleetBaselineAlertsUtil"

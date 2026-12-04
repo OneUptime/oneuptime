@@ -1,17 +1,20 @@
 import {
   fetchHomeOverview,
   fetchHomeOverviewParts,
-  fetchProductAttentionSignals,
   HOME_ATTENTION_SIGNAL_PRODUCTS,
+  HomeLaterField,
   HomeOverviewCore,
   HomeOverviewData,
-  HomeProductAttentionSignals,
+  HomeOverviewLater,
+  HomeOverviewLoad,
+  readProductSignals,
 } from "./HomeOverviewData";
 import {
   HOME_OVERVIEW_TOTALS,
   HomeOverviewPart,
   HomeOverviewTotal,
 } from "Common/Types/Dashboard/DashboardHomeOverview";
+import OwnedBy from "Common/Types/BaseDatabase/OwnedBy";
 import ObjectID from "Common/Types/ObjectID";
 import ProductKey from "Common/Types/Product/ProductKey";
 import API from "Common/UI/Utils/API/API";
@@ -19,7 +22,11 @@ import CoalescedRefresh from "Common/UI/Utils/CoalescedRefresh";
 import useLiveRefresh from "Common/UI/Utils/UseLiveRefresh";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Alert from "Common/Models/DatabaseModels/Alert";
+import AlertOwnerTeam from "Common/Models/DatabaseModels/AlertOwnerTeam";
+import AlertOwnerUser from "Common/Models/DatabaseModels/AlertOwnerUser";
 import Incident from "Common/Models/DatabaseModels/Incident";
+import IncidentOwnerTeam from "Common/Models/DatabaseModels/IncidentOwnerTeam";
+import IncidentOwnerUser from "Common/Models/DatabaseModels/IncidentOwnerUser";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
@@ -71,9 +78,35 @@ import {
  *   total when that is read with it), or a total. The server reads them and
  *   the states they are scoped to (DashboardHomeOverviewAPI), so no state
  *   list is ever read here.
+ * - The batch reads the open work of the products the project uses in that
+ *   same request (#12726). Nothing holds Home back for it: a signal the
+ *   server is still reading when the rest is read comes back late, and is
+ *   read again on its own; Data Observability's issues are read beside the
+ *   request. Home shows what it has, and each lands when it is read -
+ *   keeping, meanwhile, what was on screen for it. Only the headline waits
+ *   for a signal with nothing on screen yet, and only when it would say all
+ *   is well (isAwaitingSignals): a signal can only add work, so incidents or
+ *   issues already found stand.
+ * - Filtered by owner (#12701), every read - the first, Refresh, a part read
+ *   after a change - is narrowed to what the Owner chip matches, and the
+ *   products' own open work, which has no owners, is not read; the totals
+ *   stay the project's. Another filter is another page: what was counted for
+ *   the last one leaves the screen at once, and an answer for it that
+ *   arrives late is dropped. Who owns a record then decides whether it
+ *   counts, so an owner added to or taken off an incident or an alert - the
+ *   owner tables that announce theirs (#12591) - reads its part as a change
+ *   of the record does, at the same pace.
  */
 
 export const HOME_OVERVIEW_STALE_AFTER_MS: number = 60 * 1000;
+
+/*
+ * How long the headline waits, at most, for a signal with nothing on screen
+ * yet before it says what it knows: Data Observability's issues take half a
+ * second and more for twenty thousand tables. A signal landing after that
+ * moves it then.
+ */
+export const HOME_SIGNALS_HEADLINE_WAIT_MS: number = 3 * 1000;
 
 /*
  * How close together two reads of one part may come while changes of its
@@ -119,6 +152,12 @@ const readTotalAlone: (
 // One part of the batch, and the kind of record whose changes move it.
 export interface HomeOverviewSection {
   modelType: { new (): BaseModel };
+  /*
+   * The kind's owner tables, where they announce their changes (#12591):
+   * while Home is filtered by owner, an owner added or taken off moves the
+   * part as a change of the record does (#12701).
+   */
+  ownerModelTypes?: ReadonlyArray<{ new (): BaseModel }> | undefined;
   // The part the server reads for it, alone, as the batch reads it.
   part: HomeOverviewPart;
   // The total a change of the same kind can move, if any.
@@ -127,11 +166,13 @@ export interface HomeOverviewSection {
 
 const INCIDENTS_SECTION: HomeOverviewSection = {
   modelType: Incident,
+  ownerModelTypes: [IncidentOwnerUser, IncidentOwnerTeam],
   part: HomeOverviewPart.ActiveIncidents,
 };
 
 const ALERTS_SECTION: HomeOverviewSection = {
   modelType: Alert,
+  ownerModelTypes: [AlertOwnerUser, AlertOwnerTeam],
   part: HomeOverviewPart.ActiveAlerts,
 };
 
@@ -170,19 +211,26 @@ const isPageHidden: () => boolean = (): boolean => {
 /*
  * One part following the changes of its kind in the project on show: read
  * alone, at once for the first change, then at most once every
- * HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS however many follow.
+ * HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS however many follow. Filtered by
+ * owner, its owner tables' changes are its changes too, at the same pace.
  */
 const useSectionFollowsChanges: (data: {
   section: HomeOverviewSection;
   projectIdString: string | null;
+  isFilteredByOwner: boolean;
   readAfterChange: (section: HomeOverviewSection) => Promise<void>;
 }) => void = (data: {
   section: HomeOverviewSection;
   projectIdString: string | null;
+  isFilteredByOwner: boolean;
   readAfterChange: (section: HomeOverviewSection) => Promise<void>;
 }): void => {
+  const modelTypes: Array<{ new (): BaseModel }> = data.isFilteredByOwner
+    ? [data.section.modelType, ...(data.section.ownerModelTypes || [])]
+    : [data.section.modelType];
+
   useLiveRefresh({
-    modelTypes: [data.section.modelType],
+    modelTypes: modelTypes,
     isEnabled: Boolean(data.projectIdString),
     getTenantId: (): ObjectID | null => {
       return data.projectIdString ? new ObjectID(data.projectIdString) : null;
@@ -204,6 +252,12 @@ export interface UseHomeOverviewResult {
   error: string;
   // When `data` was read.
   loadedAt: Date | null;
+  /*
+   * A signal with nothing on screen yet is still being read (at most
+   * HOME_SIGNALS_HEADLINE_WAIT_MS): the headline does not say all is well
+   * before it lands.
+   */
+  isAwaitingSignals: boolean;
   refresh: () => void;
 }
 
@@ -221,13 +275,23 @@ interface LoadOptions {
 const useHomeOverview: (
   projectId: ObjectID | null,
   activeProducts?: ReadonlyArray<ProductKey>,
+  ownedBy?: OwnedBy | null,
 ) => UseHomeOverviewResult = (
   projectId: ObjectID | null,
   activeProducts: ReadonlyArray<ProductKey> = [],
+  ownedBy: OwnedBy | null = null,
 ): UseHomeOverviewResult => {
   const projectIdString: string | null = projectId
     ? projectId.toString()
     : null;
+
+  /*
+   * The owner filter by its VALUE, as the server reads it ("" when Home is
+   * not filtered): a caller that builds the filter again on every render
+   * must not re-fire the batch.
+   */
+  const ownerFilterKey: string = ownedBy ? ownedBy.toString() : "";
+  const isFilteredByOwner: boolean = ownerFilterKey !== "";
 
   /*
    * Keep only the active products that produce Home attention signals, in
@@ -245,6 +309,7 @@ const useHomeOverview: (
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
+  const [isAwaitingSignals, setIsAwaitingSignals] = useState<boolean>(false);
 
   // Every load takes a number; only the latest one may write its result.
   const latestRequest: MutableRefObject<number> = useRef<number>(0);
@@ -262,10 +327,26 @@ const useHomeOverview: (
   const signalProductsRef: MutableRefObject<Array<ProductKey>> =
     useRef<Array<ProductKey>>(signalProducts);
   signalProductsRef.current = signalProducts;
+  // The owner filter on show: every read narrows itself to it.
+  const ownedByRef: MutableRefObject<OwnedBy | null> = useRef<OwnedBy | null>(
+    ownedBy,
+  );
+  ownedByRef.current = ownedBy;
   // Tracks which product signal set the last batch or side-load already fetched.
   const fetchedSignalKeyRef: MutableRefObject<string> = useRef<string>("");
-  const pendingSignalsRef: MutableRefObject<HomeProductAttentionSignals | null> =
-    useRef<HomeProductAttentionSignals | null>(null);
+  // Signals read on their own while the batch was out: kept when it lands.
+  const pendingSignalsRef: MutableRefObject<Partial<HomeOverviewData> | null> =
+    useRef<Partial<HomeOverviewData> | null>(null);
+  /*
+   * The signals still to come with nothing on screen for them, each counted
+   * once for every read that will bring it: the headline waits while any is
+   * (isAwaitingSignals), at most HOME_SIGNALS_HEADLINE_WAIT_MS.
+   */
+  const awaitedFields: MutableRefObject<Map<HomeLaterField, number>> = useRef<
+    Map<HomeLaterField, number>
+  >(new Map<HomeLaterField, number>());
+  const awaitTimer: MutableRefObject<ReturnType<typeof setTimeout> | null> =
+    useRef<ReturnType<typeof setTimeout> | null>(null);
   // What is on screen, for a change to ask whether a total is still none.
   const dataRef: MutableRefObject<HomeOverviewData | null> =
     useRef<HomeOverviewData | null>(data);
@@ -291,6 +372,108 @@ const useHomeOverview: (
       });
     },
     [],
+  );
+
+  // Waits for nothing any more: the headline says what it knows.
+  const stopAwaiting: () => void = useCallback((): void => {
+    awaitedFields.current = new Map<HomeLaterField, number>();
+
+    if (awaitTimer.current) {
+      clearTimeout(awaitTimer.current);
+      awaitTimer.current = null;
+    }
+
+    setIsAwaitingSignals(false);
+  }, []);
+
+  /*
+   * Counts what a read will bring that has nothing on screen yet, and
+   * answers how to let it go once the read lands, however it lands.
+   */
+  const awaitFields: (fields: ReadonlyArray<HomeLaterField>) => () => void =
+    useCallback(
+      (fields: ReadonlyArray<HomeLaterField>): (() => void) => {
+        const awaited: Map<HomeLaterField, number> = awaitedFields.current;
+        const counted: Array<HomeLaterField> = fields.filter(
+          (field: HomeLaterField): boolean => {
+            return !dataRef.current || dataRef.current[field] === undefined;
+          },
+        );
+
+        if (counted.length === 0) {
+          return (): void => {};
+        }
+
+        for (const field of counted) {
+          awaited.set(field, (awaited.get(field) || 0) + 1);
+        }
+
+        setIsAwaitingSignals(true);
+
+        if (!awaitTimer.current) {
+          awaitTimer.current = setTimeout(
+            stopAwaiting,
+            HOME_SIGNALS_HEADLINE_WAIT_MS,
+          );
+        }
+
+        let isLetGo: boolean = false;
+
+        return (): void => {
+          // Once - and not after the wait was given up or started again.
+          if (isLetGo || awaited !== awaitedFields.current) {
+            return;
+          }
+
+          isLetGo = true;
+
+          for (const field of counted) {
+            const left: number = (awaited.get(field) || 0) - 1;
+
+            if (left > 0) {
+              awaited.set(field, left);
+            } else {
+              awaited.delete(field);
+            }
+          }
+
+          if (awaited.size === 0) {
+            stopAwaiting();
+          }
+        };
+      },
+      [stopAwaiting],
+    );
+
+  /*
+   * What lands after a load or on its own, each when it is read: shown
+   * while `isCurrent` says it still answers for what is on screen, and let
+   * go by the headline however it lands.
+   */
+  const showLater: (
+    later: ReadonlyArray<HomeOverviewLater>,
+    isCurrent: () => boolean,
+  ) => void = useCallback(
+    (
+      later: ReadonlyArray<HomeOverviewLater>,
+      isCurrent: () => boolean,
+    ): void => {
+      for (const each of later) {
+        const letGo: () => void = awaitFields(each.fields);
+
+        each.read
+          .then((update: Partial<HomeOverviewData>): void => {
+            if (isCurrent()) {
+              showPart(update);
+            }
+          })
+          .catch(() => {
+            // It never fails: a read that fails brings none.
+          })
+          .finally(letGo);
+      }
+    },
+    [awaitFields, showPart],
   );
 
   const load: (options: LoadOptions) => Promise<void> = useCallback(
@@ -319,28 +502,57 @@ const useHomeOverview: (
       }
 
       try {
-        const productsToQuery: Array<ProductKey> = signalProductsRef.current;
+        const readOwnedBy: OwnedBy | null = ownedByRef.current;
+        // Filtered by owner, the products' open work is not read (it has no owners).
+        const productsToQuery: Array<ProductKey> = readOwnedBy
+          ? []
+          : signalProductsRef.current;
         const productsKeyForRequest: string = productsToQuery.join(",");
         fetchedSignalKeyRef.current = productsKeyForRequest;
         pendingSignalsRef.current = null;
 
-        const reading: Promise<HomeOverviewData> = fetchHomeOverview(
+        const loading: Promise<HomeOverviewLoad> = fetchHomeOverview(
           new ObjectID(projectIdString),
           productsToQuery,
+          readOwnedBy,
         );
+        // What a part read after a change waits for: what Home shows at once.
+        const reading: Promise<HomeOverviewData> = loading.then(
+          (loaded: HomeOverviewLoad): HomeOverviewData => {
+            return loaded.data;
+          },
+        );
+        reading.catch(() => {
+          // Its failure is the load's, handled below.
+        });
         readInFlight.current = reading;
 
-        const result: HomeOverviewData = await reading;
+        const result: HomeOverviewLoad = await loading;
 
         if (requestNumber !== latestRequest.current) {
           return;
         }
 
-        const pendingSignals: HomeProductAttentionSignals | null =
-          pendingSignalsRef.current as HomeProductAttentionSignals | null;
-        const mergedResult: HomeOverviewData = pendingSignals
-          ? { ...result, ...pendingSignals }
-          : result;
+        /*
+         * What lands later keeps, meanwhile, what was on screen for it - a
+         * refresh's signals stay until their new answer - and signals read
+         * on their own while the batch was out are kept as well.
+         */
+        const kept: Partial<HomeOverviewData> = {};
+
+        for (const later of result.later) {
+          for (const field of later.fields) {
+            if (dataRef.current && dataRef.current[field] !== undefined) {
+              (kept as Record<string, unknown>)[field] = dataRef.current[field];
+            }
+          }
+        }
+
+        const mergedResult: HomeOverviewData = {
+          ...result.data,
+          ...kept,
+          ...(pendingSignalsRef.current || {}),
+        };
 
         const now: Date = new Date();
         loadedAtRef.current = now;
@@ -354,6 +566,14 @@ const useHomeOverview: (
         for (const total of TOTALS) {
           totalRefreshes.current[total]?.restartInterval();
         }
+
+        // Each lands on its own, while this is still the latest load.
+        showLater(result.later, (): boolean => {
+          return (
+            requestNumber === latestRequest.current &&
+            projectIdString === shownProjectId.current
+          );
+        });
       } catch (err) {
         if (requestNumber !== latestRequest.current) {
           return;
@@ -378,11 +598,14 @@ const useHomeOverview: (
         }
       }
     },
-    [projectIdString],
+    [projectIdString, showLater],
   );
 
   useEffect(() => {
-    // A new project: nothing of the last one may stay on screen.
+    /*
+     * A new project, or another owner filter: nothing counted for the last
+     * one may stay on screen.
+     */
     setData(null);
     dataRef.current = null;
     hasData.current = false;
@@ -392,6 +615,8 @@ const useHomeOverview: (
     setIsRefreshing(false);
     fetchedSignalKeyRef.current = "";
     pendingSignalsRef.current = null;
+    // Nor is anything of it awaited.
+    stopAwaiting();
 
     if (!projectIdString) {
       // Drop anything still in flight for the project that was left.
@@ -408,18 +633,23 @@ const useHomeOverview: (
     /*
      * Keyed on the id's string VALUE, not the ObjectID instance: a caller
      * that builds the id again on every render must not re-fire the batch.
+     * The owner filter likewise.
      */
-  }, [projectIdString]);
+  }, [projectIdString, ownerFilterKey]);
 
   /*
    * When ProjectProducts finishes loading after Home mounted and discovers
    * active signal products (Security Events, Data Security, Data Observability,
-   * Exceptions, AI Insights), read only those product signals in parallel and
-   * merge them in without re-fetching the core batch or flashing skeletons.
+   * Exceptions, AI Insights), read only those product signals - one request
+   * without the parts, and Data Observability's issues on their own - and
+   * merge each in as it lands, without re-fetching the core batch or
+   * flashing skeletons.
    */
   useEffect(() => {
     if (
       !projectIdString ||
+      // Filtered by owner, the products' open work is not shown.
+      ownerFilterKey ||
       !signalProductsKey ||
       signalProductsKey === fetchedSignalKeyRef.current
     ) {
@@ -429,30 +659,49 @@ const useHomeOverview: (
     let isCurrent: boolean = true;
     fetchedSignalKeyRef.current = signalProductsKey;
 
-    fetchProductAttentionSignals(
-      new ObjectID(projectIdString),
-      signalProductsRef.current,
-    )
-      .then((signals: HomeProductAttentionSignals): void => {
-        if (!isCurrent || projectIdString !== shownProjectId.current) {
-          return;
-        }
+    const isShown: () => boolean = (): boolean => {
+      return isCurrent && projectIdString === shownProjectId.current;
+    };
 
-        pendingSignalsRef.current = signals;
-        setData(
-          (previous: HomeOverviewData | null): HomeOverviewData | null => {
-            return previous ? { ...previous, ...signals } : previous;
-          },
-        );
-      })
-      .catch(() => {
-        // Each signal fetcher isolates its own errors.
-      });
+    showLater(
+      readProductSignals(
+        new ObjectID(projectIdString),
+        signalProductsRef.current,
+      ).map((later: HomeOverviewLater): HomeOverviewLater => {
+        return {
+          fields: later.fields,
+          // Kept for a batch out meanwhile, which read them not.
+          read: later.read.then(
+            (update: Partial<HomeOverviewData>): Partial<HomeOverviewData> => {
+              if (isShown()) {
+                pendingSignalsRef.current = {
+                  ...(pendingSignalsRef.current || {}),
+                  ...update,
+                };
+              }
+
+              return update;
+            },
+          ),
+        };
+      }),
+      isShown,
+    );
 
     return () => {
       isCurrent = false;
     };
-  }, [projectIdString, signalProductsKey]);
+  }, [projectIdString, signalProductsKey, ownerFilterKey]);
+
+  // The headline's wait ends with Home.
+  useEffect(() => {
+    return () => {
+      if (awaitTimer.current) {
+        clearTimeout(awaitTimer.current);
+        awaitTimer.current = null;
+      }
+    };
+  }, []);
 
   /*
    * A total read again after a change of its kind, quietly. A batch that
@@ -543,13 +792,18 @@ const useHomeOverview: (
       let isTotalFresh: boolean = false;
 
       try {
-        // One request: the part, and its total with it when that is read.
+        /*
+         * One request: the part, and its total with it when that is read -
+         * the part narrowed to the owner filter on show (#12701). Another
+         * filter sends a batch of its own, which this answer gives way to.
+         */
         const update: Partial<HomeOverviewCore> = await fetchHomeOverviewParts(
           projectId,
           {
             parts: [section.part],
             totals: total && isTotalRead ? [total] : [],
           },
+          ownedByRef.current,
         );
 
         if (
@@ -598,26 +852,31 @@ const useHomeOverview: (
   useSectionFollowsChanges({
     section: INCIDENTS_SECTION,
     projectIdString,
+    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
   useSectionFollowsChanges({
     section: ALERTS_SECTION,
     projectIdString,
+    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
   useSectionFollowsChanges({
     section: MONITORS_SECTION,
     projectIdString,
+    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
   useSectionFollowsChanges({
     section: MAINTENANCE_SECTION,
     projectIdString,
+    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
   useSectionFollowsChanges({
     section: SLOS_SECTION,
     projectIdString,
+    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
 
@@ -741,6 +1000,7 @@ const useHomeOverview: (
     isRefreshing,
     error,
     loadedAt,
+    isAwaitingSignals,
     refresh,
   };
 };

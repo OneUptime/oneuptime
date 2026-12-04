@@ -4,6 +4,7 @@ import OnlineDdl from "../../../../Server/Infrastructure/Postgres/OnlineDdl";
 import { AddAIHistoryRetention1809188800000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188800000-AddAIHistoryRetention";
 import { AddAIHistoryBrinIndexes1809188810000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188810000-AddAIHistoryBrinIndexes";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
+import { ReplacePurgeBrinIndexesWithBTrees1809189500000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189500000-ReplacePurgeBrinIndexesWithBTrees";
 import { QueryRunner, getMetadataArgsStorage } from "typeorm";
 import type { IndexMetadataArgs } from "typeorm/metadata-args/IndexMetadataArgs";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
@@ -107,20 +108,43 @@ describe("AddAIHistoryBrinIndexes1809188810000", () => {
     );
   });
 
-  test("each model declares its BRIN index by name with synchronize=false so TypeORM never drops it", () => {
+  /*
+   * Since #12736 each table has a ("createdAt") B-tree instead: a BRIN range
+   * never narrows on delete, so once the purge's freed pages were written
+   * again it read them anyway. ReplacePurgeBrinIndexesWithBTrees drops each
+   * index built here, and the model declares the B-tree.
+   */
+  test("each model declares a createdAt B-tree in place of its BRIN index, which a later migration drops (#12736)", async () => {
     const indices: Array<IndexMetadataArgs> = getMetadataArgsStorage().indices;
 
+    const dropped: Array<string> = await recordStatements(
+      (runner: QueryRunner) => {
+        return new ReplacePurgeBrinIndexesWithBTrees1809189500000().up(runner);
+      },
+      false,
+    );
+
     for (const expected of EXPECTED_BRIN_INDEXES) {
-      expect(expected.name.length).toBeLessThanOrEqual(63);
+      expect(
+        indices.filter((index: IndexMetadataArgs): boolean => {
+          return (
+            index.target === expected.model && index.name === expected.name
+          );
+        }),
+      ).toHaveLength(0);
       expect(
         indices.filter((index: IndexMetadataArgs): boolean => {
           return (
             index.target === expected.model &&
-            index.name === expected.name &&
-            index.synchronize === false
+            Array.isArray(index.columns) &&
+            (index.columns as Array<string>).join(",") === "createdAt" &&
+            index.synchronize !== false
           );
         }),
       ).toHaveLength(1);
+      expect(dropped).toContain(
+        `dropIndex:DROP INDEX "public"."${expected.name}"`,
+      );
     }
   });
 

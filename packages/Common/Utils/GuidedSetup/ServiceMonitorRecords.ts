@@ -1,5 +1,6 @@
 import ActivationMilestone from "../../Types/Analytics/ActivationMilestone";
-import MonitorRecommendationCatalog from "../../Types/Monitor/Recommendation/MonitorRecommendationCatalog";
+// The Service type's recommendations alone: no other type's templates (#12734).
+import serviceRecommendations from "../../Types/Monitor/Recommendation/Catalog/ServiceRecommendations";
 import MonitorRecommendationCreateUtil, {
   MonitorRecommendationCreatePlanItem,
 } from "../../Types/Monitor/Recommendation/MonitorRecommendationCreateUtil";
@@ -7,9 +8,7 @@ import {
   MonitorRecommendation,
   MonitorRecommendationArgs,
   MonitorRecommendationNotificationMode,
-  MonitorRecommendationResourceType,
 } from "../../Types/Monitor/Recommendation/MonitorRecommendationTypes";
-import ObjectID from "../../Types/ObjectID";
 
 /*
  * THE MONITORS RECOMMENDED FOR A SERVICE, ONE COPY FOR EVERY WAY IN.
@@ -50,6 +49,19 @@ export {
 export type { TelemetryRecommendedTemplate } from "./TelemetryRecommendedTemplates";
 
 /*
+ * The statuses and severities every recommended monitor is built with,
+ * picked from the project: kept apart for the pages that pick them and
+ * build no service's monitors (ServiceMonitorDefaults, #12734).
+ */
+import { ServiceMonitorDefaults } from "./ServiceMonitorDefaults";
+
+export {
+  ServiceMonitorDefaultMissing,
+  pickServiceMonitorDefaults,
+} from "./ServiceMonitorDefaults";
+export type { ServiceMonitorDefaults } from "./ServiceMonitorDefaults";
+
+/*
  * The recommended monitors, from the Service catalog, in the setup's order:
  * the ones for the data the project's first data says arrived (#7146), or
  * the setup's three when that is not known (getTelemetryRecommendedTemplateIds).
@@ -59,10 +71,9 @@ export const getTelemetryRecommendations: (
 ) => Array<MonitorRecommendation> = (
   reached?: ReadonlyArray<ActivationMilestone> | null | undefined,
 ): Array<MonitorRecommendation> => {
+  // What the catalog offers a service (MonitorRecommendationCatalog.getRecommendations).
   const all: Array<MonitorRecommendation> =
-    MonitorRecommendationCatalog.getRecommendations(
-      MonitorRecommendationResourceType.Service,
-    );
+    serviceRecommendations.getRecommendations();
 
   return getTelemetryRecommendedTemplateIds(reached)
     .map((templateId: string): MonitorRecommendation | undefined => {
@@ -86,99 +97,12 @@ export const getServiceRecommendation: (
   templateId: string,
 ): MonitorRecommendation | null => {
   return (
-    MonitorRecommendationCatalog.getRecommendations(
-      MonitorRecommendationResourceType.Service,
-    ).find((recommendation: MonitorRecommendation): boolean => {
-      return recommendation.templateId === templateId;
-    }) || null
+    serviceRecommendations
+      .getRecommendations()
+      .find((recommendation: MonitorRecommendation): boolean => {
+        return recommendation.templateId === templateId;
+      }) || null
   );
-};
-
-// The ids every recommended monitor's step is built with.
-export interface ServiceMonitorDefaults {
-  onlineMonitorStatusId: ObjectID;
-  offlineMonitorStatusId: ObjectID;
-  defaultMonitorStatusId: ObjectID;
-  defaultIncidentSeverityId: ObjectID;
-  defaultAlertSeverityId: ObjectID;
-}
-
-// What is missing for a recommended monitor to be built in a project.
-export enum ServiceMonitorDefaultMissing {
-  OperationalStatus = "OperationalStatus",
-  OfflineStatus = "OfflineStatus",
-  IncidentSeverity = "IncidentSeverity",
-  AlertSeverity = "AlertSeverity",
-}
-
-/*
- * The defaults from the project's statuses (in their priority order) and
- * live severities (in their order), as a Recommendations tab picks them
- * (loadMonitorRecommendationProjectSetup): the first operational and the
- * first offline status, the first incident and alert severity. What is
- * missing, when one is.
- */
-export const pickServiceMonitorDefaults: (data: {
-  statuses: ReadonlyArray<{
-    id?: ObjectID | null | undefined;
-    isOperationalState?: boolean | undefined;
-    isOfflineState?: boolean | undefined;
-  }>;
-  incidentSeverities: ReadonlyArray<{ id?: ObjectID | null | undefined }>;
-  alertSeverities: ReadonlyArray<{ id?: ObjectID | null | undefined }>;
-}) =>
-  | { defaults: ServiceMonitorDefaults }
-  | { missing: ServiceMonitorDefaultMissing } = (data: {
-  statuses: ReadonlyArray<{
-    id?: ObjectID | null | undefined;
-    isOperationalState?: boolean | undefined;
-    isOfflineState?: boolean | undefined;
-  }>;
-  incidentSeverities: ReadonlyArray<{ id?: ObjectID | null | undefined }>;
-  alertSeverities: ReadonlyArray<{ id?: ObjectID | null | undefined }>;
-}):
-  | { defaults: ServiceMonitorDefaults }
-  | { missing: ServiceMonitorDefaultMissing } => {
-  const online: ObjectID | null | undefined = data.statuses.find(
-    (status: { isOperationalState?: boolean | undefined }): boolean => {
-      return Boolean(status.isOperationalState);
-    },
-  )?.id;
-  const offline: ObjectID | null | undefined = data.statuses.find(
-    (status: { isOfflineState?: boolean | undefined }): boolean => {
-      return Boolean(status.isOfflineState);
-    },
-  )?.id;
-  const incidentSeverity: ObjectID | null | undefined =
-    data.incidentSeverities[0]?.id;
-  const alertSeverity: ObjectID | null | undefined =
-    data.alertSeverities[0]?.id;
-
-  if (!online) {
-    return { missing: ServiceMonitorDefaultMissing.OperationalStatus };
-  }
-
-  if (!offline) {
-    return { missing: ServiceMonitorDefaultMissing.OfflineStatus };
-  }
-
-  if (!incidentSeverity) {
-    return { missing: ServiceMonitorDefaultMissing.IncidentSeverity };
-  }
-
-  if (!alertSeverity) {
-    return { missing: ServiceMonitorDefaultMissing.AlertSeverity };
-  }
-
-  return {
-    defaults: {
-      onlineMonitorStatusId: new ObjectID(online.toString()),
-      offlineMonitorStatusId: new ObjectID(offline.toString()),
-      defaultMonitorStatusId: new ObjectID(online.toString()),
-      defaultIncidentSeverityId: new ObjectID(incidentSeverity.toString()),
-      defaultAlertSeverityId: new ObjectID(alertSeverity.toString()),
-    },
-  };
 };
 
 // The service a monitor is recommended for: its id and its name.

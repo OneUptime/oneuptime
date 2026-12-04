@@ -1,5 +1,5 @@
 import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
-import MonitorRecommendationCatalog from "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalog";
+import { loadRecommendations } from "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalogLoader";
 import {
   MonitorRecommendation,
   MonitorRecommendationContext,
@@ -26,10 +26,12 @@ import { RecommendationViewModel } from "../Recommendations/RecommendationViewMo
  * (MonitorRecommendationUtil's fingerprint diff), minus what the team
  * dismissed. Like the Recommendations side-menu badge, it passes
  * placeholder monitor-status and severity ids: they never reach the
- * fingerprint.
+ * fingerprint. And like it, it loads the resource type's recommendations
+ * alone, with its alert templates and no other type's
+ * (MonitorRecommendationCatalogLoader, #12734).
  */
 
-export function getResourcePartAlertRecommendations(data: {
+export async function loadResourcePartAlertRecommendations(data: {
   resourceType: MonitorRecommendationResourceType;
   // The template ids that watch this kind of part, in the order to list them.
   templateIds: Array<string>;
@@ -38,12 +40,10 @@ export function getResourcePartAlertRecommendations(data: {
    * page passes it: a storage array's platform.
    */
   context?: MonitorRecommendationContext | undefined;
-}): Array<MonitorRecommendation> {
+}): Promise<Array<MonitorRecommendation>> {
+  // What the catalog offers the resource (MonitorRecommendationCatalog.getRecommendations).
   const recommendations: Array<MonitorRecommendation> =
-    MonitorRecommendationCatalog.getRecommendations(
-      data.resourceType,
-      data.context,
-    );
+    await loadRecommendations(data.resourceType, data.context);
 
   return data.templateIds
     .map((templateId: string): MonitorRecommendation | undefined => {
@@ -71,7 +71,7 @@ export async function loadResourcePartAlertCoverage(data: {
   context?: MonitorRecommendationContext | undefined;
 }): Promise<Array<RecommendationViewModel>> {
   const recommendations: Array<MonitorRecommendation> =
-    getResourcePartAlertRecommendations({
+    await loadResourcePartAlertRecommendations({
       resourceType: data.resourceType,
       templateIds: data.templateIds,
       context: data.context,

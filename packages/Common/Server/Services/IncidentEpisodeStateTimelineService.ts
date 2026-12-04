@@ -43,6 +43,7 @@ import Exception from "../../Types/Exception/Exception";
 import IncidentEpisodeService, {
   MemberIncidentsMoved,
 } from "./IncidentEpisodeService";
+import { LinkedAlertsMoved } from "./IncidentAlertService";
 import IncidentEpisodeInternalNote from "../../Models/DatabaseModels/IncidentEpisodeInternalNote";
 import IncidentEpisodeInternalNoteService from "./IncidentEpisodeInternalNoteService";
 import { JSONObject } from "../../Types/JSON";
@@ -451,7 +452,11 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
      * wherever it is posted (#12683), and the channels their rules name that
      * do not hear of it are told of them after it (#12717).
      */
-    let incidentsMoved: MemberIncidentsMoved = { count: 0, together: [] };
+    let incidentsMoved: MemberIncidentsMoved = {
+      count: 0,
+      together: [],
+      linkedAlertsMoved: Promise.resolve([]),
+    };
 
     // Update episode's current state if this is the latest timeline entry
     if (!createdItem.endsAt) {
@@ -649,6 +654,7 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
         episodeId: createdItem.incidentEpisodeId,
         incidentStateId: createdItem.incidentStateId,
         incidents: incidentsMoved.together,
+        linkedAlertsMoved: incidentsMoved.linkedAlertsMoved,
         episodeDisplayNumber: episodeDisplayNumber,
         isPosted: WorkspaceStateChangePosting.postsToWorkspace({
           stateBeforeThis: onCreate.carryForward.statusTimelineBeforeThisStatus,
@@ -756,7 +762,9 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
    * The channels the episode's incidents' rules name that do not hear the
    * episode's own change - which counts the incidents - told of the
    * incidents it moved together (IncidentStatesChange.tellSharedChannels,
-   * #12717). In the background, after the change is saved and posted: it
+   * #12717); then the channels the rules of the alerts linked to them name,
+   * of every incident's alerts at once (tellLinkedAlertsSharedChannels,
+   * #12738). In the background, after the change is saved and posted: it
    * never delays or fails it, and what fails is logged.
    */
   private tellIncidentsSharedChannelsInBackground(data: {
@@ -764,12 +772,21 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
     episodeId: ObjectID;
     incidentStateId: ObjectID;
     incidents: Array<IncidentMovedTogether>;
+    // The alerts linked to them, once those have moved too (#12738).
+    linkedAlertsMoved: Promise<Array<LinkedAlertsMoved>>;
     episodeDisplayNumber: string;
     // Whether the episode's change is posted, and as which updates.
     isPosted: boolean;
     updateKinds: Array<NotificationRuleUpdateKind>;
   }): void {
     const tell: () => Promise<void> = async (): Promise<void> => {
+      const link: string = (
+        await IncidentEpisodeService.getEpisodeLinkInDashboard(
+          data.projectId,
+          data.episodeId,
+        )
+      ).toString();
+
       await IncidentStatesChange.tellSharedChannels({
         projectId: data.projectId,
         incidentStateId: data.incidentStateId,
@@ -777,13 +794,25 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
         movedWith: {
           notificationFor: { incidentEpisodeId: data.episodeId },
           displayName: `Episode ${data.episodeDisplayNumber}`,
-          link: (
-            await IncidentEpisodeService.getEpisodeLinkInDashboard(
-              data.projectId,
-              data.episodeId,
-            )
-          ).toString(),
+          link: link,
           postedAs: data.isPosted ? { updateKinds: data.updateKinds } : null,
+        },
+      });
+
+      /*
+       * Then the channels that hear of the alerts linked to them, once for
+       * every incident's alerts, once those have moved (#12738). The
+       * episode's own post counts its incidents, not their alerts: no
+       * channel is left out for it.
+       */
+      await IncidentStatesChange.tellLinkedAlertsSharedChannels({
+        projectId: data.projectId,
+        linkedAlertsMoved: await data.linkedAlertsMoved,
+        movedWith: {
+          notificationFor: { incidentEpisodeId: data.episodeId },
+          displayName: `Episode ${data.episodeDisplayNumber}`,
+          link: link,
+          postedAs: null,
         },
       });
     };

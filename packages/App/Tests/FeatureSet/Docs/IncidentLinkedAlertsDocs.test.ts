@@ -3081,23 +3081,42 @@ describe("Incident Linked Alerts docs", () => {
 
       /*
        * A channel the alerts' rules name that does not hear the incident is
-       * told of them once (#12717) - not when the incident's episode moved
-       * it with others, whose alerts would be told one incident at a time.
+       * told of them once (#12717). When an incident episode moved the
+       * incident with others, not by each incident - one message an
+       * incident - but once by the episode, for every incident's alerts
+       * (#12738).
        */
       expect(service).toContain("await this.tellLinkedAlertsSharedChannels({");
       expect(service).toContain(
         "if (data.stateChangePosting?.tellAlertsSharedChannels === false) {",
       );
+      const incidentStatesChange: string = readSource(
+        path.join(
+          REPO_ROOT,
+          "Common/Server/Utils/Incident/IncidentStatesChange.ts",
+        ),
+      );
+      expect(incidentStatesChange).toContain(
+        "tellAlertsSharedChannels: false,",
+      );
+      expect(incidentStatesChange).toContain(
+        "public static async tellLinkedAlertsSharedChannels(data: {",
+      );
       expect(
         readSource(
           path.join(
             REPO_ROOT,
-            "Common/Server/Utils/Incident/IncidentStatesChange.ts",
+            "Common/Server/Services/IncidentEpisodeStateTimelineService.ts",
           ),
         ),
-      ).toContain("tellAlertsSharedChannels: false,");
+      ).toContain(
+        "await IncidentStatesChange.tellLinkedAlertsSharedChannels({",
+      );
       expect(readPage(LINKED_ALERTS_PAGE)).toContain(
-        "A channel your alert rules post to that does not hear of the incident is told once of the alerts it moved, in one message that names them, unless the incident's episode moved it.",
+        "A channel your alert rules post to that does not hear of the incident is told once of the alerts it moved, in one message that names them. When an incident episode moves its incidents, that is one message for the alerts of all of them.",
+      );
+      expect(readPage(LINKED_ALERTS_PAGE)).not.toContain(
+        "unless the incident's episode moved it",
       );
 
       // The workspace pages, whose every later update is posted, say so too.

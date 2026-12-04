@@ -9,14 +9,17 @@ import MonitorSteps from "../MonitorSteps";
 import MonitorCriteriaInstance from "../MonitorCriteriaInstance";
 import { CriteriaIncident } from "../CriteriaIncident";
 import { CriteriaAlert } from "../CriteriaAlert";
-import { DATABASE_SERVER_ID_SCOPE_ATTRIBUTE } from "../DatabaseAlertTemplates";
-import { DATA_STORE_ID_SCOPE_ATTRIBUTE } from "../DataObservabilityAlertTemplates";
-import { DATA_PIPELINE_ID_SCOPE_ATTRIBUTE } from "../DataPipelineAlertTemplates";
-import { KUBERNETES_CLUSTER_NAME_LOG_ATTRIBUTE } from "../KubernetesEventAlertTemplates";
-import { PROXMOX_CLUSTER_NAME_LOG_ATTRIBUTE } from "../ProxmoxNotificationAlertTemplates";
-import { XCP_NG_POOL_ID_LOG_ATTRIBUTE } from "../XcpNgEventAlertTemplates";
-import { OPENSTACK_CLOUD_LOG_ATTRIBUTE } from "../../../Utils/OpenStack/OpenStackLogs";
-import { STORAGE_ARRAY_NAME_LOG_ATTRIBUTE } from "../StorageArrayLogAlertTemplates";
+// Each type's scope attribute, without that type's templates (#12734).
+import {
+  DATABASE_SERVER_ID_SCOPE_ATTRIBUTE,
+  DATA_PIPELINE_ID_SCOPE_ATTRIBUTE,
+  DATA_STORE_ID_SCOPE_ATTRIBUTE,
+  KUBERNETES_CLUSTER_NAME_LOG_ATTRIBUTE,
+  OPENSTACK_CLOUD_LOG_ATTRIBUTE,
+  PROXMOX_CLUSTER_NAME_LOG_ATTRIBUTE,
+  STORAGE_ARRAY_NAME_LOG_ATTRIBUTE,
+  XCP_NG_POOL_ID_LOG_ATTRIBUTE,
+} from "../AlertScopeAttributes";
 import { ManagedDeviceCheckInAttribute } from "../../DeviceManagement/ManagedDeviceCheckIn";
 
 // The query filters that name the one resource a metric step watches.

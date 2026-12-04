@@ -195,6 +195,16 @@ const bigNumberTransformer: {
 @Index(["dataStoreId", "assetKey"], { unique: true })
 @Index(["projectId", "isDropped"])
 @Index(["projectId", "lastChangedAt"])
+/*
+ * The tables of a project that are late, most overdue first: the ones whose
+ * lateAt has passed (#12739). Issues, Home's Needs attention, the Overview
+ * and the menu's count read them from here, so they read the late tables
+ * and none of the rest. Partial: a dropped table keeps the lateAt it had,
+ * and is never late again.
+ */
+@Index(["projectId", "lateAt"], {
+  where: `"isDropped" = false AND "deletedAt" IS NULL`,
+})
 export default class DataAsset extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -641,8 +651,9 @@ export default class DataAsset extends BaseModel {
   /*
    * Written with its last change and its usual interval
    * (getDataAssetLateAt), so the tables late now are the ones whose lateAt
-   * has passed: Tables filters and sorts by it on the server (#6550), and
-   * the menu counts them without reading a row (#6552).
+   * has passed: Tables filters and sorts by it on the server (#6550), the
+   * menu counts them without reading a row (#6552), and Issues, Home and
+   * the Overview read only them, by the index on it (#12739).
    */
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({

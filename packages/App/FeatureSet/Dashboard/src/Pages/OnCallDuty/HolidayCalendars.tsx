@@ -73,7 +73,8 @@ const HolidayCalendars: FunctionComponent<
         singularName="Holiday Calendar"
         pluralName="Holiday Calendars"
         isDeleteable={true}
-        isEditable={true}
+        // Created here; its name and description are edited on its own page.
+        isEditable={false}
         isCreateable={true}
         isViewable={true}
         viewPageRoute={Navigation.getCurrentRoute()}
@@ -152,7 +153,7 @@ const HolidayCalendars: FunctionComponent<
             title: "Calendar Link",
             // translationKey: the extractor skips copy with a link scheme in it.
             description: translationKey(
-              "Optional: the iCal (.ics) link of a public holiday calendar, starting with https:// or webcal://. OneUptime reads it every day and keeps its all-day events as holidays. It is stored encrypted and never shown again.",
+              "Optional: the iCal link (https:// or webcal://) of a public holiday calendar, read daily for its holidays. Stored encrypted and never shown again.",
             ),
             fieldType: FormFieldSchemaType.Text,
             required: false,

@@ -199,7 +199,8 @@ const SITES: Readonly<Record<string, NameSite>> = {
         },
       ],
     },
-  [`${DASHBOARD}/Components/Recommendations/RecommendationResourceRegistry.ts`]:
+  // How the registry reads a cloud resource, in a module of its own (#12734).
+  [`${DASHBOARD}/Components/Recommendations/ResourceTypes/CloudResourceRecommendationResource.ts`]:
     {
       asWritten:
         'The type in "OneUptime has no recommended monitors for {{type}} yet", a value its sentence takes as it is.',

@@ -9,7 +9,7 @@ import React, { FunctionComponent, ReactElement } from "react";
 
 /*
  * The recommendations, loaded when the page first draws them (#12704): they
- * are built from every monitor type's alert templates, and the routes that
+ * are built from the cloud alert templates (#12734), and the routes that
  * hold this page hold every cloud page.
  */
 const CloudAccountMonitorRecommendations: typeof import("../../../../Components/Recommendations/CloudAccountMonitorRecommendations").default =

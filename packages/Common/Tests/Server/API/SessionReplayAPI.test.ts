@@ -4646,6 +4646,39 @@ describe("Session replay playback API", () => {
     }
 
     test("a read over everyone names nobody, in the statements or the answer", async () => {
+      /*
+       * Over everyone, the window's newest sessions are found in the sort
+       * key first (#12538): one is found here, so its headers and chunks are
+       * read after it, and every statement is looked at.
+       */
+      headerQuerySpy.mockImplementation((async (
+        statement: Statement,
+      ): Promise<unknown> => {
+        if (statement.query.includes("AS newestSessionId")) {
+          return fakeResultSet([
+            { newestSessionId: "session-1", newestStartTime: 1700000000000 },
+          ]);
+        }
+
+        if (statement.query.includes("AS flowDeviceType")) {
+          return fakeResultSet([
+            {
+              flowSessionId: "session-1",
+              flowStartUnixMs: 1700000000000,
+              flowDeviceType: "desktop",
+              flowBrowserName: "Chrome",
+              flowCountryCode: "GB",
+              flowEntryUrl: "https://example.com/",
+              flowIsFinalized: true,
+              flowChunkCount: 3,
+              flowSealedReason: "",
+            },
+          ]);
+        }
+
+        return fakeResultSet([]);
+      }) as never);
+
       const result: CallResult = await readBody(
         principalWith([Permission.ProjectOwner]),
       );
@@ -4653,7 +4686,9 @@ describe("Session replay playback API", () => {
       expect(result.deniedWith).toBeUndefined();
       expect(result.thrownToNext).toBeUndefined();
       expect(result.jsonBody?.["scope"]).toBeNull();
-      expect(statements()).toHaveLength(3);
+      // The key read, the headers of the session it found, and its chunks.
+      expect(statements().length).toBeGreaterThanOrEqual(3);
+      expect(chunkQuerySpy).toHaveBeenCalled();
 
       for (const statement of statements()) {
         expect(statement.query).not.toMatch(/identifiedUser|visitorId/);

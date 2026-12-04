@@ -81,7 +81,8 @@
         }
       ],
       "./plugins/withFoldableContinuity",
-      "./plugins/withOptionalHardwareFeatures"
+      "./plugins/withOptionalHardwareFeatures",
+      "./plugins/withPageSizeSafeLibraries"
     ],
     "web": {
       "favicon": "./assets/favicon.png"

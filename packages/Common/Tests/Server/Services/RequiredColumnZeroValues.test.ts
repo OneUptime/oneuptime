@@ -402,6 +402,8 @@ const ZERO_IS_NOT_A_VALUE: Record<string, string> = {
     "a window of no time, which the service refuses first",
   "TelemetryIngestionKeyRefusal.refusedCount":
     "a row is a refusal that happened",
+  "TelemetrySourceMapContent.sizeInBytes":
+    "a source map's JSON is never empty: the map's create refuses empty content before its JSON is kept",
   "UserOnCallShiftReminder.minutesBeforeShift":
     "a reminder at least 15 minutes before a shift, which the service holds it to first",
   "WorkflowVersion.versionNumber": "versions count from 1",
