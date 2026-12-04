@@ -196,9 +196,10 @@ export default class Telemetry {
     /*
      * Logged at WARN severity, through error(): EXTERNAL_FAULT marks a
      * setting the operator wrote, so the line is a warning and never an
-     * Issue, yet it still prints under LOG_LEVEL=ERROR, the level
-     * config.example.env ships, where warn() would print nothing. The line
-     * names each header by its place only, never by a name or a value.
+     * Issue, yet it still prints under LOG_LEVEL=ERROR - the level
+     * config.example.env shipped until #12762, which installs made before
+     * then keep - where warn() would print nothing. The line names each
+     * header by its place only, never by a name or a value.
      */
     logger.error(unreadable, EXTERNAL_FAULT);
   }

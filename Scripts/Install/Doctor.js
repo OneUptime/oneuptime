@@ -31,6 +31,7 @@ const {
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
+const { logLevelFindings } = require("./LogLevel");
 
 /*
  * WHY
@@ -51,6 +52,8 @@ const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
  *     pick (Preflight's own checks), a secret still at the placeholder
  *     config.example.env ships, and HTTP/2 turned off for HOST
  *     (NGINX_HTTP2=off), which is meant to last only until an upgrade.
+ *   - LOG_LEVEL in config.env at ERROR or OFF, which keeps warnings, or
+ *     every line, out of the logs: a note (LogLevel.js, #12762).
  *   - Docker, and every service of this install: running and healthy, or
  *     which one is not, with the last lines of its log.
  *   - OneUptime answers at the ingress on this server.
@@ -582,7 +585,8 @@ const configFindings = (settings, interfaces) => {
 
   return findings
     .concat(http2Findings(settings))
-    .concat(day2ConfigFindings(settings));
+    .concat(day2ConfigFindings(settings))
+    .concat(logLevelFindings(settings, finding));
 };
 
 const LOOPBACK_HOSTNAMES = ["localhost", "127.0.0.1", "::1"];

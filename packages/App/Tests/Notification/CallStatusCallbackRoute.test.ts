@@ -118,6 +118,8 @@ jest.mock("Common/Server/Utils/Logger", () => {
     __esModule: true,
     default: { error: jest.fn(), debug: jest.fn(), warn: jest.fn() },
     getLogAttributesFromRequest: jest.fn().mockReturnValue({}),
+    // Said at every LOG_LEVEL but OFF (#12762).
+    OPERATOR_NOTICE: { "oneuptime.log.notice": true },
   };
 });
 
@@ -185,6 +187,7 @@ import UserOnCallLogTimelineService from "Common/Server/Services/UserOnCallLogTi
 import ProjectCallSMSConfig from "Common/Models/DatabaseModels/ProjectCallSMSConfig";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import Phone from "Common/Types/Phone";
+import TwilioCallbackRefusalLog from "Common/Server/Utils/TwilioCallbackRefusalLog";
 import {
   serverTwilioRow,
   signedTwilioRequest,
@@ -410,6 +413,8 @@ function onlyDeliveryTime(): number {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Each refused callback is its kind's first: logged as its line.
+  TwilioCallbackRefusalLog.counter.clear();
   deliveryCounterCalls.length = 0;
   deliveryDurationCalls.length = 0;
 
@@ -970,6 +975,7 @@ describe("the token and Twilio's signature are the route's locks (#9979)", () =>
       expect.stringContaining(
         `Twilio callback refused: the call status callback for log ${CALL_LOG_ID.toString()}. Its X-Twilio-Signature does not match the one Twilio account AC…1111 makes for https://oneuptime.example.com/notification/call/status-callback/${CALL_LOG_ID.toString()}/…`,
       ),
+      { "oneuptime.log.notice": true },
     );
 
     const logged: string = JSON.stringify(warn.mock.calls);

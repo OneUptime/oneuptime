@@ -365,6 +365,8 @@ describe("a config.env made from an older copy keeps working", () => {
         "18.x: empty, fitted to the probe's memory limit, 4 without one (#12132)",
       GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:
         "18.x: empty, fitted to the probe's memory limit, 1610612736 without one (#12132)",
+      LOG_LEVEL:
+        "18.x: INFO, as the Helm chart, so a new install logs its warnings (#12762)",
     };
     const changed = before.filter((assignment) => {
       return (

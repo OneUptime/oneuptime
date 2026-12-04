@@ -22,7 +22,7 @@ import {
   getRedisInfoSnapshot,
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
-import logger from "Common/Server/Utils/Logger";
+import logger, { OPERATOR_NOTICE } from "Common/Server/Utils/Logger";
 import PushNotificationUtil from "Common/Server/Utils/PushNotificationUtil";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import ProbeAlarmLog, {
@@ -558,9 +558,15 @@ export const tellMasterAdmins: (options?: {
       }
     }
 
+    /*
+     * The only trace that an outage reached nobody, so it is said at every
+     * LOG_LEVEL but OFF (#12762): a subject is tried an hour apart at the
+     * soonest, so a line an hour at most for each.
+     */
     if (sentThrough.length === 0) {
       logger.warn(
         `Master admins could not be told that ${message.subject} is ${message.condition}: no channel took the message. It is tried again within the hour.`,
+        OPERATOR_NOTICE,
       );
     }
 

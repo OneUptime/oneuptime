@@ -203,6 +203,7 @@ const SOURCES: Record<string, string> = {
   incomingCallApi: `${NOTIFICATION}/API/IncomingCall.ts`,
   callTimelineApi: `${COMMON_SERVER}/API/UserOnCallLogTimelineAPI.ts`,
   twilioWebhookSignature: `${COMMON_SERVER}/Utils/TwilioWebhookSignature.ts`,
+  twilioCallbackRefusalLog: `${COMMON_SERVER}/Utils/TwilioCallbackRefusalLog.ts`,
   callTimelineModel:
     "packages/Common/Models/DatabaseModels/UserOnCallLogTimeline.ts",
   callSmsConfigTable: `${DASHBOARD}/Components/CallSMS/CallSMSConfigTable.tsx`,
@@ -4469,8 +4470,9 @@ describe("Twilio Integration, against the notification server and the forms", ()
     expect(page).toContain("`X-Twilio-Signature` header through proxies");
   });
 
-  it("a callback whose signature does not match is refused with a 403, changes nothing, and is logged as the page quotes it (#9979)", () => {
+  it("a callback whose signature does not match is refused with a 403, changes nothing, and is logged as the page quotes it (#9979, #12762)", () => {
     const signature: string = readSource("twilioWebhookSignature");
+    const refusalLog: string = readSource("twilioCallbackRefusalLog");
 
     for (const source of [
       readSource("smsApi"),
@@ -4479,21 +4481,27 @@ describe("Twilio Integration, against the notification server and the forms", ()
     ]) {
       // Refused before anything is written: right after the check.
       expect(source).toMatch(
-        /if \(!signed\.account\) \{\s*logger\.warn\(\s*getTwilioCallbackRefusedMessage\(\{[\s\S]*?\}\),\s*\);\s*res\.status\(403\)\.send\("Forbidden"\);\s*return;\s*\}/,
+        /if \(!signed\.account\) \{\s*TwilioCallbackRefusalLog\.record\(\{\s*kind: TwilioCallbackKind\.\w+,[\s\S]*?\}\);\s*res\.status\(403\)\.send\("Forbidden"\);\s*return;\s*\}/,
       );
     }
 
     expect(signature).toContain(
       'export const TWILIO_CALLBACK_REFUSED: string = "Twilio callback refused";',
     );
+    // The line starts with it, is said at every LOG_LEVEL but OFF, and once a minute a kind.
+    expect(refusalLog).toContain("getTwilioCallbackRefusedMessage({");
+    expect(refusalLog).toContain("logger.warn(line, OPERATOR_NOTICE);");
+    expect(refusalLog).toContain(
+      "export const TWILIO_CALLBACK_REFUSAL_LOG_INTERVAL_MS: number = 60 * 1000;",
+    );
     expect(page).toContain(
       "A callback whose signature does not match is refused with a 403 and changes nothing.",
     );
     expect(page).toContain(
-      "the server's log has a line that starts with `Twilio callback refused`",
+      "the server's log has a line that starts with `Twilio callback refused` and says why, without the tokens or the auth token, at every log level unless logging is turned off. Each kind of callback gets at most one such line a minute, with how many of that kind were refused",
     );
     expect(page).toContain(
-      "A 403 means OneUptime refused the callback: the server's log says why, in a line that starts with `Twilio callback refused`.",
+      "A 403 means OneUptime refused the callback: the server's log says why, in a line that starts with `Twilio callback refused`, at most once a minute for each kind of callback.",
     );
   });
 

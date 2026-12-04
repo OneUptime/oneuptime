@@ -445,13 +445,14 @@ export default class logger {
          * whose Exception declares another class, and - from the recorder -
          * a class a site declared a client's outside any request.
          *
-         * Deliberately NOT this.warn(): Logger.warn is gated on
-         * DEBUG/INFO/WARN and config.example.env ships LOG_LEVEL=ERROR, so
-         * routing through warn() would delete the line from stdout AND from
-         * the support-bundle ring buffer on every Docker Compose install —
-         * and those lines are how an operator discovers a tenant
-         * misconfiguration. Keep the ERROR-level gate; export at WARN
-         * severity.
+         * Deliberately NOT this.warn(): Logger.warn prints only at
+         * DEBUG/INFO/WARN, and LOG_LEVEL=ERROR is what config.example.env
+         * shipped until #12762 (Docker Compose installs made before then
+         * keep it) and what OneUptime Cloud runs at, so routing through
+         * warn() would delete the line from stdout there, and from the
+         * OTLP export — and those lines are how an operator discovers a
+         * tenant misconfiguration. Keep the ERROR-level gate; export at
+         * WARN severity.
          *
          * Kept inside error() rather than added as a new Logger method
          * because a number of test suites mock the logger with `error` and no
@@ -534,6 +535,18 @@ export default class logger {
       const serialized: string | undefined = this.record("WARN", body);
 
       this.emitRedacted(body, SeverityNumber.WARN, attributes, serialized);
+      return;
+    }
+
+    /*
+     * Below LOG_LEVEL=ERROR, and not OFF: neither printed nor exported, but
+     * kept in the recent logs (#12762). Diagnostic Logs and the support
+     * bundle read them, and they are where a warning an install at ERROR
+     * hides is found afterwards: telemetry that could not be stored, a
+     * datastore a check could not read.
+     */
+    if (this.getLogLevel() !== ConfigLogLevel.OFF) {
+      this.record("WARN", this.redactBody(message));
     }
   }
 

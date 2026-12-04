@@ -196,9 +196,46 @@ describe("Logger level filtering", () => {
       expect(mockTelemetryState.emitted.length).toBe(1);
     } else {
       expect(totalConsoleCalls()).toBe(0);
-      expect(logger.getRecentLogs()).toEqual([]);
       expect(mockTelemetryState.emitted).toEqual([]);
+      // A warning at LOG_LEVEL=ERROR is still kept for the support bundle (#12762).
+      expect(
+        logger.getRecentLogs().map((entry: RecentLogEntry): string => {
+          return entry.level;
+        }),
+      ).toEqual(
+        filterCase.method === "warn" &&
+          filterCase.level === ConfigLogLevel.ERROR
+          ? ["WARN"]
+          : [],
+      );
     }
+  });
+
+  test("LOG_LEVEL=ERROR keeps the latest warnings, redacted, where Diagnostic Logs and the support bundle read them", () => {
+    setLevel(ConfigLogLevel.ERROR);
+
+    logger.warn(
+      "Could not store telemetry for postgres://oneuptime:hunter2-very-secret@db:5432/oneuptime",
+    );
+
+    expect(totalConsoleCalls()).toBe(0);
+    expect(mockTelemetryState.emitted).toEqual([]);
+
+    const kept: Array<RecentLogEntry> = logger.getRecentLogs();
+
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.level).toBe("WARN");
+    expect(kept[0]!.message).toContain("Could not store telemetry");
+    expect(kept[0]!.message).not.toContain("hunter2-very-secret");
+  });
+
+  test("LOG_LEVEL=OFF keeps nothing, a warning included", () => {
+    setLevel(ConfigLogLevel.OFF);
+
+    logger.warn("quiet");
+    logger.error("quiet");
+
+    expect(logger.getRecentLogs()).toEqual([]);
   });
 
   test("each method records its own level name and exports its own severity", () => {
