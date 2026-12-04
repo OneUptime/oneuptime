@@ -38,6 +38,13 @@ export const INSTANCE_CAPACITY_EVENT_TYPES: Readonly<
     InstanceHealthLogEventType.QueueBacklogNotification,
   [InstanceCapacityCheck.PostgresConnections]:
     InstanceHealthLogEventType.PostgresConnectionCapacityNotification,
+  /*
+   * The stream the ClickHouse page's own notification kept (#12783): a
+   * notification it left open is this check's, so nobody is emailed twice
+   * for one disk.
+   */
+  [InstanceCapacityCheck.ClickhouseDisk]:
+    InstanceHealthLogEventType.ClickHouseCapacityNotification,
   [InstanceCapacityCheck.ProbeBacklog]:
     InstanceHealthLogEventType.ProbeBacklogNotification,
 };
@@ -130,6 +137,7 @@ const NO_LATEST_LOGS: InstanceCapacityLatestLogs = {
   [InstanceCapacityCheck.ValkeyMemory]: null,
   [InstanceCapacityCheck.QueueBacklog]: null,
   [InstanceCapacityCheck.PostgresConnections]: null,
+  [InstanceCapacityCheck.ClickhouseDisk]: null,
   [InstanceCapacityCheck.ProbeBacklog]: null,
 };
 
@@ -152,6 +160,8 @@ export async function readInstanceCapacity(options?: {
 }): Promise<{
   results: Array<InstanceCapacityResult>;
   latestLogs: InstanceCapacityLatestLogs;
+  // What was read, settings too: the job reads ClickHouse's switch from it.
+  facts: InstanceCapacityFacts;
 }> {
   const nowMs: number = options?.nowMs ?? Date.now();
   const [facts, latestLogs]: [
@@ -177,6 +187,7 @@ export async function readInstanceCapacity(options?: {
       nearLimitBefore: getNearLimitBefore(latestLogs),
     }),
     latestLogs: latestLogs,
+    facts: facts,
   };
 }
 

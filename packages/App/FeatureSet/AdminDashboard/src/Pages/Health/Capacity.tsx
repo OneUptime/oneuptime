@@ -40,12 +40,14 @@ import React, {
  * ONEUPTIME HEALTH > CAPACITY: WHAT THIS SERVER IS ABOUT TO RUN OUT OF.
  *
  * One line a limit - Valkey memory, the background jobs, PostgreSQL's
- * connections, the global probes - with how close the server is to it
- * now, where its limit is, and the one setting that gives it more room
- * (Common/Types/InstanceCapacity, read by GET /admin/health/capacity).
- * Every edition, and nothing to set up: the Workers' capacity job emails
- * the master admins when one gets near its limit, and this page reads the
- * same answer, with the same hysteresis, so the two never disagree.
+ * connections, ClickHouse's disk, the global probes - with how close the
+ * server is to it now, where its limit is, and the one setting that gives
+ * it more room (Common/Types/InstanceCapacity, read by GET
+ * /admin/health/capacity). Every edition, and nothing to set up: the
+ * Workers' capacity job emails the master admins when one gets near its
+ * limit, and this page reads the same answer, with the same hysteresis, so
+ * the two never disagree. ClickHouse's disk's emails have a switch, on the
+ * ClickHouse page; its line here shows either way.
  */
 
 export const INSTANCE_CAPACITY_API_ROUTE: string = "/admin/health/capacity";

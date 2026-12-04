@@ -2254,6 +2254,32 @@ helpAndSupport:
   # plain text, up to 1000 characters.
   inviteMessage: ""
 
+# ClickHouse's disk - Admin Dashboard > OneUptime Health > ClickHouse - set
+# from here once, when the server is new: whether the master admins are told
+# that a ClickHouse disk is filling, and whether OneUptime deletes the oldest
+# telemetry to make room. From then on that page holds the settings, and a
+# value changed here later is not applied: change it on the page. Each value
+# is checked as the page checks it; one that would be refused is left out
+# and said in the log. Leave a value empty to keep OneUptime's own.
+# https://oneuptime.com/docs/self-hosted/clickhouse-disk
+clickhouseCapacity:
+  notifications:
+    # true or false; on unless set to false. Master admins get an email when
+    # a ClickHouse disk reaches thresholdPercent, another at 90%, and an
+    # outage notification by push and SMS at 90%.
+    enabled: ""
+    # A whole percent from 1 to 100; 80 unless set.
+    thresholdPercent: ""
+  pruning:
+    # true or false; off unless set to true. On, OneUptime permanently
+    # deletes the oldest telemetry partitions once a disk reaches
+    # thresholdPercent, until every disk is back to targetPercent.
+    enabled: ""
+    # A whole percent from 1 to 100; 90 unless set.
+    thresholdPercent: ""
+    # A whole percent from 1 to 100, lower than thresholdPercent; 80 unless set.
+    targetPercent: ""
+
 # Browser source maps, uploaded from CI so exception stack traces can be shown
 # with original file names and line numbers instead of minified ones.
 #

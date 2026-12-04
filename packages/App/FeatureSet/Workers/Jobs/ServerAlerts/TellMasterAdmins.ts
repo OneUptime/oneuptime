@@ -18,6 +18,10 @@ import UserPushService from "Common/Server/Services/UserPushService";
 import UserService from "Common/Server/Services/UserService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import {
+  readClickhouseDisks,
+  readClickhouseDiskSettings,
+} from "Common/Server/Utils/InstanceHealth/InstanceCapacity";
+import {
   getQueueRedisInfoSnapshot,
   getRedisInfoSnapshot,
   RedisInfoSnapshot,
@@ -44,9 +48,14 @@ import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import PushDeviceType from "Common/Types/PushNotification/PushDeviceType";
 import PushNotificationMessage from "Common/Types/PushNotification/PushNotificationMessage";
+import {
+  InstanceCapacityClickhouseDiskReading,
+  InstanceCapacityClickhouseDiskSettings,
+} from "Common/Types/InstanceCapacity/InstanceCapacity";
 import ServerAlertsUtil, {
   ServerAlertChannel,
   ServerAlertClickhouseBackpressureSignal,
+  ServerAlertClickhouseDiskSignal,
   ServerAlertClusterSignals,
   ServerAlertMessage,
   ServerAlertPlan,
@@ -451,6 +460,36 @@ const readClickhouseBackpressure: () => Promise<ServerAlertClickhouseBackpressur
     }
   };
 
+/*
+ * ClickHouse's fullest disk against its critical line (#12783), or null
+ * when its disks could not be read or its notification is turned off on
+ * the ClickHouse page: a ClickHouse that does not answer never looks like
+ * one with room.
+ */
+const readClickhouseDisk: () => Promise<ServerAlertClickhouseDiskSignal | null> =
+  async (): Promise<ServerAlertClickhouseDiskSignal | null> => {
+    try {
+      const [disks, diskSettings]: [
+        Array<InstanceCapacityClickhouseDiskReading> | null,
+        InstanceCapacityClickhouseDiskSettings,
+      ] = await Promise.all([
+        readClickhouseDisks(),
+        readClickhouseDiskSettings(),
+      ]);
+
+      return ServerAlertsUtil.evaluateClickhouseDisk({
+        disks: disks,
+        settings: diskSettings,
+      });
+    } catch (err) {
+      logger.warn(
+        "Could not read ClickHouse's disks; master admins are told nothing of them this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
 export const tellMasterAdmins: (options?: {
   now?: Date;
   senders?: ServerAlertSenders;
@@ -502,20 +541,28 @@ export const tellMasterAdmins: (options?: {
   if (options?.clusterSignals !== undefined) {
     clusterSignals = options.clusterSignals;
   } else {
-    const [valkeyPressure, postgresConnections, clickhouseBackpressure]: [
+    const [
+      valkeyPressure,
+      postgresConnections,
+      clickhouseBackpressure,
+      clickhouseDisk,
+    ]: [
       ServerAlertValkeySignal | null,
       ServerAlertPostgresConnectionsSignal | null,
       ServerAlertClickhouseBackpressureSignal | null,
+      ServerAlertClickhouseDiskSignal | null,
     ] = await Promise.all([
       readValkeyPressure(),
       readPostgresConnections(),
       readClickhouseBackpressure(),
+      readClickhouseDisk(),
     ]);
 
     clusterSignals = {
       valkeyPressure,
       postgresConnections,
       clickhouseBackpressure,
+      clickhouseDisk,
     };
   }
 

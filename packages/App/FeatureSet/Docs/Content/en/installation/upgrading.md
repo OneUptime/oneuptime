@@ -221,9 +221,25 @@ self-hosted server must keep notification or run logs longer than 30 or 90
 days, or the whole checks behind incidents and alerts longer than 90 days, a
 synthetic monitor checks a private address, people sign in with OpenID
 Connect or paste images into records, or API keys, Terraform or workflows
-write runbooks, code repositories, Runners or the project's secrets.
+write runbooks, code repositories, Runners or the project's secrets, or a
+master admin turned off ClickHouse's disk notification.
 
 :::details Read the other changes in 18
+- **From the release after 18.3.0, ClickHouse's disk tells the master admins
+  when it is filling, on every self-hosted server, existing ones too.** Its
+  notification, **Notify on high capacity** on the ClickHouse page of
+  OneUptime Health, was off unless a master admin turned it on. It is on now
+  by default, and **the upgrade turns it on where it was off**: OneUptime
+  cannot tell a server whose admin turned it off from one whose admin never
+  opened the page. Master admins get an email when a ClickHouse disk reaches
+  the page's threshold (80% unless changed), another at 90%, and an outage
+  notification by push and SMS at 90%, through the channels chosen under
+  **Settings > Emails**. **Health > Capacity** lists ClickHouse's disk with
+  the other limits. To stay unnotified, turn **Notify on high capacity** off
+  again after the upgrade: it turns off the emails and the outage
+  notification, and the disk still shows on **Health > Capacity**. Automatic
+  pruning stays off unless you turn it on. A new server can start with these
+  set: see [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
 - **A self-hosted server deletes notification logs after 30 days and run logs
   after 90 days, unless its admin keeps them longer.** Before 18, a
   self-hosted server kept for good every log of what its projects sent and

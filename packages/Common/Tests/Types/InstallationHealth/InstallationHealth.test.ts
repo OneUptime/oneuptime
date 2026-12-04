@@ -7,6 +7,7 @@ import InstallationHealthUtil, {
   CLICKHOUSE_PARTITION_PARTS_WARN_LIMIT,
   ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS,
   INSTALLATION_HEALTH_ADMIN_PATHS,
+  INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
@@ -60,6 +61,7 @@ import {
 } from "../../../Types/ServerSending/ServerSendingStatus";
 import ServerSetupChecklistUtil, {
   SERVER_SETUP_STATUS_WORDS,
+  ServerInstallKind,
   ServerSetupCheckId,
   ServerSetupChecklistAnswer,
   ServerSetupChoiceKind,
@@ -664,6 +666,40 @@ describe("ClickHouse's disk", () => {
 
   test(`under ${CLICKHOUSE_DISK_FIX_FREE_PERCENT}% free is something to fix`, () => {
     expect(only(withFree(5)).level).toBe(InstallationHealthLevel.Fix);
+  });
+
+  test("the fix names the Helm value on Kubernetes, the server's disk on Docker Compose, and both ways when the server cannot tell (#12783)", () => {
+    const fixOn: (installKind: ServerInstallKind | undefined) => string = (
+      installKind: ServerInstallKind | undefined,
+    ): string => {
+      return only({
+        ...withFree(5),
+        serverSetup: checklist({ installKind }),
+      }).fixSentence!;
+    };
+
+    expect(fixOn(ServerInstallKind.Kubernetes)).toBe(
+      INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes,
+    );
+    expect(fixOn(ServerInstallKind.Kubernetes)).toContain(
+      "clickhouse.persistence.size",
+    );
+    expect(fixOn(ServerInstallKind.DockerCompose)).toBe(
+      INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerCompose,
+    );
+    expect(fixOn(ServerInstallKind.DockerCompose)).toContain(
+      "the server Docker Compose runs on",
+    );
+
+    const catalogue: string =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClickhouseDisk].fix;
+
+    expect(fixOn(ServerInstallKind.Unknown)).toBe(catalogue);
+    expect(fixOn(undefined)).toBe(catalogue);
+    // A server whose setup checklist could not be read keeps it too.
+    expect(only({ ...withFree(5), serverSetup: null }).fixSentence).toBe(
+      catalogue,
+    );
   });
 
   test("a disk with no size is left out", () => {

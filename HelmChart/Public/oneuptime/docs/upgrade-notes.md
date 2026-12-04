@@ -11,6 +11,19 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — ClickHouse's disk tells the master admins
+  when it is filling, on every install, **existing ones too**: the upgrade
+  turns **Notify on high capacity** (Admin Dashboard > OneUptime Health >
+  ClickHouse) on where it was off, since OneUptime cannot tell an install
+  whose admin turned it off from one whose admin never saved the page. Master
+  admins get an email when a ClickHouse disk reaches the page's threshold
+  (80% unless changed), another at 90%, and an outage notification by push
+  and SMS at 90%. To stay unnotified, turn the switch off again after the
+  upgrade; the disk still shows on Health > Capacity. Automatic pruning stays
+  off. The new `clickhouseCapacity` values set both for a **new** install
+  ([Configuration](configuration.md#clickhouse-disk)); on an existing one they
+  change nothing: use the page.
+
 - **Unreleased (after 18.3.0)** — Without a `scale` profile,
   every pod requests CPU and memory, and each Node.js service gets a
   memory limit ([Resources](configuration.md#resources)). Before, a service

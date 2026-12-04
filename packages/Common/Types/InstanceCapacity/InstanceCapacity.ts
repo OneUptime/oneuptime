@@ -5,6 +5,7 @@ import InstallationHealthUtil, {
 } from "../InstallationHealth/InstallationHealth";
 import { JSONObject } from "../JSON";
 import ProbeBehindUtil, { ProbeBehindBy } from "../Probe/ProbeBehind";
+import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
 import { translationKey, Translator } from "../Translator";
 
 /*
@@ -12,7 +13,7 @@ import { translationKey, Translator } from "../Translator";
  * IT MORE ROOM.
  *
  * OneUptime is a monitoring product, so it should be the first to know it
- * is running out of room. Four limits are checked, on every edition:
+ * is running out of room. Five limits are checked, on every edition:
  *
  *   - Valkey memory: used_memory against maxmemory. Ingest refuses bulk
  *     telemetry at TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT (85%) of it
@@ -24,6 +25,11 @@ import { translationKey, Translator } from "../Translator";
  *     waits minutes is a queue the workers no longer keep up with.
  *   - PostgreSQL connections: client backends against max_connections,
  *     past which PostgreSQL refuses every new connection.
+ *   - ClickHouse's disk (#12783): the fullest writable local disk of any
+ *     shard or replica. When one fills, ClickHouse stops saving telemetry.
+ *     Its line is the ClickHouse page's notification threshold, and its
+ *     emails have a switch there (Notify on high capacity), on unless a
+ *     master admin turns it off.
  *   - Global probes: the share of a connected global probe's monitors whose
  *     check is more than five minutes past due.
  *
@@ -51,6 +57,7 @@ export enum InstanceCapacityCheck {
   ValkeyMemory = "valkey-memory",
   QueueBacklog = "queue-backlog",
   PostgresConnections = "postgres-connections",
+  ClickhouseDisk = "clickhouse-disk",
   ProbeBacklog = "probe-backlog",
 }
 
@@ -59,6 +66,7 @@ export const INSTANCE_CAPACITY_CHECKS: ReadonlyArray<InstanceCapacityCheck> = [
   InstanceCapacityCheck.ValkeyMemory,
   InstanceCapacityCheck.QueueBacklog,
   InstanceCapacityCheck.PostgresConnections,
+  InstanceCapacityCheck.ClickhouseDisk,
   InstanceCapacityCheck.ProbeBacklog,
 ];
 
@@ -75,6 +83,14 @@ export enum InstanceCapacitySetting {
   Workers = "workers",
   TelemetryWriters = "telemetry-writers",
   PgBouncer = "pgbouncer",
+  /*
+   * ClickHouse's disk, by how the server was installed (ServerInstallKind):
+   * the Helm chart's volume, the Docker Compose server's disk, or both,
+   * each named, where it cannot tell.
+   */
+  ClickhouseDiskKubernetes = "clickhouse-disk-kubernetes",
+  ClickhouseDiskDockerCompose = "clickhouse-disk-docker-compose",
+  ClickhouseDisk = "clickhouse-disk",
   ProbeCapacity = "probe-capacity",
 }
 
@@ -135,6 +151,19 @@ export const POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT: number = 80;
 export const POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT: number = 70;
 
 /*
+ * ClickHouse's disk (#12783): near the limit from the notification
+ * threshold set on the ClickHouse page of OneUptime Health - 80% used
+ * unless a master admin changed it - and healthy again five points below
+ * it. Critical from 90%, or the threshold when it is higher: the master
+ * admins are emailed once more, and get a Master Admin Alert by push and
+ * SMS (ServerAlerts). ClickHouse stops saving telemetry once a disk is
+ * full, and its merges need room of their own before that.
+ */
+export const CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT: number = 80;
+export const CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT: number = 5;
+export const CLICKHOUSE_DISK_CRITICAL_PERCENT: number = 90;
+
+/*
  * Global probes: a monitor is late once its check is more than five
  * minutes past due. A probe is near the limit once at least 10% of its
  * monitors are late, and at least ten of them (a probe with a handful of
@@ -174,6 +203,22 @@ export interface InstanceCapacityPostgresReading {
   max: number;
 }
 
+// One writable local ClickHouse disk, on one shard's replica.
+export interface InstanceCapacityClickhouseDiskReading {
+  host: string;
+  diskName: string;
+  usedBytes: number;
+  totalBytes: number;
+}
+
+// What the ClickHouse page of OneUptime Health sets for its disk.
+export interface InstanceCapacityClickhouseDiskSettings {
+  // Its emails and Master Admin Alerts go out (Notify on high capacity).
+  isNotificationOn: boolean;
+  // The share used it is near its limit from (Notification threshold).
+  nearLimitPercent: number;
+}
+
 // One connected global probe's monitors, and how many of them are late.
 export interface InstanceCapacityProbeReading {
   probeId: string;
@@ -189,6 +234,22 @@ export interface InstanceCapacityFacts {
   // One a queue; empty when the queues could not be read.
   queues: Array<InstanceCapacityQueueReading>;
   postgres: InstanceCapacityPostgresReading | null;
+  /*
+   * ClickHouse's writable local disks, every shard's and replica's. Null:
+   * they could not be read. Left out by a reader that does not ask: the
+   * check is Unknown.
+   */
+  clickhouseDisks?:
+    | Array<InstanceCapacityClickhouseDiskReading>
+    | null
+    | undefined;
+  // The ClickHouse page's settings for its disk; left out: the defaults.
+  clickhouseDiskSettings?: InstanceCapacityClickhouseDiskSettings | undefined;
+  /*
+   * How the server was installed, for the setting that gives ClickHouse's
+   * disk more room; left out: unknown, and both installs' are named.
+   */
+  installKind?: ServerInstallKind | undefined;
   // The connected global probes. Null: they could not be read.
   probes: Array<InstanceCapacityProbeReading> | null;
   // Whether the server has a global probe at all, connected or not; null: unknown.
@@ -229,6 +290,15 @@ export interface InstanceCapacityPostgresDetail {
   percent: number;
 }
 
+// The ClickHouse disk a result describes: the fullest one.
+export interface InstanceCapacityClickhouseDiskDetail {
+  host: string;
+  diskName: string;
+  usedBytes: number;
+  totalBytes: number;
+  percent: number;
+}
+
 // The global probe a result describes: the one furthest behind.
 export interface InstanceCapacityProbeDetail {
   probeId: string;
@@ -251,6 +321,7 @@ export interface InstanceCapacityResult {
   valkey?: InstanceCapacityValkeyDetail | undefined;
   queue?: InstanceCapacityQueueDetail | undefined;
   postgres?: InstanceCapacityPostgresDetail | undefined;
+  clickhouseDisk?: InstanceCapacityClickhouseDiskDetail | undefined;
   probe?: InstanceCapacityProbeDetail | undefined;
   // Global probes only: how many connected global probes were read.
   connectedProbes?: number | undefined;
@@ -262,6 +333,12 @@ export interface InstanceCapacityResult {
    * does not measure that Valkey, or it has no maxmemory.
    */
   refusePercent?: number | undefined;
+  /*
+   * ClickHouse's disk only: the share used it is near its limit from, as
+   * the ClickHouse page sets it. Healthy again and critical are worked out
+   * from it (getHealthyBelowPercent, getCriticalPercent).
+   */
+  nearLimitPercent?: number | undefined;
 }
 
 // The answer of GET /api/admin/health/capacity.
@@ -300,6 +377,7 @@ export const INSTANCE_CAPACITY_TITLES: Readonly<
   [InstanceCapacityCheck.PostgresConnections]: translationKey(
     "PostgreSQL connections",
   ),
+  [InstanceCapacityCheck.ClickhouseDisk]: translationKey("ClickHouse disk"),
   [InstanceCapacityCheck.ProbeBacklog]: translationKey("Global probes"),
 };
 
@@ -326,6 +404,7 @@ export const INSTANCE_CAPACITY_MEASURES: {
   queueWaited: string;
   queueNoneWaiting: string;
   postgresUsage: string;
+  clickhouseDiskUsage: string;
   probeLate: string;
   probeNoneConnected: string;
   probeNoMonitors: string;
@@ -346,6 +425,9 @@ export const INSTANCE_CAPACITY_MEASURES: {
   postgresUsage: translationKey(
     "PostgreSQL has {{percent}} of its connections in use: {{inUse}} of {{max}}.",
   ),
+  clickhouseDiskUsage: translationKey(
+    "ClickHouse's disk {{disk}} on {{host}} is {{percent}} full: {{used}} of {{total}} used.",
+  ),
   probeLate: translationKey(
     "{{probe}} is more than {{late}} late on {{percent}} of its monitors: {{lateMonitors}} of {{monitors}}.",
   ),
@@ -361,6 +443,7 @@ export const INSTANCE_CAPACITY_LIMITS: {
   nearLimit: string;
   probeNearLimit: string;
   valkeyRefuses: string;
+  clickhouseDiskCritical: string;
 } = {
   nearLimit: translationKey(
     "Near the limit from {{nearLimit}}, healthy again below {{healthyBelow}}.",
@@ -370,6 +453,9 @@ export const INSTANCE_CAPACITY_LIMITS: {
   ),
   valkeyRefuses: translationKey(
     "Bulk telemetry is refused from {{refusePercent}}.",
+  ),
+  clickhouseDiskCritical: translationKey(
+    "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
   ),
 };
 
@@ -420,6 +506,39 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
       pgbouncer: "pgbouncer.enabled: true",
       maxOpenConnections: "deployment.databaseMaxOpenConnections",
       maxConnections: "max_connections",
+    },
+  },
+  /*
+   * The Helm chart grows ClickHouse's volume in place when its storage
+   * class allows it, as diagnose.sh says; Docker Compose keeps ClickHouse's
+   * data in a volume on the server's own disk. Keeping less telemetry is
+   * the other way, on every install.
+   */
+  [InstanceCapacitySetting.ClickhouseDiskKubernetes]: {
+    template: translationKey(
+      "Give ClickHouse more disk: raise {{size}} in the Helm values ({{altinitySize}} with the Altinity operator) and run {{upgrade}}. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page.",
+    ),
+    slots: {
+      size: "clickhouse.persistence.size",
+      altinitySize: "clickhouseOperator.altinity.persistence.size",
+      upgrade: "helm upgrade",
+    },
+  },
+  [InstanceCapacitySetting.ClickhouseDiskDockerCompose]: {
+    template: translationKey(
+      "Give ClickHouse more disk: grow the disk of the server Docker Compose runs on, which holds the {{volume}} volume. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page.",
+    ),
+    slots: {
+      volume: "clickhouse",
+    },
+  },
+  [InstanceCapacitySetting.ClickhouseDisk]: {
+    template: translationKey(
+      "Give ClickHouse more disk: on Kubernetes, raise {{size}} in the Helm values and run {{upgrade}}; on Docker Compose, grow the server's disk. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page.",
+    ),
+    slots: {
+      size: "clickhouse.persistence.size",
+      upgrade: "helm upgrade",
     },
   },
   /*
@@ -508,6 +627,12 @@ export default class InstanceCapacityUtil {
         wasNearLimit: Boolean(
           before[InstanceCapacityCheck.PostgresConnections],
         ),
+      }),
+      InstanceCapacityUtil.evaluateClickhouseDisk({
+        readings: data.facts.clickhouseDisks,
+        settings: data.facts.clickhouseDiskSettings,
+        installKind: data.facts.installKind,
+        wasNearLimit: Boolean(before[InstanceCapacityCheck.ClickhouseDisk]),
       }),
       InstanceCapacityUtil.evaluateProbes({
         readings: data.facts.probes,
@@ -768,6 +893,113 @@ export default class InstanceCapacityUtil {
   }
 
   /*
+   * The share of ClickHouse's disk it is near its limit from: the ClickHouse
+   * page's threshold, when it is a share a person could set (1 to 100).
+   */
+  public static getClickhouseDiskNearLimitPercent(
+    settings: InstanceCapacityClickhouseDiskSettings | undefined,
+  ): number {
+    const percent: number | undefined = settings?.nearLimitPercent;
+
+    return isFiniteNumber(percent) && percent >= 1 && percent <= 100
+      ? percent
+      : CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT;
+  }
+
+  // Healthy again below: five points under where it got near, at least 1%.
+  public static getHealthyBelowPercent(nearLimitPercent: number): number {
+    return Math.max(1, nearLimitPercent - CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT);
+  }
+
+  // Critical from 90%, or from the threshold when a master admin set it higher.
+  public static getCriticalPercent(nearLimitPercent: number): number {
+    return Math.max(CLICKHOUSE_DISK_CRITICAL_PERCENT, nearLimitPercent);
+  }
+
+  // The setting that gives ClickHouse's disk room, on this kind of install.
+  public static getClickhouseDiskSetting(
+    installKind: ServerInstallKind | undefined,
+  ): InstanceCapacitySetting {
+    if (installKind === ServerInstallKind.Kubernetes) {
+      return InstanceCapacitySetting.ClickhouseDiskKubernetes;
+    }
+
+    if (installKind === ServerInstallKind.DockerCompose) {
+      return InstanceCapacitySetting.ClickhouseDiskDockerCompose;
+    }
+
+    return InstanceCapacitySetting.ClickhouseDisk;
+  }
+
+  /*
+   * ClickHouse's disk: the fullest writable local disk of every shard and
+   * replica, since one full disk stops the inserts its replica takes,
+   * however much room the others have. Disks that could not be read leave
+   * the check Unknown, and so does a ClickHouse that answered with no
+   * writable local disk at all: nothing was measured, so nothing is said
+   * either way, and an open notification holds.
+   */
+  public static evaluateClickhouseDisk(data: {
+    readings: Array<InstanceCapacityClickhouseDiskReading> | null | undefined;
+    settings?: InstanceCapacityClickhouseDiskSettings | undefined;
+    installKind?: ServerInstallKind | undefined;
+    wasNearLimit: boolean;
+  }): InstanceCapacityResult {
+    const nearLimitPercent: number =
+      InstanceCapacityUtil.getClickhouseDiskNearLimitPercent(data.settings);
+    const base: InstanceCapacityResult = {
+      check: InstanceCapacityCheck.ClickhouseDisk,
+      state: InstanceCapacityState.Unknown,
+      setting: InstanceCapacityUtil.getClickhouseDiskSetting(data.installKind),
+      nearLimitPercent: nearLimitPercent,
+    };
+
+    let fullest: InstanceCapacityClickhouseDiskDetail | null = null;
+
+    for (const reading of data.readings || []) {
+      if (
+        !isFiniteNumber(reading.usedBytes) ||
+        !isFiniteNumber(reading.totalBytes) ||
+        reading.usedBytes < 0 ||
+        reading.totalBytes <= 0
+      ) {
+        continue;
+      }
+
+      const usedBytes: number = Math.min(reading.usedBytes, reading.totalBytes);
+      const percent: number = (usedBytes / reading.totalBytes) * 100;
+
+      if (!fullest || percent > fullest.percent) {
+        fullest = {
+          host: reading.host,
+          diskName: reading.diskName,
+          usedBytes: usedBytes,
+          totalBytes: reading.totalBytes,
+          percent: percent,
+        };
+      }
+    }
+
+    if (!fullest) {
+      return base;
+    }
+
+    return {
+      ...base,
+      state: InstanceCapacityUtil.isPercentNearLimit({
+        percent: fullest.percent,
+        wasNearLimit: data.wasNearLimit,
+        nearLimit: nearLimitPercent,
+        healthyBelow:
+          InstanceCapacityUtil.getHealthyBelowPercent(nearLimitPercent),
+      })
+        ? InstanceCapacityState.NearLimit
+        : InstanceCapacityState.Healthy,
+      clickhouseDisk: fullest,
+    };
+  }
+
+  /*
    * Whether one global probe is near its limit: at least
    * PROBE_BACKLOG_NEAR_LIMIT_PERCENT of its monitors late, and at least
    * PROBE_BACKLOG_NEAR_LIMIT_MIN_LATE_MONITORS of them; once it was, until
@@ -904,8 +1136,9 @@ export default class InstanceCapacityUtil {
 
   /*
    * The share a result's instance health log records, as a percent: the
-   * fullest Valkey, PostgreSQL's connections, the probe furthest behind.
-   * A queue's wait and a Valkey with no limit have none.
+   * fullest Valkey, PostgreSQL's connections, ClickHouse's fullest disk,
+   * the probe furthest behind. A queue's wait and a Valkey with no limit
+   * have none.
    */
   public static getObservedPercent(
     result: InstanceCapacityResult,
@@ -918,6 +1151,10 @@ export default class InstanceCapacityUtil {
       return result.postgres.percent;
     }
 
+    if (result.clickhouseDisk) {
+      return result.clickhouseDisk.percent;
+    }
+
     if (result.probe) {
       return result.probe.percent;
     }
@@ -925,15 +1162,22 @@ export default class InstanceCapacityUtil {
     return undefined;
   }
 
-  // The share a check is near its limit from, as a percent; none for a queue.
+  /*
+   * The share a check is near its limit from, as a percent; none for a
+   * queue. ClickHouse's disk: the threshold its result was judged by, when
+   * it is handed one, else the default.
+   */
   public static getNearLimitPercent(
     check: InstanceCapacityCheck,
+    result?: InstanceCapacityResult | undefined,
   ): number | undefined {
     switch (check) {
       case InstanceCapacityCheck.ValkeyMemory:
         return VALKEY_MEMORY_NEAR_LIMIT_PERCENT;
       case InstanceCapacityCheck.PostgresConnections:
         return POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT;
+      case InstanceCapacityCheck.ClickhouseDisk:
+        return result?.nearLimitPercent ?? CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT;
       case InstanceCapacityCheck.ProbeBacklog:
         return PROBE_BACKLOG_NEAR_LIMIT_PERCENT;
       default:
@@ -943,12 +1187,23 @@ export default class InstanceCapacityUtil {
 
   /*
    * Whether a result near its limit is critical in its email's badge:
-   * Valkey already refusing bulk telemetry, and PostgreSQL at
-   * POSTGRES_CONNECTIONS_CRITICAL_PERCENT.
+   * Valkey already refusing bulk telemetry, PostgreSQL at
+   * POSTGRES_CONNECTIONS_CRITICAL_PERCENT, and ClickHouse's disk from
+   * CLICKHOUSE_DISK_CRITICAL_PERCENT (getCriticalPercent).
    */
   public static isCritical(result: InstanceCapacityResult): boolean {
     if (result.state !== InstanceCapacityState.NearLimit) {
       return false;
+    }
+
+    if (result.clickhouseDisk) {
+      return (
+        result.clickhouseDisk.percent >=
+        InstanceCapacityUtil.getCriticalPercent(
+          InstanceCapacityUtil.getNearLimitPercent(result.check, result) ??
+            CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT,
+        )
+      );
     }
 
     if (result.valkey) {
@@ -1100,6 +1355,28 @@ export default class InstanceCapacityUtil {
       );
     }
 
+    if (result.clickhouseDisk) {
+      return translator.translateTemplate(
+        INSTANCE_CAPACITY_MEASURES.clickhouseDiskUsage,
+        {
+          disk: result.clickhouseDisk.diskName,
+          host: result.clickhouseDisk.host,
+          percent: InstanceCapacityUtil.formatPercent(
+            result.clickhouseDisk.percent,
+            translator,
+          ),
+          used: InstanceCapacityUtil.formatBytes(
+            result.clickhouseDisk.usedBytes,
+            translator,
+          ),
+          total: InstanceCapacityUtil.formatBytes(
+            result.clickhouseDisk.totalBytes,
+            translator,
+          ),
+        },
+      );
+    }
+
     if (result.probe) {
       return translator.translateTemplate(
         INSTANCE_CAPACITY_MEASURES.probeLate,
@@ -1190,6 +1467,28 @@ export default class InstanceCapacityUtil {
             healthyBelow: percent(POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT),
           }),
         ];
+      case InstanceCapacityCheck.ClickhouseDisk: {
+        const nearLimit: number =
+          InstanceCapacityUtil.getNearLimitPercent(result.check, result) ??
+          CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT;
+
+        return [
+          translator.translateTemplate(INSTANCE_CAPACITY_LIMITS.nearLimit, {
+            nearLimit: percent(nearLimit),
+            healthyBelow: percent(
+              InstanceCapacityUtil.getHealthyBelowPercent(nearLimit),
+            ),
+          }),
+          translator.translateTemplate(
+            INSTANCE_CAPACITY_LIMITS.clickhouseDiskCritical,
+            {
+              critical: percent(
+                InstanceCapacityUtil.getCriticalPercent(nearLimit),
+              ),
+            },
+          ),
+        ];
+      }
       case InstanceCapacityCheck.ProbeBacklog:
         return [
           translator.translateTemplate(
@@ -1377,6 +1676,37 @@ export default class InstanceCapacityUtil {
           inUse: inUse,
           max: max,
           percent: (inUse / max) * 100,
+        };
+      }
+    }
+
+    const nearLimitPercent: number | null = readCount(
+      value["nearLimitPercent"],
+    );
+
+    if (
+      nearLimitPercent !== null &&
+      nearLimitPercent >= 1 &&
+      nearLimitPercent <= 100
+    ) {
+      result.nearLimitPercent = nearLimitPercent;
+    }
+
+    const clickhouseDisk: unknown = value["clickhouseDisk"];
+
+    if (isObject(clickhouseDisk)) {
+      const usedBytes: number | null = readCount(clickhouseDisk["usedBytes"]);
+      const totalBytes: number | null = readCount(clickhouseDisk["totalBytes"]);
+
+      if (usedBytes !== null && totalBytes !== null && totalBytes > 0) {
+        const used: number = Math.min(usedBytes, totalBytes);
+
+        result.clickhouseDisk = {
+          host: readText(clickhouseDisk["host"]) || "",
+          diskName: readText(clickhouseDisk["diskName"]) || "",
+          usedBytes: used,
+          totalBytes: totalBytes,
+          percent: (used / totalBytes) * 100,
         };
       }
     }

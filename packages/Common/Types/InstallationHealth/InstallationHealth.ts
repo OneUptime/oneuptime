@@ -34,7 +34,9 @@ import {
 } from "../Probe/ProbeReplicaDiagnostics";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
 import ServerSetupChecklistUtil, {
+  ServerInstallKind,
   ServerSetupCheckDefinition,
+  ServerSetupCheckId,
   ServerSetupCheckResult,
   ServerSetupCheckTier,
   ServerSetupChecklistAnswer,
@@ -215,6 +217,23 @@ export const INSTALLATION_HEALTH_GUIDES: {
  */
 export const CLICKHOUSE_DISK_FIX_FREE_PERCENT: number = 10;
 export const CLICKHOUSE_DISK_WARN_FREE_PERCENT: number = 20;
+
+/*
+ * ClickHouse's disk's fix on a server that says how it was installed
+ * (#12783): the Helm value that sizes its volume, or the Docker Compose
+ * server's own disk. A server that cannot tell keeps the catalogue's fix.
+ */
+export const INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX: Readonly<{
+  kubernetes: string;
+  dockerCompose: string;
+}> = {
+  kubernetes: translationKey(
+    "Raise clickhouse.persistence.size in the Helm values (clickhouseOperator.altinity.persistence.size with the Altinity operator) and run helm upgrade. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+  ),
+  dockerCompose: translationKey(
+    "Grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+  ),
+};
 
 /*
  * A queue with more jobs than this waiting is behind. BullMQ keeps the last
@@ -2187,13 +2206,29 @@ export default class InstallationHealthUtil {
       return [];
     }
 
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClickhouseDisk];
+    // How the server was installed, as its Backups check says it.
+    const installKind: ServerInstallKind | undefined =
+      facts.serverSetup?.checks.find((check: ServerSetupCheckResult) => {
+        return check.id === ServerSetupCheckId.Backups;
+      })?.installKind;
+
     return [
-      InstallationHealthUtil.ofCatalogue({
+      InstallationHealthUtil.finding({
         id: InstallationHealthFindingId.ClickhouseDisk,
         level:
           fullestFreePercent < CLICKHOUSE_DISK_FIX_FREE_PERCENT
             ? InstallationHealthLevel.Fix
             : InstallationHealthLevel.Warn,
+        title: words.title,
+        words: words.words,
+        fix:
+          installKind === ServerInstallKind.Kubernetes
+            ? INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes
+            : installKind === ServerInstallKind.DockerCompose
+              ? INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerCompose
+              : words.fix,
         values: {
           disk: fullest.name,
           free: InstallationHealthUtil.formatBytes(fullest.freeInBytes),

@@ -83,6 +83,7 @@ import InstanceCapacityUtil, {
   InstanceCapacityValkey,
 } from "../../../Types/InstanceCapacity/InstanceCapacity";
 import { JSONObject } from "../../../Types/JSON";
+import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
@@ -128,7 +129,7 @@ const CHECKED_AT: string = "2026-12-03T10:15:00.000Z";
 const MINUTE: number = 60 * 1000;
 const GB: number = 1000 * 1000 * 1000;
 
-// A server near two of its limits, and one it could not measure.
+// A server near three of its limits, and one it could not measure.
 const busyFacts: () => InstanceCapacityFacts = (): InstanceCapacityFacts => {
   return {
     valkey: [
@@ -145,6 +146,16 @@ const busyFacts: () => InstanceCapacityFacts = (): InstanceCapacityFacts => {
       };
     }),
     postgres: null,
+    clickhouseDisks: [
+      {
+        host: "chi-oneuptime-0-0",
+        diskName: "default",
+        usedBytes: 81 * GB,
+        totalBytes: 100 * GB,
+      },
+    ],
+    clickhouseDiskSettings: { isNotificationOn: true, nearLimitPercent: 80 },
+    installKind: ServerInstallKind.Kubernetes,
     probes: [
       { probeId: "probe-eu", probeName: "Probe EU", monitors: 100, late: 1 },
     ],
@@ -217,7 +228,7 @@ describe("the capacity checks", () => {
 
     await renderIn("en");
 
-    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.getAllByRole("listitem")).toHaveLength(5);
 
     const valkey: HTMLElement = row(InstanceCapacityCheck.ValkeyMemory);
 
@@ -257,6 +268,31 @@ describe("the capacity checks", () => {
     expect(within(probes).getByTestId("capacity-state")).toHaveTextContent(
       "Healthy",
     );
+
+    // ClickHouse's disk at 81% is near its limit (#12783).
+    const clickhouse: HTMLElement = row(InstanceCapacityCheck.ClickhouseDisk);
+
+    expect(clickhouse).toHaveAttribute("data-state", "near-limit");
+    expect(within(clickhouse).getByTestId("capacity-title")).toHaveTextContent(
+      "ClickHouse disk",
+    );
+    expect(
+      withoutIsolateMarks(
+        within(clickhouse).getByTestId("capacity-measure").textContent || "",
+      ),
+    ).toBe(
+      "ClickHouse's disk default on chi-oneuptime-0-0 is 81% full: 81 GB of 100 GB used.",
+    );
+    expect(
+      within(clickhouse)
+        .getAllByTestId("capacity-limit")
+        .map((limit: HTMLElement) => {
+          return withoutIsolateMarks(limit.textContent || "");
+        }),
+    ).toEqual([
+      "Near the limit from 80%, healthy again below 75%.",
+      "Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS.",
+    ]);
   });
 
   test("a limit it could not measure says so, and never that it is healthy", async () => {
@@ -312,6 +348,12 @@ describe("the capacity checks", () => {
       "pgbouncer.enabled: true",
       "deployment.databaseMaxOpenConnections",
       "max_connections",
+    ]);
+    // On Kubernetes, the Helm value that sizes ClickHouse's volume.
+    expect(settings(InstanceCapacityCheck.ClickhouseDisk)).toEqual([
+      "clickhouse.persistence.size",
+      "clickhouseOperator.altinity.persistence.size",
+      "helm upgrade",
     ]);
     expect(settings(InstanceCapacityCheck.ProbeBacklog)).toEqual([
       "replicaCount",
@@ -387,7 +429,7 @@ describe("the capacity checks", () => {
     await flush();
 
     expect(screen.queryByTestId("capacity-skeleton")).toBeNull();
-    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.getAllByRole("listitem")).toHaveLength(5);
   });
 
   test("a read that fails says what failed, and Try again reads it again", async () => {
@@ -412,7 +454,7 @@ describe("the capacity checks", () => {
     });
     await flush();
 
-    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.getAllByRole("listitem")).toHaveLength(5);
   });
 
   test("an answer that is not one says so too", async () => {

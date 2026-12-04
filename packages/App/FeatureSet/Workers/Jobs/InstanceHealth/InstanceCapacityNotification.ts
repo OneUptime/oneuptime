@@ -70,6 +70,19 @@ export function getCapacitySubject(
     );
   }
 
+  if (result.clickhouseDisk) {
+    const used: string = InstanceCapacityUtil.formatPercent(
+      result.clickhouseDisk.percent,
+      translator,
+    );
+
+    return withHost(
+      InstanceCapacityUtil.isCritical(result)
+        ? `ACTION REQUIRED: ClickHouse's disk is almost full (${used} used)`
+        : `ACTION REQUIRED: ClickHouse's disk is near its limit (${used} used)`,
+    );
+  }
+
   if (result.probe) {
     return withHost(
       `ACTION REQUIRED: Global probe ${result.probe.probeName || result.probe.probeId} is falling behind its monitors (${InstanceCapacityUtil.formatPercent(result.probe.percent, translator)} late)`,
@@ -151,7 +164,10 @@ export function toInstanceHealthCheckResult(
     breachMessage: `${record.title}: near the limit. ${record.measure}`,
     resolvedMessage: `${record.title}: healthy again. ${record.measure}`,
     observedPercent: InstanceCapacityUtil.getObservedPercent(result),
-    thresholdPercent: InstanceCapacityUtil.getNearLimitPercent(result.check),
+    thresholdPercent: InstanceCapacityUtil.getNearLimitPercent(
+      result.check,
+      result,
+    ),
     metadata: metadata,
   };
 }

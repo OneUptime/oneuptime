@@ -135,6 +135,10 @@ side, and OneUptime emails its master admins when one crosses its threshold:
   `max_connections` (Health > Postgres).
 - **Valkey's memory runs high.** It refuses new writes at its cap, by design,
   rather than evict queued work (Health > Redis).
+- **ClickHouse's disk fills.** A disk 80% used or more is near its limit,
+  and ClickHouse stops saving telemetry once one is full. Raise
+  `clickhouse.persistence.size` (a bigger profile does not grow an existing
+  volume) or keep less telemetry (Health > ClickHouse).
 - **Pods sit at their limits.** A service at its most pods with its CPU near
   its target, or pods restarted for running out of memory.
 

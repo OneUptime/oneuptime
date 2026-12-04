@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import InstanceCapacityUtil, {
+  CLICKHOUSE_DISK_CRITICAL_PERCENT,
+  CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT,
+  CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT,
   INSTANCE_CAPACITY_CHECKS,
   INSTANCE_CAPACITY_LIMITS,
   INSTANCE_CAPACITY_MEASURES,
@@ -10,6 +13,7 @@ import InstanceCapacityUtil, {
   INSTANCE_CAPACITY_TITLES,
   InstanceCapacityAnswer,
   InstanceCapacityCheck,
+  InstanceCapacityClickhouseDiskReading,
   InstanceCapacityFacts,
   InstanceCapacityProbeReading,
   InstanceCapacityResult,
@@ -27,6 +31,7 @@ import InstanceCapacityUtil, {
   VALKEY_MEMORY_HEALTHY_BELOW_PERCENT,
   VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
 } from "../../../Types/InstanceCapacity/InstanceCapacity";
+import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import {
   createTranslator,
   getTemplatePlaceholders,
@@ -85,6 +90,14 @@ const facts: (
       return { queue, oldestWaitingMs: 0 };
     }),
     postgres: { inUse: 20, max: 100 },
+    clickhouseDisks: [
+      {
+        host: "clickhouse-0",
+        diskName: "default",
+        usedBytes: 40 * GB,
+        totalBytes: 100 * GB,
+      },
+    ],
     probes: [
       { probeId: "probe-1", probeName: "Probe EU", monitors: 100, late: 0 },
     ],
@@ -93,6 +106,48 @@ const facts: (
     valkeyRefusePercent: 85,
     ...overrides,
   };
+};
+
+// ClickHouse's disks, each "<host>/<disk>" at its share used of 100 GB.
+const clickhouseDisksAt: (
+  percents: Record<string, number>,
+) => Array<InstanceCapacityClickhouseDiskReading> = (
+  percents: Record<string, number>,
+): Array<InstanceCapacityClickhouseDiskReading> => {
+  return Object.entries(percents).map(
+    ([name, percent]: [
+      string,
+      number,
+    ]): InstanceCapacityClickhouseDiskReading => {
+      const [host, diskName]: Array<string> = name.split("/");
+
+      return {
+        host: host!,
+        diskName: diskName || "default",
+        usedBytes: percent * GB,
+        totalBytes: 100 * GB,
+      };
+    },
+  );
+};
+
+const clickhouseDiskAt: (
+  percent: number,
+  wasNearLimit: boolean,
+  nearLimitPercent?: number,
+) => InstanceCapacityResult = (
+  percent: number,
+  wasNearLimit: boolean,
+  nearLimitPercent?: number,
+): InstanceCapacityResult => {
+  return InstanceCapacityUtil.evaluateClickhouseDisk({
+    readings: clickhouseDisksAt({ "clickhouse-0/default": percent }),
+    settings:
+      nearLimitPercent === undefined
+        ? undefined
+        : { isNotificationOn: true, nearLimitPercent },
+    wasNearLimit,
+  });
 };
 
 const valkeyAt: (
@@ -173,7 +228,7 @@ const probe: (
 };
 
 describe("the checks", () => {
-  test("are the four limits, in the page's order, each with its own setting", () => {
+  test("are the five limits, in the page's order, each with its own setting", () => {
     const results: Array<InstanceCapacityResult> =
       InstanceCapacityUtil.evaluate({ facts: facts() });
 
@@ -196,6 +251,11 @@ describe("the checks", () => {
         InstanceCapacityCheck.PostgresConnections,
         InstanceCapacityState.Healthy,
         InstanceCapacitySetting.PgBouncer,
+      ],
+      [
+        InstanceCapacityCheck.ClickhouseDisk,
+        InstanceCapacityState.Healthy,
+        InstanceCapacitySetting.ClickhouseDisk,
       ],
       [
         InstanceCapacityCheck.ProbeBacklog,
@@ -243,6 +303,145 @@ describe("the checks", () => {
       PROBE_BACKLOG_NEAR_LIMIT_MIN_LATE_MONITORS,
       PROBE_BACKLOG_HEALTHY_BELOW_PERCENT,
     ]).toEqual([70, 60, 10 * MINUTE, 2 * MINUTE, 80, 70, 10, 10, 2]);
+    expect([
+      CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT,
+      CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT,
+      CLICKHOUSE_DISK_CRITICAL_PERCENT,
+    ]).toEqual([80, 5, 90]);
+  });
+});
+
+describe("ClickHouse's disk", () => {
+  test.each([
+    [79, false, InstanceCapacityState.Healthy],
+    [80, false, InstanceCapacityState.NearLimit],
+    // A disk at 81% reads as near its limit (#12783).
+    [81, false, InstanceCapacityState.NearLimit],
+    [76, true, InstanceCapacityState.NearLimit],
+    [75, true, InstanceCapacityState.NearLimit],
+    [74.9, true, InstanceCapacityState.Healthy],
+  ])(
+    "%s% used (near before: %s) is %s",
+    (percent: number, wasNearLimit: boolean, state: InstanceCapacityState) => {
+      expect(clickhouseDiskAt(percent, wasNearLimit).state).toBe(state);
+    },
+  );
+
+  test("the fullest disk of every shard and replica is the one judged", () => {
+    const result: InstanceCapacityResult =
+      InstanceCapacityUtil.evaluateClickhouseDisk({
+        readings: clickhouseDisksAt({
+          "chi-0-0/default": 40,
+          "chi-0-1/default": 86,
+          "chi-1-0/hot": 60,
+        }),
+        wasNearLimit: false,
+      });
+
+    expect(result.state).toBe(InstanceCapacityState.NearLimit);
+    expect(result.clickhouseDisk).toEqual({
+      host: "chi-0-1",
+      diskName: "default",
+      usedBytes: 86 * GB,
+      totalBytes: 100 * GB,
+      percent: 86,
+    });
+  });
+
+  test("disks that could not be read, or none to read, are Unknown and never healthy", () => {
+    for (const readings of [null, undefined, []]) {
+      const result: InstanceCapacityResult =
+        InstanceCapacityUtil.evaluateClickhouseDisk({
+          readings,
+          wasNearLimit: true,
+        });
+
+      expect(result.state).toBe(InstanceCapacityState.Unknown);
+      expect(result.isNotApplicable).toBeUndefined();
+    }
+
+    // A reader that does not ask, as one from before ClickHouse's disk.
+    const results: Array<InstanceCapacityResult> =
+      InstanceCapacityUtil.evaluate({
+        facts: facts({ clickhouseDisks: undefined }),
+      });
+
+    expect(results[3]!.check).toBe(InstanceCapacityCheck.ClickhouseDisk);
+    expect(results[3]!.state).toBe(InstanceCapacityState.Unknown);
+
+    // A disk with no size, or an answer that is not one, is left out.
+    expect(
+      InstanceCapacityUtil.evaluateClickhouseDisk({
+        readings: [
+          { host: "a", diskName: "d", usedBytes: 10, totalBytes: 0 },
+          { host: "b", diskName: "d", usedBytes: Number.NaN, totalBytes: 10 },
+        ],
+        wasNearLimit: false,
+      }).state,
+    ).toBe(InstanceCapacityState.Unknown);
+  });
+
+  test("the ClickHouse page's threshold moves its lines; a threshold no one could set is 80%", () => {
+    expect(clickhouseDiskAt(70, false, 70).state).toBe(
+      InstanceCapacityState.NearLimit,
+    );
+    expect(clickhouseDiskAt(66, true, 70).state).toBe(
+      InstanceCapacityState.NearLimit,
+    );
+    expect(clickhouseDiskAt(64, true, 70).state).toBe(
+      InstanceCapacityState.Healthy,
+    );
+    expect(clickhouseDiskAt(85, false, 90).state).toBe(
+      InstanceCapacityState.Healthy,
+    );
+
+    for (const threshold of [0, 101, Number.NaN, -5]) {
+      expect(clickhouseDiskAt(80, false, threshold).nearLimitPercent).toBe(80);
+    }
+  });
+
+  test("is critical from 90%, or from the threshold when it is higher", () => {
+    expect(InstanceCapacityUtil.isCritical(clickhouseDiskAt(89.9, true))).toBe(
+      false,
+    );
+    expect(InstanceCapacityUtil.isCritical(clickhouseDiskAt(90, false))).toBe(
+      true,
+    );
+    expect(
+      InstanceCapacityUtil.isCritical(clickhouseDiskAt(93, false, 95)),
+    ).toBe(false);
+    expect(
+      InstanceCapacityUtil.isCritical(clickhouseDiskAt(95, false, 95)),
+    ).toBe(true);
+    // Healthy is never critical, whatever the line.
+    expect(InstanceCapacityUtil.isCritical(clickhouseDiskAt(50, false))).toBe(
+      false,
+    );
+  });
+
+  test("names the Helm value on Kubernetes, the server's disk on Docker Compose, and both when it cannot tell", () => {
+    const settingOn: (
+      installKind: ServerInstallKind | undefined,
+    ) => InstanceCapacitySetting = (
+      installKind: ServerInstallKind | undefined,
+    ): InstanceCapacitySetting => {
+      return InstanceCapacityUtil.evaluateClickhouseDisk({
+        readings: clickhouseDisksAt({ "clickhouse-0/default": 85 }),
+        installKind,
+        wasNearLimit: false,
+      }).setting;
+    };
+
+    expect(settingOn(ServerInstallKind.Kubernetes)).toBe(
+      InstanceCapacitySetting.ClickhouseDiskKubernetes,
+    );
+    expect(settingOn(ServerInstallKind.DockerCompose)).toBe(
+      InstanceCapacitySetting.ClickhouseDiskDockerCompose,
+    );
+    expect(settingOn(ServerInstallKind.Unknown)).toBe(
+      InstanceCapacitySetting.ClickhouseDisk,
+    );
+    expect(settingOn(undefined)).toBe(InstanceCapacitySetting.ClickhouseDisk);
   });
 });
 
@@ -831,6 +1030,58 @@ describe("what a check says, in English", () => {
     });
   });
 
+  test("ClickHouse's disk: the fullest disk, its lines, and the setting for how the server was installed", () => {
+    const said: InstanceCapacityWords = words(
+      InstanceCapacityUtil.evaluateClickhouseDisk({
+        readings: [
+          {
+            host: "chi-oneuptime-0-0",
+            diskName: "default",
+            usedBytes: 81 * GB,
+            totalBytes: 100 * GB,
+          },
+        ],
+        installKind: ServerInstallKind.Kubernetes,
+        wasNearLimit: false,
+      }),
+    );
+
+    expect(said.title).toBe("ClickHouse disk");
+    expect(said.state).toBe("Near the limit");
+    expect(said.measure).toBe(
+      "ClickHouse's disk default on chi-oneuptime-0-0 is 81% full: 81 GB of 100 GB used.",
+    );
+    expect(said.limits).toEqual([
+      "Near the limit from 80%, healthy again below 75%.",
+      "Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS.",
+    ]);
+    expect(said.setting.slots).toEqual({
+      size: "clickhouse.persistence.size",
+      altinitySize: "clickhouseOperator.altinity.persistence.size",
+      upgrade: "helm upgrade",
+    });
+
+    // Docker Compose: the server's own disk, which holds ClickHouse's volume.
+    const compose: InstanceCapacityWords = words(
+      InstanceCapacityUtil.evaluateClickhouseDisk({
+        readings: clickhouseDisksAt({ "clickhouse/default": 85 }),
+        installKind: ServerInstallKind.DockerCompose,
+        wasNearLimit: false,
+      }),
+    );
+
+    expect(compose.setting.template).toContain(
+      "grow the disk of the server Docker Compose runs on",
+    );
+    expect(compose.setting.slots).toEqual({ volume: "clickhouse" });
+
+    // A threshold set on the ClickHouse page moves both lines.
+    expect(words(clickhouseDiskAt(60, false, 95)).limits).toEqual([
+      "Near the limit from 95%, healthy again below 90%.",
+      "Critical from 95%: master admins are emailed again, and sent an outage notification by push and SMS.",
+    ]);
+  });
+
   test("global probes: the probe furthest behind, by its name", () => {
     const said: InstanceCapacityWords = words(
       probes([probe(12, 100, "Probe EU")], false),
@@ -1015,6 +1266,36 @@ describe("the API's answer, read back", () => {
       INSTANCE_CAPACITY_CHECKS.map((check: InstanceCapacityCheck) => {
         return InstanceCapacityUtil.getNearLimitPercent(check);
       }),
-    ).toEqual([70, undefined, 80, 10]);
+    ).toEqual([70, undefined, 80, 80, 10]);
+
+    // ClickHouse's disk: its fullest disk's share, against its own line.
+    const disk: InstanceCapacityResult = clickhouseDiskAt(83, false, 82);
+
+    expect(InstanceCapacityUtil.getObservedPercent(disk)).toBe(83);
+    expect(
+      InstanceCapacityUtil.getNearLimitPercent(
+        InstanceCapacityCheck.ClickhouseDisk,
+        disk,
+      ),
+    ).toBe(82);
+  });
+
+  test("ClickHouse's disk survives the round trip, and a garbled one is left out", () => {
+    const disk: InstanceCapacityResult = clickhouseDiskAt(83, false, 82);
+
+    expect(
+      InstanceCapacityUtil.parseResult(JSON.parse(JSON.stringify(disk))),
+    ).toEqual(disk);
+    expect(
+      InstanceCapacityUtil.parseResult({
+        ...JSON.parse(JSON.stringify(disk)),
+        nearLimitPercent: 400,
+        clickhouseDisk: { host: "x", usedBytes: "1", totalBytes: 10 },
+      }),
+    ).toEqual({
+      check: InstanceCapacityCheck.ClickhouseDisk,
+      state: InstanceCapacityState.NearLimit,
+      setting: InstanceCapacitySetting.ClickhouseDisk,
+    });
   });
 });

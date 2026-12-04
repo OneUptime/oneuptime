@@ -4169,6 +4169,55 @@
             },
             "additionalProperties": false
         },
+        "clickhouseCapacity": {
+            "type": "object",
+            "description": "ClickHouse's disk (Admin Dashboard > OneUptime Health > ClickHouse), set once, when the server is new: its notifications and automatic pruning. Empty keeps OneUptime's own.",
+            "properties": {
+                "notifications": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": [
+                                "string",
+                                "boolean"
+                            ]
+                        },
+                        "thresholdPercent": {
+                            "type": [
+                                "string",
+                                "integer"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "pruning": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": [
+                                "string",
+                                "boolean"
+                            ]
+                        },
+                        "thresholdPercent": {
+                            "type": [
+                                "string",
+                                "integer"
+                            ]
+                        },
+                        "targetPercent": {
+                            "type": [
+                                "string",
+                                "integer"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
         "sourceMaps": {
             "type": "object",
             "properties": {
