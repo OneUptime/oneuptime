@@ -1030,6 +1030,14 @@
                         "synchronousReplicas": {
                             "type": "integer"
                         },
+                        "dataDurability": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "required",
+                                "preferred"
+                            ]
+                        },
                         "imageName": {
                             "type": "string"
                         },

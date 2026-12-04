@@ -668,9 +668,18 @@ postgresOperator:
       enabled: null
     # Synchronous (quorum) replication. 0 = async streaming (default).
     # When > 0, every commit waits for this many standbys to confirm the write
-    # (zero data loss on failover). Requires instances >= synchronousReplicas + 1
-    # (ideally + 2, so writes don't block when a single standby is unavailable).
+    # (zero data loss on failover). It has to be below the cluster's instances
+    # (after the scale profile): the chart refuses it otherwise, as no commit
+    # could finish. Keep instances >= synchronousReplicas + 2: with exactly one
+    # more, every standby restart (a node drain, a minor upgrade) stops all
+    # writes until the standby is back, unless dataDurability is preferred.
     synchronousReplicas: 0
+    # With synchronousReplicas > 0, what a commit does while fewer standbys
+    # than that are up. "" (CloudNativePG's default, required) waits for them,
+    # so writes stop meanwhile; preferred commits with the standbys that are up,
+    # so OneUptime keeps recording, and a failover in that window can lose the
+    # last commits.
+    dataDurability: ""
     # PostgreSQL operand image. Pinned to an explicit major version (never :latest).
     imageName: "ghcr.io/cloudnative-pg/postgresql:17"
     # Application database and its owner role, created at bootstrap.

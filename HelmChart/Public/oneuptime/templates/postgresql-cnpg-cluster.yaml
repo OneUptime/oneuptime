@@ -108,6 +108,9 @@ spec:
     synchronous:
       method: any
       number: {{ $syncReplicas }}
+      {{- with $cnpg.dataDurability }}
+      dataDurability: {{ . | quote }}
+      {{- end }}
     {{- end }}
   {{- end }}
 
@@ -139,6 +142,7 @@ spec:
   oneuptime.applyWhenServedJob); the next upgrade takes them into the release.
   Tested in tests/cnpg-one-pass-install_test.yaml.
 */}}
+{{- include "oneuptime.cnpg.validateSynchronous" . }}
 {{- $cnpgCluster := include "oneuptime.cnpg.cluster" . }}
 {{- if trim $cnpgCluster }}
 {{- if eq (include "oneuptime.cnpg.applyAfterInstall" .) "true" }}

@@ -240,7 +240,10 @@ by the operator:
 - **Synchronous replication** — set `postgresOperator.cnpg.synchronousReplicas: N`
   for quorum-based synchronous commits (zero data loss). Keep
   `instances >= synchronousReplicas + 2` so a single standby outage does not block
-  writes.
+  writes. The chart refuses `N` at or above `instances` (after the scale
+  profile), and `helm upgrade` warns at `instances = N + 1`. Set
+  `postgresOperator.cnpg.dataDurability: preferred` to keep taking writes while
+  standbys are missing, on fewer copies, instead of waiting for them.
 - **Read scaling** — send read-only/reporting traffic to the
   `<release>-postgresql-cnpg-ro` service (replicas only). The OneUptime app uses
   the `-rw` (primary) service.

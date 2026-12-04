@@ -135,7 +135,13 @@ postgresOperator:
 ```
 
 Keep `instances >= synchronousReplicas + 2` so writes don't block when a single
-standby is briefly unavailable.
+standby is briefly unavailable. The chart refuses `synchronousReplicas` at or
+above the cluster's `instances` (counted after the scale profile), since no
+commit could finish, and `helm upgrade` warns when there is exactly one
+instance more: every standby restart (a node drain, a minor upgrade) then stops
+all writes until the standby is back. `dataDurability: preferred` keeps taking
+writes while standbys are missing, on fewer copies; the default (CloudNativePG's
+`required`) waits for them.
 
 **Read scaling.** The operator also creates `<release>-postgresql-cnpg-ro`
 (load-balanced across replicas) and `<release>-postgresql-cnpg-r` (any instance).

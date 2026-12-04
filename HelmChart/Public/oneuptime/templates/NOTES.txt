@@ -163,6 +163,11 @@ A new installation gets a random password of its own. Details: HelmChart/Docs/Cl
 {{- end }}
 {{- end }}
 {{- /*
+  The operator-managed databases: their replication, and moving an install's
+  data onto them (oneuptime.databaseOperators.notes, _database-operators.tpl).
+*/}}
+{{- include "oneuptime.databaseOperators.notes" . }}
+{{- /*
   Incoming email is on (inboundEmail.domain) with no webhook secret of the
   installation's own: the app refuses every email SendGrid delivers until
   there is one (EnvironmentConfig.getUsableInboundEmailWebhookSecret holds the
