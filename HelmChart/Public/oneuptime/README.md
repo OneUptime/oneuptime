@@ -95,7 +95,7 @@ The docs are split into focused guides:
 | [Production checklist](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/production-checklist.md) | What every install needs before real traffic, then high availability and scaling when you need them. |
 | [Sizing](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md) | What each `scale` profile runs, a report of what your configuration runs, and when to move up. |
 | [Troubleshooting](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md) | Diagnose performance and health issues. |
-| [Releases & upgrade notes](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/upgrade-notes.md) | Release cadence, breaking changes, and chart dependencies. |
+| [Releases & upgrade notes](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/upgrade-notes.md) | Release cadence, what each major version asks of you, breaking changes, and chart dependencies. |
 
 ### Database migration runbooks
 

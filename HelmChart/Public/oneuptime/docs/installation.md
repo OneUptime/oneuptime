@@ -181,10 +181,12 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml --version <latest 1
 To skip one anyway, with a backup you have checked, set
 `migrate.allowMajorSkip: true` for that upgrade, and back to `false` after it.
 
-We release frequently — often several times a day — and upgrades are usually
-safe. Always read the [release notes](https://github.com/OneUptime/oneuptime/releases)
-and the [Upgrade notes](upgrade-notes.md) before upgrading, since breaking
-changes are documented there.
+We release frequently — often several times a day — and upgrades within a
+major version are usually safe. Always read the
+[release notes](https://github.com/OneUptime/oneuptime/releases) and the
+[Upgrade notes](upgrade-notes.md) before upgrading, since breaking changes are
+documented there, and before each major version
+[what it asks of you](upgrade-notes.md#major-versions).
 
 ## Uninstalling
 

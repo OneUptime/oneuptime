@@ -2,12 +2,72 @@
 
 ## Releases
 
-We release frequently, sometimes multiple times a day. It's usually safe to
-upgrade to the latest version. Any breaking changes are documented in the
-[release notes](https://github.com/OneUptime/oneuptime/releases) — please read
-them before upgrading.
+We release frequently, sometimes several times a day. Within a major version,
+upgrading to the latest release is usually safe: read the
+[release notes](https://github.com/OneUptime/oneuptime/releases) of the
+releases in between, where breaking changes are documented. **Take major
+versions one at a time** (16 → 17 → 18, never 16 → 18): each one's
+migrations are written against the state the one before it leaves, and
+`helm upgrade` and the migration Job refuse a skip. Before each one, do what
+[its notes](#major-versions) ask.
 
 See [Installation & Upgrades](installation.md#upgrading) for the upgrade command.
+
+## Major versions
+
+What each major version asks of a Helm install, newest first. Its section of
+the [upgrade guide](https://oneuptime.com/docs/installation/upgrading) has
+the rest: why, Docker Compose's steps, and what changes for everyone.
+
+- **[17 → 18](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-17-18)** —
+  If a synthetic monitor checks an app inside your network, set
+  `probes.<key>.allowPrivateNetworkMonitors: true` on the probe that runs it.
+  Change an OpenID Connect provider that says addresses are not verified.
+  Give the API keys, Terraform configurations and workflows that write
+  runbooks, code repositories, Runners or the project's secrets the
+  permissions these take now.
+- **[16 → 17](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-16-17)** —
+  Nothing in your values. API scripts move a row with its move request
+  instead of writing its `order`, and add one in the middle of a list by
+  creating it, then moving it.
+- **[15 → 16](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-15-16)** —
+  Upgrade the Terraform provider with the server, and update your Runners.
+  Replace every server of 15 soon, and roll back only within a day: the
+  guide says what a rollback after that, or from 16.0.0, costs.
+- **[14 → 15](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-14-15)** —
+  Copy the master API key first if you read it from the Admin Dashboard.
+  Upgrade the Terraform provider with the server. Behind a proxy, let it
+  reach your identity provider, calendars, MCP servers and backup storage.
+  Replace every server of 14 soon: rolled back, 14 cannot read the
+  credentials 15 encrypts.
+- **[13 → 14](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-13-14)** —
+  Pick an edition with `image.type`, and activate a license on the
+  Enterprise Edition. AI code fixes move to the global Runner: keep it on,
+  and move `runner.keda` to `globalRunner.keda`. Re-save IPv6 Ping, Port and
+  SSL monitors. See the 14.0.0 entry below.
+- **[12 → 13](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-12-13)** —
+  Usually nothing: Redis becomes Valkey, and your `redis:` and
+  `externalRedis:` values keep working until you rename them. Update
+  anything keyed on the `<release>-redis` names. Using a cache of your own?
+  Read
+  [If you run your own cache](https://oneuptime.com/docs/installation/upgrading#if-you-run-your-own-cache).
+  See the 13.0.0 entry below.
+- **[11 → 12](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-11-12)** —
+  Rename `aiAgent:` to `runner:` in your values: the chart refuses the old
+  block. Redeploy Runbook Agents as Runners, and re-grant Runner
+  permissions that API keys held directly. See the 12.0.0 entry below.
+- **[10 → 11](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-10-11)** —
+  SCIM and team compliance settings need the Enterprise Edition. To keep
+  your telemetry history, rename the old ClickHouse tables before you
+  upgrade.
+- **[9 → 10](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-9-10)** —
+  Nothing.
+- **[8 → 9](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-8-9)** —
+  Remove `oneuptimeIngress` overrides from your values. See the 9.0.0 entry
+  below.
+- **[7 → 8](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-7-8)** —
+  Move to the new values structure for Postgres, Redis and ClickHouse. Back
+  up first.
 
 ## Upgrade notes
 
