@@ -1046,7 +1046,7 @@ test("a file ONEUPTIME_SECRET_FILE names that cannot be read: said, the app not 
   assert.equal(app.requests.length, 0);
 });
 
-test("secretOf: the file's key, trimmed, when ONEUPTIME_SECRET_FILE is set; ONEUPTIME_SECRET otherwise", () => {
+test("readKey: the file's key, without the spaces and line breaks around it", () => {
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), "certificate-fetch-secret-"),
   );
@@ -1054,24 +1054,26 @@ test("secretOf: the file's key, trimmed, when ONEUPTIME_SECRET_FILE is set; ONEU
   fs.writeFileSync(file, `  ${KEY}\n`, { mode: 0o600 });
 
   try {
-    assert.equal(
-      CertificateFetch.secretOf({
-        ONEUPTIME_SECRET: "from-the-variable",
-        ONEUPTIME_SECRET_FILE: ` ${file} `,
-      }),
-      KEY,
-    );
-    assert.equal(
-      CertificateFetch.secretOf({
-        ONEUPTIME_SECRET: "from-the-variable",
-        ONEUPTIME_SECRET_FILE: "  ",
-      }),
-      "from-the-variable",
-    );
-    assert.equal(CertificateFetch.secretOf({}), "");
+    assert.equal(CertificateFetch.readKey(file), KEY);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("an ONEUPTIME_SECRET_FILE of spaces names no file: asks with ONEUPTIME_SECRET", async () => {
+  freshRequests();
+  app.answer = certificatesAnswer([], "etag-1");
+
+  const copied = await runScript(["--once"], {
+    SERVER_APP_HOSTNAME: "127.0.0.1",
+    APP_PORT: String(app.port),
+    ONEUPTIME_SECRET: KEY,
+    ONEUPTIME_SECRET_FILE: "  ",
+  });
+
+  assert.equal(copied.code, 0, copied.stderr);
+  assert.equal(app.requests.length, 1);
+  assert.equal(app.requests[0].headers.clusterkey, encodeURIComponent(KEY));
 });
 
 async function freePort() {

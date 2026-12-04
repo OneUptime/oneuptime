@@ -1739,6 +1739,20 @@ const serverFindings = (response, publicUrl) => {
     ];
   }
 
+  /*
+   * Asked inside the app's container: it runs with a key it refuses from
+   * every caller, which the script there held back (DoctorInAppContainer.js).
+   */
+  if (response.skipped) {
+    return [
+      finding(
+        "warn",
+        "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
+        `Set ONEUPTIME_SECRET in ${CONFIG_FILE} to a long random value (openssl rand -hex 32) and run npm start, so OneUptime runs with it.`,
+      ),
+    ];
+  }
+
   if (response.status !== 200 || !response.json) {
     return [
       finding(
@@ -2840,14 +2854,13 @@ const run = async (options) => {
      * Not ready at the ingress, or no ingress to answer: the app's own
      * diagnosis, asked inside its container with the key it runs with,
      * which never leaves it; and each datastore's, asked inside theirs,
-     * when the app cannot give it (DoctorInContainers.js, #12808).
+     * when the app cannot give it (DoctorInContainers.js, #12808). The
+     * script in the container holds back a key the app refuses from every
+     * caller itself: config.env's key is for the request above alone
+     * (ClusterKeyGuard).
      */
     const inside =
-      runningServices.indexOf(APP_SERVICE) !== -1 &&
-      secret &&
-      !isPlaceholderValue(secret)
-        ? askTheApp(runInCwd, DOCTOR_PATH)
-        : null;
+      runningServices.indexOf(APP_SERVICE) !== -1 ? askTheApp(runInCwd) : null;
 
     if (inside && inside.status === 200 && inside.json) {
       add(serverFindings(inside, publicUrl));
@@ -2855,9 +2868,7 @@ const run = async (options) => {
     } else {
       if (inside && (inside.skipped || inside.status === 404)) {
         // It runs with a key it refuses from everyone, or has no doctor's endpoint.
-        add(
-          serverFindings(inside.skipped ? { status: 401 } : inside, publicUrl),
-        );
+        add(serverFindings(inside, publicUrl));
       }
 
       add(
