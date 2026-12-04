@@ -1,4 +1,4 @@
-import { LogLevel } from "../EnvironmentConfig";
+import { LogFormat, LogLevel } from "../EnvironmentConfig";
 import OneUptimeTelemetry, {
   TelemetryCounter,
   TelemetryLogger,
@@ -16,6 +16,11 @@ import ConfigLogLevel, {
   isConfigLogLevelEnabled,
   parseConfigLogLevel,
 } from "../Types/ConfigLogLevel";
+import ConfigLogFormat, {
+  parseConfigLogFormat,
+} from "../Types/ConfigLogFormat";
+import { formatLogLine } from "./LogLine";
+import { toErrorReference } from "../../Types/Exception/UnexplainedError";
 import {
   REDACTED,
   isSensitiveLogKey,
@@ -95,6 +100,14 @@ const isOperatorNotice: (attributes?: LogAttributes) => boolean = (
  */
 const CONFIGURED_LOG_LEVEL: ConfigLogLevel =
   parseConfigLogLevel(LogLevel) || ConfigLogLevel.INFO;
+
+/*
+ * The shape of the lines this process prints (#12829), read once: text, the
+ * default, or json when LOG_FORMAT says so. EnvironmentConfig reads it in
+ * any case already, and this is the last guard.
+ */
+const CONFIGURED_LOG_FORMAT: ConfigLogFormat =
+  parseConfigLogFormat(LogFormat) || ConfigLogFormat.TEXT;
 
 export interface RequestLike {
   requestId?: string;
@@ -189,13 +202,20 @@ export default class logger {
     }
   }
 
-  // `body` has already been through redactBody -- see the level methods.
-  private static record(level: string, body: LogBody): string | undefined {
+  /*
+   * `body` has already been through redactBody -- see the level methods.
+   * `time` is the one the line printed for it carries.
+   */
+  private static record(
+    level: string,
+    body: LogBody,
+    time: string = new Date().toISOString(),
+  ): string | undefined {
     try {
       const message: string = this.serializeRedactedBody(body);
 
       this.recentLogs.push({
-        time: new Date().toISOString(),
+        time: time,
         level: level,
         message:
           message.length > this.maxRecentLogMessageLength
@@ -234,6 +254,57 @@ export default class logger {
   // The level this process logs at.
   public static getLogLevel(): ConfigLogLevel {
     return CONFIGURED_LOG_LEVEL;
+  }
+
+  // The shape of the lines this process prints: LOG_FORMAT's.
+  public static getLogFormat(): ConfigLogFormat {
+    return CONFIGURED_LOG_FORMAT;
+  }
+
+  /*
+   * The line a record is printed as (#12829), in LOG_FORMAT (LogLine.ts):
+   * the time, the level and, inside a request, its reference before the
+   * body, or one JSON object. `body` has been through redactBody, and
+   * `serialized` is what record() kept of it, so neither is redacted or
+   * serialized again. `attributes` are those OpenTelemetry's record gets: a
+   * JSON line carries them, redacted the same way.
+   */
+  private static lineOf(data: {
+    level: string;
+    time: string;
+    body: LogBody;
+    serialized: string | undefined;
+    attributes?: LogAttributes | undefined;
+  }): string {
+    try {
+      const ambient: Record<string, string | number | boolean> =
+        TelemetryContext.getAttributes();
+      const requestId: unknown =
+        data.attributes?.requestId || ambient["requestId"];
+      const format: ConfigLogFormat = this.getLogFormat();
+      const json: boolean = format === ConfigLogFormat.JSON;
+
+      return formatLogLine(format, {
+        time: data.time,
+        level: data.level,
+        body: data.body,
+        message:
+          data.serialized !== undefined
+            ? data.serialized
+            : this.serializeRedactedBody(data.body),
+        reference:
+          typeof requestId === "string" ? toErrorReference(requestId) : null,
+        service: json ? OneUptimeTelemetry.serviceName : null,
+        attributes: json
+          ? this.sanitizeAttributes(ambient, data.attributes)
+          : undefined,
+      });
+    } catch {
+      // A line that could not be shaped is still printed, as it reads.
+      return data.serialized !== undefined
+        ? data.serialized
+        : this.serializeRedactedBody(data.body);
+    }
   }
 
   // Whether a line logged at `level` is written.
@@ -406,11 +477,13 @@ export default class logger {
   public static info(message: LogBody, attributes?: LogAttributes): void {
     if (this.isWritten(ConfigLogLevel.INFO, attributes)) {
       const body: LogBody = this.redactBody(message);
+      const time: string = new Date().toISOString();
+      const serialized: string | undefined = this.record("INFO", body, time);
 
       // eslint-disable-next-line no-console
-      console.info(body);
-
-      const serialized: string | undefined = this.record("INFO", body);
+      console.info(
+        this.lineOf({ level: "INFO", time, body, serialized, attributes }),
+      );
 
       this.emitRedacted(body, SeverityNumber.INFO, attributes, serialized);
     }
@@ -465,28 +538,37 @@ export default class logger {
          * FULL STACK STRING whenever redaction fired, and that stack
          * otherwise parses straight into an Issue.
          */
-        // eslint-disable-next-line no-console
-        console.warn(body);
+        const demotedAttributes: LogAttributes = {
+          ...(attributes || {}),
+          [ERROR_CLASS_ATTRIBUTE_KEY]: errorClass,
+        };
+        const warnTime: string = new Date().toISOString();
+        const serializedWarn: string | undefined = this.record(
+          "WARN",
+          body,
+          warnTime,
+        );
 
-        const serializedWarn: string | undefined = this.record("WARN", body);
+        // eslint-disable-next-line no-console
+        console.warn(
+          this.lineOf({
+            level: "WARN",
+            time: warnTime,
+            body,
+            serialized: serializedWarn,
+            attributes: demotedAttributes,
+          }),
+        );
 
         this.emitRedacted(
           body,
           SeverityNumber.WARN,
-          {
-            ...(attributes || {}),
-            [ERROR_CLASS_ATTRIBUTE_KEY]: errorClass,
-          },
+          demotedAttributes,
           serializedWarn,
         );
 
         return;
       }
-
-      // eslint-disable-next-line no-console
-      console.error(body);
-
-      const serializedError: string | undefined = this.record("ERROR", body);
 
       /*
        * Preserve structured exception details for actionable ERROR logs when
@@ -512,14 +594,33 @@ export default class logger {
         }
       }
 
+      const errorAttributes: LogAttributes = {
+        ...errorDetails,
+        ...(attributes || {}),
+        [ERROR_CLASS_ATTRIBUTE_KEY]: errorClass,
+      };
+      const time: string = new Date().toISOString();
+      const serializedError: string | undefined = this.record(
+        "ERROR",
+        body,
+        time,
+      );
+
+      // eslint-disable-next-line no-console
+      console.error(
+        this.lineOf({
+          level: "ERROR",
+          time,
+          body,
+          serialized: serializedError,
+          attributes: errorAttributes,
+        }),
+      );
+
       this.emitRedacted(
         body,
         SeverityNumber.ERROR,
-        {
-          ...errorDetails,
-          ...(attributes || {}),
-          [ERROR_CLASS_ATTRIBUTE_KEY]: errorClass,
-        },
+        errorAttributes,
         serializedError,
       );
     }
@@ -528,11 +629,13 @@ export default class logger {
   public static warn(message: LogBody, attributes?: LogAttributes): void {
     if (this.isWritten(ConfigLogLevel.WARN, attributes)) {
       const body: LogBody = this.redactBody(message);
+      const time: string = new Date().toISOString();
+      const serialized: string | undefined = this.record("WARN", body, time);
 
       // eslint-disable-next-line no-console
-      console.warn(body);
-
-      const serialized: string | undefined = this.record("WARN", body);
+      console.warn(
+        this.lineOf({ level: "WARN", time, body, serialized, attributes }),
+      );
 
       this.emitRedacted(body, SeverityNumber.WARN, attributes, serialized);
       return;
@@ -553,11 +656,13 @@ export default class logger {
   public static debug(message: LogBody, attributes?: LogAttributes): void {
     if (this.isWritten(ConfigLogLevel.DEBUG, attributes)) {
       const body: LogBody = this.redactBody(message);
+      const time: string = new Date().toISOString();
+      const serialized: string | undefined = this.record("DEBUG", body, time);
 
       // eslint-disable-next-line no-console
-      console.debug(body);
-
-      const serialized: string | undefined = this.record("DEBUG", body);
+      console.debug(
+        this.lineOf({ level: "DEBUG", time, body, serialized, attributes }),
+      );
 
       this.emitRedacted(body, SeverityNumber.DEBUG, attributes, serialized);
     }
@@ -627,11 +732,24 @@ export default class logger {
   public static trace(message: LogBody, attributes?: LogAttributes): void {
     if (this.isWritten(ConfigLogLevel.DEBUG, attributes)) {
       const body: LogBody = this.redactBody(message);
+      const time: string = new Date().toISOString();
+      const serialized: string | undefined = this.record("TRACE", body, time);
+      const line: string = this.lineOf({
+        level: "TRACE",
+        time,
+        body,
+        serialized,
+        attributes,
+      });
 
-      // eslint-disable-next-line no-console
-      console.trace(body);
-
-      const serialized: string | undefined = this.record("TRACE", body);
+      if (this.getLogFormat() === ConfigLogFormat.JSON) {
+        // console.trace adds where it was called from, over many lines.
+        // eslint-disable-next-line no-console
+        console.debug(line);
+      } else {
+        // eslint-disable-next-line no-console
+        console.trace(line);
+      }
 
       this.emitRedacted(body, SeverityNumber.TRACE, attributes, serialized);
     }

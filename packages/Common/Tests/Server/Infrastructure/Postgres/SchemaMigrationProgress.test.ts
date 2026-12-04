@@ -16,6 +16,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { messageOfPrintedLine } from "../../../Helpers/PrintedLogLine";
 import type { Mock } from "jest-mock";
 import { DataSource, MigrationInterface, QueryRunner } from "typeorm";
 
@@ -42,9 +43,9 @@ const MIGRATION_PID: number = 777;
 
 let printed: Array<string> = [];
 
-// What the console prints, as `docker compose logs` shows it.
+// What the console prints, after the time and level each line starts with.
 function capture(line: unknown): void {
-  printed.push(String(line));
+  printed.push(messageOfPrintedLine(line));
 }
 
 // Lets promise chains run, with fake timers.

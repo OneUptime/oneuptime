@@ -6,6 +6,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { messageOfPrintedLine } from "Common/Tests/Helpers/PrintedLogLine";
 
 /*
  * WHAT THE DATA AND STARTUP MIGRATIONS SAY, AT LOG_LEVEL=ERROR (#12884).
@@ -108,9 +109,12 @@ const HEARTBEAT_MS: number = 30 * 1000;
 
 let printed: Array<string> = [];
 
-// What the console prints, as `docker compose logs` shows it.
+/*
+ * What the console prints, after the time and level each line starts with:
+ * of an Error, the first line of its stack, its name and message.
+ */
 function capture(line: unknown): void {
-  printed.push(line instanceof Error ? line.message : String(line));
+  printed.push(messageOfPrintedLine(line).split("\n")[0]!);
 }
 
 // Lets promise chains run, with fake timers.
@@ -299,7 +303,7 @@ describe("startup migrations, at LOG_LEVEL=ERROR", () => {
     expect(printed).toEqual([
       "Applying startup migration SeedBroken (1 of 2).",
       "Startup Migration Failed: SeedBroken",
-      "boom",
+      "Error: boom",
       "Applying startup migration SeedNext (2 of 2).",
       "Applied startup migration SeedNext (2 of 2) in 2s.",
     ]);

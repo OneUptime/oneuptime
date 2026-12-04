@@ -4498,10 +4498,10 @@ describe("Twilio Integration, against the notification server and the forms", ()
       "A callback whose signature does not match is refused with a 403 and changes nothing.",
     );
     expect(page).toContain(
-      "the server's log has a line that starts with `Twilio callback refused` and says why, without the tokens or the auth token, at every log level unless logging is turned off. Each kind of callback gets at most one such line a minute, with how many of that kind were refused",
+      "the server's log has a line whose message starts with `Twilio callback refused` and says why, without the tokens or the auth token, at every log level unless logging is turned off. Each kind of callback gets at most one such line a minute, with how many of that kind were refused",
     );
     expect(page).toContain(
-      "A 403 means OneUptime refused the callback: the server's log says why, in a line that starts with `Twilio callback refused`, at most once a minute for each kind of callback.",
+      "A 403 means OneUptime refused the callback: the server's log says why, in a line whose message starts with `Twilio callback refused`, at most once a minute for each kind of callback.",
     );
   });
 

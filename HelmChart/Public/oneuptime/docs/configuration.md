@@ -19,6 +19,7 @@ up-to-date list see [`values.yaml`](../values.yaml).
 | `global.clusterDomain` | Kubernetes cluster domain.                                                                   | `cluster.local` |    |
 | `nodeEnvironment`  | Node environment. Leave as `production` unless doing local development.                          | `production`    |    |
 | `logLevel`         | One of `INFO`, `WARN`, `ERROR`, `DEBUG`.                                                         | `INFO`          |    |
+| `logFormat`        | `text`: each line starts with its time, level and request reference. `json`: one JSON object a line. | `text`          |    |
 
 ## Application secrets
 

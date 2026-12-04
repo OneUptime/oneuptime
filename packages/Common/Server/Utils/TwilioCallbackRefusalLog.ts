@@ -6,8 +6,8 @@ import { getTwilioCallbackRefusedMessage } from "./TwilioWebhookSignature";
  * FOR EACH KIND OF CALLBACK (#12762).
  *
  * The Twilio guide tells operators to look in the server's log for a line
- * that starts with "Twilio callback refused" when SMS delivery statuses,
- * call outcomes or keypad acknowledgements stop updating: a proxy that
+ * whose message starts with "Twilio callback refused" when SMS delivery
+ * statuses, call outcomes or keypad acknowledgements stop updating: a proxy that
  * changed what Twilio signed, or a HOST that is not the address Twilio
  * calls. Those lines were logger.warn, which LOG_LEVEL=ERROR - what
  * config.example.env shipped until #12762, and what the installs made

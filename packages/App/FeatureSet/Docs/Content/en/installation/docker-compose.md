@@ -622,7 +622,7 @@ To see the recent errors of every service as well, each with the service named:
 npm run doctor -- --logs
 ```
 
-It exits with `1` when something marked ✗ needs fixing, so a script can run it. The Admin Dashboard shows what OneUptime sees of itself at the top of **OneUptime Health**, and on Kubernetes `HelmChart/Public/diagnose.sh` prints it, then checks the address people open and its certificate.
+It exits with `1` when something marked ✗ needs fixing, so a script can run it. The Admin Dashboard shows what OneUptime sees of itself at the top of **OneUptime Health**, and on Kubernetes `HelmChart/Public/diagnose.sh` prints it, then checks the address people open and its certificate. Each line OneUptime writes to its logs starts with the time it was written, in UTC, and its level. A line written while answering a request also carries that request's reference, the one an error message shows the person whose request failed: search the logs for it to find every line of that request.
 
 ## Troubleshooting
 

@@ -5239,6 +5239,13 @@
                 "OFF"
             ]
         },
+        "logFormat": {
+            "type": "string",
+            "enum": [
+                "text",
+                "json"
+            ]
+        },
         "cronJobs": {
             "type": "object",
             "properties": {

@@ -31,6 +31,11 @@ import ConfigLogLevel, {
   CONFIG_LOG_LEVELS,
   parseConfigLogLevel,
 } from "./Types/ConfigLogLevel";
+import ConfigLogFormat, {
+  CONFIG_LOG_FORMATS,
+  parseConfigLogFormat,
+} from "./Types/ConfigLogFormat";
+import { formatPlainLogLine } from "./Utils/LogLine";
 
 export const getAllEnvVars: () => JSONObject = (): JSONObject => {
   return process.env;
@@ -228,8 +233,9 @@ function recordEnvironmentConfigWarning(
      * StartServer also replays getEnvironmentConfigWarnings() through Logger
      * at boot.
      */
+    // In the shape of every other line: LOG_FORMAT's (#12829).
     // eslint-disable-next-line no-console
-    console.warn(warning.message);
+    console.warn(formatPlainLogLine("WARN", warning.message));
   }
 }
 
@@ -1725,6 +1731,43 @@ const readLogLevel: () => ConfigLogLevel = (): ConfigLogLevel => {
 };
 
 export const LogLevel: ConfigLogLevel = readLogLevel();
+
+/*
+ * LOG_FORMAT (#12829): `text`, the default, or `json`, in any case and with
+ * any space around it. Unset or empty is text. Any other value is text too,
+ * and says so as LOG_LEVEL's does: once at boot, and under Environment
+ * configuration on the Health page.
+ */
+const readLogFormat: () => ConfigLogFormat = (): ConfigLogFormat => {
+  const rawValue: string | undefined = process.env["LOG_FORMAT"];
+
+  if (rawValue === undefined || rawValue.trim() === "") {
+    return ConfigLogFormat.TEXT;
+  }
+
+  const format: ConfigLogFormat | null = parseConfigLogFormat(rawValue);
+
+  if (format) {
+    return format;
+  }
+
+  const reason: string = `expected one of ${CONFIG_LOG_FORMATS.join(", ")}`;
+
+  recordEnvironmentConfigWarning(
+    {
+      envVar: "LOG_FORMAT",
+      rawValue,
+      fallbackValue: ConfigLogFormat.TEXT,
+      reason,
+      message: `Invalid environment variable LOG_FORMAT="${rawValue}" (${reason}, in any case). Logging as text instead.`,
+    },
+    { logWarning: false },
+  );
+
+  return ConfigLogFormat.TEXT;
+};
+
+export const LogFormat: ConfigLogFormat = readLogFormat();
 
 export const HttpProtocol: Protocol =
   process.env["HTTP_PROTOCOL"] === "https" ? Protocol.HTTPS : Protocol.HTTP;

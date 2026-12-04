@@ -15,6 +15,7 @@ import {
   test,
 } from "@jest/globals";
 import { Mock } from "jest-mock";
+import { messageOfPrintedLine } from "../../../Helpers/PrintedLogLine";
 
 /*
  * What an upgrade says of its migrations, whatever LOG_LEVEL says (#12884):
@@ -26,9 +27,9 @@ import { Mock } from "jest-mock";
 let nowMs: number = 0;
 let printed: Array<string> = [];
 
-// What the console prints, as `docker compose logs` shows it.
+// What the console prints, after the time and level each line starts with.
 function capture(line: unknown): void {
-  printed.push(String(line));
+  printed.push(messageOfPrintedLine(line));
 }
 
 function setLevel(level: ConfigLogLevel): void {

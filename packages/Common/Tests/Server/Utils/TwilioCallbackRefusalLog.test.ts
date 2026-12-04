@@ -14,6 +14,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { messageOfPrintedLine } from "../../Helpers/PrintedLogLine";
 
 /*
  * A Twilio callback OneUptime refused is a line the Twilio guide tells
@@ -45,9 +46,10 @@ function refuseSms(logId: string = "log-1"): void {
   });
 }
 
+// Each warn line's message, after the time and level it starts with.
 function warnLines(): Array<string> {
   return warnSpy.mock.calls.map((call: Array<unknown>): string => {
-    return String(call[0]);
+    return messageOfPrintedLine(call[0]);
   });
 }
 
@@ -180,7 +182,7 @@ describe("at the other levels", () => {
     expect(warnLines()).toHaveLength(1);
     expect(
       debugSpy.mock.calls.map((call: Array<unknown>): string => {
-        return String(call[0]);
+        return messageOfPrintedLine(call[0]);
       }),
     ).toEqual([
       `${TWILIO_CALLBACK_REFUSED}: the SMS status callback for log log-2. ${REASON}`,

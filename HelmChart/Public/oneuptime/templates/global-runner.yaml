@@ -124,6 +124,8 @@ spec:
           env:
             - name: LOG_LEVEL
               value: {{ include "oneuptime.envValue" $.Values.logLevel }}
+            - name: LOG_FORMAT
+              value: {{ include "oneuptime.envValue" $.Values.logFormat }}
             - name: PORT
               value: {{ $.Values.globalRunner.ports.http | squote }}
             - name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS

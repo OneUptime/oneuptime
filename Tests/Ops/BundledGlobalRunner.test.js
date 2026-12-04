@@ -130,6 +130,8 @@ describe("the bundled global Runner in Docker Compose", () => {
         "DISABLE_TELEMETRY",
         "ENABLE_PROFILING",
         "LOG_LEVEL",
+        // What its lines look like: text or json (#12829).
+        "LOG_FORMAT",
         "NODE_ENV",
         // Its heap's ceiling, which npm start sizes under 16 GB (#12131).
         "NODE_MAX_HEAP_MB",

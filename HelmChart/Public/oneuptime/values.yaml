@@ -2780,8 +2780,8 @@ openTelemetryExporter:
   # oneuptime.com/pod-logs: "false". It tells the OneUptime Kubernetes agent
   # not to collect their stdout and stderr: every line OneUptime logs already
   # goes out here, with its trace, project and request, at its own severity.
-  # The agent's copy of the same line would come without them, under the
-  # Deployment's name, with every stderr line an ERROR. Output that never
+  # The agent's copy of the same line would come a second time, without its
+  # trace and project, under the Deployment's name. Output that never
   # reaches OneUptime's logger, such as Node.js running out of memory, is
   # then only in `kubectl logs`; the agent still reports the restart and its
   # reason. Set false to have the agent collect these pods' logs too, for
@@ -2881,6 +2881,14 @@ dnsConfig:
 # This can be one of the following: DEBUG, INFO, WARN, ERROR, OFF
 # Please do not set this to DEBUG in production. This is only for development / debugging purposes.
 logLevel: INFO
+
+# What each line a OneUptime pod prints looks like (#12829): text or json.
+# text, the default: the time (UTC), the level and, for a line written while
+# answering a request, that request's reference - the one an error message
+# shows - then the message. json: one JSON object a line, with the request's
+# ids and an Error's stack trace as fields, for a log collector that would
+# split a stack into a record a line. The OTLP export is the same with either.
+logFormat: text
 
 # Ack mode for telemetry ClickHouse inserts (applies to every pod that
 # inserts telemetry: app, worker, telemetry-writer). Default true: an insert

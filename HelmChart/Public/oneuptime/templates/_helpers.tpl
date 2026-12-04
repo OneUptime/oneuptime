@@ -2551,6 +2551,8 @@ the button when it is set; the secret is in oneuptime.env.runtime.
   value: {{ $.Values.billing.watchedTables.stripePriceId | default "" | quote }}
 - name: LOG_LEVEL
   value: {{ include "oneuptime.envValue" $.Values.logLevel }}
+- name: LOG_FORMAT
+  value: {{ include "oneuptime.envValue" $.Values.logFormat }}
 - name: HTTP_PROTOCOL
   value: {{ include "oneuptime.envValue" $.Values.httpProtocol }}
 - name: NODE_ENV

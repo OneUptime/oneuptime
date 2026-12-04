@@ -32,6 +32,7 @@ const {
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
 const { logLevelFindings } = require("./LogLevel");
+const { readableLogLine } = require("./LogLineText");
 const {
   migrationInProgressOf,
   migrationInProgressFinding,
@@ -771,14 +772,17 @@ const containersOf = (output) => {
 
 /*
  * A log's lines without Compose's "service-1  | " prefix and without the
- * blank ones: what a finding shows under it.
+ * blank ones: what a finding shows under it. A JSON line (LOG_FORMAT=json)
+ * reads as the text format prints it (LogLineText.js, #12829).
  */
 const logLinesOf = (output, limit) => {
   const lines = String(output || "")
     .split("\n")
     .map((line) => {
       const bar = line.indexOf(" | ");
-      return (bar !== -1 && bar < 60 ? line.slice(bar + 3) : line).trimEnd();
+      return readableLogLine(
+        (bar !== -1 && bar < 60 ? line.slice(bar + 3) : line).trimEnd(),
+      );
     })
     .filter((line) => {
       return line.trim().length > 0;
@@ -957,7 +961,8 @@ const recentErrorsOf = (output) => {
     }
 
     const service = rawLine.slice(0, bar).trim().replace(/-\d+$/, "");
-    const line = rawLine.slice(bar + 3).trimEnd();
+    // A JSON line's level and message, never its keys (#12829).
+    const line = readableLogLine(rawLine.slice(bar + 3).trimEnd());
 
     if (!service || !ERROR_LINE.test(line)) {
       continue;

@@ -1,6 +1,7 @@
 import ConfigLogLevel from "../../../Server/Types/ConfigLogLevel";
 import { REDACTED } from "../../../Server/Utils/LogRedaction";
 import { SeverityNumber } from "@opentelemetry/api-logs";
+import { inspect } from "util";
 import {
   afterEach,
   beforeEach,
@@ -79,6 +80,22 @@ interface ConsoleSpy {
 }
 
 const FIXED_NOW: Date = new Date("2026-01-15T10:20:30.000Z");
+
+/*
+ * What console prints for a line logged at FIXED_NOW (#12829): the time and
+ * the level it was logged at, then the body.
+ */
+const LEVEL_OF: Record<LogMethod, string> = {
+  info: "INFO",
+  warn: "WARN",
+  error: "ERROR",
+  debug: "DEBUG",
+  trace: "TRACE",
+};
+
+function printed(method: LogMethod, body: string): string {
+  return `${FIXED_NOW.toISOString()} ${LEVEL_OF[method]} ${body}`;
+}
 
 let consoleSpies: Record<ConsoleMethod, ConsoleSpy>;
 
@@ -189,7 +206,7 @@ describe("Logger level filtering", () => {
 
     if (filterCase.shouldLog) {
       expect(consoleSpies[filterCase.method].mock.calls).toEqual([
-        [`message from ${filterCase.method}`],
+        [printed(filterCase.method, `message from ${filterCase.method}`)],
       ]);
       expect(totalConsoleCalls()).toBe(1);
       expect(logger.getRecentLogs().length).toBe(1);
@@ -354,7 +371,7 @@ describe("Logger body serialisation", () => {
     });
   });
 
-  test("an object is printed as an object but recorded and exported as JSON", () => {
+  test("an object is printed as console prints an object but recorded and exported as JSON", () => {
     const body: { a: number; nested: { b: string } } = {
       a: 1,
       nested: { b: "two" },
@@ -362,20 +379,23 @@ describe("Logger body serialisation", () => {
 
     logger.info(body);
 
-    expect(consoleSpies.info.mock.calls[0]![0]).toEqual(body);
-    expect(typeof consoleSpies.info.mock.calls[0]![0]).toBe("object");
+    expect(consoleSpies.info.mock.calls[0]![0]).toBe(
+      printed("info", inspect(body)),
+    );
     expect(logger.getRecentLogs()[0]!.message).toBe(
       '{"a":1,"nested":{"b":"two"}}',
     );
     expect(lastEmitted().body).toBe('{"a":1,"nested":{"b":"two"}}');
   });
 
-  test("an Error without secrets reaches console as the same Error and is recorded by message", () => {
+  test("an Error without secrets reaches console with its stack, as console prints the Error, and is recorded by message", () => {
     const err: Error = new Error("disk full");
 
     logger.warn(err);
 
-    expect(consoleSpies.warn.mock.calls[0]![0]).toBe(err);
+    expect(consoleSpies.warn.mock.calls[0]![0]).toBe(
+      printed("warn", inspect(err)),
+    );
     expect(logger.getRecentLogs()[0]!.message).toBe("disk full");
     expect(lastEmitted().body).toBe("disk full");
   });
@@ -415,7 +435,7 @@ describe("Logger body serialisation", () => {
       logger.info(hostile);
     }).not.toThrow();
 
-    expect(consoleSpies.info.mock.calls[0]![0]).toBe(REDACTED);
+    expect(consoleSpies.info.mock.calls[0]![0]).toBe(printed("info", REDACTED));
     expect(logger.getRecentLogs()[0]!.message).toBe(REDACTED);
   });
 
@@ -436,7 +456,7 @@ describe("Logger body serialisation", () => {
     const recorded: string = logger.getRecentLogs()[0]!.message;
     expect(recorded).toBe(`${"x".repeat(4000)}… (truncated)`);
     expect(lastEmitted().body).toBe(long);
-    expect(consoleSpies.info.mock.calls[0]![0]).toBe(long);
+    expect(consoleSpies.info.mock.calls[0]![0]).toBe(printed("info", long));
   });
 });
 
@@ -668,7 +688,9 @@ describe("Logger telemetry export", () => {
 
     logger.info("offline");
 
-    expect(consoleSpies.info.mock.calls).toEqual([["offline"]]);
+    expect(consoleSpies.info.mock.calls).toEqual([
+      [printed("info", "offline")],
+    ]);
     expect(logger.getRecentLogs().length).toBe(1);
     expect(mockTelemetryState.emitted).toEqual([]);
   });
@@ -682,7 +704,9 @@ describe("Logger telemetry export", () => {
       logger.emit({ body: "x", severityNumber: SeverityNumber.INFO });
     }).not.toThrow();
 
-    expect(consoleSpies.info.mock.calls).toEqual([["still fine"]]);
+    expect(consoleSpies.info.mock.calls).toEqual([
+      [printed("info", "still fine")],
+    ]);
     expect(logger.getRecentLogs().length).toBe(2);
   });
 });
