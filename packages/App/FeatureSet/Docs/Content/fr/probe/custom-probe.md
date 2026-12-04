@@ -77,6 +77,12 @@ services:
 
 Démarrez-la ensuite avec `docker compose up -d`.
 @tab Kubernetes
+Put the probe's key in a Secret first, so that the Deployment does not hold it:
+
+```bash
+kubectl create secret generic oneuptime-probe --from-literal=PROBE_KEY=<probe-key>
+```
+
 ```yaml title="oneuptime-probe.yaml"
 apiVersion: apps/v1
 kind: Deployment
@@ -91,12 +97,16 @@ spec:
       labels:
         app: oneuptime-probe
     spec:
+      enableServiceLinks: false
       containers:
         - name: oneuptime-probe
           image: oneuptime/probe:release
           env:
             - name: PROBE_KEY
-              value: "<probe-key>"
+              valueFrom:
+                secretKeyRef:
+                  name: oneuptime-probe
+                  key: PROBE_KEY
             - name: PROBE_ID
               value: "<probe-id>"
             - name: ONEUPTIME_URL
@@ -105,6 +115,22 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIPs
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: 3874
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: 3874
+            periodSeconds: 10
 ```
 
 Appliquez-la ensuite avec `kubectl apply -f oneuptime-probe.yaml`.
@@ -121,6 +147,8 @@ ONEUPTIME_URL=https://oneuptime.com \
 Le réseau de l'hôte (`--network host`, `network_mode: host`) permet à la sonde d'utiliser le propre réseau de l'hôte, IPv6 compris. Lisez [Surveiller des destinations IPv6](#surveiller-des-destinations-ipv6) avant de la lancer sans le réseau de l'hôte.
 
 Sans réseau de l'hôte, comme dans le Deployment Kubernetes ci-dessus ou avec Docker sur un réseau bridge, les vérifications de la sonde quittent la machine depuis l'adresse propre de l'hôte, que la sonde ne peut pas voir depuis son conteneur. `PROBE_HOST_IP_ADDRESSES` lui indique cette adresse, pour qu'[Événements de sécurité](/docs/telemetry/security-events) reconnaisse les interrogations, découvertes et vérifications de moniteurs de la sonde comme son propre travail. Le Deployment Kubernetes la définit depuis `status.hostIPs`, qui contient les deux adresses d'un nœud double pile ; sur un Kubernetes antérieur à 1.29, utilisez `status.hostIP`. Sur un réseau bridge Docker, indiquez vous-même l'adresse de l'hôte, par exemple `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
+
+The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kubernetes gives the probe a variable for every Service in its namespace, and one called `redis`, `database` or `clickhouse` gives it a value such as `REDIS_PORT=tcp://10.96.12.7:6379` under the name of a OneUptime setting: the probe ignores it and says so in its log. With its 2Gi memory limit, the probe runs one synthetic check at a time: [Synthetic Monitor](/docs/monitor/synthetic-monitor) says what more checks at once need. Kubernetes restarts the probe when `/status/live` stops answering, and counts it ready once `/status/ready` says it has connected to OneUptime.
 
 ### Vérifier qu'elle se connecte
 
@@ -238,12 +266,16 @@ spec:
       labels:
         app: oneuptime-probe
     spec:
+      enableServiceLinks: false
       containers:
         - name: oneuptime-probe
           image: oneuptime/probe:release
           env:
             - name: PROBE_KEY
-              value: "<probe-key>"
+              valueFrom:
+                secretKeyRef:
+                  name: oneuptime-probe
+                  key: PROBE_KEY
             - name: PROBE_ID
               value: "<probe-id>"
             - name: ONEUPTIME_URL
@@ -258,6 +290,22 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIPs
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: 3874
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: 3874
+            periodSeconds: 10
 ```
 :::
 

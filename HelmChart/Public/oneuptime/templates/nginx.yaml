@@ -43,6 +43,7 @@ spec:
         appname: oneuptime
     spec:
       terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.Values.nginx.terminationGracePeriodSeconds "Default" ($.Values.deployment.terminationGracePeriodSeconds | default 60)) }}
+      enableServiceLinks: false
       volumes:
         - name: status-page-certs
           emptyDir:

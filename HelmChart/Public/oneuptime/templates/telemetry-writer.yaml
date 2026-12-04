@@ -68,6 +68,7 @@ spec:
         appname: oneuptime
     spec:
       terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.Values.telemetryWriter.terminationGracePeriodSeconds "Default" 90) }}
+      enableServiceLinks: false
       {{- with (include "oneuptime.serviceAccountName" $) }}
       serviceAccountName: {{ . | quote }}
       {{- end }}

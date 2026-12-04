@@ -52,6 +52,7 @@ spec:
     spec:
       terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.Values.globalRunner.terminationGracePeriodSeconds "Default" 90) }}
       automountServiceAccountToken: false
+      enableServiceLinks: false
       {{- if $.Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}

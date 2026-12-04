@@ -1833,6 +1833,100 @@ describe("the Custom Probes page: a probe without host networking", () => {
 });
 
 /*
+ * #12961: the page's Kubernetes Deployments run as the chart's probe does.
+ * No service-link variables - a Service called redis beside the probe gave
+ * it REDIS_PORT=tcp://<address>:6379, a OneUptime setting's name (#1720) -
+ * the key from a Secret, a memory limit and the probe's own health checks.
+ */
+describe("the Custom Probes page: the Kubernetes Deployment", () => {
+  const page: string = englishPage(CUSTOM_PROBE);
+  const install: string = section(page, "## Install a probe");
+
+  function kubernetesManifests(): Array<string> {
+    return scanMarkdown(page)
+      .fences.filter((fence: DocsFence): boolean => {
+        return fence.code.includes("kind: Deployment");
+      })
+      .map((fence: DocsFence): string => {
+        return fence.code;
+      });
+  }
+
+  it("turns service links off, reads the key from the Secret, limits memory and checks the probe's health in every Deployment", () => {
+    const manifests: Array<string> = kubernetesManifests();
+    const config: string = readSource(PROBE_CONFIG);
+    const status: string = readSource(STATUS_API);
+
+    expect(manifests.length).toBe(2);
+    // The port the probe listens on unless PORT says another.
+    expect(config).toMatch(
+      /value: process\.env\["PORT"\],\s*defaultValue: 3874,/,
+    );
+    expect(status).toContain('router.get("/status/live"');
+    expect(status).toContain('router.get("/status/ready"');
+
+    for (const manifest of manifests) {
+      expect(manifest).toContain(
+        [
+          "    spec:",
+          "      enableServiceLinks: false",
+          "      containers:",
+        ].join("\n"),
+      );
+      expect(manifest).toContain(
+        [
+          "            - name: PROBE_KEY",
+          "              valueFrom:",
+          "                secretKeyRef:",
+          "                  name: oneuptime-probe",
+          "                  key: PROBE_KEY",
+        ].join("\n"),
+      );
+      expect(manifest).not.toContain("<probe-key>");
+      expect(manifest).toContain(
+        ["            limits:", "              memory: 2Gi"].join("\n"),
+      );
+      expect(manifest).toContain(
+        [
+          "          livenessProbe:",
+          "            httpGet:",
+          "              path: /status/live",
+          "              port: 3874",
+        ].join("\n"),
+      );
+      expect(manifest).toContain(
+        [
+          "          readinessProbe:",
+          "            httpGet:",
+          "              path: /status/ready",
+          "              port: 3874",
+        ].join("\n"),
+      );
+    }
+  });
+
+  it("creates the Secret the Deployments read before applying them", () => {
+    expect(install).toContain(
+      "kubectl create secret generic oneuptime-probe --from-literal=PROBE_KEY=<probe-key>",
+    );
+    expect(install.indexOf("kubectl create secret generic")).toBeLessThan(
+      install.indexOf("kubectl apply -f oneuptime-probe.yaml"),
+    );
+  });
+
+  it("says why service links are off, and that the probe ignores a service-link value it is given", () => {
+    const portSetting: string = readSource(
+      "Common/Server/Utils/PortSetting.ts",
+    );
+
+    expect(portSetting).toContain("Ignoring ${data.envVar}=");
+    expect(install).toContain(
+      "The Kubernetes Deployment also sets `enableServiceLinks: false`. Otherwise Kubernetes gives the probe a variable for every Service in its namespace, and one called `redis`, `database` or `clickhouse` gives it a value such as `REDIS_PORT=tcp://10.96.12.7:6379` under the name of a OneUptime setting: the probe ignores it and says so in its log.",
+    );
+  });
+});
+
+/*
  * #10634: what a probe sends when it checks in, and why - its heartbeat's
  * field among it - and where its page shows the addresses OneUptime knows it
  * by.
