@@ -11,6 +11,7 @@ import InstallationHealthUtil, {
   InstallationHealthAnswer,
   InstallationHealthFinding,
   InstallationHealthLevel,
+  InstallationHealthLink,
   InstallationHealthPlural,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import { JSONObject } from "Common/Types/JSON";
@@ -241,6 +242,32 @@ export const FindingRow: FunctionComponent<{
               INSTALLATION_HEALTH_COPY.readTheGuide,
             )}
           </Link>
+        ) : (
+          <></>
+        )}
+        {/*
+         * Pages of its own, named as written: the projects of the custom
+         * domains a TLS finding groups (#12969).
+         */}
+        {finding.links && finding.links.length > 0 ? (
+          <p
+            className="flex flex-wrap gap-x-3 gap-y-1"
+            data-testid="installation-health-finding-links"
+          >
+            {finding.links.map(
+              (link: InstallationHealthLink, index: number): ReactElement => {
+                return (
+                  <Link
+                    key={`${index}-${link.adminPath}`}
+                    to={new Route(link.adminPath)}
+                    className="text-indigo-600 hover:underline"
+                  >
+                    {link.text}
+                  </Link>
+                );
+              },
+            )}
+          </p>
         ) : (
           <></>
         )}

@@ -308,7 +308,7 @@ Open **DNS Setup** and click **Check now**: under the record, it says what OneUp
 :::
 
 :::details The Status column says it could not issue a free certificate
-Look for a CAA record on your domain that leaves out `letsencrypt.org`, and, on a self-hosted install, check that your server answers on port 80. Fix the cause, then click **Check now** in **DNS Setup** to order again.
+The Status column gives Let's Encrypt's own reason and what to do about it: often a CAA record on your domain that leaves out `letsencrypt.org`, or, on a self-hosted install, a server that does not answer on port 80. Fix the cause, then click **Check now** in **DNS Setup** to order again.
 :::
 
 ### Who can check and reissue

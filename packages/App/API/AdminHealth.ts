@@ -41,6 +41,7 @@ import GreenlockUtil, {
   TlsCertificateDiagnosticItem,
   TlsCertificateExpirySummary,
 } from "Common/Server/Utils/Greenlock/Greenlock";
+import CustomDomainPages from "Common/Server/Utils/CustomDomain/CustomDomainPages";
 import ServerSendingStatus, {
   ServerExtendedChannelHealthStatus,
 } from "Common/Server/Utils/ServerSending/ServerSendingStatus";
@@ -1233,6 +1234,7 @@ function serializeTlsDiagnosticItem(
     lastOrderError: item.lastOrderError
       ? scrubSecretsFromText(item.lastOrderError)
       : null,
+    lastOrderCause: item.lastOrderCause || null,
     lastOrderFailedAt: toIsoOrNull(item.lastOrderFailedAt || null),
   };
 }
@@ -1604,7 +1606,38 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
           lastOrderError: item.lastOrderError
             ? scrubSecretsFromText(item.lastOrderError)
             : null,
+          isPrimaryHost: item.isPrimaryHost,
+          lastOrderCause: item.lastOrderCause || null,
         });
+      }
+
+      /*
+       * The projects of the custom domains, which the finding links
+       * (#12969). Not read, they are only not linked.
+       */
+      const projectIdsByDomain: Map<
+        string,
+        Array<string>
+      > = await CustomDomainPages.getProjectIdsByDomain(
+        Array.from(byDomain.values())
+          .filter((issue: InstallationHealthTlsCertificateIssue): boolean => {
+            return !issue.isPrimaryHost;
+          })
+          .map((issue: InstallationHealthTlsCertificateIssue): string => {
+            return issue.domain;
+          }),
+      ).catch((): Map<string, Array<string>> => {
+        return new Map<string, Array<string>>();
+      });
+
+      for (const issue of byDomain.values()) {
+        const projectIds: Array<string> | undefined = projectIdsByDomain.get(
+          issue.domain,
+        );
+
+        if (projectIds && projectIds.length > 0) {
+          issue.projectIds = projectIds;
+        }
       }
 
       return Array.from(byDomain.values());

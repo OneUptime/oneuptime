@@ -88,7 +88,7 @@ Open **DNS Setup** from the domain's row and click **Check now**: it says what i
 :::
 
 :::details The Status says it could not issue a free certificate
-A CAA record on your domain that leaves out `letsencrypt.org` blocks the certificate. On a self-hosted server, Let's Encrypt must reach the server on port 80. Fix the cause: OneUptime keeps trying by itself, and **Check now** in **DNS Setup** orders again, at most once every 15 minutes per domain.
+The Status gives Let's Encrypt's reason and what to do, such as a CAA record that leaves out `letsencrypt.org` or, self-hosted, a closed port 80. Fix the cause: OneUptime keeps trying by itself, and **Check now** in **DNS Setup** orders again, at most once every 15 minutes per domain.
 :::
 
 :::details Self-hosted: the server is not ready for custom domains

@@ -41,6 +41,10 @@ import ServerSetupChecklistUtil, {
   ServerSetupStatus,
   SERVER_SETUP_ADMIN_PATHS,
 } from "../ServerSetup/ServerSetupChecklist";
+import { CertificateOrderFailureCause } from "../CustomDomain/CertificateOrderFailureCause";
+import TlsCertificateGroupsUtil, {
+  TlsCertificateGroups,
+} from "./TlsCertificateGroups";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -146,6 +150,14 @@ export enum InstallationHealthFindingId {
   ShippedEncryptionSecret = "shipped-encryption-secret",
   InvalidEnvironmentConfig = "invalid-environment-config",
   TlsCertificateExpiry = "tls-certificate-expiry",
+  /*
+   * Custom domains whose certificates fail to renew for a cause OneUptime
+   * recorded (#12969): one finding for those only their projects can fix,
+   * one for those failing for a cause on this server's side, each domain
+   * linking its project.
+   */
+  TlsCustomDomainCertificates = "tls-custom-domain-certificates",
+  TlsCustomDomainCertificatesServer = "tls-custom-domain-certificates-server",
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
   ExtendedSendingChannelFailing = "extended-sending-channel-failing",
   UpdateAvailable = "update-available",
@@ -182,6 +194,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   migrations: string;
   probes: string;
   host: string;
+  projects: string;
   license: string;
   whatsapp: string;
   telegram: string;
@@ -194,6 +207,8 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
   host: "/admin/settings/host",
+  // A project's page is "/admin/projects/<id>".
+  projects: "/admin/projects",
   license: "/admin/settings/license",
   whatsapp: "/admin/settings/whatsapp",
   telegram: "/admin/settings/telegram",
@@ -553,7 +568,25 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "The TLS certificate for {{domain}} has expired, so browsers will reject HTTPS connections.",
     ),
     fix: translationKey(
-      "Check DNS records, port 80 and 443 reachability, and the Nginx logs to restore ACME certificate renewal.",
+      "Check the domain's DNS record and that port 80 reaches this server from the internet. Each order logs Let's Encrypt's reason in the app or worker logs: look for CoreSSL for HOST, or for the domain.",
+    ),
+  },
+  [InstallationHealthFindingId.TlsCustomDomainCertificates]: {
+    title: translationKey("Custom domain certificates"),
+    words: translationKey(
+      "Certificates of {{domainCount}} are failing to renew for a cause only their projects can fix, such as a DNS or CAA record: {{domains}}.",
+    ),
+    fix: translationKey(
+      "Nothing to change on this server: the domain's Status on its project's Custom Domains page says why, and OneUptime keeps trying by itself.",
+    ),
+  },
+  [InstallationHealthFindingId.TlsCustomDomainCertificatesServer]: {
+    title: translationKey("Custom domain certificates"),
+    words: translationKey(
+      "Certificates of {{domainCount}} are failing to renew for a cause on this server's side: {{domains}}. The last order, for {{domain}}, failed: {{reason}}",
+    ),
+    fix: translationKey(
+      "Fix what the last order names, and OneUptime renews them by itself. The app or worker logs give each order's reason beside the domain.",
     ),
   },
   [InstallationHealthFindingId.EnterpriseLicenseExpiring]: {
@@ -733,6 +766,76 @@ export const INSTALLATION_HEALTH_TLS_EXPIRING_WORDS: string = translationKey(
   "The TLS certificate for {{domain}} expires in {{expiresIn}}.",
 );
 
+/*
+ * The TLS finding's words with its last order's reason (#12969): Let's
+ * Encrypt's own answer and its next step, as the order recorded it, in
+ * English.
+ */
+export const INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS: string =
+  translationKey(
+    "The TLS certificate for {{domain}} has expired, so browsers will reject HTTPS connections. Its last order failed: {{reason}}",
+  );
+export const INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_REASON_WORDS: string =
+  translationKey(
+    "Automatic TLS certificate renewal for {{domain}} has failed repeatedly: {{reason}}",
+  );
+export const INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS: string =
+  translationKey(
+    "The TLS certificate for {{domain}} expires in {{expiresIn}}, and its last renewal failed: {{reason}}",
+  );
+
+// How many custom domains a TLS finding groups (#12969).
+export const INSTALLATION_HEALTH_CUSTOM_DOMAINS: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} custom domain"),
+    other: translationKey("{{count}} custom domains"),
+  };
+
+/*
+ * HOST's TLS fix by what its last order failed on (#12969), each naming the
+ * CoreSSL lines, where every attempt logs Let's Encrypt's reason. A cause
+ * not here keeps the finding's own fix.
+ */
+const INSTALLATION_HEALTH_TLS_RATE_LIMIT_FIX: string = translationKey(
+  "Nothing to change: OneUptime orders again once Let's Encrypt's limit has passed. Look for CoreSSL in the app or worker logs for each attempt.",
+);
+
+export const INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE: Readonly<
+  Partial<Record<CertificateOrderFailureCause, string>>
+> = {
+  [CertificateOrderFailureCause.Dns]: translationKey(
+    "Point the A or AAAA record of {{domain}} at this server. Look for CoreSSL in the app or worker logs for each attempt.",
+  ),
+  [CertificateOrderFailureCause.Caa]: translationKey(
+    "Add letsencrypt.org to the CAA record of {{domain}}, or remove the record. Look for CoreSSL in the app or worker logs for each attempt.",
+  ),
+  [CertificateOrderFailureCause.NameRateLimit]:
+    INSTALLATION_HEALTH_TLS_RATE_LIMIT_FIX,
+  [CertificateOrderFailureCause.AccountRateLimit]:
+    INSTALLATION_HEALTH_TLS_RATE_LIMIT_FIX,
+  [CertificateOrderFailureCause.Connection]: translationKey(
+    "Open port 80 of this server to the internet, so Let's Encrypt can check {{domain}}. Look for CoreSSL in the app or worker logs for each attempt.",
+  ),
+  [CertificateOrderFailureCause.IncorrectResponse]: translationKey(
+    "Have port 80 of {{domain}} reach OneUptime: a proxy in front of it must pass /.well-known/acme-challenge/ on. Look for CoreSSL in the app or worker logs for each attempt.",
+  ),
+  [CertificateOrderFailureCause.SelfCheck]: translationKey(
+    "Let OneUptime reach http://{{domain}}/ from inside its own network: hairpin NAT, split DNS or the outbound proxy can stop it. Look for CoreSSL in the app or worker logs for each attempt.",
+  ),
+  [CertificateOrderFailureCause.LetsEncryptUnreachable]: translationKey(
+    "Let this server reach acme-v02.api.letsencrypt.org over HTTPS, directly or through HTTPS_PROXY. Look for CoreSSL in the app or worker logs for each attempt.",
+  ),
+  [CertificateOrderFailureCause.RejectedName]: translationKey(
+    "Set HOST to a public domain name: Let's Encrypt does not issue certificates for {{domain}}.",
+  ),
+};
+
+// How many custom domains a grouped TLS finding names and links.
+const TLS_GROUPED_DOMAINS_SHOWN: number = 20;
+
+// How much of an order's reason a TLS finding shows.
+const TLS_REASON_LENGTH: number = 400;
+
 // Variant wording for an Enterprise license currently in its grace period.
 export const INSTALLATION_HEALTH_LICENSE_GRACE_WORDS: string = translationKey(
   "The OneUptime Enterprise license is in its grace period and expires in {{expiresIn}}.",
@@ -781,9 +884,21 @@ export interface InstallationHealthFinding {
   // Where it is fixed: an Admin Dashboard page, a guide in the docs.
   adminPath: string | null;
   guidePath: string | null;
+  /*
+   * Pages of its own, shown as their text is written (#12969): the
+   * projects of the custom domains a finding groups. Left out by a server
+   * from before them.
+   */
+  links?: Array<InstallationHealthLink> | undefined;
   // `words` and `fix` filled, for a terminal.
   sentence: string;
   fixSentence: string | null;
+}
+
+// An Admin Dashboard page a finding links, named as it is written.
+export interface InstallationHealthLink {
+  text: string;
+  adminPath: string;
 }
 
 // A global probe that is behind, and since when (an ISO date).
@@ -899,6 +1014,16 @@ export interface InstallationHealthTlsCertificateIssue {
   daysUntilExpiry: number;
   recentOrderFailures: number;
   lastOrderError?: string | null | undefined;
+  /*
+   * HOST's own certificate (true) or a project's custom domain (false), and
+   * what OneUptime read in its last failed order
+   * (CertificateOrderFailureCause), #12969. A reader from before them
+   * leaves them out, and its certificates keep a finding each.
+   */
+  isPrimaryHost?: boolean | undefined;
+  lastOrderCause?: string | null | undefined;
+  // The projects whose custom domain it is.
+  projectIds?: Array<string> | undefined;
 }
 
 // Enterprise Edition license health snapshot (skipped on Community and Cloud).
@@ -1142,6 +1267,7 @@ export default class InstallationHealthUtil {
     times?: Record<string, string> | undefined;
     adminPath?: string | null | undefined;
     guidePath?: string | null | undefined;
+    links?: Array<InstallationHealthLink> | undefined;
   }): InstallationHealthFinding {
     const values: Record<string, string> = { ...(data.values || {}) };
 
@@ -1172,6 +1298,10 @@ export default class InstallationHealthUtil {
 
     if (data.times && Object.keys(data.times).length > 0) {
       finding.times = data.times;
+    }
+
+    if (data.links && data.links.length > 0) {
+      finding.links = data.links;
     }
 
     return finding;
@@ -1907,12 +2037,35 @@ export default class InstallationHealthUtil {
         InstallationHealthFindingId.TlsCertificateExpiry
       ];
 
-    for (const cert of facts.tlsCertificateIssues) {
-      const domain: string = (cert.domain || "").trim();
+    /*
+     * A custom domain whose last order failed for a cause OneUptime
+     * recorded goes into one finding of its side (#12969); HOST's
+     * certificate and the rest keep a finding each.
+     */
+    const groups: TlsCertificateGroups<InstallationHealthTlsCertificateIssue> =
+      TlsCertificateGroupsUtil.split(
+        facts.tlsCertificateIssues.filter(
+          (cert: InstallationHealthTlsCertificateIssue): boolean => {
+            return Boolean((cert.domain || "").trim());
+          },
+        ),
+      );
 
-      if (!domain) {
-        continue;
-      }
+    for (const cert of groups.perDomain) {
+      const domain: string = (cert.domain || "").trim();
+      // Let's Encrypt's reason, and HOST's fix by it (#12969).
+      const reason: string | null = InstallationHealthUtil.tlsReasonOf(cert);
+      const fix: string =
+        (cert.isPrimaryHost === true &&
+          INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE[
+            cert.lastOrderCause as CertificateOrderFailureCause
+          ]) ||
+        catalogue.fix;
+      const values: Record<string, string> = reason
+        ? { domain, reason }
+        : { domain };
+      const links: Array<InstallationHealthLink> =
+        InstallationHealthUtil.tlsProjectLinksOf([cert]);
 
       if (cert.status === "expired") {
         findings.push(
@@ -1920,10 +2073,13 @@ export default class InstallationHealthUtil {
             id: `${InstallationHealthFindingId.TlsCertificateExpiry}-${domain}`,
             level: InstallationHealthLevel.Fix,
             title: catalogue.title,
-            words: catalogue.words,
-            fix: catalogue.fix,
-            values: { domain },
+            words: reason
+              ? INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS
+              : catalogue.words,
+            fix: fix,
+            values: values,
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+            links: links,
           }),
         );
         continue;
@@ -1935,10 +2091,13 @@ export default class InstallationHealthUtil {
             id: `${InstallationHealthFindingId.TlsCertificateExpiry}-${domain}`,
             level: InstallationHealthLevel.Fix,
             title: catalogue.title,
-            words: INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
-            fix: catalogue.fix,
-            values: { domain },
+            words: reason
+              ? INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_REASON_WORDS
+              : INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
+            fix: fix,
+            values: values,
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+            links: links,
           }),
         );
         continue;
@@ -1952,9 +2111,11 @@ export default class InstallationHealthUtil {
             id: `${InstallationHealthFindingId.TlsCertificateExpiry}-${domain}`,
             level: InstallationHealthLevel.Warn,
             title: catalogue.title,
-            words: INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
-            fix: catalogue.fix,
-            values: { domain },
+            words: reason
+              ? INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS
+              : INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
+            fix: fix,
+            values: values,
             plurals: {
               expiresIn: {
                 count: days,
@@ -1962,12 +2123,130 @@ export default class InstallationHealthUtil {
               },
             },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+            links: links,
           }),
         );
       }
     }
 
+    findings.push(
+      ...InstallationHealthUtil.customDomainCertificateFindings(groups),
+    );
+
     return findings;
+  }
+
+  /*
+   * The custom domains whose certificates fail for a cause OneUptime
+   * recorded, one finding per side (#12969): a cause only their projects
+   * can fix - a DNS or CAA record that is theirs - is worth a look, never
+   * one to fix; a cause on this server's side - port 80 for every domain,
+   * Let's Encrypt out of reach, the installation's own account - is to
+   * fix. Each domain links its project.
+   */
+  private static customDomainCertificateFindings(
+    groups: TlsCertificateGroups<InstallationHealthTlsCertificateIssue>,
+  ): Array<InstallationHealthFinding> {
+    const findings: Array<InstallationHealthFinding> = [];
+
+    const sides: Array<{
+      id: InstallationHealthFindingId;
+      level: InstallationHealthLevel;
+      certs: Array<InstallationHealthTlsCertificateIssue>;
+    }> = [
+      {
+        id: InstallationHealthFindingId.TlsCustomDomainCertificatesServer,
+        level: InstallationHealthLevel.Fix,
+        certs: groups.server,
+      },
+      {
+        id: InstallationHealthFindingId.TlsCustomDomainCertificates,
+        level: InstallationHealthLevel.Warn,
+        certs: groups.domainOwners,
+      },
+    ];
+
+    for (const side of sides) {
+      const first: InstallationHealthTlsCertificateIssue | undefined =
+        side.certs[0];
+
+      if (!first) {
+        continue;
+      }
+
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[side.id];
+
+      const domains: Array<string> = side.certs.map(
+        (cert: InstallationHealthTlsCertificateIssue): string => {
+          return cert.domain.trim();
+        },
+      );
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: side.id,
+          level: side.level,
+          title: words.title,
+          words: words.words,
+          fix: words.fix,
+          values: {
+            domains:
+              domains.slice(0, TLS_GROUPED_DOMAINS_SHOWN).join(", ") +
+              (domains.length > TLS_GROUPED_DOMAINS_SHOWN ? ", ..." : ""),
+            domain: first.domain.trim(),
+            reason: InstallationHealthUtil.tlsReasonOf(first) || "",
+          },
+          plurals: {
+            domainCount: {
+              count: domains.length,
+              ...INSTALLATION_HEALTH_CUSTOM_DOMAINS,
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.projects,
+          links: InstallationHealthUtil.tlsProjectLinksOf(side.certs),
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  // An order's reason, as a TLS finding shows it: cut, and never empty.
+  private static tlsReasonOf(
+    cert: InstallationHealthTlsCertificateIssue,
+  ): string | null {
+    const reason: string = (cert.lastOrderError || "").trim();
+
+    if (!reason) {
+      return null;
+    }
+
+    return reason.length > TLS_REASON_LENGTH
+      ? `${reason.slice(0, TLS_REASON_LENGTH - 3).trimEnd()}...`
+      : reason;
+  }
+
+  // Each custom domain, linking the project it is a domain of.
+  private static tlsProjectLinksOf(
+    certs: Array<InstallationHealthTlsCertificateIssue>,
+  ): Array<InstallationHealthLink> {
+    const links: Array<InstallationHealthLink> = [];
+
+    for (const cert of certs) {
+      for (const projectId of cert.projectIds || []) {
+        if (links.length >= TLS_GROUPED_DOMAINS_SHOWN) {
+          return links;
+        }
+
+        links.push({
+          text: cert.domain.trim(),
+          adminPath: `${INSTALLATION_HEALTH_ADMIN_PATHS.projects}/${projectId}`,
+        });
+      }
+    }
+
+    return links;
   }
 
   public static enterpriseLicenseFindings(
@@ -2798,6 +3077,7 @@ export default class InstallationHealthUtil {
           times: InstallationHealthUtil.readTimes(row["times"]),
           adminPath: InstallationHealthUtil.readPath(row["adminPath"]),
           guidePath: InstallationHealthUtil.readPath(row["guidePath"]),
+          links: InstallationHealthUtil.readLinks(row["links"]),
         }),
       );
     }
@@ -2879,6 +3159,34 @@ export default class InstallationHealthUtil {
     }
 
     return Object.keys(times).length > 0 ? times : undefined;
+  }
+
+  // A finding's own links, each to a path on this server.
+  private static readLinks(
+    value: unknown,
+  ): Array<InstallationHealthLink> | undefined {
+    if (!Array.isArray(value)) {
+      return undefined;
+    }
+
+    const links: Array<InstallationHealthLink> = [];
+
+    for (const entry of value as Array<unknown>) {
+      if (!isObject(entry)) {
+        continue;
+      }
+
+      const text: string | null = readText(entry["text"], 300);
+      const adminPath: string | null = InstallationHealthUtil.readPath(
+        entry["adminPath"],
+      );
+
+      if (text && adminPath) {
+        links.push({ text: text, adminPath: adminPath });
+      }
+    }
+
+    return links.length > 0 ? links : undefined;
   }
 
   // A path on this server ("/admin/...", "/docs/..."), never another host's address.

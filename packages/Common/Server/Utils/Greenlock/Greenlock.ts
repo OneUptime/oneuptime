@@ -37,6 +37,13 @@ import CertificateOrderFailures, {
   CertificateOrderFailure,
 } from "./CertificateOrderFailures";
 import { CertificateOrderOutcome } from "./CertificateOrderOutcome";
+import CertificateOrderError, {
+  CertificateOrderErrorAnswer,
+} from "./CertificateOrderError";
+import CertificateOrderTrace, {
+  CertificateOrderTraceData,
+} from "./CertificateOrderTrace";
+import { CertificateOrderFailureCause } from "../../../Types/CustomDomain/CertificateOrderFailureCause";
 
 export type TlsCertificateHealthStatus =
   | "healthy"
@@ -51,6 +58,8 @@ export interface TlsCertificateDiagnosticItem {
   status: TlsCertificateHealthStatus;
   recentOrderFailures: number;
   lastOrderError?: string | undefined;
+  // What OneUptime read in the last failure (#12969).
+  lastOrderCause?: CertificateOrderFailureCause | undefined;
   lastOrderFailedAt?: Date | undefined;
 }
 
@@ -476,6 +485,7 @@ export default class GreenlockUtil {
           status: status,
           recentOrderFailures: failure?.failures ?? 0,
           ...(failure?.error ? { lastOrderError: failure.error } : {}),
+          ...(failure?.cause ? { lastOrderCause: failure.cause } : {}),
           ...(failure?.failedAt ? { lastOrderFailedAt: failure.failedAt } : {}),
         };
       })
@@ -569,7 +579,9 @@ export default class GreenlockUtil {
    * refused with 407, as axios sent the password percent-encoded (#10442).
    * Its requests go through the outbound proxy, or directly, as every
    * request of the server goes (OutboundProxyAgents), from the first order
-   * on.
+   * on. And each order keeps what its requests met - the one that got no
+   * answer, Let's Encrypt's last problem - for its error (#12969,
+   * CertificateOrderTrace).
    */
   public static routeAcmeRequests(): void {
     if (GreenlockUtil.acmeRequestsRouted) {
@@ -577,6 +589,9 @@ export default class GreenlockUtil {
     }
 
     acme.axios.interceptors.request.use(OutboundProxyAgents.routeAxiosRequest);
+    acme.axios.interceptors.request.use(
+      CertificateOrderTrace.traceAxiosRequest,
+    );
     GreenlockUtil.acmeRequestsRouted = true;
   }
 
@@ -1245,6 +1260,7 @@ export default class GreenlockUtil {
           await CertificateOrderFailures.record({
             domain: domain,
             error: `We could not renew the certificate of ${lock.domain} because its CNAME record could not be verified. The certificate keeps serving until it expires; please check that the record still points to OneUptime.`,
+            cause: CertificateOrderFailureCause.CnameRemoved,
             now: now,
           });
 
@@ -1279,11 +1295,12 @@ export default class GreenlockUtil {
         certLogAttributes,
       );
     } catch (e) {
+      // The reason on the line; the stack only at debug.
       logger.error(
-        `Error renewing certificate for domain: ${domain}`,
+        `Error renewing certificate for domain: ${domain}: ${e instanceof Error ? e.message : String(e)}`,
         certLogAttributes,
       );
-      logger.error(e, certLogAttributes);
+      logger.debug(e, certLogAttributes);
     } finally {
       await CertificateOrderLock.release(lock);
     }
@@ -1442,6 +1459,9 @@ export default class GreenlockUtil {
       return CertificateOrderOutcome.LimitReached;
     }
 
+    // What the order's requests meet, for its error (#12969).
+    const trace: CertificateOrderTraceData = {};
+
     try {
       const acmeAccountKeyInBase64: string =
         await GreenlockUtil.getOrCreateAcmeAccountKeyInBase64();
@@ -1456,27 +1476,35 @@ export default class GreenlockUtil {
         return CertificateOrderOutcome.LimitReached;
       }
 
-      await GreenlockUtil.orderAndStoreCertificate({
-        domain: domain,
-        acmeAccountKeyInBase64: acmeAccountKeyInBase64,
-        orderLogAttributes: orderLogAttributes,
+      await CertificateOrderTrace.run(trace, async (): Promise<void> => {
+        await GreenlockUtil.orderAndStoreCertificate({
+          domain: domain,
+          acmeAccountKeyInBase64: acmeAccountKeyInBase64,
+          orderLogAttributes: orderLogAttributes,
+        });
       });
     } catch (e) {
+      const failure: { error: Exception; cause: CertificateOrderFailureCause } =
+        GreenlockUtil.toOrderFailure(e, domain, trace);
+
+      /*
+       * One line with the reason, which a search for the domain finds; the
+       * stack, which used to come first, only at debug.
+       */
       logger.error(
-        `Error ordering certificate for domain: ${domain}`,
+        `Error ordering certificate for domain: ${domain}: ${failure.error.message}`,
         orderLogAttributes,
       );
-      logger.error(e, orderLogAttributes);
-
-      const error: Exception = GreenlockUtil.toOrderError(e, domain);
+      logger.debug(e, orderLogAttributes);
 
       await CertificateOrderFailures.record({
         domain: domain,
-        error: error.message,
+        error: failure.error.message,
+        cause: failure.cause,
         now: OneUptimeDate.getCurrentDate(),
       });
 
-      throw error;
+      throw failure.error;
     }
 
     await CertificateOrderFailures.clear(domain);
@@ -1484,21 +1512,40 @@ export default class GreenlockUtil {
     return CertificateOrderOutcome.Ordered;
   }
 
-  // What the caller of a failed order is told.
-  private static toOrderError(e: unknown, domain: string): Exception {
+  /*
+   * What the caller of a failed order is told, and what OneUptime read in
+   * it: Let's Encrypt's own reason and its next step, a failed fetch of the
+   * order's own challenge, or Let's Encrypt out of reach
+   * (CertificateOrderError, #12969). OneUptime's own Exceptions say what
+   * they say.
+   */
+  private static toOrderFailure(
+    e: unknown,
+    domain: string,
+    trace: CertificateOrderTraceData,
+  ): { error: Exception; cause: CertificateOrderFailureCause } {
     if (e instanceof Exception) {
-      return e;
+      return { error: e, cause: CertificateOrderFailureCause.Other };
     }
 
-    if (IsBillingEnabled) {
-      return new ServerException(
-        `Unable to order certificate for ${domain}. Please contact support at support@oneuptime.com for more information.`,
-      );
-    }
+    const answer: CertificateOrderErrorAnswer = CertificateOrderError.describe({
+      domain: domain,
+      error: e,
+      isPrimaryHost:
+        domain === HostAddressUtil.stripPort(Host.trim().toLowerCase()).trim(),
+      isBillingEnabled: IsBillingEnabled,
+      networkFailure: trace.networkFailure,
+      problem: trace.problem,
+      proxyOf: (url: URL): string | null => {
+        // Its host and port: never the user name or password it holds.
+        return OutboundProxyAgents.getProxyFor(url)?.host || null;
+      },
+    });
 
-    return new ServerException(
-      `Unable to order certificate for ${domain}. Please make sure that your server can be accessed publicly over port 80 (HTTP) and port 443 (HTTPS). If the problem persists, please refer to server logs for more information. Please also set up LOG_LEVEL=DEBUG to get more detailed server logs.`,
-    );
+    return {
+      error: new ServerException(answer.message),
+      cause: answer.cause,
+    };
   }
 
   private static async orderAndStoreCertificate(data: {
