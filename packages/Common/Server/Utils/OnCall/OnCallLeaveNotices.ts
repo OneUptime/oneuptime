@@ -21,6 +21,7 @@ import UserNotificationSettingService from "../../Services/UserNotificationSetti
 import QueryHelper from "../../Types/Database/QueryHelper";
 import logger, { LogAttributes } from "../Logger";
 import PushNotificationUtil from "../PushNotificationUtil";
+import SharedReads from "../SharedReads";
 import ProjectMembership from "../TeamMember/ProjectMembership";
 import { createWhatsAppMessageFromTemplate } from "../WhatsAppTemplateUtil";
 import EscalationRuleReach, {
@@ -226,23 +227,35 @@ export default class OnCallLeaveNotices {
           props: { isRoot: true },
         });
 
-      for (const leaver of members) {
-        // One person's failure keeps nobody else from being told.
-        try {
-          await OnCallLeaveNotices.tellLeaver({
-            projectId: data.projectId,
-            leaver: leaver,
-            teamRows: teamsLeft.teamRows,
-            ruleRows: ruleRows,
-            teamNames: teamsLeft.teamNames,
-          });
-        } catch (error) {
-          OnCallLeaveNotices.logFailure(
-            { projectId: data.projectId, userId: leaver.userId },
-            error as Error,
-          );
+      /*
+       * One pass that names every leaver who may be told: what their
+       * notices read of each of them - their setting for the event, their
+       * verified emails and numbers - is read once for all of them
+       * (SharedReads, #12689), each handed what a read of their own finds.
+       */
+      await SharedReads.newPass({
+        people: members.map((leaver: OnCallLeaver): ObjectID => {
+          return leaver.userId;
+        }),
+      }).run(async (): Promise<void> => {
+        for (const leaver of members) {
+          // One person's failure keeps nobody else from being told.
+          try {
+            await OnCallLeaveNotices.tellLeaver({
+              projectId: data.projectId,
+              leaver: leaver,
+              teamRows: teamsLeft.teamRows,
+              ruleRows: ruleRows,
+              teamNames: teamsLeft.teamNames,
+            });
+          } catch (error) {
+            OnCallLeaveNotices.logFailure(
+              { projectId: data.projectId, userId: leaver.userId },
+              error as Error,
+            );
+          }
         }
-      }
+      });
     } catch (error) {
       OnCallLeaveNotices.logBatchFailure(data.projectId, error as Error);
     }

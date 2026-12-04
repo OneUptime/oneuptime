@@ -35,6 +35,7 @@ import FeedMarkdown, {
 } from "../../Utils/Markdown/FeedMarkdown";
 import OnDutyPoliciesCache from "../Utils/OnCall/OnDutyPoliciesCache";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
+import SharedReads from "../Utils/SharedReads";
 import EscalationRuleReach, {
   EVERY_PATH,
   EscalationRuleOfReach,
@@ -625,179 +626,251 @@ export class Service extends OnCallDutyPolicyEscalationRuleResponderService<Mode
     // One message for one person on one rule, however many of its schedules went.
     const told: Set<string> = new Set<string>();
 
-    for (const deletedItem of deletedItems) {
-      /*
-       * A row that paged the next person in the rotation never paged the
-       * person on call: it opened no time log for them and told them
-       * nothing when it was added, so there is nothing to close or say.
-       */
-      if (deletedItem.pageNextInRotation) {
-        continue;
-      }
+    /*
+     * Whoever is on call in each schedule for its policy - its own overrides
+     * apply - read for every row before anybody is told, so that one pass
+     * names everybody the rows may tell. A read that fails here is made
+     * again in its row's turn, as it was: the rows before it still tell
+     * their people.
+     */
+    const userOnScheduleOfRow: Map<Model, ObjectID | null> = new Map<
+      Model,
+      ObjectID | null
+    >();
 
+    for (const deletedItem of deletedItems) {
       const scheduleId: ObjectID | undefined =
         deletedItem.onCallDutyPolicyScheduleId;
-      const projectId: ObjectID | undefined = deletedItem.projectId;
       const rule: EscalationRuleOfReach = this.getRuleOfRow(deletedItem);
-      const onCallDutyPolicyId: ObjectID | null = rule.policyId;
-      const ruleId: ObjectID | undefined = rule.ruleId;
 
-      // Without them the row names no log to end and nobody to tell.
-      if (!scheduleId || !projectId || !ruleId || !onCallDutyPolicyId) {
-        continue;
-      }
-
-      // Whoever is on call in it for this policy: its own overrides apply.
-      const userOnSchedule: ObjectID | null =
-        await OnCallDutyPolicyScheduleService.getCurrentUserIdInSchedule(
-          scheduleId,
-          {
-            onCallDutyPolicyId: onCallDutyPolicyId,
-          },
-        );
-
-      if (!userOnSchedule) {
-        continue;
-      }
-
-      /*
-       * Close the roster user's open on-call time log for this schedule/rule/
-       * policy. Roster handoffs open a time log keyed by schedule + rule + policy
-       * (OnCallDutyPolicyScheduleService.startTimeLogForUser); the user-link and
-       * team-link delete handlers close theirs, but detaching a SCHEDULE from the
-       * rule left the log open forever, so the roster user kept showing as
-       * on-call in reporting (audit F18).
-       */
-      OnCallDutyPolicyTimeLogService.endTimeLogForUser({
-        projectId: projectId,
-        onCallDutyPolicyId: onCallDutyPolicyId,
-        onCallDutyPolicyEscalationRuleId: ruleId,
-        userId: userOnSchedule,
-        onCallDutyPolicyScheduleId: scheduleId,
-        endsAt: OneUptimeDate.getCurrentDate(),
-      }).catch((error: Error) => {
-        logger.error(error, {
-          projectId: projectId.toString(),
-          userId: userOnSchedule.toString(),
-        } as LogAttributes);
-      });
-
-      const sendEmailToUserId: ObjectID = userOnSchedule;
-
-      /*
-       * They are told they were removed only when nothing on the rule pages
-       * them any more (EscalationRuleReach): not while they are named on it,
-       * in one of its teams, or on call or next in the rotation in another
-       * of its schedules - their time log stays open on those instead. A
-       * member of the project is told; someone only invited was told
-       * nothing when the schedule was added, and is told nothing now.
-       */
-      const reach: RuleReach | null | undefined = reachByRule.get(
-        EscalationRuleReach.getRuleKey(rule),
-      );
-      const paths: Array<RulePath> = reach
-        ? EscalationRuleReach.getPaths(reach, sendEmailToUserId)
-        : [];
-
-      if (paths.length > 0) {
-        EscalationRuleReach.keepTimeLogsOpen({
-          ...rule,
-          userId: sendEmailToUserId,
-          paths: paths,
-        });
-
-        continue;
-      }
-
-      const toldKey: string = `${EscalationRuleReach.getRuleKey(rule)}:${sendEmailToUserId.toString().toLowerCase()}`;
-
+      // The rows the loop below reads for: none it passes over.
       if (
-        told.has(toldKey) ||
-        !(
-          await EscalationRuleReach.readMembers([
-            { projectId: projectId, userId: sendEmailToUserId },
-          ])
-        ).isMember(projectId, sendEmailToUserId)
+        deletedItem.pageNextInRotation ||
+        !scheduleId ||
+        !deletedItem.projectId ||
+        !rule.ruleId ||
+        !rule.policyId
       ) {
         continue;
       }
 
-      told.add(toldKey);
-
-      const scheduleName: string =
-        deletedItem.onCallDutyPolicySchedule?.name || "No name provided";
-
-      const vars: Dictionary<string> = {
-        onCallPolicyName:
-          deletedItem.onCallDutyPolicy?.name || "No name provided",
-        escalationRuleName:
-          deletedItem.onCallDutyPolicyEscalationRule?.name ||
-          "No name provided",
-        escalationRuleOrder:
-          deletedItem.onCallDutyPolicyEscalationRule?.order?.toString() ||
-          "No order provided",
-        reason: `You have been removed from the on-call policy escalation rule for schedule ${scheduleName}.`,
-        onCallPolicyViewLink: (
-          await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
-            projectId,
-            onCallDutyPolicyId,
-          )
-        ).toString(),
-      };
-
-      // Notify the current user about being removed from the schedule.
-      const emailMessage: EmailEnvelope = {
-        templateType: EmailTemplateType.UserRemovedFromOnCallPolicy,
-        vars: vars,
-        subject: `You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name} for schedule ${scheduleName}`,
-        isSubjectLiteral: true,
-      };
-
-      const sms: SMSMessage = {
-        message: buildNotificationSms(
-          `You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name} for schedule ${scheduleName} and escalation rule ${deletedItem.onCallDutyPolicyEscalationRule?.name} with order ${deletedItem.onCallDutyPolicyEscalationRule?.order}.`,
-        ),
-      };
-
-      const callMessage: CallRequestMessage = {
-        data: [
-          {
-            sayMessage: `This is a message from OneUptime. You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name} for schedule ${scheduleName} and escalation rule ${deletedItem.onCallDutyPolicyEscalationRule?.name} with order ${deletedItem.onCallDutyPolicyEscalationRule?.order}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good Bye`,
-          },
-        ],
-      };
-
-      const pushMessage: PushNotificationMessage =
-        PushNotificationUtil.createOnCallPolicyRemovedNotification({
-          policyName: deletedItem.onCallDutyPolicy?.name || "No name provided",
-        });
-
-      const eventType: NotificationSettingEventType =
-        NotificationSettingEventType.SEND_WHEN_USER_IS_REMOVED_FROM_ON_CALL_POLICY;
-
-      const whatsAppMessage: WhatsAppMessagePayload =
-        createWhatsAppMessageFromTemplate({
-          eventType,
-          templateVariables: {
-            on_call_policy_name:
-              deletedItem.onCallDutyPolicy?.name || "No name provided",
-            schedule_name: scheduleName,
-            on_call_context: `schedule ${scheduleName}`,
-            policy_link: vars["onCallPolicyViewLink"] || "",
-          },
-        });
-
-      await UserNotificationSettingService.sendUserNotification({
-        userId: sendEmailToUserId,
-        projectId: projectId,
-        emailEnvelope: emailMessage,
-        smsMessage: sms,
-        callRequestMessage: callMessage,
-        pushNotificationMessage: pushMessage,
-        whatsAppMessage,
-        eventType,
-      });
+      try {
+        userOnScheduleOfRow.set(
+          deletedItem,
+          await OnCallDutyPolicyScheduleService.getCurrentUserIdInSchedule(
+            scheduleId,
+            {
+              onCallDutyPolicyId: rule.policyId,
+            },
+          ),
+        );
+      } catch {
+        // Read again in its row's turn.
+      }
     }
+
+    /*
+     * One pass that names everybody the rows may tell - whoever is on call
+     * in each schedule that nothing else on its rule pages: what their
+     * notifications read of each of them - their setting for the event,
+     * their verified emails and numbers - is read once for all of them
+     * (SharedReads, #12689), each handed what a read of their own finds.
+     */
+    await SharedReads.newPass({
+      people: Array.from(userOnScheduleOfRow.entries()).map(
+        ([deletedItem, userId]: [Model, ObjectID | null]): ObjectID | null => {
+          if (!userId) {
+            return null;
+          }
+
+          const reach: RuleReach | null | undefined = reachByRule.get(
+            EscalationRuleReach.getRuleKey(this.getRuleOfRow(deletedItem)),
+          );
+
+          return reach && EscalationRuleReach.getPaths(reach, userId).length > 0
+            ? null
+            : userId;
+        },
+      ),
+    }).run(async (): Promise<void> => {
+      for (const deletedItem of deletedItems) {
+        /*
+         * A row that paged the next person in the rotation never paged the
+         * person on call: it opened no time log for them and told them
+         * nothing when it was added, so there is nothing to close or say.
+         */
+        if (deletedItem.pageNextInRotation) {
+          continue;
+        }
+
+        const scheduleId: ObjectID | undefined =
+          deletedItem.onCallDutyPolicyScheduleId;
+        const projectId: ObjectID | undefined = deletedItem.projectId;
+        const rule: EscalationRuleOfReach = this.getRuleOfRow(deletedItem);
+        const onCallDutyPolicyId: ObjectID | null = rule.policyId;
+        const ruleId: ObjectID | undefined = rule.ruleId;
+
+        // Without them the row names no log to end and nobody to tell.
+        if (!scheduleId || !projectId || !ruleId || !onCallDutyPolicyId) {
+          continue;
+        }
+
+        // Read before anybody was told, or again now when that read failed.
+        const userOnSchedule: ObjectID | null = userOnScheduleOfRow.has(
+          deletedItem,
+        )
+          ? userOnScheduleOfRow.get(deletedItem) || null
+          : await OnCallDutyPolicyScheduleService.getCurrentUserIdInSchedule(
+              scheduleId,
+              {
+                onCallDutyPolicyId: onCallDutyPolicyId,
+              },
+            );
+
+        if (!userOnSchedule) {
+          continue;
+        }
+
+        /*
+         * Close the roster user's open on-call time log for this schedule/rule/
+         * policy. Roster handoffs open a time log keyed by schedule + rule + policy
+         * (OnCallDutyPolicyScheduleService.startTimeLogForUser); the user-link and
+         * team-link delete handlers close theirs, but detaching a SCHEDULE from the
+         * rule left the log open forever, so the roster user kept showing as
+         * on-call in reporting (audit F18).
+         */
+        OnCallDutyPolicyTimeLogService.endTimeLogForUser({
+          projectId: projectId,
+          onCallDutyPolicyId: onCallDutyPolicyId,
+          onCallDutyPolicyEscalationRuleId: ruleId,
+          userId: userOnSchedule,
+          onCallDutyPolicyScheduleId: scheduleId,
+          endsAt: OneUptimeDate.getCurrentDate(),
+        }).catch((error: Error) => {
+          logger.error(error, {
+            projectId: projectId.toString(),
+            userId: userOnSchedule.toString(),
+          } as LogAttributes);
+        });
+
+        const sendEmailToUserId: ObjectID = userOnSchedule;
+
+        /*
+         * They are told they were removed only when nothing on the rule pages
+         * them any more (EscalationRuleReach): not while they are named on it,
+         * in one of its teams, or on call or next in the rotation in another
+         * of its schedules - their time log stays open on those instead. A
+         * member of the project is told; someone only invited was told
+         * nothing when the schedule was added, and is told nothing now.
+         */
+        const reach: RuleReach | null | undefined = reachByRule.get(
+          EscalationRuleReach.getRuleKey(rule),
+        );
+        const paths: Array<RulePath> = reach
+          ? EscalationRuleReach.getPaths(reach, sendEmailToUserId)
+          : [];
+
+        if (paths.length > 0) {
+          EscalationRuleReach.keepTimeLogsOpen({
+            ...rule,
+            userId: sendEmailToUserId,
+            paths: paths,
+          });
+
+          continue;
+        }
+
+        const toldKey: string = `${EscalationRuleReach.getRuleKey(rule)}:${sendEmailToUserId.toString().toLowerCase()}`;
+
+        if (
+          told.has(toldKey) ||
+          !(
+            await EscalationRuleReach.readMembers([
+              { projectId: projectId, userId: sendEmailToUserId },
+            ])
+          ).isMember(projectId, sendEmailToUserId)
+        ) {
+          continue;
+        }
+
+        told.add(toldKey);
+
+        const scheduleName: string =
+          deletedItem.onCallDutyPolicySchedule?.name || "No name provided";
+
+        const vars: Dictionary<string> = {
+          onCallPolicyName:
+            deletedItem.onCallDutyPolicy?.name || "No name provided",
+          escalationRuleName:
+            deletedItem.onCallDutyPolicyEscalationRule?.name ||
+            "No name provided",
+          escalationRuleOrder:
+            deletedItem.onCallDutyPolicyEscalationRule?.order?.toString() ||
+            "No order provided",
+          reason: `You have been removed from the on-call policy escalation rule for schedule ${scheduleName}.`,
+          onCallPolicyViewLink: (
+            await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
+              projectId,
+              onCallDutyPolicyId,
+            )
+          ).toString(),
+        };
+
+        // Notify the current user about being removed from the schedule.
+        const emailMessage: EmailEnvelope = {
+          templateType: EmailTemplateType.UserRemovedFromOnCallPolicy,
+          vars: vars,
+          subject: `You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name} for schedule ${scheduleName}`,
+          isSubjectLiteral: true,
+        };
+
+        const sms: SMSMessage = {
+          message: buildNotificationSms(
+            `You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name} for schedule ${scheduleName} and escalation rule ${deletedItem.onCallDutyPolicyEscalationRule?.name} with order ${deletedItem.onCallDutyPolicyEscalationRule?.order}.`,
+          ),
+        };
+
+        const callMessage: CallRequestMessage = {
+          data: [
+            {
+              sayMessage: `This is a message from OneUptime. You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name} for schedule ${scheduleName} and escalation rule ${deletedItem.onCallDutyPolicyEscalationRule?.name} with order ${deletedItem.onCallDutyPolicyEscalationRule?.order}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good Bye`,
+            },
+          ],
+        };
+
+        const pushMessage: PushNotificationMessage =
+          PushNotificationUtil.createOnCallPolicyRemovedNotification({
+            policyName:
+              deletedItem.onCallDutyPolicy?.name || "No name provided",
+          });
+
+        const eventType: NotificationSettingEventType =
+          NotificationSettingEventType.SEND_WHEN_USER_IS_REMOVED_FROM_ON_CALL_POLICY;
+
+        const whatsAppMessage: WhatsAppMessagePayload =
+          createWhatsAppMessageFromTemplate({
+            eventType,
+            templateVariables: {
+              on_call_policy_name:
+                deletedItem.onCallDutyPolicy?.name || "No name provided",
+              schedule_name: scheduleName,
+              on_call_context: `schedule ${scheduleName}`,
+              policy_link: vars["onCallPolicyViewLink"] || "",
+            },
+          });
+
+        await UserNotificationSettingService.sendUserNotification({
+          userId: sendEmailToUserId,
+          projectId: projectId,
+          emailEnvelope: emailMessage,
+          smsMessage: sms,
+          callRequestMessage: callMessage,
+          pushNotificationMessage: pushMessage,
+          whatsAppMessage,
+          eventType,
+        });
+      }
+    });
 
     return onDelete;
   }

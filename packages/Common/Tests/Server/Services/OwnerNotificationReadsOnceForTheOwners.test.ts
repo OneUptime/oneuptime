@@ -1,5 +1,7 @@
 import CustomNotificationChannel from "../../../Models/DatabaseModels/CustomNotificationChannel";
 import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import OnCallDutyPolicyEscalationRule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
+import OnCallDutyPolicyEscalationRuleTeam from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleTeam";
 import Project from "../../../Models/DatabaseModels/Project";
 import User from "../../../Models/DatabaseModels/User";
 import UserCall from "../../../Models/DatabaseModels/UserCall";
@@ -22,6 +24,8 @@ import CustomNotificationChannelService from "../../../Server/Services/CustomNot
 import DatabaseService from "../../../Server/Services/DatabaseService";
 import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
 import MailService from "../../../Server/Services/MailService";
+import OnCallDutyPolicyEscalationRuleService from "../../../Server/Services/OnCallDutyPolicyEscalationRuleService";
+import OnCallDutyPolicyService from "../../../Server/Services/OnCallDutyPolicyService";
 import ProjectCallSMSConfigService from "../../../Server/Services/ProjectCallSMSConfigService";
 import ProjectService from "../../../Server/Services/ProjectService";
 import PushNotificationService from "../../../Server/Services/PushNotificationService";
@@ -52,9 +56,17 @@ import CloudBudgetNotices, {
 } from "../../../Server/Utils/CloudCost/CloudBudgetNotices";
 import { OwnerNotificationDelivery } from "../../../Server/Utils/Notification/OwnerNotificationDeliveries";
 import logger from "../../../Server/Utils/Logger";
-import SharedReads from "../../../Server/Utils/SharedReads";
+import EscalationRuleReach from "../../../Server/Utils/OnCall/EscalationRuleReach";
+import OnCallLeaveNotices, {
+  OnCallLeaver,
+} from "../../../Server/Utils/OnCall/OnCallLeaveNotices";
+import SharedReads, {
+  SharedReadsPass,
+} from "../../../Server/Utils/SharedReads";
+import ProjectMembership from "../../../Server/Utils/TeamMember/ProjectMembership";
 import SlackUtil from "../../../Server/Utils/Workspace/Slack/Slack";
 import { AggregateRow } from "../../../Server/Types/Database/AggregateBy";
+import URL from "../../../Types/API/URL";
 import { CallRequestMessage } from "../../../Types/Call/CallRequest";
 import TwilioConfig from "../../../Types/CallAndSMS/TwilioConfig";
 import Email from "../../../Types/Email";
@@ -2021,6 +2033,539 @@ describe("a notification's owners read what is theirs once (#12334)", () => {
       }),
     ).toEqual([]);
     expect(UserNotificationSettingService.findOneBy).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * THE ON-CALL NOTICES TELL EACH PERSON WHAT THEY WERE TOLD ON THEIR OWN
+   * (#12689).
+   *
+   * The on-call notices that tell several people at once - a team added to
+   * or taken off an escalation rule, a rule's people and schedules taken off
+   * with it, those who leave a team, the shift reminders a tick or a change
+   * sends - now tell them in one pass that names them, each pass its own
+   * event's. A shift reminder asks first whether its person has a setting
+   * for it at all (hasNotificationSetting), read for everybody too. Here,
+   * with people some of whom have no setting for one of the events, and one
+   * who left the project:
+   *
+   *   - everybody is sent exactly what they were sent when each read their
+   *     own, and the reminder's question has the same answers;
+   *   - the leave notices, through tellLeft itself, likewise, and each table
+   *     is read once where each leaver read it once each;
+   *   - 30 people reminded at once read each table once, as 3 do, and whether
+   *     each has a setting is one read, not 30;
+   *   - a setting another server makes after everybody's were read is found
+   *     by its person's own count, and their reminder is sent as it says.
+   */
+  describe("the on-call notices tell each person what they were told on their own (#12689)", () => {
+    const ADDED: NotificationSettingEventType =
+      NotificationSettingEventType.SEND_WHEN_USER_IS_ADDED_TO_ON_CALL_POLICY;
+    const REMOVED: NotificationSettingEventType =
+      NotificationSettingEventType.SEND_WHEN_USER_IS_REMOVED_FROM_ON_CALL_POLICY;
+    const STARTS: NotificationSettingEventType =
+      NotificationSettingEventType.SEND_BEFORE_USER_ON_CALL_SHIFT_STARTS;
+    const ON_CALL_EVENTS: Array<NotificationSettingEventType> = [
+      ADDED,
+      REMOVED,
+      STARTS,
+    ];
+    const TEMPLATE_OF: Map<NotificationSettingEventType, EmailTemplateType> =
+      new Map<NotificationSettingEventType, EmailTemplateType>([
+        [ADDED, EmailTemplateType.UserAddedToOnCallPolicy],
+        [REMOVED, EmailTemplateType.UserRemovedFromOnCallPolicy],
+        [STARTS, EmailTemplateType.UserOnCallShiftReminder],
+      ]);
+    const POLICY_ID: ObjectID = new ObjectID(
+      "e0000000-0000-4000-8000-00000000000e",
+    );
+    const RULE_ID: ObjectID = new ObjectID(
+      "e1000000-0000-4000-8000-00000000000e",
+    );
+    const TEAM_ID: ObjectID = new ObjectID(
+      "e2000000-0000-4000-8000-00000000000e",
+    );
+
+    function startOver(): void {
+      nextRowNumber = 0;
+      tables = emptyTables();
+      reads.length = 0;
+      sent.length = 0;
+      twilioReads.length = 0;
+      customChannelReads = 0;
+      projectReads = 0;
+    }
+
+    /*
+     * Someone with every method, and a setting - every channel on, but
+     * `channels` - for each on-call event but those `without` one.
+     */
+    function addPerson(
+      index: number,
+      options: {
+        isMember?: boolean | undefined;
+        without?: Array<NotificationSettingEventType> | undefined;
+        channels?: Partial<Record<string, boolean>> | undefined;
+      } = {},
+    ): User {
+      const user: User = addOwner(tables, index, {
+        isMember: options.isMember,
+        hasSetting: false,
+      });
+
+      for (const eventType of ON_CALL_EVENTS) {
+        if ((options.without || []).includes(eventType)) {
+          continue;
+        }
+
+        tables.settings.push({
+          _id: rowId(),
+          userId: user.id!.toString(),
+          projectId: PROJECT_ID.toString(),
+          eventType: eventType,
+          alertByEmail: true,
+          alertBySMS: true,
+          alertByCall: true,
+          alertByPush: true,
+          alertByWhatsApp: true,
+          alertByTelegram: true,
+          alertBySlack: true,
+          alertByMicrosoftTeams: true,
+          alertByMattermost: true,
+          alertByWebhook: true,
+          alertByCustomChannel: true,
+          ...(options.channels || {}),
+        });
+      }
+
+      return user;
+    }
+
+    // People as they come: a channel off, a setting missing, one who left.
+    function mix(): Array<User> {
+      startOver();
+
+      return [
+        addPerson(1),
+        addPerson(2),
+        addPerson(3, { channels: { alertBySMS: false, alertBySlack: false } }),
+        // Never set anything up for being added, nor for their shifts.
+        addPerson(4, { without: [ADDED, STARTS] }),
+        // Left the project: their rows are still there.
+        addPerson(5, { isMember: false }),
+        // Turned off being told they were removed: no setting for it.
+        addPerson(6, { without: [REMOVED] }),
+      ];
+    }
+
+    // What an on-call notice of `eventType` sends one person, as its site composes it.
+    function onCallNotificationFor(
+      user: User,
+      eventType: NotificationSettingEventType,
+    ): Parameters<
+      typeof UserNotificationSettingService.sendUserNotification
+    >[0] {
+      const what: string =
+        eventType === ADDED
+          ? "You have been added to the on-call policy Payments for team Platform"
+          : eventType === REMOVED
+            ? "You have been removed from the on-call policy Payments for team Platform"
+            : "Your on-call shift on Primary for Payments starts in 1 hour";
+
+      return {
+        userId: user.id!,
+        projectId: PROJECT_ID,
+        eventType: eventType,
+        emailEnvelope: {
+          templateType: TEMPLATE_OF.get(eventType)!,
+          vars: { onCallPolicyName: "Payments" },
+          subject: what,
+          isSubjectLiteral: true,
+        } as unknown as EmailEnvelope,
+        smsMessage: { message: `${what}.` } as SMSMessage,
+        callRequestMessage: {
+          data: [{ sayMessage: `This is a message from OneUptime. ${what}.` }],
+        } as unknown as CallRequestMessage,
+        pushNotificationMessage: {
+          title: "On-call",
+          body: what,
+        } as PushNotificationMessage,
+        whatsAppMessage: {
+          templateKey: "oneuptime_on_call_notice",
+          templateVariables: { on_call_policy_name: "Payments" },
+        } as unknown as WhatsAppMessagePayload,
+        onCallPolicyId: POLICY_ID,
+        onCallPolicyEscalationRuleId: RULE_ID,
+      };
+    }
+
+    // As before #12689: everybody in the loop reads their own, in no pass.
+    async function withoutPasses(work: () => Promise<void>): Promise<void> {
+      const newPass: SpyInstance<typeof SharedReads.newPass> = jest
+        .spyOn(SharedReads, "newPass")
+        .mockImplementation((): SharedReadsPass => {
+          return {
+            run: <T>(inner: () => Promise<T>): Promise<T> => {
+              return inner();
+            },
+          } as unknown as SharedReadsPass;
+        });
+
+      try {
+        await work();
+      } finally {
+        newPass.mockRestore();
+      }
+    }
+
+    /*
+     * Each event told to everybody, as its loop tells them: a team added,
+     * then taken off, then their shifts about to start - a reminder sent
+     * after asking whether its person has a setting for it, as the runner
+     * asks. In one pass for each event that names everybody, or each on
+     * their own. Answers what each reminder's question was answered.
+     */
+    async function tellEveryEvent(
+      people: Array<User>,
+      isInOnePass: boolean,
+      afterReminding?: (person: User) => void,
+    ): Promise<Array<string>> {
+      const answers: Array<string> = [];
+      const inItsPass: (work: () => Promise<void>) => Promise<void> = async (
+        work: () => Promise<void>,
+      ): Promise<void> => {
+        if (!isInOnePass) {
+          await work();
+          return;
+        }
+
+        await SharedReads.newPass({
+          people: people.map((user: User): ObjectID | null => {
+            return user.id;
+          }),
+        }).run(work);
+      };
+
+      for (const eventType of [ADDED, REMOVED]) {
+        await inItsPass(async (): Promise<void> => {
+          for (const person of people) {
+            await UserNotificationSettingService.sendUserNotification(
+              onCallNotificationFor(person, eventType),
+            );
+          }
+        });
+      }
+
+      await inItsPass(async (): Promise<void> => {
+        for (const person of people) {
+          const hasSetting: boolean =
+            await UserNotificationSettingService.hasNotificationSetting({
+              userId: person.id!,
+              projectId: PROJECT_ID,
+              eventType: STARTS,
+            });
+
+          answers.push(`${person.id!.toString()} ${hasSetting}`);
+
+          await UserNotificationSettingService.sendUserNotification(
+            onCallNotificationFor(person, STARTS),
+          );
+
+          if (afterReminding) {
+            afterReminding(person);
+          }
+        }
+      });
+
+      await settle();
+
+      return answers;
+    }
+
+    function subjectsSentTo(index: number): Array<string> {
+      const address: string = `owner${index}@example.com`;
+
+      return sent
+        .filter((one: Sent): boolean => {
+          return one.channel === "email" && emailAddressOf(one) === address;
+        })
+        .map((one: Sent): string => {
+          return (one.what as Array<{ subject: string }>)[0]!.subject;
+        })
+        .sort();
+    }
+
+    test("everybody told of a team added, of it taken off and of a shift about to start is sent in one pass each what they were sent reading their own", async () => {
+      seedSettingsAsTheJobsDo();
+
+      const eachOnTheirOwnAnswers: Array<string> = await tellEveryEvent(
+        mix(),
+        false,
+      );
+      const eachOnTheirOwn: Array<string> = sentInOrder();
+
+      const inOnePassAnswers: Array<string> = await tellEveryEvent(mix(), true);
+
+      expect(sentInOrder()).toEqual(eachOnTheirOwn);
+      expect(inOnePassAnswers).toEqual(eachOnTheirOwnAnswers);
+
+      // Each of the three passes read everybody's setting for its event once.
+      expect(
+        readsOf("settings").every((read: ReadMade): boolean => {
+          return read.isForEverybody && read.people === 6;
+        }),
+      ).toBe(true);
+      // The question, then the setting, for the reminder: 4 in all.
+      expect(readsOf("settings")).toHaveLength(4);
+      // Counted on their own: only person 4, of whom it found none.
+      expect(readsOf("settingCounts")).toHaveLength(1);
+      expect(inOnePassAnswers).toEqual(
+        [1, 2, 3, 4, 5, 6].map((index: number): string => {
+          return `${ownerId(index).toString()} ${index !== 4}`;
+        }),
+      );
+
+      // Somebody who left is told nothing; nor of an event they have no setting for.
+      expect(subjectsSentTo(5)).toEqual([]);
+      expect(subjectsSentTo(4)).toEqual([
+        "You have been removed from the on-call policy Payments for team Platform",
+      ]);
+      expect(subjectsSentTo(6)).toEqual([
+        "You have been added to the on-call policy Payments for team Platform",
+        "Your on-call shift on Primary for Payments starts in 1 hour",
+      ]);
+      expect(subjectsSentTo(1)).toHaveLength(3);
+    });
+
+    test("REGRESSION: people leaving a team are told through tellLeft in one pass what each was told on their own, each table read once instead of once each", async () => {
+      const teamRow: OnCallDutyPolicyEscalationRuleTeam =
+        new OnCallDutyPolicyEscalationRuleTeam();
+      teamRow.projectId = PROJECT_ID;
+      teamRow.teamId = TEAM_ID;
+      teamRow.onCallDutyPolicyId = POLICY_ID;
+      teamRow.onCallDutyPolicyEscalationRuleId = RULE_ID;
+
+      const ruleRow: OnCallDutyPolicyEscalationRule =
+        new OnCallDutyPolicyEscalationRule();
+      ruleRow._id = RULE_ID.toString();
+      ruleRow.name = "Level 1";
+      ruleRow.order = 1;
+      ruleRow.onCallDutyPolicyId = POLICY_ID;
+      ruleRow.onCallDutyPolicy = { name: "Payments" } as never;
+
+      jest
+        .spyOn(OnCallDutyPolicyEscalationRuleService, "findBy")
+        .mockResolvedValue([ruleRow] as never);
+      // Nothing else on the policy pages any of them.
+      jest
+        .spyOn(EscalationRuleReach, "readPolicyPathsOfPerson")
+        .mockResolvedValue(new Map() as never);
+      jest
+        .spyOn(OnCallDutyPolicyService, "getOnCallDutyPolicyLinkInDashboard")
+        .mockResolvedValue(
+          URL.fromString("https://oneuptime.example/on-call/payments"),
+        );
+
+      const tellThemTheyLeft: (people: Array<User>) => Promise<void> = async (
+        people: Array<User>,
+      ): Promise<void> => {
+        /*
+         * Read before person 5 left the project: named in the pass, they are
+         * told nothing, as on their own - only a member's setting is read.
+         */
+        jest.spyOn(ProjectMembership, "getMemberUserIds").mockResolvedValue(
+          new Set<string>(
+            people.map((user: User): string => {
+              return user.id!.toString().toLowerCase();
+            }),
+          ) as never,
+        );
+
+        await OnCallLeaveNotices.tellLeft({
+          projectId: PROJECT_ID,
+          leavers: people.map((user: User): OnCallLeaver => {
+            return { userId: user.id!, teamIds: [TEAM_ID] };
+          }),
+          teamsLeft: {
+            teamRows: [teamRow],
+            teamNames: new Map<string, string>([
+              [TEAM_ID.toString().toLowerCase(), "Platform"],
+            ]),
+          },
+        });
+        await settle();
+      };
+
+      await withoutPasses(async (): Promise<void> => {
+        await tellThemTheyLeft(mix());
+      });
+      const eachOnTheirOwn: Array<string> = sentInOrder();
+      const readOnTheirOwn: Record<string, number> = readCounts();
+
+      const people: Array<User> = mix();
+      await tellThemTheyLeft(people);
+
+      expect(sentInOrder()).toEqual(eachOnTheirOwn);
+      // Told: every leaver but the one who left the project, and the one with no setting.
+      expect(
+        [1, 2, 3, 4, 5, 6].filter((index: number): boolean => {
+          return subjectsSentTo(index).length > 0;
+        }),
+      ).toEqual([1, 2, 3, 4]);
+
+      // Once for everybody, where each leaver read their own.
+      expect(readOnTheirOwn["settings"]).toBe(6);
+      expect(readOnTheirOwn["emails"]).toBe(4);
+      expect(readCounts()["settings"]).toBe(1);
+      expect(readCounts()["emails"]).toBe(1);
+      expect(
+        reads.filter((read: ReadMade): boolean => {
+          return !read.isForEverybody;
+        }),
+      ).toEqual([]);
+      expect(readsOf("settings")[0]!.people).toBe(people.length);
+    });
+
+    test("30 people reminded of a shift in one pass read each table once, as 3 do - whether each has a setting too; each on their own, 30 times", async () => {
+      seedSettingsAsTheJobsDo();
+
+      const remind: (
+        people: Array<User>,
+        isInOnePass: boolean,
+      ) => Promise<void> = async (
+        people: Array<User>,
+        isInOnePass: boolean,
+      ): Promise<void> => {
+        const remindEach: () => Promise<void> = async (): Promise<void> => {
+          for (const person of people) {
+            await UserNotificationSettingService.hasNotificationSetting({
+              userId: person.id!,
+              projectId: PROJECT_ID,
+              eventType: STARTS,
+            });
+            await UserNotificationSettingService.sendUserNotification(
+              onCallNotificationFor(person, STARTS),
+            );
+          }
+        };
+
+        if (isInOnePass) {
+          await SharedReads.newPass({
+            people: people.map((user: User): ObjectID | null => {
+              return user.id;
+            }),
+          }).run(remindEach);
+        } else {
+          await remindEach();
+        }
+
+        await settle();
+      };
+
+      const counted: Array<Record<string, number>> = [];
+
+      for (const count of [3, 30]) {
+        startOver();
+        const people: Array<User> = [];
+
+        for (let index: number = 1; index <= count; index++) {
+          people.push(addPerson(index));
+        }
+
+        await remind(people, true);
+
+        expect(
+          reads.filter((read: ReadMade): boolean => {
+            return !read.isForEverybody;
+          }),
+        ).toEqual([]);
+        expect(
+          sent.filter((one: Sent): boolean => {
+            return one.channel === "email";
+          }),
+        ).toHaveLength(count);
+
+        counted.push(readCounts());
+      }
+
+      expect(counted[1]).toEqual(counted[0]);
+      // Whether each has a setting, then the setting: each read once.
+      expect(counted[1]!["settings"]).toBe(2);
+      expect(counted[1]!["settingCounts"]).toBeUndefined();
+
+      startOver();
+      const people: Array<User> = [];
+
+      for (let index: number = 1; index <= 30; index++) {
+        people.push(addPerson(index));
+      }
+
+      await remind(people, false);
+
+      expect(readCounts()["settingCounts"]).toBe(30);
+      expect(readCounts()["settings"]).toBe(30);
+      expect(readCounts()["emails"]).toBe(30);
+    });
+
+    test("a reminder's person whose setting another server made after everybody's were read is found by their own count, and reminded as it says, as on their own", async () => {
+      seedSettingsAsTheJobsDo();
+
+      const build: () => Array<User> = (): Array<User> => {
+        startOver();
+
+        // Person 2 has no setting for their shifts - until person 1 is reminded.
+        return [addPerson(1), addPerson(2, { without: [STARTS] })];
+      };
+
+      const madeAfterTheFirst: (person: User) => void = (
+        person: User,
+      ): void => {
+        if (person.id!.toString() !== ownerId(1).toString()) {
+          return;
+        }
+
+        tables.settings.push({
+          _id: rowId(),
+          userId: ownerId(2).toString(),
+          projectId: PROJECT_ID.toString(),
+          eventType: STARTS,
+          alertByEmail: true,
+          alertBySMS: true,
+        });
+      };
+
+      const eachOnTheirOwnAnswers: Array<string> = await tellEveryEvent(
+        build(),
+        false,
+        madeAfterTheFirst,
+      );
+      const eachOnTheirOwn: Array<string> = sentInOrder();
+
+      const inOnePassAnswers: Array<string> = await tellEveryEvent(
+        build(),
+        true,
+        madeAfterTheFirst,
+      );
+
+      expect(inOnePassAnswers).toEqual(eachOnTheirOwnAnswers);
+      expect(inOnePassAnswers).toEqual([
+        `${ownerId(1).toString()} true`,
+        `${ownerId(2).toString()} true`,
+      ]);
+      expect(sentInOrder()).toEqual(eachOnTheirOwn);
+      // Reminded by email and text, as the setting made for them says.
+      expect(subjectsSentTo(2)).toContain(
+        "Your on-call shift on Primary for Payments starts in 1 hour",
+      );
+      expect(
+        sent.filter((one: Sent): boolean => {
+          return (
+            one.channel === "sms" &&
+            JSON.stringify(one.what).includes("starts in 1 hour") &&
+            JSON.stringify(one.what).includes("+15550000002")
+          );
+        }),
+      ).toHaveLength(1);
+    });
   });
 });
 
