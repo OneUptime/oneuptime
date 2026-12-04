@@ -129,8 +129,10 @@ echo "Starting backup...."
 # from (--table / --schema / --jobs).
 #
 # --clean/--create are deliberately absent: pg_dump ignores both for archive formats.
-# They are restore-time options, so restore.sh passes --clean --if-exists instead.
-# Ownership and ACLs are still dumped (no --no-owner / --no-acl).
+# restore.sh restores into a new, empty database instead, where there is
+# nothing to drop, and switches OneUptime to it (#12896).
+# Ownership and ACLs are still dumped (no --no-owner / --no-acl); restore.sh
+# leaves them out, so what it restores belongs to the user OneUptime connects as.
 #
 # The postgres:15 image matches docker-compose.base.yml's PostgreSQL 15 server
 # so pg_dump never fails on a major-version mismatch. The password rides in

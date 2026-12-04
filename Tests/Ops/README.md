@@ -209,8 +209,32 @@ days), the room check that refuses a run, and `restore.sh`'s choice of the
 newest dump unless told which, with the scripts' `docker`, `df` and `node`
 stubbed. Old `db-DD.backup` names still restore by name.
 
+`restore.sh` restores into a new database and switches OneUptime to it
+(#12896). With `docker` and `npm` stubbed, the tests run each step in order -
+stop OneUptime, save the database as it is, restore into
+`<name>_restore_<time>`, `npm run migrate` on it, rename both databases in one
+statement, clear the cached permissions in Valkey
+(`Scripts/Install/ClearPermissionCaches.sh`, against a stubbed `valkey-cli`),
+`npm start` - and fail each step in turn: the step is named, the new database
+dropped, OneUptime started again, and nothing renamed.
+
 The scripts and the library are also checked with `bash -n`, and with
 `shellcheck` when it is on PATH (skipped, not failed, when it is not).
+
+### `RestoreRuntime.test.js`
+
+`restore.sh` against a real PostgreSQL (`RUN_COMPOSE_DATABASE_RUNTIME_TESTS=1`,
+in a throwaway `postgres:15` container). `backup.sh` dumps a database of
+"release N"; "release N+1" adds a table with foreign keys to it and the data
+changes; `restore.sh` must give back exactly what was dumped - rows,
+constraints, indexes and sequences - with N+1's table made again, empty, by
+N+1's migration, and keep the database it replaced, untouched, as
+`<name>_old_<time>`. A dump cut short, a migration that fails, a user that
+may not create databases and one that may not rename the database (it does
+not own it) each leave the database as it was. Docker Compose's
+part (stopping and starting OneUptime, `npm run migrate` in the app's image,
+Valkey) is stubbed; the stubbed migration runs N+1's SQL on the database
+`restore.sh` names.
 
 ### `ComposeDataStorePorts.test.js`
 
