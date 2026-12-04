@@ -97,16 +97,28 @@ En un servidor nuevo con Ubuntu, Debian o una distribución basada en RHEL, un s
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+Así se ejecuta OneUptime en producción: el instalador prepara la [instalación completa desde el repositorio](#instalación-completa-desde-el-repositorio) de más abajo, que `npm run update`, `npm run backup`, `npm run restore` y `npm run doctor` mantienen en marcha. El [inicio rápido independiente](#inicio-rápido-independiente-sin-clonar-sin-nodejs) sirve para probar OneUptime.
+
 ### Inicio rápido independiente (sin clonar, sin Node.js)
 
-Si ya tienes Docker con el complemento Compose v2 y quieres iniciar OneUptime sin clonar el repositorio ni instalar Node.js en el host, descarga el archivo independiente `compose.quickstart.yml` e inícialo directamente:
+El inicio rápido ejecuta OneUptime desde un solo archivo, para probarlo: para un servidor del que dependes, usa el instalador de arriba. El inicio rápido no tiene ninguna de las herramientas de la instalación completa:
+
+- `npm run update`, que añade los ajustes nuevos, aplica los valores predeterminados que cambiaron y se detiene antes de que una actualización salte una versión mayor: [Actualizar el inicio rápido](#actualizar-el-inicio-rápido) vuelve a descargar el archivo en su lugar.
+- `npm run backup` y `npm run restore`, y lo que Configuración del servidor en el Admin Dashboard muestra de sus copias de seguridad: [Hacer copia de seguridad del inicio rápido](#hacer-copia-de-seguridad-del-inicio-rápido) lo hace a mano.
+- `npm run doctor`, y las comprobaciones que hace `npm start` antes y después de iniciar OneUptime.
+- Límites de memoria ajustados al servidor: con menos de 16 GB de memoria, defínelos tú mismo en `.env`, como muestra el encabezado del archivo.
+- Los overlays low-RAM y scale, el ClamAV incluido y el archivo append-only de Valkey (`VALKEY_APPEND_ONLY`).
+
+Si ya tienes Docker con el complemento Compose v2 y quieres iniciar OneUptime sin clonar el repositorio ni instalar Node.js en el host, descarga el archivo independiente `compose.quickstart.yml`, con el perfil seccomp de la sonda a su lado, e inícialo en esa carpeta:
 
 ```bash
-curl -fsSLO https://oneuptime.com/compose.quickstart.yml
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.com/compose.quickstart.seccomp.json
 docker compose -f compose.quickstart.yml up -d
 ```
 
-En el primer arranque, `init-secrets` genera secretos aleatorios de 256 bits en volúmenes persistentes de Docker para que los reinicios los reutilicen automáticamente, y la configuración de ClickHouse viene integrada directamente en el archivo Compose. Para configurar un `HOST` personalizado, HTTPS, puertos o tus propios secretos, coloca un archivo `.env` estándar junto a `compose.quickstart.yml` y vuelve a ejecutar `docker compose -f compose.quickstart.yml up -d`.
+En el primer arranque, `init-secrets` genera secretos aleatorios de 256 bits en volúmenes persistentes de Docker para que los reinicios los reutilicen automáticamente, y la configuración de ClickHouse viene integrada directamente en el archivo Compose. La sonda ejecuta los navegadores de tus monitores sintéticos aislados como en la instalación completa, con el perfil seccomp de `compose.quickstart.seccomp.json`: mantenlo en la misma carpeta, o el arranque se detiene antes de cambiar nada.
+
+Para configurar un `HOST` personalizado, HTTPS, puertos, el correo electrónico o tus propios secretos, coloca un archivo `.env` estándar junto a `compose.quickstart.yml` y vuelve a ejecutar `docker compose -f compose.quickstart.yml up -d`. Cada ajuste que [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) tiene para la aplicación, el ingress, la sonda y el runner funciona ahí, con el mismo valor predeterminado que en la instalación completa. Pon entre comillas simples un valor que contenga un `$` o un `#`, como `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`: sin ellas, Compose lee el `$` como el inicio de una variable y el `#` como el inicio de un comentario.
 
 Then create the admin account with the sign-up link the app writes to its log once it is up: only that link, which holds the server's setup token, can create the first account. This finds it:
 
@@ -672,6 +684,46 @@ Después borra la carpeta `oneuptime`.
 
 > [!CAUTION]
 > `--volumes` borra para siempre cada monitor, incidente, usuario y toda la telemetría. Haz primero una copia de seguridad si podrías necesitar algo.
+
+## Operar el inicio rápido independiente
+
+Estos pasos son para el [inicio rápido independiente](#inicio-rápido-independiente-sin-clonar-sin-nodejs). Ejecútalos en la carpeta que contiene `compose.quickstart.yml`. Para detenerlo, ejecuta `docker compose -f compose.quickstart.yml down`: sus datos se quedan en sus volúmenes, salvo que añadas `--volumes`, que los borra para siempre.
+
+### Actualizar el inicio rápido
+
+Haz primero una copia de seguridad. Después vuelve a descargar los dos archivos en la misma carpeta, donde se queda tu `.env`, descarga las imágenes nuevas e inícialas:
+
+```bash
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.com/compose.quickstart.seccomp.json
+docker compose -f compose.quickstart.yml pull
+docker compose -f compose.quickstart.yml up -d
+```
+
+Descarga el archivo cada vez: lleva los ajustes de cada versión y sus valores predeterminados, que las imágenes nuevas necesitan. Antes de pasar a una nueva versión mayor, lee [Actualización](/docs/installation/upgrading).
+
+### Hacer copia de seguridad del inicio rápido
+
+PostgreSQL guarda todo lo que configuras. El inicio rápido guarda las claves para leerlo en sus volúmenes `server-secrets` y `agent-secrets`: `ENCRYPTION_SECRET`, que cifra las contraseñas que guarda OneUptime, como la de tu servidor SMTP, la contraseña de la base de datos y la clave de la sonda. Haz copia de la base de datos y de las claves juntas, con tu `.env`:
+
+```bash
+docker compose -f compose.quickstart.yml exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > oneuptime.dump
+docker compose -f compose.quickstart.yml run --rm -T init-secrets tar -C /run -cf - oneuptime-secrets oneuptime-agent-secrets > oneuptime-secrets.tar
+```
+
+Quien tenga `oneuptime-secrets.tar` puede leer lo que contiene el volcado: guarda ambos fuera del servidor, donde solo tú puedas leerlos. La telemetría de ClickHouse no está en ellos. Haz la copia cada día, con cron por ejemplo, y luego confirma **Este servidor tiene copias de seguridad** en Configuración del servidor del Admin Dashboard.
+
+### Restaurar el inicio rápido
+
+Restaura en un inicio rápido que nunca se haya iniciado: en una carpeta de otro servidor, o en una carpeta con otro nombre en este, ya que Docker Compose nombra los volúmenes según la carpeta. Pon allí los dos archivos como en [Inicio rápido independiente](#inicio-rápido-independiente-sin-clonar-sin-nodejs), con tu `.env`, `oneuptime.dump` y `oneuptime-secrets.tar`, y ejecuta:
+
+```bash
+docker compose -f compose.quickstart.yml run --rm -T init-secrets tar -C /run -xf - < oneuptime-secrets.tar
+docker compose -f compose.quickstart.yml up -d postgres
+docker compose -f compose.quickstart.yml exec -T postgres sh -c 'until pg_isready -q -h 127.0.0.1; do sleep 1; done; pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-acl --exit-on-error' < oneuptime.dump
+docker compose -f compose.quickstart.yml up -d
+```
+
+Las claves vuelven antes de que se cree PostgreSQL, así que se crea con la contraseña antigua de la base de datos, y OneUptime lee lo que cifró el servidor antiguo, tu contraseña SMTP incluida. Una copia de seguridad se restaura en la versión de OneUptime que la hizo, o en una más reciente. Para restaurar en un inicio rápido que ya se ha iniciado, borra primero sus datos con `docker compose -f compose.quickstart.yml down --volumes`.
 
 ## Comprobar tu instalación
 

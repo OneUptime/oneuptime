@@ -19,6 +19,10 @@ const {
 } = require("./ReplacePlaceholderSecrets");
 const { ingressRequestOf } = require("./FollowIngressPort");
 const {
+  SHIPPED_CNAME_PLACEHOLDER,
+  pointCnameRecordsAtHost,
+} = require("./PointCnameRecordsAtHost");
+const {
   APP_SERVICE,
   FREE_DISK_FIX,
   askTheApp,
@@ -368,7 +372,6 @@ const fromPreflight = (list) => {
   });
 };
 
-const SHIPPED_CNAME_PLACEHOLDER = "oneuptime.yourcompany.com";
 const PROBE_PASSIVE_PORT_PATTERN =
   /EADDRINUSE[^\n]*\b(5140|2055|4739|6343)\b|\b(5140|2055|4739|6343)\b[^\n]*EADDRINUSE/i;
 
@@ -470,7 +473,8 @@ const isUnexpandedDatabasePassword = (value) => {
  *     restore.sh inherit DATABASE_PASSWORD cleanly;
  *   - replaces the shipped placeholder `oneuptime.yourcompany.com` in
  *     STATUS_PAGE_CNAME_RECORD / DASHBOARD_CNAME_RECORD with HOST's hostname
- *     when HOST is a real non-loopback domain.
+ *     when HOST is a real non-loopback domain, as npm start does
+ *     (PointCnameRecordsAtHost.js).
  *
  * Deliberately NEVER rotates DATABASE_PASSWORD or ENCRYPTION_SECRET, which
  * would break access to an existing database or existing encrypted rows,
@@ -501,18 +505,7 @@ const applySafeConfigFixes = (contents, options) => {
     );
   }
 
-  const settings = readSettings(nextContents);
-  const host = String(settings.get("HOST") || "").trim();
-  const hostname = splitHost(host).hostname;
-  const hostIsRealDomain =
-    Boolean(hostname) &&
-    hostname.toLowerCase() !== "localhost" &&
-    hostname !== "127.0.0.1" &&
-    hostname !== "::1" &&
-    !isIpAddress(hostname);
-
   const clearedBackupKeys = [];
-  const updatedCnameKeys = [];
 
   const updatedLines = nextContents.split("\n").map((line) => {
     const key = assignedKeyOf(line);
@@ -543,22 +536,12 @@ const applySafeConfigFixes = (contents, options) => {
       return `${body.slice(0, eqIndex + 1)}${lineEnding}`;
     }
 
-    if (
-      hostIsRealDomain &&
-      (key === "STATUS_PAGE_CNAME_RECORD" ||
-        key === "DASHBOARD_CNAME_RECORD") &&
-      unquoted.toLowerCase() === SHIPPED_CNAME_PLACEHOLDER
-    ) {
-      if (updatedCnameKeys.indexOf(key) === -1) {
-        updatedCnameKeys.push(key);
-      }
-      return `${body.slice(0, eqIndex + 1)}${hostname}${lineEnding}`;
-    }
-
     return line;
   });
 
-  nextContents = updatedLines.join("\n");
+  const cnameResult = pointCnameRecordsAtHost(updatedLines.join("\n"));
+
+  nextContents = cnameResult.contents;
 
   if (clearedBackupKeys.length > 0) {
     fixes.push(
@@ -566,9 +549,9 @@ const applySafeConfigFixes = (contents, options) => {
     );
   }
 
-  if (updatedCnameKeys.length > 0) {
+  if (cnameResult.pointed.length > 0) {
     fixes.push(
-      `Updated ${updatedCnameKeys.join(", ")} from ${SHIPPED_CNAME_PLACEHOLDER} to ${hostname}.`,
+      `Updated ${cnameResult.pointed.join(", ")} from ${SHIPPED_CNAME_PLACEHOLDER} to ${cnameResult.target}.`,
     );
   }
 

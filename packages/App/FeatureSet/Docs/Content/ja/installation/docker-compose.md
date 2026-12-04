@@ -97,16 +97,28 @@ flowchart TB
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+本番環境ではこの方法で OneUptime を実行してください。インストーラーは下の[リポジトリ全体からのインストール](#リポジトリ全体からのインストール)をセットアップし、`npm run update`、`npm run backup`、`npm run restore`、`npm run doctor` がその運用を支えます。[スタンドアロン・クイックスタート](#スタンドアロンクイックスタートクローン不要nodejs-不要)は OneUptime を試すためのものです。
+
 ### スタンドアロン・クイックスタート（クローン不要・Node.js 不要）
 
-Compose v2 プラグイン付きの Docker がすでに入っていて、リポジトリをクローンしたりホストに Node.js をインストールしたりせずに OneUptime を起動したい場合は、単独の `compose.quickstart.yml` ファイルをダウンロードして直接起動できます。
+クイックスタートは OneUptime を 1 つのファイルから実行するもので、試用向けです。頼りにするサーバーには上のインストーラーを使ってください。クイックスタートには、フルインストールのツールがどれもありません。
+
+- `npm run update`: 新しい設定を追加し、変更されたデフォルト値を設定し、アップデートがメジャーバージョンを飛ばす前に止まります。代わりに[クイックスタートをアップデートする](#クイックスタートをアップデートする)でファイルをもう一度ダウンロードします。
+- `npm run backup` と `npm run restore`、そして Admin Dashboard の サーバーの設定 がそれらのバックアップについて表示する内容。代わりに[クイックスタートをバックアップする](#クイックスタートをバックアップする)で手作業で行います。
+- `npm run doctor`、および `npm start` が OneUptime の起動前後に行うチェック。
+- サーバーに合わせたメモリ上限。メモリが 16 GB 未満なら、ファイルのヘッダーにあるとおり、`.env` に自分で設定してください。
+- low-RAM と scale のオーバーレイ、同梱の ClamAV、Valkey の append-only ファイル（`VALKEY_APPEND_ONLY`）。
+
+Compose v2 プラグイン付きの Docker がすでに入っていて、リポジトリをクローンしたりホストに Node.js をインストールしたりせずに OneUptime を起動したい場合は、単独の `compose.quickstart.yml` ファイルをプローブの seccomp プロファイルと一緒にダウンロードし、そのフォルダーで起動します。
 
 ```bash
-curl -fsSLO https://oneuptime.com/compose.quickstart.yml
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.com/compose.quickstart.seccomp.json
 docker compose -f compose.quickstart.yml up -d
 ```
 
-初回起動時に `init-secrets` がランダムな 256 ビットのシークレットを永続的な Docker ボリュームへ生成するため、再起動後も自動的に再利用されます。ClickHouse の設定も Compose ファイル内に直接組み込まれています。独自の `HOST`、HTTPS、ポート、またはシークレットを設定するには、`compose.quickstart.yml` と同じディレクトリに標準の `.env` ファイルを置き、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。
+初回起動時に `init-secrets` がランダムな 256 ビットのシークレットを永続的な Docker ボリュームへ生成するため、再起動後も自動的に再利用されます。ClickHouse の設定も Compose ファイル内に直接組み込まれています。プローブは合成モニターのブラウザーをフルインストールと同じように制限して実行し、その seccomp プロファイルは `compose.quickstart.seccomp.json` にあります。このファイルは同じフォルダーに置いてください。ない場合、起動は何も変更する前に止まります。
+
+独自の `HOST`、HTTPS、ポート、メール、またはシークレットを設定するには、`compose.quickstart.yml` と同じディレクトリに標準の `.env` ファイルを置き、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。[`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) にあるアプリ、イングレス、プローブ、ランナーの設定はすべてそこで使え、デフォルト値もフルインストールと同じです。`$` や `#` を含む値は、`GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'` のように一重引用符で囲んでください。囲まないと、Compose は `$` を変数の始まり、`#` をコメントの始まりとして読みます。
 
 Then create the admin account with the sign-up link the app writes to its log once it is up: only that link, which holds the server's setup token, can create the first account. This finds it:
 
@@ -672,6 +684,46 @@ sh Scripts/Install/WithConfig.sh docker compose down --volumes --remove-orphans
 
 > [!CAUTION]
 > `--volumes` は、すべてのモニター、インシデント、ユーザー、テレメトリを完全に削除します。どれかが必要になる可能性があるなら、先にバックアップを取ってください。
+
+## スタンドアロン・クイックスタートを運用する
+
+ここの手順は[スタンドアロン・クイックスタート](#スタンドアロンクイックスタートクローン不要nodejs-不要)用です。`compose.quickstart.yml` があるフォルダーで実行してください。停止するには `docker compose -f compose.quickstart.yml down` を実行します。データはボリュームに残りますが、`--volumes` を付けると完全に削除されます。
+
+### クイックスタートをアップデートする
+
+まずバックアップを取ります。次に、`.env` が残っている同じフォルダーに両方のファイルをもう一度ダウンロードし、新しいイメージを取得して起動します。
+
+```bash
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.com/compose.quickstart.seccomp.json
+docker compose -f compose.quickstart.yml pull
+docker compose -f compose.quickstart.yml up -d
+```
+
+ファイルは毎回ダウンロードしてください。各リリースの設定とそのデフォルト値が含まれており、新しいイメージにはそれが必要です。新しいメジャーバージョンに移る前に、[アップグレード](/docs/installation/upgrading)を読んでください。
+
+### クイックスタートをバックアップする
+
+PostgreSQL には設定したものがすべて入っています。その鍵を、クイックスタートは `server-secrets` と `agent-secrets` のボリュームに保管しています。OneUptime が保存するパスワード（SMTP サーバーのものなど）を暗号化する `ENCRYPTION_SECRET`、データベースのパスワード、プローブの鍵です。データベースと鍵を `.env` と一緒にまとめてバックアップしてください。
+
+```bash
+docker compose -f compose.quickstart.yml exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > oneuptime.dump
+docker compose -f compose.quickstart.yml run --rm -T init-secrets tar -C /run -cf - oneuptime-secrets oneuptime-agent-secrets > oneuptime-secrets.tar
+```
+
+`oneuptime-secrets.tar` を持つ人はダンプの中身を読めます。両方ともサーバーの外の、自分だけが読める場所に保管してください。ClickHouse のテレメトリーは含まれません。毎日（たとえば cron で）バックアップし、そのあと Admin Dashboard の サーバーの設定 で **このサーバーはバックアップされています** を確認してください。
+
+### クイックスタートを復元する
+
+一度も起動していないクイックスタートに復元します。Docker Compose はボリュームにフォルダー名を付けるため、別のサーバーのフォルダーか、このサーバー上の別の名前のフォルダーを使います。[スタンドアロン・クイックスタート](#スタンドアロンクイックスタートクローン不要nodejs-不要)と同じように 2 つのファイルを置き、`.env`、`oneuptime.dump`、`oneuptime-secrets.tar` も置いてから、次を実行します。
+
+```bash
+docker compose -f compose.quickstart.yml run --rm -T init-secrets tar -C /run -xf - < oneuptime-secrets.tar
+docker compose -f compose.quickstart.yml up -d postgres
+docker compose -f compose.quickstart.yml exec -T postgres sh -c 'until pg_isready -q -h 127.0.0.1; do sleep 1; done; pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-acl --exit-on-error' < oneuptime.dump
+docker compose -f compose.quickstart.yml up -d
+```
+
+鍵は PostgreSQL が作成される前に戻るので、PostgreSQL は古いデータベースパスワードで作成され、OneUptime は古いサーバーが暗号化したもの（SMTP パスワードを含む）を読めます。バックアップは、それを作成した OneUptime のバージョンか、それより新しいバージョンに復元できます。すでに起動したクイックスタートに復元するには、先に `docker compose -f compose.quickstart.yml down --volumes` でそのデータを削除してください。
 
 ## インストールを確認する
 
