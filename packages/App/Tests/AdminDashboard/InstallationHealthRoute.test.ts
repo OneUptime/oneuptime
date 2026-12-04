@@ -18,6 +18,7 @@ import AdminHealthRouter, {
   getRedactedConfigWarnings,
   InstallationHealthClickhouseHealthAnswering,
   InstallationHealthReaders,
+  readGlobalProbeReleases,
   readGlobalProbesBehind,
 } from "../../API/AdminHealth";
 import {
@@ -64,6 +65,7 @@ import InstallationHealthUtil, {
   InstallationHealthFacts,
   InstallationHealthFinding,
   InstallationHealthFindingId,
+  InstallationHealthGlobalProbeReleases,
   InstallationHealthLevel,
   InstallationHealthProbeBehind,
   InstallationHealthUnchecked,
@@ -112,6 +114,11 @@ import {
   InstallationHealthOwnChecks,
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
+import {
+  ProcessEnd,
+  ProcessEndedBoot,
+  ProcessFleet,
+} from "Common/Types/InstallationHealth/ProcessHealth";
 import { InstallationHealthScheduledJobs } from "Common/Types/InstallationHealth/ScheduledJobsHealth";
 import { QueueWaitReading } from "Common/Types/InstallationHealth/QueueBacklog";
 import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
@@ -528,6 +535,254 @@ describe("the facts", () => {
 
     expect(scheduledJobs).not.toHaveBeenCalled();
     expect(withoutValkey.scheduledJobs).toBe(null);
+  });
+
+  /*
+   * #12763: every server process writes its version, memory and restarts to
+   * Valkey. Read, a process that keeps restarting is a finding. Unread, they
+   * are no process in trouble: a reader that fails, or gives nothing, is a
+   * check that could not run, named with why, and with Valkey down they are
+   * not asked for (#12759, as every other check since).
+   */
+  test("the server's processes are read from Valkey: one that keeps restarting is a finding, and unread they are named as not checked", async () => {
+    const nowMs: number = Date.now();
+    const at: (minutesAgo: number) => string = (minutesAgo: number): string => {
+      return new Date(nowMs - minutesAgo * 60 * 1000).toISOString();
+    };
+    const fleet: ProcessFleet = {
+      checkedAt: at(0),
+      installKind: ServerInstallKind.DockerCompose,
+      running: [
+        {
+          bootId: "boot-4",
+          hostname: "oneuptime-app-1",
+          role: "all",
+          version: "10.0.5",
+          startedAt: at(2),
+          reportedAt: at(0),
+          heapUsedBytes: 100 * 1024 * 1024,
+          heapLimitBytes: 2048 * 1024 * 1024,
+          rssBytes: 300 * 1024 * 1024,
+          memoryLimitBytes: null,
+          longestGcPauseMs: null,
+          samples: [],
+          uncleanRestartsLastHour: 3,
+        },
+      ],
+      ended: [1, 2, 3].map((index: number): ProcessEndedBoot => {
+        return {
+          bootId: `boot-${index}`,
+          hostname: "oneuptime-app-1",
+          role: "all",
+          version: "10.0.5",
+          startedAt: at(40 - index * 10),
+          endedAt: at(38 - index * 10),
+          end: ProcessEnd.Unclean,
+          error: null,
+          memoryPercent: 40,
+          isRestarted: true,
+        };
+      }),
+      missingRoles: [],
+    };
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        processes: async (): Promise<ProcessFleet | null> => {
+          return fleet;
+        },
+      }),
+    );
+
+    expect(facts.processes).toEqual(fleet);
+    expect(
+      InstallationHealthUtil.evaluate(facts).map(
+        (finding: InstallationHealthFinding): [string, string] => {
+          return [finding.id, finding.level];
+        },
+      ),
+    ).toEqual([
+      ["process-restarting-all-oneuptime-app-1", InstallationHealthLevel.Warn],
+    ]);
+
+    // A reader that fails: no processes, and named as not checked, with why.
+    const failed: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        processes: async (): Promise<ProcessFleet | null> => {
+          throw new Error("ETIMEDOUT");
+        },
+      }),
+    );
+
+    expect(failed.processes).toBeUndefined();
+    expect(failed.unchecked).toContainEqual({
+      check: InstallationHealthCheck.Processes,
+      reason: InstallationHealthUncheckedReason.Failed,
+      error: "ETIMEDOUT",
+    });
+    expect(findingIdsOf(failed)).toEqual(["unchecked-processes"]);
+
+    // One that gives nothing could not read their records: the same.
+    const unread: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        processes: async (): Promise<ProcessFleet | null> => {
+          return null;
+        },
+      }),
+    );
+
+    expect(unread.processes).toBeUndefined();
+    expect(unread.unchecked).toContainEqual({
+      check: InstallationHealthCheck.Processes,
+      reason: InstallationHealthUncheckedReason.Failed,
+      error: "their records in Valkey could not be read",
+    });
+    expect(findingIdsOf(unread)).toEqual(["unchecked-processes"]);
+
+    // With Valkey down, they are not asked for.
+    const processes: Mock<() => Promise<ProcessFleet | null>> = jest.fn(
+      async (): Promise<ProcessFleet | null> => {
+        return fleet;
+      },
+    );
+
+    const withoutValkey: InstallationHealthFacts =
+      await getInstallationHealthFacts(
+        readers({
+          isValkeyConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          processes: processes,
+        }),
+      );
+
+    expect(processes).not.toHaveBeenCalled();
+    expect(withoutValkey.processes).toBeUndefined();
+    expect(withoutValkey.unchecked).toContainEqual({
+      check: InstallationHealthCheck.Processes,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Valkey,
+    });
+  });
+
+  test("the connected global probes' releases are read from PostgreSQL: one a minor release behind is a finding, and unread the global probes are named as not checked (#12772, #12759)", async () => {
+    const releases: InstallationHealthGlobalProbeReleases = {
+      checkedAt: new Date().toISOString(),
+      installKind: ServerInstallKind.DockerCompose,
+      probes: [{ probeId: "probe-1", name: "Probe-1", version: "18.3.2" }],
+    };
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        globalProbeReleases:
+          async (): Promise<InstallationHealthGlobalProbeReleases | null> => {
+            return releases;
+          },
+      }),
+    );
+
+    expect(facts.globalProbeReleases).toEqual(releases);
+
+    // Against a server on 18.4.0, whatever this test's own version is.
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate({
+        ...facts,
+        version: { ...facts.version, current: "18.4.0" },
+      });
+
+    expect(
+      findings.map((finding: InstallationHealthFinding): [string, string] => {
+        return [finding.id, finding.sentence];
+      }),
+    ).toEqual([
+      [
+        "global-probe-release-probe-1",
+        "Global probe Probe-1 runs 18.3.2; this OneUptime runs 18.4.0.",
+      ],
+    ]);
+    expect(findings[0]!.fixSentence).toBe(
+      "Run npm run update to update the probes Docker Compose runs. A probe you started yourself: pull oneuptime/probe:18.4.0 and start it again.",
+    );
+
+    /*
+     * A reader that fails, or PostgreSQL away: nothing read, and the global
+     * probes' check named as one that could not run (#12759).
+     */
+    const failed: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        globalProbeReleases:
+          async (): Promise<InstallationHealthGlobalProbeReleases | null> => {
+            throw new Error("ECONNRESET");
+          },
+      }),
+    );
+
+    expect(failed.globalProbeReleases).toBeUndefined();
+    expect(failed.unchecked).toContainEqual({
+      check: InstallationHealthCheck.GlobalProbes,
+      reason: InstallationHealthUncheckedReason.Failed,
+      error: "ECONNRESET",
+    });
+    expect(findingIdsOf(failed)).toEqual(["unchecked-global-probes"]);
+
+    const globalProbeReleases: Mock<
+      () => Promise<InstallationHealthGlobalProbeReleases | null>
+    > = jest.fn(
+      async (): Promise<InstallationHealthGlobalProbeReleases | null> => {
+        return releases;
+      },
+    );
+    const withoutPostgres: InstallationHealthFacts =
+      await getInstallationHealthFacts(
+        readers({
+          isPostgresConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          globalProbeReleases: globalProbeReleases,
+        }),
+      );
+
+    expect(globalProbeReleases).not.toHaveBeenCalled();
+    expect(withoutPostgres.globalProbeReleases).toBeUndefined();
+    expect(withoutPostgres.unchecked).toContainEqual({
+      check: InstallationHealthCheck.GlobalProbes,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Postgres,
+    });
+  });
+
+  test("the global probes' releases are the connected global probes', each with the release it reported", async () => {
+    const reported: Probe = new Probe();
+    reported.id = new ObjectID("66666666-6666-4666-8666-666666666666");
+    reported.name = "Probe-EU";
+    reported.reportedVersion = "18.3.2";
+
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue({} as never);
+    // eslint-disable-next-line @typescript-eslint/typedef
+    const findBy = jest
+      .spyOn(ProbeService, "findBy")
+      .mockResolvedValue([reported] as never);
+
+    const releases: InstallationHealthGlobalProbeReleases | null =
+      await readGlobalProbeReleases();
+
+    expect(releases!.probes).toEqual([
+      {
+        probeId: "66666666-6666-4666-8666-666666666666",
+        name: "Probe-EU",
+        version: "18.3.2",
+      },
+    ]);
+
+    const query: Record<string, unknown> = (
+      findBy.mock.calls[0]![0] as unknown as { query: Record<string, unknown> }
+    ).query;
+
+    expect(query).toEqual({
+      isGlobalProbe: true,
+      connectionStatus: ProbeConnectionStatus.Connected,
+    });
   });
 
   test("the products switched off on the server are read, and are no finding: a choice is not a fault (#7481)", async () => {
@@ -2312,6 +2567,8 @@ describe("over HTTP", () => {
     expect(body).toHaveProperty("postgresSessionDiagnostics");
     expect(body).toHaveProperty("postgresReadReplica");
     expect(body).toHaveProperty("tlsCertificates");
+    // Every server process (#12763): none read while Valkey is away.
+    expect(body["processes"]).toBe(null);
     expect(body).toHaveProperty("configWarnings");
     expect(Array.isArray(body["configWarnings"])).toBe(true);
     // PostgreSQL does not answer: the record cannot be read, and says so.

@@ -18,6 +18,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
+  INSTALLATION_HEALTH_PROCESS_CONFIG_WORDS,
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
@@ -60,6 +61,10 @@ import {
   MarkdownHeading,
   readMarkdownHeadings,
 } from "../../../Server/Types/MarkdownHeadings";
+import {
+  ProcessConfig,
+  ProcessRunning,
+} from "../../../Types/InstallationHealth/ProcessHealth";
 import InstallationHealthSetupReason, {
   INSTALLATION_HEALTH_SETUP_REASON_WORDS,
   MAX_INSTALLATION_HEALTH_SETUP_REASON_LENGTH,
@@ -225,6 +230,14 @@ function healthyFacts(
       },
     ],
     ownChecks: { alertsLateSince: null, capacityLateSince: null },
+    // Every process read, and none restarting (#12763).
+    processes: {
+      checkedAt: EARLIER,
+      installKind: "docker-compose",
+      running: [],
+      ended: [],
+      missingRoles: [],
+    },
     // Each scheduled job runs, and none keeps failing (#12929).
     scheduledJobs: { notRunning: [], failing: [], skipped: [] },
     version: {
@@ -3847,5 +3860,286 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
 
       expect(roundTripped).toEqual(answer);
     });
+  });
+});
+
+/*
+ * ONE VIEW OF EVERY PROCESS'S SETTINGS, AND OF EVERY GLOBAL PROBE'S RELEASE
+ * (#12772): the runtime checks name the processes they apply to, from what
+ * each says of its settings, whichever process answers; and a global probe
+ * a minor release or more from the server's, or whose replicas run
+ * different releases, is worth a look.
+ */
+
+const NOT_SHIPPED: ProcessConfig = {
+  isTlsVerifyDisabled: false,
+  isEncryptionSecretShipped: false,
+  isDevelopment: false,
+  invalidEnvVars: [],
+  fingerprints: {},
+};
+
+function runningProcess(
+  overrides: Partial<ProcessRunning> = {},
+): ProcessRunning {
+  return {
+    bootId: "app-now",
+    hostname: "oneuptime-app-1",
+    role: "all",
+    version: "14.0.108",
+    startedAt: "2026-11-08T09:30:00.000Z",
+    reportedAt: EARLIER,
+    heapUsedBytes: 100 * 1000 * 1000,
+    heapLimitBytes: 2000 * 1000 * 1000,
+    rssBytes: 300 * 1000 * 1000,
+    memoryLimitBytes: null,
+    longestGcPauseMs: null,
+    samples: [],
+    build: null,
+    config: NOT_SHIPPED,
+    uncleanRestartsLastHour: 0,
+    ...overrides,
+  };
+}
+
+function withProcesses(
+  running: Array<ProcessRunning>,
+  overrides: Partial<InstallationHealthFacts> = {},
+): InstallationHealthFacts {
+  return healthyFacts({
+    processes: {
+      checkedAt: EARLIER,
+      installKind: "kubernetes",
+      running: running,
+      ended: [],
+      missingRoles: [],
+    },
+    ...overrides,
+  });
+}
+
+const WORKER_PROCESS: Partial<ProcessRunning> = {
+  bootId: "worker-now",
+  hostname: "oneuptime-worker-1",
+  role: "worker",
+};
+
+describe("the runtime checks, in every process (#12772)", () => {
+  test("a TLS bypass set only on a worker shows even when an app pod answers, naming the worker", () => {
+    const finding: InstallationHealthFinding = only(
+      withProcesses(
+        [
+          runningProcess(),
+          runningProcess({
+            ...WORKER_PROCESS,
+            config: { ...NOT_SHIPPED, isTlsVerifyDisabled: true },
+          }),
+        ],
+        // The app pod that answers has no bypass of its own.
+        { runtimeConfig: { isTlsVerifyDisabled: false } },
+      ),
+    );
+
+    expect(finding).toMatchObject({
+      id: InstallationHealthFindingId.InsecureTlsBypass,
+      level: InstallationHealthLevel.Fix,
+      title:
+        INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.InsecureTlsBypass]
+          .title,
+      words: INSTALLATION_HEALTH_PROCESS_CONFIG_WORDS.tlsBypass,
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+    });
+    expect(finding.sentence).toBe(
+      "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate verification for all outbound HTTPS connections of these processes: worker (oneuptime-worker-1).",
+    );
+    expect(finding.fixSentence).toContain("NODE_EXTRA_CA_CERTS");
+  });
+
+  test("an invalid whole number set only in the worker's settings is in the Environment configuration finding, naming the worker role", () => {
+    const finding: InstallationHealthFinding = only(
+      withProcesses(
+        [
+          runningProcess(),
+          runningProcess({
+            ...WORKER_PROCESS,
+            config: {
+              ...NOT_SHIPPED,
+              invalidEnvVars: ["DATABASE_MAX_OPEN_CONNECTIONS"],
+            },
+          }),
+        ],
+        { runtimeConfig: { invalidEnvVars: [] } },
+      ),
+    );
+
+    expect(finding.id).toBe(
+      InstallationHealthFindingId.InvalidEnvironmentConfig,
+    );
+    expect(finding.title).toBe("Environment configuration");
+    expect(finding.sentence).toBe(
+      "Invalid environment variable values fell back to defaults: DATABASE_MAX_OPEN_CONNECTIONS (worker).",
+    );
+  });
+
+  test("a check that applies to every process names none, and the answering process's own still counts without them", () => {
+    const shipped: ProcessConfig = {
+      ...NOT_SHIPPED,
+      isEncryptionSecretShipped: true,
+    };
+    const everywhere: InstallationHealthFinding = only(
+      withProcesses([
+        runningProcess({ config: shipped }),
+        runningProcess({ ...WORKER_PROCESS, config: shipped }),
+      ]),
+    );
+
+    expect(everywhere.words).toBe(
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.ShippedEncryptionSecret
+      ].words,
+    );
+
+    // Valkey away: the answering process alone, as before.
+    const answering: InstallationHealthFacts = healthyFacts({
+      runtimeConfig: {
+        isTlsVerifyDisabled: true,
+        invalidEnvVars: ["DATABASE_QUERY_TIMEOUT_MS"],
+      },
+    });
+
+    delete answering.processes;
+
+    expect(
+      InstallationHealthUtil.evaluate(answering).map(
+        (finding: InstallationHealthFinding): string => {
+          return finding.sentence;
+        },
+      ),
+    ).toEqual([
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.InsecureTlsBypass]
+        .words,
+      "Invalid environment variable values fell back to defaults: DATABASE_QUERY_TIMEOUT_MS.",
+    ]);
+
+    // A process in development says nothing of a shipped secret.
+    expect(
+      InstallationHealthUtil.evaluate(
+        withProcesses([
+          runningProcess({ config: { ...shipped, isDevelopment: true } }),
+        ]),
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("a global probe on another release (#12772)", () => {
+  const SERVER_VERSION: InstallationHealthFacts["version"] = {
+    current: "18.4.0",
+    latest: "18.4.0",
+    isUpdateAvailable: false,
+    isUpdateCheckDisabled: false,
+  };
+
+  // The server has run 18.4.0 for two days, its probes as they report.
+  function releaseFacts(
+    probes: Array<{ probeId: string; name: string; version: string | null }>,
+    replicas: Array<ProbeReplicaDiagnostics> = [],
+  ): InstallationHealthFacts {
+    return withProcesses([runningProcess({ version: "18.4.0" })], {
+      version: SERVER_VERSION,
+      globalProbeReleases: {
+        checkedAt: EARLIER,
+        installKind: "kubernetes",
+        probes: probes,
+      },
+      probeFleetDiagnostics: {
+        probes: [
+          {
+            probeId: "probe-eu",
+            probeName: "Probe-EU",
+            replicas: replicas,
+            evaluation: {
+              replicaCount: replicas.length,
+              healthyReplicaCount: replicas.length,
+              unhealthyReplicaCount: 0,
+              issues: [],
+              issueCountsByKind: {},
+            },
+          },
+        ],
+        totalReplicaCount: replicas.length,
+        unhealthyReplicaCount: 0,
+        issueCountsByKind: {},
+      },
+    });
+  }
+
+  test("a connected global probe one minor release behind is worth a look, naming both releases and how to update it here", () => {
+    const finding: InstallationHealthFinding = only(
+      releaseFacts([
+        { probeId: "probe-eu", name: "Probe-EU", version: "18.3.2" },
+      ]),
+    );
+
+    expect(finding).toMatchObject({
+      id: "global-probe-release-probe-eu",
+      level: InstallationHealthLevel.Warn,
+      title: "Global probe release",
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.versions,
+      guidePath: INSTALLATION_HEALTH_GUIDES.versions,
+    });
+    expect(finding.sentence).toBe(
+      "Global probe Probe-EU runs 18.3.2; this OneUptime runs 18.4.0.",
+    );
+    expect(finding.fixSentence).toBe(
+      "Run helm upgrade, and check that the probe's new pods start: kubectl rollout status deployment for the probe. A probe you started yourself: pull oneuptime/probe:18.4.0 and start it again.",
+    );
+  });
+
+  test("two replicas of one global probe on different releases are named", () => {
+    const finding: InstallationHealthFinding = only(
+      releaseFacts(
+        [{ probeId: "probe-eu", name: "Probe-EU", version: "18.4.0" }],
+        [
+          makeProbeReplica({
+            hostname: "probe-eu-7d9f",
+            reportedVersion: "18.4.0",
+            reportedAt: EARLIER,
+            uptimeSeconds: 2 * 3600,
+          }),
+          makeProbeReplica({
+            hostname: "probe-eu-5c2a",
+            reportedVersion: "18.3.2",
+            reportedAt: EARLIER,
+            uptimeSeconds: 9 * 3600,
+          }),
+        ],
+      ),
+    );
+
+    expect(finding.sentence).toBe(
+      "The replicas of global probe Probe-EU run different releases: probe-eu-5c2a 18.3.2, probe-eu-7d9f 18.4.0. This OneUptime runs 18.4.0.",
+    );
+  });
+
+  test("bundled probes on the server's release, or a patch apart, are no finding", () => {
+    expect(
+      InstallationHealthUtil.evaluate(
+        releaseFacts([
+          { probeId: "probe-eu", name: "Probe-EU", version: "18.4.0" },
+          { probeId: "probe-us", name: "Probe-US", version: "18.4.1" },
+        ]),
+      ),
+    ).toEqual([]);
+  });
+
+  test("unread, the probes' releases leave the answer as it was", () => {
+    const facts: InstallationHealthFacts = releaseFacts([
+      { probeId: "probe-eu", name: "Probe-EU", version: "17.0.0" },
+    ]);
+
+    delete facts.globalProbeReleases;
+
+    expect(InstallationHealthUtil.evaluate(facts)).toEqual([]);
   });
 });

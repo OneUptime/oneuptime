@@ -44,6 +44,7 @@ import InstanceTokenSigningKeyService from "Common/Server/Services/InstanceToken
 import Queue from "Common/Server/Infrastructure/Queue";
 import QueueHandover from "Common/Server/Infrastructure/QueueHandover";
 import Redis from "Common/Server/Infrastructure/Redis";
+import ProcessRegistry from "Common/Server/Utils/InstanceHealth/ProcessRegistry";
 import { QUEUE_JOB_DATA_KEY_PREFIXES } from "./Utils/QueueJobDataKeyPrefixes";
 import InfrastructureStatus from "Common/Server/Infrastructure/Status";
 import logger from "Common/Server/Utils/Logger";
@@ -370,6 +371,14 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 
     // Connect to Redis
     await Redis.connect();
+
+    /*
+     * This process's version, memory and event loop, and how each of its
+     * boots ended, for OneUptime Health > Processes and its restart
+     * findings (#12763): written to Valkey every 10 seconds, in the
+     * background, never holding the boot up.
+     */
+    ProcessRegistry.start({ role: APP_ROLE_SETTINGS.role });
 
     /*
      * Reset stale completed/failed job counts left over from prior runs. Run
@@ -761,8 +770,19 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 };
 
 // Call the initialization function and handle errors
-init().catch((err: Error) => {
+init().catch(async (err: Error) => {
   logger.error(err, { service: "api" });
+
+  /*
+   * The failed boot, with its error's first line, for OneUptime Health
+   * (#12763): once the cause is fixed, the Processes page still shows why
+   * the boots before failed. At most two seconds; it never throws.
+   */
+  await ProcessRegistry.recordFailedStart({
+    role: APP_ROLE_SETTINGS.role,
+    error: err,
+  });
+
   logger.error("Exiting node process", { service: "api" });
   process.exit(1);
 });

@@ -178,8 +178,9 @@ const running = (service, extra) => {
  * its volume, inside its container; the disk at Docker's root unless
  * given }, rendered (what `docker compose config --format json` renders),
  * composeUp (its result), images (`docker image ls`'s lines), imagesInUse
- * (`docker ps --all`'s), dockerName (the server `docker info` names) and
- * dockerUnit (what `systemctl show` says of docker.service) } ->
+ * (`docker ps --all`'s), dockerName (the server `docker info` names),
+ * dockerUnit (what `systemctl show` says of docker.service) and answer:
+ * (args, options) => the result of any other command, or undefined } ->
  * runCommand(command, args, options), recording each call, and what each
  * was given on standard input (null for nothing) in `inputs`, the options
  * of each in `options`, and the COMPOSE_FILE each `docker compose` call was
@@ -226,6 +227,15 @@ const fakeDocker = (state) => {
         (arg !== "-f" && givenArgs[index - 1] !== "-f")
       );
     });
+
+    // A command a test answers itself, such as docker inspect (#12815).
+    if (given.answer) {
+      const answered = given.answer(args, options || {});
+
+      if (answered !== undefined) {
+        return answered;
+      }
+    }
 
     if (args[0] === "compose" && args[1] === "up") {
       return given.composeUp === undefined ? ok("") : given.composeUp;
@@ -7011,6 +7021,428 @@ describe("settings still at a default a release changed on purpose (#12836)", ()
         `  ! Telemetry writes: ${TELEMETRY_OFF_WORDS}`,
       ]);
     }
+  });
+});
+
+/*
+ * A running service that restarted in the last day, and one close to its
+ * memory limit, are worth a look: their state now does not say (#12815).
+ * Each case of what Docker answers has its suite in ContainerRuns.test.js;
+ * here, the doctor asks it and says it.
+ */
+describe("npm run doctor, of a service that restarted", () => {
+  // Every service runs, in a container named as Compose names it.
+  const NAMED = SERVICES.map((service) => {
+    return running(service, { Name: `oneuptime-${service}-1` });
+  });
+  const LAST_START = new Date(NOW.getTime() - 12 * 60 * 1000);
+  const ok = (stdout) => {
+    return { status: 0, stdout: stdout, stderr: "" };
+  };
+
+  /*
+   * Docker's answers: `docker inspect` of every running container, each
+   * with its restarts ({ service: count }) and memory limit ({ service:
+   * bytes }); app's last run killed for memory, in its events; and
+   * `docker stats` with how much of its limit each uses ({ service:
+   * percent }).
+   */
+  const docker = (restarts, limits, percents) => {
+    const serviceOf = (name) => {
+      return name.replace(/^oneuptime-/, "").replace(/-1$/, "");
+    };
+
+    return {
+      containers: NAMED,
+      answer: (args) => {
+        if (args[0] === "inspect" && args[1] !== "--format") {
+          return ok(
+            JSON.stringify(
+              args.slice(1).map((name) => {
+                const service = serviceOf(name);
+
+                return {
+                  Id: `${service}-id`,
+                  Name: `/${name}`,
+                  RestartCount: restarts[service] || 0,
+                  State: {
+                    Status: "running",
+                    StartedAt: restarts[service]
+                      ? LAST_START.toISOString()
+                      : "2026-11-01T08:00:00.000Z",
+                    OOMKilled: false,
+                    ExitCode: 0,
+                  },
+                  HostConfig: { Memory: limits[service] || 0 },
+                  Config: { Image: "oneuptime/app:release", Labels: {} },
+                };
+              }),
+            ),
+          );
+        }
+
+        if (args[0] === "events") {
+          const at = (ms) => {
+            return {
+              time: Math.floor(ms / 1000),
+              timeNano: ms * 1000000,
+            };
+          };
+
+          return ok(
+            [
+              Object.assign(
+                {
+                  Type: "container",
+                  Action: "oom",
+                  Actor: {
+                    ID: "app-id",
+                    Attributes: { name: "oneuptime-app-1" },
+                  },
+                },
+                at(LAST_START.getTime() - 3000),
+              ),
+              Object.assign(
+                {
+                  Type: "container",
+                  Action: "die",
+                  Actor: {
+                    ID: "app-id",
+                    Attributes: { exitCode: "137", name: "oneuptime-app-1" },
+                  },
+                },
+                at(LAST_START.getTime() - 2000),
+              ),
+            ]
+              .map((event) => {
+                return JSON.stringify(event);
+              })
+              .join("\n"),
+          );
+        }
+
+        if (args[0] === "logs") {
+          return ok("Processing the telemetry of 40000 spans\n");
+        }
+
+        if (args[0] === "stats") {
+          return ok(
+            args
+              .filter((arg) => {
+                return arg.indexOf("oneuptime-") === 0;
+              })
+              .map((name) => {
+                return JSON.stringify({
+                  Name: name,
+                  MemPerc: `${percents[serviceOf(name)] || 0}%`,
+                });
+              })
+              .join("\n"),
+          );
+        }
+
+        return undefined;
+      },
+    };
+  };
+
+  const warned = (output) => {
+    return output.split("\n").filter((line) => {
+      return line.startsWith("  ! ");
+    });
+  };
+
+  test("a service killed for memory and started again 12 minutes ago is worth a look: how many times, how its last run ended, its last lines and the setting that sizes it", async () => {
+    const result = await runDoctor({
+      argv: ["--all"],
+      docker: docker({ app: 3 }, {}, {}),
+    });
+
+    expect(result.code).toBe(0);
+    expect(warned(result.output)).toEqual([
+      "  ! The app service restarted 3 times: it last started 12 minutes ago, after it was killed for running out of memory (exit code 137). Its last lines before that:",
+    ]);
+    expect(result.output).toContain(
+      "        Processing the telemetry of 40000 spans",
+    );
+    expect(result.output).toContain(
+      "      Fix: The server ran out of memory: give it more, or lower APP_NODE_MAX_HEAP_MB in config.env and run npm start.",
+    );
+    // It runs now, as the line of every service says.
+    expect(result.output).toContain("✓ Every service is running");
+    expect(result.output).toContain("Nothing to fix. 1 thing worth a look.");
+    // Its lines from the minute before it started again.
+    expect(result.docker.calls).toContain(
+      `docker logs --since 2026-11-12T09:47:00.000Z --until 2026-11-12T09:48:00.000Z --tail 200 oneuptime-app-1`,
+    );
+  });
+
+  test("a service above 90% of its memory limit is worth a look, with the setting that sizes the limit", async () => {
+    const result = await runDoctor({
+      docker: docker(
+        {},
+        { "probe-1": 2 * 1024 * 1024 * 1024 },
+        { "probe-1": 95.4 },
+      ),
+    });
+
+    expect(warned(result.output)).toEqual([
+      "  ! The probe-1 service uses 95% of its 2 GiB memory limit, so it is close to being killed for memory.",
+    ]);
+    expect(result.output).toContain(
+      "      Fix: Its container may use 2 GiB: raise GLOBAL_PROBE_1_MEMORY_LIMIT in config.env, then run npm start.",
+    );
+  });
+
+  test("nothing restarted: one docker inspect of every running service, and every service is running", async () => {
+    const result = await runDoctor({
+      argv: ["--all"],
+      docker: docker({}, {}, {}),
+    });
+
+    expect(warned(result.output)).toEqual([]);
+    expect(result.output).toContain("✓ Every service is running");
+    expect(result.output).toContain("Everything looks right.");
+    expect(
+      result.docker.calls.filter((call) => {
+        return /^docker (inspect|events|logs|stats) /.test(call);
+      }),
+    ).toEqual([
+      `docker inspect ${NAMED.map((container) => {
+        return container.Name;
+      }).join(" ")}`,
+    ]);
+  });
+
+  test("Docker does not answer docker inspect: a note says the restarts could not be read, and why, never counted", async () => {
+    const result = await runDoctor({ docker: { containers: NAMED } });
+
+    expect(result.output).toBe(
+      [
+        "Checking this OneUptime:",
+        "  • Whether a service restarted, runs close to its memory limit, or runs another release, could not be read (docker inspect: unexpected docker).",
+        "",
+        "Everything looks right.",
+      ].join("\n"),
+    );
+  });
+});
+
+/*
+ * OneUptime's services on different releases, or on another image than
+ * Compose would start them on now, are worth a look (#12822): the doctor
+ * printed the one release the app answered with, whatever the probe beside
+ * it ran. Each case of what Docker answers has its suite in
+ * ContainerRuns.test.js; here, the doctor asks it and says it.
+ */
+describe("npm run doctor, of the images OneUptime's services run", () => {
+  // Every service runs, in a container named as Compose names it.
+  const NAMED = SERVICES.map((service) => {
+    return running(service, { Name: `oneuptime-${service}-1` });
+  });
+  const ok = (stdout) => {
+    return { status: 0, stdout: stdout, stderr: "" };
+  };
+
+  // What each service runs on 18.4.0: its image, the image's ID, its release.
+  const RELEASED = {
+    postgres: {
+      image: "postgres:15",
+      id: "sha256:ee150000000000",
+      release: "",
+    },
+    valkey: {
+      image: "valkey/valkey:9.1-alpine",
+      id: "sha256:ee910000000000",
+      release: "",
+    },
+    clickhouse: {
+      image: "clickhouse/clickhouse-server:26.7.38.18",
+      id: "sha256:ee267000000000",
+      release: "",
+    },
+    app: {
+      image: "oneuptime/app:release",
+      id: "sha256:aa18400000000000",
+      release: "18.4.0",
+    },
+    "probe-1": {
+      image: "oneuptime/probe:release",
+      id: "sha256:bb18400000000000",
+      release: "18.4.0",
+    },
+    "global-runner": {
+      image: "oneuptime/runner:release",
+      id: "sha256:cc18400000000000",
+      release: "18.4.0",
+    },
+    ingress: {
+      image: "oneuptime/nginx:release",
+      id: "sha256:dd18400000000000",
+      release: "18.4.0",
+    },
+  };
+
+  const serviceOf = (name) => {
+    return name.replace(/^oneuptime-/, "").replace(/-1$/, "");
+  };
+
+  // An image as `docker image inspect` describes one.
+  const heldAs = (runs) => {
+    return {
+      Id: runs.id,
+      RepoTags: [runs.image],
+      Config: { Env: [`APP_VERSION=${runs.release}`], Labels: {} },
+    };
+  };
+
+  /*
+   * Docker's answers: each service runs `runs[service]`, Compose would
+   * start it on the image it runs, and Docker holds those images, or
+   * `held`.
+   */
+  const docker = (runs, held) => {
+    return {
+      containers: NAMED,
+      rendered: {
+        services: Object.fromEntries(
+          SERVICES.map((service) => {
+            return [
+              service,
+              Object.assign({}, RENDERED_DEPENDS_ON.services[service], {
+                image: runs[service].image,
+              }),
+            ];
+          }),
+        ),
+      },
+      answer: (args) => {
+        if (args[0] === "inspect" && args[1] !== "--format") {
+          return ok(
+            JSON.stringify(
+              args.slice(1).map((name) => {
+                const given = runs[serviceOf(name)];
+
+                return {
+                  Id: `${name}-id`,
+                  Name: `/${name}`,
+                  RestartCount: 0,
+                  Image: given.id,
+                  State: {
+                    Status: "running",
+                    StartedAt: "2026-11-01T08:00:00.000Z",
+                    OOMKilled: false,
+                    ExitCode: 0,
+                  },
+                  HostConfig: { Memory: 0 },
+                  Config: {
+                    Image: given.image,
+                    Env: given.release ? [`APP_VERSION=${given.release}`] : [],
+                    Labels: {},
+                  },
+                };
+              }),
+            ),
+          );
+        }
+
+        if (args[0] === "image" && args[1] === "inspect") {
+          return ok(
+            JSON.stringify(
+              held ||
+                SERVICES.filter((service) => {
+                  return runs[service].release;
+                }).map((service) => {
+                  return heldAs(runs[service]);
+                }),
+            ),
+          );
+        }
+
+        return undefined;
+      },
+    };
+  };
+
+  const warned = (output) => {
+    return output.split("\n").filter((line) => {
+      return line.startsWith("  ! ");
+    });
+  };
+
+  test("the probe on another OneUptime image than the app is worth a look: each service's image, release and image ID, and the image of its own that holds it there", async () => {
+    const runs = Object.assign({}, RELEASED, {
+      "probe-1": {
+        image: "oneuptime/probe:18.3.2",
+        id: "sha256:bb18320000000000",
+        release: "18.3.2",
+      },
+    });
+    const result = await runDoctor({
+      config: healthyConfig(["APP_TAG=release"]),
+      docker: docker(runs),
+    });
+
+    expect(result.code).toBe(0);
+    expect(warned(result.output)).toEqual([
+      "  ! OneUptime's services run different releases: app, global-runner and ingress run 18.4.0; probe-1 runs 18.3.2. What each runs:",
+    ]);
+    expect(result.output).toContain(
+      [
+        "        app: oneuptime/app:release, 18.4.0, image aa1840000000",
+        "        probe-1: oneuptime/probe:18.3.2, 18.3.2, image bb1832000000",
+        "        global-runner: oneuptime/runner:release, 18.4.0, image cc1840000000",
+        "        ingress: oneuptime/nginx:release, 18.4.0, image dd1840000000",
+        "      Fix: Run npm run pull, then npm start, so every service runs the image of APP_TAG=release in config.env. If one still runs another release, a docker-compose.override.yml, or another file COMPOSE_FILE names, gives it an image of its own: docker compose config --images lists the image of each service.",
+      ].join("\n"),
+    );
+  });
+
+  test("a probe left on the image from before a pull: npm start recreates it on the one Compose would start it on now", async () => {
+    const runs = Object.assign({}, RELEASED, {
+      "probe-1": {
+        image: "oneuptime/probe:release",
+        id: "sha256:bb18320000000000",
+        release: "18.3.2",
+      },
+    });
+    const held = ["app", "probe-1", "global-runner", "ingress"].map(
+      (service) => {
+        return heldAs(RELEASED[service]);
+      },
+    );
+    const result = await runDoctor({ docker: docker(runs, held) });
+
+    expect(warned(result.output)).toEqual([
+      "  ! OneUptime's services run different releases: app, global-runner and ingress run 18.4.0; probe-1 runs 18.3.2. Compose would start probe-1 on another image now, so it still runs the one from before. What each runs:",
+    ]);
+    expect(result.output).toContain(
+      "        probe-1: oneuptime/probe:release, 18.3.2, image bb1832000000; Compose would start it on oneuptime/probe:release now: 18.4.0, image bb1840000000",
+    );
+    expect(result.output).toContain(
+      "      Fix: Run npm start: Compose recreates probe-1 on the image it would start it on now.",
+    );
+  });
+
+  test("one release, on the images Compose would start them on: nothing said, after one look at what Compose renders and Docker holds", async () => {
+    const result = await runDoctor({ docker: docker(RELEASED) });
+
+    expect(result.output).toBe(
+      ["Checking this OneUptime:", "", "Everything looks right."].join("\n"),
+    );
+    expect(
+      result.docker.calls.filter((call) => {
+        return /^docker (inspect|image inspect|compose config --format)/.test(
+          call,
+        );
+      }),
+    ).toEqual([
+      `docker inspect ${NAMED.map((container) => {
+        return container.Name;
+      }).join(" ")}`,
+      "docker compose config --format json",
+      "docker image inspect oneuptime/app:release oneuptime/probe:release oneuptime/runner:release oneuptime/nginx:release",
+    ]);
   });
 });
 

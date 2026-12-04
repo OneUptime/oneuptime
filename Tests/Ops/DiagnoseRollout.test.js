@@ -718,6 +718,13 @@ describe("diagnose.sh's rollout check", () => {
     expect(sectionOf(result.report, "Upgrade rollout")).toContain(
       `info  oneuptime-app is rolling out to ${NEW_IMAGE}: 1 of 1 pods updated, 1 available.`,
     );
+    /*
+     * Its old and new pods run different images, and the migrate Job's pod
+     * the new one: the images check leaves them to the rollout (#12822).
+     */
+    expect(sectionOf(result.report, "Images")).toContain(
+      "The pods of oneuptime-app, which roll out, are left to Upgrade rollout above",
+    );
   });
 
   test("a cluster rolled out is no finding (control)", () => {
@@ -789,18 +796,32 @@ describe("diagnose.sh's upgrade checks, when Kubernetes does not let them read",
       cluster.refused.push(refused);
 
       const result = runDiagnose(cluster, []);
+      const skipped = {
+        severity: "SKIP",
+        component: "access",
+        message: `Kubernetes does not let you ${may} in namespace oneuptime (Error from server (Forbidden): ${refusal}), so these were not checked: ${checks}`,
+        action: expect.stringContaining(
+          `kubectl auth can-i ${refused} -n oneuptime`,
+        ),
+      };
 
       expect(result.status).toBe(2);
-      expect(result.findings).toEqual([
-        {
-          severity: "SKIP",
-          component: "access",
-          message: `Kubernetes does not let you ${may} in namespace oneuptime (Error from server (Forbidden): ${refusal}), so these were not checked: ${checks}`,
-          action: expect.stringContaining(
-            `kubectl auth can-i ${refused} -n oneuptime`,
-          ),
-        },
-      ]);
+      /*
+       * Without the Deployments, the images check cannot tell a rollout
+       * from pods left on another image (#12822), so it says the app's
+       * pods run two.
+       */
+      expect(result.findings).toEqual(
+        refused === "list deployments.apps"
+          ? [
+              expect.objectContaining({
+                severity: "WARN",
+                component: "images",
+              }),
+              skipped,
+            ]
+          : [skipped],
+      );
     },
   );
 

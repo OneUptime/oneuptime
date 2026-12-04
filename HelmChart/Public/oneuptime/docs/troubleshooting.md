@@ -66,6 +66,17 @@ Job and its log a day after it finishes; OneUptime keeps the migration that
 failed and its error, and says so among its own findings below, asked of a pod
 of the release that still serves.
 
+It lists the image each of OneUptime's pods runs, by digest, and warns when
+the pods of one of OneUptime's images (app, probe, runner, nginx) do not all
+run one build of it, naming the pods on each. A rollout that did not finish,
+or a moving tag such as `image.tag: release` with `pullPolicy: Always`, pulled
+again when one pod restarted, leaves pods on different releases side by side.
+A pod being replaced or still starting is not counted, nor is a Job's, such as
+the migrate Job's; the pods of a Deployment that is rolling out are left to the
+upgrade check above, which names its old and new images. With `helm` installed,
+it also prints the chart the release runs, with OneUptime's release, the
+revision and its status (`helm list`).
+
 It also prints what OneUptime says is wrong with itself, asked from inside the
 app pod: PostgreSQL, ClickHouse and Valkey answer, the migrations, ClickHouse's
 disks, the queues, telemetry it accepted and then lost and the times it was not
@@ -327,6 +338,10 @@ the script read their conditions (`nodes`: get, list), or read how full a
 crashed database's volume is from its node (`nodes/proxy`: get). Without
 them it says so in a line and goes on; they are not counted under COULD NOT
 CHECK.
+
+`helm list`, which the chart line asks, reads the release from its Secrets,
+and this Role does not let anyone list Secrets. Without that, the line says
+why the chart is not known, and nothing is counted under COULD NOT CHECK.
 
 ## Output
 

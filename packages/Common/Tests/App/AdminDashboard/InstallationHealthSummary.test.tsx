@@ -184,6 +184,12 @@ import {
   INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX,
   INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS,
 } from "../../../Types/InstallationHealth/MigrationStepsHealth";
+import {
+  PROCESS_LOG_FIXES,
+  PROCESS_MEMORY_FIXES,
+  PROCESS_RESTARTING_WORDS,
+  PROCESS_RESTART_TIMES,
+} from "../../../Types/InstallationHealth/ProcessHealth";
 import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../Types/InstallationHealth/InstallKindWords";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { withPlainSpaces } from "../../../Types/NoBreakSpaces";
@@ -596,6 +602,14 @@ describe("the card", () => {
         ...busyFacts(),
         isValkeyConnected: true,
         clickhouseDisks: [],
+        // The server's processes were read (#12763), so their check ran.
+        processes: {
+          checkedAt: EARLIER,
+          installKind: ServerInstallKind.DockerCompose,
+          running: [],
+          ended: [],
+          missingRoles: [],
+        },
         version: {
           current: "14.0.108",
           latest: "14.0.108",
@@ -1860,6 +1874,11 @@ const CARD_WORDS: Array<string> = [
   // What the ClickHouse schema sync could not do, and its fix (#12891).
   ...Object.values(INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS),
   ...Object.values(INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX),
+  // The server's processes: how a run ended, and each fix for the install (#12763).
+  ...Object.values(PROCESS_RESTARTING_WORDS),
+  PROCESS_RESTART_TIMES.other,
+  ...Object.values(PROCESS_LOG_FIXES),
+  ...Object.values(PROCESS_MEMORY_FIXES),
   // The checks that could not run, by name, and why (#12759).
   UNCHECKED_COPY.summary.other,
   ...Object.values(INSTALLATION_HEALTH_CHECK_TITLES),

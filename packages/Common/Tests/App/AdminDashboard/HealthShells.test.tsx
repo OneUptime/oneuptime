@@ -536,6 +536,9 @@ describe("Health > Overview (the landing page)", () => {
 
       for (const page of [
         PageMap.HEALTH_CAPACITY,
+        // The processes (#12763) and the versions (#12772): the side menu's too.
+        PageMap.HEALTH_PROCESSES,
+        PageMap.HEALTH_VERSIONS,
         // Each scheduled job's last run (#12929): the side menu's too.
         PageMap.HEALTH_SCHEDULED_JOBS,
         PageMap.HEALTH_INSTANCE_LOGS,
