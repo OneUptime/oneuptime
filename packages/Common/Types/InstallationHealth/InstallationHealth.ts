@@ -98,6 +98,7 @@ import {
   ENCRYPTION_SECRET_ROTATION_GUIDE,
   LIVE_UPDATES_GUIDE_ON_KUBERNETES,
   ONEUPTIME_HEALTH_GUIDES,
+  VISITOR_ADDRESSES_GUIDE_ON_DOCKER_COMPOSE,
 } from "./InstallationHealthGuides";
 import {
   InstallationHealthMigrateJob,
@@ -988,21 +989,38 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Inspect the probe's CPU, memory and concurrency settings on the Probes page of OneUptime Health.",
     ),
   },
+  /*
+   * TRUSTED_PROXY_HOPS has OneUptime read each visitor's address from what
+   * the proxy in front writes, which is the visitor's own only while that
+   * proxy is the only way in. So the fix makes the proxy the only way in
+   * before it names the setting, as the Health page's card does, and on
+   * Kubernetes it keeps the address on the way in instead: the chart sets
+   * trustedProxyHops itself, and raising it reads what a visitor writes
+   * (#12792, Tests/Types/InstallationHealth/ProxyHopsOnlyWayIn.test.ts).
+   * Behind an ingress controller, the policy belongs on the controller's
+   * own Service: the chart makes the gateway's internal.
+   */
   [InstallationHealthFindingId.SharedVisitorAddresses]: {
     title: translationKey("Shared visitor address"),
     guide: ONEUPTIME_HEALTH_GUIDES.sharedVisitorAddress,
+    guideOn: {
+      [ServerInstallKind.DockerCompose]:
+        VISITOR_ADDRESSES_GUIDE_ON_DOCKER_COMPOSE,
+      [ServerInstallKind.Kubernetes]:
+        ONEUPTIME_HEALTH_GUIDES.sharedVisitorAddress,
+    },
     words: translationKey(
       "Multiple users are signing in from the same private proxy address ({{ip}}), which breaks per-client rate limits and IP allowlists.",
     ),
     fix: translationKey(
-      "Set TRUSTED_PROXY_HOPS to match your proxy chain and preserve client IPs on ingress (externalTrafficPolicy: Local on Kubernetes).",
+      "Docker Compose behind a proxy of your own: make the proxy the only way in to OneUptime first (with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only), then set TRUSTED_PROXY_HOPS=2 in config.env. Docker Compose without one: turn IPv6 on for OneUptime's network. Kubernetes: set nginx.service.externalTrafficPolicy: Local in your Helm values, or, behind your own ingress controller, externalTrafficPolicy: Local on the controller's own Service.",
     ),
     fixOn: {
       [ServerInstallKind.DockerCompose]: translationKey(
-        "Set TRUSTED_PROXY_HOPS in config.env to match your proxy chain, and have each proxy pass on the client's IP, then run npm start.",
+        "Behind a proxy of your own, make the proxy the only way in to OneUptime first: with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only. Then set TRUSTED_PROXY_HOPS=2 in config.env, one more for each further proxy such as a CDN, and run npm start. Without a proxy of your own, turn IPv6 on for OneUptime's network instead.",
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
-        "Set trustedProxyHops in your Helm values to match your proxy chain, and preserve client IPs on the ingress (externalTrafficPolicy: Local).",
+        "Set nginx.service.externalTrafficPolicy: Local in your Helm values, then run helm upgrade. Behind your own ingress controller, set externalTrafficPolicy: Local on the controller's own Service instead.",
       ),
     },
   },

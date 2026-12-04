@@ -579,13 +579,35 @@ Give the probe more CPU and memory with `probes.<name>.resources`, run more repl
 
 ### Shared visitor address
 
-Many people sign in from the same private address. OneUptime then sees the address of a proxy in front of it, not theirs, so rate limits and IP allowlists treat them all as one visitor. Make the proxy the only way in to OneUptime first, then count it: never raise the number of trusted proxies to make up for a shared address.
+Several people signed in from one private network address. OneUptime counts a visitor by their address, so it counts them as one: one person's failed sign-ins can lock the others out. Usually something in front of OneUptime hands it every visitor from an address of its own. Nothing needs to change if these people share one computer or one VPN.
+
+A proxy of your own can pass each visitor's address on, but OneUptime can trust it only while the proxy is the only way in: anyone who reaches OneUptime around the proxy chooses the address OneUptime sees. So make the proxy the only way in first, then count it.
 
 :::tabs
 @tab Docker Compose
-Publish OneUptime's ports on the loopback address only, so visitors reach it through your proxy alone, for example `ONEUPTIME_HTTP_PORT=127.0.0.1:8080` in `config.env`. Then set `TRUSTED_PROXY_HOPS` to the number of proxies that add to `X-Forwarded-For`, OneUptime's ingress included, and run `npm start`. See [Use your own reverse proxy](/docs/installation/docker-compose#use-your-own-reverse-proxy).
+Without a proxy of your own, it is Docker: it hands OneUptime everyone who comes over IPv6 from one address. Turn IPv6 on for OneUptime's network, as [Visitor addresses](/docs/installation/docker-compose#visitor-addresses) shows.
+
+Behind a proxy of your own on this server, publish OneUptime's ports on the loopback address only, so that visitors reach it through the proxy alone. Then count the proxy:
+
+```ini title="config.env"
+ONEUPTIME_HTTP_PORT=127.0.0.1:8080
+STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
+TRUSTED_PROXY_HOPS=2
+```
+
+`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress: add one for each further proxy that appends to `X-Forwarded-For`, such as a CDN. Then run `npm start`. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your firewall. [Use your own reverse proxy](/docs/installation/docker-compose#use-your-own-reverse-proxy) has each step.
 @tab Kubernetes
-With OneUptime's gateway Service as a `LoadBalancer` or `NodePort`, set `nginx.service.externalTrafficPolicy: Local`, so the gateway sees each visitor's address. Behind your own ingress controller (`ingress.enabled`), set `externalTrafficPolicy: Local` on the controller's own Service instead, and let the controller be the only way in. Set `trustedProxyHops` to the proxies that add to `X-Forwarded-For` only when the chart does not set it for you, then run `helm upgrade`.
+With the chart's gateway Service as a `LoadBalancer` or `NodePort`, keep each visitor's address on the way to the gateway. Set this in your Helm values, then run `helm upgrade`:
+
+```yaml title="values.yaml"
+nginx:
+  service:
+    externalTrafficPolicy: Local
+```
+
+Behind your own ingress controller (`ingress.enabled`), set `externalTrafficPolicy: Local` on the controller's own Service instead. The chart makes the gateway's Service internal, so that the controller is the only way in, and sets `trustedProxyHops` for the controller's class.
+
+A load balancer that ends the connection itself, such as an AWS Classic Load Balancer, shows its own address whatever the policy: put an ingress controller that reads the PROXY protocol in front, and bring people in through the chart's Ingress. Do not raise `trustedProxyHops` to make up for a shared address: past the proxies a visitor really passes through, it reads an entry the visitor writes.
 :::
 
 ### Live updates

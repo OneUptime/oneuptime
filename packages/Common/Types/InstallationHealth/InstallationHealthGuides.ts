@@ -104,6 +104,14 @@ export const ONEUPTIME_HEALTH_GUIDES: {
 export const LIVE_UPDATES_GUIDE_ON_KUBERNETES: string =
   "/docs/installation/kubernetes#live-updates-do-not-reach-the-browser";
 
+/*
+ * Visitor addresses on Docker Compose (#12792): IPv6 for OneUptime's
+ * network, and a proxy of your own made the only way in. The shared
+ * visitor address's finding and the Health page's card link it.
+ */
+export const VISITOR_ADDRESSES_GUIDE_ON_DOCKER_COMPOSE: string =
+  "/docs/installation/docker-compose#visitor-addresses";
+
 // Rotating ENCRYPTION_SECRET, on Docker Compose and on Kubernetes (#12875).
 export const ENCRYPTION_SECRET_ROTATION_GUIDE: string =
   "/docs/self-hosted/secrets#rotate-encryption_secret";
