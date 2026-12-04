@@ -1913,10 +1913,19 @@ function stepDestinations(task: ChecklistTask): StepDestinations {
 
 const ROUTES_DIR: string = path.join(DASHBOARD_DIR, "Routes");
 const PAGE_TITLE_PROP: RegExp = /title=\{(\w+)\.(\w+)\}/;
-const PAGE_ONLY_CHILD: RegExp = /<(\w+) \/>/;
+/*
+ * The setup a guided setup page draws: the last element of its Page. A
+ * stand-in's skeleton may come earlier in the file (Pages/Service/
+ * GuidedSetup.tsx's, #12704).
+ */
+const PAGE_ONLY_CHILD: RegExp = /<(\w+) \/>\s*<\/Page>/;
 const MODEL_PLURAL_NAME: RegExp = /pluralName: "([^"]+)"/;
 
-// The file a default, named, or lazy dynamic import of a source file brings in.
+/*
+ * The file a default, named, or lazy dynamic import of a source file brings
+ * in: React's lazy(), or a stand-in loaded when drawn (loadedWhenDrawn,
+ * #12704).
+ */
 function importedFile(
   fromFile: string,
   name: string,
@@ -1931,7 +1940,7 @@ function importedFile(
     ) ||
     source.match(
       new RegExp(
-        `const ${named}[^=]*=\\s*lazy\\([\\s\\S]*?import\\("([^"]+)"\\)`,
+        `const ${named}[^=]*=\\s*(?:lazy|loadedWhenDrawn)\\([\\s\\S]*?import\\(\\s*"([^"]+)",?\\s*\\)`,
       ),
     );
 
