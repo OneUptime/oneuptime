@@ -3763,7 +3763,10 @@ export default class InstallationHealthUtil {
     const sentence: UpgradeHealthSentence = UpgradeHealthUtil.describe({
       upgrade: upgrade,
       currentVersion: facts.version.current,
-      installKind: facts.queueWorkers?.installKind,
+      // How the queue workers read it was installed, or the server (#12793).
+      installKind: facts.queueWorkers?.installKind ?? facts.installKind,
+      // The chart's migrate Job, whose commands the fix names (#12889).
+      migrateJob: facts.migrateJob,
     });
     const id: InstallationHealthFindingId = sentence.isStuck
       ? InstallationHealthFindingId.UpgradeStuck

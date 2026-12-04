@@ -314,7 +314,7 @@ const withFailedJobPods = (cluster) => {
 
 // What the old app pod's server says of the stuck upgrade (#12883).
 const STUCK_UPGRADE_LINE =
-  'fix|Upgrade|The upgrade to 18.5.0 stopped: its database migration AddMonitorArchive1809270020000 failed on Dec 4, 2026, 10:00 UTC, so OneUptime still runs 18.4.0. The error: column "isArchived" of relation "Monitor" already exists|Fix what the error names. Then delete the failed migrate Job (kubectl delete job -n <namespace> -l app=<release>-migrate) and run helm upgrade again: a new migrate Job runs the migration again.';
+  'fix|Upgrade|The upgrade to 18.5.0 stopped: its database migration AddMonitorArchive1809270020000 failed on Dec 4, 2026, 10:00 UTC, so OneUptime still runs 18.4.0. The error: column "isArchived" of relation "Monitor" already exists|Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n oneuptime -l app=oneuptime-migrate, then helm upgrade oneuptime oneuptime/oneuptime -n oneuptime --version 18.5.0 --reset-then-reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n oneuptime -l app=oneuptime-migrate --prefix --tail=-1.';
 
 const serverSaysTheUpgradeStopped = (cluster) => {
   cluster.exec.unshift(

@@ -389,6 +389,25 @@ describe("OneUptime Health, answered by the old release during the upgrade", () 
     );
   });
 
+  test("on Kubernetes a stopped run's fix names the migrate Job of the release it upgrades to, and how to run it again (#12889)", () => {
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(
+        facts({
+          upgrade: fromRuns([run({ heartbeatAt: ago(3 * MINUTE_MS) })]),
+          installKind: ServerInstallKind.Kubernetes,
+          migrateJob: { release: "ou", namespace: "oneuptime" },
+        }),
+      );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.fix).toBe(
+      INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.kubernetes,
+    );
+    expect(findings[0]!.fixSentence).toBe(
+      "See why the migrate Job stopped: kubectl describe job -n oneuptime -l app=ou-migrate, or diagnose.sh. Then run it again (restarting pods does not): kubectl delete job -n oneuptime -l app=ou-migrate, then helm upgrade ou oneuptime/oneuptime -n oneuptime --version 18.4.0 --reset-then-reuse-values. Under Argo CD, delete the Job and sync. It applies the migrations that are left.",
+    );
+  });
+
   test("a run that failed between two migrations says when, and the error", () => {
     const finding: InstallationHealthFinding = onlyFinding(
       fromRuns([
@@ -436,6 +455,10 @@ describe("OneUptime Health, answered by the old release during the upgrade", () 
       silence: "3 minutes",
       reason: "boom",
       time: "2026-12-04 11:00 UTC",
+      // On Kubernetes, the migrate Job's and its chart's (#12889).
+      release: "ou",
+      namespace: "oneuptime",
+      chartVersion: "18.4.0",
     };
 
     for (const words of [

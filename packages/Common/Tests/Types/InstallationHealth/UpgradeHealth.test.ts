@@ -300,8 +300,37 @@ describe("OneUptime Health, answered by the old release while the upgrade is stu
     expect(fixOn(null)).toBe(
       INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.UpgradeStuck].fix,
     );
-    expect(INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes).toContain(
-      "kubectl delete job -n <namespace> -l app=<release>-migrate",
+    // A pod the chart did not tell its release leaves names to fill in (#12889).
+    expect(
+      InstallationHealthUtil.evaluate(
+        facts({
+          upgrade: STOPPED,
+          ...queueWorkersOn(ServerInstallKind.Kubernetes),
+        }),
+      )[0]!.fixSentence,
+    ).toContain(
+      "kubectl delete job -n <namespace> -l app=<release>-migrate, then helm upgrade <release> oneuptime/oneuptime -n <namespace> --version 18.4.0 --reset-then-reuse-values",
+    );
+  });
+
+  test("on Kubernetes its fix runs the migrate Job of the release it upgrades to again, in a failed migration's own words (#12889)", () => {
+    const finding: InstallationHealthFinding = InstallationHealthUtil.evaluate(
+      facts({
+        upgrade: STOPPED,
+        installKind: ServerInstallKind.Kubernetes,
+        migrateJob: { release: "ou", namespace: "oneuptime" },
+      }),
+    )[0]!;
+
+    expect(finding.id).toBe(InstallationHealthFindingId.UpgradeStuck);
+    expect(finding.fix).toBe(INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes);
+    // The chart of 18.4.0, whose migrate Job failed: not 18.3.0's, which serves.
+    expect(finding.fixSentence).toBe(
+      "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n oneuptime -l app=ou-migrate, then helm upgrade ou oneuptime/oneuptime -n oneuptime --version 18.4.0 --reset-then-reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n oneuptime -l app=ou-migrate --prefix --tail=-1.",
+    );
+    expect(INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes).toBe(
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.MigrationFailed]
+        .fixOn?.[ServerInstallKind.Kubernetes],
     );
   });
 
@@ -340,6 +369,10 @@ describe("OneUptime Health, answered by the old release while the upgrade is stu
       name: "AddFooIndex",
       reason: "boom",
       time: "2026-12-04 11:00 UTC",
+      // On Kubernetes, the migrate Job's and its chart's (#12889).
+      release: "ou",
+      namespace: "oneuptime",
+      chartVersion: "18.4.0",
     };
 
     for (const words of [
