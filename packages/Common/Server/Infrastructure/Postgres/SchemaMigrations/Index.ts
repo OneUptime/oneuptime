@@ -1338,6 +1338,7 @@ import { AddInstanceChangeEvent1809210010000 } from "./1809210010000-AddInstance
 import { AddLastMigratedVersionToGlobalConfig1809254000000 } from "./1809254000000-AddLastMigratedVersionToGlobalConfig";
 import { AddInstanceEncryptionKeyCheck1809260000000 } from "./1809260000000-AddInstanceEncryptionKeyCheck";
 import { AddEncryptionSecretRotation1809260010000 } from "./1809260010000-AddEncryptionSecretRotation";
+import { AddNotificationLogAttempts1809312000000 } from "./1809312000000-AddNotificationLogAttempts";
 
 export default [
   InitialMigration,
@@ -2680,4 +2681,5 @@ export default [
   AddLastMigratedVersionToGlobalConfig1809254000000,
   AddInstanceEncryptionKeyCheck1809260000000,
   AddEncryptionSecretRotation1809260010000,
+  AddNotificationLogAttempts1809312000000,
 ];

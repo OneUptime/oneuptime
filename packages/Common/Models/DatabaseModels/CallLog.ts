@@ -342,6 +342,32 @@ export default class CallLog extends BaseModel {
   })
   public callCostInUSDCents?: number = undefined;
 
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadCallLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Attempts",
+    description:
+      "How many times this call was sent to Twilio. One that never reached Twilio - its address did not resolve, or its connection was refused - is sent again, at most twice.",
+    canReadOnRelationQuery: false,
+    example: 1,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public attempts?: number = undefined;
+
   // Relations to resources that triggered this Call (nullable)
 
   @ColumnAccessControl({
