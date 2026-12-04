@@ -1882,6 +1882,12 @@ What keeps the images free of the rest of what scanners reported, for every
   anything it installs, and none installs npm with `npm install -g npm`;
 - `.dockerignore` lets that one script into the build context, and still keeps
   the rest of `Scripts/` out;
+- `.dockerignore` leaves out Common/UI's component screenshots
+  (`Components/<Name>/Screenshots`, which only their READMEs show) and any
+  other picture under `Common/UI` outside its `Images` folder: every image that
+  copies `packages/Common` carried their 1.8 MB (#12658). No file an image runs
+  or serves names one, the E2E image's specs and the docs the App serves
+  included;
 - no image starts `FROM` a full Debian node image (buildpack-deps: compilers,
   kernel headers and ~70 `-dev` libraries), only alpine or slim;
 - a production image that installs a compiler removes it after the last step
@@ -1921,7 +1927,8 @@ What keeps the images free of the rest of what scanners reported, for every
   Runner, Nginx). Only the two images that exist to run tests keep them: the
   suite's own and the E2E image, whose fixtures import Common's test helpers,
   which is also why `.dockerignore` cannot leave them out. Where docker answers,
-  BuildKit builds the Probe's copies through the real `.dockerignore`;
+  BuildKit builds the Probe's copies through the real `.dockerignore`, Common's
+  component screenshots left out too;
 - the collector version is the same everywhere the container agents run it or
   it is validated.
 

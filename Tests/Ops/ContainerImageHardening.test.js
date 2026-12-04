@@ -355,6 +355,141 @@ describe(".dockerignore", () => {
       });
     }
   });
+
+  /*
+   * The pictures Common/UI shows are in its Images folder
+   * (packages/Common/Tests/UI/ImagesInUseGuard.test.ts holds each to being
+   * used). The others are its components' screenshots, which only the README
+   * beside them shows. Every image that copies packages/Common carried those
+   * 11 pictures, 1.8 MB, until .dockerignore left them out (#12658).
+   */
+  describe("Common/UI's component screenshots (#12658)", () => {
+    const PICTURE = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg|mp4|webm|mov)$/i;
+    const UI = "packages/Common/UI";
+    const NAMED_SCREENSHOT = /[\w@~./-]*\bScreenshots\/[\w@./-]*\w/g;
+
+    function gitFiles(args) {
+      const result = spawnSync("git", args, {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+        maxBuffer: 256 * 1024 * 1024,
+      });
+
+      // git grep exits 1 when nothing matches.
+      if (result.status !== 0 && !(args[0] === "grep" && result.status === 1)) {
+        throw new Error(`git ${args[0]} failed: ${result.stderr}`);
+      }
+
+      return result.stdout.split("\0").filter(Boolean);
+    }
+
+    /*
+     * The file a source names by a path through a Screenshots folder: from
+     * the source's folder when the path starts "./" or "../", through
+     * Common/UI when it has "Common/UI/" in it, none otherwise (a URL such as
+     * the Dashboard manifest's).
+     */
+    function resolveNamed(source, named) {
+      if (named.startsWith("./") || named.startsWith("../")) {
+        return path.posix.join(path.posix.dirname(source), named);
+      }
+
+      const at = named.lastIndexOf("Common/UI/");
+
+      return at === -1
+        ? null
+        : `${UI}/${named.slice(at + "Common/UI/".length)}`;
+    }
+
+    test("stay out of every image, as does any other picture under Common/UI outside its Images folder", () => {
+      const pictures = gitFiles(["ls-files", "-z", "--", UI]).filter((file) => {
+        return PICTURE.test(file) && !file.startsWith(`${UI}/Images/`);
+      });
+
+      expect(pictures).toEqual(
+        expect.arrayContaining([
+          `${UI}/Components/KeyboardShortcut/Screenshots/keyboard-shortcuts-dialog.png`,
+          `${UI}/Components/Pagination/Screenshots/pagination-dark.png`,
+        ]),
+      );
+      expect(
+        pictures.filter((file) => {
+          return !dockerignored(file);
+        }),
+      ).toEqual([]);
+    });
+
+    test("go whole, the README beside them too, and the components and Common/UI's images stay", () => {
+      expect(dockerignored(`${UI}/Components/Pagination/Screenshots`)).toBe(
+        true,
+      );
+      expect(
+        dockerignored(`${UI}/Components/Pagination/Screenshots/README.md`),
+      ).toBe(true);
+
+      for (const kept of [
+        UI,
+        `${UI}/Components/Pagination/Pagination.tsx`,
+        `${UI}/Components/KeyboardShortcut/KeyboardShortcut.tsx`,
+        `${UI}/Images/logo-sm.svg`,
+        // Not Common/UI's: the Dashboard's web app manifest lists these for a browser's install prompt.
+        "packages/App/FeatureSet/Dashboard/public/assets/img/Screenshots/Desktop/monitors.png",
+      ]) {
+        expect({ kept, ignored: dockerignored(kept) }).toEqual({
+          kept,
+          ignored: false,
+        });
+      }
+    });
+
+    test("are named by nothing an image runs or serves, the E2E image's specs included", () => {
+      // Every text file but the READMEs and the unit tests, which no image serves or runs: the docs the App serves too.
+      const sources = gitFiles([
+        "grep",
+        "-l",
+        "-z",
+        "-I",
+        "-e",
+        "Screenshots/",
+        "--",
+        ":(exclude)*README.md",
+        ":(exclude)*.test.*",
+      ]);
+      const named = sources.flatMap((source) => {
+        return [...read(source).matchAll(NAMED_SCREENSHOT)]
+          .map((match) => {
+            return resolveNamed(source, match[0]);
+          })
+          .filter((file) => {
+            return file !== null && dockerignored(file);
+          })
+          .map((file) => {
+            return `${source} names ${file}`;
+          });
+      });
+
+      expect(named).toEqual([]);
+      // The search finds a file that names a Screenshots folder.
+      expect(sources).toContain(
+        "packages/App/FeatureSet/Dashboard/public/manifest.json",
+      );
+      // And a component naming its screenshot would be found.
+      expect(
+        resolveNamed(
+          `${UI}/Components/Pagination/Pagination.tsx`,
+          "./Screenshots/pagination-dark.png",
+        ),
+      ).toBe(`${UI}/Components/Pagination/Screenshots/pagination-dark.png`);
+      expect(
+        dockerignored(
+          resolveNamed(
+            "packages/App/FeatureSet/Dashboard/src/Index.tsx",
+            "Common/UI/Components/Pagination/Screenshots/pagination-dark.png",
+          ),
+        ),
+      ).toBe(true);
+    });
+  });
 });
 
 // node:<version>[-<variant>] - only these variants are allowed.
@@ -3000,7 +3135,9 @@ describe("the images that ship carry no tests", () => {
  * That --exclude does what the check above reads it to do, with the frontend
  * the Probe asks for and the real .dockerignore. These are the Probe's own
  * copies, and it is the fixture ClamAV flags that must not arrive. BuildKit
- * sends only what they copy, so this needs docker but no image.
+ * sends only what they copy, so this needs docker but no image. The copy of
+ * Common also shows the real .dockerignore leaving Common/UI's component
+ * screenshots out (#12658).
  */
 function hasBuildx() {
   const plugin = spawnSync("docker", ["buildx", "version"], {
@@ -3024,7 +3161,7 @@ function hasBuildx() {
     let output = "";
     let build = null;
 
-    function foldersNamedTests(directory) {
+    function foldersNamed(directory, name) {
       return fs
         .readdirSync(directory, { withFileTypes: true })
         .filter((entry) => {
@@ -3033,9 +3170,7 @@ function hasBuildx() {
         .flatMap((entry) => {
           const inside = path.join(directory, entry.name);
 
-          return entry.name === TEST_FOLDER_NAME
-            ? [inside]
-            : foldersNamedTests(inside);
+          return entry.name === name ? [inside] : foldersNamed(inside, name);
         });
     }
 
@@ -3093,7 +3228,31 @@ function hasBuildx() {
       expect(fs.existsSync(path.join(REPO_ROOT, "packages/Probe/Tests"))).toBe(
         true,
       );
-      expect(foldersNamedTests(path.join(output, "usr/src"))).toEqual([]);
+      expect(
+        foldersNamed(path.join(output, "usr/src"), TEST_FOLDER_NAME),
+      ).toEqual([]);
+    });
+
+    test("leaves out Common/UI's component screenshots (#12658)", () => {
+      expect(
+        fs.existsSync(
+          path.join(
+            REPO_ROOT,
+            "packages/Common/UI/Components/Pagination/Screenshots",
+          ),
+        ),
+      ).toBe(true);
+      expect(
+        foldersNamed(path.join(output, "usr/src/Common/UI"), "Screenshots"),
+      ).toEqual([]);
+      for (const kept of [
+        "usr/src/Common/UI/Components/Pagination/Pagination.tsx",
+        "usr/src/Common/UI/Images/logo-sm.svg",
+      ]) {
+        expect({ kept, there: fs.existsSync(path.join(output, kept)) }).toEqual(
+          { kept, there: true },
+        );
+      }
     });
 
     test("and copies the rest", () => {
