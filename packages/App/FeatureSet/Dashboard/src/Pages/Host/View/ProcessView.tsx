@@ -397,9 +397,8 @@ const HostProcessView: FunctionComponent<
         "process.disk.io",
         AggregationType.Max,
       );
-      diskAggregate.groupBy = {
-        attributes: true,
-      };
+      // Grouped by the direction each counter's rate is taken per (#12507).
+      diskAggregate.groupByAttributeKeys = ["direction"];
 
       const [
         cpuResult,

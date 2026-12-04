@@ -233,12 +233,17 @@ integration("UnpinDayPartitionsFromLongestRetention against ClickHouse", () => {
     return Number(result[0]?.v);
   }
 
+  /*
+   * The rows a table holds, read from the rows themselves: an aggregate
+   * projection could answer a count by service too, and ClickHouse 24.8
+   * does not rebuild one in the TTL merge that deletes rows.
+   */
   async function count(
     tableName: string,
     where: string = "1",
   ): Promise<number> {
     return value(
-      `(SELECT count() FROM ${database}.${tableName} WHERE ${where})`,
+      `(SELECT count() FROM ${database}.${tableName} WHERE ${where} SETTINGS optimize_use_projections = 0)`,
     );
   }
 
@@ -312,7 +317,7 @@ integration("UnpinDayPartitionsFromLongestRetention against ClickHouse", () => {
     await client.command({ query: "SYSTEM FLUSH LOGS" });
 
     return value(
-      `(SELECT count() FROM system.part_log WHERE database = '${database}' AND event_type IN ('MutatePart', 'MutatePartStart'))`,
+      `(SELECT count() FROM system.part_log WHERE database = '${database}' AND toString(event_type) IN ('MutatePart', 'MutatePartStart'))`,
     );
   }
 
@@ -622,7 +627,11 @@ integration("UnpinDayPartitionsFromLongestRetention against ClickHouse", () => {
      * Each projection of each table with one, as stored with the part the
      * TTL merge wrote, against the same projection of the fresh table: the
      * projection counts what is left, not the expired rows the old part
-     * had.
+     * had. ClickHouse 26.7 rebuilds an aggregate projection in that merge.
+     * 24.8 and 25.3 do not: there it goes on counting the deleted rows
+     * until their part is dropped whole, as it counted them while they
+     * stayed on disk before the migration. So this holds on 26.7, where CI
+     * runs it, and not on those.
      */
     for (const table of TABLES) {
       const projectionNames: Array<string> = (

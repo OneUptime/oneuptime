@@ -287,10 +287,7 @@ const StatusPageFrontendConfig: FrontendConfig = {
         statusPageData: statusPageData,
         isPreviewPage: isPreviewPage,
         getStylesheetClasses: (): ReadonlySet<string> | null => {
-          return getTailwindStylesheetClasses({
-            routePrefix: "/status-page",
-            publicPath: StatusPagePublicPath,
-          });
+          return getTailwindStylesheetClasses(StatusPageFrontendConfig);
         },
       }))
         ? { tailwindStylesheetHref: null }

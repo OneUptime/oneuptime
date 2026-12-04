@@ -250,10 +250,11 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
     const pendingAcks: Array<Promise<void>> = [];
 
     /*
-     * The stacks the job's samples name (#12234): a sample is written
-     * without its frames once its stack is stored, and the stacks not yet
+     * The stacks the job's samples name (#12234): the stacks not yet
      * stored are stored when the job's samples are built, whatever then
-     * becomes of the job (ProfileStackStore).
+     * becomes of the job, and once its gate is on a sample is written
+     * without its frames once its stack is stored. In this release every
+     * sample keeps them (ProfileStackStore, "IN TWO RELEASES").
      */
     const stackBatch: ProfileStackBatch = new ProfileStackBatch();
 

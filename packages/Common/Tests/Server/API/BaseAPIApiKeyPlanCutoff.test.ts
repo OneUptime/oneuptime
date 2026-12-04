@@ -115,6 +115,7 @@ type ApiMethod =
   | "createItem"
   | "getList"
   | "count"
+  | "countByGroup"
   | "getItem"
   | "updateItem"
   | "deleteItem"
@@ -140,6 +141,13 @@ const ROUTES: ReadonlyArray<{
   },
   { method: "GET", uri: `${PATH}/get-list`, serves: "getList", isWrite: false },
   { method: "POST", uri: `${PATH}/count`, serves: "count", isWrite: false },
+  // A list's strip of counts, asked in one read (#12436).
+  {
+    method: "POST",
+    uri: `${PATH}/count-by-group`,
+    serves: "countByGroup",
+    isWrite: false,
+  },
   {
     method: "POST",
     uri: `${PATH}/:id/get-item`,
@@ -244,6 +252,10 @@ beforeEach(() => {
       undefined,
     ),
     count: getJestSpyOn(logPipelineApi, "count").mockResolvedValue(undefined),
+    countByGroup: getJestSpyOn(
+      logPipelineApi,
+      "countByGroup",
+    ).mockResolvedValue(undefined),
     getItem: getJestSpyOn(logPipelineApi, "getItem").mockResolvedValue(
       undefined,
     ),

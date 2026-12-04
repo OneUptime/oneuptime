@@ -1362,6 +1362,21 @@ export default class OwnedScopePermission {
   }
 
   /*
+   * How a grouped count by a column kept to the owners is refused
+   * (DatabaseService.countByGroup): its groups would say what the column
+   * holds on the records the caller does not own.
+   */
+  public static getColumnKeptToOwnersGroupRefusal(
+    modelType: { new (): BaseModel },
+    column: string,
+  ): string {
+    const model: BaseModel = new modelType();
+    const title: string = model.getTableColumnMetadata(column)?.title || column;
+
+    return `Your access lets you read the ${title} only of the ${model.pluralName} you or your teams own, so you cannot count ${model.pluralName} by it.`;
+  }
+
+  /*
    * Leaves the columns kept to the owners (getColumnsKeptToOwners) out of
    * the rows a read hands back that the caller and their teams do not own:
    * the rest of each record is read as before. A row that takes its owners

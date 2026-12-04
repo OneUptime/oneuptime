@@ -101,6 +101,16 @@ Serviços, hosts, clusters Kubernetes, hosts Docker e Podman, clusters Docker Sw
 | Logs de execução: execuções de fluxos de trabalho, execuções de políticas de plantão e os chamados que enviaram, execuções de pipelines de dados e registros de IA | 90 dias, salvo alteração; no OneUptime Cloud, 30 dias, e 90 para execuções de pipelines de dados | Em uma instalação de hospedagem própria, **Logs de execução** no Admin Dashboard |
 | A verificação por trás de cada incidente, alerta e mudança de status de um monitor, como **Ver registros** a mostra | Na íntegra por 90 dias, salvo alteração, 90 dias no OneUptime Cloud; depois, apenas seu resumo: código de status, tempo de resposta e os critérios que atendeu | Em uma instalação de hospedagem própria, **Verificações completas** no Admin Dashboard |
 | As tarefas de código, as investigações de incidentes e alertas e os chats do OneUptime AI, com cada passo que a IA deu | 90 dias, salvo alteração, 90 dias no OneUptime Cloud, contados a partir da última mensagem de uma tarefa ou chat; o que ainda está em andamento é mantido, assim como uma tarefa cujo pedido de pull está aberto ou cuja correção mesclada ainda está sendo verificada em produção | Em uma instalação de hospedagem própria, **Tarefas, investigações e chats** no Admin Dashboard |
+| As mudanças de status de cada monitor, com a verificação por trás de cada uma, e seu feed | Todas, salvo alteração; no OneUptime Cloud, os itens do feed por 3 anos | Em uma instalação de hospedagem própria, **Mudanças de status** no Admin Dashboard |
+
+### Histórico de status dos monitores
+
+O tempo de atividade, as páginas de status e os SLOs são calculados a partir das mudanças de status de cada monitor, por isso todas são mantidas até que um administrador escolha uma duração em **Histórico de status dos monitores** no Admin Dashboard: 400 dias, ou 2, 3 ou 5 anos. Depois, todos os dias:
+
+- Cada mudança de status que terminou há mais tempo que isso é excluída, com a verificação por trás dela, assim como cada item mais antigo do feed de um monitor.
+- O status atual de um monitor, e cada mudança que cobre parte dos últimos 90 dias, sempre permanecem, para que as páginas de status, as visões gerais dos monitores e os grupos de monitores nunca percam um dia que mostram.
+- Cada duração é maior que os 366 dias que um SLO pode olhar para trás, então um SLO mede o mesmo.
+- O tempo de atividade de um intervalo que começa antes da mudança mais antiga mantida conta só o tempo que as mudanças mantidas cobrem, e a linha do tempo de status de um monitor começa nessa mudança.
 
 ## Quanto custa a retenção
 

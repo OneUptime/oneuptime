@@ -42,6 +42,11 @@
  * (OlderRowsPurge), where billing is off; Cloud keeps its own windows. A
  * workflow run that is still waiting and an on-call run that is still paging
  * stay however old they are (DatabaseService.getRowsPurgedByAge).
+ *
+ * Monitor status history (issue #12211, MonitorStatusHistoryRetention) is a
+ * kind of its own: every server keeps all of it unless its master admin
+ * picks a length, and the length applies on OneUptime Cloud too
+ * (LOG_RETENTION_KINDS_ON_EVERY_INSTALLATION).
  */
 
 import { NO_BREAK_SPACE } from "../NoBreakSpaces";
@@ -51,7 +56,18 @@ export enum LogRetentionKind {
   NotificationLogs = "NotificationLogs",
   RunLogs = "RunLogs",
   AIHistory = "AIHistory",
+  // Each monitor's status changes and feed (#12211, MonitorStatusHistoryRetention).
+  MonitorStatusHistory = "MonitorStatusHistory",
 }
+
+/*
+ * The kinds whose length applies wherever it is set, OneUptime Cloud
+ * included: monitor status history (#12211), kept in full everywhere until
+ * a master admin picks a length. The other kinds apply only where billing
+ * is off; OneUptime Cloud keeps its own windows for them.
+ */
+export const LOG_RETENTION_KINDS_ON_EVERY_INSTALLATION: ReadonlyArray<LogRetentionKind> =
+  [LogRetentionKind.MonitorStatusHistory];
 
 // The GlobalConfig columns the lengths are kept in.
 export type LogRetentionColumn =
@@ -149,8 +165,12 @@ export const LOG_RETENTION_POLICIES: ReadonlyArray<LogRetentionPolicy> = [
   AI_HISTORY_RETENTION,
 ];
 
+/*
+ * A log kind's policy. Monitor status history has a policy of its own
+ * (MonitorStatusHistoryRetention), so it is not asked for here.
+ */
 export function getLogRetentionPolicy(
-  kind: LogRetentionKind,
+  kind: Exclude<LogRetentionKind, LogRetentionKind.MonitorStatusHistory>,
 ): LogRetentionPolicy {
   return (
     LOG_RETENTION_POLICIES.find((policy: LogRetentionPolicy): boolean => {
@@ -170,6 +190,7 @@ export const KEEP_EVERY_LOG_RETENTION: Readonly<LogRetentionInDays> = {
   [LogRetentionKind.NotificationLogs]: KEEP_EVERY_LOG,
   [LogRetentionKind.RunLogs]: KEEP_EVERY_LOG,
   [LogRetentionKind.AIHistory]: KEEP_EVERY_LOG,
+  [LogRetentionKind.MonitorStatusHistory]: KEEP_EVERY_LOG,
 };
 
 // Days as a form or an API client may send them: as text.

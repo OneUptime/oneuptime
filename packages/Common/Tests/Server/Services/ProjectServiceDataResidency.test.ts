@@ -219,7 +219,7 @@ describe("ProjectService data residency with billing enabled", () => {
       expect(data["dataResidency"]).toBeNull();
     });
 
-    it("hands back the same updateBy it was given, with no carry-forward", async () => {
+    it("hands back the same updateBy it was given, and reads nothing to carry forward", async () => {
       const updateBy: UpdateBy<Project> = makeUpdateBy({
         dataResidency: "US East",
       });
@@ -229,7 +229,12 @@ describe("ProjectService data residency with billing enabled", () => {
       ).onBeforeUpdate(updateBy);
 
       expect(result.updateBy).toBe(updateBy);
-      expect(result.carryForward).toEqual([]);
+      /*
+       * The hook carries which projects were served before a write that may
+       * serve one again (ProjectsServedAgain, #12697). A residency write
+       * cannot, so it reads none.
+       */
+      expect(result.carryForward).toEqual({ projectsServedBefore: null });
     });
 
     it("rejects an over-long value before anything is written", async () => {

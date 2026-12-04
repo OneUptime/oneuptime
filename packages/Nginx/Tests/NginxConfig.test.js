@@ -2929,8 +2929,14 @@ test("the status page micro-cache serves a stale answer on errors only, never wh
     assert.deepEqual(getDirectives(location.body, "proxy_cache_use_stale"), [
       "proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;",
     ]);
-    // Only what the app's Cache-Control lets a cache keep.
+    /*
+     * Only what the app's Cache-Control lets a cache keep: none of its
+     * headers ignored, and no proxy_cache_valid of its own, so an answer
+     * that says nothing is kept for no one (StatusPageMicroCache.test.js
+     * asks a real nginx).
+     */
     assert.deepEqual(getDirectives(location.body, "proxy_ignore_headers"), []);
+    assert.deepEqual(getDirectives(location.body, "proxy_cache_valid"), []);
     assert.deepEqual(getDirectives(location.body, "proxy_cache_methods"), [
       "proxy_cache_methods GET HEAD;",
     ]);

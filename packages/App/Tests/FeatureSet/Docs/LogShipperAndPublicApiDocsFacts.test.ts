@@ -3403,9 +3403,12 @@ describe("the Public API page", () => {
   it("says how to ask for the uptime history in a time zone", () => {
     const page: string = englishPage(PUBLIC_API);
 
-    // the handler reads it from the body of a POST or the query of a GET.
+    // the handler reads it from the body of a POST or the query of a GET - a GET's URL alone.
     expect(oneLine(STATUS_PAGE_API_SOURCE)).toContain(
-      '(req.body as JSONObject | undefined)?.["timezone"] ?? req.query?.["timezone"]',
+      "const asked: JSONObject | undefined = options.isGet ? undefined : (req.body as JSONObject | undefined);",
+    );
+    expect(oneLine(STATUS_PAGE_API_SOURCE)).toContain(
+      'timezone: asked?.["timezone"] ?? req.query?.["timezone"],',
     );
     expect(page).toContain("`?timezone=Asia/Shanghai`");
     expect(page).toContain('`{"timezone": "Asia/Shanghai"}`');
@@ -3417,9 +3420,9 @@ describe("the Public API page", () => {
   it("says how to ask for the overview without its timeline rows, as the status page does", () => {
     const page: string = englishPage(PUBLIC_API);
 
-    // the handler reads it from the body of a POST or the query of a GET.
+    // the handler reads it from the body of a POST or the query of a GET - a GET's URL alone.
     expect(oneLine(STATUS_PAGE_API_SOURCE)).toContain(
-      "withMonitorStatusTimelines: StatusPageOverviewTimelines.areAskedFor( (req.body as JSONObject | undefined)?.[ StatusPageOverviewTimelines.PARAMETER ] ?? req.query?.[StatusPageOverviewTimelines.PARAMETER], ),",
+      "withMonitorStatusTimelines: StatusPageOverviewTimelines.areAskedFor( asked?.[StatusPageOverviewTimelines.PARAMETER] ?? req.query?.[StatusPageOverviewTimelines.PARAMETER], ),",
     );
     expect(StatusPageOverviewTimelines.PARAMETER).toBe(
       "monitorStatusTimelines",

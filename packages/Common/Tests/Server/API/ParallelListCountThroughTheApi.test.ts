@@ -134,6 +134,7 @@ import { shouldBypassRecordPrivacy } from "../../../Server/Utils/PrivacyFilterUt
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import { PlanType } from "../../../Types/Billing/SubscriptionPlan";
 import JSONFunctions from "../../../Types/JSONFunctions";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
@@ -347,6 +348,14 @@ function readerOf(service: AnyService): DatabaseCommonInteractionProps {
     userId: USER_ID,
     userType: UserType.User,
     tenantId: PROJECT_ID,
+    /*
+     * A request that names its project carries the project's plan
+     * (CommonAPI). Without it, where billing is on - as in CI - a list of a
+     * table its plan decides (an on-call policy's execution log, an AI
+     * agent's pull requests) reads the plan from the database first.
+     */
+    currentPlan: PlanType.Enterprise,
+    isSubscriptionUnpaid: false,
     userTenantAccessPermission: {
       [PROJECT_ID.toString()]: {
         _type: "UserTenantAccessPermission",

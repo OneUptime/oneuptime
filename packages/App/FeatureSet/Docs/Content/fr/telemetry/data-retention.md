@@ -101,6 +101,16 @@ Les services, les hôtes, les clusters Kubernetes, les hôtes Docker et Podman, 
 | Journaux d'exécution : exécutions de flux de travail, exécutions de politiques d'astreinte et les alertes qu'elles ont envoyées, exécutions de pipelines de données et journaux IA | 90 jours, sauf changement ; sur OneUptime Cloud, 30 jours, et 90 pour les exécutions de pipelines de données | Sur une installation auto-hébergée, **Journaux d'exécution** dans l'Admin Dashboard |
 | La vérification derrière chaque incident, alerte et changement de statut d'un moniteur, telle que **Voir les journaux** l'affiche | En entier pendant 90 jours, sauf changement, 90 jours sur OneUptime Cloud ; ensuite, seulement son résumé : code de statut, temps de réponse et critères remplis | Sur une installation auto-hébergée, **Vérifications complètes** dans l'Admin Dashboard |
 | Les tâches de code, les investigations d'incidents et d'alertes et les conversations de OneUptime AI, avec chaque étape effectuée par l'IA | 90 jours, sauf changement, 90 jours sur OneUptime Cloud, à compter du dernier message d'une tâche ou d'une conversation ; ce qui est encore en cours est conservé, tout comme une tâche dont la demande de tirage est ouverte ou dont le correctif fusionné est encore vérifié en production | Sur une installation auto-hébergée, **Tâches, investigations et conversations** dans l'Admin Dashboard |
+| Les changements de statut de chaque moniteur, avec la vérification derrière chacun, et son fil d'activité | Tous, sauf changement ; sur OneUptime Cloud, les éléments du fil d'activité pendant 3 ans | Sur une installation auto-hébergée, **Changements d'état** dans l'Admin Dashboard |
+
+### Historique de statut des moniteurs
+
+Le temps de fonctionnement, les pages de statut et les SLO sont calculés à partir des changements de statut de chaque moniteur, donc tous sont conservés jusqu'à ce qu'un administrateur choisisse une durée sous **Historique de statut des moniteurs** dans l'Admin Dashboard : 400 jours, ou 2, 3 ou 5 ans. Ensuite, chaque jour :
+
+- Chaque changement de statut terminé depuis plus longtemps est supprimé, avec la vérification qui l'a déclenché, ainsi que chaque élément plus ancien du fil d'activité d'un moniteur.
+- Le statut actuel d'un moniteur, et chaque changement qui couvre une partie des 90 derniers jours, restent toujours, afin que les pages de statut, les vues d'ensemble des moniteurs et les groupes de moniteurs ne perdent jamais un jour qu'ils affichent.
+- Chaque durée est plus longue que les 366 jours sur lesquels un SLO peut remonter, donc un SLO mesure la même chose.
+- Le temps de fonctionnement sur une plage qui commence avant le plus ancien changement conservé ne compte que le temps que couvrent les changements conservés, et la chronologie de statut d'un moniteur commence à ce changement.
 
 ## Ce que coûte la rétention
 

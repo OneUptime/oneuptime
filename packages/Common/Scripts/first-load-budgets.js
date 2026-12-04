@@ -232,7 +232,8 @@ const PAGES = [
   {
     frontend: "Dashboard",
     page: "a project's monitors (/dashboard/:projectId/monitors)",
-    route: "src/Routes/MonitorsRoutes.tsx",
+    // The list, which App.tsx loads as an area of its own, not the monitors' routes (#12722).
+    route: "src/Pages/Monitor/Monitors.tsx",
     // 2026-12-03: first held to a ceiling (#12415): 4,171,252 bytes (4073.5 KiB) in 978 files as a browser is sent them over https, the entry 178,102 of it and its <head>'s Tailwind stylesheet 30,981; plain http's gzip counts 4,873,284. The ceiling about 2% above it. Its route brings every page of a monitor's with it (src/Routes/MonitorsRoutes.tsx imports them statically): 1,979,069 bytes more than a project's home.
     // 2026-12-03: 4,162,659 bytes (4065.1 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,178 bytes less; plain http's gzip counts 4,858,032, 15,817 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 2,538,429 bytes (2478.9 KiB) in 689 files, loading each page but the list when it is first opened (#12616): 1,624,266 bytes and 289 files less; plain http's gzip counts 2,970,444, 1,887,377 less. The ceiling lowered to about 2% above it. Its route brings the list and a monitor's frame; a monitor's tabs, create, guided setup, the settings, the workspace connections and the Developer pages each load when opened.
@@ -243,12 +244,14 @@ const PAGES = [
     // 2026-12-03: 1,906,446 bytes (1861.8 KiB), its scripts written in ES2020 as the source is, not rewritten for ES2017 (#12418): 17,426 bytes less; plain http's gzip counts 2,202,996, 20,610 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,881,274 bytes (1837.2 KiB) in 605 files, Import JSON's dialog loaded when it is opened, not with every table, and with it its code editor and the YAML reader the editor checks with (#12634): 24,829 bytes and 3 files less; plain http's gzip counts 2,175,000, 28,114 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,852,857 bytes (1809.4 KiB) in 604 files, highlight.js and the grammars a code block colours code with loaded the first time one shows code, not with every table, list and record's card, which draw their fields through Detail (#12635): 28,417 bytes and 1 file less; plain http's gzip counts 2,142,781, 32,219 less. The ceiling lowered to about 2% above it.
-    ceiling: 1846 * KIB,
+    // 2026-12-04: 1,848,562 bytes (1805.2 KiB) in 597 files, the list loaded by App.tsx as a page of its own, without the monitors' routes, which bring a monitor's frame and every other page's route (#12722): 12,114 bytes and 11 files less; plain http's gzip counts 2,136,774, 13,790 less. The ceiling lowered to about 2% above it.
+    ceiling: 1842 * KIB,
   },
   /*
    * A monitor's pages, which the monitors' routes load when one is first
-   * opened (#12616): the page's own chunk after the routes' - the list and
-   * a monitor's frame, which the routes bring - as a browser loads them.
+   * opened (#12616): the page's own chunk after the routes' - a monitor's
+   * frame, which the routes bring, and since #12722 not the list - as a
+   * browser loads them.
    * Creating a monitor is a new person's first hour; and #12633 took 378 to
    * 545 KB off these two, loading a step's form when it is drawn, which
    * only the test that builds a monitor step holds (MonitorStepFormsFirstLoadBuild):
@@ -259,7 +262,8 @@ const PAGES = [
     page: "a new monitor (/dashboard/:projectId/monitors/create)",
     route: ["src/Routes/MonitorsRoutes.tsx", "src/Pages/Monitor/Create.tsx"],
     // 2026-12-04: first held to a ceiling (#12633): 2,677,724 bytes (2615.0 KiB) in 841 files as a browser is sent them over https, the entry 95,366 of it and its <head>'s Tailwind stylesheet 31,011; plain http's gzip counts 3,085,228. The ceiling about 2% above it.
-    ceiling: 2668 * KIB,
+    // 2026-12-04: 2,588,415 bytes (2527.7 KiB) in 797 files, the monitors' routes no longer bringing the list's code (#12722): 91,152 bytes and 44 files less; plain http's gzip counts 2,985,337, 101,823 less. The ceiling lowered to about 2% above it.
+    ceiling: 2579 * KIB,
   },
   {
     frontend: "Dashboard",
@@ -269,7 +273,8 @@ const PAGES = [
       "src/Pages/Monitor/View/Criteria.tsx",
     ],
     // 2026-12-04: first held to a ceiling (#12633): 2,773,002 bytes (2708.0 KiB) in 857 files as a browser is sent them over https, the entry 95,366 of it and its <head>'s Tailwind stylesheet 31,011; plain http's gzip counts 3,202,553. The ceiling about 2% above it.
-    ceiling: 2763 * KIB,
+    // 2026-12-04: 2,678,738 bytes (2616.0 KiB) in 811 files, the monitors' routes no longer bringing the list's code (#12722): 96,144 bytes and 46 files less; plain http's gzip counts 3,097,212, 107,269 less. The ceiling lowered to about 2% above it.
+    ceiling: 2669 * KIB,
   },
   {
     frontend: "AdminDashboard",

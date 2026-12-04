@@ -1941,6 +1941,7 @@ jobs:
           Tests/Server/Utils/Retention/OlderRowsPurgePostgres.test.ts
           Tests/Server/Utils/Retention/LogRetentionPurgePostgres.test.ts
           Tests/Server/Utils/Retention/AIHistoryRetentionPurgePostgres.test.ts
+          Tests/Server/Utils/Retention/MonitorStatusHistoryRetentionPurgePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/LinkCodeWorkToTheRecordsItCarriesPostgres.test.ts
           Tests/Server/Services/RunbookSchedulerPostgres.test.ts
           Tests/Server/Utils/Runbook/RunbookVariablesMovePostgres.test.ts
@@ -2228,6 +2229,7 @@ jobs:
           Tests/Server/API/SelectedColumnsEveryReaderReadsPostgres.test.ts
           Tests/Server/API/SsoAwaitedProjectReadsPostgres.test.ts
           Tests/Server/API/ActiveIncidentsAcrossProjectsPostgres.test.ts
+          Tests/Server/API/CountByGroupReadsWhatAListReadsPostgres.test.ts
           Tests/Server/Utils/DataSecurity/DataSecurityDiscoveryWritesPostgres.test.ts
           Tests/Server/Utils/DataObservability/TableUsageWritesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ReadReplicaRoutingPostgres.test.ts

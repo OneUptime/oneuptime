@@ -11206,6 +11206,28 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       });
     });
 
+    /*
+     * Nor by a column the caller reads only on the records they or their
+     * teams own (OwnedScopePermission.getColumnsKeptToOwners): its groups
+     * would say what it holds on every other record, where a list leaves it
+     * out of them and an order by it is refused. A column read on fewer
+     * records by labels narrows the count to those records instead
+     * (aggregateBy's readColumns), as it narrows a count filtered by it.
+     */
+    const keptToOwners: Array<string> =
+      OwnedScopePermission.getColumnsKeptToOwners(this.modelType, data.props);
+
+    for (const column of columns) {
+      if (keptToOwners.includes(column)) {
+        throw new NotAuthorizedException(
+          OwnedScopePermission.getColumnKeptToOwnersGroupRefusal(
+            this.modelType,
+            column,
+          ),
+        );
+      }
+    }
+
     // The records the service's own count would count, and no others.
     const query: Query<TBaseModel> = await this.narrowGroupedCountQuery(
       data.query,

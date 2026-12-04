@@ -968,6 +968,23 @@ export default class MonitorAlert {
           );
 
           const alert: Alert = new Alert();
+          /*
+           * What an Exceptions monitor's alert can say of the exceptions
+           * it is about (#12517): read now that it is really opened, only
+           * when its templates name them, once for every record of this
+           * check. [] for any other monitor.
+           */
+          const exceptions: Awaited<
+            ReturnType<typeof ExceptionMonitorTemplateExceptions.read>
+          > = await ExceptionMonitorTemplateExceptions.read({
+            dataToProcess: input.dataToProcess,
+            criteriaInstance: input.criteriaInstance,
+            templates: [
+              criteriaAlert.title,
+              criteriaAlert.description,
+              criteriaAlert.remediationNotes,
+            ],
+          });
           const storageMap: JSONObject =
             MonitorTemplateUtil.buildTemplateStorageMap({
               monitorType: input.monitor.monitorType!,
@@ -975,22 +992,27 @@ export default class MonitorAlert {
               monitor: input.monitor,
               seriesLabels,
               seriesContext,
-              /*
-               * What an Exceptions monitor's alert can say of the
-               * exceptions it is about (#12517): read now that it is
-               * really opened, only when its templates name them, once
-               * for every record of this check. [] for any other monitor.
-               */
-              exceptions: await ExceptionMonitorTemplateExceptions.read({
-                dataToProcess: input.dataToProcess,
-                criteriaInstance: input.criteriaInstance,
-                templates: [
-                  criteriaAlert.title,
-                  criteriaAlert.description,
-                  criteriaAlert.remediationNotes,
-                ],
-              }),
+              exceptions: exceptions,
             });
+          /*
+           * The alert for the series held back is rendered as if for the
+           * whole monitor. What its templates would say only of one series
+           * is said of the first of them instead (MonitorSeriesRollup,
+           * #12730), from what that series' own alert would be rendered
+           * with.
+           */
+          const firstRolledUpSeries: PerSeriesCriteriaMatch | undefined =
+            rolledUpSeries?.[0];
+          const firstSeriesStorageMap: JSONObject | null = firstRolledUpSeries
+            ? MonitorTemplateUtil.buildTemplateStorageMap({
+                monitorType: input.monitor.monitorType!,
+                dataToProcess: input.dataToProcess,
+                monitor: input.monitor,
+                seriesLabels: firstRolledUpSeries.labels,
+                seriesContext: firstRolledUpSeries.context,
+                exceptions: exceptions,
+              })
+            : null;
 
           /*
            * Render the criteria's template, then make it say WHICH
@@ -1049,11 +1071,17 @@ export default class MonitorAlert {
             continue;
           }
 
-          // The alert for the series held back says how many, and names them.
+          /*
+           * The alert for the series held back says how many, and names
+           * them - never a series' placeholder as written (#12730).
+           */
           alert.title = rolledUpSeries
             ? MonitorSeriesRollup.buildTitle({
                 title: text.title,
                 seriesCount: rolledUpSeries.length,
+                titleTemplate: criteriaAlert.title,
+                criteriaName: input.criteriaInstance.data?.name,
+                monitorName: input.monitor.name,
               })
             : text.title;
           alert.description = rolledUpSeries
@@ -1061,6 +1089,13 @@ export default class MonitorAlert {
                 description: text.description,
                 rolledUpSeries: rolledUpSeries,
                 recordKind: "alert",
+                descriptionTemplate: criteriaAlert.description,
+                descriptionForFirstSeries: firstSeriesStorageMap
+                  ? MonitorTemplateUtil.processMarkdownTemplateString({
+                      value: criteriaAlert.description,
+                      storageMap: firstSeriesStorageMap,
+                    })
+                  : "",
               })
             : text.description;
 
@@ -1358,11 +1393,25 @@ export default class MonitorAlert {
           }
 
           if (criteriaAlert.remediationNotes) {
-            alert.remediationNotes =
+            const notes: string =
               MonitorTemplateUtil.processMarkdownTemplateString({
                 value: criteriaAlert.remediationNotes,
                 storageMap,
               });
+
+            alert.remediationNotes = rolledUpSeries
+              ? MonitorSeriesRollup.buildRemediationNotes({
+                  notes: notes,
+                  notesTemplate: criteriaAlert.remediationNotes,
+                  notesForFirstSeries: firstSeriesStorageMap
+                    ? MonitorTemplateUtil.processMarkdownTemplateString({
+                        value: criteriaAlert.remediationNotes,
+                        storageMap: firstSeriesStorageMap,
+                      })
+                    : "",
+                  rolledUpSeries: rolledUpSeries,
+                })
+              : notes;
           }
 
           /*

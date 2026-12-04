@@ -8,6 +8,7 @@ import {
 import ProductKey from "Common/Types/Product/ProductKey";
 import { parseProjectProductSettings } from "Common/Types/Product/ProjectProducts";
 import LazyDashboardCommandPalette from "./Components/CommandPalette/LazyDashboardCommandPalette";
+import { whenShellSettled } from "./Components/Shell/ShellSurface";
 import DashboardKeyboardShortcuts from "./Components/KeyboardShortcuts/DashboardKeyboardShortcuts";
 import HowOneUptimeWorksDialog from "./Components/Home/HowOneUptimeWorksDialog";
 import GiveFeedbackDialog from "./Components/Feedback/GiveFeedbackDialog";
@@ -314,11 +315,45 @@ const OnCallDutyRoutes: LazyRoutes = lazy(() => {
     return import("./Routes/OnCallDutyRoutes");
   });
 });
-const MonitorsRoutes: LazyRoutes = lazy(() => {
+/*
+ * The monitors' routes: a monitor's frame, and every monitor page but the
+ * list, each loaded when it is first opened (#12616). The list, which a
+ * project's monitors open on, is an area of its own (MonitorsList): while
+ * the routes brought it, a new monitor's page and a monitor's tabs, opened
+ * from a link, loaded the list's table, bulk actions, template change and
+ * filters - 91 to 96 KB of brotli - before their own code (#12722). The
+ * list fetches the routes once it has settled, as a page fetches the
+ * command palette (whenShellSettled), so a monitor opened from the list
+ * waits for its tab's code alone.
+ */
+const loadMonitorsRoutes: () => Promise<{
+  default: React.FunctionComponent<PageComponentProps>;
+}> = () => {
   return withLocaleArea("./Routes/MonitorsRoutes", () => {
     return import("./Routes/MonitorsRoutes");
   });
+};
+const MonitorsRoutes: LazyRoutes = lazy(loadMonitorsRoutes);
+const MonitorsList: LazyRoutes = lazy(() => {
+  return withLocaleArea("./Pages/Monitor/Monitors", () => {
+    return import("./Pages/Monitor/Monitors");
+  });
 });
+
+// The list, and the monitors' routes fetched once it has settled.
+const MonitorsListPage: React.FunctionComponent<PageComponentProps> = (
+  props: PageComponentProps,
+): React.ReactElement => {
+  useEffect(() => {
+    return whenShellSettled(() => {
+      loadMonitorsRoutes().catch(() => {
+        // Fetched again when a monitor's page is opened.
+      });
+    });
+  }, []);
+
+  return <MonitorsList {...props} />;
+};
 const MonitorGroupRoutes: LazyRoutes = lazy(() => {
   return withLocaleArea("./Routes/MonitorGroupRoutes", () => {
     return import("./Routes/MonitorGroupRoutes");
@@ -1212,6 +1247,16 @@ const App: () => JSX.Element = () => {
 
               {/* Monitors and Monitor Groups share one persistent side menu. */}
               <PageRoute element={<MonitorLayout {...commonPageProps} />}>
+                {/* The list, an area of its own: the routes do not bring it (#12722). */}
+                <PageRoute
+                  path={RouteMap[PageMap.MONITORS]?.toString() || ""}
+                  element={
+                    <MonitorsListPage
+                      {...commonPageProps}
+                      pageRoute={RouteMap[PageMap.MONITORS] as Route}
+                    />
+                  }
+                />
                 <PageRoute
                   path={RouteMap[PageMap.MONITORS_ROOT]?.toString() || ""}
                   element={<MonitorsRoutes {...commonPageProps} />}

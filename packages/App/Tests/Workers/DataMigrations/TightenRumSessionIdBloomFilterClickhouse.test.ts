@@ -93,6 +93,9 @@ jest.setTimeout(240000);
 
 const integration: typeof describe.skip = endpoint ? describe : describe.skip;
 
+// A mutation's command as 26.7 lists it, "(...)"; 24.8 lists it without.
+const WRAPPING_PARENTHESES: RegExp = /^\((.*)\)$/;
+
 const database: string = `tighten_session_id_bloom_test_${process.pid}_${Date.now()}`;
 
 const TABLE: string = getStorageTableName(new RumSession().tableName);
@@ -141,6 +144,30 @@ integration("TightenRumSessionIdBloomFilter against ClickHouse", () => {
   let client: ClickhouseClient;
   let original: Record<string, unknown> | undefined;
 
+  /*
+   * The query condition cache off, so a read's granules are the index's and
+   * not an earlier read's - where the server has the cache. ClickHouse 24.8
+   * has none, and refuses the setting.
+   */
+  let conditionCacheOff: Record<string, number> | undefined = undefined;
+
+  async function readSettings(): Promise<Record<string, number>> {
+    if (conditionCacheOff === undefined) {
+      const result: { json: () => Promise<unknown> } = await client.query({
+        query:
+          "SELECT count() AS found FROM system.settings WHERE name = 'use_query_condition_cache'",
+        format: "JSONEachRow",
+      });
+      const found: Array<{ found: string | number }> =
+        (await result.json()) as Array<{ found: string | number }>;
+
+      conditionCacheOff =
+        Number(found[0]?.found) > 0 ? { use_query_condition_cache: 0 } : {};
+    }
+
+    return conditionCacheOff;
+  }
+
   async function rows<T>(
     query: string,
     queryParams: Record<string, unknown> = {},
@@ -149,7 +176,7 @@ integration("TightenRumSessionIdBloomFilter against ClickHouse", () => {
       query: query,
       query_params: queryParams,
       format: "JSONEachRow",
-      clickhouse_settings: { use_query_condition_cache: 0 },
+      clickhouse_settings: await readSettings(),
     });
 
     return (await result.json()) as Array<T>;
@@ -514,11 +541,12 @@ integration("TightenRumSessionIdBloomFilter against ClickHouse", () => {
         { database: database, table: TABLE },
       );
 
+      // 26.7 writes a mutation's command in parentheses, 24.8 without them.
       expect(
         queued.map((mutation: { command: string }): string => {
-          return mutation.command;
+          return mutation.command.replace(WRAPPING_PARENTHESES, "$1");
         }),
-      ).toEqual([`(MATERIALIZE INDEX ${RUM_SESSION_ID_INDEX_NAME})`]);
+      ).toEqual([`MATERIALIZE INDEX ${RUM_SESSION_ID_INDEX_NAME}`]);
     });
 
     test("once built, a page's read keeps the granules its sessions are in and hardly any other, answering the same", async () => {

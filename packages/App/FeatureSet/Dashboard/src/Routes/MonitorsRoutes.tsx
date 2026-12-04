@@ -6,9 +6,13 @@ import Route from "Common/Types/API/Route";
 import React, { FunctionComponent, lazy, ReactElement } from "react";
 import { Route as PageRoute, Routes } from "react-router-dom";
 
-// The list, which the section opens on, comes with the section's code.
-import MonitorPage from "../Pages/Monitor/Monitors";
-
+/*
+ * The list, which the section opens on, is not here: App.tsx loads it as an
+ * area of its own, at the section's own URL (#12722). Brought by these
+ * routes, it came with every other monitor page too - a new monitor's
+ * page, a monitor's tabs - its table, bulk actions, template change and
+ * filters before their own code.
+ */
 import WorkspaceConnectionsOverview from "../Components/Workspace/WorkspaceConnectionsOverview";
 import MonitorLabelRule from "Common/Models/DatabaseModels/MonitorLabelRule";
 import MonitorOwnerRule from "Common/Models/DatabaseModels/MonitorOwnerRule";
@@ -18,7 +22,7 @@ import { DeveloperDocsScope } from "../Components/DeveloperDocs/DeveloperDocsPag
 import MovedPageRedirect from "../Components/Routing/MovedPageRedirect";
 
 /*
- * Every other page downloads when it is first opened (#12616). Imported
+ * Every page downloads when it is first opened (#12616). Imported
  * here, they all came with the list: a monitor's tabs, its step forms for
  * every monitor type and their setup guides, the settings, the workspace
  * connections - 1.9 MB of brotli more than a project's home, before the
@@ -274,15 +278,6 @@ const MonitorRoutes: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   return (
     <Routes>
-      <PageRoute
-        path="/"
-        element={
-          <MonitorPage
-            {...props}
-            pageRoute={RouteMap[PageMap.MONITORS] as Route}
-          />
-        }
-      />
       <PageRoute
         path={MonitorsRoutePath[PageMap.MONITORS_DISABLED] || ""}
         element={

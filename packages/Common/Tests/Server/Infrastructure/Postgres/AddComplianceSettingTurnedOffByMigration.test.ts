@@ -6,6 +6,7 @@ import OnlineDdl from "../../../../Server/Infrastructure/Postgres/OnlineDdl";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 import { AddComplianceSettingTurnedOffBy1809185300000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809185300000-AddComplianceSettingTurnedOffBy";
 import { AddComplianceSettingTurnedOffByKey1809185300100 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809185300100-AddComplianceSettingTurnedOffByKey";
+import { WHO_DID_IT_KEYS } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189200000-DropWhoDidItKeysToUser";
 import DataSecurityComplianceSetting from "../../../../Models/DatabaseModels/DataSecurityComplianceSetting";
 import User from "../../../../Models/DatabaseModels/User";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
@@ -19,7 +20,8 @@ import TableColumnType from "../../../../Types/Database/TableColumnType";
  *   - AddComplianceSettingTurnedOffByKey adds the key to the user ON DELETE
  *     SET NULL, online and outside a transaction: a key added to a table
  *     that holds rows locks "User" too while every row is checked
- *     (Docs/migrations/README.md).
+ *     (Docs/migrations/README.md). DropWhoDidItKeysToUser drops it again
+ *     (#12212): a column saying who did something keeps no key to "User".
  *
  * The statements run against a fake QueryRunner, OnlineDdl's own steps
  * stubbed, so what each migration hands it is told apart from what it runs
@@ -103,7 +105,7 @@ describe("AddComplianceSettingTurnedOffBy1809185300000: the columns", () => {
 });
 
 describe("AddComplianceSettingTurnedOffByKey1809185300100: the key", () => {
-  test("the model declares the key's SET NULL to User", () => {
+  test("the model declares no key to User any more, and a later migration drops the one this added (#12212)", () => {
     const relation: RelationMetadataArgs | undefined =
       getMetadataArgsStorage().relations.find(
         (candidate: RelationMetadataArgs): boolean => {
@@ -114,9 +116,15 @@ describe("AddComplianceSettingTurnedOffByKey1809185300100: the key", () => {
         },
       );
 
-    // The person going leaves the setting, saying nobody turned it off.
-    expect(relation?.options?.onDelete).toBe("SET NULL");
+    /*
+     * Who turned a setting off is a record of who did it: since #12212 the
+     * relation keeps no key, so the person going leaves the setting still
+     * naming them, and DropWhoDidItKeysToUser drops the key added here.
+     */
+    expect(relation?.options?.createForeignKeyConstraints).toBe(false);
+    expect(relation?.options?.onDelete).toBeUndefined();
     expect((relation?.type as () => unknown)()).toBe(User);
+    expect(WHO_DID_IT_KEYS[TABLE]?.["turnedOffByUserId"]).toBe(KEY_NAME);
   });
 
   test("adds the key online, outside a transaction", async () => {

@@ -294,9 +294,6 @@ const ProxmoxClusterStorageDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
     },
     yAxisValueFormatter: formatBytesForChart,
   };
@@ -318,9 +315,6 @@ const ProxmoxClusterStorageDetail: FunctionComponent<
         attributes: idAttributes,
         aggegationType: AggregationType.Max,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
     yAxisValueFormatter: formatBytesForChart,

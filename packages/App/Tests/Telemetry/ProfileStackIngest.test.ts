@@ -4,6 +4,12 @@
  * here down to the ClickHouse rows it would write: only entity discovery
  * and the fan-in writer are stubbed.
  *
+ * Leaving the frames out is gated (PROFILE_SAMPLES_LEAVE_OUT_FRAMES): off
+ * in this release, so a rollback to the release before loses none, and on
+ * in the next (#12728). The first describe is this release, gate off:
+ * every sample keeps its frames, and the stacks are stored beside them.
+ * The other runs with the gate on, as the next release will:
+ *
  *   - a stack's first samples carry their frames, and the stack is written
  *     to ProfileStackV1 once, kept as long as the samples may be;
  *   - once ClickHouse took it and it has settled, the stack's samples carry
@@ -73,6 +79,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
 const SERVICE_ID: ObjectID = ObjectID.generate();
@@ -225,11 +232,22 @@ function framesOf(rows: Array<JSONObject>): Array<unknown> {
 
 let start: number = Date.now();
 
+// The release's gate, as a test runs it (ProfileStackStore.isLeavingOutFrames).
+let gateIsOn: boolean = true;
+let gate: SpyInstance<typeof ProfileStackStore.isLeavingOutFrames>;
+
 beforeEach(() => {
   start = Date.now();
   clock = start;
   takesStacks = true;
+  gateIsOn = true;
   ProfileStackStore.forget();
+
+  gate = jest
+    .spyOn(ProfileStackStore, "isLeavingOutFrames")
+    .mockImplementation((): boolean => {
+      return gateIsOn;
+    });
 
   const baseService: Record<string, unknown> =
     OtelIngestBaseService as unknown as Record<string, unknown>;
@@ -285,6 +303,45 @@ afterEach(async () => {
   await ProfileStackStore.whenIdle();
   ProfileStackStore.forget();
   jest.restoreAllMocks();
+});
+
+describe("This release: the profiles worker keeps every sample's frames, and stores the stacks beside them", () => {
+  test("its gate is off: a stored, settled stack's samples keep their frames, and the stack is stored once", async () => {
+    // The release's own gate, not the tests'.
+    gate.mockRestore();
+    expect(ProfileStackStore.isLeavingOutFrames()).toBe(false);
+
+    const first: Written = await ingestAt(0);
+
+    expect(framesOf(first.samples)).toEqual([
+      HANDLE_ORDER,
+      HANDLE_ORDER,
+      BITSET,
+    ]);
+    expect(
+      first.stacks.map((row: JSONObject): unknown => {
+        return row["stacktraceHash"];
+      }),
+    ).toEqual([hashOf(HANDLE_ORDER)]);
+
+    // Settled: with the gate on, handleOrder's samples would carry no frames.
+    const settled: Written = await ingestAt(
+      PROFILE_STACK_SETTLE_TIME_MS / MINUTE + 1,
+    );
+
+    expect(framesOf(settled.samples)).toEqual([
+      HANDLE_ORDER,
+      HANDLE_ORDER,
+      BITSET,
+    ]);
+    // Their hashes are written as with the gate on, and the stack not again.
+    expect(
+      settled.samples.map((row: JSONObject): unknown => {
+        return row["stacktraceHash"];
+      }),
+    ).toEqual([hashOf(HANDLE_ORDER), hashOf(HANDLE_ORDER), hashOf(BITSET)]);
+    expect(settled.stacks).toHaveLength(0);
+  });
 });
 
 describe("The profiles worker writes a sample without its frames once its stack is stored", () => {

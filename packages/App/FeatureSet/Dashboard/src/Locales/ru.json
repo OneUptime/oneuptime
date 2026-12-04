@@ -68954,6 +68954,7 @@
   "Profile Stacks": "Стеки профилей",
   "Saved view: {{name}} (unsaved changes)": "Сохранённое представление: {{name}} (несохранённые изменения)",
   "Full-screen postmortem": "Постмортем во весь экран",
+  "Monitor Status History Retention (Days)": "Хранение истории статусов мониторов (дни)",
   "Me": "Я",
   "You are not in any team": "Вы не состоите ни в одной команде"
 }

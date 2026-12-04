@@ -68954,6 +68954,7 @@
   "Profile Stacks": "پشته‌های پروفایل",
   "Saved view: {{name}} (unsaved changes)": "نمای ذخیره‌شده: {{name}} (تغییرات ذخیره‌نشده)",
   "Full-screen postmortem": "گزارش پس از حادثه در حالت تمام‌صفحه",
+  "Monitor Status History Retention (Days)": "نگهداری تاریخچه‌ی وضعیت مانیتورها (روز)",
   "Me": "من",
   "You are not in any team": "در هیچ تیمی نیستید"
 }

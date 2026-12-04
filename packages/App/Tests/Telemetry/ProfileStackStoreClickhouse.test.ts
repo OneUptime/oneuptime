@@ -48,8 +48,12 @@ import {
  * Ingest writes a sample without its stack's frames once the stack is
  * stored in ProfileStackV1 and its write has settled (ProfileStackStore):
  * the sample keeps its stack's hash and frame types, and the reads take
- * the frames from the stored stack. What must not change is any answer a
- * read gives. So this suite writes one set of samples twice:
+ * the frames from the stored stack. Leaving the frames out is gated, and
+ * the gate is off in the release that adds ProfileStackV1, so a rollback
+ * to the release before loses none; the release after turns it on
+ * (#12728). This suite runs with it on, as that release will. What must
+ * not change is any answer a read gives. So this suite writes one set of
+ * samples twice:
  *
  *   - as before #12234 (the old rows): every sample carries its frames;
  *   - as ingest writes them now (the new rows): five ingest jobs over 40
@@ -933,7 +937,14 @@ async function writeAsIngestDoes(
     for (let job: number = 0; job < JOB_MINUTES.length; job++) {
       clock = new Date(ingestStart.getTime() + JOB_MINUTES[job]! * MINUTE);
 
-      const batch: ProfileStackBatch = new ProfileStackBatch();
+      /*
+       * With the gate on, as the release that turns it on writes samples
+       * (#12728): this release keeps every sample's frames, which reads
+       * the same as the old rows by construction.
+       */
+      const batch: ProfileStackBatch = new ProfileStackBatch({
+        leavesOutFrames: true,
+      });
 
       for (const sample of samples) {
         if (sample.job !== job) {
