@@ -563,7 +563,7 @@ const configFindings = (settings, interfaces) => {
       finding(
         "warn",
         `ENCRYPTION_SECRET in ${CONFIG_FILE} is still the placeholder config.example.env ships, which everybody knows.`,
-        `On a brand-new install before creating data, set ENCRYPTION_SECRET to a long random value (openssl rand -hex 32) and run npm start. Do not rotate ENCRYPTION_SECRET on an existing database without re-encrypting stored secrets first.`,
+        `On a brand-new install before creating data, set ENCRYPTION_SECRET to a long random value (openssl rand -hex 32) and run npm start. On an install that already stores credentials, rotate it with npm run rotate-encryption-secret: changing the value alone makes stored credentials unreadable. ${GUIDES_ORIGIN}/docs/self-hosted/secrets#rotate-encryption_secret`,
       ),
     );
   }

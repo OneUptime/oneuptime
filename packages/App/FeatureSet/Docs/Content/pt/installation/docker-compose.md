@@ -175,7 +175,7 @@ O `config.example.env` traz cada segredo como um segredo de exemplo, público no
 | `GLOBAL_RUNNER_KEY` | O Runner global incluído, que executa as etapas JavaScript e as correções de código com IA de todos os projetos. |
 
 > [!IMPORTANT]
-> Mantenha os segredos depois que o OneUptime tiver iniciado. O PostgreSQL só aceita a senha quando cria o banco de dados, e mudar `ENCRYPTION_SECRET` depois torna ilegível todo valor criptografado com o anterior. Por isso o `npm start` define `DATABASE_PASSWORD` e `ENCRYPTION_SECRET` só em uma instalação nova, antes que o PostgreSQL crie o banco de dados.
+> Keep the secrets once OneUptime has started. PostgreSQL takes its password only when it creates its database, and changing `ENCRYPTION_SECRET` alone later makes every value encrypted with the old one unreadable: rotate it with `npm run rotate-encryption-secret` instead, which encrypts every stored value again with the new key. That is why `npm start` sets `DATABASE_PASSWORD` and `ENCRYPTION_SECRET` only on a new install, before PostgreSQL creates its database.
 
 Com a Docker CLI, substitua você mesmo os segredos de exemplo antes da primeira inicialização:
 

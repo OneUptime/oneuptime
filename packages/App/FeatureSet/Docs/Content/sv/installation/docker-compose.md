@@ -175,7 +175,7 @@ Gör sedan klart servern på `/admin/setup`, där e-post, sms och samtal ställs
 | `GLOBAL_RUNNER_KEY` | Den medföljande globala Runnern, som kör alla projekts JavaScript-steg och AI-kodkorrigeringar. |
 
 > [!IMPORTANT]
-> Behåll hemligheterna när OneUptime har startat. PostgreSQL tar bara sitt lösenord när den skapar sin databas, och om du ändrar `ENCRYPTION_SECRET` senare blir varje värde som krypterats med det gamla oläsligt. Därför sätter `npm start` `DATABASE_PASSWORD` och `ENCRYPTION_SECRET` bara vid en ny installation, innan PostgreSQL skapar sin databas.
+> Keep the secrets once OneUptime has started. PostgreSQL takes its password only when it creates its database, and changing `ENCRYPTION_SECRET` alone later makes every value encrypted with the old one unreadable: rotate it with `npm run rotate-encryption-secret` instead, which encrypts every stored value again with the new key. That is why `npm start` sets `DATABASE_PASSWORD` and `ENCRYPTION_SECRET` only on a new install, before PostgreSQL creates its database.
 
 Med Docker CLI ersätter du platshållarna själv före första starten:
 

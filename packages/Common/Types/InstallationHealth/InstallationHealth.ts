@@ -545,7 +545,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "ENCRYPTION_SECRET is still unset or set to a placeholder shipped in the repository, so encrypted credentials use a public key.",
     ),
     fix: translationKey(
-      "Generate a unique random ENCRYPTION_SECRET in config.env or your Helm values before storing production credentials.",
+      "On an install that already stores credentials, rotate it with npm run rotate-encryption-secret (Docker Compose) or the rotation Job (Kubernetes): changing the value alone makes stored credentials unreadable.",
     ),
   },
   [InstallationHealthFindingId.EncryptionSecretMismatch]: {

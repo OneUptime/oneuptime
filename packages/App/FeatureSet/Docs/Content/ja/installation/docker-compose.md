@@ -175,7 +175,7 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 | `GLOBAL_RUNNER_KEY` | すべてのプロジェクトの JavaScript のステップと AI によるコード修正を実行する、同梱のグローバル Runner。 |
 
 > [!IMPORTANT]
-> OneUptime を起動したあとは、シークレットを変えないでください。PostgreSQL はデータベースを作成するときにしかパスワードを受け取りません。また、あとから `ENCRYPTION_SECRET` を変えると、古い値で暗号化されたものはすべて読めなくなります。そのため `npm start` が `DATABASE_PASSWORD` と `ENCRYPTION_SECRET` を設定するのは、PostgreSQL がデータベースを作成する前の新規インストールのときだけです。
+> Keep the secrets once OneUptime has started. PostgreSQL takes its password only when it creates its database, and changing `ENCRYPTION_SECRET` alone later makes every value encrypted with the old one unreadable: rotate it with `npm run rotate-encryption-secret` instead, which encrypts every stored value again with the new key. That is why `npm start` sets `DATABASE_PASSWORD` and `ENCRYPTION_SECRET` only on a new install, before PostgreSQL creates its database.
 
 Docker CLI を使う場合は、最初の起動の前にプレースホルダーを自分で置き換えます。
 

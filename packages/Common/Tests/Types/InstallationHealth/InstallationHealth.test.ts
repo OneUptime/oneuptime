@@ -1786,6 +1786,13 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(findings[0]!.level).toBe(InstallationHealthLevel.Fix);
       expect(findings[0]!.fixSentence).toContain("NODE_EXTRA_CA_CERTS");
       expect(findings[1]!.level).toBe(InstallationHealthLevel.Fix);
+      /*
+       * On a running install, a new value alone makes every stored
+       * credential unreadable: the fix names the rotation (#12875).
+       */
+      expect(findings[1]!.fixSentence).toBe(
+        "On an install that already stores credentials, rotate it with npm run rotate-encryption-secret (Docker Compose) or the rotation Job (Kubernetes): changing the value alone makes stored credentials unreadable.",
+      );
       expect(findings[2]!.level).toBe(InstallationHealthLevel.Warn);
       expect(findings[2]!.sentence).toContain("POSTGRES_PORT, REDIS_PORT");
 

@@ -557,6 +557,25 @@ describe("config.env", () => {
     ]);
   });
 
+  test("a placeholder ENCRYPTION_SECRET is worth a look, and its fix rotates it on an install that holds data (#12875)", () => {
+    const findings = configFindings(
+      settingsOf(
+        healthyConfig([
+          "ENCRYPTION_SECRET=please-change-this-to-random-value",
+        ]).split("\n"),
+      ),
+      {},
+    );
+
+    expect(findings).toEqual([
+      finding(
+        "warn",
+        "ENCRYPTION_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
+        "On a brand-new install before creating data, set ENCRYPTION_SECRET to a long random value (openssl rand -hex 32) and run npm start. On an install that already stores credentials, rotate it with npm run rotate-encryption-secret: changing the value alone makes stored credentials unreadable. https://oneuptime.com/docs/self-hosted/secrets#rotate-encryption_secret",
+      ),
+    ]);
+  });
+
   test("the password of a datastore OneUptime does not run is not npm start's to change", () => {
     const findings = configFindings(
       settingsOf(
