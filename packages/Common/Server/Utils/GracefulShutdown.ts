@@ -144,6 +144,18 @@ interface RegisteredShutdownHandler {
   describeUnfinished?: (() => Array<string>) | undefined;
 }
 
+/*
+ * A shutdown the process starts itself, after an uncaught exception
+ * (ProcessFaults, #12922): it finishes and flushes what it can within a
+ * shorter deadline than the platform's, then exits with code 1.
+ */
+export interface ShutdownOptions {
+  // Used when shorter than GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS.
+  overallTimeoutMs?: number | undefined;
+  // What the process exits with once every handler is done; 0 by default.
+  exitCode?: number | undefined;
+}
+
 export default class GracefulShutdown {
   private static handlers: Array<RegisteredShutdownHandler> = [];
   private static signalListenersInstalled: boolean = false;
@@ -369,7 +381,10 @@ export default class GracefulShutdown {
     });
   }
 
-  public static async shutdown(signal: string): Promise<void> {
+  public static async shutdown(
+    signal: string,
+    options: ShutdownOptions = {},
+  ): Promise<void> {
     if (this.isShuttingDown) {
       /*
        * A second signal while we're already draining means the operator (or
@@ -390,7 +405,10 @@ export default class GracefulShutdown {
       `GracefulShutdown: received ${signal}. Draining ${this.handlers.length} handler(s)...`,
     );
 
-    const overallTimeoutMs: number = this.getOverallTimeoutMs();
+    const overallTimeoutMs: number = Math.min(
+      this.getOverallTimeoutMs(),
+      options.overallTimeoutMs ?? Number.POSITIVE_INFINITY,
+    );
     const startedAt: number = Date.now();
     const deadlineAt: number = startedAt + overallTimeoutMs;
     const forceExitTimer: ReturnType<typeof setTimeout> = setTimeout(() => {
@@ -436,9 +454,11 @@ export default class GracefulShutdown {
       tier = this.getNextTier(currentTier);
     }
 
+    const exitCode: number = options.exitCode ?? 0;
+
     clearTimeout(forceExitTimer);
-    this.logHowItWent(Date.now() - startedAt);
-    return process.exit(0);
+    this.logHowItWent(Date.now() - startedAt, exitCode);
+    return process.exit(exitCode);
   }
 
   /*
@@ -446,10 +466,12 @@ export default class GracefulShutdown {
    * with the work it abandoned and the handlers that failed, when not - a
    * line Compose's LOG_LEVEL=ERROR still shows.
    */
-  private static logHowItWent(tookMs: number): void {
+  private static logHowItWent(tookMs: number, exitCode: number): void {
     if (this.abandoned.length === 0 && this.failed.length === 0) {
       logger.info(
-        `GracefulShutdown: all handlers complete in ${describeSeconds(tookMs)}. Exiting cleanly.`,
+        `GracefulShutdown: all handlers complete in ${describeSeconds(tookMs)}. ${
+          exitCode === 0 ? "Exiting cleanly." : `Exiting with code ${exitCode}.`
+        }`,
       );
       return;
     }

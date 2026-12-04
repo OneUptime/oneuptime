@@ -668,6 +668,100 @@ describe("GracefulShutdown", () => {
       http.release();
       await shuttingDown;
     });
+
+    /*
+     * #12922: after an uncaught exception the process shuts itself down,
+     * finishing and flushing what it can within a shorter deadline than
+     * the platform's, and exits 1 so it is restarted.
+     */
+    test("a shutdown after an uncaught exception exits 1 once its handlers are done", async () => {
+      const flushed: Array<string> = [];
+
+      GracefulShutdown.registerHandler(
+        "telemetry",
+        ShutdownPriority.Telemetry,
+        (): void => {
+          flushed.push("telemetry");
+        },
+      );
+
+      jest.mocked(logger.info).mockClear();
+
+      await GracefulShutdown.shutdown("uncaughtException", {
+        overallTimeoutMs: 10_000,
+        exitCode: 1,
+      });
+
+      expect(flushed).toEqual(["telemetry"]);
+      expect(exitSpy).toHaveBeenCalledTimes(1);
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(logger.info).toHaveBeenLastCalledWith(
+        expect.stringMatching(
+          /^GracefulShutdown: all handlers complete in \d+\.\d s\. Exiting with code 1\.$/,
+        ),
+      );
+    });
+
+    test("its shorter deadline force-exits 1, and a longer one asked for does not extend the platform's", async () => {
+      resetCoordinator({ perHandlerTimeoutMs: 5_000, overallTimeoutMs: 5_000 });
+      jest.mocked(logger.error).mockClear();
+
+      const http: Deferred = deferred();
+
+      GracefulShutdown.registerHandler(
+        "http",
+        ShutdownPriority.HttpServer,
+        (): Promise<void> => {
+          return http.promise;
+        },
+      );
+
+      const shuttingDown: Promise<void> = GracefulShutdown.shutdown(
+        "uncaughtException",
+        { overallTimeoutMs: 20, exitCode: 1 },
+      );
+
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 60);
+      });
+
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(logger.error).toHaveBeenCalledWith(
+        "GracefulShutdown: exceeded 20ms overall deadline. Forcing exit. Still running: http.",
+      );
+
+      http.release();
+      await shuttingDown;
+
+      resetCoordinator({ perHandlerTimeoutMs: 5_000, overallTimeoutMs: 20 });
+      jest.mocked(logger.error).mockClear();
+
+      const slow: Deferred = deferred();
+
+      GracefulShutdown.registerHandler(
+        "http",
+        ShutdownPriority.HttpServer,
+        (): Promise<void> => {
+          return slow.promise;
+        },
+      );
+
+      const second: Promise<void> = GracefulShutdown.shutdown(
+        "uncaughtException",
+        { overallTimeoutMs: 10_000, exitCode: 1 },
+      );
+
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 60);
+      });
+
+      expect(logger.error).toHaveBeenCalledWith(
+        "GracefulShutdown: exceeded 20ms overall deadline. Forcing exit. Still running: http.",
+      );
+
+      slow.release();
+      await second;
+    });
   });
 
   describe("ShutdownPriority", () => {

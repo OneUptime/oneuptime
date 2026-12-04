@@ -649,6 +649,8 @@ Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALK
 
 Beheben Sie, was die Zeile nennt, und führen Sie dann `npm start` aus. Soll die App stattdessen nach einer bestimmten Zeit aufhören, setzen Sie `DATASTORE_BOOT_WAIT_TIMEOUT_MS` in `config.env` auf diese Zeit in Millisekunden.
 
+Ein Fehler, den der Code der App nicht abfängt, beendet die App, und Docker startet sie neu: Die App kann nicht wissen, was der Fehler halb fertig zurückgelassen hat. Bevor sie endet, nimmt sie sich bis zu 10 Sekunden, um abzuschließen, was sie kann. Ihr Log enthält dann eine Zeile, die mit `Uncaught exception` beginnt und sagt, wo im Code der Fehler auftrat. `npm run doctor -- --logs` zeigt sie. Soll die App nach einem solchen Fehler stattdessen weiterlaufen, setzen Sie `EXIT_ON_UNCAUGHT_EXCEPTION=false` in `config.env`.
+
 ## Fehlerbehebung
 
 Beginnen Sie mit `npm run doctor`: Es nennt die meisten der folgenden Probleme mit ihrer Lösung.

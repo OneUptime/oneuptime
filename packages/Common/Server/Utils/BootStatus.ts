@@ -8,6 +8,7 @@ import Express, {
   NextFunction,
 } from "./Express";
 import GracefulShutdown from "./GracefulShutdown";
+import ProcessLiveness from "./ProcessLiveness";
 import StartupGate from "./StartupGate";
 import Port from "../../Types/Port";
 
@@ -106,6 +107,15 @@ export default class BootStatus {
 
     if (isRead && (path === LIVE_PATH || path === STATUS_PATH)) {
       res.setHeader("Cache-Control", "no-store");
+
+      // As StatusAPI answers it: never a datastore (#12922).
+      const whyNotLive: string | null = ProcessLiveness.whyNotLive();
+
+      if (path === LIVE_PATH && whyNotLive) {
+        res.status(500).json({ error: `Server is not live: ${whyNotLive}.` });
+        return;
+      }
+
       res.status(200).json({ status: "ok" });
       return;
     }

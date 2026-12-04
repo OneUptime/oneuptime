@@ -19,6 +19,7 @@ import Telemetry, { Span, SpanKind, SpanStatusCode } from "../Utils/Telemetry";
 import Redis from "./Redis";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
+import ProcessLiveness from "../Utils/ProcessLiveness";
 
 /*
  * A QUEUE WORKER TAKES NO JOB UNTIL ITS PROCESS HAS STARTED.
@@ -102,7 +103,7 @@ export default class QueueWorker {
     QueueWorker.workersWaitingToStart = [];
 
     for (const entry of waiting) {
-      QueueWorker.runWorker(entry.worker);
+      QueueWorker.runWorker(entry.worker, entry.queueName);
     }
 
     QueueWorker.sayWorkersStarted(waiting);
@@ -166,14 +167,47 @@ export default class QueueWorker {
   /*
    * Starts a worker's fetch loop, as BullMQ's own autorun would - outside
    * every span (see getWorker), and with a failure to run reported as the
-   * worker's "error" event.
+   * worker's "error" event. A loop that ends while nothing closes the worker
+   * takes the queue's jobs no more: /status/live fails from then on, so
+   * Kubernetes restarts the container (ProcessLiveness, #12922).
    */
-  private static runWorker(worker: Worker): void {
+  private static runWorker(worker: Worker, queueName: QueueName): void {
     context.with(ROOT_CONTEXT, () => {
-      worker.run().catch((error: Error) => {
-        worker.emit("error", error);
-      });
+      worker.run().then(
+        () => {
+          QueueWorker.onLoopEnded(worker, queueName, null);
+        },
+        (error: Error) => {
+          worker.emit("error", error);
+          QueueWorker.onLoopEnded(worker, queueName, error);
+        },
+      );
     });
+  }
+
+  private static onLoopEnded(
+    worker: Worker,
+    queueName: QueueName,
+    error: Error | null,
+  ): void {
+    try {
+      if (worker.closing || GracefulShutdown.isInProgress()) {
+        return;
+      }
+
+      const message: string = (error?.message || "").trim().replace(/\.+$/, "");
+      const why: string = message ? `: ${message}` : "";
+
+      ProcessLiveness.queueLoopStopped(
+        worker,
+        `the queue worker for ${queueName} stopped taking jobs${why}`,
+      );
+      logger.error(
+        `Queue worker for ${queueName} stopped taking jobs${why}. Its jobs wait until this process restarts: /status/live fails from now on, so Kubernetes restarts it.`,
+      );
+    } catch {
+      // Nothing waits for the loop's promise: this must not reject it.
+    }
   }
 
   /*
@@ -538,7 +572,7 @@ export default class QueueWorker {
     );
 
     if (QueueWorker.jobsMayBeProcessed) {
-      QueueWorker.runWorker(worker);
+      QueueWorker.runWorker(worker, queueName);
       QueueWorker.sayWorkersStarted([
         { queueName: queueName, concurrency: options.concurrency },
       ]);

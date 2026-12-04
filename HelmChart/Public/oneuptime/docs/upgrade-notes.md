@@ -11,6 +11,15 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — **An error that OneUptime's code does not
+  catch restarts the pod.** The pod used to log it and run on in a state no
+  one knew. Now it logs the error with its stack, takes up to 10 seconds to
+  finish its jobs and save its data, and exits with code 1. A pod whose queue
+  worker stopped taking jobs fails `/status/live`, so Kubernetes restarts it
+  too. Set `EXIT_ON_UNCAUGHT_EXCEPTION` to `"false"` in `extraEnv` to keep
+  pods running as before. See
+  [Pods that restart after an error in OneUptime's code](troubleshooting.md#pods-that-restart-after-an-error-in-oneuptimes-code).
+
 - **Unreleased (after 18.3.0)** — Each pod that runs OneUptime's code gets
   `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`, its `terminationGracePeriodSeconds`
   less its preStop sleep and 5 seconds, so these pods restart once on this

@@ -4,6 +4,7 @@ import DatastoreWait, {
 } from "../../../Server/Infrastructure/DatastoreWait";
 import GracefulShutdown from "../../../Server/Utils/GracefulShutdown";
 import logger from "../../../Server/Utils/Logger";
+import ProcessLiveness from "../../../Server/Utils/ProcessLiveness";
 import StartupGate from "../../../Server/Utils/StartupGate";
 import Sleep from "../../../Types/Sleep";
 import {
@@ -125,6 +126,26 @@ describe("BootStatus over HTTP", () => {
 
       expect({ path, status: result.status }).toEqual({ path, status: 200 });
       expect(JSON.parse(result.body)).toEqual({ status: "ok" });
+    }
+  });
+
+  // #12922: as StatusAPI answers it once it has taken over.
+  test("/status/live fails for a process still running past its exit after an uncaught exception, and /status does not", async () => {
+    ProcessLiveness.markFatal(
+      "the process did not exit within 15 s of an uncaught exception",
+    );
+
+    try {
+      const live: HttpResult = await send(port, "GET", "/status/live");
+
+      expect(live.status).toBe(500);
+      expect(JSON.parse(live.body)).toEqual({
+        error:
+          "Server is not live: the process did not exit within 15 s of an uncaught exception.",
+      });
+      expect((await send(port, "GET", "/status")).status).toBe(200);
+    } finally {
+      ProcessLiveness.reset();
     }
   });
 

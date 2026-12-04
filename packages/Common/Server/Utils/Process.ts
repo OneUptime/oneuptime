@@ -1,20 +1,14 @@
 /* eslint-disable no-console */
 import logger from "./Logger";
+import ProcessFaults from "./ProcessFaults";
 
 process.on("exit", () => {
   logger.debug("Server Shutting Shutdown");
 });
 
-process.on(
-  "unhandledRejection",
-  (reason: unknown, promise: Promise<unknown>) => {
-    logger.error("Unhandled rejection in server process occurred");
-    logger.error(reason);
-    logger.error(promise);
-  },
-);
-
-process.on("uncaughtException", (err: Error) => {
-  logger.error("Uncaught exception in server process occurred");
-  logger.error(err);
-});
+/*
+ * An uncaught exception ends the process, after a short graceful shutdown,
+ * so Docker or Kubernetes restarts it; a promise rejection nothing handled
+ * is logged with its stack and counted (#12922).
+ */
+ProcessFaults.install();
