@@ -90,9 +90,12 @@ async function startApp() {
       cacheControl: PUBLIC_CACHE_CONTROL,
     };
 
+    // A cacheControl of null: the app says nothing about keeping the answer.
     response.writeHead(answer.status || 200, {
       "Content-Type": "application/json",
-      "Cache-Control": answer.cacheControl,
+      ...(answer.cacheControl === null
+        ? {}
+        : { "Cache-Control": answer.cacheControl }),
     });
     response.end(JSON.stringify({ answer: answer.body }));
   });
@@ -304,6 +307,37 @@ test(
     for (const visit of served.slice(firstPrivate)) {
       assert.equal(visit.answer, "made private", JSON.stringify(visit));
     }
+  },
+);
+
+/*
+ * nginx keeps only what the app says any cache may keep: the micro-cache's
+ * locations have no proxy_cache_valid of their own. With one (200 10s),
+ * an answer the app said nothing about was kept for every visitor of the
+ * address for ten seconds - whatever it held, and whoever it was for. Every
+ * answer the app means to be kept says so (a public Cache-Control); every
+ * other one is no-store; one that says neither is a route that forgot, and
+ * is kept for no one (#12129).
+ */
+test(
+  "an answer the app says nothing about (no Cache-Control): nginx keeps it for no one, every request reaches the app",
+  { skip: nginxSkipReason, timeout: 30000 },
+  async () => {
+    const address = "/status-page-api/overview/says-nothing";
+    app.answers.set(appPathOf(address), {
+      body: "an answer nobody said may be kept",
+      cacheControl: null,
+    });
+
+    for (let visit = 0; visit < 3; visit++) {
+      const visitor = await read(nginx.port, CUSTOM_DOMAIN, address);
+
+      assert.equal(visitor.status, 200);
+      assert.equal(visitor.answer, "an answer nobody said may be kept");
+      assert.notEqual(visitor.cacheStatus, "HIT");
+    }
+
+    assert.equal(app.reached(appPathOf(address)), 3);
   },
 );
 
