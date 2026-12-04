@@ -584,7 +584,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
         "Fix what the error names, then restart OneUptime so the migration runs again: npm stop, then npm start. The app's log: npm run logs --services=app.",
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
-        "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1.",
+        "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1.",
       ),
     },
   },
@@ -601,7 +601,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
         "Wait a few minutes. If they do not finish, read the app's log with npm run logs --services=app, then restart OneUptime: npm stop, then npm start.",
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
-        "Wait a few minutes: the migrate Job runs them. If they do not finish, read its log with kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1, then run it again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reuse-values. Under Argo CD, delete the Job and sync.",
+        "Wait a few minutes: the migrate Job runs them. If they do not finish, read its log with kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1, then run it again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync.",
       ),
     },
   },

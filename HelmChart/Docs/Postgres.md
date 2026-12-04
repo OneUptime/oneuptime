@@ -708,7 +708,7 @@ the chart version it runs:
 ```bash
 kubectl logs -n <namespace> -l app=<release>-migrate --prefix --tail=-1
 kubectl delete job -n <namespace> -l app=<release>-migrate
-helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reuse-values
+helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reset-then-reuse-values
 ```
 
 `helm list -n <namespace>` shows the release and its chart, such as

@@ -109,7 +109,7 @@ function migrationFinding(
 }
 
 const KUBERNETES_FAILED_FIX: string =
-  "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n oneuptime -l app=ou-migrate, then helm upgrade ou oneuptime/oneuptime -n oneuptime --version 18.4.0 --reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n oneuptime -l app=ou-migrate --prefix --tail=-1.";
+  "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n oneuptime -l app=ou-migrate, then helm upgrade ou oneuptime/oneuptime -n oneuptime --version 18.4.0 --reset-then-reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n oneuptime -l app=ou-migrate --prefix --tail=-1.";
 
 describe("a migration that failed, or has not finished", () => {
   test("on Kubernetes, the migrate Job runs it again, with this release's names", () => {
@@ -128,7 +128,7 @@ describe("a migration that failed, or has not finished", () => {
     });
 
     expect(pending.fixSentence).toBe(
-      "Wait a few minutes: the migrate Job runs them. If they do not finish, read its log with kubectl logs -n oneuptime -l app=ou-migrate --prefix --tail=-1, then run it again (restarting pods does not): kubectl delete job -n oneuptime -l app=ou-migrate, then helm upgrade ou oneuptime/oneuptime -n oneuptime --version 18.4.0 --reuse-values. Under Argo CD, delete the Job and sync.",
+      "Wait a few minutes: the migrate Job runs them. If they do not finish, read its log with kubectl logs -n oneuptime -l app=ou-migrate --prefix --tail=-1, then run it again (restarting pods does not): kubectl delete job -n oneuptime -l app=ou-migrate, then helm upgrade ou oneuptime/oneuptime -n oneuptime --version 18.4.0 --reset-then-reuse-values. Under Argo CD, delete the Job and sync.",
     );
   });
 
@@ -139,7 +139,7 @@ describe("a migration that failed, or has not finished", () => {
     });
 
     expect(finding.fixSentence).toContain(
-      "kubectl delete job -n <namespace> -l app=<release>-migrate, then helm upgrade <release> oneuptime/oneuptime -n <namespace> --version 18.4.0 --reuse-values",
+      "kubectl delete job -n <namespace> -l app=<release>-migrate, then helm upgrade <release> oneuptime/oneuptime -n <namespace> --version 18.4.0 --reset-then-reuse-values",
     );
     expect(finding.fixSentence).not.toContain("{{");
   });
@@ -377,7 +377,7 @@ describe("what the fix names is what the chart and the guide have", () => {
     for (const command of [
       "kubectl logs -n <namespace> -l app=<release>-migrate --prefix --tail=-1",
       "kubectl delete job -n <namespace> -l app=<release>-migrate",
-      "helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reuse-values",
+      "helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reset-then-reuse-values",
     ]) {
       expect(unknown).toContain(command);
       expect(guide).toContain(`\n${command}\n`);
