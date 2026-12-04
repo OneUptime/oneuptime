@@ -2,6 +2,7 @@ import logger from "./Logger";
 import { resolveClientIp } from "./ClientIp";
 import type { RequestBodyLimit } from "./RequestBodyLimit";
 import GracefulShutdown, { ShutdownPriority } from "./GracefulShutdown";
+import HttpServerDrain from "./HttpServerDrain";
 import ExpressRouterGate from "./ExpressRouterGate";
 import ExpressRouterGroup from "./ExpressRouterGroup";
 import Dictionary from "../../Types/Dictionary";
@@ -195,31 +196,21 @@ class Express {
     /*
      * On shutdown, stop accepting new connections first (before datastores are
      * drained) so in-flight requests can finish but new ones don't acquire
-     * resources we're about to tear down. closeIdleConnections() drops idle
-     * keep-alive sockets so server.close() doesn't block waiting on them; the
-     * GracefulShutdown per-handler timeout bounds anything still in flight.
+     * resources we're about to tear down. The requests still running get a
+     * few seconds; then their connections, and the websockets, are closed,
+     * so the tiers after this one start in time (HttpServerDrain, #12921).
      */
+    HttpServerDrain.track(this.httpServer);
+
     GracefulShutdown.registerHandler(
       "HttpServer",
       ShutdownPriority.HttpServer,
       () => {
-        return new Promise<void>((resolve: () => void) => {
-          if (!this.httpServer || !this.httpServer.listening) {
-            resolve();
-            return;
-          }
+        if (!this.httpServer) {
+          return Promise.resolve();
+        }
 
-          const server: Server & { closeIdleConnections?: () => void } =
-            this.httpServer;
-
-          if (typeof server.closeIdleConnections === "function") {
-            server.closeIdleConnections();
-          }
-
-          server.close(() => {
-            resolve();
-          });
-        });
+        return HttpServerDrain.close(this.httpServer);
       },
     );
 

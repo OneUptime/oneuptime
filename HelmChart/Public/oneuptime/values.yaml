@@ -295,6 +295,8 @@ deployment:
     type: RollingUpdate
   # Default graceful shutdown window (seconds) for stateless Deployments.
   # Must exceed preStopSleepSeconds plus in-flight request drain time.
+  # OneUptime's pods are told this time, less the preStop sleep and 5
+  # seconds, as GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS (#12921).
   terminationGracePeriodSeconds: 60
   # Default preStop hook sleep (seconds) on stateless HTTP/gRPC services behind
   # a Kubernetes Service (app, nginx, home, ingest, telemetry-writer, pgbouncer)

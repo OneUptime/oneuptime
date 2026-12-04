@@ -172,6 +172,7 @@ spec:
               value: {{ $.Values.globalRunner.enableProfiling | quote }}
             {{- end }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.globalRunner.nodeMaxHeapMb "Resources" $runnerEffResources) | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.globalRunner.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "ExtraEnv" $.Values.globalRunner.extraEnv) | nindent 12 }}
             {{- with $.Values.globalRunner.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

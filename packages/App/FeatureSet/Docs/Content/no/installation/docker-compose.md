@@ -598,6 +598,8 @@ npm run update
 
 `npm run update` legger til nye innstillinger fra `config.example.env` i `config.env` (dine egne verdier blir værende), henter de nye imagene og starter OneUptime på nytt. Som `npm start` avslutter det med **OneUptime is up!**
 
+Når appen starter på nytt, gir Docker den ett minutt til å stoppe. Appen bruker det til å gjøre ferdig bakgrunnsjobbene den kjører, og til å lagre dataene den holder. En jobb som fortsatt kjører mot slutten av det minuttet, blir stoppet, og køen starter den igjen etter noen minutter.
+
 Å gå over til en ny hovedversjon (fra 13 til 14, for eksempel) kan kreve mer: Les [Oppgradering av OneUptime](/docs/installation/upgrading) før du begynner.
 
 `APP_TAG=release` i `config.env` henter alltid den nyeste releasen av Community Edition. For å bli på én versjon setter du `APP_TAG` til nummeret, for eksempel `14.0.22`. For Enterprise Edition er taggene `enterprise-release` og `enterprise-14.0.22`.

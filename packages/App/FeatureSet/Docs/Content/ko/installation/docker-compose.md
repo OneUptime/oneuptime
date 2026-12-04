@@ -598,6 +598,8 @@ npm run update
 
 `npm run update`는 `config.example.env`의 새 설정을 `config.env`에 추가하며(직접 넣은 값은 그대로 남습니다), 새 이미지를 받아 OneUptime을 다시 시작합니다. `npm start`처럼 마지막에 다음을 출력합니다: **OneUptime is up!**
 
+다시 시작할 때 Docker는 앱에 멈출 시간으로 1분을 줍니다. 앱은 이 시간 동안 실행 중인 백그라운드 작업을 마치고 가지고 있는 데이터를 저장합니다. 그 1분이 거의 끝날 때까지 실행 중인 작업은 중단되고, 몇 분 뒤 큐가 그 작업을 다시 시작합니다.
+
 새 메이저 버전으로 옮길 때(예: 13에서 14로)는 더 많은 작업이 필요할 수 있습니다. 시작하기 전에 [OneUptime 업그레이드](/docs/installation/upgrading)를 읽으세요.
 
 `config.env`의 `APP_TAG=release`는 항상 Community Edition의 최신 릴리스를 받습니다. 한 버전에 머무르려면 `APP_TAG`를 그 번호(예: `14.0.22`)로 설정하세요. Enterprise Edition의 태그는 `enterprise-release`와 `enterprise-14.0.22`입니다.

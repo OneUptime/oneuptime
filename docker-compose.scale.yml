@@ -129,10 +129,13 @@ services:
     extends:
       file: ./docker-compose.base.yml
       service: app
-    stop_grace_period: 30s
+    stop_grace_period: 60s
     deploy:
       replicas: ${WORKER_REPLICAS:-2}
     environment:
+      # stop_grace_period less 5 seconds, in milliseconds: the time its queue
+      # workers have to finish their jobs as it stops (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
       PORT: ${WORKER_PORT:-3002}
       # Its own heap ceiling, in MB, rather than the app's
       # (APP_NODE_MAX_HEAP_MB), which it would take from the app it extends.
@@ -164,10 +167,13 @@ services:
     extends:
       file: ./docker-compose.base.yml
       service: app
-    stop_grace_period: 30s
+    stop_grace_period: 60s
     deploy:
       replicas: ${TELEMETRY_WRITER_REPLICAS:-2}
     environment:
+      # stop_grace_period less 5 seconds, in milliseconds: the time it has to
+      # write the batches it holds as it stops (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
       PORT: ${TELEMETRY_WRITER_PORT:-3002}
       # Its own heap ceiling, in MB, as the worker's above.
       NODE_MAX_HEAP_MB: ${TELEMETRY_WRITER_NODE_MAX_HEAP_MB:-}

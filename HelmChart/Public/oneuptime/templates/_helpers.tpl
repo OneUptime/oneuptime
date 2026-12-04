@@ -1746,6 +1746,37 @@ lifecycle:
 {{- end -}}
 
 {{/*
+GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS for a pod that runs OneUptime's code
+(#12921): the time Kubernetes gives the process after SIGTERM - the pod's
+terminationGracePeriodSeconds less its preStop sleep - less 5 seconds, and
+at least 5 seconds. The process then finishes, or gives up and says what it
+gave up on, before Kubernetes kills it, and its queue workers use that time
+to finish their jobs. Takes the same values the two helpers above take, and
+the merged ExtraEnv: an extraEnv entry of the same name wins.
+*/}}
+{{- define "oneuptime.env.gracefulShutdown" -}}
+{{- $grace := int (include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" .TerminationGracePeriodSeconds "Default" .DefaultTerminationGracePeriodSeconds)) -}}
+{{- $preStop := int (.DefaultPreStopSleepSeconds | default 0) -}}
+{{- if not (kindIs "invalid" .PreStopSleepSeconds) -}}
+{{- $preStop = int .PreStopSleepSeconds -}}
+{{- end -}}
+{{- $extraEnv := .ExtraEnv | default list -}}
+{{- if kindIs "string" $extraEnv -}}
+{{- $extraEnv = fromYamlArray $extraEnv -}}
+{{- end -}}
+{{- $setInExtraEnv := false -}}
+{{- range $extraEnv -}}
+{{- if and (kindIs "map" .) (eq (toString .name) "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS") -}}
+{{- $setInExtraEnv = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $setInExtraEnv }}
+- name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+  value: {{ mul (max 5 (sub (sub $grace (max 0 $preStop)) 5)) 1000 | quote }}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Emit NODE_MAX_HEAP_MB when explicitly configured on a service or when 75% of
 the container's effective memory limit exceeds the image's default 8096 MB cap
 (e.g. 16-64 GiB pods).
@@ -4635,6 +4666,7 @@ spec:
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
             {{- include "oneuptime.env.runtime" . | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.TerminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "ExtraEnv" $.ExtraEnv) | nindent 12 }}
             {{- if $.Env }}
             {{- range $key, $val := $.Env }}
             - name: {{ $key }}

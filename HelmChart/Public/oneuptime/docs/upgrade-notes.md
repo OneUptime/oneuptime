@@ -11,6 +11,14 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — Each pod that runs OneUptime's code gets
+  `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`, its `terminationGracePeriodSeconds`
+  less its preStop sleep and 5 seconds, so these pods restart once on this
+  upgrade. A worker pod now finishes a queue job of up to about 75 seconds as
+  it stops, where it gave up after 15 and the job ran again minutes later.
+  See `deployment.terminationGracePeriodSeconds` in
+  [Autoscaling & availability](configuration.md#autoscaling--availability).
+
 - **Unreleased (after 18.3.0)** — The GitHub App's and billing's credentials
   set in your values move out of the pods' spec into the Secret
   `<release>-integrations`, which the pods read: with them set, the pods that

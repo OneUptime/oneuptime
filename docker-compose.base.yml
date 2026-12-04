@@ -703,6 +703,8 @@ services:
     stop_grace_period: 30s
     environment:
       <<: *common-runtime-variables
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       PORT: ${TEST_SERVER_PORT}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_TEST_SERVER}
       ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_TEST_SERVER}
@@ -716,9 +718,13 @@ services:
     networks:
       - oneuptime
     restart: always
-    stop_grace_period: 30s
+    stop_grace_period: 60s
     environment:
       <<: *common-runtime-variables
+      # stop_grace_period less 5 seconds, in milliseconds: the app's shutdown
+      # ends, or says what it gave up on, before Docker kills it, and its
+      # queue workers use that time to finish their jobs (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
       PORT: ${APP_PORT}
       # The most memory, in MB, the app's Node.js heap may take: the image's
       # start script takes the smaller of this and three quarters of a
@@ -821,6 +827,8 @@ services:
     stop_grace_period: 30s
     environment:
       <<: *common-runtime-variables
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       PORT: ${HOME_PORT}
     logging:
       driver: "json-file"
@@ -871,6 +879,8 @@ services:
       # Probe/Tests/Build/ProbeContainerBrowserSandbox.test.ts pins this.
       - seccomp=./packages/Probe/seccomp_profile.json
     environment:
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       ONEUPTIME_URL: ${GLOBAL_PROBE_1_ONEUPTIME_URL}
       REGISTER_PROBE_KEY: ${REGISTER_PROBE_KEY}
       PROBE_NAME: ${GLOBAL_PROBE_1_NAME}
@@ -954,6 +964,8 @@ services:
       - no-new-privileges:true
       - seccomp=./packages/Probe/seccomp_profile.json
     environment:
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       ONEUPTIME_URL: ${GLOBAL_PROBE_2_ONEUPTIME_URL}
       REGISTER_PROBE_KEY: ${REGISTER_PROBE_KEY}
       PROBE_NAME: ${GLOBAL_PROBE_2_NAME}
@@ -1025,6 +1037,8 @@ services:
     deploy:
       replicas: ${GLOBAL_RUNNER_REPLICAS:-1}
     environment:
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       ONEUPTIME_URL: http://app:${APP_PORT}
       ONEUPTIME_RUNNER_ID: "00000000-0000-0000-0000-000000000002"
       ONEUPTIME_RUNNER_KEY: ${GLOBAL_RUNNER_KEY}
@@ -1133,6 +1147,8 @@ services:
       net.ipv4.tcp_fin_timeout: "15"
     environment:
       <<: *common-runtime-variables
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       # 80 when empty or unset, as the ports below publish it.
       ONEUPTIME_HTTP_PORT: ${ONEUPTIME_HTTP_PORT:-80}
       # Fixed port for the ingress Node.js status/certificate sidecar (matches

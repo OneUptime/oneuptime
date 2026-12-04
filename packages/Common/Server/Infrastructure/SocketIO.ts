@@ -45,6 +45,28 @@ export default abstract class IO {
     });
 
     /*
+     * As the shutdown begins, close the pages' realtime connections to this
+     * process, websockets and long-polls (#12921): left open, they held the
+     * HTTP server's close until it gave up. The engine's close, not
+     * disconnectSockets(true): a page the server disconnects does not
+     * reconnect, and one whose connection closed does - to another server,
+     * or to this one once it is back. Only this process's: the engine is
+     * its own, where the adapter would tell every server.
+     */
+    GracefulShutdown.registerHandler(
+      "SocketIOConnections",
+      ShutdownPriority.HttpServer,
+      (): Promise<void> => {
+        try {
+          this.socketServer?.engine.close();
+        } catch {
+          // Best effort on shutdown: the HTTP server's close cuts them.
+        }
+        return Promise.resolve();
+      },
+    );
+
+    /*
      * Broadcast ADAPTER_CLOSE immediately on SIGTERM so peers drop this pod
      * from their nodesMap right away instead of hitting 2-5s ACK timeouts.
      */

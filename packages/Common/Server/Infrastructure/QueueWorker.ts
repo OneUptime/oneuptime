@@ -1,5 +1,6 @@
 import { QueueJob, QueueName } from "./Queue";
 import QueueJobConnections from "./Postgres/QueueJobConnections";
+import QueueJobsRunning, { RunningQueueJob } from "./QueueJobsRunning";
 import TimeoutException from "../../Types/Exception/TimeoutException";
 import JobDeadline, { JOB_DEADLINE_GRACE_MS } from "../Utils/JobDeadline";
 import { Worker } from "bullmq";
@@ -251,6 +252,13 @@ export default class QueueWorker {
 
       AppMetrics.getWorkerJobsInFlight().add(1, baseAttributes);
 
+      // Named by the shutdown if it stops waiting for this job (#12921).
+      const running: RunningQueueJob = QueueJobsRunning.started({
+        queueName,
+        jobName: job.name,
+        jobId: job.id,
+      });
+
       try {
         if (
           typeof job.timestamp === "number" &&
@@ -412,6 +420,8 @@ export default class QueueWorker {
           `${queueName}/${job.name || "unknown"} (job ${job.id ?? "unknown"})`,
         );
       } finally {
+        QueueJobsRunning.finished(running);
+
         const elapsedNs: bigint = process.hrtime.bigint() - startNs;
         const durationMs: number = Number(elapsedNs) / 1e6;
         const attributes: Record<string, string> = {
@@ -510,13 +520,20 @@ export default class QueueWorker {
      * Stop pulling new jobs and let in-flight ones finish on shutdown. Runs in
      * the Workers tier — before datastores are drained — so jobs mid-flight can
      * still reach Postgres / Redis. Replaces a SIGINT-only handler that never
-     * fired in containers (Kubernetes / docker stop send SIGTERM).
+     * fired in containers (Kubernetes / docker stop send SIGTERM). The tier
+     * may use all the time the platform gives but the later tiers' reserve;
+     * the jobs still running when it stops waiting are named (#12921).
      */
     GracefulShutdown.registerHandler(
       `QueueWorker:${queueName}`,
       ShutdownPriority.Workers,
       () => {
         return worker.close();
+      },
+      {
+        describeUnfinished: (): Array<string> => {
+          return QueueJobsRunning.describe(queueName);
+        },
       },
     );
 
