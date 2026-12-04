@@ -23,17 +23,15 @@ import logger from "Common/Server/Utils/Logger";
 import {
   DisableQueueWorkers,
   WorkflowTimeoutInMs,
+  parseIntEnvVar,
 } from "Common/Server/EnvironmentConfig";
 
 const APP_NAME: string = "workflow";
 
-const WORKFLOW_CONCURRENCY: number = (() => {
-  const parsed: number = parseInt(
-    process.env["WORKFLOW_CONCURRENCY"] || "",
-    10,
-  );
-  return !isNaN(parsed) && parsed > 0 ? parsed : 100;
-})();
+const WORKFLOW_CONCURRENCY: number = parseIntEnvVar(
+  "WORKFLOW_CONCURRENCY",
+  100,
+);
 
 const WorkflowFeatureSet: FeatureSet = {
   init: async (): Promise<void> => {

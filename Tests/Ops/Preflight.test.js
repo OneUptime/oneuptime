@@ -3139,6 +3139,23 @@ describe("the scale overlay's tiers", () => {
     ]);
   });
 
+  // The app reads true in any case (#12876), so npm start does too.
+  test("DISABLE_QUEUE_WORKERS=TRUE turns the app's queue workers off as true does, and stops npm start the same way", () => {
+    const findings = startFindings(
+      valuesWith(["DISABLE_QUEUE_WORKERS=TRUE"]),
+      renderedConfig(),
+    );
+
+    expect(
+      findings.map((finding) => {
+        return finding.level;
+      }),
+    ).toEqual(["stop"]);
+    expect(findings[0].message).toContain(
+      "DISABLE_QUEUE_WORKERS=TRUE leaves the queues to worker containers, and none would run",
+    );
+  });
+
   test.each([
     [
       "DATABASE_HOST=pgbouncer",
@@ -3199,8 +3216,7 @@ describe("the scale overlay's tiers", () => {
   test.each([
     "DISABLE_QUEUE_WORKERS=false",
     "DISABLE_QUEUE_WORKERS=",
-    // The app turns its queue workers off for "true" alone (EnvironmentConfig.ts).
-    "DISABLE_QUEUE_WORKERS=TRUE",
+    // The app reads true or false alone, in any case (EnvironmentConfig.ts).
     "DISABLE_QUEUE_WORKERS=1",
     "TELEMETRY_WRITER_URL=",
     "TELEMETRY_WRITER_URL=https://writer.example.com:3002",

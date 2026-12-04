@@ -12,6 +12,7 @@ import {
   ProbeSchedulingMaxConcurrentRequests,
   ReceivesIngressTraffic,
 } from "../EnvironmentConfig";
+import { parseBooleanEnvVar } from "../Utils/EnvParse";
 import QueueJobConnections, {
   QueueJobConnectionLimits,
 } from "./Postgres/QueueJobConnections";
@@ -630,7 +631,8 @@ export default class Database {
     const expectedJitOff: boolean =
       typeof rawStartupOptions === "string"
         ? JIT_OFF_STARTUP_OPTION_PATTERN.test(rawStartupOptions)
-        : PostgresDisableJit && process.env["DATABASE_DISABLE_JIT"] !== "false";
+        : PostgresDisableJit &&
+          parseBooleanEnvVar("DATABASE_DISABLE_JIT", true);
 
     const checkedAt: string = new Date().toISOString();
 

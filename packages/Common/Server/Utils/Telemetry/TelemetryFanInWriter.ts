@@ -1,4 +1,5 @@
 import logger from "../Logger";
+import { parseIntEnvVar } from "../../EnvironmentConfig";
 import Sleep from "../../../Types/Sleep";
 import { writeOwnValue } from "../../../Utils/LookupTable";
 import UUID from "../../../Utils/UUID";
@@ -869,16 +870,16 @@ export function isRowDataError(err: unknown): boolean {
 
 type EnvIntReader = (envKey: string, defaultValue: number) => number;
 
+/*
+ * A whole number of at least 1, or the default: said in the log and on the
+ * Health page when it is not one, rather than read as parseInt reads 15m,
+ * as 15 (#12876).
+ */
 const readPositiveInt: EnvIntReader = (
   envKey: string,
   defaultValue: number,
 ): number => {
-  const raw: string | undefined = process.env[envKey];
-  if (!raw) {
-    return defaultValue;
-  }
-  const parsed: number = parseInt(raw, 10);
-  return !isNaN(parsed) && parsed > 0 ? parsed : defaultValue;
+  return parseIntEnvVar(envKey, defaultValue);
 };
 
 // As readPositiveInt, but 0 is a value (it turns a feature off).
@@ -886,12 +887,7 @@ const readNonNegativeInt: EnvIntReader = (
   envKey: string,
   defaultValue: number,
 ): number => {
-  const raw: string | undefined = process.env[envKey];
-  if (!raw) {
-    return defaultValue;
-  }
-  const parsed: number = parseInt(raw, 10);
-  return !isNaN(parsed) && parsed >= 0 ? parsed : defaultValue;
+  return parseIntEnvVar(envKey, defaultValue, { min: 0 });
 };
 
 /*

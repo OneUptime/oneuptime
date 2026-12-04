@@ -746,7 +746,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Invalid environment variable values fell back to defaults: {{vars}}.",
     ),
     fix: translationKey(
-      "Fix the formatting of those environment variables in config.env or your Helm values and restart OneUptime.",
+      "Fix them in config.env and run npm start (Docker Compose), or in your Helm values and run helm upgrade (Kubernetes).",
     ),
   },
   [InstallationHealthFindingId.TlsCertificateExpiry]: {

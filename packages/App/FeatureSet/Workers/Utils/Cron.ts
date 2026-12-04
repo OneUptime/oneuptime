@@ -6,6 +6,7 @@ import {
   DisableQueueWorkers,
   IsDevelopment,
 } from "Common/Server/EnvironmentConfig";
+import { parseBooleanEnvVar } from "Common/Server/Utils/EnvParse";
 import CronTab from "Common/Server/Utils/CronTab";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import TimeoutException from "Common/Types/Exception/TimeoutException";
@@ -181,21 +182,17 @@ export function staggerCronSchedule(jobName: string, schedule: string): string {
 }
 
 export function isCronStaggeringEnabled(): boolean {
-  if (process.env["WORKER_CRON_STAGGER_ENABLED"] === "true") {
-    return true;
-  }
-
-  if (process.env["WORKER_CRON_STAGGER_ENABLED"] === "false") {
-    return false;
-  }
-
   /*
    * Enabled by default in all non-test runtimes. In Jest (NODE_ENV === "test"),
    * existing job-registration unit tests assert raw CronTime expressions on a
    * mocked Queue.addJob; staggering tests opt in via WORKER_CRON_STAGGER_ENABLED=true
-   * or exercise staggerCronSchedule() directly.
+   * or exercise staggerCronSchedule() directly. WORKER_CRON_STAGGER_ENABLED
+   * set to true or false, in any case, decides either way (#12876).
    */
-  return process.env["NODE_ENV"] !== "test";
+  return parseBooleanEnvVar(
+    "WORKER_CRON_STAGGER_ENABLED",
+    process.env["NODE_ENV"] !== "test",
+  );
 }
 
 export function resolveCronQueueName(

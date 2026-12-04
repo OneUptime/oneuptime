@@ -2,6 +2,7 @@ import {
   getFrontendEnvVars,
   isEnterpriseEditionRequested,
 } from "../EnvironmentConfig";
+import { parseBooleanEnvVar } from "./EnvParse";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
 import { ExpressRequest, ExpressResponse } from "./Express";
 import Response from "./Response";
@@ -37,6 +38,22 @@ export interface FrontendEnvironmentOptions {
 }
 
 /*
+ * The switches a frontend reads as well as the server, handed to it as the
+ * server reads them (#12876). The server takes true and false in any case; a
+ * frontend reads only "true" - so DISABLE_INSTANCE_CHECK_IN=TRUE, which turns
+ * the check-in off, reaches the sign-up page as "true" too, and a value the
+ * server refuses reaches it as "false", the default both keep. Each is handed
+ * only while it is set, as before. (BILLING_ENABLED and HTTP_PROTOCOL are
+ * read exactly as written on both sides, and need no such care.)
+ */
+export const FRONTEND_SWITCHES: ReadonlyArray<string> = [
+  "CAPTCHA_ENABLED",
+  "DISABLE_INSTANCE_CHECK_IN",
+  "DISABLE_TELEMETRY",
+  "GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY",
+];
+
+/*
  * The edition the frontends are told about is the EFFECTIVE one: whether the
  * enterprise module actually loaded in this process, not what the raw
  * IS_ENTERPRISE_EDITION variable claims. A Community image with a leftover
@@ -57,6 +74,13 @@ export const getFrontendEnvironmentVariables: (
   options?: FrontendEnvironmentOptions | undefined,
 ): JSONObject => {
   const frontendEnv: JSONObject = getFrontendEnvVars();
+
+  for (const name of FRONTEND_SWITCHES) {
+    if (typeof frontendEnv[name] === "string") {
+      frontendEnv[name] = parseBooleanEnvVar(name, false) ? "true" : "false";
+    }
+  }
+
   const isEnterpriseEditionLoaded: boolean = EnterpriseEdition.isLoaded();
   const isEnterpriseEditionExpected: boolean = isEnterpriseEditionRequested(
     process.env,

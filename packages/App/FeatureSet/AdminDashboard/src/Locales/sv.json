@@ -5010,7 +5010,7 @@
   "Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env and run npm start, or set telemetryWaitForAsyncInsert to true in your Helm values, so each write is acknowledged once ClickHouse has stored it.": "Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env and run npm start, or set telemetryWaitForAsyncInsert to true in your Helm values, so each write is acknowledged once ClickHouse has stored it.",
   "Environment configuration": "Miljökonfiguration",
   "Invalid environment variable values fell back to defaults: {{vars}}.": "Ogiltiga miljövariabler föll tillbaka till standardvärden: {{vars}}.",
-  "Fix the formatting of those environment variables in config.env or your Helm values and restart OneUptime.": "Rätta formatet på dessa miljövariabler i config.env eller dina Helm-värden och starta om OneUptime.",
+  "Fix them in config.env and run npm start (Docker Compose), or in your Helm values and run helm upgrade (Kubernetes).": "Fix them in config.env and run npm start (Docker Compose), or in your Helm values and run helm upgrade (Kubernetes).",
   "TLS certificate": "TLS-certifikat",
   "The TLS certificate for {{domain}} has expired, so browsers will reject HTTPS connections.": "TLS-certifikatet för {{domain}} har gått ut, så webbläsare kommer att avvisa HTTPS-anslutningar.",
   "Check DNS records, port 80 and 443 reachability, and the Nginx logs to restore ACME certificate renewal.": "Kontrollera DNS-poster, åtkomst till port 80 och 443 samt Nginx-loggarna för att återställa ACME-förnyelse.",
