@@ -1,7 +1,10 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { QueryClient, type Query } from "@tanstack/react-query";
-import { createAsyncStoragePersister } from "@tanstack/query-async-storage-persister";
 import type { Persister } from "@tanstack/react-query-persist-client";
+import {
+  createQueryCacheSnapshot,
+  type QueryCacheSnapshot,
+} from "./queryCacheSnapshot";
 
 export const QUERY_CACHE_STORAGE_KEY: string = "oneuptime_query_cache_v1";
 export const QUERY_CACHE_MAX_AGE_MS: number = 1000 * 60 * 60 * 24; // 24 hours
@@ -84,11 +87,19 @@ export function shouldDehydratePersistedQuery(query: Query): boolean {
   return true;
 }
 
-export const queryCachePersister: Persister = createAsyncStoragePersister({
+/*
+ * The copy on the phone (api/queryCacheSnapshot): what a responder works from
+ * first, at most 512K characters, written only when a query's data changed -
+ * at most once a second, so that what just loaded is on the phone if the
+ * phone closes the app soon after.
+ */
+const queryCacheSnapshot: QueryCacheSnapshot = createQueryCacheSnapshot({
   storage: AsyncStorage,
   key: QUERY_CACHE_STORAGE_KEY,
   throttleTime: 1000,
 });
+
+export const queryCachePersister: Persister = queryCacheSnapshot.persister;
 
 export const queryCachePersistOptions: {
   persister: Persister;
@@ -110,7 +121,7 @@ export const queryCachePersistOptions: {
  */
 export function clearPersistedQueryCache(): void {
   queryClient.clear();
-  void AsyncStorage.removeItem(QUERY_CACHE_STORAGE_KEY).catch((): void => {
+  void queryCacheSnapshot.forget().catch((): void => {
     // Best-effort disk wipe; in-memory cache is already empty.
   });
 }
