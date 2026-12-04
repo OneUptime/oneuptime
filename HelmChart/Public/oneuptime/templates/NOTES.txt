@@ -480,9 +480,21 @@ To use it with OneUptime AI features, go to AI Agents > LLM Providers > Create L
 {{- end }}
 {{- end }}
 {{- end }}
+{{- /*
+  A probe's key is its identity (#12952): a probe given a new key registers as
+  a new probe, and the monitors stay on the old one. Each probe whose key the
+  render generates is named with the two values that pin it.
+*/ -}}
+{{- $probeKeyPins := list }}
+{{- range $setting := $renderedKeys }}
+{{- if and (hasPrefix "probes." $setting) (hasSuffix ".key" $setting) }}
+{{- $probeKeyPins = append $probeKeyPins (printf "%s or %s.existingSecret" $setting (trimSuffix ".key" $setting)) }}
+{{- end }}
+{{- end }}
 {{- if $renderedKeys }}
 
 Note for GitOps (Argo CD / helm template): the chart generates {{ join ", " $renderedKeys }}, as neither your values nor a Secret of yours sets them. helm install and helm upgrade keep them, and so does Flux, which installs through Helm. `helm template`, which Argo CD renders the chart with, cannot read them back and makes new ones on every render: a new encryption key, which cannot read your data, database passwords the databases refuse, new probes. With Argo CD, set gitops: argocd; with anything else built on `helm template`, set secrets.generateInCluster: true. A hook Job then makes them in the cluster, and keeps them.
+{{- if $probeKeyPins }} A probe is known by its key alone: given a new one, it registers as a new probe, and its monitors stay on the old one until Admin Dashboard > Settings > Global Probes > Move Monitors moves them. To pin a probe's key yourself, set {{ join "; " $probeKeyPins }}.{{ end }}
 {{- end }}
 
 🚀 OneUptime is deployed! 🚀

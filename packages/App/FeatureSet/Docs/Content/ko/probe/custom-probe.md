@@ -488,6 +488,17 @@ OneUptime이 프로브에 작업을 넘기지 않아 프로브가 지연될 수�
 프로브 페이지의 **프로브 키 재설정** 은 새 키를 만들고, 이전 키는 즉시 작동을 멈춥니다. **ID 및 키 표시** 로 새 키를 복사해 `PROBE_KEY`로 설정하고 프로브를 다시 시작하세요.
 :::
 
+:::details A self-hosted global probe shows twice, and the old one stays Disconnected
+A global probe is known by its key alone. Started with a new key, it registers as a new global probe of the same name, and every monitor stays on the old one, which stays **Disconnected**. This happens when the key is generated again, for example by the Helm chart under Argo CD or `helm template` without `gitops: argocd`. The server's log then names the new probe and says what to do. OneUptime never moves the monitors on its own: anyone with `REGISTER_PROBE_KEY` can register a probe of any name, so a name proves nothing. New monitors are no longer given a global probe that has been **Disconnected** for more than a day.
+
+To get the monitors checked again, do one of these in the Admin Dashboard, under **Settings > Global Probes**:
+
+- Give the probe its old key back. Pick **Show ID and Key** on the old row, set that key as the probe's `PROBE_KEY` (the probe's `key` in the Helm chart's values, or `GLOBAL_PROBE_1_KEY` in `config.env`), restart the probe, then delete the new row.
+- Or pick **Move Monitors** on the old row and choose the new probe. Every monitor of the old probe, in every project, moves to it in one step. A monitor that already runs on both keeps both. Then delete the old row.
+
+Pin the key so it does not change again: with the Helm chart, set the probe's `key` or `existingSecret`, or `gitops: argocd` (see the chart's [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)).
+:::
+
 :::details 모니터가 사설 주소에 닿을 수 없다고 합니다
 허용하기 전까지 프로브는 사설 주소를 거부합니다. 프로브에 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`를 설정하고 다시 시작하세요. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참조하세요.
 :::

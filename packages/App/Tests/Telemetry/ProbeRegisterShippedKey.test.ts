@@ -17,7 +17,9 @@
  *     matches is updated, and a probe coming back under a new key takes over
  *     the global probe of its name whose key is a shipped value (its id, and
  *     so its monitors, kept) - never one whose key is the installation's
- *     own.
+ *     own;
+ *   - a new global probe that shares its name with another (#12952) takes
+ *     none over, and the server's log says so, with the ways back.
  */
 import {
   ExpressApplication,
@@ -29,6 +31,7 @@ import {
 } from "Common/Server/Utils/Express";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import PositiveNumber from "Common/Types/PositiveNumber";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import http from "http";
 import { AddressInfo } from "net";
@@ -58,12 +61,16 @@ interface ProbeStub {
   findBy: jest.Mock;
   updateOneById: jest.Mock;
   create: jest.Mock;
+  // Other global probes of a new probe's name (#12952).
+  countBy: jest.Mock;
 }
 
 interface RunningRoute {
   server: http.Server;
   origin: string;
   probe: ProbeStub;
+  // The logger the route writes to.
+  logger: { error: jest.Mock };
 }
 
 interface PostResult {
@@ -92,9 +99,11 @@ async function startRoute(
     findBy: jest.fn(),
     updateOneById: jest.fn(),
     create: jest.fn(),
+    countBy: jest.fn().mockResolvedValue(new PositiveNumber(0) as never),
   };
 
   let router: AnyModule;
+  let logger: AnyModule;
 
   jest.isolateModules(() => {
     const probeServiceModule: AnyModule = require_(
@@ -105,10 +114,12 @@ async function startRoute(
     probeService.findBy = probe.findBy;
     probeService.updateOneById = probe.updateOneById;
     probeService.create = probe.create;
+    probeService.countBy = probe.countBy;
 
     router = require_(
       "../../FeatureSet/Telemetry/API/ProbeIngest/Register",
     ).default;
+    logger = require_("Common/Server/Utils/Logger").default;
   });
 
   const app: ExpressApplication = createExpressApp();
@@ -140,6 +151,7 @@ async function startRoute(
     server,
     origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     probe,
+    logger,
   };
 }
 
@@ -517,8 +529,108 @@ describe("an installation whose operator set REGISTER_PROBE_KEY", () => {
 
         expect(running!.probe.findBy).not.toHaveBeenCalled();
         expect(running!.probe.updateOneById).not.toHaveBeenCalled();
+        // Nor counts the probes of a name that is not text (#12952).
+        expect(running!.probe.countBy).not.toHaveBeenCalled();
       },
     );
+
+    /*
+     * #12952: a probe whose key is the installation's own is known by that
+     * key alone, so a newcomer of its name - most often the same probe under
+     * a new key - registers as a new probe, and the server's log says so,
+     * with the two ways back: the old key, or Move Monitors.
+     */
+    describe("beside another global probe of its name", () => {
+      function sharedNameLogs(): Array<string> {
+        return running!.logger.error.mock.calls
+          .map((call: Array<unknown>): unknown => {
+            return call[0];
+          })
+          .filter((message: unknown): message is string => {
+            return (
+              typeof message === "string" &&
+              message.includes("registered under a key no global probe holds")
+            );
+          });
+      }
+
+      test("registers a new probe, takes none over, and says so in the log with the ways back", async () => {
+        sameNamed({
+          key: "an-operator-chosen-key-of-a-probe-gone-for-a-week",
+          lastAlive: new Date("2026-01-01T00:00:00Z"),
+        });
+        const newId: ObjectID = ObjectID.generate();
+        mintsWith(newId);
+        running!.probe.countBy.mockResolvedValue(
+          new PositiveNumber(1) as never,
+        );
+
+        const result: PostResult = await register("Probe-1");
+
+        expect(result.status).toBe(200);
+        expect(result.body["message"]).toBe("Probe registered successfully");
+        expect(result.body["_id"]).toBe(newId.toString());
+        expect(running!.probe.updateOneById).not.toHaveBeenCalled();
+
+        const count: JSONObject = running!.probe.countBy.mock
+          .calls[0]![0] as JSONObject;
+        const query: JSONObject = count["query"] as JSONObject;
+        expect(query["isGlobalProbe"]).toBe(true);
+        expect(query["name"]).toBe("Probe-1");
+        // Every probe of the name but the one just made.
+        expect(query["_id"]).toBeDefined();
+        expect(count["props"]).toEqual({ isRoot: true });
+
+        const logs: Array<string> = sharedNameLogs();
+        expect(logs).toHaveLength(1);
+        expect(logs[0]).toContain(
+          `Global probe "Probe-1" registered under a key no global probe holds, so it is a new global probe (${newId.toString()})`,
+        );
+        expect(logs[0]).toContain("Show ID and Key");
+        expect(logs[0]).toContain("Move Monitors");
+        // The log never holds a key.
+        expect(logs[0]).not.toContain(NEW_KEY);
+        expect(logs[0]).not.toContain(OPERATOR_KEY);
+      });
+
+      test("says nothing when no other global probe has its name", async () => {
+        sameNamed();
+        mintsWith(ObjectID.generate());
+
+        const result: PostResult = await register("Probe-1");
+
+        expect(result.body["message"]).toBe("Probe registered successfully");
+        expect(running!.probe.countBy).toHaveBeenCalledTimes(1);
+        expect(sharedNameLogs()).toHaveLength(0);
+      });
+
+      test("still registers the probe when the count fails", async () => {
+        sameNamed();
+        const newId: ObjectID = ObjectID.generate();
+        mintsWith(newId);
+        running!.probe.countBy.mockRejectedValue(
+          new Error("database went away") as never,
+        );
+
+        const result: PostResult = await register("Probe-1");
+
+        expect(result.status).toBe(200);
+        expect(result.body["_id"]).toBe(newId.toString());
+        expect(sharedNameLogs()).toHaveLength(0);
+      });
+
+      test("never counts when the probe's key is already known", async () => {
+        const existingId: ObjectID = ObjectID.generate();
+        running!.probe.findGlobalProbeByKey.mockResolvedValue({
+          _id: existingId,
+          id: existingId,
+        } as never);
+
+        await register("Probe-1");
+
+        expect(running!.probe.countBy).not.toHaveBeenCalled();
+      });
+    });
   });
 
   test.each([

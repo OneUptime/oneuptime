@@ -1,4 +1,7 @@
-import UserMiddleware from "../Middleware/UserAuthorization";
+import MasterAdminAuthorization from "../Middleware/MasterAdminAuthorization";
+import UserMiddleware, {
+  RequestSession,
+} from "../Middleware/UserAuthorization";
 import ProbeService, {
   Service as ProbeServiceType,
 } from "../Services/ProbeService";
@@ -34,6 +37,12 @@ import ProbeWorkRefusalsUtil, {
 import OneUptimeDate from "../../Types/Date";
 import ProbeSchedulingFleetMetrics from "../Utils/Probe/ProbeSchedulingFleetMetrics";
 import ProbeDevicePollCapacityReader from "../Utils/Probe/ProbeDevicePollCapacityReader";
+import GlobalProbeMonitorMove from "../Utils/Probe/GlobalProbeMonitorMove";
+import GlobalProbeMonitorMoveUtil, {
+  GLOBAL_PROBE_MOVE_MONITORS_ROUTE,
+  GLOBAL_PROBE_MOVE_MONITORS_TO_FIELD,
+  GlobalProbeMonitorMoveResult,
+} from "../../Types/Probe/GlobalProbeMonitorMove";
 import ProbeDevicePollCapacityUtil, {
   ProbeDevicePollCapacity,
   UNKNOWN_DEVICE_POLL_CAPACITY,
@@ -301,6 +310,60 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
             ProbeDevicePollCapacityUtil.toJSON(
               capacity || UNKNOWN_DEVICE_POLL_CAPACITY,
             ),
+          );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * Move Monitors (#12952, Types/Probe/GlobalProbeMonitorMove): every
+     * monitor of one global probe moved to another global probe, for a
+     * master admin on Settings > Global Probes - a probe that came back
+     * under a new key left its monitors on its old row. A master admin's
+     * session only, never the master API key: it changes the monitors of
+     * every project.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/:id${GLOBAL_PROBE_MOVE_MONITORS_ROUTE}`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const fromProbeId: string = String(req.params["id"] || "").trim();
+          const toProbeId: string = String(
+            ((req.body as JSONObject) || {})[
+              GLOBAL_PROBE_MOVE_MONITORS_TO_FIELD
+            ] || "",
+          ).trim();
+
+          if (!ObjectID.isValidUUID(fromProbeId)) {
+            throw new BadDataException("Probe ID is not valid.");
+          }
+
+          if (!ObjectID.isValidUUID(toProbeId)) {
+            throw new BadDataException(
+              "Pick the global probe to move the monitors to.",
+            );
+          }
+
+          const session: RequestSession =
+            await UserMiddleware.readRequestSession(req);
+
+          const result: GlobalProbeMonitorMoveResult =
+            await GlobalProbeMonitorMove.move({
+              fromProbeId: new ObjectID(fromProbeId),
+              toProbeId: new ObjectID(toProbeId),
+              movedByUserId:
+                session.kind === "user" && session.session.userId
+                  ? new ObjectID(session.session.userId.toString())
+                  : undefined,
+            });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            GlobalProbeMonitorMoveUtil.toJSON(result),
           );
         } catch (err) {
           next(err);

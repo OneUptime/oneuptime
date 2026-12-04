@@ -1467,7 +1467,11 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * people for help (Settings > Help and Support).
          */
         "packages/Common/Server/API/GlobalConfigAPI.ts": 8,
-        "packages/Common/Server/API/ProbeAPI.ts": 1,
+        /*
+         * #12952: Move Monitors, a master admin's move of every monitor of
+         * one global probe to another, beside the global probes' list.
+         */
+        "packages/Common/Server/API/ProbeAPI.ts": 2,
         "packages/Common/Server/API/RunnerAPI.ts": 1,
         "packages/Common/Server/API/OpenSourceDeploymentAPI.ts": 2,
         "packages/App/API/AdminHealth.ts": 3,
