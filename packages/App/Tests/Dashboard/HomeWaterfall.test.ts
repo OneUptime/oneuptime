@@ -341,8 +341,14 @@ describe("Home's one batch", () => {
 
     const entries: Array<string> = promiseAllEntries(BATCH_BODY);
 
-    expect(entries[0]).toContain("fetchWholeHomeOverview(projectId)");
-    expect(entries[1]).toContain("fetchProductAttentionSignals(");
+    // The Owner chip's filter (#12701), if any, rides in the one request.
+    expect(entries[0]).toContain(
+      "fetchWholeHomeOverview(projectId, ownedBy)",
+    );
+    // Filtered, the product signals, which have no owners, are not read.
+    expect(entries[1]).toContain(
+      "fetchProductAttentionSignals(projectId, ownedBy ? [] : activeProducts)",
+    );
 
     // The whole of it: every part and both totals.
     const whole: string = balancedBlock(
