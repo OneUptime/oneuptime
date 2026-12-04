@@ -13,12 +13,15 @@
 
   Only against a real cluster: under `helm template` lookup returns nothing,
   and an operator's API that the cluster does not serve yet holds nothing.
+  Under gitops: argocd, which renders with `helm template`, the storage-sync
+  hook (templates/storage-sync-job.yaml) runs the same check in the cluster,
+  with the same words (oneuptime.databaseLayout.messages, #12861).
   allowDatabaseLayoutChange: true lets one upgrade through on purpose.
 */}}
 {{- if not .Values.allowDatabaseLayoutChange }}
 {{- $release := .Release.Name }}
 {{- $namespace := .Release.Namespace }}
-{{- $override := "Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade." }}
+{{- $messages := include "oneuptime.databaseLayout.messages" . | fromYaml }}
 
 {{- $standalonePostgres := lookup "apps/v1" "StatefulSet" $namespace (printf "%s-postgresql" $release) }}
 {{- $cnpgCluster := dict }}
@@ -26,10 +29,10 @@
 {{- $cnpgCluster = lookup "postgresql.cnpg.io/v1" "Cluster" $namespace (printf "%s-postgresql-cnpg" $release) }}
 {{- end }}
 {{- if and .Values.postgresOperator.cnpg.enabled $standalonePostgres (not $cnpgCluster) }}
-{{- fail (printf "postgresOperator.cnpg.enabled is true, but this install's Postgres data is in the built-in StatefulSet %s-postgresql, and no CloudNativePG cluster holds it yet. This upgrade would start an empty database and point OneUptime at it. Move the data first: HelmChart/Docs/MigratePostgresStandaloneToOperator.md. %s" $release $override) }}
+{{- fail (get $messages "cnpgOn") }}
 {{- end }}
 {{- if and (not .Values.postgresOperator.cnpg.enabled) .Values.postgresql.enabled $cnpgCluster }}
-{{- fail (printf "postgresOperator.cnpg.enabled is false, but this install's Postgres data is in the CloudNativePG cluster %s-postgresql-cnpg. This upgrade would point OneUptime at the built-in Postgres StatefulSet instead, which does not have it. Set postgresOperator.cnpg.enabled: true again, or copy the data to the built-in Postgres first. %s" $release $override) }}
+{{- fail (get $messages "cnpgOff") }}
 {{- end }}
 
 {{- $standaloneClickhouse := lookup "apps/v1" "StatefulSet" $namespace (printf "%s-clickhouse-shard0" $release) }}
@@ -38,9 +41,9 @@
 {{- $altinityInstallation = lookup "clickhouse.altinity.com/v1" "ClickHouseInstallation" $namespace (printf "%s-clickhouse-altinity" $release) }}
 {{- end }}
 {{- if and .Values.clickhouseOperator.altinity.enabled $standaloneClickhouse (not $altinityInstallation) }}
-{{- fail (printf "clickhouseOperator.altinity.enabled is true, but this install's telemetry is in the built-in ClickHouse StatefulSet %s-clickhouse-shard0, and no ClickHouseInstallation holds it yet. This upgrade would start an empty ClickHouse and point OneUptime at it: logs, traces and metrics would be gone from view. Move the data first: HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md. %s" $release $override) }}
+{{- fail (get $messages "altinityOn") }}
 {{- end }}
 {{- if and (not .Values.clickhouseOperator.altinity.enabled) .Values.clickhouse.enabled $altinityInstallation }}
-{{- fail (printf "clickhouseOperator.altinity.enabled is false, but this install's telemetry is in the ClickHouseInstallation %s-clickhouse-altinity. This upgrade would point OneUptime at the built-in ClickHouse StatefulSet instead, which does not have it. Set clickhouseOperator.altinity.enabled: true again, or copy the data to the built-in ClickHouse first. %s" $release $override) }}
+{{- fail (get $messages "altinityOff") }}
 {{- end }}
 {{- end }}

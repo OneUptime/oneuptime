@@ -104,8 +104,10 @@ nothing can replace them, and keep a copy outside the cluster.
 - [ ] **Deploy with Argo CD?** Set `gitops: argocd`. Argo CD renders the chart
   with `helm template`, which cannot read the keys back from the cluster, so
   without it every render makes new ones. With it, a hook Job makes the keys
-  and passwords in the cluster and never changes one, and the migrate Job runs
-  on each sync. With another tool built on `helm template`, set
+  and passwords in the cluster and never changes one, the migrate Job runs
+  on each sync, and growing a database's disk, changing its storage class and
+  the database-layout check work as they do with `helm upgrade`. With another
+  tool built on `helm template`, set
   `secrets.generateInCluster: true` if it runs Helm hooks, or take the step
   above, `globalRunner.key` included. Flux installs through Helm and keeps the
   keys as `helm upgrade` does. See

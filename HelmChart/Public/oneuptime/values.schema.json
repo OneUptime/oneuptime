@@ -47,7 +47,7 @@
                 "argocd",
                 null
             ],
-            "description": "argocd when Argo CD installs the chart: the keys and database passwords are made in the cluster by a hook Job (secrets.generateInCluster), and the migrate Job is an Argo CD Sync hook. Empty for helm install / helm upgrade and Flux."
+            "description": "argocd when Argo CD installs the chart: the keys and database passwords are made in the cluster by a hook Job (secrets.generateInCluster), the migrate Job is an Argo CD Sync hook, and a hook Job grows the databases' disks, makes a database StatefulSet whose volume template changes again and runs the database-layout check in the cluster (templates/storage-sync-job.yaml). Empty for helm install / helm upgrade and Flux."
         },
         "ssl": {
             "type": "object",
@@ -10013,7 +10013,7 @@
         },
         "allowDatabaseLayoutChange": {
             "type": "boolean",
-            "description": "Let one upgrade move an existing install between the built-in database StatefulSets and the operator-managed databases while its data is still in the other layout (templates/database-layout-guard.yaml)."
+            "description": "Let one upgrade move an existing install between the built-in database StatefulSets and the operator-managed databases while its data is still in the other layout (templates/database-layout-guard.yaml, and templates/storage-sync-job.yaml under gitops: argocd)."
         },
         "sizing": {
             "type": "object",

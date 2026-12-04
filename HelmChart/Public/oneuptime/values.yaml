@@ -39,7 +39,12 @@ httpProtocol: http
 # With argocd:
 #   - a hook Job makes the keys and the database passwords in the cluster
 #     (secrets.generateInCluster below) and never changes one that exists;
-#   - the migrate Job is an Argo CD Sync hook, so a new version syncs.
+#   - the migrate Job is an Argo CD Sync hook, so a new version syncs;
+#   - a hook Job does in the cluster what helm upgrade does from it: grows a
+#     database's disk when you raise its size, makes a database StatefulSet
+#     whose volume template changes (a size, a storage class) again, keeping
+#     its pod and data, and refuses a database-layout change while the data
+#     is on the other side (allowDatabaseLayoutChange below).
 # An application that already runs keeps its keys: the hook marks its Secrets
 # for Argo CD to keep (Prune=false) before they leave the manifest. Leave it
 # empty for helm install / helm upgrade, and for Flux, which installs through

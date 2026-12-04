@@ -1376,7 +1376,9 @@ explicitly set bigger size grows its existing claims in place instead
 does. A profile's size alone does not grow a volume that exists - a bigger disk
 costs money and cannot be undone - so it applies to new volumes, and NOTES.txt
 says which setting grows the existing one. lookup returns nothing under
-`helm template`, so that renders what the values ask for.
+`helm template`, so that renders what the values ask for; under gitops:
+argocd, templates/storage-sync-job.yaml then grows the claims and has the sync
+make the StatefulSet again, in the cluster (#12861).
 */}}
 {{- define "oneuptime.persistence.state" -}}
 {{- $root := .Root -}}

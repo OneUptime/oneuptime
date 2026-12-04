@@ -42,6 +42,17 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
   they leave the manifest. Nothing changes without the setting. See
   [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
 
+- **Unreleased (after 18.3.0)** — With `gitops: argocd`, raising a built-in
+  database's disk size or changing its storage class syncs, where it failed
+  with "updates to statefulset spec ... are forbidden", and turning
+  `postgresOperator.cnpg` or `clickhouseOperator.altinity` on or off while the
+  data is on the other side fails the sync with the message `helm upgrade`
+  gives. A second `PreSync` hook Job, `<release>-storage-sync`, grows the
+  claims, and deletes a database StatefulSet whose volume template changes
+  with `--cascade=orphan`, so the sync creates it again: its pod keeps
+  running and its claim keeps its data. See
+  [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
+
 - **Unreleased (after 18.3.0)** — Without a `scale` profile,
   every pod requests CPU and memory, and each Node.js service gets a
   memory limit ([Resources](configuration.md#resources)). Before, a service
