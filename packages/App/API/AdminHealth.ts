@@ -208,6 +208,7 @@ import InstallationHealthUtil, {
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import InstallationHealthSetupReason from "Common/Types/InstallationHealth/InstallationHealthSetupReason";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
+import GlobalProbesDisconnectedReader from "Common/Server/Utils/Probe/GlobalProbesDisconnectedReader";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
 import GlobalRunnerHeartbeatsReader from "Common/Server/Utils/Runner/GlobalRunnerHeartbeatsReader";
 import { GlobalRunnerHeartbeats } from "Common/Types/Runner/GlobalRunnerHeartbeats";
@@ -216,6 +217,7 @@ import {
   ProbeReplicaDiagnostics,
 } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
+import { GlobalProbesDisconnected } from "Common/Types/Probe/GlobalProbesDisconnected";
 import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConnectionErrors";
 import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
 import NetworkCheckStore from "Common/Server/Utils/Network/NetworkCheckStore";
@@ -1581,6 +1583,11 @@ export interface InstallationHealthReaders {
    */
   globalProbesBehind: () => Promise<Array<InstallationHealthProbeBehind>>;
   /*
+   * The global probes that stopped reporting, with what they leave of
+   * their monitors, and those that report (#12953).
+   */
+  globalProbesDisconnected?: () => Promise<GlobalProbesDisconnected>;
+  /*
    * The global Runners, each one's last heartbeat, and when silence starts
    * (#12963): what Settings > Global Runners lists.
    */
@@ -2453,6 +2460,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   globalProbesBehind: (): Promise<Array<InstallationHealthProbeBehind>> => {
     return readGlobalProbesBehind();
   },
+  globalProbesDisconnected: (): Promise<GlobalProbesDisconnected> => {
+    return GlobalProbesDisconnectedReader.read();
+  },
   globalRunners: (): Promise<GlobalRunnerHeartbeats | null> => {
     return GlobalRunnerHeartbeatsReader.read();
   },
@@ -2836,6 +2846,16 @@ export async function getInstallationHealthFacts(
   const queueValkey: InstallationHealthDatastore = isQueueValkeySeparate
     ? { check: InstallationHealthCheck.QueueValkey, isAnswering: canReadQueues }
     : valkey;
+
+  // Which global probes stopped reporting (#12953), in PostgreSQL; read beside the rest.
+  const globalProbesDisconnectedRead: Promise<GlobalProbesDisconnected | null> =
+    reads.ask<GlobalProbesDisconnected | null>({
+      check: InstallationHealthCheck.GlobalProbes,
+      what: "which global probes stopped reporting",
+      read: readers.globalProbesDisconnected,
+      fallback: null,
+      needs: [postgres],
+    });
 
   /*
    * Read beside the others below; null says it could not be read (#12761),
@@ -3404,6 +3424,7 @@ export async function getInstallationHealthFacts(
     // What the QueueBacklog finding judges each queue by (#12931).
     queueWaits: queueWaits,
     globalProbesBehind: globalProbesBehind,
+    globalProbesDisconnected: await globalProbesDisconnectedRead,
     globalRunners: await globalRunnersRead,
     probeWorkRefusals: probeWorkRefusals,
     realtimeConnectionErrors: await realtimeConnectionErrorsRead,

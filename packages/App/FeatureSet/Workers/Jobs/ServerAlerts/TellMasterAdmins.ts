@@ -36,6 +36,7 @@ import OwnCheckRuns, {
 import logger, { OPERATOR_NOTICE } from "Common/Server/Utils/Logger";
 import PushNotificationUtil from "Common/Server/Utils/PushNotificationUtil";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
+import GlobalProbesDisconnectedReader from "Common/Server/Utils/Probe/GlobalProbesDisconnectedReader";
 import ProbeAlarmLog, {
   ProbeAlarm,
 } from "Common/Server/Utils/Probe/ProbeAlarmLog";
@@ -55,6 +56,7 @@ import Email from "Common/Types/Email";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import { InstallationHealthProbeBehind } from "Common/Types/InstallationHealth/InstallationHealth";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
+import { GlobalProbesDisconnected } from "Common/Types/Probe/GlobalProbesDisconnected";
 import GlobalRunnerHeartbeatsUtil, {
   GlobalRunnersOutage,
 } from "Common/Types/Runner/GlobalRunnerHeartbeats";
@@ -115,6 +117,11 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  * How the custom notification channels' pages go (#12943) is read as
  * OneUptime Health reads it (CustomChannelHealthReader): a channel that is
  * on and failing is told, and all of them delivering again.
+ *
+ * Which global probes stopped reporting while another still reports
+ * (#12953) is read as OneUptime Health reads it
+ * (GlobalProbesDisconnectedReader): each one is named once, and all of
+ * them reporting again is told too.
  *
  * While one has been behind for minutes, every run also raises an alarm in
  * the server log (GlobalProbesBehind.getAlarmText, ProbeAlarmLog): an error
@@ -575,6 +582,28 @@ export const readGlobalRunnersOutage: () => Promise<GlobalRunnersOutage | null> 
   };
 
 /*
+ * The global probes, those that stopped reporting and those that report
+ * (#12953), as OneUptime Health reads them (GlobalProbesDisconnectedReader).
+ * Null - nothing said of them - when PostgreSQL cannot be read.
+ */
+export const readGlobalProbesDisconnected: () => Promise<GlobalProbesDisconnected | null> =
+  async (): Promise<GlobalProbesDisconnected | null> => {
+    try {
+      if (!PostgresAppInstance.isConnected()) {
+        return null;
+      }
+
+      return await GlobalProbesDisconnectedReader.read();
+    } catch (err) {
+      logger.warn(
+        "Could not read which global probes stopped reporting; master admins are told nothing of them this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
+/*
  * ClickHouse's fullest disk against its critical line (#12783), or null
  * when its disks could not be read or its notification is turned off on
  * the ClickHouse page: a ClickHouse that does not answer never looks like
@@ -689,6 +718,10 @@ export const tellMasterAdmins: (options?: {
 
     // A global Runner offline (#12963).
     clusterSignals.globalRunners = await readGlobalRunnersOutage();
+
+    // A global probe that stopped while another reports (#12953).
+    clusterSignals.globalProbesDisconnected =
+      await readGlobalProbesDisconnected();
   }
 
   const plan: ServerAlertPlan = ServerAlertsUtil.plan({

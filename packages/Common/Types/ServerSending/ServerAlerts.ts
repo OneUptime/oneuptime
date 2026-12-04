@@ -28,6 +28,10 @@ import ProbeWorkRefusalsUtil, {
   ProbeWorkRefusal,
   ProbeWorkRefusals,
 } from "../Probe/ProbeWorkRefusals";
+import GlobalProbesDisconnectedUtil, {
+  GlobalProbesDisconnected,
+  GlobalProbesStoppedNotice,
+} from "../Probe/GlobalProbesDisconnected";
 import GlobalRunnerHeartbeatsUtil, {
   GlobalRunnersOutage,
 } from "../Runner/GlobalRunnerHeartbeats";
@@ -56,6 +60,12 @@ import ServerSendingStatusUtil, {
  *     interval (Types/Probe/ProbeBehind, read by GlobalProbesBehind), and
  *     one behind -> all keeping up again. Said of the reporting probes
  *     only: while none reports, the line above says more.
+ *   - a global probe that stops (#12953): all reporting -> one Disconnected
+ *     while another still reports, naming it, and all reporting again
+ *     (Types/Probe/GlobalProbesDisconnected). Each probe is told of once
+ *     (ServerAlertSubjectState.about): another that stops while one is
+ *     down is told of too, one that flaps is not told of again. Said while
+ *     another reports only: while none does, the line above says more.
  *   - global Runners (#12963): none offline -> one that has not heartbeated
  *     for the alive window, and none offline again, from the marks Workers
  *     Runner:UpdateLiveStatus keeps (Types/Runner/GlobalRunnerHeartbeats).
@@ -109,6 +119,8 @@ export enum ServerAlertSubject {
   CustomChannels = "customChannels",
   GlobalProbes = "globalProbes",
   GlobalProbesBehind = "globalProbesBehind",
+  // A global probe that stopped reporting while another still reports (#12953).
+  GlobalProbesDisconnected = "globalProbesDisconnected",
   // A global Runner that stopped heartbeating (#12963).
   GlobalRunners = "globalRunners",
   // App replicas refusing the probes their work (#11323).
@@ -180,6 +192,8 @@ export interface ServerAlertClusterSignals {
   postgresConnections?: ServerAlertPostgresConnectionsSignal | null | undefined;
   // The global Runners marked offline (#12963, GlobalRunnerHeartbeats.getOutage).
   globalRunners?: GlobalRunnersOutage | null | undefined;
+  // The global probes stopped, and those reporting (#12953, GlobalProbesDisconnectedReader).
+  globalProbesDisconnected?: GlobalProbesDisconnected | null | undefined;
   clickhouseBackpressure?:
     | ServerAlertClickhouseBackpressureSignal
     | null
@@ -235,6 +249,12 @@ export interface ServerAlertSubjectState {
   toldAt: string | null;
   // When it was last tried, told or not.
   triedAt: string | null;
+  /*
+   * Of a thing told of one by one - the global probes that stopped
+   * (#12953) - those the messages named while it was told failing. Left
+   * out for every other thing.
+   */
+  about?: Array<string> | undefined;
 }
 
 export type ServerAlertState = {
@@ -293,6 +313,11 @@ export interface ServerAlertMessage {
   subject: ServerAlertSubject;
   condition: ServerAlertCondition;
   channels: Array<ServerAlertChannel>;
+  /*
+   * Of a thing told of one by one (#12953), those the message names: the
+   * global probes that stopped since the last message, or those back.
+   */
+  about?: Array<string> | undefined;
 }
 
 export interface ServerAlertPlan {
@@ -307,6 +332,7 @@ const SUBJECTS: ReadonlyArray<ServerAlertSubject> = [
   ServerAlertSubject.CustomChannels,
   ServerAlertSubject.GlobalProbes,
   ServerAlertSubject.GlobalProbesBehind,
+  ServerAlertSubject.GlobalProbesDisconnected,
   ServerAlertSubject.GlobalRunners,
   ServerAlertSubject.ProbeWorkRefused,
   ServerAlertSubject.BackgroundWork,
@@ -350,10 +376,20 @@ const readSubjectState: (value: unknown) => ServerAlertSubjectState | null = (
     return null;
   }
 
+  const about: unknown = json["about"];
+
   return {
     told: json["told"] as ServerAlertCondition,
     toldAt: readTime(json["toldAt"]),
     triedAt: readTime(json["triedAt"]),
+    // Those named of a thing told of one by one (#12953).
+    ...(Array.isArray(about)
+      ? {
+          about: about.filter((id: unknown): id is string => {
+            return typeof id === "string";
+          }),
+        }
+      : {}),
   };
 };
 
@@ -686,6 +722,21 @@ export default class ServerAlertsUtil {
         : ServerAlertCondition.Working;
     }
 
+    // Nothing to say of a global probe that stopped while none reports (#12953).
+    if (subject === ServerAlertSubject.GlobalProbesDisconnected) {
+      const isFailing: boolean | null = GlobalProbesDisconnectedUtil.isFailing(
+        clusterSignals?.globalProbesDisconnected,
+      );
+
+      if (isFailing === null) {
+        return null;
+      }
+
+      return isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
+
     if (subject === ServerAlertSubject.GlobalProbesBehind) {
       const probes: ServerSendingStatusAnswer["globalProbes"] =
         answer.globalProbes;
@@ -809,12 +860,49 @@ export default class ServerAlertsUtil {
 
       // The first look only notes where it stands.
       if (!told) {
-        state[subject] = { told: condition, toldAt: null, triedAt: null };
+        const first: GlobalProbesStoppedNotice | null =
+          ServerAlertsUtil.getNotice(subject, undefined, data.clusterSignals);
+
+        state[subject] = {
+          told: condition,
+          toldAt: null,
+          triedAt: null,
+          // The global probes stopped, as if they were told of (#12953).
+          ...(first?.tell ? { about: first.tell } : {}),
+        };
         hasStateChanged = true;
         continue;
       }
 
-      if (told.told === condition) {
+      /*
+       * A thing told of one by one (#12953): a global probe that stopped
+       * since the last message is a change too, and those named that are
+       * gone since are kept no more - when none named is back, it is over
+       * without a word.
+       */
+      const notice: GlobalProbesStoppedNotice | null =
+        ServerAlertsUtil.getNotice(subject, told, data.clusterSignals);
+
+      if (notice) {
+        const kept: ServerAlertSubjectState =
+          notice.tell || told.told === condition
+            ? {
+                ...told,
+                ...(told.told === ServerAlertCondition.Failing
+                  ? { about: notice.keep }
+                  : {}),
+              }
+            : { told: condition, toldAt: told.toldAt, triedAt: told.triedAt };
+
+        if (!ServerAlertsUtil.isSameState(kept, told)) {
+          state[subject] = kept;
+          hasStateChanged = true;
+        }
+
+        if (!notice.tell) {
+          continue;
+        }
+      } else if (told.told === condition) {
         continue;
       }
 
@@ -833,10 +921,53 @@ export default class ServerAlertsUtil {
         continue;
       }
 
-      messages.push({ subject, condition, channels });
+      messages.push({
+        subject,
+        condition,
+        channels,
+        ...(notice?.tell ? { about: notice.tell } : {}),
+      });
     }
 
     return { messages, state, hasStateChanged };
+  }
+
+  /*
+   * Of a thing told of one by one - the global probes that stopped
+   * (#12953) - what to tell now and what to keep, against what was told;
+   * null for every other thing, and while it was not read.
+   */
+  private static getNotice(
+    subject: ServerAlertSubject,
+    told: ServerAlertSubjectState | undefined,
+    clusterSignals: ServerAlertClusterSignals | null | undefined,
+  ): GlobalProbesStoppedNotice | null {
+    const facts: GlobalProbesDisconnected | null | undefined =
+      clusterSignals?.globalProbesDisconnected;
+
+    if (subject !== ServerAlertSubject.GlobalProbesDisconnected || !facts) {
+      return null;
+    }
+
+    return GlobalProbesDisconnectedUtil.getNotice({
+      facts: facts,
+      toldFailing: told?.told === ServerAlertCondition.Failing,
+      told: told?.about,
+    });
+  }
+
+  // Whether two states of a thing say the same, the probes they named included.
+  private static isSameState(
+    a: ServerAlertSubjectState,
+    b: ServerAlertSubjectState,
+  ): boolean {
+    return (
+      a.told === b.told &&
+      a.toldAt === b.toldAt &&
+      a.triedAt === b.triedAt &&
+      Array.isArray(a.about) === Array.isArray(b.about) &&
+      (a.about || []).join(",") === (b.about || []).join(",")
+    );
   }
 
   // Whether an hour has gone by since the thing was last told or tried.
@@ -863,15 +994,35 @@ export default class ServerAlertsUtil {
     const previous: ServerAlertSubjectState | undefined =
       data.state[data.message.subject];
 
+    // Told failing, every global probe named so far (#12953).
+    const about: Array<string> | undefined = data.message.about;
+    const named: Array<string> | null =
+      about && data.message.condition === ServerAlertCondition.Failing
+        ? [
+            ...(previous?.told === ServerAlertCondition.Failing
+              ? (previous.about || []).filter((id: string): boolean => {
+                  return !about.includes(id);
+                })
+              : []),
+            ...about,
+          ]
+        : null;
+
     return {
       ...data.state,
       [data.message.subject]:
         data.sentThrough.length > 0
-          ? { told: data.message.condition, toldAt: now, triedAt: now }
+          ? {
+              told: data.message.condition,
+              toldAt: now,
+              triedAt: now,
+              ...(named ? { about: named } : {}),
+            }
           : {
               told: previous?.told || data.message.condition,
               toldAt: previous?.toldAt || null,
               triedAt: now,
+              ...(previous?.about ? { about: previous.about } : {}),
             },
     };
   }
@@ -962,6 +1113,16 @@ export default class ServerAlertsUtil {
         isFailing: data.message.condition === ServerAlertCondition.Failing,
         server: server,
         outage: data.clusterSignals?.globalRunners || null,
+      });
+    }
+
+    if (data.message.subject === ServerAlertSubject.GlobalProbesDisconnected) {
+      return GlobalProbesDisconnectedUtil.getOutageText({
+        isFailing: data.message.condition === ServerAlertCondition.Failing,
+        server: server,
+        facts: data.clusterSignals?.globalProbesDisconnected || null,
+        about: data.message.about || [],
+        now: data.now || new Date(),
       });
     }
 

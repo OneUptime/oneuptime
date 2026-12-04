@@ -29,6 +29,10 @@ import GlobalRunnerHeartbeatsUtil, {
   GlobalRunnerHeartbeat,
   GlobalRunnerHeartbeats,
 } from "../Runner/GlobalRunnerHeartbeats";
+import GlobalProbesDisconnectedUtil, {
+  DisconnectedGlobalProbe,
+  GlobalProbesDisconnected,
+} from "../Probe/GlobalProbesDisconnected";
 import {
   ProbeFleetDiagnosticsSummary,
   ProbeFleetProbeDiagnostics,
@@ -255,6 +259,9 @@ import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
  *     its network devices polled later than their interval (#9488, #9499,
  *     Types/Probe/ProbeBehind), with how far behind (#11543) - and, for one
  *     behind on its devices, what to set to keep up (#11880);
+ *   - the global probes report: none stopped while another still reports,
+ *     leaving monitors checked by no other probe, or from fewer probes
+ *     than set (#12953, Types/Probe/GlobalProbesDisconnected);
  *   - the App replicas hand the probes their work: none answers most probe
  *     requests for it busy (#11323, Types/Probe/ProbeWorkRefusals). While
  *     one does, a probe that is behind is not told to be resized;
@@ -434,6 +441,12 @@ export enum InstallationHealthFindingId {
    * "global-probe-devices-behind-<id>", beside its monitors' finding.
    */
   GlobalProbeDevicesBehind = "global-probe-devices-behind",
+  /*
+   * A global probe that stopped reporting while another still reports
+   * (#12953, GlobalProbesDisconnected): "global-probe-disconnected-<id>",
+   * one finding a probe.
+   */
+  GlobalProbeDisconnected = "global-probe-disconnected",
   /*
    * A global Runner that has not heartbeated for the alive window (#12963):
    * "global-runner-silent-<id>", one finding a Runner.
@@ -772,6 +785,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   scheduledJobs: string;
   migrations: string;
   probes: string;
+  globalProbes: string;
   globalRunners: string;
   host: string;
   projects: string;
@@ -800,6 +814,8 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   scheduledJobs: "/admin/health/scheduled-jobs",
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
+  // Where a global probe is moved off of, or deleted (#12953).
+  globalProbes: "/admin/settings/probes",
   globalRunners: "/admin/settings/global-runners",
   host: "/admin/settings/host",
   // A project's page is "/admin/projects/<id>".
@@ -837,6 +853,7 @@ const INSTALLATION_HEALTH_CHECK_ADMIN_PATHS: Readonly<
 
 export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
+  probeDisconnected: string;
   globalRunners: string;
   upgrading: string;
   tlsCertificates: string;
@@ -857,6 +874,8 @@ export const INSTALLATION_HEALTH_GUIDES: {
   network: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
+  // Why a probe stopped reporting, read in its log (#12953).
+  probeDisconnected: "/docs/probe/custom-probe#diagnosing-a-disconnected-probe",
   // What a global Runner that stopped heartbeating means, and its fix (#12963).
   globalRunners:
     "/docs/runbooks/agents#when-a-global-runner-stops-heartbeating",
@@ -1576,6 +1595,22 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
     },
   },
+  /*
+   * A global probe that stopped reporting while another still reports
+   * (#12953): these words while it leaves monitors that no other probe
+   * checks and monitors checked from fewer probes than set; the others in
+   * INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS. One that no
+   * monitor uses has INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX.
+   */
+  [InstallationHealthFindingId.GlobalProbeDisconnected]: {
+    title: translationKey("Global probes"),
+    words: translationKey(
+      "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}, and {{fewer}}.",
+    ),
+    fix: translationKey(
+      "Start the probe again (its log says why it stopped), or move its monitors to another probe with Move Monitors on the Global Probes page, and delete it.",
+    ),
+  },
   [InstallationHealthFindingId.ProbeWorkRefused]: {
     title: translationKey("Probe scheduling"),
     words: translationKey(
@@ -2031,6 +2066,52 @@ export const INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS: string 
   translationKey(
     "{{runner}} has not heartbeated since {{time}}. Runbook steps that use global Runners run on the others until it is back.",
   );
+
+/*
+ * A global probe's words that stopped reporting while another still
+ * reports (#12953), by what it leaves: monitors that no other probe checks
+ * only, monitors checked from fewer probes than set only, or no monitor.
+ * While it leaves both, the catalogue's.
+ */
+export const INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS: {
+  unchecked: string;
+  fewer: string;
+  unused: string;
+} = {
+  unchecked: translationKey(
+    "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}.",
+  ),
+  fewer: translationKey(
+    "Global probe {{probe}} has not reported since {{time}}. {{fewer}}.",
+  ),
+  unused: translationKey(
+    "Global probe {{probe}} has not reported since {{time}}, and no monitor uses it.",
+  ),
+};
+
+// The fix of a global probe that stopped while no monitor uses it (#12953).
+export const INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX: string =
+  translationKey(
+    "Start the probe again if you still need it (its log says why it stopped), or delete it on the Global Probes page: no monitor uses it.",
+  );
+
+// The monitors a global probe that stopped leaves checked by no other probe (#12953).
+export const INSTALLATION_HEALTH_MONITORS_CHECKED_BY_NO_OTHER_PROBE: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} monitor is checked by no other probe"),
+    other: translationKey("{{count}} monitors are checked by no other probe"),
+  };
+
+// And those another probe checks too (#12953).
+export const INSTALLATION_HEALTH_MONITORS_CHECKED_FROM_FEWER_PROBES: InstallationHealthPluralWords =
+  {
+    one: translationKey(
+      "{{count}} monitor is checked from fewer probes than set",
+    ),
+    other: translationKey(
+      "{{count}} monitors are checked from fewer probes than set",
+    ),
+  };
 
 /*
  * The fix of the global Runner the install runs itself (#12963,
@@ -2853,6 +2934,13 @@ export interface InstallationHealthFacts {
    * when it could not be read; left out by a reader that does not ask.
    */
   globalProbesBehind?: Array<InstallationHealthProbeBehind> | null | undefined;
+  /*
+   * The global probes that stopped reporting, with what each leaves of its
+   * monitors, and those that report (#12953, GlobalProbesDisconnected).
+   * Null when they could not be read; left out by a reader that does not
+   * ask.
+   */
+  globalProbesDisconnected?: GlobalProbesDisconnected | null | undefined;
   /*
    * The App replicas in an episode of refusing the probes their work
    * (#11323, ProbeSchedulingFleetMetrics.readWorkRefusals). Null when they
@@ -6555,7 +6643,9 @@ export default class InstallationHealthUtil {
    * Each global probe that is behind, the one behind longest first: worth
    * a look, since its monitors are checked, if less often than set (#9488),
    * and the same of its network devices (#9499), each with its own fix. A
-   * probe that does not report at all is the server setup checklist's.
+   * probe that does not report at all is globalProbeDisconnectedFindings'
+   * while another reports (#12953), and the server setup checklist's while
+   * none does.
    *
    * Each says how far behind it is once that is known ("behind by 11
    * hours", #11543), and since when, in the reader's zone and on their
@@ -6673,6 +6763,76 @@ export default class InstallationHealthUtil {
         });
       },
     );
+  }
+
+  /*
+   * Each global probe that stopped reporting while another still reports
+   * (#12953, GlobalProbesDisconnected), the one stopped longest first, with
+   * when it last reported and what it leaves of its monitors: something to
+   * fix while a monitor of its is checked by no other probe, worth a look
+   * otherwise. While none reports, the server setup checklist says so, as
+   * it always did.
+   */
+  public static globalProbeDisconnectedFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.GlobalProbeDisconnected
+      ];
+
+    return GlobalProbesDisconnectedUtil.getStopped(
+      facts.globalProbesDisconnected,
+    ).map((probe: DisconnectedGlobalProbe): InstallationHealthFinding => {
+      const unchecked: number = Math.max(0, probe.unchecked);
+      const fewer: number =
+        GlobalProbesDisconnectedUtil.getCheckedFromFewer(probe);
+      const plurals: Record<string, InstallationHealthPlural> = {
+        ...(unchecked > 0
+          ? {
+              unchecked: {
+                count: unchecked,
+                ...INSTALLATION_HEALTH_MONITORS_CHECKED_BY_NO_OTHER_PROBE,
+              },
+            }
+          : {}),
+        ...(fewer > 0
+          ? {
+              fewer: {
+                count: fewer,
+                ...INSTALLATION_HEALTH_MONITORS_CHECKED_FROM_FEWER_PROBES,
+              },
+            }
+          : {}),
+      };
+
+      return InstallationHealthUtil.finding({
+        id: `${InstallationHealthFindingId.GlobalProbeDisconnected}-${probe.id}`,
+        level:
+          unchecked > 0
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words:
+          unchecked > 0 && fewer > 0
+            ? catalogue.words
+            : unchecked > 0
+              ? INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS.unchecked
+              : fewer > 0
+                ? INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS.fewer
+                : INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS.unused,
+        fix:
+          unchecked > 0 || fewer > 0
+            ? catalogue.fix
+            : INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX,
+        values: { probe: GlobalProbesDisconnectedUtil.getName(probe) },
+        plurals: Object.keys(plurals).length > 0 ? plurals : undefined,
+        // getStopped keeps only a probe whose last report reads.
+        times: { time: probe.lastAlive },
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.globalProbes,
+        guidePath: INSTALLATION_HEALTH_GUIDES.probeDisconnected,
+      });
+    });
   }
 
   /*
@@ -7024,6 +7184,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.clockFindings(facts),
       ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),
+      ...InstallationHealthUtil.globalProbeDisconnectedFindings(facts),
       ...InstallationHealthUtil.probeFleetFindings(facts),
       ...InstallationHealthUtil.globalRunnerFindings(facts),
       ...InstallationHealthUtil.globalProbeReleaseFindings(facts),
