@@ -271,9 +271,10 @@ describe("every ClickHouse suite runs in a workflow", () => {
  * ClickHouse a self-hosted install may run, one server at a time, with the
  * URL set in each step's own shell: the security scans' reads, the reads of
  * a person's values, the data migrations that drop projections, which a
- * 24.8 server without system.projections failed (#12666), and the reads
- * that ask ClickHouse's match() for patterns - LogQL's and PromQL's label
- * matchers, and the detector prefilters - one of which 24.8 read as
+ * 24.8 server without system.projections failed (#12666), and those that
+ * build the attribute indexes on every install's tables (#12623), and the
+ * reads that ask ClickHouse's match() for patterns - LogQL's and PromQL's
+ * label matchers, and the detector prefilters - one of which 24.8 read as
  * matching nothing (#12718). The lists are pinned, so a suite cannot drop
  * out of them unnoticed, and each one they name reads the URL, so none of
  * them skips itself there.
@@ -286,6 +287,8 @@ describe("the nightly ClickHouse versions job", () => {
     "packages/App/Tests/Telemetry/SecurityScanQueriesClickhouse.test.ts",
     "packages/App/Tests/Workers/DataMigrations/DropReplacedHistogramProjectionsClickhouse.test.ts",
     "packages/App/Tests/Workers/DataMigrations/DropTraceByIdAndExceptionGroupProjectionsClickhouse.test.ts",
+    "packages/App/Tests/Workers/DataMigrations/MaterializeAttributeMapKeysIndexClickhouse.test.ts",
+    "packages/App/Tests/Workers/DataMigrations/MaterializeAttributeValuesIndexClickhouse.test.ts",
     "packages/Common/Tests/Server/Utils/DataSecurity/Telemetry/DetectorPrefilterClickhouseIntegration.test.ts",
     "packages/Common/Tests/Server/Utils/LogQL/LogQLClickhouseIntegration.test.ts",
     "packages/Common/Tests/Server/Utils/PromQL/PromQLMetricSeriesSourceClickhouseIntegration.test.ts",
