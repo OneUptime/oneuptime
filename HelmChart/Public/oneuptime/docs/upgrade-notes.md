@@ -42,6 +42,66 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
   they leave the manifest. Nothing changes without the setting. See
   [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
 
+- **Unreleased (after 18.3.0)** — **The `metalLb` values create an address
+  pool that MetalLB announces** ([MetalLB](configuration.md#metallb)).
+  Without `metalLb` values nothing changes. With them:
+
+  - **`metalLb.enabled` turns the pool on**, and `helm upgrade` stops when
+    `metalLb.ipAddressPool.addresses` is empty. Before, it only had the
+    gateway's Service ask for the pool `<release>-metallb-address-pool`
+    without creating it. If you created that pool yourself, set
+    `metalLb.enabled: false` before you upgrade, and name your pool in
+    `nginx.service.annotations` (`metallb.io/address-pool`); otherwise set
+    `metalLb.ipAddressPool.addresses`.
+  - **The pool gets an `L2Advertisement`** that announces it and no other
+    pool. Before, MetalLB gave the Service an address from the pool but
+    answered on it only if an advertisement of yours covered the pool. If
+    MetalLB announces your addresses over BGP, set
+    `metalLb.ipAddressPool.advertisement: bgp`, or `none` to keep only your
+    own advertisements. If the pool holds your nodes' own addresses, set it
+    to `none` before you upgrade: with `l2`, the node MetalLB picks would
+    answer for another node's address.
+  - **The gateway's Service asks for the pool whenever the chart creates
+    it**, with `metallb.io/address-pool` as well as
+    `metallb.universe.tf/address-pool`. Before,
+    `metalLb.ipAddressPool.enabled` alone created the pool without asking
+    for it. If MetalLB gave the Service an address from another pool, it
+    now gives it one from the chart's pool instead, which changes the
+    Service's address.
+
+- **Unreleased (after 18.3.0)** — **`ingress.enabled` now sets up the gateway
+  and `trustedProxyHops` for your ingress controller**
+  ([Use your own ingress controller](configuration.md#use-your-own-ingress-controller)).
+  Without an Ingress nothing changes. With one:
+
+  - **`trustedProxyHops` follows `ingress.className`** while you leave it
+    empty, its new default: `2` for `nginx`, `traefik` and `alb`, `3` for
+    `gce` and `gce-internal`. Before, it was `1`, and OneUptime saw everyone
+    who came through your controller at the controller's address. A values
+    file that sets `trustedProxyHops` keeps it.
+  - **Another class, or none, needs `trustedProxyHops`**, and so does an
+    `ingress.serviceName` of your own: `helm upgrade` stops and says so,
+    rather than guess. Set `ingress.className` to your controller's class, or
+    `trustedProxyHops` to the number of proxies that add to
+    `X-Forwarded-For` (`2` for most controllers).
+  - **`helm upgrade` keeps your gateway's `LoadBalancer`** (or `NodePort`),
+    because changing its type releases its address. While it does,
+    `trustedProxyHops` stays at `1`, and `helm upgrade` prints ACTION
+    REQUIRED with how to switch: `nginx.service.type: ClusterIP` once nothing
+    uses the gateway's address. `nginx.service.type` is empty by default now,
+    and a new install with an Ingress gets an internal gateway.
+  - **With Argo CD**, or anything else that deploys with `helm template`, the
+    chart cannot see the live Service and renders the gateway as `ClusterIP`,
+    which releases its address. Set `nginx.service.type: LoadBalancer` before
+    you upgrade if anything still uses it.
+  - **The Ingress carries what its class needs**, under your own
+    `ingress.annotations`, which win: for `nginx`, request bodies of up to
+    50 MB and 300-second timeouts; for `alb` in front of an internal gateway,
+    `target-type: ip`; for `gce` and `gce-internal`, the class in the
+    `kubernetes.io/ingress.class` annotation GKE reads, instead of
+    `spec.ingressClassName`. Its default rule is for `host` without its port,
+    or for every name when `host` is an IP address.
+
 - **Unreleased (after 18.3.0)** — Without a `scale` profile,
   every pod requests CPU and memory, and each Node.js service gets a
   memory limit ([Resources](configuration.md#resources)). Before, a service

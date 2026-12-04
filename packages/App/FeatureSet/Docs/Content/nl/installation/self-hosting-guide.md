@@ -91,7 +91,7 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-Om TLS in plaats daarvan bij een eigen ingress controller te laten eindigen, laat u `ssl.provision` uit en zet u alleen `httpProtocol: https`.
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **Het is gelukt als** `https://oneuptime.example.com` opent zonder certificaatwaarschuwing. Het eerste certificaat komt meestal binnen een paar minuten. Probeert u OneUptime op `localhost`? Sla deze stap over: een certificaat vraagt een domeinnaam.

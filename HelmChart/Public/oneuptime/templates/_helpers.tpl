@@ -4289,15 +4289,14 @@ values are set. Secrets can come from an existing Kubernetes secret.
   value: {{ ternary "true" "false" (default false (($.Values.globalRunner).codeFixGitHubOnly)) | squote }}
 
 {{/*
-  Not `default 1 ...`: Helm's default treats 0 as empty, and 0 is a meaningful
-  setting here (ignore X-Forwarded-For, use the connecting address).
+  trustedProxyHops when set, 0 included (Helm's default treats 0 as empty, and
+  0 is a meaningful setting here: ignore X-Forwarded-For, use the connecting
+  address); otherwise what the way people come in needs: 1 for the chart's
+  gateway alone, more behind an ingress controller (oneuptime.trustedProxyHops,
+  in _edge.tpl).
 */}}
 - name: TRUSTED_PROXY_HOPS
-{{- if kindIs "invalid" $.Values.trustedProxyHops }}
-  value: '1'
-{{- else }}
-  value: {{ $.Values.trustedProxyHops | squote }}
-{{- end }}
+  value: {{ include "oneuptime.trustedProxyHops" (dict "Values" $.Values "Release" $.Release) | squote }}
 
 {{/*
   The headers a CDN or load balancer in front writes the visitor's country,

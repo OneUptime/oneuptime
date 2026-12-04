@@ -85,6 +85,40 @@ OneUptime's keys and database passwords are made once in the cluster rather
 than anew on every render: see
 [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
 
+## On bare metal
+
+The chart's gateway Service, `my-oneuptime-nginx`, is a `LoadBalancer`
+Service, which a cloud gives an address. On bare metal, or any cluster
+without a load balancer of its own, it shows `EXTERNAL-IP <pending>` until
+something gives it one:
+
+```console
+kubectl get service my-oneuptime-nginx
+```
+
+Either:
+
+- **Give it an address with MetalLB.** Install
+  [MetalLB](https://metallb.io/installation/), then give the chart addresses
+  on your nodes' network that nothing else uses, not even a node:
+
+  ```yaml
+  metalLb:
+    ipAddressPool:
+      enabled: true
+      addresses:
+        - 192.0.2.10/32
+  ```
+
+  The chart creates a MetalLB address pool of them, has MetalLB announce it,
+  and the gateway Service takes its address from it. Point `host`'s DNS
+  record at that address. See [MetalLB](configuration.md#metallb).
+- **Or use a node port.** With `nginx.service.type: NodePort`, people reach
+  OneUptime on a port of every node, from 30000 to 32767 by default: see
+  [Serve OneUptime on another port](#serve-oneuptime-on-another-port). An
+  ingress controller of your own also works: see
+  [Use your own ingress controller](configuration.md#use-your-own-ingress-controller).
+
 ## Serve OneUptime on another port
 
 The chart's gateway Service, `my-oneuptime-nginx`, listens on ports 80 and
@@ -132,10 +166,11 @@ Before you settle on another port, check these:
   `host: 192.0.2.10:31234`, and upgrade.
 - **An Ingress.** With `ingress.enabled: true`, people come in through your
   Ingress controller, on its ports, and the Ingress forwards them to
-  `nginx.ports.http` by itself. When `host` has a port, also list the name
-  without it under `ingress.hosts` (`- host: oneuptime.example.com`):
-  otherwise the Ingress takes its rule from `host`, and Kubernetes refuses a
-  rule with a port.
+  `nginx.ports.http` by itself. Its rule is for `host` without the port,
+  which Kubernetes refuses in a rule. See
+  [Use your own ingress controller](configuration.md#use-your-own-ingress-controller).
+  Gateway API routes (`gatewayApi.enabled: true`) do the same through a
+  Gateway of yours: see [Use Gateway API](configuration.md#use-gateway-api).
 - **Let's Encrypt.** Let's Encrypt checks that you own a name by connecting to
   it on port 80, so `ssl.provision: true` and certificates for status pages
   on custom domains work only while port 80 reaches the gateway. For HTTPS on

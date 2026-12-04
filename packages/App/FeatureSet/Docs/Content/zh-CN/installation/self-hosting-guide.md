@@ -91,7 +91,7 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-如果想改为在你自己的 Ingress 控制器上终止 TLS，就保持 `ssl.provision` 关闭，只设置 `httpProtocol: https`。
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **已生效的标志：** `https://oneuptime.example.com` 打开时没有证书警告。第一张证书通常几分钟内就会到位。在 `localhost` 上试用 OneUptime？跳过这一步：证书需要域名。

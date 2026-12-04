@@ -314,24 +314,49 @@
         },
         "metalLb": {
             "type": "object",
+            "description": "MetalLB, for the gateway's LoadBalancer Service on a cluster without a cloud load balancer. See \"MetalLB\" in the chart's docs/configuration.md.",
             "properties": {
                 "enabled": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: turns on metalLb.ipAddressPool, as metalLb.ipAddressPool.enabled does."
                 },
                 "ipAddressPool": {
                     "type": "object",
                     "properties": {
                         "enabled": {
-                            "type": "boolean"
+                            "type": "boolean",
+                            "description": "Creates a MetalLB address pool of metalLb.ipAddressPool.addresses and an advertisement that announces it, and has the gateway Service take its address from that pool."
                         },
                         "addresses": {
                             "type": [
                                 "array",
                                 "null"
                             ],
+                            "description": "The pool's addresses: one address (192.0.2.10/32), a range (192.0.2.10-192.0.2.20) or a CIDR (192.0.2.0/28). Required with the pool on.",
                             "items": {
                                 "type": "string"
                             }
+                        },
+                        "namespace": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The namespace MetalLB runs in, where the pool and its advertisement go. Empty: metallb-system."
+                        },
+                        "advertisement": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "enum": [
+                                "l2",
+                                "bgp",
+                                "none",
+                                "",
+                                null
+                            ],
+                            "description": "How MetalLB announces the pool: l2 (an L2Advertisement), bgp (a BGPAdvertisement, for the BGP peers you set up in MetalLB) or none (an advertisement of yours covers the pool). Empty: l2."
                         }
                     },
                     "additionalProperties": false
@@ -360,7 +385,7 @@
         },
         "ingress": {
             "type": "object",
-            "description": "Optional Kubernetes networking.k8s.io/v1 Ingress fronting the OneUptime gateway or app Service.",
+            "description": "Optional Kubernetes networking.k8s.io/v1 Ingress fronting the OneUptime gateway or app Service, for an ingress controller of yours. With it on, a new install's gateway Service is ClusterIP, and trustedProxyHops and the annotations follow className.",
             "properties": {
                 "enabled": {
                     "type": "boolean"
@@ -444,6 +469,160 @@
                         "integer",
                         "null"
                     ]
+                },
+                "extraProxyHops": {
+                    "description": "Proxies in front of your ingress controller that add to X-Forwarded-For, such as a CDN: added to the trustedProxyHops the chart sets from className.",
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                }
+            },
+            "additionalProperties": false
+        },
+        "gatewayApi": {
+            "type": "object",
+            "description": "Gateway API routes (gateway.networking.k8s.io/v1) to the OneUptime gateway, for a Gateway of yours. With it on, a new install's gateway Service is ClusterIP, and trustedProxyHops is 2.",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "parentRefs": {
+                    "description": "The Gateway the routes attach to, as a route's parentRefs. Required with enabled.",
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "name"
+                        ],
+                        "properties": {
+                            "group": {
+                                "type": "string"
+                            },
+                            "kind": {
+                                "type": "string"
+                            },
+                            "namespace": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            },
+                            "sectionName": {
+                                "type": "string"
+                            },
+                            "port": {
+                                "type": "integer"
+                            }
+                        },
+                        "additionalProperties": false
+                    }
+                },
+                "hostnames": {
+                    "description": "The names the HTTPRoute answers. Empty: host, without its port.",
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "annotations": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "timeouts": {
+                    "description": "The HTTPRoute's timeouts, such as request: 300s. Empty: the Gateway's own.",
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "request": {
+                            "type": "string"
+                        },
+                        "backendRequest": {
+                            "type": "string"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "customDomains": {
+                    "description": "A second HTTPRoute, without names, for status pages and dashboards on custom domains.",
+                    "type": [
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "grpcRoute": {
+                    "description": "A GRPCRoute for OTLP over gRPC, with a name (hostnames) or a listener (parentRefs) of its own.",
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "hostnames": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "parentRefs": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "items": {
+                                "type": "object",
+                                "required": [
+                                    "name"
+                                ],
+                                "properties": {
+                                    "group": {
+                                        "type": "string"
+                                    },
+                                    "kind": {
+                                        "type": "string"
+                                    },
+                                    "namespace": {
+                                        "type": "string"
+                                    },
+                                    "name": {
+                                        "type": "string"
+                                    },
+                                    "sectionName": {
+                                        "type": "string"
+                                    },
+                                    "port": {
+                                        "type": "integer"
+                                    }
+                                },
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "extraProxyHops": {
+                    "description": "Proxies in front of your Gateway that add to X-Forwarded-For, such as a CDN, and 1 for GKE's Gateway: added to the trustedProxyHops the chart sets.",
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
                 }
             },
             "additionalProperties": false
@@ -726,11 +905,17 @@
                             ]
                         },
                         "type": {
-                            "type": "string",
+                            "description": "The gateway Service's type. Empty: LoadBalancer, or ClusterIP on a new install with ingress.enabled; an upgrade keeps the type the Service has.",
+                            "type": [
+                                "string",
+                                "null"
+                            ],
                             "enum": [
+                                "",
                                 "LoadBalancer",
                                 "ClusterIP",
-                                "NodePort"
+                                "NodePort",
+                                null
                             ]
                         },
                         "externalTrafficPolicy": {
@@ -4290,7 +4475,11 @@
             "additionalProperties": false
         },
         "trustedProxyHops": {
-            "type": "integer",
+            "description": "How many proxies in front of OneUptime append to X-Forwarded-For. Empty: 1, or what ingress.className needs with ingress.enabled.",
+            "type": [
+                "integer",
+                "null"
+            ],
             "minimum": 0
         },
         "trustedGeoHeaders": {

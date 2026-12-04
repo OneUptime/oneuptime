@@ -875,6 +875,365 @@ check_autoscaling() {
 }
 
 # ---------------------------------------------------------------------------
+# 8b. The gateway Service's external address
+#
+# A LoadBalancer Service shows EXTERNAL-IP <pending> until something gives it
+# an address: a cloud's load balancer, or on bare metal MetalLB, from the pool
+# the Service asks for in its address-pool annotation (metalLb.ipAddressPool,
+# #12871). Until then nobody reaches OneUptime through it, unless it has
+# externalIPs (nginx.service.externalIPs), which count as its addresses.
+# ---------------------------------------------------------------------------
+
+check_gateway_address() {
+  section "The gateway Service's address"
+  local service rc
+  service=$(kc get service "${RELEASE}-nginx" \
+    -o jsonpath='{.spec.type}|{.status.loadBalancer.ingress[*].ip} {.status.loadBalancer.ingress[*].hostname} {.spec.externalIPs[*]}|{.metadata.annotations.metallb\.io/address-pool} {.metadata.annotations.metallb\.universe\.tf/address-pool}' \
+    2>&1)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    case "$service" in
+      *NotFound*|*"not found"*)
+        info "No Service ${RELEASE}-nginx: the chart's gateway is off (nginx.enabled), so it has no address to check."
+        ;;
+      *)
+        info "Could not read the Service ${RELEASE}-nginx, so this does not check its address: $(printf '%s\n' "$service" | head -n1)"
+        ;;
+    esac
+    return
+  fi
+
+  local type addresses pools pool
+  IFS='|' read -r type addresses pools <<EOF
+$service
+EOF
+  addresses=$(printf '%s' "$addresses" | awk '{$1=$1; print}')
+  pool=$(printf '%s' "$pools" | awk '{print $1}')
+
+  if [ "$type" != "LoadBalancer" ]; then
+    info "The Service ${RELEASE}-nginx is ${type:-of no type}, so it has no external address of its own to check."
+    return
+  fi
+  if [ -n "$addresses" ]; then
+    if [ -n "$pool" ]; then
+      ok "The Service ${RELEASE}-nginx has the external address ${addresses}, from the MetalLB pool ${pool}"
+    else
+      ok "The Service ${RELEASE}-nginx has the external address ${addresses}"
+    fi
+    return
+  fi
+
+  local describe="kubectl describe service ${RELEASE}-nginx --namespace ${NAMESPACE}"
+  if [ -n "$pool" ]; then
+    warn "The Service ${RELEASE}-nginx has no external address yet (EXTERNAL-IP <pending>): MetalLB has given it none from the pool ${pool}"
+    add_finding "WARN" "nginx" \
+      "The Service ${RELEASE}-nginx has no external address yet (EXTERNAL-IP <pending>), so nobody reaches OneUptime through it: MetalLB has given it none from the pool ${pool}." \
+      "${describe} shows MetalLB's reason. Check that MetalLB runs, and that the pool ${pool} exists and has an address no other Service holds (kubectl get ipaddresspools --all-namespaces). The chart creates that pool from metalLb.ipAddressPool.addresses: see \"MetalLB\" in the chart's docs/configuration.md."
+    return
+  fi
+  warn "The Service ${RELEASE}-nginx has no external address yet (EXTERNAL-IP <pending>)"
+  add_finding "WARN" "nginx" \
+    "The Service ${RELEASE}-nginx has no external address yet (EXTERNAL-IP <pending>), so nobody reaches OneUptime through it." \
+    "${describe} shows why. In a cloud, the cloud's load balancer gives it one. On bare metal, or a cluster without a load balancer, nothing does: install MetalLB and set metalLb.ipAddressPool (see \"MetalLB\" in the chart's docs/configuration.md), or set nginx.service.type to NodePort. Then run helm upgrade."
+}
+
+# ---------------------------------------------------------------------------
+# 9a. How visitors reach OneUptime
+#
+# With the release's Ingress (ingress.enabled, #12855), OneUptime reads each
+# visitor's address trustedProxyHops entries in from the end of
+# X-Forwarded-For, one for each proxy in front of the app that adds to it:
+# the gateway, and the ingress controller in front of it (two for Google's
+# load balancers). With fewer, everyone who comes through the controller is
+# one visitor to OneUptime: one person's failed sign-ins lock out the others,
+# and IP allowlists match nobody. While the gateway's own Service also takes
+# visitors from outside the cluster, it is a second way in around the
+# controller, and past one entry a visitor who comes in there writes the one
+# OneUptime reads. ingress-nginx refuses a request body over 1 MB unless the
+# Ingress says otherwise. Tests/Ops/DiagnoseRouting.test.js runs it with a
+# fake kubectl.
+# ---------------------------------------------------------------------------
+
+# How many entries an ingress controller of class $1 adds to X-Forwarded-For,
+# or nothing for a class this script does not know (as the chart's
+# oneuptime.ingress.appendedEntries).
+ingress_class_entries() {
+  case "$1" in
+    nginx|traefik|alb) echo 1 ;;
+    gce|gce-internal) echo 2 ;;
+  esac
+}
+
+# A body size as nginx reads it (512k, 50m, 1g, 1048576) in bytes, 0 for no
+# limit; nothing for what it cannot read.
+size_in_bytes() {
+  printf '%s\n' "$1" | awk '{
+    v = tolower($0)
+    if (v ~ /^[0-9]+$/) { printf "%d\n", v }
+    else if (v ~ /^[0-9]+k$/) { printf "%d\n", v * 1024 }
+    else if (v ~ /^[0-9]+m$/) { printf "%d\n", v * 1048576 }
+    else if (v ~ /^[0-9]+g$/) { printf "%d\n", v * 1073741824 }
+  }'
+}
+
+# Judges TRUSTED_PROXY_HOPS for visitors who come in through a proxy of yours
+# (an ingress controller, or a Gateway) that forwards to the Service $1 and
+# adds $2 entries to X-Forwarded-For (empty: not known, so at least 1). The
+# rest are words for what it says: $3 the object people come in through ("the
+# Ingress"), $4 the proxy as the reader knows it ("your ingress controller"),
+# $5 the proxy again ("the controller"), $6 the proxy with what kind it is,
+# $7 where the chart takes the count from ("from ingress.className"), and $8
+# the findings' area. Behind the gateway, it also says whether the gateway's
+# own Service is a second way in around the proxy.
+judge_visitor_hops() {
+  local backend="$1" entries="$2" front="$3" yours="$4" the_proxy="$5" \
+    described="$6" sets_from="$7" area="$8"
+
+  local hops
+  hops=$(kc get deployment "${RELEASE}-app" \
+    -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="TRUSTED_PROXY_HOPS")].value}' \
+    2>/dev/null)
+  case "$hops" in
+    ""|*[!0-9]*) hops="" ;;
+  esac
+
+  # The gateway's own Service, when the proxy forwards to it.
+  local through_gateway="" exposed="" gateway_type="" gateway_ips=""
+  if [ "$backend" = "${RELEASE}-nginx" ]; then
+    through_gateway=1
+    local gateway
+    gateway=$(kc get service "${RELEASE}-nginx" -o jsonpath='{.spec.type}|{.spec.externalIPs}' 2>/dev/null)
+    gateway_type="${gateway%%|*}"
+    gateway_ips="${gateway#*|}"
+    case "$gateway_type" in
+      LoadBalancer|NodePort) exposed=1 ;;
+    esac
+    if [ -n "$gateway_ips" ] && [ "$gateway_ips" != "$gateway" ]; then
+      exposed=1
+    fi
+  fi
+
+  local close_it="Point DNS records, the CNAME records of status pages and dashboards on custom domains, probes and OpenTelemetry exporters at ${yours}. Then run helm upgrade with nginx.service.type=ClusterIP and without nginx.service.externalIPs: the chart then sets trustedProxyHops ${sets_from}."
+  if [ -n "$through_gateway" ] && [ -z "$gateway_type" ]; then
+    info "Could not read the Service ${RELEASE}-nginx ${front} forwards to, so this does not check TRUSTED_PROXY_HOPS"
+  elif [ -n "$exposed" ]; then
+    if [ -n "$hops" ] && [ "$hops" -ge 2 ]; then
+      crit "${RELEASE}-nginx (${gateway_type}) takes visitors around ${front}, and TRUSTED_PROXY_HOPS is ${hops}"
+      add_finding "CRIT" "$area" \
+        "The gateway's own Service, ${RELEASE}-nginx (${gateway_type}), takes visitors from outside the cluster around ${yours}, and with TRUSTED_PROXY_HOPS at ${hops} whoever connects to it directly chooses the address OneUptime sees: IP allowlists and sign-in limits stop meaning anything." \
+        "$close_it"
+    else
+      warn "${RELEASE}-nginx (${gateway_type}) takes visitors around ${front}"
+      add_finding "WARN" "$area" \
+        "The gateway's own Service, ${RELEASE}-nginx (${gateway_type}), takes visitors from outside the cluster around ${yours}, so TRUSTED_PROXY_HOPS stays at ${hops:-1} and OneUptime sees everyone who comes through ${the_proxy} at one address." \
+        "$close_it"
+    fi
+  else
+    local needed at_least=""
+    if [ -z "$entries" ]; then
+      entries=1
+      at_least="at least "
+    fi
+    needed=$((entries + ${through_gateway:-0}))
+    if [ -z "$hops" ]; then
+      info "Could not read TRUSTED_PROXY_HOPS from the Deployment ${RELEASE}-app"
+    elif [ "$hops" -lt "$needed" ]; then
+      warn "TRUSTED_PROXY_HOPS is ${hops}, below the ${at_least}${needed} ${front} needs"
+      add_finding "WARN" "$area" \
+        "TRUSTED_PROXY_HOPS is ${hops}, below the ${at_least}${needed} that visitors who come through ${described} need, so OneUptime sees them all at one address: one visitor's failed sign-ins lock out the others, and IP allowlists match nobody." \
+        "Remove trustedProxyHops from your Helm values so the chart sets it ${sets_from}, or set it to ${needed} (1 more for each proxy or CDN in front of ${the_proxy}), and make the gateway's Service internal (nginx.service.type ClusterIP). Then run helm upgrade."
+    else
+      ok "TRUSTED_PROXY_HOPS is ${hops} behind ${front}${gateway_type:+, and ${RELEASE}-nginx is internal (${gateway_type})}"
+    fi
+  fi
+}
+
+check_routing() {
+  section "How visitors reach OneUptime"
+  local ingress status
+  ingress=$(kc get ingress "${RELEASE}-ingress" \
+    -o jsonpath='{.spec.ingressClassName}|{.metadata.annotations.kubernetes\.io/ingress\.class}|{.spec.rules[0].http.paths[0].backend.service.name}|{.metadata.annotations.nginx\.ingress\.kubernetes\.io/proxy-body-size}|{.metadata.annotations.nginx\.org/client-max-body-size}' \
+    2>&1)
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    case "$ingress" in
+      *NotFound*|*"not found"*)
+        info "No Ingress ${RELEASE}-ingress: visitors come in through the gateway's Service, ${RELEASE}-nginx."
+        ;;
+      *)
+        info "Could not read the Ingress ${RELEASE}-ingress, so this does not check it: $(printf '%s\n' "$ingress" | head -n1)"
+        ;;
+    esac
+    return
+  fi
+
+  local class annotated_class backend body_size f5_body_size
+  IFS='|' read -r class annotated_class backend body_size f5_body_size <<EOF
+$ingress
+EOF
+  class="${class:-$annotated_class}"
+  # No apostrophe inside ${...:-...}: bash would read it as an open quote.
+  local class_words="ingress class ${class}"
+  if [ -z "$class" ]; then
+    class_words="the cluster's default ingress class"
+  fi
+  step "Ingress ${RELEASE}-ingress: ${class_words}, to the Service ${backend:-(none)}"
+
+  judge_visitor_hops "$backend" "$(ingress_class_entries "$class")" \
+    "the Ingress" "your ingress controller" "the controller" \
+    "your ingress controller (${class_words})" "from ingress.className" "ingress"
+
+  # ingress-nginx refuses bodies over 1m unless the Ingress says (the chart
+  # says 50m for className nginx); F5's controller reads its own annotation.
+  if [ "$class" = "nginx" ]; then
+    local limit="${body_size:-$f5_body_size}"
+    local bytes
+    bytes=$(size_in_bytes "${limit:-1m}")
+    if [ -z "$bytes" ]; then
+      info "Could not read the Ingress's body size limit, ${limit}"
+    elif [ "$bytes" -ne 0 ] && [ "$bytes" -lt 52428800 ]; then
+      local which_limit="its default, with no proxy-body-size annotation"
+      if [ -n "$limit" ]; then
+        which_limit="its proxy-body-size annotation"
+      fi
+      warn "The Ingress lets ingress-nginx refuse request bodies over ${limit:-1m}"
+      add_finding "WARN" "ingress" \
+        "The Ingress lets ingress-nginx refuse request bodies over ${limit:-1m} (${which_limit}): OpenTelemetry batches, profiles and attachments over it fail with HTTP 413 before they reach OneUptime." \
+        "Set nginx.ingress.kubernetes.io/proxy-body-size to 50m in ingress.annotations, or remove it from your Helm values so the chart sets it for className nginx. Then run helm upgrade."
+    elif [ "$bytes" -eq 0 ]; then
+      ok "The Ingress lets ingress-nginx pass request bodies of any size"
+    else
+      ok "The Ingress lets ingress-nginx pass request bodies of up to ${limit}"
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# 9b. Gateway API routes
+#
+# With gatewayApi.enabled (#12867) people come in through a Gateway of yours,
+# by the release's routes: the HTTPRoute <release>-http, and when they are on
+# <release>-custom-domains and the GRPCRoute <release>-otlp-grpc. A route takes
+# visitors only once the controller of each Gateway it attaches to has
+# accepted it (Accepted) and found the Service it forwards to (ResolvedRefs),
+# which the route's status says, Gateway by Gateway. Behind the Gateway, the
+# hop count and the gateway's own Service are judged as behind an Ingress.
+# Tests/Ops/DiagnoseGatewayRoutes.test.js runs it with a fake kubectl.
+# ---------------------------------------------------------------------------
+
+# What the reasons Gateway API gives for a route it refuses mean.
+route_reason_words() {
+  case "$1" in
+    NotAllowedByListeners) echo "no listener of the Gateway takes routes from namespace ${NAMESPACE}: a listener's allowedRoutes must let it attach (from: All, or a selector that matches it)" ;;
+    NoMatchingListenerHostname) echo "no listener of the Gateway takes the route's names: give the Gateway a listener for them, or set gatewayApi.hostnames to names a listener takes" ;;
+    NoMatchingParent) echo "the Gateway has no listener with the sectionName or port the route names in its parentRefs" ;;
+    UnsupportedValue) echo "the Gateway does not support something the route sets, such as gatewayApi.timeouts" ;;
+    BackendNotFound) echo "the Service the route forwards to does not exist" ;;
+    RefNotPermitted) echo "the route forwards to a Service in another namespace, which a ReferenceGrant there has to allow" ;;
+    InvalidKind) echo "the route forwards to something the Gateway cannot forward to" ;;
+    UnsupportedProtocol) echo "the Gateway cannot speak the protocol of the port the route forwards to" ;;
+    Pending) echo "the Gateway's controller has not settled the route yet" ;;
+    *) echo "the Gateway's controller explains it in the route's status" ;;
+  esac
+}
+
+# Reports how each Gateway the route $2 (kind $1: httproute or grpcroute)
+# attaches to has taken it. A route that is not there is said so, unless $3
+# is "optional": the chart renders that one only when its value is on.
+check_route_status() {
+  local kind="$1" name="$2" optional="${3:-}"
+  local label="HTTPRoute"
+  if [ "$kind" = "grpcroute" ]; then
+    label="GRPCRoute"
+  fi
+  local describe="kubectl describe ${kind} ${name} --namespace ${NAMESPACE}"
+
+  local parents rc
+  parents=$(kc get "$kind" "$name" \
+    -o jsonpath='{range .status.parents[*]}{.parentRef.name}|{.conditions[?(@.type=="Accepted")].status}|{.conditions[?(@.type=="Accepted")].reason}|{.conditions[?(@.type=="ResolvedRefs")].status}|{.conditions[?(@.type=="ResolvedRefs")].reason}{"\n"}{end}' \
+    2>&1)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    case "$parents" in
+      *NotFound*|*"not found"*|*"doesn't have a resource type"*)
+        if [ "$optional" != "optional" ]; then
+          info "No ${label} ${name}"
+        fi
+        ;;
+      *)
+        info "Could not read the ${label} ${name}, so this does not check it: $(printf '%s\n' "$parents" | head -n1)"
+        ;;
+    esac
+    return
+  fi
+
+  if [ -z "$parents" ]; then
+    warn "No Gateway has taken the ${label} ${name}"
+    add_finding "WARN" "gateway-api" \
+      "No Gateway has taken the ${label} ${name}: its status names none, so no controller routes anyone by it. gatewayApi.parentRefs may name a Gateway that does not exist, or one whose controller is not running." \
+      "Check that kubectl get gateways --all-namespaces lists the Gateway gatewayApi.parentRefs names, and that it is PROGRAMMED. ${describe} shows the route as the cluster has it."
+    return
+  fi
+
+  local gateway accepted accepted_reason resolved resolved_reason
+  while IFS='|' read -r gateway accepted accepted_reason resolved resolved_reason; do
+    [ -n "${gateway}${accepted}${resolved}" ] || continue
+    if [ "$accepted" = "False" ]; then
+      crit "The Gateway ${gateway} refuses the ${label} ${name}: ${accepted_reason:-no reason given}"
+      add_finding "CRIT" "gateway-api" \
+        "The Gateway ${gateway} refuses the ${label} ${name} (Accepted False, ${accepted_reason:-no reason given}), so nobody reaches OneUptime that way: $(route_reason_words "$accepted_reason")." \
+        "${describe} gives the Gateway's own words. Then set gatewayApi.parentRefs and gatewayApi.hostnames to a listener and names the Gateway takes, or change the Gateway, and run helm upgrade."
+    elif [ "$resolved" = "False" ]; then
+      crit "The Gateway ${gateway} cannot reach the Service the ${label} ${name} forwards to: ${resolved_reason:-no reason given}"
+      add_finding "CRIT" "gateway-api" \
+        "The Gateway ${gateway} accepts the ${label} ${name} but cannot reach the Service it forwards to (ResolvedRefs False, ${resolved_reason:-no reason given}), so it answers every request with an error: $(route_reason_words "$resolved_reason")." \
+        "${describe} gives the Gateway's own words; kubectl get services --namespace ${NAMESPACE} lists the Services the chart made."
+    elif [ "$accepted" = "True" ]; then
+      ok "The Gateway ${gateway} takes the ${label} ${name}"
+    else
+      warn "The Gateway ${gateway} has not accepted the ${label} ${name} yet (${accepted:-no Accepted condition}${accepted_reason:+, ${accepted_reason}})"
+      add_finding "WARN" "gateway-api" \
+        "The Gateway ${gateway} has not accepted the ${label} ${name} yet (${accepted:-no Accepted condition}${accepted_reason:+, ${accepted_reason}}), so nobody may reach OneUptime that way." \
+        "Run diagnose again in a minute. If it stays, ${describe} gives the Gateway's own words."
+    fi
+  done <<EOF
+$parents
+EOF
+}
+
+check_gateway_routes() {
+  section "Gateway API routes"
+  local backend rc
+  backend=$(kc get httproute "${RELEASE}-http" -o jsonpath='{.spec.rules[0].backendRefs[0].name}' 2>&1)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    case "$backend" in
+      *"doesn't have a resource type"*)
+        info "This cluster serves no Gateway API routes (no HTTPRoute resource type), so OneUptime has none."
+        ;;
+      *NotFound*|*"not found"*)
+        info "No HTTPRoute ${RELEASE}-http: people do not come in through Gateway API routes (gatewayApi.enabled)."
+        ;;
+      *)
+        info "Could not read the HTTPRoute ${RELEASE}-http, so this does not check the routes: $(printf '%s\n' "$backend" | head -n1)"
+        ;;
+    esac
+    return
+  fi
+  step "HTTPRoute ${RELEASE}-http: to the Service ${backend:-(none)}"
+
+  check_route_status httproute "${RELEASE}-http"
+  check_route_status httproute "${RELEASE}-custom-domains" optional
+  check_route_status grpcroute "${RELEASE}-otlp-grpc" optional
+
+  # A Gateway adds the visitor's address to X-Forwarded-For, as an ingress
+  # controller does (GKE's adds its load balancer's too).
+  judge_visitor_hops "$backend" 1 \
+    "the Gateway" "your Gateway" "the Gateway" \
+    "your Gateway" "for a Gateway, with gatewayApi.extraProxyHops" "gateway-api"
+}
+
+# ---------------------------------------------------------------------------
 # 9. Ingress / Nginx
 # ---------------------------------------------------------------------------
 
@@ -1556,5 +1915,8 @@ check_valkey
 check_storage
 check_logs
 check_autoscaling
+check_gateway_address
+check_routing
+check_gateway_routes
 check_ingress
 print_summary
