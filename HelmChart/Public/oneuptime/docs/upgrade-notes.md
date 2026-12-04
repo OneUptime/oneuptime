@@ -29,7 +29,9 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
   built-in database turned off without the address of yours
   (`externalPostgres.host`, `externalClickhouse.host`, `externalValkey.host`),
   which left OneUptime looking for hosts named `postgres`, `clickhouse` and
-  `redis`. See [Databases](databases.md).
+  `redis`, and PgBouncer in front of your PostgreSQL without its `password`
+  or `existingSecret`, whose pods waited for ever for a password no Secret
+  held. See [Databases](databases.md).
 
 - **Unreleased (after 18.3.0)** — **With Argo CD, set `gitops: argocd`.**
   Argo CD renders the chart with `helm template`, which cannot read the keys

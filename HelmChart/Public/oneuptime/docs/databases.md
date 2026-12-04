@@ -92,7 +92,9 @@ The chart refuses to install with `postgresql.enabled: false` and no
 `externalPostgres.host`, unless `postgresOperator.cnpg` runs PostgreSQL, rather
 than leave OneUptime looking for a host named `postgres`. Set `password` or
 `existingSecret`, not both; `existingSecret.passwordKey` is `password` when
-empty.
+empty. With PgBouncer in front (`pgbouncer.enabled`, or a `scale` profile that
+turns it on), one of them is required: PgBouncer signs the app in with that
+password, and the chart refuses to install without it.
 
 ### Operator-managed (high availability)
 

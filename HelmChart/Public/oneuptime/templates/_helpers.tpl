@@ -2279,14 +2279,17 @@ its userlist at startup.
       {{- end }}
   {{- else }}
   {{- $external := include "oneuptime.externalPasswordSecret" (dict "Path" "externalPostgres" "Config" .Values.externalPostgres "Secret" (printf "%s-external-postgres" .Release.Name)) }}
+  {{- /*
+    Without a password or a Secret of the user's, there is no key to read:
+    <release>-external-postgres holds password only when
+    externalPostgres.password is set, and the pods waited for it for ever.
+  */}}
+  {{- if not $external }}
+  {{- fail "pgbouncer is on (pgbouncer.enabled, or the scale profile), but externalPostgres.password and externalPostgres.existingSecret.name are both empty: pgbouncer signs the app in to your PostgreSQL with its password, and its pods do not start without one. Set externalPostgres.password, or externalPostgres.existingSecret.name to a Secret that holds it." }}
+  {{- end }}
   valueFrom:
     secretKeyRef:
-      {{- if $external }}
       {{- $external | nindent 6 }}
-      {{- else }}
-      name: {{ printf "%s-external-postgres" .Release.Name }}
-      key: password
-      {{- end }}
   {{- end }}
 {{- end -}}
 
