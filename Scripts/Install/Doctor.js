@@ -568,13 +568,20 @@ const configFindings = (settings, interfaces) => {
    * here, which a password for a datastore OneUptime does not run is not.
    */
   const covers = [];
+  /*
+   * The server's finding of each of these secrets. A name here is a key
+   * alone: the doctor reads ONEUPTIME_SECRET's value once, where it presents
+   * it (ClusterKeyGuard).
+   */
+  const findingOfSecret = {
+    REGISTER_PROBE_KEY: "shipped-probe-key",
+    ONEUPTIME_SECRET: "shipped-cluster-key",
+  };
 
-  if (placeholders.indexOf("REGISTER_PROBE_KEY") !== -1) {
-    covers.push("shipped-probe-key");
-  }
-
-  if (placeholders.indexOf("ONEUPTIME_SECRET") !== -1) {
-    covers.push("shipped-cluster-key");
+  for (const name of Object.keys(findingOfSecret)) {
+    if (placeholders.indexOf(name) !== -1) {
+      covers.push(findingOfSecret[name]);
+    }
   }
 
   if (

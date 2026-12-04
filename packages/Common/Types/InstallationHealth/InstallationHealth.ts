@@ -297,7 +297,7 @@ export const INSTALLATION_HEALTH_GUIDES: {
   selfHeartbeatOnKubernetes: string;
   encryptionSecretMismatch: string;
   registerProbeKey: string;
-  clusterKey: string;
+  oneuptimeSecret: string;
   datastorePasswords: string;
   inboundEmailSecret: string;
 } = {
@@ -317,7 +317,7 @@ export const INSTALLATION_HEALTH_GUIDES: {
     "/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
   // The other secrets, each with how it is changed and what that costs (#12774).
   registerProbeKey: "/docs/self-hosted/secrets#register_probe_key",
-  clusterKey: "/docs/self-hosted/secrets#oneuptime_secret",
+  oneuptimeSecret: "/docs/self-hosted/secrets#oneuptime_secret",
   datastorePasswords: "/docs/self-hosted/secrets#datastore-passwords",
   inboundEmailSecret:
     "/docs/self-hosted/sendgrid-inbound-email#configure-oneuptime",
@@ -2364,7 +2364,7 @@ export default class InstallationHealthUtil {
         InstallationHealthUtil.ofCatalogue({
           id: InstallationHealthFindingId.ShippedClusterKey,
           level: InstallationHealthLevel.Warn,
-          guidePath: INSTALLATION_HEALTH_GUIDES.clusterKey,
+          guidePath: INSTALLATION_HEALTH_GUIDES.oneuptimeSecret,
         }),
       );
     }

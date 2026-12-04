@@ -1,6 +1,6 @@
 import {
+  ClusterKeyWarning,
   InboundEmailWebhookSecretWarning,
-  IsClusterKeyShipped,
   IsRegisterProbeKeyShipped,
   ShippedDatastorePasswordSettings,
 } from "../../EnvironmentConfig";
@@ -42,7 +42,12 @@ export type BootWarningFacts = Pick<
 export function readBootWarningFacts(): BootWarningFacts {
   return {
     isRegisterProbeKeyShipped: IsRegisterProbeKeyShipped,
-    isClusterKeyShipped: IsClusterKeyShipped,
+    /*
+     * From the boot warning, not IsClusterKeyShipped, which only
+     * ClusterKeyAuthorization reads (ClusterKeyGuard): said exactly when the
+     * boot log says it.
+     */
+    isClusterKeyShipped: ClusterKeyWarning !== null,
     shippedDatastorePasswords: [...ShippedDatastorePasswordSettings],
     // Said at boot exactly when incoming email is on without a secret it may use.
     isInboundEmailSecretMissing: InboundEmailWebhookSecretWarning !== null,
