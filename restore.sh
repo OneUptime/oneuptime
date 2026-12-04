@@ -102,6 +102,10 @@ fi
 # shellcheck source=Scripts/Install/BackupDumps.sh
 . ./Scripts/Install/BackupDumps.sh
 
+# What of ClickHouse a backup holds, and how it is restored (#12909).
+# shellcheck source=Scripts/Install/BackupClickhouse.sh
+. ./Scripts/Install/BackupClickhouse.sh
+
 WITH_CLICKHOUSE="${RESTORE_CLICKHOUSE:-false}"
 SAFETY_BACKUP="true"
 ROLLBACK="false"
@@ -702,18 +706,19 @@ if [ "$WITH_CLICKHOUSE" = "true" ]; then
         table="$(basename "$schema_file" .ddl)"
         native_file="$CLICKHOUSE_DIR/${table}.native"
 
-        docker compose exec -T clickhouse \
-            clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
-            --database="$CLICKHOUSE_DB" --query="DROP TABLE IF EXISTS \`$table\`" ||
+        # An export made before #12909 holds Security Events' vaults: what an
+        # erasure request deleted from them stays deleted.
+        if backup_clickhouse_is_excluded "$table"; then
+            echo "Left out $table: Security Events' vaults are never restored. OneUptime makes it again, empty."
+            continue
+        fi
+
+        backup_clickhouse_client --database="$CLICKHOUSE_DB" --query="DROP TABLE IF EXISTS \`$table\`" ||
             restore_fail "ClickHouse did not drop $table, and may be partly restored."
-        docker compose exec -T clickhouse \
-            clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
-            --database="$CLICKHOUSE_DB" < "$schema_file" ||
+        backup_clickhouse_client --database="$CLICKHOUSE_DB" < "$schema_file" ||
             restore_fail "ClickHouse did not create $table, and is partly restored."
         if [ -s "$native_file" ]; then
-            docker compose exec -T clickhouse \
-                clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
-                --database="$CLICKHOUSE_DB" --query="INSERT INTO \`$table\` FORMAT Native" < "$native_file" ||
+            backup_clickhouse_client --database="$CLICKHOUSE_DB" --query="INSERT INTO \`$table\` FORMAT Native" < "$native_file" ||
                 restore_fail "ClickHouse did not take the rows of $table, and is partly restored."
         fi
     done

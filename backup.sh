@@ -33,7 +33,8 @@
 # Pass --clickhouse-native-backup (or set CLICKHOUSE_NATIVE_BACKUP=true and
 # CLICKHOUSE_BACKUP_DESTINATION="S3('https://...', ...)" / "Disk('backups', ...)")
 # to run ClickHouse's native `BACKUP DATABASE` SQL directly to object storage or
-# a configured backup disk without streaming rows through stdout.
+# a configured backup disk without streaming rows through stdout. Neither
+# saves Security Events' vaults (#12909, Scripts/Install/BackupClickhouse.sh).
 
 set -euo pipefail
 
@@ -59,6 +60,10 @@ fi
 # where (#12899).
 # shellcheck source=Scripts/Install/BackupOffsite.sh
 . ./Scripts/Install/BackupOffsite.sh
+
+# What of ClickHouse is backed up, and how (#12909).
+# shellcheck source=Scripts/Install/BackupClickhouse.sh
+. ./Scripts/Install/BackupClickhouse.sh
 
 WITH_CLICKHOUSE="${BACKUP_CLICKHOUSE:-false}"
 USE_CLICKHOUSE_NATIVE_BACKUP="${CLICKHOUSE_NATIVE_BACKUP:-false}"
@@ -326,10 +331,10 @@ if [ "$BACKUP_EXIT" -eq 0 ] && [ "$WITH_CLICKHOUSE" = "true" ]; then
             CH_DEST_ENGINE="${RESOLVED_CH_DEST%%(*}"
 
             echo "Starting native ClickHouse backup for database $CLICKHOUSE_DB to ${CH_DEST_ENGINE}(...)...."
+            # Without Security Events' vaults (#12909).
             CH_STATUS=0
-            docker compose exec -T -e CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASS" clickhouse \
-                clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
-                --query="BACKUP DATABASE \`$CLICKHOUSE_DB\` TO $RESOLVED_CH_DEST" || CH_STATUS=$?
+            backup_clickhouse_client \
+                --query="BACKUP DATABASE \`$CLICKHOUSE_DB\` $(backup_clickhouse_except_clause) TO $RESOLVED_CH_DEST" || CH_STATUS=$?
 
             if [ "$CH_STATUS" -eq 0 ]; then
                 CLICKHOUSE_OUTCOME="ok"
@@ -348,22 +353,21 @@ if [ "$BACKUP_EXIT" -eq 0 ] && [ "$WITH_CLICKHOUSE" = "true" ]; then
 
         CH_STATUS=0
         CH_TABLES=""
-        CH_TABLES="$(docker compose exec -T -e CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASS" clickhouse \
-            clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
-            --database="$CLICKHOUSE_DB" --query="SHOW TABLES" 2>/dev/null)" || CH_STATUS=$?
+        CH_TABLES="$(backup_clickhouse_client --database="$CLICKHOUSE_DB" --query="SHOW TABLES" 2>/dev/null)" || CH_STATUS=$?
 
         if [ "$CH_STATUS" -ne 0 ]; then
             echo "ClickHouse backup failed: could not list tables in database $CLICKHOUSE_DB."
             BACKUP_EXIT=1
         else
             for table in $CH_TABLES; do
-                docker compose exec -T clickhouse \
-                    clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
-                    --database="$CLICKHOUSE_DB" --query="SHOW CREATE TABLE \`$table\` FORMAT TabSeparatedRaw" \
+                # Security Events' vaults are never saved (#12909).
+                if backup_clickhouse_is_excluded "$table"; then
+                    continue
+                fi
+
+                backup_clickhouse_client --database="$CLICKHOUSE_DB" --query="SHOW CREATE TABLE \`$table\` FORMAT TabSeparatedRaw" \
                     > "$CLICKHOUSE_DIR/${table}.ddl" || { CH_STATUS=$?; break; }
-                docker compose exec -T clickhouse \
-                    clickhouse-client --host=127.0.0.1 --user="$CLICKHOUSE_USER_NAME" --password="$CLICKHOUSE_PASS" \
-                    --database="$CLICKHOUSE_DB" --query="SELECT * FROM \`$table\` FORMAT Native" \
+                backup_clickhouse_client --database="$CLICKHOUSE_DB" --query="SELECT * FROM \`$table\` FORMAT Native" \
                     > "$CLICKHOUSE_DIR/${table}.native" || { CH_STATUS=$?; break; }
             done
 

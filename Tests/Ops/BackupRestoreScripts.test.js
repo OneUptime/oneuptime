@@ -51,6 +51,12 @@ const OFFSITE_LIBRARY_PATH = path.join(
   "Install",
   "BackupOffsite.sh",
 );
+const CLICKHOUSE_LIBRARY_PATH = path.join(
+  REPO_ROOT,
+  "Scripts",
+  "Install",
+  "BackupClickhouse.sh",
+);
 const CONFIG_EXAMPLE_PATH = path.join(REPO_ROOT, "config.example.env");
 
 const CONTAINER_DATA_DIR = "/var/lib/postgresql/data";
@@ -384,8 +390,8 @@ describe("backup.sh and restore.sh agree on the artifact name", () => {
  * The scripts source Scripts/Install/BackupDumps.sh, so the copy has it too.
  * `files` writes files into the copy before it runs - a path under it, and
  * the file's contents, or { content, mtime } - `extraConfig` adds lines to
- * the config.env below, and `backups` lists what the Backups folder holds
- * after it ran.
+ * the config.env below, `backups` lists what the Backups folder holds
+ * after it ran, and `backupFiles` every file under it, by its path there.
  *
  * restore.sh's steps (#12896) answer as a stack would unless told otherwise:
  * `docker compose ps` says STUB_RUNNING is running (app and ingress, with
@@ -441,6 +447,7 @@ function runScript(scriptPath, options) {
       "WithConfig.sh",
       "BackupDumps.sh",
       "BackupOffsite.sh",
+      "BackupClickhouse.sh",
       "ClearPermissionCaches.sh",
     ]) {
       fs.copyFileSync(
@@ -608,7 +615,8 @@ function runScript(scriptPath, options) {
      * `docker run ... psql --command=...` answers restore.sh's statements
      * (#12896): see runScript's comment.
      * `docker compose exec ... clickhouse-client ...` answers SHOW TABLES /
-     * SHOW CREATE TABLE / SELECT for ClickHouse backup/restore tests;
+     * SHOW CREATE TABLE / SELECT for ClickHouse backup/restore tests: SHOW
+     * TABLES lists STUB_CH_TABLES (LogItem when unset);
      * STUB_CH_EXPORT="fail" makes the export's SHOW TABLES fail (exit 4) and
      * STUB_CH_NATIVE="fail" the native BACKUP DATABASE (exit 3).
      */
@@ -627,7 +635,7 @@ function runScript(scriptPath, options) {
         'if [ "$1" = "compose" ]; then',
         '  case "$*" in',
         '    *"BACKUP DATABASE"*) if [ "${STUB_CH_NATIVE:-ok}" = "fail" ]; then exit 3; fi; printf "id\\tBACKUP_CREATED\\n" ;;',
-        '    *"SHOW TABLES"*) if [ "${STUB_CH_EXPORT:-ok}" = "fail" ]; then exit 4; fi; printf "LogItem\\n" ;;',
+        '    *"SHOW TABLES"*) if [ "${STUB_CH_EXPORT:-ok}" = "fail" ]; then exit 4; fi; printf "%s\\n" ${STUB_CH_TABLES-LogItem} ;;',
         '    *"SHOW CREATE TABLE"*) printf "CREATE TABLE LogItem (id String) ENGINE = MergeTree ORDER BY id\\n" ;;',
         '    *"FORMAT Native"*) printf "NATIVE_DATA" ;;',
         '    *"printenv APP_VERSION"*) if [ -z "${STUB_APP_VERSION:-}" ]; then exit 1; fi; printf "%s\\n" "$STUB_APP_VERSION" ;;',
@@ -791,6 +799,7 @@ function runScript(scriptPath, options) {
       backups: fs.existsSync(backupsFolder)
         ? fs.readdirSync(backupsFolder).sort()
         : [],
+      backupFiles: Object.keys(filesUnder(backupsFolder)).sort(),
       backupLog:
         fs.existsSync(backupLog) && fs.statSync(backupLog).isFile()
           ? fs.readFileSync(backupLog, "utf8")
@@ -1034,6 +1043,7 @@ describe("shell syntax", () => {
     ["restore.sh", RESTORE_PATH],
     ["Scripts/Install/BackupDumps.sh", DUMPS_LIBRARY_PATH],
     ["Scripts/Install/BackupOffsite.sh", OFFSITE_LIBRARY_PATH],
+    ["Scripts/Install/BackupClickhouse.sh", CLICKHOUSE_LIBRARY_PATH],
   ])("%s parses under bash -n", (_name, filePath) => {
     const result = spawnSync("bash", ["-n", filePath], { encoding: "utf8" });
     expect(result.stderr.trim()).toBe("");
@@ -1066,6 +1076,7 @@ describe("shell syntax", () => {
     ["restore.sh", RESTORE_PATH, "bash"],
     ["Scripts/Install/BackupDumps.sh", DUMPS_LIBRARY_PATH, "bash"],
     ["Scripts/Install/BackupOffsite.sh", OFFSITE_LIBRARY_PATH, "bash"],
+    ["Scripts/Install/BackupClickhouse.sh", CLICKHOUSE_LIBRARY_PATH, "bash"],
     ["Scripts/Install/ClearPermissionCaches.sh", CLEAR_CACHES_PATH, "sh"],
   ])("%s has no shellcheck errors", (_name, filePath, shell) => {
     // Severity "error" only: these scripts predate shellcheck and are full of
@@ -1497,7 +1508,7 @@ describe("backup.sh native ClickHouse BACKUP DATABASE mode (#11754)", () => {
 
     // Uses native BACKUP DATABASE SQL instead of streaming SELECT * over stdout.
     expect(run.databaseCommand).toMatch(
-      /BACKUP DATABASE `oneuptime` TO S3\('https:\/\/my-bucket\.s3\.amazonaws\.com\/oneuptime\/ch-\d{2}', 'AKIA_TEST_KEY', 'SUPER_SECRET_S3_KEY'\)/,
+      /BACKUP DATABASE `oneuptime` EXCEPT TABLES [^\n]* TO S3\('https:\/\/my-bucket\.s3\.amazonaws\.com\/oneuptime\/ch-\d{2}', 'AKIA_TEST_KEY', 'SUPER_SECRET_S3_KEY'\)/,
     );
     expect(run.databaseCommand).not.toContain("SELECT *");
     expect(run.databaseCommand).not.toContain("SHOW TABLES");
@@ -1518,7 +1529,7 @@ describe("backup.sh native ClickHouse BACKUP DATABASE mode (#11754)", () => {
       "ClickHouse native backup completed successfully (Disk).",
     );
     expect(run.databaseCommand).toMatch(
-      /BACKUP DATABASE `oneuptime` TO Disk\('backups', 'oneuptime-\d{8}T\d{6}Z'\)/,
+      /BACKUP DATABASE `oneuptime` EXCEPT TABLES [^\n]* TO Disk\('backups', 'oneuptime-\d{8}T\d{6}Z'\)/,
     );
   });
 
@@ -1529,8 +1540,8 @@ describe("backup.sh native ClickHouse BACKUP DATABASE mode (#11754)", () => {
     });
 
     expect(run.status).toBe(0);
-    expect(run.databaseCommand).toContain(
-      "BACKUP DATABASE `oneuptime` TO Disk('backups', 'manual')",
+    expect(run.databaseCommand).toMatch(
+      /BACKUP DATABASE `oneuptime` EXCEPT TABLES [^\n]* TO Disk\('backups', 'manual'\)/,
     );
   });
 
@@ -1573,6 +1584,117 @@ describe("backup.sh native ClickHouse BACKUP DATABASE mode (#11754)", () => {
     expect(run.stderr).toContain(
       "ClickHouse native backup failed with exit code 3",
     );
+  });
+});
+
+/*
+ * #12909: Security Events' address vault and user vault keep who an address
+ * or a user was for 30 days only, and obey erasure requests (#10506). The
+ * Enterprise backup leaves them out; npm run backup saved them in both of
+ * its modes, so its backups kept them past 30 days, and a restore brought
+ * back what an erasure request had deleted.
+ */
+describe("ClickHouse backups leave out Security Events' vaults (#12909)", () => {
+  const ANALYTICS_TABLE_NAME_PATH = path.join(
+    REPO_ROOT,
+    "packages",
+    "Common",
+    "Types",
+    "AnalyticsDatabase",
+    "AnalyticsTableName.ts",
+  );
+  const VAULTS = [
+    "SecurityAddressVaultV1Local",
+    "SecurityAddressVaultV1",
+    "SecurityUserVaultV1Local",
+    "SecurityUserVaultV1",
+  ];
+
+  /** CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP, as AnalyticsTableName.ts lists it. */
+  const excludedByTheProduct = () => {
+    const listed =
+      /export const CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP: ReadonlyArray<string> = \[([^\]]*)\];/.exec(
+        fs.readFileSync(ANALYTICS_TABLE_NAME_PATH, "utf8"),
+      );
+
+    expect(listed).not.toBeNull();
+    return [...listed[1].matchAll(/"([^"]+)"/g)].map((match) => {
+      return match[1];
+    });
+  };
+
+  /** BACKUP_CLICKHOUSE_EXCLUDED_TABLES, as bash reads it once the library is sourced. */
+  const excludedByTheScripts = () => {
+    const result = spawnSync(
+      "bash",
+      [
+        "--norc",
+        "-c",
+        `. ${JSON.stringify(CLICKHOUSE_LIBRARY_PATH)}\nprintf '%s\\n' "\${BACKUP_CLICKHOUSE_EXCLUDED_TABLES[@]}"`,
+      ],
+      { encoding: "utf8" },
+    );
+
+    expect(result.status).toBe(0);
+    return result.stdout.split("\n").filter(Boolean);
+  };
+
+  test("backup.sh's list is CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP, the one the Enterprise backup leaves out", () => {
+    expect(excludedByTheProduct()).toEqual(expect.arrayContaining(VAULTS));
+    expect(excludedByTheScripts()).toEqual(excludedByTheProduct());
+  });
+
+  test("--with-clickhouse writes no file for them, and the other tables' files as before", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--with-clickhouse"],
+      env: { STUB_CH_TABLES: ["LogItem", ...VAULTS].join(" ") },
+    });
+    const exported = run.backupFiles.filter((file) => {
+      return file.startsWith("clickhouse-");
+    });
+
+    expect(run.status).toBe(0);
+    expect(
+      exported.map((file) => {
+        return file.replace(/^clickhouse-[^/]+\//, "");
+      }),
+    ).toEqual(["LogItem.ddl", "LogItem.native"]);
+    for (const vault of VAULTS) {
+      expect(run.databaseCommand).not.toContain(vault);
+    }
+  });
+
+  test("the native BACKUP DATABASE statement leaves the four out with EXCEPT TABLES, after the database's name, where ClickHouse takes it", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup=File('clickhouse-manual/')"],
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.databaseCommand).toContain(
+      "BACKUP DATABASE `oneuptime` EXCEPT TABLES `SecurityAddressVaultV1Local`, `SecurityAddressVaultV1`, `SecurityUserVaultV1Local`, `SecurityUserVaultV1` TO File('clickhouse-manual/')",
+    );
+  });
+
+  test("restore.sh --with-clickhouse leaves out the vaults an export made before held: what an erasure deleted stays deleted", () => {
+    const run = runScript(RESTORE_PATH, {
+      args: ["--with-clickhouse"],
+      input: "y\n",
+      files: {
+        "Backups/clickhouse-31/LogItem.ddl":
+          "CREATE TABLE oneuptime.LogItem\n(\n    `id` String\n)\nENGINE = MergeTree\nORDER BY id\n",
+        "Backups/clickhouse-31/LogItem.native": "NATIVE_DATA",
+        "Backups/clickhouse-31/SecurityUserVaultV1Local.ddl":
+          "CREATE TABLE oneuptime.SecurityUserVaultV1Local\n(\n    `token` String\n)\nENGINE = MergeTree\nORDER BY token\n",
+        "Backups/clickhouse-31/SecurityUserVaultV1Local.native": "VAULT_ROWS",
+      },
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "Left out SecurityUserVaultV1Local: Security Events' vaults are never restored.",
+    );
+    expect(run.databaseCommand).toMatch(/INSERT INTO \S*`LogItem` /);
+    expect(run.databaseCommand).not.toMatch(/SecurityUserVaultV1Local/);
   });
 });
 

@@ -257,6 +257,7 @@ describeRuntime("restore.sh against a real PostgreSQL (#12896)", () => {
     for (const file of [
       "WithConfig.sh",
       "BackupDumps.sh",
+      "BackupClickhouse.sh",
       "ClearPermissionCaches.sh",
     ]) {
       fs.copyFileSync(
