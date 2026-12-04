@@ -420,7 +420,11 @@ describe("Graceful shutdown signal delivery", () => {
     });
 
     test("forwards SIGTERM to the node sidecar", () => {
-      expect(runScript).toMatch(/kill\s+-TERM\s+"?\$NODE_PID/);
+      /*
+       * The certificate sidecar, which the wrapper starts again when it
+       * exits (#12140): SIDECAR_PID is the one running now.
+       */
+      expect(runScript).toMatch(/kill\s+-TERM\s+"?\$SIDECAR_PID/);
     });
   });
 });
