@@ -37,6 +37,7 @@ import {
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import OwnCheckRuns from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import { readBootWarningFacts } from "Common/Server/Utils/InstanceHealth/BootWarningFacts";
+import { readChartFindings } from "Common/Server/Utils/InstanceHealth/ChartFindings";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
 import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
 import {
@@ -1596,6 +1597,8 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
       isEncryptionSecretShipped: IsEncryptionSecretInsecure,
       // What the app says once at boot of its secrets and incoming email (#12774).
       ...readBootWarningFacts(),
+      // What the Helm chart found wrong with its values as it rendered (#12860): read live, never throws.
+      chartFindings: await readChartFindings(),
       // As the inserts read it: on Docker Compose and on Helm alike.
       isTelemetryFireAndForget: !shouldWaitForAsyncInsert(),
       // Read live, never throws: a check it cannot read is "unknown" (#12874).

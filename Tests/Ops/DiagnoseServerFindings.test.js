@@ -87,9 +87,9 @@ const KEYS_TO_ENCODE = [
   ["letters beyond Latin-1", "clé-du-cluster-ä-ø-漢字-🔑"],
 ];
 
-const runNode = (script, env) => {
+const runNode = (script, env, args) => {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ["-e", script], {
+    const child = spawn(process.execPath, ["-e", script, ...(args || [])], {
       env: Object.assign({ PATH: process.env.PATH }, env),
     });
     let stdout = "";
@@ -208,6 +208,51 @@ describe("the script the app pod runs", () => {
       },
     ]);
     expect(output.trim().split("\n")).toEqual(ANSWER_LINES);
+  });
+
+  /*
+   * The chart's findings (#12860): the app reads them from the ConfigMap
+   * diagnose.sh has read them from already, so they are said once.
+   */
+  test("leaves out the app's copy of the chart's findings once diagnose.sh has said them, and only then", async () => {
+    const original = ANSWER.findings;
+    try {
+      ANSWER.findings = [
+        ...original,
+        {
+          id: "chart-configuration-legacy-cache-extra-env",
+          level: "fix",
+          title: "Helm chart",
+          sentence:
+            "extraEnv sets REDIS_HOST, which no longer reach the cache.",
+          fixSentence: "Rename them to VALKEY_* and run helm upgrade.",
+        },
+        {
+          id: "chart-configuration",
+          level: "warn",
+          title: "Helm chart",
+          sentence: "OneUptime could not read what the Helm chart found.",
+          fixSentence: "Run helm upgrade.",
+        },
+      ];
+      const env = { PORT: String(port), ONEUPTIME_SECRET: SECRET };
+
+      const said = (await runNode(podScript(), env, ["1"])).trim().split("\n");
+      const unsaid = (await runNode(podScript(), env, ["0"]))
+        .trim()
+        .split("\n");
+
+      expect(said.join("\n")).not.toContain("REDIS_HOST");
+      // That the app could not read them is the app's own to say.
+      expect(said).toContain(
+        "warn|Helm chart|OneUptime could not read what the Helm chart found.|Run helm upgrade.",
+      );
+      expect(unsaid).toContain(
+        "fix|Helm chart|extraEnv sets REDIS_HOST, which no longer reach the cache.|Rename them to VALKEY_* and run helm upgrade.",
+      );
+    } finally {
+      ANSWER.findings = original;
+    }
   });
 
   test.each(KEYS_TO_ENCODE)(
@@ -397,8 +442,7 @@ describe("the script the app pod runs", () => {
       expect(
         lines.some((line) => {
           return (
-            line.startsWith("warn|Products|") &&
-            line.includes("bogus-product")
+            line.startsWith("warn|Products|") && line.includes("bogus-product")
           );
         }),
       ).toBe(true);
@@ -669,13 +713,14 @@ describeWithBash("diagnose.sh reads them", () => {
     ]);
   });
 
-  test("the main run asks it right after pod health, and the pods' logs of ENCRYPTION_SECRET (#12874)", () => {
+  test("the main run asks it right after pod health, the pods' logs of ENCRYPTION_SECRET (#12874) and the chart's findings (#12860)", () => {
     const main = SOURCE.slice(SOURCE.lastIndexOf("\ndiscover\n"));
 
-    expect(main.split("\n").slice(1, 5)).toEqual([
+    expect(main.split("\n").slice(1, 6)).toEqual([
       "discover",
       "check_pod_health",
       "check_encryption_secret_logs",
+      "check_chart_findings",
       "check_server_findings",
     ]);
   });
@@ -705,30 +750,30 @@ describeWithBash("diagnose.sh reads them", () => {
         `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
         "NAMESPACE=oneuptime",
         "RELEASE=oneuptime",
-        'first_ready_pod() {',
+        "first_ready_pod() {",
         '  case "$1" in',
         '    "app=oneuptime-app") printf "%s" "oneuptime-app-0" ;;',
         '    "app=oneuptime-valkey") printf "%s" "oneuptime-valkey-0" ;;',
         '    *) printf "" ;;',
-        '  esac',
-        '}',
+        "  esac",
+        "}",
         'secret_value() { printf ""; }',
-        'kc_exec() {',
+        "kc_exec() {",
         '  local pod="$1"; shift',
         '  if [ "$pod" = "oneuptime-app-0" ]; then',
         '    case "$*" in',
         '      "printenv VALKEY_QUEUE_HOST") printf "queue-valkey.internal" ;;',
         '      "printenv VALKEY_QUEUE_PORT") printf "6380" ;;',
         '      *) printf "" ;;',
-        '    esac',
-        '    return 0',
-        '  fi',
+        "    esac",
+        "    return 0",
+        "  fi",
         '  case "$*" in',
         '    *"--version") return 0 ;;',
         '    *"INFO memory") printf "used_memory_human:100M\\nused_memory:104857600\\nmaxmemory:1073741824\\n" ;;',
         '    *"INFO stats") printf "evicted_keys:0\\n" ;;',
-        '  esac',
-        '}',
+        "  esac",
+        "}",
         "check_valkey",
         'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
       ].join("\n");
@@ -759,37 +804,37 @@ describeWithBash("diagnose.sh reads them", () => {
         `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
         "NAMESPACE=oneuptime",
         "RELEASE=oneuptime",
-        'first_ready_pod() {',
+        "first_ready_pod() {",
         '  case "$1" in',
         '    "app=oneuptime-app") printf "%s" "oneuptime-app-0" ;;',
         '    "app=oneuptime-valkey") printf "%s" "oneuptime-valkey-0" ;;',
         '    "app=oneuptime-valkey-queue") printf "%s" "oneuptime-valkey-queue-0" ;;',
         '    *) printf "" ;;',
-        '  esac',
-        '}',
+        "  esac",
+        "}",
         'secret_value() { printf ""; }',
-        'kc_exec() {',
+        "kc_exec() {",
         '  local pod="$1"; shift',
         '  if [ "$pod" = "oneuptime-app-0" ]; then',
         '    case "$*" in',
         '      "printenv VALKEY_QUEUE_HOST") printf "oneuptime-valkey-queue" ;;',
         '      *) printf "" ;;',
-        '    esac',
-        '    return 0',
-        '  fi',
+        "    esac",
+        "    return 0",
+        "  fi",
         '  if [ "$pod" = "oneuptime-valkey-queue-0" ]; then',
         '    case "$*" in',
         '      *"--scan"*) printf "bull:telemetry:wait\\n" ;;',
         '      *"LLEN bull:telemetry:wait"*) printf "1500\\n" ;;',
-        '    esac',
-        '    return 0',
-        '  fi',
+        "    esac",
+        "    return 0",
+        "  fi",
         '  case "$*" in',
         '    *"--version") return 0 ;;',
         '    *"INFO memory") printf "used_memory_human:100M\\nused_memory:104857600\\nmaxmemory:1073741824\\n" ;;',
         '    *"INFO stats") printf "evicted_keys:0\\n" ;;',
-        '  esac',
-        '}',
+        "  esac",
+        "}",
         "check_valkey",
         'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
       ].join("\n");
@@ -813,3 +858,104 @@ describeWithBash("diagnose.sh reads them", () => {
     }
   });
 });
+
+/*
+ * What the chart found wrong with its values as it rendered (#12860): read
+ * from the ConfigMap <release>-chart-findings with kubectl alone, before
+ * OneUptime's own checks, which then leave out the app's copy. diagnose.sh's
+ * functions are sourced with a fake kc (configMapLines, or a failure when
+ * null) and the fakes runCheck uses.
+ */
+const runChartCheck = (configMapLines) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-chart-"));
+  const linesFile = path.join(directory, "findings.txt");
+
+  if (configMapLines !== null) {
+    fs.writeFileSync(linesFile, configMapLines);
+  }
+
+  try {
+    const script = [
+      `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
+      "NAMESPACE=oneuptime",
+      "RELEASE=oneuptime",
+      `kc() { echo "$@" > "${directory}/kc-args.txt"; [ -f "${linesFile}" ] || return 1; cat "${linesFile}"; }`,
+      `first_ready_pod() { printf '%s' "oneuptime-app-abc"; }`,
+      `kc_exec() { echo "$@" > "${directory}/exec-args.txt"; echo "VERSION|14.0.108"; }`,
+      "check_chart_findings",
+      "check_server_findings",
+      'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
+    ].join("\n");
+    const result = spawnSync("bash", ["--norc", "-c", script], {
+      cwd: directory,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: directory },
+    });
+    const read = (name) => {
+      const file = path.join(directory, name);
+
+      return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim() : "";
+    };
+
+    return {
+      stdout: result.stdout,
+      status: result.status,
+      kcArgs: read("kc-args.txt"),
+      execArgs: read("exec-args.txt"),
+    };
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+};
+
+describeWithBash(
+  "diagnose.sh reads what the chart found in your values",
+  () => {
+    test("each finding of findings.txt, something to fix critical and the rest a warning, each with its fix", () => {
+      const result = runChartCheck(
+        [
+          "fix|inbound-email-webhook-secret-missing|inboundEmail.domain is set, but inboundEmail.webhookSecret is empty or a placeholder, so incoming email is refused.|Set inboundEmail.webhookSecret and run helm upgrade.",
+          "warn|image-tag-floating|image.tag is release, which moves to every new OneUptime release.|Set image.tag to a version and run helm upgrade.",
+          "warn|no-fix-given|Something worth a look.|",
+        ].join("\n"),
+      );
+
+      expect(result.status).toBe(0);
+      // From the ConfigMap, with kubectl alone.
+      expect(result.kcArgs).toBe(
+        "get configmap oneuptime-chart-findings -o jsonpath={.data.findings\\.txt}",
+      );
+      expect(findingsOf(result.stdout)).toEqual([
+        "CRIT|Helm chart|inboundEmail.domain is set, but inboundEmail.webhookSecret is empty or a placeholder, so incoming email is refused.|Set inboundEmail.webhookSecret and run helm upgrade.",
+        "WARN|Helm chart|image.tag is release, which moves to every new OneUptime release.|Set image.tag to a version and run helm upgrade.",
+        "WARN|Helm chart|Something worth a look.|Change it in your Helm values and run helm upgrade.",
+      ]);
+      expect(result.stdout).toContain(
+        "CRIT  inboundEmail.domain is set, but inboundEmail.webhookSecret is empty",
+      );
+      // OneUptime's own checks then leave out the app's copy.
+      expect(result.execArgs.endsWith(" 1")).toBe(true);
+    });
+
+    test("none is one passing line, and the app's copy is still left out", () => {
+      const result = runChartCheck("");
+
+      expect(findingsOf(result.stdout)).toEqual([]);
+      expect(result.stdout).toContain(
+        "OK    The chart found nothing wrong with your values when it last rendered them",
+      );
+      expect(result.execArgs.endsWith(" 1")).toBe(true);
+    });
+
+    test("a ConfigMap it cannot read is said, never taken for nothing wrong, and the app's copy is kept", () => {
+      const result = runChartCheck(null);
+
+      expect(findingsOf(result.stdout)).toEqual([]);
+      expect(result.stdout).toContain(
+        "info  No oneuptime-chart-findings ConfigMap could be read: the chart is from before it (the next helm upgrade adds it), or you may not read ConfigMaps in oneuptime.",
+      );
+      expect(result.stdout).not.toContain("The chart found nothing wrong");
+      expect(result.execArgs.endsWith(" 0")).toBe(true);
+    });
+  },
+);

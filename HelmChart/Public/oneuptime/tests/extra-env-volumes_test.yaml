@@ -30,7 +30,7 @@ tests:
   # ---------------------------------------------------------------------------
   # Unset is a no-op: no key, not an empty one.
   # ---------------------------------------------------------------------------
-  - it: leaves app with only its PostgreSQL password file when nothing is set
+  - it: leaves app with only its PostgreSQL password file and the chart's findings when nothing is set
     templates:
       - templates/app.yaml
     documentSelector:
@@ -39,7 +39,7 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 1
+          count: 2
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -49,9 +49,17 @@ tests:
               items:
                 - key: postgres-password
                   path: password
+      # What the chart found in its values, for the Health page (tests/chart-findings_test.yaml).
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-chart-findings
+            configMap:
+              name: oneuptime-chart-findings
+              optional: true
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 1
+          count: 2
 
   - it: leaves worker with only its PostgreSQL password file when nothing is set
     templates:

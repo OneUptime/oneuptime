@@ -48,6 +48,10 @@ import SelfHeartbeatHealthUtil, {
   InstallationHealthSelfHeartbeat,
   SelfHeartbeatAttempt,
 } from "./SelfHeartbeatHealth";
+import {
+  InstallationHealthChartFinding,
+  judgeChartFindings,
+} from "./ChartFindings";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
   ServerSetupCheckId,
@@ -201,6 +205,13 @@ export enum InstallationHealthFindingId {
   // The key check could not be read: said, never taken for a match.
   EncryptionSecretUnchecked = "encryption-secret-unchecked",
   InvalidEnvironmentConfig = "invalid-environment-config",
+  /*
+   * What the Helm chart found wrong with its values as it rendered (#12860,
+   * ChartFindings): each is "chart-configuration-" and the chart's id, in
+   * the chart's words. This id alone: the chart wrote them, and they could
+   * not be read.
+   */
+  ChartConfiguration = "chart-configuration",
   TlsCertificateExpiry = "tls-certificate-expiry",
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
   ExtendedSendingChannelFailing = "extended-sending-channel-failing",
@@ -749,6 +760,19 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Fix them in config.env and run npm start (Docker Compose), or in your Helm values and run helm upgrade (Kubernetes).",
     ),
   },
+  /*
+   * The title of every finding the chart wrote, whose words and fix are
+   * the chart's own; the words and fix here say they could not be read.
+   */
+  [InstallationHealthFindingId.ChartConfiguration]: {
+    title: translationKey("Helm chart"),
+    words: translationKey(
+      "OneUptime could not read what the Helm chart found wrong with your values (the ConfigMap <release>-chart-findings, mounted into the app pod), so the warnings helm install and helm upgrade print are not on this page.",
+    ),
+    fix: translationKey(
+      "Run helm upgrade, or sync the application in Argo CD, so the chart writes them again, then check again. Until then, kubectl get configmap <release>-chart-findings -o yaml shows them.",
+    ),
+  },
   [InstallationHealthFindingId.TlsCertificateExpiry]: {
     title: translationKey("TLS certificate"),
     words: translationKey(
@@ -1102,6 +1126,13 @@ export interface InstallationHealthRuntimeConfig {
   isClusterKeyShipped?: boolean | undefined;
   shippedDatastorePasswords?: Array<string> | undefined;
   isInboundEmailSecretMissing?: boolean | undefined;
+  /*
+   * What the Helm chart found wrong with its values as it rendered (#12860,
+   * Server/Utils/InstanceHealth/ChartFindings): null when the chart wrote
+   * them and they could not be read; left out where no chart wrote them
+   * (Docker Compose, a chart from before them).
+   */
+  chartFindings?: Array<InstallationHealthChartFinding> | null | undefined;
   // TELEMETRY_WAIT_FOR_ASYNC_INSERT off: writes acknowledged before ClickHouse stores them.
   isTelemetryFireAndForget?: boolean | undefined;
   /*
@@ -2173,9 +2204,89 @@ export default class InstallationHealthUtil {
           );
         }
       }
+
+      // What the Helm chart found wrong with its values as it rendered (#12860).
+      InstallationHealthUtil.addChartConfigurationFindings(config, findings);
     }
 
     return findings;
+  }
+
+  /*
+   * What the Helm chart found wrong with its values as it rendered (#12860,
+   * ChartFindings): the warnings helm install and helm upgrade print, which
+   * Argo CD never shows. Each in the chart's words, English as helm prints
+   * them, and with the value to change: something to fix where the chart
+   * says ACTION REQUIRED, worth a look otherwise. One the app says too is
+   * said once, in the chart's words, with the app's links
+   * (judgeChartFindings). Findings the chart wrote and that could not be
+   * read are said, never taken for none.
+   */
+  private static addChartConfigurationFindings(
+    config: InstallationHealthRuntimeConfig,
+    findings: Array<InstallationHealthFinding>,
+  ): void {
+    if (config.chartFindings === null) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ChartConfiguration,
+          level: InstallationHealthLevel.Warn,
+        }),
+      );
+      return;
+    }
+
+    if (!Array.isArray(config.chartFindings)) {
+      return;
+    }
+
+    const judged: {
+      say: Array<InstallationHealthChartFinding>;
+      replaces: Array<string>;
+    } = judgeChartFindings({
+      chartFindings: config.chartFindings,
+      appSays: {
+        [InstallationHealthFindingId.InboundEmailSecretMissing]:
+          config.isInboundEmailSecretMissing,
+      },
+    });
+    const replaced: Map<string, InstallationHealthFinding> = new Map<
+      string,
+      InstallationHealthFinding
+    >();
+
+    for (let index: number = findings.length - 1; index >= 0; index--) {
+      const finding: InstallationHealthFinding = findings[index]!;
+
+      if (judged.replaces.includes(finding.id)) {
+        replaced.set(finding.id, finding);
+        findings.splice(index, 1);
+      }
+    }
+
+    for (const chartFinding of judged.say) {
+      const stoodFor: InstallationHealthFinding | undefined =
+        chartFinding.covers ? replaced.get(chartFinding.covers) : undefined;
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.ChartConfiguration}-${chartFinding.id}`,
+          level:
+            chartFinding.level === "fix"
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+          title:
+            INSTALLATION_HEALTH_WORDS[
+              InstallationHealthFindingId.ChartConfiguration
+            ].title,
+          words: chartFinding.words,
+          fix: chartFinding.fix,
+          values: chartFinding.setting ? { setting: chartFinding.setting } : {},
+          adminPath: stoodFor?.adminPath,
+          guidePath: stoodFor?.guidePath,
+        }),
+      );
+    }
   }
 
   /*

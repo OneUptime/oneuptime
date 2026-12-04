@@ -5,6 +5,9 @@
 {{- $appExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.app.extraVolumeMounts) }}
 {{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
+{{- /* What the chart found as it rendered, for the Health page (#12860, _chart-findings.tpl). */}}
+{{- $chartFindingsVolume := include "oneuptime.chartFindings.volume" $ }}
+{{- $chartFindingsVolumeMount := include "oneuptime.chartFindings.volumeMount" $ }}
 {{- $appExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.app.extraEnv) }}
 {{- $appHpaActive := and (not $.Values.app.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.app.autoscaling)) "true") }}
 {{- $appKedaActive := and (not $.Values.app.disableAutoscaler) $.Values.keda.enabled $.Values.app.keda.enabled }}
@@ -74,9 +77,12 @@ spec:
       {{- end }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" ($.Values.app.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
-      {{- if or $postgresPasswordVolume $appExtraVolumes }}
+      {{- if or $postgresPasswordVolume $chartFindingsVolume $appExtraVolumes }}
       volumes:
         {{- with $postgresPasswordVolume }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        {{- with $chartFindingsVolume }}
         {{- . | nindent 8 }}
         {{- end }}
         {{- with $appExtraVolumes }}
@@ -231,12 +237,16 @@ spec:
               value: {{ ternary "true" "false" $workerEnabled | quote }}
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.app.nodeMaxHeapMb "Resources" $appEffResources) | nindent 12 }}
+            {{- include "oneuptime.chartFindings.env" $ | nindent 12 }}
             {{- if $appExtraEnv }}
             {{- $appExtraEnv | nindent 12 }}
             {{- end }}
-          {{- if or $postgresPasswordVolumeMount $appExtraVolumeMounts }}
+          {{- if or $postgresPasswordVolumeMount $chartFindingsVolumeMount $appExtraVolumeMounts }}
           volumeMounts:
             {{- with $postgresPasswordVolumeMount }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with $chartFindingsVolumeMount }}
             {{- . | nindent 12 }}
             {{- end }}
             {{- with $appExtraVolumeMounts }}
