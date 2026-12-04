@@ -114,21 +114,110 @@ const WORKING_STATE: ServerAlertState = {
 };
 
 describe("only a change is told", () => {
-  test("the first look notes where things stand, and tells nothing", () => {
+  test("the first look tells what fails already, once, and notes the rest (#12787)", () => {
     const plan: ServerAlertPlan = planOf({
       answer: answer({
         [ServerSendingChannel.Email]: ServerSendingState.Failing,
       }),
     });
 
-    expect(plan.messages).toEqual([]);
+    expect(plan.messages).toEqual([
+      {
+        subject: ServerAlertSubject.Email,
+        condition: ServerAlertCondition.Failing,
+        channels: [ServerAlertChannel.Push, ServerAlertChannel.SMS],
+      },
+    ]);
     expect(plan.hasStateChanged).toBe(true);
-    expect(plan.state[ServerAlertSubject.Email]?.told).toBe(
-      ServerAlertCondition.Failing,
+    // Noted as working until a channel takes it, so it is told once.
+    expect(plan.state[ServerAlertSubject.Email]).toEqual(
+      told(ServerAlertCondition.Working),
     );
     expect(plan.state[ServerAlertSubject.GlobalProbes]?.told).toBe(
       ServerAlertCondition.Working,
     );
+  });
+
+  test("what fails at the first look is told once, and not again while it fails", () => {
+    const failing: ServerSendingStatusAnswer = answer({
+      [ServerSendingChannel.Email]: ServerSendingState.Failing,
+    });
+    const first: ServerAlertPlan = planOf({ answer: failing });
+    const sent: ServerAlertState = ServerAlertsUtil.afterSending({
+      state: first.state,
+      message: first.messages[0]!,
+      sentThrough: [ServerAlertChannel.Push],
+      now: NOW,
+    });
+    const later: ServerAlertPlan = ServerAlertsUtil.plan({
+      answer: failing,
+      state: sent,
+      settings: EVERYWHERE,
+      now: new Date(NOW.getTime() + 3 * SERVER_ALERT_MIN_INTERVAL_MS),
+    });
+
+    expect(later.messages).toEqual([]);
+    expect(later.hasStateChanged).toBe(false);
+  });
+
+  test("what fails at the first look and no channel carries waits for one", () => {
+    const plan: ServerAlertPlan = planOf({
+      answer: answer({
+        [ServerSendingChannel.Email]: ServerSendingState.Failing,
+      }),
+      settings: {
+        smsNumber: null,
+        isPushOn: false,
+        adminNotificationEmail: "ops@example.test",
+      },
+    });
+
+    expect(plan.messages).toEqual([]);
+    expect(plan.state[ServerAlertSubject.Email]?.told).toBe(
+      ServerAlertCondition.Working,
+    );
+  });
+
+  test("the server's own SMS, calls and push failing at the first look are only noted (#12938)", () => {
+    const plan: ServerAlertPlan = planOf({
+      answer: answer({
+        [ServerSendingChannel.SMS]: ServerSendingState.Failing,
+        [ServerSendingChannel.Call]: ServerSendingState.Failing,
+        [ServerSendingChannel.Push]: ServerSendingState.Failing,
+      }),
+    });
+
+    expect(plan.messages).toEqual([]);
+    expect(plan.state[ServerAlertSubject.SMS]?.told).toBe(
+      ServerAlertCondition.Failing,
+    );
+    expect(plan.state[ServerAlertSubject.Call]?.told).toBe(
+      ServerAlertCondition.Failing,
+    );
+    expect(plan.state[ServerAlertSubject.Push]?.told).toBe(
+      ServerAlertCondition.Failing,
+    );
+  });
+
+  test("getFirstLook: failing is noted as working, but for a channel subject", () => {
+    expect(
+      ServerAlertsUtil.getFirstLook(
+        ServerAlertSubject.GlobalProbes,
+        ServerAlertCondition.Failing,
+      ),
+    ).toEqual(told(ServerAlertCondition.Working));
+    expect(
+      ServerAlertsUtil.getFirstLook(
+        ServerAlertSubject.GlobalProbes,
+        ServerAlertCondition.Working,
+      ),
+    ).toEqual(told(ServerAlertCondition.Working));
+    expect(
+      ServerAlertsUtil.getFirstLook(
+        ServerAlertSubject.SMS,
+        ServerAlertCondition.Failing,
+      ),
+    ).toEqual(told(ServerAlertCondition.Failing));
   });
 
   test("email that worked and now fails is told, never by email", () => {
@@ -448,6 +537,7 @@ describe("where it goes, as master admins chose", () => {
       smsNumber: null,
       isPushOn: true,
       adminNotificationEmail: null,
+      isMasterAdminsFallbackOn: true,
     });
     expect(
       getServerAlertSettings({
@@ -460,6 +550,7 @@ describe("where it goes, as master admins chose", () => {
       smsNumber: "+15550100",
       isPushOn: false,
       adminNotificationEmail: "ops@example.test",
+      isMasterAdminsFallbackOn: true,
     });
   });
 
@@ -476,6 +567,7 @@ describe("where it goes, as master admins chose", () => {
       smsNumber: null,
       isPushOn: false,
       adminNotificationEmail: null,
+      isMasterAdminsFallbackOn: false,
     });
     expect(
       getServerAlertSettings({
@@ -488,6 +580,7 @@ describe("where it goes, as master admins chose", () => {
       smsNumber: null,
       isPushOn: true,
       adminNotificationEmail: "ops@example.test",
+      isMasterAdminsFallbackOn: true,
     });
   });
 });
@@ -632,16 +725,36 @@ describe("a global probe behind", () => {
     ]);
   });
 
-  test("the first look only notes where they stand, behind or not", () => {
+  test("a probe behind at the first look is told once; keeping up is only noted (#12787)", () => {
     const plan: ServerAlertPlan = behindPlan({
       behind: BEHIND_ON_MONITORS,
       state: WORKING_STATE,
     });
 
-    expect(behindMessages(plan)).toEqual([]);
+    expect(behindMessages(plan)).toEqual([
+      {
+        subject: ServerAlertSubject.GlobalProbesBehind,
+        condition: ServerAlertCondition.Failing,
+        channels: [
+          ServerAlertChannel.Push,
+          ServerAlertChannel.SMS,
+          ServerAlertChannel.Email,
+        ],
+      },
+    ]);
     expect(plan.hasStateChanged).toBe(true);
     expect(plan.state[ServerAlertSubject.GlobalProbesBehind]?.told).toBe(
-      ServerAlertCondition.Failing,
+      ServerAlertCondition.Working,
+    );
+
+    const keepingUp: ServerAlertPlan = behindPlan({
+      behind: [],
+      state: WORKING_STATE,
+    });
+
+    expect(behindMessages(keepingUp)).toEqual([]);
+    expect(keepingUp.state[ServerAlertSubject.GlobalProbesBehind]?.told).toBe(
+      ServerAlertCondition.Working,
     );
   });
 
@@ -998,7 +1111,7 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
     });
   });
 
-  test("first look only notes where cluster signals stand and sends nothing", () => {
+  test("cluster signals failing at the first look are told once (#12787)", () => {
     const plan: ServerAlertPlan = ServerAlertsUtil.plan({
       answer: answer(),
       state: WORKING_STATE,
@@ -1011,16 +1124,24 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
       },
     });
 
-    expect(plan.messages).toEqual([]);
+    expect(
+      plan.messages.map((message: ServerAlertMessage): ServerAlertSubject => {
+        return message.subject;
+      }),
+    ).toEqual([
+      ServerAlertSubject.ValkeyPressure,
+      ServerAlertSubject.PostgresConnections,
+      ServerAlertSubject.ClickhouseBackpressure,
+    ]);
     expect(plan.hasStateChanged).toBe(true);
     expect(plan.state[ServerAlertSubject.ValkeyPressure]?.told).toBe(
-      ServerAlertCondition.Failing,
+      ServerAlertCondition.Working,
     );
     expect(plan.state[ServerAlertSubject.PostgresConnections]?.told).toBe(
-      ServerAlertCondition.Failing,
+      ServerAlertCondition.Working,
     );
     expect(plan.state[ServerAlertSubject.ClickhouseBackpressure]?.told).toBe(
-      ServerAlertCondition.Failing,
+      ServerAlertCondition.Working,
     );
   });
 
@@ -1172,5 +1293,105 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
     expect(ServerAlertsUtil.readState(ServerAlertsUtil.toJSON(state))).toEqual(
       state,
     );
+  });
+});
+
+describe("master admins' own email, when nothing they chose takes it (#12787)", () => {
+  const FALLBACK: ServerAlertSettings = {
+    smsNumber: null,
+    isPushOn: true,
+    adminNotificationEmail: null,
+    isMasterAdminsFallbackOn: true,
+  };
+
+  test("comes last, after every way master admins chose", () => {
+    expect(
+      ServerAlertsUtil.getChannels(ServerAlertSubject.GlobalProbes, answer(), {
+        ...EVERYWHERE,
+        isMasterAdminsFallbackOn: true,
+      }),
+    ).toEqual([
+      ServerAlertChannel.Push,
+      ServerAlertChannel.SMS,
+      ServerAlertChannel.Email,
+      ServerAlertChannel.MasterAdmins,
+    ]);
+    expect(
+      ServerAlertsUtil.getChannels(
+        ServerAlertSubject.GlobalProbes,
+        answer(),
+        FALLBACK,
+      ),
+    ).toEqual([ServerAlertChannel.Push, ServerAlertChannel.MasterAdmins]);
+  });
+
+  test("is never used to say that email stopped, nor while email cannot send", () => {
+    expect(
+      ServerAlertsUtil.getChannels(ServerAlertSubject.Email, answer(), {
+        ...FALLBACK,
+        isPushOn: false,
+      }),
+    ).toEqual([]);
+    expect(
+      ServerAlertsUtil.getChannels(
+        ServerAlertSubject.GlobalProbes,
+        answer({ [ServerSendingChannel.Email]: ServerSendingState.Failing }),
+        FALLBACK,
+      ),
+    ).toEqual([ServerAlertChannel.Push]);
+    expect(
+      ServerAlertsUtil.getChannels(
+        ServerAlertSubject.GlobalProbes,
+        answer({ [ServerSendingChannel.Email]: ServerSendingState.NotSetUp }),
+        { ...FALLBACK, isPushOn: false },
+      ),
+    ).toEqual([]);
+  });
+
+  test("is off where master admins have not chosen it", () => {
+    for (const isMasterAdminsFallbackOn of [false, undefined]) {
+      expect(
+        ServerAlertsUtil.getChannels(
+          ServerAlertSubject.GlobalProbes,
+          answer(),
+          {
+            ...FALLBACK,
+            isPushOn: false,
+            isMasterAdminsFallbackOn: isMasterAdminsFallbackOn,
+          },
+        ),
+      ).toEqual([]);
+    }
+  });
+
+  test("a fresh server with only email working still tells master admins of a Valkey breach", () => {
+    const plan: ServerAlertPlan = ServerAlertsUtil.plan({
+      answer: answer({
+        [ServerSendingChannel.SMS]: ServerSendingState.NotSetUp,
+        [ServerSendingChannel.Call]: ServerSendingState.NotSetUp,
+      }),
+      state: {
+        ...WORKING_STATE,
+        [ServerAlertSubject.ValkeyPressure]: told(ServerAlertCondition.Working),
+      },
+      settings: getServerAlertSettings({
+        smsNumber: null,
+        isPushOn: null,
+        adminNotificationEmail: null,
+        isBillingEnabled: false,
+      }),
+      now: NOW,
+      clusterSignals: {
+        valkeyPressure: { isFailing: true, instance: "Valkey" },
+      },
+    });
+
+    expect(plan.messages).toEqual([
+      {
+        subject: ServerAlertSubject.ValkeyPressure,
+        condition: ServerAlertCondition.Failing,
+        channels: [ServerAlertChannel.Push, ServerAlertChannel.MasterAdmins],
+      },
+    ]);
   });
 });

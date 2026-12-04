@@ -12,6 +12,7 @@ import ServerSendingStatusUtil, {
   ServerSendingChannel,
   ServerSendingState,
 } from "../ServerSending/ServerSendingStatus";
+import { ServerAlertReach } from "../ServerSending/ServerAlertReach";
 import { SERVER_SETUP_UNDELIVERED_WORDS } from "./ServerSetupUndeliveredWords";
 import ServerSetUpProblem, {
   ServerSetUpProblemWords,
@@ -35,7 +36,7 @@ import WorkspaceAppHealthUtil, {
  *
  *   - required:    email, HTTPS, who can sign up;
  *   - recommended: SMS and calls, a probe that reports, backups, update
- *                  checks;
+ *                  checks, outage notifications that reach someone;
  *   - optional:    browser push, the Slack and Microsoft Teams apps, an
  *                  LLM provider, single sign-on.
  *
@@ -65,6 +66,8 @@ export enum ServerSetupCheckId {
   Probes = "probes",
   Backups = "backups",
   UpdateChecks = "update-checks",
+  // Whether a master admin is told when the server's email stops (#12787).
+  OutageNotifications = "outage-notifications",
   BrowserPush = "browser-push",
   SlackAndMicrosoftTeams = "slack-and-microsoft-teams",
   AiProvider = "ai-provider",
@@ -316,6 +319,18 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
     tests: [],
   },
   {
+    /*
+     * Who is told when the server's email stops working (#12787): set on
+     * the Emails page's Outage Notifications card, which sends a test.
+     */
+    id: ServerSetupCheckId.OutageNotifications,
+    tier: ServerSetupCheckTier.Recommended,
+    title: translationKey("Outage notifications"),
+    adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+    choice: ServerSetupChoiceKind.Skipped,
+    tests: [],
+  },
+  {
     id: ServerSetupCheckId.BrowserPush,
     tier: ServerSetupCheckTier.Optional,
     title: translationKey("Browser push notifications"),
@@ -450,6 +465,19 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
     ),
     [ServerSetupStatus.Done]: translationKey(
       "On: OneUptime checks every day for new releases and security fixes.",
+    ),
+    [ServerSetupStatus.Skipped]: translationKey("Marked as not needed."),
+  },
+  [ServerSetupCheckId.OutageNotifications]: {
+    [ServerSetupStatus.NotSetUp]: translationKey(
+      "Nobody is told when this server's email stops working: no master admin has a device push reaches, and no number is texted.",
+    ),
+    // Who they reach could not be read: that says nothing either way.
+    [ServerSetupStatus.Untested]: translationKey(
+      "Not checked: OneUptime could not read who outage notifications reach.",
+    ),
+    [ServerSetupStatus.Done]: translationKey(
+      "Master admins are told by push or SMS, even when this server's email stops working.",
     ),
     [ServerSetupStatus.Skipped]: translationKey("Marked as not needed."),
   },
@@ -648,6 +676,12 @@ export interface ServerSetupFacts {
   hasScheduledBackups: boolean;
   // How the server was installed, for the guides that differ: unknown when left out.
   installKind?: ServerInstallKind | undefined;
+  /*
+   * Whom outage notifications reach (#12787, ServerAlertReach): null when
+   * it could not be read, which the check says it could not check. Left
+   * out by an older server.
+   */
+  outageNotifications?: ServerAlertReach | null | undefined;
   isBrowserPushSetUp: boolean;
   /*
    * Where push stands (ServerSendingStatus): not set up while a master
@@ -1357,6 +1391,33 @@ export default class ServerSetupChecklistUtil {
   }
 
   /*
+   * Outage notifications (#12787): done while a master admin is told when
+   * the server's email stops working - push reaches a device of theirs,
+   * or an SMS goes to the number given (ServerAlertReach) - and not set up
+   * while nobody would be, unless an admin chose to do without. While who
+   * they reach could not be read it is not checked (untested), which says
+   * nothing either way: never done, and never "nobody".
+   */
+  private static evaluateOutageNotifications(
+    facts: ServerSetupFacts,
+  ): ServerSetupCheckResult {
+    if (!facts.outageNotifications) {
+      return ServerSetupChecklistUtil.result({
+        id: ServerSetupCheckId.OutageNotifications,
+        status: ServerSetupStatus.Untested,
+        facts: facts,
+        isChoiceApplicable: false,
+      });
+    }
+
+    return ServerSetupChecklistUtil.evaluateYesNo({
+      id: ServerSetupCheckId.OutageNotifications,
+      isDone: facts.outageNotifications.reachesWhenEmailFails,
+      facts: facts,
+    });
+  }
+
+  /*
    * HTTPS: HTTP_PROTOCOL=https, and browsers take the certificate people
    * get at HOST (#12970) - or it could not be read from the server, which
    * says nothing against it. One they refuse is failing: the server's
@@ -1516,6 +1577,7 @@ export default class ServerSetupChecklistUtil {
       }),
       ServerSetupChecklistUtil.evaluateBackups(facts, now),
       ServerSetupChecklistUtil.evaluateUpdateChecks(facts),
+      ServerSetupChecklistUtil.evaluateOutageNotifications(facts),
       ServerSetupChecklistUtil.evaluatePush(facts),
       ServerSetupChecklistUtil.evaluateWorkspaceApps(facts),
       ServerSetupChecklistUtil.evaluateYesNo({

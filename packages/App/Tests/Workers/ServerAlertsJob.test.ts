@@ -2,6 +2,7 @@ import {
   SERVER_ALERTS_JOB_NAME,
   SERVER_ALERT_SENDERS,
   ServerAlertSenders,
+  forgetReachLogged,
   tellMasterAdmins,
 } from "../../FeatureSet/Workers/Jobs/ServerAlerts/TellMasterAdmins";
 import { runWithInstanceHealthLease } from "../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthLock";
@@ -16,6 +17,7 @@ import UserService from "Common/Server/Services/UserService";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
+import CapacityEmailCoverage from "Common/Server/Utils/ServerAlerts/CapacityEmailCoverage";
 import logger, { OPERATOR_NOTICE } from "Common/Server/Utils/Logger";
 import {
   PROBE_ALARM_ATTRIBUTE_KEY,
@@ -298,6 +300,11 @@ beforeEach(() => {
   readBehind.mockResolvedValue([] as never);
   // Custom channels not active: nothing said of them.
   readCustomChannels.mockResolvedValue(null as never);
+  // No master admin, and so no device (#12787): a test names its own.
+  (UserService.findBy as unknown as jest.Mock).mockResolvedValue([] as never);
+  (UserPushService.findBy as unknown as jest.Mock).mockResolvedValue(
+    [] as never,
+  );
 
   stored = {
     serverAlertPhoneNumber: new Phone("+15550100"),
@@ -346,11 +353,31 @@ describe("the job", () => {
 });
 
 describe("email that stops working", () => {
-  test("the first look only notes where things stand", async () => {
+  // #12787: a server that was broken when it was upgraded says so, once.
+  test("the first look tells email that fails already, once, by push and SMS", async () => {
     await runAt(
       NOW,
       standing({ [ServerSendingChannel.Email]: ServerSendingState.Failing }),
     );
+
+    expect(
+      sent.map((one: Sent): string => {
+        return one.channel;
+      }),
+    ).toEqual(["push", "sms"]);
+    expect(updateOneById).toHaveBeenCalledTimes(1);
+
+    sent = [];
+    await runAt(
+      later(5),
+      standing({ [ServerSendingChannel.Email]: ServerSendingState.Failing }),
+    );
+
+    expect(sent).toEqual([]);
+  });
+
+  test("the first look only notes email that works", async () => {
+    await runAt(NOW, standing());
 
     expect(sent).toEqual([]);
     expect(updateOneById).toHaveBeenCalledTimes(1);
@@ -595,15 +622,25 @@ describe("a global probe falling behind", () => {
     );
   });
 
-  test("the first look after an upgrade only notes it", async () => {
+  // #12787: one behind when the server is upgraded is told, once.
+  test("the first look after an upgrade tells a probe already behind, once", async () => {
     await behindAt(NOW, BEHIND);
 
-    expect(sent).toEqual([]);
+    expect(
+      sent.map((one: Sent): string => {
+        return one.channel;
+      }),
+    ).toEqual(["push", "sms", "email"]);
     expect(
       (stored.serverAlertState as JSONObject)[
         ServerAlertSubject.GlobalProbesBehind
       ],
     ).toMatchObject({ told: ServerAlertCondition.Failing });
+
+    sent = [];
+    await behindAt(later(5), BEHIND);
+
+    expect(sent).toEqual([]);
   });
 
   test("while no global probe reports, only that is said", async () => {
@@ -690,7 +727,7 @@ describe("the alarm in the server log", () => {
       "Probe alarm: a global probe has been behind for 5 minutes or more: Probe-1 on monitor checks since 2026-11-18T09:50:00.000Z.",
     );
     expect(String(lines[0]![0])).toContain(
-      "Master admins are told by push, SMS, the Admin Notification Email (Outage Notifications).",
+      "Master admins are told by push, SMS, the Admin Notification Email, their own email when nothing else takes it (Outage Notifications).",
     );
     expect(lines[0]![1]).toEqual({
       [PROBE_ALARM_ATTRIBUTE_KEY]: ProbeAlarm.GlobalProbesBehind,
@@ -1175,5 +1212,222 @@ describe("the server's SMS that stops working", () => {
     expect(logger.warn).toHaveBeenCalledWith(
       "Could not read where WhatsApp and Telegram stand; master admins are told nothing of them this time.",
     );
+  });
+});
+
+/*
+ * #12787: on a new server push reaches no device - no master admin has
+ * signed in to the OneUptime app - no number is texted, and the Admin
+ * Notification Email is empty: a probe falling behind, or Valkey running
+ * out of memory, told nobody. While the server's email works, each master
+ * admin's own email now carries what nothing they chose took, as the
+ * capacity emails do - but not what a capacity email said already - and
+ * the log says when nobody would be told that the server's email stopped.
+ */
+describe("master admins' own email, when nothing they chose takes it", () => {
+  const BEHIND: Array<InstallationHealthProbeBehind> = [
+    {
+      id: "11111111-1111-4111-8111-111111111111",
+      name: "Probe-1",
+      since: "2026-11-18T09:50:00.000Z",
+      work: ProbeBehindWork.MonitorChecks,
+    },
+  ];
+
+  const VALKEY_FULL: ServerAlertClusterSignals = {
+    valkeyPressure: {
+      isFailing: true,
+      instance: "Valkey",
+      reason: "memory is at 95% of its limit",
+    },
+  };
+
+  function masterAdmins(...emails: Array<string | null>): void {
+    (UserService.findBy as unknown as jest.Mock).mockResolvedValue(
+      emails.map((email: string | null): User => {
+        const admin: User = new User();
+        admin.id = ObjectID.generate();
+
+        if (email) {
+          admin.email = new Email(email);
+        }
+
+        return admin;
+      }) as never,
+    );
+  }
+
+  function channels(): Array<string> {
+    return sent.map((one: Sent): string => {
+      return `${one.channel}${one.to ? ` ${one.to}` : ""}`;
+    });
+  }
+
+  beforeEach(() => {
+    // A new server: push on, but it reaches no device; no number, no address.
+    stored.serverAlertPhoneNumber = undefined;
+    stored.adminNotificationEmail = undefined;
+    refusing.add("push");
+    masterAdmins("ada@example.test", "grace@example.test", null);
+    forgetReachLogged();
+  });
+
+  test("a probe falling behind emails every master admin at their own address", async () => {
+    readBehind.mockResolvedValue([] as never);
+    await runAt(NOW, standing());
+
+    readBehind.mockResolvedValue(BEHIND as never);
+    await runAt(later(5), standing());
+
+    expect(channels()).toEqual([
+      "email ada@example.test",
+      "email grace@example.test",
+    ]);
+    expect(sent[0]!.title).toBe(
+      "Global probe Probe-1 of oneuptime.acme.io is behind",
+    );
+    expect(
+      (stored.serverAlertState as JSONObject)[
+        ServerAlertSubject.GlobalProbesBehind
+      ],
+    ).toMatchObject({ told: ServerAlertCondition.Failing });
+  });
+
+  test("a Valkey memory breach emails every master admin, once", async () => {
+    jest
+      .spyOn(CapacityEmailCoverage, "isToldByCapacityEmail")
+      .mockResolvedValue(false);
+    getAnswer.mockResolvedValue(standing() as never);
+
+    await tellMasterAdmins({
+      now: NOW,
+      senders,
+      clusterSignals: { valkeyPressure: { isFailing: false } },
+    });
+    await tellMasterAdmins({
+      now: later(5),
+      senders,
+      clusterSignals: VALKEY_FULL,
+    });
+
+    expect(channels()).toEqual([
+      "email ada@example.test",
+      "email grace@example.test",
+    ]);
+    expect(sent[0]!.title).toBe(
+      "Valkey on oneuptime.acme.io is under pressure",
+    );
+
+    sent = [];
+    await tellMasterAdmins({
+      now: later(10),
+      senders,
+      clusterSignals: VALKEY_FULL,
+    });
+
+    expect(sent).toEqual([]);
+  });
+
+  test("not again when the capacity email said it already: one message to each master admin", async () => {
+    const isTold: SpyInstance<
+      typeof CapacityEmailCoverage.isToldByCapacityEmail
+    > = jest
+      .spyOn(CapacityEmailCoverage, "isToldByCapacityEmail")
+      .mockResolvedValue(true);
+    getAnswer.mockResolvedValue(standing() as never);
+
+    await tellMasterAdmins({
+      now: NOW,
+      senders,
+      clusterSignals: { valkeyPressure: { isFailing: false } },
+    });
+    await tellMasterAdmins({
+      now: later(5),
+      senders,
+      clusterSignals: VALKEY_FULL,
+    });
+
+    expect(sent).toEqual([]);
+    expect(isTold).toHaveBeenCalledWith({
+      subject: ServerAlertSubject.ValkeyPressure,
+      condition: ServerAlertCondition.Failing,
+      now: later(5),
+    });
+    // Told, as the capacity email told it: not tried again an hour on.
+    expect(
+      (stored.serverAlertState as JSONObject)[
+        ServerAlertSubject.ValkeyPressure
+      ],
+    ).toMatchObject({ told: ServerAlertCondition.Failing });
+  });
+
+  test("not when a way master admins chose took it", async () => {
+    refusing.delete("push");
+
+    readBehind.mockResolvedValue([] as never);
+    await runAt(NOW, standing());
+
+    readBehind.mockResolvedValue(BEHIND as never);
+    await runAt(later(5), standing());
+
+    expect(channels()).toEqual(["push"]);
+  });
+
+  test("never to say that email stopped, nor while it cannot send", async () => {
+    await runAt(NOW, standing());
+    await runAt(
+      later(5),
+      standing({ [ServerSendingChannel.Email]: ServerSendingState.Failing }),
+    );
+
+    expect(sent).toEqual([]);
+
+    readBehind.mockResolvedValue(BEHIND as never);
+    await runAt(
+      later(10),
+      standing({ [ServerSendingChannel.Email]: ServerSendingState.Failing }),
+    );
+
+    expect(sent).toEqual([]);
+  });
+
+  test("OneUptime Cloud sends none until its operator chooses", async () => {
+    flags.billingEnabled = true;
+
+    readBehind.mockResolvedValue([] as never);
+    await runAt(NOW, standing());
+
+    readBehind.mockResolvedValue(BEHIND as never);
+    await runAt(later(5), standing());
+
+    expect(sent).toEqual([]);
+  });
+
+  test("the log says when nobody would be told that email stopped, an hour apart", async () => {
+    function noticed(): number {
+      return (logger.warn as unknown as jest.Mock).mock.calls.filter(
+        (call: Array<unknown>): boolean => {
+          return (
+            String(call[0]).startsWith(
+              "Outage notifications reach nobody when this server's email stops working",
+            ) && call[1] === OPERATOR_NOTICE
+          );
+        },
+      ).length;
+    }
+
+    await runAt(NOW, standing());
+    expect(noticed()).toBe(1);
+
+    await runAt(later(5), standing());
+    expect(noticed()).toBe(1);
+
+    await runAt(later(65), standing());
+    expect(noticed()).toBe(2);
+
+    // A number to text reaches someone: nothing to say.
+    stored.serverAlertPhoneNumber = new Phone("+15550100");
+    await runAt(later(130), standing());
+    expect(noticed()).toBe(2);
   });
 });

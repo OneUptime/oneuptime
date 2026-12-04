@@ -1,6 +1,14 @@
 import "@testing-library/jest-dom";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import fs from "fs";
 import { createInstance, i18n } from "i18next";
 import path from "path";
@@ -18,6 +26,10 @@ import { getJestSpyOn } from "../../Spy";
  * admins' devices - on, on a self-hosted server where nobody chose, as the
  * job reads it. Its edit form starts the switch there too. Every word is in
  * every language the Admin Dashboard speaks.
+ *
+ * #12787: it says how many devices push reaches, warns while nobody would
+ * be told that the server's email stopped, and Send Test says what each
+ * way did - in a dialog with one button.
  */
 
 jest.setTimeout(60000);
@@ -71,11 +83,30 @@ jest.mock("../../../UI/Config", () => {
 import ServerAlertsCard, {
   SERVER_ALERTS_CARD_TEST_ID,
   SERVER_ALERTS_COPY,
+  SERVER_ALERTS_NOBODY_TEST_ID,
+  SERVER_ALERTS_REACH_TEST_ID,
+  SERVER_ALERTS_TEST_RESULTS_TEST_ID,
   isServerAlertPushOn,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertsCard";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
 import Phone from "../../../Types/Phone";
+import ServerAlertReachUtil, {
+  ServerAlertReach,
+} from "../../../Types/ServerSending/ServerAlertReach";
+import {
+  SERVER_ALERTS_ROUTE,
+  SERVER_ALERTS_TEST_ROUTE,
+  ServerAlertTestResult,
+} from "../../../Types/ServerSending/ServerAlertsAnswer";
+import { ServerAlertChannel } from "../../../Types/ServerSending/ServerAlerts";
+import {
+  ServerChannelStatus,
+  ServerSendingChannel,
+  ServerSendingState,
+} from "../../../Types/ServerSending/ServerSendingStatus";
 import API from "../../../UI/Utils/API/API";
 import UserUtil from "../../../UI/Utils/User";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
@@ -102,6 +133,45 @@ function readLocale(locale: string): Locale {
 }
 
 let stored: Partial<GlobalConfig> = {};
+
+/*
+ * Whom outage notifications reach, as GET /global-config/server-alerts
+ * answers (#12787): null answers 500, as a server that could not read it.
+ */
+let reach: ServerAlertReach | null = null;
+// What POST /global-config/server-alerts/test answers.
+let testResults: Array<ServerAlertTestResult> = [];
+let fetched: Array<{ method: string; url: string }> = [];
+
+function reachOf(data: {
+  devices: number;
+  smsNumber?: string;
+}): ServerAlertReach {
+  return ServerAlertReachUtil.getReach({
+    settings: {
+      smsNumber: data.smsNumber || null,
+      isPushOn: true,
+      adminNotificationEmail: null,
+      isMasterAdminsFallbackOn: true,
+    },
+    answer: {
+      channels: [
+        ServerSendingChannel.Email,
+        ServerSendingChannel.SMS,
+        ServerSendingChannel.Push,
+      ].map((channel: ServerSendingChannel): ServerChannelStatus => {
+        return {
+          channel: channel,
+          state: ServerSendingState.Working,
+        } as ServerChannelStatus;
+      }),
+      globalProbes: null,
+    },
+    masterAdmins: 1,
+    masterAdminsWithDevices: data.devices > 0 ? 1 : 0,
+    devices: data.devices,
+  });
+}
 
 async function settle(): Promise<void> {
   for (let index: number = 0; index < 20; index++) {
@@ -142,10 +212,40 @@ beforeEach(() => {
     return item;
   });
 
+  reach = null;
+  testResults = [];
+  fetched = [];
+
   getJestSpyOn(UserUtil, "isMasterAdmin").mockReturnValue(true);
-  getJestSpyOn(API, "fetch").mockImplementation(async (): Promise<unknown> => {
-    return new HTTPErrorResponse(500, { message: "Not in this test." }, {});
-  });
+  getJestSpyOn(API, "fetch").mockImplementation(
+    async (options: unknown): Promise<unknown> => {
+      const request: { method?: unknown; url?: unknown } = options as {
+        method?: unknown;
+        url?: unknown;
+      };
+      const url: string = String(request.url);
+
+      fetched.push({ method: String(request.method), url: url });
+
+      if (url.endsWith(SERVER_ALERTS_TEST_ROUTE)) {
+        return new HTTPResponse<JSONObject>(
+          200,
+          { results: testResults } as unknown as JSONObject,
+          {},
+        );
+      }
+
+      if (url.endsWith(SERVER_ALERTS_ROUTE) && reach) {
+        return new HTTPResponse<JSONObject>(
+          200,
+          { reach: reach } as unknown as JSONObject,
+          {},
+        );
+      }
+
+      return new HTTPErrorResponse(500, { message: "Not in this test." }, {});
+    },
+  );
 });
 
 afterEach(() => {
@@ -221,6 +321,140 @@ describe("the card", () => {
   });
 });
 
+/*
+ * #12787: a new server's push reaches no device until a master admin signs
+ * in to the OneUptime app, and no number is texted - the card says so.
+ */
+describe("whom it reaches", () => {
+  test("how many devices push reaches, in the count's own form", async () => {
+    reach = reachOf({ devices: 2 });
+    await renderIn();
+
+    expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toHaveTextContent(
+      "Push reaches 2 devices of master admins.",
+    );
+    expect(screen.queryByTestId(SERVER_ALERTS_NOBODY_TEST_ID)).toBeNull();
+    expect(
+      fetched.some((one: { method: string; url: string }): boolean => {
+        return one.url.endsWith(SERVER_ALERTS_ROUTE);
+      }),
+    ).toBe(true);
+
+    cleanup();
+    reach = reachOf({ devices: 1 });
+    await renderIn();
+
+    expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toHaveTextContent(
+      "Push reaches 1 device of master admins.",
+    );
+  });
+
+  test("a new server: push reaches no device, and nobody would be told that email stopped", async () => {
+    reach = reachOf({ devices: 0 });
+    await renderIn();
+
+    expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toHaveTextContent(
+      SERVER_ALERTS_COPY.pushReachesNoDevice,
+    );
+    expect(screen.getByTestId(SERVER_ALERTS_NOBODY_TEST_ID)).toHaveTextContent(
+      SERVER_ALERTS_COPY.reachesNobody,
+    );
+  });
+
+  test("a number to text reaches someone: no warning", async () => {
+    reach = reachOf({ devices: 0, smsNumber: "+15550100" });
+    await renderIn();
+
+    expect(screen.queryByTestId(SERVER_ALERTS_NOBODY_TEST_ID)).toBeNull();
+  });
+
+  test("whom it reaches, unread, says nothing of it", async () => {
+    await renderIn();
+
+    expect(screen.queryByTestId(SERVER_ALERTS_REACH_TEST_ID)).toBeNull();
+    expect(screen.queryByTestId(SERVER_ALERTS_NOBODY_TEST_ID)).toBeNull();
+  });
+});
+
+describe("Send Test", () => {
+  async function sendTest(): Promise<HTMLElement> {
+    fireEvent.click(
+      within(screen.getByTestId(SERVER_ALERTS_CARD_TEST_ID)).getByText(
+        SERVER_ALERTS_COPY.sendTest,
+      ),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("modal")).toBeInTheDocument();
+    });
+    await settle();
+
+    return screen.getByTestId("modal");
+  }
+
+  test("says what each way did and what its provider said, in a dialog with one button", async () => {
+    reach = reachOf({ devices: 1 });
+    testResults = [
+      { channel: ServerAlertChannel.Push, took: true, said: null },
+      {
+        channel: ServerAlertChannel.SMS,
+        took: false,
+        said: "Twilio error 21608: the number is unverified.",
+      },
+      {
+        channel: ServerAlertChannel.MasterAdmins,
+        took: false,
+        said: "Your account has no email address.",
+      },
+    ];
+    await renderIn();
+
+    const dialog: HTMLElement = await sendTest();
+
+    expect(
+      fetched.filter((one: { method: string; url: string }): boolean => {
+        return one.url.endsWith(SERVER_ALERTS_TEST_ROUTE);
+      }),
+    ).toHaveLength(1);
+    expect(
+      within(dialog).getByText(SERVER_ALERTS_COPY.testTitle),
+    ).toBeVisible();
+
+    const rows: Array<HTMLElement> = within(
+      within(dialog).getByTestId(SERVER_ALERTS_TEST_RESULTS_TEST_ID),
+    ).getAllByRole("listitem");
+
+    expect(
+      rows.map((row: HTMLElement): string => {
+        return row.textContent || "";
+      }),
+    ).toEqual([
+      "Push to master admins' devices: sent.",
+      "SMS to the number above: not sent. Twilio error 21608: the number is unverified.",
+      "Master admins' own email, sent to you alone for the test: not sent. Your account has no email address.",
+    ]);
+
+    // One button, which only closes it.
+    expect(
+      within(dialog).getAllByRole("button", { name: "Close" }),
+    ).toHaveLength(1);
+    expect(within(dialog).queryByRole("button", { name: "Cancel" })).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await settle();
+
+    expect(screen.queryByTestId("modal")).toBeNull();
+  });
+
+  test("with nothing chosen, says so", async () => {
+    await renderIn();
+
+    const dialog: HTMLElement = await sendTest();
+
+    expect(dialog).toHaveTextContent(SERVER_ALERTS_COPY.testNothingChosen);
+  });
+});
+
 describe("in every language", () => {
   const WORDS: Array<string> = [
     SERVER_ALERTS_COPY.title,
@@ -230,13 +464,26 @@ describe("in every language", () => {
     SERVER_ALERTS_COPY.phoneDescription,
     SERVER_ALERTS_COPY.pushTitle,
     SERVER_ALERTS_COPY.pushDescription,
+    // #12787: whom it reaches, and Send Test.
+    SERVER_ALERTS_COPY.pushReaches.other,
+    `${SERVER_ALERTS_COPY.pushReaches.other}_one`,
+    SERVER_ALERTS_COPY.pushReachesNoDevice,
+    SERVER_ALERTS_COPY.reachesNobody,
+    SERVER_ALERTS_COPY.testTitle,
+    SERVER_ALERTS_COPY.testSending,
+    SERVER_ALERTS_COPY.testNothingChosen,
+    SERVER_ALERTS_COPY.testTook,
+    SERVER_ALERTS_COPY.testNotTaken,
+    ...Object.values(SERVER_ALERTS_COPY.channels),
   ];
 
   test("English holds every word as itself", () => {
     const english: Locale = readLocale("en");
 
     for (const word of WORDS) {
-      expect(english[word]).toBe(word);
+      expect(english[word]).toBe(
+        word.endsWith("_one") ? SERVER_ALERTS_COPY.pushReaches.one : word,
+      );
     }
   });
 

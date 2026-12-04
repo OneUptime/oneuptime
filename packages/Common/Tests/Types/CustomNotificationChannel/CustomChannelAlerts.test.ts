@@ -10,6 +10,7 @@ import ServerAlertsUtil, {
   SERVER_ALERT_MIN_INTERVAL_MS,
   ServerAlertChannel,
   ServerAlertCondition,
+  ServerAlertMessage,
   ServerAlertPlan,
   ServerAlertSettings,
   ServerAlertState,
@@ -273,17 +274,46 @@ describe("as an Outage Notifications subject", () => {
     });
   };
 
-  test("the first look only notes where they stand", () => {
+  test("the first look tells a channel failing already once, and only notes one that works (#12787)", () => {
     const first: ServerAlertPlan = plan({
       state: {},
       customChannels: failing,
       now: NOW,
     });
 
-    expect(first.messages).toEqual([]);
+    expect(
+      first.messages.filter((message: ServerAlertMessage): boolean => {
+        return message.subject === ServerAlertSubject.CustomChannels;
+      }),
+    ).toEqual([
+      {
+        subject: ServerAlertSubject.CustomChannels,
+        condition: ServerAlertCondition.Failing,
+        channels: [
+          ServerAlertChannel.Push,
+          ServerAlertChannel.SMS,
+          ServerAlertChannel.Email,
+        ],
+      },
+    ]);
     expect(first.hasStateChanged).toBe(true);
     expect(first.state[ServerAlertSubject.CustomChannels]?.told).toBe(
-      ServerAlertCondition.Failing,
+      ServerAlertCondition.Working,
+    );
+
+    const noted: ServerAlertPlan = plan({
+      state: {},
+      customChannels: working,
+      now: NOW,
+    });
+
+    expect(
+      noted.messages.filter((message: ServerAlertMessage): boolean => {
+        return message.subject === ServerAlertSubject.CustomChannels;
+      }),
+    ).toEqual([]);
+    expect(noted.state[ServerAlertSubject.CustomChannels]?.told).toBe(
+      ServerAlertCondition.Working,
     );
   });
 
@@ -395,11 +425,19 @@ describe("as an Outage Notifications subject", () => {
   });
 
   test("what was told is kept, and read back", () => {
-    const state: ServerAlertState = plan({
+    const first: ServerAlertPlan = plan({
       state: {},
       customChannels: failing,
       now: NOW,
-    }).state;
+    });
+    const state: ServerAlertState = ServerAlertsUtil.afterSending({
+      state: first.state,
+      message: first.messages.find((message: ServerAlertMessage): boolean => {
+        return message.subject === ServerAlertSubject.CustomChannels;
+      })!,
+      sentThrough: [ServerAlertChannel.Push],
+      now: NOW,
+    });
 
     expect(
       ServerAlertsUtil.readState(
@@ -407,8 +445,8 @@ describe("as an Outage Notifications subject", () => {
       )[ServerAlertSubject.CustomChannels],
     ).toEqual({
       told: ServerAlertCondition.Failing,
-      toldAt: null,
-      triedAt: null,
+      toldAt: NOW.toISOString(),
+      triedAt: NOW.toISOString(),
     });
   });
 });

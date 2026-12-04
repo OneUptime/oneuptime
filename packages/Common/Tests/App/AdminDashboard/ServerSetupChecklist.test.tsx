@@ -110,6 +110,9 @@ import {
   ServerSendingChannel,
   ServerSendingState,
 } from "../../../Types/ServerSending/ServerSendingStatus";
+import ServerAlertReachUtil, {
+  ServerAlertReach,
+} from "../../../Types/ServerSending/ServerAlertReach";
 import ServerSetupChecklistUtil, {
   SERVER_SETUP_BACKUP_SCRIPT_WORDS,
   SERVER_SETUP_CHECKED_WORDS,
@@ -211,6 +214,27 @@ function channel(
   };
 }
 
+// Whom outage notifications reach (#12787): a master admin's device, or nobody.
+function outageReach(reaches: boolean): ServerAlertReach {
+  return ServerAlertReachUtil.getReach({
+    settings: {
+      smsNumber: null,
+      isPushOn: true,
+      adminNotificationEmail: null,
+      isMasterAdminsFallbackOn: true,
+    },
+    answer: {
+      channels: [
+        channel(ServerSendingChannel.Push, ServerSendingState.Working),
+      ],
+      globalProbes: null,
+    },
+    masterAdmins: 1,
+    masterAdminsWithDevices: reaches ? 1 : 0,
+    devices: reaches ? 1 : 0,
+  });
+}
+
 function facts(overrides: Partial<ServerSetupFacts> = {}): ServerSetupFacts {
   return {
     isHttpsSetUp: false,
@@ -229,6 +253,7 @@ function facts(overrides: Partial<ServerSetupFacts> = {}): ServerSetupFacts {
     },
     lastBackup: null,
     hasScheduledBackups: false,
+    outageNotifications: outageReach(false),
     isBrowserPushSetUp: false,
     hasAiProvider: false,
     hasSingleSignOn: false,
@@ -529,6 +554,49 @@ describe("the rows of a server that has just started", () => {
 
     expect(actionsOf(backups)[0]).toBe(
       "route | Set up backups | /admin/settings/backups",
+    );
+  });
+
+  /*
+   * #12787: a new server's outage notifications reach nobody - no master
+   * admin has signed in to the app, and no number is texted. The row says
+   * so, and opens Settings > Emails, where the Outage Notifications card
+   * is and Send Test says what each way did.
+   */
+  test("outage notifications: nobody is told; set them up on Settings > Emails, or not needed", () => {
+    const outage: ServerSetupRow = row(
+      rows,
+      ServerSetupCheckId.OutageNotifications,
+    );
+
+    expect(outage.isFinished).toBe(false);
+    expect(words(outage.status)).toBe(
+      "Nobody is told when this server's email stops working: no master admin has a device push reaches, and no number is texted.",
+    );
+    expect(actionsOf(outage)).toEqual([
+      "route | Set up outage notifications | /admin/settings/smtp",
+      "choose | Not needed | secondary",
+    ]);
+
+    const reached: ServerSetupRow = row(
+      rowsFor(answerFor({ outageNotifications: outageReach(true) })),
+      ServerSetupCheckId.OutageNotifications,
+    );
+
+    expect(reached.isFinished).toBe(true);
+    expect(words(reached.status)).toBe(
+      "Master admins are told by push or SMS, even when this server's email stops working.",
+    );
+    expect(reached.actions).toEqual([]);
+
+    const unread: ServerSetupRow = row(
+      rowsFor(answerFor({ outageNotifications: null })),
+      ServerSetupCheckId.OutageNotifications,
+    );
+
+    expect(unread.isFinished).toBe(false);
+    expect(words(unread.status)).toBe(
+      "Not checked: OneUptime could not read who outage notifications reach.",
     );
   });
 
@@ -1115,7 +1183,7 @@ describe("the page", () => {
     ).toHaveTextContent("0 of 3 done");
     expect(
       within(checklist).getByTestId("server-setup-recommended-progress"),
-    ).toHaveTextContent("1 of 4 done");
+    ).toHaveTextContent("1 of 5 done");
     expect(
       within(checklist).queryByTestId("server-setup-browser-push"),
     ).toBeNull();
@@ -1413,6 +1481,7 @@ describe("the page", () => {
         email: channel(ServerSendingChannel.Email, ServerSendingState.Working),
         globalProbes: { total: 1, reporting: 1 },
         lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
+        outageNotifications: outageReach(true),
         choices: chose(
           ServerSetupCheckId.SmsAndCalls,
           ServerSetupChoiceKind.Skipped,

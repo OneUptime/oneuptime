@@ -89,7 +89,8 @@ import ServerSendingStatusUtil, {
  * (SERVER_ALERT_MIN_INTERVAL_MS): a change while that hour runs waits for
  * it, and is said then only if it still holds, so email that flaps says
  * what it last settled on, once. The first look at a thing - a new server,
- * or the first run after an upgrade - only notes where it stands. A change
+ * or the first run after an upgrade - notes where it stands, and tells one
+ * already failing once (#12787; getFirstLook). A change
  * no channel can carry is not told, nothing is thrown, and it goes out once
  * a channel can carry it. What was last told is kept on the server
  * (GlobalConfig.serverAlertState), written only when it changes.
@@ -183,6 +184,11 @@ export enum ServerAlertChannel {
   Push = "push",
   SMS = "sms",
   Email = "email",
+  /*
+   * Each master admin's own email (#12787): tried last, and only when
+   * nothing master admins chose took the message.
+   */
+  MasterAdmins = "masterAdmins",
 }
 
 // At most one message about a thing in this long.
@@ -231,6 +237,12 @@ export interface ServerAlertSettings {
   smsNumber: string | null;
   isPushOn: boolean;
   adminNotificationEmail: string | null;
+  /*
+   * Whether each master admin's own email carries what nothing they chose
+   * can (#12787): on wherever anything goes, off on OneUptime Cloud until
+   * its operator chooses. Left out: off.
+   */
+  isMasterAdminsFallbackOn?: boolean | undefined;
 }
 
 /*
@@ -260,7 +272,12 @@ export const getServerAlertSettings: (data: {
   isBillingEnabled: boolean;
 }): ServerAlertSettings => {
   if (data.isBillingEnabled && data.isPushOn !== true && !data.smsNumber) {
-    return { smsNumber: null, isPushOn: false, adminNotificationEmail: null };
+    return {
+      smsNumber: null,
+      isPushOn: false,
+      adminNotificationEmail: null,
+      isMasterAdminsFallbackOn: false,
+    };
   }
 
   return {
@@ -270,6 +287,7 @@ export const getServerAlertSettings: (data: {
         ? isServerAlertPushOnByDefault(data.isBillingEnabled)
         : data.isPushOn,
     adminNotificationEmail: data.adminNotificationEmail || null,
+    isMasterAdminsFallbackOn: true,
   };
 };
 
@@ -311,6 +329,7 @@ const SENDING_CHANNEL_OF: {
   [ServerAlertChannel.Push]: ServerSendingChannel.Push,
   [ServerAlertChannel.SMS]: ServerSendingChannel.SMS,
   [ServerAlertChannel.Email]: ServerSendingChannel.Email,
+  [ServerAlertChannel.MasterAdmins]: ServerSendingChannel.Email,
 };
 
 const readTime: (value: unknown) => string | null = (
@@ -691,6 +710,18 @@ export default class ServerAlertsUtil {
       chosen.push(ServerAlertChannel.Email);
     }
 
+    /*
+     * Last, each master admin's own email (#12787): the job sends through
+     * it only when nothing before it took the message - a push that found
+     * no device, an SMS refused. Never about email.
+     */
+    if (
+      settings.isMasterAdminsFallbackOn === true &&
+      subject !== ServerAlertSubject.Email
+    ) {
+      chosen.push(ServerAlertChannel.MasterAdmins);
+    }
+
     return chosen.filter((channel: ServerAlertChannel): boolean => {
       // Never the channel the message is about.
       if (
@@ -748,13 +779,13 @@ export default class ServerAlertsUtil {
         continue;
       }
 
-      const told: ServerAlertSubjectState | undefined = state[subject];
+      let told: ServerAlertSubjectState | undefined = state[subject];
 
-      // The first look only notes where it stands.
+      // The first look notes where it stands, and tells one that fails (#12787).
       if (!told) {
-        state[subject] = { told: condition, toldAt: null, triedAt: null };
+        told = ServerAlertsUtil.getFirstLook(subject, condition);
+        state[subject] = told;
         hasStateChanged = true;
-        continue;
       }
 
       if (told.told === condition) {
@@ -780,6 +811,32 @@ export default class ServerAlertsUtil {
     }
 
     return { messages, state, hasStateChanged };
+  }
+
+  /*
+   * What the first look at a thing notes - a new server, or the first run
+   * after an upgrade that brought the thing. Where it stands, as before;
+   * but one that is failing already is noted as working, so it is told
+   * once, as any change is (#12787): a server that was broken when it was
+   * upgraded says so. When nothing can carry it, it waits for a channel,
+   * and when nothing took it, it is tried again an hour later. The
+   * server's own SMS, calls, push, WhatsApp and Telegram only note it
+   * (#12938): a token wrong from the first send is the verified install's
+   * to catch (#12847), and Server Setup says it to whoever sets them up.
+   */
+  public static getFirstLook(
+    subject: ServerAlertSubject,
+    condition: ServerAlertCondition,
+  ): ServerAlertSubjectState {
+    const isToldNow: boolean =
+      condition === ServerAlertCondition.Failing &&
+      !ServerChannelAlerts.isChannelSubject(subject);
+
+    return {
+      told: isToldNow ? ServerAlertCondition.Working : condition,
+      toldAt: null,
+      triedAt: null,
+    };
   }
 
   // Whether an hour has gone by since the thing was last told or tried.
