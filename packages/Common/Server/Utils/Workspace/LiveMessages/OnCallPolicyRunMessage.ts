@@ -30,6 +30,7 @@ import {
 } from "../../../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
   isOnCallPolicyRunEndedWhileWaiting,
+  isOnCallPolicyRunWaitingForOnCallHours,
   isOnCallPolicyRunWaitingForWorkingHours,
 } from "../../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunWait";
 import UserNotificationStatus from "../../../../Types/UserNotification/UserNotificationStatus";
@@ -1822,6 +1823,9 @@ export default class OnCallPolicyRunMessage {
               ? { pagingStartsAt: pagingStartsAt }
               : {}),
             isWaitingForWorkingHours: isOnCallPolicyRunWaitingForWorkingHours(
+              executionLog.statusMessage,
+            ),
+            isWaitingForOnCallHours: isOnCallPolicyRunWaitingForOnCallHours(
               executionLog.statusMessage,
             ),
           }

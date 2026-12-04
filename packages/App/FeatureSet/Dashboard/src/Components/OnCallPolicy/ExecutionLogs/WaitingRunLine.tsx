@@ -12,7 +12,8 @@ import React, { FunctionComponent, ReactElement } from "react";
  * WHAT A WAITING RUN WAITS FOR, IN THE READER'S WORDS (#7552).
  *
  * A run held before it pages - by an on-call rule that pages only during
- * working hours, or by OneUptime AI while it works - says why and when it
+ * working hours, by OneUptime AI while it works, or, having reached nobody,
+ * until a schedule's on-call hours begin - says why and when it
  * pages in its status message, in English for every reader
  * (OnCallDutyPolicyRunWait). The Execution Logs table drew that message as
  * it was: English on every page, and on an Arabic or Persian one laid out
@@ -34,6 +35,10 @@ export const WAITING_RUN_SENTENCES: Readonly<
   ),
   [OnCallPolicyRunWaitReason.OneUptimeAI]: translationKey(
     "Waiting for OneUptime AI. Paging starts {{time}} unless it resolves this.",
+  ),
+  // Nobody was meant to be on call: a schedule's off hours (#12654).
+  [OnCallPolicyRunWaitReason.OnCallHours]: translationKey(
+    "Waiting for on-call hours. Paging starts {{time}}.",
   ),
   [OnCallPolicyRunWaitReason.Other]: translationKey(
     "Waiting. Paging starts {{time}}.",

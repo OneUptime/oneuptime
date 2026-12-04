@@ -604,6 +604,7 @@ jobs:
           Tests/Server/Infrastructure/Postgres/AddCodeRepositoryProductionReviewLlmProviderPostgres.test.ts
           Tests/Server/API/MarkdownFilesPostgres.test.ts
           Tests/Server/Services/OnCallRosterActiveHoursPostgres.test.ts
+          Tests/Server/Services/OnCallScheduleOnCallHoursPostgres.test.ts
           Tests/Server/Services/TelemetryExceptionActivityPostgres.test.ts
           Tests/Server/Services/SignInStatementsPostgres.test.ts
           Tests/Server/Utils/Measurement/MeasurementBackfillProgressPostgres.test.ts

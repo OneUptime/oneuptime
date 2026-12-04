@@ -378,6 +378,11 @@ export interface OnCallPolicyRun {
   pagingStartsAt?: Date | undefined;
   isWaitingForWorkingHours?: boolean | undefined;
   /*
+   * Waiting: it reached nobody because a schedule of its policy is in its
+   * off hours, and waits for its on-call hours to begin (#12654).
+   */
+  isWaitingForOnCallHours?: boolean | undefined;
+  /*
    * A run that waited and started before its hours began: why. Its record
    * came to match an on-call rule that pages right away
    * (WaitingRunsOnRecordChange).
@@ -1086,16 +1091,30 @@ export default class OnCallPolicyRunMessageView {
     const startsAt: Date | undefined = run.pagingStartsAt;
 
     if (!startsAt || isNaN(startsAt.getTime())) {
-      return run.isWaitingForWorkingHours
-        ? mdText`**Waiting for working hours.**`
+      if (run.isWaitingForWorkingHours) {
+        return mdText`**Waiting for working hours.**`;
+      }
+
+      return run.isWaitingForOnCallHours
+        ? mdText`**Waiting for on-call hours.**`
         : null;
     }
 
     const when: MarkdownText = WorkspaceMessageTime.dateAndTime(startsAt);
 
-    return run.isWaitingForWorkingHours
-      ? mdText`**Waiting for working hours.** Paging starts ${when}.`
-      : mdText`Paging starts ${when}.`;
+    if (run.isWaitingForWorkingHours) {
+      return mdText`**Waiting for working hours.** Paging starts ${when}.`;
+    }
+
+    /*
+     * It reached nobody: a schedule of its policy is in its off hours, and
+     * pages when they end (#12654).
+     */
+    if (run.isWaitingForOnCallHours) {
+      return mdText`**Waiting for on-call hours.** Nobody is meant to be on call now. Paging starts ${when}.`;
+    }
+
+    return mdText`Paging starts ${when}.`;
   }
 
   /*
