@@ -1539,6 +1539,8 @@
   "Back up the current data first": "انسخ البيانات الحالية احتياطيًا أولًا",
   "Recommended: you can go back to it. It takes about as long as a backup.": "موصى به: يمكنك العودة إليها. يستغرق ذلك تقريبًا مدة نسخة احتياطية.",
   "Without a backup first, this restore cannot be undone.": "دون نسخة احتياطية أولًا، لا يمكن التراجع عن هذه الاستعادة.",
+  "Restore it with this installation's ENCRYPTION_SECRET": "Restore it with this installation's ENCRYPTION_SECRET",
+  "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.": "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.",
   "While it restores": "أثناء الاستعادة",
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "يستمر OneUptime في العمل على البيانات الحالية، ثم ينتقل إلى البيانات المستعادة في لحظة. تظهر كل خطوة على هذه الصفحة.",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "قد يُسجَّل خروجك بعد ذلك: سجّل الدخول بحساب موجود في النسخة الاحتياطية.",

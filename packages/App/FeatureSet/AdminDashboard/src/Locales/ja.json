@@ -1539,6 +1539,8 @@
   "Back up the current data first": "先に現在のデータをバックアップ",
   "Recommended: you can go back to it. It takes about as long as a backup.": "推奨: 元に戻せます。バックアップとほぼ同じ時間がかかります。",
   "Without a backup first, this restore cannot be undone.": "先にバックアップしないと、この復元は元に戻せません。",
+  "Restore it with this installation's ENCRYPTION_SECRET": "Restore it with this installation's ENCRYPTION_SECRET",
+  "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.": "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.",
   "While it restores": "復元中の動作",
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime は現在のデータで動き続け、その後一瞬で復元したデータに切り替わります。各ステップはこのページに表示されます。",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "復元後にサインアウトされる場合があります。バックアップに含まれるアカウントでサインインしてください。",

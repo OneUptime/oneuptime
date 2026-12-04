@@ -1539,6 +1539,8 @@
   "Back up the current data first": "पहले मौजूदा डेटा का बैकअप लें",
   "Recommended: you can go back to it. It takes about as long as a backup.": "अनुशंसित: आप उस पर वापस जा सकते हैं। इसमें लगभग एक बैकअप जितना समय लगता है।",
   "Without a backup first, this restore cannot be undone.": "पहले बैकअप लिए बिना यह रीस्टोर वापस नहीं लिया जा सकता।",
+  "Restore it with this installation's ENCRYPTION_SECRET": "Restore it with this installation's ENCRYPTION_SECRET",
+  "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.": "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.",
   "While it restores": "रीस्टोर के दौरान",
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime मौजूदा डेटा पर चलता रहता है, फिर एक पल में रीस्टोर किए गए डेटा पर स्विच हो जाता है। हर चरण इस पेज पर दिखता है।",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "इसके बाद आप साइन आउट हो सकते हैं: ऐसे खाते से साइन इन करें जो बैकअप में है।",

@@ -1539,6 +1539,8 @@
   "Back up the current data first": "Back up the current data first",
   "Recommended: you can go back to it. It takes about as long as a backup.": "Recommended: you can go back to it. It takes about as long as a backup.",
   "Without a backup first, this restore cannot be undone.": "Without a backup first, this restore cannot be undone.",
+  "Restore it with this installation's ENCRYPTION_SECRET": "Restore it with this installation's ENCRYPTION_SECRET",
+  "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.": "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.",
   "While it restores": "While it restores",
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "You may be signed out afterwards: sign in with an account that is in the backup.",

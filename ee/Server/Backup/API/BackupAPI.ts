@@ -51,6 +51,9 @@ import BackupScheduler, {
 } from "../BackupScheduler";
 import {
   buildRestorePreview,
+  getUnacknowledgedWarnings,
+  readAcknowledgedWarnings,
+  RestoreIssue,
   RestorePreview,
   restorePreviewToJson,
 } from "../RestorePreview";
@@ -66,7 +69,8 @@ import { deleteBackupPrefix } from "../Storage/BackupStorage";
  *                                  the databases' sizes, the tools, the license
  *   POST /backup/run-now           queue a backup now
  *   POST /backup/restore-preview   what a restore of a backup would replace
- *   POST /backup/restore           queue a restore (typed confirmation)
+ *   POST /backup/restore           queue a restore (typed confirmation, and
+ *                                  each warning that needs it acknowledged)
  *   POST /backup/cancel            cancel a queued or running backup or restore
  *   POST /backup/delete            delete a backup (its files, then its row)
  *   POST /backup/find              find the backups at the destination
@@ -421,6 +425,25 @@ export class BackupApiHandlers {
       );
     }
 
+    // A backup made with another ENCRYPTION_SECRET, only once said so (#12874).
+    const acknowledgedWarnings: Array<string> = readAcknowledgedWarnings(
+      body["acknowledgedWarnings"],
+    );
+    const unacknowledged: Array<RestoreIssue> = getUnacknowledgedWarnings({
+      warnings: preview.warnings,
+      acknowledged: acknowledgedWarnings,
+    });
+
+    if (unacknowledged.length > 0) {
+      throw new BadDataException(
+        `${unacknowledged
+          .map((warning: RestoreIssue): string => {
+            return warning.message;
+          })
+          .join(" ")} Acknowledge it to restore this backup.`,
+      );
+    }
+
     const run: BackupRun = new BackupRun();
     run.kind = BackupRunKind.Restore;
     run.trigger = BackupRunTrigger.Manual;
@@ -428,7 +451,10 @@ export class BackupApiHandlers {
     run.includesPostgres = includesPostgres;
     run.includesClickhouse = includesClickhouse;
     run.restoredBackupRunId = new ObjectID(preview.backup.id);
-    run.runnerState = { takeBackupFirst: body["takeBackupFirst"] !== false };
+    run.runnerState = {
+      takeBackupFirst: body["takeBackupFirst"] !== false,
+      ...(acknowledgedWarnings.length > 0 ? { acknowledgedWarnings } : {}),
+    };
 
     if (data.props.userId) {
       run.createdByUserId = data.props.userId;

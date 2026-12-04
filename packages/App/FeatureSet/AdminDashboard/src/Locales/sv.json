@@ -1539,6 +1539,8 @@
   "Back up the current data first": "Säkerhetskopiera nuvarande data först",
   "Recommended: you can go back to it. It takes about as long as a backup.": "Rekommenderas: du kan gå tillbaka till dem. Det tar ungefär lika lång tid som en säkerhetskopiering.",
   "Without a backup first, this restore cannot be undone.": "Utan en säkerhetskopia först kan den här återställningen inte ångras.",
+  "Restore it with this installation's ENCRYPTION_SECRET": "Restore it with this installation's ENCRYPTION_SECRET",
+  "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.": "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.",
   "While it restores": "Medan den återställer",
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime fortsätter köra på nuvarande data och byter sedan till de återställda data på ett ögonblick. Varje steg visas på den här sidan.",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "Du kan bli utloggad efteråt: logga in med ett konto som finns i säkerhetskopian.",

@@ -1539,6 +1539,8 @@
   "Back up the current data first": "先備份目前的資料",
   "Recommended: you can go back to it. It takes about as long as a backup.": "建議：你可以回到目前的資料。所需時間與一次備份差不多。",
   "Without a backup first, this restore cannot be undone.": "如果不先備份，此還原將無法復原。",
+  "Restore it with this installation's ENCRYPTION_SECRET": "Restore it with this installation's ENCRYPTION_SECRET",
+  "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.": "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.",
   "While it restores": "還原期間",
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime 會繼續使用目前的資料運作，然後在片刻之間切換到還原後的資料。每個步驟都會顯示在此頁面上。",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "之後你可能會被登出：請使用備份中存在的帳戶登入。",

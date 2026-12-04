@@ -1539,6 +1539,8 @@
   "Back up the current data first": "Zuerst die aktuellen Daten sichern",
   "Recommended: you can go back to it. It takes about as long as a backup.": "Empfohlen: So können Sie zu ihnen zurückkehren. Es dauert etwa so lange wie ein Backup.",
   "Without a backup first, this restore cannot be undone.": "Ohne vorheriges Backup kann diese Wiederherstellung nicht rückgängig gemacht werden.",
+  "Restore it with this installation's ENCRYPTION_SECRET": "Restore it with this installation's ENCRYPTION_SECRET",
+  "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.": "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.",
   "While it restores": "Während der Wiederherstellung",
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime läuft mit den aktuellen Daten weiter und wechselt dann in einem Moment zu den wiederhergestellten Daten. Jeder Schritt erscheint auf dieser Seite.",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "Danach werden Sie möglicherweise abgemeldet: Melden Sie sich mit einem Konto an, das im Backup enthalten ist.",

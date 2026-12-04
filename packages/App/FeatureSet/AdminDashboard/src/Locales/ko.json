@@ -1539,6 +1539,8 @@
   "Back up the current data first": "먼저 현재 데이터 백업",
   "Recommended: you can go back to it. It takes about as long as a backup.": "권장: 다시 되돌릴 수 있습니다. 백업과 비슷한 시간이 걸립니다.",
   "Without a backup first, this restore cannot be undone.": "먼저 백업하지 않으면 이 복원은 되돌릴 수 없습니다.",
+  "Restore it with this installation's ENCRYPTION_SECRET": "Restore it with this installation's ENCRYPTION_SECRET",
+  "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.": "I understand: until ENCRYPTION_SECRET is set to the value this backup was made with, its stored credentials read as empty, password sign-ins fail, API, probe and ingestion keys do not match, and OneUptime may not start again.",
   "While it restores": "복원하는 동안",
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime은 현재 데이터로 계속 실행되다가 잠시 후 복원된 데이터로 전환됩니다. 각 단계는 이 페이지에 표시됩니다.",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "복원 후 로그아웃될 수 있습니다. 백업에 있는 계정으로 로그인하세요.",
