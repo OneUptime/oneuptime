@@ -78,6 +78,17 @@ learned one can find their way around the next.
   step (#7759). Enforced by
   [HomePage](../../packages/Common/Tests/App/Dashboard/HomePage.test.tsx) for Home; elsewhere, not
   enforced: use judgement.
+- **Home filtered by owner is that owner's open work, and says so.** Teams that share a project each
+  saw every team's open work on Home (#12701). Home has the Owner chip every list has, right over its
+  health card. Set, it narrows the headline, the strip, Needs attention and Upcoming maintenance to
+  what the chip matches, and every number and View all opens its list with the same chip set, so the
+  list shows what Home counted. The totals that tell an empty project from a healthy one stay the
+  project's; Setup and the products' own open work, which no owner narrows, are left out while Home
+  is filtered. The page says it is filtered, says in its own words when nothing open matches - never
+  "All systems operational" - and Clear all brings the whole project back. A role that may not filter
+  every kind Home counts gets no chip: one unfiltered number would count other teams' work (#12729).
+  Enforced by
+  [HomeOwnerFilter](../../packages/Common/Tests/App/Dashboard/HomeOwnerFilter.test.tsx).
 - **A job that crosses products is a guided setup, on one page.** "Know when my website is down" needs a
   monitor, who is told and a test page; three products would leave the person to find the chain. A
   guided setup draws its steps in `Components/GuidedSetup/GuidedSetupFrame`: each step saves real
