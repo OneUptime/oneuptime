@@ -1371,6 +1371,12 @@ const EMPTY_TABLES = [
    */
   "CloudCostGroup",
   "KubernetesCluster",
+  /*
+   * Cloud's side menu counts the changes for a saving that wait for an
+   * owner's approval, beside Savings (#12602): this project never applied,
+   * asked for or scheduled a saving, as the Savings strip's answer says.
+   */
+  "CloudSavingsAction",
 ];
 
 function isModelled(modelType) {
