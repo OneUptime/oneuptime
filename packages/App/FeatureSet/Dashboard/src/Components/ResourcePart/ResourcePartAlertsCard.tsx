@@ -83,7 +83,8 @@ const ResourcePartAlertsCard: FunctionComponent<ComponentProps> = (
 
     /*
      * The reading comes with the card's first read, not with the page
-     * (#12704): it is built from every monitor type's alert templates.
+     * (#12704): it is built from the resource type's alert templates, which
+     * it loads then (#12734).
      */
     import("./ResourcePartAlertCoverage")
       .then((coverage: typeof import("./ResourcePartAlertCoverage")) => {

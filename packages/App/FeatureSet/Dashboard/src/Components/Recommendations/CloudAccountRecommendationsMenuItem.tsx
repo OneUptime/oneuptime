@@ -35,7 +35,7 @@ const CloudAccountRecommendationsMenuItem: FunctionComponent<ComponentProps> = (
   useAsyncEffect(async () => {
     /*
      * Its module comes with the first count, not with the page (#12704):
-     * the count is built from every monitor type's alert templates.
+     * the count is built from the cloud alert templates (#12734).
      */
     try {
       const { countAvailableCloudAccountRecommendations } = await import(

@@ -33,7 +33,10 @@ const DASHBOARD: string = path.resolve(
  *   - a part's alerts card;
  *   - the Recommendations tabs and the telemetry setup, which their section's
  *     routes hold with every other page of the section.
- * Each of these loads the catalog when it first draws or counts now.
+ * Each of these loads the catalog when it first draws or counts now, and
+ * then only the entry of the resource type it offers, with that type's
+ * templates (MonitorRecommendationCatalogLoader, #12734): no page loads the
+ * whole catalog any more.
  *
  * Built as the Dashboard builds (the shared esbuild config, for production),
  * with the modules below as the entry (Helpers/FirstLoadBuild), as
@@ -84,9 +87,9 @@ interface LeftOut {
 // What only offering the alerts needs, and so loads when they are offered.
 const LOADED_WHEN_OFFERED: ReadonlyArray<LeftOut> = [
   {
-    name: "the recommendation catalog",
-    file: "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalog.ts",
-    input: "Types/Monitor/Recommendation/MonitorRecommendationCatalog.ts",
+    name: "a resource type's recommendations, the catalog's host entry",
+    file: "Common/Types/Monitor/Recommendation/Catalog/HostRecommendations.ts",
+    input: "Types/Monitor/Recommendation/Catalog/HostRecommendations.ts",
   },
   {
     name: "the fleet-wide alerts' builder",
@@ -134,9 +137,10 @@ const LOADED_WHEN_OFFERED: ReadonlyArray<LeftOut> = [
     input: "Components/Recommendations/MonitorRecommendations.tsx",
   },
   {
-    name: "what the tabs read a resource with, which reads templates of its own",
-    file: "App/FeatureSet/Dashboard/src/Components/Recommendations/RecommendationResourceRegistry.ts",
-    input: "Components/Recommendations/RecommendationResourceRegistry.ts",
+    name: "how a cloud resource is read, which reads the cloud templates",
+    file: "App/FeatureSet/Dashboard/src/Components/Recommendations/ResourceTypes/CloudResourceRecommendationResource.ts",
+    input:
+      "Components/Recommendations/ResourceTypes/CloudResourceRecommendationResource.ts",
   },
   {
     name: "the telemetry setup's steps",
@@ -189,6 +193,25 @@ describe("what a page that offers recommended alerts loads before it draws", () 
       expect(inputsUnder(built!.loadedLater, leftOut.input)).toHaveLength(1);
     },
   );
+
+  /*
+   * Each part loads one resource type's entries, with its templates
+   * (#12734): the whole catalog and the whole registry, with every type's
+   * templates and readers, are loaded by none of them, then or later.
+   */
+  test.each([
+    [
+      "the whole recommendation catalog",
+      "Types/Monitor/Recommendation/MonitorRecommendationCatalog.ts",
+    ],
+    [
+      "the whole registry the tabs read a resource with",
+      "Components/Recommendations/RecommendationResourceRegistry.ts",
+    ],
+  ])("never loads %s", (_name: string, input: string) => {
+    expect(inputsUnder(built!.firstLoad, input)).toEqual([]);
+    expect(inputsUnder(built!.loadedLater, input)).toEqual([]);
+  });
 
   test("holds no alert templates but the database's, which its pages read themselves", () => {
     const templates: Array<string> = built!.firstLoad

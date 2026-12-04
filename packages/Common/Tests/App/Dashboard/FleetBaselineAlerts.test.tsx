@@ -85,6 +85,8 @@ import MetricQueryConfigData from "../../../Types/Metrics/MetricQueryConfigData"
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import FleetAlertPolicyBuilder from "../../../Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
 import { getBaselineRecommendations } from "../../../Types/Monitor/Recommendation/FleetBaselineRecommendations";
+// What the catalog offers a host: the tab hands its list the type's entry (#12734).
+import hostRecommendations from "../../../Types/Monitor/Recommendation/Catalog/HostRecommendations";
 import { MonitorRecommendationCreatePlanItem } from "../../../Types/Monitor/Recommendation/MonitorRecommendationCreateUtil";
 import {
   MonitorRecommendation,
@@ -511,6 +513,7 @@ describe("Fleet-wide vs Single-Resource mode in MonitorRecommendations", () => {
       <MemoryRouter>
         <MonitorRecommendations
           resourceType={MonitorRecommendationResourceType.Host}
+          catalogDefinition={hostRecommendations}
           resourceIdentifier="web-01"
           resourceDisplayName="web-01"
           resourceId={new ObjectID("30000000-0000-4000-8000-000000000001")}

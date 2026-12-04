@@ -1,11 +1,9 @@
 import ObjectID from "Common/Types/ObjectID";
-import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
 import RecommendationType from "Common/Types/Recommendation/RecommendationType";
-import MonitorRecommendationCatalog, {
-  MonitorRecommendationResourceTypeDefinition,
-} from "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalog";
+import { MonitorRecommendationResourceTypeDefinition } from "Common/Types/Monitor/Recommendation/Catalog/CatalogShared";
+import { loadResourceTypeDefinition } from "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalogLoader";
 import {
   MonitorRecommendation,
   MonitorRecommendationContext,
@@ -14,19 +12,27 @@ import {
 import MonitorRecommendationCoverageApi from "./MonitorRecommendationCoverageApi";
 import RecommendationDismissalUtil from "./RecommendationDismissalUtil";
 import RecommendationFilterUtil from "./RecommendationFilterUtil";
-import RecommendationResourceRegistry, {
+import { loadRecommendationResourceDefinition } from "./RecommendationResourceRegistryLoader";
+import {
   RecommendationResourceDefinition,
-} from "./RecommendationResourceRegistry";
+  fetchRecommendationResource,
+  loadResourceContext,
+  readResourceIdentity,
+} from "./ResourceTypes/RecommendationResourceShared";
 import { RecommendationViewModel } from "./RecommendationViewModel";
 
 /*
  * WHAT THE RECOMMENDATIONS SIDE-MENU ENTRY COUNTS (RecommendationsSideMenuItem).
  *
- * The count is built from the recommendation catalog, which imports every
- * monitor type's alert templates: 1.65 MB of source. Every resource's page
+ * The count is built from the recommendation catalog's entry for the
+ * resource's type, and read with the registry's. Every resource's page
  * draws the entry in its side menu, so the entry loads this module when it
- * first counts, rather than with the page (#12704). It counts as it always
- * did: the resource and its context first, then the catalog.
+ * first counts, rather than with the page (#12704), and this module loads
+ * those two entries of the resource's type alone, with its alert templates,
+ * rather than the whole catalog and registry and every type's
+ * (MonitorRecommendationCatalogLoader, RecommendationResourceRegistryLoader,
+ * #12734). It counts as the registry and the page do: the resource and its
+ * context first, then the catalog.
  *
  * Answers undefined where the entry shows no count: an unknown resource
  * type, no recommendations, no telemetry yet, or anything failing.
@@ -35,17 +41,25 @@ export async function countActionableRecommendations(data: {
   resourceType: MonitorRecommendationResourceType;
   resourceId: ObjectID;
 }): Promise<number | undefined> {
-  const definition: MonitorRecommendationResourceTypeDefinition | undefined =
-    MonitorRecommendationCatalog.getResourceTypeDefinition(data.resourceType);
-
-  const resourceDefinition: RecommendationResourceDefinition | undefined =
-    RecommendationResourceRegistry.getDefinition(data.resourceType);
-
-  if (!definition || !resourceDefinition) {
-    return undefined;
-  }
-
   try {
+    /*
+     * How a resource of the type is read, and what the catalog offers one:
+     * the type's own modules, with its model and its alert templates and no
+     * other type's (#12734). Each is a download, and one that fails is a
+     * failure like any other here: no count.
+     */
+    const [resourceDefinition, definition]: [
+      RecommendationResourceDefinition | undefined,
+      MonitorRecommendationResourceTypeDefinition | undefined,
+    ] = await Promise.all([
+      loadRecommendationResourceDefinition(data.resourceType),
+      loadResourceTypeDefinition(data.resourceType),
+    ]);
+
+    if (!resourceDefinition || !definition) {
+      return undefined;
+    }
+
     /*
      * The fetch comes FIRST, before the catalog is consulted, because for a
      * service the catalog's answer depends on the row: a Java service is
@@ -55,18 +69,10 @@ export async function countActionableRecommendations(data: {
      * of the same number disagreeing is a far harder bug to spot than a
      * missing badge.
      */
-    let resource: BaseModel | null = null;
-
-    // A resource type whose row the person cannot read says how to read it.
-    if (resourceDefinition.loadResource) {
-      resource = await resourceDefinition.loadResource(data.resourceId);
-    } else {
-      resource = await ModelAPI.getItem({
-        modelType: resourceDefinition.modelType,
-        id: data.resourceId,
-        select: RecommendationResourceRegistry.getSelect(data.resourceType),
-      });
-    }
+    const resource: BaseModel | null = await fetchRecommendationResource({
+      definition: resourceDefinition,
+      resourceId: data.resourceId,
+    });
 
     /*
      * Loaded exactly as the page loads it — including the telemetry
@@ -75,26 +81,23 @@ export async function countActionableRecommendations(data: {
      * page behind it no longer offers.
      */
     const resourceContext: MonitorRecommendationContext =
-      await RecommendationResourceRegistry.loadContext({
-        resourceType: data.resourceType,
+      await loadResourceContext({
+        definition: resourceDefinition,
         model: resource,
       });
 
+    // What the catalog offers this resource (MonitorRecommendationCatalog.getRecommendations).
     const recommendations: Array<MonitorRecommendation> =
-      MonitorRecommendationCatalog.getRecommendations(
-        data.resourceType,
-        resourceContext,
-      );
+      definition.getRecommendations(resourceContext);
 
     if (recommendations.length === 0) {
       return undefined;
     }
 
-    const { resourceIdentifier, resourceDisplayName } =
-      RecommendationResourceRegistry.readResourceFields({
-        resourceType: data.resourceType,
-        model: resource,
-      });
+    const { resourceIdentifier, resourceDisplayName } = readResourceIdentity({
+      definition: resourceDefinition,
+      model: resource,
+    });
 
     /*
      * No identifier means no telemetry has arrived yet, and the page itself
