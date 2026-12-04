@@ -710,6 +710,8 @@ function serialize(query) {
       plain[field] = { includesNone: value.values.map(String) };
     } else if (value instanceof IncludesNoneOrNull) {
       plain[field] = { includesNoneOrNull: value.values.map(String) };
+    } else if (isRelationQuery(field, value)) {
+      plain[field] = serialize(value);
     } else if (value && typeof value === "object" && value._type) {
       plain[field] = { [value._type]: String(value.value ?? "") };
     } else if (value instanceof ObjectID) {
@@ -730,10 +732,82 @@ function idsOf(value) {
   return value === undefined || value === null ? [] : [String(value)];
 }
 
+/*
+ * The relations the pages read through, as the database joins them: the
+ * environment an app or a deploy runs in, by the id the row holds. All Apps
+ * asks for its apps through it, and reads each row's platform, account and
+ * Region on it (#12685); Recent deploys asks for its deploys through it
+ * (#12437).
+ */
+const RELATIONS = {
+  cloudResource: { table: "CloudResource", idField: "cloudResourceId" },
+};
+
+// A filter on a relation's own columns: a plain object, not an operator.
+function isRelationQuery(field, wanted) {
+  return (
+    Boolean(RELATIONS[field]) &&
+    wanted !== null &&
+    typeof wanted === "object" &&
+    Object.getPrototypeOf(wanted) === Object.prototype
+  );
+}
+
+// The row a relation of `row` points at, or null where it points at none.
+function relatedRowOf(row, relation) {
+  const { table, idField } = RELATIONS[relation];
+  if (row[idField] === undefined || row[idField] === null) {
+    return null;
+  }
+  return (
+    (TABLES[table] || []).find((related) => {
+      return related._id === String(row[idField]);
+    }) || null
+  );
+}
+
+/*
+ * A row as a read that selects relations gets it: each relation it selects
+ * joined, with the columns asked for - and nothing where it points at none.
+ */
+function withSelectedRelations(row, select) {
+  const joined = { ...row };
+  for (const [field, wanted] of Object.entries(select || {})) {
+    if (!isRelationQuery(field, wanted)) {
+      continue;
+    }
+    const related = relatedRowOf(row, field);
+    if (!related) {
+      delete joined[field];
+      continue;
+    }
+    const picked = { _id: related._id };
+    for (const [column, isSelected] of Object.entries(wanted)) {
+      if (isSelected === true && related[column] !== undefined) {
+        picked[column] = related[column];
+      }
+    }
+    joined[field] = picked;
+  }
+  return joined;
+}
+
 // A query, matched as the server would, for the columns these pages read.
 function rowMatches(row, query) {
   for (const [field, wanted] of Object.entries(query || {})) {
     if (field === "projectId") {
+      continue;
+    }
+    /*
+     * A filter through a relation - `cloudResource: { isArchived: false,
+     * ... }` - holds of the row it points at, as the database joins them; a
+     * row that points at none is not kept.
+     */
+    if (isRelationQuery(field, wanted)) {
+      const related = relatedRowOf(row, field);
+      if (!related || !rowMatches(related, wanted)) {
+        return false;
+      }
       continue;
     }
     if (wanted instanceof EqualToOrNull) {
@@ -930,7 +1004,10 @@ ModelAPI.getList = async (options) => {
 
   return {
     data: rows.slice(skip, skip + limit).map((row) => {
-      return Object.assign(new options.modelType(), row);
+      return Object.assign(
+        new options.modelType(),
+        withSelectedRelations(row, options.select),
+      );
     }),
     count: rows.length,
     skip: skip,
