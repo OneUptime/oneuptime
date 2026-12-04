@@ -20,7 +20,7 @@ iOS 또는 iPadOS 16.4 이상의 iPhone과 iPad, 그리고 Android 7.0 이상의
 :::
 
 :::details 자체 호스팅 OneUptime에서도 작동하나요?
-네. 앱이 시작될 때 사용 중인 OneUptime의 `https://` 주소를 입력하거나, 로그인 화면에서 **Change Server**를 탭합니다. 기본적으로 서버는 OneUptime 푸시 릴레이를 통해 휴대폰으로 호출을 보내므로 Apple, Google, Expo 계정이 필요 없습니다. [푸시 알림](/docs/self-hosted/push-notifications)을 참고하세요.
+네. 로그인 화면에서 **Using self-hosted? Change server**를 탭하고 사용 중인 OneUptime의 `https://` 주소를 입력합니다. 기본적으로 서버는 OneUptime 푸시 릴레이를 통해 휴대폰으로 호출을 보내므로 Apple, Google, Expo 계정이 필요 없습니다. [푸시 알림](/docs/self-hosted/push-notifications)을 참고하세요.
 :::
 
 :::details 여러 프로젝트에서 사용할 수 있나요?

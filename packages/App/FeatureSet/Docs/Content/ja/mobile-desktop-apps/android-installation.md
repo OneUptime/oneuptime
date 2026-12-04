@@ -4,7 +4,7 @@ Android のスマートフォンやタブレットに **OneUptime On-Call** を�
 
 :::cards
 - [アプリをインストールする](#アプリをインストールする): Google Play から、または Google Play のないスマートフォンでは APK から。
-- [サインインする](#サインインする): お使いの OneUptime のアドレス、次にアカウント。
+- [サインインする](#サインインする): OneUptime Cloud またはお使いの OneUptime、次にアカウント。
 - [呼び出しがスマートフォンに届くことを確認する](#呼び出しがスマートフォンに届くことを確認する): ダッシュボードでスマートフォンを見つけてテストします。
 - [マナーモードでも鳴らす](#マナーモードでも鳴らす): 重大なアラートとアラーム音。
 - [トラブルシューティング](#トラブルシューティング): サインイン、通知、インストールの問題。
@@ -38,24 +38,25 @@ APK は自動では更新されません。ときどき最新のものを上書�
 
 ```mermaid title="サインインするときにアプリが行うこと"
 flowchart TB
-    Address["お使いの OneUptime の<br/>アドレスを入力する"]
-    Check["お使いの OneUptime が<br/>応答するかを<br/>アプリが確認する"]
-    SignIn["サインインする：<br/>パスワード、パスキー、<br/>または SSO"]
+    Cloud["アプリが開くのは<br/>OneUptime Cloud の<br/>サインイン画面"]
+    Server["セルフホストなら<br/>サーバーを変更し、<br/>お使いの OneUptime が<br/>応答するかを<br/>アプリが確認する"]
+    SignIn["サインインする：<br/>パスワード、Google、<br/>Microsoft、パスキー、<br/>または SSO"]
     Allow["通知を許可する"]
     Register["アプリが各プロジェクトに<br/>スマートフォンを登録する"]
     Rules["各プロジェクトに、既定の<br/>オンコールルール付きで<br/>スマートフォンが<br/>表示される"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### お使いの OneUptime のアドレスを入力する
-アプリを開きます。**Connect your workspace** で、OneUptime Cloud なら `https://oneuptime.com` のまま、それ以外ならお使いの OneUptime のアドレスを入力し、**Connect** をタップします。`https://<your-oneuptime>/api/status` が応答すると、アプリは次に進みます。
+### お使いの OneUptime に接続する
+アプリを開きます。アプリは OneUptime Cloud（`https://oneuptime.com`）のサインイン画面 **Welcome back** で開くので、OneUptime Cloud なら変更するものはありません。セルフホストの OneUptime では、画面下部の **Using self-hosted? Change server** をタップし、**Connect your workspace** でお使いの OneUptime のアドレスを入力して、**Connect** をタップします。`https://<your-oneuptime>/api/status` が応答すると、アプリは次に進みます。その後、サインイン画面の **Connected server** にお使いの OneUptime が表示されます。
 
 ### アカウントにサインインする
 アカウントのサインイン方法に合わせて、次のいずれかを使います。
 
 - メールアドレスとパスワードを入力して **Sign In**。**Forgot password?** をタップすると、新しいパスワードを設定するためのリンクがメールで届きます。
 - 組織でシングルサインオンを使っている場合は **Sign in with SSO**。プロバイダーを選ぶか、仕事用のメールアドレスを入力して **Continue** をタップします。安全なブラウザが開き、サインインするとアプリに戻ります。
+- お使いの OneUptime が提供している場合は **Continue with Google** または **Sign in with Microsoft**。OneUptime Cloud は両方を提供しています。安全なブラウザが開き、サインインするとアプリに戻ります。
 - ダッシュボードでパスキーを追加済みなら **Sign in with a passkey**。[パスキーを追加する](/docs/introduction/your-account#パスキーを追加する) を参照してください。ブラウザが開いてパスキーを確認し、アプリに戻ります。
 
 2 要素認証がオンの場合は、認証アプリの 6 桁のコード、またはバックアップコードのいずれかを入力します。セキュリティキーはアプリでは使えません。管理者が 2 要素認証を必須にしていて、まだ設定していない場合は、アプリが先に認証アプリの設定を一緒に行います。

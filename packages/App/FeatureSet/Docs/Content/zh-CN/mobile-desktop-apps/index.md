@@ -54,7 +54,7 @@ flowchart TB
 在 iPhone 或 iPad 上从 [App Store](https://apps.apple.com/us/app/oneuptime-on-call/id6759615391) 获取，在 Android 上从 [Google Play](https://play.google.com/store/apps/details?id=com.oneuptime.oncall) 获取。没有 Google Play 的 Android 手机，请改为安装 [APK](https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-on-call-android-app.apk)。仪表板的 **项目设置 → 通知 → 移动应用** 中也有同样的链接。
 
 ### 连接到你的 OneUptime
-打开应用，使用 OneUptime Cloud 时保留 `https://oneuptime.com`，否则输入你自己的 OneUptime 地址，然后用密码、通行密钥或单点登录登录。
+打开应用：它会打开 OneUptime Cloud（`https://oneuptime.com`）的登录屏幕。使用自托管的 OneUptime 时，点按 **Using self-hosted? Change server**，然后输入你自己的 OneUptime 地址。之后用密码、通行密钥或单点登录登录；如果你的 OneUptime 提供 Google 或 Microsoft 登录，也可以用它们登录。
 
 ### 允许通知
 手机询问时允许通知。应用会在你的每个项目中注册这部手机，值班呼叫就会开始送达。

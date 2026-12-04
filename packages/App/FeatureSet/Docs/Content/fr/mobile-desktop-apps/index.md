@@ -54,7 +54,7 @@ L'application de bureau est le tableau de bord lui-même, dans sa propre fenêtr
 Obtenez-la depuis l'[App Store](https://apps.apple.com/us/app/oneuptime-on-call/id6759615391) sur un iPhone ou un iPad, ou depuis [Google Play](https://play.google.com/store/apps/details?id=com.oneuptime.oncall) sur Android. Pour un téléphone Android sans Google Play, installez plutôt l'[APK](https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-on-call-android-app.apk). Les mêmes liens se trouvent dans le tableau de bord, sous **Paramètres du projet → Notifications → Applications mobiles**.
 
 ### La connecter à votre OneUptime
-Ouvrez l'application, gardez `https://oneuptime.com` pour OneUptime Cloud ou saisissez l'adresse de votre propre OneUptime, puis connectez-vous avec votre mot de passe, une clé d'accès ou l'authentification unique.
+Ouvrez l'application : elle s'ouvre sur l'écran de connexion de OneUptime Cloud, `https://oneuptime.com`. Sur un OneUptime auto-hébergé, touchez **Using self-hosted? Change server** et saisissez l'adresse de votre propre OneUptime. Connectez-vous ensuite avec votre mot de passe, une clé d'accès ou l'authentification unique, ou avec Google ou Microsoft quand votre OneUptime les propose.
 
 ### Autoriser les notifications
 Autorisez-les quand le téléphone le demande. L'application enregistre le téléphone dans chacun de vos projets, et vos alertes d'astreinte commencent à lui parvenir.
