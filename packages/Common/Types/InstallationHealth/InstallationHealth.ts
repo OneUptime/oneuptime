@@ -64,6 +64,13 @@ import ClockSkewUtil, {
   ClockSkewVerdict,
 } from "./ClockSkew";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
+import TwilioCallbacksUtil, {
+  InstallationHealthTwilioCallbacks,
+  TWILIO_CALLBACKS_NOT_REACHING_WORDS,
+  TWILIO_CALLBACKS_REFUSED_WORDS,
+  TwilioCallbackKey,
+  TwilioCallbacksUnanswered,
+} from "./TwilioCallbacks";
 import QueueWorkersHealthUtil, {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
@@ -327,6 +334,12 @@ export enum InstallationHealthFindingId {
   TlsCertificateExpiry = "tls-certificate-expiry",
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
   ExtendedSendingChannelFailing = "extended-sending-channel-failing",
+  /*
+   * Twilio's callbacks (#12940, TwilioCallbacks): a kind of them refused in
+   * the last day - each kind's carries `-<kind>` - or none arriving at all.
+   */
+  TwilioCallbacksRefused = "twilio-callbacks-refused",
+  TwilioCallbacksNotReaching = "twilio-callbacks-not-reaching",
   UpdateAvailable = "update-available",
 }
 
@@ -361,6 +374,8 @@ export enum InstallationHealthCheck {
   TlsCertificates = "tls-certificates",
   EnterpriseLicense = "enterprise-license",
   ExtendedSendingChannels = "extended-sending-channels",
+  // Twilio's callbacks, refused or not arriving (#12940): listed only when both were read.
+  TwilioCallbacks = "twilio-callbacks",
   Version = "version",
   ServerSetup = "server-setup",
 }
@@ -404,6 +419,8 @@ export const INSTALLATION_HEALTH_GUIDES: {
   address: string;
   proxy: string;
   network: string;
+  twilioCallbacksRefused: string;
+  twilioCallbacksNotReaching: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   upgrading: "/docs/installation/upgrading",
@@ -428,6 +445,11 @@ export const INSTALLATION_HEALTH_GUIDES: {
   // What OneUptime's server connects to, and through which proxy (#12778).
   network:
     "/docs/self-hosted/private-network-access#other-outbound-connections",
+  // What OneUptime Health says of Twilio's callbacks, and how to publish them (#12940).
+  twilioCallbacksRefused:
+    "/docs/self-hosted/twilio-integration#3-configure-network-access",
+  twilioCallbacksNotReaching:
+    "/docs/self-hosted/twilio-integration#publish-callbacks-from-a-private-deployment",
 };
 
 /*
@@ -1133,6 +1155,45 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Verify the {{channel}} credentials and configuration in the Admin Dashboard under Settings.",
     ),
   },
+  /*
+   * Each kind of callback refused says what its refusals stop
+   * (TWILIO_CALLBACKS_REFUSED_WORDS): an SMS's delivery status is the
+   * catalogue's.
+   */
+  [InstallationHealthFindingId.TwilioCallbacksRefused]: {
+    title: translationKey("Twilio callbacks refused"),
+    words: TWILIO_CALLBACKS_REFUSED_WORDS[TwilioCallbackKey.SmsStatus].words,
+    fix: translationKey(
+      "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that HOST and HTTP_PROTOCOL in config.env, or host and httpProtocol in your Helm values, name the address Twilio calls.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that HOST and HTTP_PROTOCOL in config.env name the address Twilio calls.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that host and httpProtocol in your Helm values name the address Twilio calls.",
+      ),
+    },
+  },
+  /*
+   * By what waited for its status: SMS, calls or both
+   * (TWILIO_CALLBACKS_NOT_REACHING_WORDS). SMS alone is the catalogue's.
+   */
+  [InstallationHealthFindingId.TwilioCallbacksNotReaching]: {
+    title: translationKey("Twilio callbacks are not reaching this server"),
+    words: TWILIO_CALLBACKS_NOT_REACHING_WORDS.sms,
+    fix: translationKey(
+      "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that HOST and HTTP_PROTOCOL in config.env, or host and httpProtocol in your Helm values, name the address Twilio reaches it at.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that HOST and HTTP_PROTOCOL in config.env name the address Twilio reaches it at.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that host and httpProtocol in your Helm values name the address Twilio reaches it at.",
+      ),
+    },
+  },
   [InstallationHealthFindingId.UpdateAvailable]: {
     title: translationKey("Version"),
     words: translationKey(
@@ -1764,6 +1825,13 @@ export interface InstallationHealthFacts {
     | Array<InstallationHealthExtendedSendingChannel>
     | null
     | undefined;
+  /*
+   * Twilio's callbacks (#12940, TwilioCallbacks): those refused, as every
+   * App server counts them in Valkey, and the SMS and calls of the last
+   * day still waiting for theirs. Null when they could not be read; left
+   * out by a reader that does not ask.
+   */
+  twilioCallbacks?: InstallationHealthTwilioCallbacks | null | undefined;
   version: {
     current: string;
     latest: string | null;
@@ -3295,6 +3363,109 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * Twilio's callbacks (#12940, TwilioCallbacks): each kind refused in the
+   * last day, keypad presses first, with how many, when the last was and
+   * why; and, when none arrive at all, the SMS and calls left waiting for
+   * theirs. Worth a look, and something to fix while on-call calls go out
+   * through Twilio - pressing 1 then does not work. A keypad press refused
+   * always is: it was a responder's acknowledgement.
+   */
+  public static twilioCallbackFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const callbacks: InstallationHealthTwilioCallbacks | null | undefined =
+      facts.twilioCallbacks;
+
+    if (!callbacks) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const refused: { title: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.TwilioCallbacksRefused
+      ];
+
+    for (const kind of TwilioCallbacksUtil.getRefusedKinds(callbacks)) {
+      const words: { words: string; one: string; other: string } =
+        TWILIO_CALLBACKS_REFUSED_WORDS[kind.kind];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.TwilioCallbacksRefused}-${kind.kind}`,
+          level: TwilioCallbacksUtil.isRefusalToFix(
+            kind.kind,
+            callbacks.isOnCallCallsInUse,
+          )
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: refused.title,
+          words: words.words,
+          fix: InstallationHealthUtil.getFix(
+            InstallationHealthFindingId.TwilioCallbacksRefused,
+            facts.installKind,
+          ),
+          values: {
+            reason: kind.lastRefusalReason || "Unknown reason.",
+          },
+          plurals: {
+            refused: {
+              count: kind.refused,
+              one: words.one,
+              other: words.other,
+            },
+          },
+          times: { time: kind.lastRefusedAt || "" },
+          guidePath: INSTALLATION_HEALTH_GUIDES.twilioCallbacksRefused,
+        }),
+      );
+    }
+
+    const unanswered: TwilioCallbacksUnanswered | null = callbacks.unanswered;
+
+    if (unanswered && TwilioCallbacksUtil.isNotReaching(callbacks)) {
+      const words: string =
+        unanswered.sms > 0 && unanswered.calls > 0
+          ? TWILIO_CALLBACKS_NOT_REACHING_WORDS.both
+          : unanswered.sms > 0
+            ? TWILIO_CALLBACKS_NOT_REACHING_WORDS.sms
+            : TWILIO_CALLBACKS_NOT_REACHING_WORDS.calls;
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.TwilioCallbacksNotReaching,
+          level: callbacks.isOnCallCallsInUse
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title:
+            INSTALLATION_HEALTH_WORDS[
+              InstallationHealthFindingId.TwilioCallbacksNotReaching
+            ].title,
+          words: words,
+          fix: InstallationHealthUtil.getFix(
+            InstallationHealthFindingId.TwilioCallbacksNotReaching,
+            facts.installKind,
+          ),
+          plurals: {
+            sms: {
+              count: unanswered.sms,
+              ...TWILIO_CALLBACKS_NOT_REACHING_WORDS.smsCount,
+            },
+            calls: {
+              count: unanswered.calls,
+              ...TWILIO_CALLBACKS_NOT_REACHING_WORDS.callsCount,
+            },
+          },
+          times: { time: unanswered.newestUnansweredAt || "" },
+          guidePath: INSTALLATION_HEALTH_GUIDES.twilioCallbacksNotReaching,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
    * The migrations: one that failed and is still pending is something to
    * fix; pending ones alone are worth a look (they run while the app
    * starts).
@@ -4476,6 +4647,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.networkFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
+      ...InstallationHealthUtil.twilioCallbackFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
       ...InstallationHealthUtil.receivingFindings(facts),
       ...InstallationHealthUtil.telemetryRefusedFindings(facts),
@@ -4520,6 +4692,8 @@ export default class InstallationHealthUtil {
             return QueueWorkersHealthUtil.isChecked(facts.queues);
           case InstallationHealthCheck.OwnChecks:
             return Boolean(facts.ownChecks);
+          case InstallationHealthCheck.TwilioCallbacks:
+            return TwilioCallbacksUtil.isChecked(facts.twilioCallbacks);
           default:
             return true;
         }

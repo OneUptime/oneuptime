@@ -183,6 +183,18 @@ function healthyFacts(
     // A server works it, and its scheduled jobs are on time (#12927).
     queues: [{ name: "Worker", waiting: 3, workers: 2, overdue: 0 }],
     ownChecks: { alertsLateSince: null, capacityLateSince: null },
+    // Twilio's callbacks: none refused, and none waited for (#12940).
+    twilioCallbacks: {
+      kinds: [],
+      unanswered: {
+        sms: 0,
+        calls: 0,
+        newestUnansweredAt: null,
+        newestAnsweredAt: null,
+      },
+      isOnCallCallsInUse: false,
+      readAt: EARLIER,
+    },
     version: {
       current: "14.0.108",
       latest: "14.0.108",

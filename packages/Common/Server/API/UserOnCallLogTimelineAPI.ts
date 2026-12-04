@@ -126,6 +126,7 @@ import {
 import TwilioCallbackRefusalLog, {
   TwilioCallbackKind,
 } from "../Utils/TwilioCallbackRefusalLog";
+import TwilioCallbackHealth from "../Utils/TwilioCallbackHealth";
 import { WebhookRequest } from "../../Types/Call/CallProvider";
 import { OnCallInputRequest } from "../../Types/Call/CallRequest";
 import logger from "../Utils/Logger";
@@ -360,6 +361,9 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
             res.status(403).send("Forbidden");
             return;
           }
+
+          // Twilio's callbacks reach this server, for OneUptime Health (#12940).
+          TwilioCallbackHealth.recordAccepted(TwilioCallbackKind.Keypad);
 
           /*
            * And the key is this call's: its keypad token names the

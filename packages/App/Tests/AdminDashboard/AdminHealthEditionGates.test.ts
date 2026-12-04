@@ -989,6 +989,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "receivingHistory",
           "runtime",
           "tlsCertificates",
+          // Twilio's callbacks refused, and those never arriving (#12940).
+          "twilioCallbacks",
           "visitorAddresses",
         ].sort(),
       );

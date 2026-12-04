@@ -111,6 +111,14 @@ import {
   ServerSendingState,
 } from "Common/Types/ServerSending/ServerSendingStatus";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import TwilioCallbackHealth from "Common/Server/Utils/TwilioCallbackHealth";
+import SmsLogService from "Common/Server/Services/SmsLogService";
+import CallLogService from "Common/Server/Services/CallLogService";
+import PositiveNumber from "Common/Types/PositiveNumber";
+import {
+  InstallationHealthTwilioCallbacks,
+  TwilioCallbackKey,
+} from "Common/Types/InstallationHealth/TwilioCallbacks";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -2040,5 +2048,128 @@ describe("a messaging channel's since when, where the doctor reads it (#12951)",
         failingSince: null,
       },
     ]);
+  });
+});
+
+// Twilio's callbacks, refused or never arriving, where the doctor reads them (#12940).
+describe("Twilio's callbacks, where the doctor reads them (#12940)", () => {
+  const CALLBACKS: InstallationHealthTwilioCallbacks = {
+    kinds: [
+      {
+        kind: TwilioCallbackKey.Keypad,
+        refused: 1,
+        lastRefusedAt: "2026-12-04T11:00:00.000Z",
+        lastRefusalReason: "It carries no X-Twilio-Signature header.",
+        lastAcceptedAt: null,
+      },
+    ],
+    unanswered: {
+      sms: 0,
+      calls: 0,
+      newestUnansweredAt: null,
+      newestAnsweredAt: null,
+    },
+    isOnCallCallsInUse: true,
+    readAt: "2026-12-04T12:00:00.000Z",
+  };
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("are read beside the rest, and a keypad press refused is something to fix", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        twilioCallbacks:
+          async (): Promise<InstallationHealthTwilioCallbacks> => {
+            return CALLBACKS;
+          },
+      }),
+    );
+
+    expect(facts.twilioCallbacks).toEqual(CALLBACKS);
+
+    const refused: InstallationHealthFinding | undefined =
+      InstallationHealthUtil.evaluate(facts).find(
+        (finding: InstallationHealthFinding): boolean => {
+          return finding.id === "twilio-callbacks-refused-keypad";
+        },
+      );
+
+    expect(refused?.level).toBe(InstallationHealthLevel.Fix);
+    expect(refused?.title).toBe("Twilio callbacks refused");
+  });
+
+  test("a reader that fails is null, and hides nothing else", async () => {
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        twilioCallbacks: async (): Promise<never> => {
+          throw new Error("reader exploded");
+        },
+      }),
+    );
+
+    expect(facts.twilioCallbacks).toBe(null);
+    expect(facts.isPostgresConnected).toBe(true);
+  });
+
+  test("while PostgreSQL does not answer, they are not read", async () => {
+    let calls: number = 0;
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        twilioCallbacks:
+          async (): Promise<InstallationHealthTwilioCallbacks> => {
+            calls++;
+            return CALLBACKS;
+          },
+      }),
+    );
+
+    expect(calls).toBe(0);
+    expect(facts.twilioCallbacks).toBe(null);
+  });
+
+  test("the server's reader scrubs why each kind was refused, as everything in the support bundle is", async () => {
+    jest.spyOn(TwilioCallbackHealth, "read").mockResolvedValue([
+      {
+        kind: TwilioCallbackKey.SmsStatus,
+        refused: 3,
+        lastRefusedAt: "2026-12-04T11:00:00.000Z",
+        lastRefusalReason:
+          "A proxy answered for it with Authorization: Bearer abc.def.ghi",
+        lastAcceptedAt: null,
+      },
+    ]);
+    jest
+      .spyOn(SmsLogService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest
+      .spyOn(CallLogService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest.spyOn(SmsLogService, "findOneBy").mockResolvedValue(null);
+    jest.spyOn(CallLogService, "findOneBy").mockResolvedValue(null);
+
+    const callbacks: InstallationHealthTwilioCallbacks | null =
+      await DEFAULT_INSTALLATION_HEALTH_READERS.twilioCallbacks!();
+
+    expect(callbacks?.kinds?.[0]?.refused).toBe(3);
+    expect(callbacks?.kinds?.[0]?.lastRefusalReason).toContain(
+      "***REDACTED***",
+    );
+    expect(JSON.stringify(callbacks)).not.toContain("abc.def.ghi");
+    expect(callbacks?.unanswered).toEqual({
+      sms: 0,
+      calls: 0,
+      newestUnansweredAt: null,
+      newestAnsweredAt: null,
+    });
   });
 });

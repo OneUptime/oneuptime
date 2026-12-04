@@ -149,6 +149,11 @@ import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConne
 import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
 import NetworkCheckStore from "Common/Server/Utils/Network/NetworkCheckStore";
 import { NetworkCheckResult } from "Common/Types/InstallationHealth/NetworkCheck";
+import { readTwilioCallbacks } from "Common/Server/Utils/TwilioCallbackHealthReader";
+import {
+  InstallationHealthTwilioCallbacks,
+  TwilioCallbackKindReading,
+} from "Common/Types/InstallationHealth/TwilioCallbacks";
 import { answerNetworkCheck } from "./AdminHealthNetwork";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
@@ -1280,6 +1285,12 @@ export interface InstallationHealthReaders {
   tlsCertificateIssues?: () => Promise<Array<InstallationHealthTlsCertificateIssue> | null>;
   enterpriseLicense?: () => Promise<InstallationHealthEnterpriseLicense | null>;
   extendedSendingChannels?: () => Promise<Array<InstallationHealthExtendedSendingChannel> | null>;
+  /*
+   * Twilio's callbacks (#12940): those every App server refused in the
+   * last day, from Valkey, and the SMS and calls still waiting for theirs,
+   * from their logs.
+   */
+  twilioCallbacks?: () => Promise<InstallationHealthTwilioCallbacks | null>;
 }
 
 const MAX_FLEET_PROBES_FOR_DIAGNOSTICS: number = 200;
@@ -1512,6 +1523,32 @@ export async function readGlobalProbesBehind(): Promise<
     withDevicePollCapacity: true,
     withConfigEnvPrefix: true,
   });
+}
+
+/*
+ * Twilio's callbacks, as Admin Health, the doctor and the support bundle
+ * read them (#12940): why each kind was last refused names no token, and is
+ * scrubbed as everything in the bundle is.
+ */
+export async function readScrubbedTwilioCallbacks(): Promise<InstallationHealthTwilioCallbacks> {
+  const callbacks: InstallationHealthTwilioCallbacks =
+    await readTwilioCallbacks();
+
+  return {
+    ...callbacks,
+    kinds: callbacks.kinds
+      ? callbacks.kinds.map(
+          (kind: TwilioCallbackKindReading): TwilioCallbackKindReading => {
+            return {
+              ...kind,
+              lastRefusalReason: kind.lastRefusalReason
+                ? scrubSecretsFromText(kind.lastRefusalReason)
+                : null,
+            };
+          },
+        )
+      : null,
+  };
 }
 
 /*
@@ -1842,6 +1879,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
         },
       );
     },
+  twilioCallbacks: (): Promise<InstallationHealthTwilioCallbacks | null> => {
+    return readScrubbedTwilioCallbacks();
+  },
 };
 
 // A reader that fails answers its fallback: one datastore down must not hide the rest.
@@ -2004,6 +2044,16 @@ export async function getInstallationHealthFacts(
           readers.networkCheck,
           null,
           "the last Network check",
+        )
+      : Promise.resolve(null);
+
+  // Twilio's callbacks refused, from Valkey, and never arriving, from the logs (#12940).
+  const twilioCallbacksRead: Promise<InstallationHealthTwilioCallbacks | null> =
+    isPostgresConnected && readers.twilioCallbacks
+      ? readOr<InstallationHealthTwilioCallbacks | null>(
+          readers.twilioCallbacks,
+          null,
+          "Twilio's callbacks",
         )
       : Promise.resolve(null);
 
@@ -2264,6 +2314,7 @@ export async function getInstallationHealthFacts(
     tlsCertificateIssues: tlsCertificateIssues,
     enterpriseLicense: enterpriseLicense,
     extendedSendingChannels: extendedSendingChannels,
+    twilioCallbacks: await twilioCallbacksRead,
     version: {
       current: AppVersion,
       latest: latestVersion,
@@ -2541,6 +2592,13 @@ router.get(
           null,
           "the last Network check for support bundle",
         );
+      // Twilio's callbacks refused in the last day, by kind, and those never arriving (#12940).
+      const twilioCallbacksRead: Promise<InstallationHealthTwilioCallbacks | null> =
+        readOr<InstallationHealthTwilioCallbacks | null>(
+          readScrubbedTwilioCallbacks,
+          null,
+          "Twilio's callbacks for support bundle",
+        );
       const [
         migrations,
         postgresSchema,
@@ -2712,6 +2770,9 @@ router.get(
           : null,
         network: JSON.parse(
           JSON.stringify(await networkCheckRead),
+        ) as JSONObject | null,
+        twilioCallbacks: JSON.parse(
+          JSON.stringify(await twilioCallbacksRead),
         ) as JSONObject | null,
         visitorAddresses,
         globalProbesBehind: JSON.parse(
