@@ -1,6 +1,10 @@
 import { readPage } from "./DocsContentSupport";
 import { escapeRegExp } from "./DocsTranslationChecks";
 import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import {
+  MarkdownHeading,
+  readMarkdownHeadings,
+} from "Common/Server/Types/MarkdownHeadings";
 import { INSTALLATION_HEALTH_GUIDES } from "Common/Types/InstallationHealth/InstallationHealth";
 import StateMoveUtil, { StateMoveRecord } from "Common/Utils/StateMove";
 import { describe, expect, it } from "@jest/globals";
@@ -58,6 +62,12 @@ const changedDefaultsScript: {
   KEEP_SETTING: string;
   CHANGED_DEFAULTS: Array<ChangedDefault>;
 } = require(path.join(REPO_DIR, "Scripts", "Install", "ChangedDefaults.js"));
+
+// Where npm run rollback and npm run update link a rollback to, and how they read a backup's name (#12887).
+const rollbackCheckScript: {
+  ROLLING_BACK_URL: string;
+  versionOfBackup: (name: string) => string | null;
+} = require(path.join(REPO_DIR, "Scripts", "Install", "RollbackCheck.js"));
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
 
 const PLACEHOLDER_SECRET: string = "please-change-this-to-random-value";
@@ -503,6 +513,204 @@ describe("Upgrading: settings whose default changed, held to the list npm run up
     expect(INSTALLATION_HEALTH_GUIDES.changedDefaults).toBe(
       `/docs/installation/upgrading#${slugifyMarkdownHeading(HEADING.slice(4))}`,
     );
+  });
+});
+
+describe("Upgrading: rolling back, held to what does it (#12887)", () => {
+  const page: string = englishPage();
+  const HEADING: string = "### Rolling back";
+  const MAJOR_VERSIONS: string = "#### Going back across a major version";
+  const BACKUP: string = "db-2026-12-01T0215Z-v17.3.0.backup";
+
+  // The lines of the page from `heading` to the next heading.
+  const sectionLines: (heading: string) => Array<string> = (
+    heading: string,
+  ): Array<string> => {
+    const lines: Array<string> = page.split("\n");
+    const start: number = lines.indexOf(heading);
+
+    expect(start).toBeGreaterThan(-1);
+
+    const end: number = lines.findIndex((line: string, index: number) => {
+      return index > start && line.startsWith("#");
+    });
+
+    return lines.slice(start + 1, end);
+  };
+
+  it("is one section of How to upgrade, where npm run rollback and npm run update point", () => {
+    const lines: Array<string> = page.split("\n");
+
+    expect(
+      lines.filter((line: string): boolean => {
+        return line === HEADING;
+      }),
+    ).toHaveLength(1);
+    expect(
+      lines
+        .slice(0, lines.indexOf(HEADING))
+        .filter((line: string): boolean => {
+          return line.startsWith("## ");
+        })
+        .pop(),
+    ).toBe("## How to upgrade");
+    expect(rollbackCheckScript.ROLLING_BACK_URL).toBe(
+      `https://oneuptime.com/docs/installation/upgrading#${slugifyMarkdownHeading(HEADING.slice(4))}`,
+    );
+  });
+
+  it("says what to run, what stays and when to restore instead for Docker Compose, Helm and Helm with CloudNativePG", () => {
+    const rows: Array<Array<string>> = sectionLines(HEADING)
+      .filter((line: string): boolean => {
+        return line.startsWith("| ") && !line.startsWith("| ---");
+      })
+      .map((line: string): Array<string> => {
+        return line
+          .slice(2, -2)
+          .split(" | ")
+          .map((cell: string): string => {
+            return cell.trim();
+          });
+      });
+
+    expect(
+      rows.map((cells: Array<string>): string => {
+        return cells[0]!;
+      }),
+    ).toEqual([
+      "Install",
+      "Docker Compose",
+      "Kubernetes with Helm",
+      "Kubernetes with Helm and CloudNativePG",
+    ]);
+    expect(rows[0]).toEqual([
+      "Install",
+      "What to run",
+      "What stays",
+      "When to restore instead",
+    ]);
+    expect(rows[1]![1]).toBe("`npm run rollback`");
+    expect(rows[1]![3]).toContain(
+      "`ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback`",
+    );
+    expect(rows[2]![1]).toBe("`helm rollback my-oneuptime`");
+    expect(rows[3]![1]).toBe("`helm rollback my-oneuptime`");
+  });
+
+  it("goes back on Docker Compose with npm run rollback: npm run update's chain, with Rollback.js first, which reads the release or the backup to go back to", () => {
+    const scripts: Record<string, string> = (
+      JSON.parse(source("package.json")) as {
+        scripts: Record<string, string>;
+      }
+    ).scripts;
+
+    expect(scripts["rollback"]!.split(" && ")[0]).toBe(
+      "node ./Scripts/Install/Rollback.js",
+    );
+    expect(scripts["rollback"]!.split(" && ").slice(1)).toEqual(
+      scripts["update"]!.split(" && ").slice(1),
+    );
+
+    const rollback: string = source("Scripts/Install/Rollback.js");
+
+    expect(page).toContain(
+      "as in `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`.",
+    );
+    expect(rollback).toContain("env.ONEUPTIME_ROLLBACK_TO");
+    expect(page).toContain(
+      `\`\`\`bash\nONEUPTIME_ROLLBACK_RESTORE=${BACKUP} npm run rollback\n\`\`\``,
+    );
+    expect(rollback).toContain("env.ONEUPTIME_ROLLBACK_RESTORE");
+    // A backup named as backup.sh names one, by the release it names.
+    expect(rollbackCheckScript.versionOfBackup(BACKUP)).toBe("17.3.0");
+    expect(page).toContain("with `restore.sh --rollback`,");
+    expect(source("restore.sh")).toContain('--rollback) ROLLBACK="true" ;;');
+  });
+
+  it("goes back as far as the oldest release npm run update moves to, and further by hand with the scripts every release has", () => {
+    const update: string = source("Scripts/Install/Update.js");
+
+    expect(update).toContain("(Scripts/Install/WithConfig.sh came in 14.0.94)");
+    expect(update).toContain(
+      'const OLDEST_FILE_NEEDED = "Scripts/Install/WithConfig.sh";',
+    );
+    expect(page).toContain(
+      "`npm run rollback` goes back as far as 14.0.94. To go back to an older release, check out its tag, set `APP_TAG` to it, and run `npm run pull` and `npm start`.",
+    );
+    expect(page).toContain(
+      "- **Docker Compose:** check out the 13 release you ran (`git checkout 13.0.8`), set `APP_TAG` to it (`13.0.8`, or `enterprise-13.0.8`), and run `npm run pull` and `npm start`: `npm run rollback` goes back only as far as 14.0.94.",
+    );
+  });
+
+  it("follows the newest release again with the command a blocked npm run update prints for it", () => {
+    const update: string = source("Scripts/Install/Update.js");
+
+    expect(update).toContain(
+      'const PIN_COMMAND = "node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG";',
+    );
+    expect(update).toContain(
+      "command = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}release && npm run update`;",
+    );
+    expect(page).toContain(
+      "```bash\ngit checkout release\nnode ./Scripts/Install/ReplaceValueInConfig.js APP_TAG release\nnpm run update\n```",
+    );
+  });
+
+  it("goes back on Kubernetes with helm rollback, whose images go back while the published chart pins them, and leaves the CloudNativePG cluster", () => {
+    expect(page).toContain("```bash\nhelm rollback my-oneuptime\n```");
+    expect(page).toContain(
+      "The images go back while `image.tag` names a version, as the published chart sets it",
+    );
+    expect(source(".github/workflows/release.yml")).toContain(
+      'sed -i "s/^  tag: release$/  tag: \\"${IMAGE_TAG}\\"/" oneuptime/values.yaml',
+    );
+    expect(source(`${CHART}/templates/postgresql-cnpg-cluster.yaml`)).toContain(
+      "helm.sh/resource-policy: keep",
+    );
+
+    const runbook: string = source("HelmChart/Docs/Postgres.md");
+
+    expect(runbook).toContain("### Backups (CloudNativePG volume snapshots)");
+    expect(runbook).toContain("`bootstrap.recovery`");
+    expect(page).toContain(
+      "(https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots)",
+    );
+  });
+
+  it("links each major version's notes on going back to a heading of the page", () => {
+    const anchors: Array<string> = readMarkdownHeadings(
+      readPage("en", PAGE),
+    ).map((heading: MarkdownHeading): string => {
+      return heading.anchor;
+    });
+    const linked: Array<string> = sectionLines(MAJOR_VERSIONS)
+      .filter((line: string): boolean => {
+        return line.startsWith("| From ");
+      })
+      .map((line: string): Array<string> => {
+        return [...line.matchAll(/\]\(#([^)]+)\)/g)].map(
+          (match: RegExpMatchArray): string => {
+            return match[1]!;
+          },
+        );
+      })
+      .flat();
+
+    expect(linked).toEqual([
+      "what-you-need-to-do-for-16",
+      "rolling-back-to-13",
+      "kubernetes-agent-chart-the-kubernetes-ai-agent",
+      "rolling-back-to-12",
+      "upgrading-from-oneuptime-11-12",
+      "before-upgrading-rename-the-old-tables",
+    ]);
+
+    for (const anchor of linked) {
+      expect({ anchor, heading: anchors.includes(anchor) }).toEqual({
+        anchor,
+        heading: true,
+      });
+    }
   });
 });
 

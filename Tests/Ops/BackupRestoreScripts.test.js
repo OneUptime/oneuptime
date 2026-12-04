@@ -2335,6 +2335,81 @@ describe("restore.sh restores into a new database and switches to it (#12896)", 
     );
   });
 
+  test("--rollback, npm run rollback's step: the backup keeps its release's schema, and OneUptime stays stopped for that release to start on it (#12887)", () => {
+    const name = dumpName(daysAgo(1), "18.2.0");
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      skipDumpFixture: true,
+      files: { [`Backups/${name}`]: "PGDMP" },
+      args: ["--rollback", name],
+      env: {
+        STUB_APP_VERSION: "18.3.0",
+        STUB_RUNNING: "app ingress probe-1 postgres valkey clickhouse",
+      },
+    });
+    const changes = changesMade(run);
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "OneUptime 18.2.0 made it, and goes back on it as it is.",
+    );
+    expect(run.stdout).not.toContain("The restore brings its data up to");
+    expect(run.stdout).toContain(
+      "  - It keeps the schema of the release that made it: nothing brings it up to OneUptime 18.3.0.",
+    );
+    expect(run.stdout).toContain(
+      "  - OneUptime stays stopped, for the release that made the backup to start on it.",
+    );
+    // Stopped, saved, restored, switched and the caches cleared - and then
+    // neither migrated nor started.
+    expect(changes[0]).toBe("docker compose stop app ingress probe-1");
+    expect(indexOf(run, / RENAME TO /)).toBeGreaterThan(
+      indexOf(run, RESTORE_INTO),
+    );
+    expect(changes[changes.length - 1]).toBe(
+      "docker compose exec -T -e RESTORE_VALKEY_DB=0 valkey sh -s",
+    );
+    expect(
+      indexOf(run, /npm run migrate|^npm |^docker compose (start|up) /),
+    ).toBe(-1);
+    expect(run.backups).toContainEqual(
+      expect.stringMatching(/^before-restore-.*-v18\.3\.0\.backup$/),
+    );
+    expect(run.stdout).toContain(
+      "OneUptime is stopped. npm run rollback starts 18.2.0 on it next. To start it yourself, check out the tag 18.2.0, set APP_TAG in config.env to 18.2.0, and run npm start. npm start alone would start 18.3.0 on it, and bring the data up to it.",
+    );
+    expect(run.stdout).not.toContain("OneUptime was not running");
+  });
+
+  test("--rollback names the Enterprise Edition's tag to start, a release when the backup's name says none, and restores only OneUptime's own database", () => {
+    const enterprise = runScript(RESTORE_PATH, {
+      input: "y\n",
+      args: ["--rollback"],
+      extraConfig: ["APP_TAG=enterprise-release"],
+      env: { STUB_APP_VERSION: "18.3.0" },
+    });
+
+    expect(enterprise.status).toBe(0);
+    expect(enterprise.stdout).toContain(
+      "The release that made it goes back on it as it is.",
+    );
+    expect(enterprise.stdout).toContain(
+      "OneUptime is stopped. npm run rollback starts the release that made the backup on it next. To start it yourself, check out the tag <its version>, set APP_TAG in config.env to enterprise-<its version>, and run npm start.",
+    );
+
+    const other = runScript(RESTORE_PATH, {
+      input: "y\n",
+      args: ["--rollback"],
+      extraConfig: ["DATABASE_RESTORE_NAME=reportsdb"],
+    });
+
+    expect(other.status).toBe(1);
+    expect(other.stderr).toContain(
+      "Restore aborted: --rollback restores the database OneUptime runs on, oneuptimedb, and DATABASE_RESTORE_NAME is reportsdb. Nothing was changed.",
+    );
+    expect(other.databaseCommand).toBe("");
+  });
+
   test("a user that may not create databases is told so, as the Enterprise restore tells it, before anything changes", () => {
     const run = runScript(RESTORE_PATH, {
       input: "y\n",

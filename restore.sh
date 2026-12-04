@@ -6,6 +6,7 @@
 #   npm run restore -- <file>               that backup: a name in Backups, or a path
 #   npm run restore -- --no-safety-backup   without saving the current database first
 #   npm run restore -- --with-clickhouse    and the ClickHouse export beside the backup
+#   npm run restore -- --rollback <file>    for the release that made it: npm run rollback's step
 #
 # Configure DATABASE_RESTORE_* in config.env (leaving DATABASE_RESTORE_PASSWORD
 # empty automatically reuses DATABASE_PASSWORD). DATABASE_RESTORE_FILENAME
@@ -63,6 +64,11 @@
 # Restoring into a database OneUptime does not use (DATABASE_RESTORE_NAME is
 # not DATABASE_NAME) leaves OneUptime running: steps 3, 7, 9 and 10 are not
 # for it.
+#
+# --rollback is for going back to the release that made the backup
+# (`npm run rollback` runs it, #12887): the backup keeps that release's
+# schema, without step 7, and OneUptime stays stopped, without step 10, for
+# npm run rollback to check that release out and start it on the backup.
 
 set -euo pipefail
 
@@ -80,13 +86,15 @@ fi
 
 WITH_CLICKHOUSE="${RESTORE_CLICKHOUSE:-false}"
 SAFETY_BACKUP="true"
+ROLLBACK="false"
 DUMP_ARGUMENT=""
 for arg in "$@"; do
     case "$arg" in
         --with-clickhouse) WITH_CLICKHOUSE="true" ;;
         --no-safety-backup) SAFETY_BACKUP="false" ;;
+        --rollback) ROLLBACK="true" ;;
         -*)
-            echo "Restore aborted: restore.sh does not take $arg. It takes the backup to restore, --no-safety-backup and --with-clickhouse. Nothing was changed." >&2
+            echo "Restore aborted: restore.sh does not take $arg. It takes the backup to restore, --no-safety-backup, --with-clickhouse and --rollback. Nothing was changed." >&2
             exit 1
             ;;
         *)
@@ -229,6 +237,13 @@ SET_ASIDE_DATABASE="$(restore_suffixed_name "$DATABASE_RESTORE_NAME" "_old_$REST
 RESTORE_IS_ONEUPTIME="false"
 if [ "$DATABASE_RESTORE_NAME" = "${DATABASE_NAME:-oneuptimedb}" ]; then
     RESTORE_IS_ONEUPTIME="true"
+fi
+
+# A rollback puts back the database OneUptime runs on, for the release that
+# made the backup.
+if [ "$ROLLBACK" = "true" ] && [ "$RESTORE_IS_ONEUPTIME" != "true" ]; then
+    echo "Restore aborted: --rollback restores the database OneUptime runs on, ${DATABASE_NAME:-oneuptimedb}, and DATABASE_RESTORE_NAME is $DATABASE_RESTORE_NAME. Nothing was changed." >&2
+    exit 1
 fi
 
 # Who owns what is restored: the user OneUptime connects as. pg_restore
@@ -409,7 +424,11 @@ if [ -n "$DUMP_VERSION" ] && [ -n "$INSTALLED_VERSION" ] && backup_dump_version_
 fi
 
 echo "pg_restore reads it."
-if [ -n "$DUMP_VERSION" ] && [ -n "$INSTALLED_VERSION" ] && backup_dump_version_is_newer "$INSTALLED_VERSION" "$DUMP_VERSION" && [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
+if [ "$ROLLBACK" = "true" ] && [ -n "$DUMP_VERSION" ]; then
+    echo "OneUptime $DUMP_VERSION made it, and goes back on it as it is."
+elif [ "$ROLLBACK" = "true" ]; then
+    echo "The release that made it goes back on it as it is."
+elif [ -n "$DUMP_VERSION" ] && [ -n "$INSTALLED_VERSION" ] && backup_dump_version_is_newer "$INSTALLED_VERSION" "$DUMP_VERSION" && [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
     echo "OneUptime $DUMP_VERSION made it. The restore brings its data up to $INSTALLED_VERSION."
 fi
 
@@ -486,7 +505,9 @@ echo "  - The backup is restored into a new database, $RESTORED_DATABASE."
 if [ "$WITH_CLICKHOUSE" = "true" ]; then
     echo "  - ClickHouse's tables are replaced with the export beside the backup."
 fi
-if [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
+if [ "$ROLLBACK" = "true" ]; then
+    echo "  - It keeps the schema of the release that made it: nothing brings it up to OneUptime ${INSTALLED_VERSION:-as installed here}."
+elif [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
     echo "  - It is brought up to OneUptime ${INSTALLED_VERSION:-as installed here}, with npm run migrate."
 fi
 if [ "$RESTORE_LIVE_EXISTS" = "true" ]; then
@@ -494,7 +515,9 @@ if [ "$RESTORE_LIVE_EXISTS" = "true" ]; then
 else
     echo "  - Only then is it named $DATABASE_RESTORE_NAME: there is no such database now."
 fi
-if [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
+if [ "$ROLLBACK" = "true" ]; then
+    echo "  - OneUptime stays stopped, for the release that made the backup to start on it."
+elif [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
     echo "  - OneUptime starts again."
 fi
 echo "If a step fails, $DATABASE_RESTORE_NAME stays as it is."
@@ -630,7 +653,7 @@ if [ "$WITH_CLICKHOUSE" = "true" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-if [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
+if [ "$RESTORE_IS_ONEUPTIME" = "true" ] && [ "$ROLLBACK" != "true" ]; then
     restore_step "Bringing $RESTORED_DATABASE up to OneUptime ${INSTALLED_VERSION:-as installed here}"
 
     # The migrations the app runs when it starts - the Helm chart's migrate
@@ -692,7 +715,7 @@ if [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-if [ -n "$RESTORE_STOPPED_SERVICES" ]; then
+if [ -n "$RESTORE_STOPPED_SERVICES" ] && [ "$ROLLBACK" != "true" ]; then
     restore_step "Starting OneUptime"
 
     # npm start waits until OneUptime is ready (/status/ready behind the
@@ -737,7 +760,16 @@ fi
 # ---------------------------------------------------------------------------
 echo ""
 echo "Restore Completed: $DATABASE_RESTORE_NAME holds the backup $DUMP_NAME."
-if [ "$RESTORE_IS_ONEUPTIME" = "true" ] && [ -z "$RESTORE_STOPPED_SERVICES" ]; then
+if [ "$ROLLBACK" = "true" ]; then
+    # That release's files and images, as npm run rollback checks them out;
+    # npm start alone would start this release, which brings the data up to it.
+    ROLLBACK_RELEASE="${DUMP_VERSION:-<its version>}"
+    ROLLBACK_TAG="$ROLLBACK_RELEASE"
+    case "${APP_TAG:-}" in
+        enterprise-*) ROLLBACK_TAG="enterprise-$ROLLBACK_RELEASE" ;;
+    esac
+    echo "OneUptime is stopped. npm run rollback starts ${DUMP_VERSION:-the release that made the backup} on it next. To start it yourself, check out the tag $ROLLBACK_RELEASE, set APP_TAG in config.env to $ROLLBACK_TAG, and run npm start. npm start alone would start ${INSTALLED_VERSION:-the release installed here} on it, and bring the data up to it."
+elif [ "$RESTORE_IS_ONEUPTIME" = "true" ] && [ -z "$RESTORE_STOPPED_SERVICES" ]; then
     echo "OneUptime was not running: start it with npm start."
 fi
 if [ "$RESTORE_LIVE_EXISTS" = "true" ]; then
