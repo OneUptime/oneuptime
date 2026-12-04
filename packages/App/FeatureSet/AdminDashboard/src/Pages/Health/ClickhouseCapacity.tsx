@@ -315,6 +315,15 @@ const ClickhouseCapacity: FunctionComponent = (): ReactElement => {
                     translator.translateText("Disk total") as string,
                     bytesToReadable(diskTotal),
                   )}
+                  {/*
+                   * Telemetry ClickHouse should have deleted at least two
+                   * days ago, on every disk (#12779): what makes a disk
+                   * fill faster than the retention settings allow.
+                   */}
+                  {renderStat(
+                    translator.translateText("Past retention") as string,
+                    bytesToReadable(data?.["pastRetentionInBytes"]),
+                  )}
                 </div>
               </>
             ) : (

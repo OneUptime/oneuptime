@@ -11,7 +11,11 @@ import {
 } from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import { JSONObject } from "../../../Types/JSON";
 import logger from "../Logger";
-import { getClickhouseClusterName } from "./ClusterConfig";
+import {
+  escapeClickhouseStringLiteral,
+  queryClickhouseAcrossReplicas,
+  queryClickhouseRows,
+} from "./ClickhouseSystemTables";
 
 /*
  * WHAT THE DOCTOR READS OF CLICKHOUSE'S REPLICATION (#12765): read-only
@@ -27,8 +31,6 @@ import { getClickhouseClusterName } from "./ClusterConfig";
  * node's.
  */
 
-type ClickhouseJsonResult = { data?: Array<JSONObject> };
-
 export interface ClickhouseReplicationReading {
   replicas: ClickhouseReplicasState | null;
   distributionQueue: ClickhouseDistributionQueueState | null;
@@ -38,66 +40,41 @@ export interface ClickhouseReplicationReading {
 // How many read-only tables the finding names.
 export const MAX_READ_ONLY_TABLE_NAMES: number = 5;
 
-const QUERY_SETTINGS: { max_execution_time: number } = {
-  max_execution_time: 10,
-};
-
 function toCount(value: unknown): number {
   const parsed: number = Number(value);
 
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
 }
 
-function escapeStringLiteral(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-}
-
 async function queryFirstRow(
   client: ClickhouseClient,
   query: string,
 ): Promise<JSONObject> {
-  const result: ClickhouseJsonResult = (await (
-    await client.query({
-      query: query,
-      format: "JSON",
-      clickhouse_settings: QUERY_SETTINGS,
-    })
-  ).json()) as ClickhouseJsonResult;
-
-  return result.data?.[0] || {};
+  return (await queryClickhouseRows(client, query))[0] || {};
 }
 
-/*
- * A system table on every replica, or on this node alone when the cluster
- * cannot be asked (a cluster of one named otherwise, a replica down).
- */
+// One row of a system table, across the replicas (ClickhouseSystemTables).
 async function queryAcrossReplicas(
   client: ClickhouseClient,
   queryOf: (source: string) => string,
   systemTable: string,
 ): Promise<JSONObject> {
-  const cluster: string = escapeStringLiteral(getClickhouseClusterName());
-
-  try {
-    return await queryFirstRow(
-      client,
-      queryOf(`clusterAllReplicas('${cluster}', ${systemTable})`),
-    );
-  } catch (err) {
-    logger.debug(
-      `ClickhouseReplicationReader: could not read ${systemTable} on every replica, reading this node's: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    );
-
-    return await queryFirstRow(client, queryOf(systemTable));
-  }
+  return (
+    (
+      await queryClickhouseAcrossReplicas({
+        client: client,
+        queryOf: queryOf,
+        systemTable: systemTable,
+        reader: "ClickhouseReplicationReader",
+      })
+    )[0] || {}
+  );
 }
 
 export async function readClickhouseReplicas(
   client: ClickhouseClient,
 ): Promise<ClickhouseReplicasState> {
-  const database: string = escapeStringLiteral(ClickhouseDatabase);
+  const database: string = escapeClickhouseStringLiteral(ClickhouseDatabase);
   const row: JSONObject = await queryAcrossReplicas(
     client,
     (source: string): string => {
@@ -127,7 +104,7 @@ export async function readClickhouseReplicas(
 export async function readClickhouseDistributionQueue(
   client: ClickhouseClient,
 ): Promise<ClickhouseDistributionQueueState> {
-  const database: string = escapeStringLiteral(ClickhouseDatabase);
+  const database: string = escapeClickhouseStringLiteral(ClickhouseDatabase);
   const row: JSONObject = await queryAcrossReplicas(
     client,
     (source: string): string => {

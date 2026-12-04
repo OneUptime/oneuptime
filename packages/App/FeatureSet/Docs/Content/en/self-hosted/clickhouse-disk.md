@@ -9,6 +9,7 @@ ClickHouse keeps all of a server's telemetry: its logs, metrics, traces, excepti
 - [Automatic pruning](#automatic-pruning): Delete the oldest telemetry to make room.
 - [Set them from your configuration](#set-them-from-your-configuration): Helm values or `config.env`, for a new server.
 - [When ClickHouse refuses telemetry](#when-clickhouse-refuses-telemetry): Read-only tables, and Keeper.
+- [Telemetry past its retention](#telemetry-past-its-retention): What ClickHouse should have deleted, and how to free it.
 :::
 
 ## What You Are Told
@@ -109,6 +110,46 @@ SYSTEM RESTART REPLICA oneuptime.LogItemV3Local;
 ```
 
 If ClickHouse says a table's metadata in Keeper is lost, run `SYSTEM RESTORE REPLICA` on it instead.
+:::
+
+## Telemetry Past Its Retention
+
+ClickHouse deletes telemetry past its retention in its background merges: a day's rows of one retention go together, at the first midnight after their retention ends. Merges cannot run on a nearly full disk, and a failed mutation can hold them up. Then the telemetry stays, and the disk fills faster than the retention settings allow.
+
+OneUptime Health says so when ClickHouse still keeps telemetry it should have deleted at least two days ago, with the tables, their partitions and the size. **OneUptime Health > ClickHouse** shows how much of ClickHouse's disks it takes, every replica's copy counted, as **Past retention**.
+
+- A partition counts only when all of it is past its retention, on every node. A day that still holds telemetry within its retention, on any shard, does not.
+- It is read from ClickHouse's parts, on every node. While a node does not answer, **Past retention** shows a dash: it cannot be told.
+
+To free that room:
+
+:::steps
+### Let ClickHouse merge
+If a disk is nearly full, [give ClickHouse more room](#give-clickhouse-more-room). Then, in `clickhouse-client`, look for a mutation that failed, and fix or kill it:
+
+```sql
+SELECT database, table, mutation_id, latest_fail_reason FROM system.mutations WHERE latest_fail_reason != '';
+```
+
+### Apply the retention
+Have ClickHouse apply the retention to each partition OneUptime Health names, oldest first. It shows the command for the oldest, with your database and cluster, such as:
+
+```sql
+ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' MATERIALIZE TTL IN PARTITION ID '20261112';
+```
+
+It deletes only the rows past their retention. Follow it in `system.mutations` until it is done:
+
+```sql
+SELECT database, table, mutation_id, parts_to_do, latest_fail_reason FROM system.mutations WHERE NOT is_done;
+```
+
+### Or drop the partition
+To free the room at once, drop the partition instead, on every node. `max_partition_size_to_drop = 0` lifts ClickHouse's guard against dropping a partition over 50 GB, for this statement only:
+
+```sql
+ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' DROP PARTITION ID '20261112' SETTINGS max_partition_size_to_drop = 0;
+```
 :::
 
 ## Next Steps

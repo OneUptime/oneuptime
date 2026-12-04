@@ -1493,6 +1493,8 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
         distributionQueue: doctorStats?.replication?.distributionQueue ?? null,
         keeper: doctorStats?.replication?.keeper ?? null,
         insertRefusals: insertRefusals,
+        // The telemetry kept past its retention (#12779).
+        retention: doctorStats?.retention ?? null,
       };
     },
   migrations: (): Promise<JSONObject> => {

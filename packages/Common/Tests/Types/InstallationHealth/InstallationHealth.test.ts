@@ -44,6 +44,11 @@ import {
   ClickhouseInsertRefusalCode,
   ClickhouseReplicasState,
 } from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
+import { ClickhouseRetentionBacklog } from "../../../Types/AnalyticsDatabase/ClickhouseRetention";
+import {
+  MarkdownHeading,
+  readMarkdownHeadings,
+} from "../../../Server/Types/MarkdownHeadings";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
 import {
   ProbeFleetDiagnosticsSummary,
@@ -76,6 +81,7 @@ import ServerSetupChecklistUtil, {
   ServerSetupFacts,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import fs from "fs";
 import path from "path";
 
 /*
@@ -1124,6 +1130,17 @@ describe("worst first", () => {
   });
 });
 
+/*
+ * The values a fix says and its words do not, each filled wherever the
+ * finding is: the commands that free the telemetry past its retention
+ * (#12779), whose tables and partitions the words name.
+ */
+const FIX_ONLY_VALUES: Partial<
+  Record<InstallationHealthFindingId, Array<string>>
+> = {
+  [InstallationHealthFindingId.RetentionNotApplied]: ["materialize", "drop"],
+};
+
 describe("the words", () => {
   test("every finding's words, fix and title are filled from its own values, with no placeholder left", () => {
     for (const id of Object.values(InstallationHealthFindingId)) {
@@ -1131,9 +1148,11 @@ describe("the words", () => {
         INSTALLATION_HEALTH_WORDS[id];
       const placeholders: Array<string> = getTemplatePlaceholders(words.words);
 
-      // The fix uses no value the words do not.
+      // The fix uses no value the words do not, but the commands only it gives.
       for (const placeholder of getTemplatePlaceholders(words.fix)) {
-        expect(placeholders).toContain(placeholder);
+        expect([...placeholders, ...(FIX_ONLY_VALUES[id] || [])]).toContain(
+          placeholder,
+        );
       }
 
       expect(words.title.length).toBeGreaterThan(0);
@@ -1988,6 +2007,116 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
         },
       );
 
+      expect(
+        InstallationHealthUtil.parseAnswer(
+          JSON.parse(JSON.stringify(answer)) as unknown,
+        )?.findings,
+      ).toEqual(answer.findings);
+    });
+  });
+
+  describe("Telemetry ClickHouse keeps past its retention (#12779)", () => {
+    const BACKLOG: ClickhouseRetentionBacklog = {
+      bytes: 212 * GB,
+      tables: [
+        {
+          table: "LogItemV3Local",
+          bytes: 202 * GB,
+          partitions: 6,
+          oldestPartitionId: "20261112",
+          newestPartitionId: "20261117",
+        },
+        {
+          table: "SpanItemV3Local",
+          bytes: 10 * GB,
+          partitions: 1,
+          oldestPartitionId: "20261120",
+          newestPartitionId: "20261120",
+        },
+      ],
+      tableCount: 2,
+      database: "oneuptime",
+      cluster: "oneuptime",
+    };
+
+    function clickhouse(
+      retention: ClickhouseRetentionBacklog | null | undefined,
+    ): InstallationHealthClickhouseSnapshot {
+      return {
+        isInsertBackpressureActive: false,
+        failedMutations: 0,
+        maxPartsPerPartition: null,
+        retention: retention,
+      };
+    }
+
+    test("telemetry past its retention: a warning naming the tables, their days and the size, with the commands that free the oldest", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({ clickhouseHealth: clickhouse(BACKLOG) }),
+      );
+
+      expect(finding.id).toBe("retention-not-applied");
+      expect(finding.id).toBe(InstallationHealthFindingId.RetentionNotApplied);
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+      expect(finding.title).toBe("Telemetry past its retention");
+      expect(finding.sentence).toBe(
+        "ClickHouse still keeps 212\u00A0GB of telemetry it should have deleted at least two days ago, in these tables and partitions: Log 202\u00A0GB, 2026-11-12 – 2026-11-17; Span 10\u00A0GB, 2026-11-20. Its disk fills faster than the retention settings allow.",
+      );
+      expect(finding.fixSentence).toBe(
+        "ClickHouse deletes expired telemetry in its background merges, which a nearly full disk or a failed mutation stops: fix those first. Then have ClickHouse apply the retention to each partition past it, oldest first, in clickhouse-client, and follow that in system.mutations: ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' MATERIALIZE TTL IN PARTITION ID '20261112'. To free the room at once, drop the partition instead: ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' DROP PARTITION ID '20261112' SETTINGS max_partition_size_to_drop = 0.",
+      );
+      expect(finding.adminPath).toBe(
+        INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+      );
+      expect(finding.guidePath).toBe(
+        INSTALLATION_HEALTH_GUIDES.clickhouseRetention,
+      );
+    });
+
+    test("retention applied on time, unread, or not read by a server from before it, says nothing", () => {
+      for (const retention of [
+        { ...BACKLOG, bytes: 0, tables: [], tableCount: 0 },
+        null,
+        undefined,
+      ]) {
+        expect(
+          InstallationHealthUtil.evaluate(
+            healthyFacts({ clickhouseHealth: clickhouse(retention) }),
+          ),
+        ).toEqual([]);
+      }
+    });
+
+    test("its guide is the section of the ClickHouse Disk page that says how to free it", () => {
+      const [page, anchor]: Array<string> =
+        INSTALLATION_HEALTH_GUIDES.clickhouseRetention.split("#");
+
+      expect(page).toBe("/docs/self-hosted/clickhouse-disk");
+      expect(
+        readMarkdownHeadings(
+          fs.readFileSync(
+            path.join(
+              REPOSITORY_ROOT,
+              "packages/App/FeatureSet/Docs/Content/en/self-hosted/clickhouse-disk.md",
+            ),
+            "utf8",
+          ),
+        ).map((heading: MarkdownHeading): string => {
+          return heading.anchor;
+        }),
+      ).toContain(anchor);
+    });
+
+    test("read back in a browser, the finding keeps its words, its commands and its guide", () => {
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: healthyFacts({ clickhouseHealth: clickhouse(BACKLOG) }),
+          addressProof: null,
+          checkedAt: "2026-12-04T10:00:00.000Z",
+        },
+      );
+
+      expect(answer.findings).toHaveLength(1);
       expect(
         InstallationHealthUtil.parseAnswer(
           JSON.parse(JSON.stringify(answer)) as unknown,

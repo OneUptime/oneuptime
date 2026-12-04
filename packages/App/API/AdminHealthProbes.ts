@@ -24,6 +24,8 @@ import {
   ClickhouseReplicationReading,
   readClickhouseReplicationHealth,
 } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseReplicationReader";
+import { readClickhouseRetentionBacklog } from "Common/Server/Utils/AnalyticsDatabase/ClickhousePartitionFootprint";
+import { ClickhouseRetentionBacklog } from "Common/Types/AnalyticsDatabase/ClickhouseRetention";
 
 /*
  * ---------------------------------------------------------------------------
@@ -161,6 +163,8 @@ export async function getClickhouseStats(): Promise<JSONObject> {
     diskFreeInBytes: null,
     diskTotalInBytes: null,
     diskByNode: [],
+    // The telemetry kept past its retention on every disk (#12779); null when unread.
+    pastRetentionInBytes: null,
     topTables: [],
     localTableSizesByShard: [],
   };
@@ -243,6 +247,24 @@ export async function getClickhouseStats(): Promise<JSONObject> {
       result["diskFreeInBytes"] = nodes.length > 0 ? freeSum : null;
     } catch (err) {
       logger.error("AdminHealth: failed to read ClickHouse disk capacity");
+      logger.error(err);
+    }
+
+    /*
+     * What of the disks is telemetry ClickHouse should have deleted at least
+     * two days ago (#12779): every replica's copy, as the disks hold them.
+     * Unknown when the cluster could not be asked.
+     */
+    try {
+      const retention: ClickhouseRetentionBacklog | null =
+        await readClickhouseRetentionBacklog(client);
+
+      result["connected"] = true;
+      result["pastRetentionInBytes"] = retention ? retention.bytes : null;
+    } catch (err) {
+      logger.error(
+        "AdminHealth: failed to read the ClickHouse telemetry past its retention",
+      );
       logger.error(err);
     }
 
@@ -1899,13 +1921,16 @@ export interface ClickhouseDoctorHealthSnapshot {
   } | null;
   // Read-only tables, the distributed insert queue and Keeper (#12765).
   replication: ClickhouseReplicationReading | null;
+  // The telemetry kept past its retention (#12779); null when unread.
+  retention: ClickhouseRetentionBacklog | null;
 }
 
 /*
  * Lightweight, bounded ClickHouse health snapshot for /api/admin/health/doctor:
  * failed mutations and the highest active part count in any single partition.
  * And read-only tables, the distributed insert queue and the Keeper session
- * (#12765): three small aggregates, each of which fails alone.
+ * (#12765): three small aggregates, each of which fails alone. And the
+ * telemetry kept past its retention (#12779): one read of system.parts.
  */
 export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealthSnapshot | null> {
   const client: ReturnType<typeof ClickhouseAppInstance.getDataSource> =
@@ -1919,6 +1944,7 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
     failedMutations: null,
     maxPartsPerPartition: null,
     replication: null,
+    retention: null,
   };
 
   try {
@@ -1971,7 +1997,23 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
     logger.debug(err);
   }
 
-  snapshot.replication = await readClickhouseReplicationHealth(client);
+  const [replication, retention]: [
+    ClickhouseReplicationReading,
+    ClickhouseRetentionBacklog | null,
+  ] = await Promise.all([
+    readClickhouseReplicationHealth(client),
+    // One read of system.parts; unread is unknown, never "on time" (#12779).
+    readClickhouseRetentionBacklog(client).catch(
+      (err: unknown): ClickhouseRetentionBacklog | null => {
+        logger.debug("AdminHealth: clickhouse doctor retention probe failed");
+        logger.debug(err);
+        return null;
+      },
+    ),
+  ]);
+
+  snapshot.replication = replication;
+  snapshot.retention = retention;
 
   return snapshot;
 }

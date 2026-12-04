@@ -54,6 +54,11 @@ import {
   groupClickhouseInsertRefusals,
   isClickhouseKeeperUnreachable,
 } from "../AnalyticsDatabase/ClickhouseReplicationHealth";
+import {
+  ClickhouseRetentionBacklog,
+  formatClickhouseRetentionTables,
+  getClickhouseRetentionCommands,
+} from "../AnalyticsDatabase/ClickhouseRetention";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -141,6 +146,8 @@ export enum InstallationHealthFindingId {
    * ("clickhouse-inserts-refused-242"), one finding a reason.
    */
   ClickhouseInsertsRefused = "clickhouse-inserts-refused",
+  // Telemetry ClickHouse keeps past its retention (#12779).
+  RetentionNotApplied = "retention-not-applied",
   MigrationFailed = "migration-failed",
   MigrationsPending = "migrations-pending",
   ClickhouseDisk = "clickhouse-disk",
@@ -226,9 +233,13 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
 export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
   upgrading: string;
+  clickhouseRetention: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   upgrading: "/docs/installation/upgrading",
+  // Telemetry ClickHouse keeps past its retention (#12779).
+  clickhouseRetention:
+    "/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention",
 };
 
 /*
@@ -511,6 +522,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Read ClickHouse's log for the error, and fix what it names.",
+    ),
+  },
+  [InstallationHealthFindingId.RetentionNotApplied]: {
+    title: translationKey("Telemetry past its retention"),
+    words: translationKey(
+      "ClickHouse still keeps {{bytes}} of telemetry it should have deleted at least two days ago, in these tables and partitions: {{tables}}. Its disk fills faster than the retention settings allow.",
+    ),
+    fix: translationKey(
+      "ClickHouse deletes expired telemetry in its background merges, which a nearly full disk or a failed mutation stops: fix those first. Then have ClickHouse apply the retention to each partition past it, oldest first, in clickhouse-client, and follow that in system.mutations: {{materialize}}. To free the room at once, drop the partition instead: {{drop}}.",
     ),
   },
   [InstallationHealthFindingId.MigrationFailed]: {
@@ -995,6 +1015,12 @@ export interface InstallationHealthClickhouseSnapshot {
   keeper?: ClickhouseKeeperState | null | undefined;
   // The inserts ClickHouse refused of late, by table (Server/Utils/Telemetry/TelemetryInsertRefusals).
   insertRefusals?: Array<ClickhouseInsertRefusal> | null | undefined;
+  /*
+   * The telemetry kept past its retention (#12779,
+   * Types/AnalyticsDatabase/ClickhouseRetention). Null when it could not be
+   * read; left out by a server from before it.
+   */
+  retention?: ClickhouseRetentionBacklog | null | undefined;
 }
 
 // A private proxy IP shared by multiple signed-in users.
@@ -1867,6 +1893,34 @@ export default class InstallationHealthUtil {
           values: { tables: group.tables.join(", "), error: group.name },
           times: { time: group.lastAt },
           adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    // Telemetry kept past its retention: what retention should have freed (#12779).
+    const retention: ClickhouseRetentionBacklog | null | undefined =
+      ch.retention;
+    const retentionCommands: { drop: string; materialize: string } | null =
+      retention && retention.bytes > 0
+        ? getClickhouseRetentionCommands(retention)
+        : null;
+
+    if (retention && retentionCommands) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.RetentionNotApplied,
+          level: InstallationHealthLevel.Warn,
+          values: {
+            bytes: InstallationHealthUtil.formatBytes(retention.bytes),
+            tables: formatClickhouseRetentionTables({
+              backlog: retention,
+              formatBytes: InstallationHealthUtil.formatBytes,
+            }),
+            drop: retentionCommands.drop,
+            materialize: retentionCommands.materialize,
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+          guidePath: INSTALLATION_HEALTH_GUIDES.clickhouseRetention,
         }),
       );
     }
