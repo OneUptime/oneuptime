@@ -70,6 +70,7 @@ import Redis from "Common/Server/Infrastructure/Redis";
 import ClusterKeyAuthorization from "Common/Server/Middleware/ClusterKeyAuthorization";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import { getClickhouseDiskSnapshots } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
+import { shouldWaitForAsyncInsert } from "Common/Server/Services/AnalyticsDatabaseService";
 import CustomDomainServerReadiness from "Common/Server/Utils/CustomDomain/CustomDomainServerReadiness";
 import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
 import BackupScriptRuns from "Common/Server/Utils/ServerSetup/BackupScriptRuns";
@@ -1563,6 +1564,8 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     return {
       isTlsVerifyDisabled: process.env["NODE_TLS_REJECT_UNAUTHORIZED"] === "0",
       isEncryptionSecretShipped: IsEncryptionSecretInsecure,
+      // As the inserts read it: on Docker Compose and on Helm alike.
+      isTelemetryFireAndForget: !shouldWaitForAsyncInsert(),
       isDevelopment:
         IsDevelopment ||
         IsTest ||

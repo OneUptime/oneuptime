@@ -38,7 +38,10 @@ const {
 const {
   GENERATED_SECRETS,
   PLACEHOLDER_MARK,
+  readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const { CHANGED_DEFAULTS } = require("../../Scripts/Install/ChangedDefaults");
+const { mergeConfig } = require("../../Scripts/Install/Update");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const TEMPLATE_PATH = "config.example.env";
@@ -336,47 +339,115 @@ describe("a config.env made from an older copy keeps working", () => {
 
   test("regrouping changed no default: what the template held then, it holds now", () => {
     /*
-     * A default that changes on purpose later is a change of its own, made
-     * with an upgrade note: list it here, with the release that changed it.
+     * A default that changes on purpose later is a change of its own:
+     * Scripts/Install/ChangedDefaults.js lists it, with the release that
+     * last shipped the old value and why, and npm run update moves an
+     * install still at the old value, or says so (#12836).
      */
-    const changedOnPurpose = {
-      DATABASE_BACKUP_DIRECTORY:
-        "18.x: relative ./Backups avoids confusing absolute path behavior",
-      DATABASE_BACKUP_PASSWORD:
-        "18.x: empty value falls back to DATABASE_PASSWORD cleanly under WithConfig.sh",
-      DATABASE_RESTORE_DIRECTORY:
-        "18.x: relative ./Backups avoids confusing absolute path behavior",
-      DATABASE_RESTORE_FILENAME:
-        "18.x: empty restores the newest backup in the folder (#12903)",
-      DATABASE_RESTORE_PASSWORD:
-        "18.x: empty value falls back to DATABASE_PASSWORD cleanly under WithConfig.sh",
-      SESSION_REPLAY_ENABLED_BY_DEFAULT:
-        "18.x: default false for self-hosted Compose to protect single-node ClickHouse storage",
-      TELEMETRY_WAIT_FOR_ASYNC_INSERT:
-        "18.x: default true so ClickHouse acknowledges telemetry and analytics creates once flushed to disk",
-      /*
-       * Empty, the probe fits them to its container's memory limit (#12132).
-       * Without one it runs 4 checks of up to 1610612736 bytes, as these
-       * values did, so a config.env that keeps them works as before.
-       */
-      GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY:
-        "18.x: empty, fitted to the probe's memory limit, 4 without one (#12132)",
-      GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:
-        "18.x: empty, fitted to the probe's memory limit, 1610612736 without one (#12132)",
-      GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY:
-        "18.x: empty, fitted to the probe's memory limit, 4 without one (#12132)",
-      GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:
-        "18.x: empty, fitted to the probe's memory limit, 1610612736 without one (#12132)",
-    };
+    const changedOnPurpose = CHANGED_DEFAULTS.map((entry) => {
+      return entry.key;
+    });
     const changed = before.filter((assignment) => {
       return (
         now.has(assignment.key) &&
         now.get(assignment.key) !== assignment.value &&
-        changedOnPurpose[assignment.key] === undefined
+        changedOnPurpose.indexOf(assignment.key) === -1
       );
     });
 
     expect(changed).toEqual([]);
+  });
+
+  /*
+   * #12836: this config.env held TELEMETRY_WAIT_FOR_ASYNC_INSERT=false, as
+   * every one made from July to November 2026 did, and npm run update kept
+   * it after 18.1.0 shipped true - acknowledging telemetry ClickHouse had
+   * not stored - and said nothing.
+   */
+  test("npm run update moves its defaults changed on purpose, and says each with its old and new value and why", () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-config-update-"),
+    );
+    const lines = [];
+
+    try {
+      fs.writeFileSync(path.join(directory, "config.example.env"), TEMPLATE);
+      fs.writeFileSync(path.join(directory, "config.env"), FIXTURE);
+
+      expect(
+        mergeConfig({
+          cwd: directory,
+          release: "18.4.0",
+          log: (line) => {
+            lines.push(line);
+          },
+        }),
+      ).toBe(true);
+
+      const merged = fs.readFileSync(
+        path.join(directory, "config.env"),
+        "utf8",
+      );
+
+      expect(readSettings(merged).get("TELEMETRY_WAIT_FOR_ASYNC_INSERT")).toBe(
+        "true",
+      );
+      expect(lines).toContain(
+        "  ✓ Changed TELEMETRY_WAIT_FOR_ASYNC_INSERT in config.env from false, the default up to OneUptime 18.0.0, to true: ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost.",
+      );
+      expect(merged).toContain(
+        [
+          "# npm run update to 18.4.0 changed TELEMETRY_WAIT_FOR_ASYNC_INSERT from false:",
+          "# ClickHouse acknowledges telemetry, audit log entries and metrics once it has",
+          "# stored them, so a write it refuses is retried, not lost.",
+          "TELEMETRY_WAIT_FOR_ASYNC_INSERT=true",
+        ].join("\n"),
+      );
+
+      // Every change config.example.env ships is moved or said; nothing else changes.
+      const shipped = readSettings(TEMPLATE);
+      const result = readSettings(merged);
+
+      for (const entry of CHANGED_DEFAULTS) {
+        const ships = shipped.get(entry.key) === entry.newDefault;
+        const said = lines.some((line) => {
+          return line.indexOf(entry.key) !== -1;
+        });
+
+        expect({
+          key: entry.key,
+          value: result.get(entry.key),
+          said: said,
+        }).toEqual({
+          key: entry.key,
+          value:
+            ships && entry.migrate === "auto"
+              ? entry.newDefault
+              : entry.oldShipped[0],
+          said: ships,
+        });
+      }
+
+      const original = readSettings(FIXTURE);
+
+      for (const assignment of before) {
+        const isChange = CHANGED_DEFAULTS.some((entry) => {
+          return entry.key === assignment.key;
+        });
+
+        if (!isChange) {
+          expect({
+            key: assignment.key,
+            value: result.get(assignment.key),
+          }).toEqual({
+            key: assignment.key,
+            value: original.get(assignment.key),
+          });
+        }
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test("bash reads the template as it reads config.env without errors", () => {

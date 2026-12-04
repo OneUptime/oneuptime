@@ -137,6 +137,8 @@ config.env
 config.env.tmp
 config.env.temp
 logs.txt
+# The release npm start last started (Scripts/Install/RunningVersion.js).
+/.oneuptime/
 
 */Cert.crt
 */Key.key
