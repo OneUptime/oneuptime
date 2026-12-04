@@ -276,6 +276,10 @@ import Home, {
   getChosenOwnedBy,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Home/Home";
 import { isHomeOwnerFilterRefused } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOwnerFilter";
+import {
+  fetchHomeOverview,
+  HomeOverviewLoad,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData";
 import ProjectProducts from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
@@ -1302,6 +1306,32 @@ describe("what is the project's, not any owner's", () => {
     }
     expect(listReadsOf(TelemetryException)).toHaveLength(0);
     expect(screen.queryByTestId("home-attention-group-exceptions")).toBeNull();
+  });
+
+  test("asked for them with a filter, Home's read still names no product's work, and sets none out to land later", async () => {
+    const ownedBy: OwnedBy = new OwnedBy({
+      match: OwnedByMatch.AnyOf,
+      teamIds: [QUIET_TEAM_ID],
+    });
+
+    const load: HomeOverviewLoad = await fetchHomeOverview(
+      new ObjectID(PROJECT_ID),
+      [
+        ProductKey.Exceptions,
+        ProductKey.AIInsights,
+        ProductKey.SecurityEvents,
+        ProductKey.DataObservability,
+      ],
+      ownedBy,
+    );
+
+    expect(standIn.requests).toHaveLength(1);
+    expect(standIn.requests[0]!.owners).toEqual(ownedBy.toJSON());
+    expect(standIn.requests[0]!.signals).toBeUndefined();
+    // No Data Observability read set out, and no signal left to land.
+    expect(load.later).toEqual([]);
+    expect(listReadsOf(TelemetryException)).toHaveLength(0);
+    expect(load.data.unresolvedExceptions).toBeUndefined();
   });
 });
 
