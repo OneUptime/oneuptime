@@ -734,6 +734,38 @@ In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--f
 
 It exits with `1` when something marked ✗ needs fixing, so a script can run it. The Admin Dashboard shows what OneUptime sees of itself at the top of **OneUptime Health**, and on Kubernetes `HelmChart/Public/diagnose.sh` prints it, then checks the address people open and its certificate. Each line OneUptime writes to its logs starts with the time it was written, in UTC, and its level. A line written while answering a request also carries that request's reference, the one an error message shows the person whose request failed: search the logs for it to find every line of that request.
 
+### Read it from a script
+
+For a script, a scheduled check or a support ticket, the doctor prints its run as one JSON document, and exits with the code it exits with without it:
+
+```bash
+npm run --silent doctor -- --json
+```
+
+`--silent` keeps npm's own first lines out of the output. The document follows `Scripts/Install/DoctorReport.schema.json` in the `oneuptime` folder:
+
+| Field | What it holds |
+| --- | --- |
+| `schemaVersion` | `1`. |
+| `tool` | `npm-run-doctor`, or `diagnose-sh` for `diagnose.sh` on Kubernetes. |
+| `version` | The version OneUptime said it runs, or `null` when it did not answer. |
+| `checkedAt` | When the doctor ran, in UTC. |
+| `target` | What it checked: `kind` (`docker-compose` or `kubernetes`), with the folder and `HOST`, or the context, namespace, release and host. |
+| `findings` | Each finding: its `id`, its `level` (`fix`, `warn`, `note` or `ok`), its `source` (`server` for what OneUptime found of itself, `host` for the doctor's own checks), its `component`, its `title`, its `fix` (or `null`) and its `details`. |
+| `skipped` | Each check that could not run, with why: its `id`, `source`, `component`, `title` and `fix`. |
+| `summary` | The line the doctor ends with. |
+| `exitCode` | `0`, `1` or `2`: the code it exits with. |
+
+Each finding's `id`, such as `disk-low` or `setup-email`, stays the same from version to version, whatever its words say, so match on it, never on `title`. OneUptime's own findings keep the id OneUptime gives them. While `schemaVersion` is `1`, fields and ids may be added, and none is renamed or removed.
+
+For a cron job that should mail only when something is wrong:
+
+```bash
+npm run --silent doctor -- --quiet
+```
+
+It prints nothing when all is well, and otherwise what needs attention, worst first, each with its fix. `--fix` does not run with `--json` or `--quiet`, as it asks before each fix. On Kubernetes, `diagnose.sh --json` and `diagnose.sh --quiet` do the same.
+
 ## Watch OneUptime from outside
 
 OneUptime tells its master admins when its email, its probes or its databases fail, but it tells them from inside. When the server stops, or PostgreSQL, Valkey or the background workers do, nothing inside it can tell anyone. So watch it from somewhere else too: from OneUptime Cloud, from a second OneUptime, or from any uptime service.

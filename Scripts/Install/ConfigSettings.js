@@ -466,7 +466,12 @@ const settingNameFindings = (settings, known) => {
     if (kind !== null && !closest) {
       findings.push(
         Object.assign(
-          { level: "warn", name: name },
+          {
+            id: "setting-not-passed",
+            component: name,
+            level: "warn",
+            name: name,
+          },
           NOT_PASSED_SAYS[kind](name),
         ),
       );
@@ -474,6 +479,8 @@ const settingNameFindings = (settings, known) => {
     }
 
     findings.push({
+      id: "setting-unknown",
+      component: name,
       level: "warn",
       name: name,
       message: closest

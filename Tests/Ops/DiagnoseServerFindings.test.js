@@ -65,12 +65,12 @@ const ANSWER = {
   version: { current: "14.0.100" },
 };
 
-// What the script prints of ANSWER.
+// What the script prints of ANSWER: each finding with OneUptime's id last (#12821).
 const ANSWER_LINES = [
-  "fix|Valkey|Valkey does not answer, so background jobs and live updates stop.|Check that Valkey is running, and read its log for the reason.",
+  "fix|Valkey|Valkey does not answer, so background jobs and live updates stop.|Check that Valkey is running, and read its log for the reason.|valkey",
   // A bar or a line break in the words cannot break a line apart.
-  "fix|Email|Not set up yet: OneUptime cannot send invitations.|Finish it on the Server setup page.",
-  "warn|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.|",
+  "fix|Email|Not set up yet: OneUptime cannot send invitations.|Finish it on the Server setup page.|setup-email",
+  "warn|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.||update-available",
   // What the app checked: the queues' workers among them (#12927).
   "CHECKED|postgres,clickhouse,valkey,queue-workers",
   "VERSION|14.0.100",
@@ -484,7 +484,11 @@ describe("the script the app pod runs", () => {
 
       expect(lines).toEqual([
         ...ANSWER_LINES.slice(0, 3),
-        "warn|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.",
+        "warn|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.|unchecked-clickhouse-disk",
+        // Each on its own, for --json (#12821).
+        "UNCHECKED_CHECK|migrations|Database migrations|Could not be checked, as PostgreSQL does not answer.",
+        "UNCHECKED_CHECK|version|Version|Could not be checked, as PostgreSQL does not answer.",
+        "UNCHECKED_CHECK|queue-workers|Queue workers|Could not be checked: Valkey did not list its connections.",
         "UNCHECKED|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.",
         "UNCHECKED|Queue workers|Could not be checked: Valkey did not list its connections.",
         "UNCHECKED_COUNT|5|4",
@@ -669,6 +673,51 @@ describeWithBash("diagnose.sh reads them", () => {
     expect(result.stdout).toContain("info  OneUptime 14.0.100");
     // Inside the app pod, with node.
     expect(result.args.startsWith("oneuptime-app-abc node -e ")).toBe(true);
+  });
+
+  // #12821: --json names each finding by OneUptime's own id.
+  test("each finding keeps OneUptime's id, and each check that could not run and the version are kept, for --json", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "fix|Email|Not set up yet.|Finish it on the Server setup page.|setup-email",
+        // The script's own line on SERVER_PRODUCTS, as npm run doctor's.
+        "warn|Products|SERVER_PRODUCTS names what OneUptime does not know.|Use valid product keys.|products-unknown-names",
+        // A finding OneUptime gave no id.
+        "warn|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.|",
+        "UNCHECKED_CHECK|queue-workers|Queue workers|Could not be checked.",
+        "UNCHECKED|Queue workers|Could not be checked.",
+        "UNCHECKED_COUNT|1|23",
+        "VERSION|14.0.108",
+      ].join("\n"),
+      [
+        'for i in "${!FINDINGS[@]}"; do echo "ID ${FINDING_IDS[$i]}|${FINDING_SOURCES[$i]}"; done',
+        'for u in "${SERVER_UNCHECKED[@]}"; do echo "UNCHECKED $u"; done',
+        'echo "SERVER_VERSION $SERVER_VERSION"',
+      ],
+    );
+    const linesOf = (prefix) => {
+      return result.stdout.split("\n").filter((line) => {
+        return line.startsWith(prefix);
+      });
+    };
+
+    expect(findingsOf(result.stdout)).toEqual([
+      "CRIT|Email|Not set up yet.|Finish it on the Server setup page.",
+      "WARN|Products|SERVER_PRODUCTS names what OneUptime does not know.|Use valid product keys.",
+      "WARN|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.|See Admin > OneUptime Health.",
+      "INFO|Queue workers|Could not be checked.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+    ]);
+    expect(linesOf("ID ")).toEqual([
+      "ID setup-email|server",
+      "ID products-unknown-names|host",
+      "ID |server",
+      "ID server-checks-not-run|host",
+    ]);
+    expect(linesOf("UNCHECKED ")).toEqual([
+      "UNCHECKED queue-workers|Queue workers|Could not be checked.",
+    ]);
+    expect(linesOf("SERVER_VERSION ")).toEqual(["SERVER_VERSION 14.0.108"]);
   });
 
   test("nothing wrong is one passing line", () => {

@@ -335,6 +335,36 @@ post-sync job or `helm upgrade ... && ./diagnose.sh` can act on the result:
 With `--exit-zero` it exits `0` whatever it finds. An option it does not know
 still exits `2`.
 
+## For a script: --json and --quiet
+
+`--json` prints only the run, as one JSON document, and exits with the code
+the run exits with without it:
+
+```console
+./diagnose.sh --json
+```
+
+It is the shape `npm run doctor -- --json` prints on Docker Compose,
+`Scripts/Install/DoctorReport.schema.json` in the repository: `tool` is
+`diagnose-sh`, `target` names the kubectl context, namespace, release and
+host it checked, `findings` lists each finding with its `id`, `level`
+(`fix` for CRITICAL, `warn` for WARNING, `note` for INFO), `source`,
+`component`, `title` and `fix`, and `skipped` lists what COULD NOT CHECK
+lists. Each finding's `id`, such as `valkey-evictions`, stays the same from
+version to version, whatever its words say, so match on it, never on
+`title`. What OneUptime found of itself has `source` `server` and keeps the
+id OneUptime gives it. While `schemaVersion` is `1`, fields and ids may be
+added, and none is renamed or removed.
+
+`--quiet` prints nothing when every check ran and none found anything
+critical or worth a warning, and otherwise only those, with their actions:
+
+```console
+./diagnose.sh --quiet
+```
+
+With either, the report file is written only when `--output` names one.
+
 ## Options
 
 ```console
@@ -343,4 +373,6 @@ still exits `2`.
 ./diagnose.sh --output report.txt # custom report file path to send to OneUptime support
 ./diagnose.sh --context staging   # check the cluster of another kubectl context
 ./diagnose.sh --exit-zero         # exit 0 whatever it finds
+./diagnose.sh --json              # the run as one JSON document
+./diagnose.sh --quiet             # nothing when all is well
 ```

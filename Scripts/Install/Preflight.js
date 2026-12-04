@@ -500,12 +500,14 @@ const hostShapeFinding = (host) => {
       }
 
       return {
+        id: "host-invalid",
         level: "stop",
         message: `${fromLine}, but ${match[2] ? `${match[2]} is not a port` : "no port follows its last colon"}. A port is a number from 1 to 65535, such as HOST=[${match[1]}]:8080; without one, write HOST=[${match[1]}].`,
       };
     }
 
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}. Brackets hold an IPv6 address and nothing else, with any port after the closing one, such as HOST=[2001:db8::1] or HOST=[2001:db8::1]:8080. A domain name or an IPv4 address goes without them.`,
     };
@@ -518,6 +520,7 @@ const hostShapeFinding = (host) => {
 
     if (readings.length === 0) {
       return {
+        id: "host-invalid",
         level: "stop",
         message: `${fromLine}, which is not an address: a domain name or an IPv4 address has one colon at most, before its port, and an IPv6 address goes in brackets, such as HOST=[2001:db8::1].`,
       };
@@ -529,6 +532,7 @@ const hostShapeFinding = (host) => {
         : "an IPv6 address without the brackets a web address needs around one";
 
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}, ${what}, so no browser can open OneUptime at it. Write ${hostLinesFor(host)}.`,
     };
@@ -541,6 +545,7 @@ const hostShapeFinding = (host) => {
 
   if (port !== null && !name) {
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}, a port with no address before it. Write the domain name or IP address people open OneUptime at before the colon, such as HOST=oneuptime.example.com:${isPort(port) ? port : "8080"}.`,
     };
@@ -548,6 +553,7 @@ const hostShapeFinding = (host) => {
 
   if (port !== null && !isPort(port)) {
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}, but ${port ? `${port} is not a port` : "no port follows its colon"}. A port is a number from 1 to 65535, such as HOST=${name}:8080; without one, write HOST=${name}.`,
     };
@@ -563,12 +569,14 @@ const hostShapeFinding = (host) => {
 
   if (ascii) {
     return {
+      id: "host-invalid",
       level: "stop",
       message: `${fromLine}, a domain name with letters beyond a to z, which OneUptime takes only in the ASCII form DNS writes it in. Write HOST=${ascii}${port === null ? "" : `:${port}`}.`,
     };
   }
 
   return {
+    id: "host-invalid",
     level: "stop",
     message: `${port === null ? `${fromLine}, which` : `${fromLine}, and ${name}`} is not a domain name: ${problem}.`,
   };
@@ -631,6 +639,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (!host) {
     findings.push({
+      id: "host-empty",
       level: "stop",
       message: `HOST in config.env is empty. Set it to the domain name or IP address people will use to reach OneUptime, without http://, such as HOST=${exampleHost}.`,
     });
@@ -644,6 +653,7 @@ const hostFindings = (settings, interfaces) => {
    */
   if (/[<>]/.test(host)) {
     findings.push({
+      id: "host-placeholder",
       level: "stop",
       message: `HOST in config.env is ${host}, which is not an address yet. Replace it with the domain name or IP address people will use to reach OneUptime, without http://, such as HOST=${exampleHost}.`,
     });
@@ -654,6 +664,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (cleaned !== host) {
     findings.push({
+      id: "host-has-scheme-or-path",
       level: "stop",
       message: `HOST in config.env is ${host}. Write the address alone, without http:// or a path: ${hostLinesFor(cleaned || exampleHost)}. HTTP_PROTOCOL says whether people use http or https.`,
     });
@@ -664,6 +675,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (EVERY_ADDRESS.indexOf(hostname) !== -1) {
     findings.push({
+      id: "host-listen-address",
       level: "stop",
       message: `HOST in config.env is ${host}, an address servers listen on rather than one people open. Set it to this server's domain name or IP address, such as HOST=${exampleHost}${port ? `:${port}` : ""}.`,
     });
@@ -679,6 +691,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (protocol !== "http" && protocol !== "https") {
     findings.push({
+      id: "http-protocol-invalid",
       level: "warn",
       message: `HTTP_PROTOCOL in config.env is ${protocol || "empty"}, which OneUptime reads as http. It takes http or https, in lowercase: set HTTP_PROTOCOL=https once people reach OneUptime over HTTPS, and HTTP_PROTOCOL=http until then.`,
     });
@@ -690,6 +703,7 @@ const hostFindings = (settings, interfaces) => {
     provisionSslValue !== "false"
   ) {
     findings.push({
+      id: "provision-ssl-invalid",
       level: "warn",
       message: `PROVISION_SSL in config.env is ${provisionSslValue}, which OneUptime reads as false, so it orders no certificate for HOST. It takes true or false, in lowercase: set PROVISION_SSL=true to have OneUptime serve HTTPS for HOST.`,
     });
@@ -697,6 +711,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (isLoopbackHost(hostname)) {
     findings.push({
+      id: "host-loopback",
       level: "warn",
       message: `HOST is ${host}, so only this computer can open OneUptime. To open it from other computers, set HOST in config.env to this server's domain name or IP address${example ? `, such as HOST=${example}` : ""}, then run npm start again.`,
     });
@@ -704,6 +719,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (provisionSsl && (isLoopbackHost(hostname) || isIpAddress(hostname))) {
     findings.push({
+      id: "provision-ssl-without-domain",
       level: "warn",
       message: `PROVISION_SSL=true, but HOST is ${host}: Let's Encrypt issues certificates for domain names only. Set HOST to a domain name that points at this server, or PROVISION_SSL=false.`,
     });
@@ -711,6 +727,7 @@ const hostFindings = (settings, interfaces) => {
 
   if (provisionSsl && protocol === "http") {
     findings.push({
+      id: "provision-ssl-with-http",
       level: "warn",
       message:
         "PROVISION_SSL=true, but HTTP_PROTOCOL=http: set HTTP_PROTOCOL=https too, so OneUptime's links, sign-in and status pages use the certificate.",
@@ -734,6 +751,7 @@ const hostFindings = (settings, interfaces) => {
     port === null
   ) {
     findings.push({
+      id: "host-missing-ingress-port",
       level: "warn",
       message: `OneUptime's ingress is on port ${ingress.port} (ONEUPTIME_HTTP_PORT=${settings.get("ONEUPTIME_HTTP_PORT")}), but HOST has no port, so its pages call port 80 and signing in fails. If people open it at http://${hostname}:${ingress.port}, set HOST=${hostname}:${ingress.port}. If a proxy of yours on port 80 or 443 is in front of it, see ${DOCS_URL}#use-your-own-reverse-proxy.`,
     });
@@ -876,6 +894,8 @@ const pickedPortFindings = (settings) => {
     const address = isIpv6Address(bare) ? `[${bare}]:` : bare ? `${bare}:` : "";
 
     findings.push({
+      id: "port-left-to-docker",
+      component: entry.setting,
       level: "stop",
       message: `${entry.setting} in config.env is ${value}, which leaves the port to Docker: it would publish ${entry.what} on a port it picks as it starts, and nothing on this server would know which. Name the port, such as ${entry.setting}=${address}${entry.defaultPort}.`,
     });
@@ -959,6 +979,7 @@ const dockerFindings = (runCommand) => {
     const failure = dockerFailureOf(info);
 
     findings.push({
+      id: "docker-unavailable",
       level: "stop",
       message:
         DOCKER_MESSAGES[failure] ||
@@ -986,6 +1007,7 @@ const dockerFindings = (runCommand) => {
 
   if (!composeNumbers || composeNumbers[0] < 2) {
     findings.push({
+      id: "docker-compose-missing",
       level: "stop",
       message: `Docker Compose v2 is missing: Docker cannot run the docker compose command. Install the Docker Compose plugin (${COMPOSE_INSTALL_URL}), then run npm start again. The older docker-compose command is not enough.`,
     });
@@ -996,11 +1018,13 @@ const dockerFindings = (runCommand) => {
 
   if (dockerNumbers && isOlderThan(dockerNumbers, MINIMUM_DOCKER_VERSION)) {
     findings.push({
+      id: "docker-outdated",
       level: "warn",
       message: `Docker ${docker.version} is older than OneUptime is tested with (${MINIMUM_DOCKER_VERSION.join(".")} and later). Update Docker if anything fails to start.`,
     });
   } else {
     findings.push({
+      id: "docker-ok",
       level: "ok",
       message: `Docker ${docker.version} with Docker Compose ${composeVersion.replace(/^v/, "")}.`,
     });
@@ -1054,11 +1078,13 @@ const resourceFindings = (memoryBytes, freeBytes, rootDirectory, compose) => {
         : `To run monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry, add COMPOSE_FILE=${LOW_RAM_COMPOSE_FILE} to config.env, then run npm start again.`;
 
       findings.push({
+        id: "memory-low",
         level: "warn",
         message: `Docker has ${gigabytes(memoryBytes)} of memory. OneUptime needs at least ${MINIMUM_MEMORY_GB} GB, and without it may run slowly or stop. ${lowRam}`,
       });
     } else {
       findings.push({
+        id: "memory-ok",
         level: "ok",
         message: `${gigabytes(memoryBytes)} of memory.`,
       });
@@ -1068,11 +1094,13 @@ const resourceFindings = (memoryBytes, freeBytes, rootDirectory, compose) => {
   if (freeBytes !== null && freeBytes !== undefined) {
     if (freeBytes < MINIMUM_FREE_DISK_BYTES) {
       findings.push({
+        id: "disk-below-recommended",
         level: "warn",
         message: `Only ${gigabytes(freeBytes)} free at ${rootDirectory}, where Docker keeps its images and data. OneUptime's images take about ${IMAGES_SIZE_GB} GB and its databases grow with your data: free up space, or OneUptime may stop when the disk fills.`,
       });
     } else {
       findings.push({
+        id: "disk-ok",
         level: "ok",
         message: `${gigabytes(freeBytes)} free for Docker's images and data.`,
       });

@@ -678,6 +678,7 @@ describe("npm run doctor, without --fix, says what is wrong and changes nothing"
     ).toEqual([]);
     expect(result.findings).toEqual([
       {
+        id: "backup-not-scheduled",
         level: "warn",
         message:
           "Nothing runs npm run backup on this server, so it is not backed up.",
