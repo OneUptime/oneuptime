@@ -3307,6 +3307,71 @@ check_server_findings() {
 APP_EXEC_ERROR=""
 
 # ---------------------------------------------------------------------------
+# 10c. Settings whose default changed (#12836)
+#
+# The chart's values.yaml set telemetryWaitForAsyncInsert to false from
+# 11.6.0, and 18.1.0 changed it to true. A values file copied from an older
+# chart keeps false through every upgrade, as if someone had chosen it:
+# OneUptime then acknowledges telemetry, audit log entries and metrics before
+# ClickHouse has stored them, and a write ClickHouse refuses, or holds when it
+# stops, is lost. OneUptime's own checks say so (Telemetry writes, the
+# finding telemetry-fire-and-forget) when they run; read here from the
+# environment the chart gives OneUptime's pods, it is said when they cannot
+# too, as npm run doctor says it of config.env
+# (Scripts/Install/ChangedDefaults.js).
+# ---------------------------------------------------------------------------
+
+check_changed_defaults() {
+  section "Settings whose default changed"
+  local listed why
+  if ! listed=$(kc get pods -l appname=oneuptime \
+    -o jsonpath='{range .items[*]}{.metadata.name}{range .spec.containers[*]}{"|"}{.env[?(@.name=="TELEMETRY_WAIT_FOR_ASYNC_INSERT")].value}{end}{"\n"}{end}' \
+    2>"$KUBE_ERR_FILE"); then
+    why=$(kube_error)
+    why="${why:-kubectl gave no reason}"
+    skipped "Could not read OneUptime's pods ($why), so their settings were not checked."
+    add_finding "SKIP" "Telemetry writes" \
+      "Could not read OneUptime's pods ($why), so whether they acknowledge telemetry before ClickHouse has stored it was not checked" \
+      "Run '$(kubectl_words) -n $NAMESPACE get pods -l appname=oneuptime' and fix what it says, then run this again."
+    return
+  fi
+  # A line a pod: its name, then each container's value, the last of two
+  # being the one it runs with (extraEnv). Off as OneUptime reads it
+  # (AnalyticsDatabaseService): false or 0, in any case.
+  local off value
+  off=$(printf '%s\n' "$listed" | awk -F'|' '
+    {
+      for (i = 2; i <= NF; i++) {
+        n = split($i, values, " ")
+        if (n > 0 && (tolower(values[n]) == "false" || values[n] == "0")) { count++; if (value == "") value = values[n]; break }
+      }
+    }
+    END { if (count) print count "|" value }')
+  if [ -z "$off" ]; then
+    ok "telemetryWaitForAsyncInsert: OneUptime acknowledges telemetry once ClickHouse has stored it"
+    return
+  fi
+  value="${off#*|}"
+  off="${off%%|*}"
+  local pods_word="pods run"
+  [ "$off" = 1 ] && pods_word="pod runs"
+  local said=0 f
+  for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
+    case "$f" in
+      "WARN|Telemetry writes|"*|"CRIT|Telemetry writes|"*) said=1 ;;
+    esac
+  done
+  if [ "$said" = 1 ]; then
+    info "telemetryWaitForAsyncInsert is false, the chart's default before 18.1.0: $off of OneUptime's $pods_word with TELEMETRY_WAIT_FOR_ASYNC_INSERT=$value, as OneUptime's own checks said above (Telemetry writes)."
+    return
+  fi
+  warn "telemetryWaitForAsyncInsert is false, the chart's default before 18.1.0: $off of OneUptime's $pods_word with TELEMETRY_WAIT_FOR_ASYNC_INSERT=$value, so OneUptime acknowledges telemetry before ClickHouse has stored it."
+  add_finding "WARN" "Telemetry writes" \
+    "telemetryWaitForAsyncInsert is false, the chart's default before 18.1.0 ($off of OneUptime's $pods_word with TELEMETRY_WAIT_FOR_ASYNC_INSERT=$value), so OneUptime acknowledges telemetry, audit log entries and metrics before ClickHouse has stored them: a write ClickHouse refuses, or holds when it stops, is lost" \
+    "Set telemetryWaitForAsyncInsert to true in your Helm values, or remove it (true is the default since 18.1.0), and run helm upgrade, so each write is acknowledged once ClickHouse has stored it. https://oneuptime.com/docs/installation/upgrading#settings-whose-default-changed"
+}
+
+# ---------------------------------------------------------------------------
 # 11. The address people open, and its certificate (#7051)
 #
 # What `npm run doctor` checks from a Docker Compose host, from both sides of
@@ -3807,6 +3872,7 @@ check_encryption_secret_logs
 check_rollout
 check_server_findings
 check_external_address
+check_changed_defaults
 check_resources
 check_postgres
 check_clickhouse

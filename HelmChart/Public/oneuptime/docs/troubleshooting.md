@@ -104,6 +104,15 @@ set back. To start them with the key they have anyway, set
 `ALLOW_ENCRYPTION_SECRET_MISMATCH` to `"true"` in the chart's `extraEnv`; see
 [Secrets](https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database).
 
+A values file copied from the chart before 18.1.0 holds
+`telemetryWaitForAsyncInsert: false`, the chart's default then: OneUptime
+acknowledges telemetry, audit log entries and metrics before ClickHouse has
+stored them, so a write ClickHouse refuses is lost. The script reads the
+setting from the environment of OneUptime's pods and warns, when OneUptime's
+own checks cannot run too. Set it to `true`, or remove it, and run
+`helm upgrade`; see
+[Settings whose default changed](https://oneuptime.com/docs/installation/upgrading#settings-whose-default-changed).
+
 Then it checks the address people open, the `host` in your values, as the
 doctor does on Docker Compose:
 
