@@ -1,4 +1,4 @@
-import { AddScheduleOnCallHours1809189500000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189500000-AddScheduleOnCallHours";
+import { AddScheduleOnCallHours1809189520000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189520000-AddScheduleOnCallHours";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 import OnCallDutyPolicySchedule from "../../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
@@ -37,10 +37,10 @@ async function statementsOf(
   return statements;
 }
 
-describe("AddScheduleOnCallHours1809189500000", () => {
+describe("AddScheduleOnCallHours1809189520000", () => {
   test("adds the setting, off for every schedule, and the roster's off hours, in a transaction", async () => {
-    const migration: AddScheduleOnCallHours1809189500000 =
-      new AddScheduleOnCallHours1809189500000();
+    const migration: AddScheduleOnCallHours1809189520000 =
+      new AddScheduleOnCallHours1809189520000();
 
     expect(
       (migration as unknown as { transaction?: boolean }).transaction,
@@ -58,7 +58,7 @@ describe("AddScheduleOnCallHours1809189500000", () => {
   test("down() drops both columns, the last added first", async () => {
     expect(
       await statementsOf((runner: QueryRunner) => {
-        return new AddScheduleOnCallHours1809189500000().down(runner);
+        return new AddScheduleOnCallHours1809189520000().down(runner);
       }),
     ).toEqual([
       `ALTER TABLE "${TABLE}" DROP COLUMN "rosterOffHoursUntil"`,
@@ -85,12 +85,12 @@ describe("AddScheduleOnCallHours1809189500000", () => {
   test("is registered once, after every migration before it, and named for its class", () => {
     const registered: Array<unknown> = SchemaMigrations as Array<unknown>;
     const position: number = registered.indexOf(
-      AddScheduleOnCallHours1809189500000,
+      AddScheduleOnCallHours1809189520000,
     );
 
     expect(
       registered.filter((candidate: unknown): boolean => {
-        return candidate === AddScheduleOnCallHours1809189500000;
+        return candidate === AddScheduleOnCallHours1809189520000;
       }),
     ).toHaveLength(1);
 
@@ -102,10 +102,10 @@ describe("AddScheduleOnCallHours1809189500000", () => {
     });
 
     expect(Math.max(...timestamps.slice(0, position))).toBeLessThan(
-      1809189500000,
+      1809189520000,
     );
-    expect(new AddScheduleOnCallHours1809189500000().name).toBe(
-      "AddScheduleOnCallHours1809189500000",
+    expect(new AddScheduleOnCallHours1809189520000().name).toBe(
+      "AddScheduleOnCallHours1809189520000",
     );
   });
 });

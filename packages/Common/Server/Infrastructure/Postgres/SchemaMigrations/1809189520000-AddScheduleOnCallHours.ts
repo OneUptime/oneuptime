@@ -18,8 +18,8 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * neither rewrites a row, and each holds the table's lock for an instant
  * (Docs/migrations/README.md).
  */
-export class AddScheduleOnCallHours1809189500000 implements MigrationInterface {
-  public name: string = "AddScheduleOnCallHours1809189500000";
+export class AddScheduleOnCallHours1809189520000 implements MigrationInterface {
+  public name: string = "AddScheduleOnCallHours1809189520000";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
