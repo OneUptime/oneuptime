@@ -254,9 +254,15 @@ describe("relation selects only name columns the permission layer allows", () =>
       return `${site.file.split("/").pop()} ${site.modelName}.${site.relation}.${site.column} ${site.isReadPerReader}`;
     });
 
+    /*
+     * Home's playbook runs are read on the server now, in its one request
+     * (#12726): each run's case as its reader may read it through the run,
+     * by the server's own rule (QueryPermission's), the Dashboard's
+     * PermissionGate's twin.
+     */
     expect(perReader.sort()).toEqual(
       [
-        "HomeOverviewData.ts SecurityPlaybookRun.securityCase.title true",
+        "DashboardHomeOverviewAPI.ts SecurityPlaybookRun.securityCase.title true",
         "Logs.tsx CloudResource.cloudConnection.streamKeyCreatedAt true",
         "Metrics.tsx CloudResource.cloudConnection.addedMetrics true",
         "Metrics.tsx CloudResource.cloudConnection.config true",

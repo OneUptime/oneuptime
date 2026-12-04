@@ -314,35 +314,31 @@ const PART_READS: Array<string> = [
 ];
 
 describe("Home's one batch", () => {
-  test("fetchHomeOverview awaits exactly one thing: the Promise.all of its two reads", () => {
+  test("fetchHomeOverview awaits exactly one thing: its one request", () => {
     const awaits: Array<string> = BATCH_BODY.match(/\bawait\b/g) || [];
 
     expect(awaits.length).toBe(1);
-    expect(BATCH_BODY).toMatch(/await\s+Promise\.all/);
-    expect(promiseAllEntries(BATCH_BODY)).toHaveLength(2);
+    expect(BATCH_BODY).toMatch(/await\s+fetchHomeOverviewRead\(projectId,/);
   });
 
-  test("every part and both totals are one request, and the product signals are read beside it, not behind it", () => {
-    const destructuring: RegExpMatchArray | null = BATCH_BODY.match(
-      /const\s*\[([^\]]*)\]\s*:/,
+  test("every part, both totals and the signals of the products in use are one request; Data Observability's issues set out beside it, never in it nor behind it (#12726)", () => {
+    // The one request: the whole of Home, and the signals of what the project uses.
+    expect(BATCH_BODY).toMatch(
+      /fetchHomeOverviewRead\(projectId, \{\s*\.\.\.WHOLE_HOME_OVERVIEW,\s*signals: getHomeOverviewSignalsOf\(activeProducts\),\s*\}\)/,
     );
 
-    expect(destructuring).not.toBeNull();
-    expect(
-      destructuring![1]!
-        .split(",")
-        .map((name: string): string => {
-          return name.trim();
-        })
-        .filter((name: string): boolean => {
-          return name.length > 0;
-        }),
-    ).toEqual(["core", "productSignals"]);
+    // Data Observability's issues are set out before it is awaited, and never awaited here.
+    const setOut: number = BATCH_BODY.indexOf("readDataObservabilityLater()");
+    const awaited: number = BATCH_BODY.indexOf("await fetchHomeOverviewRead");
 
-    const entries: Array<string> = promiseAllEntries(BATCH_BODY);
+    expect(setOut).toBeGreaterThan(-1);
+    expect(setOut).toBeLessThan(awaited);
+    expect(BATCH_BODY).not.toMatch(/await\s+dataObservability/);
 
-    expect(entries[0]).toContain("fetchWholeHomeOverview(projectId)");
-    expect(entries[1]).toContain("fetchProductAttentionSignals(");
+    // What comes late is handed on as what lands later, not waited for.
+    expect(BATCH_BODY).toContain(
+      "later.push(readSignalsLater(projectId, answer.late));",
+    );
 
     // The whole of it: every part and both totals.
     const whole: string = balancedBlock(
@@ -367,13 +363,22 @@ describe("Home's one batch", () => {
     // And it is one request: one POST to the server's route.
     const request: string = arrowFunctionBody(
       OVERVIEW_DATA_SOURCE,
-      "export const fetchHomeOverviewParts",
+      "export const fetchHomeOverviewRead",
     );
 
     expect(request.match(/API\.post</g) || []).toHaveLength(1);
     expect(request).toContain("DASHBOARD_HOME_OVERVIEW_ROUTE");
-    expect(request).not.toContain("ModelAPI.getList");
-    expect(request).not.toContain("ModelAPI.count");
+    expect(
+      arrowFunctionBody(
+        OVERVIEW_DATA_SOURCE,
+        "export const fetchHomeOverviewParts",
+      ),
+    ).toContain("fetchHomeOverviewRead(");
+
+    // No list or count is read from here at all: no signal, no status list.
+    expect(OVERVIEW_DATA_SOURCE).not.toContain("ModelAPI.getList");
+    expect(OVERVIEW_DATA_SOURCE).not.toContain("ModelAPI.count");
+    expect(OVERVIEW_DATA_SOURCE).not.toContain("getSecurityCaseValues");
   });
 
   test("the server reads every part and total it is asked for side by side", () => {

@@ -269,6 +269,9 @@ import Project from "../../../Models/DatabaseModels/Project";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
 import SecurityCase from "../../../Models/DatabaseModels/SecurityCase";
+import SecurityPlaybookRun from "../../../Models/DatabaseModels/SecurityPlaybookRun";
+import DataSecurityIssue from "../../../Models/DatabaseModels/DataSecurityIssue";
+import AIInsight from "../../../Models/DatabaseModels/AIInsight";
 import Service from "../../../Models/DatabaseModels/Service";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
@@ -584,10 +587,30 @@ function partRowsOf(project: ProjectData, part: string): Array<BaseModel> {
   throw new Error(`Unexpected part ${part}`);
 }
 
+/*
+ * The signals of the products in use, in the same request (#12726): each
+ * recorded as the list it was, and answered from the project.
+ */
+const SIGNAL_MODEL_TYPES: Record<string, { new (): BaseModel }> = {
+  openSecurityCases: SecurityCase,
+  pendingSecurityApprovals: SecurityPlaybookRun,
+  openDataSecurityIssues: DataSecurityIssue,
+  unresolvedExceptions: TelemetryException,
+  newAiInsights: AIInsight,
+};
+
+function signalRowsOf(project: ProjectData, signal: string): Array<BaseModel> {
+  return signal === "unresolvedExceptions" ? project.exceptions || [] : [];
+}
+
 function answerHomeOverview(): void {
   jest.spyOn(API, "post").mockImplementation((async (options: {
     url?: unknown;
-    data?: { parts?: Array<string>; totals?: Array<string> };
+    data?: {
+      parts?: Array<string>;
+      totals?: Array<string>;
+      signals?: Array<string>;
+    };
     headers?: Record<string, string>;
   }): Promise<HTTPResponse<JSONObject>> => {
     if (!String(options.url).includes(DASHBOARD_HOME_OVERVIEW_ROUTE)) {
@@ -624,6 +647,24 @@ function answerHomeOverview(): void {
       });
       answer[total] =
         total === "totalMonitors" ? project.totalMonitors : project.totalSlos;
+    }
+
+    for (const signal of options.data?.signals || []) {
+      recorded.push({
+        type: "list",
+        modelType: SIGNAL_MODEL_TYPES[signal],
+        projectId: projectId,
+      });
+
+      const rows: Array<BaseModel> = signalRowsOf(project, signal);
+
+      answer[signal] = {
+        items: BaseModel.toJSONArray(
+          rows.slice(0, HOME_ATTENTION_LIST_LIMIT),
+          SIGNAL_MODEL_TYPES[signal]!,
+        ),
+        count: rows.length,
+      };
     }
 
     // Through JSON, as a real answer comes.
