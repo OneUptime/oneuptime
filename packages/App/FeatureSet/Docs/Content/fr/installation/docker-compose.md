@@ -644,6 +644,8 @@ npm run update
 
 `npm run update` ajoute à votre `config.env` les nouveaux paramètres de `config.example.env` (vos propres valeurs sont conservées), récupère les nouvelles images et redémarre OneUptime. Comme `npm start`, il se termine par **OneUptime is up!**
 
+Au redémarrage, Docker laisse une minute à l'application pour s'arrêter. L'application s'en sert pour terminer les tâches d'arrière-plan qu'elle exécute et pour enregistrer les données qu'elle garde en mémoire. Une tâche qui tourne encore vers la fin de cette minute est arrêtée, et la file d'attente la relance au bout de quelques minutes.
+
 Passer à une nouvelle version majeure (de 13 à 14, par exemple) peut demander davantage : lisez [Mettre à niveau OneUptime](/docs/installation/upgrading) avant de commencer.
 
 `APP_TAG=release` dans `config.env` récupère toujours la dernière version de la Community Edition. Pour rester sur une version, réglez `APP_TAG` sur son numéro, par exemple `14.0.22`. Pour l'Enterprise Edition, les tags sont `enterprise-release` et `enterprise-14.0.22`.
@@ -715,6 +717,18 @@ It first fixes `config.env` as `npm start` would: a key or datastore password st
 In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data, never runs, skips or undoes a migration, never moves OneUptime to an older version, and never switches to or from the low-RAM override. For those it says what to do.
 
 Il se termine avec le code `1` quand quelque chose marqué ✗ doit être corrigé, pour qu'un script puisse l'exécuter. L'Admin Dashboard montre ce que OneUptime voit de lui-même en haut de **Santé OneUptime**, et sur Kubernetes, `HelmChart/Public/diagnose.sh` l'affiche, puis vérifie l'adresse que les utilisateurs ouvrent et son certificat.
+
+OneUptime's background jobs check what it sees of itself every 5 minutes, and keep what they find for 90 days. **Santé OneUptime** shows the last check, with since when each problem has been there and what cleared in the last 24 hours, and its History page shows the last 30 days: when each problem began, when it cleared, and each day's share of checks that found nothing to fix. The History also shows what changed on the server: each `app` or `worker` process that started, with the version it runs, each version change, each migration run, and each save of the server settings, with the names of the settings and who saved them, never their values. A problem that began within 2 hours after a version change, a settings change or a migration run is shown with it. If the last check is more than 15 minutes old, both pages say so: check that the `app` service, or the `worker` service of the scale overlay, is running. Re-check on the page, `npm run doctor` and `diagnose.sh` always check right away.
+
+Au démarrage, l'application attend PostgreSQL, Valkey et ClickHouse jusqu'à ce que chacun réponde, au lieu de redémarrer. À chaque nouvel essai, son journal indique lequel elle attend, pourquoi, et quoi vérifier. Le doctor affiche la même cause :
+
+```text
+Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
+```
+
+Corrigez ce que la ligne indique, puis lancez `npm start`. Pour que l'application s'arrête plutôt au bout d'un certain temps, réglez `DATASTORE_BOOT_WAIT_TIMEOUT_MS` dans `config.env` sur ce temps en millisecondes.
+
+Une erreur que le code de l'application n'intercepte pas arrête l'application, et Docker la redémarre : l'application ne peut pas savoir ce que l'erreur a laissé à moitié fait. Avant de s'arrêter, elle prend jusqu'à 10 secondes pour terminer ce qu'elle peut. Son journal contient alors une ligne qui commence par `Uncaught exception` et indique où l'erreur s'est produite dans le code. `npm run doctor -- --logs` l'affiche. Pour que l'application continue plutôt de tourner après une telle erreur, réglez `EXIT_ON_UNCAUGHT_EXCEPTION=false` dans `config.env`.
 
 ## Dépannage
 
@@ -794,6 +808,18 @@ L'Admin Dashboard liste la sonde sous **Paramètres > Partagé avec tous les pro
 In the Admin Dashboard, open **Santé OneUptime > Journaux de diagnostic** and raise the log level of one service: the app, the worker, the telemetry writer, the global probes or the global Runner. Choose a level and for how long: 15 minutes, 1 hour or 4 hours. Nothing restarts, so what you are debugging stays as it is. The app, the worker and the telemetry writer log at that level within 10 seconds; the bundled probes and the global Runner do from their next check-in, within a minute. Each goes back to `LOG_LEVEL` by itself when the time is up, or when you choose **Back to LOG_LEVEL now**. **Journaux de l'instance** records who raised which level, and when it went back. DEBUG lines can hold sensitive data, so raise the level only as long as you need it.
 
 To keep one service at a level of its own, set its variable in `config.env` and run `npm start`: `APP_LOG_LEVEL`, `GLOBAL_PROBE_1_LOG_LEVEL`, `GLOBAL_PROBE_2_LOG_LEVEL` or `GLOBAL_RUNNER_LOG_LEVEL`, and with `docker-compose.scale.yml`, `WORKER_LOG_LEVEL` and `TELEMETRY_WRITER_LOG_LEVEL`. Empty, each follows `LOG_LEVEL`.
+:::
+
+:::details An error message gives a reference
+The reference, such as `1a2b3c4d`, is the start of the id of the request that failed, and OneUptime's answer to that request names the whole id in its `X-Request-Id` header. The ingress and the app both write the id on their lines of the request: the ingress at the end of its access line, as `req=` and the id, and the app after the time and level of each line it writes while answering, as `[ref 1a2b3c4d]`. The app writes an error with its stack, on a line of its own that names the reference, so a search of both logs for the reference shows what failed and where:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+```
+
+With `LOG_FORMAT=json`, each of the app's lines holds the reference in its `reference` field, and the whole id in `requestId`.
+
+A proxy in front of OneUptime can send an id of its own in `X-Request-Id`, so that its logs name the same request. OneUptime keeps an id that starts with eight hexadecimal digits and goes on with up to 120 letters, digits, dots, dashes, underscores or colons, such as a UUID, and replaces any other id with one of its own.
 :::
 
 ## Étapes suivantes

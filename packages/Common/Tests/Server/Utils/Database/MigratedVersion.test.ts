@@ -167,7 +167,8 @@ describe("an upgrade from the version the database is migrated to", () => {
     const compose: { message: string | null; steps: Array<string> } =
       updateScript.checkMajorVersionJump("16.2.0", "18.3.0", false);
 
-    expect(compose.message).toContain("(v16 -> v17 -> v18)");
+    // npm run update refuses the same skip (#12882), and the Job names the releases it would take in turn.
+    expect(compose.message).toContain("skipping 17");
     expect(jump.message).toContain(`(${compose.steps.join(", ")})`);
   });
 

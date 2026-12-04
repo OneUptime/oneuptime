@@ -76,6 +76,7 @@ jest.mock("../../../UI/Config", () => {
 });
 
 import InstallationHealthSummary from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstallationHealthSummary";
+import { InstallationHealthFindingsState } from "../../../../App/FeatureSet/AdminDashboard/src/Utils/InstallationHealthFindings";
 import {
   getAddressFindings,
   getOpenedAt,
@@ -111,7 +112,9 @@ function readLocale(locale: string): Record<string, unknown> {
   ) as Record<string, unknown>;
 }
 
-async function renderCard(): Promise<void> {
+async function renderCard(
+  card: React.ReactElement = <InstallationHealthSummary />,
+): Promise<void> {
   const instance: i18n = createInstance();
 
   await instance.init({
@@ -122,9 +125,7 @@ async function renderCard(): Promise<void> {
 
   render(
     <I18nextProvider i18n={instance}>
-      <MemoryRouter>
-        <InstallationHealthSummary />
-      </MemoryRouter>
+      <MemoryRouter>{card}</MemoryRouter>
     </I18nextProvider>,
   );
 
@@ -248,9 +249,37 @@ describe("What needs attention", () => {
 
     expect(screen.queryByTestId("installation-health-all-right")).toBeNull();
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    // Counted in the card's verdict, in its words (#12795).
     expect(
       screen.getByTestId("installation-health-warn-count"),
-    ).toHaveTextContent("1 warning");
+    ).toHaveTextContent("1 to watch");
+  });
+
+  test("the cards under it are told the mismatch with the server's findings (#12795)", async () => {
+    mockGet.mockResolvedValue(
+      new HTTPResponse<JSONObject>(200, answerOf(healthyFacts()), {}),
+    );
+    const told: Array<InstallationHealthFindingsState> = [];
+
+    await renderCard(
+      <InstallationHealthSummary
+        onFindings={(state: InstallationHealthFindingsState): void => {
+          told.push(state);
+        }}
+      />,
+    );
+
+    const last: InstallationHealthFindingsState | undefined =
+      told[told.length - 1];
+
+    expect(last?.kind).toBe("answer");
+    expect(
+      last?.kind === "answer"
+        ? last.findings.map((finding: { id: string }): string => {
+            return finding.id;
+          })
+        : null,
+    ).toEqual([InstallationHealthFindingId.AddressMismatch]);
   });
 
   test("the server's own finding, with the fix for how it was installed, takes the browser's place", async () => {

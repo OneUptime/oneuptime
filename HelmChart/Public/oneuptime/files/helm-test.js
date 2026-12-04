@@ -53,8 +53,9 @@ const GUIDES_ORIGIN = "https://oneuptime.com";
 const REQUEST_TIMEOUT_MS = 15 * 1000;
 
 /*
- * How long the doctor may take, in seconds: it asks every datastore, and one
- * that does not answer holds it for as long as its connection timeout.
+ * How long the doctor may take, in seconds: it asks every datastore, each
+ * read within its deadline (#12760), so it answers within about 10 seconds;
+ * the rest is room for a busy pod.
  */
 const DOCTOR_TIMEOUT_SECONDS = 45;
 
@@ -392,11 +393,63 @@ async function checkDoctor() {
     );
   }
 
+  /*
+   * The checks OneUptime could not run that are no finding of their own
+   * (#12759) - left out for a datastore that does not answer, whose own
+   * finding says so, or for Valkey not listing its connections - grouped
+   * by why. While one could not run, OneUptime's checks are not said to
+   * pass: they were not all made. Worth a look; they do not fail the test.
+   */
+  const findingIds = findings.map((finding) => {
+    return finding && finding.id;
+  });
+  const unchecked = [];
+
+  for (const entry of Array.isArray(answer.unchecked) ? answer.unchecked : []) {
+    if (
+      !entry ||
+      !entry.sentence ||
+      findingIds.indexOf(`unchecked-${entry.check}`) !== -1
+    ) {
+      continue;
+    }
+
+    const title = oneLine(entry.title || entry.check);
+    const group = unchecked.find((other) => {
+      return other.sentence === entry.sentence;
+    });
+
+    if (group) {
+      group.titles.push(title);
+    } else {
+      unchecked.push({ sentence: entry.sentence, titles: [title] });
+    }
+  }
+
   if (toFix.length === 0 && worthALook.length === 0) {
-    report(
-      "ok",
-      "OneUptime's own checks pass: PostgreSQL, ClickHouse and Valkey answer, the migrations are applied and the queues are moving.",
-    );
+    if (unchecked.length > 0) {
+      const couldNotRun = unchecked.reduce((count, group) => {
+        return count + group.titles.length;
+      }, 0);
+      const ran = Array.isArray(answer.checked) ? answer.checked.length : 0;
+
+      report(
+        "warn",
+        `Nothing wrong found in ${ran} of OneUptime's ${ran + couldNotRun} checks; ${couldNotRun} could not run.`,
+      );
+
+      for (const group of unchecked) {
+        report(
+          "warn",
+          `${group.titles.join(", ")}: ${oneLine(group.sentence)}`,
+        );
+      }
+    } else {
+      report(
+        "ok",
+        "OneUptime's own checks pass: PostgreSQL, ClickHouse and Valkey answer, the migrations are applied and the queues are moving.",
+      );
+    }
   }
 
   const version = answer.version || {};

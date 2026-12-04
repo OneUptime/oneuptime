@@ -142,6 +142,8 @@ OneUptime は未確認のドメインをチェックし、レコードが見つ�
 | 証明書は発行済みで、自動的に更新されます。 | 完了です。ドメインは HTTPS で証明書を提供し、OneUptime が更新します。 |
 | 証明書は発行済みですが、更新に失敗しました。引き続き試行します。 | ドメインはまだ有効な証明書を提供していますが、下の行に示す理由で前回の更新に失敗しました。OneUptime は証明書の期限が切れるずっと前に再試行します。 |
 | アップロード済みの証明書を使用しています。 | レコードは確認済みで、アップロードした証明書でドメインが提供されています。 |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | 確認済みです。独自のプロキシの HTTPS を使用しています。 | Let's Encrypt のアカウントキーがないセルフホストのインストールで、レコードは確認済みで、ドメインは利用可能です。証明書をアップロードしない限り、その HTTPS は独自のプロキシが担います。 |
 
 注文が失敗する主な原因は、`letsencrypt.org` を許可していない CAA レコードがドメインにあること、そしてセルフホストのインストールでは Let's Encrypt がポート 80 でサーバーに到達できないことです。

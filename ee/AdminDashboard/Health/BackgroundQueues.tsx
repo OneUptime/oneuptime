@@ -3,9 +3,12 @@ import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue"
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
-import { Green, Red } from "Common/Types/BrandColors";
+import { Green, Red, Yellow } from "Common/Types/BrandColors";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
+import QueueJobFailuresHealthUtil, {
+  InstallationHealthQueueFailures,
+} from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, {
@@ -582,6 +585,19 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
     { waiting: 0, active: 0, failed: 0, delayed: 0, repeatable: 0 },
   );
 
+  // The failed jobs kept are red only while a queue is failing now (#12932).
+  const isAnyQueueFailing: boolean = queues.some((queue: unknown): boolean => {
+    const queueObject: JSONObject = queue as JSONObject;
+
+    return (
+      !queueObject["error"] &&
+      QueueJobFailuresHealthUtil.isQueueFailing({
+        recentFailures: queueObject["recentFailures"],
+        failedJobsKept: toCount(queueObject["failed"]),
+      })
+    );
+  });
+
   const renderSummaryTile: (
     label: string,
     value: number,
@@ -663,16 +679,46 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
     }
 
     const failed: number = toCount(queueObject["failed"]);
+    const recentFailures: InstallationHealthQueueFailures | null =
+      QueueJobFailuresHealthUtil.toQueueFailures(queueObject["recentFailures"]);
 
-    if (failed > 0) {
+    /*
+     * Failing by its failures now - ten or more in the last 15 minutes,
+     * counted by job name - not by the failed jobs it keeps, however old
+     * (#12932). Where those could not be counted, by the jobs it keeps.
+     */
+    if (
+      QueueJobFailuresHealthUtil.isQueueFailing({
+        recentFailures: queueObject["recentFailures"],
+        failedJobsKept: failed,
+      })
+    ) {
       return (
         <Statusbubble
           text={translator.translatePlural(
             { one: "{{count}} failing", other: "{{count}} failing" },
-            failed,
+            recentFailures ? recentFailures.lastFifteenMinutes : failed,
           )}
           isUserContent={true}
           color={Red}
+          shouldAnimate={false}
+        />
+      );
+    }
+
+    // Jobs failed in the last hour, too few to call it failing: worth a look.
+    if (recentFailures && recentFailures.lastHour > 0) {
+      return (
+        <Statusbubble
+          text={translator.translatePlural(
+            {
+              one: "{{count}} failed in the last hour",
+              other: "{{count}} failed in the last hour",
+            },
+            recentFailures.lastHour,
+          )}
+          isUserContent={true}
+          color={Yellow}
           shouldAnimate={false}
         />
       );
@@ -740,7 +786,7 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
   return (
     <Card
       title="Background queues"
-      description="Job backlog and failures across the queue workers. A growing backlog or a non-zero failed count means workers are unhealthy — drill into a queue to read its failed job logs."
+      description="Job backlog and failures across the queue workers. A growing backlog, or 10 or more failed jobs in a queue in the last 15 minutes, means workers are unhealthy — drill into a queue to read its failed job logs."
       buttons={[
         {
           title: "Refresh",
@@ -772,7 +818,11 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                   )
                 : undefined,
           })}
-          {renderSummaryTile(translationKey("Failed"), totals.failed, true)}
+          {renderSummaryTile(
+            translationKey("Failed"),
+            totals.failed,
+            isAnyQueueFailing,
+          )}
         </div>
 
         {/* Per-queue breakdown */}
@@ -910,6 +960,12 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                 }
 
                 const failed: number = toCount(queueObject["failed"]);
+                // Red for a queue failing now only, not for old failed jobs it keeps (#12932).
+                const isFailing: boolean =
+                  QueueJobFailuresHealthUtil.isQueueFailing({
+                    recentFailures: queueObject["recentFailures"],
+                    failedJobsKept: failed,
+                  });
                 const repeatable: number | null = toNumberOrNull(
                   queueObject["repeatable"],
                 );
@@ -938,7 +994,7 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                     </td>
                     <td
                       className={`py-3 px-4 tabular-nums ${
-                        failed > 0
+                        isFailing
                           ? "font-semibold text-red-600"
                           : "text-gray-700"
                       }`}

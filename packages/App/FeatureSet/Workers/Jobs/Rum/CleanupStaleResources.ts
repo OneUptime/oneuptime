@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import {
   ConditionalMemberRemoval,
   SESSION_REPLAY_ACTIVE_PROJECTS_KEY,
@@ -10,6 +11,7 @@ import {
 import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
 import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
 import RumApplicationService from "Common/Server/Services/RumApplicationService";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 
@@ -271,10 +273,14 @@ export async function pruneAbandonedSessionActivity(): Promise<number> {
 RunCron(
   JOB_NAME,
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (): Promise<void> => {
+  async (
+    _deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     /*
      * Step 1 and step 2 are independent, so a failure in one must not skip
-     * the other — hence two separate try blocks rather than one.
+     * the other — hence two separate try blocks rather than one. Either
+     * failing ends the run as failed once both have run (#12930).
      */
     try {
       await RumApplicationService.markDisconnectedApplications();
@@ -282,6 +288,7 @@ RunCron(
       logger.error(
         `${JOB_NAME}: markDisconnectedApplications failed: ${getErrorMessage(error)}`,
       );
+      report.failed(error);
     }
 
     try {
@@ -296,6 +303,7 @@ RunCron(
       logger.error(
         `${JOB_NAME}: session activity prune failed: ${getErrorMessage(error)}`,
       );
+      report.failed(error);
     }
   },
 );

@@ -78,9 +78,18 @@ const withAWarning = (cluster) => {
   return cluster;
 };
 
-// The Role and RoleBinding the troubleshooting guide gives.
+/*
+ * The Role and RoleBinding the troubleshooting guide gives: the one YAML
+ * block of it that holds a Role. Its other YAML blocks are the chart's
+ * values, such as the extraEnv that keeps pods running after an uncaught
+ * exception (#12922).
+ */
 const guideRbac = () => {
-  const fences = GUIDE.match(/```yaml\n[\s\S]*?```/g) || [];
+  const fences = (GUIDE.match(/```yaml\n[\s\S]*?```/g) || []).filter(
+    (fence) => {
+      return /^kind: Role$/m.test(fence);
+    },
+  );
 
   expect(fences).toHaveLength(1);
 

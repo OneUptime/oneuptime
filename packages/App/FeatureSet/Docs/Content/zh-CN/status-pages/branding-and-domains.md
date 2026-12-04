@@ -301,6 +301,8 @@ OneUptime 会检查每个未验证域名的 CNAME 记录，一旦记录生效就
 | 证书已签发，将自动续期。 | 完成。域名通过 HTTPS 提供其证书，由 OneUptime 负责续期。 |
 | 证书已签发，但续期失败。我们会继续尝试。 | 域名仍在提供有效的证书，但上一次续期失败了，原因见下一行。OneUptime 会在证书到期前很早再次尝试。 |
 | 正在使用您上传的证书。 | 记录已验证，域名使用您上传的证书提供服务。 |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | 已验证。正在使用您自己的代理提供的 HTTPS。 | 在没有 Let's Encrypt 账户密钥的自托管安装上，记录已验证，域名可以访问。除非您上传证书，否则其 HTTPS 由您自己的代理负责。 |
 
 :::details 添加记录很久之后，域名仍停留在“等待 DNS”

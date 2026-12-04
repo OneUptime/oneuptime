@@ -195,6 +195,14 @@ PostgreSQL, Valkey or the worker pods stop, nothing inside it can tell anyone.
   PostgreSQL, Valkey and ClickHouse do. See
   [Watch OneUptime from outside](https://oneuptime.com/docs/installation/kubernetes#watch-oneuptime-from-outside).
 
+- [ ] **Send OneUptime's own metrics outside it, and alert on them.** Point
+  `openTelemetryExporter.endpoint` at another OneUptime or a collector of
+  yours, or have your Prometheus scrape them with
+  `metrics.serviceMonitor.enabled` and `metrics.prometheusRule.enabled`. A job
+  that keeps failing, a queue that keeps growing or a process too busy to
+  answer shows there before people notice. See
+  [Monitor OneUptime](https://oneuptime.com/docs/self-hosted/monitor-oneuptime).
+
 ### Stay current
 
 - [ ] **Update OneUptime at least once a week.** We release updates every day.

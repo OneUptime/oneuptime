@@ -139,6 +139,8 @@ För att bara larma när latensen förblir hög slår du på **Utvärdera dessa 
 
 :::details Värden är uppe, men monitorn säger offline
 Värden, eller en brandvägg framför den, svarar inte på ICMP-ekobegäranden från sonden. Många servrar och molnnätverk släpper ping som standard. Tillåt ICMP-ekobegäranden från sonderna, eller bevaka i stället en tjänst på värden med en [portmonitor](/docs/monitor/port-monitor). **Nätverksväg vid felet** på den misslyckade kontrollen visar hur långt vägen nådde.
+
+If the check's result shows **Checked With**, the probe could not send pings and checked TCP port `80` instead, so a host that answers pings but has nothing on port `80`, such as a router, reads offline. Run the monitor on a probe that can send pings.
 :::
 
 :::details Kontrollen misslyckas med "This probe could not resolve" för värden
@@ -147,6 +149,8 @@ Sondens DNS-server känner inte till värdnamnet. Kontrollera namnet, eller ange
 
 :::details Paketförlust och jitter är tomma
 Sonden som körde kontrollen kan inte skicka ping, så den kontrollerade i stället TCP-port `80`, som inte mäter någon av dem. Kör monitorn på en sond som får skicka ICMP.
+
+The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings.
 :::
 
 ## Nästa steg

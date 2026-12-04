@@ -64,6 +64,8 @@ const COMPOSE_WIRING =
   "how Docker Compose's containers reach each other: the chart connects its own services";
 const PROBE_TWO =
   "docker-compose.yml runs one probe, probe-1: if you also ran probe-2, add probes.two to the values (values.yaml shows its settings) with this setting";
+const PROBE_METRICS =
+  "the port a probe serves its metrics on, on this server's network: on the chart each probe pod serves them on metrics.prometheus.port, as the other pods do, while metrics.prometheus.enabled is on, which OPENTELEMETRY_PROMETHEUS_PORT carries";
 const SCALE_OVERLAY =
   "a setting of Docker Compose's scale overlay: on the chart, worker.enabled and telemetryWriter.enabled run those services apart (https://oneuptime.com/docs/installation/kubernetes)";
 const POSTGRES_SERVER =
@@ -125,6 +127,16 @@ const asYesNo = (text) => {
   }
 
   return { reason: `"${text}" is neither yes nor no` };
+};
+
+/*
+ * CUSTOM_DOMAIN_CERTIFICATES: letsencrypt, in any case, has OneUptime order
+ * custom domains' certificates (ordersCustomDomainCertificatesFromLetsEncrypt
+ * in EnvironmentConfig.ts), and any other value leaves them off, as the
+ * chart's letsEncrypt.enabled does.
+ */
+const asLetsEncrypt = (text) => {
+  return { value: text.trim().toLowerCase() === "letsencrypt" };
 };
 
 /*
@@ -233,6 +245,14 @@ const SETTINGS = {
   TRUSTED_GEO_CITY_HEADER: { path: "trustedGeoHeaders.city" },
   STATUS_PAGE_CNAME_RECORD: { path: "statusPage.cnameRecord" },
   DASHBOARD_CNAME_RECORD: { path: "dashboard.cnameRecord" },
+  CUSTOM_DOMAIN_CERTIFICATES: {
+    path: "letsEncrypt.enabled",
+    as: asLetsEncrypt,
+  },
+  CUSTOM_DOMAIN_CERTIFICATE_EMAILS: {
+    path: "letsEncrypt.customDomainCertificateEmails",
+    as: asBoolean,
+  },
   APP_TAG: { path: "image.type", as: asEditionOfTag },
   IS_ENTERPRISE_EDITION: { path: "image.type", as: asEdition },
   DATABASE_PUBLISHED_PORT: { reason: COMPOSE_PORT },
@@ -918,7 +938,6 @@ const SETTINGS = {
     reason:
       "the port OneUptime listens for MQTT on: the chart's Service sends MQTT to 1883 (app.ports.mqtt)",
   },
-  FLUENT_LOGS_CONCURRENCY: { reason: "nothing in OneUptime reads it any more" },
   WORKER_CONCURRENCY: {
     path: ["app.workerConcurrency", "worker.workerConcurrency"],
     as: asInteger,
@@ -970,6 +989,13 @@ const SETTINGS = {
     path: "openTelemetryExporter.ingestTracesSampleRatio",
     as: asNumber,
   },
+  OPENTELEMETRY_PROMETHEUS_PORT: {
+    path: "metrics.prometheus.port",
+    as: asInteger,
+    also: { "metrics.prometheus.enabled": true },
+  },
+  GLOBAL_PROBE_1_PROMETHEUS_PORT: { reason: PROBE_METRICS },
+  GLOBAL_PROBE_2_PROMETHEUS_PORT: { reason: PROBE_METRICS },
   OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: {
     path: "openTelemetryExporter.captureAiMessageContent",
     as: asBoolean,
@@ -1205,6 +1231,8 @@ const OTHER_SETTINGS = {
     reason:
       "the Docker Compose files this server runs: on the chart, worker.enabled and telemetryWriter.enabled run the scale overlay's services",
   },
+  // config.example.env had it until nothing read it any more.
+  FLUENT_LOGS_CONCURRENCY: { reason: "nothing in OneUptime reads it any more" },
 };
 
 const ALIASES = [

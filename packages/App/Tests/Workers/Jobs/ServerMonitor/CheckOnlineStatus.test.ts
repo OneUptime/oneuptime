@@ -585,4 +585,21 @@ describe("ServerMonitor:CheckOnlineStatus worker", () => {
       .calls[0]![0] as ServerMonitorResponse;
     expect(evaluated.monitorId.toString()).toBe(MONITOR_B_ID.toString());
   });
+
+  /*
+   * #12930: the sweep's failure was caught and only logged, so the run
+   * ended as a completed queue job and the server monitors it should have
+   * flipped offline looked checked. It now fails the run.
+   */
+  test("a sweep that cannot read its monitors is logged, and fails the run", async () => {
+    const failure: Error = new Error("Connection terminated unexpectedly");
+    monitorService.findBy.mockRejectedValue(failure);
+
+    await expect(runWorkerTick()).rejects.toBe(failure);
+
+    expect(mockedLogger.error).toHaveBeenCalledWith(
+      "Error in ServerMonitor:CheckOnlineStatus",
+    );
+    expect(monitorResourceMock).not.toHaveBeenCalled();
+  });
 });

@@ -215,6 +215,12 @@ const EXTERNAL_CONSOLE_LABELS: Record<string, Array<string>> = {
     "Assignment required?",
     "Properties",
     "Users and groups",
+    /*
+     * What to do for each code Entra refuses the app's sign-in with (#12944):
+     * the app registration's Overview, and the switch that disables the app.
+     */
+    "Overview",
+    "Enabled for users to sign-in?",
   ],
   [TWILIO]: ["Account SID", "Auth Token"],
   [GITHUB]: [
@@ -309,6 +315,8 @@ const ADMIN_KEYS: Record<string, string> = {
   "Diagnostic Logs": "Diagnostic Logs",
   "Back to LOG_LEVEL now": "Back to LOG_LEVEL now",
   "Instance Logs": "Instance Logs",
+  // The setup page, which says when the Slack or Teams app stops working (#12944).
+  "Server Setup": "Server Setup",
   // Settings > Products: the products every project on the server offers (#6815).
   Products: "sideMenu.settingsProducts",
   "Monitoring and status pages": "Monitoring and status pages",
@@ -358,6 +366,9 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Keep for at most",
     "Admin Dashboard → Settings → Server → Data Retention",
   ],
+  // Where the server says its Slack or Teams app stopped working (#12944).
+  [SLACK]: ["OneUptime Health", "Server Setup"],
+  [TEAMS]: ["OneUptime Health", "Server Setup"],
 };
 
 /*
@@ -499,6 +510,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Large telemetry volumes (native `BACKUP DATABASE`)",
     // Watch OneUptime from outside (#12784): the production checklist's row.
     "Outside watch",
+    // Monitor OneUptime (#12832): the production checklist's row.
+    "Own metrics",
   ],
   [SIZING]: [
     "little CPU and memory",

@@ -35,7 +35,7 @@ RunCron(
       logger.error(
         "SecurityEvents:EraseUsers: could not read the open erasure requests.",
       );
-      logger.error(error);
+      throw error;
     }
   },
 );

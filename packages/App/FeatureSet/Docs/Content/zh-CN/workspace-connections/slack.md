@@ -346,6 +346,7 @@ OneUptime AI 提出待批准的修复时，会将其变更连同三个按钮发�
 
 - **断开连接** 只解除您自己的 Slack 账户的关联，并同时删除您的 Slack 通知方式。
 - **项目设置** > **工作区** > **Slack** 上的 **从 Slack 卸载 OneUptime** 会断开项目的连接。OneUptime 停止向 Slack 发布，并且 **工作区** 菜单不再列出它。通知规则和摘要会被保留，以便您再次连接时使用。
+- When a Slack admin uninstalls OneUptime from the workspace or revokes its access, nothing is disconnected in OneUptime. The project's Slack card says **异常** at once, and the 项目所有者 and 项目管理员 are emailed. Press **Connect Again** on the card to install it again: the notification rules and summaries are kept.
 
 > [!WARNING]
 > 卸载还会解除项目中每个成员自己的 Slack 账户的关联，并删除 Slack 通知方式以及使用它们的值班规则。原本通过 Slack 接收呼叫的人，在重新添加 Slack 之前，会通过其他通知方式接收呼叫。
@@ -366,6 +367,12 @@ OneUptime 保留的内容（工作区名称、其频道、人员连接的 Slack 
 
 :::details 规则没有发布任何内容
 用 **测试规则** 检查规则的条件：如果测试消息到达，说明规则的条件与该事件不匹配。如果没有到达， **测试失败** 会说明原因。对于私密频道，请先在 Slack 中邀请 OneUptime 应用加入该频道。OneUptime 发布的每条消息，以及 Slack 拒绝的每条消息，都列在 **项目设置** > **通知** > **通知日志** 的 **工作区** 标签页中。对于 Slack 拒绝的消息， **原因** 会说明原因和处理办法。
+:::
+
+:::details The Slack card or a rule says Not working
+The project's Slack card says **异常**, since when and what Slack said, when Slack refuses every post OneUptime makes for the project: the app was uninstalled (`app_uninstalled`), its token was revoked (`token_revoked`), or the workspace was deactivated (`account_inactive`). The 项目所有者 and 项目管理员 are emailed once each time it happens, and **配置健康** lists it. Press **Connect Again** on the card: the notification rules are kept, and post again once Slack is connected.
+
+A rule whose channel refuses its posts says **异常** on its card and in **通知规则**, with the channel and what Slack said: `is_archived`, `channel_not_found` or `not_in_channel`, or `team_access_not_granted` for a workspace of your organization OneUptime was removed from. Unarchive the channel, invite the OneUptime app to it again, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Slack being busy (`ratelimited`, `service_unavailable`) marks nothing.
 :::
 
 :::details 规则的频道里缺少某人

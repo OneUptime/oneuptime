@@ -100,6 +100,7 @@ function facts(
       isEncryptionSecretShipped: true,
       isDevelopment: false,
       invalidEnvVars: ["POSTGRES_PORT"],
+      isTelemetryFireAndForget: true,
     },
     globalProbesBehind: [
       { id: "probe-one", name: "Probe-1", since: EARLIER },
@@ -244,6 +245,8 @@ describe("OneUptime Health's fixes", () => {
         InstallationHealthFindingId.GlobalProbeDevicesBehind,
         InstallationHealthFindingId.SharedVisitorAddresses,
         InstallationHealthFindingId.ShippedEncryptionSecret,
+        // #12928's telemetry writes setting: config.env, or the Helm value.
+        InstallationHealthFindingId.TelemetryFireAndForget,
         InstallationHealthFindingId.InvalidEnvironmentConfig,
         InstallationHealthFindingId.UpdateAvailable,
         // #12889: the migrate Job on Kubernetes, a restart on Docker Compose.

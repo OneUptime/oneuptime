@@ -542,6 +542,28 @@ describe("ENCRYPTION_SECRET", () => {
     },
   );
 
+  test("a placeholder OneUptime does not use, as ENCRYPTION_SECRET_FILE names its key's file, is left alone, and Docker is not asked (#12881)", () => {
+    const settings = settingsOf([
+      "DATABASE_HOST=postgres",
+      `DATABASE_PASSWORD=my-own-password`,
+      `ENCRYPTION_SECRET=${PLACEHOLDER}`,
+      "ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret",
+    ]);
+
+    expect(decideEncryptionSecret(settings, DATABASE_STATE.NOT_CREATED)).toBe(
+      "nothing",
+    );
+    expect(needsDatabaseState(settings)).toBe(false);
+
+    const config = `${withPassword("my-own-password")}\nENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret\n`;
+    const docker = dockerAnswering(DATABASE_STATE.NOT_CREATED);
+    const result = runIn(config, { runDocker: docker.runDocker });
+
+    expect(result.config).toBe(config);
+    expect(result.logged).toEqual([]);
+    expect(docker.calls).toEqual([]);
+  });
+
   test("an install whose database exists keeps its ENCRYPTION_SECRET, placeholder or not, and the start says nothing of it", () => {
     const config = withPassword("my-own-password");
     const result = runIn(config, {

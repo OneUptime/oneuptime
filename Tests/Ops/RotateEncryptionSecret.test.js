@@ -24,6 +24,7 @@
 const fs = require("fs");
 const path = require("path");
 const {
+  FILE_SETTING,
   PREVIOUS_SETTING,
   SETTING,
   UNSET_SECRET,
@@ -268,6 +269,80 @@ describe("npm run rotate-encryption-secret", () => {
     const fake = fakeEffects();
     await expect(run(["--force"], fake.effects)).resolves.toBe(2);
     expect(fake.calls).toEqual([]);
+  });
+});
+
+describe("with ENCRYPTION_SECRET read from a file, ENCRYPTION_SECRET_FILE (#12881)", () => {
+  // config.env holds no key: the app reads it from the file, a Docker secret.
+  const FROM_FILE = withSetting(
+    withSetting(CONFIG, SETTING, ""),
+    FILE_SETTING,
+    "/run/secrets/encryption_secret",
+    SETTING,
+  );
+
+  /*
+   * Rotated as config.env holds it, the new key would be written where the
+   * app does not read it, and the rotation would say it was done (#12881).
+   */
+  test("--apply changes nothing, runs nothing, and says what rotating breaks and how to rotate a key kept in a file", async () => {
+    const fake = fakeEffects({ files: { "config.env": FROM_FILE } });
+
+    await expect(run(["--apply", "--yes"], fake.effects)).resolves.toBe(1);
+    expect(fake.files.get("config.env")).toBe(FROM_FILE);
+    expect(
+      fake.calls.filter((call) => {
+        return call[0] !== "read";
+      }),
+    ).toEqual([]);
+    expect(fake.lines[0]).toBe(
+      "ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE in config.env names, and this command writes only config.env: nothing was changed.",
+    );
+    expect(fake.lines.join("\n")).toContain(
+      "Rotating ENCRYPTION_SECRET signs every user out and voids every two-factor backup code",
+    );
+    expect(fake.lines[fake.lines.length - 1]).toBe(
+      "To rotate it: set ENCRYPTION_SECRET_PREVIOUS in config.env to the key that file holds now, put a new key in the file (openssl rand -hex 32 makes one), then run npm run rotate-encryption-secret -- --apply again. It restarts OneUptime with both keys, and encrypts every stored value again with the new one.",
+    );
+  });
+
+  test("an ENCRYPTION_SECRET line config.env still has, not used, is not compared with ENCRYPTION_SECRET_PREVIOUS", () => {
+    expect(
+      stateOf(
+        readSettings(
+          `ENCRYPTION_SECRET=${OLD_KEY}\nENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret\nENCRYPTION_SECRET_PREVIOUS=${OLD_KEY}\n`,
+        ),
+      ),
+    ).toEqual({ state: "continue", current: OLD_KEY, previous: OLD_KEY });
+  });
+
+  test("without --apply, the dry run still runs in the app image, which reads the file", async () => {
+    const fake = fakeEffects({ files: { "config.env": FROM_FILE } });
+
+    await expect(run([], fake.effects)).resolves.toBe(0);
+    expect(composeCalls(fake.calls)).toEqual([
+      "run --rm app node RotateEncryptionSecret.js",
+    ]);
+  });
+
+  test("with the new key in the file and ENCRYPTION_SECRET_PREVIOUS set, carries on: restarts with both keys and re-encrypts, writing nothing", async () => {
+    const begun = `${FROM_FILE}${PREVIOUS_SETTING}=${OLD_KEY}\n`;
+    const fake = fakeEffects({ files: { "config.env": begun } });
+
+    await expect(run(["--apply"], fake.effects)).resolves.toBe(0);
+    expect(fake.files.get("config.env")).toBe(begun);
+    expect(
+      fake.calls.some((call) => {
+        return call[0] === "ask" || call[0] === "write";
+      }),
+    ).toBe(false);
+    expect(composeCalls(fake.calls)).toEqual([
+      "up --remove-orphans -d",
+      "run --rm app node RotateEncryptionSecret.js --apply",
+    ]);
+    expect(fake.lines[0]).toBe(
+      "config.env holds ENCRYPTION_SECRET_PREVIOUS, and ENCRYPTION_SECRET is read from /run/secrets/encryption_secret: carrying on with the rotation they began.",
+    );
   });
 });
 

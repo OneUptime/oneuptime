@@ -71,6 +71,36 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — **Session replay is off unless you turn it
+  on.** The chart had no session replay values, so a Helm install ran with
+  replay on, while Docker Compose ships it off. Both are off now: recordings
+  are the largest table OneUptime writes, and could fill ClickHouse's disk
+  before anyone sized it. After this upgrade the recorders on your pages and
+  apps are told to stop. **If your projects record sessions**, set
+  `sessionReplay.enabledByDefault: true` in your values before you upgrade.
+  An `extraEnv` entry that sets `SESSION_REPLAY_ENABLED_BY_DEFAULT` to `true`
+  keeps working too.
+  The other session replay settings are values now as well, such as
+  `sessionReplay.maxBytesPerProjectPerDay`. See
+  [Session replay](configuration.md#session-replay).
+
+- **Unreleased (after 18.3.0)** — **An error that OneUptime's code does not
+  catch restarts the pod.** The pod used to log it and run on in a state no
+  one knew. Now it logs the error with its stack, takes up to 10 seconds to
+  finish its jobs and save its data, and exits with code 1. A pod whose queue
+  worker stopped taking jobs fails `/status/live`, so Kubernetes restarts it
+  too. Set `EXIT_ON_UNCAUGHT_EXCEPTION` to `"false"` in `extraEnv` to keep
+  pods running as before. See
+  [Pods that restart after an error in OneUptime's code](troubleshooting.md#pods-that-restart-after-an-error-in-oneuptimes-code).
+
+- **Unreleased (after 18.3.0)** — Each pod that runs OneUptime's code gets
+  `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`, its `terminationGracePeriodSeconds`
+  less its preStop sleep and 5 seconds, so these pods restart once on this
+  upgrade. A worker pod now finishes a queue job of up to about 75 seconds as
+  it stops, where it gave up after 15 and the job ran again minutes later.
+  See `deployment.terminationGracePeriodSeconds` in
+  [Autoscaling & availability](configuration.md#autoscaling--availability).
+
 - **Unreleased (after 18.3.0)** — **The credentials set in your values move
   out of the pods' spec** into the Secret `<release>-integrations`, which the
   pods read: the integrations' (the GitHub App, Slack, Microsoft Teams, Zoom,

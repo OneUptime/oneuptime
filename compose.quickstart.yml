@@ -340,7 +340,7 @@ services:
   app:
     image: oneuptime/app:${APP_TAG:-release}
     restart: always
-    stop_grace_period: 30s
+    stop_grace_period: 60s
     networks:
       - oneuptime
     depends_on:
@@ -354,6 +354,9 @@ services:
         condition: service_healthy
     environment:
       <<: *common-env
+      # stop_grace_period less 5 seconds, in milliseconds: the app's shutdown
+      # ends, or says what it gave up on, before Docker kills it (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
       PORT: ${APP_PORT:-3002}
       NODE_MAX_HEAP_MB: ${APP_NODE_MAX_HEAP_MB:-}
       INSTALLED_WITH: docker-compose
@@ -414,6 +417,8 @@ services:
         condition: service_healthy
     environment:
       <<: *common-env
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       ONEUPTIME_HTTP_PORT: ${ONEUPTIME_HTTP_PORT:-80}
       PORT: "7851"
       NODE_MAX_HEAP_MB: ${INGRESS_NODE_MAX_HEAP_MB:-}
@@ -474,6 +479,8 @@ services:
       ingress:
         condition: service_healthy
     environment:
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       ONEUPTIME_URL: ${GLOBAL_PROBE_1_ONEUPTIME_URL:-http://ingress:7849}
       PROBE_NAME: ${GLOBAL_PROBE_1_NAME:-Probe-1}
       PROBE_DESCRIPTION: ${GLOBAL_PROBE_1_DESCRIPTION:-Global probe to monitor oneuptime resources}
@@ -540,6 +547,8 @@ services:
       app:
         condition: service_healthy
     environment:
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       ONEUPTIME_URL: http://app:${APP_PORT:-3002}
       ONEUPTIME_RUNNER_ID: "00000000-0000-0000-0000-000000000002"
       ONEUPTIME_RUNNER_CONCURRENCY: ${GLOBAL_RUNNER_CONCURRENCY:-4}

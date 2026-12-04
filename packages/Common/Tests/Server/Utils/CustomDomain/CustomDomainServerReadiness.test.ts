@@ -440,11 +440,42 @@ describe("the readiness check", () => {
 
     expect(certificates.outcome).toBe(CustomDomainReadinessOutcome.Warn);
     expect(describeReadinessCheckInEnglish(certificates)).toContain(
-      "LETS_ENCRYPT_ACCOUNT_KEY is not set (letsEncrypt.accountKey in the Helm chart)",
+      "set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime",
     );
     expect(CustomDomainServerReadinessJSON.isReady(result)).toBe(true);
     expect(CustomDomainServerReadinessJSON.needsAttention(result)).toBe(true);
   });
+
+  /*
+   * The server makes and keeps its own key with either of these, and orders
+   * certificates with it (#12975): the check must not say it issues none.
+   */
+  test.each([
+    ["PROVISION_SSL", "true"],
+    ["CUSTOM_DOMAIN_CERTIFICATES", "letsencrypt"],
+  ])(
+    "without a key but with %s=%s it passes",
+    async (variable: string, value: string) => {
+      delete process.env["LETS_ENCRYPT_ACCOUNT_KEY"];
+      const before: string | undefined = process.env[variable];
+      process.env[variable] = value;
+
+      try {
+        const result: CustomDomainServerReadinessResult =
+          await CustomDomainServerReadiness.check(REQUEST);
+
+        expect(
+          check(result, CustomDomainReadinessCheckId.FreeCertificates)?.outcome,
+        ).toBe(CustomDomainReadinessOutcome.Pass);
+      } finally {
+        if (before === undefined) {
+          delete process.env[variable];
+        } else {
+          process.env[variable] = before;
+        }
+      }
+    },
+  );
 
   test("an answer is kept a few minutes per target, and can be asked afresh", async () => {
     await CustomDomainServerReadiness.check(REQUEST);

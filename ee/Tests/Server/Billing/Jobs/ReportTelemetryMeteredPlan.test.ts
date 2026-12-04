@@ -671,10 +671,12 @@ describe("MeteredPlan:ReportTelemetryMeteredPlan", () => {
       expect(mockReported).toEqual([]);
     });
 
-    test("is given back when the run fails", async () => {
+    test("is given back when the run fails, and the run fails its job", async () => {
       mockProjects.failRead = new Error("The database could not be reached");
 
-      await expect(runJob()).resolves.toBeUndefined();
+      await expect(runJob()).rejects.toThrow(
+        "The database could not be reached",
+      );
 
       expect(mockLocks.release).toHaveBeenCalledTimes(1);
       expect(mockLoggerError).toHaveBeenCalled();

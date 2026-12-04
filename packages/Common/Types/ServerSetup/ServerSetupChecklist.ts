@@ -16,6 +16,16 @@ import { SERVER_SETUP_UNDELIVERED_WORDS } from "./ServerSetupUndeliveredWords";
 import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../ServerSending/ServerSetUpProblem";
+import WorkspaceAppHealthUtil, {
+  WORKSPACE_APP_GUIDES,
+  WORKSPACE_APPS_TITLE,
+  WorkspaceApp,
+  WorkspaceAppState,
+  WorkspaceAppStatus,
+} from "../Workspace/WorkspaceAppHealth";
+import GlobalRunnerHeartbeatsUtil, {
+  GlobalRunnerHeartbeats,
+} from "../Runner/GlobalRunnerHeartbeats";
 
 /*
  * WHAT A NEW SELF-HOSTED SERVER NEEDS, AND WHERE EACH STANDS.
@@ -29,7 +39,9 @@ import ServerSetUpProblem, {
  *   - required:    email, HTTPS, who can sign up;
  *   - recommended: SMS and calls, a probe that reports, backups, update
  *                  checks;
- *   - optional:    browser push, an LLM provider, single sign-on.
+ *   - optional:    a global Runner that heartbeats, while there is one
+ *                  (#12963), browser push, the Slack and Microsoft Teams
+ *                  apps, an LLM provider, single sign-on.
  *
  * Whether each is done is worked out from the server's real state on every
  * read (Server/Utils/ServerSetup/ServerSetupChecklist reads the facts and
@@ -55,9 +67,12 @@ export enum ServerSetupCheckId {
   Signups = "signups",
   SmsAndCalls = "sms-and-calls",
   Probes = "probes",
+  // Whether a global Runner heartbeats (#12963): only while there is one.
+  GlobalRunners = "global-runners",
   Backups = "backups",
   UpdateChecks = "update-checks",
   BrowserPush = "browser-push",
+  SlackAndMicrosoftTeams = "slack-and-microsoft-teams",
   AiProvider = "ai-provider",
   SingleSignOn = "single-sign-on",
 }
@@ -233,6 +248,7 @@ export const SERVER_SETUP_ADMIN_PATHS: {
   authentication: string;
   callAndSms: string;
   probes: string;
+  globalRunners: string;
   backups: string;
   llmProviders: string;
   singleSignOn: string;
@@ -242,6 +258,7 @@ export const SERVER_SETUP_ADMIN_PATHS: {
   authentication: "/admin/settings/authentication",
   callAndSms: "/admin/settings/call-and-sms",
   probes: "/admin/settings/probes",
+  globalRunners: "/admin/settings/global-runners",
   // Scheduled backups are the Enterprise Edition's (ee/AdminDashboard/Backups).
   backups: "/admin/settings/backups",
   llmProviders: "/admin/settings/llm-providers",
@@ -306,6 +323,20 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
     choice: ServerSetupChoiceKind.Skipped,
     tests: [],
   },
+  /*
+   * Listed only while there is a global Runner, and Runbooks or Code is on
+   * to send it work (#12963): an install that turned its own off has none.
+   * Optional, so OneUptime Health says a silent one once, in its own
+   * finding, and not again as an open step.
+   */
+  {
+    id: ServerSetupCheckId.GlobalRunners,
+    tier: ServerSetupCheckTier.Optional,
+    title: translationKey("Global Runners"),
+    adminPath: SERVER_SETUP_ADMIN_PATHS.globalRunners,
+    choice: null,
+    tests: [],
+  },
   {
     id: ServerSetupCheckId.BrowserPush,
     tier: ServerSetupCheckTier.Optional,
@@ -314,6 +345,19 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
     choice: null,
     // A test push to the admin's own phones and browsers (#7028).
     tests: [ServerSendingChannel.Push],
+  },
+  {
+    /*
+     * The Slack and Microsoft Teams apps the server runs with (#12944):
+     * each has its own guide, which the row offers; Slack's is the
+     * catalogue's.
+     */
+    id: ServerSetupCheckId.SlackAndMicrosoftTeams,
+    tier: ServerSetupCheckTier.Optional,
+    title: WORKSPACE_APPS_TITLE,
+    guidePath: WORKSPACE_APP_GUIDES[WorkspaceApp.Slack].setUp,
+    choice: null,
+    tests: [],
   },
   {
     id: ServerSetupCheckId.AiProvider,
@@ -358,6 +402,10 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
     [ServerSetupStatus.NotSetUp]: translationKey(
       "Not set up yet: passwords and sessions cross the network unencrypted, and passkeys need HTTPS.",
     ),
+    // HTTP_PROTOCOL=https, with a certificate browsers refuse (#12970).
+    [ServerSetupStatus.Failing]: translationKey(
+      "Not working: browsers refuse the certificate people get at this server's address. OneUptime Health says why.",
+    ),
     [ServerSetupStatus.Done]: translationKey(
       "People reach this server over HTTPS.",
     ),
@@ -399,6 +447,14 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
     ),
     [ServerSetupStatus.Skipped]: translationKey("Marked as not needed."),
   },
+  [ServerSetupCheckId.GlobalRunners]: {
+    [ServerSetupStatus.NotSetUp]: translationKey(
+      "No global Runner is heartbeating, so runbook steps that use global Runners wait and then fail.",
+    ),
+    [ServerSetupStatus.Done]: translationKey(
+      "A global Runner is heartbeating, so runbook steps that use global Runners run.",
+    ),
+  },
   [ServerSetupCheckId.Backups]: {
     [ServerSetupStatus.NotSetUp]: translationKey(
       "Not set up yet: back up the database regularly, so a lost disk does not lose your monitors, incidents and history.",
@@ -437,6 +493,21 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
     ),
     [ServerSetupStatus.Done]: translationKey(
       "Set up: people can get alerts as browser notifications.",
+    ),
+  },
+  [ServerSetupCheckId.SlackAndMicrosoftTeams]: {
+    [ServerSetupStatus.NotSetUp]: translationKey(
+      "Not set up: let projects post incidents and alerts to Slack or Microsoft Teams, and act on them there.",
+    ),
+    [ServerSetupStatus.Untested]: translationKey(
+      "Set up, but not checked yet: OneUptime checks each app as it is used.",
+    ),
+    // Each app's problem is said under it, in OneUptime Health's words.
+    [ServerSetupStatus.Failing]: translationKey(
+      "Failing: an app this server runs with does not work in any project.",
+    ),
+    [ServerSetupStatus.Done]: translationKey(
+      "Set up, and working in every project.",
     ),
   },
   [ServerSetupCheckId.AiProvider]: {
@@ -570,6 +641,13 @@ export interface ServerSetupChoices {
 export interface ServerSetupFacts {
   // HTTP_PROTOCOL=https: the links OneUptime sends and its cookies say HTTPS.
   isHttpsSetUp: boolean;
+  /*
+   * Browsers refuse the certificate people get at HOST, read from the
+   * server itself (#12970): the ingress's temporary one, or one that is
+   * untrusted, for another name or expired. Left out, or false, when it
+   * is valid, could not be read, or HTTP_PROTOCOL is not https.
+   */
+  isServedCertificateRefused?: boolean | undefined;
   areSignupsClosed: boolean;
   email: ServerChannelStatus;
   sms: ServerChannelStatus;
@@ -579,6 +657,12 @@ export interface ServerSetupFacts {
   smsSentThrough: string | null;
   callSentThrough: string | null;
   globalProbes: ServerGlobalProbesStatus | null;
+  /*
+   * The global Runners and their last heartbeats (#12963): none while
+   * Runbooks and Code are both switched off; null when they could not be
+   * read, and left out by an older server - the check is not listed then.
+   */
+  globalRunners?: GlobalRunnerHeartbeats | null | undefined;
   updateChecks: {
     isDisabled: boolean;
     lastCheckedAt: string | null;
@@ -606,6 +690,12 @@ export interface ServerSetupFacts {
    * admin turned it off, when no test push can go out either.
    */
   push?: ServerChannelStatus | undefined;
+  /*
+   * The Slack and Microsoft Teams apps the server runs with, each where it
+   * stands (Server/Utils/Workspace/WorkspaceAppHealthStatus, #12944).
+   * Neither set up when left out.
+   */
+  workspaceApps?: Array<WorkspaceAppStatus> | undefined;
   hasAiProvider: boolean;
   hasSingleSignOn: boolean;
   choices: ServerSetupChoices;
@@ -671,6 +761,12 @@ export interface ServerSetupCheckResult {
    */
   backupOffsite?: BackupScriptOffsiteOutcome | undefined;
   /*
+   * Each app, where it stands and why it fails (Slack and Microsoft Teams
+   * only, #12944): what the row says under it, and OneUptime Health's
+   * findings. Left out by an older server.
+   */
+  workspaceApps?: Array<WorkspaceAppStatus> | undefined;
+  /*
    * What else the check says, as the server wrote it: what is wrong with a
    * setting that leaves the check as it stands - GLOBAL_TWILIO_CALL_VOICE's
    * voice, for SMS and calls (#11064). Left out when there is none, and by
@@ -686,6 +782,11 @@ export interface ServerSetupChecklistAnswer {
   openRequired: Array<ServerSetupCheckId>;
   // The reader hid the card, and nothing new has opened since.
   isHiddenForReader: boolean;
+  /*
+   * The facts that could not be read, and were taken as not set up (#12759):
+   * "the last backup", "single sign-on". Left out when every one was read.
+   */
+  unreadable?: Array<string> | undefined;
 }
 
 const isObject: (value: unknown) => value is Record<string, unknown> = (
@@ -1291,6 +1392,30 @@ export default class ServerSetupChecklistUtil {
     });
   }
 
+  /*
+   * HTTPS: HTTP_PROTOCOL=https, and browsers take the certificate people
+   * get at HOST (#12970) - or it could not be read from the server, which
+   * says nothing against it. One they refuse is failing: the server's
+   * links say https://, and people get a warning.
+   */
+  private static evaluateHttps(
+    facts: ServerSetupFacts,
+  ): ServerSetupCheckResult {
+    if (facts.isHttpsSetUp && facts.isServedCertificateRefused === true) {
+      return ServerSetupChecklistUtil.result({
+        id: ServerSetupCheckId.Https,
+        status: ServerSetupStatus.Failing,
+        facts: facts,
+      });
+    }
+
+    return ServerSetupChecklistUtil.evaluateYesNo({
+      id: ServerSetupCheckId.Https,
+      isDone: facts.isHttpsSetUp,
+      facts: facts,
+    });
+  }
+
   // A check that is done or not, with the choice to do without it.
   private static evaluateYesNo(data: {
     id: ServerSetupCheckId;
@@ -1365,6 +1490,71 @@ export default class ServerSetupChecklistUtil {
     });
   }
 
+  /*
+   * The Slack and Microsoft Teams apps the server runs with (#12944): not
+   * set up while neither is; failing while either is refused, or set up in
+   * part, since the first failure began; done once each that is set up has
+   * worked with the settings it runs with, and not checked yet until then.
+   * Optional: it never brings the Dashboard's card back.
+   */
+  private static evaluateWorkspaceApps(
+    facts: ServerSetupFacts,
+  ): ServerSetupCheckResult {
+    const apps: Array<WorkspaceAppStatus> = facts.workspaceApps || [];
+    const summary: { state: WorkspaceAppState; time: string | null } =
+      WorkspaceAppHealthUtil.summarize(apps);
+
+    let status: ServerSetupStatus = ServerSetupStatus.Done;
+
+    switch (summary.state) {
+      case WorkspaceAppState.NotSetUp:
+        status = ServerSetupStatus.NotSetUp;
+        break;
+      case WorkspaceAppState.Untested:
+        status = ServerSetupStatus.Untested;
+        break;
+      case WorkspaceAppState.Failing:
+        status = ServerSetupStatus.Failing;
+        break;
+      default:
+        status = ServerSetupStatus.Done;
+    }
+
+    return {
+      ...ServerSetupChecklistUtil.result({
+        id: ServerSetupCheckId.SlackAndMicrosoftTeams,
+        status: status,
+        facts: facts,
+        time: summary.time,
+      }),
+      workspaceApps: apps,
+    };
+  }
+
+  /*
+   * Whether a global Runner heartbeats now (#12963): listed only while
+   * there is one to send work to - none is while Runbooks and Code are both
+   * off, or the install turned its own off - and never when they could not
+   * be read.
+   */
+  private static evaluateGlobalRunners(
+    facts: ServerSetupFacts,
+  ): Array<ServerSetupCheckResult> {
+    if (!facts.globalRunners || facts.globalRunners.runners.length === 0) {
+      return [];
+    }
+
+    return [
+      ServerSetupChecklistUtil.evaluateYesNo({
+        id: ServerSetupCheckId.GlobalRunners,
+        isDone: GlobalRunnerHeartbeatsUtil.isAnyHeartbeating(
+          facts.globalRunners,
+        ),
+        facts: facts,
+      }),
+    ];
+  }
+
   // Every check, in the catalogue's order, as they stand at `now`.
   public static evaluate(
     facts: ServerSetupFacts,
@@ -1372,11 +1562,7 @@ export default class ServerSetupChecklistUtil {
   ): Array<ServerSetupCheckResult> {
     return [
       ServerSetupChecklistUtil.evaluateEmail(facts),
-      ServerSetupChecklistUtil.evaluateYesNo({
-        id: ServerSetupCheckId.Https,
-        isDone: facts.isHttpsSetUp,
-        facts: facts,
-      }),
+      ServerSetupChecklistUtil.evaluateHttps(facts),
       ServerSetupChecklistUtil.evaluateYesNo({
         id: ServerSetupCheckId.Signups,
         isDone: facts.areSignupsClosed,
@@ -1390,7 +1576,9 @@ export default class ServerSetupChecklistUtil {
       }),
       ServerSetupChecklistUtil.evaluateBackups(facts, now),
       ServerSetupChecklistUtil.evaluateUpdateChecks(facts),
+      ...ServerSetupChecklistUtil.evaluateGlobalRunners(facts),
       ServerSetupChecklistUtil.evaluatePush(facts),
+      ServerSetupChecklistUtil.evaluateWorkspaceApps(facts),
       ServerSetupChecklistUtil.evaluateYesNo({
         id: ServerSetupCheckId.AiProvider,
         isDone: facts.hasAiProvider,
@@ -1631,6 +1819,13 @@ export default class ServerSetupChecklistUtil {
                     ] as BackupScriptOffsiteOutcome,
                   }
                 : {}),
+            }
+          : {}),
+        ...(id === ServerSetupCheckId.SlackAndMicrosoftTeams
+          ? {
+              workspaceApps: WorkspaceAppHealthUtil.parseStatuses(
+                row["workspaceApps"],
+              ),
             }
           : {}),
       });

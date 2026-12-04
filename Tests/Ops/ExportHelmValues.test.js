@@ -567,6 +567,9 @@ const OWN_VALUES = {
   APP_TAG: "enterprise-release",
   STATUS_PAGE_CNAME_RECORD: "status-cname.example.com",
   DASHBOARD_CNAME_RECORD: "dashboard-cname.example.com",
+  // The chart writes letsencrypt for letsEncrypt.enabled, and "true" unless false.
+  CUSTOM_DOMAIN_CERTIFICATES: "letsencrypt",
+  CUSTOM_DOMAIN_CERTIFICATE_EMAILS: "false",
   LATEST_RELEASE_CHECK_URL: "https://updates.example.com/latest",
   SECURITY_ADVISORIES_CHECK_URL: "https://updates.example.com/advisories",
   SELF_HEARTBEAT_URL: "https://heartbeat.example.com/ping",

@@ -301,6 +301,8 @@ Let's Encrypt のアカウントキー `LETS_ENCRYPT_ACCOUNT_KEY`（Helm チャ�
 | 証明書は発行済みで、自動的に更新されます。 | 完了です。ドメインは HTTPS で証明書を配信し、OneUptime がそれを更新します。 |
 | 証明書は発行済みですが、更新に失敗しました。引き続き試行します。 | ドメインはまだ有効な証明書を配信していますが、前回の更新がその下の行の理由で失敗しました。OneUptime は証明書の期限が切れるかなり前に再試行します。 |
 | アップロード済みの証明書を使用しています。 | レコードは確認済みで、ドメインはアップロードした証明書で配信されています。 |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | 確認済みです。独自のプロキシの HTTPS を使用しています。 | Let's Encrypt のアカウントキーがないセルフホストのインストールで、レコードは確認済みで、ドメインは利用可能です。証明書をアップロードしない限り、その HTTPS は独自のプロキシが担います。 |
 
 :::details レコードを追加してからずっと「DNS 待ち」のまま
