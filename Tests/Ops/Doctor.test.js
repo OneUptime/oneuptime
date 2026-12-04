@@ -3819,3 +3819,47 @@ describe("settings still at a default a release changed on purpose (#12836)", ()
     }
   });
 });
+
+describe("a name in config.env that reaches no part of OneUptime (#12878)", () => {
+  const CHECKOUT = {
+    "config.example.env": TEMPLATE,
+    "docker-compose.base.yml": fs.readFileSync(
+      path.join(REPO_ROOT, "docker-compose.base.yml"),
+      "utf8",
+    ),
+  };
+
+  test("is said with the setting it was likely meant to be, and how to fix it", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(["PORT=4000", "PROVISON_SSL=true"]),
+      files: CHECKOUT,
+    });
+
+    expect(result.output).toContain(
+      "PORT in config.env is not a setting OneUptime reads, so it does nothing. Did you mean ONEUPTIME_HTTP_PORT?",
+    );
+    expect(result.output).toContain(
+      "Rename PORT to ONEUPTIME_HTTP_PORT in config.env, then run npm start.",
+    );
+    expect(result.output).toContain(
+      "PROVISON_SSL in config.env is not a setting OneUptime reads, so it does nothing. Did you mean PROVISION_SSL?",
+    );
+  });
+
+  test("a setting only the probes read is said to be theirs, not unknown", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(["PROBE_MONITOR_RETRY_LIMIT=5"]),
+      files: CHECKOUT,
+    });
+
+    expect(result.output).toContain(
+      "PROBE_MONITOR_RETRY_LIMIT in config.env does not reach the probes Docker Compose runs",
+    );
+  });
+
+  test("the doctor's own healthy config.env has no such name", async () => {
+    const result = await runDoctor({ files: CHECKOUT });
+
+    expect(result.output).not.toContain("is not a setting OneUptime reads");
+  });
+});

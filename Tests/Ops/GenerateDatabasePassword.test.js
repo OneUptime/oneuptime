@@ -789,6 +789,9 @@ describe("wiring", () => {
         "ScaleTiers.js",
         "ChangedDefaults.js",
         "EditConfig.js",
+        // The names config.env may hold, and the settings renamed or removed.
+        "ConfigSettings.js",
+        "MergeEnvTemplate.js",
       ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),

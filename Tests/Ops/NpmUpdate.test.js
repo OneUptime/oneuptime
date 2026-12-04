@@ -49,6 +49,11 @@ const TEMPLATE = fs.readFileSync(
   "utf8",
 );
 
+// The line the merge says what it added by: every name (#12878).
+const ADDED_SETTINGS = expect.stringMatching(
+  /^ {2}✓ Added \d+ settings config\.example\.env gained to config\.env, each with its default and the comment that explains it: [A-Z0-9_, ]+ and [A-Z0-9_]+\. Your own values stay\.$/,
+);
+
 const HEAD = "a".repeat(40);
 const LATEST = "b".repeat(40);
 const PIN = "node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG";
@@ -955,7 +960,7 @@ describe("run: the release that runs, not the checkout, is where an update start
       expect(result.out.lines.slice(-3)).toEqual([
         "  ✓ Pre-update PostgreSQL backup completed.",
         "  ✓ Pulled the latest release.",
-        "  ✓ Added the settings config.example.env gained to config.env, with their defaults. Your own values stay.",
+        ADDED_SETTINGS,
       ]);
     });
   });
@@ -1170,9 +1175,75 @@ describe("merging config.env", () => {
         expect(settings.get("HOST")).toBe("oneuptime.example.com");
         expect(settings.get("DATABASE_PASSWORD")).toBe("mine");
         expect(settings.get("ONEUPTIME_HTTP_PORT")).toBe("80");
-        expect(out.lines).toContain(
-          "  ✓ Added the settings config.example.env gained to config.env, with their defaults. Your own values stay.",
+        expect(out.lines).toContainEqual(ADDED_SETTINGS);
+      },
+    );
+  });
+
+  test("names every setting it added, and adds each under the template's comment and one header naming the release", () => {
+    return inWorkspace(
+      "18.4.0",
+      "HOST=oneuptime.example.com\nDATABASE_PASSWORD=mine\n",
+      (directory) => {
+        const out = logger();
+
+        expect(
+          mergeConfig({ cwd: directory, log: out.log, release: "18.4.0" }),
+        ).toBe(true);
+
+        const contents = fs.readFileSync(
+          path.join(directory, "config.env"),
+          "utf8",
         );
+        const added = Array.from(readSettings(TEMPLATE).keys()).filter(
+          (name) => {
+            return name !== "HOST" && name !== "DATABASE_PASSWORD";
+          },
+        );
+        const said = out.lines.find((line) => {
+          return line.includes("settings config.example.env gained");
+        });
+
+        expect(said).toEqual(ADDED_SETTINGS);
+        for (const name of added) {
+          expect({ name, said: said.includes(` ${name}`) }).toEqual({
+            name,
+            said: true,
+          });
+        }
+        expect(
+          contents.startsWith(
+            "HOST=oneuptime.example.com\nDATABASE_PASSWORD=mine\n\n# --- Added by npm run update to 18.4.0 ---\n\n",
+          ),
+        ).toBe(true);
+        // ONEUPTIME_HTTP_PORT comes with the comment the template has above it.
+        const template = TEMPLATE.split("\n");
+        const at = template.indexOf("ONEUPTIME_HTTP_PORT=80");
+
+        expect(at).toBeGreaterThan(0);
+        expect(contents).toContain(
+          `${template[at - 1]}\nONEUPTIME_HTTP_PORT=80\n`,
+        );
+        expect(template[at - 1].startsWith("#")).toBe(true);
+      },
+    );
+  });
+
+  test("names a setting config.env holds that a release removed, and leaves its line", () => {
+    return inWorkspace(
+      "18.4.0",
+      `${TEMPLATE}\nFLUENT_LOGS_CONCURRENCY=100\n`,
+      (directory) => {
+        const out = logger();
+
+        mergeConfig({ cwd: directory, log: out.log, release: "18.4.0" });
+
+        expect(out.lines).toContain(
+          "  ✓ FLUENT_LOGS_CONCURRENCY in config.env does nothing any more: Nothing in OneUptime read it. 18.3.0 was the last release with it. You can delete its line.",
+        );
+        expect(
+          fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+        ).toContain("FLUENT_LOGS_CONCURRENCY=100\n");
       },
     );
   });
@@ -1276,7 +1347,7 @@ describe("defaults a release changed on purpose (#12836)", () => {
           "# npm run update to 18.4.0 changed TELEMETRY_WAIT_FOR_ASYNC_INSERT from false:\n",
         );
         expect(out.lines.slice(-2)).toEqual([
-          "  ✓ Added the settings config.example.env gained to config.env, with their defaults. Your own values stay.",
+          ADDED_SETTINGS,
           TELEMETRY_CHANGED,
         ]);
       },

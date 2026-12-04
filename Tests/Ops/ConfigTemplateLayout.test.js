@@ -33,8 +33,13 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const {
   RENAMED_FROM,
+  REMOVED_SETTINGS,
   mergeEnvTemplate,
 } = require("../../Scripts/Install/MergeEnvTemplate");
+const {
+  knownSettingNames,
+  settingNameFindings,
+} = require("../../Scripts/Install/ConfigSettings");
 const {
   GENERATED_SECRETS,
   PLACEHOLDER_MARK,
@@ -307,17 +312,43 @@ describe("a config.env made from an older copy keeps working", () => {
     );
   });
 
-  test("every name it holds is still in the template, or renamed with its old name kept", () => {
+  test("every name it holds is still in the template, renamed with its old name kept, or removed with a reason npm run update says", () => {
     const renamedFrom = new Set(Object.values(RENAMED_FROM));
+    const removed = new Set(
+      REMOVED_SETTINGS.map((entry) => {
+        return entry.name;
+      }),
+    );
     const gone = before
       .map((assignment) => {
         return assignment.key;
       })
       .filter((key) => {
-        return !now.has(key) && !renamedFrom.has(key);
+        return !now.has(key) && !renamedFrom.has(key) && !removed.has(key);
       });
 
     expect(gone).toEqual([]);
+
+    // A removed setting is gone from the template, and the merge names it.
+    for (const entry of REMOVED_SETTINGS) {
+      expect({ name: entry.name, inTemplate: now.has(entry.name) }).toEqual({
+        name: entry.name,
+        inTemplate: false,
+      });
+    }
+    expect(
+      mergeEnvTemplate(TEMPLATE, FIXTURE).noLongerRead.map((entry) => {
+        return entry.name;
+      }),
+    ).toEqual(["FLUENT_LOGS_CONCURRENCY"]);
+  });
+
+  test("over the fixture and the template itself, npm start and npm run doctor find no name OneUptime does not read", () => {
+    const known = knownSettingNames(REPO_ROOT, new Map());
+
+    expect(known).not.toBeNull();
+    expect(settingNameFindings(readSettings(FIXTURE), known)).toEqual([]);
+    expect(settingNameFindings(readSettings(TEMPLATE), known)).toEqual([]);
   });
 
   test("npm run update's merge keeps every line of it, in its order, and adds only names the template gained", () => {
@@ -333,8 +364,70 @@ describe("a config.env made from an older copy keeps working", () => {
     for (const key of added) {
       expect({ key, new: !known.has(key) }).toEqual({ key, new: true });
     }
+    // npm run update names each one (#12878).
+    expect(merged.added).toEqual(added);
+    expect(added.length).toBeGreaterThan(0);
     expect(merged.carriedOver).toEqual([]);
     expect(merged.imageTagChanges).toEqual([]);
+  });
+
+  test("each setting the merge adds sits under the comment the template explains it by, below one header naming the release", () => {
+    const merged = mergeEnvTemplate(TEMPLATE, FIXTURE, { release: "18.4.0" });
+    const fixtureLines = FIXTURE.replace(/\n$/, "").split("\n");
+    const appended = merged.contents.split("\n").slice(fixtureLines.length);
+    const isComment = (line) => {
+      return line.startsWith("#");
+    };
+    // The comment lines above `index`, past the settings of its group.
+    const commentAbove = (lines, index) => {
+      let at = index - 1;
+
+      while (at >= 0 && ASSIGNMENT.test(lines[at])) {
+        at--;
+      }
+
+      const end = at + 1;
+
+      while (at >= 0 && isComment(lines[at])) {
+        at--;
+      }
+
+      return lines.slice(at + 1, end);
+    };
+
+    expect(appended.slice(0, 2)).toEqual([
+      "",
+      "# --- Added by npm run update to 18.4.0 ---",
+    ]);
+    expect(
+      appended.filter((line) => {
+        return line.startsWith("# --- Added by");
+      }),
+    ).toHaveLength(1);
+
+    let withComment = 0;
+
+    for (const key of merged.added) {
+      const inTemplate = LINES.findIndex((line) => {
+        return line.startsWith(`${key}=`);
+      });
+      const inMerged = appended.findIndex((line) => {
+        return line.startsWith(`${key}=`);
+      });
+      const comment = commentAbove(LINES, inTemplate);
+
+      expect({ key, line: appended[inMerged] }).toEqual({
+        key,
+        line: LINES[inTemplate],
+      });
+      expect({ key, comment: commentAbove(appended, inMerged) }).toEqual({
+        key,
+        comment: comment.length > 0 ? comment : expect.any(Array),
+      });
+      withComment += comment.length > 0 ? 1 : 0;
+    }
+
+    expect(withComment).toBeGreaterThan(0);
   });
 
   test("regrouping changed no default: what the template held then, it holds now", () => {

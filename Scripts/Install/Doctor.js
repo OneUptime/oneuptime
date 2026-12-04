@@ -37,6 +37,7 @@ const {
   readTemplateSettings,
   withoutFindingsSaid,
 } = require("./ChangedDefaults");
+const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
 
 /*
  * WHY
@@ -1749,6 +1750,15 @@ const run = async (options) => {
   };
 
   add(configFindings(settings, interfaces));
+
+  // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
+  add(
+    settingNameFindings(settings, knownSettingNames(cwd, settings)).map(
+      (entry) => {
+        return finding(entry.level, entry.message, entry.fix);
+      },
+    ),
+  );
 
   // Settings still at a default a release changed on purpose (ChangedDefaults.js).
   if (!afterStart) {

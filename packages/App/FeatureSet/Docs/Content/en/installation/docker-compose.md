@@ -134,6 +134,16 @@ All of OneUptime's settings live in `config.env`. Start from the example:
 cp config.example.env config.env
 ```
 
+`config.example.env` lists the settings most installs change. Every other setting OneUptime's server reads works in `config.env` too, such as `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` for the sign-in rate limit: `npm start` passes it to OneUptime, and a setting you do not set keeps its default.
+
+`npm start` warns about a name in `config.env` that no part of OneUptime reads, and names the setting you probably meant:
+
+```text
+  ! PORT in config.env is not a setting OneUptime reads, so it does nothing. Did you mean ONEUPTIME_HTTP_PORT?
+```
+
+It is only a warning: OneUptime starts. `npm run doctor` says the same, with the fix. The probes and the runner Docker Compose starts take their own `GLOBAL_PROBE_1_...`, `GLOBAL_PROBE_2_...` and `GLOBAL_RUNNER_...` settings; to give one of them another setting, add it to that service's `environment` in a `docker-compose.override.yml`.
+
 ### Set the host name
 
 Open `config.env` and set `HOST` to the domain name or IP address people will use to reach OneUptime, without `http://`. Keep `localhost` only to try OneUptime on your own computer. An IPv6 address goes in brackets, with any port after them, as in a web address: `HOST=[2001:db8::1]:8080`.
@@ -605,6 +615,8 @@ npm run update
 ```
 
 `npm run update` adds any new settings from `config.example.env` to your `config.env` (your own values stay), pulls the new images and restarts OneUptime. Like `npm start`, it ends with **OneUptime is up!**
+
+The new settings go at the end of `config.env`, under a line that names the release, each with the comment from `config.example.env` that explains it, and `npm run update` prints their names. A setting no release reads any more stays where it is: `npm run update` names it, so you can delete its line.
 
 Moving to a new major version (13 to 14, for example) can need more: read [Upgrading OneUptime](/docs/installation/upgrading) before you start.
 

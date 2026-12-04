@@ -230,7 +230,7 @@ function portsInUse(pairs) {
   return { asked: asked, isPortInUse: isPortInUse };
 }
 
-function workspace(config) {
+function workspace(config, files) {
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), "oneuptime-preflight-"),
   );
@@ -239,6 +239,11 @@ function workspace(config) {
     path.join(REPO_ROOT, "config.example.env"),
     path.join(directory, "config.example.env"),
   );
+
+  // Other files of the checkout a test needs, such as the compose files.
+  for (const file of files || []) {
+    fs.copyFileSync(path.join(REPO_ROOT, file), path.join(directory, file));
+  }
 
   if (config !== null && config !== undefined) {
     fs.writeFileSync(path.join(directory, "config.env"), config);
@@ -249,7 +254,7 @@ function workspace(config) {
 
 async function runWith(options) {
   const lines = [];
-  const directory = workspace(options.config);
+  const directory = workspace(options.config, options.files);
 
   try {
     const code = await run({
@@ -2661,6 +2666,8 @@ describe("run as a script", () => {
       "StartOutput.js",
       "MemoryBudget.js",
       "ScaleTiers.js",
+      "ConfigSettings.js",
+      "MergeEnvTemplate.js",
     ]) {
       fs.copyFileSync(
         path.join(REPO_ROOT, "Scripts", "Install", file),
@@ -2787,6 +2794,9 @@ describe("npm start", () => {
         "ScaleTiers.js",
         "ChangedDefaults.js",
         "EditConfig.js",
+        // The names config.env may hold, and the settings renamed or removed.
+        "ConfigSettings.js",
+        "MergeEnvTemplate.js",
       ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
@@ -3466,5 +3476,60 @@ describe("the scale overlay's tiers", () => {
         expect(Boolean(project.services.clamav)).toBe(before.length > 0);
       },
     );
+  });
+});
+
+describe("a name in config.env that reaches no part of OneUptime (#12878)", () => {
+  const COMPOSE_FILES = [
+    "docker-compose.base.yml",
+    "docker-compose.yml",
+    "docker-compose.scale.yml",
+  ];
+
+  test("PORT=4000 is said, with ONEUPTIME_HTTP_PORT, and OneUptime still starts (#2195)", async () => {
+    const result = await runWith({
+      config: `${TEMPLATE}\nPORT=4000\n`,
+      files: COMPOSE_FILES,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.lines).toContain(
+      "  ! PORT in config.env is not a setting OneUptime reads, so it does nothing. Did you mean ONEUPTIME_HTTP_PORT?",
+    );
+  });
+
+  test("a misspelt setting is said with the one it is close to", async () => {
+    const result = await runWith({
+      config: `${TEMPLATE}\nPROVISON_SSL=true\n`,
+      files: COMPOSE_FILES,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.lines).toContain(
+      "  ! PROVISON_SSL in config.env is not a setting OneUptime reads, so it does nothing. Did you mean PROVISION_SSL?",
+    );
+  });
+
+  test("a stock config.env, and a setting the server reads by name alone, are not said", async () => {
+    const result = await runWith({
+      config: `${TEMPLATE}\nIDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50\n`,
+      files: COMPOSE_FILES,
+    });
+
+    expect(
+      result.lines.filter((line) => {
+        return line.includes(" in config.env is not a setting");
+      }),
+    ).toEqual([]);
+  });
+
+  test("without the compose files nothing is said about names, rather than every name said to be unknown", async () => {
+    const result = await runWith({ config: `${TEMPLATE}\nPORT=4000\n` });
+
+    expect(
+      result.lines.filter((line) => {
+        return line.includes("PORT in config.env");
+      }),
+    ).toEqual([]);
   });
 });

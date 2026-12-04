@@ -21,6 +21,7 @@ const {
   usesLowRamOverride,
 } = require("./MemoryBudget");
 const { startFindings, hasOverrideFileIn } = require("./ScaleTiers");
+const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
 
 /*
  * WHY
@@ -1660,6 +1661,14 @@ const run = async (options) => {
     report(pickedPortFindings(settings));
     report(hostFindings(settings, interfaces));
     report(sslFindings(settings));
+    // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
+    report(
+      settingNameFindings(settings, knownSettingNames(cwd, settings)).map(
+        (finding) => {
+          return { level: finding.level, message: finding.message };
+        },
+      ),
+    );
     report(await dnsFindings(settings, given.lookupHost));
   }
 

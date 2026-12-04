@@ -269,9 +269,12 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
     // npm run update fetches and moves the checkout itself, after its guard (#12882).
     expect(page).toContain("git checkout release\nnpm run update\n");
     expect(page).toContain(
-      "`npm run update` adds new settings to your `config.env` without changing yours, pulls the new images and restarts OneUptime. It updates this folder's files too, once it has checked the version that runs: when the update would skip a major version, it stops before it changes anything and prints the command for each major version in turn.",
+      "`npm run update` adds new settings to your `config.env` without changing yours, each under the comment from `config.example.env` that explains it, and prints their names. It pulls the new images and restarts OneUptime. It updates this folder's files too, once it has checked the version that runs: when the update would skip a major version, it stops before it changes anything and prints the command for each major version in turn.",
     );
     const update: string = source("Scripts/Install/Update.js");
+
+    // The names it added, said by the merge's own words (#12878).
+    expect(update).toContain("log(ok(describeAddedSettings(merged.added)));");
 
     expect(update).toContain('} = require("./RunningVersion");');
     expect(update).toMatch(/runGit\(\["fetch"\]/);
@@ -314,6 +317,9 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
 
     expect(merged.contents.split("\n")).toEqual([
       "KEPT_SETTING=yours",
+      "",
+      "# --- Added from config.example.env ---",
+      "",
       "NEW_SETTING=template-default",
     ]);
   });
@@ -778,8 +784,12 @@ describe("Upgrading from 11 → 12: the Runner merge's Compose and Helm steps", 
       "AI_AGENT_KEY=yours",
     );
 
+    // Appended under the header the merge puts above what it adds (#12878).
     expect(merged.contents.split("\n")).toEqual([
       "AI_AGENT_KEY=yours",
+      "",
+      "# --- Added from config.example.env ---",
+      "",
       `ONEUPTIME_RUNNER_KEY=${PLACEHOLDER_SECRET}`,
     ]);
   });
