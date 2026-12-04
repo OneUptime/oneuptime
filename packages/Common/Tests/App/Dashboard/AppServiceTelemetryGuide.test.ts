@@ -43,7 +43,7 @@ import {
 
 const URL_BASE: string = "https://oneuptime.example.com";
 const KEY: string = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
-const SUBSCRIPTION: string = "d6252cc9-f01c-428b-924d-9896199f9a13";
+const SUBSCRIPTION: string = "8c5e2b7a-3f91-4d06-b4a8-6e1f0c9d2b57";
 const SITE: string = "azure-monitor-collector-northcentralus";
 const GROUP: string = "rg-monitoring";
 
