@@ -3,7 +3,10 @@ import Queue, {
   QueueName,
 } from "../../Infrastructure/Queue";
 import logger from "../Logger";
+import { isAccountId } from "./Cloud/Aws/AwsPolicyGrammar";
+import { DataStoreProvider } from "../../../Types/DataSecurity/DataStoreKind";
 import ObjectID from "../../../Types/ObjectID";
+import { createHash } from "crypto";
 
 /*
  * THE QUEUE JOBS DATA SECURITY'S WORK IS SPLIT INTO.
@@ -658,13 +661,49 @@ export interface DataSecurityConnectionRead {
 export const CONNECTION_READ_ACCOUNT_IDS_KEY: string = "accountIds";
 
 /*
+ * How many accounts a read's key names one by one; more are named by a
+ * hash of them, so a fix watch's read of many accounts keeps a short key.
+ */
+export const ACCOUNT_IDS_NAMED_IN_READ_KEY_AT_MOST: number = 3;
+
+// The accounts a read names, each once, in a fixed order.
+function normalizeAccountIds(
+  accountIds: ReadonlyArray<string> | undefined,
+): Array<string> {
+  return Array.from(
+    new Set(
+      (accountIds || [])
+        .map((accountId: string): string => {
+          return String(accountId || "").trim();
+        })
+        .filter(Boolean),
+    ),
+  ).sort();
+}
+
+// The accounts in a read's key: the ids for a few, a hash of them for more.
+function accountsKeyOf(accountIds: Array<string>): string {
+  if (accountIds.length <= ACCOUNT_IDS_NAMED_IN_READ_KEY_AT_MOST) {
+    return accountIds.join("-");
+  }
+
+  return createHash("sha256")
+    .update(accountIds.join(","))
+    .digest("hex")
+    .slice(0, 32);
+}
+
+/*
  * A read of only some accounts is queued apart from a read of every one:
  * one waiting in the queue keeps the next from being queued by its key, and
  * a read of every account asked for - by the schedule, or by someone - is
- * never kept out by a read of a few.
+ * never kept out by a read of a few. Its key names its accounts (#12694):
+ * Check Now on a store in one account is never dropped because a read of
+ * another account of the connection waits, and the same accounts asked for
+ * twice are one read.
  */
 function connectionReadOf(data: DataSecurityConnectionRead): DataSecurityWork {
-  const accountIds: Array<string> = data.accountIds || [];
+  const accountIds: Array<string> = normalizeAccountIds(data.accountIds);
   const payload: Record<string, string> = {
     projectId: data.projectId.toString(),
     cloudConnectionId: data.cloudConnectionId.toString(),
@@ -678,7 +717,7 @@ function connectionReadOf(data: DataSecurityConnectionRead): DataSecurityWork {
     jobName: DATA_SECURITY_READ_CONNECTION_JOB,
     key:
       accountIds.length > 0
-        ? `data-security-read-accounts-${data.cloudConnectionId.toString()}`
+        ? `data-security-read-accounts-${data.cloudConnectionId.toString()}-${accountsKeyOf(accountIds)}`
         : `data-security-read-${data.cloudConnectionId.toString()}`,
     payload,
     description:
@@ -686,6 +725,41 @@ function connectionReadOf(data: DataSecurityConnectionRead): DataSecurityWork {
         ? `the read of connection ${data.cloudConnectionId.toString()}'s accounts ${accountIds.join(", ")}`
         : `the read of connection ${data.cloudConnectionId.toString()}`,
   };
+}
+
+// A store, as what it names of where it is decides which accounts read it.
+export interface StoreToRead {
+  provider?: string | undefined;
+  cloudAccountNumber?: string | undefined;
+}
+
+/*
+ * The accounts a read of these stores' connection needs (#12694): each
+ * store's own AWS account, when every one of them is an AWS store that
+ * names one - Check Now on a bucket in one member account of an AWS
+ * organization reads that account, not every account of the organization.
+ * None - a read of every account - when any of them is not: a store of
+ * Azure or Google Cloud, or one whose account is not known, is read with
+ * its whole connection, as it always was. A connection that is not an
+ * organization reads every account whatever it is asked
+ * (getAwsReadAccountScope).
+ */
+export function getStoreReadAccountIds(
+  stores: ReadonlyArray<StoreToRead>,
+): Array<string> | undefined {
+  const accountIds: Set<string> = new Set<string>();
+
+  for (const store of stores) {
+    const accountId: string = String(store.cloudAccountNumber || "").trim();
+
+    if (store.provider !== DataStoreProvider.Aws || !isAccountId(accountId)) {
+      return undefined;
+    }
+
+    accountIds.add(accountId);
+  }
+
+  return accountIds.size > 0 ? Array.from(accountIds).sort() : undefined;
 }
 
 // The accounts a read's payload names (CONNECTION_READ_ACCOUNT_IDS_KEY): none for a read of every account.
