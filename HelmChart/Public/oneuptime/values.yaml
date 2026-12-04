@@ -373,6 +373,8 @@ deployment:
     type: RollingUpdate
   # Default graceful shutdown window (seconds) for stateless Deployments.
   # Must exceed preStopSleepSeconds plus in-flight request drain time.
+  # OneUptime's pods are told this time, less the preStop sleep and 5
+  # seconds, as GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS (#12921).
   terminationGracePeriodSeconds: 60
   # Default preStop hook sleep (seconds) on stateless HTTP/gRPC services behind
   # a Kubernetes Service (app, nginx, home, ingest, telemetry-writer, pgbouncer)
@@ -1684,9 +1686,8 @@ migrate:
   # initContainer and the migrate container (falls back to chart-wide
   # containerSecurityContext).
   containerSecurityContext: {}
-  # Resources for the wait-for-postgres init container, in this Job and in the
-  # app, nginx, worker, telemetry-writer and ingest pods, so they comply with
-  # LimitRange / ResourceQuota admission policies.
+  # Resources for this Job's wait-for-postgres init container, so it complies
+  # with LimitRange / ResourceQuota admission policies.
   waitForPostgres:
     resources:
       requests:
@@ -3121,6 +3122,9 @@ openTelemetryExporter:
   # Nothing is exported without a header; one OneUptime cannot read is logged
   # as a warning at startup. Headers set in OTEL_EXPORTER_OTLP_HEADERS (with
   # extraEnv) count too: the exporters send them as well, under these.
+  # For a collector that asks for no header - an OpenTelemetry Collector, the
+  # Datadog Agent's or Prometheus's OTLP receiver - set it to none to send
+  # without one.
   # The chart hands the value to every pod exactly as set. In a values file,
   # put a value that holds ': ' or ' #' in quotes: YAML reads those itself
   # before the chart sees the value.
@@ -3186,6 +3190,55 @@ openTelemetryExporter:
   # reason. Set false to have the agent collect these pods' logs too, for
   # example when this exporter sends to another project than the agent.
   skipAgentPodLogs: true
+
+# OneUptime's own metrics for a Prometheus to scrape (#12831): the same
+# metrics openTelemetryExporter sends, beside it or without it. Off by
+# default. See https://oneuptime.com/docs/self-hosted/monitor-oneuptime
+metrics:
+  prometheus:
+    # Serve them in Prometheus's text format at /metrics on port, in the app,
+    # worker, critical-worker, telemetry-writer, ingest and probe pods
+    # (OPENTELEMETRY_PROMETHEUS_PORT), each through a ClusterIP Service of its
+    # own, <release>-<workload>-metrics. No ingress, Gateway route or
+    # LoadBalancer serves it. A workload whose disableTelemetryCollection is
+    # true serves none. Counters and histograms are running totals, whatever
+    # openTelemetryExporter.metricsTemporality says.
+    enabled: false
+    port: 9464
+  serviceMonitor:
+    # A Prometheus Operator ServiceMonitor that scrapes those Services; it
+    # turns prometheus on too. Rendered only when the cluster has the
+    # monitoring.coreos.com/v1 ServiceMonitor CRD, as kube-prometheus-stack
+    # installs it.
+    enabled: false
+    # Empty: your Prometheus's own scrape interval and timeout.
+    interval: 30s
+    scrapeTimeout:
+    # Labels your Prometheus selects ServiceMonitors by, such as
+    # release: kube-prometheus-stack (its serviceMonitorSelector).
+    labels: {}
+  prometheusRule:
+    # Alert rules on these metrics: a job that on-call paging depends on
+    # failing, a scheduled job failing, a queue backlog that keeps growing,
+    # event-loop lag, queries waiting for a database connection, the share of
+    # 5xx answers, and a pod Prometheus cannot scrape. They read what the
+    # ServiceMonitor scrapes. Rendered only with the monitoring.coreos.com/v1
+    # PrometheusRule CRD.
+    enabled: false
+    # Labels your Prometheus selects rules by, such as
+    # release: kube-prometheus-stack (its ruleSelector).
+    labels: {}
+  grafanaDashboard:
+    # A ConfigMap holding a Grafana dashboard of these metrics, labelled
+    # grafana_dashboard: "1" for the Grafana sidecar to load, as
+    # kube-prometheus-stack's does.
+    enabled: false
+    # Empty: the release's namespace. Set Grafana's when its sidecar watches
+    # its own namespace only.
+    namespace:
+    # Such as grafana_folder: OneUptime, for a sidecar that reads folders.
+    annotations: {}
+    labels: {}
 
 # Browser RUM uses a separate, deliberately public credential. Only use a
 # OneUptime Browser ingestion key with an origin allowlist; never put a Server
@@ -3336,10 +3389,18 @@ cronJobs:
     extraVolumes: []
     extraVolumeMounts: []
 
-# Please add this information if you want to generate SSL certificates for your status page custom domains.
-# This is only required if you're using custom domains for status pages.
+# Free Let's Encrypt certificates for the custom domains of status pages,
+# dashboards and forms. With ssl.provision: true they are on already, and
+# OneUptime makes its own Let's Encrypt account key and keeps it in PostgreSQL:
+# nothing to set here.
 letsEncrypt:
-  # Generate a random private key via openssl, encode it to base64
+  # Turn free certificates for custom domains on when OneUptime does not end TLS
+  # for its own address (ssl.provision: false, your own proxy or load balancer
+  # in front). Custom domains must still reach OneUptime itself on ports 80 and
+  # 443. OneUptime makes and keeps the account key, as with ssl.provision.
+  enabled: false
+  # Optional: an account key of your own instead of the one OneUptime makes. A
+  # private key made with openssl, encoded in base64.
   # Example: "LS0tLS....1cbg=="
   accountKey:
   # Use an existing Secret for the Let's Encrypt account private key instead of
@@ -3352,6 +3413,11 @@ letsEncrypt:
   # Email address to register with letsencrypt for notifications
   # Example: "hello@yourcompany.com"
   email:
+  # A project's owners are emailed when a certificate of one of its custom
+  # domains - free or uploaded - is about to stop working for a cause only
+  # they can fix, such as a removed DNS record. false sends no such email;
+  # the project's Setup Health says it anyway.
+  customDomainCertificateEmails: true
 
 script:
   workflowScriptTimeoutInMs: 5000

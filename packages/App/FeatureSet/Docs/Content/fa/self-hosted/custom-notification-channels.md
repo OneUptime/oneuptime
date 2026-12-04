@@ -187,6 +187,14 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 نتیجهٔ هر تلاش در گزارش آنکال فرد ثبت می‌شود، با نام کانال و وضعیتی که سرویس شما پاسخ داد، و هرگز با URL. فراخوانی که تحویل نشود، سیاست آنکال را متوقف نمی‌کند: اگر کسی تأیید نکند، طبق معمول تشدید می‌شود. اگر سرویس شما تنها راه رسیدن به افراد است، یک قاعدهٔ ایمیل یا پیامک را پایین‌تر در قواعدتان نگه دارید.
 
+### When a Channel Stops Delivering
+
+On the **کانال‌های سفارشی** page, each channel's **وضعیت** says how its pages go. **ناموفق** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+
+While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#باخبر-شدن-وقتی-ایمیل-یا-پرابها-از-کار-میافتند), and once more when the channels deliver again.
+
+The next page or **ارسال آزمایشی** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+
 ## درخواست‌های آزمایشی
 
 دکمهٔ **ارسال آزمایشی** در صفحهٔ Admin Dashboard یا در روش‌های اعلان یک فرد، درخواستی می‌فرستد که در آن `event` برابر `test` است، فردی که دکمه را زد در `user` می‌آید، و `notificationId`، `record` و `actions` برابر `null` هستند. از آن برای آزمودن سرویس خود پیش از رسیدن یک فراخوان واقعی استفاده کنید.

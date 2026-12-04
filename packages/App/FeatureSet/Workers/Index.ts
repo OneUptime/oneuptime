@@ -207,6 +207,8 @@ import "./Jobs/CoreSsl/ProvisionPrimaryDomain";
  * renewal runs above leave alone.
  */
 import "./Jobs/Certificates/RemoveExpiredUnownedCertificates";
+// Tells each project's owners of its custom domains' certificates (#12983).
+import "./Jobs/Certificates/NotifyCustomDomainOwners";
 
 // Status Page Announcements
 import "./Jobs/StatusPageOwners/SendAnnouncementCreatedNotification";
@@ -223,6 +225,8 @@ import "./Jobs/WorkspaceNotificationSummary/SendSummary";
 
 // Microsoft Teams: save pinned / megaphoned channel messages as notes
 import "./Jobs/MicrosoftTeams/SyncReactionNotes";
+// Microsoft Teams: check once a day that the server's Teams app can still sign in
+import "./Jobs/MicrosoftTeams/CheckApp";
 import "./Jobs/WorkspaceUserGroup/SyncUserGroups";
 
 // Video calls: keep the sign-ins of connections made by signing in from expiring
@@ -298,6 +302,12 @@ import "./Jobs/Probe/SendOwnerAddedNotification";
 import "./Jobs/Probe/UpdateConnectionStatus";
 import "./Jobs/Probe/UpdateBehind";
 import "./Jobs/Probe/NotifyMajorReleaseBehind";
+
+/*
+ * Runners: connectionStatus aged out, and their owners told once when one
+ * goes offline and once when it is back (#12963).
+ */
+import "./Jobs/Runner/UpdateLiveStatus";
 
 // Probe Status monitors: one incident when a probe a project watches goes offline.
 import "./Jobs/ProbeStatusMonitor/CheckProbeStatus";
@@ -381,6 +391,15 @@ import "./Jobs/SecurityAutomaticResponse/AutomaticResponseSweeps";
  */
 import "./Jobs/InstanceHealth/EvaluateClickhouseCapacity";
 import "./Jobs/InstanceHealth/EvaluateInstanceCapacity";
+// The certificate people get at HOST, whoever ends TLS (#12970).
+import "./Jobs/InstanceHealth/EvaluateServedCertificate";
+
+/*
+ * What needs attention, checked every five minutes on every edition and
+ * kept: the answer OneUptime Health serves, and the history of each
+ * finding (#12786).
+ */
+import "./Jobs/InstanceHealth/RecordFindings";
 
 /*
  * The heartbeat someone outside OneUptime watches (#12784): every minute,

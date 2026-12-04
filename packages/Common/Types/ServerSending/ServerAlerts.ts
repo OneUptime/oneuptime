@@ -1,3 +1,6 @@
+import CustomChannelAlerts, {
+  ServerAlertCustomChannelsSignal,
+} from "../CustomNotificationChannel/CustomChannelAlerts";
 import {
   InstallationHealthProbeBehind,
   InstallationHealthValkeySnapshot,
@@ -19,6 +22,9 @@ import ProbeWorkRefusalsUtil, {
   ProbeWorkRefusal,
   ProbeWorkRefusals,
 } from "../Probe/ProbeWorkRefusals";
+import GlobalRunnerHeartbeatsUtil, {
+  GlobalRunnersOutage,
+} from "../Runner/GlobalRunnerHeartbeats";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -44,6 +50,11 @@ import ServerSendingStatusUtil, {
  *     interval (Types/Probe/ProbeBehind, read by GlobalProbesBehind), and
  *     one behind -> all keeping up again. Said of the reporting probes
  *     only: while none reports, the line above says more.
+ *   - global Runners (#12963): none offline -> one that has not heartbeated
+ *     for the alive window, and none offline again, from the marks Workers
+ *     Runner:UpdateLiveStatus keeps (Types/Runner/GlobalRunnerHeartbeats).
+ *     Said of a global Runner that heartbeated once only, and not in the
+ *     grace after OneUptime's own downtime.
  *   - probe work refused (#11323): App replicas handing the probes their
  *     work -> one answering most probe requests for it busy, and back
  *     (Types/Probe/ProbeWorkRefusals, read by ProbeSchedulingFleetMetrics),
@@ -62,6 +73,10 @@ import ServerSendingStatusUtil, {
  *     (QueueWorkersHealth), and back. Read by the job, and - since a queue
  *     job cannot run while no server takes jobs - by a timer every server
  *     with the workers' jobs keeps (ServerAlertsStandby).
+ *   - custom channels (#12943): every channel that is on delivering ->
+ *     one whose pages fail, and back (CustomChannelAlerts). A custom
+ *     channel is often how a page reaches a phone at all, and its failures
+ *     went to the server's log alone.
  *
  * Through what, as master admins chose on Settings > Emails: a push to the
  * master admins' own devices, an SMS to the number they gave, and - for the
@@ -84,8 +99,12 @@ import ServerSendingStatusUtil, {
 
 export enum ServerAlertSubject {
   Email = "email",
+  // A custom notification channel that stops delivering pages (#12943).
+  CustomChannels = "customChannels",
   GlobalProbes = "globalProbes",
   GlobalProbesBehind = "globalProbesBehind",
+  // A global Runner that stopped heartbeating (#12963).
+  GlobalRunners = "globalRunners",
   // App replicas refusing the probes their work (#11323).
   ProbeWorkRefused = "probeWorkRefused",
   /*
@@ -138,10 +157,14 @@ export interface ServerAlertClusterSignals {
   backgroundWork?: ServerAlertBackgroundWorkSignal | null | undefined;
   valkeyPressure?: ServerAlertValkeySignal | null | undefined;
   postgresConnections?: ServerAlertPostgresConnectionsSignal | null | undefined;
+  // The global Runners marked offline (#12963, GlobalRunnerHeartbeats.getOutage).
+  globalRunners?: GlobalRunnersOutage | null | undefined;
   clickhouseBackpressure?:
     | ServerAlertClickhouseBackpressureSignal
     | null
     | undefined;
+  // The custom notification channels that are on, and how their pages go (#12943).
+  customChannels?: ServerAlertCustomChannelsSignal | null | undefined;
 }
 
 export enum ServerAlertCondition {
@@ -259,8 +282,10 @@ export interface ServerAlertPlan {
 
 const SUBJECTS: ReadonlyArray<ServerAlertSubject> = [
   ServerAlertSubject.Email,
+  ServerAlertSubject.CustomChannels,
   ServerAlertSubject.GlobalProbes,
   ServerAlertSubject.GlobalProbesBehind,
+  ServerAlertSubject.GlobalRunners,
   ServerAlertSubject.ProbeWorkRefused,
   ServerAlertSubject.BackgroundWork,
   ServerAlertSubject.ValkeyPressure,
@@ -540,6 +565,20 @@ export default class ServerAlertsUtil {
         ? ServerAlertCondition.Failing
         : ServerAlertCondition.Working;
     }
+
+    if (subject === ServerAlertSubject.CustomChannels) {
+      const isFailing: boolean | null = CustomChannelAlerts.isFailing(
+        clusterSignals?.customChannels,
+      );
+
+      if (isFailing === null) {
+        return null;
+      }
+
+      return isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
     if (subject === ServerAlertSubject.ProbeWorkRefused) {
       if (!probeWorkRefusals) {
         return null;
@@ -551,6 +590,17 @@ export default class ServerAlertsUtil {
 
       return ProbeWorkRefusalsUtil.isRefusing(probeWorkRefusals)
         ? null
+        : ServerAlertCondition.Working;
+    }
+
+    // Nothing to say of the global Runners while they were not read (#12963).
+    if (subject === ServerAlertSubject.GlobalRunners) {
+      if (!clusterSignals?.globalRunners) {
+        return null;
+      }
+
+      return clusterSignals.globalRunners.isFailing
+        ? ServerAlertCondition.Failing
         : ServerAlertCondition.Working;
     }
 
@@ -800,12 +850,28 @@ export default class ServerAlertsUtil {
           };
     }
 
+    if (data.message.subject === ServerAlertSubject.CustomChannels) {
+      return CustomChannelAlerts.getText({
+        isFailing: data.message.condition === ServerAlertCondition.Failing,
+        server: server,
+        signal: data.clusterSignals?.customChannels || null,
+      });
+    }
+
     if (data.message.subject === ServerAlertSubject.ProbeWorkRefused) {
       return ServerAlertsUtil.getWorkRefusedText({
         condition: data.message.condition,
         server: server,
         refusals: data.probeWorkRefusals || null,
         now: data.now || new Date(),
+      });
+    }
+
+    if (data.message.subject === ServerAlertSubject.GlobalRunners) {
+      return GlobalRunnerHeartbeatsUtil.getOutageText({
+        isFailing: data.message.condition === ServerAlertCondition.Failing,
+        server: server,
+        outage: data.clusterSignals?.globalRunners || null,
       });
     }
 

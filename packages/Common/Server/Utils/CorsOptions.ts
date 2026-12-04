@@ -1,6 +1,7 @@
 import type { CorsOptions as ExpressCorsOptions } from "cors";
 import { FIELDS_LEFT_OUT_HEADER } from "../../Types/API/FieldsLeftOut";
 import { WRITE_WARNING_HEADER } from "../../Types/API/WriteWarnings";
+import { REQUEST_ID_HEADER } from "../Middleware/RequestId";
 
 /*
  * CORS options for the shared Express app.
@@ -42,6 +43,11 @@ export const CORS_EXPOSED_HEADERS: Array<string> = [
    * (Types/API/WriteWarnings, #10436) - for the same page.
    */
   WRITE_WARNING_HEADER.toLowerCase(),
+  /*
+   * The request's id (Middleware/RequestId, #12828), whose first eight hex
+   * digits are the reference a failure's log lines carry, for the same page.
+   */
+  REQUEST_ID_HEADER.toLowerCase(),
 ];
 
 /*

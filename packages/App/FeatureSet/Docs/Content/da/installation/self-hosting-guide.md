@@ -44,6 +44,8 @@ npm start
 ```
 
 **Det virkede, når** `npm start` slutter med **OneUptime is up!** og adressen, der skal åbnes. Den første start tager flere minutter, mens Docker henter images. Hvis `npm start` stopper før, siger den, hvad der skal ændres. [Docker Compose](/docs/installation/docker-compose) har alle detaljer.
+
+Kun for at prøve OneUptime starter den [selvstændige hurtigstart](/docs/installation/docker-compose#selvstændig-hurtigstart-ingen-kloning-ingen-nodejs) det fra én fil, uden kloning og uden Node.js, men uden de scripts, der opdaterer det, tager backup af det og tjekker det.
 @tab Kubernetes
 Opret en `values.yaml` med dit domænenavn eller din IP-adresse, uden `http://`:
 

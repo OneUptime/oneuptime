@@ -467,6 +467,8 @@ Markdown이 이메일에 닿을 때(설명, 노트, 공지) 그 안의 링크와
 - **사용자 지정 SMTP**: **사용자 지정 SMTP 구성**으로 구독자 이메일을 기본 서버 대신 자체 메일 서버를 통해 보냅니다.
 - **Twilio 구성**: **Twilio 구성**은 SMS 구독자에게 쓰는 Twilio 계정입니다.
 
+When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **상태** column of its table, under **추가 설정** in **프로젝트 설정 > 알림 > 알림 채널**, then says **실패 중** and since when, with what the mail server or Twilio said under **세부 정보**; **설정 상태** lists it under **호출이 도착하지 않습니다**; and the 프로젝트 소유자 get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+
 이메일 구독자가 있다면 사용자 지정 SMTP는 일찍 설정할 가치가 있습니다. 자신의 도메인에서 오는 메일은 필터링될 가능성이 훨씬 낮고, 새벽 2시에 그것을 읽는 고객이 신뢰할 가능성이 훨씬 높습니다.
 
 기본 SMS는 SMS가 가장 저렴하게 전달하는 문자로 작성됩니다. 둥근 따옴표, 대시 등은 모양이 같은 일반 문자로 바뀌고 이모지는 빠지므로, 제목의 문자 하나 때문에 SMS 요금이 두세 건 분량이 되는 일은 없습니다. 중국어나 페르시아어처럼 다른 문자로 쓴 SMS는 어느 쪽이든 요금이 같으므로 문장 부호를 쓴 그대로 둡니다. 링크는 작성된 그대로 전송됩니다. 직접 만든 SMS 템플릿은 넣은 값까지 포함해 작성한 그대로 전송됩니다.

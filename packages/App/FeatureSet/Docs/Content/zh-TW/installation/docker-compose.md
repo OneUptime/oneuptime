@@ -97,16 +97,28 @@ flowchart TB
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+在正式環境中請這樣執行 OneUptime：安裝程式會建立下方的[完整儲存庫安裝](#完整儲存庫安裝)，由 `npm run update`、`npm run backup`、`npm run restore` 和 `npm run doctor` 維持它的運作。[獨立快速開始](#獨立快速開始無需複製無需-nodejs)是用來試用 OneUptime 的。
+
 ### 獨立快速開始（無需複製，無需 Node.js）
 
-如果你已經安裝了含 Compose v2 外掛的 Docker，並想在不複製儲存庫或不在主機安裝 Node.js 的情況下啟動 OneUptime，可以直接下載獨立的 `compose.quickstart.yml` 檔案並啟動：
+快速開始只用一個檔案執行 OneUptime，用於試用：對於你要倚賴的伺服器，請使用上方的安裝程式。快速開始沒有完整安裝的任何工具：
+
+- `npm run update`：它會加入新設定、套用已變更的預設值，並在更新會跳過某個主要版本之前停下。快速開始改為在[更新快速開始](#更新快速開始)中重新下載檔案。
+- `npm run backup` 和 `npm run restore`，以及 Admin Dashboard 的伺服器設定中顯示的有關其備份的資訊：[備份快速開始](#備份快速開始)改為手動完成。
+- `npm run doctor`，以及 `npm start` 在啟動 OneUptime 前後所做的檢查。
+- 依伺服器大小設定的記憶體上限：記憶體少於 16 GB 時，請依檔案開頭的說明，自己在 `.env` 中設定。
+- low-RAM 和 scale 覆蓋檔、隨附的 ClamAV，以及 Valkey 的 append-only 檔案（`VALKEY_APPEND_ONLY`）。
+
+如果你已經安裝了含 Compose v2 外掛的 Docker，並想在不複製儲存庫或不在主機安裝 Node.js 的情況下啟動 OneUptime，可以下載獨立的 `compose.quickstart.yml` 檔案，並在它旁邊放上探針的 seccomp 設定檔，然後在該資料夾中啟動：
 
 ```bash
-curl -fsSLO https://oneuptime.com/compose.quickstart.yml
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.com/compose.quickstart.seccomp.json
 docker compose -f compose.quickstart.yml up -d
 ```
 
-首次啟動時，`init-secrets` 會在持久化的 Docker 磁碟區中產生隨機 256 位元密鑰，重新啟動時會自動重複使用；ClickHouse 設定也已直接內嵌在 Compose 檔案中。若要設定自訂 `HOST`、HTTPS、連接埠或自己的密鑰，請在 `compose.quickstart.yml` 同目錄放置標準 `.env` 檔案，然後再次執行 `docker compose -f compose.quickstart.yml up -d`。
+首次啟動時，`init-secrets` 會在持久化的 Docker 磁碟區中產生隨機 256 位元密鑰，重新啟動時會自動重複使用；ClickHouse 設定也已直接內嵌在 Compose 檔案中。探針會像完整安裝中一樣，在受限環境中執行你的合成監控器的瀏覽器，所用的 seccomp 設定檔是 `compose.quickstart.seccomp.json`：請把它放在同一個資料夾中，否則啟動會在做出任何變更之前停止。
+
+若要設定自訂 `HOST`、HTTPS、連接埠、電子郵件或自己的密鑰，請在 `compose.quickstart.yml` 同目錄放置標準 `.env` 檔案，然後再次執行 `docker compose -f compose.quickstart.yml up -d`。[`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) 中為應用程式、入口、探針和執行器提供的每項設定都可以在這裡使用，預設值與完整安裝中相同。值中含有 `$` 或 `#` 時，請用單引號括起來，例如 `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`：否則 Compose 會把 `$` 當作變數的開頭，把 `#` 當作註解的開頭。
 
 Then create the admin account with the sign-up link the app writes to its log once it is up: only that link, which holds the server's setup token, can create the first account. This finds it:
 
@@ -644,6 +656,8 @@ npm run update
 
 `npm run update` 會把 `config.example.env` 中的新設定加入你的 `config.env`（你自己的值保持不變），下載新映像檔並重新啟動 OneUptime。與 `npm start` 一樣，它最後輸出 **OneUptime is up!**
 
+重新啟動時，Docker 會給應用程式一分鐘時間停止。應用程式用這段時間完成正在執行的背景工作，並儲存它持有的資料。到這一分鐘快結束時仍在執行的工作會被停止，佇列會在幾分鐘後重新開始它。
+
 升級到新的主要版本（例如從 13 到 14）可能需要更多步驟：開始前請閱讀 [升級 OneUptime](/docs/installation/upgrading)。
 
 `config.env` 中的 `APP_TAG=release` 一律下載 Community Edition 的最新版本。若要固定在某個版本，請把 `APP_TAG` 設為該版本號碼，例如 `14.0.22`。Enterprise Edition 的標籤則是 `enterprise-release` 和 `enterprise-14.0.22`。
@@ -670,6 +684,46 @@ sh Scripts/Install/WithConfig.sh docker compose down --volumes --remove-orphans
 
 > [!CAUTION]
 > `--volumes` 會永久刪除所有監控、事件、使用者與全部遙測資料。如果你可能還需要其中任何內容，請先備份。
+
+## 執行獨立快速開始
+
+這些步驟適用於[獨立快速開始](#獨立快速開始無需複製無需-nodejs)。請在存放 `compose.quickstart.yml` 的資料夾中執行它們。要停止它，執行 `docker compose -f compose.quickstart.yml down`：它的資料會留在它的磁碟區中，除非你加上 `--volumes`，那會永久刪除資料。
+
+### 更新快速開始
+
+先備份。然後把兩個檔案重新下載到同一個資料夾（你的 `.env` 仍在那裡），拉取新映像檔並啟動它們：
+
+```bash
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.com/compose.quickstart.seccomp.json
+docker compose -f compose.quickstart.yml pull
+docker compose -f compose.quickstart.yml up -d
+```
+
+每次都要重新下載檔案：其中包含每個版本的設定及其預設值，新映像檔需要它們。在升級到新的主要版本之前，請閱讀[升級](/docs/installation/upgrading)。
+
+### 備份快速開始
+
+PostgreSQL 保存你設定的一切。快速開始把讀取它所需的金鑰保存在 `server-secrets` 和 `agent-secrets` 磁碟區中：`ENCRYPTION_SECRET`（用於加密 OneUptime 儲存的密碼，例如你的 SMTP 伺服器密碼）、資料庫密碼和探針的金鑰。請把資料庫和金鑰連同你的 `.env` 一起備份：
+
+```bash
+docker compose -f compose.quickstart.yml exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > oneuptime.dump
+docker compose -f compose.quickstart.yml run --rm -T init-secrets tar -C /run -cf - oneuptime-secrets oneuptime-agent-secrets > oneuptime-secrets.tar
+```
+
+任何拿到 `oneuptime-secrets.tar` 的人都能讀取傾印中的內容：請把兩者都保存在伺服器之外、只有你能讀取的地方。ClickHouse 中的遙測資料不在其中。每天備份一次（例如用 cron），然後在 Admin Dashboard 的伺服器設定中確認 **此伺服器已有備份**。
+
+### 還原快速開始
+
+還原到一個從未啟動過的快速開始中：放在另一台伺服器上的資料夾裡，或本伺服器上另一個名稱的資料夾裡，因為 Docker Compose 會依資料夾名稱命名磁碟區。像[獨立快速開始](#獨立快速開始無需複製無需-nodejs)中那樣把兩個檔案放進去，再放入你的 `.env`、`oneuptime.dump` 和 `oneuptime-secrets.tar`，然後執行：
+
+```bash
+docker compose -f compose.quickstart.yml run --rm -T init-secrets tar -C /run -xf - < oneuptime-secrets.tar
+docker compose -f compose.quickstart.yml up -d postgres
+docker compose -f compose.quickstart.yml exec -T postgres sh -c 'until pg_isready -q -h 127.0.0.1; do sleep 1; done; pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-acl --exit-on-error' < oneuptime.dump
+docker compose -f compose.quickstart.yml up -d
+```
+
+金鑰會在 PostgreSQL 建立之前放回，因此 PostgreSQL 會用舊的資料庫密碼建立，OneUptime 也能讀取舊伺服器加密的內容，包括你的 SMTP 密碼。備份可以還原到建立它的 OneUptime 版本或更新的版本上。要還原到已經啟動過的快速開始中，請先用 `docker compose -f compose.quickstart.yml down --volumes` 刪除它的資料。
 
 ## 檢查你的安裝
 
@@ -715,6 +769,18 @@ It first fixes `config.env` as `npm start` would: a key or datastore password st
 In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data, never runs, skips or undoes a migration, never moves OneUptime to an older version, and never switches to or from the low-RAM override. For those it says what to do.
 
 當有標記為 ✗ 的問題需要修正時，它以結束代碼 `1` 結束，因此可以在指令碼中執行。Admin Dashboard 會在 **OneUptime 健康狀態** 頁面頂端顯示 OneUptime 對自身的了解，在 Kubernetes 上則由 `HelmChart/Public/diagnose.sh` 輸出，它還會檢查使用者開啟的位址及其憑證。
+
+OneUptime's background jobs check what it sees of itself every 5 minutes, and keep what they find for 90 days. **OneUptime 健康狀態** shows the last check, with since when each problem has been there and what cleared in the last 24 hours, and its History page shows the last 30 days: when each problem began, when it cleared, and each day's share of checks that found nothing to fix. The History also shows what changed on the server: each `app` or `worker` process that started, with the version it runs, each version change, each migration run, and each save of the server settings, with the names of the settings and who saved them, never their values. A problem that began within 2 hours after a version change, a settings change or a migration run is shown with it. If the last check is more than 15 minutes old, both pages say so: check that the `app` service, or the `worker` service of the scale overlay, is running. Re-check on the page, `npm run doctor` and `diagnose.sh` always check right away.
+
+應用程式啟動時會等待 PostgreSQL、Valkey 和 ClickHouse，直到每一個都有回應，而不是重新啟動。每次重試時，它的日誌都會說明在等哪一個、原因以及要檢查什麼。doctor 也會顯示同樣的原因：
+
+```text
+Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
+```
+
+修正該行指出的問題，然後執行 `npm start`。如果希望應用程式在一段時間後停止，請在 `config.env` 中將 `DATASTORE_BOOT_WAIT_TIMEOUT_MS` 設為該時長（毫秒）。
+
+應用程式程式碼沒有捕捉的錯誤會讓應用程式停止，然後 Docker 會重新啟動它：應用程式無法知道這個錯誤留下了哪些做到一半的事。停止之前，應用程式最多用 10 秒完成它能完成的工作。這時它的日誌中有一行以 `Uncaught exception` 開頭，並說明錯誤發生在程式碼的哪裡。`npm run doctor -- --logs` 也會顯示這一行。如果希望應用程式在這類錯誤之後繼續執行，請在 `config.env` 中設定 `EXIT_ON_UNCAUGHT_EXCEPTION=false`。
 
 ## 疑難排解
 
@@ -794,6 +860,18 @@ Admin Dashboard 在 **設定 > 所有專案共用 > 全域探測器** 下列出�
 In the Admin Dashboard, open **OneUptime 健康狀態 > 診斷記錄** and raise the log level of one service: the app, the worker, the telemetry writer, the global probes or the global Runner. Choose a level and for how long: 15 minutes, 1 hour or 4 hours. Nothing restarts, so what you are debugging stays as it is. The app, the worker and the telemetry writer log at that level within 10 seconds; the bundled probes and the global Runner do from their next check-in, within a minute. Each goes back to `LOG_LEVEL` by itself when the time is up, or when you choose **Back to LOG_LEVEL now**. **執行個體記錄** records who raised which level, and when it went back. DEBUG lines can hold sensitive data, so raise the level only as long as you need it.
 
 To keep one service at a level of its own, set its variable in `config.env` and run `npm start`: `APP_LOG_LEVEL`, `GLOBAL_PROBE_1_LOG_LEVEL`, `GLOBAL_PROBE_2_LOG_LEVEL` or `GLOBAL_RUNNER_LOG_LEVEL`, and with `docker-compose.scale.yml`, `WORKER_LOG_LEVEL` and `TELEMETRY_WRITER_LOG_LEVEL`. Empty, each follows `LOG_LEVEL`.
+:::
+
+:::details An error message gives a reference
+The reference, such as `1a2b3c4d`, is the start of the id of the request that failed, and OneUptime's answer to that request names the whole id in its `X-Request-Id` header. The ingress and the app both write the id on their lines of the request: the ingress at the end of its access line, as `req=` and the id, and the app after the time and level of each line it writes while answering, as `[ref 1a2b3c4d]`. The app writes an error with its stack, on a line of its own that names the reference, so a search of both logs for the reference shows what failed and where:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+```
+
+With `LOG_FORMAT=json`, each of the app's lines holds the reference in its `reference` field, and the whole id in `requestId`.
+
+A proxy in front of OneUptime can send an id of its own in `X-Request-Id`, so that its logs name the same request. OneUptime keeps an id that starts with eight hexadecimal digits and goes on with up to 120 letters, digits, dots, dashes, underscores or colons, such as a UUID, and replaces any other id with one of its own.
 :::
 
 ## 後續步驟

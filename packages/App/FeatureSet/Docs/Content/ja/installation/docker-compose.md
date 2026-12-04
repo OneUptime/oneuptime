@@ -97,16 +97,28 @@ flowchart TB
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+本番環境ではこの方法で OneUptime を実行してください。インストーラーは下の[リポジトリ全体からのインストール](#リポジトリ全体からのインストール)をセットアップし、`npm run update`、`npm run backup`、`npm run restore`、`npm run doctor` がその運用を支えます。[スタンドアロン・クイックスタート](#スタンドアロンクイックスタートクローン不要nodejs-不要)は OneUptime を試すためのものです。
+
 ### スタンドアロン・クイックスタート（クローン不要・Node.js 不要）
 
-Compose v2 プラグイン付きの Docker がすでに入っていて、リポジトリをクローンしたりホストに Node.js をインストールしたりせずに OneUptime を起動したい場合は、単独の `compose.quickstart.yml` ファイルをダウンロードして直接起動できます。
+クイックスタートは OneUptime を 1 つのファイルから実行するもので、試用向けです。頼りにするサーバーには上のインストーラーを使ってください。クイックスタートには、フルインストールのツールがどれもありません。
+
+- `npm run update`: 新しい設定を追加し、変更されたデフォルト値を設定し、アップデートがメジャーバージョンを飛ばす前に止まります。代わりに[クイックスタートをアップデートする](#クイックスタートをアップデートする)でファイルをもう一度ダウンロードします。
+- `npm run backup` と `npm run restore`、そして Admin Dashboard の サーバーの設定 がそれらのバックアップについて表示する内容。代わりに[クイックスタートをバックアップする](#クイックスタートをバックアップする)で手作業で行います。
+- `npm run doctor`、および `npm start` が OneUptime の起動前後に行うチェック。
+- サーバーに合わせたメモリ上限。メモリが 16 GB 未満なら、ファイルのヘッダーにあるとおり、`.env` に自分で設定してください。
+- low-RAM と scale のオーバーレイ、同梱の ClamAV、Valkey の append-only ファイル（`VALKEY_APPEND_ONLY`）。
+
+Compose v2 プラグイン付きの Docker がすでに入っていて、リポジトリをクローンしたりホストに Node.js をインストールしたりせずに OneUptime を起動したい場合は、単独の `compose.quickstart.yml` ファイルをプローブの seccomp プロファイルと一緒にダウンロードし、そのフォルダーで起動します。
 
 ```bash
-curl -fsSLO https://oneuptime.com/compose.quickstart.yml
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.com/compose.quickstart.seccomp.json
 docker compose -f compose.quickstart.yml up -d
 ```
 
-初回起動時に `init-secrets` がランダムな 256 ビットのシークレットを永続的な Docker ボリュームへ生成するため、再起動後も自動的に再利用されます。ClickHouse の設定も Compose ファイル内に直接組み込まれています。独自の `HOST`、HTTPS、ポート、またはシークレットを設定するには、`compose.quickstart.yml` と同じディレクトリに標準の `.env` ファイルを置き、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。
+初回起動時に `init-secrets` がランダムな 256 ビットのシークレットを永続的な Docker ボリュームへ生成するため、再起動後も自動的に再利用されます。ClickHouse の設定も Compose ファイル内に直接組み込まれています。プローブは合成モニターのブラウザーをフルインストールと同じように制限して実行し、その seccomp プロファイルは `compose.quickstart.seccomp.json` にあります。このファイルは同じフォルダーに置いてください。ない場合、起動は何も変更する前に止まります。
+
+独自の `HOST`、HTTPS、ポート、メール、またはシークレットを設定するには、`compose.quickstart.yml` と同じディレクトリに標準の `.env` ファイルを置き、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。[`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) にあるアプリ、イングレス、プローブ、ランナーの設定はすべてそこで使え、デフォルト値もフルインストールと同じです。`$` や `#` を含む値は、`GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'` のように一重引用符で囲んでください。囲まないと、Compose は `$` を変数の始まり、`#` をコメントの始まりとして読みます。
 
 Then create the admin account with the sign-up link the app writes to its log once it is up: only that link, which holds the server's setup token, can create the first account. This finds it:
 
@@ -644,6 +656,8 @@ npm run update
 
 `npm run update` は `config.example.env` の新しい設定を `config.env` に追加し (独自の値はそのまま残ります)、新しいイメージを取得して OneUptime を再起動します。`npm start` と同様に、最後に **OneUptime is up!** と表示して終了します。
 
+再起動のとき、Docker はアプリに停止のための 1 分間を与えます。アプリはその時間で実行中のバックグラウンドジョブを終わらせ、保持しているデータを保存します。その 1 分の終わり近くになっても実行中のジョブは止められ、数分後にキューがもう一度開始します。
+
 新しいメジャーバージョンへの移行 (たとえば 13 から 14) では、さらに作業が必要な場合があります。始める前に [OneUptime のアップグレード](/docs/installation/upgrading) を読んでください。
 
 `config.env` の `APP_TAG=release` は、常に Community Edition の最新リリースを取得します。特定のバージョンにとどまるには、`APP_TAG` にその番号 (例: `14.0.22`) を設定します。Enterprise Edition のタグは `enterprise-release` と `enterprise-14.0.22` です。
@@ -670,6 +684,46 @@ sh Scripts/Install/WithConfig.sh docker compose down --volumes --remove-orphans
 
 > [!CAUTION]
 > `--volumes` は、すべてのモニター、インシデント、ユーザー、テレメトリを完全に削除します。どれかが必要になる可能性があるなら、先にバックアップを取ってください。
+
+## スタンドアロン・クイックスタートを運用する
+
+ここの手順は[スタンドアロン・クイックスタート](#スタンドアロンクイックスタートクローン不要nodejs-不要)用です。`compose.quickstart.yml` があるフォルダーで実行してください。停止するには `docker compose -f compose.quickstart.yml down` を実行します。データはボリュームに残りますが、`--volumes` を付けると完全に削除されます。
+
+### クイックスタートをアップデートする
+
+まずバックアップを取ります。次に、`.env` が残っている同じフォルダーに両方のファイルをもう一度ダウンロードし、新しいイメージを取得して起動します。
+
+```bash
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.com/compose.quickstart.seccomp.json
+docker compose -f compose.quickstart.yml pull
+docker compose -f compose.quickstart.yml up -d
+```
+
+ファイルは毎回ダウンロードしてください。各リリースの設定とそのデフォルト値が含まれており、新しいイメージにはそれが必要です。新しいメジャーバージョンに移る前に、[アップグレード](/docs/installation/upgrading)を読んでください。
+
+### クイックスタートをバックアップする
+
+PostgreSQL には設定したものがすべて入っています。その鍵を、クイックスタートは `server-secrets` と `agent-secrets` のボリュームに保管しています。OneUptime が保存するパスワード（SMTP サーバーのものなど）を暗号化する `ENCRYPTION_SECRET`、データベースのパスワード、プローブの鍵です。データベースと鍵を `.env` と一緒にまとめてバックアップしてください。
+
+```bash
+docker compose -f compose.quickstart.yml exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > oneuptime.dump
+docker compose -f compose.quickstart.yml run --rm -T init-secrets tar -C /run -cf - oneuptime-secrets oneuptime-agent-secrets > oneuptime-secrets.tar
+```
+
+`oneuptime-secrets.tar` を持つ人はダンプの中身を読めます。両方ともサーバーの外の、自分だけが読める場所に保管してください。ClickHouse のテレメトリーは含まれません。毎日（たとえば cron で）バックアップし、そのあと Admin Dashboard の サーバーの設定 で **このサーバーはバックアップされています** を確認してください。
+
+### クイックスタートを復元する
+
+一度も起動していないクイックスタートに復元します。Docker Compose はボリュームにフォルダー名を付けるため、別のサーバーのフォルダーか、このサーバー上の別の名前のフォルダーを使います。[スタンドアロン・クイックスタート](#スタンドアロンクイックスタートクローン不要nodejs-不要)と同じように 2 つのファイルを置き、`.env`、`oneuptime.dump`、`oneuptime-secrets.tar` も置いてから、次を実行します。
+
+```bash
+docker compose -f compose.quickstart.yml run --rm -T init-secrets tar -C /run -xf - < oneuptime-secrets.tar
+docker compose -f compose.quickstart.yml up -d postgres
+docker compose -f compose.quickstart.yml exec -T postgres sh -c 'until pg_isready -q -h 127.0.0.1; do sleep 1; done; pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-acl --exit-on-error' < oneuptime.dump
+docker compose -f compose.quickstart.yml up -d
+```
+
+鍵は PostgreSQL が作成される前に戻るので、PostgreSQL は古いデータベースパスワードで作成され、OneUptime は古いサーバーが暗号化したもの（SMTP パスワードを含む）を読めます。バックアップは、それを作成した OneUptime のバージョンか、それより新しいバージョンに復元できます。すでに起動したクイックスタートに復元するには、先に `docker compose -f compose.quickstart.yml down --volumes` でそのデータを削除してください。
 
 ## インストールを確認する
 
@@ -715,6 +769,18 @@ It first fixes `config.env` as `npm start` would: a key or datastore password st
 In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data, never runs, skips or undoes a migration, never moves OneUptime to an older version, and never switches to or from the low-RAM override. For those it says what to do.
 
 ✗ の付いた項目を直す必要があるときは終了コード `1` で終わるので、スクリプトからも実行できます。Admin Dashboard は OneUptime 自身に見えている状態を **OneUptime のヘルス** の一番上に表示し、Kubernetes では `HelmChart/Public/diagnose.sh` が出力し、さらに利用者が開くアドレスとその証明書を確認します。
+
+OneUptime's background jobs check what it sees of itself every 5 minutes, and keep what they find for 90 days. **OneUptime のヘルス** shows the last check, with since when each problem has been there and what cleared in the last 24 hours, and its History page shows the last 30 days: when each problem began, when it cleared, and each day's share of checks that found nothing to fix. The History also shows what changed on the server: each `app` or `worker` process that started, with the version it runs, each version change, each migration run, and each save of the server settings, with the names of the settings and who saved them, never their values. A problem that began within 2 hours after a version change, a settings change or a migration run is shown with it. If the last check is more than 15 minutes old, both pages say so: check that the `app` service, or the `worker` service of the scale overlay, is running. Re-check on the page, `npm run doctor` and `diagnose.sh` always check right away.
+
+アプリは起動時に、再起動する代わりに PostgreSQL、Valkey、ClickHouse がそれぞれ応答するまで待ちます。再試行のたびに、どれを待っているか、その理由、確認すべきことをログに書きます。doctor も同じ原因を表示します。
+
+```text
+Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
+```
+
+その行が示すものを直してから、`npm start` を実行します。一定時間後にアプリを止めたい場合は、`config.env` の `DATASTORE_BOOT_WAIT_TIMEOUT_MS` にその時間をミリ秒で設定します。
+
+アプリのコードが捕捉しないエラーが起きると、アプリは停止し、Docker がもう一度起動します。そのエラーが何を途中のまま残したか、アプリには分からないためです。停止する前に、アプリは最大 10 秒をかけて、終えられる処理を終えます。そのときログには `Uncaught exception` で始まる行があり、コードのどこでエラーが起きたかを示します。`npm run doctor -- --logs` でも表示されます。このようなエラーの後もアプリを動かし続けるには、`config.env` に `EXIT_ON_UNCAUGHT_EXCEPTION=false` を設定します。
 
 ## トラブルシューティング
 
@@ -794,6 +860,18 @@ Admin Dashboard は **設定 > 全プロジェクトで共有 > グローバル�
 In the Admin Dashboard, open **OneUptime のヘルス > 診断ログ** and raise the log level of one service: the app, the worker, the telemetry writer, the global probes or the global Runner. Choose a level and for how long: 15 minutes, 1 hour or 4 hours. Nothing restarts, so what you are debugging stays as it is. The app, the worker and the telemetry writer log at that level within 10 seconds; the bundled probes and the global Runner do from their next check-in, within a minute. Each goes back to `LOG_LEVEL` by itself when the time is up, or when you choose **Back to LOG_LEVEL now**. **インスタンスのログ** records who raised which level, and when it went back. DEBUG lines can hold sensitive data, so raise the level only as long as you need it.
 
 To keep one service at a level of its own, set its variable in `config.env` and run `npm start`: `APP_LOG_LEVEL`, `GLOBAL_PROBE_1_LOG_LEVEL`, `GLOBAL_PROBE_2_LOG_LEVEL` or `GLOBAL_RUNNER_LOG_LEVEL`, and with `docker-compose.scale.yml`, `WORKER_LOG_LEVEL` and `TELEMETRY_WRITER_LOG_LEVEL`. Empty, each follows `LOG_LEVEL`.
+:::
+
+:::details An error message gives a reference
+The reference, such as `1a2b3c4d`, is the start of the id of the request that failed, and OneUptime's answer to that request names the whole id in its `X-Request-Id` header. The ingress and the app both write the id on their lines of the request: the ingress at the end of its access line, as `req=` and the id, and the app after the time and level of each line it writes while answering, as `[ref 1a2b3c4d]`. The app writes an error with its stack, on a line of its own that names the reference, so a search of both logs for the reference shows what failed and where:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+```
+
+With `LOG_FORMAT=json`, each of the app's lines holds the reference in its `reference` field, and the whole id in `requestId`.
+
+A proxy in front of OneUptime can send an id of its own in `X-Request-Id`, so that its logs name the same request. OneUptime keeps an id that starts with eight hexadecimal digits and goes on with up to 120 letters, digits, dots, dashes, underscores or colons, such as a UUID, and replaces any other id with one of its own.
 :::
 
 ## 次のステップ

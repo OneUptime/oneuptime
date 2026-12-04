@@ -1907,6 +1907,11 @@ const DocsNav: NavGroup[] = [
         title: "Notification Delivery Metrics",
         url: "/docs/self-hosted/notification-delivery-metrics",
       },
+      // OneUptime's own telemetry: turning it on, where to send it, what to alert on, and every metric (#12832).
+      {
+        title: "Monitor OneUptime",
+        url: "/docs/self-hosted/monitor-oneuptime",
+      },
       {
         title: "SendGrid Inbound Email",
         url: "/docs/self-hosted/sendgrid-inbound-email",

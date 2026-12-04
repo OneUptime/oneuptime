@@ -77,8 +77,9 @@ export default class OwnCheckRuns {
 
   /*
    * Which of OneUptime's own checks are late, for OneUptime Health; null
-   * when their runs could not be read - Valkey does not answer - so the
-   * check is not counted as made.
+   * while Valkey is not connected, so the check is not counted as made. A
+   * read that fails throws, so OneUptime Health says why it could not
+   * check (#12759).
    */
   public static async getOwnChecks(
     data: { now?: Date | undefined; watchingSince?: Date | undefined } = {},
@@ -87,24 +88,17 @@ export default class OwnCheckRuns {
       return null;
     }
 
-    try {
-      const [alertsLastRunAt, capacityLastRunAt]: [Date | null, Date | null] =
-        await Promise.all([
-          OwnCheckRuns.getLastRun(OwnCheck.ServerAlerts),
-          OwnCheckRuns.getLastRun(OwnCheck.InstanceCapacity),
-        ]);
+    const [alertsLastRunAt, capacityLastRunAt]: [Date | null, Date | null] =
+      await Promise.all([
+        OwnCheckRuns.getLastRun(OwnCheck.ServerAlerts),
+        OwnCheckRuns.getLastRun(OwnCheck.InstanceCapacity),
+      ]);
 
-      return QueueWorkersHealthUtil.getOwnChecks({
-        alertsLastRunAt,
-        capacityLastRunAt,
-        watchingSince: data.watchingSince || PROCESS_STARTED_AT,
-        now: data.now || new Date(),
-      });
-    } catch (err) {
-      logger.warn(
-        `Could not read when OneUptime's own checks last ran: ${(err as Error)?.message || String(err)}`,
-      );
-      return null;
-    }
+    return QueueWorkersHealthUtil.getOwnChecks({
+      alertsLastRunAt,
+      capacityLastRunAt,
+      watchingSince: data.watchingSince || PROCESS_STARTED_AT,
+      now: data.now || new Date(),
+    });
   }
 }

@@ -946,6 +946,8 @@ describe("Microsoft Teams OAuth state", () => {
           adminConsentGranted: true,
           adminConsentGrantedBy: userId.toString(),
         });
+        // Connected again: what Microsoft Teams refused before is forgotten (#12939).
+        expect(written["isConnecting"]).toBe(true);
         /*
          * miscData is readable by every project Viewer, so the Graph app
          * token must only be in authToken.

@@ -314,6 +314,12 @@ När projektets offentliga anteckningar behöver godkännas och du slår på Mic
 Microsoft avvisade publiceringen eftersom boten inte finns i det teamet. Lägg till appen i teamet (se [Anslut Microsoft Teams](#anslut-microsoft-teams)) eller, för en privat kanal, i själva kanalen. Att lägga till den i ett team gör ingenting för de andra.
 :::
 
+:::details The Microsoft Teams card or a rule says Not working
+The project's Microsoft Teams card says **Fungerar inte**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The Projektägare and Projektadministratör are emailed once each time it happens, and **Inställningarnas hälsa** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+
+A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **Fungerar inte** on its card and in **Aviseringsregler**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+:::
+
 :::details Microsoft Teams anslöts inte
 När Microsoft skickar tillbaka dig utan en anslutning säger sidan du började på **Microsoft Teams anslöts inte**, och en mening säger varför: du saknar behörigheten, länken var redan använd eller hade gått ut, du loggade in i en annan Microsoft 365-organisation, eller din organisation har inga team ännu. Se [Anslutningen slutfördes inte](/docs/self-hosted/microsoft-teams-integration#anslutningen-slutfördes-inte) för varje mening och vad du ska göra.
 :::

@@ -142,6 +142,8 @@ OneUptime हर असत्यापित डोमेन को जाँच
 | प्रमाणपत्र जारी किया गया, अपने आप नवीनीकृत होता है। | हो गया। डोमेन HTTPS पर अपना प्रमाणपत्र परोसता है, और OneUptime उसे नवीनीकृत करता है। |
 | प्रमाणपत्र जारी किया गया, लेकिन इसका नवीनीकरण विफल रहा। हम प्रयास करते रहेंगे। | डोमेन अब भी एक वैध प्रमाणपत्र परोसता है, पर उसका पिछला नवीनीकरण विफल रहा, नीचे की पंक्ति में दिए कारण से। OneUptime प्रमाणपत्र समाप्त होने से काफ़ी पहले फिर प्रयास करता है। |
 | आपके अपलोड किए गए प्रमाणपत्र का उपयोग करता है। | रिकॉर्ड सत्यापित है, और डोमेन आपके अपलोड किए प्रमाणपत्र के साथ परोसा जाता है। |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | सत्यापित। आपके खुद के प्रॉक्सी के HTTPS का उपयोग करता है। | Let's Encrypt खाता कुंजी के बिना किसी सेल्फ़-होस्टेड इंस्टॉलेशन पर, रिकॉर्ड सत्यापित है और डोमेन लाइव है। उसका HTTPS आपके अपने प्रॉक्सी के ज़िम्मे है, जब तक कि आप कोई प्रमाणपत्र अपलोड न करें। |
 
 अगर कोई ऑर्डर विफल होता है, तो आम कारण हैं आपके डोमेन पर ऐसा CAA रिकॉर्ड जो `letsencrypt.org` की अनुमति नहीं देता, और सेल्फ़-होस्टेड इंस्टॉलेशन पर ऐसा सर्वर जिस तक Let's Encrypt पोर्ट 80 पर नहीं पहुँच सकता।

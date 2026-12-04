@@ -187,6 +187,14 @@ Eine Anfrage gilt als zugestellt, wenn Ihr Dienst innerhalb von 10 Sekunden mit 
 
 Das Ergebnis jedes Versuchs steht im Bereitschaftsprotokoll der Person, mit dem Namen des Kanals und dem Status, mit dem Ihr Dienst geantwortet hat, nie mit der URL. Ein nicht zugestellter Alarm hält die Bereitschaftsrichtlinie nicht an: Bestätigt niemand, eskaliert sie wie gewohnt. Behalten Sie weiter hinten in Ihren Regeln eine E-Mail- oder SMS-Regel, wenn Ihr Dienst der einzige Weg ist, Personen zu erreichen.
 
+### When a Channel Stops Delivering
+
+On the **Benutzerdefinierte Kanäle** page, each channel's **Status** says how its pages go. **Fehlerhaft** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+
+While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#erfahren-wenn-e-mail-oder-die-sonden-ausfallen), and once more when the channels deliver again.
+
+The next page or **Test senden** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+
 ## Testanfragen
 
 **Test senden** auf der Seite im Admin Dashboard oder in den Benachrichtigungsmethoden einer Person sendet eine Anfrage mit `event` auf `test`, der Person, die die Schaltfläche gedrückt hat, als `user` und `notificationId`, `record` und `actions` auf `null`. Damit probieren Sie Ihren Dienst aus, bevor ein echter Alarm ankommt.

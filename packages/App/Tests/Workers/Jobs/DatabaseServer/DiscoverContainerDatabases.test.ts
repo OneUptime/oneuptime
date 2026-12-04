@@ -1129,7 +1129,7 @@ describe("one run at a time (#8864)", () => {
     ).toEqual([CLUSTER_B, "66666666-6666-4666-8666-666666666666", CLUSTER_A]);
   });
 
-  test("a run that blows up is only logged, never thrown", async () => {
+  test("a run that blows up is logged, and fails the job", async () => {
     arrange({
       clusters: [
         cluster({ id: CLUSTER_A }),
@@ -1147,7 +1147,7 @@ describe("one run at a time (#8864)", () => {
       throw new Error("logger exploded");
     });
 
-    await expect(runTick()).resolves.toBeUndefined();
+    await expect(runTick()).rejects.toThrow("logger exploded");
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("logger exploded"),

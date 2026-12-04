@@ -62,7 +62,6 @@ import HealthCapacity, {
   INSTANCE_CAPACITY_API_ROUTE,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Capacity";
 import HealthSideMenu from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/SideMenu";
-import { EVERY_EDITION_HEALTH_TOOLS } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
@@ -445,13 +444,6 @@ describe("the page", () => {
       "/admin/health/capacity",
     );
   });
-
-  test("is the first of the tools every edition gets", () => {
-    expect(EVERY_EDITION_HEALTH_TOOLS[0]).toMatchObject({
-      title: "Capacity",
-      page: PageMap.HEALTH_CAPACITY,
-    });
-  });
 });
 
 /*
@@ -460,7 +452,6 @@ describe("the page", () => {
  */
 const PAGE_WORDS: Array<string> = [
   "Capacity",
-  EVERY_EDITION_HEALTH_TOOLS[0]!.description,
   CAPACITY_COPY.title,
   CAPACITY_COPY.description,
   CAPACITY_COPY.loadFailed,

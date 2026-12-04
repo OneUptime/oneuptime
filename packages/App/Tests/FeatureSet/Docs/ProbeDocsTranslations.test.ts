@@ -147,6 +147,12 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Outbound:",
     "Inbound:",
     "The probe's network is fine",
+    /*
+     * The Admin Dashboard's words, not the project Dashboard's (#12952):
+     * its Global Probes page and the Move Monitors action on it.
+     */
+    "Settings > Global Probes",
+    "Move Monitors",
   ],
   [INGRESS]: [
     "Your service sends the request to the probe.",

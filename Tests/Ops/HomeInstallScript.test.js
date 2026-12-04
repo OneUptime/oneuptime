@@ -83,6 +83,8 @@ function writeStub(directory, name, body) {
  *   docker        "ok", "permission", "compose-missing" or "missing"
  *   answers       what the person types, or null for nobody to ask
  *   existing      "clone" (an earlier install), "folder" (not a clone) or null
+ *   existingSettings  KEY: value lines the earlier install's config.env has
+ *                 in place of the template's
  *   osId          the ID /etc/os-release gives ("ubuntu", "rocky", ...)
  *   systemctl     "ok", or "fails" as it does where systemd does not run
  *   npmExit       what npm start exits with (0)
@@ -98,6 +100,7 @@ function sandbox(options) {
       answers: null,
       existing: null,
       existingHost: "oneuptime.example.com",
+      existingSettings: {},
       osId: "ubuntu",
       systemctl: "ok",
       npmExit: 0,
@@ -256,9 +259,17 @@ function sandbox(options) {
     );
     fs.writeFileSync(
       path.join(home, "oneuptime", "config.env"),
-      fs
-        .readFileSync(TEMPLATE, "utf8")
-        .replace("HOST=localhost", `HOST=${given.existingHost}`),
+      Object.entries(given.existingSettings).reduce(
+        (contents, [key, value]) => {
+          return contents.replace(
+            new RegExp(`^${key}=.*$`, "m"),
+            `${key}=${value}`,
+          );
+        },
+        fs
+          .readFileSync(TEMPLATE, "utf8")
+          .replace("HOST=localhost", `HOST=${given.existingHost}`),
+      ),
     );
   }
 
@@ -526,6 +537,98 @@ describe("run again on an earlier install", () => {
     );
     expect(callsOf(result, "git")).toEqual([]);
     expect(callsOf(result, "npm")).toEqual([]);
+  });
+});
+
+/*
+ * A project that adds a custom domain is told to point a CNAME record at
+ * STATUS_PAGE_CNAME_RECORD or DASHBOARD_CNAME_RECORD, which
+ * config.example.env ships as oneuptime.yourcompany.com, a name no
+ * installation answers at (#12849). The installer knows HOST: while both
+ * hold the placeholder, they become HOST's name, as npm start makes them
+ * (Scripts/Install/PointCnameRecordsAtHost.js).
+ */
+describe("the address custom domains point their CNAME records at (#12849)", () => {
+  const PLACEHOLDER = "oneuptime.yourcompany.com";
+
+  function settingIn(config, key) {
+    return config
+      .split("\n")
+      .filter((line) => {
+        return line.startsWith(`${key}=`);
+      })
+      .pop();
+  }
+
+  test("ONEUPTIME_HOST=oneuptime.example.com: both are oneuptime.example.com in config.env, and nothing else changes but HOST", () => {
+    const result = run(
+      { answers: null },
+      { ONEUPTIME_HOST: "oneuptime.example.com" },
+    );
+    const template = fs.readFileSync(TEMPLATE, "utf8");
+
+    expect(result.status).toBe(0);
+    expect(result.config).toBe(
+      template
+        .replace("HOST=localhost", "HOST=oneuptime.example.com")
+        .replace(
+          `STATUS_PAGE_CNAME_RECORD=${PLACEHOLDER}`,
+          "STATUS_PAGE_CNAME_RECORD=oneuptime.example.com",
+        )
+        .replace(
+          `DASHBOARD_CNAME_RECORD=${PLACEHOLDER}`,
+          "DASHBOARD_CNAME_RECORD=oneuptime.example.com",
+        ),
+    );
+    expect(result.output).toContain(
+      "✓ STATUS_PAGE_CNAME_RECORD=oneuptime.example.com in config.env",
+    );
+    expect(result.output).toContain(
+      "✓ DASHBOARD_CNAME_RECORD=oneuptime.example.com in config.env",
+    );
+  });
+
+  test("a name typed with a port: the name alone", () => {
+    const result = run({ answers: "oneuptime.example.com:8080\n" });
+
+    expect(hostIn(result.config)).toBe("HOST=oneuptime.example.com:8080");
+    expect(settingIn(result.config, "STATUS_PAGE_CNAME_RECORD")).toBe(
+      "STATUS_PAGE_CNAME_RECORD=oneuptime.example.com",
+    );
+  });
+
+  test.each(["203.0.113.5", "[2001:db8::1]", "localhost"])(
+    "an address, %s, is no target for a CNAME record: both stay as the template has them",
+    (host) => {
+      const result = run({ answers: null }, { ONEUPTIME_HOST: host });
+
+      expect(settingIn(result.config, "STATUS_PAGE_CNAME_RECORD")).toBe(
+        `STATUS_PAGE_CNAME_RECORD=${PLACEHOLDER}`,
+      );
+      expect(settingIn(result.config, "DASHBOARD_CNAME_RECORD")).toBe(
+        `DASHBOARD_CNAME_RECORD=${PLACEHOLDER}`,
+      );
+    },
+  );
+
+  test("a value the operator set is never changed", () => {
+    const result = run({
+      existing: "clone",
+      existingHost: "localhost",
+      existingSettings: {
+        STATUS_PAGE_CNAME_RECORD: "custom-domains.example.net",
+      },
+      answers: "oneuptime.example.com\n",
+    });
+
+    expect(hostIn(result.config)).toBe("HOST=oneuptime.example.com");
+    expect(settingIn(result.config, "STATUS_PAGE_CNAME_RECORD")).toBe(
+      "STATUS_PAGE_CNAME_RECORD=custom-domains.example.net",
+    );
+    expect(settingIn(result.config, "DASHBOARD_CNAME_RECORD")).toBe(
+      "DASHBOARD_CNAME_RECORD=oneuptime.example.com",
+    );
+    expect(result.output).not.toContain("✓ STATUS_PAGE_CNAME_RECORD=");
   });
 });
 

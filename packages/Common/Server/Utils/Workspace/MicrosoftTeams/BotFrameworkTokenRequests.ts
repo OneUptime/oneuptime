@@ -3,6 +3,8 @@ import https from "https";
 import {
   AuthError,
   ConfidentialClientApplication,
+  type AuthenticationResult,
+  type ClientCredentialRequest,
   type INetworkModule,
   type NetworkRequestOptions,
   type NetworkResponse,
@@ -10,6 +12,7 @@ import {
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import { OutboundProxyRefusal } from "../../OutboundFetch";
 import OutboundProxyAgents from "../../OutboundProxyAgents";
+import WorkspaceAppOutcomes from "../WorkspaceAppOutcomes";
 import {
   ConfigurationServiceClientCredentialFactory,
   ConfigurationServiceClientCredentialFactoryOptions,
@@ -247,6 +250,48 @@ export class BotFrameworkTokenNetwork implements INetworkModule {
 }
 
 /*
+ * An MSAL client made to tell how each of its token requests went (#12944):
+ * a token Microsoft Entra ID gave, or what was thrown. Entra refusing the
+ * server's own Teams app - an expired client secret above all - fails every
+ * project's posts at once, and WorkspaceAppHealthStatus writes it down for
+ * OneUptime Health. MsalAppCredentials asks with skipCache, so each token
+ * is asked for anew; one from MSAL's cache would say nothing, and is not
+ * told. The client's own method is wrapped, rather than the class extended,
+ * so loading this file needs nothing of MSAL's but its names.
+ */
+const tellingOutcomes: (
+  client: ConfidentialClientApplication,
+) => ConfidentialClientApplication = (
+  client: ConfidentialClientApplication,
+): ConfidentialClientApplication => {
+  const acquire: (
+    request: ClientCredentialRequest,
+  ) => Promise<AuthenticationResult | null> =
+    client.acquireTokenByClientCredential.bind(client);
+
+  client.acquireTokenByClientCredential = async (
+    request: ClientCredentialRequest,
+  ): Promise<AuthenticationResult | null> => {
+    let result: AuthenticationResult | null;
+
+    try {
+      result = await acquire(request);
+    } catch (error) {
+      void WorkspaceAppOutcomes.microsoftTeamsSignInFailed(error);
+      throw error;
+    }
+
+    if (result && !result.fromCache) {
+      void WorkspaceAppOutcomes.microsoftTeamsSignedIn();
+    }
+
+    return result;
+  };
+
+  return client;
+};
+
+/*
  * The bot's credentials, as the SDK's own factory chooses them from the
  * bot's settings, with their tokens asked for on BotFrameworkTokenNetwork.
  */
@@ -259,11 +304,19 @@ export default class BotFrameworkCredentialsFactory
   // One MSAL client per authority, as MSAL keeps what it learns per client.
   private readonly clients: Map<string, ConfidentialClientApplication> =
     new Map<string, ConfidentialClientApplication>();
+  /*
+   * Whether its clients tell how their token requests went: the bot's do;
+   * the server's own check of the app (MicrosoftTeamsAppCheck) writes its
+   * outcome itself.
+   */
+  private readonly tellsOutcomes: boolean;
 
   public constructor(
     options: ConfigurationServiceClientCredentialFactoryOptions,
+    behavior: { tellsOutcomes?: boolean | undefined } = {},
   ) {
     this.configured = new ConfigurationServiceClientCredentialFactory(options);
+    this.tellsOutcomes = behavior.tellsOutcomes !== false;
   }
 
   public async isValidAppId(appId: string): Promise<boolean> {
@@ -332,14 +385,23 @@ export default class BotFrameworkCredentialsFactory
 
     if (!client) {
       // As MsalAppCredentials makes its own, with the route's network.
-      client = new ConfidentialClientApplication({
+      const configuration: ConstructorParameters<
+        typeof ConfidentialClientApplication
+      >[0] = {
         auth: {
           clientId: credentials.appId,
           clientSecret: credentials.appPassword,
           authority: credentials.oAuthEndpoint,
         },
         system: { networkClient: this.network },
-      });
+      };
+
+      client = new ConfidentialClientApplication(configuration);
+
+      if (this.tellsOutcomes) {
+        client = tellingOutcomes(client);
+      }
+
       this.clients.set(key, client);
     }
 

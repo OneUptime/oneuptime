@@ -43,8 +43,8 @@ import User from "../../Models/DatabaseModels/User";
 import {
   AllowedStatusPageCountInFreePlan,
   IsBillingEnabled,
-  LetsEncryptAccountKey,
 } from "../EnvironmentConfig";
+import UsableCustomDomain from "../Utils/CustomDomain/UsableCustomDomain";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import Email from "../../Types/Email";
 import StatusPageSubscriberService from "./StatusPageSubscriberService";
@@ -1838,15 +1838,19 @@ export class Service extends ProjectReferencesService<StatusPage> {
    *    `isSslProvisioned` never becomes true for them) and the CNAME check
    *    confirmed the domain actually routes to this instance. CNAME alone
    *    guards against certs uploaded before DNS is pointed.
-   * 3. `isCnameVerified`, but only when this instance has no Let's Encrypt
-   *    account key — self-hosted installs that terminate TLS at their own
-   *    proxy can never provision SSL, so CNAME verification is the
-   *    strongest available signal that the domain routes to this instance.
-   *    (With Let's Encrypt configured, a verified-but-unprovisioned domain
-   *    is just mid-provisioning and will be picked up by rule 1 shortly.)
+   * 3. `isCnameVerified`, but only when this instance issues no free
+   *    certificates (issuesFreeCustomDomainCertificates) — self-hosted
+   *    installs that terminate TLS at their own proxy can never provision
+   *    SSL, so CNAME verification is the strongest available signal that
+   *    the domain routes to this instance. (Where free certificates are
+   *    issued - a Let's Encrypt account key set, or made by the server
+   *    with PROVISION_SSL or CUSTOM_DOMAIN_CERTIFICATES=letsencrypt - a
+   *    verified-but-unprovisioned domain is just mid-provisioning and will
+   *    be picked up by rule 1 shortly.)
    * Without rules 2 and 3, such status pages fall back to the installation
    * URL in every subscriber notification
-   * (https://github.com/OneUptime/oneuptime/issues/1951).
+   * (https://github.com/OneUptime/oneuptime/issues/1951). The rules are
+   * UsableCustomDomain's, which a dashboard's and a form's links follow too.
    */
   @CaptureSpan()
   public async getUsableCustomDomain(
@@ -1871,26 +1875,7 @@ export class Service extends ProjectReferencesService<StatusPage> {
         },
       });
 
-    const domainsWithFullDomain: Array<StatusPageDomain> = domains.filter(
-      (domain: StatusPageDomain) => {
-        return Boolean(domain.fullDomain);
-      },
-    );
-
-    return (
-      domainsWithFullDomain.find((domain: StatusPageDomain) => {
-        return domain.isSslProvisioned;
-      }) ||
-      domainsWithFullDomain.find((domain: StatusPageDomain) => {
-        return domain.isCustomCertificate && domain.isCnameVerified;
-      }) ||
-      (!LetsEncryptAccountKey
-        ? domainsWithFullDomain.find((domain: StatusPageDomain) => {
-            return domain.isCnameVerified;
-          })
-        : undefined) ||
-      null
-    );
+    return UsableCustomDomain.pick(domains);
   }
 
   /*

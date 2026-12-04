@@ -267,8 +267,9 @@ export default class SelfHeartbeat {
 
   /*
    * The heartbeat, for OneUptime Health: null on a server that sends none -
-   * no URL is set - and while what was last sent cannot be read, as when
-   * Valkey does not answer, so nothing is said of it then.
+   * no URL is set - and while Valkey is not connected, so nothing is said
+   * of it then. A read that fails throws, so OneUptime Health says why it
+   * could not check (#12759).
    */
   public static async getSelfHeartbeat(
     url: string = SelfHeartbeatUrl,
@@ -285,21 +286,16 @@ export default class SelfHeartbeat {
       return null;
     }
 
-    try {
-      const value: string | null = await GlobalCache.getString(
-        SELF_HEARTBEAT_NAMESPACE,
-        LAST_ATTEMPT_KEY,
-      );
+    const value: string | null = await GlobalCache.getString(
+      SELF_HEARTBEAT_NAMESPACE,
+      LAST_ATTEMPT_KEY,
+    );
 
-      return {
-        host,
-        lastAttempt: value
-          ? SelfHeartbeatHealthUtil.readAttempt(JSON.parse(value))
-          : null,
-      };
-    } catch (err) {
-      logger.warn(`Could not read the heartbeat last sent: ${messageOf(err)}`);
-      return null;
-    }
+    return {
+      host,
+      lastAttempt: value
+        ? SelfHeartbeatHealthUtil.readAttempt(JSON.parse(value))
+        : null,
+    };
   }
 }

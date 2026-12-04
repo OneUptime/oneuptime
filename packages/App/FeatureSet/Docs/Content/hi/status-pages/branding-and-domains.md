@@ -301,6 +301,8 @@ OneUptime हर असत्यापित डोमेन के CNAME रि
 | प्रमाणपत्र जारी किया गया, अपने आप नवीनीकृत होता है। | हो गया। डोमेन HTTPS पर अपना प्रमाणपत्र परोसता है, और OneUptime उसका नवीनीकरण करता है। |
 | प्रमाणपत्र जारी किया गया, लेकिन इसका नवीनीकरण विफल रहा। हम प्रयास करते रहेंगे। | डोमेन अब भी वैध प्रमाणपत्र परोसता है, लेकिन उसका पिछला नवीनीकरण नीचे की पंक्ति में दिए कारण से विफल हुआ। OneUptime प्रमाणपत्र की अवधि खत्म होने से काफ़ी पहले फिर कोशिश करता है। |
 | आपके अपलोड किए गए प्रमाणपत्र का उपयोग करता है। | रिकॉर्ड सत्यापित है, और डोमेन आपके अपलोड किए प्रमाणपत्र के साथ परोसा जाता है। |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | सत्यापित। आपके खुद के प्रॉक्सी के HTTPS का उपयोग करता है। | Let's Encrypt खाता कुंजी के बिना किसी सेल्फ़-होस्टेड इंस्टॉलेशन पर, रिकॉर्ड सत्यापित है और डोमेन लाइव है। उसका HTTPS आपके अपने प्रॉक्सी के ज़िम्मे है, जब तक कि आप कोई प्रमाणपत्र अपलोड न करें। |
 
 :::details रिकॉर्ड जोड़ने के बहुत बाद भी डोमेन "DNS की प्रतीक्षा" पर रहता है

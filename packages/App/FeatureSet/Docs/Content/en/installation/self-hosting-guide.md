@@ -44,6 +44,8 @@ npm start
 ```
 
 **It worked when** `npm start` ends with **OneUptime is up!** and the address to open. The first start takes several minutes, while Docker downloads the images. If `npm start` stops before that, it says what to change. [Docker Compose](/docs/installation/docker-compose) has every detail.
+
+Only to try OneUptime, the [standalone quickstart](/docs/installation/docker-compose#standalone-quickstart-no-clone-no-nodejs) starts it from one file, with no clone and no Node.js, but without the scripts that update, back up and check it.
 @tab Kubernetes
 Create a `values.yaml` with your domain name or IP address, without `http://`:
 
@@ -94,7 +96,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
-**It worked when** `https://oneuptime.example.com` opens with no certificate warning. The first certificate usually arrives within a few minutes. Trying OneUptime on `localhost`? Skip this step: a certificate needs a domain name.
+**It worked when** `https://oneuptime.example.com` opens with no certificate warning. The first certificate usually arrives within a few minutes. Trying OneUptime on `localhost`? Skip this step: a certificate needs a domain name. From then on, OneUptime Health in the Admin Dashboard checks the certificate people get at this address, whoever serves it, and emails the master admins when browsers refuse it or it is about to expire. A server that cannot open its own address, behind hairpin NAT or split DNS, says it could not check: an SSL Certificate monitor on the address, in any project, watches the certificate from outside instead.
 
 ## Create the admin account
 

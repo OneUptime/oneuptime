@@ -215,12 +215,17 @@ second one behind.
 chart with, cannot read back the key the cluster keeps, so without
 `gitops: argocd` a chart-generated key is a new random value on every render.
 For an identity key that means a new probe is registered each time and the
-previous one is orphaned. Because a monitor's probe list is fixed when the
-monitor is created and never back-filled, the monitor keeps pointing at a probe
-that no longer runs and **monitoring stops with no error anywhere**. Set
-`gitops: argocd` (see [Argo CD and `helm template`](#argo-cd-and-helm-template)),
-or point these at Secrets you own to pin the identities. Flux installs through
-Helm, which reads the kept keys back, so it keeps them as `helm upgrade` does.
+previous one is orphaned. A monitor's probe list is fixed when the monitor is
+created, so the monitor keeps pointing at a probe that no longer runs, and is
+no longer checked from there. OneUptime never hands the old probe's monitors to
+the new one by its name, which anyone with `REGISTER_PROBE_KEY` can send: the
+server's log names the new probe, and in the Admin Dashboard, **Settings >
+Global Probes > Move Monitors** on the old probe moves every monitor of it to
+the new one in one step. New monitors are no longer given a global probe that
+has been Disconnected for more than a day. Set `gitops: argocd` (see
+[Argo CD and `helm template`](#argo-cd-and-helm-template)), or point these at
+Secrets you own to pin the identities. Flux installs through Helm, which reads
+the kept keys back, so it keeps them as `helm upgrade` does.
 
 ```yaml
 probes:
@@ -445,6 +450,19 @@ ingress-nginx behind a load balancer that passes the visitor's address through,
 `externalTrafficPolicy: Local` on the controller's Service (see
 [Visitor addresses](#visitor-addresses)), or the PROXY protocol where the load
 balancer sends it.
+
+**One id for each request.** ingress-nginx gives each request an id (32 hex
+digits, unless the request came with an `X-Request-ID` of its own), writes it
+at the end of its access line and sends it on in `X-Request-ID`. The gateway,
+`<release>-nginx`, keeps it and writes it at the end of its own access line as
+`req=`, and the app, `<release>-app`, answers with it in `X-Request-Id` and
+writes its first 8 hex digits on each line of the request as
+`[ref 1a2b3c4d]`: the reference an error message shows. One search of the
+`kubectl logs` of all three for the reference finds the request. With a
+controller that sends no id, the gateway makes one. The gateway replaces an id
+that does not start with 8 hex digits, is longer than 128 characters or holds
+anything but letters, digits, dots, dashes, underscores and colons, so the
+controller's line then names another id.
 
 **What else each controller needs:**
 
@@ -809,6 +827,8 @@ visits load them from the gateway, also while the app restarts. They have a
 | `podDisruptionBudget.maxUnavailable`            | Maximum pods that may be unavailable during a voluntary disruption. Integer or percentage.    | `1`     |
 | `<service>.podDisruptionBudget`                 | Per-service override of the global block. Omitted keys inherit the global value. `<service>` = app/worker/nginx/home/probes.&lt;key&gt;/pgbouncer. | `{}` (inherit) |
 | `deployment.spreadReplicasAcrossNodes`          | Give each stateless service a soft rule that puts its replicas on different nodes, so one node drain or node failure cannot take every replica down. Never blocks scheduling. Any `topologySpreadConstraints` you set replace it. See [Spreading replicas across nodes](#spreading-replicas-across-nodes). | `true` |
+| `deployment.terminationGracePeriodSeconds`      | Seconds Kubernetes gives a stateless pod to stop. Each pod that runs OneUptime's code is told this time, less its preStop sleep and 5 seconds, in `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`: its queue workers use it to finish their jobs, and it stops before Kubernetes kills it. If it gives up on a job, its last log line, `GracefulShutdown: shutdown in ...`, names the job. Set it per service with `<service>.terminationGracePeriodSeconds`; the worker, critical worker, telemetry writer, probes and global runner use `90`. An `extraEnv` entry named `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` wins. | `60` |
+| `deployment.preStopSleepSeconds`                | Seconds a pod waits before it stops, so load balancers stop sending it requests first. Set it per service with `<service>.preStopSleepSeconds`; `0` turns the wait off. The worker, the critical worker and the probes do not wait. | `10` |
 
 ## Resources
 
@@ -872,9 +892,8 @@ app:
       memory: 6Gi
 ```
 
-`requests: {}` renders no resources at all, as the chart did before. The init
-containers that wait for PostgreSQL, in the migration Job and in the app,
-nginx, worker, telemetry writer and ingest pods, take
+`requests: {}` renders no resources at all, as the chart did before. The
+migration Job's init container that waits for PostgreSQL takes
 `migrate.waitForPostgres.resources` (50m and 64Mi requested, a 128Mi limit),
 and ClickHouse's config init container `clickhouse.configInit.resources` (the
 same, with no CPU limit). After install and upgrade, the chart warns about
@@ -1933,19 +1952,59 @@ helpAndSupport:
 OneUptime can send its own traces, metrics and logs to a OneUptime project, or
 to any backend that takes OTLP over HTTP. Every workload that sends them (the
 app, the worker, the probes, the global Runner and the rest) gets these
-settings. See
+settings.
+[Monitor OneUptime](https://oneuptime.com/docs/self-hosted/monitor-oneuptime)
+says where to send them, lists every metric, and gives the alerts to start
+from; the notification metrics are described in
 [Notification Delivery Metrics](https://oneuptime.com/docs/self-hosted/notification-delivery-metrics).
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `openTelemetryExporter.endpoint` | The OTLP endpoint, such as `https://oneuptime.example.com/otlp`. OneUptime adds `/v1/traces`, `/v1/metrics` and `/v1/logs` itself. | `nil` |
-| `openTelemetryExporter.headers` | The headers it is sent with, each `name=value`, separated by `;`, or by `,` as in `OTEL_EXPORTER_OTLP_HEADERS`, such as `x-oneuptime-token=<a Server ingestion key>`. A signal is sent only with a header: one set here, or one set in `OTEL_EXPORTER_OTLP_HEADERS` or that signal's `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (with `extraEnv`), which the exporters send as well. | `nil` |
+| `openTelemetryExporter.headers` | The headers it is sent with, each `name=value`, separated by `;`, or by `,` as in `OTEL_EXPORTER_OTLP_HEADERS`, such as `x-oneuptime-token=<a Server ingestion key>`. A signal is sent only with a header: one set here, or one set in `OTEL_EXPORTER_OTLP_HEADERS` or that signal's `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (with `extraEnv`), which the exporters send as well. For a collector that asks for no header, such as an OpenTelemetry Collector, the Datadog Agent's or Prometheus's OTLP receiver, set it to `none` to send without one. | `nil` |
 | `openTelemetryExporter.existingSecret.name` | A Secret of yours that holds the headers, under `existingSecret.headersKey` (empty: `headers`), so the token they carry is not in the values Helm stores either. Takes the place of `headers`, which are otherwise kept in the Secret `<release>-integrations`, in no pod spec. | `nil` |
 | `openTelemetryExporter.metricsTemporality` | How its counters and histograms are sent: empty, the OpenTelemetry default, for running totals; `delta` for what happened since the last point, which a OneUptime project reads exactly. Sets `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`. Keep it empty for a backend that reads running totals itself, such as Prometheus. | `nil` |
 | `openTelemetryExporter.tracesSampleRatio` | The share of its own requests, jobs and cron runs whose traces are sent, from `0` to `1` (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`). Empty sends them all. A trace is sent whole or not at all, decided alike in every pod; a job is traced when the request that queued it was, and OneUptime AI's own calls are always sent. Lower it on a busy installation to spend less CPU and memory on tracing; errors are still logged and counted. `OTEL_TRACES_SAMPLER`, set with `extraEnv`, replaces both ratios. | `nil` (`1`) |
 | `openTelemetryExporter.ingestTracesSampleRatio` | The share of telemetry ingest requests (OTLP, logs, the compatible endpoints, uploads, probe collections) whose traces are sent, from `0` to `1` (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`). Empty sends one in ten: they are most of the requests, and all alike. | `nil` (`0.1`) |
 | `openTelemetryExporter.kubernetesClusterName` | Reported as `k8s.cluster.name`, so its pods group under this cluster in Topology. | `nil` |
 | `openTelemetryExporter.captureAiMessageContent` | Record what OneUptime AI's own calls said, prompts and answers included (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`). | `false` |
+
+### Prometheus and Grafana
+
+A Prometheus can scrape the same metrics, beside the export above or without
+it. Each part is off by default.
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `metrics.prometheus.enabled` | Serve the metrics in Prometheus's text format at `/metrics` on `metrics.prometheus.port` (`OPENTELEMETRY_PROMETHEUS_PORT`), in the app, worker, critical-worker, telemetry-writer, ingest and probe pods, each through a ClusterIP Service of its own, `<release>-<workload>-metrics`. No ingress, Gateway route or LoadBalancer serves them. A workload whose `disableTelemetryCollection` is `true` records no metric and serves none. Counters and histograms are running totals, whatever `openTelemetryExporter.metricsTemporality` says. | `false` |
+| `metrics.prometheus.port` | The port they are served on. | `9464` |
+| `metrics.serviceMonitor.enabled` | A Prometheus Operator ServiceMonitor, `<release>-metrics`, that scrapes those Services; it turns `metrics.prometheus` on too. Rendered only where the cluster has the `monitoring.coreos.com/v1` ServiceMonitor CRD, which kube-prometheus-stack installs; elsewhere the install succeeds, and its notes say it was left out. | `false` |
+| `metrics.serviceMonitor.interval`, `metrics.serviceMonitor.scrapeTimeout` | How often it scrapes, and how long it waits for an answer. Empty: your Prometheus's own. | `30s`, `nil` |
+| `metrics.serviceMonitor.labels` | Labels your Prometheus selects ServiceMonitors by, such as `release: kube-prometheus-stack`. | `{}` |
+| `metrics.prometheusRule.enabled` | A PrometheusRule, `<release>-metrics`, of alerts on these metrics: a job of the queue on-call paging runs on keeps failing, a scheduled job keeps failing, a queue's backlog keeps growing, event-loop lag over 500 ms, queries waiting for a database connection, over 5% of requests answered with a 5xx error, and a pod Prometheus cannot scrape. They read what the ServiceMonitor scrapes. Rendered only where the cluster has the PrometheusRule CRD. | `false` |
+| `metrics.prometheusRule.labels` | Labels your Prometheus selects rules by. | `{}` |
+| `metrics.grafanaDashboard.enabled` | A ConfigMap, `<release>-grafana-dashboard`, holding a Grafana dashboard of these metrics, labelled `grafana_dashboard: "1"` for the Grafana sidecar to load, as kube-prometheus-stack's does. | `false` |
+| `metrics.grafanaDashboard.namespace` | The ConfigMap's namespace. Empty: the release's. | `nil` |
+| `metrics.grafanaDashboard.annotations`, `metrics.grafanaDashboard.labels` | Its annotations, such as `grafana_folder: OneUptime`, and labels, which win over the chart's. | `{}` |
+
+With kube-prometheus-stack, whose Prometheus selects by its release's name:
+
+```yaml
+metrics:
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+  prometheusRule:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+  grafanaDashboard:
+    enabled: true
+```
+
+What each metric and alert means is in
+[Monitor OneUptime](https://oneuptime.com/docs/self-hosted/monitor-oneuptime).
 
 ## Integration credentials
 
