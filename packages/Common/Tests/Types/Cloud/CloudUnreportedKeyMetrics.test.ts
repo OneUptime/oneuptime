@@ -1700,4 +1700,37 @@ describe("the catalog's conditions", () => {
     ).toBe(true);
     expect(CloudProvider.Azure).toBe("azure");
   });
+
+  test("a network interface's are only some kinds' (#12990): a private endpoint's own reports none, and its page says so - and nothing worse", () => {
+    const type: string = "Microsoft.Network/networkInterfaces";
+    const metrics: Array<CloudResourceKeyMetric> = getCloudKeyMetricsOfResource(
+      { provider: "azure", type },
+    );
+
+    expect(
+      metrics.map((metric: CloudResourceKeyMetric): string => {
+        return `${metric.name}:${metric.onlyWhen}`;
+      }),
+    ).toEqual([
+      "BytesReceivedRate:kind",
+      "BytesSentRate:kind",
+      "PacketsReceivedRate:kind",
+      "PacketsSentRate:kind",
+    ]);
+
+    for (const metric of metrics) {
+      expect(
+        explainCloudUnreportedKeyMetric({
+          metric,
+          type,
+          connection: { isEnabled: true, lastReadStatus: "success" },
+        }),
+      ).toEqual([
+        {
+          reason: CloudUnreportedReason.Condition,
+          condition: CloudKeyMetricCondition.Kind,
+        },
+      ]);
+    }
+  });
 });
