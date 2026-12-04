@@ -1766,7 +1766,7 @@ export default class AppMetrics {
       this.redisReconnectCounter = Telemetry.getCounter({
         name: "oneuptime.redis.reconnect.count",
         description:
-          "Number of Valkey/Redis reconnect attempts, partitioned by client role (primary or bullmq).",
+          "Number of Valkey/Redis reconnect attempts, partitioned by client role (primary, bullmq, bullmq-fail-fast or job-data).",
         unit: "1",
       });
     }
