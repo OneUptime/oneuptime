@@ -88,6 +88,12 @@ import {
   NOT_RECEIVING_WORDS,
   TELEMETRY_LOST_WORDS,
 } from "../../../Types/InstallationHealth/ReceivingHistory";
+import {
+  TELEMETRY_REFUSED_BATCHES,
+  TELEMETRY_REFUSED_LIMIT,
+  TELEMETRY_REFUSED_MORE_PROJECTS,
+  VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
+} from "../../../Types/InstallationHealth/TelemetryRefusals";
 import { JSONObject } from "../../../Types/JSON";
 import {
   ServerSendingChannel,
@@ -644,6 +650,15 @@ const CARD_WORDS: Array<string> = [
   ),
   ...Object.values(NOT_RECEIVING_WORDS),
   NOT_RECEIVING_TIMES.other,
+  // The telemetry OneUptime refuses now, and why (#12764).
+  VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
+  ...Object.values(TELEMETRY_REFUSED_BATCHES).map(
+    (words: { one: string; other: string }): string => {
+      return words.other;
+    },
+  ),
+  TELEMETRY_REFUSED_LIMIT.other,
+  TELEMETRY_REFUSED_MORE_PROJECTS.other,
   ...SERVER_SETUP_CHECKS.map((check: { title: string }): string => {
     return check.title;
   }),

@@ -8,8 +8,8 @@ concrete action steps.
 It also prints what OneUptime says is wrong with itself, asked from inside the
 app pod: PostgreSQL, ClickHouse and Valkey answer, the migrations, ClickHouse's
 disks, the queues, telemetry it accepted and then lost and the times it was not
-receiving in the last day, the version, and the server's setup steps such as
-email and probes. These are the same findings `npm run doctor` prints on Docker Compose
+receiving in the last day, telemetry it refuses now because too much waits in
+its queue, the version, and the server's setup steps such as email and probes. These are the same findings `npm run doctor` prints on Docker Compose
 and the Admin Dashboard shows at the top of **OneUptime Health**.
 
 Then it checks the address people open, the `host` in your values, as the

@@ -42,6 +42,19 @@ import ReceivingHistoryUtil, {
   TelemetryLostVerdict,
 } from "./ReceivingHistory";
 import { TelemetryIngestLossReason } from "../Telemetry/TelemetryIngestLossReason";
+import TelemetryRefusalsUtil, {
+  TELEMETRY_REFUSED_BATCHES,
+  TELEMETRY_REFUSED_LIMIT,
+  TELEMETRY_REFUSED_MORE_PROJECTS,
+  TELEMETRY_REFUSED_PROJECTS_PATH,
+  TelemetryRefusedAllVerdict,
+  VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
+  getTelemetryRefusedProjectPath,
+} from "./TelemetryRefusals";
+import {
+  TelemetryIngestRefusals,
+  TelemetryIngestRefusedProject,
+} from "../Telemetry/TelemetryIngestRefusals";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
@@ -65,6 +78,8 @@ import ServerSetupChecklistUtil, {
  *   - the background queues are moving;
  *   - no telemetry OneUptime accepted was lost, and it was receiving, in
  *     the last day (#12761, ReceivingHistory);
+ *   - it refuses no telemetry now for the telemetry queue's sake: neither
+ *     every project's nor one project's flood (#12764, TelemetryRefusals);
  *   - the global probes keep up: none is behind, its monitors checked or
  *     its network devices polled later than their interval (#9488, #9499,
  *     Types/Probe/ProbeBehind), with how far behind (#11543) - and, for one
@@ -145,6 +160,18 @@ export enum InstallationHealthFindingId {
   // The record of both could not be read, so neither was checked.
   ReceivingUnchecked = "receiving-unchecked",
   /*
+   * Telemetry OneUptime refuses now for the telemetry queue's sake (#12764,
+   * TelemetryRefusals): every project's while the Valkey that holds the
+   * queue is too full; one project's signal while too much of it waits -
+   * "telemetry-refused-project-<project id>-<signal>", one finding a
+   * refused signal - and how many more projects are refused than are named.
+   */
+  TelemetryRefusedAll = "telemetry-refused-all",
+  TelemetryRefusedProject = "telemetry-refused-project",
+  TelemetryRefusedMoreProjects = "telemetry-refused-more-projects",
+  // What the processes that take telemetry refuse could not be read.
+  TelemetryRefusedUnchecked = "telemetry-refused-unchecked",
+  /*
    * A global probe that is behind: its finding's id is this and the
    * probe's id ("global-probe-behind-<id>"), one finding a probe.
    */
@@ -186,6 +213,7 @@ export enum InstallationHealthCheck {
   ClickhouseDisk = "clickhouse-disk",
   Queues = "queues",
   Receiving = "receiving",
+  TelemetryRefusals = "telemetry-refusals",
   GlobalProbes = "global-probes",
   ProbeFleet = "probe-fleet",
   RuntimeConfig = "runtime-config",
@@ -493,6 +521,43 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("Downtime and lost telemetry"),
     words: translationKey(
       "OneUptime could not read its record of when it was not receiving and when it lost telemetry, so neither was checked.",
+    ),
+    fix: translationKey(
+      "Read the app's log for the AdminHealth error, then check again.",
+    ),
+  },
+  [InstallationHealthFindingId.TelemetryRefusedAll]: {
+    title: translationKey("Telemetry refused"),
+    words: translationKey(
+      "OneUptime is refusing every project's logs, traces, metrics and other telemetry: {{instance}} is using {{percent}}% of its memory, and OneUptime refuses telemetry from {{limit}}% (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT). Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
+    ),
+    fix: translationKey(
+      "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey. Then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store.",
+    ),
+  },
+  // One a refused project's signal, naming the project and the signal.
+  [InstallationHealthFindingId.TelemetryRefusedProject]: {
+    title: translationKey("A project's telemetry refused"),
+    words: translationKey(
+      "OneUptime is refusing telemetry from {{project}}: about {{batches}} wait in the telemetry queue, more than the {{limit}} a project may have waiting of one kind (TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT). Only that kind is refused: its senders are told to retry later, and every other project is taken as before.",
+    ),
+    fix: translationKey(
+      "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. If every project's telemetry waits long, the workers are behind: give them more CPU and memory, or more replicas. To let a project have more waiting, raise TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT in config.env, or telemetry.projectQueueLimit on Kubernetes.",
+    ),
+  },
+  [InstallationHealthFindingId.TelemetryRefusedMoreProjects]: {
+    title: translationKey("A project's telemetry refused"),
+    words: translationKey(
+      "OneUptime is also refusing telemetry from {{projects}}, each because too much of one kind of its telemetry waits in the telemetry queue.",
+    ),
+    fix: translationKey(
+      "Find each in Projects: its Ingestion Budgets page shows what was refused in the past day.",
+    ),
+  },
+  [InstallationHealthFindingId.TelemetryRefusedUnchecked]: {
+    title: translationKey("Telemetry refusals"),
+    words: translationKey(
+      "OneUptime could not read whether it is refusing any project's telemetry, so that was not checked.",
     ),
     fix: translationKey(
       "Read the app's log for the AdminHealth error, then check again.",
@@ -1014,6 +1079,13 @@ export interface InstallationHealthFacts {
    */
   receivingHistory?: ReceivingHistory | null | undefined;
   /*
+   * What the processes that take telemetry refuse now for the telemetry
+   * queue's sake, added up (#12764, TelemetryIngestRefusals). Null when it
+   * could not be read; left out by a reader that does not ask, and while
+   * Valkey does not answer.
+   */
+  telemetryIngestRefusals?: TelemetryIngestRefusals | null | undefined;
+  /*
    * The global probes that are behind - their monitors checked, or their
    * network devices polled, later than their interval (#9488, #9499) - each
    * with since when and on what (ProbeBehind). Empty when none is; null
@@ -1322,6 +1394,14 @@ export default class InstallationHealthUtil {
     snapshot: InstallationHealthValkeySnapshot | null | undefined;
     instance: string;
     idSuffix: string;
+    /*
+     * For the Valkey that holds the telemetry queue: the share of its
+     * memory from which telemetry is refused (#12764,
+     * TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT). From there its memory
+     * is something to fix, and says so. 0 or left out: not that Valkey, or
+     * the refusal is off.
+     */
+    telemetryRefusePercent?: number | undefined;
   }): Array<InstallationHealthFinding> {
     const snapshot: InstallationHealthValkeySnapshot | null | undefined =
       data.snapshot;
@@ -1372,8 +1452,14 @@ export default class InstallationHealthUtil {
     ) {
       const percent: number =
         (snapshot.usedMemoryInBytes / snapshot.maxMemoryInBytes) * 100;
+      // As the processes that take telemetry decide it: at the line or above.
+      const refusePercent: number = data.telemetryRefusePercent || 0;
+      const isRefusingTelemetry: boolean =
+        refusePercent > 0 &&
+        snapshot.usedMemoryInBytes >=
+          (snapshot.maxMemoryInBytes * refusePercent) / 100;
 
-      if (percent >= VALKEY_MEMORY_WARN_PERCENT) {
+      if (percent >= VALKEY_MEMORY_WARN_PERCENT || isRefusingTelemetry) {
         const words: { title: string; words: string; fix: string } =
           INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyMemory];
 
@@ -1381,11 +1467,13 @@ export default class InstallationHealthUtil {
           InstallationHealthUtil.finding({
             id: findingId(InstallationHealthFindingId.ValkeyMemory),
             level:
-              percent >= VALKEY_MEMORY_FIX_PERCENT
+              percent >= VALKEY_MEMORY_FIX_PERCENT || isRefusingTelemetry
                 ? InstallationHealthLevel.Fix
                 : InstallationHealthLevel.Warn,
             title: words.title,
-            words: words.words,
+            words: isRefusingTelemetry
+              ? VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS
+              : words.words,
             fix: words.fix,
             values: {
               instance: data.instance,
@@ -1396,6 +1484,7 @@ export default class InstallationHealthUtil {
               max: InstallationHealthUtil.formatBytes(
                 snapshot.maxMemoryInBytes,
               ),
+              ...(isRefusingTelemetry ? { limit: String(refusePercent) } : {}),
             },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
           }),
@@ -1495,16 +1584,26 @@ export default class InstallationHealthUtil {
   public static valkeyHealthFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
+    // The Valkey that holds the telemetry queue: a separate queue Valkey's, else the one (#12764).
+    const telemetryRefusePercent: number | undefined =
+      facts.telemetryIngestRefusals?.valkeyMemoryLimitPercent;
+
     return [
       ...InstallationHealthUtil.evaluateOneValkeySnapshot({
         snapshot: facts.valkeyHealth,
         instance: "Valkey",
         idSuffix: "",
+        telemetryRefusePercent: facts.isQueueValkeySeparate
+          ? undefined
+          : telemetryRefusePercent,
       }),
       ...InstallationHealthUtil.evaluateOneValkeySnapshot({
         snapshot: facts.queueValkeyHealth,
         instance: "Queue Valkey",
         idSuffix: "-queue",
+        telemetryRefusePercent: facts.isQueueValkeySeparate
+          ? telemetryRefusePercent
+          : undefined,
       }),
     ];
   }
@@ -2461,6 +2560,123 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * The telemetry OneUptime refuses now for the telemetry queue's sake
+   * (#12764). Every project's, while the Valkey that holds the queue is at
+   * TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of its memory or above:
+   * something to fix, from what the processes that take telemetry say or
+   * from Health's own reading of that Valkey. Then each refused project's
+   * signal, worth a look, naming the project, the signal, about how many of
+   * its batches wait and the limit - one finding however many processes
+   * refuse it, for the TELEMETRY_REFUSED_LISTED_PROJECTS projects with the
+   * most waiting, and one more counting the rest. What the processes say
+   * that could not be read is said, never "nothing refused".
+   */
+  public static telemetryRefusedFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const refusals: TelemetryIngestRefusals | null | undefined =
+      facts.telemetryIngestRefusals;
+
+    if (refusals === undefined) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const isQueueValkeySeparate: boolean = Boolean(facts.isQueueValkeySeparate);
+    const refusingAll: TelemetryRefusedAllVerdict | null =
+      TelemetryRefusalsUtil.getRefusingAll({
+        refusals: refusals,
+        queueValkey: isQueueValkeySeparate
+          ? facts.queueValkeyHealth
+          : facts.valkeyHealth,
+        isQueueValkeySeparate: isQueueValkeySeparate,
+      });
+
+    if (refusingAll) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.TelemetryRefusedAll,
+          level: InstallationHealthLevel.Fix,
+          values: {
+            instance: refusingAll.instance,
+            percent: String(refusingAll.percent),
+            limit: String(refusingAll.limitPercent),
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+        }),
+      );
+    }
+
+    if (!refusals || !refusals.isRead) {
+      /*
+       * While Valkey does not answer, its own finding says why; while every
+       * project's telemetry is refused, one project's refusal adds nothing.
+       */
+      if (facts.isValkeyConnected && !refusingAll) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.TelemetryRefusedUnchecked,
+            level: InstallationHealthLevel.Warn,
+          }),
+        );
+      }
+
+      return findings;
+    }
+
+    const projects: {
+      listed: Array<TelemetryIngestRefusedProject>;
+      moreProjects: number;
+    } = TelemetryRefusalsUtil.getListedProjects(refusals);
+    const projectWords: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.TelemetryRefusedProject
+      ];
+
+    for (const project of projects.listed) {
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.TelemetryRefusedProject}-${project.projectId}-${project.signal}`,
+          level: InstallationHealthLevel.Warn,
+          title: projectWords.title,
+          words: projectWords.words,
+          fix: projectWords.fix,
+          values: { project: project.projectName || project.projectId },
+          plurals: {
+            batches: {
+              count: project.estimatedQueuedBatches,
+              ...TELEMETRY_REFUSED_BATCHES[project.signal],
+            },
+            limit: {
+              count: project.projectQueueLimit,
+              ...TELEMETRY_REFUSED_LIMIT,
+            },
+          },
+          adminPath: getTelemetryRefusedProjectPath(project.projectId),
+        }),
+      );
+    }
+
+    if (projects.moreProjects > 0) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.TelemetryRefusedMoreProjects,
+          level: InstallationHealthLevel.Warn,
+          plurals: {
+            projects: {
+              count: projects.moreProjects,
+              ...TELEMETRY_REFUSED_MORE_PROJECTS,
+            },
+          },
+          adminPath: TELEMETRY_REFUSED_PROJECTS_PATH,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
    * Each global probe that is behind, the one behind longest first: worth
    * a look, since its monitors are checked, if less often than set (#9488),
    * and the same of its network devices (#9499), each with its own fix. A
@@ -2808,6 +3024,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
       ...InstallationHealthUtil.receivingFindings(facts),
+      ...InstallationHealthUtil.telemetryRefusedFindings(facts),
       ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),
       ...InstallationHealthUtil.probeFleetFindings(facts),

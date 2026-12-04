@@ -58,6 +58,8 @@ import ReceivingHistoryUtil, {
   RECEIVING_HISTORY_CARD_DAYS,
   ReceivingHistory,
 } from "Common/Types/InstallationHealth/ReceivingHistory";
+import { readTelemetryIngestRefusals } from "Common/Server/Utils/InstanceHealth/TelemetryIngestRefusalsReader";
+import { TelemetryIngestRefusals } from "Common/Types/Telemetry/TelemetryIngestRefusals";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import Express, {
   ExpressRequest,
@@ -1192,6 +1194,11 @@ export interface InstallationHealthReaders {
    * could not be read.
    */
   probeWorkRefusals: () => Promise<ProbeWorkRefusals | null>;
+  /*
+   * The telemetry the processes that take it refuse now for the telemetry
+   * queue's sake (#12764), from what each writes to Valkey.
+   */
+  telemetryIngestRefusals?: () => Promise<TelemetryIngestRefusals | null>;
   probeFleetDiagnostics?: () => Promise<ProbeFleetDiagnosticsSummary | null>;
   sharedVisitorAddresses?: () => Promise<Array<InstallationHealthSharedVisitorAddress> | null>;
   runtimeConfig?: () => Promise<InstallationHealthRuntimeConfig | null>;
@@ -1588,6 +1595,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   probeWorkRefusals: (): Promise<ProbeWorkRefusals | null> => {
     return ProbeSchedulingFleetMetrics.readWorkRefusals();
   },
+  telemetryIngestRefusals: (): Promise<TelemetryIngestRefusals | null> => {
+    return readTelemetryIngestRefusals();
+  },
   probeFleetDiagnostics:
     async (): Promise<ProbeFleetDiagnosticsSummary | null> => {
       return await readProbeFleetDiagnostics();
@@ -1820,6 +1830,18 @@ export async function getInstallationHealthFacts(
         )
       : Promise.resolve(undefined);
 
+  // Every process that takes telemetry writes what it refuses in Valkey (#12764).
+  const telemetryIngestRefusalsRead: Promise<
+    TelemetryIngestRefusals | null | undefined
+  > =
+    isValkeyConnected && readers.telemetryIngestRefusals
+      ? readOr<TelemetryIngestRefusals | null>(
+          readers.telemetryIngestRefusals,
+          null,
+          "the telemetry OneUptime refuses",
+        )
+      : Promise.resolve(undefined);
+
   const [
     migrations,
     clickhouseDisks,
@@ -2002,6 +2024,7 @@ export async function getInstallationHealthFacts(
         return Boolean(queue.name);
       }),
     receivingHistory: await receivingHistoryRead,
+    telemetryIngestRefusals: await telemetryIngestRefusalsRead,
     globalProbesBehind: globalProbesBehind,
     probeWorkRefusals: probeWorkRefusals,
     probeFleetDiagnostics: probeFleetDiagnostics,
