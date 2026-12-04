@@ -11,6 +11,7 @@ whether investigations and Ask AI's answers got better or worse. Run them before
 | `npm run benchmark` in packages/Runner | Does the Code agent fix customer-shaped tasks, and how many rounds, tools, tokens and minutes?  | A model key. No database, no project.        |
 | `npm run ask-ai-eval`                  | Does Ask AI propose the right setup plan, and answer a how-do-I from the right docs page?       | A model key. No database, no project.        |
 | `npm run ai-data-security-eval`        | Does each of Data Security's AI features answer its fixed cases right, from what it is sent?    | A model key. No database, no project.        |
+| `npm run ai-fast-model-eval`           | Can a smaller model take over the one-word calls: the confidence classification and the grade?  | A model key. No database, no project.        |
 | **Project Settings → AI → AI Results** | What came of the AI's work in production: pages avoided, fixes verified, root causes confirmed. | Nothing: it is a page in the product.        |
 
 Every command here reads its model key from the environment only: `AI_EVAL_LLM_API_KEY` for the model under test and
@@ -309,6 +310,43 @@ AI's proposals (#10364), the verdict is kept as a label with OneUptime's catalog
 (`DataSecurityEvalLabels`): the feature, the check, the built-in data types, the kinds of store and location. Read the
 labels for the kinds of proposals people dismiss most, and write cases of that shape.
 
+## The fast model: the one-word calls on fixed cases
+
+An LLM provider's **Fast Model Name** runs the calls that answer in a word or a line (#12383), at a smaller model's
+price. Two of them decide what OneUptime does next: the confidence classification after an investigation
+(`AIConfidenceSignal`), which says whether the analysis found a cause and whether a code change would fix it, and the
+grade against the root cause people wrote (`InvestigationGrader`), which **AI Results** counts.
+`npm run ai-fast-model-eval` says whether a model can take them over: it asks the provider's model and the fast model
+each of 18 made-up cases (`packages/Common/Server/Utils/AI/Eval/FastModel/FastModelEvalCases.ts`), in production's own
+words, and counts the answers each gets right and how often the two agree.
+
+```
+npm run ai-fast-model-eval -- --list
+npm run ai-fast-model-eval -- --fast-model=claude-haiku-4-5
+AI_EVAL_LLM_API_KEY=... npm run ai-fast-model-eval -- --llm-type=Anthropic --model=claude-opus-5-5 --fast-model=claude-haiku-4-5
+```
+
+With no `--llm-type`, it runs the server's own global provider as `config.env` sets it (`GLOBAL_LLM_PROVIDER_TYPE`,
+`GLOBAL_LLM_PROVIDER_MODEL_NAME`, `GLOBAL_LLM_PROVIDER_BASE_URL` and `GLOBAL_LLM_PROVIDER_API_KEY`), with the fast
+model `--fast-model` names or, failing it, `GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME`: run it before you set that. Without
+the key the provider needs, it says so and exits 0, having called nothing; Ollama and OpenAI-compatible servers need
+none.
+
+The fast model passes when it answers at least 80% of each call's cases right (`FAST_MODEL_EVAL_THRESHOLD` in
+`FastModelEval.ts`); the command exits 1 when it does not. A case the provider's model gets wrong too is more likely
+the case's fault, or the prompt's, than the fast model's. Every answer goes to `./ai-fast-model-eval-results.json`.
+
+The fast model's other calls: Data Security's group names, store owners and field types are measured by
+`npm run ai-data-security-eval -- --feature=NameIssueGroup,ProposeStoreOwners,SuggestFieldTypes` with `--model=` the
+fast model. The postmortem template pick and Ask AI's conversation titles have no eval.
+
+### Adding a case
+
+A case is a made-up investigation note, in the sections an investigation writes, with the answer its call should give
+under the call's own definitions. Write cases whose answer a person would not argue about. The eval's tests
+(`packages/Common/Tests/Server/Utils/AI/Eval/FastModel`) fail until each call has three cases of each answer and
+production sends each case whole.
+
 ## Where the code is
 
 - `packages/Common/Server/Utils/AI/Eval/`: the recorder (`InvestigationRecorder`), the replay
@@ -323,4 +361,7 @@ labels for the kinds of proposals people dismiss most, and write cases of that s
 - `packages/Common/Server/Utils/AI/Eval/DataSecurity/` and `Scripts/AI/RunDataSecurityEval.ts`: the Data Security
   eval, its cases (`DataSecurityEvalCases`), its scoring (`DataSecurityEval`), its command line, its report and its
   labels.
+- `packages/Common/Server/Utils/AI/Eval/FastModel/` and `Scripts/AI/RunFastModelEval.ts`: the fast model
+  eval, its cases (`FastModelEvalCases`), its runs and report (`FastModelEval`) and its command line
+  (`FastModelEvalCommandLine`).
 - `packages/Common/Server/Utils/AI/Outcomes/` and `POST /ai-activity/outcomes`: what the AI Results page counts.
