@@ -2,11 +2,17 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
 import { Green, Yellow } from "Common/Types/BrandColors";
+import {
+  ClockSkewAmount,
+  ClockSkewUnit,
+} from "Common/Types/InstallationHealth/ClockSkew";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import ProbeClockSkewUtil from "Common/Types/Probe/ProbeClockSkew";
 import ProbeSelfChecksUtil, {
   PROBE_SELF_CHECKS_ROUTE,
   ProbeBrowserSelfCheck,
+  ProbeClockSelfCheck,
   ProbeIcmpSelfCheck,
   ProbeSelfCheckState,
   ProbeSelfChecks,
@@ -16,7 +22,7 @@ import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { PluralTemplate, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
@@ -41,6 +47,10 @@ import React, {
  *     means for its ping monitors, and the fix OneUptime Health gives;
  *   - Synthetic Browser: Ready, or Not Ready with the probe's own reason,
  *     and in both cases the free space it reported in /dev/shm;
+ *   - Clock: In Sync, or how far behind or ahead of OneUptime's it was
+ *     when it checked in, past 30 seconds, what that breaks and the fix
+ *     (#12967, Types/Probe/ProbeClockSkew) - left out until OneUptime has
+ *     compared it, for five minutes after an upgrade;
  *   - on how many of its replicas, when only some fail;
  *   - Not Reported when no replica reported in the last five minutes.
  */
@@ -69,11 +79,15 @@ export const PROBE_SELF_CHECKS_COPY: {
   browserFailingWords: string;
   browserFix: string;
   devShmFree: string;
+  clockTitle: string;
+  clockPassing: string;
+  clockFailingWords: string;
+  clockFix: string;
   onSomeReplicas: string;
 } = {
   title: translationKey("Self-Checks"),
   description: translationKey(
-    "What this probe found when it tested itself: whether it can send ICMP pings, and run the browser synthetic monitors use.",
+    "What this probe found when it tested itself: whether it can send ICMP pings and run the browser synthetic monitors use, and whether its clock agrees with OneUptime's.",
   ),
   notReported: translationKey(
     "Not reported in the last five minutes. A probe reports its self-checks each time it checks in; one that is out of date does not.",
@@ -100,7 +114,58 @@ export const PROBE_SELF_CHECKS_COPY: {
     "Verify Chromium is installed under PLAYWRIGHT_BROWSERS_PATH and ensure /dev/shm is at least 512 MiB.",
   ),
   devShmFree: translationKey("/dev/shm: {{size}} free."),
+  clockTitle: translationKey("Clock"),
+  clockPassing: translationKey("In Sync"),
+  clockFailingWords: translationKey(
+    "One-time codes this probe makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much.",
+  ),
+  clockFix: translationKey(
+    "Turn on NTP (chrony, systemd-timesyncd) on the probe's host.",
+  ),
   onSomeReplicas: translationKey("On {{failing}} of its {{total}} replicas."),
+};
+
+/*
+ * How far off OneUptime's a probe's clock is, as its Clock self-check's
+ * status: "Behind by 2 minutes", in the unit ProbeClockSkewUtil.getAmount
+ * picks, as OneUptime Health says it.
+ */
+export const PROBE_CLOCK_BEHIND_BY: Record<ClockSkewUnit, PluralTemplate> = {
+  second: {
+    one: "Behind by {{count}} second",
+    other: "Behind by {{count}} seconds",
+  },
+  minute: {
+    one: "Behind by {{count}} minute",
+    other: "Behind by {{count}} minutes",
+  },
+  hour: {
+    one: "Behind by {{count}} hour",
+    other: "Behind by {{count}} hours",
+  },
+  day: {
+    one: "Behind by {{count}} day",
+    other: "Behind by {{count}} days",
+  },
+};
+
+export const PROBE_CLOCK_AHEAD_BY: Record<ClockSkewUnit, PluralTemplate> = {
+  second: {
+    one: "Ahead by {{count}} second",
+    other: "Ahead by {{count}} seconds",
+  },
+  minute: {
+    one: "Ahead by {{count}} minute",
+    other: "Ahead by {{count}} minutes",
+  },
+  hour: {
+    one: "Ahead by {{count}} hour",
+    other: "Ahead by {{count}} hours",
+  },
+  day: {
+    one: "Ahead by {{count}} day",
+    other: "Ahead by {{count}} days",
+  },
 };
 
 // /dev/shm as the probe measures it: "64 MiB".
@@ -173,6 +238,7 @@ const ProbeSelfChecksElement: FunctionComponent<ComponentProps> = (
   const icmp: ProbeIcmpSelfCheck = ProbeSelfChecksUtil.getIcmp(selfChecks);
   const browser: ProbeBrowserSelfCheck =
     ProbeSelfChecksUtil.getBrowser(selfChecks);
+  const clock: ProbeClockSelfCheck = ProbeSelfChecksUtil.getClock(selfChecks);
 
   if (icmp.state === ProbeSelfCheckState.NotReported) {
     return (
@@ -205,6 +271,24 @@ const ProbeSelfChecksElement: FunctionComponent<ComponentProps> = (
           total: check.replicaCount,
         })}
       </p>
+    );
+  };
+
+  // How far off it is, as its status: "Behind by 2 minutes".
+  const getClockStatus: () => string = (): string => {
+    if (!clock.verdict) {
+      return "";
+    }
+
+    const amount: ClockSkewAmount = ProbeClockSkewUtil.getAmount(
+      clock.verdict.skewMs,
+    );
+
+    return translator.translatePlural(
+      (clock.verdict.isProbeAhead
+        ? PROBE_CLOCK_AHEAD_BY
+        : PROBE_CLOCK_BEHIND_BY)[amount.unit],
+      amount.count,
     );
   };
 
@@ -316,6 +400,45 @@ const ProbeSelfChecksElement: FunctionComponent<ComponentProps> = (
           <></>
         )}
       </div>
+
+      {clock.state === ProbeSelfCheckState.NotReported ? (
+        <></>
+      ) : (
+        <div
+          className="space-y-1"
+          data-testid={`${PROBE_SELF_CHECKS_TEST_ID}-clock`}
+        >
+          <p className="text-sm font-medium text-gray-900">
+            {translator.translateText(PROBE_SELF_CHECKS_COPY.clockTitle)}
+          </p>
+          {clock.state === ProbeSelfCheckState.Failing ? (
+            <>
+              <Statusbubble
+                text={getClockStatus()}
+                // Already in the reader's language.
+                isUserContent={true}
+                color={Yellow}
+                shouldAnimate={false}
+              />
+              {onSomeReplicas(clock)}
+              <p className="text-sm text-gray-700">
+                {translator.translateText(
+                  PROBE_SELF_CHECKS_COPY.clockFailingWords,
+                )}
+              </p>
+              <p className="text-sm text-gray-700">
+                {translator.translateText(PROBE_SELF_CHECKS_COPY.clockFix)}
+              </p>
+            </>
+          ) : (
+            <Statusbubble
+              text={PROBE_SELF_CHECKS_COPY.clockPassing}
+              color={Green}
+              shouldAnimate={false}
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 };

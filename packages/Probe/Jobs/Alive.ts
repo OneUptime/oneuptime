@@ -1,6 +1,7 @@
 import { PROBE_HOST_IP_ADDRESSES, PROBE_INGEST_URL } from "../Config";
 import Register from "../Services/Register";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
+import ProbeClockCheck from "../Utils/ProbeClockCheck";
 import ProbeCronJitter, {
   PROBE_CRON_JITTER_1M_MAX_MS,
 } from "../Utils/ProbeCronJitter";
@@ -119,6 +120,8 @@ export async function checkAliveAndReport(): Promise<void> {
       "/alive",
     );
 
+    const sentAtMs: number = Date.now();
+
     const result: HTTPResponse<JSONObject> = await API.post({
       url: aliveUrl,
       data: {
@@ -127,6 +130,13 @@ export async function checkAliveAndReport(): Promise<void> {
         ...readDiagnosticsForCheckIn(),
       },
       options: ProbeAPIRequest.getDefaultRequestOptions(aliveUrl),
+    });
+
+    // Whether this probe's clock agrees with OneUptime's (#12967).
+    ProbeClockCheck.check({
+      headers: result.headers,
+      sentAtMs: sentAtMs,
+      answeredAtMs: Date.now(),
     });
 
     if (result.isSuccess()) {

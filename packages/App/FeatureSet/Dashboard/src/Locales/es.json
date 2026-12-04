@@ -69079,7 +69079,6 @@
   "Schedule {{name}} is off hours until {{time}}: nobody is meant to be on call in it now.": "El horario {{name}} está fuera de su horario de guardia hasta el {{time}}: ahora no debe haber nadie de guardia en él.",
   "Someone is on call for {{percent}}% of the on-call hours in that window. During the rest of them, alerts routed to this schedule will notify no one. See the final schedule below for exactly when.": "Hay alguien de guardia el {{percent}} % del horario de guardia de ese periodo. El resto de ese horario, las alertas dirigidas a esta programación no avisarán a nadie. Consulta la programación final de abajo para ver exactamente cuándo.",
   "Waiting for on-call hours. Paging starts {{time}}.": "Esperando al horario de guardia. El aviso empieza el {{time}}.",
-  "What this probe found when it tested itself: whether it can send ICMP pings, and run the browser synthetic monitors use.": "What this probe found when it tested itself: whether it can send ICMP pings, and run the browser synthetic monitors use.",
   "Refused at {{time}} from {{address}}: the key it sent is not this probe's key.": "Refused at {{time}} from {{address}}: the key it sent is not this probe's key.",
   "Refused at {{time}}: the key it sent is not this probe's key.": "Refused at {{time}}: the key it sent is not this probe's key.",
   "Set the key under Probe Key on this page as PROBE_KEY on the probe, and restart it.": "Set the key under Probe Key on this page as PROBE_KEY on the probe, and restart it.",
@@ -69133,5 +69132,19 @@
   "Reasons": "Reasons",
   "Slack App Health": "Slack App Health",
   "Warn Count": "Warn Count",
-  "Worst Finding": "Worst Finding"
+  "Worst Finding": "Worst Finding",
+  "Ahead by {{count}} days": "Ahead by {{count}} days",
+  "Ahead by {{count}} days_one": "Ahead by {{count}} day",
+  "Ahead by {{count}} hours": "Ahead by {{count}} hours",
+  "Ahead by {{count}} hours_one": "Ahead by {{count}} hour",
+  "Ahead by {{count}} minutes": "Ahead by {{count}} minutes",
+  "Ahead by {{count}} minutes_one": "Ahead by {{count}} minute",
+  "Ahead by {{count}} seconds": "Ahead by {{count}} seconds",
+  "Ahead by {{count}} seconds_one": "Ahead by {{count}} second",
+  "Behind by {{count}} seconds": "Behind by {{count}} seconds",
+  "Behind by {{count}} seconds_one": "Behind by {{count}} second",
+  "In Sync": "In Sync",
+  "One-time codes this probe makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much.": "One-time codes this probe makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much.",
+  "What this probe found when it tested itself: whether it can send ICMP pings and run the browser synthetic monitors use, and whether its clock agrees with OneUptime's.": "What this probe found when it tested itself: whether it can send ICMP pings and run the browser synthetic monitors use, and whether its clock agrees with OneUptime's.",
+  "Turn on NTP (chrony, systemd-timesyncd) on the probe's host.": "Turn on NTP (chrony, systemd-timesyncd) on the probe's host."
 }

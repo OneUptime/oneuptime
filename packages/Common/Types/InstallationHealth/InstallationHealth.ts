@@ -32,6 +32,10 @@ import {
   ProbeReplicaIssueKind,
   readProbeConfigEnvPrefix,
 } from "../Probe/ProbeReplicaDiagnostics";
+import ProbeClockSkewUtil, {
+  PROBE_CLOCK_SKEW_AHEAD_WORDS,
+  ProbeClockSkewVerdict,
+} from "../Probe/ProbeClockSkew";
 import ReceivingHistoryUtil, {
   NOT_RECEIVING_TIMES,
   NOT_RECEIVING_WORDS,
@@ -322,6 +326,11 @@ export enum InstallationHealthFindingId {
   ProbeIcmpUnavailable = "probe-icmp-unavailable",
   ProbePlaywrightUnavailable = "probe-playwright-unavailable",
   ProbeReplicaDegraded = "probe-replica-degraded",
+  /*
+   * A probe whose clock is more than 30 seconds off OneUptime's when it
+   * checked in (#12967, ProbeClockSkew): one finding a probe.
+   */
+  ProbeClockSkew = "probe-clock-skew",
   SharedVisitorAddresses = "shared-visitor-addresses",
   /*
    * The Admin Dashboard opened at another address than HTTP_PROTOCOL://HOST
@@ -1248,6 +1257,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Inspect the probe's CPU, memory and concurrency settings on the Probes page of OneUptime Health.",
     ),
+  },
+  // Its words say the probe's clock is behind; PROBE_CLOCK_SKEW_AHEAD_WORDS, ahead.
+  [InstallationHealthFindingId.ProbeClockSkew]: {
+    title: translationKey("Probe clock"),
+    words: translationKey(
+      "Probe {{probe}}'s clock is {{amount}} behind OneUptime's. One-time codes it makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much.",
+    ),
+    fix: translationKey("Turn on NTP (chrony, systemd-timesyncd) on its host."),
   },
   [InstallationHealthFindingId.SharedVisitorAddresses]: {
     title: translationKey("Shared visitor address"),
@@ -3440,6 +3457,50 @@ export default class InstallationHealthUtil {
             words: words.words,
             fix: words.fix,
             values: { probe: probeName },
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
+          }),
+        );
+      }
+
+      /*
+       * Its clock against OneUptime's (#12967): the replica furthest off,
+       * worth a look past 30 seconds, something to fix past five minutes.
+       */
+      const clock: ProbeClockSkewVerdict | null = ProbeClockSkewUtil.getVerdict(
+        replicas.map(
+          (replica: ProbeReplicaDiagnostics): number | null | undefined => {
+            return replica.clockSkewMs;
+          },
+        ),
+      );
+
+      if (clock) {
+        const words: { title: string; words: string; fix: string } =
+          INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ProbeClockSkew];
+        const amount: ClockSkewAmount = ProbeClockSkewUtil.getAmount(
+          clock.skewMs,
+        );
+
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.ProbeClockSkew}-${probeEntry.probeId}`,
+            level: clock.isFix
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+            title: words.title,
+            words: clock.isProbeAhead
+              ? PROBE_CLOCK_SKEW_AHEAD_WORDS
+              : words.words,
+            fix: words.fix,
+            values: { probe: probeName },
+            plurals: {
+              amount: {
+                count: amount.count,
+                ...(amount.unit === "second"
+                  ? CLOCK_SKEW_SECONDS
+                  : INSTALLATION_HEALTH_BEHIND_BY[amount.unit]),
+              },
+            },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.probes,
           }),
         );

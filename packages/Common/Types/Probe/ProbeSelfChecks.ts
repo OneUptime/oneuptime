@@ -1,4 +1,5 @@
 import { JSONObject } from "../JSON";
+import ProbeClockSkewUtil, { ProbeClockSkewVerdict } from "./ProbeClockSkew";
 import {
   MAX_REPLICA_DIAGNOSTICS_ERROR_LENGTH,
   PROBE_REPLICA_DIAGNOSTICS_MAX_REPLICAS_PER_PROBE,
@@ -28,6 +29,10 @@ import {
  * A self-check fails as OneUptime Health's finding says it does
  * (InstallationHealth ProbeIcmpUnavailable, ProbePlaywrightUnavailable),
  * with the same reason.
+ *
+ * Beside them, how far each replica's clock was off OneUptime's when it
+ * checked in (#12967): OneUptime measures that, not the probe, and it is off
+ * as Health's ProbeClockSkew finding says, past 30 seconds.
  */
 
 export const PROBE_SELF_CHECKS_ROUTE: string = "/self-checks";
@@ -40,6 +45,11 @@ export interface ProbeReplicaSelfChecks {
   playwrightReady: boolean;
   playwrightError: string | null;
   devShmFreeBytes: number | null;
+  /*
+   * How far its clock was behind OneUptime's when it last checked in,
+   * negative when ahead (ProbeClockSkew); null when that was not noted.
+   */
+  clockSkewMs: number | null;
 }
 
 export interface ProbeSelfChecks {
@@ -72,6 +82,18 @@ export interface ProbeBrowserSelfCheck {
    * the least any replica reported. Null when none reported it (not Linux).
    */
   devShmFreeBytes: number | null;
+  failingReplicaCount: number;
+  replicaCount: number;
+}
+
+export interface ProbeClockSelfCheck {
+  /*
+   * Not reported when no replica's clock was compared: snapshots kept
+   * before OneUptime compared them, for five minutes after it is upgraded.
+   */
+  state: ProbeSelfCheckState;
+  // The replica furthest off, past PROBE_CLOCK_SKEW_WARN_MS.
+  verdict: ProbeClockSkewVerdict | null;
   failingReplicaCount: number;
   replicaCount: number;
 }
@@ -114,6 +136,7 @@ export default class ProbeSelfChecksUtil {
             playwrightReady: replica.playwrightReady,
             playwrightError: readText(replica.playwrightError),
             devShmFreeBytes: readBytes(replica.devShmFreeBytes),
+            clockSkewMs: ProbeClockSkewUtil.readSkewMs(replica.clockSkewMs),
           };
         }),
     };
@@ -130,6 +153,7 @@ export default class ProbeSelfChecksUtil {
             playwrightReady: replica.playwrightReady,
             playwrightError: replica.playwrightError,
             devShmFreeBytes: replica.devShmFreeBytes,
+            clockSkewMs: replica.clockSkewMs,
           };
         },
       ),
@@ -173,6 +197,7 @@ export default class ProbeSelfChecksUtil {
         playwrightReady: replica["playwrightReady"],
         playwrightError: readText(replica["playwrightError"]),
         devShmFreeBytes: readBytes(replica["devShmFreeBytes"]),
+        clockSkewMs: ProbeClockSkewUtil.readSkewMs(replica["clockSkewMs"]),
       });
     }
 
@@ -243,6 +268,38 @@ export default class ProbeSelfChecksUtil {
         : reported.length > 0
           ? Math.min(...reported)
           : null,
+      failingReplicaCount: failing.length,
+      replicaCount: selfChecks.replicas.length,
+    };
+  }
+
+  public static isClockFailing(replica: ProbeReplicaSelfChecks): boolean {
+    return ProbeClockSkewUtil.getVerdict([replica.clockSkewMs]) !== null;
+  }
+
+  public static getClock(selfChecks: ProbeSelfChecks): ProbeClockSelfCheck {
+    const failing: Array<ProbeReplicaSelfChecks> = selfChecks.replicas.filter(
+      (replica: ProbeReplicaSelfChecks): boolean => {
+        return ProbeSelfChecksUtil.isClockFailing(replica);
+      },
+    );
+    const isCompared: boolean = selfChecks.replicas.some(
+      (replica: ProbeReplicaSelfChecks): boolean => {
+        return replica.clockSkewMs !== null;
+      },
+    );
+
+    return {
+      state: isCompared
+        ? ProbeSelfChecksUtil.getState(selfChecks, failing)
+        : ProbeSelfCheckState.NotReported,
+      verdict: ProbeClockSkewUtil.getVerdict(
+        selfChecks.replicas.map(
+          (replica: ProbeReplicaSelfChecks): number | null => {
+            return replica.clockSkewMs;
+          },
+        ),
+      ),
       failingReplicaCount: failing.length,
       replicaCount: selfChecks.replicas.length,
     };

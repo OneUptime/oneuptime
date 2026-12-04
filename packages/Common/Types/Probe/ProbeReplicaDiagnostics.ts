@@ -7,6 +7,7 @@
  * event-loop stalls.
  */
 
+import ProbeClockSkewUtil from "./ProbeClockSkew";
 import {
   ProbeHelmDeployment,
   isSameProbeHelmDeployment,
@@ -80,7 +81,17 @@ export interface ProbeReplicaDiagnostics {
   instanceId: string;
   hostname: string;
   reportedVersion: string | null;
+  // The time the probe read on its own clock as it sent it.
   reportedAt: string;
+  /*
+   * When OneUptime received it, on OneUptime's clock, and how far the
+   * probe's clock was behind OneUptime's then: receivedAt less reportedAt,
+   * negative when it is ahead (ProbeClockSkew, #12967).
+   * ProbeReplicaDiagnosticsStore sets both as it keeps a snapshot, whatever
+   * the probe sent; left out of one kept before they were.
+   */
+  receivedAt?: string | undefined;
+  clockSkewMs?: number | undefined;
   uptimeSeconds: number;
   monitoringWorkers: number;
   monitorFetchLimit: number;
@@ -212,6 +223,34 @@ function readIsoTimestamp(value: unknown, fallback: Date): string {
   return fallback.toISOString();
 }
 
+function readOptionalIsoTimestamp(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) {
+    return null;
+  }
+
+  const parsed: Date = new Date(value);
+
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+/*
+ * When OneUptime last heard from a replica, on its own clock: when it
+ * received the replica's latest snapshot (receivedAt, #12967), or the time
+ * the probe read on its own clock (reportedAt) in a snapshot kept before
+ * that was noted. A probe whose clock is behind sends times that look old,
+ * so a replica that checked in a moment ago is never taken for one gone
+ * quiet. NaN when neither is a time.
+ */
+export function getReplicaHeardAtMs(replica: ProbeReplicaDiagnostics): number {
+  const receivedAtMs: number = replica.receivedAt
+    ? new Date(replica.receivedAt).getTime()
+    : NaN;
+
+  return Number.isFinite(receivedAtMs)
+    ? receivedAtMs
+    : new Date(replica.reportedAt).getTime();
+}
+
 /*
  * Validates and bounds a replica diagnostics snapshot sent on POST /alive or
  * read back from Valkey. Returns null when the input is not an object or lacks
@@ -282,6 +321,12 @@ export function parseProbeReplicaDiagnostics(
   const helmDeployment: ProbeHelmDeployment | null = readProbeHelmDeployment(
     record["helmDeployment"],
   );
+  const receivedAt: string | null = readOptionalIsoTimestamp(
+    record["receivedAt"],
+  );
+  const clockSkewMs: number | null = ProbeClockSkewUtil.readSkewMs(
+    record["clockSkewMs"],
+  );
 
   return {
     instanceId,
@@ -291,6 +336,8 @@ export function parseProbeReplicaDiagnostics(
       MAX_REPLICA_DIAGNOSTICS_VERSION_LENGTH,
     ),
     reportedAt: readIsoTimestamp(record["reportedAt"], now),
+    ...(receivedAt ? { receivedAt: receivedAt } : {}),
+    ...(clockSkewMs !== null ? { clockSkewMs: clockSkewMs } : {}),
     uptimeSeconds: readNonNegativeInteger(record["uptimeSeconds"], 0),
     monitoringWorkers,
     monitorFetchLimit,
@@ -370,11 +417,11 @@ export function getProbeConfigEnvPrefix(data: {
   let prefix: string | null = null;
 
   for (const replica of data.replicas) {
-    const reportedAtMs: number = new Date(replica.reportedAt).getTime();
+    const heardAtMs: number = getReplicaHeardAtMs(replica);
 
     if (
-      !Number.isFinite(reportedAtMs) ||
-      data.now.getTime() - reportedAtMs > data.withinMs
+      !Number.isFinite(heardAtMs) ||
+      data.now.getTime() - heardAtMs > data.withinMs
     ) {
       continue;
     }
@@ -411,11 +458,11 @@ export function getProbeHelmDeployment(data: {
   let isAlike: boolean = true;
 
   for (const replica of data.replicas) {
-    const reportedAtMs: number = new Date(replica.reportedAt).getTime();
+    const heardAtMs: number = getReplicaHeardAtMs(replica);
 
     if (
-      !Number.isFinite(reportedAtMs) ||
-      data.now.getTime() - reportedAtMs > data.withinMs
+      !Number.isFinite(heardAtMs) ||
+      data.now.getTime() - heardAtMs > data.withinMs
     ) {
       continue;
     }

@@ -331,7 +331,8 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
      * What a custom probe's own self-checks found (#12955,
      * Types/Probe/ProbeSelfChecks): whether each of its replicas can send
      * ICMP pings - or checks ping monitors over TCP port 80, and why - and
-     * run the synthetic browser, with /dev/shm's free space. For the
+     * run the synthetic browser, with /dev/shm's free space, and how far
+     * its clock was off OneUptime's when it checked in (#12967). For the
      * members of the probe's own project who can read its probes; the
      * probe is read as they would read it, so another project's probe, or
      * a global probe - no project's row - is not answered for, and its
