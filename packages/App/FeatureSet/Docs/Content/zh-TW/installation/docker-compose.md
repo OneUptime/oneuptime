@@ -631,6 +631,8 @@ npm run doctor
 
 它會列出出錯的地方，最嚴重的排在最前，每行都附有確切的修正方法，最後顯示 **Everything looks right.** 或需要修正的問題數量。它會檢查每個容器，並顯示未執行容器日誌的最後幾行，還會檢查 `config.env`、`HOST` 能否到達這台伺服器、前方的代理伺服器是否傳遞了主機名稱和 `X-Forwarded-Proto`、`PROVISION_SSL` 開啟時的憑證以及可用磁碟空間。它還會詢問 OneUptime 對自身的了解：PostgreSQL、ClickHouse 和 Valkey、遷移、佇列、版本，以及伺服器的設定步驟，例如電子郵件和探測器。標記為 • 的行是值得了解的資訊，並非故障，也不計入數量：這台伺服器上關閉了哪些產品，以及是在哪裡設定的。如果 `SERVER_PRODUCTS` 中有 OneUptime 不認識的名稱，會標記為 ! 提醒你查看。`npm start` 結束時也會做同樣的檢查，只列出需要處理的問題。
 
+When a start fails, because Docker Compose could not start a container or OneUptime did not answer in time, `npm start` runs the doctor before it stops: the last thing on screen is what is wrong, with the fix. It still ends with an error, so a script that runs `npm start` stops too. `npm run update` ends with `npm start`, so the same goes for an update.
+
 When OneUptime is not ready, the doctor asks the app what it sees of itself from inside its container, so the answer does not depend on the ingress. When the app is not running, it checks each database from its own container instead: whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why, whether Valkey answers and how full it is, and whether ClickHouse answers.
 
 Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on, so a volume on another disk and Docker Desktop's virtual machine are checked too. When a disk is nearly full, the fix removes the images no container uses, such as those of earlier OneUptime versions, and never a volume.
@@ -689,6 +691,12 @@ sudo usermod -aG docker $USER
 :::
 
 :::details npm start 以 "Maximum retries reached" 結束
+`npm start` runs the doctor when it ends this way, and prints what it finds below the message: the service that is not ready, the last lines of its log, and the fix. To run it again, in the `oneuptime` folder:
+
+```bash
+npm run doctor
+```
+
 `npm start` 最後的檢查在 OneUptime 回應之前就放棄了。第一次啟動時要下載映像檔與建立資料庫，所需時間可能比檢查等待的時間還長。查看正在執行的內容並閱讀日誌：
 
 ```bash

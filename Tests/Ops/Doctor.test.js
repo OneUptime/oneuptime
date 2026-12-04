@@ -72,6 +72,7 @@ const {
   CHANGE_PASSWORD_DOCS_URL,
   FREE_DISK_FIX,
 } = require("../../Scripts/Install/DoctorInContainers");
+const { installModulesRequiredBy } = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const ROOT_PACKAGE = JSON.parse(
@@ -3980,7 +3981,10 @@ describe("after npm start", () => {
     expect(steps[steps.length - 1]).toBe(
       "node ./Scripts/Install/Doctor.js --after-start",
     );
-    expect(steps[steps.length - 2]).toBe("npm run status-check");
+    // Its full run when the check fails (#12806).
+    expect(steps[steps.length - 2]).toBe(
+      "sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check",
+    );
     expect(ROOT_PACKAGE.scripts.doctor).toBe(
       "node ./Scripts/Install/Doctor.js",
     );
@@ -4020,6 +4024,380 @@ describe("after npm start", () => {
     const result = await runDoctor({ argv: ["--after-start"], config: null });
 
     expect(result.code).toBe(0);
+  });
+});
+
+/*
+ * When a step of npm start fails (#12806): `docker compose up` and the
+ * status check run through DoctorOnFailure.sh, which runs the doctor with
+ * --after-failure when the step fails, then exits with the step's own
+ * status. npm start used to end with the doctor's quiet run only, which ran
+ * only when OneUptime was already up.
+ */
+describe("when a step of npm start fails (#12806)", () => {
+  const WRAPPER = "sh ./Scripts/Install/DoctorOnFailure.sh ";
+
+  test("npm start runs Compose and the status check through DoctorOnFailure.sh, and nothing else does", () => {
+    const steps = ROOT_PACKAGE.scripts.start.split(" && ");
+
+    expect(
+      steps
+        .filter((step) => {
+          return step.indexOf(WRAPPER) === 0;
+        })
+        .map((step) => {
+          return step.slice(WRAPPER.length);
+        }),
+    ).toEqual([
+      "sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services",
+      "npm run status-check",
+    ]);
+    // The quiet run still ends a start that worked.
+    expect(steps[steps.length - 1]).toBe(
+      "node ./Scripts/Install/Doctor.js --after-start",
+    );
+    // npm run update ends with npm start, so its start runs the doctor too.
+    expect(ROOT_PACKAGE.scripts.update).toMatch(/&& npm run start$/);
+    for (const [name, command] of Object.entries(ROOT_PACKAGE.scripts)) {
+      expect({
+        name,
+        runsIt:
+          name !== "start" && command.indexOf("DoctorOnFailure.sh") !== -1,
+      }).toEqual({ name, runsIt: false });
+    }
+  });
+
+  /*
+   * DoctorOnFailure.sh in a throwaway folder, beside a Doctor.js that says
+   * what it was run with and in which folder, and exits with `doctorExit`.
+   */
+  const wrapperRun = (step, doctorExit) => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "doctor-on-failure-"),
+    );
+
+    try {
+      fs.mkdirSync(path.join(directory, "Scripts", "Install"), {
+        recursive: true,
+      });
+      fs.copyFileSync(
+        path.join(REPO_ROOT, "Scripts", "Install", "DoctorOnFailure.sh"),
+        path.join(directory, "Scripts", "Install", "DoctorOnFailure.sh"),
+      );
+      fs.writeFileSync(
+        path.join(directory, "Scripts", "Install", "Doctor.js"),
+        [
+          'console.log(`doctor ${process.argv.slice(2).join(" ")} in ${process.cwd()}`);',
+          `process.exitCode = ${doctorExit || 0};`,
+          "",
+        ].join("\n"),
+      );
+
+      const result = spawnSync(
+        "sh",
+        ["./Scripts/Install/DoctorOnFailure.sh"].concat(step),
+        { cwd: directory, encoding: "utf8", timeout: 30 * 1000 },
+      );
+
+      return {
+        status: result.status,
+        output: `${result.stdout || ""}${result.stderr || ""}`,
+        folder: fs.realpathSync(directory),
+      };
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  };
+
+  test("a step that works runs alone, with its own status", () => {
+    const result = wrapperRun(["sh", "-c", "echo started"]);
+
+    expect(result.status).toBe(0);
+    expect(result.output).toBe("started\n");
+  });
+
+  test("a step that fails: the doctor runs after what the step printed, in the same folder, and the step's status is kept", () => {
+    const result = wrapperRun([
+      "sh",
+      "-c",
+      "echo 'dependency failed to start'; exit 3",
+    ]);
+
+    expect(result.status).toBe(3);
+    expect(result.output).toBe(
+      `dependency failed to start\n\ndoctor --after-failure in ${result.folder}\n`,
+    );
+  });
+
+  test.each([1, 2])(
+    "a doctor that exits %i changes nothing: the status is the step's",
+    (doctorExit) => {
+      const result = wrapperRun(["sh", "-c", "exit 4"], doctorExit);
+
+      expect(result.status).toBe(4);
+      expect(result.output).toContain("doctor --after-failure");
+    },
+  );
+
+  test("a step a signal stopped gets no doctor: the person stopped it", () => {
+    const result = wrapperRun(["sh", "-c", "exit 130"]);
+
+    expect(result.status).toBe(130);
+    expect(result.output).toBe("");
+  });
+
+  test("Ctrl-C gets no doctor, even when the step then fails as a step would", () => {
+    // The interrupt reaches this script as Ctrl-C would; the step exits 1.
+    const result = wrapperRun(["sh", "-c", 'kill -INT "$PPID"; exit 1']);
+
+    expect(result.status).toBe(1);
+    expect(result.output).toBe("");
+  });
+
+  test("without a step it says how to run it", () => {
+    const result = wrapperRun([]);
+
+    expect(result.status).toBe(64);
+    expect(result.output).toBe(
+      "Usage: sh Scripts/Install/DoctorOnFailure.sh <command> [arguments...]\n",
+    );
+  });
+
+  const STOPPED_RUNNER = SERVICES.map((service) => {
+    return service === "global-runner"
+      ? running(service, { State: "exited", ExitCode: 1 })
+      : running(service);
+  });
+
+  test("the doctor says first that it looks for why, then what is wrong, worst first, and what to do next", async () => {
+    const result = await runDoctor({
+      argv: ["--after-failure"],
+      docker: {
+        containers: STOPPED_RUNNER,
+        logs: {
+          "global-runner": "Error: connect ECONNREFUSED 172.18.0.5:3002",
+        },
+      },
+    });
+    const lines = result.output.split("\n");
+
+    expect(result.code).toBe(1);
+    expect(lines[0]).toBe(
+      "npm start did not finish. Running npm run doctor to see why:",
+    );
+    expect(lines[1]).toBe(
+      "  ✗ The global-runner service stopped (exit code 1). Its last lines:",
+    );
+    expect(result.output).toContain(
+      "Error: connect ECONNREFUSED 172.18.0.5:3002",
+    );
+    expect(result.output).not.toContain("Checking this OneUptime:");
+    expect(lines.slice(-3)).toEqual([
+      "1 thing to fix.",
+      "The Docker Compose guide has more: https://oneuptime.com/docs/installation/docker-compose#troubleshooting",
+      "Fix what is marked ✗, then run npm start again.",
+    ]);
+    // Every check, Docker's among them, unlike after a start that worked.
+    expect(result.docker.calls).toContain(
+      "docker compose ps --all --format json",
+    );
+  });
+
+  test("on a server that looks right by now, it says OneUptime may only have needed more time, and leaves out the notes", async () => {
+    const result = await runDoctor({
+      argv: ["--after-failure"],
+      config: healthyConfig(["NGINX_HTTP2=off"]),
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      [
+        "npm start did not finish. Running npm run doctor to see why:",
+        "",
+        "Everything looks right.",
+        "Nothing marked ✗ is in the way now: OneUptime may only have needed more time to start. Run npm start again.",
+      ].join("\n"),
+    );
+  });
+
+  /*
+   * npm itself runs the root package's start script in a throwaway copy of
+   * the repository's layout - its steps, the modules they require, and
+   * config.example.env as config.env - with a `docker` on PATH that records
+   * its calls and answers as below, after `composeUp` (a branch of its
+   * `case "$*"`), and `statusCheck` as the status check. postgres fails its
+   * health check, for want of disk, and app waits for it.
+   */
+  const npmStart = (composeUp, statusCheck) => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "doctor-npm-start-"),
+    );
+    const calls = path.join(directory, "docker-calls.log");
+    const containers = [
+      {
+        Service: "postgres",
+        Name: "oneuptime-postgres-1",
+        State: "running",
+        Health: "unhealthy",
+        ExitCode: 0,
+      },
+      {
+        Service: "app",
+        Name: "oneuptime-app-1",
+        State: "created",
+        Health: "",
+        ExitCode: 0,
+      },
+    ];
+    const rendered = {
+      services: {
+        postgres: {},
+        app: { depends_on: { postgres: { condition: "service_healthy" } } },
+      },
+    };
+
+    try {
+      fs.mkdirSync(path.join(directory, "Scripts", "Install"), {
+        recursive: true,
+      });
+      for (const match of ROOT_PACKAGE.scripts.start.matchAll(
+        /(?:node|sh) (\.\/Scripts\/Install\/[\w.-]+\.(?:js|sh))/g,
+      )) {
+        fs.copyFileSync(
+          path.join(REPO_ROOT, match[1]),
+          path.join(directory, match[1]),
+        );
+      }
+      // The modules the steps require besides one another (Utils/InstallModules.js).
+      for (const file of installModulesRequiredBy(
+        fs.readdirSync(path.join(directory, "Scripts", "Install")),
+      )) {
+        fs.copyFileSync(
+          path.join(REPO_ROOT, "Scripts", "Install", file),
+          path.join(directory, "Scripts", "Install", file),
+        );
+      }
+      fs.writeFileSync(path.join(directory, "config.env"), TEMPLATE);
+      fs.writeFileSync(
+        path.join(directory, "package.json"),
+        JSON.stringify({
+          name: "npm-start-doctor-on-failure",
+          version: "1.0.0",
+          private: true,
+          scripts: {
+            start: ROOT_PACKAGE.scripts.start,
+            "status-check": statusCheck,
+          },
+        }),
+      );
+      fs.mkdirSync(path.join(directory, "bin"));
+      fs.writeFileSync(
+        path.join(directory, "bin", "docker"),
+        [
+          "#!/bin/sh",
+          `echo "$*" >> "${calls}"`,
+          'case "$*" in',
+          composeUp,
+          `  "info "*) echo "29.0.1|16000000000|${directory}" ;;`,
+          '  "compose version"*) echo 2.29.7 ;;',
+          '  "compose run "*) echo oneuptime-database:created ;;',
+          "  \"compose config --services\") printf 'postgres\\napp\\n' ;;",
+          `  "compose config --format json") echo '${JSON.stringify(rendered)}' ;;`,
+          `  "compose ps --all --format json") printf '%s\\n' ${containers
+            .map((container) => {
+              return `'${JSON.stringify(container)}'`;
+            })
+            .join(" ")} ;;`,
+          '  "compose logs "*) echo \'postgres-1  | 2026-12-04 10:00:00.000 UTC [1] FATAL:  could not write to file "pg_wal/xlogtemp.1": No space left on device\' ;;',
+          '  "compose exec "* | "inspect "*) exit 1 ;;',
+          "esac",
+          "exit 0",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      const env = {};
+      for (const [key, value] of Object.entries(process.env)) {
+        if (!key.toLowerCase().startsWith("npm_")) {
+          env[key] = value;
+        }
+      }
+      env.PATH = `${path.join(directory, "bin")}${path.delimiter}${process.env.PATH}`;
+      env.npm_config_update_notifier = "false";
+      // The checks of the server have suites of their own (Preflight.test.js).
+      env.ONEUPTIME_SKIP_PREFLIGHT = "true";
+
+      const result = spawnSync("npm", ["start"], {
+        cwd: directory,
+        env,
+        encoding: "utf8",
+        timeout: 120 * 1000,
+      });
+
+      return {
+        status: result.status,
+        stdout: result.stdout || "",
+        output: `${result.stdout || ""}${result.stderr || ""}`,
+        calls: fs.existsSync(calls)
+          ? fs.readFileSync(calls, "utf8").trim().split("\n")
+          : [],
+      };
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  };
+
+  test("Compose cannot start a container: the doctor's findings are printed before npm start exits non-zero, and the status check never runs", () => {
+    const result = npmStart(
+      '  "compose up "*) echo "dependency failed to start: container oneuptime-postgres-1 is unhealthy" >&2; exit 1 ;;',
+      "echo status-check >> docker-calls.log",
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain(
+      "dependency failed to start: container oneuptime-postgres-1 is unhealthy",
+    );
+    expect(result.stdout).toContain(
+      "npm start did not finish. Running npm run doctor to see why:",
+    );
+    expect(result.stdout).toContain(
+      "  ✗ The postgres service runs, but fails its health check. The app service waits for it, so it has not started. Its last lines:",
+    );
+    expect(result.stdout).toContain("No space left on device");
+    expect(result.stdout).toContain(
+      "Fix what is marked ✗, then run npm start again.",
+    );
+    expect(result.calls).toContain("compose up --remove-orphans -d");
+    expect(result.calls).not.toContain("status-check");
+    // Not the quiet run that ends a start that worked.
+    expect(result.stdout).not.toContain(
+      "Run npm run doctor at any time to check again.",
+    );
+  });
+
+  test("the status check gives up: the doctor runs after its message, and npm start still exits non-zero", () => {
+    const result = npmStart(
+      "",
+      "echo status-check >> docker-calls.log && echo '❌ Error: Maximum retries reached, App still not returning HTTP 200.' && exit 1",
+    );
+    const gaveUp = result.stdout.indexOf("❌ Error: Maximum retries reached");
+
+    expect(result.status).not.toBe(0);
+    expect(result.calls).toContain("compose up --remove-orphans -d");
+    expect(result.calls).toContain("status-check");
+    expect(gaveUp).toBeGreaterThan(-1);
+    expect(
+      result.stdout.indexOf(
+        "npm start did not finish. Running npm run doctor to see why:",
+      ),
+    ).toBeGreaterThan(gaveUp);
+    expect(result.stdout).toContain(
+      "  ✗ The postgres service runs, but fails its health check. The app service waits for it, so it has not started. Its last lines:",
+    );
+    expect(result.stdout).not.toContain(
+      "Run npm run doctor at any time to check again.",
+    );
   });
 });
 
@@ -4445,6 +4823,33 @@ describe("the Docker Compose guide", () => {
     ).toBe(
       "Start with `npm run doctor`: it names most of the problems below, with their fixes.",
     );
+    // npm start runs it when a start fails, and still fails (#12806).
+    expect(check).toContain(
+      "When a start fails, because Docker Compose could not start a container or OneUptime did not answer in time, `npm start` runs the doctor before it stops",
+    );
+    expect(check).toContain(
+      "It still ends with an error, so a script that runs `npm start` stops too.",
+    );
+  });
+
+  // The entry for the status check's "Maximum retries reached": npm run doctor first (#12806).
+  const retriesEntryOf = (page) => {
+    const entry = page.slice(
+      page.search(/^:::details .*"Maximum retries reached"/m),
+    );
+
+    return entry.slice(0, entry.indexOf("\n:::\n"));
+  };
+
+  test('the "Maximum retries reached" entry names npm run doctor first, which npm start has just run', () => {
+    const entry = retriesEntryOf(guide);
+    const doctor = entry.indexOf("```bash\nnpm run doctor\n```");
+
+    expect(entry.split("\n")[1]).toBe(
+      "`npm start` runs the doctor when it ends this way, and prints what it finds below the message: the service that is not ready, the last lines of its log, and the fix. To run it again, in the `oneuptime` folder:",
+    );
+    expect(doctor).toBeGreaterThan(-1);
+    expect(doctor).toBeLessThan(entry.indexOf("npm run ps"));
   });
 
   test.each([
@@ -4504,6 +4909,13 @@ describe("the Docker Compose guide", () => {
           .slice(page.indexOf(`\n${headings[headings.length - 2]}\n`))
           .split("\n")[3],
       ).toContain("`npm run doctor`");
+      // npm start runs it when a start fails, and "Maximum retries reached" names it first (#12806).
+      expect(check).toContain("`npm start` runs the doctor before it stops");
+      const retries = retriesEntryOf(page);
+      const doctor = retries.indexOf("```bash\nnpm run doctor\n```");
+
+      expect(doctor).toBeGreaterThan(-1);
+      expect(doctor).toBeLessThan(retries.indexOf("npm run ps"));
     },
   );
 });

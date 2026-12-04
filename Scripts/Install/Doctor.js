@@ -151,6 +151,11 @@ const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
  * says only the reminders: a setting that restarts and upgrades keep until
  * someone sets it back, said at the start that follows each upgrade.
  *
+ * When a step of `npm start` fails - `docker compose up`, or the status
+ * check - DoctorOnFailure.sh runs the doctor with `--after-failure`: every
+ * check, as `npm run doctor` runs them, then what is wrong, worst first,
+ * without the notes, and what to do next. npm start still fails (#12806).
+ *
  * CommonJS with no dependencies and no syntax newer than Node.js 12, as the
  * other install scripts. Every effect is passed in to run(), so the tests
  * run it without Docker, a network or a terminal.
@@ -196,7 +201,7 @@ const TROUBLESHOOTING_COVERAGE = {
   "The ingress cannot start because port 80 or 443 is in use":
     "Detected: the ingress service has no container or stopped, with the last lines of its log, which name the port.",
   'npm start ends with "Maximum retries reached"':
-    "Detected: every service that is not running or healthy, with its log, and whether OneUptime answers at the ingress.",
+    "Detected, and npm start runs the doctor itself when it ends this way (#12806): every service that is not running or healthy, with its log, and whether OneUptime answers at the ingress.",
   'The browser says "OneUptime is not set up for this address"':
     "Partly: HOST left at localhost or at a listening address, whether HOST reaches this OneUptime, and whether a proxy in front passes on the host name, from the doctor's own request through it. Not the address someone typed, which only their browser knows.",
   "Some pages load, but live updates or uploads fail":
@@ -2136,6 +2141,8 @@ const run = async (options) => {
     given.interfaces === undefined ? os.networkInterfaces() : given.interfaces;
 
   const afterStart = argv.indexOf("--after-start") !== -1;
+  // After a step of npm start failed (DoctorOnFailure.sh, #12806).
+  const afterFailure = argv.indexOf("--after-failure") !== -1;
   const showAll = argv.indexOf("--all") !== -1;
   const shouldFix = argv.indexOf("--fix") !== -1;
   // Yes to every fix --fix offers, without asking: for scripts (#12826).
@@ -2184,6 +2191,11 @@ const run = async (options) => {
       ).join("\n"),
     );
     return 2;
+  }
+
+  // Said before the checks, which take a few seconds, under what npm start printed.
+  if (afterFailure) {
+    log("npm start did not finish. Running npm run doctor to see why:");
   }
 
   const findings = [];
@@ -2584,7 +2596,7 @@ const run = async (options) => {
   /*
    * What to print: what needs attention, worst first, then what is worth
    * knowing (after `npm start`, which says only what needs attention, only
-   * the reminders), and what passed when asked.
+   * the reminders; after a failed step, none), and what passed when asked.
    */
   const ofLevel = (level) => {
     return findings.filter((entry) => {
@@ -2593,7 +2605,7 @@ const run = async (options) => {
   };
   const problems = ofLevel("fix").concat(ofLevel("warn"));
   const notes = ofLevel("note").filter((entry) => {
-    return !afterStart || entry.isReminder === true;
+    return !afterFailure && (!afterStart || entry.isReminder === true);
   });
   const shown = problems.concat(notes).concat(showAll ? ofLevel("ok") : []);
   const summary = summaryOf(findings);
@@ -2610,7 +2622,7 @@ const run = async (options) => {
     }
 
     log("What needs attention on this server:");
-  } else {
+  } else if (!afterFailure) {
     log("Checking this OneUptime:");
   }
 
@@ -2634,6 +2646,17 @@ const run = async (options) => {
 
   if (problems.length > 0) {
     log(`The Docker Compose guide has more: ${DOCS_URL}#troubleshooting`);
+  }
+
+  // What to do next, after a failed step of npm start (#12806).
+  if (afterFailure) {
+    log(
+      problems.some((entry) => {
+        return entry.level === "fix";
+      })
+        ? `Fix what is marked ${MARKS.stop}, then run npm start again.`
+        : `Nothing marked ${MARKS.stop} is in the way now: OneUptime may only have needed more time to start. Run npm start again.`,
+    );
   }
 
   // Each fix --fix can make besides config.env's, named, and made on a yes (#12826).

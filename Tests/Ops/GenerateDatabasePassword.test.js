@@ -714,10 +714,10 @@ describe("wiring", () => {
     const rest = start.split(" && ").slice(leading.length);
 
     expect(leading).toContain(`node ${SCRIPT_PATH}`);
-    // Compose starts next, with config.env's settings (WithConfig.sh).
+    // Compose starts next, with config.env's settings (WithConfig.sh), and the doctor when it fails (DoctorOnFailure.sh).
     expect(
       rest[0].startsWith(
-        "sh ./Scripts/Install/WithConfig.sh docker compose up ",
+        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
       ),
     ).toBe(true);
     expect(start.split(SCRIPT_PATH)).toHaveLength(2);

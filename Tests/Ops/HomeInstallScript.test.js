@@ -85,6 +85,7 @@ function writeStub(directory, name, body) {
  *   existing      "clone" (an earlier install), "folder" (not a clone) or null
  *   osId          the ID /etc/os-release gives ("ubuntu", "rocky", ...)
  *   systemctl     "ok", or "fails" as it does where systemd does not run
+ *   npmExit       what npm start exits with (0)
  */
 function sandbox(options) {
   const given = Object.assign(
@@ -99,6 +100,7 @@ function sandbox(options) {
       existingHost: "oneuptime.example.com",
       osId: "ubuntu",
       systemctl: "ok",
+      npmExit: 0,
     },
     options || {},
   );
@@ -162,6 +164,7 @@ function sandbox(options) {
       record,
       `echo "npm-cwd $(pwd)" >> "${calls}"`,
       `echo "npm-host $(grep '^HOST=' config.env | tail -n 1)" >> "${calls}"`,
+      `exit ${given.npmExit}`,
     ].join("\n"),
   );
 
@@ -665,6 +668,61 @@ describe("a user Docker refuses", () => {
     expect(result.status).toBe(1);
     expect(result.output).toContain("Docker does not answer");
     expect(callsOf(result, "npm")).toEqual([]);
+  });
+});
+
+/*
+ * npm start runs the doctor itself when Compose or its status check fails;
+ * the installer then says how to run it again, with the folder, since the
+ * person is in another folder (#12806).
+ */
+describe("when npm start fails", () => {
+  test("it prints the exact command that runs the doctor, with the folder, and exits as npm start did", () => {
+    const result = run({ answers: null, npmExit: 3 });
+
+    expect(result.status).toBe(3);
+    expect(callsOf(result, "npm")).toEqual(["npm start"]);
+    expect(result.output).toContain(
+      "✗ OneUptime did not start. To see what is wrong and how to fix it, run the doctor in the folder it is in:",
+    );
+    expect(result.output).toContain(
+      `\n    cd ${path.join(result.home, "oneuptime")} && npm run doctor\n`,
+    );
+    expect(result.output).toContain(
+      "Fix what it names, then run npm start in that folder, or this installer again.",
+    );
+  });
+
+  test("a folder with a space in its name is written so the command still works", () => {
+    const result = run(
+      { answers: null, npmExit: 1 },
+      { ONEUPTIME_DIR: "my oneuptime" },
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.output).toContain(
+      `    cd ${path.join(result.home, "my\\ oneuptime")} && npm run doctor\n`,
+    );
+  });
+
+  test("a user just added to the docker group is given the command with that group", () => {
+    const result = run({ docker: "permission", answers: null, npmExit: 1 });
+
+    expect(result.status).toBe(1);
+    expect(callsOf(result, "sg")).toEqual(["sg docker -c npm start"]);
+    expect(result.output).toContain(
+      `    cd ${path.join(result.home, "oneuptime")} && sg docker -c "npm run doctor"\n`,
+    );
+    expect(result.output).toContain(
+      'Fix what it names, then run sg docker -c "npm start" in that folder, or this installer again.',
+    );
+  });
+
+  test("a start that works says nothing of the doctor", () => {
+    const result = run({ answers: null });
+
+    expect(result.status).toBe(0);
+    expect(result.output).not.toContain("npm run doctor");
   });
 });
 

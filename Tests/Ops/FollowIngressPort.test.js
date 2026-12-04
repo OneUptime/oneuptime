@@ -631,7 +631,7 @@ describe("npm start", () => {
     const step = steps.indexOf(`node ${SCRIPT_PATH}`);
     const compose = steps.findIndex((command) => {
       return command.startsWith(
-        "sh ./Scripts/Install/WithConfig.sh docker compose up ",
+        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
       );
     });
 
