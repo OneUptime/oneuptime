@@ -548,7 +548,9 @@ MQTT_INGEST_ENABLED=false
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` 在每台設定它的伺服器上都是 2048 MB：足以容納探測器和一次最多 1.5 GiB 的合成執行，因此 `probe-1` 一次只進行一次合成執行，啟動時日誌會說明這一點。它不計入那五分之四，因為一次執行的瀏覽器通常佔用 600 到 900 MiB，且只在執行期間佔用記憶體。只要 `config.env` 設定了 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 或 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`，`npm start` 就不給 `probe-1` 設定上限，並在每次啟動時提示：18.3.0 及更早版本的 `config.env` 將它們設為 `4` 和 `1610612736`，即同時進行四次執行、每次最多 1.5 GiB，2048 MB 容納不下。清空這兩項即可設定該上限。
 
-`npm start` 只會填入空白或缺少的設定：你設定的值會保留，你清空的設定會在下次啟動時重新計算。記憶體在 16 GB 以上時，它不設定任何值，每個服務保留自己的預設值。使用低記憶體覆寫設定時它也不設定，因為該覆寫設定會自行限制每個容器。在這些設定出現之前安裝的執行個體，在 `config.env` 中有 `VALKEY_MAX_MEMORY=2gb`，`npm start` 會保留它：當它提示上限合計占記憶體過多時，請清空該設定。
+`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. 記憶體在 16 GB 以上時，它不設定任何值，每個服務保留自己的預設值。使用低記憶體覆寫設定時它也不設定，因為該覆寫設定會自行限制每個容器。在這些設定出現之前安裝的執行個體，在 `config.env` 中有 `VALKEY_MAX_MEMORY=2gb`，`npm start` 會保留它：當它提示上限合計占記憶體過多時，請清空該設定。
+
+`npm start` also writes the memory it sized the limits for into `config.env`, as `ONEUPTIME_MEMORY_SIZED_FOR`. When Docker's memory moves by more than 5%, as when you resize the server, it sizes again each limit that still has the value it wrote. With 16 GB or more it empties them, so each service takes its own default again. It prints each limit it changed. A limit you changed stays as you set it; when it is less than half of what `npm start` would give it, `npm start` says so at every start.
 
 需要超出上限記憶體的 Node.js 服務會在日誌中留下 `JavaScript heap out of memory` 並停止，然後重新啟動。如果它反覆重新啟動，`npm run doctor` 會指出需要調高的設定。ClickHouse 會拒絕會使其超出上限的查詢，已滿的 Valkey 會拒絕寫入，遙測的傳送端會重試這些寫入。擴展覆寫設定中的 `worker` 與 `telemetry-writer` 服務以及 `probe-2` 讀取 `WORKER_NODE_MAX_HEAP_MB`、`TELEMETRY_WRITER_NODE_MAX_HEAP_MB` 與 `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`，`npm start` 不會設定它們，由你自行決定。
 

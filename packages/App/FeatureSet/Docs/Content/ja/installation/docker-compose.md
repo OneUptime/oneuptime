@@ -548,7 +548,9 @@ Docker のメモリが 16 GB 未満のサーバーでは、`npm start` が各サ
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` は、設定されるどのサーバーでも 2048 MB です。プローブと 1.5 GiB までの合成監視の実行 1 回分が収まる大きさなので、`probe-1` は合成監視の実行を 1 つずつ行い、起動時にそのことをログに出力します。実行のブラウザーは通常 600 から 900 MiB で、実行している間だけメモリを使うため、この上限は 5 分の 4 には含まれません。`config.env` で `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` または `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` が設定されている間は、`npm start` は `probe-1` に上限を与えず、起動のたびにそのことを表示します。リリース 18.3.0 以前の `config.env` ではこれらが `4` と `1610612736`、つまり 1 回あたり最大 1.5 GiB の実行を同時に 4 つ行う設定で、2048 MB には収まりません。上限を設定させるには、両方を空にしてください。
 
-`npm start` が埋めるのは、空または存在しない設定だけです。自分で設定した値はそのまま残り、空にした設定は次回の起動時に改めて算出されます。16 GB 以上では何も設定せず、各サービスは自身の既定値を使います。低 RAM オーバーレイを使う場合も、オーバーレイ自体が各コンテナを制限するため、何も設定しません。これらの設定より前のインストールでは `VALKEY_MAX_MEMORY=2gb` が `config.env` にあり、`npm start` はこれを残します。上限の合計がメモリに対して大きすぎると表示されたら、この設定を空にしてください。
+`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. 16 GB 以上では何も設定せず、各サービスは自身の既定値を使います。低 RAM オーバーレイを使う場合も、オーバーレイ自体が各コンテナを制限するため、何も設定しません。これらの設定より前のインストールでは `VALKEY_MAX_MEMORY=2gb` が `config.env` にあり、`npm start` はこれを残します。上限の合計がメモリに対して大きすぎると表示されたら、この設定を空にしてください。
+
+`npm start` also writes the memory it sized the limits for into `config.env`, as `ONEUPTIME_MEMORY_SIZED_FOR`. When Docker's memory moves by more than 5%, as when you resize the server, it sizes again each limit that still has the value it wrote. With 16 GB or more it empties them, so each service takes its own default again. It prints each limit it changed. A limit you changed stays as you set it; when it is less than half of what `npm start` would give it, `npm start` says so at every start.
 
 上限を超えるメモリを必要とした Node.js サービスは、ログに `JavaScript heap out of memory` を残して停止し、再起動します。再起動を繰り返す場合は、引き上げるべき設定を `npm run doctor` が示します。ClickHouse は上限を超えることになるクエリを拒否し、満杯の Valkey は書き込みを拒否します。テレメトリの送信元はそれを再試行します。スケールオーバーレイの `worker` と `telemetry-writer` サービス、および `probe-2` は、`WORKER_NODE_MAX_HEAP_MB`、`TELEMETRY_WRITER_NODE_MAX_HEAP_MB`、`GLOBAL_PROBE_2_NODE_MAX_HEAP_MB` を読み取ります。これらは `npm start` では設定されないため、必要に応じて自分で設定してください。
 

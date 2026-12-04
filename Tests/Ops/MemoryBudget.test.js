@@ -20,6 +20,12 @@
  * the limits come to, and given only while config.env leaves both of the
  * probe's synthetic settings to it, as a config.env from release 18.3.0 or
  * earlier does not.
+ *
+ * Beside the limits, config.env records the memory npm start sized them for
+ * (ONEUPTIME_MEMORY_SIZED_FOR), so the limits it wrote follow the server
+ * (#12842): sized again when Docker's memory moves by more than 5%, emptied
+ * on a server of 16 GB or more, and said; a limit someone changed is never
+ * changed, and one far below npm start's is said.
  */
 
 const fs = require("fs");
@@ -30,6 +36,9 @@ const {
   STEP_MB,
   MOST_OF_THE_MEMORY,
   LOW_RAM_OVERRIDE,
+  SIZED_FOR_SETTING,
+  RESIZE_BEYOND,
+  FAR_BELOW,
   UNSET_HEAP_MB,
   BUDGETS,
   NODE_HEAP_SETTINGS,
@@ -37,6 +46,8 @@ const {
   usesLowRamOverride,
   sizedMbOf,
   budgetFor,
+  sizedForOf,
+  targetOf,
   megabytesOf,
   sharedBuffersMbOf,
   limitsTotalMb,
@@ -465,11 +476,13 @@ describe("config.env, sized", () => {
     });
 
     expect(after).toHaveLength(before.length);
+    // The limits, and beside them the memory they were sized for (#12842).
     expect(changed.sort()).toEqual(
       Object.entries(EIGHT_GB_LIMITS)
         .map(([key, value]) => {
           return `${key}=${value}`;
         })
+        .concat([`ONEUPTIME_MEMORY_SIZED_FOR=${EIGHT_GB_SERVER}`])
         .sort(),
     );
     expect(result.sized).toEqual(
@@ -657,6 +670,8 @@ describe("config.env, sized", () => {
         ...Object.entries(EIGHT_GB_LIMITS).map(([key, value]) => {
           return `${key}=${value}`;
         }),
+        // The memory they were sized for, after them (#12842).
+        `ONEUPTIME_MEMORY_SIZED_FOR=${EIGHT_GB_SERVER}`,
         "",
       ].join("\n"),
     );
@@ -736,8 +751,13 @@ describe("config.env, sized", () => {
     expect(result).toEqual({
       contents: TEMPLATE,
       sized: [],
+      resized: [],
+      emptied: [],
       kept: [],
+      below: [],
       held: [],
+      sizedFor: null,
+      target: null,
     });
 
     // probe-1 gets no limit there either, whatever its synthetic settings.
@@ -751,14 +771,13 @@ describe("what npm start says", () => {
   const findingsFor = (config, memoryBytes, reportTotal) => {
     const result = sizeMemoryBudget(config, memoryBytes);
 
-    return budgetFindings({
-      memoryBytes: memoryBytes,
-      sized: result.sized,
-      kept: result.kept,
-      held: result.held,
-      settings: readSettings(result.contents),
-      reportTotal: reportTotal === undefined ? true : reportTotal,
-    });
+    return budgetFindings(
+      Object.assign({}, result, {
+        memoryBytes: memoryBytes,
+        settings: readSettings(result.contents),
+        reportTotal: reportTotal === undefined ? true : reportTotal,
+      }),
+    );
   };
 
   test("a new install on an 8 GB server: what it sized, and what the limits come to", () => {
@@ -766,7 +785,7 @@ describe("what npm start says", () => {
       {
         level: "ok",
         message:
-          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start keeps a value you set there; empty one to have it sized again.",
+          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
       },
     ]);
   });
@@ -783,7 +802,7 @@ describe("what npm start says", () => {
       {
         level: "ok",
         message:
-          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it. npm start keeps a value you set there; empty one to have it sized again.",
+          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
       },
       heldBack,
     ]);
@@ -820,7 +839,7 @@ describe("what npm start says", () => {
       {
         level: "ok",
         message:
-          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: GLOBAL_PROBE_1_MEMORY_LIMIT=2048m. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start keeps a value you set there; empty one to have it sized again.",
+          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: GLOBAL_PROBE_1_MEMORY_LIMIT=2048m. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
       },
     ]);
   });
@@ -847,7 +866,7 @@ describe("what npm start says", () => {
       {
         level: "ok",
         message:
-          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. npm start keeps a value you set there; empty one to have it sized again.",
+          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
       },
       warning,
     ]);
@@ -865,7 +884,7 @@ describe("what npm start says", () => {
       {
         level: "ok",
         message:
-          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: VALKEY_MAX_MEMORY=448mb. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start keeps a value you set there; empty one to have it sized again.",
+          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: VALKEY_MAX_MEMORY=448mb. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
       },
     ]);
   });
@@ -903,7 +922,7 @@ describe("what npm start says", () => {
       {
         level: "ok",
         message:
-          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it. npm start keeps a value you set there; empty one to have it sized again.",
+          "Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
       },
     ]);
   });
@@ -936,13 +955,313 @@ describe("what npm start says", () => {
       {
         level: "ok",
         message:
-          "Sized each service's memory limit to the 3.8 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1536, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=1207959552, VALKEY_MAX_MEMORY=256mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=384, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. npm start keeps a value you set there; empty one to have it sized again.",
+          "Sized each service's memory limit to the 3.8 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1536, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=1207959552, VALKEY_MAX_MEMORY=256mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=384, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
       },
     ]);
   });
 
   test("a server of 16 GB or more: nothing", () => {
     expect(findingsFor(TEMPLATE, 16 * GB)).toEqual([]);
+  });
+});
+
+describe("a server whose memory changed: the limits npm start wrote follow it (#12842)", () => {
+  // config.env after the first npm start on an 8 GB server.
+  const SIZED = sizeMemoryBudget(TEMPLATE, EIGHT_GB_SERVER).contents;
+  const EIGHT_GB_EMPTIED =
+    "Docker has 32 GB now, so npm start emptied the memory limits it had sized for 8.1 GB in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. Each service takes its own default again, as on any server of 16 GB or more.";
+
+  // npm start's memory step on a server with `memoryBytes`, on config.env in `fileSystem`.
+  const startOn = (fileSystem, memoryBytes) => {
+    return applyMemoryBudget({
+      fileSystem: fileSystem,
+      path: "config.env",
+      memoryBytes: memoryBytes,
+      reportTotal: memoryBytes >= MINIMUM_MEMORY_BYTES,
+    });
+  };
+
+  // What npm start says of `config`, on a server with `memoryBytes`.
+  const findingsOf = (config, memoryBytes) => {
+    const result = sizeMemoryBudget(config, memoryBytes);
+
+    return budgetFindings(
+      Object.assign({}, result, {
+        memoryBytes: memoryBytes,
+        settings: readSettings(result.contents),
+        reportTotal: true,
+      }),
+    );
+  };
+
+  const valueIn = (contents, setting) => {
+    return readSettings(contents).get(setting);
+  };
+
+  test("the first start records the memory it sized the limits for", () => {
+    expect(SIZED_FOR_SETTING).toBe("ONEUPTIME_MEMORY_SIZED_FOR");
+    expect(valueIn(TEMPLATE, SIZED_FOR_SETTING)).toBe("");
+    expect(valueIn(SIZED, SIZED_FOR_SETTING)).toBe(String(EIGHT_GB_SERVER));
+  });
+
+  test("8 GB, then 32 GB: the second start empties npm start's limits and their record, and says so", () => {
+    const fileSystem = memoryFileSystem(TEMPLATE);
+
+    startOn(fileSystem, EIGHT_GB_SERVER);
+    expect(fileSystem.state.contents).toBe(SIZED);
+
+    const second = startOn(fileSystem, 32 * GB);
+
+    for (const setting of Object.keys(EIGHT_GB_LIMITS).concat([
+      SIZED_FOR_SETTING,
+    ])) {
+      expect({
+        setting,
+        value: valueIn(fileSystem.state.contents, setting),
+      }).toEqual({ setting, value: "" });
+    }
+    // ...each on its own line, as config.example.env has it.
+    expect(fileSystem.state.contents).toBe(TEMPLATE);
+    expect(second.emptied).toEqual(
+      Object.entries(EIGHT_GB_LIMITS).map(([setting, value]) => {
+        return { setting, value };
+      }),
+    );
+    expect(second.findings).toEqual([
+      { level: "ok", message: EIGHT_GB_EMPTIED },
+    ]);
+
+    // The third: nothing left to do, nothing said.
+    expect(startOn(fileSystem, 32 * GB)).toEqual({
+      sized: [],
+      resized: [],
+      emptied: [],
+      findings: [],
+    });
+    expect(fileSystem.state.writes).toBe(2);
+  });
+
+  test("a server of 16 GB or more that keeps a limit someone set: only npm start's are emptied", () => {
+    const edited = SIZED.replace(
+      /^APP_NODE_MAX_HEAP_MB=1920$/m,
+      "APP_NODE_MAX_HEAP_MB=4096",
+    );
+    const result = sizeMemoryBudget(edited, 16 * GB);
+
+    expect(edited).not.toBe(SIZED);
+    expect(valueIn(result.contents, "APP_NODE_MAX_HEAP_MB")).toBe("4096");
+    expect(
+      result.emptied.map((entry) => {
+        return entry.setting;
+      }),
+    ).toEqual(
+      Object.keys(EIGHT_GB_LIMITS).filter((setting) => {
+        return setting !== "APP_NODE_MAX_HEAP_MB";
+      }),
+    );
+  });
+
+  test("a limit someone changed is never changed: not on a bigger server, a smaller one, or one of 16 GB or more", () => {
+    const edited = SIZED.replace(
+      /^APP_NODE_MAX_HEAP_MB=1920$/m,
+      "APP_NODE_MAX_HEAP_MB=2500",
+    ).replace(/^VALKEY_MAX_MEMORY=448mb$/m, "VALKEY_MAX_MEMORY=1gb");
+    const theirs = (contents) => {
+      return [
+        valueIn(contents, "APP_NODE_MAX_HEAP_MB"),
+        valueIn(contents, "VALKEY_MAX_MEMORY"),
+      ];
+    };
+
+    expect(theirs(edited)).toEqual(["2500", "1gb"]);
+
+    for (const memoryBytes of [12 * GB, 4 * GB, 16 * GB, 64 * GB]) {
+      expect({
+        memoryBytes,
+        values: theirs(sizeMemoryBudget(edited, memoryBytes).contents),
+      }).toEqual({ memoryBytes, values: ["2500", "1gb"] });
+    }
+
+    // ...nor after the others were sized again for 12 GB, and back for 8 GB.
+    const bigger = sizeMemoryBudget(edited, 12 * GB).contents;
+    const back = sizeMemoryBudget(bigger, EIGHT_GB_SERVER).contents;
+
+    expect(valueIn(bigger, "INGRESS_NODE_MAX_HEAP_MB")).toBe("512");
+    expect(theirs(back)).toEqual(["2500", "1gb"]);
+    expect(valueIn(back, "INGRESS_NODE_MAX_HEAP_MB")).toBe("384");
+  });
+
+  test("two starts on the same server change nothing, nor one where Docker's memory moved by 5% or less", () => {
+    const fileSystem = memoryFileSystem(TEMPLATE);
+
+    startOn(fileSystem, EIGHT_GB_SERVER);
+
+    for (const memoryBytes of [EIGHT_GB_SERVER, 8.4 * GB, 7.8 * GB]) {
+      expect({
+        memoryBytes,
+        result: startOn(fileSystem, memoryBytes),
+      }).toEqual({
+        memoryBytes,
+        result: { sized: [], resized: [], emptied: [], findings: [] },
+      });
+    }
+    expect(fileSystem.state.writes).toBe(1);
+    expect(fileSystem.state.contents).toBe(SIZED);
+    expect(RESIZE_BEYOND).toBe(0.05);
+  });
+
+  test("Docker's memory moved by more than 5%: npm start's limits sized again, the record with them, and said", () => {
+    const fileSystem = memoryFileSystem(SIZED);
+    const result = startOn(fileSystem, 12 * GB);
+
+    expect(result.resized).toEqual([
+      { setting: "APP_NODE_MAX_HEAP_MB", from: "1920", to: "2816" },
+      {
+        setting: "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE",
+        from: "2684354560",
+        to: "3959422976",
+      },
+      { setting: "VALKEY_MAX_MEMORY", from: "448mb", to: "704mb" },
+      { setting: "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB", from: "448", to: "704" },
+      { setting: "INGRESS_NODE_MAX_HEAP_MB", from: "384", to: "512" },
+      { setting: "GLOBAL_RUNNER_NODE_MAX_HEAP_MB", from: "384", to: "512" },
+    ]);
+    expect(valueIn(fileSystem.state.contents, SIZED_FOR_SETTING)).toBe(
+      String(12 * GB),
+    );
+    expect(result.findings).toEqual([
+      {
+        level: "ok",
+        message:
+          "Docker has 12 GB now, and had 8.1 GB when npm start sized each service's memory limit, so it sized them again in config.env: APP_NODE_MAX_HEAP_MB from 1920 to 2816, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE from 2684354560 to 3959422976, VALKEY_MAX_MEMORY from 448mb to 704mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB from 448 to 704, INGRESS_NODE_MAX_HEAP_MB from 384 to 512 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB from 384 to 512. With PostgreSQL's shared buffers, the limits come to 9.7 GB, 81% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
+      },
+    ]);
+
+    // Back to 8 GB: the limits it had there, line for line.
+    startOn(fileSystem, EIGHT_GB_SERVER);
+    expect(fileSystem.state.contents).toBe(SIZED);
+  });
+
+  test("kept within 5%, npm start's limits come to no more than 90% of what is left of the memory", () => {
+    let worst = 0;
+
+    for (
+      let memory = Math.ceil(MINIMUM_MEMORY_BYTES / (1 - RESIZE_BEYOND));
+      memory < SIZED_BELOW_BYTES;
+      memory += 10 * 1000 * 1000
+    ) {
+      const sized = sizeMemoryBudget(TEMPLATE, memory).contents;
+      // As little as stays within 5%: a byte more than 95% of it.
+      const smaller = Math.ceil(memory * (1 - RESIZE_BEYOND)) + 1;
+      const kept = sizeMemoryBudget(sized, smaller);
+      const share =
+        (limitsTotalMb(readSettings(kept.contents), smaller) * MEBIBYTE) /
+        smaller;
+
+      expect(kept.contents).toBe(sized);
+      worst = Math.max(worst, share);
+    }
+
+    expect(worst).toBeLessThanOrEqual(MOST_OF_THE_MEMORY);
+  });
+
+  test("a limit set below half of npm start's is kept, and said; one at half or more, or no limit, is not", () => {
+    const low = (lines) => {
+      return findingsOf(
+        `${SIZED}${lines.join("\n")}\n`,
+        EIGHT_GB_SERVER,
+      ).filter((finding) => {
+        return finding.message.includes(" less than half of ");
+      });
+    };
+
+    expect(FAR_BELOW).toBe(0.5);
+    expect(low(["APP_NODE_MAX_HEAP_MB=700"])).toEqual([
+      {
+        level: "warn",
+        message:
+          "APP_NODE_MAX_HEAP_MB=700 in config.env is less than half of what npm start sizes it to for the 8.1 GB Docker has (1920), so its service may run out of memory when busy. npm start keeps it: empty it there to have it sized.",
+      },
+    ]);
+    expect(
+      low([
+        "APP_NODE_MAX_HEAP_MB=700",
+        "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=1000000000",
+      ]),
+    ).toEqual([
+      {
+        level: "warn",
+        message:
+          "APP_NODE_MAX_HEAP_MB=700 and CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=1000000000 in config.env are less than half of what npm start sizes them to for the 8.1 GB Docker has (1920 and 2684354560), so their services may run out of memory when busy. npm start keeps them: empty them there to have them sized.",
+      },
+    ]);
+    // Half is not below half; 0 is no limit to ClickHouse.
+    expect(
+      low(["APP_NODE_MAX_HEAP_MB=960", "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=0"]),
+    ).toEqual([]);
+    // ...and with 16 GB or more npm start gives none to be below.
+    expect(
+      findingsOf(`${TEMPLATE}APP_NODE_MAX_HEAP_MB=700\n`, 32 * GB),
+    ).toEqual([]);
+    expect(
+      valueIn(
+        sizeMemoryBudget(`${SIZED}APP_NODE_MAX_HEAP_MB=700\n`, EIGHT_GB_SERVER)
+          .contents,
+        "APP_NODE_MAX_HEAP_MB",
+      ),
+    ).toBe("700");
+  });
+
+  test("a config.env with npm start's limits and no record, as one from before it: those at this server's values are taken as npm start's, without a word", () => {
+    const unrecorded = SIZED.replace(
+      /^ONEUPTIME_MEMORY_SIZED_FOR=\d+$/m,
+      "ONEUPTIME_MEMORY_SIZED_FOR=",
+    );
+    const fileSystem = memoryFileSystem(unrecorded);
+
+    expect(unrecorded).not.toBe(SIZED);
+    expect(startOn(fileSystem, EIGHT_GB_SERVER).findings).toEqual([]);
+    expect(fileSystem.state.contents).toBe(SIZED);
+    expect(startOn(fileSystem, 32 * GB).findings).toEqual([
+      { level: "ok", message: EIGHT_GB_EMPTIED },
+    ]);
+    expect(fileSystem.state.contents).toBe(TEMPLATE);
+  });
+
+  test.each([[0], [-1], [Number.NaN], [undefined], [null]])(
+    "Docker did not say its memory (%p): config.env is left as it was",
+    (memoryBytes) => {
+      const result = sizeMemoryBudget(SIZED, memoryBytes);
+
+      expect(result.contents).toBe(SIZED);
+      expect([result.sized, result.resized, result.emptied]).toEqual([
+        [],
+        [],
+        [],
+      ]);
+    },
+  );
+
+  test("the memory the limits are sized for: the record within 5% of it, else Docker's; none with 16 GB or more", () => {
+    expect(targetOf(null, EIGHT_GB_SERVER)).toBe(EIGHT_GB_SERVER);
+    expect(targetOf(EIGHT_GB_SERVER, 8.4 * GB)).toBe(EIGHT_GB_SERVER);
+    expect(targetOf(EIGHT_GB_SERVER, 7.7 * GB)).toBe(EIGHT_GB_SERVER);
+    expect(targetOf(EIGHT_GB_SERVER, 8.6 * GB)).toBe(8.6 * GB);
+    expect(targetOf(EIGHT_GB_SERVER, 7.6 * GB)).toBe(7.6 * GB);
+    expect(targetOf(EIGHT_GB_SERVER, 16 * GB)).toBeNull();
+    // A record of a server npm start sizes nothing for is none.
+    expect(targetOf(32 * GB, 14.9 * GB)).toBe(14.9 * GB);
+  });
+
+  test.each([
+    ["8100000000", EIGHT_GB_SERVER],
+    [" 8100000000 ", EIGHT_GB_SERVER],
+    ["", null],
+    ["0", null],
+    ["8.1GB", null],
+    ["-8100000000", null],
+  ])("a record of %j is read as %p", (value, sizedFor) => {
+    expect(sizedForOf(new Map([[SIZED_FOR_SETTING, value]]))).toBe(sizedFor);
   });
 });
 
@@ -978,7 +1297,7 @@ describe("config.env on disk (applyMemoryBudget)", () => {
         memoryBytes: EIGHT_GB_SERVER,
         reportTotal: true,
       }),
-    ).toEqual({ sized: [], findings: [] });
+    ).toEqual({ sized: [], resized: [], emptied: [], findings: [] });
     expect(
       applyMemoryBudget({
         fileSystem: bigServer,
@@ -986,7 +1305,7 @@ describe("config.env on disk (applyMemoryBudget)", () => {
         memoryBytes: 32 * GB,
         reportTotal: true,
       }),
-    ).toEqual({ sized: [], findings: [] });
+    ).toEqual({ sized: [], resized: [], emptied: [], findings: [] });
     expect(alreadySized.state.writes).toBe(0);
     expect(bigServer.state.writes).toBe(0);
     expect(bigServer.state.contents).toBe(TEMPLATE);
@@ -1033,7 +1352,12 @@ describe("config.env on disk (applyMemoryBudget)", () => {
     const second = start();
 
     expect(fileSystem.state.writes).toBe(1);
-    expect(second).toEqual({ sized: [], findings: [first.findings[1]] });
+    expect(second).toEqual({
+      sized: [],
+      resized: [],
+      emptied: [],
+      findings: [first.findings[1]],
+    });
   });
 
   test.each([
@@ -1055,7 +1379,12 @@ describe("config.env on disk (applyMemoryBudget)", () => {
       });
 
       expect(usesLowRamOverride(composeFile, separator)).toBe(true);
-      expect(result).toEqual({ sized: [], findings: [] });
+      expect(result).toEqual({
+        sized: [],
+        resized: [],
+        emptied: [],
+        findings: [],
+      });
       expect(fileSystem.state.writes).toBe(0);
     },
   );
@@ -1075,7 +1404,7 @@ describe("config.env on disk (applyMemoryBudget)", () => {
     ).toBe(false);
   });
 
-  test("a config.env it cannot read or write is left as it was, said, and OneUptime starts with each service's default", () => {
+  test("a config.env it cannot read or write is left as it was, said, and OneUptime starts with the limits it has", () => {
     for (const failures of [
       { read: new Error("EACCES: permission denied, open 'config.env'") },
       { write: new Error("EROFS: read-only file system, open 'config.env'") },
@@ -1093,7 +1422,8 @@ describe("config.env on disk (applyMemoryBudget)", () => {
       expect(result.findings).toEqual([
         {
           level: "warn",
-          message: `Could not size each service's memory limit in config.env (${(failures.read || failures.write).message}), so each keeps its own default.`,
+          // Each keeps what config.env has, now that a start may size one again or empty it (#12842).
+          message: `Could not size each service's memory limit in config.env (${(failures.read || failures.write).message}), so each keeps the limit config.env has for it, or its own default.`,
         },
       ]);
     }
