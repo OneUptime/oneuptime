@@ -989,9 +989,10 @@ test("any location pinning an immutable Cache-Control hides the upstream one", (
 
       checked++;
 
+      // (and the kept answer's X-Request-Id, for this request's: #12828)
       assert.deepEqual(
         getDirectives(location.body, "proxy_hide_header"),
-        ["proxy_hide_header Cache-Control;"],
+        ["proxy_hide_header Cache-Control;", "proxy_hide_header X-Request-Id;"],
         `location ${location.spec} adds an immutable Cache-Control on top of the upstream's own instead of replacing it, so browsers keep the upstream max-age=0`,
       );
     }
@@ -1822,6 +1823,7 @@ test("the custom-domain server blocks also carry immutable caching for chunks an
       assert.ok(location.body.includes(IMMUTABLE_CACHE_CONTROL));
       assert.deepEqual(getDirectives(location.body, "proxy_hide_header"), [
         "proxy_hide_header Cache-Control;",
+        "proxy_hide_header X-Request-Id;",
       ]);
       assert.deepEqual(getDirectives(location.body, "proxy_http_version"), [
         "proxy_http_version 1.1;",

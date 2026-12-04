@@ -25,6 +25,7 @@ import AppBodyParsers, {
 } from "../Middleware/AppBodyParsers";
 import UnreadRequestBody from "../Middleware/UnreadRequestBody";
 import NoStoreByDefault from "../Middleware/NoStoreByDefault";
+import RequestId, { resolveRequestId } from "../Middleware/RequestId";
 import {
   CORS_EXPOSED_HEADERS,
   CORS_PREFLIGHT_MAX_AGE_SECONDS,
@@ -87,7 +88,6 @@ import JSONFunctions from "../../Types/JSONFunctions";
 import Port from "../../Types/Port";
 import Typeof from "../../Types/Typeof";
 import CookieParser from "cookie-parser";
-import crypto from "crypto";
 import path from "path";
 import "ejs";
 // Cap stack trace depth in production to avoid unbounded V8 frame capture on every 4xx/exception.
@@ -156,6 +156,12 @@ app.set("trust proxy", TrustedProxyHops);
  */
 app.use(TraceContextPropagation.incomingRequestMiddleware);
 TraceContextPropagation.installOutgoingRequestTracer();
+/*
+ * Before anything can answer: the request's id - the one the ingress sent
+ * in X-Request-Id, or a new one - and its answer says it, in X-Request-Id
+ * (RequestId, #12828).
+ */
+app.use(RequestId.middleware);
 app.use(CookieParser());
 /*
  * Before anything can answer: a response sent while its request's body is
@@ -326,7 +332,9 @@ app.use((req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
  * SpanStatusCode.ERROR for 5xx responses (leaving every 500 exported as OK).
  */
 app.use((req: ExpressRequest, _res: ExpressResponse, next: NextFunction) => {
-  const requestId: string = crypto.randomUUID();
+  // The id RequestId gave the request, ahead of everything else.
+  const requestId: string =
+    (req as OneUptimeRequest).requestId || resolveRequestId(undefined);
   (req as OneUptimeRequest).requestId = requestId;
 
   const componentName: string =
