@@ -21,7 +21,8 @@ export interface HealthTool {
 /*
  * The OneUptime Health tools that work on every edition, in the order an
  * operator reaches for them: is the server running out of room, do its
- * processes stay up, is the disk filling, what did pruning do, are the probes reporting, did the upgrade
+ * processes stay up, did every part follow the upgrade, is the disk
+ * filling, what did pruning do, are the probes reporting, did the upgrade
  * migrate, and what to send support.
  */
 export const EVERY_EDITION_HEALTH_TOOLS: ReadonlyArray<HealthTool> = [
@@ -38,6 +39,13 @@ export const EVERY_EDITION_HEALTH_TOOLS: ReadonlyArray<HealthTool> = [
       "Every server process with its version, and the runs that restarted or failed to start.",
     icon: IconProp.CPUChip,
     page: PageMap.HEALTH_PROCESSES,
+  },
+  {
+    title: "Versions",
+    description:
+      "Every part of OneUptime and the release it runs, with what did not follow the last upgrade.",
+    icon: IconProp.Layers,
+    page: PageMap.HEALTH_VERSIONS,
   },
   {
     title: "ClickHouse",

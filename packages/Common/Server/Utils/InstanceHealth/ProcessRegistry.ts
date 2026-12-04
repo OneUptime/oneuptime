@@ -7,7 +7,14 @@ import {
 } from "perf_hooks";
 import v8 from "v8";
 import { Redis as RedisClient, RedisOptions } from "ioredis";
-import { AppVersion } from "../../EnvironmentConfig";
+import {
+  AppVersion,
+  getEnvironmentConfigWarnings,
+  GitSha,
+  IsDevelopment,
+  IsEncryptionSecretInsecure,
+  IsTest,
+} from "../../EnvironmentConfig";
 import Redis from "../../Infrastructure/Redis";
 import EventLoopStalls, { EventLoopStall } from "../EventLoopStalls";
 import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
@@ -17,10 +24,12 @@ import MemoryUtil from "../Memory";
 import { getServerInstallKind } from "../ServerSetup/ServerInstallKind";
 import ProcessHealthUtil, {
   PROCESS_BOOTS_KEPT_FOR_MS,
+  PROCESS_COMPARED_SETTINGS,
   PROCESS_REPORT_EVERY_MS,
   PROCESS_SAMPLES_KEPT,
   PROCESS_VIEW_KEPT_FOR_MS,
   ProcessBootRecord,
+  ProcessConfig,
   ProcessEnd,
   ProcessFleet,
   ProcessPreviousBoot,
@@ -52,6 +61,14 @@ import ProcessHealthUtil, {
  *     to start" with the error's first line, redacted as a log line is, and
  *     a process about to end on an error it threw pushes "crashed"
  *     (recordCrash) the same way.
+ *
+ * Its view also says its build and what it reads of its own settings
+ * (getConfig, #12772): the runtime checks OneUptime Health once made of the
+ * one process that answered - TLS verification turned off, a shipped
+ * ENCRYPTION_SECRET, the settings it found invalid - and a fingerprint of
+ * each setting every process must share (getSettingsFingerprints), so a pod
+ * that runs with another ENCRYPTION_SECRET is told apart without the
+ * secret, or an unkeyed hash of it, ever leaving its process.
  *
  * OneUptime Health reads both (read), with the reading process's own view
  * taken live, and ProcessHealth makes the Processes page and the findings
@@ -98,6 +115,8 @@ export interface ProcessIdentity {
   hostname: string;
   role: string;
   version: string;
+  // GIT_SHA; null when the image does not say it.
+  build: string | null;
   startedAt: string;
 }
 
@@ -142,6 +161,74 @@ const parseJson: (text: string | null | undefined) => unknown = (
   }
 };
 
+/*
+ * What every fingerprint is made over, with the setting's name: fixed, so
+ * the same value gives the same fingerprint in every process.
+ */
+export const SETTINGS_FINGERPRINT_CONTEXT: string =
+  "oneuptime:process-settings:v1:";
+
+// The settings that are secrets: each one's fingerprint is keyed with the secret itself.
+const SECRET_SETTINGS: ReadonlyArray<string> = [
+  "ENCRYPTION_SECRET",
+  "ONEUPTIME_SECRET",
+];
+
+/*
+ * Each compared setting as the process reads it (EnvironmentConfig), its
+ * default included, so a setting left unset and one set to its default
+ * agree.
+ */
+const readSetting: (env: NodeJS.ProcessEnv, name: string) => string = (
+  env: NodeJS.ProcessEnv,
+  name: string,
+): string => {
+  const value: string = env[name] || "";
+
+  switch (name) {
+    case "ENCRYPTION_SECRET":
+      return value || "secret";
+    case "DATABASE_NAME":
+      return value || "oneuptimedb";
+    case "CLICKHOUSE_DATABASE":
+      return value || "oneuptime";
+    case "HTTP_PROTOCOL":
+      return value === "https" ? "https" : "http";
+    case "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY":
+      return value.trim();
+    default:
+      return value;
+  }
+};
+
+/*
+ * A fingerprint of each setting every process must share
+ * (PROCESS_COMPARED_SETTINGS), 64 bits of an HMAC-SHA256: equal in two
+ * processes when the setting is. A secret's is keyed with the secret itself,
+ * over a fixed text and the setting's name: it says nothing of the secret
+ * to whoever does not hold it, and is no hash of it anyone can look up.
+ * Neither a value nor an unkeyed hash of a secret is ever in it.
+ */
+export const getSettingsFingerprints: (
+  env: NodeJS.ProcessEnv,
+) => Record<string, string> = (
+  env: NodeJS.ProcessEnv,
+): Record<string, string> => {
+  const fingerprints: Record<string, string> = {};
+
+  for (const name of Object.keys(PROCESS_COMPARED_SETTINGS)) {
+    const value: string = readSetting(env, name);
+    const context: string = `${SETTINGS_FINGERPRINT_CONTEXT}${name}`;
+    const hmac: crypto.Hmac = SECRET_SETTINGS.includes(name)
+      ? crypto.createHmac("sha256", value).update(context)
+      : crypto.createHmac("sha256", context).update(value);
+
+    fingerprints[name] = hmac.digest("hex").slice(0, 16);
+  }
+
+  return fingerprints;
+};
+
 // The process's host: its pod's name on Kubernetes, its container's id on Docker Compose.
 export const getProcessHostname: () => string = (): string => {
   return (process.env["POD_NAME"] || "").trim() || os.hostname();
@@ -171,6 +258,7 @@ export default class ProcessRegistry {
         hostname: getProcessHostname(),
         role: role,
         version: AppVersion || "unknown",
+        build: GitSha && GitSha !== "unknown" ? GitSha.slice(0, 100) : null,
         startedAt: new Date(
           Date.now() - Math.round(process.uptime() * 1000),
         ).toISOString(),
@@ -297,6 +385,39 @@ export default class ProcessRegistry {
       memoryLimitBytes: ProcessRegistry.getMemoryLimitBytes(),
       longestGcPauseMs: ProcessRegistry.lastGcPauseMs,
       samples: [...ProcessRegistry.samples],
+      build: identity.build,
+      config: ProcessRegistry.getConfig(),
+    };
+  }
+
+  /*
+   * What this process reads of its own settings, as OneUptime Health's
+   * runtime checks read them (AdminHealth's runtimeConfig), with a
+   * fingerprint of each setting every process must share. Read at every
+   * report: a setting found invalid later is in the next one.
+   */
+  public static getConfig(env: NodeJS.ProcessEnv = process.env): ProcessConfig {
+    const nodeEnv: string = (env["NODE_ENV"] || "").trim().toLowerCase();
+    const invalidEnvVars: Array<string> = [];
+
+    for (const warning of getEnvironmentConfigWarnings()) {
+      const name: string = (warning.envVar || "").trim();
+
+      if (name && !invalidEnvVars.includes(name)) {
+        invalidEnvVars.push(name);
+      }
+    }
+
+    return {
+      isTlsVerifyDisabled: env["NODE_TLS_REJECT_UNAUTHORIZED"] === "0",
+      isEncryptionSecretShipped: IsEncryptionSecretInsecure,
+      isDevelopment:
+        IsDevelopment ||
+        IsTest ||
+        nodeEnv === "development" ||
+        nodeEnv === "test",
+      invalidEnvVars: invalidEnvVars,
+      fingerprints: getSettingsFingerprints(env),
     };
   }
 

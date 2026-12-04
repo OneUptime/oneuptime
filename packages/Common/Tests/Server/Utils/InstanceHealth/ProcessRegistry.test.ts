@@ -11,7 +11,12 @@ jest.mock("../../../../Server/Utils/Logger", () => {
   };
 });
 
+import crypto from "crypto";
 import Redis from "../../../../Server/Infrastructure/Redis";
+import {
+  clearEnvironmentConfigWarnings,
+  parseIntEnvVar,
+} from "../../../../Server/EnvironmentConfig";
 import GracefulShutdown from "../../../../Server/Utils/GracefulShutdown";
 import ProcessRegistry, {
   BOOTS_KEPT_AT_MOST,
@@ -19,8 +24,11 @@ import ProcessRegistry, {
   PROCESS_BOOTS_KEY,
   PROCESS_VIEWS_KEY,
   ProcessRegistryClient,
+  SETTINGS_FINGERPRINT_CONTEXT,
+  getSettingsFingerprints,
 } from "../../../../Server/Utils/InstanceHealth/ProcessRegistry";
 import {
+  PROCESS_COMPARED_SETTINGS,
   PROCESS_VIEW_KEPT_FOR_MS,
   ProcessBootRecord,
   ProcessEnd,
@@ -435,6 +443,8 @@ describe("what a process publishes", () => {
         Object.keys(valkey.views()["oneuptime-app-1|all"]!).sort(),
       ).toEqual([
         "bootId",
+        "build",
+        "config",
         "heapLimitBytes",
         "heapUsedBytes",
         "hostname",
@@ -450,5 +460,147 @@ describe("what a process publishes", () => {
     } finally {
       delete process.env["ENCRYPTION_SECRET"];
     }
+  });
+});
+
+/*
+ * WHAT A PROCESS SAYS OF ITS SETTINGS (#12772): the runtime checks OneUptime
+ * Health once made of the one process that answered, and a fingerprint of
+ * each setting every process must share - so a pod with another
+ * ENCRYPTION_SECRET is told apart without the secret, or an unkeyed hash of
+ * it, ever leaving its process.
+ */
+describe("what a process says of its settings", () => {
+  const SECRETS: Array<string> = [
+    "a-secret-that-must-never-leave",
+    "another-cluster-key-0123456789abcdef",
+  ];
+
+  afterEach(() => {
+    delete process.env["ENCRYPTION_SECRET"];
+    delete process.env["ONEUPTIME_SECRET"];
+    delete process.env["NODE_TLS_REJECT_UNAUTHORIZED"];
+    clearEnvironmentConfigWarnings();
+  });
+
+  test("the published entry holds no secret value, and no unkeyed hash of one", async () => {
+    process.env["ENCRYPTION_SECRET"] = SECRETS[0];
+    process.env["ONEUPTIME_SECRET"] = SECRETS[1];
+
+    ProcessRegistry.start({ role: "worker", client: valkey });
+    await settle();
+
+    const published: string = valkey.hashes
+      .get(PROCESS_VIEWS_KEY)!
+      .get("oneuptime-app-1|worker")!;
+    const view: ProcessView = JSON.parse(published) as ProcessView;
+
+    // Every shared setting has a fingerprint: 64 bits, in hex.
+    expect(Object.keys(view.config!.fingerprints).sort()).toEqual(
+      Object.keys(PROCESS_COMPARED_SETTINGS).sort(),
+    );
+
+    for (const fingerprint of Object.values(view.config!.fingerprints)) {
+      expect(fingerprint).toMatch(/^[0-9a-f]{16}$/);
+    }
+
+    for (const secret of SECRETS) {
+      const forbidden: Array<string> = [secret];
+
+      // No plain hash of it, whole or cut to a fingerprint's length...
+      for (const algorithm of ["md5", "sha1", "sha256", "sha512"]) {
+        for (const encoding of ["hex", "base64", "base64url"] as const) {
+          const digest: string = crypto
+            .createHash(algorithm)
+            .update(secret)
+            .digest(encoding);
+
+          forbidden.push(digest, digest.slice(0, 16));
+        }
+      }
+
+      // ...nor a hash of it keyed with what anyone can read: the fixed text.
+      for (const name of ["ENCRYPTION_SECRET", "ONEUPTIME_SECRET"]) {
+        const publicKeyed: string = crypto
+          .createHmac("sha256", `${SETTINGS_FINGERPRINT_CONTEXT}${name}`)
+          .update(secret)
+          .digest("hex");
+
+        forbidden.push(publicKeyed, publicKeyed.slice(0, 16));
+      }
+
+      for (const text of forbidden) {
+        expect({ secret, text, isPublished: published.includes(text) }).toEqual(
+          { secret, text, isPublished: false },
+        );
+      }
+    }
+
+    // Yet the same secret is the same fingerprint in every process.
+    expect(view.config!.fingerprints["ENCRYPTION_SECRET"]).toBe(
+      getSettingsFingerprints({
+        ENCRYPTION_SECRET: SECRETS[0],
+        ONEUPTIME_SECRET: SECRETS[1],
+      })["ENCRYPTION_SECRET"],
+    );
+  });
+
+  test("another ENCRYPTION_SECRET is another fingerprint, and only that one", () => {
+    const one: Record<string, string> = getSettingsFingerprints({
+      ENCRYPTION_SECRET: SECRETS[0],
+      ONEUPTIME_SECRET: SECRETS[1],
+      HOST: "oneuptime.example.com",
+    });
+    const other: Record<string, string> = getSettingsFingerprints({
+      ENCRYPTION_SECRET: "a-different-key",
+      ONEUPTIME_SECRET: SECRETS[1],
+      HOST: "oneuptime.example.com",
+    });
+
+    expect(
+      Object.keys(one).filter((name: string): boolean => {
+        return one[name] !== other[name];
+      }),
+    ).toEqual(["ENCRYPTION_SECRET"]);
+  });
+
+  test("a setting left unset and one set to its default agree", () => {
+    expect(getSettingsFingerprints({})).toEqual(
+      getSettingsFingerprints({
+        ENCRYPTION_SECRET: "secret",
+        DATABASE_NAME: "oneuptimedb",
+        CLICKHOUSE_DATABASE: "oneuptime",
+        HTTP_PROTOCOL: "http",
+      }),
+    );
+    expect(
+      getSettingsFingerprints({ HTTP_PROTOCOL: "https" })["HTTP_PROTOCOL"],
+    ).not.toBe(getSettingsFingerprints({})["HTTP_PROTOCOL"]);
+  });
+
+  test("its runtime checks, and a setting it found invalid, by name only, in its next report", async () => {
+    process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0";
+
+    ProcessRegistry.start({ role: "worker", client: valkey });
+    await settle();
+
+    // A setting read after the process started, as worker.extraEnv sets it.
+    parseIntEnvVar("DATABASE_MAX_OPEN_CONNECTIONS", 10, {
+      env: { DATABASE_MAX_OPEN_CONNECTIONS: "30s" },
+      logWarning: false,
+    });
+    await ProcessRegistry.report();
+
+    const published: string = valkey.hashes
+      .get(PROCESS_VIEWS_KEY)!
+      .get("oneuptime-app-1|worker")!;
+    const view: ProcessView = JSON.parse(published) as ProcessView;
+
+    expect(view.config).toMatchObject({
+      isTlsVerifyDisabled: true,
+      invalidEnvVars: ["DATABASE_MAX_OPEN_CONNECTIONS"],
+    });
+    // Its name, never its value.
+    expect(published).not.toContain("30s");
   });
 });

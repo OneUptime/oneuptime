@@ -217,6 +217,7 @@ const COMMUNITY_ROUTES: Array<string> = [
   "/migrations",
   "/processes",
   "/support-bundle",
+  "/versions",
   "/visitor-addresses",
 ];
 
@@ -968,6 +969,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "queueDiagnostics",
           "runtime",
           "tlsCertificates",
+          // Every part of OneUptime and the release it runs (#12772).
+          "versions",
           "visitorAddresses",
         ].sort(),
       );

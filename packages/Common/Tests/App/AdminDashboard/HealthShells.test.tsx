@@ -679,6 +679,7 @@ describe("the every-edition tools", () => {
     ).toEqual([
       PageMap.HEALTH_CAPACITY,
       PageMap.HEALTH_PROCESSES,
+      PageMap.HEALTH_VERSIONS,
       PageMap.HEALTH_CLICKHOUSE,
       PageMap.HEALTH_INSTANCE_LOGS,
       PageMap.HEALTH_PROBES,

@@ -53,14 +53,28 @@ import ProcessHealthUtil, {
   PROCESS_EVENT_LOOP_BLOCKED_WORDS,
   PROCESS_HEAP_PRESSURE_WORDS,
   PROCESS_MEMORY_FIX,
+  PROCESS_MIXED_VERSIONS_FIXES,
+  PROCESS_MIXED_VERSIONS_WORDS,
   PROCESS_RESTARTING_FIX,
   PROCESS_RESTARTING_WORDS,
   PROCESS_ROLE_MISSING_FIX,
   PROCESS_ROLE_MISSING_WORDS,
+  PROCESS_SETTINGS_DIFFER_FIXES,
+  PROCESS_SETTINGS_DIFFER_WORDS,
+  ProcessConfig,
   ProcessFindingKind,
   ProcessFindingSpec,
   ProcessFleet,
+  ProcessRunning,
+  ProcessView,
 } from "./ProcessHealth";
+import ComponentVersionsUtil, {
+  GLOBAL_PROBE_RELEASE_FIXES,
+  GLOBAL_PROBE_RELEASE_WORDS,
+  GlobalProbeReleaseRead,
+  GlobalProbeReleaseSpec,
+  GlobalProbeReplicaRead,
+} from "./ComponentVersions";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
   ServerSetupCheckResult,
@@ -90,6 +104,9 @@ import ServerSetupChecklistUtil, {
  *   - the server's processes stay up: none keeps restarting, runs its heap
  *     to its limit or blocks its event loop, and no role is gone without
  *     being stopped (#12763, ProcessHealth);
+ *   - and they agree: none runs another version, or another value of a
+ *     setting they must share, for long (#12772, ProcessHealth), and every
+ *     global probe runs the server's release (ComponentVersions);
  *   - the global probes keep up: none is behind, its monitors checked or
  *     its network devices polled later than their interval (#9488, #9499,
  *     Types/Probe/ProbeBehind), with how far behind (#11543) - and, for one
@@ -181,6 +198,13 @@ export enum InstallationHealthFindingId {
   ProcessEventLoopBlocked = "process-event-loop-blocked",
   ProcessRoleMissing = "process-role-missing",
   /*
+   * Server processes on different versions, or with different values of a
+   * setting they must share, side by side for ten minutes (#12772): one
+   * finding each, naming the roles and hosts.
+   */
+  ProcessMixedVersions = "process-mixed-versions",
+  ProcessSettingsDiffer = "process-settings-differ",
+  /*
    * A global probe that is behind: its finding's id is this and the
    * probe's id ("global-probe-behind-<id>"), one finding a probe.
    */
@@ -190,6 +214,12 @@ export enum InstallationHealthFindingId {
    * "global-probe-devices-behind-<id>", beside its monitors' finding.
    */
   GlobalProbeDevicesBehind = "global-probe-devices-behind",
+  /*
+   * A connected global probe a minor release or more from the server's, or
+   * whose replicas run different releases (#12772, ComponentVersions):
+   * "global-probe-release-<id>", one finding a probe.
+   */
+  GlobalProbeRelease = "global-probe-release",
   /*
    * App replicas that answer most of the probes' requests for work busy
    * (#11323): one finding, naming them.
@@ -261,6 +291,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   clickhouse: string;
   queues: string;
   processes: string;
+  versions: string;
   migrations: string;
   probes: string;
   host: string;
@@ -275,6 +306,8 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   queues: "/admin/health/queues",
   // Every server process, its restarts and its failed boots (#12763).
   processes: "/admin/health/processes",
+  // Every part of OneUptime and the release it runs (#12772).
+  versions: "/admin/health/versions",
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
   host: "/admin/settings/host",
@@ -290,6 +323,7 @@ export const INSTALLATION_HEALTH_GUIDES: {
   changedDefaults: string;
   queueWorkers: string;
   processes: string;
+  versions: string;
   selfHeartbeat: string;
   selfHeartbeatOnKubernetes: string;
   encryptionSecretMismatch: string;
@@ -303,6 +337,9 @@ export const INSTALLATION_HEALTH_GUIDES: {
     "/docs/self-hosted/architecture#when-no-server-works-the-queues",
   // A process that keeps restarting, runs short of memory or blocks (#12763).
   processes: "/docs/self-hosted/architecture#when-a-process-keeps-restarting",
+  // Processes, settings or global probes that do not match the server (#12772).
+  versions:
+    "/docs/self-hosted/architecture#when-parts-of-oneuptime-run-different-releases-or-settings",
   // Watching OneUptime from outside, and its heartbeat (#12784), on Docker Compose and on Kubernetes.
   selfHeartbeat:
     "/docs/installation/docker-compose#watch-oneuptime-from-outside",
@@ -616,6 +653,26 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("Missing processes"),
     words: PROCESS_ROLE_MISSING_WORDS,
     fix: PROCESS_ROLE_MISSING_FIX,
+  },
+  [InstallationHealthFindingId.ProcessMixedVersions]: {
+    title: translationKey("Mixed versions"),
+    words: PROCESS_MIXED_VERSIONS_WORDS,
+    fix: PROCESS_MIXED_VERSIONS_FIXES.unknown,
+  },
+  [InstallationHealthFindingId.ProcessSettingsDiffer]: {
+    title: translationKey("Settings differ between pods"),
+    words: PROCESS_SETTINGS_DIFFER_WORDS,
+    fix: PROCESS_SETTINGS_DIFFER_FIXES.unknown,
+  },
+  /*
+   * A global probe on another release (#12772). ComponentVersions words
+   * each finding - its replicas too, when they differ - and gives the fix
+   * for the install.
+   */
+  [InstallationHealthFindingId.GlobalProbeRelease]: {
+    title: translationKey("Global probe release"),
+    words: GLOBAL_PROBE_RELEASE_WORDS.differs,
+    fix: GLOBAL_PROBE_RELEASE_FIXES.unknown,
   },
   /*
    * A global probe's fixes when OneUptime cannot tell whose settings in
@@ -1082,6 +1139,32 @@ export interface InstallationHealthClickhouseSnapshot {
     | undefined;
 }
 
+/*
+ * The runtime checks' words when they apply to some of the server's
+ * processes, not all (#12772): {{processes}} names them, "worker
+ * (oneuptime-worker-1)".
+ */
+export const INSTALLATION_HEALTH_PROCESS_CONFIG_WORDS: Readonly<{
+  tlsBypass: string;
+  shippedEncryptionSecret: string;
+}> = {
+  tlsBypass: translationKey(
+    "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate verification for all outbound HTTPS connections of these processes: {{processes}}.",
+  ),
+  shippedEncryptionSecret: translationKey(
+    "ENCRYPTION_SECRET is still unset or set to a placeholder shipped in the repository in these processes: {{processes}}. What they encrypt uses a public key.",
+  ),
+};
+
+// The connected global probes and the release each last reported (#12772).
+export interface InstallationHealthGlobalProbeReleases {
+  // When they were read: the finding's now.
+  checkedAt: string;
+  // How the server was installed (ServerInstallKind), for the fix.
+  installKind: string;
+  probes: Array<GlobalProbeReleaseRead>;
+}
+
 // A private proxy IP shared by multiple signed-in users.
 export interface InstallationHealthSharedVisitorAddress {
   address: string;
@@ -1203,6 +1286,15 @@ export interface InstallationHealthFacts {
    * Null when unreadable; left out by a reader that does not ask.
    */
   probeFleetDiagnostics?: ProbeFleetDiagnosticsSummary | null | undefined;
+  /*
+   * The connected global probes and the release each last reported
+   * (#12772), for whether one runs another release than this server. Null
+   * when they could not be read; left out by a reader that does not ask.
+   */
+  globalProbeReleases?:
+    | InstallationHealthGlobalProbeReleases
+    | null
+    | undefined;
   sharedVisitorAddresses?:
     | Array<InstallationHealthSharedVisitorAddress>
     | null
@@ -2080,30 +2172,46 @@ export default class InstallationHealthUtil {
     const config: InstallationHealthRuntimeConfig | null | undefined =
       facts.runtimeConfig;
 
+    /*
+     * TLS verification turned off, and a shipped ENCRYPTION_SECRET, in any
+     * server process that says its settings (#12772): a worker's shows
+     * whichever process answers, naming the processes when it is not all
+     * of them. Without them - Valkey away, processes from before - the
+     * answering process's own, as before.
+     */
+    findings.push(
+      ...InstallationHealthUtil.processConfigFindings({
+        facts: facts,
+        id: InstallationHealthFindingId.InsecureTlsBypass,
+        words: INSTALLATION_HEALTH_PROCESS_CONFIG_WORDS.tlsBypass,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+        isSo: (processConfig: ProcessConfig): boolean => {
+          return processConfig.isTlsVerifyDisabled;
+        },
+        isAnsweringSo: config?.isTlsVerifyDisabled === true,
+      }),
+      ...InstallationHealthUtil.processConfigFindings({
+        facts: facts,
+        id: InstallationHealthFindingId.ShippedEncryptionSecret,
+        words: INSTALLATION_HEALTH_PROCESS_CONFIG_WORDS.shippedEncryptionSecret,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.setup,
+        isSo: (processConfig: ProcessConfig): boolean => {
+          return (
+            processConfig.isEncryptionSecretShipped &&
+            !processConfig.isDevelopment
+          );
+        },
+        isAnsweringSo:
+          config?.isEncryptionSecretShipped === true &&
+          config.isDevelopment !== true,
+      }),
+    );
+
+    // An invalid setting in any process, with the roles that found it (#12772).
+    const invalidEnvVars: Array<string> =
+      InstallationHealthUtil.getInvalidEnvVars(facts);
+
     if (config) {
-      if (config.isTlsVerifyDisabled === true) {
-        findings.push(
-          InstallationHealthUtil.ofCatalogue({
-            id: InstallationHealthFindingId.InsecureTlsBypass,
-            level: InstallationHealthLevel.Fix,
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
-          }),
-        );
-      }
-
-      if (
-        config.isEncryptionSecretShipped === true &&
-        config.isDevelopment !== true
-      ) {
-        findings.push(
-          InstallationHealthUtil.ofCatalogue({
-            id: InstallationHealthFindingId.ShippedEncryptionSecret,
-            level: InstallationHealthLevel.Fix,
-            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.setup,
-          }),
-        );
-      }
-
       if (config.isTelemetryFireAndForget === true) {
         findings.push(
           InstallationHealthUtil.ofCatalogue({
@@ -2140,35 +2248,103 @@ export default class InstallationHealthUtil {
           }),
         );
       }
+    }
 
-      if (
-        Array.isArray(config.invalidEnvVars) &&
-        config.invalidEnvVars.length > 0
-      ) {
-        const uniqueVars: Array<string> = Array.from(
-          new Set(
-            config.invalidEnvVars
-              .map((name: string): string => {
-                return name.trim();
-              })
-              .filter(Boolean),
-          ),
-        );
-
-        if (uniqueVars.length > 0) {
-          findings.push(
-            InstallationHealthUtil.ofCatalogue({
-              id: InstallationHealthFindingId.InvalidEnvironmentConfig,
-              level: InstallationHealthLevel.Warn,
-              values: { vars: uniqueVars.join(", ") },
-              adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
-            }),
-          );
-        }
-      }
+    if (invalidEnvVars.length > 0) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.InvalidEnvironmentConfig,
+          level: InstallationHealthLevel.Warn,
+          values: { vars: invalidEnvVars.join(", ") },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+        }),
+      );
     }
 
     return findings;
+  }
+
+  /*
+   * A runtime check's finding: in the server processes that say their
+   * settings, naming them when the check applies to some and not all; in
+   * the answering process alone when none says so.
+   */
+  public static processConfigFindings(data: {
+    facts: InstallationHealthFacts;
+    id:
+      | InstallationHealthFindingId.InsecureTlsBypass
+      | InstallationHealthFindingId.ShippedEncryptionSecret;
+    words: string;
+    adminPath: string;
+    isSo: (config: ProcessConfig) => boolean;
+    isAnsweringSo: boolean;
+  }): Array<InstallationHealthFinding> {
+    const saying: Array<ProcessRunning> = ProcessHealthUtil.getProcessesWhere(
+      data.facts.processes,
+      (): boolean => {
+        return true;
+      },
+    );
+    const so: Array<ProcessRunning> = ProcessHealthUtil.getProcessesWhere(
+      data.facts.processes,
+      data.isSo,
+    );
+
+    if (so.length > 0 && so.length < saying.length) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[data.id];
+
+      return [
+        InstallationHealthUtil.finding({
+          id: data.id,
+          level: InstallationHealthLevel.Fix,
+          title: catalogue.title,
+          words: data.words,
+          fix: catalogue.fix,
+          values: { processes: ProcessHealthUtil.describeProcesses(so) },
+          adminPath: data.adminPath,
+        }),
+      ];
+    }
+
+    if (so.length > 0 || data.isAnsweringSo) {
+      return [
+        InstallationHealthUtil.ofCatalogue({
+          id: data.id,
+          level: InstallationHealthLevel.Fix,
+          adminPath: data.adminPath,
+        }),
+      ];
+    }
+
+    return [];
+  }
+
+  /*
+   * The settings found invalid, each once: in a server process that says
+   * its settings, with the roles that found it ("DATABASE_MAX_OPEN_CONNECTIONS
+   * (worker)"), then in the answering process, as before (#12772).
+   */
+  public static getInvalidEnvVars(
+    facts: InstallationHealthFacts,
+  ): Array<string> {
+    const named: Map<string, string> = new Map<string, string>();
+
+    for (const entry of ProcessHealthUtil.getInvalidEnvVars(facts.processes)) {
+      named.set(entry.name, `${entry.name} (${entry.roles.join(", ")})`);
+    }
+
+    const answering: unknown = facts.runtimeConfig?.invalidEnvVars;
+
+    for (const name of Array.isArray(answering) ? answering : []) {
+      const trimmed: string = typeof name === "string" ? name.trim() : "";
+
+      if (trimmed && !named.has(trimmed)) {
+        named.set(trimmed, trimmed);
+      }
+    }
+
+    return Array.from(named.values());
   }
 
   public static tlsCertificateFindings(
@@ -2698,6 +2874,19 @@ export default class InstallationHealthUtil {
         InstallationHealthFindingId.ProcessEventLoopBlocked,
       [ProcessFindingKind.RoleMissing]:
         InstallationHealthFindingId.ProcessRoleMissing,
+      [ProcessFindingKind.MixedVersions]:
+        InstallationHealthFindingId.ProcessMixedVersions,
+      [ProcessFindingKind.SettingsDiffer]:
+        InstallationHealthFindingId.ProcessSettingsDiffer,
+    };
+    // What the processes do not agree on is in the Versions guide (#12772).
+    const isMismatch: (kind: ProcessFindingKind) => boolean = (
+      kind: ProcessFindingKind,
+    ): boolean => {
+      return (
+        kind === ProcessFindingKind.MixedVersions ||
+        kind === ProcessFindingKind.SettingsDiffer
+      );
     };
 
     return ProcessHealthUtil.getFindingSpecs(facts.processes).map(
@@ -2713,11 +2902,105 @@ export default class InstallationHealthUtil {
           values: spec.values,
           plurals: spec.plurals,
           times: spec.times,
-          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.processes,
-          guidePath: INSTALLATION_HEALTH_GUIDES.processes,
+          adminPath:
+            spec.kind === ProcessFindingKind.MixedVersions
+              ? INSTALLATION_HEALTH_ADMIN_PATHS.versions
+              : INSTALLATION_HEALTH_ADMIN_PATHS.processes,
+          guidePath: isMismatch(spec.kind)
+            ? INSTALLATION_HEALTH_GUIDES.versions
+            : INSTALLATION_HEALTH_GUIDES.processes,
         });
       },
     );
+  }
+
+  /*
+   * Each connected global probe a minor release or more from this server's,
+   * or whose replicas have run different releases side by side (#12772,
+   * ComponentVersions): OneUptime updates the probes it runs only when
+   * their rollout succeeds, and never one started by hand. Worth a look,
+   * naming both releases and each replica with its own. The probes get
+   * GLOBAL_PROBE_RELEASE_GRACE_MS from the server's start on a release to
+   * follow it, read from its processes; nothing while the server runs a
+   * test or pre-release build.
+   */
+  public static globalProbeReleaseFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const releases: InstallationHealthGlobalProbeReleases | null | undefined =
+      facts.globalProbeReleases;
+
+    if (!releases || releases.probes.length === 0) {
+      return [];
+    }
+
+    const nowMs: number = Date.parse(releases.checkedAt);
+
+    if (!Number.isFinite(nowMs)) {
+      return [];
+    }
+
+    const replicasOf: Map<string, Array<GlobalProbeReplicaRead>> = new Map<
+      string,
+      Array<GlobalProbeReplicaRead>
+    >();
+
+    for (const probe of facts.probeFleetDiagnostics?.probes || []) {
+      replicasOf.set(
+        probe.probeId,
+        probe.replicas.map(
+          (replica: ProbeReplicaDiagnostics): GlobalProbeReplicaRead => {
+            return {
+              hostname: replica.hostname,
+              reportedVersion: replica.reportedVersion,
+              reportedAt: replica.reportedAt,
+              uptimeSeconds: replica.uptimeSeconds,
+            };
+          },
+        ),
+      );
+    }
+
+    // Since when this server's release runs here: its earliest process on it.
+    const sinceMs: Array<number> = (facts.processes?.running || [])
+      .filter((view: ProcessView): boolean => {
+        return view.version === facts.version.current;
+      })
+      .map((view: ProcessView): number => {
+        return Date.parse(view.startedAt);
+      })
+      .filter((time: number): boolean => {
+        return Number.isFinite(time);
+      });
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.GlobalProbeRelease];
+    const fix: string = ComponentVersionsUtil.getGlobalProbeReleaseFix(
+      releases.installKind,
+    );
+
+    return ComponentVersionsUtil.getGlobalProbeReleaseSpecs({
+      serverVersion: facts.version.current,
+      serverReleaseSince:
+        sinceMs.length > 0
+          ? new Date(Math.min(...sinceMs)).toISOString()
+          : null,
+      nowMs: nowMs,
+      probes: releases.probes,
+      replicasOf: (probeId: string): Array<GlobalProbeReplicaRead> => {
+        return replicasOf.get(probeId) || [];
+      },
+    }).map((spec: GlobalProbeReleaseSpec): InstallationHealthFinding => {
+      return InstallationHealthUtil.finding({
+        id: spec.id,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: spec.words,
+        fix: fix,
+        values: spec.values,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.versions,
+        guidePath: INSTALLATION_HEALTH_GUIDES.versions,
+      });
+    });
   }
 
   /*
@@ -3074,6 +3357,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),
       ...InstallationHealthUtil.probeFleetFindings(facts),
+      ...InstallationHealthUtil.globalProbeReleaseFindings(facts),
       ...InstallationHealthUtil.versionFindings(facts),
     ];
 

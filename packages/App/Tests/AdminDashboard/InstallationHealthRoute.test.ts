@@ -17,6 +17,7 @@ import AdminHealthRouter, {
   getPendingMigrationFailure,
   getRedactedConfigWarnings,
   InstallationHealthReaders,
+  readGlobalProbeReleases,
   readGlobalProbesBehind,
 } from "../../API/AdminHealth";
 import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDatabase";
@@ -50,6 +51,7 @@ import InstallationHealthUtil, {
   InstallationHealthFacts,
   InstallationHealthFinding,
   InstallationHealthFindingId,
+  InstallationHealthGlobalProbeReleases,
   InstallationHealthLevel,
   InstallationHealthProbeBehind,
 } from "Common/Types/InstallationHealth/InstallationHealth";
@@ -476,6 +478,112 @@ describe("the facts", () => {
 
     expect(processes).not.toHaveBeenCalled();
     expect(withoutValkey.processes).toBeUndefined();
+  });
+
+  test("the connected global probes' releases are read from PostgreSQL: one a minor release behind is a finding, and unread they leave the answer as it was (#12772)", async () => {
+    const releases: InstallationHealthGlobalProbeReleases = {
+      checkedAt: new Date().toISOString(),
+      installKind: ServerInstallKind.DockerCompose,
+      probes: [{ probeId: "probe-1", name: "Probe-1", version: "18.3.2" }],
+    };
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        globalProbeReleases:
+          async (): Promise<InstallationHealthGlobalProbeReleases | null> => {
+            return releases;
+          },
+      }),
+    );
+
+    expect(facts.globalProbeReleases).toEqual(releases);
+
+    // Against a server on 18.4.0, whatever this test's own version is.
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate({
+        ...facts,
+        version: { ...facts.version, current: "18.4.0" },
+      });
+
+    expect(
+      findings.map((finding: InstallationHealthFinding): [string, string] => {
+        return [finding.id, finding.sentence];
+      }),
+    ).toEqual([
+      [
+        "global-probe-release-probe-1",
+        "Global probe Probe-1 runs 18.3.2; this OneUptime runs 18.4.0.",
+      ],
+    ]);
+    expect(findings[0]!.fixSentence).toBe(
+      "Run npm run update to update the probes Docker Compose runs. A probe you started yourself: pull oneuptime/probe:18.4.0 and start it again.",
+    );
+
+    // A reader that fails, or PostgreSQL away: nothing read, nothing said.
+    const failed: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        globalProbeReleases:
+          async (): Promise<InstallationHealthGlobalProbeReleases | null> => {
+            throw new Error("ECONNRESET");
+          },
+      }),
+    );
+
+    expect(failed.globalProbeReleases).toBeUndefined();
+
+    const globalProbeReleases: Mock<
+      () => Promise<InstallationHealthGlobalProbeReleases | null>
+    > = jest.fn(
+      async (): Promise<InstallationHealthGlobalProbeReleases | null> => {
+        return releases;
+      },
+    );
+    const withoutPostgres: InstallationHealthFacts =
+      await getInstallationHealthFacts(
+        readers({
+          isPostgresConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          globalProbeReleases: globalProbeReleases,
+        }),
+      );
+
+    expect(globalProbeReleases).not.toHaveBeenCalled();
+    expect(withoutPostgres.globalProbeReleases).toBeUndefined();
+  });
+
+  test("the global probes' releases are the connected global probes', each with the release it reported", async () => {
+    const reported: Probe = new Probe();
+    reported.id = new ObjectID("66666666-6666-4666-8666-666666666666");
+    reported.name = "Probe-EU";
+    reported.reportedVersion = "18.3.2";
+
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue({} as never);
+    // eslint-disable-next-line @typescript-eslint/typedef
+    const findBy = jest
+      .spyOn(ProbeService, "findBy")
+      .mockResolvedValue([reported] as never);
+
+    const releases: InstallationHealthGlobalProbeReleases | null =
+      await readGlobalProbeReleases();
+
+    expect(releases!.probes).toEqual([
+      {
+        probeId: "66666666-6666-4666-8666-666666666666",
+        name: "Probe-EU",
+        version: "18.3.2",
+      },
+    ]);
+
+    const query: Record<string, unknown> = (
+      findBy.mock.calls[0]![0] as unknown as { query: Record<string, unknown> }
+    ).query;
+
+    expect(query).toEqual({
+      isGlobalProbe: true,
+      connectionStatus: ProbeConnectionStatus.Connected,
+    });
   });
 
   test("the products switched off on the server are read, and are no finding: a choice is not a fault (#7481)", async () => {

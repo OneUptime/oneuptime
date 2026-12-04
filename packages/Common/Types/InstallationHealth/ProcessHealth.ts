@@ -1,3 +1,4 @@
+import VersionUtil from "../../Utils/VersionUtil";
 import { translationKey } from "../Translator";
 
 /*
@@ -43,6 +44,21 @@ import { translationKey } from "../Translator";
  *     reports any more, whose last processes did not stop cleanly. A role
  *     scaled to zero stops cleanly, and says nothing.
  *
+ * And, since each process also says its build and what it reads of its own
+ * settings (ProcessConfig, #12772), what one process alone would never see:
+ *
+ *   - process-mixed-versions: processes on different versions side by side
+ *     for PROCESS_MIXED_AFTER_MS - a rollout that stopped half-way, a worker
+ *     pinned to an old tag, a container that was not recreated - naming the
+ *     roles and hosts on each. A rollout takes minutes, and says nothing;
+ *   - process-settings-differ: a setting every process must share, such as
+ *     ENCRYPTION_SECRET, with different values in different processes for as
+ *     long. Compared by keyed fingerprints, so neither a value nor an
+ *     unkeyed hash of a secret ever leaves its process;
+ *   - and the processes each runtime check applies to (TLS verification
+ *     turned off, a shipped ENCRYPTION_SECRET, an invalid setting), for
+ *     InstallationHealth's own findings of them.
+ *
  * Each fix is said for the install: Docker Compose's settings in config.env,
  * the Helm chart's values, or both when the server cannot tell.
  *
@@ -83,6 +99,45 @@ export const PROCESS_SAMPLES_KEPT: number = 3;
 // The longest first line of an error that is kept.
 export const PROCESS_ERROR_MAX_LENGTH: number = 300;
 
+/*
+ * How long two versions, or two values of a setting, run side by side
+ * before that is a finding: a rollout replaces its pods in minutes.
+ */
+export const PROCESS_MIXED_AFTER_MS: number = 10 * 60 * 1000;
+
+// The most hosts a finding names for one role.
+const HOSTS_NAMED_AT_MOST: number = 5;
+
+// The most invalid settings a process's view keeps.
+const INVALID_ENV_VARS_KEPT: number = 50;
+
+// A fingerprint as ProcessRegistry makes one: 64 bits of an HMAC, in hex.
+const FINGERPRINT_PATTERN: RegExp = /^[0-9a-f]{16}$/;
+
+// An environment variable's name.
+const ENV_VAR_NAME_PATTERN: RegExp = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/;
+
+/*
+ * The settings every server process must share, compared by their
+ * fingerprints (ProcessRegistry.getSettingsFingerprints): each with the
+ * roles that read it, or null for every role. The two secrets first: what
+ * one process encrypts with its ENCRYPTION_SECRET, or signs with its
+ * ONEUPTIME_SECRET, another with a different one cannot read. The session
+ * replay limit is enforced where uploads arrive and measured by the worker
+ * (docs: telemetry/session-replay), so only those compare it.
+ */
+export const PROCESS_COMPARED_SETTINGS: Readonly<
+  Record<string, ReadonlyArray<string> | null>
+> = {
+  ENCRYPTION_SECRET: null,
+  ONEUPTIME_SECRET: null,
+  DATABASE_NAME: null,
+  CLICKHOUSE_DATABASE: null,
+  HOST: null,
+  HTTP_PROTOCOL: null,
+  SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY: ["all", "ingest", "worker"],
+};
+
 // Clocks differ a little between hosts: a time this far ahead is still now.
 const CLOCK_SKEW_MS: number = 60 * 1000;
 
@@ -108,6 +163,24 @@ export interface ProcessSample {
   longestStallMs: number;
 }
 
+/*
+ * What a process reads of its own settings (#12772): the runtime checks
+ * OneUptime Health once made of the one process that answered, and a keyed
+ * fingerprint of each setting every process must share - never a value,
+ * nor an unkeyed hash of a secret.
+ */
+export interface ProcessConfig {
+  // NODE_TLS_REJECT_UNAUTHORIZED=0: no TLS certificate is checked.
+  isTlsVerifyDisabled: boolean;
+  // ENCRYPTION_SECRET unset, or a value this repository ships.
+  isEncryptionSecretShipped: boolean;
+  isDevelopment: boolean;
+  // The settings whose value was invalid, so their default was used instead.
+  invalidEnvVars: Array<string>;
+  // By setting name (PROCESS_COMPARED_SETTINGS).
+  fingerprints: Record<string, string>;
+}
+
 // What a process says of itself, every PROCESS_REPORT_EVERY_MS.
 export interface ProcessView {
   // Random, one per start of a process.
@@ -128,6 +201,10 @@ export interface ProcessView {
   longestGcPauseMs: number | null;
   // Its last reports, oldest first: at most PROCESS_SAMPLES_KEPT.
   samples: Array<ProcessSample>;
+  // GIT_SHA, the commit its image was built from; null when unknown.
+  build?: string | null | undefined;
+  // What it reads of its settings; null from a process from before #12772.
+  config?: ProcessConfig | null | undefined;
 }
 
 // What the boot before a start, on the same host, last reported.
@@ -216,6 +293,8 @@ export enum ProcessFindingKind {
   HeapPressure = "heap-pressure",
   EventLoopBlocked = "event-loop-blocked",
   RoleMissing = "role-missing",
+  MixedVersions = "mixed-versions",
+  SettingsDiffer = "settings-differ",
 }
 
 // A finding about the processes, for InstallationHealth to make one of.
@@ -238,6 +317,8 @@ export const PROCESS_FINDING_IDS: Readonly<Record<ProcessFindingKind, string>> =
     [ProcessFindingKind.HeapPressure]: "process-heap-pressure",
     [ProcessFindingKind.EventLoopBlocked]: "process-event-loop-blocked",
     [ProcessFindingKind.RoleMissing]: "process-role-missing",
+    [ProcessFindingKind.MixedVersions]: "process-mixed-versions",
+    [ProcessFindingKind.SettingsDiffer]: "process-settings-differ",
   };
 
 /*
@@ -333,6 +414,58 @@ export const PROCESS_MEMORY_FIXES: Readonly<{
   ),
 };
 
+/*
+ * Processes on different versions: {{versions}} is each version with the
+ * roles and hosts on it, "18.3.2: worker (oneuptime-worker-1); 18.4.0: app
+ * (oneuptime-app-1)".
+ */
+export const PROCESS_MIXED_VERSIONS_WORDS: string = translationKey(
+  "Since {{time}}, OneUptime's server processes have run different versions side by side: {{versions}}.",
+);
+
+// How to bring every process to one release, by install.
+export const PROCESS_MIXED_VERSIONS_FIXES: Readonly<{
+  dockerCompose: string;
+  kubernetes: string;
+  unknown: string;
+}> = {
+  dockerCompose: translationKey(
+    "Run npm start, so every container is recreated on the release config.env names (APP_TAG). docker compose ps shows the image each container runs.",
+  ),
+  kubernetes: translationKey(
+    "Find why the new pods do not replace the old ones: kubectl rollout status deployment and kubectl describe pod show an image that cannot be pulled or a pod that cannot be scheduled. Then run helm upgrade again.",
+  ),
+  unknown: translationKey(
+    "On Docker Compose, run npm start, so every container is recreated on the release config.env names. On Kubernetes, find why the new pods do not replace the old ones (kubectl rollout status deployment, kubectl describe pod), then run helm upgrade again.",
+  ),
+};
+
+/*
+ * Settings that differ: {{settings}} is each setting with the processes on
+ * each of its values - "ENCRYPTION_SECRET: app (oneuptime-app-1) ≠ worker
+ * (oneuptime-worker-1)" - and never a value.
+ */
+export const PROCESS_SETTINGS_DIFFER_WORDS: string = translationKey(
+  "Since {{time}}, these settings have differed between OneUptime's server processes: {{settings}}. Each process acts on its own value: what one encrypts with its ENCRYPTION_SECRET, another cannot read.",
+);
+
+// How to give every process the same value, by install.
+export const PROCESS_SETTINGS_DIFFER_FIXES: Readonly<{
+  dockerCompose: string;
+  kubernetes: string;
+  unknown: string;
+}> = {
+  dockerCompose: translationKey(
+    "Set each of them once, in config.env, take it out of any docker-compose.override.yml that sets it for one service, and run npm start so every container is recreated with it.",
+  ),
+  kubernetes: translationKey(
+    "Set each of them once for every component in your Helm values, not in one component's extraEnv, and run helm upgrade. Pods that kept an old value of a Secret you changed take the new one on a restart: kubectl rollout restart deployment.",
+  ),
+  unknown: translationKey(
+    "Give each of them the same value in every process: once in config.env on Docker Compose, then npm start; once for every component in your Helm values on Kubernetes, then helm upgrade.",
+  ),
+};
+
 // Docker Compose's setting for each role's heap (Scripts/Install/MemoryBudget.js).
 const COMPOSE_HEAP_SETTINGS: Readonly<Record<string, string>> = {
   all: "APP_NODE_MAX_HEAP_MB",
@@ -414,6 +547,14 @@ const isEnd: (value: unknown) => value is ProcessEnd = (
 ): value is ProcessEnd => {
   return Object.values(ProcessEnd).includes(value as ProcessEnd);
 };
+
+// Running processes that hold the same version, or the same value of a setting.
+interface ProcessGroup {
+  key: string;
+  processes: Array<ProcessRunning>;
+  // The earliest start among them.
+  sinceMs: number;
+}
 
 interface Boot {
   bootId: string;
@@ -532,6 +673,58 @@ export default class ProcessHealthUtil {
       memoryLimitBytes: readCount(value["memoryLimitBytes"]),
       longestGcPauseMs: readCount(value["longestGcPauseMs"]),
       samples,
+      build: readText(value["build"], 100),
+      config: ProcessHealthUtil.readConfig(value["config"]),
+    };
+  }
+
+  /*
+   * What a process says of its settings, read strictly: null when it is not
+   * that. Only the settings OneUptime compares, each with a fingerprint as
+   * ProcessRegistry makes one, and only names of environment variables.
+   */
+  public static readConfig(value: unknown): ProcessConfig | null {
+    if (!isObject(value)) {
+      return null;
+    }
+
+    const fingerprints: Record<string, string> = {};
+    const stored: unknown = value["fingerprints"];
+
+    if (isObject(stored)) {
+      for (const name of Object.keys(PROCESS_COMPARED_SETTINGS)) {
+        const fingerprint: unknown = stored[name];
+
+        if (
+          typeof fingerprint === "string" &&
+          FINGERPRINT_PATTERN.test(fingerprint)
+        ) {
+          fingerprints[name] = fingerprint;
+        }
+      }
+    }
+
+    const invalidEnvVars: Array<string> = [];
+
+    for (const name of Array.isArray(value["invalidEnvVars"])
+      ? (value["invalidEnvVars"] as Array<unknown>)
+      : []) {
+      if (
+        typeof name === "string" &&
+        ENV_VAR_NAME_PATTERN.test(name) &&
+        !invalidEnvVars.includes(name) &&
+        invalidEnvVars.length < INVALID_ENV_VARS_KEPT
+      ) {
+        invalidEnvVars.push(name);
+      }
+    }
+
+    return {
+      isTlsVerifyDisabled: value["isTlsVerifyDisabled"] === true,
+      isEncryptionSecretShipped: value["isEncryptionSecretShipped"] === true,
+      isDevelopment: value["isDevelopment"] === true,
+      invalidEnvVars: invalidEnvVars,
+      fingerprints: fingerprints,
     };
   }
 
@@ -974,6 +1167,184 @@ export default class ProcessHealthUtil {
     return PROCESS_LOG_FIXES.unknown;
   }
 
+  // How to bring every process to one release, on this install.
+  public static getMixedVersionsFix(installKind: string): string {
+    if (installKind === "docker-compose") {
+      return PROCESS_MIXED_VERSIONS_FIXES.dockerCompose;
+    }
+
+    if (installKind === "kubernetes") {
+      return PROCESS_MIXED_VERSIONS_FIXES.kubernetes;
+    }
+
+    return PROCESS_MIXED_VERSIONS_FIXES.unknown;
+  }
+
+  // How to give every process the same value of a setting, on this install.
+  public static getSettingsDifferFix(installKind: string): string {
+    if (installKind === "docker-compose") {
+      return PROCESS_SETTINGS_DIFFER_FIXES.dockerCompose;
+    }
+
+    if (installKind === "kubernetes") {
+      return PROCESS_SETTINGS_DIFFER_FIXES.kubernetes;
+    }
+
+    return PROCESS_SETTINGS_DIFFER_FIXES.unknown;
+  }
+
+  /*
+   * Processes as a finding names them, by role, each role's hosts at most
+   * HOSTS_NAMED_AT_MOST: "app (oneuptime-app-1, oneuptime-app-2), worker
+   * (oneuptime-worker-1)".
+   */
+  public static describeProcesses(
+    processes: ReadonlyArray<{ role: string; hostname: string }>,
+  ): string {
+    const byRole: Map<string, Array<string>> = new Map<string, Array<string>>();
+
+    for (const entry of processes) {
+      const role: string = ProcessHealthUtil.getRoleName(entry.role);
+      const hosts: Array<string> = byRole.get(role) || [];
+
+      if (!hosts.includes(entry.hostname)) {
+        hosts.push(entry.hostname);
+      }
+
+      byRole.set(role, hosts);
+    }
+
+    return Array.from(byRole.entries())
+      .sort(
+        (a: [string, Array<string>], b: [string, Array<string>]): number => {
+          return a[0].localeCompare(b[0]);
+        },
+      )
+      .map(([role, hosts]: [string, Array<string>]): string => {
+        const sorted: Array<string> = [...hosts].sort();
+        const named: Array<string> = sorted.slice(0, HOSTS_NAMED_AT_MOST);
+
+        if (sorted.length > HOSTS_NAMED_AT_MOST) {
+          named.push(`+${sorted.length - HOSTS_NAMED_AT_MOST}`);
+        }
+
+        return `${role} (${named.join(", ")})`;
+      })
+      .join(", ");
+  }
+
+  /*
+   * The running processes whose settings say so, of those that say them:
+   * a process from before #12772 says nothing, and is in none.
+   */
+  public static getProcessesWhere(
+    fleet: ProcessFleet | null | undefined,
+    isSo: (config: ProcessConfig) => boolean,
+  ): Array<ProcessRunning> {
+    return (fleet?.running || []).filter((view: ProcessRunning): boolean => {
+      return Boolean(view.config) && isSo(view.config as ProcessConfig);
+    });
+  }
+
+  /*
+   * Each setting a running process found invalid, and so used its default
+   * for, with the roles of the processes that did, by name.
+   */
+  public static getInvalidEnvVars(
+    fleet: ProcessFleet | null | undefined,
+  ): Array<{ name: string; roles: Array<string> }> {
+    const rolesOf: Map<string, Array<string>> = new Map<
+      string,
+      Array<string>
+    >();
+
+    for (const view of fleet?.running || []) {
+      for (const name of view.config?.invalidEnvVars || []) {
+        const roles: Array<string> = rolesOf.get(name) || [];
+        const role: string = ProcessHealthUtil.getRoleName(view.role);
+
+        if (!roles.includes(role)) {
+          roles.push(role);
+        }
+
+        rolesOf.set(name, roles);
+      }
+    }
+
+    return Array.from(rolesOf.entries())
+      .map(
+        ([name, roles]: [string, Array<string>]): {
+          name: string;
+          roles: Array<string>;
+        } => {
+          return { name: name, roles: [...roles].sort() };
+        },
+      )
+      .sort(
+        (
+          a: { name: string; roles: Array<string> },
+          b: { name: string; roles: Array<string> },
+        ): number => {
+          return a.name.localeCompare(b.name);
+        },
+      );
+  }
+
+  /*
+   * The running processes by what they hold - a version, a setting's
+   * fingerprint - each group with the earliest start among its processes.
+   * A process that holds nothing to compare is in none.
+   */
+  public static groupRunning(
+    running: ReadonlyArray<ProcessRunning>,
+    keyOf: (view: ProcessRunning) => string | null,
+  ): Array<ProcessGroup> {
+    const groups: Map<string, ProcessGroup> = new Map<string, ProcessGroup>();
+
+    for (const view of running) {
+      const key: string | null = keyOf(view);
+      const startedAtMs: number = timeOf(view.startedAt);
+
+      if (!key || !Number.isFinite(startedAtMs)) {
+        continue;
+      }
+
+      const group: ProcessGroup = groups.get(key) || {
+        key: key,
+        processes: [],
+        sinceMs: startedAtMs,
+      };
+
+      group.processes.push(view);
+      group.sinceMs = Math.min(group.sinceMs, startedAtMs);
+      groups.set(key, group);
+    }
+
+    return Array.from(groups.values());
+  }
+
+  /*
+   * Since when two or more groups have run side by side - the latest of
+   * their earliest starts - once that is PROCESS_MIXED_AFTER_MS ago; null
+   * otherwise, as while a rollout replaces its pods.
+   */
+  public static getMixedSince(
+    groups: ReadonlyArray<ProcessGroup>,
+    nowMs: number,
+  ): number | null {
+    if (groups.length < 2) {
+      return null;
+    }
+
+    const sinceMs: number = Math.max(
+      ...groups.map((group: ProcessGroup): number => {
+        return group.sinceMs;
+      }),
+    );
+
+    return sinceMs <= nowMs - PROCESS_MIXED_AFTER_MS ? sinceMs : null;
+  }
+
   // What the fleet says is wrong, worst kind first.
   public static getFindingSpecs(
     fleet: ProcessFleet | null | undefined,
@@ -982,7 +1353,10 @@ export default class ProcessHealthUtil {
       return [];
     }
 
-    const specs: Array<ProcessFindingSpec> = [];
+    const specs: Array<ProcessFindingSpec> = [
+      ...ProcessHealthUtil.getMixedVersionsSpecs(fleet),
+      ...ProcessHealthUtil.getSettingsDifferSpecs(fleet),
+    ];
 
     // Restarts, by host: the hosts that restarted most first.
     const restarting: Map<string, Array<ProcessEndedBoot>> = new Map<
@@ -1115,6 +1489,127 @@ export default class ProcessHealthUtil {
     }
 
     return specs;
+  }
+
+  /*
+   * Processes on different versions side by side for PROCESS_MIXED_AFTER_MS,
+   * each version with the roles and hosts on it, the oldest first. A
+   * process that knows no version of its own ("unknown") is left out.
+   */
+  public static getMixedVersionsSpecs(
+    fleet: ProcessFleet,
+  ): Array<ProcessFindingSpec> {
+    const groups: Array<ProcessGroup> = ProcessHealthUtil.groupRunning(
+      fleet.running,
+      (view: ProcessRunning): string | null => {
+        return view.version && view.version !== "unknown" ? view.version : null;
+      },
+    );
+    const sinceMs: number | null = ProcessHealthUtil.getMixedSince(
+      groups,
+      timeOf(fleet.checkedAt),
+    );
+
+    if (sinceMs === null) {
+      return [];
+    }
+
+    const versions: string = groups
+      .sort((a: ProcessGroup, b: ProcessGroup): number => {
+        return VersionUtil.compare(a.key, b.key) || a.key.localeCompare(b.key);
+      })
+      .map((group: ProcessGroup): string => {
+        return `${group.key}: ${ProcessHealthUtil.describeProcesses(group.processes)}`;
+      })
+      .join("; ");
+
+    return [
+      {
+        kind: ProcessFindingKind.MixedVersions,
+        id: PROCESS_FINDING_IDS[ProcessFindingKind.MixedVersions],
+        isFix: true,
+        words: PROCESS_MIXED_VERSIONS_WORDS,
+        fix: ProcessHealthUtil.getMixedVersionsFix(fleet.installKind),
+        values: { versions: versions },
+        times: { time: new Date(sinceMs).toISOString() },
+      },
+    ];
+  }
+
+  /*
+   * The settings every process must share (PROCESS_COMPARED_SETTINGS) that
+   * have had different fingerprints in different processes for
+   * PROCESS_MIXED_AFTER_MS, each with the processes on each value - never a
+   * value. Only the roles that read a setting compare it, and only the
+   * processes that say their settings.
+   */
+  public static getSettingsDifferSpecs(
+    fleet: ProcessFleet,
+  ): Array<ProcessFindingSpec> {
+    const nowMs: number = timeOf(fleet.checkedAt);
+    const settings: Array<string> = [];
+    let earliestMs: number | null = null;
+
+    for (const [name, roles] of Object.entries(PROCESS_COMPARED_SETTINGS)) {
+      const groups: Array<ProcessGroup> = ProcessHealthUtil.groupRunning(
+        fleet.running.filter((view: ProcessRunning): boolean => {
+          return !roles || roles.includes(view.role);
+        }),
+        (view: ProcessRunning): string | null => {
+          return view.config?.fingerprints[name] || null;
+        },
+      );
+      const sinceMs: number | null = ProcessHealthUtil.getMixedSince(
+        groups,
+        nowMs,
+      );
+
+      if (sinceMs === null) {
+        continue;
+      }
+
+      const sides: Array<string> = groups
+        .map((group: ProcessGroup): string => {
+          return ProcessHealthUtil.describeProcesses(group.processes);
+        })
+        .sort();
+
+      settings.push(`${name}: ${sides.join(" \u2260 ")}`);
+      earliestMs =
+        earliestMs === null ? sinceMs : Math.min(earliestMs, sinceMs);
+    }
+
+    if (settings.length === 0 || earliestMs === null) {
+      return [];
+    }
+
+    return [
+      {
+        kind: ProcessFindingKind.SettingsDiffer,
+        id: PROCESS_FINDING_IDS[ProcessFindingKind.SettingsDiffer],
+        isFix: true,
+        words: PROCESS_SETTINGS_DIFFER_WORDS,
+        fix: ProcessHealthUtil.getSettingsDifferFix(fleet.installKind),
+        values: { settings: settings.join("; ") },
+        times: { time: new Date(earliestMs).toISOString() },
+      },
+    ];
+  }
+
+  /*
+   * The fleet as it may leave the server - to a browser, in a support
+   * bundle: the settings' fingerprints are compared on the server, and
+   * never sent (#12772).
+   */
+  public static withoutFingerprints(fleet: ProcessFleet): ProcessFleet {
+    return {
+      ...fleet,
+      running: fleet.running.map((view: ProcessRunning): ProcessRunning => {
+        return view.config
+          ? { ...view, config: { ...view.config, fingerprints: {} } }
+          : view;
+      }),
+    };
   }
 
   // The fleet as a browser reads it back, or null when it is not one.

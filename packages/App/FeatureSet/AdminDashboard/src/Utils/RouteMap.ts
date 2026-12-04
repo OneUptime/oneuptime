@@ -18,6 +18,8 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.HEALTH_QUEUES]: new Route(`/admin/health/queues`),
   // InstallationHealth's process findings link here (INSTALLATION_HEALTH_ADMIN_PATHS).
   [PageMap.HEALTH_PROCESSES]: new Route(`/admin/health/processes`),
+  // InstallationHealth's version findings link here (INSTALLATION_HEALTH_ADMIN_PATHS).
+  [PageMap.HEALTH_VERSIONS]: new Route(`/admin/health/versions`),
   [PageMap.HEALTH_INSTANCE_LOGS]: new Route(`/admin/health/instance-logs`),
   [PageMap.HEALTH_POSTGRES]: new Route(`/admin/health/postgres`),
   [PageMap.HEALTH_CLICKHOUSE]: new Route(`/admin/health/clickhouse`),

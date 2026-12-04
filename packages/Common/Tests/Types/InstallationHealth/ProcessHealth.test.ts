@@ -13,16 +13,23 @@ import InstallationHealthUtil, {
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import ProcessHealthUtil, {
   PROCESS_BOOTS_KEPT_FOR_MS,
+  PROCESS_COMPARED_SETTINGS,
   PROCESS_FINDING_IDS,
   PROCESS_LOG_FIXES,
   PROCESS_MEMORY_FIXES,
+  PROCESS_MIXED_VERSIONS_FIXES,
+  PROCESS_MIXED_VERSIONS_WORDS,
   PROCESS_RESTARTING_WORDS,
+  PROCESS_SETTINGS_DIFFER_FIXES,
+  PROCESS_SETTINGS_DIFFER_WORDS,
   ProcessBootRecord,
+  ProcessConfig,
   ProcessEnd,
   ProcessEndedBoot,
   ProcessFindingKind,
   ProcessFindingSpec,
   ProcessFleet,
+  ProcessRunning,
   ProcessSample,
   ProcessView,
 } from "../../../Types/InstallationHealth/ProcessHealth";
@@ -67,6 +74,8 @@ function view(overrides: Partial<ProcessView> = {}): ProcessView {
     memoryLimitBytes: 4000 * MB,
     longestGcPauseMs: 12,
     samples: [sample(20, 30), sample(21, 25), sample(20, 40)],
+    build: null,
+    config: null,
     ...overrides,
   };
 }
@@ -884,11 +893,33 @@ describe("the catalogue", () => {
         InstallationHealthFindingId.ProcessEventLoopBlocked,
       [ProcessFindingKind.RoleMissing]:
         InstallationHealthFindingId.ProcessRoleMissing,
+      [ProcessFindingKind.MixedVersions]:
+        InstallationHealthFindingId.ProcessMixedVersions,
+      [ProcessFindingKind.SettingsDiffer]:
+        InstallationHealthFindingId.ProcessSettingsDiffer,
     });
     expect(
       INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ProcessRestarting]
         .words,
     ).toBe(PROCESS_RESTARTING_WORDS.unclean);
+    expect(
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.ProcessMixedVersions
+      ],
+    ).toEqual({
+      title: "Mixed versions",
+      words: PROCESS_MIXED_VERSIONS_WORDS,
+      fix: PROCESS_MIXED_VERSIONS_FIXES.unknown,
+    });
+    expect(
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.ProcessSettingsDiffer
+      ],
+    ).toEqual({
+      title: "Settings differ between pods",
+      words: PROCESS_SETTINGS_DIFFER_WORDS,
+      fix: PROCESS_SETTINGS_DIFFER_FIXES.unknown,
+    });
   });
 
   test("every restart's words name the role, the host and the restarts", () => {
@@ -914,29 +945,458 @@ describe("the catalogue", () => {
     }
   });
 
-  test("the guide is a heading of the English docs page it names", () => {
-    const [page, anchor] = INSTALLATION_HEALTH_GUIDES.processes
-      .replace("/docs/", "")
-      .split("#") as [string, string];
-    const heading: RegExp = /^#{1,6} /;
-    const markdown: string = fs.readFileSync(
-      path.resolve(
-        __dirname,
-        "../../../../App/FeatureSet/Docs/Content/en",
-        `${page}.md`,
+  test.each([
+    INSTALLATION_HEALTH_GUIDES.processes,
+    INSTALLATION_HEALTH_GUIDES.versions,
+  ])(
+    "the guide %s is a heading of the English docs page it names",
+    (guide: string) => {
+      const [page, anchor] = guide.replace("/docs/", "").split("#") as [
+        string,
+        string,
+      ];
+      const heading: RegExp = /^#{1,6} /;
+      const markdown: string = fs.readFileSync(
+        path.resolve(
+          __dirname,
+          "../../../../App/FeatureSet/Docs/Content/en",
+          `${page}.md`,
+        ),
+        "utf8",
+      );
+
+      expect(
+        markdown
+          .split("\n")
+          .filter((line: string): boolean => {
+            return heading.test(line);
+          })
+          .map((line: string): string => {
+            return slugifyMarkdownHeading(line.replace(heading, ""));
+          }),
+      ).toContain(anchor);
+    },
+  );
+});
+
+/*
+ * WHAT THE PROCESSES DO NOT AGREE ON (#12772): each process also says its
+ * build and what it reads of its settings, so OneUptime Health sees what
+ * no one process can - a version, or a value of a setting every process
+ * must share, that differs between them - and which processes each
+ * runtime check applies to.
+ */
+
+const FINGERPRINT_A: string = "0123456789abcdef";
+const FINGERPRINT_B: string = "fedcba9876543210";
+
+function configOf(overrides: Partial<ProcessConfig> = {}): ProcessConfig {
+  return {
+    isTlsVerifyDisabled: false,
+    isEncryptionSecretShipped: false,
+    isDevelopment: false,
+    invalidEnvVars: [],
+    fingerprints: Object.fromEntries(
+      Object.keys(PROCESS_COMPARED_SETTINGS).map(
+        (name: string): [string, string] => {
+          return [name, FINGERPRINT_A];
+        },
       ),
-      "utf8",
+    ),
+    ...overrides,
+  };
+}
+
+const APP: Partial<ProcessView> = {
+  bootId: "app-now",
+  hostname: "oneuptime-app-1",
+  role: "all",
+};
+
+const WORKER: Partial<ProcessView> = {
+  bootId: "worker-now",
+  hostname: "oneuptime-worker-1",
+  role: "worker",
+};
+
+function kindsOf(fleet: ProcessFleet): Array<ProcessFindingKind> {
+  return specsOf(fleet).map((spec: ProcessFindingSpec): ProcessFindingKind => {
+    return spec.kind;
+  });
+}
+
+describe("processes on different versions", () => {
+  test("one worker on an older version for 15 minutes is something to fix, naming that worker", () => {
+    const fleet: ProcessFleet = fleetOf({
+      views: [
+        // The app was upgraded a quarter of an hour ago...
+        view({ ...APP, version: "18.4.0", startedAt: at(15) }),
+        // ...and the worker, pinned to an old tag, was not.
+        view({ ...WORKER, version: "18.3.2", startedAt: at(3 * 24 * 60) }),
+      ],
+      installKind: "kubernetes",
+    });
+    const specs: Array<ProcessFindingSpec> = specsOf(fleet);
+
+    expect(specs).toEqual([
+      {
+        kind: ProcessFindingKind.MixedVersions,
+        id: "process-mixed-versions",
+        isFix: true,
+        words: PROCESS_MIXED_VERSIONS_WORDS,
+        fix: PROCESS_MIXED_VERSIONS_FIXES.kubernetes,
+        values: {
+          versions:
+            "18.3.2: worker (oneuptime-worker-1); 18.4.0: app (oneuptime-app-1)",
+        },
+        times: { time: at(15) },
+      },
+    ]);
+
+    const [finding] = findingsOf(fleet);
+
+    expect(finding).toMatchObject({
+      id: InstallationHealthFindingId.ProcessMixedVersions,
+      level: InstallationHealthLevel.Fix,
+      title: "Mixed versions",
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.versions,
+      guidePath: INSTALLATION_HEALTH_GUIDES.versions,
+    });
+    expect(finding!.sentence).toContain(
+      "18.3.2: worker (oneuptime-worker-1); 18.4.0: app (oneuptime-app-1)",
     );
+  });
+
+  test("a rolling upgrade that completes in 5 minutes says nothing, while it runs or after", () => {
+    // Three minutes in: one old app pod left, the new ones up.
+    const during: ProcessFleet = fleetOf({
+      views: [
+        view({ ...APP, version: "18.3.2", startedAt: at(2 * 24 * 60) }),
+        view({
+          bootId: "app-new",
+          hostname: "oneuptime-app-2",
+          role: "all",
+          version: "18.4.0",
+          startedAt: at(3),
+        }),
+        view({ ...WORKER, version: "18.4.0", startedAt: at(2) }),
+      ],
+    });
+    // Done: every process on the new release.
+    const after: ProcessFleet = fleetOf({
+      views: [
+        view({
+          bootId: "app-new",
+          hostname: "oneuptime-app-2",
+          role: "all",
+          version: "18.4.0",
+          startedAt: at(5),
+        }),
+        view({ ...WORKER, version: "18.4.0", startedAt: at(4) }),
+      ],
+    });
+
+    expect(kindsOf(during)).toEqual([]);
+    expect(kindsOf(after)).toEqual([]);
+  });
+
+  test("a process that knows no version of its own is left out", () => {
+    expect(
+      kindsOf(
+        fleetOf({
+          views: [
+            view({ ...APP, version: "unknown", startedAt: at(60) }),
+            view({ ...WORKER, version: "18.4.0", startedAt: at(30) }),
+          ],
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("each version's hosts are named, at most five a role", () => {
+    expect(
+      ProcessHealthUtil.describeProcesses(
+        [1, 2, 3, 4, 5, 6, 7].map(
+          (index: number): { role: string; hostname: string } => {
+            return { role: "worker", hostname: `oneuptime-worker-${index}` };
+          },
+        ),
+      ),
+    ).toBe(
+      "worker (oneuptime-worker-1, oneuptime-worker-2, oneuptime-worker-3, oneuptime-worker-4, oneuptime-worker-5, +2)",
+    );
+    expect(
+      ProcessHealthUtil.describeProcesses([
+        { role: "worker", hostname: "w-1" },
+        { role: "all", hostname: "a-2" },
+        { role: "all", hostname: "a-1" },
+      ]),
+    ).toBe("app (a-1, a-2), worker (w-1)");
+  });
+
+  test("the fix is the install's", () => {
+    expect(ProcessHealthUtil.getMixedVersionsFix("docker-compose")).toBe(
+      PROCESS_MIXED_VERSIONS_FIXES.dockerCompose,
+    );
+    expect(ProcessHealthUtil.getMixedVersionsFix("kubernetes")).toBe(
+      PROCESS_MIXED_VERSIONS_FIXES.kubernetes,
+    );
+    expect(ProcessHealthUtil.getMixedVersionsFix("unknown")).toBe(
+      PROCESS_MIXED_VERSIONS_FIXES.unknown,
+    );
+  });
+});
+
+describe("settings that differ between processes", () => {
+  test("two pods with different ENCRYPTION_SECRET values: settings differ between pods, naming the setting and the roles, never a value", () => {
+    const fleet: ProcessFleet = fleetOf({
+      views: [
+        view({ ...APP, startedAt: at(30), config: configOf() }),
+        view({
+          ...WORKER,
+          startedAt: at(20),
+          config: configOf({
+            fingerprints: {
+              ...configOf().fingerprints,
+              ENCRYPTION_SECRET: FINGERPRINT_B,
+            },
+          }),
+        }),
+      ],
+      installKind: "docker-compose",
+    });
+
+    expect(specsOf(fleet)).toEqual([
+      {
+        kind: ProcessFindingKind.SettingsDiffer,
+        id: "process-settings-differ",
+        isFix: true,
+        words: PROCESS_SETTINGS_DIFFER_WORDS,
+        fix: PROCESS_SETTINGS_DIFFER_FIXES.dockerCompose,
+        values: {
+          settings:
+            "ENCRYPTION_SECRET: app (oneuptime-app-1) \u2260 worker (oneuptime-worker-1)",
+        },
+        times: { time: at(20) },
+      },
+    ]);
+
+    const [finding] = findingsOf(fleet);
+
+    expect(finding).toMatchObject({
+      id: InstallationHealthFindingId.ProcessSettingsDiffer,
+      level: InstallationHealthLevel.Fix,
+      title: "Settings differ between pods",
+      guidePath: INSTALLATION_HEALTH_GUIDES.versions,
+    });
+    expect(finding!.sentence).toContain("ENCRYPTION_SECRET");
+    expect(JSON.stringify(finding)).not.toContain(FINGERPRINT_A);
+    expect(JSON.stringify(finding)).not.toContain(FINGERPRINT_B);
+  });
+
+  test("a setting only some roles read is compared among them alone", () => {
+    const replayLimit: (fingerprint: string) => ProcessConfig = (
+      fingerprint: string,
+    ): ProcessConfig => {
+      return configOf({
+        fingerprints: {
+          ...configOf().fingerprints,
+          SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY: fingerprint,
+        },
+      });
+    };
+
+    // The telemetry writer does not read the replay limit.
+    expect(
+      kindsOf(
+        fleetOf({
+          views: [
+            view({
+              ...APP,
+              startedAt: at(30),
+              config: replayLimit(FINGERPRINT_A),
+            }),
+            view({
+              bootId: "writer-now",
+              hostname: "oneuptime-telemetry-writer-0",
+              role: "telemetry-writer",
+              startedAt: at(30),
+              config: replayLimit(FINGERPRINT_B),
+            }),
+          ],
+        }),
+      ),
+    ).toEqual([]);
+
+    // The worker measures against it.
+    expect(
+      specsOf(
+        fleetOf({
+          views: [
+            view({
+              ...APP,
+              startedAt: at(30),
+              config: replayLimit(FINGERPRINT_A),
+            }),
+            view({
+              ...WORKER,
+              startedAt: at(30),
+              config: replayLimit(FINGERPRINT_B),
+            }),
+          ],
+        }),
+      )[0]!.values["settings"],
+    ).toBe(
+      "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY: app (oneuptime-app-1) \u2260 worker (oneuptime-worker-1)",
+    );
+  });
+
+  test("a changed Secret rolling out says nothing for its first 10 minutes, nor do processes that do not say their settings", () => {
+    const changed: ProcessConfig = configOf({
+      fingerprints: {
+        ...configOf().fingerprints,
+        ENCRYPTION_SECRET: FINGERPRINT_B,
+      },
+    });
 
     expect(
-      markdown
-        .split("\n")
-        .filter((line: string): boolean => {
-          return heading.test(line);
-        })
-        .map((line: string): string => {
-          return slugifyMarkdownHeading(line.replace(heading, ""));
+      kindsOf(
+        fleetOf({
+          views: [
+            view({ ...APP, startedAt: at(60), config: configOf() }),
+            view({ ...WORKER, startedAt: at(4), config: changed }),
+          ],
         }),
-    ).toContain(anchor);
+      ),
+    ).toEqual([]);
+    expect(
+      kindsOf(
+        fleetOf({
+          views: [
+            view({ ...APP, startedAt: at(60), config: null }),
+            view({ ...WORKER, startedAt: at(60), config: changed }),
+          ],
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("the fix is the install's", () => {
+    expect(ProcessHealthUtil.getSettingsDifferFix("docker-compose")).toBe(
+      PROCESS_SETTINGS_DIFFER_FIXES.dockerCompose,
+    );
+    expect(ProcessHealthUtil.getSettingsDifferFix("kubernetes")).toBe(
+      PROCESS_SETTINGS_DIFFER_FIXES.kubernetes,
+    );
+    expect(ProcessHealthUtil.getSettingsDifferFix("unknown")).toBe(
+      PROCESS_SETTINGS_DIFFER_FIXES.unknown,
+    );
+  });
+});
+
+describe("what each process says of its settings", () => {
+  test("is read strictly: only the settings compared, each a fingerprint, and only names of settings", () => {
+    expect(ProcessHealthUtil.readConfig("yes")).toBe(null);
+    expect(
+      ProcessHealthUtil.readConfig({
+        isTlsVerifyDisabled: "true",
+        isEncryptionSecretShipped: true,
+        invalidEnvVars: [
+          "DATABASE_MAX_OPEN_CONNECTIONS",
+          "DATABASE_MAX_OPEN_CONNECTIONS",
+          "not a name; rm -rf /",
+          42,
+        ],
+        fingerprints: {
+          ENCRYPTION_SECRET: FINGERPRINT_A,
+          HOST: "example.com",
+          SMTP_PASSWORD: FINGERPRINT_B,
+        },
+      }),
+    ).toEqual({
+      isTlsVerifyDisabled: false,
+      isEncryptionSecretShipped: true,
+      isDevelopment: false,
+      invalidEnvVars: ["DATABASE_MAX_OPEN_CONNECTIONS"],
+      fingerprints: { ENCRYPTION_SECRET: FINGERPRINT_A },
+    });
+  });
+
+  test("a view keeps its build and its settings, and a browser reads them back", () => {
+    const fleet: ProcessFleet = fleetOf({
+      views: [
+        view({
+          ...APP,
+          build: "3f2a9c1",
+          config: configOf({
+            invalidEnvVars: ["DATABASE_MAX_OPEN_CONNECTIONS"],
+          }),
+        }),
+      ],
+    });
+
+    expect(
+      ProcessHealthUtil.readFleet(JSON.parse(JSON.stringify(fleet))),
+    ).toEqual(fleet);
+  });
+
+  test("the processes each check applies to, and each invalid setting with the roles that found it", () => {
+    const fleet: ProcessFleet = fleetOf({
+      views: [
+        view({
+          ...APP,
+          config: configOf({ invalidEnvVars: ["DATABASE_QUERY_TIMEOUT_MS"] }),
+        }),
+        view({
+          ...WORKER,
+          config: configOf({
+            isTlsVerifyDisabled: true,
+            invalidEnvVars: [
+              "DATABASE_QUERY_TIMEOUT_MS",
+              "DATABASE_MAX_OPEN_CONNECTIONS",
+            ],
+          }),
+        }),
+        // From before #12772: it says nothing of its settings.
+        view({
+          bootId: "ingest-now",
+          hostname: "oneuptime-ingest-1",
+          role: "ingest",
+          config: null,
+        }),
+      ],
+    });
+
+    expect(
+      ProcessHealthUtil.getProcessesWhere(
+        fleet,
+        (config: ProcessConfig): boolean => {
+          return config.isTlsVerifyDisabled;
+        },
+      ).map((running: ProcessRunning): string => {
+        return running.hostname;
+      }),
+    ).toEqual(["oneuptime-worker-1"]);
+    expect(ProcessHealthUtil.getInvalidEnvVars(fleet)).toEqual([
+      { name: "DATABASE_MAX_OPEN_CONNECTIONS", roles: ["worker"] },
+      { name: "DATABASE_QUERY_TIMEOUT_MS", roles: ["app", "worker"] },
+    ]);
+  });
+
+  test("the fingerprints are compared on the server, and never sent", () => {
+    const fleet: ProcessFleet = fleetOf({
+      views: [
+        view({ ...APP, config: configOf({ isTlsVerifyDisabled: true }) }),
+      ],
+    });
+    const sent: ProcessFleet = ProcessHealthUtil.withoutFingerprints(fleet);
+
+    expect(JSON.stringify(sent)).not.toContain(FINGERPRINT_A);
+    expect(sent.running[0]!.config).toEqual({
+      ...configOf({ isTlsVerifyDisabled: true }),
+      fingerprints: {},
+    });
+    // What it was given is left as it was.
+    expect(JSON.stringify(fleet)).toContain(FINGERPRINT_A);
   });
 });
