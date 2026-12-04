@@ -201,13 +201,15 @@ RUN --mount=from=blog,source=/usr/src/blog,target=/tmp/blog TAILWIND_BLOG_ROOT=/
 RUN node /usr/src/Common/UI/esbuild-precompress.js --write Static build/tailwind
 
 # Leave in /usr/src only what Home runs: Common pruned to the packages its
-# imports and the stack-trace support its start command requires reach (see
-# the script's header), Home without its own development packages (ts-node,
-# TypeScript and the stylesheet's Tailwind go with them: it runs the
-# JavaScript compiled above and serves the stylesheet built above, and the
-# check after the prune holds it to that), and not the type-check's output.
-# The stylesheet stays in build/tailwind. npm's download cache and the
-# toolchain stay behind in this stage.
+# imports and the stack-trace support its start command requires reach, and
+# to the modules of its own source they load (--source: the TypeScript,
+# JavaScript and maps of every other module go, and templates, fonts and
+# Common's other files stay; see the script's header), Home without its own
+# development packages (ts-node, TypeScript and the stylesheet's Tailwind go
+# with them: it runs the JavaScript compiled above and serves the stylesheet
+# built above, and the check after the prune holds it to that), and not the
+# type-check's output. The stylesheet stays in build/tailwind. npm's download
+# cache and the toolchain stay behind in this stage.
 #
 # Home's imports reach, through Common's DatabaseService, the code that starts
 # Data Security's names-and-addresses model in a worker thread of its own
@@ -216,7 +218,7 @@ RUN node /usr/src/Common/UI/esbuild-precompress.js --write Static build/tailwind
 # ONNX Runtime) as another entry, and lets the file that starts it through as
 # an entry loader, as the App's and the ingress's images do.
 COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
-RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts --package /usr/src/Common \
+RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts --package /usr/src/Common --source /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
     && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
     && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build/dist

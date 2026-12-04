@@ -2480,9 +2480,11 @@ describe("Nginx", () => {
  * every package any part of OneUptime needs, for a site that loads a fraction
  * of them. Besides the blog, that was 558 MB to download in 33 layers, 2.9 GB
  * unpacked. The build stage now installs, type-checks, compiles, builds the
- * stylesheet and prunes, and the image copies the blog out of the blog stage
- * and /usr/src out of the build stage and installs nothing: 295 MB in 16
- * layers, 1.5 GB unpacked (measured with a stand-in blog, #12142).
+ * stylesheet and prunes, Common's packages and the modules of its source
+ * Home never loads (--source); the image copies the blog out of the blog
+ * stage, its history out of the history's, and /usr/src out of the build
+ * stage, and installs nothing: 273 MB in 17 layers, 1.3 GB unpacked
+ * (measured with a stand-in blog, #12142).
  */
 describe("Home", () => {
   const stages = stagesOf("packages/Home/Dockerfile.tpl", "production");
@@ -2548,7 +2550,7 @@ describe("Home", () => {
     // Home reaches, through Common, the code that starts Data Security's
     // names-and-addresses model in a worker thread: see Nginx above.
     const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
-    const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build/dist`;
+    const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common --source /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build/dist`;
     const SLIM_COPY =
       "COPY ./Scripts/Docker/FetchDataSecurityModel.js /tmp/FetchDataSecurityModel.js";
     const SLIM_RUN =
