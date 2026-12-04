@@ -354,6 +354,7 @@ const runDoctor = async (options) => {
       interfaces: {},
       now: NOW,
       backupSchedule: given.backupSchedule,
+      offsiteCheck: given.offsiteCheck,
     });
 
     return {
@@ -2797,6 +2798,88 @@ describe("the nightly backup", () => {
     const result = await runDoctor({ argv: ["--after-start"] });
 
     expect(result.output).toBe("✓ Everything looks right.");
+  });
+});
+
+/*
+ * #12899: npm run doctor tries BACKUP_OFFSITE_DESTINATION before a night's
+ * copy does (BackupOffsiteCheck.js, tested in BackupOffsiteCheck.test.js).
+ * Here: when the doctor asks it, with what, and what it does with its answer.
+ */
+describe("the copy of each backup off the server", () => {
+  const DESTINATION = ["BACKUP_OFFSITE_DESTINATION=s3://my-bucket/oneuptime"];
+
+  const checkThat = (answer) => {
+    const calls = [];
+
+    return {
+      calls: calls,
+      offsiteCheck: (given) => {
+        calls.push(given);
+        return answer || { findings: [] };
+      },
+    };
+  };
+
+  test("npm run doctor tries it, in the folder, with config.env's settings, and says what it found among what needs attention", async () => {
+    const check = checkThat({
+      findings: [
+        finding(
+          "warn",
+          "npm run backup cannot copy backups off this server, to BACKUP_OFFSITE_DESTINATION: each backup stays on this server only, and each run ends with an error.",
+          "Check BACKUP_OFFSITE_DESTINATION and the BACKUP_OFFSITE_* settings beside it in config.env, as the test says above, then run npm run doctor again.",
+        ),
+      ],
+    });
+    const result = await runDoctor({
+      config: healthyConfig(DESTINATION),
+      offsiteCheck: check.offsiteCheck,
+    });
+
+    expect(check.calls).toHaveLength(1);
+    expect(path.basename(check.calls[0].folder)).toMatch(/^doctor-/);
+    expect(check.calls[0].settings.get("BACKUP_OFFSITE_DESTINATION")).toBe(
+      "s3://my-bucket/oneuptime",
+    );
+    expect(check.calls[0].env.BACKUP_OFFSITE_DESTINATION).toBe(
+      "s3://my-bucket/oneuptime",
+    );
+    expect(result.output).toContain(
+      "npm run backup cannot copy backups off this server, to BACKUP_OFFSITE_DESTINATION",
+    );
+    // Worth a look: the doctor still exits 0.
+    expect(result.code).toBe(0);
+  });
+
+  test("not after npm start, which does not wait on the destination", async () => {
+    const check = checkThat();
+
+    await runDoctor({
+      argv: ["--after-start"],
+      config: healthyConfig(DESTINATION),
+      offsiteCheck: check.offsiteCheck,
+    });
+
+    expect(check.calls).toEqual([]);
+  });
+
+  test("not while Docker does not work, which the doctor says first", async () => {
+    const check = checkThat();
+
+    await runDoctor({
+      config: healthyConfig(DESTINATION),
+      docker: { dockerFails: true },
+      offsiteCheck: check.offsiteCheck,
+    });
+
+    expect(check.calls).toEqual([]);
+  });
+
+  test("with the setting empty, as it ships, the real check says nothing", async () => {
+    const result = await runDoctor();
+
+    expect(result.output).not.toContain("off this server");
+    expect(result.output).not.toContain("BACKUP_OFFSITE_DESTINATION");
   });
 });
 

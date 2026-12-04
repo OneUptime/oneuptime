@@ -32,6 +32,7 @@ const {
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
 const { scheduleBackups } = require("./BackupSchedule");
+const { checkOffsite } = require("./BackupOffsiteCheck");
 
 /*
  * WHY
@@ -1646,8 +1647,9 @@ const succeeded = (result) => {
  * something is marked ✗, 0 otherwise (always 0 after `npm start`).
  * Options, every effect passed in: cwd, env, log, argv, runCommand
  * (spawnSync's signature), request(url, { method, headers }),
- * certificate(hostname, port), interfaces, now, and backupSchedule
- * (BackupSchedule.js's scheduleBackups' signature).
+ * certificate(hostname, port), interfaces, now, backupSchedule
+ * (BackupSchedule.js's scheduleBackups' signature) and offsiteCheck
+ * (BackupOffsiteCheck.js's checkOffsite's).
  */
 const run = async (options) => {
   const given = options || {};
@@ -1887,6 +1889,22 @@ const run = async (options) => {
   }
 
   add(backups.findings);
+
+  /*
+   * The copy of each backup off this server (#12899, BackupOffsiteCheck.js):
+   * a test file written, read, listed and deleted at
+   * BACKUP_OFFSITE_DESTINATION. Only while Docker works, and not after
+   * `npm start`, which does not wait on the destination.
+   */
+  if (!afterStart && dockerWorks) {
+    add(
+      (given.offsiteCheck || checkOffsite)({
+        folder: cwd,
+        settings: settings,
+        env: composeEnv,
+      }).findings,
+    );
+  }
 
   // HOST, from outside the containers, and its certificate.
   const host = String(settings.get("HOST") || "").trim();

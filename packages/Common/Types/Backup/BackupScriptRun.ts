@@ -13,8 +13,9 @@
  * What is recorded is what the checklist needs and nothing else: when the
  * server was told (the run had just finished), whether pg_dump succeeded,
  * the size of the dump it wrote, how its ClickHouse part went when it was
- * asked for one (#12910), and why a run that made no dump was refused
- * (#12897). Never a path, a host or a credential.
+ * asked for one (#12910), why a run that made no dump was refused
+ * (#12897), and how its copy off the server went (#12899). Never a path, a
+ * host, a destination or a credential.
  * One record, GlobalConfig.backupScriptLastRun, replaced by every run.
  *
  * Who may tell it: only the server's operator. The script presents the
@@ -60,6 +61,23 @@ export enum BackupScriptRefusal {
   NoRoom = "no-room",
 }
 
+/*
+ * How the copy of a run's dump off the server went (#12899): with
+ * BACKUP_OFFSITE_DESTINATION set, backup.sh copies each good dump to S3,
+ * SFTP or a mounted folder. A backup on the disk of the database it is a
+ * backup of does not survive the loss of that disk, so the checklist tells
+ * a backup copied off the server from one on it only. A copy that failed is
+ * said apart from the backup, which succeeded.
+ */
+export enum BackupScriptOffsiteOutcome {
+  // The dump was copied, and the copy is its size.
+  Ok = "ok",
+  // A destination is set, and the copy failed.
+  Failed = "failed",
+  // Nothing was copied: no destination is set, or there was no dump to copy.
+  Skipped = "skipped",
+}
+
 // One run of `npm run backup`, as the server keeps it.
 export interface BackupScriptRun {
   // When the server was told, as an ISO date: the run had just finished.
@@ -75,6 +93,12 @@ export interface BackupScriptRun {
   clickhouse?: BackupScriptClickhouseOutcome | undefined;
   // Why a failed run made no dump, when it was refused (#12897); never for one that succeeded.
   refused?: BackupScriptRefusal | undefined;
+  /*
+   * How the copy off the server went (#12899). Left out by a script from
+   * before it copied, which reads as a backup the checklist says nothing
+   * more of.
+   */
+  offsite?: BackupScriptOffsiteOutcome | undefined;
 }
 
 // What the script sends: how the run went. The server keeps the time itself.
@@ -83,6 +107,7 @@ export interface BackupScriptCheckIn {
   sizeInBytes: number | null;
   clickhouse?: BackupScriptClickhouseOutcome | undefined;
   refused?: BackupScriptRefusal | undefined;
+  offsite?: BackupScriptOffsiteOutcome | undefined;
 }
 
 const isObject: (value: unknown) => value is Record<string, unknown> = (
@@ -121,6 +146,24 @@ const clickhouseOutcomeOf: (value: unknown) => {
 };
 
 /*
+ * `offsite`, to spread into a record, when the value is ok, failed or
+ * skipped; nothing otherwise, so a record that never said it has no key.
+ */
+const offsiteOutcomeOf: (value: unknown) => {
+  offsite?: BackupScriptOffsiteOutcome;
+} = (
+  value: unknown,
+): {
+  offsite?: BackupScriptOffsiteOutcome;
+} => {
+  return Object.values(BackupScriptOffsiteOutcome).includes(
+    value as BackupScriptOffsiteOutcome,
+  )
+    ? { offsite: value as BackupScriptOffsiteOutcome }
+    : {};
+};
+
+/*
  * `refused`, to spread into a record, when a run that failed says why it
  * was refused; nothing for any other value, or for a run that succeeded.
  */
@@ -147,7 +190,8 @@ const refusalOf: (
  * bytes is left out, and so is any size of a run that failed; `clickhouse`
  * is kept when it is ok, failed or skipped, and left out otherwise, as an
  * older script leaves it out; `refused` is kept when a failed run says
- * no-room. Nothing else the body holds is read.
+ * no-room; `offsite` is kept as `clickhouse` is. Nothing else the body
+ * holds is read.
  *
  * An older server reads `succeeded` and `sizeInBytes` alone, so it still
  * takes the newer script's check-in, as a run that backed up PostgreSQL.
@@ -168,6 +212,7 @@ export const readBackupScriptCheckIn: (
     sizeInBytes: succeeded ? readSize(body["sizeInBytes"]) : null,
     ...clickhouseOutcomeOf(body["clickhouse"]),
     ...refusalOf(succeeded, body["refused"]),
+    ...offsiteOutcomeOf(body["offsite"]),
   };
 };
 
@@ -203,6 +248,7 @@ export const readBackupScriptRun: (value: unknown) => BackupScriptRun | null = (
     sizeInBytes: succeeded ? readSize(value["sizeInBytes"]) : null,
     ...clickhouseOutcomeOf(value["clickhouse"]),
     ...refusalOf(succeeded, value["refused"]),
+    ...offsiteOutcomeOf(value["offsite"]),
   };
 };
 
@@ -220,6 +266,7 @@ export const toBackupScriptRun: (data: {
     sizeInBytes: data.checkIn.succeeded ? data.checkIn.sizeInBytes : null,
     ...clickhouseOutcomeOf(data.checkIn.clickhouse),
     ...refusalOf(data.checkIn.succeeded, data.checkIn.refused),
+    ...offsiteOutcomeOf(data.checkIn.offsite),
   };
 };
 
@@ -233,4 +280,15 @@ export const isBackupScriptClickhouseFailed: (
   return (
     run.succeeded && run.clickhouse === BackupScriptClickhouseOutcome.Failed
   );
+};
+
+/*
+ * Whether a run that backed up PostgreSQL failed to copy it off the server
+ * (#12899): the backup is there, on the server only, although a destination
+ * is set.
+ */
+export const isBackupScriptOffsiteFailed: (run: BackupScriptRun) => boolean = (
+  run: BackupScriptRun,
+): boolean => {
+  return run.succeeded && run.offsite === BackupScriptOffsiteOutcome.Failed;
 };

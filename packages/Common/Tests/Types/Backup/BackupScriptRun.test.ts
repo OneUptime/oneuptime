@@ -5,9 +5,11 @@ import {
   BACKUP_SCRIPT_RUN_PATH,
   BACKUP_SCRIPT_RUN_URL_PATH,
   BackupScriptClickhouseOutcome,
+  BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
   BackupScriptRun,
   isBackupScriptClickhouseFailed,
+  isBackupScriptOffsiteFailed,
   readBackupScriptCheckIn,
   readBackupScriptRun,
   toBackupScriptRun,
@@ -330,6 +332,120 @@ describe("why a run was refused", () => {
 
     expect(tool).toContain(
       `const REFUSALS = ${JSON.stringify(Object.values(BackupScriptRefusal))};`,
+    );
+  });
+});
+
+/*
+ * #12899: with BACKUP_OFFSITE_DESTINATION set, backup.sh copies each good
+ * dump off the server, and says how that went beside the backup's own
+ * outcome: a copy that failed is no failed backup.
+ */
+describe("how the copy off the server went", () => {
+  test("ok, failed and skipped are kept beside pg_dump's outcome, and read back whole", () => {
+    for (const offsite of Object.values(BackupScriptOffsiteOutcome)) {
+      expect(
+        readBackupScriptCheckIn({
+          succeeded: true,
+          sizeInBytes: 4096,
+          offsite: offsite,
+        }),
+      ).toEqual({ succeeded: true, sizeInBytes: 4096, offsite: offsite });
+    }
+
+    expect(Object.values(BackupScriptOffsiteOutcome).sort()).toEqual(
+      ["failed", "ok", "skipped"].sort(),
+    );
+
+    const run: BackupScriptRun = toBackupScriptRun({
+      checkIn: {
+        succeeded: true,
+        sizeInBytes: 10,
+        offsite: BackupScriptOffsiteOutcome.Failed,
+      },
+      now: NOW,
+    });
+
+    expect(run).toEqual({
+      at: NOW.toISOString(),
+      succeeded: true,
+      sizeInBytes: 10,
+      offsite: "failed",
+    });
+    expect(readBackupScriptRun(JSON.parse(JSON.stringify(run)))).toEqual(run);
+  });
+
+  test("anything else is left out, as an older script leaves it out", () => {
+    for (const offsite of [undefined, null, "", "true", true, false, 1, {}]) {
+      expect(
+        readBackupScriptCheckIn({
+          succeeded: true,
+          sizeInBytes: 1,
+          offsite: offsite,
+        }),
+      ).toEqual({ succeeded: true, sizeInBytes: 1 });
+      expect(
+        readBackupScriptRun({
+          at: NOW.toISOString(),
+          succeeded: true,
+          sizeInBytes: 1,
+          offsite: offsite,
+        }),
+      ).toEqual({ at: NOW.toISOString(), succeeded: true, sizeInBytes: 1 });
+    }
+  });
+
+  test("a failed copy counts only when PostgreSQL was backed up", () => {
+    const at: string = NOW.toISOString();
+
+    expect(
+      isBackupScriptOffsiteFailed({
+        at: at,
+        succeeded: true,
+        sizeInBytes: 10,
+        offsite: BackupScriptOffsiteOutcome.Failed,
+      }),
+    ).toBe(true);
+
+    for (const offsite of [
+      BackupScriptOffsiteOutcome.Ok,
+      BackupScriptOffsiteOutcome.Skipped,
+      undefined,
+    ]) {
+      expect(
+        isBackupScriptOffsiteFailed({
+          at: at,
+          succeeded: true,
+          sizeInBytes: 10,
+          offsite: offsite,
+        }),
+      ).toBe(false);
+    }
+
+    expect(
+      isBackupScriptOffsiteFailed({
+        at: at,
+        succeeded: false,
+        sizeInBytes: null,
+        offsite: BackupScriptOffsiteOutcome.Failed,
+      }),
+    ).toBe(false);
+  });
+
+  test("the script sends the same three words", () => {
+    const tool: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../..",
+        "Scripts/Install/BackupScriptRun.js",
+      ),
+      "utf8",
+    );
+
+    expect(tool).toContain(
+      `const OFFSITE_OUTCOMES = ${JSON.stringify(
+        Object.values(BackupScriptOffsiteOutcome),
+      ).replace(/,/g, ", ")};`,
     );
   });
 });

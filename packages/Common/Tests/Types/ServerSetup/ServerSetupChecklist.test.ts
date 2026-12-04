@@ -35,6 +35,7 @@ import ServerSetUpProblem, {
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import {
   BackupScriptClickhouseOutcome,
+  BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
 } from "../../../Types/Backup/BackupScriptRun";
 import { seededRandom, SeededRandom } from "../../Helpers/SeededRandom";
@@ -1943,6 +1944,143 @@ describe("backups npm run backup made", () => {
         SERVER_SETUP_BACKUP_SCRIPT_WORDS.done,
       );
     }
+  });
+
+  /*
+   * #12899: with BACKUP_OFFSITE_DESTINATION set, backup.sh copies each good
+   * dump off the server. A backup copied off is told from one on the
+   * server only, and a copy that failed is failing - said apart from the
+   * backup, which is there.
+   */
+  test("a backup copied off the server says so; one on the server only says that, and where to copy it", () => {
+    const backups: (
+      offsite: BackupScriptOffsiteOutcome | undefined,
+    ) => ServerSetupCheckResult = (
+      offsite: BackupScriptOffsiteOutcome | undefined,
+    ): ServerSetupCheckResult => {
+      return check(
+        freshFacts({
+          lastScriptBackup: {
+            at: daysBeforeNow(1),
+            succeeded: true,
+            sizeInBytes: 2048,
+            clickhouse: BackupScriptClickhouseOutcome.Skipped,
+            offsite: offsite,
+          },
+        }),
+        ServerSetupCheckId.Backups,
+      );
+    };
+    const copied: ServerSetupCheckResult = backups(
+      BackupScriptOffsiteOutcome.Ok,
+    );
+    const hereOnly: ServerSetupCheckResult = backups(
+      BackupScriptOffsiteOutcome.Skipped,
+    );
+    const neverSaid: ServerSetupCheckResult = backups(undefined);
+
+    for (const done of [copied, hereOnly, neverSaid]) {
+      expect(done.status).toBe(ServerSetupStatus.Done);
+      expect(done.isFinished).toBe(true);
+      expect(done.reason).toBeNull();
+    }
+
+    expect(copied.backupOffsite).toBe(BackupScriptOffsiteOutcome.Ok);
+    expect(ServerSetupChecklistUtil.getStatusWords(copied)).toBe(
+      "Backed up with npm run backup, and copied off the server.",
+    );
+    expect(hereOnly.backupOffsite).toBe(BackupScriptOffsiteOutcome.Skipped);
+    expect(ServerSetupChecklistUtil.getStatusWords(hereOnly)).toBe(
+      "Backed up with npm run backup, on this server only.",
+    );
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.hereOnly).toBe(
+      "A backup on the same disk as the database does not survive the loss of that disk. Set BACKUP_OFFSITE_DESTINATION in config.env to copy each backup off the server.",
+    );
+    // A script from before it copied says nothing of it.
+    expect(neverSaid.backupOffsite).toBeUndefined();
+    expect(ServerSetupChecklistUtil.getStatusWords(neverSaid)).toBe(
+      SERVER_SETUP_BACKUP_SCRIPT_WORDS.done,
+    );
+  });
+
+  test("a copy off the server that failed is failing, says the backup is on the server, and is read back so in a browser", () => {
+    const failed: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: true,
+          sizeInBytes: 2048,
+          clickhouse: BackupScriptClickhouseOutcome.Skipped,
+          offsite: BackupScriptOffsiteOutcome.Failed,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(failed.status).toBe(ServerSetupStatus.Failing);
+    expect(failed.isFinished).toBe(false);
+    expect(failed.time).toBe(daysBeforeNow(1));
+    expect(failed.backupOffsite).toBe(BackupScriptOffsiteOutcome.Failed);
+    expect(failed.reason).toBe(SERVER_SETUP_BACKUP_SCRIPT_WORDS.copyFailed);
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.copyFailed).toBe(
+      "The backup is on this server, but copying it off the server failed. Run npm run backup on the server to see why.",
+    );
+    // Not "the last backup failed": it did not.
+    expect(ServerSetupChecklistUtil.getStatusWords(failed)).toBe(
+      "Failing: the last backup, on {{time}}, was not copied off the server.",
+    );
+    expect(failed.canChoose).toBe(ServerSetupChoiceKind.Confirmed);
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [failed] })),
+      );
+
+    expect(read!.checks[0]!.backupOffsite).toBe(
+      BackupScriptOffsiteOutcome.Failed,
+    );
+    expect(ServerSetupChecklistUtil.getStatusWords(read!.checks[0]!)).toBe(
+      SERVER_SETUP_BACKUP_SCRIPT_WORDS.failedCopy,
+    );
+    expect(
+      ServerSetupChecklistUtil.parseAnswer({
+        checks: [{ id: "backups", status: "done", backupOffsite: "true" }],
+      })!.checks[0]!.backupOffsite,
+    ).toBeUndefined();
+  });
+
+  test("a failed ClickHouse part is said first; a failed dump was copied nowhere", () => {
+    const both: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: true,
+          sizeInBytes: 2048,
+          clickhouse: BackupScriptClickhouseOutcome.Failed,
+          offsite: BackupScriptOffsiteOutcome.Failed,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+    const noDump: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: false,
+          sizeInBytes: null,
+          offsite: BackupScriptOffsiteOutcome.Skipped,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(both.status).toBe(ServerSetupStatus.Failing);
+    expect(both.reason).toBe(SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed);
+    expect(ServerSetupChecklistUtil.getStatusWords(both)).toBe(
+      "Failing: the last backup failed on {{time}}.",
+    );
+    expect(noDump.reason).toBe(SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed);
+    expect(noDump.backupOffsite).toBeUndefined();
   });
 
   test("the latest word wins: a confirmation after the run says more than it, and the next run more than the confirmation", () => {

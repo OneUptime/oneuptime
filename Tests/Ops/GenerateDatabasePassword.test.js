@@ -774,6 +774,8 @@ describe("wiring", () => {
         "MemoryBudget.js",
         // The doctor's: the nightly backup it schedules (#12897).
         "BackupSchedule.js",
+        // And its test of the copy off the server (#12899).
+        "BackupOffsiteCheck.js",
       ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),

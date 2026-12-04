@@ -2785,6 +2785,8 @@ describe("npm start", () => {
         "MemoryBudget.js",
         // The doctor's: the nightly backup it schedules (#12897).
         "BackupSchedule.js",
+        // And its test of the copy off the server (#12899).
+        "BackupOffsiteCheck.js",
       ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
@@ -2886,6 +2888,7 @@ describe("the scripts run on an older Node.js", () => {
   scripts.push("./Scripts/Install/MergeEnvTemplate.js");
   scripts.push("./Scripts/Install/MemoryBudget.js");
   scripts.push("./Scripts/Install/BackupSchedule.js");
+  scripts.push("./Scripts/Install/BackupOffsiteCheck.js");
 
   // Code without its comments and string literals.
   function codeOf(source) {

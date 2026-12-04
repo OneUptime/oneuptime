@@ -66,7 +66,10 @@ import ServerSetupChecklistUtil, {
   ServerSetupFacts,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
-import { BackupScriptRefusal } from "../../../Types/Backup/BackupScriptRun";
+import {
+  BackupScriptOffsiteOutcome,
+  BackupScriptRefusal,
+} from "../../../Types/Backup/BackupScriptRun";
 import path from "path";
 
 /*
@@ -1069,6 +1072,55 @@ describe("the server setup checklist, in its own words", () => {
     expect(finding.sentence).toBe(
       "Failing: the last backup failed on 2026-11-10 09:30 UTC for lack of disk space.",
     );
+  });
+
+  // #12899: a backup whose copy off the server failed says that, not that the backup failed.
+  test("a backup that was not copied off the server says so, and since when; one that was says nothing", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          lastBackup: null,
+          lastScriptBackup: {
+            at: EARLIER,
+            succeeded: true,
+            sizeInBytes: 2048,
+            offsite: BackupScriptOffsiteOutcome.Failed,
+          },
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-backups");
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.sentence).toBe(
+      "Failing: the last backup, on 2026-11-10 09:30 UTC, was not copied off the server.",
+    );
+
+    // A run that just finished, so that it is not out of date either.
+    const justNow: string = new Date().toISOString();
+
+    for (const offsite of [
+      BackupScriptOffsiteOutcome.Ok,
+      BackupScriptOffsiteOutcome.Skipped,
+    ]) {
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            serverSetup: checklist({
+              lastBackup: null,
+              lastScriptBackup: {
+                at: justNow,
+                succeeded: true,
+                sizeInBytes: 2048,
+                offsite: offsite,
+              },
+            }),
+          }),
+        ).filter((entry: InstallationHealthFinding) => {
+          return entry.id === "setup-backups";
+        }),
+      ).toEqual([]);
+    }
   });
 
   test("a step an admin chose to do without is finished: nothing to say", () => {

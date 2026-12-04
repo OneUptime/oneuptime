@@ -21,6 +21,13 @@
 # 31 of them by accident, of all ages. Scripts/Install/BackupDumps.sh says
 # how dumps are named, aged and kept.
 #
+# With BACKUP_OFFSITE_DESTINATION set in config.env - s3://bucket/folder,
+# sftp://user@host/folder or a mounted folder - each good dump is copied off
+# this server too, its copy's size checked, and the copies there older than
+# BACKUP_KEEP_DAYS deleted (#12899, Scripts/Install/BackupOffsite.sh). A copy
+# that fails leaves the backup as it is, says so, and ends the run with an
+# error.
+#
 # Pass --with-clickhouse (or set BACKUP_CLICKHOUSE=true) to also export
 # ClickHouse analytics tables alongside the PostgreSQL dump.
 # Pass --clickhouse-native-backup (or set CLICKHOUSE_NATIVE_BACKUP=true and
@@ -47,6 +54,11 @@ fi
 # to keep (#12903).
 # shellcheck source=Scripts/Install/BackupDumps.sh
 . ./Scripts/Install/BackupDumps.sh
+
+# How a dump is copied off this server, when BACKUP_OFFSITE_DESTINATION says
+# where (#12899).
+# shellcheck source=Scripts/Install/BackupOffsite.sh
+. ./Scripts/Install/BackupOffsite.sh
 
 WITH_CLICKHOUSE="${BACKUP_CLICKHOUSE:-false}"
 USE_CLICKHOUSE_NATIVE_BACKUP="${CLICKHOUSE_NATIVE_BACKUP:-false}"
@@ -199,6 +211,8 @@ echo "Starting backup...."
 # first dump goes by the size of the database itself.
 BACKUP_STATUS=0
 BACKUP_REFUSED=""
+# Whether this run made a dump: the one a copy off this server copies (#12899).
+BACKUP_DUMPED="false"
 BACKUP_RESERVE=0
 BACKUP_ESTIMATE=""
 if [ "$SCHEDULED" = "true" ]; then
@@ -270,8 +284,12 @@ elif ! mv -f "$BACKUP_FOLDER/$BACKUP_PARTIAL_NAME" "$BACKUP_FOLDER/$BACKUP_FILE_
     echo "Backup failed: pg_dump finished, but $BACKUP_PARTIAL_NAME could not be renamed to $BACKUP_FILE_NAME. Check that you may write to $BACKUP_FOLDER."
 else
     BACKUP_EXIT=0
+    BACKUP_DUMPED="true"
     echo "Backup completed successfully: $BACKUP_FOLDER/$BACKUP_FILE_NAME"
-    echo "Reminder: back up config.env (especially ENCRYPTION_SECRET) separately. Without ENCRYPTION_SECRET, encrypted secrets in PostgreSQL cannot be decrypted after a restore."
+    # Unless config.env is about to be copied off this server with it (#12899).
+    if [ -z "${BACKUP_OFFSITE_DESTINATION:-}" ] || ! backup_offsite_includes_config; then
+        echo "Reminder: back up config.env (especially ENCRYPTION_SECRET) separately. Without ENCRYPTION_SECRET, encrypted secrets in PostgreSQL cannot be decrypted after a restore."
+    fi
     backup_keep_days
 fi
 
@@ -360,11 +378,27 @@ if [ "$BACKUP_EXIT" -eq 0 ] && [ "$WITH_CLICKHOUSE" = "true" ]; then
     fi
 fi
 
+# A copy off this server (#12899), when BACKUP_OFFSITE_DESTINATION says
+# where: of a good dump, whatever its ClickHouse part did. OFFSITE_OUTCOME is
+# what OneUptime is told of it: ok, failed, or skipped when there was nowhere
+# to copy to, or no dump to copy. A copy that fails ends the run with an
+# error, and is told apart from the backup, which still succeeded.
+OFFSITE_OUTCOME="skipped"
+if [ "$BACKUP_DUMPED" = "true" ] && [ -n "${BACKUP_OFFSITE_DESTINATION:-}" ]; then
+    if backup_offsite_copy "$BACKUP_FOLDER" "$BACKUP_FILE_NAME" "$BACKUP_KEEP_DAYS"; then
+        OFFSITE_OUTCOME="ok"
+    else
+        OFFSITE_OUTCOME="failed"
+        BACKUP_EXIT=1
+    fi
+fi
+
 # Tell OneUptime how it went, so the Admin Dashboard's Server Setup reads the
 # server's backups rather than asking (Scripts/Install/BackupScriptRun.js),
-# and why a run was refused (#12897). It never changes the backup or this
-# script's exit status, and Node.js is needed for it alone.
-BACKUP_REPORT_OPTIONS=(--clickhouse="$CLICKHOUSE_OUTCOME")
+# why a run was refused (#12897), and how its copy off the server went
+# (#12899). It never changes the backup or this script's exit status, and
+# Node.js is needed for it alone.
+BACKUP_REPORT_OPTIONS=(--clickhouse="$CLICKHOUSE_OUTCOME" --offsite="$OFFSITE_OUTCOME")
 if [ -n "$BACKUP_REFUSED" ]; then
     BACKUP_REPORT_OPTIONS+=(--refused=no-room)
 fi

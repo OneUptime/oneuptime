@@ -144,6 +144,9 @@ const SOURCES: Record<string, string> = {
   backup: "backup.sh",
   backupDumps: "Scripts/Install/BackupDumps.sh",
   backupSchedule: "Scripts/Install/BackupSchedule.js",
+  backupOffsite: "Scripts/Install/BackupOffsite.sh",
+  backupOffsiteCheck: "Scripts/Install/BackupOffsiteCheck.js",
+  doctor: "Scripts/Install/Doctor.js",
   restore: "restore.sh",
   ingressConfig: "packages/Nginx/default.conf.template",
   ingressTemplates: "packages/Nginx/envsubst-on-templates.sh",
@@ -2342,7 +2345,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
       'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" "${BACKUP_REPORT_OPTIONS[@]}" || true',
     );
     expect(backup).toContain(
-      'BACKUP_REPORT_OPTIONS=(--clickhouse="$CLICKHOUSE_OUTCOME")',
+      'BACKUP_REPORT_OPTIONS=(--clickhouse="$CLICKHOUSE_OUTCOME" --offsite="$OFFSITE_OUTCOME")',
     );
     expect(backup).toContain('exit "$BACKUP_EXIT"');
     expect(backup).toContain("BACKUP_EXIT=1");
@@ -2416,6 +2419,119 @@ describe("Docker Compose, against the compose files and scripts", () => {
 
     expect(page).toContain(
       "When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.",
+    );
+  });
+
+  /*
+   * #12899: with BACKUP_OFFSITE_DESTINATION set, each backup is copied off
+   * the server, to the places and in the way the page says; a failed copy
+   * fails the run and Server Setup says so; and config.env goes too when
+   * asked, encrypted, read back with the command the page shows.
+   */
+  it("each backup is copied off the server where BACKUP_OFFSITE_DESTINATION says, as the page says, and config.env reads back with the page's command", () => {
+    const offsite: string = readSource("backupOffsite");
+    const backup: string = readSource("backup");
+    const config: Map<string, string> = configExample();
+
+    // Empty as it ships, so nothing leaves the server; each named on the page.
+    for (const name of [
+      "BACKUP_OFFSITE_DESTINATION",
+      "BACKUP_OFFSITE_ENDPOINT",
+      "BACKUP_OFFSITE_REGION",
+      "BACKUP_OFFSITE_ACCESS_KEY_ID",
+      "BACKUP_OFFSITE_SECRET_ACCESS_KEY",
+      "BACKUP_OFFSITE_SSH_KEY",
+      "BACKUP_OFFSITE_PASSPHRASE",
+    ]) {
+      expect({ name, value: config.get(name) }).toEqual({ name, value: "" });
+      expect({ name, named: page.includes(`\`${name}\``) }).toEqual({
+        name,
+        named: true,
+      });
+    }
+    expect(config.get("BACKUP_OFFSITE_INCLUDE_CONFIG")).toBe("false");
+
+    // After a good dump, in a pinned rclone image; a failed copy fails the run.
+    expect(offsite).toMatch(
+      /^BACKUP_OFFSITE_IMAGE="rclone\/rclone:\d+\.\d+\.\d+"$/m,
+    );
+    expect(backup).toContain(
+      'if [ "$BACKUP_DUMPED" = "true" ] && [ -n "${BACKUP_OFFSITE_DESTINATION:-}" ]; then',
+    );
+    expect(backup).toContain(
+      'if backup_offsite_copy "$BACKUP_FOLDER" "$BACKUP_FILE_NAME" "$BACKUP_KEEP_DAYS"; then',
+    );
+    expect(blockFrom(backup, 'OFFSITE_OUTCOME="failed"', "fi")).toContain(
+      "BACKUP_EXIT=1",
+    );
+    // The copy's size, and the copies kept there, by BACKUP_KEEP_DAYS, never the one just made.
+    expect(offsite).toContain('if [ "$copied" != "$size" ]; then');
+    expect(offsite).toContain('[ "$name" = "$kept" ]');
+    // The four places, as the page lists them.
+    expect(offsite).toContain('"RCLONE_CONFIG_OFFSITE_PROVIDER=AWS"');
+    expect(offsite).toContain('"RCLONE_CONFIG_OFFSITE_ENDPOINT=$endpoint"');
+    expect(offsite).toContain('"RCLONE_CONFIG_OFFSITE_ENV_AUTH=true"');
+    expect(offsite).toContain(
+      "for candidate in id_ed25519 id_ecdsa id_rsa; do",
+    );
+    expect(offsite).toContain('known_hosts="$home/.ssh/known_hosts"');
+    expect(offsite).toContain('"--volume=$path:/offsite"');
+    // Keys by name only, never on a command line.
+    expect(offsite).toContain('names+=(-e "${assignment%%=*}")');
+    expect(offsite).toContain("-pass env:BACKUP_OFFSITE_PASSPHRASE");
+
+    // config.env, encrypted as the page's command decrypts it, beside its backup.
+    const cipherLine: RegExp = /^BACKUP_OFFSITE_CIPHER=\((.+)\)$/m;
+    const decryptLine: RegExp = /^BACKUP_OFFSITE_DECRYPT="(.+)"$/m;
+    const cipher: string = cipherLine.exec(offsite)![1]!;
+    const decrypt: string = decryptLine.exec(offsite)![1]!;
+
+    expect(decrypt).toBe(`openssl enc -d ${cipher}`);
+    expect(offsite).toContain(
+      "printf 'config-%s.env.enc\\n' \"${stem%.backup}\"",
+    );
+
+    // npm run doctor tries it.
+    expect(readSource("doctor")).toContain(
+      'const { checkOffsite } = require("./BackupOffsiteCheck");',
+    );
+    expect(readSource("backupOffsiteCheck")).toContain(
+      'return spawnSync("bash", [SCRIPT, "--test"], {',
+    );
+    for (const step of ["rcat", "cat", "lsf", "deletefile"]) {
+      expect(blockFrom(offsite, "backup_offsite_test() {", "\n}\n")).toContain(
+        `-- ${step} `,
+      );
+    }
+
+    // Server Setup, in the words the page gives it.
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.failedCopy).toContain(
+      "was not copied off the server.",
+    );
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.doneCopied).toContain(
+      "copied off the server.",
+    );
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.doneHereOnly).toContain(
+      "on this server only.",
+    );
+
+    expect(page).toContain(
+      "Set `BACKUP_OFFSITE_DESTINATION` in `config.env`, and `npm run backup` copies each backup it makes there, checks that the copy is the backup's size, and deletes the copies there made more than `BACKUP_KEEP_DAYS` days before it, never the one it just made. It copies with rclone, in the `rclone/rclone` Docker image, so there is nothing to install. Left empty, as it ships, the backups stay on this server only.",
+    );
+    expect(page).toContain(
+      "It signs in with the private key `BACKUP_OFFSITE_SSH_KEY` names, else `~/.ssh/id_ed25519`, `id_ecdsa` or `id_rsa`, and only to a server whose key is in `~/.ssh/known_hosts`",
+    );
+    expect(page).toContain(
+      "`npm run doctor` does each of these with a test file, and says which failed",
+    );
+    expect(page).toContain(
+      "When a copy fails, the backup stays in the `Backups` folder, the run says why and ends with an error, and Server Setup shows the backup as failing: it says the last backup was not copied off the server. Otherwise Server Setup says whether the last backup was copied off the server, or is on this server only.",
+    );
+    expect(page).toContain(
+      "Beside each backup, `config.env` is copied encrypted with that passphrase, as `config-<date>T<time>Z-v<version>.env.enc`.",
+    );
+    expect(page).toContain(
+      `${decrypt} -in config-<date>T<time>Z-v<version>.env.enc -out config.env`,
     );
   });
 

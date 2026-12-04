@@ -32,6 +32,7 @@ const { execFile } = require("child_process");
 const {
   BACKUP_SCRIPT_RUN_PATH,
   CLICKHOUSE_OUTCOMES,
+  OFFSITE_OUTCOMES,
   REFUSALS,
   backupOutcomeOf,
   describeAnswer,
@@ -128,6 +129,43 @@ describe("how the run went", () => {
     }
   });
 
+  /*
+   * #12899: a copy off the server that failed is no failed backup:
+   * `succeeded` stays pg_dump's, and how the copy went is said beside it.
+   */
+  test("how the copy off the server went is said beside pg_dump's outcome, never in place of it", () => {
+    expect(OFFSITE_OUTCOMES).toEqual(["ok", "failed", "skipped"]);
+    expect(backupOutcomeOf("0", 4096, "skipped", undefined, "failed")).toEqual({
+      succeeded: true,
+      sizeInBytes: 4096,
+      clickhouse: "skipped",
+      offsite: "failed",
+    });
+    expect(backupOutcomeOf("0", 4096, "ok", undefined, "ok")).toEqual({
+      succeeded: true,
+      sizeInBytes: 4096,
+      clickhouse: "ok",
+      offsite: "ok",
+    });
+    expect(backupOutcomeOf("1", null, "skipped", "no-room", "skipped")).toEqual(
+      {
+        succeeded: false,
+        sizeInBytes: null,
+        clickhouse: "skipped",
+        refused: "no-room",
+        offsite: "skipped",
+      },
+    );
+
+    // One that is not ok, failed or skipped is left out, as an older backup.sh leaves it out.
+    for (const offsite of [undefined, "", "true", "FAILED"]) {
+      expect(backupOutcomeOf("0", 10, undefined, undefined, offsite)).toEqual({
+        succeeded: true,
+        sizeInBytes: 10,
+      });
+    }
+  });
+
   test("the options after the dump are --name=value; anything else is ignored", () => {
     expect(
       optionsOf(["--clickhouse=failed", "stray", "-x", "--offsite=true"]),
@@ -190,6 +228,44 @@ describe("what it says", () => {
         "OneUptime was told about this backup: Server Setup in the Admin Dashboard shows when the last one finished.",
       );
     }
+  });
+
+  test("told of a copy off the server that failed: says the backup succeeded, and the copy did not (#12899)", () => {
+    expect(
+      describeAnswer(
+        { status: 200 },
+        { succeeded: true, sizeInBytes: 10, offsite: "failed" },
+        "http://localhost",
+      ),
+    ).toEqual({
+      told: true,
+      line: "OneUptime was told that this backup succeeded, and that copying it off the server failed: Server Setup in the Admin Dashboard says so until a backup is copied.",
+    });
+    // Copied, or with nowhere to copy to: as before.
+    for (const offsite of ["ok", "skipped"]) {
+      expect(
+        describeAnswer(
+          { status: 200 },
+          { succeeded: true, sizeInBytes: 10, offsite: offsite },
+          "http://localhost",
+        ).line,
+      ).toBe(
+        "OneUptime was told about this backup: Server Setup in the Admin Dashboard shows when the last one finished.",
+      );
+    }
+    // A failed ClickHouse part is said first.
+    expect(
+      describeAnswer(
+        { status: 200 },
+        {
+          succeeded: true,
+          sizeInBytes: 10,
+          clickhouse: "failed",
+          offsite: "failed",
+        },
+        "http://localhost",
+      ).line,
+    ).toContain("the ClickHouse part of this backup failed");
   });
 
   test("an older server, a key it refused, one that failed, one that is down: not told, and why", () => {
@@ -534,6 +610,44 @@ describe("run as backup.sh runs it", () => {
         sizeInBytes: null,
         clickhouse: "skipped",
         refused: "no-room",
+      },
+    ]);
+  });
+
+  test("a run whose copy off the server failed is told so, beside pg_dump's success (#12899)", async () => {
+    const received = [];
+    const port = await serve((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        received.push(JSON.parse(body));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      });
+    });
+
+    const result = await runTool(
+      { ONEUPTIME_SECRET: SECRET, ONEUPTIME_HTTP_PORT: `127.0.0.1:${port}` },
+      [
+        "0",
+        path.join(directory, "db-17.backup"),
+        "--clickhouse=skipped",
+        "--offsite=failed",
+      ],
+    );
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(
+      "OneUptime was told that this backup succeeded, and that copying it off the server failed",
+    );
+    expect(received).toEqual([
+      {
+        succeeded: true,
+        sizeInBytes: "PGDMP 12345".length,
+        clickhouse: "skipped",
+        offsite: "failed",
       },
     ]);
   });

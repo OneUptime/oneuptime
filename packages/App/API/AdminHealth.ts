@@ -2047,8 +2047,10 @@ router.post(
  * as backed up (the router hands the route ClusterKeyAuthorization's check,
  * which refuses a missing, wrong or shipped key, and the key in a URL). The
  * server keeps when it was told, whether it succeeded, the dump's size and
- * how its ClickHouse part went (`clickhouse`, #12910)
- * (GlobalConfig.backupScriptLastRun), and nothing else the body holds.
+ * how its ClickHouse part went (`clickhouse`, #12910), why it was refused
+ * (`refused`, #12897) and how its copy off the server went (`offsite`,
+ * #12899) (GlobalConfig.backupScriptLastRun), and nothing else the body
+ * holds.
  *
  * An older server answers the newer script with a 404, which the script
  * says and lets the backup be; an older script never calls it, and the

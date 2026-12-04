@@ -1,8 +1,10 @@
 import { translationKey } from "../Translator";
 import {
+  BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
   BackupScriptRun,
   isBackupScriptClickhouseFailed,
+  isBackupScriptOffsiteFailed,
 } from "../Backup/BackupScriptRun";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
@@ -460,7 +462,9 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
  * backed up with, and why a run that failed did - the script prints that,
  * on the server, not the server. A run that backed up PostgreSQL but not
  * the ClickHouse it was asked for says which part failed (#12910), and one
- * refused because the disk had no room for its dump says so (#12897).
+ * refused because the disk had no room for its dump says so (#12897). A
+ * backup copied off the server is told from one on the server only, and a
+ * copy that failed from a backup that did (#12899).
  */
 export const SERVER_SETUP_BACKUP_SCRIPT_WORDS: {
   done: string;
@@ -468,6 +472,11 @@ export const SERVER_SETUP_BACKUP_SCRIPT_WORDS: {
   clickhouseFailed: string;
   failedForRoom: string;
   noRoom: string;
+  doneCopied: string;
+  doneHereOnly: string;
+  hereOnly: string;
+  failedCopy: string;
+  copyFailed: string;
 } = {
   done: translationKey("Backed up with npm run backup."),
   failed: translationKey(
@@ -482,6 +491,25 @@ export const SERVER_SETUP_BACKUP_SCRIPT_WORDS: {
   ),
   noRoom: translationKey(
     "There was not enough free disk space for the next backup, so nothing was written. Free some space, or keep fewer days of backups (BACKUP_KEEP_DAYS in config.env). Run npm run backup on the server to see how much it needs.",
+  ),
+  // The status line of a backup copied off the server (BACKUP_OFFSITE_DESTINATION), in place of `done`.
+  doneCopied: translationKey(
+    "Backed up with npm run backup, and copied off the server.",
+  ),
+  // The status line of a backup kept on the server only, in place of `done`.
+  doneHereOnly: translationKey(
+    "Backed up with npm run backup, on this server only.",
+  ),
+  // What to do about it, under that line.
+  hereOnly: translationKey(
+    "A backup on the same disk as the database does not survive the loss of that disk. Set BACKUP_OFFSITE_DESTINATION in config.env to copy each backup off the server.",
+  ),
+  // The status line of a backup whose copy off the server failed, in place of "Failing: the last backup failed on {{time}}.".
+  failedCopy: translationKey(
+    "Failing: the last backup, on {{time}}, was not copied off the server.",
+  ),
+  copyFailed: translationKey(
+    "The backup is on this server, but copying it off the server failed. Run npm run backup on the server to see why.",
   ),
 };
 
@@ -630,6 +658,11 @@ export interface ServerSetupCheckResult {
   backupMadeBy?: ServerSetupBackupMadeBy | undefined;
   // Why the last run of `npm run backup` made no dump, when it was refused (Backups only, #12897).
   backupRefused?: BackupScriptRefusal | undefined;
+  /*
+   * How the last run of `npm run backup` copied its backup off the server,
+   * when it backed up and said (Backups only, #12899).
+   */
+  backupOffsite?: BackupScriptOffsiteOutcome | undefined;
   /*
    * What else the check says, as the server wrote it: what is wrong with a
    * setting that leaves the check as it stands - GLOBAL_TWILIO_CALL_VOICE's
@@ -1078,6 +1111,9 @@ export default class ServerSetupChecklistUtil {
    *     server cannot see, so a confirmation made after the run - "This
    *     server is backed up", offered while it is failing or out of date -
    *     says more than it, and the next run says more than the confirmation.
+   *     Its copy off the server (#12899): failing when the copy failed, said
+   *     apart from the backup, which is there; and a backup copied off the
+   *     server is told from one on the server only.
    *   - Neither: the admin's confirmation, or not set up.
    */
   private static evaluateBackups(
@@ -1139,9 +1175,12 @@ export default class ServerSetupChecklistUtil {
         SERVER_SETUP_BACKUP_STALE_AFTER_DAYS * 24 * 60 * 60 * 1000;
       const isClickhouseFailed: boolean =
         isBackupScriptClickhouseFailed(script);
+      // Said when nothing else of the run failed: a failed ClickHouse part is said first.
+      const isCopyFailed: boolean =
+        !isClickhouseFailed && isBackupScriptOffsiteFailed(script);
 
       const status: ServerSetupStatus =
-        !script.succeeded || isClickhouseFailed
+        !script.succeeded || isClickhouseFailed || isCopyFailed
           ? ServerSetupStatus.Failing
           : isStale
             ? ServerSetupStatus.Stale
@@ -1161,7 +1200,9 @@ export default class ServerSetupChecklistUtil {
               ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed
               : isClickhouseFailed
                 ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed
-                : null,
+                : isCopyFailed
+                  ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.copyFailed
+                  : null,
           // Offered while it fails or is out of date: the operator's word then.
           isChoiceApplicable: true,
         }),
@@ -1170,6 +1211,14 @@ export default class ServerSetupChecklistUtil {
 
       if (isRefusedForRoom) {
         answer.backupRefused = BackupScriptRefusal.NoRoom;
+      }
+
+      if (
+        script.succeeded &&
+        script.offsite &&
+        (isCopyFailed || script.offsite !== BackupScriptOffsiteOutcome.Failed)
+      ) {
+        answer.backupOffsite = script.offsite;
       }
 
       return answer;
@@ -1381,20 +1430,39 @@ export default class ServerSetupChecklistUtil {
    * The status line of a check, in English with its placeholders. Backups
    * that `npm run backup` made say so: "Backed up with npm run backup.",
    * where the Enterprise Edition's say "Backed up on a schedule.", and a
-   * run refused for lack of disk space says that (#12897).
+   * run refused for lack of disk space says that (#12897). Whether it was
+   * copied off the server is said too, and a copy that failed (#12899).
    */
   public static getStatusWords(check: {
     id: ServerSetupCheckId;
     status: ServerSetupStatus;
     backupMadeBy?: ServerSetupBackupMadeBy | undefined;
     backupRefused?: BackupScriptRefusal | undefined;
+    backupOffsite?: BackupScriptOffsiteOutcome | undefined;
   }): string {
     if (
       check.id === ServerSetupCheckId.Backups &&
       check.status === ServerSetupStatus.Done &&
       check.backupMadeBy === ServerSetupBackupMadeBy.Script
     ) {
+      if (check.backupOffsite === BackupScriptOffsiteOutcome.Ok) {
+        return SERVER_SETUP_BACKUP_SCRIPT_WORDS.doneCopied;
+      }
+
+      if (check.backupOffsite === BackupScriptOffsiteOutcome.Skipped) {
+        return SERVER_SETUP_BACKUP_SCRIPT_WORDS.doneHereOnly;
+      }
+
       return SERVER_SETUP_BACKUP_SCRIPT_WORDS.done;
+    }
+
+    if (
+      check.id === ServerSetupCheckId.Backups &&
+      check.status === ServerSetupStatus.Failing &&
+      check.backupMadeBy === ServerSetupBackupMadeBy.Script &&
+      check.backupOffsite === BackupScriptOffsiteOutcome.Failed
+    ) {
+      return SERVER_SETUP_BACKUP_SCRIPT_WORDS.failedCopy;
     }
 
     if (
@@ -1522,6 +1590,15 @@ export default class ServerSetupChecklistUtil {
               )
                 ? {
                     backupRefused: row["backupRefused"] as BackupScriptRefusal,
+                  }
+                : {}),
+              ...(Object.values(BackupScriptOffsiteOutcome).includes(
+                row["backupOffsite"] as BackupScriptOffsiteOutcome,
+              )
+                ? {
+                    backupOffsite: row[
+                      "backupOffsite"
+                    ] as BackupScriptOffsiteOutcome,
                   }
                 : {}),
             }

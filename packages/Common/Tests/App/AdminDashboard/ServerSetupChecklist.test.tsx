@@ -102,6 +102,7 @@ import {
 import Protocol from "../../../Types/API/Protocol";
 import {
   BackupScriptClickhouseOutcome,
+  BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
 } from "../../../Types/Backup/BackupScriptRun";
 import {
@@ -929,6 +930,77 @@ describe("backups npm run backup reported", () => {
     );
     expect(backups.checked.map(words)).toEqual([
       "There was not enough free disk space for the next backup, so nothing was written. Free some space, or keep fewer days of backups (BACKUP_KEEP_DAYS in config.env). Run npm run backup on the server to see how much it needs.",
+    ]);
+    expect(actionsOf(backups)).toEqual(DOCKER_COMPOSE_STEPS);
+  });
+
+  // #12899: copied off the server, kept on it only, or a copy that failed.
+  test("a run copied off the server says so; one kept on this server only says where to copy it", () => {
+    const backups: (offsite: BackupScriptOffsiteOutcome) => ServerSetupRow = (
+      offsite: BackupScriptOffsiteOutcome,
+    ): ServerSetupRow => {
+      return row(
+        rowsFor(
+          answerFor({
+            installKind: ServerInstallKind.DockerCompose,
+            lastScriptBackup: {
+              at: HOURS_AGO,
+              succeeded: true,
+              sizeInBytes: 52428800,
+              offsite: offsite,
+            },
+          }),
+        ),
+        ServerSetupCheckId.Backups,
+      );
+    };
+    const copied: ServerSetupRow = backups(BackupScriptOffsiteOutcome.Ok);
+    const hereOnly: ServerSetupRow = backups(
+      BackupScriptOffsiteOutcome.Skipped,
+    );
+
+    expect(copied.isFinished).toBe(true);
+    expect(words(copied.status)).toBe(
+      "Backed up with npm run backup, and copied off the server.",
+    );
+    expect(copied.checked.map(words)).toEqual([
+      `The last backup finished on [${HOURS_AGO}].`,
+    ]);
+
+    expect(hereOnly.isFinished).toBe(true);
+    expect(words(hereOnly.status)).toBe(
+      "Backed up with npm run backup, on this server only.",
+    );
+    expect(hereOnly.checked.map(words)).toEqual([
+      `The last backup finished on [${HOURS_AGO}].`,
+      "A backup on the same disk as the database does not survive the loss of that disk. Set BACKUP_OFFSITE_DESTINATION in config.env to copy each backup off the server.",
+    ]);
+    expect(hereOnly.actions).toEqual([]);
+  });
+
+  test("a run whose copy off the server failed: failing, it says the backup is on this server, and the steps", () => {
+    const backups: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          installKind: ServerInstallKind.DockerCompose,
+          lastScriptBackup: {
+            at: HOURS_AGO,
+            succeeded: true,
+            sizeInBytes: 52428800,
+            offsite: BackupScriptOffsiteOutcome.Failed,
+          },
+        }),
+      ),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(backups.isFinished).toBe(false);
+    expect(backups.isFailing).toBe(true);
+    expect(words(backups.status)).toBe(
+      `Failing: the last backup, on [${HOURS_AGO}], was not copied off the server.`,
+    );
+    expect(backups.checked.map(words)).toEqual([
+      "The backup is on this server, but copying it off the server failed. Run npm run backup on the server to see why.",
     ]);
     expect(actionsOf(backups)).toEqual(DOCKER_COMPOSE_STEPS);
   });
