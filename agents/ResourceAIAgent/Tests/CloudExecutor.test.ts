@@ -693,9 +693,11 @@ describe("AWS: ECS services", () => {
         call.request.headers["X-Amz-Security-Token"],
         "session-token-1",
       );
+      // The format it reads (JSON) is asked for in a signed Accept.
+      assert.strictEqual(call.accept, "application/json");
       assert.match(
         call.request.headers["Authorization"] || "",
-        /^AWS4-HMAC-SHA256 Credential=ASIASESSION000000001\/20261027\/us-east-1\/ecs\/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-security-token;x-amz-target, Signature=[0-9a-f]{64}$/,
+        /^AWS4-HMAC-SHA256 Credential=ASIASESSION000000001\/20261027\/us-east-1\/ecs\/aws4_request, SignedHeaders=accept;content-type;host;x-amz-date;x-amz-security-token;x-amz-target, Signature=[0-9a-f]{64}$/,
       );
     }
 

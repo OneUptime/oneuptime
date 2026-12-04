@@ -22,15 +22,28 @@ import { XmlElement, parseXml, xmlFind, xmlText } from "./CloudXml";
  * Calls to AWS's APIs, signed with SigV4, in the three protocols the
  * agent's operations use:
  *
- *   query  STS, EC2, RDS, Auto Scaling: a form POST of Action, Version and
- *          the parameters; the answer is XML (CloudXml reads it).
- *   json   ECS and Application Auto Scaling (JSON 1.1), SQS (JSON 1.0): a
- *          POST of a JSON body naming the operation in X-Amz-Target.
+ *   query  STS, EC2, RDS, Auto Scaling, Elastic Beanstalk: a form POST of
+ *          Action, Version and the parameters; the answer is XML (CloudXml
+ *          reads it).
+ *   json   ECS and Application Auto Scaling (JSON 1.1), SQS and App Runner
+ *          (JSON 1.0): a POST of a JSON body naming the operation in
+ *          X-Amz-Target.
  *   rest   Lambda: a method and a path, JSON in and out.
+ *
+ * Every call asks for its protocol's format in Accept (signed with its
+ * other headers): a Query service asked for JSON answers in JSON (STS
+ * does), which CloudXml cannot read, so a Query call asks for XML. EC2
+ * answers in XML whatever it is asked.
  *
  * Every call names the IAM action it needs, so an error answer can say
  * exactly which permission the agent's role lacks.
  */
+
+// The formats the agent reads AWS's answers in, as a call asks for them in Accept.
+export type AwsAnswerFormat = "application/xml" | "application/json";
+
+export const AWS_QUERY_ACCEPT: AwsAnswerFormat = "application/xml";
+export const AWS_JSON_ACCEPT: AwsAnswerFormat = "application/json";
 
 export const STS_API_VERSION: string = "2011-06-15";
 export const EC2_API_VERSION: string = "2016-11-15";
@@ -173,7 +186,7 @@ export interface AwsClientOptions {
 export class AwsClient {
   public constructor(private readonly options: AwsClientOptions) {}
 
-  // A Query-protocol call (STS, EC2, RDS, Auto Scaling): the answer's root element.
+  // A Query-protocol call (STS, EC2, RDS, Auto Scaling, Elastic Beanstalk): the answer's root element.
   public async query(data: {
     endpointPrefix: string;
     signingName: string;
@@ -194,8 +207,8 @@ export class AwsClient {
       host: data.host || awsHost(data.endpointPrefix, data.region),
       path: "/",
       query: {},
+      accept: AWS_QUERY_ACCEPT,
       headers: {
-        Accept: "application/xml",
         "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
       },
       body,
@@ -221,7 +234,7 @@ export class AwsClient {
     return root;
   }
 
-  // A JSON 1.0 / 1.1 call (ECS, Application Auto Scaling, SQS): the answer's object.
+  // A JSON 1.0 / 1.1 call (ECS, Application Auto Scaling, SQS, App Runner): the answer's object.
   public async json(data: {
     endpointPrefix: string;
     signingName: string;
@@ -236,6 +249,7 @@ export class AwsClient {
       host: awsHost(data.endpointPrefix, data.region),
       path: "/",
       query: {},
+      accept: AWS_JSON_ACCEPT,
       headers: {
         "Content-Type": `application/x-amz-json-${data.jsonVersion}`,
         "X-Amz-Target": data.target,
@@ -274,6 +288,7 @@ export class AwsClient {
       host: awsHost(data.endpointPrefix, data.region),
       path: buildAwsPath(data.segments),
       query: data.query || {},
+      accept: AWS_JSON_ACCEPT,
       headers,
       body,
       signingName: data.signingName,
@@ -315,6 +330,8 @@ export class AwsClient {
     host: string;
     path: string;
     query: Record<string, string>;
+    // The format the answer is read in: what Accept asks for.
+    accept: AwsAnswerFormat;
     headers: Record<string, string>;
     body: string;
     signingName: string;
@@ -327,7 +344,7 @@ export class AwsClient {
       path: data.path,
       query: data.query,
       host: data.host,
-      headers: { ...data.headers },
+      headers: { ...data.headers, Accept: data.accept },
       body: data.body,
       service: data.signingName,
       region: data.region,
@@ -344,7 +361,6 @@ export class AwsClient {
         method: data.method,
         url,
         headers: {
-          Accept: "application/json",
           ...signed.headers,
           "User-Agent": this.options.userAgent,
         },
