@@ -104,7 +104,7 @@ Open the sign-up link that holds your server's setup token, and sign up. The fir
 
 ## Finish setting up the server
 
-The Admin Dashboard's **Server Setup** page, at `/admin/setup`, lists what a new server needs, most important first. Email, HTTPS and who can sign up are required. SMS and calls, a global probe, backups and update checks are recommended. Each item has a button that opens the place where it is set, and `npm start` ends by printing this page's address.
+The Admin Dashboard's **Server Setup** page, at `/admin/setup`, lists what a new server needs, most important first. Email, HTTPS and who can sign up are required. Two-factor authentication for every master admin, SMS and calls, a global probe, backups and update checks are recommended: each master admin turns on two-factor authentication on their own profile in the Dashboard, and until they do, the checklist and the Health page name them. Each item has a button that opens the place where it is set, and `npm start` ends by printing this page's address.
 
 :::steps
 ### Set up email

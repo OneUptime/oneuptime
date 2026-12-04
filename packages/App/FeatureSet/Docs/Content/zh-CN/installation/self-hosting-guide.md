@@ -104,7 +104,7 @@ Open the sign-up link that holds your server's setup token, and sign up. 新服�
 
 ## 完成服务器设置
 
-Admin Dashboard 的 **服务器设置** 页面位于 `/admin/setup`，按重要程度列出新服务器需要的东西。邮件、HTTPS 和谁可以注册是必需的。短信和电话、一个全局探测器、备份和更新检查是推荐的。每一项都有一个按钮，打开设置它的地方，而 `npm start` 最后会输出这个页面的地址。
+Admin Dashboard 的 **服务器设置** 页面位于 `/admin/setup`，按重要程度列出新服务器需要的东西。邮件、HTTPS 和谁可以注册是必需的。每位主管理员的双因素身份验证、短信和电话、一个全局探测器、备份和更新检查是推荐的：每位主管理员在 Dashboard 中自己的个人资料里开启双因素身份验证，在此之前，清单和 OneUptime 健康状况页面会列出尚未开启的人。每一项都有一个按钮，打开设置它的地方，而 `npm start` 最后会输出这个页面的地址。
 
 :::steps
 ### 设置邮件

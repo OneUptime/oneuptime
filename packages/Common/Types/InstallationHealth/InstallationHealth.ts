@@ -52,6 +52,7 @@ import {
   InstallationHealthChartFinding,
   judgeChartFindings,
 } from "./ChartFindings";
+import { INSTALLATION_HEALTH_MASTER_ADMINS } from "../ServerSetup/MasterAdminTwoFactor";
 import {
   INSTALLATION_HEALTH_DATABASE_MIGRATED_BY_WORDS,
   INSTALLATION_HEALTH_MIGRATIONS,
@@ -197,6 +198,11 @@ export enum InstallationHealthFindingId {
   ShippedProbeKey = "shipped-probe-key",
   ShippedClusterKey = "shipped-cluster-key",
   ShippedDatastorePassword = "shipped-datastore-password",
+  /*
+   * Master admins a password alone signs in (#12782), by email: the setup
+   * checklist's MasterAdminTwoFactor check, said with their names.
+   */
+  MasterAdminWithoutTwoFactor = "master-admin-without-2fa",
   InboundEmailSecretMissing = "inbound-email-secret-missing",
   /*
    * TELEMETRY_WAIT_FOR_ASYNC_INSERT off, as config.env files made before
@@ -729,6 +735,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "With Docker Compose, npm start gives the ClickHouse and Valkey it runs a random password; change PostgreSQL's in PostgreSQL first, then set the same value in config.env and run npm start. On Kubernetes, and for a datastore OneUptime does not run, change the password on the datastore first, then in your Helm values or config.env.",
+    ),
+  },
+  [InstallationHealthFindingId.MasterAdminWithoutTwoFactor]: {
+    title: translationKey("Two-factor authentication"),
+    words: translationKey(
+      "A password alone signs in {{admins}}: {{emails}}. A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over.",
+    ),
+    fix: translationKey(
+      "Each of them turns on two-factor authentication on their own profile in the Dashboard, under Two-factor authentication. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.",
     ),
   },
   [InstallationHealthFindingId.InboundEmailSecretMissing]: {
@@ -3254,6 +3269,30 @@ export default class InstallationHealthUtil {
 
     for (const check of facts.serverSetup.checks) {
       if (check.isFinished) {
+        continue;
+      }
+
+      // Master admins without two-factor authentication: said with their names (#12782).
+      if (
+        check.id === ServerSetupCheckId.MasterAdminTwoFactor &&
+        check.status === ServerSetupStatus.NotSetUp &&
+        check.masterAdminsWithoutTwoFactor &&
+        check.masterAdminsWithoutTwoFactor.length > 0
+      ) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.MasterAdminWithoutTwoFactor,
+            level: InstallationHealthLevel.Warn,
+            values: { emails: check.masterAdminsWithoutTwoFactor.join(", ") },
+            plurals: {
+              admins: {
+                count: check.masterAdminsWithoutTwoFactor.length,
+                ...INSTALLATION_HEALTH_MASTER_ADMINS,
+              },
+            },
+            adminPath: SERVER_SETUP_ADMIN_PATHS.users,
+          }),
+        );
         continue;
       }
 

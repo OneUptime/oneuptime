@@ -104,7 +104,7 @@ Open the sign-up link that holds your server's setup token, and sign up. Den fø
 
 ## Gør opsætningen af serveren færdig
 
-Siden **Serveropsætning** i Admin Dashboard, på `/admin/setup`, viser, hvad en ny server har brug for, det vigtigste først. E-mail, HTTPS og hvem der kan tilmelde sig, er påkrævet. Sms og opkald, en global sonde, backup og opdateringstjek anbefales. Hvert punkt har en knap, der åbner stedet, hvor det indstilles, og `npm start` slutter med at udskrive sidens adresse.
+Siden **Serveropsætning** i Admin Dashboard, på `/admin/setup`, viser, hvad en ny server har brug for, det vigtigste først. E-mail, HTTPS og hvem der kan tilmelde sig, er påkrævet. Tofaktorgodkendelse for hver hovedadministrator, sms og opkald, en global sonde, backup og opdateringstjek anbefales: hver hovedadministrator slår tofaktorgodkendelse til i sin egen profil i Dashboard, og indtil da nævner tjeklisten og siden OneUptime-tilstand dem, der ikke har gjort det endnu. Hvert punkt har en knap, der åbner stedet, hvor det indstilles, og `npm start` slutter med at udskrive sidens adresse.
 
 :::steps
 ### Opsæt e-mail

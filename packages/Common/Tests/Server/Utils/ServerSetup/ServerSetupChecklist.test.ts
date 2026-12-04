@@ -152,6 +152,7 @@ import User from "../../../../Models/DatabaseModels/User";
 import { BackupRunStatus } from "../../../../Types/Backup/BackupRunTypes";
 import { CallAndSmsProvider } from "../../../../Types/CallAndSMS/CallAndSmsProvider";
 import MailTransportType from "../../../../Types/Email/MailTransportType";
+import Email from "../../../../Types/Email";
 import Name from "../../../../Types/Name";
 import ObjectID from "../../../../Types/ObjectID";
 import PositiveNumber from "../../../../Types/PositiveNumber";
@@ -336,6 +337,7 @@ describe("what it reads", () => {
       [ServerSetupCheckId.Email, ServerSetupStatus.Done],
       [ServerSetupCheckId.Https, ServerSetupStatus.Done],
       [ServerSetupCheckId.Signups, ServerSetupStatus.Done],
+      [ServerSetupCheckId.MasterAdminTwoFactor, ServerSetupStatus.Done],
       [ServerSetupCheckId.SmsAndCalls, ServerSetupStatus.Done],
       [ServerSetupCheckId.Probes, ServerSetupStatus.Done],
       [ServerSetupCheckId.Backups, ServerSetupStatus.Done],
@@ -531,7 +533,8 @@ describe("what it reads", () => {
     const answer: ServerSetupChecklistAnswer =
       await ServerSetupChecklist.getAnswer();
 
-    expect(answer.checks).toHaveLength(10);
+    // Two-factor authentication for master admins made it eleven (#12782).
+    expect(answer.checks).toHaveLength(11);
     expect(find(answer, ServerSetupCheckId.Email).status).toBe(
       ServerSetupStatus.Untested,
     );
@@ -638,7 +641,14 @@ describe("who chose", () => {
 
     await ServerSetupChecklist.getAnswer();
 
-    expect(userFindBy).not.toHaveBeenCalled();
+    // Nobody looked up by id: the master admins are read apart (#12782).
+    expect(
+      userFindBy.mock.calls.filter((call: Array<unknown>): boolean => {
+        return (
+          "_id" in ((call[0] as { query: Record<string, unknown> }).query || {})
+        );
+      }),
+    ).toEqual([]);
 
     storedConfig = {
       serverSetupChoices: {
@@ -931,5 +941,61 @@ describe("npm run backup, how the server was installed, and push", () => {
         ServerSetupCheckId.BrowserPush,
       ).tests,
     ).toEqual([]);
+  });
+});
+
+describe("the master admins without two-factor authentication (#12782)", () => {
+  // The read of them: master admins only.
+  const masterAdminsCall: () =>
+    | { query: unknown; props: unknown }
+    | undefined = (): { query: unknown; props: unknown } | undefined => {
+    return userFindBy.mock.calls
+      .map((call: Array<unknown>): { query: unknown; props: unknown } => {
+        return call[0] as { query: unknown; props: unknown };
+      })
+      .find((options: { query: unknown }): boolean => {
+        return (
+          "isMasterAdmin" in ((options.query as Record<string, unknown>) || {})
+        );
+      });
+  };
+
+  test("are read by email: master admins only, with it off, a password of their own, not blocked", async () => {
+    userFindBy.mockImplementation(async () => {
+      return [
+        Object.assign(new User(), { email: new Email("admin@example.com") }),
+        Object.assign(new User(), { email: new Email("ops@example.com") }),
+      ];
+    });
+
+    const facts: ServerSetupFacts = await ServerSetupChecklist.readFacts(null);
+
+    expect(facts.masterAdminsWithoutTwoFactor).toEqual([
+      "admin@example.com",
+      "ops@example.com",
+    ]);
+    expect(masterAdminsCall()).toMatchObject({
+      query: {
+        isMasterAdmin: true,
+        enableTwoFactorAuth: false,
+        isPasswordGenerated: false,
+        isBlocked: false,
+      },
+      props: { isRoot: true },
+    });
+  });
+
+  test("none once every master admin has it on; null, never none, when they could not be read", async () => {
+    expect(
+      (await ServerSetupChecklist.readFacts(null)).masterAdminsWithoutTwoFactor,
+    ).toEqual([]);
+
+    userFindBy.mockImplementation(async () => {
+      throw new Error("down");
+    });
+
+    expect(
+      (await ServerSetupChecklist.readFacts(null)).masterAdminsWithoutTwoFactor,
+    ).toBe(null);
   });
 });

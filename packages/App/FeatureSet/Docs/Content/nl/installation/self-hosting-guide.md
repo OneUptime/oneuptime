@@ -104,7 +104,7 @@ Open the sign-up link that holds your server's setup token, and sign up. Het eer
 
 ## De server afmaken
 
-De pagina **Serverinstelling** van het Admin Dashboard, op `/admin/setup`, somt op wat een nieuwe server nodig heeft, het belangrijkste eerst. E-mail, HTTPS en wie zich mag registreren zijn verplicht. Sms en oproepen, een globale sonde, back-ups en updatecontroles worden aanbevolen. Elk punt heeft een knop die de plek opent waar het wordt ingesteld, en `npm start` eindigt met het adres van deze pagina.
+De pagina **Serverinstelling** van het Admin Dashboard, op `/admin/setup`, somt op wat een nieuwe server nodig heeft, het belangrijkste eerst. E-mail, HTTPS en wie zich mag registreren zijn verplicht. Tweefactorauthenticatie voor elke hoofdbeheerder, sms en oproepen, een globale sonde, back-ups en updatecontroles worden aanbevolen: elke hoofdbeheerder zet tweefactorauthenticatie aan in het eigen profiel in het Dashboard, en tot die tijd noemen de checklist en de pagina OneUptime-gezondheid wie dat nog niet heeft gedaan. Elk punt heeft een knop die de plek opent waar het wordt ingesteld, en `npm start` eindigt met het adres van deze pagina.
 
 :::steps
 ### E-mail instellen
