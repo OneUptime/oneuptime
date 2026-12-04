@@ -334,6 +334,20 @@ written with an address, ports 80 and 443 and a hop count of 1 say nothing,
 and the step never stops `npm start`; npm itself runs the start script in a
 throwaway copy to show the warning comes before Compose starts.
 
+### `PointCnameRecordsAtHost.test.js`
+
+`Scripts/Install/PointCnameRecordsAtHost.js`, a step of `npm start` before
+`docker compose up`. `STATUS_PAGE_CNAME_RECORD` and `DASHBOARD_CNAME_RECORD`,
+the address a project's custom domain is told to point its CNAME record at,
+ship as `oneuptime.yourcompany.com` (#12849). While either holds it and `HOST`
+is a domain name, the step sets it to `HOST`'s name without the port and says
+so; an IP address or `localhost` leaves both, a value of the operator's own is
+never changed, nor any other line, and a second run changes nothing. npm
+itself runs the start script in a throwaway copy to show Compose is given the
+new values. The installer's own change is in `HomeInstallScript.test.js`, and
+the app's reading of the placeholder in `packages/Common`
+(`Tests/Types/CustomDomain/CnameRecordTarget.test.ts`).
+
 ### `ComposeVisitorAddresses.test.js`
 
 The compose files keep OneUptime's network exactly as installs created it

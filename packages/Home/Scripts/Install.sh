@@ -342,6 +342,55 @@ set_config_value() {
 
 set_host() {
     set_config_value "HOST" "$1"
+    point_cname_records_at "$1"
+}
+
+# What config.example.env ships as the address a custom domain points its
+# CNAME record at: a name no installation answers at.
+SHIPPED_CNAME_PLACEHOLDER="oneuptime.yourcompany.com"
+
+# KEY ($1) in config.env, as the last assignment of it says.
+current_value() {
+    { grep -E "^[[:space:]]*$1[[:space:]]*=" config.env || true; } | tail -n 1 | cut -d= -f2- | tr -d "\"'[:space:]"
+}
+
+# HOST's name ($1) without its port, when it is a domain name a CNAME record
+# can point at; nothing for an IP address or localhost.
+cname_target_of() {
+    local name="$1"
+
+    case "$name" in
+        \[*) return ;;
+    esac
+    name="${name%%:*}"
+    if [ -z "$name" ] || [ "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" = "localhost" ]; then
+        return
+    fi
+    if printf '%s' "$name" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; then
+        return
+    fi
+    printf '%s' "$name"
+}
+
+# STATUS_PAGE_CNAME_RECORD and DASHBOARD_CNAME_RECORD, the address a project
+# is told to point its custom domain's CNAME record at, become HOST's name
+# ($1) while they hold the placeholder, as npm start makes them
+# (Scripts/Install/PointCnameRecordsAtHost.js, #12849). A value of one's own
+# is never changed.
+point_cname_records_at() {
+    local target
+    local key
+
+    target=$(cname_target_of "$1")
+    if [ -z "$target" ]; then
+        return
+    fi
+    for key in STATUS_PAGE_CNAME_RECORD DASHBOARD_CNAME_RECORD; do
+        if [ "$(current_value "$key" | tr '[:upper:]' '[:lower:]')" = "$SHIPPED_CNAME_PLACEHOLDER" ]; then
+            set_config_value "$key" "$target"
+            done_line "$key=$target in config.env, for custom domains to point their CNAME records at"
+        fi
+    done
 }
 
 # Sets KEY ($1) to VALUE ($2) in config.env exactly as given, which

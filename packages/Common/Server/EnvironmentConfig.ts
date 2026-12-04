@@ -27,6 +27,7 @@ import LIMIT_MAX from "../Types/Database/LimitMax";
 import ObjectID from "../Types/ObjectID";
 import Port from "../Types/Port";
 import Hostname from "../Types/API/Hostname";
+import { cnameRecordTargetOf } from "../Types/CustomDomain/CnameRecordTarget";
 import ConfigLogLevel, {
   CONFIG_LOG_LEVELS,
   parseConfigLogLevel,
@@ -1470,11 +1471,20 @@ export const ClickhouseHost: Hostname = Hostname.fromString(
   process.env["CLICKHOUSE_HOST"] || "clickhouse",
 );
 
-export const StatusPageCNameRecord: string =
-  process.env["STATUS_PAGE_CNAME_RECORD"] || "";
+/*
+ * The address a custom domain points its CNAME record at: HOST's name in
+ * place of the placeholder config.example.env ships, when HOST is a domain
+ * name (Types/CustomDomain/CnameRecordTarget, #12849).
+ */
+export const StatusPageCNameRecord: string = cnameRecordTargetOf(
+  process.env["STATUS_PAGE_CNAME_RECORD"],
+  process.env["HOST"],
+);
 
-export const DashboardCNameRecord: string =
-  process.env["DASHBOARD_CNAME_RECORD"] || "";
+export const DashboardCNameRecord: string = cnameRecordTargetOf(
+  process.env["DASHBOARD_CNAME_RECORD"],
+  process.env["HOST"],
+);
 
 /*
  * What a form's own domain must point its CNAME record to, and the switch
