@@ -445,7 +445,7 @@ describe("the facts", () => {
    * that could not be read leave the answer as it was, and are not asked
    * for while Valkey does not answer.
    */
-  test("a scheduled job that keeps failing is named with its last error, and records unread leave the answer as it was", async () => {
+  test("a scheduled job that keeps failing is named with its last error, and records unread name the check as one that could not run", async () => {
     const failing: InstallationHealthScheduledJobs = {
       notRunning: [],
       failing: [
@@ -492,7 +492,23 @@ describe("the facts", () => {
     );
 
     expect(unread.scheduledJobs).toBe(null);
-    expect(InstallationHealthUtil.evaluate(unread)).toEqual([]);
+    // Nothing is said of the jobs: the check is named, with why (#12759).
+    expect(
+      InstallationHealthUtil.evaluate(unread).map(
+        (
+          finding: InstallationHealthFinding,
+        ): [string, string, string, string | undefined] => {
+          return [finding.id, finding.level, finding.sentence, finding.title];
+        },
+      ),
+    ).toEqual([
+      [
+        `${InstallationHealthFindingId.Unchecked}-${InstallationHealthCheck.ScheduledJobs}`,
+        InstallationHealthLevel.Warn,
+        "Could not be checked: ETIMEDOUT",
+        "Scheduled jobs",
+      ],
+    ]);
 
     const scheduledJobs: Mock<
       () => Promise<InstallationHealthScheduledJobs | null>
