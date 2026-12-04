@@ -31,6 +31,21 @@ answer a request from inside their own cluster. To have it ask anyway, set
 `testHook.external: true`; that result is labelled as an external check. Argo
 CD does not run `helm test`.
 
+## Read every pod's warnings and errors
+
+In the Admin Dashboard, **OneUptime Health > Diagnostic Logs** lists the
+warnings and errors of the last day of every OneUptime pod: the app, the
+workers, ingest, the telemetry writers, the status pages, the global probes
+and the global Runner. Each line names the pod that wrote it, the reference
+of the request it was written in, and its stack. Filter them by level,
+process, pod and time, or search for the reference an error message shows: a
+master admin's error message has **Open the matching log lines**, which opens
+the page on that search. The lines are kept in Valkey for a day, so they
+survive a pod's restart; lines below WARN are kept only while a service's log
+level is raised there. When Valkey cannot be read, the page shows only the
+recent lines of the app pod that answered, and says so. `kubectl logs` still
+has every line a container printed.
+
 ## The diagnostic script
 
 If your OneUptime deployment is slow or unhealthy, run the bundled diagnostic

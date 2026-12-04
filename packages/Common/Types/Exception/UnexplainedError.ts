@@ -205,6 +205,7 @@ export const UnexplainedErrorWords: {
   serverDownWhereToLook: string;
   tooLargeWhereToLook: string;
   openHealth: string;
+  openMatchingLogLines: string;
   // What a page was doing, for the first line.
   createFailed: string;
   saveFailed: string;
@@ -267,6 +268,12 @@ export const UnexplainedErrorWords: {
     "If a proxy in front of OneUptime refused it, raise that proxy's request size limit to 50 MB, as much as OneUptime itself takes (in nginx, client_max_body_size 50M).",
   ),
   openHealth: translationKey("Open OneUptime Health"),
+  /*
+   * For a master admin of a self-hosted Enterprise server, beside an error's
+   * reference: OneUptime Health > Diagnostic Logs, searching every
+   * process's warnings and errors for that request's (#12827).
+   */
+  openMatchingLogLines: translationKey("Open the matching log lines"),
   createFailed: translationKey("The {{itemName}} was not created."),
   saveFailed: translationKey("The {{itemName}} was not saved."),
   loadFailed: translationKey("The {{itemName}} could not be loaded."),

@@ -58,6 +58,7 @@ import {
  */
 
 let isCloud: boolean = false;
+let isEnterpriseEdition: boolean = false;
 
 jest.mock("../../../../UI/Config", () => {
   const actualConfig: Record<string, unknown> = jest.requireActual(
@@ -72,6 +73,12 @@ jest.mock("../../../../UI/Config", () => {
     },
   });
 
+  Object.defineProperty(mockedConfig, "IS_ENTERPRISE_EDITION", {
+    get: (): boolean => {
+      return isEnterpriseEdition;
+    },
+  });
+
   return mockedConfig;
 });
 
@@ -82,6 +89,7 @@ let isMasterAdmin: boolean = false;
 
 beforeEach(() => {
   isCloud = false;
+  isEnterpriseEdition = false;
   isMasterAdmin = false;
   jest.spyOn(User, "isMasterAdmin").mockImplementation((): boolean => {
     return isMasterAdmin;
@@ -352,6 +360,60 @@ describe("ErrorExplanation", () => {
 
     expect(document.body).toHaveTextContent("Promo code is invalid.");
     expect(screen.queryByTestId("error-explanation")).toBeNull();
+  });
+});
+
+/*
+ * "Open the matching log lines" (#12827): OneUptime Health > Diagnostic
+ * Logs, searching every OneUptime process's warnings and errors for the
+ * request the reference names. Diagnostic Logs is the Enterprise
+ * Edition's, so the Community Edition's master admin is never sent to an
+ * upgrade notice.
+ */
+describe("the matching log lines of an error's reference", () => {
+  test("a master admin of a self-hosted Enterprise server opens them, by the reference", () => {
+    isMasterAdmin = true;
+    isEnterpriseEdition = true;
+
+    render(<ErrorExplanation message={WITH_REFERENCE} />);
+
+    const link: HTMLElement = screen.getByTestId("error-open-log-lines");
+
+    expect(link).toHaveTextContent(UnexplainedErrorWords.openMatchingLogLines);
+    expect(link).toHaveAttribute(
+      "href",
+      expect.stringContaining(`/admin/health/logs?reference=${REFERENCE}`),
+    );
+    // OneUptime Health stays beside it.
+    expect(screen.getByTestId("error-open-health")).toBeInTheDocument();
+  });
+
+  test("never on the Community Edition, whose Diagnostic Logs is an upgrade notice", () => {
+    isMasterAdmin = true;
+
+    render(<ErrorExplanation message={WITH_REFERENCE} />);
+
+    expect(screen.queryByTestId("error-open-log-lines")).toBeNull();
+    expect(screen.getByTestId("error-open-health")).toBeInTheDocument();
+  });
+
+  test("never for a member, on OneUptime Cloud, or for an error without a reference", () => {
+    isEnterpriseEdition = true;
+
+    render(<ErrorExplanation message={WITH_REFERENCE} />);
+    expect(screen.queryByTestId("error-open-log-lines")).toBeNull();
+    cleanup();
+
+    isMasterAdmin = true;
+    isCloud = true;
+    render(<ErrorExplanation message={WITH_REFERENCE} />);
+    expect(screen.queryByTestId("error-open-log-lines")).toBeNull();
+    cleanup();
+
+    isCloud = false;
+    render(<ErrorExplanation message={UNEXPLAINED_ERROR_MESSAGES.server} />);
+    expect(screen.getByTestId("error-open-health")).toBeInTheDocument();
+    expect(screen.queryByTestId("error-open-log-lines")).toBeNull();
   });
 });
 

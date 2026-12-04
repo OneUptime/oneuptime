@@ -1,11 +1,12 @@
 import Link from "../Link/Link";
 import ErrorReference from "./ErrorReference";
 import WhereToLookWords from "./WhereToLookWords";
-import { BILLING_ENABLED } from "../../Config";
+import { BILLING_ENABLED, IS_ENTERPRISE_EDITION } from "../../Config";
 import NewVersion, {
   NewVersionAudience,
 } from "../../Utils/NewVersion/NewVersion";
 import {
+  getDiagnosticLogsUrlForReference,
   getOneUptimeHealthUrl,
   isOnOneUptimeHealth,
 } from "../../Utils/OneUptimeHealthLink";
@@ -111,6 +112,22 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
       error.kind === UnexplainedErrorKind.Server) &&
     !isOnOneUptimeHealth();
 
+  /*
+   * The lines every OneUptime process logged for this request, in
+   * OneUptime Health > Diagnostic Logs (#12827): the Enterprise Edition's,
+   * so never a link to an upgrade notice on the Community Edition. On
+   * OneUptime Health too, whose own requests fail with a reference.
+   */
+  const logLinesReference: string | null =
+    !BILLING_ENABLED &&
+    IS_ENTERPRISE_EDITION &&
+    !isVisitor &&
+    isMasterAdmin &&
+    error.kind === UnexplainedErrorKind.ServerWithReference &&
+    error.reference
+      ? error.reference
+      : null;
+
   return (
     <span className="block" data-testid="error-explanation">
       {!props.hideWhatFailed && (
@@ -140,6 +157,18 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
             text={say(words.whereToLook)}
             reference={error.reference}
           />
+          {logLinesReference && (
+            <>
+              {" "}
+              <Link
+                className="underline"
+                to={getDiagnosticLogsUrlForReference(logLinesReference)}
+                dataTestId="error-open-log-lines"
+              >
+                {say(UnexplainedErrorWords.openMatchingLogLines)}
+              </Link>
+            </>
+          )}
           {showHealthLink && (
             <>
               {" "}

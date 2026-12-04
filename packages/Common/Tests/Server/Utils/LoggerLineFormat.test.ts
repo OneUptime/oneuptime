@@ -344,11 +344,17 @@ describe("the recent logs and the OpenTelemetry record are as they were", () => 
         logger.warn("Telemetry could not be stored", { monitorId: "m1" });
       });
 
+      /*
+       * The format does not change them. Since #12827 a recent log line
+       * also keeps the reference of the request it was written in, so
+       * OneUptime Health > Diagnostic Logs can find it by that reference.
+       */
       expect(logger.getRecentLogs()).toEqual([
         {
           time: TIME,
           level: "WARN",
           message: "Telemetry could not be stored",
+          reference: "1a2b3c4d",
         },
       ]);
       expect(mockEmitted).toEqual([

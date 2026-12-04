@@ -27,7 +27,7 @@ const HealthLogs: FunctionComponent = (): ReactElement => {
             <EnterpriseHealthUpgrade
               featureName={translationKey("Diagnostic logs")}
               featureDescription={translationKey(
-                "This app instance's own recent log lines, plus the closest in-app equivalents from Postgres, ClickHouse and Valkey.",
+                "Every OneUptime process's recent warnings and errors, plus the closest in-app equivalents of the Postgres, ClickHouse and Valkey logs.",
               )}
             />
           );

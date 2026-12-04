@@ -69047,5 +69047,7 @@
   "Internal: a known text encrypted with ENCRYPTION_SECRET, which says whether ENCRYPTION_SECRET is the key this database was encrypted with.": "Internal: a known text encrypted with ENCRYPTION_SECRET, which says whether ENCRYPTION_SECRET is the key this database was encrypted with.",
   "Internal: credentials kept only as a hash of the previous ENCRYPTION_SECRET that have not been presented since it was rotated.": "Internal: credentials kept only as a hash of the previous ENCRYPTION_SECRET that have not been presented since it was rotated.",
   "Key Check": "Key Check",
-  "Rotation Key Check": "Rotation Key Check"
+  "Rotation Key Check": "Rotation Key Check",
+  "Last Migrated Version": "Last Migrated Version",
+  "Open the matching log lines": "Open the matching log lines"
 }

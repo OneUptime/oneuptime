@@ -8,6 +8,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import fs from "fs";
 import { createServer, Server } from "http";
 import { AddressInfo } from "net";
@@ -196,6 +197,13 @@ import {
   TelemetryProjectIngestionResult,
 } from "Common/Server/Utils/InstanceHealth/TelemetryIngestion";
 import logger from "Common/Server/Utils/Logger";
+import FleetLogStream from "Common/Server/Utils/Fleet/FleetLogStream";
+import {
+  FleetLogAnswer,
+  FleetLogLevelFilter,
+  FleetLogSource,
+} from "Common/Types/Fleet/FleetLog";
+import { FleetRole } from "Common/Types/Fleet/FleetRole";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import Exception from "Common/Types/Exception/Exception";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
@@ -1550,5 +1558,121 @@ describe("the enterprise admin-health code imports core's probes, never its rout
         'import { getRedisStats } from "App/API/AdminHealthProbes";',
       ),
     ).toBe(false);
+  });
+});
+
+/*
+ * OneUptime Health > Diagnostic Logs' filters (#12827): GET /logs reads the
+ * level, the process, the replica, the time and an error reference or
+ * words from its query, and with part=application answers every
+ * process's lines alone - what the page asks when a filter changes,
+ * without reading the datastores' logs again.
+ */
+describe("Diagnostic Logs read as the page's filters ask", () => {
+  const fleetAnswer: FleetLogAnswer = {
+    source: FleetLogSource.Fleet,
+    records: [
+      {
+        id: "worker-1764849598000-0",
+        time: "2026-12-04T11:59:58.000Z",
+        level: "ERROR",
+        role: FleetRole.Worker,
+        replica: "oneuptime-worker-7d9f8-abcde",
+        reference: "1a2b3c4d",
+        message: "Could not send the SMS for incident 42",
+        stack: "Error: Twilio answered 503\n    at send (Sms.ts:10:5)",
+      },
+    ],
+    isTruncated: false,
+    replicas: [
+      { role: FleetRole.Worker, replica: "oneuptime-worker-7d9f8-abcde" },
+    ],
+    answeredBy: { role: FleetRole.App, replica: "oneuptime-app-6f7-q2" },
+    unavailableReason: null,
+    keptForHours: 24,
+  };
+
+  test("part=application answers every process's lines alone, read as the filters ask", async () => {
+    enter(OPEN_STATES[0]!);
+
+    const read: SpyInstance<typeof FleetLogStream.read> = jest
+      .spyOn(FleetLogStream, "read")
+      .mockResolvedValue(fleetAnswer);
+
+    const result: HttpResult = await get(
+      "/logs?part=application&level=errors&role=worker%2Cprobe&replica=oneuptime-worker-7d9f8-abcde&minutes=60&search=1a2b3c4d&limit=50",
+    );
+
+    expect(result.status).toBe(200);
+    expect(Object.keys(result.body)).toEqual(["application"]);
+    expect(read).toHaveBeenCalledWith(
+      {
+        levelFilter: FleetLogLevelFilter.Errors,
+        roles: [FleetRole.Worker, FleetRole.Probe],
+        replica: "oneuptime-worker-7d9f8-abcde",
+        windowInMinutes: 60,
+        search: "1a2b3c4d",
+        limit: 50,
+      },
+      undefined,
+    );
+
+    const application: JSONObject = result.body["application"] as JSONObject;
+    const entries: JSONArray = application["entries"] as JSONArray;
+
+    expect(application["source"]).toBe(FleetLogSource.Fleet);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      role: "worker",
+      replica: "oneuptime-worker-7d9f8-abcde",
+      reference: "1a2b3c4d",
+      stack: "Error: Twilio answered 503\n    at send (Sms.ts:10:5)",
+    });
+  });
+
+  test("without part, every log surface, the filters applied to the processes' lines", async () => {
+    enter(OPEN_STATES[0]!);
+
+    const read: SpyInstance<typeof FleetLogStream.read> = jest
+      .spyOn(FleetLogStream, "read")
+      .mockResolvedValue(fleetAnswer);
+
+    const result: HttpResult = await get("/logs?level=all&minutes=15");
+
+    expect(result.status).toBe(200);
+    expect(Object.keys(result.body).sort()).toEqual([
+      "application",
+      "clickhouse",
+      "containerLogsNote",
+      "postgres",
+      "redis",
+    ]);
+    expect(read.mock.calls[0]![0]).toMatchObject({
+      levelFilter: FleetLogLevelFilter.Everything,
+      windowInMinutes: 15,
+    });
+  });
+
+  test("with Valkey not connected, the lines of the process that answered, said to be only those", async () => {
+    enter(OPEN_STATES[0]!);
+
+    const result: HttpResult = await get("/logs?part=application");
+    const application: JSONObject = result.body["application"] as JSONObject;
+
+    expect(result.status).toBe(200);
+    expect(application["source"]).toBe(FleetLogSource.ThisProcess);
+    expect(application["unavailableReason"]).toContain(
+      "Valkey is not connected",
+    );
+  });
+
+  test("a locked install answers 402 whatever the query asks", async () => {
+    enter(LOCKED_STATES[0]!);
+
+    const result: HttpResult = await get(
+      "/logs?part=application&search=1a2b3c4d",
+    );
+
+    expect(result.status).toBe(402);
   });
 });

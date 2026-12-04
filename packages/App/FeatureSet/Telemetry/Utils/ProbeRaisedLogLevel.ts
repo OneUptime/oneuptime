@@ -16,9 +16,11 @@ import ObjectID from "Common/Types/ObjectID";
  * told nothing: its project runs it, on its own machines.
  *
  * Whether a probe is a global probe is read from Postgres only while a
- * raise holds, once for each probe in this process - a probe never becomes
- * one, nor stops being one - so /alive has no Postgres work otherwise. A
- * read that fails tells the probe nothing, and never fails its /alive.
+ * raise holds, or when a probe sends the log lines only a global probe
+ * sends (#12827, ProbeCheckInLogLines), once for each probe in this
+ * process - a probe never becomes one, nor stops being one - so /alive has
+ * no Postgres work otherwise. A read that fails tells the probe nothing,
+ * and never fails its /alive.
  */
 
 // The most probes remembered; past it, they are read again.
@@ -52,7 +54,8 @@ export default class ProbeRaisedLogLevel {
     isGlobalByProbeId.clear();
   }
 
-  private static async isGlobalProbe(probeId: ObjectID): Promise<boolean> {
+  // Whether `probeId` is a global probe: read once, then remembered.
+  public static async isGlobalProbe(probeId: ObjectID): Promise<boolean> {
     const key: string = probeId.toString();
     const known: boolean | undefined = isGlobalByProbeId.get(key);
 

@@ -129,6 +129,10 @@ import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConne
 import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
 import NetworkCheckStore from "Common/Server/Utils/Network/NetworkCheckStore";
 import { NetworkCheckResult } from "Common/Types/InstallationHealth/NetworkCheck";
+import {
+  DEFAULT_FLEET_LOG_QUERY,
+  SUPPORT_BUNDLE_LOG_LINES_PER_ROLE,
+} from "Common/Types/Fleet/FleetLog";
 import { answerNetworkCheck } from "./AdminHealthNetwork";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
@@ -2380,7 +2384,10 @@ router.get(
         getPostgresClusterHealth(),
         getClickhouseDiagnostics(),
         getClickhouseTelemetryIngestion(),
-        getDiagnosticLogs(),
+        // Every process's warnings and errors of the last day, each role's (#12827).
+        getDiagnosticLogs(DEFAULT_FLEET_LOG_QUERY, {
+          limitPerRole: SUPPORT_BUNDLE_LOG_LINES_PER_ROLE,
+        }),
         getSupportBundleLicense(),
         readOr<InstallationHealthAnswer | null>(
           async (): Promise<InstallationHealthAnswer> => {

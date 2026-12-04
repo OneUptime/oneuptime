@@ -25,8 +25,10 @@ import ProjectService from "Common/Server/Services/ProjectService";
 import Project from "Common/Models/DatabaseModels/Project";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
+import { FleetLogQuery, readFleetLogQuery } from "Common/Types/Fleet/FleetLog";
 import {
   CH_DIAG_QUERY_SETTINGS,
+  getApplicationLogs,
   getClickhouseDiagnostics,
   getClickhouseTelemetryIngestion,
   getDiagnosticLogs,
@@ -692,11 +694,16 @@ export function registerHealthDashboardRoutes(router: ExpressRouter): void {
   );
 
   /*
-   * Diagnostic logs for the health dashboard: this app instance's own recent log
-   * lines plus what we can read from the datastores (Postgres log tail when
-   * collected, ClickHouse system-table errors/logs, Redis SLOWLOG + counters).
-   * Enterprise Edition + master-admin only, matching the overview it sits beside.
-   * Everything is scrubbed for credentials but logs can contain customer data.
+   * Diagnostic logs for the health dashboard: every OneUptime process's
+   * warnings and errors of the last day (#12827), filtered by the query's
+   * level, role, replica, minutes, search (an error reference, or words) and
+   * limit (readFleetLogQuery), plus what we can read from the datastores
+   * (Postgres log tail when collected, ClickHouse system-table errors/logs,
+   * Redis SLOWLOG + counters). `part=application` answers the processes'
+   * lines alone, for a filter that changed, without reading the datastores
+   * again. Enterprise Edition + master-admin only, matching the overview it
+   * sits beside. Everything is scrubbed for credentials but logs can contain
+   * customer data.
    */
   router.get(
     "/logs",
@@ -711,7 +718,17 @@ export function registerHealthDashboardRoutes(router: ExpressRouter): void {
           EnterpriseFeature.InstanceHealth,
         );
 
-        const data: JSONObject = await getDiagnosticLogs();
+        const query: FleetLogQuery = readFleetLogQuery(
+          req.query as Record<string, unknown>,
+        );
+
+        if (req.query["part"] === "application") {
+          return Response.sendJsonObjectResponse(req, res, {
+            application: await getApplicationLogs(query),
+          });
+        }
+
+        const data: JSONObject = await getDiagnosticLogs(query);
         return Response.sendJsonObjectResponse(req, res, data);
       } catch (err) {
         return next(err);

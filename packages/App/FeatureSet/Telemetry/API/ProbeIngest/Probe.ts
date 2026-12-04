@@ -3,6 +3,7 @@ import { readProbeBatchBody } from "../../Middleware/ProbeBatchBody";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
 import ProbeRaisedLogLevel from "../../Utils/ProbeRaisedLogLevel";
+import ProbeCheckInLogLines from "../../Utils/ProbeCheckInLogLines";
 import Email from "Common/Types/Email";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -256,6 +257,11 @@ router.post(
        */
       recordInterfaceAddresses(req as ProbeExpressRequest);
       recordReplicaDiagnostics(req as ProbeExpressRequest);
+      // A global probe's warnings and errors since its last check-in (#12827).
+      ProbeCheckInLogLines.keep(
+        ProbeRequest.getProbeId(req as ProbeExpressRequest),
+        req.body as JSONObject | undefined,
+      );
 
       /*
        * Optionally include lightweight Redis-cached pendingWork hints so idle

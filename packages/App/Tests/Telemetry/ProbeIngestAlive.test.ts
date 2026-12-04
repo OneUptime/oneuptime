@@ -182,6 +182,8 @@ import {
 } from "Common/Types/Probe/ProbePendingWork";
 import { PROBE_REPLICA_DIAGNOSTICS_FIELD } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import ProbeRaisedLogLevel from "../../FeatureSet/Telemetry/Utils/ProbeRaisedLogLevel";
+import ProbeCheckInLogLines from "../../FeatureSet/Telemetry/Utils/ProbeCheckInLogLines";
+import { CHECK_IN_LOG_LINES_FIELD } from "Common/Types/Fleet/FleetLog";
 import { RAISED_LOG_LEVEL_ANSWER_FIELD } from "Common/Types/AdminDashboard/RaisedLogLevel";
 import { JSONObject } from "Common/Types/JSON";
 
@@ -583,6 +585,50 @@ describe("POST /alive records per-replica probe diagnostics (#12026)", () => {
       expect(next).not.toHaveBeenCalled();
     } finally {
       storeSpy.mockRestore();
+    }
+  });
+});
+
+/*
+ * A global probe's warnings and errors since its last check-in (#12827):
+ * handed on with the probe that sent them, which keeps them only for a
+ * global probe (ProbeCheckInLogLines) - scheduled, never awaited.
+ */
+describe("POST /alive hands on the log lines a probe sent (#12827)", () => {
+  const probeId: ObjectID = ObjectID.generate();
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("with the probe that sent them, and answers without waiting", async () => {
+    const keep: SpyInstance<typeof ProbeCheckInLogLines.keep> = jest
+      .spyOn(ProbeCheckInLogLines, "keep")
+      .mockImplementation((): void => {
+        return undefined;
+      });
+    const body: JSONObject = {
+      probeId: probeId.toString(),
+      probeKey: "test-probe-key",
+      [CHECK_IN_LOG_LINES_FIELD]: {
+        hostname: "oneuptime-probe-1-6c9d",
+        lines: [],
+      },
+    };
+
+    try {
+      const { next } = await callAliveEndpoint({
+        body,
+        probe: { id: probeId },
+      } as unknown as ExpressRequest);
+
+      expect(keep).toHaveBeenCalledTimes(1);
+      expect(keep.mock.calls[0]![0]!.toString()).toBe(probeId.toString());
+      expect(keep.mock.calls[0]![1]).toBe(body);
+      expect(responseUtil.sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      keep.mockRestore();
     }
   });
 });

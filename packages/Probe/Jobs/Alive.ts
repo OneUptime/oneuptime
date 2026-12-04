@@ -1,4 +1,9 @@
-import { PROBE_HOST_IP_ADDRESSES, PROBE_INGEST_URL } from "../Config";
+import {
+  HOSTNAME,
+  HasRegisterProbeKey,
+  PROBE_HOST_IP_ADDRESSES,
+  PROBE_INGEST_URL,
+} from "../Config";
 import Register from "../Services/Register";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
 import ProbeCronJitter, {
@@ -13,6 +18,7 @@ import API from "Common/Utils/API";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import LocalCache from "Common/Server/Infrastructure/LocalCache";
 import BasicCron from "Common/Server/Utils/BasicCron";
+import CheckInLogLineSender from "Common/Server/Utils/Fleet/CheckInLogLineSender";
 import logger from "Common/Server/Utils/Logger";
 import { applyRaisedLogLevel } from "Common/Server/Utils/RaisedLogLevel";
 import { readRaisedLogLevelFromAnswer } from "Common/Types/AdminDashboard/RaisedLogLevel";
@@ -86,6 +92,23 @@ export function readDiagnosticsForCheckIn(): JSONObject {
   }
 }
 
+/*
+ * The warnings and errors a global probe logged since its last check-in
+ * the server answered (#12827), which OneUptime Health > Diagnostic Logs
+ * lists beside the server's own, under this probe's hostname. A project's
+ * own probe - one without REGISTER_PROBE_KEY - sends none: its lines stay
+ * on its project's machines. Nothing when there are none.
+ */
+export function readLogLinesForCheckIn(
+  isGlobalProbe: boolean = HasRegisterProbeKey,
+): JSONObject {
+  if (!isGlobalProbe) {
+    return {};
+  }
+
+  return CheckInLogLineSender.read(HOSTNAME);
+}
+
 // Exported for tests: one heartbeat tick, exactly as the cron runs it.
 export async function checkAliveAndReport(): Promise<void> {
   if (isAliveCheckInProgress) {
@@ -125,6 +148,7 @@ export async function checkAliveAndReport(): Promise<void> {
         ...ProbeAPIRequest.getDefaultRequestBody(),
         ...readInterfaceAddressesForCheckIn(),
         ...readDiagnosticsForCheckIn(),
+        ...readLogLinesForCheckIn(),
       },
       options: ProbeAPIRequest.getDefaultRequestOptions(aliveUrl),
     });
@@ -136,6 +160,8 @@ export async function checkAliveAndReport(): Promise<void> {
        * admin raised for the global probes, or LOG_LEVEL.
        */
       applyRaisedLogLevel(readRaisedLogLevelFromAnswer(result.data));
+      // The server has the log lines it carried: the next sends newer ones.
+      CheckInLogLineSender.markSent();
       ProbeReadiness.markAliveSuccess();
       logger.debug("Probe update sent to server successfully.");
     } else {

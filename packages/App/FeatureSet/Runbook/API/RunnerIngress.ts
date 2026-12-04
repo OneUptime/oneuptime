@@ -24,6 +24,9 @@ import NotFoundException from "Common/Types/Exception/NotFoundException";
 import ObjectID from "Common/Types/ObjectID";
 import RaisedLogLevelStore from "Common/Server/Utils/RaisedLogLevelStore";
 import { RaisedLogLevelService } from "Common/Types/AdminDashboard/RaisedLogLevel";
+import FleetLogStream from "Common/Server/Utils/Fleet/FleetLogStream";
+import { CHECK_IN_LOG_LINES_FIELD } from "Common/Types/Fleet/FleetLog";
+import { FleetRole } from "Common/Types/Fleet/FleetRole";
 import RunnerJobOrigin, {
   AI_COMMAND_JOB_ORIGINS,
 } from "Common/Types/Runbook/RunnerJobOrigin";
@@ -356,6 +359,19 @@ export default class RunnerIngressAPI {
         takesCodeFixes:
           typeof takesCodeFixesRaw === "boolean" ? takesCodeFixesRaw : null,
       });
+
+      /*
+       * A global Runner's warnings and errors since its last answered
+       * heartbeat, for OneUptime Health > Diagnostic Logs (#12827): kept,
+       * never awaited. A project's own Runner's lines belong to its
+       * project, and are never kept.
+       */
+      if (agent.isGlobalRunner) {
+        FleetLogStream.keepSentLines(
+          FleetRole.Runner,
+          body[CHECK_IN_LOG_LINES_FIELD],
+        );
+      }
 
       return Response.sendJsonObjectResponse(
         req,

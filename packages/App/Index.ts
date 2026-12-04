@@ -21,6 +21,9 @@ import AdminLogLevelAPI from "./API/AdminLogLevel";
 import RaisedLogLevelStore, {
   raisedLogLevelServicesOf,
 } from "Common/Server/Utils/RaisedLogLevelStore";
+import FleetLogStream from "Common/Server/Utils/Fleet/FleetLogStream";
+import { fleetRoleOfAppRole } from "Common/Types/Fleet/FleetRole";
+import os from "os";
 import IngressCertificatesAPI from "./API/IngressCertificates";
 import EnterpriseLoader from "./Utils/EnterpriseLoader";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
@@ -387,6 +390,17 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
         runsQueueWorkers: !DisableQueueWorkers,
       }),
     );
+
+    /*
+     * This process's warnings and errors, from its start on, kept in Valkey
+     * for a day with its role and hostname: OneUptime Health > Diagnostic
+     * Logs and the support bundle show every process's, and they outlive
+     * the process (#12827).
+     */
+    FleetLogStream.start({
+      role: fleetRoleOfAppRole(APP_ROLE_SETTINGS.role),
+      replica: os.hostname(),
+    });
 
     /*
      * Connect to Clickhouse database.
