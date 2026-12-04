@@ -4,7 +4,7 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * Generated with npm run generate-postgres-migration, then renumbered after
  * the last registered migration; the index and the keys the same model
  * change declares on tables that hold data are made online by the next
- * migration (AddHolidayCalendarKeys1809188910000).
+ * migration (AddHolidayCalendarKeys1809189250000).
  *
  * Holiday calendars (#12639): a project's holidays, kept once
  * ("HolidayCalendar", its days in "Holiday"), for every schedule layer that
@@ -17,8 +17,8 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * made. The five columns are nullable, with no default: Postgres rewrites no
  * row, and every layer and rule stays on every day, as before.
  */
-export class AddHolidayCalendars1809188900000 implements MigrationInterface {
-  public name: string = "AddHolidayCalendars1809188900000";
+export class AddHolidayCalendars1809189240000 implements MigrationInterface {
+  public name: string = "AddHolidayCalendars1809189240000";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
@@ -58,31 +58,19 @@ export class AddHolidayCalendars1809188900000 implements MigrationInterface {
       `ALTER TABLE "HolidayCalendar" ADD CONSTRAINT "FK_eb3f8d6f960cf62da98bfd4a82d" FOREIGN KEY ("projectId") REFERENCES "Project"("_id") ON DELETE CASCADE ON UPDATE NO ACTION`,
     );
     await queryRunner.query(
-      `ALTER TABLE "HolidayCalendar" ADD CONSTRAINT "FK_f45f924d2278fe671baf718565d" FOREIGN KEY ("createdByUserId") REFERENCES "User"("_id") ON DELETE SET NULL ON UPDATE NO ACTION`,
-    );
-    await queryRunner.query(
       `ALTER TABLE "Holiday" ADD CONSTRAINT "FK_e499fdb82f2793fa914f8351b13" FOREIGN KEY ("projectId") REFERENCES "Project"("_id") ON DELETE CASCADE ON UPDATE NO ACTION`,
     );
     await queryRunner.query(
       `ALTER TABLE "Holiday" ADD CONSTRAINT "FK_25e34144304bca8a9fed8cdfff1" FOREIGN KEY ("holidayCalendarId") REFERENCES "HolidayCalendar"("_id") ON DELETE CASCADE ON UPDATE NO ACTION`,
     );
-    await queryRunner.query(
-      `ALTER TABLE "Holiday" ADD CONSTRAINT "FK_ed5b1c458760e3052c2e8180e9e" FOREIGN KEY ("createdByUserId") REFERENCES "User"("_id") ON DELETE SET NULL ON UPDATE NO ACTION`,
-    );
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(
-      `ALTER TABLE "Holiday" DROP CONSTRAINT "FK_ed5b1c458760e3052c2e8180e9e"`,
-    );
     await queryRunner.query(
       `ALTER TABLE "Holiday" DROP CONSTRAINT "FK_25e34144304bca8a9fed8cdfff1"`,
     );
     await queryRunner.query(
       `ALTER TABLE "Holiday" DROP CONSTRAINT "FK_e499fdb82f2793fa914f8351b13"`,
-    );
-    await queryRunner.query(
-      `ALTER TABLE "HolidayCalendar" DROP CONSTRAINT "FK_f45f924d2278fe671baf718565d"`,
     );
     await queryRunner.query(
       `ALTER TABLE "HolidayCalendar" DROP CONSTRAINT "FK_eb3f8d6f960cf62da98bfd4a82d"`,

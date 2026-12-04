@@ -69,6 +69,15 @@ import ImportQueryConversion, {
   ImportQueryConversionResult,
   readImportQueryConversionRequest,
 } from "../Utils/AI/ObservabilityImport/ImportQueryConversion";
+import Alert from "../../Models/DatabaseModels/Alert";
+import Incident from "../../Models/DatabaseModels/Incident";
+import MonitorSeriesOpenRecordsQuery from "../Utils/Monitor/MonitorSeriesOpenRecordsQuery";
+import {
+  MONITOR_SERIES_OPEN_RECORDS_PATH,
+  MonitorSeriesOpenRecordsAnswerJSON,
+  MonitorSeriesOpenRecordsRequest,
+  readMonitorSeriesOpenRecordsRequest,
+} from "../../Types/Monitor/MonitorSeriesOpenRecords";
 
 /*
  * Where Import Alerts asks OneUptime AI to convert one query of an alert
@@ -333,6 +342,68 @@ export default class MonitorAPI extends BaseAPI<Monitor, MonitorServiceType> {
           };
 
           // A monitor made, changed or deleted a moment later changes the answer.
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
+        } catch (e) {
+          next(e);
+        }
+      },
+    );
+
+    /*
+     * POST /monitor/series-open-records
+     *
+     * The open incidents or alerts of the series a grouped monitor's Series
+     * card lists (#12680): the monitor, the kind and the series'
+     * fingerprints in, each open record out with the listed series it is
+     * open for (MonitorSeriesOpenRecordsQuery) - its own, or those of them
+     * a record standing for many holds (MonitorSeriesRollup). The card read
+     * the records by their own series alone, so a series that such a record
+     * stood for showed none.
+     *
+     * For a member of the project who may read that kind, or a server
+     * admin, as the card's list read was. The records are read with the
+     * caller's own props: only those they may read are answered.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}${MONITOR_SERIES_OPEN_RECORDS_PATH}`,
+      UserMiddleware.getUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+          const projectId: ObjectID =
+            props.isMasterAdmin && props.tenantId
+              ? props.tenantId
+              : CommonAPI.assertAuthenticatedProjectMember(props);
+
+          const request: MonitorSeriesOpenRecordsRequest =
+            readMonitorSeriesOpenRecordsRequest(req.body);
+
+          CommonAPI.assertCanReadTable({
+            modelType: request.kind === "Incident" ? Incident : Alert,
+            props,
+            errorMessage:
+              request.kind === "Incident"
+                ? "You do not have permission to read this project's incidents."
+                : "You do not have permission to read this project's alerts.",
+          });
+
+          const answer: MonitorSeriesOpenRecordsAnswerJSON = {
+            records: await MonitorSeriesOpenRecordsQuery.findOpenRecords({
+              projectId,
+              props,
+              request,
+            }),
+          };
+
+          // A record opened or resolved a moment later changes the answer.
           Response.setNoCacheHeaders(res);
 
           return Response.sendJsonObjectResponse(

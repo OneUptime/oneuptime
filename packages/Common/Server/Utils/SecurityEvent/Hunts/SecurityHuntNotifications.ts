@@ -39,6 +39,7 @@ import ProjectService from "../../../Services/ProjectService";
 import SecurityHuntService from "../../../Services/SecurityHuntService";
 import TeamMemberService from "../../../Services/TeamMemberService";
 import UserNotificationSettingService from "../../../Services/UserNotificationSettingService";
+import SharedReads from "../../SharedReads";
 import WorkspaceNotificationRuleService from "../../../Services/WorkspaceNotificationRuleService";
 import FeedMarkdown, {
   MarkdownText,
@@ -674,65 +675,80 @@ export default class SecurityHuntNotifications {
   }): Promise<Array<SecurityHuntRecipient>> {
     const notified: Array<SecurityHuntRecipient> = [];
 
-    for (const recipient of data.recipients) {
-      try {
-        const message: SecurityHuntMessage = buildHuntFoundMessage({
-          facts: data.facts,
-          reader: recipient,
-        });
-
-        // A member who joined before this event existed gets it now.
-        await UserNotificationSettingService.addSecurityHuntNotificationSettings(
-          recipient.userId,
-          data.facts.projectId,
-        );
-
-        const emailEnvelope: EmailEnvelope = {
-          templateType: message.templateType,
-          vars: message.emailVars,
-          subject: message.subject,
-          isSubjectLiteral: true,
-        };
-
-        const sms: SMSMessage = {
-          message: message.smsText,
-        };
-
-        const callMessage: CallRequestMessage = {
-          data: [
-            {
-              sayMessage: message.callText,
-            },
-          ],
-        };
-
-        const pushMessage: PushNotificationMessage =
-          PushNotificationUtil.createSecurityHuntNotification({
-            title: message.pushTitle,
-            body: message.pushBody,
-            huntViewLink: data.facts.url,
-            securityHuntId: data.facts.huntId.toString(),
-            projectId: data.facts.projectId.toString(),
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: data.recipients.map(
+        (recipient: SecurityHuntRecipient): ObjectID => {
+          return recipient.userId;
+        },
+      ),
+    }).run(async (): Promise<void> => {
+      for (const recipient of data.recipients) {
+        try {
+          const message: SecurityHuntMessage = buildHuntFoundMessage({
+            facts: data.facts,
+            reader: recipient,
           });
 
-        await UserNotificationSettingService.sendUserNotification({
-          userId: recipient.userId,
-          projectId: data.facts.projectId,
-          eventType: message.eventType,
-          emailEnvelope,
-          smsMessage: sms,
-          callRequestMessage: callMessage,
-          pushNotificationMessage: pushMessage,
-        });
+          // A member who joined before this event existed gets it now.
+          await UserNotificationSettingService.addSecurityHuntNotificationSettings(
+            recipient.userId,
+            data.facts.projectId,
+          );
 
-        notified.push(recipient);
-      } catch (error) {
-        logger.error(
-          `SecurityHuntNotifications: could not tell user ${recipient.userId.toString()} what hunt ${data.facts.huntId.toString()} found:`,
-        );
-        logger.error(error);
+          const emailEnvelope: EmailEnvelope = {
+            templateType: message.templateType,
+            vars: message.emailVars,
+            subject: message.subject,
+            isSubjectLiteral: true,
+          };
+
+          const sms: SMSMessage = {
+            message: message.smsText,
+          };
+
+          const callMessage: CallRequestMessage = {
+            data: [
+              {
+                sayMessage: message.callText,
+              },
+            ],
+          };
+
+          const pushMessage: PushNotificationMessage =
+            PushNotificationUtil.createSecurityHuntNotification({
+              title: message.pushTitle,
+              body: message.pushBody,
+              huntViewLink: data.facts.url,
+              securityHuntId: data.facts.huntId.toString(),
+              projectId: data.facts.projectId.toString(),
+            });
+
+          await UserNotificationSettingService.sendUserNotification({
+            userId: recipient.userId,
+            projectId: data.facts.projectId,
+            eventType: message.eventType,
+            emailEnvelope,
+            smsMessage: sms,
+            callRequestMessage: callMessage,
+            pushNotificationMessage: pushMessage,
+          });
+
+          notified.push(recipient);
+        } catch (error) {
+          logger.error(
+            `SecurityHuntNotifications: could not tell user ${recipient.userId.toString()} what hunt ${data.facts.huntId.toString()} found:`,
+          );
+          logger.error(error);
+        }
       }
-    }
+    });
 
     return notified;
   }

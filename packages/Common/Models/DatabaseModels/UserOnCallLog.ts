@@ -752,8 +752,7 @@ export default class UserOnCallLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -803,8 +802,7 @@ export default class UserOnCallLog extends BaseModel {
        * On-call history: deleting this person's account keeps this row
        * and clears the reference (issue #9036).
        */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "acknowledgedByUserId" })
@@ -947,8 +945,7 @@ export default class UserOnCallLog extends BaseModel {
        * On-call history: deleting this person's account keeps this row
        * and clears the reference (issue #9036).
        */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "overridedByUserId" })

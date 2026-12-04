@@ -58,6 +58,10 @@ import { CreatedFollowUpProgress } from "./CreatedFollowUpSteps";
  * used: every step runs here, as it always did, and an add that lands late
  * is taken back. Setting RECORD_CREATED_FOLLOW_UP_IN_QUEUE to false does
  * the same for every record.
+ *
+ * A new incident or alert episode goes the same way (#12531): its first
+ * steps are its privacy, first state, owners, rules and pages; the rest is
+ * its channels and its "Episode Created" message.
  */
 
 export const RECORD_CREATED_FOLLOW_UP_JOB: string = "RecordCreatedFollowUp";
@@ -65,7 +69,28 @@ export const RECORD_CREATED_FOLLOW_UP_JOB: string = "RecordCreatedFollowUp";
 export enum CreatedRecordType {
   Incident = "Incident",
   Alert = "Alert",
+  IncidentEpisode = "IncidentEpisode",
+  AlertEpisode = "AlertEpisode",
 }
+
+/*
+ * The field a log line, a job's telemetry (TelemetryContext) and a held
+ * message (WorkspaceCreatedMessageFirst) name a record of each type by.
+ */
+export type CreatedRecordKey =
+  | "incidentId"
+  | "alertId"
+  | "incidentEpisodeId"
+  | "alertEpisodeId";
+
+const RECORD_KEY_OF_TYPE: Readonly<
+  Record<CreatedRecordType, CreatedRecordKey>
+> = {
+  [CreatedRecordType.Incident]: "incidentId",
+  [CreatedRecordType.Alert]: "alertId",
+  [CreatedRecordType.IncidentEpisode]: "incidentEpisodeId",
+  [CreatedRecordType.AlertEpisode]: "alertEpisodeId",
+};
 
 export enum RecordCreatedFollowUpStage {
   // The server that made the record runs its first steps.
@@ -409,6 +434,19 @@ export default class RecordCreatedFollowUp {
     return `record-created-follow-up-${recordType.toLowerCase()}-${recordId.toString()}`;
   }
 
+  // Whether `value` names a type of record whose create a job follows up.
+  public static isRecordType(value: unknown): value is CreatedRecordType {
+    return Object.prototype.hasOwnProperty.call(
+      RECORD_KEY_OF_TYPE,
+      value as string,
+    );
+  }
+
+  // The field a record of the type is named by (CreatedRecordKey).
+  public static getRecordKey(recordType: CreatedRecordType): CreatedRecordKey {
+    return RECORD_KEY_OF_TYPE[recordType];
+  }
+
   /*
    * Queues a new record's follow-up job, before its create returns, and
    * keeps its lease once it is in. Returns at once: the job is added beside
@@ -429,9 +467,7 @@ export default class RecordCreatedFollowUp {
 
     return new RecordCreatedFollowUpHandle(this.addJob(data), {
       projectId: data.projectId.toString(),
-      [data.recordType === CreatedRecordType.Incident
-        ? "incidentId"
-        : "alertId"]: data.recordId.toString(),
+      [this.getRecordKey(data.recordType)]: data.recordId.toString(),
     });
   }
 
@@ -482,9 +518,7 @@ export default class RecordCreatedFollowUp {
       stage: RecordCreatedFollowUpStage.FirstSteps,
       context: data.context,
       // Named for the job's telemetry (TelemetryContext), as other jobs name them.
-      ...(data.recordType === CreatedRecordType.Incident
-        ? { incidentId: data.recordId.toString() }
-        : { alertId: data.recordId.toString() }),
+      [this.getRecordKey(data.recordType)]: data.recordId.toString(),
     };
 
     return await Queue.addJob(

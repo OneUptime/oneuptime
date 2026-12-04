@@ -322,8 +322,11 @@ describe("AI chat charts zoom on their own and never retime the page behind them
     const appRoot: string = readCode(APP_ROOT);
     const standIn: string = readCode(AI_CHAT_STAND_IN);
 
-    // Through what stands in for it until it is loaded, which draws it bare.
-    expect(appRoot).toContain("<LazyAskAiPanel />");
+    /*
+     * Through what stands in for it until it is loaded, which draws it bare,
+     * handed the panel as App.tsx loads it (#12651).
+     */
+    expect(appRoot).toContain("<LazyAskAiPanel panel={askAiPanel} />");
     expect(standIn).toContain("return <Panel />;");
     /*
      * A scope at this level would make every time-series chart in the chat

@@ -22,6 +22,7 @@ import {
   queueDataStoreScanForEach,
   queueDataTypeDiscovery,
   queueDataTypeDiscoveryForEach,
+  readConnectionReadAccountIds,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityJobs";
 import Queue, { QueueName } from "../../../../Server/Infrastructure/Queue";
 import logger from "../../../../Server/Utils/Logger";
@@ -147,6 +148,27 @@ const CASES: Array<{
       cloudConnectionId: CONNECTION_ID.toString(),
     },
   },
+  /*
+   * A read of only the accounts whose changes made it due (#12625): a key of
+   * its own, so it never keeps a read of every account out of the queue.
+   */
+  {
+    what: "a read of only some of a connection's accounts",
+    queue: () => {
+      return queueDataSecurityConnectionRead({
+        projectId: PROJECT_ID,
+        cloudConnectionId: CONNECTION_ID,
+        accountIds: ["111111111111", "222222222222"],
+      });
+    },
+    jobName: "DataSecurity:ReadConnection",
+    key: `data-security-read-accounts-${CONNECTION_ID.toString()}`,
+    payload: {
+      projectId: PROJECT_ID.toString(),
+      cloudConnectionId: CONNECTION_ID.toString(),
+      accountIds: "111111111111,222222222222",
+    },
+  },
   {
     what: "a store's field suggestions",
     queue: () => {
@@ -237,6 +259,22 @@ describe("queueing Data Security's work", () => {
       );
     },
   );
+
+  test("a read that names no account is a read of every account (#12625)", async () => {
+    await queueDataSecurityConnectionRead({
+      projectId: PROJECT_ID,
+      cloudConnectionId: CONNECTION_ID,
+      accountIds: [],
+    });
+
+    expect(queued()[0]!.payload).toEqual({
+      projectId: PROJECT_ID.toString(),
+      cloudConnectionId: CONNECTION_ID.toString(),
+    });
+    expect(queued()[0]!.options.deduplication.id).toBe(
+      `data-security-read-${CONNECTION_ID.toString()}`,
+    );
+  });
 
   test("each kind of work has its own deduplication id, so one never holds another back", async () => {
     for (const item of CASES) {
@@ -358,6 +396,33 @@ const FOR_EACH_CASES: Array<{
     },
   },
   {
+    what: "each due connection's read of only some of its accounts (#12625)",
+    queueOne: () => {
+      return queueDataSecurityConnectionRead({
+        projectId: PROJECT_ID,
+        cloudConnectionId: CONNECTION_ID,
+        accountIds: ["111111111111"],
+      });
+    },
+    queueEach: () => {
+      return queueDataSecurityConnectionReadForEach([
+        {
+          projectId: PROJECT_ID,
+          cloudConnectionId: CONNECTION_ID,
+          accountIds: ["111111111111"],
+        },
+        {
+          projectId: OTHER_PROJECT_ID,
+          cloudConnectionId: OTHER_CONNECTION_ID,
+          accountIds: ["333333333333", "444444444444"],
+        },
+      ]);
+    },
+    queueNone: () => {
+      return queueDataSecurityConnectionReadForEach([]);
+    },
+  },
+  {
     what: "each project's data type discovery, a little later",
     queueOne: () => {
       return queueDataTypeDiscovery(PROJECT_ID);
@@ -466,4 +531,48 @@ describe("queueing Data Security's scheduled work, all at once", () => {
       );
     },
   );
+});
+
+/*
+ * The Worker's half of a read of only some accounts (#12625): the ids its
+ * payload carries, one text, comma separated.
+ */
+describe("the accounts a connection read's payload names", () => {
+  test("each id, trimmed, in the order queued", () => {
+    expect(
+      readConnectionReadAccountIds({
+        projectId: PROJECT_ID.toString(),
+        cloudConnectionId: CONNECTION_ID.toString(),
+        accountIds: " 222222222222,111111111111 ,,",
+      }),
+    ).toEqual(["222222222222", "111111111111"]);
+  });
+
+  test("none for a read of every account, or a payload that is not one", () => {
+    expect(
+      readConnectionReadAccountIds({
+        projectId: PROJECT_ID.toString(),
+        cloudConnectionId: CONNECTION_ID.toString(),
+      }),
+    ).toEqual([]);
+    expect(readConnectionReadAccountIds({ accountIds: " , " })).toEqual([]);
+    expect(readConnectionReadAccountIds({ accountIds: 111111111111 })).toEqual(
+      [],
+    );
+    expect(readConnectionReadAccountIds(undefined)).toEqual([]);
+    expect(readConnectionReadAccountIds("111111111111")).toEqual([]);
+  });
+
+  test("what a queued read carries is what the Worker reads back", async () => {
+    await queueDataSecurityConnectionRead({
+      projectId: PROJECT_ID,
+      cloudConnectionId: CONNECTION_ID,
+      accountIds: ["111111111111", "222222222222"],
+    });
+
+    expect(readConnectionReadAccountIds(queued()[0]!.payload)).toEqual([
+      "111111111111",
+      "222222222222",
+    ]);
+  });
 });

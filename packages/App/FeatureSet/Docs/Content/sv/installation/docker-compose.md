@@ -527,8 +527,11 @@ På en server där Docker har mindre än 16 GB minne ger `npm start` varje tjän
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, i byte | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
 | `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | Node.js-heapen i `probe-1`, i MB | 1/16 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Hela `probe-1`: dess Node.js-process och webbläsarna i dess syntetiska körningar | — | 2048 MB |
 | `INGRESS_NODE_MAX_HEAP_MB` | Node.js-heapen i `ingress`, i MB | 1/20 | 384 MB |
 | `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | Node.js-heapen i `global-runner`, i MB | 1/20 | 384 MB |
+
+`GLOBAL_PROBE_1_MEMORY_LIMIT` är 2048 MB på varje server där den sätts: plats för sonden och en syntetisk körning på upp till 1,5 GiB, så `probe-1` gör sina syntetiska körningar en i taget, vilket dess logg säger när den startar. Den räknas inte in i de fyra femtedelarna, eftersom en körnings webbläsare, oftast 600 till 900 MiB, bara tar sitt minne medan körningen pågår. Så länge `config.env` sätter `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` eller `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` ger `npm start` inte `probe-1` någon gräns, och säger det vid varje start: en `config.env` från version 18.3.0 eller tidigare sätter dem till `4` och `1610612736`, fyra körningar samtidigt på upp till 1,5 GiB var, vilket inte ryms i 2048 MB. Töm båda för att få gränsen satt.
 
 `npm start` fyller bara i en inställning som är tom eller saknas: ett värde du sätter står kvar, och en inställning du tömmer beräknas på nytt vid nästa start. Med 16 GB eller mer sätter den ingen, och varje tjänst behåller sin egen standard. Den sätter inte heller någon med låg-RAM-överlägget, som själv begränsar varje container. En installation från före de här inställningarna har `VALKEY_MAX_MEMORY=2gb` i `config.env`, som `npm start` behåller: när den säger att gränserna tillsammans tar för mycket av minnet, töm den inställningen.
 

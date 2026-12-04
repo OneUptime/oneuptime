@@ -451,6 +451,20 @@ describe("SharedReads, a pass that names its people", () => {
     ]);
   });
 
+  test("a person given without an id - a user row without one - is nobody the pass names (#12603)", async () => {
+    const forPeople: Mock<ReadForPeople> = readForPeople();
+
+    await SharedReads.newPass({
+      people: [null, "a", undefined, "b"],
+    }).run(async (): Promise<void> => {
+      expect(await partOf("a", forPeople)).toBe("A's");
+      expect(await partOf("b", forPeople)).toBe("B's");
+    });
+
+    expect(forPeople).toHaveBeenCalledTimes(1);
+    expect(forPeople).toHaveBeenCalledWith(["a", "b"]);
+  });
+
   test("a part keyed in another case is found all the same", async () => {
     await SharedReads.newPass({ people: ["a"] }).run(
       async (): Promise<void> => {

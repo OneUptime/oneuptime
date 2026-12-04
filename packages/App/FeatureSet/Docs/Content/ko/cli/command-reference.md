@@ -371,7 +371,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-빌드 후 CI나 Xcode 빌드 단계에서 iOS 앱의 dSYM을 보내, **예외**에 표시되는 크래시와 앱 멈춤의 프레임에 함수 이름이 붙고 릴리스가 바뀌어도 함수별로 그룹화되게 합니다. 각 dSYM은 사용자의 컴퓨터에서 읽습니다. `.dSYM` 번들, 아카이브의 `dSYMs` 폴더처럼 dSYM이 들어 있는 폴더, App Store Connect가 제공하는 형태의 dSYM zip 파일, 또는 dSYM의 DWARF 파일을 읽습니다. 각 바이너리의 UUID, 아키텍처, 함수 이름만 보내며, 쓰기에는 API 키가 아니라 텔레메트리 수집 키를 사용합니다. 함수가 제거된 바이너리는 경고와 함께 제외됩니다. [dSYM 업로드하기](/docs/rum/mobile-setup#dsym-업로드하기)를 참조하세요.
+빌드 후 CI나 Xcode 빌드 단계에서 iOS 앱의 dSYM을 보내, **예외**에 표시되는 크래시와 앱 멈춤의 프레임에 함수 이름이 붙고 릴리스가 바뀌어도 함수별로 그룹화되게 합니다. 각 dSYM은 사용자의 컴퓨터에서 읽습니다. `.dSYM` 번들, 아카이브의 `dSYMs` 폴더처럼 dSYM이 들어 있는 폴더, App Store Connect가 제공하는 형태의 dSYM zip 파일, 또는 dSYM의 DWARF 파일을 읽습니다. 각 바이너리의 UUID, 아키텍처, 함수 이름만 보내며, 쓰기에는 API 키가 아니라 텔레메트리 수집 키를 사용합니다. 함수가 제거된 바이너리는 경고와 함께 제외됩니다. OneUptime이 바빠서 기다리라고 하면 요청받은 만큼, 최대 1분까지 기다린 뒤 다시 보내며, 다섯 번째 시도에서도 받아들여지지 않으면 실패합니다. [dSYM 업로드하기](/docs/rum/mobile-setup#dsym-업로드하기)를 참조하세요.
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]

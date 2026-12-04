@@ -396,9 +396,11 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
           ];
         }),
       ).toEqual([
-        // confdeltype: c = CASCADE, n = SET NULL
+        /*
+         * confdeltype: c = CASCADE, n = SET NULL. Who linked it keeps no
+         * key: the link keeps naming them (#12212).
+         */
         ["alertId", "Alert", "c"],
-        ["createdByUserId", "User", "n"],
         ["incidentId", "Incident", "c"],
         ["projectId", "Project", "c"],
       ]);
@@ -528,7 +530,7 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
       expect(await linkCount()).toBe(0);
     });
 
-    test("deleting the user who linked it keeps the link and forgets the user", async () => {
+    test("deleting the user who linked it keeps the link, and who linked it (#12212)", async () => {
       const userId: ObjectID = await seedUser();
       const linkId: ObjectID = await insertLink(
         await seedIncident(),
@@ -543,7 +545,7 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
       ]);
 
       expect(await linkRows()).toEqual([
-        { _id: linkId.toString(), createdByUserId: null },
+        { _id: linkId.toString(), createdByUserId: userId.toString() },
       ]);
     });
 

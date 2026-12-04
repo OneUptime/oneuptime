@@ -6,6 +6,7 @@ import TelemetryUsageBillingService, {
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import { EntityManager } from "typeorm";
 
 /*
  * THE TWO STATEMENTS A USAGE REPORT CLAIMS AND GIVES BACK ITS ROWS WITH
@@ -127,6 +128,42 @@ describe("the claim", () => {
         return row.totalCostInUSD;
       }),
     ).toEqual([0, 0]);
+  });
+
+  /*
+   * A marketplace usage report claims its rows in the transaction that
+   * writes the report, so the two commit together or not at all (#12575).
+   */
+  test("runs in the transaction it is given, and not on the pool", async () => {
+    const transactionQuery: jest.Mock = jest
+      .fn()
+      .mockResolvedValue([
+        { _id: ROW_IDS[0]!.toString(), totalCostInUSD: "0.5" },
+      ]);
+
+    const claimed: Array<ClaimedUsageBilling> =
+      await TelemetryUsageBillingService.claimUnreportedUsageBilling({
+        projectId: PROJECT_ID,
+        ids: ROW_IDS,
+        billingReportId: REPORT_ID,
+        manager: { query: transactionQuery } as unknown as EntityManager,
+      });
+
+    expect(transactionQuery).toHaveBeenCalledTimes(1);
+    expect(transactionQuery).toHaveBeenCalledWith(
+      CLAIM_UNREPORTED_USAGE_STATEMENT,
+      [
+        NOW,
+        REPORT_ID.toString(),
+        ROW_IDS.map((id: ObjectID): string => {
+          return id.toString();
+        }),
+        PROJECT_ID.toString(),
+      ],
+    );
+    expect(query).not.toHaveBeenCalled();
+    expect(claimed).toHaveLength(1);
+    expect(claimed[0]!.totalCostInUSD).toBe(0.5);
   });
 
   test("claims nothing, and runs nothing, for no ids", async () => {

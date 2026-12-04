@@ -18,6 +18,7 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import Dictionary from "../../Types/Dictionary";
 import IconProp from "../../Types/Icon/IconProp";
+import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import ProbeMonitorResponse from "../../Types/Probe/ProbeMonitorResponse";
@@ -440,8 +441,7 @@ export default class MonitorProbe extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -553,4 +553,31 @@ export default class MonitorProbe extends BaseModel {
     unique: false,
   })
   public lastMonitoringLog?: MonitorStepProbeResponse = undefined;
+
+  /*
+   * Each step's last check time and response time - the monitoredAt and
+   * responseTimeInMs of its check in lastMonitoringLog, by step id - kept in
+   * the row beside the log and written with it, so the Monitors list reads
+   * them without decompressing the log (MonitorProbeLastCheckTimes, #12493).
+   * Null where the log was written without it: the list reads the log then.
+   * Only the server writes or reads it, and it is not indexed, so a probe's
+   * result is still a HOT update.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    isDefaultValueColumn: false,
+    required: false,
+    type: TableColumnType.JSON,
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+    unique: false,
+  })
+  public lastCheckTimes?: JSONObject = undefined;
 }

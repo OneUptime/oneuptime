@@ -92,13 +92,32 @@ export class ErasureTombstoneUnavailableError extends Error {
  * retrying" and permanently drop a perfectly good session on a transient
  * blip. A throw is the only answer that is both fail-closed and
  * retry-safe: every caller here is inside a retrying loop.
+ *
+ * A caller that read the SISMEMBER itself, with other reads in one
+ * pipeline (the session replay ingest worker, #12294), passes its reply as
+ * `answered`, and it is read here by the same rules: an error is
+ * ErasureTombstoneUnavailableError, and only a 1 is "erased".
  */
 export async function isSessionErased(data: {
   projectId: string;
   sessionId: string;
+  // SISMEMBER(getErasedSessionsKey(projectId), sessionId)'s reply in a pipeline: [error, answer].
+  answered?: [Error | null, unknown] | undefined;
 }): Promise<boolean> {
   if (!data.sessionId) {
     return false;
+  }
+
+  if (data.answered) {
+    const [error, isMember]: [Error | null, unknown] = data.answered;
+
+    if (error) {
+      throw new ErasureTombstoneUnavailableError(
+        `Session replay erasure tombstone lookup failed: ${error.message}`,
+      );
+    }
+
+    return Number(isMember) === 1;
   }
 
   const client: ClientType | null = Redis.getClient();

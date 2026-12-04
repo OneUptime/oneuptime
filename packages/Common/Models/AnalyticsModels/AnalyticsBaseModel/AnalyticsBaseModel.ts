@@ -230,6 +230,14 @@ export default class AnalyticsBaseModel extends CommonModel {
           description: "Date and Time when the object was created.",
           required: true,
           type: TableColumnType.Date,
+          /*
+           * The second a row was written, nearly in order: DoubleDelta then
+           * ZSTD keeps it in a fraction of a byte a row, where LZ4 kept
+           * about one (NetworkFlowV1: 2.03 MB to 75 KB per 2M rows,
+           * #12232). SetMeasuredCodecsOnTelemetryColumns gives the tables
+           * an earlier release created the same codec.
+           */
+          codec: [{ codec: "DoubleDelta" }, { codec: "ZSTD", level: 1 }],
           skipIndex: data.createdAtSkipIndex,
         }),
       );

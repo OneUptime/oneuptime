@@ -4,7 +4,9 @@ import ProcessRunner, {
 import { SYNTHETIC_RUNTIME_FAULT_KIND } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticRuntimeFault";
 import {
   SyntheticMonitorWorkerConfig,
+  SyntheticMonitorWorkerExecution,
   SyntheticMonitorWorkerResult,
+  SyntheticMonitorWorkerScreenSize,
 } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticMonitorWorkerTypes";
 import BrowserType from "Common/Types/Monitor/SyntheticMonitors/BrowserType";
 import ScreenSizeType from "Common/Types/Monitor/SyntheticMonitors/ScreenSizeType";
@@ -119,8 +121,8 @@ describe("SyntheticMonitor secure worker orchestration", () => {
   });
 
   test("maps copied worker output to the monitor response", async () => {
-    runSpy.mockResolvedValue(
-      workerRunResult({
+    runSpy.mockImplementation(
+      answer({
         returnValue: { data: { status: "ok" } },
         logMessages: ["started", "complete"],
         capturedMetrics: [
@@ -156,9 +158,13 @@ describe("SyntheticMonitor secure worker orchestration", () => {
     expect(payload).toMatchObject({
       code: "return { data: { status: 'ok' } };",
       browserType: BrowserType.Chromium,
-      screenSizeType: ScreenSizeType.Desktop,
+      screenSizes: [
+        {
+          screenSizeType: ScreenSizeType.Desktop,
+          viewport: { width: 1920, height: 1080 },
+        },
+      ],
       executablePath: "/playwright/chromium",
-      viewport: { width: 1920, height: 1080 },
       args: {},
       // The probe's own egress policy (GHSA-9rx7-vwfj-whp7).
       egressPolicy: {
@@ -188,8 +194,8 @@ describe("SyntheticMonitor secure worker orchestration", () => {
   test.each(jsonSafeResultCases)(
     "preserves JSON-safe returned data: $name",
     async ({ data }: JsonSafeResultCase) => {
-      runSpy.mockResolvedValue(
-        workerRunResult({
+      runSpy.mockImplementation(
+        answer({
           returnValue: { data },
           logMessages: [],
           capturedMetrics: [],
@@ -209,8 +215,8 @@ describe("SyntheticMonitor secure worker orchestration", () => {
   );
 
   test("sanitizes non-JSON-safe leaves instead of discarding the whole result", async () => {
-    runSpy.mockResolvedValue(
-      workerRunResult({
+    runSpy.mockImplementation(
+      answer({
         returnValue: {
           data: {
             ratio: 0.5,
@@ -250,8 +256,8 @@ describe("SyntheticMonitor secure worker orchestration", () => {
   test("drops only genuinely unserializable return values", async () => {
     const circular: Record<string, unknown> = {};
     circular["self"] = circular;
-    runSpy.mockResolvedValue(
-      workerRunResult({
+    runSpy.mockImplementation(
+      answer({
         returnValue: { data: circular },
         logMessages: [],
         capturedMetrics: [],
@@ -287,8 +293,8 @@ describe("SyntheticMonitor secure worker orchestration", () => {
       "127.0.0.1",
       ".internal.example",
     );
-    runSpy.mockResolvedValue(
-      workerRunResult({
+    runSpy.mockImplementation(
+      answer({
         returnValue: { data: true },
         logMessages: [],
         capturedMetrics: [],
@@ -329,12 +335,22 @@ describe("SyntheticMonitor secure worker orchestration", () => {
         payload: SyntheticMonitorWorkerConfig;
       }): Promise<ReturnType<typeof workerRunResult>> => {
         return workerRunResult({
-          returnValue: {
-            data: `${input.payload.browserType}:${input.payload.screenSizeType}`,
-          },
-          logMessages: [],
-          capturedMetrics: [],
-          screenshots: {},
+          screenSizes: input.payload.screenSizes.map(
+            (screenSize: SyntheticMonitorWorkerScreenSize) => {
+              return {
+                screenSizeType: screenSize.screenSizeType,
+                elapsedInMs: 0,
+                execution: {
+                  returnValue: {
+                    data: `${input.payload.browserType}:${screenSize.screenSizeType}`,
+                  },
+                  logMessages: [],
+                  capturedMetrics: [],
+                  screenshots: {},
+                },
+              };
+            },
+          ),
         });
       },
     );
@@ -362,23 +378,52 @@ describe("SyntheticMonitor secure worker orchestration", () => {
       "Firefox:Mobile",
       "Firefox:Tablet",
     ]);
+    // One worker for each browser, running all three sizes (#12309).
     expect(
       runSpy.mock.calls.map((call: unknown[]) => {
         const config: SyntheticMonitorWorkerConfig = (
           call[0] as { payload: SyntheticMonitorWorkerConfig }
         ).payload;
-        return config.viewport;
+        return [config.browserType, config.screenSizes];
       }),
     ).toEqual([
-      { width: 1920, height: 1080 },
-      { width: 360, height: 640 },
-      { width: 1024, height: 768 },
-      { width: 1920, height: 1080 },
-      { width: 360, height: 640 },
-      { width: 1024, height: 768 },
+      [
+        BrowserType.Chromium,
+        [
+          {
+            screenSizeType: ScreenSizeType.Desktop,
+            viewport: { width: 1920, height: 1080 },
+          },
+          {
+            screenSizeType: ScreenSizeType.Mobile,
+            viewport: { width: 360, height: 640 },
+          },
+          {
+            screenSizeType: ScreenSizeType.Tablet,
+            viewport: { width: 1024, height: 768 },
+          },
+        ],
+      ],
+      [
+        BrowserType.Firefox,
+        [
+          {
+            screenSizeType: ScreenSizeType.Desktop,
+            viewport: { width: 1920, height: 1080 },
+          },
+          {
+            screenSizeType: ScreenSizeType.Mobile,
+            viewport: { width: 360, height: 640 },
+          },
+          {
+            screenSizeType: ScreenSizeType.Tablet,
+            viewport: { width: 1024, height: 768 },
+          },
+        ],
+      ],
     ]);
-    expect(chromePathSpy).toHaveBeenCalledTimes(3);
-    expect(firefoxPathSpy).toHaveBeenCalledTimes(3);
+    expect(chromePathSpy).toHaveBeenCalledTimes(1);
+    expect(firefoxPathSpy).toHaveBeenCalledTimes(1);
   });
 
   test("retries script errors, stops after success, and records attempt history", async () => {
@@ -389,16 +434,16 @@ describe("SyntheticMonitor secure worker orchestration", () => {
         return {} as NodeJS.Timeout;
       }) as typeof setTimeout);
     runSpy
-      .mockResolvedValueOnce(
-        workerRunResult({
+      .mockImplementationOnce(
+        answer({
           logMessages: ["first"],
           capturedMetrics: [],
           screenshots: { first: "Zmlyc3Q=" },
           scriptError: "first failure",
         }),
       )
-      .mockResolvedValueOnce(
-        workerRunResult({
+      .mockImplementationOnce(
+        answer({
           returnValue: { data: "recovered" },
           logMessages: ["second"],
           capturedMetrics: [],
@@ -437,24 +482,24 @@ describe("SyntheticMonitor secure worker orchestration", () => {
         return {} as NodeJS.Timeout;
       }) as typeof setTimeout);
     runSpy
-      .mockResolvedValueOnce(
-        workerRunResult({
+      .mockImplementationOnce(
+        answer({
           logMessages: [],
           capturedMetrics: [],
           screenshots: {},
           scriptError: "failure 1",
         }),
       )
-      .mockResolvedValueOnce(
-        workerRunResult({
+      .mockImplementationOnce(
+        answer({
           logMessages: [],
           capturedMetrics: [],
           screenshots: {},
           scriptError: "failure 2",
         }),
       )
-      .mockResolvedValueOnce(
-        workerRunResult({
+      .mockImplementationOnce(
+        answer({
           logMessages: [],
           capturedMetrics: [],
           screenshots: {},
@@ -626,11 +671,13 @@ describe("SyntheticMonitor secure worker orchestration", () => {
   function succeedAfter(
     clock: FakeHrtimeClock,
     milliseconds: number,
-    result: SyntheticMonitorWorkerResult,
-  ): () => Promise<WorkerRunResult> {
-    return async (): Promise<WorkerRunResult> => {
+    execution: SyntheticMonitorWorkerExecution,
+  ): WorkerRun {
+    return async (input: {
+      payload: SyntheticMonitorWorkerConfig;
+    }): Promise<WorkerRunResult> => {
       clock.advanceByMs(milliseconds);
-      return workerRunResult(result);
+      return await answer(execution)(input);
     };
   }
 
@@ -645,8 +692,8 @@ describe("SyntheticMonitor secure worker orchestration", () => {
       .mockRejectedValueOnce(
         runtimeFault("Synthetic monitor could not start on this probe: ..."),
       )
-      .mockResolvedValueOnce(
-        workerRunResult({
+      .mockImplementationOnce(
+        answer({
           returnValue: { data: "recovered" },
           logMessages: [],
           capturedMetrics: [],
@@ -675,8 +722,8 @@ describe("SyntheticMonitor secure worker orchestration", () => {
   });
 
   test("does not retry a tenant script error the tenant chose not to retry", async () => {
-    runSpy.mockResolvedValue(
-      workerRunResult({
+    runSpy.mockImplementation(
+      answer({
         logMessages: [],
         capturedMetrics: [],
         screenshots: {},
@@ -769,16 +816,16 @@ describe("SyntheticMonitor secure worker orchestration", () => {
       }) as typeof setTimeout);
     runSpy
       .mockRejectedValueOnce(runtimeFault("probe runtime fault"))
-      .mockResolvedValueOnce(
-        workerRunResult({
+      .mockImplementationOnce(
+        answer({
           returnValue: { data: "chromium-desktop" },
           logMessages: [],
           capturedMetrics: [],
           screenshots: {},
         }),
       )
-      .mockResolvedValueOnce(
-        workerRunResult({
+      .mockImplementationOnce(
+        answer({
           returnValue: { data: "firefox-desktop" },
           logMessages: [],
           capturedMetrics: [],
@@ -925,8 +972,8 @@ describe("SyntheticMonitor secure worker orchestration", () => {
       const errorSpy: jest.SpyInstance = silenceErrorLog();
       runSpy
         .mockRejectedValueOnce(runtimeFault(RUNTIME_FAULT_MESSAGE, diagnostics))
-        .mockResolvedValueOnce(
-          workerRunResult({
+        .mockImplementationOnce(
+          answer({
             returnValue: { data: true },
             logMessages: [],
             capturedMetrics: [],
@@ -1121,8 +1168,8 @@ describe("SyntheticMonitor secure worker orchestration", () => {
     "honors retryCountOnError=%s for a script timeout",
     async (retryCountOnError: number) => {
       const timeoutSpy: jest.SpyInstance = runRetryDelaysImmediately();
-      runSpy.mockResolvedValue(
-        workerRunResult({
+      runSpy.mockImplementation(
+        answer({
           logMessages: [],
           capturedMetrics: [],
           screenshots: {},
@@ -1146,6 +1193,32 @@ describe("SyntheticMonitor secure worker orchestration", () => {
     },
   );
 });
+
+type WorkerRun = (input: {
+  payload: SyntheticMonitorWorkerConfig;
+}) => Promise<WorkerRunResult>;
+
+/*
+ * A worker that reports `execution` at every screen size it was asked to
+ * run (#12309), each having taken no time of its own.
+ */
+function answer(execution: SyntheticMonitorWorkerExecution): WorkerRun {
+  return async (input: {
+    payload: SyntheticMonitorWorkerConfig;
+  }): Promise<WorkerRunResult> => {
+    return workerRunResult({
+      screenSizes: input.payload.screenSizes.map(
+        (screenSize: SyntheticMonitorWorkerScreenSize) => {
+          return {
+            screenSizeType: screenSize.screenSizeType,
+            elapsedInMs: 0,
+            execution,
+          };
+        },
+      ),
+    });
+  };
+}
 
 function workerRunResult(result: SyntheticMonitorWorkerResult): {
   result: SyntheticMonitorWorkerResult;

@@ -846,7 +846,11 @@ describe("what a check says, in English", () => {
       replicaCount: "replicaCount",
       monitoringWorkers: "monitoringWorkers",
       monitorFetchLimit: "monitorFetchLimit",
-      compose: "GLOBAL_PROBE_1_MONITORING_WORKERS",
+      // Docker Compose runs two global probes, each set by its own settings.
+      compose1: "GLOBAL_PROBE_1_MONITORING_WORKERS",
+      name1: "GLOBAL_PROBE_1_NAME",
+      compose2: "GLOBAL_PROBE_2_MONITORING_WORKERS",
+      name2: "GLOBAL_PROBE_2_NAME",
     });
   });
 

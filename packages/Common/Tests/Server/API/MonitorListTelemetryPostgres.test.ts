@@ -27,6 +27,9 @@ import {
 } from "../../../Server/Utils/Express";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import MonitorLatestArrivals from "../../../Server/Utils/Monitor/MonitorLatestArrivals";
+import MonitorListTelemetryQuery from "../../../Server/Utils/Monitor/MonitorListTelemetryQuery";
+import { getLastCheckTimesOfLogSql } from "../../../Server/Utils/Monitor/MonitorProbeLastCheckTimes";
+import MonitorProbeLastResults from "../../../Server/Utils/Monitor/MonitorProbeLastResults";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -62,7 +65,7 @@ import {
 } from "@jest/globals";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import express from "express";
-import { DataSource } from "typeorm";
+import { DataSource, EntityManager } from "typeorm";
 
 /*
  * THE MONITOR LIST'S "LAST CHECKED" AND "RESPONSE TIME", OVER HTTP, AGAINST
@@ -89,6 +92,13 @@ import { DataSource } from "typeorm";
  * every monitor and for one whose team reads only the monitors labelled
  * Production; a monitor of another project shows nothing either way. The
  * answer is under 10 KB where the rows came to megabytes.
+ *
+ * The rows are written as they were before #12493: a log, and no check
+ * times beside it, so the route reads each step's two fields from the log.
+ * Then each probe's next result is stored by the statement a probe's result
+ * is stored with (MonitorProbeLastResults), which keeps them beside the log
+ * (lastCheckTimes): every monitor shows the same values again, read without
+ * decompressing a single log.
  *
  * Opt in with RUN_POSTGRES_MONITOR_LIST_TELEMETRY_TESTS=true against a
  * database the registered migrations have been applied to, e.g. from
@@ -1110,6 +1120,171 @@ describePostgres(
         ]);
 
       expect(Array.from(answer.keys())).toEqual([page[0]!.id.toString()]);
+    });
+
+    // Postgres' buffers the route's read of the rows' checks goes through: the logs' too, when it reads them.
+    const buffersOfTheRead: (rowIds: Array<string>) => Promise<number> = async (
+      rowIds: Array<string>,
+    ): Promise<number> => {
+      const plans: Array<{ "QUERY PLAN": Array<{ Plan: JSONObject }> }> =
+        await database.query(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${MonitorListTelemetryQuery.getLastChecksSql()}`,
+          [rowIds, projectId.toString(), MonitorType.SyntheticMonitor],
+        );
+      const plan: JSONObject = plans[0]!["QUERY PLAN"][0]!.Plan;
+
+      return (
+        Number(plan["Shared Hit Blocks"] || 0) +
+        Number(plan["Shared Read Blocks"] || 0)
+      );
+    };
+
+    /*
+     * The blocks of the logs' out-of-line storage (MonitorProbe's TOAST
+     * table) the same read fetches: what reading a row's log costs.
+     */
+    const logBlocksOfTheRead: (
+      rowIds: Array<string>,
+    ) => Promise<number> = async (rowIds: Array<string>): Promise<number> => {
+      return await database.transaction(
+        async (manager: EntityManager): Promise<number> => {
+          const fetched: () => Promise<number> = async (): Promise<number> => {
+            const rows: Array<{ blocks: number }> = await manager.query(
+              `SELECT pg_stat_get_xact_blocks_fetched(c."reltoastrelid")::int AS "blocks"
+                     FROM pg_class c
+                    WHERE c."oid" = to_regclass($1)`,
+              [`"${schema}"."MonitorProbe"`],
+            );
+
+            return Number(rows[0]!.blocks);
+          };
+
+          const before: number = await fetched();
+
+          await manager.query(MonitorListTelemetryQuery.getLastChecksSql(), [
+            rowIds,
+            projectId.toString(),
+            MonitorType.SyntheticMonitor,
+          ]);
+
+          return (await fetched()) - before;
+        },
+      );
+    };
+
+    test("once each probe's next result has stored its check times beside its log (#12493), every monitor shows the same values, read without decompressing a single log", async () => {
+      readerId = memberId;
+      const monitors: Array<Monitor> = listedMonitors();
+      const before: TelemetryRead = await readAsTheListDid(monitors);
+
+      const rows: Array<{
+        _id: string;
+        monitorId: string;
+        probeId: string;
+        lastMonitoringLog: JSONObject | null;
+      }> = await database.query(
+        `SELECT "_id", "monitorId", "probeId", "lastMonitoringLog"
+           FROM "MonitorProbe"
+          WHERE "projectId" = $1`,
+        [projectId.toString()],
+      );
+      const rowIds: Array<string> = rows.map((row: { _id: string }): string => {
+        return row._id;
+      });
+
+      // Written as before #12493: no row has its check times yet.
+      const fromLogs: number = await buffersOfTheRead(rowIds);
+      const logBlocksBefore: number = await logBlocksOfTheRead(rowIds);
+
+      // Each row's next result: its first step's check, stored again as a probe stores one.
+      for (const row of rows) {
+        const log: JSONObject = row.lastMonitoringLog!;
+        const stepId: string = Object.keys(log).find((key: string): boolean => {
+          const value: unknown = log[key];
+
+          return (
+            Boolean(value) && typeof value === "object" && !Array.isArray(value)
+          );
+        })!;
+
+        await MonitorProbeLastResults.persistResult({
+          monitorId: new ObjectID(row.monitorId),
+          reportingProbeId: new ObjectID(row.probeId),
+          reportedStepId: stepId,
+          result: log[stepId] as JSONObject,
+        });
+      }
+
+      // Every row has its check times now, and they are what the list read from its log.
+      const kept: Array<{ missing: number; different: number }> =
+        await database.query(
+          `SELECT count(*) FILTER (WHERE "lastCheckTimes" IS NULL)::int AS "missing",
+                  count(*) FILTER (
+                    WHERE "lastCheckTimes" IS DISTINCT FROM ${getLastCheckTimesOfLogSql('"lastMonitoringLog"')}
+                  )::int AS "different"
+             FROM "MonitorProbe"
+            WHERE "projectId" = $1`,
+          [projectId.toString()],
+        );
+      expect(kept[0]).toEqual({ missing: 0, different: 0 });
+
+      const now: { read: TelemetryRead } = await readAsTheListDoes(monitors);
+
+      expect(cellsOf(monitors, now.read.telemetry)).toEqual(
+        cellsOf(monitors, before.telemetry),
+      );
+
+      const fromCheckTimes: number = await buffersOfTheRead(rowIds);
+      const logBlocksAfter: number = await logBlocksOfTheRead(rowIds);
+
+      // The numbers, in the log, to compare a run with the issue's.
+      process.stdout.write(
+        `\n[monitor list telemetry] the page's ${rowIds.length} probe rows: ${fromLogs} buffers read with their logs (${logBlocksBefore} of the logs' out-of-line storage), ${fromCheckTimes} with their check times (${logBlocksAfter})\n`,
+      );
+
+      // The logs were read, out of line, before; not a block of them now.
+      expect(logBlocksBefore).toBeGreaterThan(rowIds.length);
+      expect(logBlocksAfter).toBe(0);
+      expect(fromCheckTimes).toBeLessThan(fromLogs);
+    });
+
+    test("a row with its check times is read without its log: a log rewritten behind their back changes nothing the page shows, until they are gone", async () => {
+      readerId = memberId;
+      const monitors: Array<Monitor> = listedMonitors();
+      const before: { read: TelemetryRead } = await readAsTheListDoes(monitors);
+
+      // Every log rewritten with a later check, the check times left as they were.
+      await database.query(
+        `UPDATE "MonitorProbe"
+            SET "lastMonitoringLog" = jsonb_build_object(
+                  'rewritten',
+                  jsonb_build_object(
+                    'monitoredAt', '2030-01-01T00:00:00.000Z',
+                    'responseTimeInMs', 1
+                  )
+                )
+          WHERE "projectId" = $1`,
+        [projectId.toString()],
+      );
+
+      const after: { read: TelemetryRead } = await readAsTheListDoes(monitors);
+
+      expect(cellsOf(monitors, after.read.telemetry)).toEqual(
+        cellsOf(monitors, before.read.telemetry),
+      );
+
+      // Without them, as before #12493, the same route reads the rewritten logs.
+      await database.query(
+        `UPDATE "MonitorProbe" SET "lastCheckTimes" = NULL WHERE "projectId" = $1`,
+        [projectId.toString()],
+      );
+
+      const fromLogs: { read: TelemetryRead } =
+        await readAsTheListDoes(monitors);
+
+      expect(
+        cellsOf(monitors, fromLogs.read.telemetry)[page[0]!.id.toString()],
+      ).toBe("2030-01-01T00:00:00.000Z | 1");
     });
   },
 );

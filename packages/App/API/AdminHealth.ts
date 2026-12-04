@@ -24,7 +24,7 @@ import {
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
 import { EnterpriseLicenseSnapshot } from "Common/Server/Enterprise/EnterpriseLicenseSnapshot";
-import PostgresSchemaMigrations from "Common/Server/Infrastructure/Postgres/SchemaMigrations/Index";
+import SchemaMigrationList from "Common/Server/Infrastructure/Postgres/SchemaMigrationList";
 import {
   getSharedVisitorAddresses,
   SharedVisitorAddress,
@@ -314,14 +314,12 @@ async function getPostgresMigrationStatus(): Promise<JSONObject> {
   };
 
   try {
-    // Source-of-truth list of schema migrations compiled into this build.
-    const definedNames: Array<string> = distinctNames(
-      (PostgresSchemaMigrations as Array<new () => { name: string }>).map(
-        (MigrationClass: new () => { name: string }): string => {
-          return new MigrationClass().name;
-        },
-      ),
-    );
+    /*
+     * Source-of-truth list of schema migrations compiled into this build, by
+     * name: this process never loads the migrations themselves
+     * (SchemaMigrationList).
+     */
+    const definedNames: Array<string> = await SchemaMigrationList.getNames();
 
     result["totalDefined"] = definedNames.length;
 
@@ -1367,12 +1365,17 @@ async function getRedactedPostgresReadReplicaDiagnostics(): Promise<JSONObject> 
  * by what Probe:UpdateBehind keeps on each (Types/Probe/ProbeBehind). The
  * master admins' notifications read the same (Common's GlobalProbesBehind).
  * One behind on its network devices comes with what it needs to keep up,
- * when OneUptime can tell, so its finding says what to set (#11880).
+ * when OneUptime can tell, so its finding says what to set (#11880); and
+ * each with whose settings in config.env it is set by, when Docker Compose
+ * runs it, so the finding names that probe's own: probe-2's, not probe-1's.
  */
 export async function readGlobalProbesBehind(): Promise<
   Array<InstallationHealthProbeBehind>
 > {
-  return await GlobalProbesBehind.read({ withDevicePollCapacity: true });
+  return await GlobalProbesBehind.read({
+    withDevicePollCapacity: true,
+    withConfigEnvPrefix: true,
+  });
 }
 
 /*

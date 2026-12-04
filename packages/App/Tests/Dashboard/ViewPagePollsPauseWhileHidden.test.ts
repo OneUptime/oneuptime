@@ -50,10 +50,6 @@ const STATE_SETTER: RegExp = /^set[A-Z]\w*$/;
 const CLOCK_READ: RegExp = /^OneUptimeDate\.\w+$/;
 
 const POLLS_LEFT: Record<string, string> = {
-  "Kubernetes/View/AI/Agent.tsx":
-    "#12441: the AI agent's status, every 30 seconds while the page is open",
-  "StatusPages/View/StatusPageOverviewHero.tsx":
-    "#12441: the status page overview's auto-refresh, off until someone picks an interval",
   "Runbook/View/ExecutionView.tsx":
     "stops while the tab is hidden and reads once on coming back, by hand, and only while an execution runs",
 };
@@ -330,6 +326,54 @@ describe.each(POLLED_EVERY_MINUTE)(
       expect(source).toContain(interval);
       expect(countOf(source, "useVisibilityAwareInterval(")).toBe(1);
       expect(source).not.toContain("setInterval(");
+    });
+  },
+);
+
+/*
+ * #12441: the two polls above that #12426 left to it, and the components
+ * outside a View folder that polled the same way, each on its own
+ * setInterval on and on while its tab was hidden - the network maps (a
+ * site's whole graph built on the server every minute), the Hosts,
+ * Databases and Cloud lists' Needs attention cards, an SLO's charts (six
+ * reads a minute), a Kubernetes cluster's and a resource's AI agent status,
+ * and the Admin Dashboard's backups. Each now reads again through
+ * useVisibilityAwareInterval, once, with no timer of its own. What they do
+ * - nothing while the tab is hidden, one read on coming back, none on top
+ * of a read still running - is rendered for real in Common/Tests/App/
+ * Dashboard's NetworkTopologyLiveView, NetworkTopologyExplorerSearch,
+ * NetworkMapFallbacks, HostFleetAttentionCard, DatabaseFleetAttentionCard,
+ * CloudAttentionCard, SloHistoryCharts, StatusPageOverviewHero,
+ * KubernetesClusterAiPage and ResourceAiAgentPage suites, and in
+ * ee/Tests/UI/Backups/BackupsPage.
+ */
+const REPOSITORY_DIR: string = path.join(__dirname, "..", "..", "..", "..");
+
+const MOVED_IN_12441: Array<string> = [
+  "packages/App/FeatureSet/Dashboard/src/Components/Topology/NetworkTopologyLiveView.tsx",
+  "packages/App/FeatureSet/Dashboard/src/Components/Topology/NetworkTopologyExplorer.tsx",
+  "packages/App/FeatureSet/Dashboard/src/Pages/NetworkSite/NetworkMap.tsx",
+  "packages/App/FeatureSet/Dashboard/src/Components/Host/HostFleetAttentionCard.tsx",
+  "packages/App/FeatureSet/Dashboard/src/Components/DatabaseServer/DatabaseFleetAttentionCard.tsx",
+  "packages/App/FeatureSet/Dashboard/src/Components/Cloud/CloudAttentionCard.tsx",
+  "packages/App/FeatureSet/Dashboard/src/Components/Slo/SloHistoryCharts.tsx",
+  "packages/App/FeatureSet/Dashboard/src/Pages/StatusPages/View/StatusPageOverviewHero.tsx",
+  "packages/App/FeatureSet/Dashboard/src/Pages/Kubernetes/View/AI/Agent.tsx",
+  "packages/App/FeatureSet/Dashboard/src/Components/ResourceAiAgent/ResourceAiAgentPage.tsx",
+  "ee/AdminDashboard/Backups/BackupsView.tsx",
+];
+
+describe.each(MOVED_IN_12441)(
+  "%s reads again only while its tab is shown",
+  (file: string) => {
+    const full: string = path.join(REPOSITORY_DIR, ...file.split("/"));
+
+    test("through useVisibilityAwareInterval, once, with no timer of its own", () => {
+      const source: string = fs.readFileSync(full, "utf8");
+
+      expect(countOf(source, "useVisibilityAwareInterval(")).toBe(1);
+      expect(source).not.toContain("setInterval(");
+      expect(pollsInFile(full)).toEqual([]);
     });
   },
 );

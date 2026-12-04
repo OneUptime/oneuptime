@@ -17,6 +17,11 @@ import {
   readSetAsideCounts,
   setAsideAfterClaim,
 } from "../Probe/ClaimSetAside";
+import {
+  getClaimNextDueParameters,
+  getClaimNextDueStatement,
+  readClaimNextDue,
+} from "../Probe/ClaimNextDue";
 
 /*
  * HANDING A PROBE THE STORES IT SCANS, EACH TO ONE POLL ONLY.
@@ -287,4 +292,52 @@ export async function claimDueDataStoresForProbe(data: {
   });
 
   return Array.isArray(rows) ? (rows as Array<ClaimedDataStore>) : [];
+}
+
+/*
+ * When the first store this probe may be handed comes due after `after`, by
+ * the claim's own rule (getContentScannableSql) for the kinds it may be
+ * handed; null when none of the next ones read may be
+ * (Utils/Probe/ClaimNextDue). Read after a claim that handed out nothing,
+ * so the probe's pending-work hints say when to ask again, not only its
+ * fallback poll (#12511). Reads the (scanProbeId, nextContentScanAt) index
+ * the claim reads.
+ */
+export async function getNextContentScanDueAt(data: {
+  probeId: ObjectID;
+  after: Date;
+  // The kinds this probe may be handed (getProbeClaimableKinds), as its claim.
+  kinds?: ReadonlyArray<DataStoreKind> | undefined;
+}): Promise<Date | null> {
+  const rows: unknown = await DataStoreService.getRepository().manager.query(
+    getClaimNextDueStatement({
+      due: `ds."nextContentScanAt"`,
+      sources: [
+        {
+          from: `"DataStore" ds
+            INNER JOIN "Project" p ON ds."projectId" = p."_id"
+            INNER JOIN "Probe" pr ON ds."scanProbeId" = pr."_id"
+            LEFT JOIN "DataSecuritySetting" s
+              ON s."projectId" = ds."projectId" AND s."deletedAt" IS NULL`,
+          where: `ds."scanProbeId" = $1`,
+        },
+      ],
+      claimable: getContentScannableSql({
+        providerParameter: "$4",
+        kindsParameter: "$5",
+        statusesParameter: "$6",
+      }),
+    }),
+    getClaimNextDueParameters({
+      probeId: data.probeId,
+      after: data.after,
+      ruleParameters: [
+        DataStoreProvider.SelfManaged,
+        [...(data.kinds || PROBE_SCANNABLE_KINDS)],
+        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+      ],
+    }),
+  );
+
+  return readClaimNextDue(rows);
 }

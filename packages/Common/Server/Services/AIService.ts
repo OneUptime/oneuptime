@@ -880,6 +880,36 @@ export function getModelNameForCall(data: {
   return data.provider.modelName || undefined;
 }
 
+/*
+ * What a call is charged per million tokens (#12611): a call that runs on
+ * the provider's Fast Model Name, its Fast Model Cost Per Million Tokens
+ * when one is set; every other call, and a fast one while that is empty,
+ * the provider's Cost Per Million Tokens.
+ */
+export function getCostPerMillionTokensForCall(data: {
+  provider: Pick<
+    LlmProvider,
+    | "fastModelName"
+    | "costPerMillionTokensInUSDCents"
+    | "fastModelCostPerMillionTokensInUSDCents"
+  >;
+  useFastModel?: boolean | undefined;
+}): number {
+  const fastModelCost: number | null | undefined =
+    data.provider.fastModelCostPerMillionTokensInUSDCents;
+
+  if (
+    data.useFastModel &&
+    (data.provider.fastModelName || "").trim() &&
+    typeof fastModelCost === "number" &&
+    fastModelCost >= 0
+  ) {
+    return fastModelCost;
+  }
+
+  return data.provider.costPerMillionTokensInUSDCents || 0;
+}
+
 export interface AILogResponse {
   content: string;
   toolCalls?: Array<LLMToolCall> | undefined;
@@ -1644,6 +1674,13 @@ export class Service extends BaseService {
       useFastModel: request.useFastModel,
     });
 
+    // And its price, when the provider sets one for it (#12611).
+    const costPerMillionTokensInUSDCents: number =
+      getCostPerMillionTokensForCall({
+        provider: llmProvider,
+        useFastModel: request.useFastModel,
+      });
+
     /*
      * What the model reads (issue #4587). An image embedded in a prompt - a
      * synthetic monitor's screenshot in an incident's description is
@@ -1708,15 +1745,16 @@ export class Service extends BaseService {
 
     /*
      * Check if billing should apply. Only bill for the global (OneUptime-hosted)
-     * provider, and only when it actually has a per-token cost. A free global
-     * provider (costPerMillionTokensInUSDCents = 0, the default) consumes no
-     * balance, so it must not require or block on one either — otherwise a $0
-     * provider would still be refused as out of AI credits.
+     * provider, and only when the call actually has a per-token cost: the
+     * provider's, or its fast model's on a call that runs on it. A free call
+     * (a price of 0, the default) consumes no balance, so it must not
+     * require or block on one either — otherwise a $0 provider would still
+     * be refused as out of AI credits.
      */
     const shouldBill: boolean =
       IsBillingEnabled &&
       (llmProvider.isGlobalLlm || false) &&
-      (llmProvider.costPerMillionTokensInUSDCents || 0) > 0;
+      costPerMillionTokensInUSDCents > 0;
 
     /*
      * Check balance if billing enabled and using global provider. The row was
@@ -2011,10 +2049,13 @@ export class Service extends BaseService {
             modelName: logEntry.modelName,
           }) /
             1_000_000) *
-            (llmProvider.costPerMillionTokensInUSDCents || 0),
+            costPerMillionTokensInUSDCents,
         );
 
         logEntry.costInUSDCents = totalCost;
+        // The price it was charged at, so the row says which (#12611).
+        logEntry.costPerMillionTokensInUSDCents =
+          costPerMillionTokensInUSDCents;
         logEntry.wasBilled = true;
 
         // Deduct from project balance

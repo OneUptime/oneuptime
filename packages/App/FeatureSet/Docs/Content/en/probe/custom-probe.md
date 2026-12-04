@@ -466,13 +466,13 @@ A probe can also fall behind because OneUptime is not handing it its work: OneUp
 A probe checks up to `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitors at once, 500 with its defaults, and asks for more as soon as it has room. It asks for its monitors at the same moment of every minute, and when getting through what is due runs into the next minute, it asks earlier in the minute from then on, so its monitors are still checked every minute. It falls behind when more monitors are due than it can check, for example when many of their checks run until they time out. To let it catch up:
 
 - Update the probe. An older probe asks for its monitors only once a minute, so it checks at most `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitors a minute.
-- Let it check more monitors at once: raise `PROBE_MONITORING_WORKERS`, then restart the probe. For the probes a self-hosted OneUptime runs, that is `GLOBAL_PROBE_1_MONITORING_WORKERS` in `config.env` with Docker Compose, or the probe's `monitoringWorkers` in the Helm chart's values.
+- Let it check more monitors at once: raise `PROBE_MONITORING_WORKERS`, then restart the probe. For the probes a self-hosted OneUptime runs, that is `GLOBAL_PROBE_1_MONITORING_WORKERS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_MONITORING_WORKERS` for the probe named by `GLOBAL_PROBE_2_NAME`), or the probe's `monitoringWorkers` in the Helm chart's values.
 - Give it more CPU and memory, or run another copy of it with the same `PROBE_ID` and `PROBE_KEY`: the copies share its monitors.
 
 A probe polls up to `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` network devices at once, 25 with its defaults, and asks for more as soon as it has room. It falls behind on them when more devices are due than it can poll, for example when many of them do not answer and their polls run until they time out. To let it catch up:
 
 - Update the probe. An older probe asks for its devices only once a minute, so it polls at most `NETWORK_DEVICE_POLL_FETCH_LIMIT` devices a minute, 250 by default.
-- Let it poll more devices at once: raise `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, then restart the probe. For the probes a self-hosted OneUptime runs, that is `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` in `config.env` with Docker Compose, or the probe's `networkDevicePollConcurrency` in the Helm chart's values.
+- Let it poll more devices at once: raise `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, then restart the probe. For the probes a self-hosted OneUptime runs, that is `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY` for the probe named by `GLOBAL_PROBE_2_NAME`), or the probe's `networkDevicePollConcurrency` in the Helm chart's values.
 - Give it more CPU and memory, or run another copy of it with the same `PROBE_ID` and `PROBE_KEY`: the copies share its devices.
 - Move some of its devices to another probe.
 

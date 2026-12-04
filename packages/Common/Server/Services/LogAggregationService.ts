@@ -1,4 +1,5 @@
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
+import { rowsWithAttribute } from "../Utils/AnalyticsDatabase/AttributeKeyPrefilter";
 import TelemetryHistogramBuckets from "../Utils/Telemetry/TelemetryHistogramBuckets";
 import { getAnalyticsDimensionAlias } from "../Utils/Telemetry/AnalyticsDimensionAlias";
 import Timezone from "../../Types/Timezone";
@@ -801,15 +802,9 @@ export class LogAggregationService {
       statement.append(" AND ");
       statement.append(primaryEntityTypeIsService());
     } else if (!isTopLevelColumn) {
-      statement.append(
-        SQL` AND has(attributeKeys, ${{
-          type: TableColumnType.Text,
-          value: request.facetKey,
-        }}) AND mapContains(attributes, ${{
-          type: TableColumnType.Text,
-          value: request.facetKey,
-        }})`,
-      );
+      // Its key's granules by the index alone, then its rows (#12510).
+      statement.append(" AND ");
+      statement.append(rowsWithAttribute(request.facetKey));
     }
 
     statement.append(LogAggregationService.RETENTION_FILTER);
@@ -1233,15 +1228,9 @@ export class LogAggregationService {
     );
 
     if (!isTopLevel) {
-      statement.append(
-        SQL` AND has(attributeKeys, ${{
-          type: TableColumnType.Text,
-          value: groupByKey,
-        }}) AND mapContains(attributes, ${{
-          type: TableColumnType.Text,
-          value: groupByKey,
-        }})`,
-      );
+      // Its key's granules by the index alone, then its rows (#12510).
+      statement.append(" AND ");
+      statement.append(rowsWithAttribute(groupByKey));
     }
 
     statement.append(LogAggregationService.RETENTION_FILTER);

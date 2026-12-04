@@ -376,6 +376,12 @@ export default class ProbeApiDiagnostics {
 
     snapshot["tcpHandshakeStillPending"] = Boolean(socket.connecting);
     snapshot["socketReused"] = Boolean(clientRequest.reusedSocket);
+    /*
+     * Whether this request went out in full. The byte counts below are the
+     * connection's, so on a connection an earlier request used they count
+     * that request's bytes too (getStallPhase).
+     */
+    snapshot["requestWrittenInFull"] = Boolean(clientRequest.writableFinished);
     snapshot["bytesWrittenToServer"] = this.readNumber(socket.bytesWritten);
     snapshot["bytesReadFromServer"] = this.readNumber(socket.bytesRead);
     snapshot["socketReadyState"] = socket.readyState || null;
@@ -435,6 +441,19 @@ export default class ProbeApiDiagnostics {
 
     if (connection["responseHeadersReceived"] === true) {
       return ProbeRequestStallPhase.ResponseBody;
+    }
+
+    /*
+     * The probe keeps its connections to OneUptime open between requests
+     * (#12312), and a connection counts the bytes of every request it has
+     * carried. On one an earlier request used, bytes read say nothing of
+     * this request, so the request itself says how far it got. Written in
+     * full with no headers back means the server stalled.
+     */
+    if (connection["socketReused"] === true) {
+      return connection["requestWrittenInFull"] === true
+        ? ProbeRequestStallPhase.WaitingForServerResponse
+        : ProbeRequestStallPhase.RequestSend;
     }
 
     const bytesWritten: unknown = connection["bytesWrittenToServer"];

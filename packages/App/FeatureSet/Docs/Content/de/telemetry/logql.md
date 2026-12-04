@@ -110,6 +110,8 @@ Die API beantwortet die Routen der HTTP-API von Loki, mit `GET` oder `POST`, unt
 
 Zeiten sind Nanosekunden seit 1970, Unix-Sekunden oder RFC 3339, und ein Bereich ist die Stunde vor `end`, sofern er nichts anderes sagt. Eine Log-Abfrage antwortet mit `limit` Zeilen, standardmäßig 100, die neuesten zuerst, außer bei `direction=forward`. Antworten sind im Format von Loki, und Fehler sind reiner Text, wie Loki sie schreibt. `/loki/api/v1/status/buildinfo` antwortet wie ein Loki-3-Server.
 
+Antworten auf Metrikabfragen werden einige Sekunden lang aufbewahrt. Eine Metrikabfrage, deren Zeitpunkt jetzt ist oder deren Bereich jetzt endet, wird höchstens alle 15 Sekunden einmal ausgewertet und mit allen geteilt, die sie stellen und dieselben Dienste lesen dürfen; ein Bereich von mehr als einer Stunde wird höchstens alle 30 Sekunden ausgewertet, einer von mehr als einem Tag alle 45 und einer von einer Woche oder mehr alle 60. So teilen sich die Betrachter eines Dashboards eine Antwort, und deren neuester Punkt kann so viele Sekunden alt sein. Eine Metrikabfrage eines früheren Zeitpunkts oder Bereichs antwortet für genau den Zeitpunkt, nach dem sie fragt, und eine Log-Abfrage liest ihre Zeilen jedes Mal. Jede Abfrage zählt zu den 1.200 pro Minute.
+
 ## Grenzen
 
 Jede Abfrage ist begrenzt, damit ein Dashboard mit vielen Panels OneUptime nicht überlasten kann:

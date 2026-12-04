@@ -110,6 +110,8 @@ API:t besvarar rutterna i Lokis HTTP-API, med `GET` eller `POST`, under `/api/lo
 
 Tider är nanosekunder sedan 1970, Unix-sekunder eller RFC 3339, och ett intervall är timmen före `end` om inget annat sägs. En loggfråga svarar med `limit` rader, 100 som standard, de nyaste först om inte `direction=forward`. Svaren är i Lokis format, och fel är ren text, så som Loki skriver dem. `/loki/api/v1/status/buildinfo` svarar som en Loki 3-server.
 
+Svar på mätvärdesfrågor sparas i några sekunder. En mätvärdesfråga vars tid är nu, eller vars intervall slutar nu, beräknas högst en gång var 15:e sekund och delas av alla som ställer den och får läsa samma tjänster; ett intervall på mer än en timme beräknas högst var 30:e sekund, på mer än ett dygn var 45:e och på en vecka eller mer var 60:e. Därför delar de som tittar på en instrumentpanel ett svar, och dess nyaste punkt kan vara så många sekunder gammal. En mätvärdesfråga om en tidigare tid eller ett tidigare intervall svarar för exakt den tid den frågar om, och en loggfråga läser sina rader varje gång. Varje fråga räknas in i de 1 200 per minut.
+
 ## Gränser
 
 Varje fråga är begränsad, så att en instrumentpanel med många paneler inte kan överbelasta OneUptime:

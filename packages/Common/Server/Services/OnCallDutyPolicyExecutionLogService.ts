@@ -1730,6 +1730,82 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * startAcknowledgementTimeoutClock for many runs at once, all at
+   * `startedAt`: one statement for them all - the clocks of the records
+   * OneUptime moves together (AlertStatesChange, #12329). The same plain
+   * write of the one column, with no hooks.
+   */
+  @CaptureSpan()
+  public async startAcknowledgementTimeoutClocks(data: {
+    executionLogIds: Array<ObjectID>;
+    startedAt: Date;
+  }): Promise<void> {
+    if (data.executionLogIds.length === 0) {
+      return;
+    }
+
+    await this.getRepository().manager.query(
+      `UPDATE "OnCallDutyPolicyExecutionLog"
+          SET "acknowledgementTimeoutStartedAt" = $1
+        WHERE "_id" = ANY($2::uuid[])`,
+      [
+        data.startedAt,
+        data.executionLogIds.map((id: ObjectID): string => {
+          return id.toString();
+        }),
+      ],
+    );
+  }
+
+  /*
+   * stopAcknowledgementTimeoutClock for many runs at once: each stops only
+   * if it still reads its own `expectedStartedAt`, in one statement for them
+   * all - the clocks of the records OneUptime moves together
+   * (AlertStatesChange, #12329). Says which it stopped, by their ids in
+   * lower case.
+   */
+  @CaptureSpan()
+  public async stopAcknowledgementTimeoutClocks(
+    clocks: Array<{ executionLogId: ObjectID; expectedStartedAt: Date }>,
+  ): Promise<Set<string>> {
+    const stopped: Set<string> = new Set<string>();
+
+    if (clocks.length === 0) {
+      return stopped;
+    }
+
+    const rows: unknown = await this.getRepository().manager.query(
+      `WITH "updated" AS (
+         UPDATE "OnCallDutyPolicyExecutionLog" AS "run"
+            SET "acknowledgementTimeoutStartedAt" = NULL
+           FROM unnest($1::uuid[], $2::timestamptz[]) AS "clock"("id", "startedAt")
+          WHERE "run"."_id" = "clock"."id"
+            AND "run"."acknowledgementTimeoutStartedAt" = "clock"."startedAt"
+         RETURNING "run"."_id"
+       )
+       SELECT "_id" FROM "updated"`,
+      [
+        clocks.map((clock: { executionLogId: ObjectID }): string => {
+          return clock.executionLogId.toString();
+        }),
+        clocks.map((clock: { expectedStartedAt: Date }): Date => {
+          return clock.expectedStartedAt;
+        }),
+      ],
+    );
+
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const id: unknown = (row as { _id?: unknown })._id;
+
+      if (id) {
+        stopped.add(String(id).toLowerCase());
+      }
+    }
+
+    return stopped;
+  }
+
+  /*
    * Ends a direct page whose pages are all over, and says whether it did.
    *
    * An on-call policy's run ends once it has gone through its escalation

@@ -17,8 +17,11 @@ import SourceMapResolver, {
  * incident read and parsed the same maps once per view.
  *
  * Here a map is read and parsed once, then kept:
- * - by its stored row and when that row was last written. A bundle uploaded
- *   again is a new row, and is read again.
+ * - by its JSON's hash, for a map that names its JSON by hash (#12293,
+ *   keyOfContent): every release of the service that uploaded the same
+ *   JSON shares one read and one parse. A map uploaded before, which holds
+ *   its JSON, by its stored row and when that row was last written
+ *   (keyOf): a bundle uploaded again is a new row, and is read again.
  * - up to KEPT_HEAP_BYTES of heap, as heapBytesOf reckons it, the least
  *   recently used map let go of first. A map that takes more than that on
  *   its own is used and let go of, never kept.
@@ -77,6 +80,18 @@ export default class SourceMapCache {
     return `${data.projectId.toString()}|${data.sourceMapId.toString()}|${
       updatedAt === null ? "" : updatedAt
     }`;
+  }
+
+  /*
+   * A map named by its JSON's hash (#12293): the JSON, kept once for its
+   * service. The same JSON is the same map, whichever release uploaded it.
+   */
+  public static keyOfContent(data: {
+    projectId: ObjectID;
+    serviceId: ObjectID;
+    contentHash: string;
+  }): string {
+    return `${data.projectId.toString()}|${data.serviceId.toString()}|sha256:${data.contentHash}`;
   }
 
   // The heap the kept maps take, as heapBytesOf reckons it.

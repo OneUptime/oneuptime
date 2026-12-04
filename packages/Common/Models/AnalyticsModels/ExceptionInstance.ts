@@ -84,6 +84,7 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
     const primaryEntityTypeColumn: AnalyticsTableColumn =
       new AnalyticsTableColumn({
         key: "primaryEntityType",
+        codec: { codec: "ZSTD", level: 1 },
         isLowCardinality: true,
         title: "Service Type",
         description:
@@ -181,6 +182,7 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
 
     const exceptionTypeColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "exceptionType",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Exception Type",
       description: "Exception Type", // Examples: java.net.ConnectException; OSError; etc.
       required: false,
@@ -283,6 +285,7 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
     const spanStatusCodeColumn: AnalyticsTableColumn = new AnalyticsTableColumn(
       {
         key: "spanStatusCode",
+        codec: { codec: "ZSTD", level: 1 },
         title: "Span Status Code",
         description: "Span Status Code",
         required: false,
@@ -313,6 +316,7 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
 
     const escapedColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "escaped",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Exception Escaped",
       description: "Exception Escaped", // SHOULD be set to true if the exception event is recorded at a point where it is known that the exception is escaping the scope of the span.
       required: false,
@@ -518,6 +522,14 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
 
     const fingerprintColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "fingerprint",
+      /*
+       * A hash, which LZ4 barely shrinks: 26.8 MB under it, 3.7 MB under
+       * ZSTD(1), per 500k exceptions (#12232). Every codec-less column of
+       * this table measured smaller under ZSTD(1) but the project, the
+       * resource and the environment, whose long runs LZ4 keeps smaller
+       * (TelemetryColumnCodecs.test.ts lists them).
+       */
+      codec: { codec: "ZSTD", level: 1 },
       title: "Fingerprint",
       description: "Fingerprint of the exception",
       required: true,
@@ -553,6 +565,7 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
 
     const spanNameColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "spanName",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Span Name",
       description: "Name of the span",
       required: false,
@@ -588,6 +601,7 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
 
     const releaseColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "release",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Release",
       description:
         "Service version / release from service.version resource attribute",

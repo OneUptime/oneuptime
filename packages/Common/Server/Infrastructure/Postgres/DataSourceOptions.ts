@@ -29,7 +29,6 @@ import {
 import CancelOnTimeoutClient from "./CancelOnTimeoutClient";
 import PostgresPassword, { PostgresPasswordOption } from "./PostgresPassword";
 import PostgresQueryLogger from "./PostgresQueryLogger";
-import Migrations from "./SchemaMigrations/Index";
 import logger from "../../Utils/Logger";
 import Telemetry from "../../Utils/Telemetry";
 import AppMetrics from "../../Utils/Telemetry/AppMetrics";
@@ -220,8 +219,14 @@ const dataSourceOptions: DataSourceOptions = {
   ...("replication" in replicationOptions
     ? { replication: replicationOptions.replication }
     : {}),
+  /*
+   * The schema migrations are not listed here. A process that never applies
+   * them - each runtime pod of the Helm chart, the ingress's sidecar - needs
+   * only their names, and loaded over 1,300 modules for nothing.
+   * SchemaMigrationRunner loads them where they are applied, and
+   * SchemaMigrationWait reads their names (SchemaMigrationList, #12145).
+   */
   migrationsTableName: "migrations",
-  migrations: Migrations,
   /*
    * Whether this process applies the schema migrations when it connects
    * (RunDatabaseMigrationsOnBoot: off on runtime pods when a dedicated

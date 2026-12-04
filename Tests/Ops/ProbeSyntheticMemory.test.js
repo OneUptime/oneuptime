@@ -14,11 +14,13 @@
  * 1.5 GiB at most, as many at once as fit.
  *
  * These tests hold every memory limit the repository gives a probe to that:
- * docker-compose.low-ram.yml's, and each Helm scale profile's and shipped
- * profile file's. Each leaves both settings to the probe, or sets ones that
- * fit, and gives a check at least ORDINARY_CHECK_BYTES (1 GiB), below which
- * the probe warns at startup: a browser usually takes 600 to 900 MiB, and a
- * check held to less fails on most sites.
+ * docker-compose.low-ram.yml's, the GLOBAL_PROBE_1_MEMORY_LIMIT npm start
+ * writes into config.env on a server under 16 GB (#12514), and each Helm
+ * scale profile's and shipped profile file's. Each leaves both settings to
+ * the probe, or sets ones that fit, and gives a check at least
+ * ORDINARY_CHECK_BYTES (1 GiB), below which the probe warns at startup: a
+ * browser usually takes 600 to 900 MiB, and a check held to less fails on
+ * most sites.
  */
 
 const fs = require("fs");
@@ -33,8 +35,20 @@ const {
   readCompose,
   renderCompose,
 } = require("./Utils/ComposePorts");
+const {
+  SIZED_BELOW_BYTES,
+  sizeMemoryBudget,
+} = require("../../Scripts/Install/MemoryBudget");
+const {
+  readSettings,
+} = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 
 const MIB = 1024 * 1024;
+const EIGHT_GB_SERVER = 8.1 * 1000 * 1000 * 1000;
+const TEMPLATE = fs.readFileSync(
+  path.join(REPO_ROOT, "config.example.env"),
+  "utf8",
+);
 const CHART = path.join(REPO_ROOT, "HelmChart", "Public", "oneuptime");
 const BUDGET_SOURCE = fs.readFileSync(
   path.join(
@@ -268,6 +282,104 @@ describe("Docker Compose", () => {
       expect(base.environment.PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY).toBe(
         "4",
       );
+    },
+  );
+
+  test("npm start's GLOBAL_PROBE_1_MEMORY_LIMIT, the same on every server under 16 GB, holds the checks config.example.env leaves to the probe: one at a time of up to 1.5 GiB", () => {
+    const shipped = readSettings(TEMPLATE);
+    const limits = new Set();
+
+    for (let gb = 1; gb * 1000 * 1000 * 1000 < SIZED_BELOW_BYTES; gb += 0.5) {
+      limits.add(
+        readSettings(
+          sizeMemoryBudget(TEMPLATE, gb * 1000 * 1000 * 1000).contents,
+        ).get("GLOBAL_PROBE_1_MEMORY_LIMIT"),
+      );
+    }
+
+    expect([...limits]).toEqual(["2048m"]);
+
+    const probe = {
+      where: "npm start's probe-1",
+      limitBytes: bytesOf("2048m"),
+      concurrency: settingOf(
+        shipped.get("GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY"),
+      ),
+      perCheckBytes: settingOf(
+        shipped.get(
+          "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
+        ),
+      ),
+    };
+
+    expect(probe.concurrency).toBeNull();
+    expect(probe.perCheckBytes).toBeNull();
+    expect(misfitOf(probe)).toBeNull();
+    // One at a time is all it holds: two would be held to 832 MiB each.
+    expect(misfitOf({ ...probe, concurrency: 2 })).toContain(
+      "a check is held to 832 MiB",
+    );
+  });
+
+  test("with the settings 18.3.0's config.env has, 4 checks of 1.5 GiB, that limit would not hold them, so npm start does not set it", () => {
+    const before = TEMPLATE.replace(
+      /^GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=$/m,
+      "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=4",
+    ).replace(
+      /^GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=$/m,
+      "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=1610612736",
+    );
+    const result = sizeMemoryBudget(before, EIGHT_GB_SERVER);
+
+    expect(before).not.toBe(TEMPLATE);
+    expect(
+      misfitOf({
+        where: "probe-1",
+        limitBytes: bytesOf("2048m"),
+        concurrency: 4,
+        perCheckBytes: 1610612736,
+      }),
+    ).toBe(
+      "probe-1: 4 checks at a time of up to 1536 MiB come to more than the 1664 MiB its 2048 MiB leaves them",
+    );
+    expect(
+      readSettings(result.contents).get("GLOBAL_PROBE_1_MEMORY_LIMIT"),
+    ).toBe("");
+    expect(
+      result.held.map((entry) => {
+        return entry.setting;
+      }),
+    ).toEqual(["GLOBAL_PROBE_1_MEMORY_LIMIT"]);
+  });
+
+  (hasDockerCompose() ? test : test.skip)(
+    "rendered with config.env as npm start leaves it on an 8 GB server, probe-1 has that limit and leaves both settings to the probe, in docker-compose.yml and the quickstart",
+    () => {
+      const sized = Object.fromEntries(
+        readSettings(sizeMemoryBudget(TEMPLATE, EIGHT_GB_SERVER).contents),
+      );
+
+      for (const file of ["docker-compose.yml", "compose.quickstart.yml"]) {
+        const probe = renderCompose([file], sized).services["probe-1"];
+
+        expect({ file, limit: String(probe.mem_limit) }).toEqual({
+          file,
+          limit: String(2048 * MIB),
+        });
+        expect(
+          misfitOf({
+            where: `${file} probe-1`,
+            limitBytes: Number(probe.mem_limit),
+            concurrency: settingOf(
+              probe.environment.PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
+            ),
+            perCheckBytes: settingOf(
+              probe.environment
+                .PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES,
+            ),
+          }),
+        ).toBeNull();
+      }
     },
   );
 });

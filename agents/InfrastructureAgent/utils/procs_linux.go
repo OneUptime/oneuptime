@@ -177,6 +177,17 @@ func (p *procfsProcess) Name() (string, error) {
 	return p.gopsutilProcess().Name()
 }
 
+// commName is stat's command name, which Name gives as it is when shorter than
+// 15 bytes (commNamer): what a monitor's process filters name is looked for in
+// it before anything more is read (#12655).
+func (p *procfsProcess) commName() (string, bool, bool) {
+	stat, err := p.readStat()
+	if err != nil || stat.comm == "" {
+		return "", false, false
+	}
+	return stat.comm, len(stat.comm) < 15, true
+}
+
 func (p *procfsProcess) Cmdline() (string, error) {
 	return p.gopsutilProcess().Cmdline()
 }

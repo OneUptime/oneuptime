@@ -15,6 +15,11 @@ import { MonitorStepTraceMonitorUtil } from "../../../Types/Monitor/MonitorStepT
 import { TelemetryRulePreviewAnswer } from "../../../Types/Monitor/TelemetryRulePreview";
 import ObjectID from "../../../Types/ObjectID";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import ExceptionInstance from "../../../Models/AnalyticsModels/ExceptionInstance";
+import Includes from "../../../Types/BaseDatabase/Includes";
+import IncludesNone from "../../../Types/BaseDatabase/IncludesNone";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
+import { WINDOW_FINGERPRINT_LIST_LIMIT } from "../../../Server/Utils/Monitor/ExceptionMonitorExclusion";
 import { afterEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -511,6 +516,245 @@ describe("An Exceptions rule's preview", () => {
     expect(streamed).toHaveLength(0);
     expect(counted).toHaveLength(1);
     expect(inline(counted[0]!)).not.toContain("countedValue");
+  });
+});
+
+/*
+ * #12661: the list under the Exceptions monitor form's "Matching
+ * exceptions" leaves out what the monitor does not count on the server.
+ * The form sent the fingerprints of the resolved and archived exceptions
+ * in the list's query, up to 5,000, and past about 1,800 ClickHouse
+ * refused the read. The page's occurrences are counted per fingerprint,
+ * and the page is read naming at most WINDOW_FINGERPRINT_LIST_LIMIT.
+ */
+describe("The Exceptions monitor form's list of matching exceptions", () => {
+  const OTHER_PROJECT_ID: ObjectID = new ObjectID(
+    "0b000000-0000-4000-8000-0000000000ff",
+  );
+
+  const exceptionMonitor: ReturnType<
+    typeof MonitorStepExceptionMonitorUtil.getDefault
+  > = {
+    ...MonitorStepExceptionMonitorUtil.getDefault(),
+    exceptionTypes: ["TypeError"],
+    lastXSecondsOfExceptions: 300,
+  };
+
+  const page: Array<ExceptionInstance> = [new ExceptionInstance()];
+
+  interface Reads {
+    counted: Array<{ query: Record<string, unknown>; props: unknown }>;
+    found: Array<{
+      query: Record<string, unknown>;
+      select: unknown;
+      sort: unknown;
+      skip: unknown;
+      limit: unknown;
+      props: unknown;
+    }>;
+    lookups: Array<Record<string, unknown>>;
+  }
+
+  // The reads the list makes, each answered as given.
+  function answer(data: {
+    perFingerprint: Array<[string, number]>;
+    resolvedOrArchived: Array<string>;
+  }): Reads {
+    const reads: Reads = { counted: [], found: [], lookups: [] };
+
+    jest
+      .spyOn(ExceptionInstanceService, "countByFingerprint")
+      .mockImplementation((async (args: {
+        query: Record<string, unknown>;
+        props: unknown;
+      }) => {
+        reads.counted.push(args);
+        return new Map<string, number>(data.perFingerprint);
+      }) as never);
+    jest.spyOn(ExceptionInstanceService, "findBy").mockImplementation((async (
+      args: Reads["found"][number],
+    ) => {
+      reads.found.push(args);
+      return page;
+    }) as never);
+    jest
+      .spyOn(TelemetryExceptionService, "getResolvedOrArchivedFingerprints")
+      .mockImplementation((async (args: Record<string, unknown>) => {
+        reads.lookups.push(args);
+        return data.resolvedOrArchived;
+      }) as never);
+
+    return reads;
+  }
+
+  async function list(
+    overrides: Partial<typeof exceptionMonitor> = {},
+    scope: TelemetryReadScope = PROJECT_WIDE,
+  ): Promise<Array<ExceptionInstance>> {
+    return await TelemetryRulePreviewService.listExceptions({
+      projectId: PROJECT_ID,
+      exceptionMonitor: { ...exceptionMonitor, ...overrides },
+      query: {
+        ...MonitorStepExceptionMonitorUtil.toAnalyticsQuery({
+          ...exceptionMonitor,
+          ...overrides,
+        }),
+        // A project the reader names is not the one read.
+        projectId: OTHER_PROJECT_ID,
+      },
+      select: { message: true, time: true },
+      sort: { time: SortOrder.Descending },
+      skip: 10,
+      limit: 11,
+      scope,
+    });
+  }
+
+  test("leaves out the resolved and archived exceptions the page's window holds, by name, of the services the reader may read", async () => {
+    const reads: Reads = answer({
+      perFingerprint: [
+        ["fingerprint-open-a", 3],
+        ["fingerprint-resolved-1", 5],
+        ["fingerprint-open-b", 2],
+      ],
+      resolvedOrArchived: ["fingerprint-resolved-1", "fingerprint-archived-2"],
+    });
+
+    expect(await list({}, ONLY_SERVICE_A)).toBe(page);
+
+    expect(reads.lookups).toEqual([
+      expect.objectContaining({
+        projectId: PROJECT_ID,
+        resolved: true,
+        archived: true,
+      }),
+    ]);
+
+    // Counted per fingerprint, then read: both of the project, and of service A alone.
+    expect(reads.counted).toHaveLength(1);
+    expect(reads.found).toHaveLength(1);
+
+    for (const read of [reads.counted[0]!, reads.found[0]!]) {
+      expect(read.query["projectId"]).toBe(PROJECT_ID);
+      expect(read.query["primaryEntityId"]).toEqual(new Includes([SERVICE_A]));
+      expect(read.query["exceptionType"]).toEqual(new Includes(["TypeError"]));
+      expect(read.props).toEqual({ isRoot: true });
+    }
+
+    expect(reads.counted[0]!.query).not.toHaveProperty("fingerprint");
+    // Only the one the window holds is named.
+    expect(reads.found[0]!.query["fingerprint"]).toEqual(
+      new IncludesNone(["fingerprint-resolved-1"]),
+    );
+    expect(reads.found[0]).toMatchObject({
+      select: { message: true, time: true },
+      sort: { time: SortOrder.Descending },
+      skip: 10,
+      limit: 11,
+    });
+  });
+
+  test("a window of thousands of them names the others instead: never more than one read takes", async () => {
+    const resolved: Array<string> = Array.from(
+      { length: 6000 },
+      (_value: unknown, index: number): string => {
+        return `${String(index).padStart(8, "0")}${"f".repeat(56)}`;
+      },
+    );
+    const reads: Reads = answer({
+      perFingerprint: [
+        ...resolved.slice(0, 2500).map((fingerprint: string) => {
+          return [fingerprint, 1] as [string, number];
+        }),
+        ["fingerprint-open-b", 2],
+        ["fingerprint-open-a", 7],
+      ],
+      resolvedOrArchived: resolved,
+    });
+
+    await list();
+
+    expect(reads.found[0]!.query["fingerprint"]).toEqual(
+      new Includes(["fingerprint-open-a", "fingerprint-open-b"]),
+    );
+    expect(JSON.stringify(reads.found[0]!.query)).not.toContain(resolved[0]!);
+    expect(
+      (reads.found[0]!.query["fingerprint"] as Includes).values.length,
+    ).toBeLessThanOrEqual(WINDOW_FINGERPRINT_LIST_LIMIT);
+  });
+
+  test("the resolved and archived exceptions left out are the monitor's: of the services it watches, and of the states it does not count", async () => {
+    const reads: Reads = answer({
+      perFingerprint: [["fingerprint-open-a", 3]],
+      resolvedOrArchived: ["fingerprint-archived-2"],
+    });
+
+    await list({
+      telemetryServiceIds: [new ObjectID(SERVICE_B)],
+      includeResolved: true,
+    });
+
+    expect(reads.lookups).toEqual([
+      expect.objectContaining({
+        telemetryServiceIds: [new ObjectID(SERVICE_B)],
+        resolved: false,
+        archived: true,
+      }),
+    ]);
+    // None of them in the window: the page is read as asked.
+    expect(reads.found[0]!.query).not.toHaveProperty("fingerprint");
+  });
+
+  test("a monitor that counts resolved and archived exceptions lists the page as any list does: nothing looked up, nothing counted", async () => {
+    const reads: Reads = answer({
+      perFingerprint: [],
+      resolvedOrArchived: ["fingerprint-resolved-1"],
+    });
+
+    await list({ includeResolved: true, includeArchived: true });
+
+    expect(reads.lookups).toEqual([]);
+    expect(reads.counted).toEqual([]);
+    expect(reads.found).toHaveLength(1);
+    expect(reads.found[0]!.query).not.toHaveProperty("fingerprint");
+  });
+
+  test("a project with no resolved or archived exception counts nothing first", async () => {
+    const reads: Reads = answer({
+      perFingerprint: [["fingerprint-open-a", 3]],
+      resolvedOrArchived: [],
+    });
+
+    await list();
+
+    expect(reads.lookups).toHaveLength(1);
+    expect(reads.counted).toEqual([]);
+    expect(reads.found[0]!.query).not.toHaveProperty("fingerprint");
+  });
+
+  // The page's own condition on fingerprints would take the query's place.
+  test("refuses a query that names fingerprints itself, and reads nothing", async () => {
+    const reads: Reads = answer({
+      perFingerprint: [["fingerprint-resolved-1", 3]],
+      resolvedOrArchived: ["fingerprint-resolved-1"],
+    });
+
+    await expect(
+      TelemetryRulePreviewService.listExceptions({
+        projectId: PROJECT_ID,
+        exceptionMonitor,
+        query: { fingerprint: "fingerprint-resolved-1" },
+        select: { message: true },
+        sort: { time: SortOrder.Descending },
+        skip: 0,
+        limit: 10,
+        scope: PROJECT_WIDE,
+      }),
+    ).rejects.toBeInstanceOf(BadDataException);
+
+    expect(reads.lookups).toEqual([]);
+    expect(reads.counted).toEqual([]);
+    expect(reads.found).toEqual([]);
   });
 });
 

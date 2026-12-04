@@ -168,7 +168,7 @@ describe("a global probe behind on its network devices, when OneUptime can tell 
     );
   });
 
-  test("on its one copy: the setting, by config.env or the Helm values, and the value", () => {
+  test("on its one copy: the setting, by the Helm values or either Docker Compose probe's config.env, and the value", () => {
     expect(ONE_COPY.suggestedCopies).toBe(1);
     expect(ONE_COPY.suggestedPollsAtOnceEach).toBe(85);
 
@@ -177,8 +177,12 @@ describe("a global probe behind on its network devices, when OneUptime can tell 
     expect(finding.fix).toBe(INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.oneCopy);
     expect(finding.values["value"]).toBe("85");
     expect(finding.values["copies"]).toBeUndefined();
+    /*
+     * Which Docker Compose probe it is, OneUptime cannot tell here: both
+     * probes' settings, each with the name it goes with (#11880).
+     */
     expect(finding.fixSentence).toBe(
-      "It polls about 30 devices a minute, and needs to poll about 80 devices a minute to poll each as often as set. To keep up, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env, or the probe's networkDevicePollConcurrency in the Helm values, to 85, and give it the CPU to match.",
+      "It polls about 30 devices a minute, and needs to poll about 80 devices a minute to poll each as often as set. To keep up, set the probe's networkDevicePollConcurrency in the Helm values to 85, and give it the CPU to match. On Docker Compose, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env to 85 if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY if GLOBAL_PROBE_2_NAME is.",
     );
   });
 

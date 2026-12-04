@@ -606,6 +606,77 @@ export const lokiSuccess: (data: unknown) => JSONObject = (
   return { status: "success", data } as unknown as JSONObject;
 };
 
+// What a range query asks: its query over a range, and how it is to answer.
+export interface LokiRangeQueryParameters {
+  // The query as sent, and as parsed.
+  queryText: string;
+  query: LogQLQuery;
+  bounds: LokiBounds;
+  limit: number;
+  direction: LogQLDirection;
+  stepMs: number;
+  intervalMs: number;
+}
+
+/*
+ * A range query's parameters, as its answer is worked out from them:
+ * runLokiRangeQuery reads them here, and so does the key its answer is
+ * kept under (CompatibleQueryAnswerCache), so the two cannot read a
+ * request differently.
+ */
+export const readLokiRangeQuery: (
+  params: Record<string, unknown>,
+  nowNs: bigint,
+) => LokiRangeQueryParameters = (
+  params: Record<string, unknown>,
+  nowNs: bigint,
+): LokiRangeQueryParameters => {
+  const query: LogQLQuery = readLokiQuery(params);
+  const bounds: LokiBounds = readLokiBounds(params, nowNs);
+
+  if (bounds.endNs < bounds.startNs) {
+    throw new PromQLError(
+      "end timestamp must not be before or equal to start time",
+    );
+  }
+
+  return {
+    queryText: textOf(params["query"]),
+    query,
+    bounds,
+    limit: readLokiLimit(params, query.kind === "LogQuery"),
+    direction: readLokiDirection(params),
+    stepMs: readLokiStep(params, bounds),
+    intervalMs: readLokiInterval(params),
+  };
+};
+
+// What an instant query asks: its query, at one time (now by default).
+export interface LokiInstantQueryParameters {
+  // The query as sent, and as parsed.
+  queryText: string;
+  query: LogQLQuery;
+  timeNs: bigint;
+}
+
+// An instant query's parameters, read as readLokiRangeQuery reads a range query's.
+export const readLokiInstantQuery: (
+  params: Record<string, unknown>,
+  nowNs: bigint,
+) => LokiInstantQueryParameters = (
+  params: Record<string, unknown>,
+  nowNs: bigint,
+): LokiInstantQueryParameters => {
+  const query: LogQLQuery = readLokiQuery(params);
+  const timeNs: bigint = parseLokiTime(params["time"], "time", nowNs);
+
+  // Read as Loki reads them, so a wrong one is refused; the answer does not use them.
+  readLokiLimit(params, query.kind === "LogQuery");
+  readLokiDirection(params);
+
+  return { queryText: textOf(params["query"]), query, timeNs };
+};
+
 // GET or POST /loki/api/v1/query_range: a log or a metric query over a range.
 export const runLokiRangeQuery: (data: {
   engine: LogQLEngine;
@@ -618,31 +689,22 @@ export const runLokiRangeQuery: (data: {
   params: Record<string, unknown>;
   nowNs: bigint;
 }): Promise<JSONObject> => {
-  const query: LogQLQuery = readLokiQuery(data.params);
-  const bounds: LokiBounds = readLokiBounds(data.params, data.nowNs);
-
-  if (bounds.endNs < bounds.startNs) {
-    throw new PromQLError(
-      "end timestamp must not be before or equal to start time",
-    );
-  }
-
-  const limit: number = readLokiLimit(data.params, query.kind === "LogQuery");
-  const direction: LogQLDirection = readLokiDirection(data.params);
-  const stepMs: number = readLokiStep(data.params, bounds);
-  const intervalMs: number = readLokiInterval(data.params);
+  const asked: LokiRangeQueryParameters = readLokiRangeQuery(
+    data.params,
+    data.nowNs,
+  );
   const startedAt: number = Date.now();
 
   const result: LogQLResult = await data.engine.rangeQuery({
-    query,
-    startMs: nanosecondsToMilliseconds(bounds.startNs),
-    endMs: nanosecondsToMilliseconds(bounds.endNs),
-    stepMs,
-    limit,
-    direction,
-    intervalMs,
-    startNs: bounds.startNs,
-    endNs: bounds.endNs,
+    query: asked.query,
+    startMs: nanosecondsToMilliseconds(asked.bounds.startNs),
+    endMs: nanosecondsToMilliseconds(asked.bounds.endNs),
+    stepMs: asked.stepMs,
+    limit: asked.limit,
+    direction: asked.direction,
+    intervalMs: asked.intervalMs,
+    startNs: asked.bounds.startNs,
+    endNs: asked.bounds.endNs,
   });
 
   return lokiSuccess(
@@ -666,16 +728,14 @@ export const runLokiInstantQuery: (data: {
   params: Record<string, unknown>;
   nowNs: bigint;
 }): Promise<JSONObject> => {
-  const query: LogQLQuery = readLokiQuery(data.params);
-  const timeNs: bigint = parseLokiTime(data.params["time"], "time", data.nowNs);
-
-  readLokiLimit(data.params, query.kind === "LogQuery");
-  readLokiDirection(data.params);
-
+  const asked: LokiInstantQueryParameters = readLokiInstantQuery(
+    data.params,
+    data.nowNs,
+  );
   const startedAt: number = Date.now();
   const result: LogQLResult = await data.engine.instantQuery({
-    query,
-    timeMs: nanosecondsToMilliseconds(timeNs),
+    query: asked.query,
+    timeMs: nanosecondsToMilliseconds(asked.timeNs),
   });
 
   return lokiSuccess(

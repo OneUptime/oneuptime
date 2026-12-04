@@ -24,6 +24,9 @@ const serviceId: ObjectID = ObjectID.generate();
 const startTime: Date = new Date("2026-10-01T10:00:00.000Z");
 const endTime: Date = new Date("2026-10-01T11:00:00.000Z");
 
+// An attribute's granules by the bloom filter alone (#12510).
+const ATTRIBUTE_KEYS_HINT: string = "indexHint(hasAny(attributeKeys,";
+
 function normalize(sql: string): string {
   return sql.replace(/\s+/g, " ").trim();
 }
@@ -197,7 +200,7 @@ describe("Skip-index predicates, timeseries caps, MV facets, approximate uniq, a
     }
   });
 
-  test("TraceAggregationService emits direct kind predicates (preserving idx_kind) and attributeKeys pre-filter + timeseries cap", () => {
+  test("TraceAggregationService emits direct kind predicates (preserving idx_kind) and the attributeKeys index hint + timeseries cap", () => {
     const facetStmt: Statement = (
       TraceAggregationService as any
     ).buildFacetStatement({
@@ -213,8 +216,10 @@ describe("Skip-index predicates, timeseries caps, MV facets, approximate uniq, a
     expect(facetSql).not.toContain("toString(kind)");
     expect(facetSql).toContain("AND kind IN (");
     expect(facetSql).toContain("AND kind NOT IN (");
-    expect(facetSql).toContain("has(attributeKeys,");
-    expect(facetSql.indexOf("has(attributeKeys,")).toBeLessThan(
+    // The key's granules by the index alone, never every row's key array (#12510).
+    expect(facetSql).not.toContain("has(attributeKeys,");
+    expect(facetSql).toContain(ATTRIBUTE_KEYS_HINT);
+    expect(facetSql.indexOf(ATTRIBUTE_KEYS_HINT)).toBeLessThan(
       facetSql.indexOf("mapContains(attributes,"),
     );
 
@@ -234,7 +239,7 @@ describe("Skip-index predicates, timeseries caps, MV facets, approximate uniq, a
     );
   });
 
-  test("MetricAggregationService routes simple name facets to MetricItemAggMV1m and prepends has(attributeKeys) on attribute facets", () => {
+  test("MetricAggregationService routes simple name facets to MetricItemAggMV1m and prepends the attributeKeys index hint on attribute facets", () => {
     const nameStmt: Statement = (
       MetricAggregationService as any
     ).buildFacetStatement({
@@ -261,13 +266,14 @@ describe("Skip-index predicates, timeseries caps, MV facets, approximate uniq, a
     });
 
     const attrSql: string = normalize(attrStmt.query);
-    expect(attrSql).toContain("has(attributeKeys,");
-    expect(attrSql.indexOf("has(attributeKeys,")).toBeLessThan(
+    expect(attrSql).not.toContain("has(attributeKeys,");
+    expect(attrSql).toContain(ATTRIBUTE_KEYS_HINT);
+    expect(attrSql.indexOf(ATTRIBUTE_KEYS_HINT)).toBeLessThan(
       attrSql.indexOf("mapContains(attributes,"),
     );
   });
 
-  test("ExceptionAggregationService prepends has(attributeKeys) before mapContains on attribute facets", () => {
+  test("ExceptionAggregationService prepends the attributeKeys index hint before mapContains on attribute facets", () => {
     const stmt: Statement = (
       ExceptionAggregationService as any
     ).buildFacetStatement({
@@ -278,8 +284,9 @@ describe("Skip-index predicates, timeseries caps, MV facets, approximate uniq, a
     });
 
     const sql: string = normalize(stmt.query);
-    expect(sql).toContain("has(attributeKeys,");
-    expect(sql.indexOf("has(attributeKeys,")).toBeLessThan(
+    expect(sql).not.toContain("has(attributeKeys,");
+    expect(sql).toContain(ATTRIBUTE_KEYS_HINT);
+    expect(sql.indexOf(ATTRIBUTE_KEYS_HINT)).toBeLessThan(
       sql.indexOf("mapContains(attributes,"),
     );
   });

@@ -11,7 +11,7 @@ Un monitor sintético maneja su aplicación web en un navegador real, de forma p
 
 ## Cómo funciona
 
-En cada comprobación, una sonda ejecuta su script una vez por cada navegador y tamaño de pantalla que haya elegido, uno tras otro. Cada ejecución arranca un navegador nuevo, sin cookies ni almacenamiento de ejecuciones anteriores; el script maneja su página, toma capturas de pantalla y devuelve un resultado o lanza un error. La sonda informa de cada ejecución, y OneUptime evalúa sus criterios con ellas.
+En cada comprobación, una sonda ejecuta su script una vez por cada navegador y tamaño de pantalla que haya elegido, uno tras otro. Cada ejecución abre un contexto de navegador nuevo, sin cookies ni almacenamiento de ejecuciones anteriores; el script maneja su página, toma capturas de pantalla y devuelve un resultado o lanza un error. La sonda informa de cada ejecución, y OneUptime evalúa sus criterios con ellas.
 
 ```mermaid title="Una comprobación de un monitor sintético"
 sequenceDiagram
@@ -158,6 +158,8 @@ Una ejecución conserva hasta 20 capturas de pantalla, cada una de hasta 10 MB y
 
 Cuando una ejecución agota su tiempo, la sonda también toma una captura de pantalla de cada página que el script sigue teniendo abierta, para que vea dónde se detuvo. La captura de la primera página se llama `timed-out-page`, y las de las demás `timed-out-page-2`, `timed-out-page-3` y así sucesivamente, en el orden en que se abrieron las páginas. El resumen del monitor las muestra como «Página cuando se agotó el tiempo del script» y «Página 2 cuando se agotó el tiempo del script», y la descripción de un incidente o una alerta puede mostrarlas como cualquier otra captura. Cuentan para los límites de arriba, después de las capturas del propio script.
 
+Una comprobación conserva como máximo 8 MiB de capturas de pantalla entre todas sus ejecuciones, para que su resultado llegue a OneUptime: cada ejecución recibe una parte igual de lo que dejaron las ejecuciones anteriores y conserva las más recientes de sus capturas que caben en ella. Una ejecución que deja capturas fuera las nombra en su registro.
+
 Las capturas de pantalla de una comprobación se conservan en los registros del propio monitor, no en los registros de un incidente o de una alerta ni en los cambios de estado de un monitor: estos conservan el resto de la comprobación, y cada ejecución cuyas capturas se omitieron lo indica (`areScreenshotsOmitted`). Después de la actualización, una tarea que se ejecuta cada hora borra poco a poco las capturas que ya estaban guardadas allí, hasta que no queda ninguna.
 
 > [!NOTE]
@@ -276,6 +278,7 @@ El script se ejecuta en un worker de navegador, no en Node.js, y no puede abrir 
 | Tiempo límite del script | 60 segundos. Los workers que agotan el tiempo y todos los descendientes del navegador se terminan. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
 | Memoria de todo el árbol de procesos de una ejecución | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Almacenamiento grabable del navegador | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
+| Capturas de pantalla que conserva una comprobación, entre todos sus navegadores y tamaños de pantalla | 8 MiB, como máximo 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
 | Ejecuciones simultáneas en una sonda | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY` |
 | Páginas por ejecución | 8 | — |
 

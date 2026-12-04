@@ -205,7 +205,7 @@ Varje rapport innehåller serverns värdnamn och:
 | Belastning | Belastningsmedelvärden över 1, 5 och 15 minuter |
 | Nätverk | För varje gränssnitt: skickade och mottagna byte och paket, fel och tappade paket in och ut; plus etablerade och lyssnande anslutningar |
 | Värd | Operativsystem, plattform och version, kärnversion och arkitektur, drifttid, starttid, virtualisering och antal processer |
-| Processer | Upp till 100 processer, de som använder mest CPU och därefter minne: namn, PID, kommando, CPU i %, minne, status, trådar, användare och starttid; en process vars kommandorad inte kan läsas, till exempel en skyddad Windows-process, utan sitt kommando |
+| Processer | Upp till 100 processer, de som använder mest CPU och därefter minne, och varje annan process som monitorns processfilter anger: namn, PID, kommando, CPU i %, minne, status, trådar, användare och starttid; en process vars kommandorad inte kan läsas, till exempel en skyddad Windows-process, utan sitt kommando |
 
 Värden som operativsystemet inte tillhandahåller utelämnas, och ett kriterium för ett värde som rapporten saknar uppfylls inte: ett saknat värde är inte 0. Monitorns flik **Mätvärden** visar diagram över tillgänglighet, CPU, minne, diskanvändning och disk-I/O, belastningsmedelvärden, swap, nätverkstrafik och -fel, anslutningar, drifttid och antal processer.
 
@@ -229,6 +229,8 @@ Kriterier avgör när monitorn är online, försämrad eller offline, och när d
 | PID för serverprocess | Om en process med det här PID:t körs | Körs, Körs inte |
 
 **Diskväg** tar en monteringspunkt eller en enhet, till exempel `/`, `/mnt/data`, `C:\` eller `/dev/sda1`; tom är den `/`. Ange `*` för att kontrollera varje disk som agenten rapporterar: varje disk som passerar tröskeln får ett eget larm, så att en andra disk som fylls inte döljs bakom den första diskens öppna larm. Versaler och ett avslutande `/` eller `\` spelar ingen roll, och en enhet står för disken som är monterad från den. En sökväg som inte anger någon disk som agenten rapporterar matchar inte. När agenten inte kan läsa serverns processer har dess rapport ingen processlista, och inget processfilter matchar, vare sig det kontrollerar att en process körs eller att den inte gör det.
+
+Ett processfilter kontrollerar varje process på servern, inte bara de 100 som en rapport listar. När agenten startar, och var 5:e minut därefter, frågar den OneUptime efter de namn, kommandorader och PID:n som monitorns processfilter anger, och varje rapport lägger till en process för var och en av dem som den hittar bland de övriga. Ett filter som lagts till eller ändrats sedan agenten senast frågade kontrollerar bara de processer som rapporten listar tills agenten frågar igen: en process bland dem körs, och om en process utanför dem körs eller inte är okänt, så inget av villkoren uppfylls. En agent av version 18.3.0 eller äldre frågar inte, och en process utanför de 100 den listar räknas som att den inte körs: uppgradera den för att få varje process kontrollerad.
 
 ### Utvärdera över en tidsperiod
 

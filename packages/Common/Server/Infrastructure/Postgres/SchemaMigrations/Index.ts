@@ -1307,8 +1307,19 @@ import { AddNetworkSiteNextRollupDueIndex1809188860000 } from "./1809188860000-A
 import { MergeDuplicateMetricTypesAndAddUniqueName1809188870000 } from "./1809188870000-MergeDuplicateMetricTypesAndAddUniqueName";
 import { IndexOnlyRowsStillToNotify1809188880000 } from "./1809188880000-IndexOnlyRowsStillToNotify";
 import { AddRolledUpSeriesFingerprints1809188890000 } from "./1809188890000-AddRolledUpSeriesFingerprints";
-import { AddHolidayCalendars1809188900000 } from "./1809188900000-AddHolidayCalendars";
-import { AddHolidayCalendarKeys1809188910000 } from "./1809188910000-AddHolidayCalendarKeys";
+import { AddTelemetrySourceMapContent1809188900000 } from "./1809188900000-AddTelemetrySourceMapContent";
+import { AddTelemetrySourceMapContentHashIndex1809188910000 } from "./1809188910000-AddTelemetrySourceMapContentHashIndex";
+import { AddLlmProviderFastModelCost1809188920000 } from "./1809188920000-AddLlmProviderFastModelCost";
+import { AddSecurityBlockDestinationConfirmation1809188930000 } from "./1809188930000-AddSecurityBlockDestinationConfirmation";
+import { AddEpisodeOnCallPoliciesStartedAt1809188940000 } from "./1809188940000-AddEpisodeOnCallPoliciesStartedAt";
+import { AddDataSecurityScanAccountScope1809188950000 } from "./1809188950000-AddDataSecurityScanAccountScope";
+import { AddMonitorProbeLastCheckTimes1809188960000 } from "./1809188960000-AddMonitorProbeLastCheckTimes";
+import { DropWhoDidItKeysToUser1809189200000 } from "./1809189200000-DropWhoDidItKeysToUser";
+import { KeepExceptionsOfADeletedAssignee1809189210000 } from "./1809189210000-KeepExceptionsOfADeletedAssignee";
+import { IndexEveryKeyToUser1809189220000 } from "./1809189220000-IndexEveryKeyToUser";
+import { IndexWhatCrossProjectSweepsRead1809189230000 } from "./1809189230000-IndexWhatCrossProjectSweepsRead";
+import { AddHolidayCalendars1809189240000 } from "./1809189240000-AddHolidayCalendars";
+import { AddHolidayCalendarKeys1809189250000 } from "./1809189250000-AddHolidayCalendarKeys";
 
 export default [
   InitialMigration,
@@ -2620,6 +2631,17 @@ export default [
   MergeDuplicateMetricTypesAndAddUniqueName1809188870000,
   IndexOnlyRowsStillToNotify1809188880000,
   AddRolledUpSeriesFingerprints1809188890000,
-  AddHolidayCalendars1809188900000,
-  AddHolidayCalendarKeys1809188910000,
+  AddTelemetrySourceMapContent1809188900000,
+  AddTelemetrySourceMapContentHashIndex1809188910000,
+  AddLlmProviderFastModelCost1809188920000,
+  AddSecurityBlockDestinationConfirmation1809188930000,
+  AddEpisodeOnCallPoliciesStartedAt1809188940000,
+  AddDataSecurityScanAccountScope1809188950000,
+  AddMonitorProbeLastCheckTimes1809188960000,
+  DropWhoDidItKeysToUser1809189200000,
+  KeepExceptionsOfADeletedAssignee1809189210000,
+  IndexEveryKeyToUser1809189220000,
+  IndexWhatCrossProjectSweepsRead1809189230000,
+  AddHolidayCalendars1809189240000,
+  AddHolidayCalendarKeys1809189250000,
 ];

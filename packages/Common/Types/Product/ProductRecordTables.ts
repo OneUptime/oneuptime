@@ -344,6 +344,8 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "SecurityBlock",
     // A cloud WAF that enforces the blocklist (#10344).
     "SecurityBlockCloudWaf",
+    // When each blocklist destination was last read back (#12499).
+    "SecurityBlockDestinationConfirmation",
     "SecurityBlockEnforcement",
     // A feed firewalls read the blocklist from, and its fetch log (#10345).
     "SecurityBlocklistFeed",
@@ -439,6 +441,7 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "ServiceOwnerTeam",
     "ServiceOwnerUser",
     "TelemetrySourceMap",
+    "TelemetrySourceMapContent",
   ],
   [ProductKey.Databases]: [
     "DatabaseServer",

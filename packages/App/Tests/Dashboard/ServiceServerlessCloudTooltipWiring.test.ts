@@ -660,36 +660,73 @@ describe("Cloud fleet summary tooltips", () => {
     expect(title).toContain("{words.lastWord ? <></> : info}");
   });
 
+  /*
+   * The server counts the strip's numbers, in one request the strip sends
+   * (AppPlatformsSummaryReader, #12437): its reads are the rows the texts
+   * describe.
+   */
   test("the fleet texts say which rows the counts include", () => {
-    const fetch: string = between(
-      component,
-      "export async function fetchCloudFleetCounts()",
-      "const byProvider",
+    expect(component).toContain(
+      ".addRoute(APP_PLATFORMS_SUMMARY_ROUTE), data: { liveWindowMinutes: CLOUD_INSTANCE_LIVE_WINDOW_MINUTES, deploysWindowHours: CLOUD_FLEET_DEPLOYS_WINDOW_HOURS, },",
     );
+
+    const reader: string = readPackageCode(
+      "Common/Server/Utils/AppPlatforms/AppPlatformsSummary.ts",
+    );
+
+    // Each count it makes, up to the props it is read with.
+    const reads: Array<string> = reader
+      .split(/(?=\b\w+Service\.count(?:By|ByGroup)\(\{)/)
+      .slice(1)
+      .map((read: string): string => {
+        return read.slice(0, read.indexOf("props"));
+      });
+    const readsOf: (service: string) => Array<string> = (
+      service: string,
+    ): Array<string> => {
+      return reads.filter((read: string): boolean => {
+        return read.startsWith(`${service}.`);
+      });
+    };
 
     /*
      * Environments: unarchived only - and environments only: the Cloud
      * Resources discovered from cloud monitoring share the table and are
      * counted on their own list.
      */
-    expect(fetch).toContain(
-      "query: { isArchived: false, cloudResourceKind: ENVIRONMENT },",
+    expect(
+      between(
+        reader,
+        "public static getEnvironmentsQuery(): Query<CloudResource> {",
+        "}",
+      ),
+    ).toContain(
+      "return { isArchived: false, cloudResourceKind: CloudResourceKind.Environment,",
     );
     expect(CLOUD_FLEET_METRIC_DESCRIPTIONS.environments).toMatch(
       /not counting archived/,
     );
-    expect(countOf(fetch, "modelType: CloudResource,")).toBe(
-      countOf(fetch, "cloudResourceKind: ENVIRONMENT"),
-    );
+    expect(readsOf("CloudResourceService").length).toBeGreaterThanOrEqual(2);
+    for (const read of readsOf("CloudResourceService")) {
+      expect(read).toMatch(/environments\(\)|getEnvironmentsQuery\(\)/);
+    }
+
+    // Apps, running apps and deploys: those of the unarchived environments.
+    expect(
+      [
+        ...readsOf("CloudAppService"),
+        ...readsOf("CloudAppRevisionService"),
+      ].map((read: string): boolean => {
+        return read.includes("cloudResource: environments()");
+      }),
+    ).toEqual([true, true, true]);
 
     // Live instances: no archive filter on the parent environment.
-    const instances: string = between(
-      fetch,
-      "modelType: CloudResourceInstance,",
-      "}),",
-    );
+    const instances: Array<string> = readsOf("CloudResourceInstanceService");
 
-    expect(instances).not.toContain("isArchived");
+    expect(instances).toHaveLength(1);
+    expect(instances[0]).not.toContain("isArchived");
+    expect(instances[0]).not.toContain("cloudResource");
     expect(CLOUD_FLEET_METRIC_DESCRIPTIONS.liveInstances).toMatch(
       /archived ones included/,
     );

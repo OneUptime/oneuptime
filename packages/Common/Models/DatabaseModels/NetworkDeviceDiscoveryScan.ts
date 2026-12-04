@@ -1677,8 +1677,7 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "runRequestedByUserId" })
@@ -1747,8 +1746,7 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

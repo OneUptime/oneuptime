@@ -527,8 +527,11 @@ Auf einem Server, auf dem Docker weniger als 16 GB Arbeitsspeicher hat, gibt `np
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, in Bytes | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
 | `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `probe-1`, in MB | 1/16 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Den ganzen `probe-1`: seinen Node.js-Prozess und die Browser seiner synthetischen Läufe | — | 2048 MB |
 | `INGRESS_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `ingress`, in MB | 1/20 | 384 MB |
 | `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `global-runner`, in MB | 1/20 | 384 MB |
+
+`GLOBAL_PROBE_1_MEMORY_LIMIT` beträgt auf jedem Server, auf dem es gesetzt wird, 2048 MB: Platz für die Sonde und einen synthetischen Lauf von bis zu 1,5 GiB, sodass `probe-1` seine synthetischen Läufe einen nach dem anderen ausführt, was sein Log beim Start meldet. Es zählt nicht zu den vier Fünfteln, denn der Browser eines Laufs, meist 600 bis 900 MiB, belegt seinen Speicher nur, solange der Lauf dauert. Solange `config.env` `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` oder `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` setzt, gibt `npm start` `probe-1` kein Limit und meldet das bei jedem Start: Eine `config.env` aus Release 18.3.0 oder früher setzt sie auf `4` und `1610612736`, also vier Läufe gleichzeitig mit je bis zu 1,5 GiB, die 2048 MB nicht fassen. Leeren Sie beide, damit das Limit gesetzt wird.
 
 `npm start` füllt nur eine Einstellung, die leer ist oder fehlt: Ein Wert, den Sie setzen, bleibt, und eine Einstellung, die Sie leeren, wird beim nächsten Start neu bemessen. Mit 16 GB oder mehr setzt es keine, und jeder Dienst behält seinen eigenen Standard. Auch mit dem Low-RAM-Overlay setzt es keine, denn das Overlay begrenzt jeden Container selbst. Eine Installation von vor diesen Einstellungen hat `VALKEY_MAX_MEMORY=2gb` in `config.env`, was `npm start` beibehält: Meldet es, dass die Limits zusammen einen zu großen Teil des Speichers ausmachen, leeren Sie diese Einstellung.
 

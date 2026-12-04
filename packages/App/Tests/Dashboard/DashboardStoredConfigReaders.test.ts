@@ -531,8 +531,18 @@ describe("the canvas never takes the dashboard down with one widget (issue #4571
   });
 
   test("the widget's boundary starts over on an edit, a refresh and a new time range", () => {
-    expect(codeOf(WIDGET_CARD)).toContain(
-      "resetKeys={[component,props.refreshTick,props.dashboardStartAndEndDate,]}",
+    const code: string = codeOf(WIDGET_CARD);
+
+    /*
+     * The refresh is the one the widget is handed: the board's, while its
+     * box is on screen (#12438). A widget that failed out of sight is drawn
+     * again when it comes back, not on every refresh nobody sees.
+     */
+    expect(code).toContain(
+      "resetKeys={[component,widgetRefreshTick,props.dashboardStartAndEndDate,]}",
+    );
+    expect(code).toContain(
+      "useWidgetRefreshTick({refreshTick:props.refreshTick,isOnScreen:isOnScreen,})",
     );
   });
 

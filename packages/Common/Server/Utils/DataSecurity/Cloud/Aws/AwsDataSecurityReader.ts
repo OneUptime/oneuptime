@@ -213,6 +213,15 @@ export interface AwsDataSecurityReadOptions {
    */
   connectedAccountIds: Array<string>;
   /*
+   * Of an organization connection, the only accounts to read: those whose
+   * changes made the read due (getAwsReadAccountScope, #12625). The
+   * organization's accounts are listed all the same, so a principal of any
+   * of them is no more "external" than in a read of every account. Absent,
+   * every account is read; a connection of one account reads it whatever
+   * this names.
+   */
+  accountIds?: Array<string> | undefined;
+  /*
    * The Regions to read: the connection's own when absent, else every
    * Region every account has (AWS_DEFAULT_REGIONS). Naming them also limits
    * the buckets read to theirs.
@@ -3760,9 +3769,40 @@ interface AccountToRead {
 }
 
 /*
- * Every data store of the connection's accounts, read for data security.
- * Throws when the connection cannot sign in at all; everything else it
- * could not read is in the warnings and the stores' null facts.
+ * The accounts a read of the connection covers when it reads only some of
+ * them (#12625): those of `accountIds` that are AWS account ids, each once,
+ * in order. Only an organization connection reads only some: it reads
+ * many accounts, and a change in one need not read the rest. Undefined
+ * when the read covers every account: a connection of one account, or
+ * none named.
+ */
+export function getAwsReadAccountScope(
+  settings: CloudConnectionSettings,
+  accountIds: Array<string> | undefined,
+): Array<string> | undefined {
+  if (!accountIds || !new AwsCloudConnector().isOrganization(settings)) {
+    return undefined;
+  }
+
+  const scope: Array<string> = Array.from(
+    new Set(
+      accountIds
+        .map((accountId: string): string => {
+          return String(accountId || "").trim();
+        })
+        .filter(isAccountId),
+    ),
+  ).sort();
+
+  return scope.length > 0 ? scope : undefined;
+}
+
+/*
+ * Every data store of the connection's accounts, read for data security:
+ * of an organization connection, of only the accounts options.accountIds
+ * names when it names any. Throws when the connection cannot sign in at
+ * all; everything else it could not read is in the warnings and the
+ * stores' null facts.
  */
 export async function readAwsDataSecurity(
   settings: CloudConnectionSettings,
@@ -3814,12 +3854,19 @@ export async function readAwsDataSecurity(
     budget,
   };
   const isOrganization: boolean = connector.isOrganization(settings);
+  // The only accounts to read, when a change in them made the read due (#12625).
+  const scope: Array<string> | undefined = getAwsReadAccountScope(
+    settings,
+    options.accountIds,
+  );
   const result: CloudDataSecurityReadResult = {
     stores: [],
     warnings: [],
     complete: true,
   };
   const accounts: Array<AccountToRead> = [];
+  // Why the organization's accounts could not be listed: said with what was read instead.
+  let notListed: { isRefused: boolean; reason: string } | null = null;
 
   // The connection's own account, or every account of its organization.
   const ownCredentials: AwsCredentials = await connector.getCredentials(
@@ -3844,7 +3891,8 @@ export async function readAwsDataSecurity(
         noun: "accounts",
       });
 
-      if (tooMany) {
+      // A read of only some accounts leaves the rest unread by design.
+      if (tooMany && !scope) {
         result.warnings.push(tooMany);
         result.complete = false;
       }
@@ -3870,11 +3918,7 @@ export async function readAwsDataSecurity(
         return result;
       }
 
-      result.warnings.push(
-        isRefusal(error)
-          ? `${subject} may not call organizations:ListAccounts: only the management account was read. Run the setup command again to allow it.`
-          : `Could not list the organization's accounts (${messageOf(error)}): only the management account was read.`,
-      );
+      notListed = { isRefused: isRefusal(error), reason: messageOf(error) };
     }
   }
 
@@ -3909,7 +3953,33 @@ export async function readAwsDataSecurity(
       .filter(isAccountId),
   );
 
-  for (const account of accounts) {
+  /*
+   * Of the accounts a read of every one would read, those of the scope: a
+   * change in a member account reads that account, not the organization's
+   * every account (#12625). The others' stores keep what their last read
+   * found; nothing here says they are gone.
+   */
+  const toRead: Array<AccountToRead> = scope
+    ? accounts.filter((account: AccountToRead): boolean => {
+        return scope.includes(account.id.trim());
+      })
+    : accounts;
+
+  // Unlisted, the organization is read as its management account alone: in a read of some accounts, only if it is one.
+  if (notListed) {
+    const instead: string =
+      toRead.length > 0
+        ? "only the management account was read"
+        : "the accounts whose changes made this read due were not read";
+
+    result.warnings.push(
+      notListed.isRefused
+        ? `${subject} may not call organizations:ListAccounts: ${instead}. Run the setup command again to allow it.`
+        : `Could not list the organization's accounts (${notListed.reason}): ${instead}.`,
+    );
+  }
+
+  for (const account of toRead) {
     const label: string = account.name || account.id;
 
     if (budget.isSpent()) {

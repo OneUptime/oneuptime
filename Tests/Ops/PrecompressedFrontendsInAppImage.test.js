@@ -165,3 +165,119 @@ describe("the App image's build", () => {
     expect(checkedFolders(checks[0].line)).toEqual(rebuiltFolders.sort());
   });
 });
+
+/*
+ * The files the App serves that it copies rather than builds with Common's
+ * build() - the shared vendor assets, the brand images, mermaid's build, the
+ * docs' own files and the docs' and the API reference's Tailwind
+ * stylesheets - are compressed by the image itself, with
+ * esbuild-precompress.js --write, which fails on a folder that is not there
+ * or holds nothing to compress (#12519).
+ */
+const WRITE = "RUN node /usr/src/Common/UI/esbuild-precompress.js --write";
+
+// The folders a --write line names, sorted.
+function writtenFolders(line) {
+  return line.slice(WRITE.length).trim().split(" ").sort();
+}
+
+describe("the files the App image copies rather than builds", () => {
+  test("the vendor assets, the brand images and mermaid's build are compressed right after mermaid is built", () => {
+    const lines = instructionsOf("base");
+    const mermaid = lines.indexOf(
+      "RUN node /usr/src/Common/Scripts/build-mermaid-browser.js",
+    );
+
+    expect(mermaid).toBeGreaterThan(-1);
+    expect(lines[mermaid + 1].startsWith(WRITE)).toBe(true);
+    expect(writtenFolders(lines[mermaid + 1])).toEqual([
+      "/usr/src/Common/Server/Static/Brand",
+      "/usr/src/Common/Server/Static/Vendor",
+      "/usr/src/Common/build/mermaid-browser",
+    ]);
+  });
+
+  test("the docs' own files and the two Tailwind stylesheets are compressed right after the stylesheets are built", () => {
+    const lines = instructionsOf("community-build");
+    const built = lines.indexOf("RUN npm run build-docs-css");
+
+    expect(built).toBeGreaterThan(-1);
+    expect(lines[built + 1].startsWith(WRITE)).toBe(true);
+    expect(writtenFolders(lines[built + 1])).toEqual([
+      "FeatureSet/APIReference/build/tailwind",
+      "FeatureSet/Docs/Static",
+      "FeatureSet/Docs/build/tailwind",
+    ]);
+  });
+
+  test("the session recorder's scripts are compressed right after the frontends' build is checked", () => {
+    const lines = instructionsOf("community-build");
+    const built = lines.indexOf("RUN npm run build-frontends:prod");
+
+    expect(built).toBeGreaterThan(-1);
+    expect(lines[built + 1].startsWith(CHECK)).toBe(true);
+    expect(lines[built + 2].startsWith(WRITE)).toBe(true);
+    expect(writtenFolders(lines[built + 2])).toEqual([
+      "FeatureSet/BrowserRecorder/public/dist",
+    ]);
+    // Where the App finds the artifacts it sends.
+    expect(read("packages/App/FeatureSet/BrowserRecorder/Manifest.ts")).toMatch(
+      /DIST_DIRECTORY: string = nodePath\.(?:join|resolve)\([\s\S]*?"public",\s*"dist",?\s*\)/,
+    );
+    expect(
+      read("packages/App/FeatureSet/Telemetry/API/SessionReplayIngest.ts"),
+    ).toContain("await PrecompressedFiles.sendFile(");
+  });
+
+  test("each folder it compresses is one the App serves its files from", () => {
+    const vendorAssets = read("packages/Common/Server/Utils/VendorAssets.ts");
+    const docsTailwind = read("packages/App/Utils/DocsTailwind.ts");
+    const mermaid = require(
+      path.join(REPO_ROOT, "packages/Common/UI/esbuild-mermaid.js"),
+    );
+
+    // Common's folders, which every image copies to /usr/src/Common.
+    for (const folder of ["Vendor", "Brand"]) {
+      expect(
+        fs.existsSync(
+          path.join(REPO_ROOT, "packages/Common/Server/Static", folder),
+        ),
+      ).toBe(true);
+      expect(vendorAssets).toContain(`"Static",\n  "${folder}",`);
+    }
+
+    expect(
+      path.relative(
+        path.join(REPO_ROOT, "packages/Common"),
+        mermaid.MERMAID_BROWSER_BUILD_DIRECTORY,
+      ),
+    ).toBe(path.join("build", "mermaid-browser"));
+
+    // The App's, from /usr/src/app.
+    expect(
+      fs.existsSync(
+        path.join(REPO_ROOT, "packages/App/FeatureSet/Docs/Static"),
+      ),
+    ).toBe(true);
+    expect(docsTailwind).toContain(
+      'directory: path.join(DOCS, "build", "tailwind")',
+    );
+    expect(docsTailwind).toContain(
+      'directory: path.join(REFERENCE, "build", "tailwind")',
+    );
+  });
+
+  test("the folder handlers send what the image compressed", () => {
+    expect(read("packages/App/FeatureSet/Docs/Index.ts")).toMatch(
+      /app\.use\(\s*"\/docs\/static",\s*PrecompressedFiles\.getStaticFilesHandler\(/,
+    );
+    expect(read("packages/App/Utils/TailwindStylesheet.ts")).toContain(
+      "PrecompressedFiles.sendFile(",
+    );
+    expect(
+      read("packages/Common/Server/Utils/VendorAssets.ts").match(
+        /PrecompressedFiles\.getHandler\(/g,
+      ),
+    ).toHaveLength(4);
+  });
+});

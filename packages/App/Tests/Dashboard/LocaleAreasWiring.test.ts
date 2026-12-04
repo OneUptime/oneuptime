@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import {
   getAreaShardLoaders,
   loadLocaleArea,
@@ -87,6 +88,146 @@ describe("src/App.tsx's lazy imports", () => {
     expect(source).toMatch(
       /import\s*\{\s*withLocaleArea\s*\}\s*from\s*["']\.\/Utils\/LocaleAreas["']/,
     );
+  });
+});
+
+/*
+ * The command palette and Ask AI, which every page mounts, are areas of
+ * App.tsx's (#12651): their words load with them, not with every
+ * language's core before every page's first render. The build can tell an
+ * area only where App.tsx alone loads it: an import() of one anywhere else
+ * in the first load - in what stands in for it, as there was - makes it no
+ * area, and its words go back to the core (esbuild-locale-areas.js).
+ */
+describe("the command palette and Ask AI (#12651)", () => {
+  const DASHBOARD_SRC: string = path.dirname(APP_SOURCE);
+  const SHELL_SURFACES: ReadonlyArray<string> = [
+    "./Components/AIChat/AskAiPanel",
+    "./Components/CommandPalette/DashboardCommandPalette",
+  ];
+  const source: string = stripComments(fs.readFileSync(APP_SOURCE, "utf8"));
+
+  const SOURCE_FILE: RegExp = /\.tsx?$/;
+
+  // Every .ts and .tsx file under a folder.
+  const sourcesUnder: (folder: string) => Array<string> = (
+    folder: string,
+  ): Array<string> => {
+    const found: Array<string> = [];
+
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      const at: string = path.join(folder, entry.name);
+
+      if (entry.isDirectory()) {
+        found.push(...sourcesUnder(at));
+      } else if (SOURCE_FILE.test(entry.name)) {
+        found.push(at);
+      }
+    }
+
+    return found;
+  };
+
+  /*
+   * What a module loads: its static imports and re-exports but for a
+   * type's, its import()s but for a type's (typeof import("...")), and its
+   * require()s.
+   */
+  const loadedBy: (code: string) => Array<string> = (
+    code: string,
+  ): Array<string> => {
+    const specifiers: Array<string> = [];
+
+    for (const pattern of [
+      /\bimport\s+(?!type\b)[^;]*?\bfrom\s*["']([^"']+)["']/g,
+      /\bexport\s+(?!type\b)[^;]*?\bfrom\s*["']([^"']+)["']/g,
+      /(?<!typeof\s*)\bimport\(\s*["']([^"']+)["']\s*\)/g,
+      /\brequire\(\s*["']([^"']+)["']\s*\)/g,
+    ]) {
+      for (const match of matchesOf(pattern, code)) {
+        specifiers.push(match[1] as string);
+      }
+    }
+
+    return specifiers;
+  };
+
+  test("are each an area of App.tsx's, handed to what stands in for it", () => {
+    for (const surface of SHELL_SURFACES) {
+      const named: string = escapeRegExp(surface);
+
+      expect(source).toMatch(
+        new RegExp(
+          `withLocaleArea\\(\\s*["']${named}["']\\s*,\\s*\\(\\)\\s*=>\\s*\\{\\s*return\\s+import\\(\\s*["']${named}["']\\s*\\)`,
+        ),
+      );
+    }
+
+    expect(source).toMatch(/<LazyAskAiPanel\s+panel=\{askAiPanel\}\s*\/>/);
+    expect(source).toMatch(
+      /<LazyDashboardCommandPalette\s+palette=\{commandPalette\}/,
+    );
+  });
+
+  test("are loaded by no other module of the Dashboard's, statically or lazily, but for their types", () => {
+    const surfaces: Set<string> = new Set(
+      SHELL_SURFACES.map((surface: string): string => {
+        return path.resolve(DASHBOARD_SRC, surface);
+      }),
+    );
+    const files: Array<string> = sourcesUnder(DASHBOARD_SRC);
+    const loaders: Array<string> = [];
+
+    // The reading found the Dashboard's modules, and the stand-ins among them.
+    expect(files.length).toBeGreaterThan(500);
+    expect(
+      files.some((file: string): boolean => {
+        return file.endsWith(path.join("AIChat", "LazyAskAiPanel.tsx"));
+      }),
+    ).toBe(true);
+
+    for (const file of files) {
+      if (file === APP_SOURCE) {
+        continue;
+      }
+
+      for (const specifier of loadedBy(
+        stripComments(fs.readFileSync(file, "utf8")),
+      )) {
+        if (
+          specifier.startsWith(".") &&
+          surfaces.has(
+            path.resolve(path.dirname(file), specifier).replace(/\.tsx?$/, ""),
+          )
+        ) {
+          loaders.push(
+            `${path.relative(DASHBOARD_SRC, file)} loads ${specifier}`,
+          );
+        }
+      }
+    }
+
+    expect(loaders).toEqual([]);
+  });
+
+  test("the reading of a module's loads tells a type's from the module's", () => {
+    expect(
+      loadedBy(
+        [
+          'import type AskAiPanel from "./AskAiPanel";',
+          'import { LazyLibrary } from "Common/UI/Utils/LazyLibrary";',
+          'type Panel = typeof import("./AskAiPanel").default;',
+          'const load = () => import("./AskAiPanel");',
+          'export { default } from "./DashboardCommandPalette";',
+          'import Palette, {\n  ComponentProps,\n} from "./DashboardCommandPalette";',
+        ].join("\n"),
+      ),
+    ).toEqual([
+      "Common/UI/Utils/LazyLibrary",
+      "./DashboardCommandPalette",
+      "./DashboardCommandPalette",
+      "./AskAiPanel",
+    ]);
   });
 });
 

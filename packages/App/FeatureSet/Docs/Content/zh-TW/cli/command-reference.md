@@ -371,7 +371,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-在一次建置之後，從 CI 或 Xcode 建置階段傳送 iOS 應用程式的 dSYM，讓 **例外** 中它的當機和卡頓的框架以其函式命名，並在不同版本之間按函式分組。它在你的電腦上讀取每個 dSYM：一個 `.dSYM` 套件、包含它們的資料夾（例如封存的 `dSYMs` 資料夾）、App Store Connect 提供的包含它們的 zip，或 dSYM 的 DWARF 檔案。它只傳送每個二進位檔的 UUID、架構和函式名稱，並使用遙測擷取金鑰寫入，而不是 API 金鑰。函式已被移除的二進位檔會被略過，並發出警告。請參閱 [上傳 dSYM](/docs/rum/mobile-setup#上傳-dsym)。
+在一次建置之後，從 CI 或 Xcode 建置階段傳送 iOS 應用程式的 dSYM，讓 **例外** 中它的當機和卡頓的框架以其函式命名，並在不同版本之間按函式分組。它在你的電腦上讀取每個 dSYM：一個 `.dSYM` 套件、包含它們的資料夾（例如封存的 `dSYMs` 資料夾）、App Store Connect 提供的包含它們的 zip，或 dSYM 的 DWARF 檔案。它只傳送每個二進位檔的 UUID、架構和函式名稱，並使用遙測擷取金鑰寫入，而不是 API 金鑰。函式已被移除的二進位檔會被略過，並發出警告。當 OneUptime 忙碌並要求它等待時，它會依要求等待（最長 1 分鐘）後重新傳送；第 5 次嘗試仍被拒絕時，它會失敗。請參閱 [上傳 dSYM](/docs/rum/mobile-setup#上傳-dsym)。
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]

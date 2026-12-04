@@ -249,6 +249,8 @@ export default class DataSecurityFindingWriter {
     status?: DataSecurityScanStatus | undefined;
     // What a configuration read sent the cloud before it failed (#12357).
     requestsMade?: number | undefined;
+    // The only accounts the read was to read, when it read only some (#12625).
+    accountScope?: Array<string> | undefined;
   }): Promise<void> {
     const now: Date = OneUptimeDate.getCurrentDate();
     const scan: DataSecurityScan = new DataSecurityScan();
@@ -275,6 +277,10 @@ export default class DataSecurityFindingWriter {
 
     if (data.requestsMade !== undefined) {
       scan.requestsMade = data.requestsMade;
+    }
+
+    if (data.accountScope && data.accountScope.length > 0) {
+      scan.accountScope = data.accountScope;
     }
 
     try {

@@ -29,13 +29,16 @@ import ts from "typescript";
  *   2. that it takes effect: a node that imports the module first runs that
  *      many pool threads, counted in /proc, and one that uses the pool
  *      first does not (which is why the import must stay first);
- *   3. that the App imports it first, in the JavaScript its image compiles,
- *      and that it imports nothing that could use the pool before it runs.
+ *   3. that the App and the Probe import it first, in the JavaScript their
+ *      images compile, and that it imports nothing that could use the pool
+ *      before it runs (#12536: a probe's Port and SSL Certificate checks,
+ *      among others, look their hosts up on the pool).
  */
 
 const PACKAGES: string = path.resolve(__dirname, "..", "..", "..", "..");
 const UTILS: string = path.join(PACKAGES, "Common", "Server", "Utils");
 const APP_ROOT: string = path.join(PACKAGES, "App");
+const PROBE_ROOT: string = path.join(PACKAGES, "Probe");
 const PRECOMPILED_SOURCE_MAPS: string = path.join(
   UTILS,
   "TsNode",
@@ -46,12 +49,12 @@ const PRECOMPILED_SOURCE_MAPS: string = path.join(
 const REQUIRE_CALL: RegExp = /require\(\s*"([^"]+)"\s*\)/gu;
 
 /*
- * The options the App's image compiles with: the App's tsconfig, with its
- * ts-node overrides (CommonJS), as Precompile.js reads them for the App and
- * for Common.
+ * The options an image compiles a package with: the package's tsconfig, with
+ * its ts-node overrides (CommonJS), as Precompile.js reads them for the
+ * package and for Common.
  */
-function appCompilerOptions(): ts.CompilerOptions {
-  const file: string = path.join(APP_ROOT, "tsconfig.json");
+function compilerOptionsOf(root: string): ts.CompilerOptions {
+  const file: string = path.join(root, "tsconfig.json");
   const parsed: {
     config?: {
       compilerOptions?: Record<string, unknown>;
@@ -70,22 +73,23 @@ function appCompilerOptions(): ts.CompilerOptions {
       ...(parsed.config?.["ts-node"]?.compilerOptions || {}),
       sourceMap: false,
     },
-    APP_ROOT,
+    root,
   ).options;
 }
 
-function compile(file: string): string {
+// A file as the image of the package at `root` (the App's, by default) compiles it.
+function compile(file: string, root: string = APP_ROOT): string {
   return ts.transpileModule(fs.readFileSync(file, "utf8"), {
-    compilerOptions: appCompilerOptions(),
+    compilerOptions: compilerOptionsOf(root),
     fileName: file,
   }).outputText;
 }
 
 // The modules a compiled file requires, in the order it requires them.
-function requiresOf(file: string): Array<string> {
+function requiresOf(file: string, root: string = APP_ROOT): Array<string> {
   const required: Array<string> = [];
 
-  for (const match of compile(file).matchAll(REQUIRE_CALL)) {
+  for (const match of compile(file, root).matchAll(REQUIRE_CALL)) {
     required.push(match[1] as string);
   }
 
@@ -254,12 +258,36 @@ describe("the line a process logs when it starts", () => {
   });
 });
 
-describe("the App sizes the pool before anything uses it", () => {
-  test("its Index.ts requires SizeLibuvThreadpool before any other module, in the JavaScript its image compiles", () => {
+describe("the App and the Probe size the pool before anything uses it", () => {
+  test("the App's Index.ts requires SizeLibuvThreadpool before any other module, in the JavaScript its image compiles", () => {
     const required: Array<string> = requiresOf(path.join(APP_ROOT, "Index.ts"));
 
     expect(required.length).toBeGreaterThan(10);
     expect(required[0]).toBe("Common/Server/Utils/SizeLibuvThreadpool");
+  });
+
+  /*
+   * #12536: every HTTP, website, port and API check that names a host looks
+   * it up with dns.lookup, which holds a pool thread until the resolver
+   * answers. On Node's four threads, four slow lookups held every other
+   * check's lookup, file read and compressed response.
+   */
+  test("the Probe's Index.ts requires SizeLibuvThreadpool before any other module, in the JavaScript its image compiles", () => {
+    const required: Array<string> = requiresOf(
+      path.join(PROBE_ROOT, "Index.ts"),
+      PROBE_ROOT,
+    );
+
+    expect(required.length).toBeGreaterThan(10);
+    expect(required[0]).toBe("Common/Server/Utils/SizeLibuvThreadpool");
+  });
+
+  test("each logs the size it chose when it starts", () => {
+    for (const root of [APP_ROOT, PROBE_ROOT]) {
+      expect(fs.readFileSync(path.join(root, "Index.ts"), "utf8")).toContain(
+        "logger.info(describeThreadpoolSizing(ThreadpoolSizing));",
+      );
+    }
   });
 
   test("the sizing modules require nothing that could use the pool: os, and each other", () => {

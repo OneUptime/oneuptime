@@ -18,6 +18,7 @@ import {
   NOW,
   calendar,
   event,
+  smallestEvents,
 } from "./ExternalCalendarFixtures";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -882,6 +883,48 @@ describe("limits", () => {
     expect(elapsed).toBeLessThan(10000);
     // The main thread kept running meanwhile: the loop is the worker's.
     expect(ticks).toBeGreaterThanOrEqual(10);
+  });
+
+  /*
+   * Under node's --max-old-space-size, as npm test and the App run, the
+   * worker's resourceLimits do not hold: its heap is read while it works.
+   * ExternalCalendarExpansionMemoryCap.test.ts starts node with the flag
+   * itself (#12673).
+   */
+  test("a calendar whose working out grows past the memory cap is stopped, long before the time limit, while the server goes on", async () => {
+    let ticks: number = 0;
+
+    const ticker: NodeJS.Timeout = setInterval(() => {
+      ticks++;
+    }, 50);
+
+    const startedAt: number = Date.now();
+
+    try {
+      // About 60 MB of heap to work out, against a cap of 24.
+      const result: ExternalCalendarExpansionResult = await expand(
+        smallestEvents(2 * 1024 * 1024),
+        { memoryLimitInMb: 24, timeLimitInMs: 60 * 1000 },
+      );
+
+      expect(result).toEqual({
+        ok: false,
+        error: ExternalCalendarReadError.TooComplex,
+      });
+    } finally {
+      clearInterval(ticker);
+    }
+
+    expect(Date.now() - startedAt).toBeLessThan(20 * 1000);
+    expect(ticks).toBeGreaterThanOrEqual(1);
+  });
+
+  test("a calendar that fits the memory cap is worked out under it", async () => {
+    const result: Extract<ExternalCalendarExpansionResult, { ok: true }> =
+      await expandOk(smallestEvents(64 * 1024), { memoryLimitInMb: 24 });
+
+    expect(result.events.length).toBeGreaterThan(1000);
+    expect(result.hasMoreEvents).toBe(false);
   });
 });
 

@@ -125,6 +125,8 @@ API-et svarer på rutene i Prometheus' HTTP-API, med `GET` eller `POST`, under `
 
 Tidspunkter er Unix-sekunder eller RFC 3339, varigheter er sekunder eller en varighet som `15s`, og svarene er i Prometheus-formatet. `/api/v1/status/buildinfo` svarer som en Prometheus 3-server; regler og varsler er tomme, fordi OneUptime varsler med [monitorer](/docs/monitor/metrics-monitor).
 
+Svar blir tatt vare på i noen få sekunder. En spørring der tidspunktet er nå, eller der intervallet slutter nå, regnes ut høyst én gang hvert 15. sekund og deles av alle som stiller den og har lov til å lese de samme tjenestene; et intervall på mer enn en time regnes ut høyst hvert 30. sekund, på mer enn et døgn hvert 45. og på en uke eller mer hvert 60. Derfor deler de som ser på et dashbord ett svar, og det nyeste punktet kan være så mange sekunder gammelt. En spørring om et tidligere tidspunkt eller intervall svarer for nøyaktig det tidspunktet den spør om. Hver spørring teller med i de 1 200 i minuttet.
+
 ## Hva PromQL dekker
 
 - **Selektorer** med alle typer etikettfiltre (`=`, `!=`, `=~`, `!~`), intervaller, `offset`, `@` (med `start()` og `end()`) og underspørringer.

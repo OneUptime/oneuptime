@@ -23,16 +23,16 @@ import { describe, expect, test } from "@jest/globals";
  *     reads it from the state service (getStartingStage), never with an
  *     order comparison of its own;
  *   - every awaited step of onCreateSuccess - and of the methods that run
- *     the rest of an incident's or alert's steps, where it was made or in
- *     its follow-up job, every step of one whose server stopped first among
- *     them (RecordCreatedFollowUp, #12323) - is listed below as running for
- *     every record, as decided by isOngoing, as handed isOngoing to decide
- *     on itself, or as the on-call fan-out; a step that is in none of the
- *     lists fails here, so a new step has to be decided for a record
- *     created already over. A call an awaited step's callback hands back
- *     runs as part of it, and is a step too: the on-call fan-out runs inside
- *     OnCallPageTiming.runAsRecordIsCreated, which times its pages from the
- *     record's creation and runs nothing but the fan-out;
+ *     the rest of an incident's, alert's or episode's steps, where it was
+ *     made or in its follow-up job, every step of one whose server stopped
+ *     first among them (RecordCreatedFollowUp, #12323, #12531) - is listed
+ *     below as running for every record, as decided by isOngoing, as handed
+ *     isOngoing to decide on itself, or as the on-call fan-out; a step that
+ *     is in none of the lists fails here, so a new step has to be decided
+ *     for a record created already over. A call an awaited step's callback
+ *     hands back runs as part of it, and is a step too: the on-call fan-out
+ *     runs inside OnCallPageTiming.runAsRecordIsCreated, which times its
+ *     pages from the record's creation and runs nothing but the fan-out;
  *   - a step listed as decided by isOngoing sits under a condition on it,
  *     and a step listed as handed it gets it as an argument;
  *   - grouping may open (or reopen) an episode only for a record that pages
@@ -59,8 +59,8 @@ interface ServiceSteps {
   /*
    * The methods a create's steps run in: onCreateSuccess, then those that
    * run the rest of them, where the record was made or in its follow-up job
-   * (RecordCreatedFollowUp, #12323) - and every step of a record whose
-   * server stopped before handing them over.
+   * (RecordCreatedFollowUp, #12323, #12531) - and every step of a record
+   * whose server stopped before handing them over.
    */
   stepMethods: Array<string>;
   // Steps that run for every record, whatever state it starts in, and why.
@@ -221,8 +221,26 @@ const SERVICES: Array<ServiceSteps> = [
   },
   {
     file: "AlertEpisodeService.ts",
-    stepMethods: ["onCreateSuccess"],
+    stepMethods: [
+      "onCreateSuccess",
+      "followUpCreated",
+      "runCreatedFollowUpJob",
+      "takeOverCreated",
+    ],
     always: {
+      "firstSteps.run":
+        "runs each of its first steps once, told to its follow-up job (#12531)",
+      "followUp.handOver": "hands the rest of its steps to its follow-up job",
+      "this.followUpCreated": "the rest of its steps, each decided on its own",
+      "steps.run": "runs each step of its follow-up job once",
+      "this.readCreatedEpisodeForFollowUp":
+        "reads the episode its follow-up job's steps run on",
+      "this.takeOverCreated":
+        "every step of an episode whose server stopped before handing them over",
+      "AlertEpisodeStateTimelineService.countBy":
+        "whether its first state is in already, when its steps are taken over",
+      "AlertEpisodeMemberService.findBy":
+        "which of the alerts it was created with are in it, when its steps are taken over",
       "AlertEpisodePrivacyRuleEngineService.applyRulesToEpisode":
         "who may see the episode",
       "this.changeEpisodeState": "its first state",
@@ -243,6 +261,10 @@ const SERVICES: Array<ServiceSteps> = [
         "what was posted about it while its created message waited (#11188)",
       "WorkspaceCreatedMessageFirst.hold":
         "its other messages wait for its created message, on every App server (#11198)",
+      "WorkspaceCreatedMessageFirst.handOver":
+        "its other messages wait for the created message its job posts, wherever it runs (#12531)",
+      "this.isEpisodeResolved":
+        "whether it was resolved before its job ran, which then opens no channel for it (#12531)",
     },
     decidedByOngoing: ["this.handleEpisodeWorkspaceOperationsAsync"],
     handedIsOngoing: [],
@@ -250,8 +272,26 @@ const SERVICES: Array<ServiceSteps> = [
   },
   {
     file: "IncidentEpisodeService.ts",
-    stepMethods: ["onCreateSuccess"],
+    stepMethods: [
+      "onCreateSuccess",
+      "followUpCreated",
+      "runCreatedFollowUpJob",
+      "takeOverCreated",
+    ],
     always: {
+      "firstSteps.run":
+        "runs each of its first steps once, told to its follow-up job (#12531)",
+      "followUp.handOver": "hands the rest of its steps to its follow-up job",
+      "this.followUpCreated": "the rest of its steps, each decided on its own",
+      "steps.run": "runs each step of its follow-up job once",
+      "this.readCreatedEpisodeForFollowUp":
+        "reads the episode its follow-up job's steps run on",
+      "this.takeOverCreated":
+        "every step of an episode whose server stopped before handing them over",
+      "IncidentEpisodeStateTimelineService.countBy":
+        "whether its first state is in already, when its steps are taken over",
+      "IncidentEpisodeMemberService.findBy":
+        "which of the incidents it was created with are in it, when its steps are taken over",
       "IncidentEpisodePrivacyRuleEngineService.applyRulesToEpisode":
         "who may see the episode",
       "this.changeEpisodeState": "its first state",
@@ -272,6 +312,10 @@ const SERVICES: Array<ServiceSteps> = [
         "what was posted about it while its created message waited (#11188)",
       "WorkspaceCreatedMessageFirst.hold":
         "its other messages wait for its created message, on every App server (#11198)",
+      "WorkspaceCreatedMessageFirst.handOver":
+        "its other messages wait for the created message its job posts, wherever it runs (#12531)",
+      "this.isEpisodeResolved":
+        "whether it was resolved before its job ran, which then opens no channel for it (#12531)",
     },
     decidedByOngoing: ["this.handleEpisodeWorkspaceOperationsAsync"],
     handedIsOngoing: [],

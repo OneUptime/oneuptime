@@ -83,7 +83,7 @@ Et datalagers **Tidslinje** viser hva som har skjedd med det, og hvem som gjorde
 | Hva | Når |
 | --- | --- |
 | Finn nye datalagre | Hvert 15. minutt |
-| Les konfigurasjonen til en skytilkobling | Én gang om dagen, og innen en time etter at CloudTrail registrerer en endring i tilgang, kryptering, sikkerhetskopier eller deling for et datalager i en av dens AWS-kontoer, men tidligst 3 timer etter forrige lesing |
+| Les konfigurasjonen til en skytilkobling | Én gang om dagen, og innen en time etter at CloudTrail registrerer en endring i tilgang, kryptering, sikkerhetskopier eller deling for et datalager i en av dens AWS-kontoer, men tidligst 3 timer etter forrige lesing av den kontoen. I en AWS-organisasjon leses bare kontoene med en slik endring |
 | Ta prøver av innholdet i et datalager | Hver 24. time, eller så ofte som **Skanneintervall (timer)** sier |
 | Ta prøver av telemetrien til hver tjeneste | Hver time, den siste timen av den |
 | Spørre en søkeklynge du drifter selv om den svarer uten påloggingsinformasjon | Ved hver av innholdsskanningene dens |

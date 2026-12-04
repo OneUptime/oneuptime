@@ -371,7 +371,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-Sends an iOS app's dSYMs after a build, from CI or an Xcode build phase, so the frames of its crashes and hangs in **Exceptions** are named by their functions and grouped by them from one release to the next. It reads each dSYM on your machine: a `.dSYM` bundle, a folder of them such as an archive's `dSYMs` folder, a zip of them as App Store Connect gives them, or a dSYM's DWARF file. It sends only each binary's UUID, architecture and function names, and writes with a telemetry ingestion key, not an API key. A binary stripped of its functions is left out with a warning. See [Upload your dSYMs](/docs/rum/mobile-setup#upload-your-dsyms).
+Sends an iOS app's dSYMs after a build, from CI or an Xcode build phase, so the frames of its crashes and hangs in **Exceptions** are named by their functions and grouped by them from one release to the next. It reads each dSYM on your machine: a `.dSYM` bundle, a folder of them such as an archive's `dSYMs` folder, a zip of them as App Store Connect gives them, or a dSYM's DWARF file. It sends only each binary's UUID, architecture and function names, and writes with a telemetry ingestion key, not an API key. A binary stripped of its functions is left out with a warning. When OneUptime is busy and asks it to wait, it waits as long as asked, a minute at most, and sends them again; after the fifth try, it fails. See [Upload your dSYMs](/docs/rum/mobile-setup#upload-your-dsyms).
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]

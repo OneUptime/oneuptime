@@ -127,8 +127,8 @@ interface Kind {
   validateNewMethod: string;
   addNewMethod: string;
   createFeedMethod: string;
+  // The episode's count, up by those added (#12325).
   countMethod: string;
-  lastAddedMethod: string;
   episodeIdKey: string;
   idsKey: string;
   episodeIdColumn: string;
@@ -170,8 +170,7 @@ const KINDS: Array<Kind> = [
     validateNewMethod: "validateAlertsForNewEpisode",
     addNewMethod: "addAlertsToNewEpisode",
     createFeedMethod: "createAlertsAddedFeedItem",
-    countMethod: "updateAlertCount",
-    lastAddedMethod: "updateLastAlertAddedAt",
+    countMethod: "countAlertsAdded",
     episodeIdKey: "alertEpisodeId",
     idsKey: "alertIds",
     episodeIdColumn: "alertEpisodeId",
@@ -219,8 +218,7 @@ const KINDS: Array<Kind> = [
     validateNewMethod: "validateIncidentsForNewEpisode",
     addNewMethod: "addIncidentsToNewEpisode",
     createFeedMethod: "createIncidentsAddedFeedItem",
-    countMethod: "updateIncidentCount",
-    lastAddedMethod: "updateLastIncidentAddedAt",
+    countMethod: "countIncidentsAdded",
     episodeIdKey: "incidentEpisodeId",
     idsKey: "incidentIds",
     episodeIdColumn: "incidentEpisodeId",
@@ -434,9 +432,6 @@ function stubWorld(kind: Kind): void {
 
   jest
     .spyOn(kind.episodeService, kind.countMethod)
-    .mockResolvedValue(undefined as never);
-  jest
-    .spyOn(kind.episodeService, kind.lastAddedMethod)
     .mockResolvedValue(undefined as never);
   jest
     .spyOn(kind.episodeService, "updateEpisodeSeverity")
@@ -693,13 +688,12 @@ describe.each(KINDS)(
     test("the episode's side is written once for all of them", async () => {
       await add(kind, [recordId(1), recordId(2), recordId(3)]);
 
+      // Up by the three added, with the last-added time, in one write.
       expect(kind.episodeService[kind.countMethod]).toHaveBeenCalledTimes(1);
-      expect(kind.episodeService[kind.countMethod]).toHaveBeenCalledWith(
-        EPISODE_ID,
-      );
-      expect(kind.episodeService[kind.lastAddedMethod]).toHaveBeenCalledTimes(
-        1,
-      );
+      expect(kind.episodeService[kind.countMethod]).toHaveBeenCalledWith({
+        episodeId: EPISODE_ID,
+        added: 3,
+      });
       expect(
         kind.episodeService["updateEpisodeSeverity"],
       ).toHaveBeenCalledTimes(1);
@@ -779,7 +773,6 @@ describe.each(KINDS)(
       expect(result.added).toEqual([]);
       expect(creates).toEqual([]);
       expect(kind.episodeService[kind.countMethod]).not.toHaveBeenCalled();
-      expect(kind.episodeService[kind.lastAddedMethod]).not.toHaveBeenCalled();
       expect(
         kind.episodeService["updateEpisodeSeverity"],
       ).not.toHaveBeenCalled();
@@ -903,7 +896,7 @@ describe.each(KINDS)("creating an episode with $plural", (kind: Kind) => {
     }
   });
 
-  test("the episode is recounted once, keeps the severity it was created with, and its entry is left to the create", async () => {
+  test("the episode is counted up once, by both, keeps the severity it was created with, and its entry is left to the create", async () => {
     await kind.memberService[kind.addNewMethod]!({
       projectId: PROJECT_ID,
       [kind.episodeIdKey]: EPISODE_ID,
@@ -915,7 +908,10 @@ describe.each(KINDS)("creating an episode with $plural", (kind: Kind) => {
     });
 
     expect(kind.episodeService[kind.countMethod]).toHaveBeenCalledTimes(1);
-    expect(kind.episodeService[kind.lastAddedMethod]).toHaveBeenCalledTimes(1);
+    expect(kind.episodeService[kind.countMethod]).toHaveBeenCalledWith({
+      episodeId: EPISODE_ID,
+      added: 2,
+    });
     expect(kind.episodeService["updateEpisodeSeverity"]).not.toHaveBeenCalled();
     expect(
       kind.episodeFeedService[kind.episodeFeedMethod],
@@ -1049,16 +1045,16 @@ describe.each(KINDS)(
         kind.episodeFeedService[kind.episodeFeedMethod],
       ).not.toHaveBeenCalled();
       expect(kind.episodeService[kind.countMethod]).not.toHaveBeenCalled();
-      expect(kind.episodeService[kind.lastAddedMethod]).not.toHaveBeenCalled();
     });
 
     test("one added on its own still writes the episode's side, in the words it always did", async () => {
       await succeed({ isRoot: true }, undefined);
 
       expect(kind.episodeService[kind.countMethod]).toHaveBeenCalledTimes(1);
-      expect(kind.episodeService[kind.lastAddedMethod]).toHaveBeenCalledTimes(
-        1,
-      );
+      expect(kind.episodeService[kind.countMethod]).toHaveBeenCalledWith({
+        episodeId: EPISODE_ID,
+        added: 1,
+      });
 
       const entry: Record<string, unknown> = (
         kind.episodeFeedService[kind.episodeFeedMethod] as jest.Mock

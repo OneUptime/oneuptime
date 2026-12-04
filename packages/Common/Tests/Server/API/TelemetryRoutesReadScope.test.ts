@@ -1757,6 +1757,99 @@ describe("/telemetry/{logs,traces,exceptions}/monitor-preview", () => {
   });
 });
 
+/*
+ * The list under an Exceptions monitor form's "Matching exceptions" reads
+ * the form's query, less the exceptions the monitor does not count
+ * (TelemetryRulePreviewService.listExceptions, #12661): what it counts per
+ * fingerprint and the page it reads must keep to the services the reader
+ * may read, and to the reader's project, whatever the query names.
+ */
+describe("/telemetry/exceptions/monitor-preview/list", () => {
+  const URI: string = "/telemetry/exceptions/monitor-preview/list";
+
+  const BODY: JSONObject = {
+    query: {
+      exceptionType: { _type: "Includes", value: ["TypeError"] },
+      // Another project's id: the reader's own is read.
+      projectId: { _type: "ObjectID", value: SERVICE_C.toString() },
+    },
+    select: { message: true, time: true },
+    sort: { time: "Descending" },
+    exceptionMonitor: {
+      includeResolved: false,
+      includeArchived: false,
+      telemetryServiceIds: [],
+    },
+  };
+
+  test.each(PRINCIPALS)(
+    `${URI}: a %s reader's list counts and reads only the services they may read`,
+    async (principalName: PrincipalName) => {
+      currentPrincipal = principalFor(principalName, Permission.ProjectMember);
+      const count: Spy = spyOn(ExceptionInstanceService, "countByFingerprint");
+      count.mockResolvedValue(
+        new Map<string, number>([
+          ["fingerprint-open", 3],
+          ["fingerprint-resolved", 2],
+        ]),
+      );
+      const find: Spy = spyOn(ExceptionInstanceService, "findBy");
+      find.mockResolvedValue([]);
+      spyOn(
+        TelemetryExceptionService,
+        "getResolvedOrArchivedFingerprints",
+      ).mockResolvedValue(["fingerprint-resolved"]);
+
+      const result: CallResult = await callRoute({
+        uri: URI,
+        principal: currentPrincipal,
+        body: BODY,
+      });
+
+      expect(result.thrownToNext).toBeUndefined();
+      expect(result.errorResponse).toBeUndefined();
+      expect(count.mock.calls).toHaveLength(1);
+      expect(find.mock.calls).toHaveLength(1);
+
+      const expected: ExpectedFilter = EXPECTED[principalName];
+
+      for (const call of [count.mock.calls[0]!, find.mock.calls[0]!]) {
+        const query: Record<string, unknown> = (
+          call[0] as { query: Record<string, unknown> }
+        ).query;
+
+        expect(String(query["projectId"])).toBe(PROJECT_ID.toString());
+
+        const operator: unknown = query["primaryEntityId"];
+
+        if (expected.serviceIds.length > 0) {
+          expect(operator).toBeInstanceOf(Includes);
+          expect(
+            sortedIds(...(operator as Includes).values.map(String)),
+          ).toEqual(expected.serviceIds);
+        } else if (expected.excludedServiceIds.length > 0) {
+          expect(operator).toBeInstanceOf(IncludesNone);
+          expect(
+            sortedIds(...(operator as IncludesNone).values.map(String)),
+          ).toEqual(expected.excludedServiceIds);
+        } else {
+          expect(operator).toBeUndefined();
+        }
+      }
+
+      // The page leaves out the resolved one the window holds, by name.
+      const pageQuery: Record<string, unknown> = (
+        find.mock.calls[0]![0] as { query: Record<string, unknown> }
+      ).query;
+
+      expect(pageQuery["fingerprint"]).toBeInstanceOf(IncludesNone);
+      expect((pageQuery["fingerprint"] as IncludesNone).values).toEqual([
+        "fingerprint-resolved",
+      ]);
+    },
+  );
+});
+
 describe("a block with no labels", () => {
   test("refuses a telemetry read before anything is read", async () => {
     currentPrincipal = principalFor("project-wide", Permission.ProjectMember);
@@ -2439,6 +2532,8 @@ describe("every /telemetry/* route", () => {
       "this file: a Traces monitor's rule preview counts its own span query",
     "/telemetry/exceptions/monitor-preview":
       "this file: an Exceptions monitor's rule preview counts its own query",
+    "/telemetry/exceptions/monitor-preview/list":
+      "this file: the list under an Exceptions monitor form's Matching exceptions",
     "/telemetry/profiles/get-attributes":
       "this file: profiles have no attributes to scope",
     "/telemetry/profiles/service-hot-spots":

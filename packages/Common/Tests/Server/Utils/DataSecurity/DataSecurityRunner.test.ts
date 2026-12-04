@@ -36,6 +36,7 @@ import * as SearchStoreSampler from "../../../../Server/Utils/DataSecurity/Conte
 import { SearchSamplerContext } from "../../../../Server/Utils/DataSecurity/Content/SearchStoreSampler";
 import { DataStorePostureReadFrom } from "../../../../Types/DataSecurity/DataStorePosture";
 import DataSecurityDiscovery from "../../../../Server/Utils/DataSecurity/DataSecurityDiscovery";
+import { DataSecurityConnectionRead } from "../../../../Server/Utils/DataSecurity/DataSecurityJobs";
 import DataSecurityFindingWriter, {
   CustomDataTypeSummary,
   DataSecurityScanKind,
@@ -103,7 +104,11 @@ import DataSecuritySetting from "../../../../Models/DatabaseModels/DataSecurityS
 import DataStore from "../../../../Models/DatabaseModels/DataStore";
 import DataStoreFinding from "../../../../Models/DatabaseModels/DataStoreFinding";
 import { CloudProvider } from "../../../../Types/Cloud/CloudPlatform";
-import { CLOUD_CONNECTION_DATA_SECURITY_LEVELS } from "../../../../Types/CloudConnection/CloudConnectionCatalog";
+import {
+  CLOUD_CONNECTION_DATA_SECURITY_LEVELS,
+  CloudConnectionAuthMethod,
+} from "../../../../Types/CloudConnection/CloudConnectionCatalog";
+import { CloudConnectionSetupScope } from "../../../../Types/CloudConnection/CloudConnectionSetupCommands";
 import LIMIT_MAX from "../../../../Types/Database/LimitMax";
 import OneUptimeDate from "../../../../Types/Date";
 import { JSONObject } from "../../../../Types/JSON";
@@ -1931,21 +1936,50 @@ describe("dueConnections", () => {
   }
 
   /*
-   * Each connection's last configuration read of the last day, a row per
-   * connection, as Postgres answers LAST_CONFIGURATION_READS_STATEMENT.
+   * Each connection's last configuration read of the last day, as Postgres
+   * answers LAST_CONFIGURATION_READS_STATEMENT: a row per connection for
+   * its reads of every account, with no account, and a row per account a
+   * read of only some read (accountIds, #12625), each the newest.
    */
   function readsAre(
-    reads: Array<{ connection: CloudConnection; startedAt: Date | string }>,
+    reads: Array<{
+      connection: CloudConnection;
+      startedAt: Date | string;
+      accountIds?: Array<string> | undefined;
+    }>,
   ): jest.Mock {
     const query: jest.Mock = jest.fn(async () => {
-      return reads.map(
-        (read: { connection: CloudConnection; startedAt: Date | string }) => {
-          return {
-            cloudConnectionId: read.connection.id!.toString(),
-            lastReadAt: read.startedAt,
-          };
-        },
-      );
+      const rows: Map<
+        string,
+        {
+          cloudConnectionId: string;
+          accountId: string | null;
+          lastReadAt: Date | string;
+        }
+      > = new Map();
+
+      for (const read of reads) {
+        for (const accountId of read.accountIds || [null]) {
+          const cloudConnectionId: string = read.connection.id!.toString();
+          const key: string = `${cloudConnectionId}|${accountId}`;
+          const known: { lastReadAt: Date | string } | undefined =
+            rows.get(key);
+
+          if (
+            !known ||
+            new Date(read.startedAt).getTime() >
+              new Date(known.lastReadAt).getTime()
+          ) {
+            rows.set(key, {
+              cloudConnectionId,
+              accountId,
+              lastReadAt: read.startedAt,
+            });
+          }
+        }
+      }
+
+      return [...rows.values()];
     });
 
     jest
@@ -2134,15 +2168,26 @@ describe("dueConnections", () => {
 
     // The newest of the connection's reads, of any outcome: a failed read waits a day too.
     expect(sql).toContain(
-      'SELECT "cloudConnectionId", MAX("startedAt") AS "lastReadAt" FROM "DataSecurityScan"',
+      'SELECT "scan"."cloudConnectionId", "account"."accountId", MAX("scan"."startedAt") AS "lastReadAt" FROM "DataSecurityScan" AS "scan"',
     );
-    expect(sql).toContain('GROUP BY "cloudConnectionId"');
-    expect(sql).toContain('"kind" = $1 AND "startedAt" >= $2');
-    expect(sql).toContain('"cloudConnectionId" IS NOT NULL');
-    expect(sql).toContain('"deletedAt" IS NULL');
+    expect(sql).toContain(
+      'GROUP BY "scan"."cloudConnectionId", "account"."accountId"',
+    );
+    expect(sql).toContain('"scan"."kind" = $1 AND "scan"."startedAt" >= $2');
+    expect(sql).toContain('"scan"."cloudConnectionId" IS NOT NULL');
+    expect(sql).toContain('"scan"."deletedAt" IS NULL');
     expect(sql).not.toContain('"status"');
     // No cut: at most a row per connection, never a day's reads stopped at LIMIT_MAX.
     expect(sql).not.toContain("LIMIT");
+  });
+
+  test("a read of only some accounts is a row for each account it read; a read of every one, a row with none (#12625)", () => {
+    const sql: string = LAST_CONFIGURATION_READS_STATEMENT;
+
+    // Kept apart by the account: a read of some never stands for the day's read of all.
+    expect(sql).toContain(
+      `LEFT JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof("scan"."accountScope") = 'array' THEN "scan"."accountScope" END) AS "account"("accountId") ON TRUE`,
+    );
   });
 
   test("a change before the connection's last read was seen by it", async () => {
@@ -2245,6 +2290,308 @@ describe("dueConnections", () => {
     // Read exactly 3 hours ago: now.
     readsAre([{ connection, startedAt: hoursAgo(3) }]);
     expect(await dueIds()).toEqual([connection.id!.toString()]);
+  });
+
+  /*
+   * An AWS organization connection reads many accounts (#12625): a change
+   * in one of them is read in that account alone, and each account waits
+   * on its own last read. Only a read of every account is the day's.
+   */
+  describe("a read of only the accounts that changed (#12625)", () => {
+    const FIRST: string = "111111111111";
+    const SECOND: string = "222222222222";
+    const THIRD: string = "333333333333";
+
+    function organization(): CloudConnection {
+      const connection: CloudConnection = connectionNamed(
+        ObjectID.generate(),
+        PROJECT_ID,
+        "configuration",
+      );
+
+      connectionsAre([connection]);
+      accountsAre(
+        [FIRST, SECOND, THIRD].map((accountId: string) => {
+          return { projectId: PROJECT_ID, accountId, connection };
+        }),
+      );
+
+      return connection;
+    }
+
+    function changedIn(
+      changes: Array<{ accountId: string; changedAt: Date }>,
+    ): void {
+      changesAre(
+        changes.map((change: { accountId: string; changedAt: Date }) => {
+          return { projectId: PROJECT_ID, ...change };
+        }),
+      );
+    }
+
+    test("a change in one account of an AWS connection reads that account alone", async () => {
+      const connection: CloudConnection = organization();
+      readsAre([{ connection, startedAt: hoursAgo(6) }]);
+      changedIn([{ accountId: SECOND, changedAt: hoursAgo(5) }]);
+
+      expect(await DataSecurityRunner.dueConnections()).toEqual([
+        {
+          projectId: PROJECT_ID,
+          cloudConnectionId: connection.id!,
+          accountIds: [SECOND],
+        },
+      ]);
+    });
+
+    test("the accounts that changed are read together, in order, each named once", async () => {
+      const connection: CloudConnection = organization();
+      readsAre([{ connection, startedAt: hoursAgo(6) }]);
+      changedIn([
+        { accountId: THIRD, changedAt: hoursAgo(5) },
+        { accountId: ` ${FIRST} `, changedAt: hoursAgo(4) },
+        { accountId: FIRST, changedAt: hoursAgo(2) },
+      ]);
+
+      expect(await DataSecurityRunner.dueConnections()).toEqual([
+        {
+          projectId: PROJECT_ID,
+          cloudConnectionId: connection.id!,
+          accountIds: [FIRST, THIRD],
+        },
+      ]);
+    });
+
+    test("each account waits on its own last read: a read of it alone, or the last read of every account", async () => {
+      const connection: CloudConnection = organization();
+      changedIn([
+        { accountId: FIRST, changedAt: hoursAgo(0.5) },
+        { accountId: SECOND, changedAt: hoursAgo(0.5) },
+        // Before the read of it alone, which saw it.
+        { accountId: THIRD, changedAt: hoursAgo(3) },
+      ]);
+
+      // The first and third were read alone an hour ago: the first's change waits for that read to be 3 hours old.
+      readsAre([
+        { connection, startedAt: hoursAgo(10) },
+        {
+          connection,
+          startedAt: hoursAgo(1),
+          accountIds: [FIRST, THIRD],
+        },
+      ]);
+      expect(await DataSecurityRunner.dueConnections()).toEqual([
+        {
+          projectId: PROJECT_ID,
+          cloudConnectionId: connection.id!,
+          accountIds: [SECOND],
+        },
+      ]);
+
+      // Read alone 3 hours ago: the first's change is read now, with the second's.
+      readsAre([
+        { connection, startedAt: hoursAgo(10) },
+        {
+          connection,
+          startedAt: hoursAgo(3),
+          accountIds: [FIRST, THIRD],
+        },
+      ]);
+      expect(await DataSecurityRunner.dueConnections()).toEqual([
+        {
+          projectId: PROJECT_ID,
+          cloudConnectionId: connection.id!,
+          accountIds: [FIRST, SECOND],
+        },
+      ]);
+    });
+
+    test("a read of every account since a read of some is the account's last read", async () => {
+      const connection: CloudConnection = organization();
+      changedIn([{ accountId: FIRST, changedAt: hoursAgo(1.5) }]);
+      readsAre([
+        { connection, startedAt: hoursAgo(5), accountIds: [FIRST] },
+        { connection, startedAt: hoursAgo(1) },
+      ]);
+
+      expect(await dueIds()).toEqual([]);
+    });
+
+    test("only a read of every account is the day's: reads of some accounts alone never put it off", async () => {
+      const connection: CloudConnection = organization();
+      changedIn([]);
+
+      // Every account read 23 hours ago, and some since: nothing is due.
+      readsAre([
+        { connection, startedAt: hoursAgo(23) },
+        { connection, startedAt: hoursAgo(2), accountIds: [FIRST] },
+      ]);
+      expect(await DataSecurityRunner.dueConnections()).toEqual([]);
+
+      // Some accounts read in the last day, and not every one: every one is read.
+      readsAre([
+        { connection, startedAt: hoursAgo(2), accountIds: [FIRST] },
+        { connection, startedAt: hoursAgo(5), accountIds: [SECOND, THIRD] },
+      ]);
+      expect(await DataSecurityRunner.dueConnections()).toEqual([
+        { projectId: PROJECT_ID, cloudConnectionId: connection.id! },
+      ]);
+    });
+
+    test("a change the log names no account of reads every account, whatever else changed", async () => {
+      const connection: CloudConnection = organization();
+      readsAre([{ connection, startedAt: hoursAgo(6) }]);
+      changedIn([
+        { accountId: FIRST, changedAt: hoursAgo(5) },
+        { accountId: "", changedAt: hoursAgo(5) },
+      ]);
+
+      expect(await DataSecurityRunner.dueConnections()).toEqual([
+        { projectId: PROJECT_ID, cloudConnectionId: connection.id! },
+      ]);
+    });
+
+    test("an Azure or Google Cloud connection is read whole, whichever of its accounts changed", async () => {
+      const azure: CloudConnection = connectionNamed(
+        ObjectID.generate(),
+        PROJECT_ID,
+        "configuration",
+        CloudProvider.Azure,
+      );
+      const gcp: CloudConnection = connectionNamed(
+        ObjectID.generate(),
+        PROJECT_ID,
+        "configuration",
+        CloudProvider.GCP,
+      );
+      connectionsAre([azure, gcp]);
+      readsAre([
+        { connection: azure, startedAt: hoursAgo(6) },
+        { connection: gcp, startedAt: hoursAgo(6) },
+      ]);
+      accountsAre([
+        {
+          projectId: PROJECT_ID,
+          provider: CloudProvider.Azure,
+          accountId: "9f6c3b1e-2d4a-4c8b-9e7f-1a2b3c4d5e6f",
+          connection: azure,
+        },
+        {
+          projectId: PROJECT_ID,
+          provider: CloudProvider.GCP,
+          accountId: "123456789012",
+          connection: gcp,
+        },
+      ]);
+      changesAre([
+        {
+          projectId: PROJECT_ID,
+          provider: CloudProvider.Azure,
+          accountId: "9f6c3b1e-2d4a-4c8b-9e7f-1a2b3c4d5e6f",
+          changedAt: hoursAgo(5),
+        },
+        {
+          projectId: PROJECT_ID,
+          provider: CloudProvider.GCP,
+          accountId: "123456789012",
+          changedAt: hoursAgo(5),
+        },
+      ]);
+
+      const due: Array<DataSecurityConnectionRead> =
+        await DataSecurityRunner.dueConnections();
+
+      expect(
+        due
+          .map((read: DataSecurityConnectionRead): string => {
+            return read.cloudConnectionId.toString();
+          })
+          .sort(),
+      ).toEqual([azure.id!.toString(), gcp.id!.toString()].sort());
+      expect(
+        due.map((read: DataSecurityConnectionRead): unknown => {
+          return read.accountIds;
+        }),
+      ).toEqual([undefined, undefined]);
+    });
+
+    test("a change in an account no data-security connection reads is read in that account of each AWS connection of its project", async () => {
+      const first: CloudConnection = connectionNamed(
+        ObjectID.generate(),
+        PROJECT_ID,
+        "configuration",
+      );
+      const second: CloudConnection = connectionNamed(
+        ObjectID.generate(),
+        PROJECT_ID,
+        "content",
+      );
+      connectionsAre([first, second]);
+      readsAre([
+        { connection: first, startedAt: hoursAgo(6) },
+        { connection: second, startedAt: hoursAgo(6) },
+      ]);
+      accountsAre([]);
+      changedIn([{ accountId: "888888888888", changedAt: hoursAgo(4) }]);
+
+      const due: Array<DataSecurityConnectionRead> =
+        await DataSecurityRunner.dueConnections();
+
+      expect(
+        due
+          .map((read: DataSecurityConnectionRead): string => {
+            return `${read.cloudConnectionId.toString()} ${read.accountIds}`;
+          })
+          .sort(),
+      ).toEqual(
+        [
+          `${first.id!.toString()} 888888888888`,
+          `${second.id!.toString()} 888888888888`,
+        ].sort(),
+      );
+    });
+
+    test("a row of a read of some accounts that names none is no read of every account, and an account's newest read counts", async () => {
+      const connection: CloudConnection = organization();
+      const id: string = connection.id!.toString();
+      changedIn([{ accountId: FIRST, changedAt: hoursAgo(1.5) }]);
+
+      function rowsAre(
+        rows: Array<{
+          cloudConnectionId: string;
+          accountId: string | null;
+          lastReadAt: Date;
+        }>,
+      ): void {
+        jest.spyOn(DataSecurityScanService, "getRepository").mockReturnValue({
+          manager: {
+            query: jest.fn(async () => {
+              return rows;
+            }),
+          },
+        } as never);
+      }
+
+      // A blank account, newer than any read: every account is still unread for the day.
+      rowsAre([
+        { cloudConnectionId: id, accountId: " ", lastReadAt: hoursAgo(0.5) },
+        { cloudConnectionId: id, accountId: FIRST, lastReadAt: hoursAgo(1) },
+      ]);
+      expect(await DataSecurityRunner.dueConnections()).toEqual([
+        { projectId: PROJECT_ID, cloudConnectionId: connection.id! },
+      ]);
+
+      // The account's read an hour ago saw its change, whichever row came last.
+      rowsAre([
+        { cloudConnectionId: id, accountId: null, lastReadAt: hoursAgo(6) },
+        { cloudConnectionId: id, accountId: FIRST, lastReadAt: hoursAgo(1) },
+        {
+          cloudConnectionId: id,
+          accountId: ` ${FIRST}`,
+          lastReadAt: hoursAgo(4),
+        },
+      ]);
+      expect(await dueIds()).toEqual([]);
+    });
   });
 
   test("a change is the connection's that reads its account: another connection of the project is not read for it", async () => {
@@ -3035,6 +3382,146 @@ describe("readConnection", () => {
       startedAt: NOW,
       errorMessage: "The role cannot be assumed.",
       requestsMade: 0,
+    });
+  });
+
+  /*
+   * A read the changes in some accounts made due (#12625): an AWS
+   * organization connection reads only those, and its scan says which, so
+   * the day's read of every account still comes due.
+   */
+  describe("a read of only some accounts", () => {
+    const ORGANIZATION_SETTINGS: CloudConnectionSettings = {
+      provider: CloudProvider.AWS,
+      projectId: PROJECT_ID.toString(),
+      config: {
+        authMethod: CloudConnectionAuthMethod.AwsRole,
+        roleArn: "arn:aws:iam::123456789012:role/OneUptimeReadOnly-5f3a9c1e",
+        readScope: CloudConnectionSetupScope.Organization,
+      },
+      secrets: {},
+    };
+    let readSpy: jest.SpyInstance;
+    let scanSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      readSpy = jest
+        .spyOn(AwsReader, "readAwsDataSecurity")
+        .mockResolvedValue(readResult(true));
+      jest
+        .spyOn(DataSecurityDiscovery, "recordCloudReads")
+        .mockResolvedValue(1);
+      scanSpy = jest
+        .spyOn(DataSecurityScanService, "create")
+        .mockResolvedValue(new DataSecurityScan() as never);
+    });
+
+    function writtenScan(): DataSecurityScan {
+      expect(scanSpy).toHaveBeenCalledTimes(1);
+      return (scanSpy.mock.calls[0]![0] as CreateBy<DataSecurityScan>).data;
+    }
+
+    function accountsAsked(): unknown {
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      return (readSpy.mock.calls[0]![1] as { accountIds?: unknown }).accountIds;
+    }
+
+    test("an organization connection reads only the accounts named, each once, in order, and its scan says which", async () => {
+      connectionOf("configuration");
+      settingsSpy.mockResolvedValue(ORGANIZATION_SETTINGS);
+
+      await DataSecurityRunner.readConnection(PROJECT_ID, CONNECTION_ID, {
+        accountIds: [" 222222222222", "111111111111", "111111111111", "nope"],
+      });
+
+      expect(accountsAsked()).toEqual(["111111111111", "222222222222"]);
+      expect(writtenScan().accountScope).toEqual([
+        "111111111111",
+        "222222222222",
+      ]);
+      expect(writtenScan().status).toBe(DataSecurityScanStatus.Succeeded);
+    });
+
+    test("a read naming no account, or none an AWS account id, reads every account, and its scan names none", async () => {
+      connectionOf("configuration");
+      settingsSpy.mockResolvedValue(ORGANIZATION_SETTINGS);
+
+      for (const accountIds of [undefined, [], ["", "not-an-account"]]) {
+        readSpy.mockClear();
+        scanSpy.mockClear();
+
+        await DataSecurityRunner.readConnection(
+          PROJECT_ID,
+          CONNECTION_ID,
+          accountIds === undefined ? undefined : { accountIds },
+        );
+
+        expect(accountsAsked()).toBeUndefined();
+        expect(writtenScan().accountScope).toBeUndefined();
+      }
+    });
+
+    test("a connection of one account is read whole whatever accounts are named: its scan names none", async () => {
+      connectionOf("configuration");
+
+      await DataSecurityRunner.readConnection(PROJECT_ID, CONNECTION_ID, {
+        accountIds: ["111111111111"],
+      });
+
+      expect(readSpy).toHaveBeenCalledWith(SETTINGS, {
+        projectId: PROJECT_ID,
+        connectionId: CONNECTION_ID,
+        connectedAccountIds: [],
+        transport: expect.any(Function),
+      });
+      expect(accountsAsked()).toBeUndefined();
+      expect(writtenScan().accountScope).toBeUndefined();
+    });
+
+    test("Azure and Google Cloud connections are read whole whatever accounts are named", async () => {
+      const azureSpy: jest.SpyInstance = jest
+        .spyOn(AzureReader, "readAzureDataSecurity")
+        .mockResolvedValue(readResult(true));
+      const gcpSpy: jest.SpyInstance = jest
+        .spyOn(GcpReader, "readGcpDataSecurity")
+        .mockResolvedValue(readResult(true));
+
+      connectionOf("configuration", CloudProvider.Azure);
+      await DataSecurityRunner.readConnection(PROJECT_ID, CONNECTION_ID, {
+        accountIds: ["111111111111"],
+      });
+      connectionOf("configuration", CloudProvider.GCP);
+      await DataSecurityRunner.readConnection(PROJECT_ID, CONNECTION_ID, {
+        accountIds: ["111111111111"],
+      });
+
+      expect(azureSpy).toHaveBeenCalledTimes(1);
+      expect(gcpSpy).toHaveBeenCalledTimes(1);
+      expect(
+        scanSpy.mock.calls.map((call: Array<unknown>): unknown => {
+          return (call[0] as CreateBy<DataSecurityScan>).data.accountScope;
+        }),
+      ).toEqual([undefined, undefined]);
+    });
+
+    test("a read of some accounts that fails says which on its failed scan, so it counts for them alone", async () => {
+      connectionOf("configuration");
+      settingsSpy.mockResolvedValue(ORGANIZATION_SETTINGS);
+      readSpy.mockRejectedValue(new Error("The role cannot be assumed."));
+
+      await DataSecurityRunner.readConnection(PROJECT_ID, CONNECTION_ID, {
+        accountIds: ["111111111111"],
+      });
+
+      expect(recordFailedSpy).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        cloudConnectionId: CONNECTION_ID,
+        kind: DataSecurityScanKind.Configuration,
+        startedAt: NOW,
+        errorMessage: "The role cannot be assumed.",
+        requestsMade: 0,
+        accountScope: ["111111111111"],
+      });
     });
   });
 

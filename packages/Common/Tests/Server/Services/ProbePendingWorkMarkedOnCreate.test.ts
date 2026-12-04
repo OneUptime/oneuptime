@@ -1,3 +1,4 @@
+import MonitorProbeService from "../../../Server/Services/MonitorProbeService";
 import MonitorTestService from "../../../Server/Services/MonitorTestService";
 import NetworkDeviceDiagnosticService from "../../../Server/Services/NetworkDeviceDiagnosticService";
 import NetworkDeviceDiscoveryScanService from "../../../Server/Services/NetworkDeviceDiscoveryScanService";
@@ -12,6 +13,7 @@ import VMwareVCenterService from "../../../Server/Services/VMwareVCenterService"
 import XcpNgConnectionService from "../../../Server/Services/XcpNgConnectionService";
 import XcpNgConnectionTestService from "../../../Server/Services/XcpNgConnectionTestService";
 import ProbePendingWorkHints from "../../../Server/Utils/Probe/ProbePendingWorkHints";
+import MonitorProbe from "../../../Models/DatabaseModels/MonitorProbe";
 import MonitorTest from "../../../Models/DatabaseModels/MonitorTest";
 import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
 import NetworkDeviceDiagnostic from "../../../Models/DatabaseModels/NetworkDeviceDiagnostic";
@@ -45,9 +47,11 @@ import type { SpyInstance } from "jest-mock";
  * until its fallback poll, so work created from the dashboard - a Test
  * Monitor, a ping, a packet capture, a connection test, a discovery scan -
  * or a device, vCenter, XCP-ng connection, storage array or OpenStack cloud
- * added waited up to five minutes for it. Each create path marks the
- * feature pending for the probe the work names, once it is saved, and the
- * probe hears of it within seconds.
+ * added waited up to five minutes for it - and so would a probe added to a
+ * monitor, now that a probe asks for its monitors only when the next one is
+ * due (#12311). Each create path marks the feature pending for the probe
+ * the work names, once it is saved, and the probe hears of it within
+ * seconds.
  */
 
 type CreateSuccessHook = (
@@ -180,6 +184,16 @@ const CREATE_PATHS: Array<CreatePath> = [
     },
     probeColumn: "collectionProbeId",
     feature: ProbePendingWorkFeature.OpenStackWork,
+  },
+  {
+    // Due at once, sooner than its probe was told its next monitor is (#12311).
+    what: "a probe added to a monitor",
+    service: MonitorProbeService,
+    makeItem: () => {
+      return new MonitorProbe();
+    },
+    probeColumn: "probeId",
+    feature: ProbePendingWorkFeature.Monitors,
   },
 ];
 

@@ -81,7 +81,7 @@ describe("the English upgrade note on the bundled global Runner", () => {
     for (const claim of [
       "A new `global-runner` service in Docker Compose, and a `globalRunner` deployment in the Helm chart, run the JavaScript steps of every project that picks no Runner of its own, each in a sandbox that reaches the internet only.",
       "It holds its own key, `GLOBAL_RUNNER_KEY`, which `npm start` and `npm run update` give a random value and the chart generates, and nothing else of the server's.",
-      "Steps that pick a Runner keep it, and an existing runbook secret reaches it only once you turn its **Global Runners can use this secret** switch on.",
+      "Steps that pick a Runner keep it, and an existing runbook secret reaches it only once you turn its **Global Runners can use it** switch on.",
       "To turn it off, set `GLOBAL_RUNNER_REPLICAS=0` in `config.env`, or `globalRunner.enabled` to `false` in the chart.",
     ]) {
       expect({ claim, said: ENGLISH_NOTE.includes(claim) }).toEqual({

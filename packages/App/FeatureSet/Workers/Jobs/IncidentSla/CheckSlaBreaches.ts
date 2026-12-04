@@ -8,6 +8,7 @@ import OneUptimeDate from "Common/Types/Date";
 import logger from "Common/Server/Utils/Logger";
 import IncidentService from "Common/Server/Services/IncidentService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
+import SharedReads from "Common/Server/Utils/SharedReads";
 import ProjectService from "Common/Server/Services/ProjectService";
 import User from "Common/Models/DatabaseModels/User";
 import Incident from "Common/Models/DatabaseModels/Incident";
@@ -241,60 +242,74 @@ async function sendBreachNotification(data: {
       incidentViewLink: incidentViewLink,
       now: OneUptimeDate.getCurrentDate(),
     };
+    const projectId: ObjectID = sla.projectId;
 
-    for (const user of owners) {
-      if (!user.id) {
-        continue;
-      }
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: owners.map((user: User): ObjectID | null => {
+        return user.id;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const user of owners) {
+        if (!user.id) {
+          continue;
+        }
 
-      const messages: IncidentSlaBreachMessages =
-        IncidentSlaBreachNotice.getMessages({
-          facts: facts,
-          recipient: {
-            timezone: user.timezone,
-            clockFormat: user.clockFormat,
-            isOwner: hasOwners,
-          },
-        });
+        const messages: IncidentSlaBreachMessages =
+          IncidentSlaBreachNotice.getMessages({
+            facts: facts,
+            recipient: {
+              timezone: user.timezone,
+              clockFormat: user.clockFormat,
+              isOwner: hasOwners,
+            },
+          });
 
-      /*
-       * Nothing is sent for an event a person has no setting for. Somebody
-       * who joined before SLA breaches had a setting of their own gets one
-       * now, on the channels they had on for "Incident created", which
-       * breaches were sent through before.
-       */
-      try {
-        await UserNotificationSettingService.addIncidentSlaBreachedNotificationSettings(
-          user.id,
-          sla.projectId,
-        );
-      } catch (err) {
-        logger.debug(
-          `Could not make sure of a user's SLA breach notification setting: ${err}`,
-          {
-            projectId: sla.projectId?.toString(),
-            incidentId: sla.incidentId?.toString(),
-          },
-        );
-      }
-
-      await UserNotificationSettingService.sendUserNotification({
-        userId: user.id,
-        projectId: sla.projectId,
-        emailEnvelope: messages.emailEnvelope,
-        smsMessage: messages.smsMessage,
-        callRequestMessage: messages.callRequestMessage,
-        pushNotificationMessage: messages.pushNotificationMessage,
-        whatsAppMessage: messages.whatsAppMessage,
-        incidentId: sla.incidentId,
         /*
-         * Never coalesced into a rollup: the event is one of
-         * NEVER_ROLLED_UP_EVENT_TYPES - an SLA breach is a deadline that has
-         * already passed.
+         * Nothing is sent for an event a person has no setting for. Somebody
+         * who joined before SLA breaches had a setting of their own gets one
+         * now, on the channels they had on for "Incident created", which
+         * breaches were sent through before.
          */
-        eventType: messages.eventType,
-      });
-    }
+        try {
+          await UserNotificationSettingService.addIncidentSlaBreachedNotificationSettings(
+            user.id,
+            projectId,
+          );
+        } catch (err) {
+          logger.debug(
+            `Could not make sure of a user's SLA breach notification setting: ${err}`,
+            {
+              projectId: sla.projectId?.toString(),
+              incidentId: sla.incidentId?.toString(),
+            },
+          );
+        }
+
+        await UserNotificationSettingService.sendUserNotification({
+          userId: user.id,
+          projectId: projectId,
+          emailEnvelope: messages.emailEnvelope,
+          smsMessage: messages.smsMessage,
+          callRequestMessage: messages.callRequestMessage,
+          pushNotificationMessage: messages.pushNotificationMessage,
+          whatsAppMessage: messages.whatsAppMessage,
+          incidentId: sla.incidentId,
+          /*
+           * Never coalesced into a rollup: the event is one of
+           * NEVER_ROLLED_UP_EVENT_TYPES - an SLA breach is a deadline that has
+           * already passed.
+           */
+          eventType: messages.eventType,
+        });
+      }
+    });
 
     logger.info(
       `Sent SLA ${breachType} breach notification for incident ${sla.incidentId}`,

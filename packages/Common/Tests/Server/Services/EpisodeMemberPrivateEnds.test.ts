@@ -180,7 +180,7 @@ const KINDS: Array<Kind> = [
       }
       return episode;
     },
-    episodeCounters: ["updateIncidentCount", "updateLastIncidentAddedAt"],
+    episodeCounters: ["updateIncidentCount", "countIncidentsAdded"],
     hiddenRecord:
       "The incident to add does not exist in this project, or you do not have access to it.",
     hiddenEpisode:
@@ -234,7 +234,7 @@ const KINDS: Array<Kind> = [
       }
       return episode;
     },
-    episodeCounters: ["updateAlertCount", "updateLastAlertAddedAt"],
+    episodeCounters: ["updateAlertCount", "countAlertsAdded"],
     hiddenRecord:
       "The alert to add does not exist in this project, or you do not have access to it.",
     hiddenEpisode:
@@ -843,15 +843,18 @@ describe.each(KINDS)(
        * The duplicate check still runs, as root - then the look for another
        * episode the record is in, which a project that allows one in only
        * one refuses (EpisodeSingleMembership), as root too. It found none,
-       * so neither end was read for a refusal.
+       * so neither end was read for a refusal. Then whether the episode has
+       * a member yet, for whether its owners are told of this one (#12325):
+       * a row of it, as root.
        */
-      expect(duplicateCheck).toHaveBeenCalledTimes(2);
+      expect(duplicateCheck).toHaveBeenCalledTimes(3);
 
-      const [duplicateQuery, membershipQuery] = duplicateCheck.mock.calls.map(
-        (call: Array<unknown>): Record<string, unknown> => {
-          return (call[0] as { query: Record<string, unknown> }).query;
-        },
-      );
+      const [duplicateQuery, membershipQuery, anyMemberQuery] =
+        duplicateCheck.mock.calls.map(
+          (call: Array<unknown>): Record<string, unknown> => {
+            return (call[0] as { query: Record<string, unknown> }).query;
+          },
+        );
 
       expect(Object.keys(duplicateQuery || {}).sort()).toEqual(
         [kind.episodeIdColumn, kind.recordIdColumn].sort(),
@@ -859,6 +862,7 @@ describe.each(KINDS)(
       expect(Object.keys(membershipQuery || {}).sort()).toEqual(
         ["projectId", kind.recordIdColumn].sort(),
       );
+      expect(Object.keys(anyMemberQuery || {})).toEqual([kind.episodeIdColumn]);
 
       for (const call of duplicateCheck.mock.calls) {
         expect((call[0] as { props: unknown }).props).toEqual({

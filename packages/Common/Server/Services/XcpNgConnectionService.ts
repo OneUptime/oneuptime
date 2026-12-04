@@ -339,7 +339,7 @@ export class Service extends ProjectReferencesService<Model> {
         }),
       );
 
-      await this.afterConnectionWrites(
+      const changes: Array<XcpNgConnectionChange> =
         carryForward.xcpNgConnectionChanges.filter(
           (change: XcpNgConnectionChange): boolean => {
             return (
@@ -347,11 +347,60 @@ export class Service extends ProjectReferencesService<Model> {
               updatedIds.has(change.xcpNgConnectionId!.toString())
             );
           },
-        ),
+        );
+
+      await this.afterConnectionWrites(changes);
+
+      /*
+       * A connection the write made due at once (XcpNgConnectionRules.
+       * afterWrite) waits on the probe that collects it now, and that probe
+       * is told within seconds, not at its fallback poll: one it was moved
+       * to may hold no hint of it at all (#12511).
+       */
+      await this.markProbesPendingOf(
+        changes
+          .filter((change: XcpNgConnectionChange): boolean => {
+            return change.isConnectionChanged;
+          })
+          .map((change: XcpNgConnectionChange): ObjectID => {
+            return change.xcpNgConnectionId!;
+          }),
       );
     }
 
     return onUpdate;
+  }
+
+  // Marks the XCP-ng work of the probes these connections are on now pending.
+  private async markProbesPendingOf(
+    xcpNgConnectionIds: Array<ObjectID>,
+  ): Promise<void> {
+    if (xcpNgConnectionIds.length === 0) {
+      return;
+    }
+
+    await ProbePendingWorkHints.markProbesPending({
+      features: [ProbePendingWorkFeature.XcpNg],
+      readProbeIds: async (): Promise<Array<ObjectID | undefined>> => {
+        const connections: Array<Model> = await this.findBy({
+          query: {
+            _id: QueryHelper.any(xcpNgConnectionIds),
+          },
+          select: {
+            collectionProbeId: true,
+          },
+          limit: xcpNgConnectionIds.length,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+        return connections.map((connection: Model): ObjectID | undefined => {
+          return connection.collectionProbeId;
+        });
+      },
+    });
   }
 }
 

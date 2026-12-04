@@ -28,6 +28,7 @@ import { AddDataStoreFindingAiScrubRules1809187570752 } from "../../../../Server
 import { AddDataSecurityIssueCodeFixTask1809187580367 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187580367-AddDataSecurityIssueCodeFixTask";
 import { AddDataStoreFindingIsFoundByContext1809187821502 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187821502-AddDataStoreFindingIsFoundByContext";
 import { AddDataSecurityScanRequestsMade1809188730000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188730000-AddDataSecurityScanRequestsMade";
+import { AddDataSecurityScanAccountScope1809188950000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188950000-AddDataSecurityScanAccountScope";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DataSecurityCheckSetting from "../../../../Models/DatabaseModels/DataSecurityCheckSetting";
@@ -338,6 +339,12 @@ const ADDED_LATER: ReadonlyArray<[string, string, MigrationClass]> = [
     "DataSecurityScan",
     "requestsMade",
     AddDataSecurityScanRequestsMade1809188730000,
+  ],
+  // The only accounts a configuration read covered, when a change in them made it due (#12625).
+  [
+    "DataSecurityScan",
+    "accountScope",
+    AddDataSecurityScanAccountScope1809188950000,
   ],
 ];
 

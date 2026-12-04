@@ -445,6 +445,37 @@ export default class LlmLog extends BaseModel {
   })
   public costInUSDCents?: number = undefined;
 
+  /*
+   * The price a billed call was charged at, per million tokens (#12611):
+   * its provider's Cost Per Million Tokens, or its Fast Model Cost Per
+   * Million Tokens for a call on the fast model. Empty when the call was
+   * not billed.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadLlmLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Cost Per Million Tokens (USD Cents)",
+    description:
+      "The price per million tokens this call was billed at, in USD cents: its provider's, or its fast model's for a call on the fast model.",
+    canReadOnRelationQuery: false,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public costPerMillionTokensInUSDCents?: number = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [

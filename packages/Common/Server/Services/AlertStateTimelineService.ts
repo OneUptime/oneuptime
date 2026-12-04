@@ -60,6 +60,7 @@ import StateMoveCheck from "../Utils/StateMoveCheck";
 import { StateMoveRecord, StateMoveState } from "../../Utils/StateMove";
 import OnCallAcknowledgementTimeout from "../Utils/OnCall/OnCallAcknowledgementTimeout";
 import FindBy from "../Types/Database/FindBy";
+import { WorkflowEventOfRow } from "./DatabaseService";
 import CountBy from "../Types/Database/CountBy";
 import { applyAlertRelatedRecordPrivacyFilter } from "../Utils/Alert/AlertPrivacyFilter";
 import StateChangeLogScreenshots from "../../Utils/Monitor/StateChangeLogScreenshots";
@@ -569,7 +570,7 @@ export class Service extends ProjectReferencesService<AlertStateTimeline> {
     const alertId: ObjectID = createdItem.alertId!;
 
     const alertNumberDisplay: string =
-      alertNumberResult.numberWithPrefix || "#" + alertNumberResult.number;
+      this.getAlertNumberDisplay(alertNumberResult);
     const alertLink: string = (
       await AlertService.getAlertLinkInDashboard(projectId, alertId)
     ).toString();
@@ -587,16 +588,13 @@ export class Service extends ProjectReferencesService<AlertStateTimeline> {
      * they are archived.
      */
     const stateChangePost: StateChangePost = {
-      feedInfoInMarkdown:
-        mdText`${stateEmoji} Changed **[Alert ${alertNumberDisplay}](${alertLink}) State** to **${stateName}**`.toString(),
-      /*
-       * The cause, when one was given. Without one the entry has no details:
-       * a "Cause:" with nothing after it opened an empty box in the feed.
-       */
-      moreInformationInMarkdown: createdItem.rootCause
-        ? mdText`**Cause:**
-${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
-        : undefined,
+      ...this.getStateChangeFeedText({
+        stateEmoji: stateEmoji,
+        alertNumberDisplay: alertNumberDisplay,
+        alertLink: alertLink,
+        stateName: stateName,
+        rootCause: createdItem.rootCause,
+      }),
       displayColor: alertState?.color,
       userId: createdItem.createdByUserId || onCreate.createBy.props.userId,
       postedAt: OneUptimeDate.getCurrentDate(),
@@ -620,7 +618,10 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
         }),
       ],
       archiveMessageInMarkdown: isLastAlertState
-        ? mdText`**[Alert ${alertNumberDisplay}](${alertLink})** is resolved. Archiving channel.`.toString()
+        ? this.getArchiveMessage({
+            alertNumberDisplay: alertNumberDisplay,
+            alertLink: alertLink,
+          })
         : undefined,
     };
 
@@ -895,6 +896,103 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
         updateKinds: data.post.updateKinds,
       },
     };
+  }
+
+  /*
+   * How a state change names its alert: its number with the project's
+   * prefix, or "#" and its number.
+   */
+  public getAlertNumberDisplay(alertNumber: {
+    number: number | null;
+    numberWithPrefix: string | null;
+  }): string {
+    return alertNumber.numberWithPrefix || "#" + alertNumber.number;
+  }
+
+  /*
+   * A state change's feed entry, as the alert's feed shows it and Slack and
+   * Microsoft Teams are posted it: the alert moved into its new state, and
+   * why. The one wording for an alert moved on its own (onCreateSuccess)
+   * and for alerts moved together (AlertStatesChange).
+   */
+  public getStateChangeFeedText(data: {
+    stateEmoji: string;
+    alertNumberDisplay: string;
+    alertLink: string;
+    stateName: string;
+    rootCause: string | undefined;
+  }): {
+    feedInfoInMarkdown: string;
+    moreInformationInMarkdown: string | undefined;
+  } {
+    return {
+      feedInfoInMarkdown:
+        mdText`${data.stateEmoji} Changed **[Alert ${data.alertNumberDisplay}](${data.alertLink}) State** to **${data.stateName}**`.toString(),
+      /*
+       * The cause, when one was given. Without one the entry has no details:
+       * a "Cause:" with nothing after it opened an empty box in the feed.
+       */
+      moreInformationInMarkdown: data.rootCause
+        ? mdText`**Cause:**
+${FeedMarkdown.asMarkdown(data.rootCause)}`.toString()
+        : undefined,
+    };
+  }
+
+  // What the alert's own channels are told at its last state, before they are archived.
+  public getArchiveMessage(data: {
+    alertNumberDisplay: string;
+    alertLink: string;
+  }): string {
+    return mdText`**[Alert ${data.alertNumberDisplay}](${data.alertLink})** is resolved. Archiving channel.`.toString();
+  }
+
+  /*
+   * ROWS OF MANY ALERTS' TIMELINES, WRITTEN AT ONCE BY ONEUPTIME
+   * (AlertStatesChange, #12329): one INSERT for every few hundred, and each
+   * row's On Create workflow event, as a create of one posts it. Their
+   * hooks do not run - AlertStatesChange does for the whole set what they
+   * would do for each, under each alert's own lock - so nothing else may
+   * call this.
+   */
+  @CaptureSpan()
+  public async createRowsOfStatesChange(
+    rows: Array<AlertStateTimeline>,
+  ): Promise<Array<AlertStateTimeline>> {
+    const created: Array<AlertStateTimeline> = await this.createMany({
+      items: rows,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (this.getModel().enableWorkflowOn?.create) {
+      const written: Array<{ id: ObjectID; projectId: ObjectID }> = [];
+
+      for (const row of created) {
+        if (row.id && row.projectId) {
+          written.push({ id: row.id, projectId: row.projectId });
+        }
+      }
+
+      // Whether a workflow listens, asked once for them all.
+      const events: Map<string, WorkflowEventOfRow> =
+        await this.getWorkflowEventsOfRows({
+          rows: written,
+          triggerType: "on-create",
+        });
+
+      for (const row of written) {
+        await this.triggerWorkflowAfterWrite({
+          id: row.id,
+          projectId: row.projectId,
+          triggerType: "on-create",
+          event: events.get(row.id.toString().toLowerCase()),
+        });
+      }
+    }
+
+    return created;
   }
 
   /*

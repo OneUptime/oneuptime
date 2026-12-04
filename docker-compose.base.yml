@@ -812,6 +812,12 @@ services:
     restart: always
     stop_grace_period: 30s
     network_mode: host
+    # All the memory the probe may take: its Node.js process and its
+    # synthetic checks' browsers, which it fits to this limit. On a server
+    # under 16 GB npm start sets 2048m, room for one check at a time of up to
+    # 1.5 GiB (Scripts/Install/MemoryBudget.js, #12514). 0, when empty: no
+    # limit.
+    mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
     # A /dev/shm larger than Docker's 64MB default. The synthetic runtime's
     # browsers do not use it: Playwright starts Chromium with
     # --disable-dev-shm-usage, so Chromium keeps its shared memory in the
@@ -849,6 +855,10 @@ services:
       REGISTER_PROBE_KEY: ${REGISTER_PROBE_KEY}
       PROBE_NAME: ${GLOBAL_PROBE_1_NAME}
       PROBE_DESCRIPTION: ${GLOBAL_PROBE_1_DESCRIPTION}
+      # Whose settings in config.env this probe is set by. It says so to
+      # OneUptime, so OneUptime Health names this probe's own setting when
+      # it is behind - GLOBAL_PROBE_1_..., not probe-2's.
+      PROBE_CONFIG_ENV_PREFIX: GLOBAL_PROBE_1
       PROBE_MONITORING_WORKERS: ${GLOBAL_PROBE_1_MONITORING_WORKERS}
       PROBE_KEY: ${GLOBAL_PROBE_1_KEY}
       PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS}
@@ -928,6 +938,9 @@ services:
       REGISTER_PROBE_KEY: ${REGISTER_PROBE_KEY}
       PROBE_NAME: ${GLOBAL_PROBE_2_NAME}
       PROBE_DESCRIPTION: ${GLOBAL_PROBE_2_DESCRIPTION}
+      # Whose settings in config.env this probe is set by, as on probe-1:
+      # OneUptime Health names GLOBAL_PROBE_2_..., not probe-1's.
+      PROBE_CONFIG_ENV_PREFIX: GLOBAL_PROBE_2
       PROBE_MONITORING_WORKERS: ${GLOBAL_PROBE_2_MONITORING_WORKERS}
       PROBE_KEY: ${GLOBAL_PROBE_2_KEY}
       PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS}

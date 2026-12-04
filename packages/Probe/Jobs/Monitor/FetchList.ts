@@ -15,6 +15,9 @@ import MonitorCheckSlots, {
   SplitMonitorCheckSlots,
 } from "../../Utils/Monitors/MonitorCheckSlots";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbePendingWorkGate, {
+  DEFAULT_PENDING_WORK_FALLBACK_INTERVAL_MS,
+} from "../../Utils/ProbePendingWorkGate";
 import ServerBusy from "../../Utils/ServerBusy";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -36,6 +39,8 @@ import ProbeFetchMoments, {
 import ProbeSyntheticClaimLimit, {
   PROBE_SYNTHETIC_LIMIT_FIELD,
 } from "Common/Types/Probe/ProbeSyntheticClaimLimit";
+import ProbeMonitorsDue from "Common/Types/Probe/ProbeMonitorsDue";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import Sleep from "Common/Types/Sleep";
 
 // What one fetch of the monitor list hands back.
@@ -43,6 +48,12 @@ interface FetchedMonitors {
   monitors: Array<Monitor>;
   // Whether the server held its claim to the synthetic room sent (#12299).
   syntheticLimitHeld: boolean;
+  /*
+   * In how many milliseconds the probe's next monitor comes due, when the
+   * server handed out every monitor that was due (#12311); null when none
+   * comes due; undefined when the answer does not say.
+   */
+  dueInMs: number | null | undefined;
 }
 
 /*
@@ -57,6 +68,19 @@ interface FetchedMonitors {
  * it a full batch, more may be due, so the worker asks again as soon as
  * there is room; once a batch comes back short, everything that was due has
  * been handed out, and the worker waits for the next minute.
+ *
+ * A worker whose moment comes before the probe's next monitor is due does
+ * not ask (#12311). The answer to an ask that handed out every monitor that
+ * was due says when the next one comes due (ProbeMonitorsDue), and the
+ * probe's pending-work hints say whether one was made due since - added,
+ * switched back on, its interval changed (ProbePendingWorkGate). So a probe
+ * whose monitors run every 10 minutes asks twice in 10 minutes - when they
+ * come due, and at its fallback ask (MONITOR_FETCH_FALLBACK_INTERVAL_MS) -
+ * not 100 times, and one whose monitors run every minute asks at the first
+ * moment after they come due. Its workers used to ask at every moment of
+ * every minute, almost always for nothing. An answer that does not say - a
+ * full batch, a failed ask, a server from before #12311 - keeps every
+ * worker asking, as before, and so do hints the probe cannot get.
  *
  * So a monitor checked every minute is checked a minute apart. The round,
  * from a minute's first ask to its last, lasts as long as the probe takes to
@@ -141,6 +165,14 @@ export const MONITOR_WAIT_WARNING_EVERY_MS: number = 10 * 60 * 1000;
 
 // How far into the minute a worker's first fetch of it may be.
 export const MONITOR_FETCH_STAGGER_MAX_MS: number = 45 * 1000;
+
+/*
+ * While no monitor is due (#12311), the probe still asks at least this
+ * often: what makes a monitor due early reaches it through its hints, and
+ * this is the backstop should a hint go astray.
+ */
+export const MONITOR_FETCH_FALLBACK_INTERVAL_MS: number =
+  DEFAULT_PENDING_WORK_FALLBACK_INTERVAL_MS;
 
 /*
  * Each worker's moment of the minute, in ms from its start, worker 1 first:
@@ -522,6 +554,23 @@ export class FetchListAndProbe {
     );
     await Sleep.sleep(waitMs);
 
+    /*
+     * No monitor is due yet: the answer to the probe's last ask said when
+     * the next one comes due, and the hints say none was made due since
+     * (ProbePendingWorkGate, #12311). The worker asks at its first moment
+     * on or after that, or at the fallback poll.
+     */
+    if (
+      !ProbePendingWorkGate.shouldPoll(ProbePendingWorkFeature.Monitors, {
+        fallbackIntervalMs: MONITOR_FETCH_FALLBACK_INTERVAL_MS,
+      })
+    ) {
+      logger.debug(
+        `${this.workerName} does not ask: no monitor of this probe is due yet.`,
+      );
+      return;
+    }
+
     const askedAt: number = Date.now();
     let handedOut: number = 0;
     let isMoreDue: boolean = false;
@@ -567,6 +616,12 @@ export class FetchListAndProbe {
         splitMonitorCheckSlots.holdSyntheticRoom(room);
 
       let fetched: FetchedMonitors | null = null;
+      const fetchSentAt: number = Date.now();
+
+      ProbePendingWorkGate.markPolled(
+        ProbePendingWorkFeature.Monitors,
+        fetchSentAt,
+      );
 
       try {
         fetched = await this.fetchMonitors({
@@ -579,6 +634,15 @@ export class FetchListAndProbe {
           splitMonitorCheckSlots.releaseSyntheticRoom(syntheticRoom);
         }
       }
+
+      /*
+       * What the answer said of the monitors it left (#12311): a failed or
+       * busy ask says nothing, so the probe's workers ask on.
+       */
+      ProbePendingWorkGate.noteAnswer(ProbePendingWorkFeature.Monitors, {
+        askedAtMs: fetchSentAt,
+        dueInMs: fetched ? fetched.dueInMs : undefined,
+      });
 
       if (!fetched) {
         return;
@@ -800,6 +864,7 @@ export class FetchListAndProbe {
           Monitor,
         ),
         syntheticLimitHeld: ProbeSyntheticClaimLimit.wasApplied(result.headers),
+        dueInMs: ProbeMonitorsDue.readDueInMs(result.headers),
       };
     } catch (err) {
       logger.error("Error in fetching monitor list");

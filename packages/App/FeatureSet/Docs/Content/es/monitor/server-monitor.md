@@ -205,7 +205,7 @@ Cada informe lleva el nombre de host del servidor y:
 | Carga | Promedios de carga de 1, 5 y 15 minutos |
 | Red | Para cada interfaz: bytes y paquetes enviados y recibidos, errores y descartes de entrada y salida; además de las conexiones establecidas y en escucha |
 | Host | Sistema operativo, plataforma y versión, versión y arquitectura del kernel, tiempo de actividad, hora de arranque, virtualización y número de procesos |
-| Procesos | Hasta 100 procesos, los que más CPU usan y después más memoria: nombre, PID, comando, CPU en %, memoria, estado, hilos, usuario y hora de inicio; un proceso cuya línea de comandos no se puede leer, como un proceso protegido de Windows, sin su comando |
+| Procesos | Hasta 100 procesos, los que más CPU usan y después más memoria, y cualquier otro proceso que nombren los filtros de procesos del monitor: nombre, PID, comando, CPU en %, memoria, estado, hilos, usuario y hora de inicio; un proceso cuya línea de comandos no se puede leer, como un proceso protegido de Windows, sin su comando |
 
 Los valores que el sistema operativo no proporciona se omiten, y un criterio sobre un valor que el informe no tiene no se cumple: un valor ausente no es 0. La pestaña **Métricas** del monitor muestra gráficos de disponibilidad, CPU, memoria, uso y E/S de disco, promedios de carga, swap, tráfico y errores de red, conexiones, tiempo de actividad y número de procesos.
 
@@ -229,6 +229,8 @@ Los criterios deciden cuándo el monitor está en línea, degradado o sin conexi
 | PID del proceso del servidor | Si se está ejecutando un proceso con este PID | Está en ejecución, No está en ejecución |
 
 **Ruta del disco** admite un punto de montaje o un dispositivo, como `/`, `/mnt/data`, `C:\` o `/dev/sda1`; si se deja vacía, es `/`. Introduzca `*` para comprobar cada disco que informa el agente: cada disco que supera el umbral recibe su propia alerta, de modo que un segundo disco que se llena no queda oculto tras la alerta abierta del primero. Las mayúsculas y una `/` o `\` final no importan, y un dispositivo representa el disco montado desde él. Una ruta que no nombra ningún disco del que informe el agente no coincide. Cuando el agente no puede leer los procesos del servidor, su informe no tiene lista de procesos y ningún filtro de procesos coincide, compruebe que un proceso se está ejecutando o que no.
+
+Un filtro de procesos comprueba todos los procesos del servidor, no solo los 100 que enumera un informe. Al iniciarse, y después cada 5 minutos, el agente pregunta a OneUptime por los nombres, líneas de comandos y PID que nombran los filtros de procesos del monitor, y cada informe añade un proceso por cada uno de ellos que encuentre entre los demás. Un filtro añadido o cambiado desde la última vez que preguntó el agente comprueba solo los procesos que enumera el informe hasta que el agente vuelva a preguntar: un proceso entre ellos se está ejecutando, y de un proceso fuera de ellos no se sabe si se ejecuta o no, así que no se cumple ninguna de las dos condiciones. Un agente de la versión 18.3.0 o anterior no pregunta, y un proceso fuera de los 100 que enumera cuenta como que no se está ejecutando: actualícelo para que se compruebe cada proceso.
 
 ### Evaluar durante un periodo de tiempo
 

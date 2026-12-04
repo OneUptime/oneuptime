@@ -18,6 +18,12 @@ import {
 } from "@testing-library/react";
 import React, { ReactElement } from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 import Dictionary from "../../../Types/Dictionary";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
@@ -1263,5 +1269,84 @@ describe("the dropdown's other answers", () => {
       screen.queryByTestId(`${SEARCH_ID}-result-${REGION_EAST_ID}`),
     ).not.toBeInTheDocument();
     expect(screen.getByTestId(`${SEARCH_ID}-result-${UNIT_ID}`)).toBeVisible();
+  });
+});
+
+/*
+ * #12441: the level on screen is read again every minute only while the tab
+ * is shown. Its own setInterval read on and on in a tab left hidden - at the
+ * root, a read that walks every device in the project to build the rollups.
+ * And a minute never starts a read on top of one still running: a minute
+ * that came while a drill's read ran used to take the drill over, so the
+ * drilled level waited on the minute's read instead.
+ */
+describe("reading the level again", () => {
+  const MINUTE: number = 60_000;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    resetTabVisibility();
+  });
+
+  test("hidden for an hour it reads nothing; shown again, once at once, and again a minute later", async () => {
+    await renderExplorer();
+    expect(childrenPosts()).toHaveLength(1);
+
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE);
+    expect(childrenPosts()).toHaveLength(1);
+
+    await setTabVisibility("visible");
+    expect(childrenPosts()).toHaveLength(2);
+    expect(childrenPosts()[1]!.data).toEqual({});
+
+    await advance(MINUTE - 1_000);
+    expect(childrenPosts()).toHaveLength(2);
+    await advance(1_000);
+    expect(childrenPosts()).toHaveLength(3);
+  });
+
+  test("a minute that comes while a drill's read runs reads nothing, and the drilled level lands", async () => {
+    await renderExplorer();
+
+    const held: Array<() => void> = [];
+    postMock.mockImplementation((...args: Array<unknown>): unknown => {
+      return new Promise<unknown>((resolve: (value: unknown) => void) => {
+        held.push(() => {
+          resolve(defaultPost(args[0] as PostOptions));
+        });
+      });
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(`site-card-${REGION_EAST_ID}`));
+    });
+    expect(childrenPosts()).toHaveLength(2);
+    expect(childrenPosts()[1]!.data).toEqual({ siteId: REGION_EAST_ID });
+
+    // Three minutes go by while it runs: not a read among them.
+    await advance(3 * MINUTE);
+    expect(childrenPosts()).toHaveLength(2);
+
+    postMock.mockImplementation((...args: Array<unknown>): unknown => {
+      return defaultPost(args[0] as PostOptions);
+    });
+    await act(async () => {
+      for (const release of held.splice(0)) {
+        release();
+      }
+    });
+    await advance(0);
+    expect(screen.getByTestId(`site-card-${MARKET_ID}`)).toBeVisible();
+
+    // The next minute reads the drilled level again, once.
+    await advance(MINUTE);
+    expect(childrenPosts()).toHaveLength(3);
+    expect(childrenPosts()[2]!.data).toEqual({ siteId: REGION_EAST_ID });
   });
 });

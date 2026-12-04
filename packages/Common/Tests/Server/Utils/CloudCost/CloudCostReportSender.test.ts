@@ -17,6 +17,7 @@ import MailService from "../../../../Server/Services/MailService";
 import ProjectService from "../../../../Server/Services/ProjectService";
 import TeamMemberService from "../../../../Server/Services/TeamMemberService";
 import UserNotificationSettingService from "../../../../Server/Services/UserNotificationSettingService";
+import PassesSeen, { idsAsSeen } from "../../TestingUtils/PassesSeen";
 import UserService from "../../../../Server/Services/UserService";
 import WorkspaceNotificationSummaryService from "../../../../Server/Services/WorkspaceNotificationSummaryService";
 import CloudCostReportBuilder from "../../../../Server/Utils/CloudCost/CloudCostReportBuilder";
@@ -432,6 +433,34 @@ describe("who a report goes to", () => {
     expect(result.start).toBe("2026-11-16");
     expect(result.lastDay).toBe("2026-11-22");
     expect(isCloudCostReportDelivered(result)).toBe(true);
+  });
+
+  test("its people are seeded and told in one pass that names them all, what their notifications read of them read once for all (#12603)", async () => {
+    const seen: PassesSeen = new PassesSeen();
+    jest
+      .spyOn(
+        UserNotificationSettingService,
+        "addCloudCostReportNotificationSettings",
+      )
+      .mockImplementation((async (userId: ObjectID): Promise<void> => {
+        await seen.see("seed", userId);
+      }) as never);
+    jest
+      .spyOn(UserNotificationSettingService, "sendUserNotification")
+      .mockImplementation((async (data: {
+        userId: ObjectID;
+      }): Promise<void> => {
+        await seen.see("send", data.userId);
+      }) as never);
+
+    await send();
+
+    // Alice and Bob are told; Dan, who may not read the costs, is not.
+    expect(seen.people("seed")).toEqual(idsAsSeen([ALICE.id!, BOB.id!]));
+    expect(seen.people("send")).toEqual(idsAsSeen([ALICE.id!, BOB.id!]));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    // Named all the same: whether he may is asked of him as he is reached.
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([ALICE.id!, BOB.id!, DAN.id!]));
   });
 
   test("one who may not read the project's costs is left out, saying why", async () => {

@@ -131,6 +131,11 @@ RUN npm run compile
 # runs JavaScript, and loads neither TypeScript nor ts-node. See
 # App/Dockerfile.tpl.
 RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common
+# The sidecar connects to Postgres and waits there until the schema migrations
+# its code needs are applied, by the App or the migrate job: write their names,
+# from the JavaScript just compiled, so it reads them instead of loading over
+# 1,300 migrations (#12145, see App/Dockerfile.tpl).
+RUN node /usr/src/Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.js
 
 # Leave in /usr/src only what the sidecar runs: the packages its imports and
 # the stack-trace support its start script requires reach (see the script's

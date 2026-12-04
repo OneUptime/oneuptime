@@ -5,6 +5,7 @@ import SecurityBlockEnforcementService from "../../../Server/Services/SecurityBl
 import SecurityBlockService from "../../../Server/Services/SecurityBlockService";
 import logger from "../../../Server/Utils/Logger";
 import {
+  SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS,
   SECURITY_BLOCKLIST_FEED_CONFIRMATION_LAG_IN_MS,
   SECURITY_BLOCKLIST_PENDING_WATCH_IN_MS,
   SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE,
@@ -38,13 +39,20 @@ import { DataSource } from "typeorm";
 
 /*
  * The blocklist's every-minute reads against a real Postgres (#12162,
- * #12366, #12379): the hand-written statements the reconciler's unit suite
- * can only stand in for.
+ * #12366, #12379, #12499): the hand-written statements the reconciler's
+ * unit suite can only stand in for.
  *
  *   - The projects with a row due (findProjectIdsDue): each kind of row due
  *     - a retry, a confirmation five minutes old, a row waiting on its
- *     provider, a feed fetched since - and none that is not, read a page at
- *     a time to the end, however many projects there are.
+ *     provider, a feed fetched since - and none that is not, a row's
+ *     confirmation the later of its own and its destination's, read a page
+ *     at a time to the end, however many projects there are.
+ *   - A destination's confirmation (confirmDestination): one row, moved a
+ *     minute or more forward and never back, and the Applied rows the
+ *     read-back did not find cleared - no other row written.
+ *   - Every read of the rows (onFindSuccess) gives an Applied row its
+ *     destination's confirmation when that is later; the reconciler's read
+ *     (findForReconcile) gives it its own.
  *   - The sweep's ranges (findProjectIdsWithWork): Postgres keeps uuids in
  *     the order of their text, so the ten ranges the reconciler works out
  *     find every project once.
@@ -72,6 +80,7 @@ const describePostgres: typeof describe.skip =
 
 const TABLES: Array<string> = [
   "SecurityBlock",
+  "SecurityBlockDestinationConfirmation",
   "SecurityBlockEnforcement",
   "SecurityBlocklistFeed",
   "SecurityEventConnection",
@@ -176,6 +185,8 @@ describePostgres("the blocklist's every-minute reads against Postgres", () => {
 
   interface RowData {
     projectId: string;
+    securityBlockId?: string | undefined;
+    destinationKey?: string | undefined;
     state: SecurityBlockEnforcementState;
     provider?: SecurityBlockDestinationProvider | undefined;
     connectionId?: string | null | undefined;
@@ -196,8 +207,8 @@ describePostgres("the blocklist's every-minute reads against Postgres", () => {
       [
         id,
         data.projectId,
-        ObjectID.generate().toString(),
-        "destination",
+        data.securityBlockId || ObjectID.generate().toString(),
+        data.destinationKey || "destination",
         data.provider || SecurityBlockDestinationProvider.AwsWaf,
         data.connectionId || null,
         data.state,
@@ -209,6 +220,24 @@ describePostgres("the blocklist's every-minute reads against Postgres", () => {
     );
 
     return id;
+  }
+
+  // When a destination was last read back and found to hold its blocks (#12499).
+  async function insertConfirmation(data: {
+    projectId: string;
+    destinationKey?: string | undefined;
+    confirmedAt: Date;
+  }): Promise<void> {
+    await database.query(
+      `INSERT INTO "${schema}"."SecurityBlockDestinationConfirmation" ("_id", "projectId", "destinationKey", "confirmedAt", "version")
+       VALUES ($1, $2, $3, $4, 1)`,
+      [
+        ObjectID.generate().toString(),
+        data.projectId,
+        data.destinationKey || "destination",
+        data.confirmedAt,
+      ],
+    );
   }
 
   async function insertFeed(data: {
@@ -299,6 +328,8 @@ describePostgres("the blocklist's every-minute reads against Postgres", () => {
     isDue: boolean;
     row: Omit<RowData, "projectId">;
     feed?: { servedConfirmedAt: Date | null; deletedAt?: Date | null };
+    // When the row's destination - or another of the project's - was last read back (#12499).
+    confirmation?: { confirmedAt: Date; destinationKey?: string };
   }
 
   const DUE_CASES: Array<DueCase> = [
@@ -467,6 +498,70 @@ describePostgres("the blocklist's every-minute reads against Postgres", () => {
       },
       feed: { servedConfirmedAt: null },
     },
+    {
+      name: "Applied, confirmed thirty minutes ago, its destination a minute ago",
+      isDue: false,
+      row: {
+        state: SecurityBlockEnforcementState.Applied,
+        lastConfirmedAt: minutesAgo(30),
+      },
+      confirmation: { confirmedAt: minutesAgo(1) },
+    },
+    {
+      name: "Applied, confirmed thirty minutes ago, its destination five minutes ago",
+      isDue: true,
+      row: {
+        state: SecurityBlockEnforcementState.Applied,
+        lastConfirmedAt: minutesAgo(30),
+      },
+      confirmation: { confirmedAt: minutesAgo(5) },
+    },
+    {
+      name: "Applied, confirmed a minute ago, its destination thirty minutes ago",
+      isDue: false,
+      row: {
+        state: SecurityBlockEnforcementState.Applied,
+        lastConfirmedAt: minutesAgo(1),
+      },
+      confirmation: { confirmedAt: minutesAgo(30) },
+    },
+    {
+      name: "Applied, its own confirmation cleared, its destination a minute ago",
+      isDue: true,
+      row: { state: SecurityBlockEnforcementState.Applied },
+      confirmation: { confirmedAt: minutesAgo(1) },
+    },
+    {
+      name: "Applied, confirmed thirty minutes ago, another destination a minute ago",
+      isDue: true,
+      row: {
+        state: SecurityBlockEnforcementState.Applied,
+        lastConfirmedAt: minutesAgo(30),
+      },
+      confirmation: { confirmedAt: minutesAgo(1), destinationKey: "other" },
+    },
+    {
+      name: "at a feed fetched four minutes after its destination's confirmation",
+      isDue: true,
+      row: {
+        state: SecurityBlockEnforcementState.Applied,
+        provider: SecurityBlockDestinationProvider.Feed,
+        lastConfirmedAt: minutesAgo(30),
+      },
+      feed: { servedConfirmedAt: minutesAgo(1) },
+      confirmation: { confirmedAt: minutesAgo(5) },
+    },
+    {
+      name: "at a feed fetched two minutes after its destination's confirmation",
+      isDue: false,
+      row: {
+        state: SecurityBlockEnforcementState.Applied,
+        provider: SecurityBlockDestinationProvider.Feed,
+        lastConfirmedAt: minutesAgo(30),
+      },
+      feed: { servedConfirmedAt: minutesAgo(1) },
+      confirmation: { confirmedAt: minutesAgo(3) },
+    },
   ];
 
   test("finds the projects with a row due - a retry, a confirmation five minutes old, a row waiting on its provider, a feed fetched since - and no other", async () => {
@@ -481,6 +576,10 @@ describePostgres("the blocklist's every-minute reads against Postgres", () => {
         projectId,
         connectionId: dueCase.feed ? await insertFeed(dueCase.feed) : null,
       });
+
+      if (dueCase.confirmation) {
+        await insertConfirmation({ projectId, ...dueCase.confirmation });
+      }
     }
 
     const found: Array<string> = textsOf(await projectsDue());
@@ -742,6 +841,310 @@ describePostgres("the blocklist's every-minute reads against Postgres", () => {
     expect(Number(confirmed[0]!.count)).toBe(
       DatabaseService.SET_UPDATE_CHUNK_SIZE * 2 + 1,
     );
+  });
+
+  // A row's own confirmation, and which version of it is stored (its xmin): a write makes a new one.
+  interface StoredRow {
+    lastConfirmedAt: number | null;
+    version: string;
+  }
+
+  async function rowsAsStored(): Promise<Map<string, StoredRow>> {
+    const rows: Array<{
+      id: string;
+      lastConfirmedAt: Date | null;
+      version: string;
+    }> = await database.query(
+      `SELECT "_id"::text AS "id", "lastConfirmedAt", xmin::text AS "version" FROM "${schema}"."SecurityBlockEnforcement"`,
+    );
+    const stored: Map<string, StoredRow> = new Map();
+
+    for (const row of rows) {
+      stored.set(row.id, {
+        lastConfirmedAt: row.lastConfirmedAt
+          ? new Date(row.lastConfirmedAt).getTime()
+          : null,
+        version: row.version,
+      });
+    }
+
+    return stored;
+  }
+
+  interface StoredConfirmation {
+    projectId: string;
+    destinationKey: string;
+    confirmedAt: number;
+    version: number;
+  }
+
+  async function confirmationsAsStored(): Promise<Array<StoredConfirmation>> {
+    const rows: Array<{
+      projectId: string;
+      destinationKey: string;
+      confirmedAt: Date;
+      version: number;
+    }> = await database.query(
+      `SELECT "projectId"::text AS "projectId", "destinationKey", "confirmedAt", "version"
+       FROM "${schema}"."SecurityBlockDestinationConfirmation" ORDER BY "projectId", "destinationKey"`,
+    );
+    const stored: Array<StoredConfirmation> = [];
+
+    for (const row of rows) {
+      stored.push({
+        projectId: row.projectId,
+        destinationKey: row.destinationKey,
+        confirmedAt: new Date(row.confirmedAt).getTime(),
+        version: Number(row.version),
+      });
+    }
+
+    return stored;
+  }
+
+  /*
+   * #12499: a read-back that found every block where it should be wrote a
+   * new version of every Applied row. Now it writes one row for the
+   * destination, and clears the own confirmation of an Applied row it did
+   * not find, which nothing else confirms then.
+   */
+  test("confirms a destination in one row - moved a minute or more forward, never back - writing no row it found, and clearing the Applied rows it did not (#12499)", async () => {
+    const projectId: string = ObjectID.generate().toString();
+    const otherProjectId: string = ObjectID.generate().toString();
+    const insert: (row: Omit<RowData, "projectId">) => Promise<string> = (
+      row: Omit<RowData, "projectId">,
+    ): Promise<string> => {
+      return insertRow({ projectId, updatedAt: minutesAgo(60), ...row });
+    };
+
+    const found: string = await insert({
+      state: SecurityBlockEnforcementState.Applied,
+      lastConfirmedAt: minutesAgo(30),
+    });
+    const foundAgain: string = await insert({
+      state: SecurityBlockEnforcementState.Applied,
+      lastConfirmedAt: minutesAgo(20),
+    });
+    const notFound: string = await insert({
+      state: SecurityBlockEnforcementState.Applied,
+      lastConfirmedAt: minutesAgo(30),
+    });
+    const clearedBefore: string = await insert({
+      state: SecurityBlockEnforcementState.Applied,
+    });
+    const pending: string = await insert({
+      state: SecurityBlockEnforcementState.Pending,
+      lastConfirmedAt: minutesAgo(30),
+    });
+    const deleted: string = await insert({
+      state: SecurityBlockEnforcementState.Applied,
+      lastConfirmedAt: minutesAgo(30),
+      deletedAt: minutesAgo(1),
+    });
+    const otherDestination: string = await insert({
+      state: SecurityBlockEnforcementState.Applied,
+      lastConfirmedAt: minutesAgo(30),
+      destinationKey: "other",
+    });
+    const otherProject: string = await insertRow({
+      projectId: otherProjectId,
+      state: SecurityBlockEnforcementState.Applied,
+      lastConfirmedAt: minutesAgo(30),
+    });
+
+    const before: Map<string, StoredRow> = await rowsAsStored();
+
+    const confirm: (confirmedAt: Date) => Promise<void> = async (
+      confirmedAt: Date,
+    ): Promise<void> => {
+      await SecurityBlockEnforcementService.confirmDestination({
+        projectId: new ObjectID(projectId),
+        destinationKey: "destination",
+        confirmedIds: [found, foundAgain].map((id: string): ObjectID => {
+          return new ObjectID(id);
+        }),
+        confirmedAt,
+        refreshInMs: SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS,
+      });
+    };
+
+    await confirm(NOW);
+
+    const after: Map<string, StoredRow> = await rowsAsStored();
+
+    // Only the Applied row it did not find was written: its own confirmation is gone.
+    expect(after.get(notFound)!.lastConfirmedAt).toBeNull();
+    expect(after.get(notFound)!.version).not.toBe(
+      before.get(notFound)!.version,
+    );
+
+    for (const id of [
+      found,
+      foundAgain,
+      clearedBefore,
+      pending,
+      deleted,
+      otherDestination,
+      otherProject,
+    ]) {
+      expect(after.get(id)).toEqual(before.get(id));
+    }
+
+    expect(await confirmationsAsStored()).toEqual([
+      {
+        projectId,
+        destinationKey: "destination",
+        confirmedAt: NOW.getTime(),
+        version: 1,
+      },
+    ]);
+
+    // Under a minute later, or earlier: the row stays as it is.
+    await confirm(new Date(NOW.getTime() + 30 * 1000));
+    await confirm(minutesAgo(5));
+    expect(await confirmationsAsStored()).toEqual([
+      {
+        projectId,
+        destinationKey: "destination",
+        confirmedAt: NOW.getTime(),
+        version: 1,
+      },
+    ]);
+
+    // A minute later: moved.
+    const minuteLater: Date = new Date(
+      NOW.getTime() + SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS,
+    );
+    await confirm(minuteLater);
+    expect(await confirmationsAsStored()).toEqual([
+      {
+        projectId,
+        destinationKey: "destination",
+        confirmedAt: minuteLater.getTime(),
+        version: 2,
+      },
+    ]);
+
+    // Nothing left to clear: the rows it found are as they were, the one it cleared too.
+    expect(await rowsAsStored()).toEqual(after);
+  });
+
+  test("reads each of a project's destinations' confirmations, and no other project's", async () => {
+    const projectId: string = ObjectID.generate().toString();
+
+    await insertConfirmation({ projectId, confirmedAt: minutesAgo(5) });
+    await insertConfirmation({
+      projectId,
+      destinationKey: "other",
+      confirmedAt: minutesAgo(1),
+    });
+    await insertConfirmation({
+      projectId: ObjectID.generate().toString(),
+      confirmedAt: minutesAgo(2),
+    });
+
+    const confirmations: Map<string, Date> =
+      await SecurityBlockEnforcementService.findDestinationConfirmations(
+        new ObjectID(projectId),
+      );
+
+    expect(
+      Array.from(confirmations.entries()).map(
+        ([key, confirmedAt]: [string, Date]): [string, number] => {
+          return [key, confirmedAt.getTime()];
+        },
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        ["destination", minutesAgo(5).getTime()],
+        ["other", minutesAgo(1).getTime()],
+      ]),
+    );
+    expect(confirmations.size).toBe(2);
+  });
+
+  test("a read gives an Applied row its destination's confirmation when that is later; not a row cleared or not Applied, and not the reconciler's read (#12499)", async () => {
+    const projectId: string = ObjectID.generate().toString();
+    const blockIds: Array<string> = [];
+    const insert: (row: Omit<RowData, "projectId">) => Promise<string> = (
+      row: Omit<RowData, "projectId">,
+    ): Promise<string> => {
+      const securityBlockId: string = ObjectID.generate().toString();
+      blockIds.push(securityBlockId);
+      return insertRow({ projectId, securityBlockId, ...row });
+    };
+
+    const older: string = await insert({
+      state: SecurityBlockEnforcementState.Applied,
+      lastConfirmedAt: minutesAgo(30),
+    });
+    const newer: string = await insert({
+      state: SecurityBlockEnforcementState.Applied,
+      lastConfirmedAt: minutesAgo(1),
+    });
+    const cleared: string = await insert({
+      state: SecurityBlockEnforcementState.Applied,
+    });
+    const pending: string = await insert({
+      state: SecurityBlockEnforcementState.Pending,
+      lastConfirmedAt: minutesAgo(30),
+    });
+    const unconfirmedDestination: string = await insert({
+      state: SecurityBlockEnforcementState.Applied,
+      lastConfirmedAt: minutesAgo(30),
+      destinationKey: "other",
+    });
+
+    await insertConfirmation({ projectId, confirmedAt: minutesAgo(5) });
+
+    const confirmedAtById: (
+      rows: Array<{ id: ObjectID | null; lastConfirmedAt?: Date | undefined }>,
+    ) => Map<string, number | null> = (
+      rows: Array<{ id: ObjectID | null; lastConfirmedAt?: Date | undefined }>,
+    ): Map<string, number | null> => {
+      return new Map(
+        rows.map(
+          (row: {
+            id: ObjectID | null;
+            lastConfirmedAt?: Date | undefined;
+          }): [string, number | null] => {
+            return [
+              row.id!.toString(),
+              row.lastConfirmedAt
+                ? new Date(row.lastConfirmedAt).getTime()
+                : null,
+            ];
+          },
+        ),
+      );
+    };
+
+    const read: Map<string, number | null> = confirmedAtById(
+      await SecurityBlockEnforcementService.findForBlocks({
+        projectId: new ObjectID(projectId),
+        securityBlockIds: blockIds.map((id: string): ObjectID => {
+          return new ObjectID(id);
+        }),
+      }),
+    );
+
+    expect(read.get(older)).toBe(minutesAgo(5).getTime());
+    expect(read.get(newer)).toBe(minutesAgo(1).getTime());
+    expect(read.get(cleared)).toBeNull();
+    expect(read.get(pending)).toBe(minutesAgo(30).getTime());
+    expect(read.get(unconfirmedDestination)).toBe(minutesAgo(30).getTime());
+
+    // The reconciler reads each row's own: what it compares and writes.
+    const own: Map<string, number | null> = confirmedAtById(
+      await SecurityBlockEnforcementService.findForReconcile({
+        projectId: new ObjectID(projectId),
+        activeBlockIds: [],
+      }),
+    );
+
+    expect(own.get(older)).toBe(minutesAgo(30).getTime());
+    expect(own.get(newer)).toBe(minutesAgo(1).getTime());
+    expect(own.get(cleared)).toBeNull();
   });
 
   test("the Cloudflare connections with work of their own: a check due, a setup or a removal to do - not one checked a minute ago", async () => {

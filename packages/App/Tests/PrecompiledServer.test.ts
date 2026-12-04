@@ -22,6 +22,9 @@ import path from "path";
  * - stack traces name the same TypeScript files, lines and columns;
  * - the image's next step, Common's OpenAPISpecPrebuild.js (#12497), builds
  *   the OpenAPI spec from that JavaScript, where the App reads it;
+ * - the step after, SchemaMigrationNamesPrebuild.js (#12145), writes the
+ *   schema migrations' names from it, which a process that never applies
+ *   them reads instead of loading their list;
  * - every module's read of a file beside it (__dirname) finds that file,
  *   the spec that step wrote included;
  * - Common's services, the whole of its server graph, load without a
@@ -46,6 +49,24 @@ const ENTERPRISE_FIXTURES: string = path.join(
   "EnterpriseModules",
 );
 
+// The schema migrations' files in the copy: one class each.
+function migrationFiles(): Array<string> {
+  return fs
+    .readdirSync(
+      path.join(
+        commonCopy,
+        "Server",
+        "Infrastructure",
+        "Postgres",
+        "SchemaMigrations",
+      ),
+    )
+    .filter((name: string) => {
+      // eslint-disable-next-line wrap-regex -- Parentheses conflict with Prettier.
+      return /^\d+-.*\.ts$/.test(name);
+    });
+}
+
 // Folders never copied: installs, tests, build output, built bundles.
 const NOT_COPIED: Set<string> = new Set([
   "node_modules",
@@ -62,6 +83,7 @@ let appCopy: string = "";
 let commonCopy: string = "";
 let compileRun: SpawnSyncReturns<string> | null = null;
 let prebuildRun: SpawnSyncReturns<string> | null = null;
+let namesPrebuildRun: SpawnSyncReturns<string> | null = null;
 
 function copySources(from: string, to: string): void {
   fs.cpSync(from, to, {
@@ -185,6 +207,23 @@ beforeAll(() => {
     [path.join(commonCopy, "Server", "Utils", "OpenAPISpecPrebuild.js")],
     { cwd: appCopy },
   );
+
+  /*
+   * And the one after: the schema migrations' names, from the same
+   * JavaScript, into Common/build/schema-migrations (#12145).
+   */
+  namesPrebuildRun = node(
+    [
+      path.join(
+        commonCopy,
+        "Server",
+        "Infrastructure",
+        "Postgres",
+        "SchemaMigrationNamesPrebuild.js",
+      ),
+    ],
+    { cwd: appCopy },
+  );
 }, 900000);
 
 afterAll(() => {
@@ -235,6 +274,42 @@ describe("the App and Common, compiled as their image compiles them", () => {
       `Wrote the OpenAPI spec to ${path.join(commonCopy, "build", "openapi-spec", "spec.json.gz")} (`,
     );
   });
+
+  test("the step after writes the schema migrations' names from that JavaScript, as TypeORM runs the compiled classes", () => {
+    const names: string = path.join(
+      commonCopy,
+      "build",
+      "schema-migrations",
+      "names.json",
+    );
+
+    expect({
+      status: namesPrebuildRun?.status,
+      stderr: namesPrebuildRun?.stderr,
+    }).toEqual({ status: 0, stderr: "" });
+    expect(namesPrebuildRun?.stdout).toContain(
+      `Wrote the names of ${migrationFiles().length} schema migrations to ${names}.`,
+    );
+
+    // What TypeORM's own runner makes of the compiled classes, in its order.
+    const run: SpawnSyncReturns<string> = node(
+      [
+        "--require",
+        PRECOMPILED_SOURCE_MAPS,
+        "-e",
+        [
+          "const path = require('path');",
+          "const { MigrationExecutor } = require(require.resolve('typeorm', { paths: [path.resolve('../Common')] }));",
+          "const classes = require('Common/Server/Infrastructure/Postgres/SchemaMigrations/Index').default;",
+          "const connection = { options: { migrationsTableName: 'migrations' }, driver: { options: { type: 'postgres' }, database: 'oneuptimedb', buildTableName: (table) => table }, migrations: classes.map((C) => new C()) };",
+          "process.stdout.write(JSON.stringify(new MigrationExecutor(connection).getMigrations().map((migration) => migration.name)) + '\\n');",
+        ].join("\n"),
+      ],
+      { cwd: appCopy },
+    );
+
+    expect(JSON.parse(fs.readFileSync(names, "utf8"))).toEqual(lastJson(run));
+  }, 300000);
 
   test("every module is the JavaScript ts-node runs for it", () => {
     const compare: string = script("compare.js", [
@@ -300,7 +375,9 @@ describe("the App and Common, compiled as their image compiles them", () => {
     "const path = require('path');",
     "const { DataSource } = require(require.resolve('typeorm', { paths: [path.resolve('../Common')] }));",
     "const options = require(require.resolve('Common/Server/Infrastructure/Postgres/DataSourceOptions', { paths: [process.cwd()] })).default;",
-    "const dataSource = new DataSource(options);",
+    // The app's options list no migrations: the runner adds them, as here (#12145).
+    "const migrations = require(require.resolve('Common/Server/Infrastructure/Postgres/SchemaMigrations/Index', { paths: [process.cwd()] })).default;",
+    "const dataSource = new DataSource({ ...options, migrations });",
     "const typeName = (type) => (typeof type === 'function' ? type.name : String(type));",
     "dataSource.buildMetadatas().then(() => {",
     "  const entities = dataSource.entityMetadatas.map((entity) => ({",
@@ -345,19 +422,7 @@ describe("the App and Common, compiled as their image compiles them", () => {
   }, 900000);
 
   test("migrations load from the compiled tree: one for every migration file", () => {
-    const migrationsFolder: string = path.join(
-      commonCopy,
-      "Server",
-      "Infrastructure",
-      "Postgres",
-      "SchemaMigrations",
-    );
-    const migrationFiles: Array<string> = fs
-      .readdirSync(migrationsFolder)
-      .filter((name: string) => {
-        // eslint-disable-next-line wrap-regex -- Parentheses conflict with Prettier.
-        return /^\d+-.*\.ts$/.test(name);
-      });
+    const files: Array<string> = migrationFiles();
     const run: SpawnSyncReturns<string> = node(
       [
         "--require",
@@ -372,12 +437,58 @@ describe("the App and Common, compiled as their image compiles them", () => {
       { cwd: appCopy },
     );
 
-    expect(migrationFiles.length).toBeGreaterThan(900);
+    expect(files.length).toBeGreaterThan(900);
     expect(lastJson(run)).toEqual({
-      count: migrationFiles.length,
-      loaded: migrationFiles.length,
-      runnable: migrationFiles.length,
+      count: files.length,
+      loaded: files.length,
+      runnable: files.length,
     });
+  }, 300000);
+
+  /*
+   * A process that never applies them (RUN_DATABASE_MIGRATIONS_ON_BOOT=false:
+   * each runtime pod of the Helm chart, the ingress's sidecar) waits on
+   * their names, which it reads from the file the step above wrote; the
+   * migrate Job's runner loads them. A feature that shares a helper with the
+   * migration that backfilled its data loads that one migration's module.
+   */
+  test("a process that never applies the migrations loads not their list, and knows every one by name", () => {
+    const run: SpawnSyncReturns<string> = node(
+      [
+        "--require",
+        PRECOMPILED_SOURCE_MAPS,
+        "-e",
+        [
+          "const migrationFile = (file) => /SchemaMigrations[\\\\/]/.test(file);",
+          "require('Common/Server/Infrastructure/PostgresDatabase');",
+          "require('Common/Server/Services/Index');",
+          "const SchemaMigrationWait = require('Common/Server/Infrastructure/Postgres/SchemaMigrationWait').default;",
+          "const SchemaMigrationList = require('Common/Server/Infrastructure/Postgres/SchemaMigrationList').default;",
+          "SchemaMigrationWait.getKnownMigrationNames({ migrations: [] }).then(async (names) => {",
+          "  const toWait = Object.keys(require.cache).filter(migrationFile);",
+          "  const classes = await SchemaMigrationList.loadClasses();",
+          "  const loadedToApply = Object.keys(require.cache).filter(migrationFile).length;",
+          "  process.stdout.write(JSON.stringify({ names: names.length, listLoadedToWait: toWait.some((file) => /[\\\\/]Index\\.js$/.test(file)), loadedToWait: toWait.length, classes: classes.length, loadedToApply, sameNames: JSON.stringify(SchemaMigrationList.namesOfClasses(classes)) === JSON.stringify(names) }) + '\\n');",
+          "}, (error) => { console.error(error); process.exit(1); });",
+        ].join("\n"),
+      ],
+      { cwd: appCopy, env: { RUN_DATABASE_MIGRATIONS_ON_BOOT: "false" } },
+    );
+    const files: number = migrationFiles().length;
+    const result: { loadedToWait: number } = lastJson(run) as {
+      loadedToWait: number;
+    };
+
+    expect(result).toEqual({
+      names: files,
+      listLoadedToWait: false,
+      loadedToWait: result.loadedToWait,
+      classes: files,
+      // Every class, and SchemaMigrations/Index.
+      loadedToApply: files + 1,
+      sameNames: true,
+    });
+    expect(result.loadedToWait).toBeLessThan(10);
   }, 300000);
 
   test("stack traces name the TypeScript files, lines and columns ts-node's did", () => {

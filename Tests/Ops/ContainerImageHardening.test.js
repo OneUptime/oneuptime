@@ -1805,6 +1805,13 @@ describe("App", () => {
     const PREBUILD_SPEC =
       "RUN node /usr/src/Common/Server/Utils/OpenAPISpecPrebuild.js";
     /*
+     * The schema migrations' names, written once from the same JavaScript,
+     * so a process that never applies them waits on their names instead of
+     * loading over 1,300 migrations (#12145).
+     */
+    const PREBUILD_MIGRATION_NAMES =
+      "RUN node /usr/src/Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.js";
+    /*
      * A pruned stage's prune, found by what it runs rather than where it
      * stands: a step added before it moves it, and #12497's did.
      */
@@ -1840,6 +1847,7 @@ describe("App", () => {
         expect(pruned.instructions).toEqual([
           precompileLine(extraRoots),
           PREBUILD_SPEC,
+          PREBUILD_MIGRATION_NAMES,
           PRUNE_COPY,
           pruneLine(extraEntries),
         ]);
@@ -2181,6 +2189,9 @@ describe("Nginx", () => {
       "RUN node /tmp/FetchDataSecurityModel.js --runtime /usr/src/Common/node_modules/onnxruntime-web && rm /tmp/FetchDataSecurityModel.js";
     const PRECOMPILE =
       "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
+    // The schema migrations' names the sidecar waits on (#12145).
+    const PREBUILD_MIGRATION_NAMES =
+      "RUN node /usr/src/Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.js";
 
     function indexOf(lines, line) {
       const index = lines.indexOf(line);
@@ -2215,6 +2226,7 @@ describe("Nginx", () => {
       );
       const typeCheck = indexOf(lines, "RUN npm run compile");
       const compile = indexOf(lines, PRECOMPILE);
+      const names = indexOf(lines, PREBUILD_MIGRATION_NAMES);
       const copy = indexOf(lines, PRUNE_COPY);
       const prune = indexOf(lines, PRUNE_RUN);
       expect(sidecarInstall).toBeLessThan(typeCheck);
@@ -2224,6 +2236,12 @@ describe("Nginx", () => {
       // The JavaScript is compiled once the types are checked, with the
       // TypeScript and ts-node the prune then takes away.
       expect(typeCheck).toBeLessThan(compile);
+      /*
+       * The sidecar waits for the schema migrations its code needs: their
+       * names are written from that JavaScript, and it reads them instead of
+       * loading the migrations.
+       */
+      expect(names).toBe(compile + 1);
       // The prune comes last: the development packages (the @types the
       // type-check reads, ts-node and TypeScript) go with it.
       expect(compile).toBeLessThan(copy);

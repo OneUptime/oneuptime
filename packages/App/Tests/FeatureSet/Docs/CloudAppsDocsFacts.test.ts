@@ -285,13 +285,18 @@ describe("the lists by cloud account, on Cloud Environments", () => {
         path.join(DASHBOARD, "Pages/AppPlatforms/Environments.tsx"),
         "utf8",
       ),
-    ).toContain("getEnvironmentsCloudAccountFacet(");
+    ).toContain(
+      "getEnvironmentsCloudAccountFacet(fetchEnvironmentCloudAccountOptions)",
+    );
+    // Each listing the same accounts (#12685).
     expect(
       fs.readFileSync(
         path.join(DASHBOARD, "Components/AppPlatforms/CloudAppsTable.tsx"),
         "utf8",
       ),
-    ).toContain("getAppsCloudAccountFacet(props.environments)");
+    ).toContain(
+      "getAppsCloudAccountFacet(fetchEnvironmentCloudAccountOptions)",
+    );
   });
 
   it("says Cloud's Overview counts link to the lists with the chip set, as the card's links are built", () => {

@@ -1,4 +1,5 @@
 import { getSourceLiterals } from "Common/UI/esbuild-locale-areas";
+import { getFeedEventTypeLabel } from "Common/UI/Components/Feed/FeedOptions";
 import {
   getEnglishEntries,
   scanSourceRoots,
@@ -32,6 +33,17 @@ import path from "path";
  * ee: the reading the build gives the server's code (getSourceLiterals), here
  * over every package that can hand a page a sentence. Tests spell no
  * sentence: a test that the old wording is gone keeps nothing alive.
+ *
+ * A sentence is spelled, too, when a page makes it of a name while it runs,
+ * for no code spells those: a name the code writes, read as words
+ * (getSentencesNamesRead) - a feed's event type filter labels
+ * "DockerSwarmClusterCreated" as "Docker Swarm Cluster Created", and a
+ * dropdown, the workflow step picker and a rule's criteria read an enum's
+ * value, a table's name and a column's name as words - and a template with
+ * a model's name in its item's slot (getSentencesNamedPhrases), which a
+ * button, a dialog or a workflow step looks up whole before the template:
+ * "Delete Status Page Subscriber". --remove took eleven feed labels out of
+ * every locale before the report read names (#12562).
  *
  * i18n/NotSpelledWhole.json lists the sentences no code spells that are kept
  * on purpose: those the page puts together while it runs (`No ${noun} yet.`,
@@ -178,6 +190,222 @@ const getSpellers: (
   return spellers;
 };
 
+// A name the code writes: an identifier, or a run of a string's letters, digits, "_" and "-".
+const NAME: RegExp = /[A-Za-z0-9][A-Za-z0-9_-]*/g;
+
+/*
+ * Words alone, a space or a hyphen between, as a name reads in words
+ * ("Docker Swarm Cluster Created", "Deleted by User ID"). A sentence with
+ * other marks is no name's words: "Billed monthly." is not billedMonthly.
+ */
+const WORDS_OF_A_NAME: RegExp = /^[A-Za-z0-9]+(?:[ -][A-Za-z0-9]+)+$/;
+
+/*
+ * Each word as the label helpers case a name's: a capital or a digit first
+ * ("Cluster", "ID", "7d"), a capital after its first letter ("vCenter"),
+ * or, after the first word, a word that joins ("Added to Episode"). A
+ * sentence in sentence case ("Add balance") is written, not a name read.
+ */
+const NAME_WORD: RegExp = /^(?:[A-Z0-9]|[a-z]+[A-Z])/;
+
+const JOINING_WORDS: ReadonlySet<string> = new Set<string>([
+  "a",
+  "an",
+  "and",
+  "as",
+  "by",
+  "for",
+  "from",
+  "in",
+  "of",
+  "on",
+  "or",
+  "the",
+  "to",
+]);
+
+// A name as an event type is written: a capital first, then letters and digits.
+const PASCAL_CASE_NAME: RegExp = /^[A-Z][A-Za-z0-9]*$/;
+
+// What stands between a name's words: a space, or a hyphen ("On-Call").
+const BETWEEN_WORDS: RegExp = /[ -]/;
+
+const LETTER_OR_DIGIT: RegExp = /[a-z0-9]/;
+
+const isCasedAsAName: (sentence: string) => boolean = (
+  sentence: string,
+): boolean => {
+  return sentence.split(BETWEEN_WORDS).every((word: string, index: number) => {
+    return NAME_WORD.test(word) || (index > 0 && JOINING_WORDS.has(word));
+  });
+};
+
+// What a name and its words hold alike: their letters and digits, lower case.
+export const getNameLetters: (text: string) => string = (
+  text: string,
+): string => {
+  return text.toLowerCase().replace(/[^a-z0-9]/g, "");
+};
+
+// The name a model goes by, one or several: `singularName: "Status Page"`.
+const MODEL_NAME: RegExp = /\b(?:singularName|pluralName)\s*:\s*"([^"\\\n]+)"/g;
+
+export interface CodeNames {
+  // Every name the files write (NAME), as written.
+  names: Set<string>;
+  // Every name a model goes by (MODEL_NAME), lower case.
+  modelNames: Set<string>;
+}
+
+export const getCodeNames: (
+  repositoryRoot: string,
+  files: ReadonlyArray<string>,
+) => CodeNames = (
+  repositoryRoot: string,
+  files: ReadonlyArray<string>,
+): CodeNames => {
+  const names: Set<string> = new Set<string>();
+  const modelNames: Set<string> = new Set<string>();
+
+  for (const file of files) {
+    const source: string = fs.readFileSync(
+      path.join(repositoryRoot, file),
+      "utf8",
+    );
+
+    for (const match of source.matchAll(NAME)) {
+      names.add(match[0]);
+    }
+
+    for (const match of source.matchAll(MODEL_NAME)) {
+      modelNames.add((match[1] as string).toLowerCase());
+    }
+  }
+
+  return { names: names, modelNames: modelNames };
+};
+
+// The slots a model's name fills in a sentence: one, or several.
+const ITEM_NAME_SLOTS: ReadonlyArray<string> = [
+  "{{itemName}}",
+  "{{itemsName}}",
+];
+
+/*
+ * The sentences of `sentences` that are a template of `templates` with its
+ * item's slot filled with a name of `modelNames` (lower case), case aside.
+ *
+ * A button, a dialog and a workflow step put a model's name in a sentence
+ * while the page runs, and look the whole phrase up before the template,
+ * so a language can word one model's phrase its own way: "Delete Status
+ * Page Subscriber" of "Delete {{itemName}}" (translateNamedAction), "Find
+ * One Incident" of "Find One {{itemName}}" (composeWords), "Are you sure
+ * you want to delete this form?" (DeleteConfirmationMessage). No code
+ * spells the phrase; the template and the name are what it is made of.
+ */
+export const getSentencesNamedPhrases: (data: {
+  modelNames: ReadonlySet<string>;
+  templates: ReadonlySet<string>;
+  sentences: ReadonlySet<string>;
+}) => Set<string> = (data: {
+  modelNames: ReadonlySet<string>;
+  templates: ReadonlySet<string>;
+  sentences: ReadonlySet<string>;
+}): Set<string> => {
+  const phrases: Set<string> = new Set<string>();
+
+  // Whether the words around a name are a template's, the name its item's slot.
+  const fillsATemplate: (before: string, after: string) => boolean = (
+    before: string,
+    after: string,
+  ): boolean => {
+    return ITEM_NAME_SLOTS.some((slot: string): boolean => {
+      return data.templates.has(`${before}${slot}${after}`);
+    });
+  };
+
+  for (const sentence of data.sentences) {
+    const lowerCase: string = sentence.toLowerCase();
+
+    for (const name of data.modelNames) {
+      let at: number = lowerCase.indexOf(name);
+
+      while (at !== -1 && !phrases.has(sentence)) {
+        const end: number = at + name.length;
+        const isAWord: boolean =
+          (at === 0 || !LETTER_OR_DIGIT.test(lowerCase.charAt(at - 1))) &&
+          (end === lowerCase.length ||
+            !LETTER_OR_DIGIT.test(lowerCase.charAt(end)));
+
+        if (
+          isAWord &&
+          fillsATemplate(sentence.slice(0, at), sentence.slice(end))
+        ) {
+          phrases.add(sentence);
+        }
+
+        at = lowerCase.indexOf(name, at + 1);
+      }
+    }
+  }
+
+  return phrases;
+};
+
+/*
+ * The sentences of `sentences` that a name of `names` reads as, in words.
+ *
+ * A page that labels something by its name looks the words up whole, and
+ * no code spells them: a feed's event type filter labels each event type
+ * by its name (getFeedEventTypeLabel), a dropdown an enum's value
+ * (DropdownUtil.getDropdownOptionsFromEnumWithReadableLabels), the
+ * workflow step picker a table by its name (tableNameToWords), a rule's
+ * criterion a column without a title by its name
+ * (getRuleCriteriaFieldTitle). Each splits the name at its capitals, "_"
+ * and "-", its own way, and cases the words as a title: a sentence of
+ * words alone, so cased, whose letters and digits, case aside, are a
+ * name's is one of those (DockerSwarmClusterCreated, "Docker Swarm Cluster
+ * Created"). The feed writes some words its own way - "ServiceLevelObjective"
+ * as "SLO", "XcpNg" as "XCP-ng", OwnerUserAdded as "User Added as Owner" -
+ * so the label of several words it makes of a name written as an event
+ * type is one too. A label of one word is the name as written, which the
+ * name's literal spells.
+ */
+export const getSentencesNamesRead: (
+  names: ReadonlySet<string>,
+  sentences: ReadonlySet<string>,
+) => Set<string> = (
+  names: ReadonlySet<string>,
+  sentences: ReadonlySet<string>,
+): Set<string> => {
+  const read: Set<string> = new Set<string>();
+  const nameLetters: Set<string> = new Set<string>();
+
+  for (const name of names) {
+    nameLetters.add(getNameLetters(name));
+
+    if (PASCAL_CASE_NAME.test(name)) {
+      const label: string = getFeedEventTypeLabel(name);
+
+      if (BETWEEN_WORDS.test(label) && sentences.has(label)) {
+        read.add(label);
+      }
+    }
+  }
+
+  for (const sentence of sentences) {
+    if (
+      WORDS_OF_A_NAME.test(sentence) &&
+      isCasedAsAName(sentence) &&
+      nameLetters.has(getNameLetters(sentence))
+    ) {
+      read.add(sentence);
+    }
+  }
+
+  return read;
+};
+
 export const readNotSpelledWhole: (
   trackingDirectory: string,
 ) => Array<string> = (trackingDirectory: string): Array<string> => {
@@ -253,6 +481,31 @@ export const getUnspelledReport: (data: {
     files.code,
     remaining,
   ).keys()) {
+    remaining.delete(sentence);
+  }
+
+  const codeNames: CodeNames = getCodeNames(data.repositoryRoot, files.code);
+
+  // Words a page makes of a name while it runs: a feed's event type label.
+  for (const sentence of getSentencesNamesRead(codeNames.names, remaining)) {
+    remaining.delete(sentence);
+  }
+
+  // A phrase a page fills with a model's name: "Delete Status Page Subscriber".
+  for (const sentence of getSentencesNamedPhrases({
+    modelNames: codeNames.modelNames,
+    templates: new Set<string>(
+      sentences.filter((sentence: string): boolean => {
+        return (
+          !remaining.has(sentence) &&
+          ITEM_NAME_SLOTS.some((slot: string): boolean => {
+            return sentence.includes(slot);
+          })
+        );
+      }),
+    ),
+    sentences: remaining,
+  })) {
     remaining.delete(sentence);
   }
 

@@ -17,6 +17,10 @@
  * HelmChart/Public/oneuptime/tests/stock-resources_test.yaml holds each
  * service's values, and HelmChart/Tests/index.sh reads the QoS class the
  * cluster gives each pod.
+ *
+ * ClamAV and the test server, which a stock install can turn on, were left
+ * BestEffort (#12530); they now get theirs too, and keep them under a scale
+ * profile, which sizes neither.
  */
 
 const fs = require("fs");
@@ -58,6 +62,20 @@ const OPT_INS = {
   telemetryWriter: { enabled: true },
   ingest: { enabled: true },
   pgbouncer: { enabled: true },
+  clamav: { enabled: true },
+  testServer: { enabled: true },
+};
+
+// What ClamAV and the test server get, with or without a profile (#12530).
+const UNPROFILED = {
+  "oneuptime-clamav": {
+    requests: { cpu: "100m", memory: "1536Mi" },
+    limits: { memory: "4Gi" },
+  },
+  "oneuptime-test-server": {
+    requests: { cpu: "50m", memory: "128Mi" },
+    limits: { memory: "1Gi" },
+  },
 };
 
 const PROFILES = ["small", "medium", "large", "petabyte"];
@@ -395,7 +413,10 @@ describe("the QoS class these tests compute", () => {
 describeWithHelm("a stock install (#12133)", () => {
   const cases = [
     ["as installed", {}],
-    ["with the worker, the telemetry writer, ingest and PgBouncer on", OPT_INS],
+    [
+      "with the worker, the telemetry writer, ingest, PgBouncer, ClamAV and the test server on",
+      OPT_INS,
+    ],
   ];
 
   test.each(cases)(
@@ -546,6 +567,28 @@ describeWithHelm("a stock install (#12133)", () => {
 
     expect(nginx.pod.containers[0].resources).toEqual({ requests: {} });
   });
+
+  test("gives ClamAV a memory limit twice what its signatures took while it reloaded them, and the test server a small request", () => {
+    const workloads = render(OPT_INS);
+
+    for (const [name, resources] of Object.entries(UNPROFILED)) {
+      expect({
+        name,
+        resources: find(workloads, name).pod.containers[0].resources,
+      }).toEqual({ name, resources });
+    }
+
+    // clamd held 952 MiB of signatures, and 1903 MiB while it reloaded them.
+    expect(bytesOf(UNPROFILED["oneuptime-clamav"].limits.memory)).toBe(
+      4096 * MIB,
+    );
+    expect(
+      bytesOf(UNPROFILED["oneuptime-clamav"].limits.memory),
+    ).toBeGreaterThanOrEqual(2 * 1903 * MIB);
+    expect(
+      bytesOf(UNPROFILED["oneuptime-clamav"].requests.memory),
+    ).toBeGreaterThan(952 * MIB);
+  });
 });
 
 describeWithHelm("each scale profile", () => {
@@ -587,6 +630,27 @@ describeWithHelm("each scale profile", () => {
       );
     },
   );
+
+  test.each(PROFILES)(
+    "%s, which sizes neither, leaves ClamAV and the test server theirs, so neither runs BestEffort",
+    (scale) => {
+      const workloads = render({
+        scale,
+        clamav: { enabled: true },
+        testServer: { enabled: true },
+      });
+
+      for (const [name, resources] of Object.entries(UNPROFILED)) {
+        const workload = find(workloads, name);
+
+        expect({
+          name,
+          qos: qosOf(workload),
+          resources: workload.pod.containers[0].resources,
+        }).toEqual({ name, qos: "Burstable", resources });
+      }
+    },
+  );
 });
 
 /*
@@ -606,6 +670,8 @@ describeWithHelm(
       "telemetryWriter.resources": "oneuptime-telemetry-writer",
       "ingest.resources": "oneuptime-ingest",
       "pgbouncer.resources": "oneuptime-pgbouncer",
+      "clamav.resources": "oneuptime-clamav",
+      "testServer.resources": "oneuptime-test-server",
       "postgresql.primary.resources": "oneuptime-postgresql",
       "clickhouse.resources": "oneuptime-clickhouse-shard0",
       "valkey.master.resources": "oneuptime-valkey",

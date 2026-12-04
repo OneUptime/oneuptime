@@ -4,6 +4,7 @@ import {
   NextFunction,
   RequestHandler,
 } from "Common/Server/Utils/Express";
+import PrecompressedFiles from "Common/Server/Utils/PrecompressedFiles";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
@@ -45,6 +46,9 @@ export const TailwindStylesheetRoutePattern: RegExp = new RegExp(
 );
 
 const ONE_YEAR_IN_SECONDS: number = 365 * 24 * 60 * 60;
+
+// What serve-static says for the current build's own URL.
+const THIS_BUILD_CACHE_CONTROL: string = `public, max-age=${ONE_YEAR_IN_SECONDS}, immutable`;
 
 export interface TailwindStylesheet {
   // tailwind.<hash>.css
@@ -112,6 +116,10 @@ export const findTailwindStylesheet: (
  * that one page view, but it must not be kept under a URL that names another
  * build - a year-long cache in the browser or a CDN would pin the wrong file
  * to it - so it goes out no-store.
+ *
+ * Either goes as the brotli or the gzip the image wrote beside it
+ * (Common/UI/esbuild-precompress.js --write) to a browser that takes it
+ * (#12519).
  */
 export const serveTailwindStylesheet: (
   stylesheet: TailwindStylesheet | null,
@@ -130,17 +138,32 @@ export const serveTailwindStylesheet: (
 
     const isThisBuild: boolean = req.path === stylesheet.href;
 
-    res.sendFile(
-      stylesheet.filePath,
-      isThisBuild
-        ? { maxAge: ONE_YEAR_IN_SECONDS * 1000, immutable: true }
-        : { cacheControl: false, headers: { "Cache-Control": "no-store" } },
-      (error: Error | undefined): void => {
-        if (error && !res.headersSent) {
-          // The file went away under the server: answer as for any missing page.
-          next();
-        }
+    PrecompressedFiles.sendFile({
+      req,
+      res,
+      filePath: stylesheet.filePath,
+      setHeaders: (response: ExpressResponse): void => {
+        response.setHeader(
+          "Cache-Control",
+          isThisBuild ? THIS_BUILD_CACHE_CONTROL : "no-store",
+        );
       },
-    );
+      sendAsItIs: (): void => {
+        res.sendFile(
+          stylesheet.filePath,
+          isThisBuild
+            ? { maxAge: ONE_YEAR_IN_SECONDS * 1000, immutable: true }
+            : { cacheControl: false, headers: { "Cache-Control": "no-store" } },
+          (error: Error | undefined): void => {
+            if (error && !res.headersSent) {
+              // The file went away under the server: answer as for any missing page.
+              next();
+            }
+          },
+        );
+      },
+    }).catch((error: unknown): void => {
+      next(error);
+    });
   };
 };

@@ -18,6 +18,7 @@ import IncidentService from "../../Services/IncidentService";
 import ProjectService from "../../Services/ProjectService";
 import TeamMemberService from "../../Services/TeamMemberService";
 import UserNotificationSettingService from "../../Services/UserNotificationSettingService";
+import SharedReads from "../SharedReads";
 import UserService from "../../Services/UserService";
 import logger from "../Logger";
 import PushNotificationUtil from "../PushNotificationUtil";
@@ -375,30 +376,41 @@ export default class PostmortemMentionNotifications {
       NotificationSettingEventType.SEND_POSTMORTEM_MENTION_NOTIFICATION;
     const notified: Array<ObjectID> = [];
 
-    for (const userId of recipients) {
-      try {
-        // A member who joined before the setting existed gets its default first.
-        await UserNotificationSettingService.ensureSettingExistsForUser({
-          userId: userId,
-          projectId: data.projectId,
-          eventType: eventType,
-        });
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: recipients,
+    }).run(async (): Promise<void> => {
+      for (const userId of recipients) {
+        try {
+          // A member who joined before the setting existed gets its default first.
+          await UserNotificationSettingService.ensureSettingExistsForUser({
+            userId: userId,
+            projectId: data.projectId,
+            eventType: eventType,
+          });
 
-        await UserNotificationSettingService.sendUserNotification({
-          userId: userId,
-          projectId: data.projectId,
-          eventType: eventType,
-          ...this.buildMessages(facts),
-        });
+          await UserNotificationSettingService.sendUserNotification({
+            userId: userId,
+            projectId: data.projectId,
+            eventType: eventType,
+            ...this.buildMessages(facts),
+          });
 
-        notified.push(userId);
-      } catch (error) {
-        logger.error(
-          `PostmortemMentionNotifications: could not tell ${userId.toString()} they were mentioned in the postmortem of incident ${data.incidentId.toString()}: ${error}`,
-          { projectId: data.projectId.toString() },
-        );
+          notified.push(userId);
+        } catch (error) {
+          logger.error(
+            `PostmortemMentionNotifications: could not tell ${userId.toString()} they were mentioned in the postmortem of incident ${data.incidentId.toString()}: ${error}`,
+            { projectId: data.projectId.toString() },
+          );
+        }
       }
-    }
+    });
 
     return notified;
   }

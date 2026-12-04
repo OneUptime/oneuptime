@@ -242,12 +242,13 @@ visits load them from the gateway, also while the app restarts. They have a
 ## Resources
 
 Without a `scale` profile, each service whose `resources` you leave empty
-requests the CPU and memory below, and each Node.js service gets a memory
-limit. So every pod is Burstable: the scheduler reserves room for it, the
-kubelet does not evict it first when a node runs short of memory, and the
+requests the CPU and memory below, and each Node.js service and ClamAV gets a
+memory limit. So every pod is Burstable: the scheduler reserves room for it,
+the kubelet does not evict it first when a node runs short of memory, and the
 cluster autoscaler adds a node when one is full. Nothing gets a CPU limit,
 which would throttle the one thread that serves each Node.js process. A
-`scale` profile sets its own resources instead.
+`scale` profile sets its own resources instead, but for ClamAV's and the test
+server's, which no profile sizes: they keep these.
 
 | Service | Values key | Requests: CPU, memory | Memory limit |
 |---|---|---|---|
@@ -260,6 +261,8 @@ which would throttle the one thread that serves each Node.js process. A
 | Telemetry writer, when turned on | `telemetryWriter.resources` | 250m, 512Mi | 3Gi |
 | Ingest, when turned on | `ingest.resources` | 250m, 512Mi | 3Gi |
 | PgBouncer, when turned on | `pgbouncer.resources` | 100m, 128Mi | 512Mi |
+| ClamAV, when turned on | `clamav.resources` | 100m, 1536Mi | 4Gi |
+| Test server, when turned on | `testServer.resources` | 50m, 128Mi | 1Gi |
 | PostgreSQL | `postgresql.primary.resources` | 250m, 512Mi | none |
 | ClickHouse | `clickhouse.resources` | 500m, 1Gi | none |
 | Valkey | `valkey.master.resources` | 250m, 512Mi | 4Gi |
@@ -270,6 +273,11 @@ about five times what it was measured to use with 100 monitors, and a probe's
 4Gi holds two synthetic checks at once. nginx starts a worker per core of its
 node, about 510 MiB in all on 32 cores, so its 2Gi holds a node of about 240
 cores.
+
+ClamAV keeps its signatures in memory: 952 MiB measured with
+`clamav/clamav:1.4`. After each update it loads the new ones while the old
+ones still scan, which took 1.9 GiB for 13 seconds, so its 4Gi holds a reload
+of signatures twice today's size.
 
 PostgreSQL and ClickHouse get no memory limit, so an upgrade never stops a
 database that uses more than a new limit would allow. ClickHouse then caps
@@ -653,11 +661,11 @@ replaces it: keep it in your value for them, as in
 Node.js does part of a server's work on libuv's threadpool, off its event loop:
 it inflates gzip and deflate request bodies (telemetry ingest), derives the
 scrypt key of every password sign-in, reads files and looks up DNS names. The
-services the App image runs (app, worker, ingest and telemetry-writer) size
-that pool when they start: twice the CPUs the container may use, at least 4 and
-at most 64 threads. The CPUs it may use are those of its CPU limit
-(`<service>.resources.limits.cpu`), and the node's when it has no limit. Each
-pod logs the size it chose:
+services the App image runs (app, worker, ingest and telemetry-writer) and the
+probes size that pool when they start: twice the CPUs the container may use, at
+least 4 and at most 64 threads. The CPUs it may use are those of its CPU limit
+(`<service>.resources.limits.cpu`, `probes.<name>.resources.limits.cpu`), and
+the node's when it has no limit. Each pod logs the size it chose:
 
 ```text
 libuv threadpool: 16 threads for the 8 CPUs this process may use (UV_THREADPOOL_SIZE overrides it).
@@ -667,19 +675,32 @@ However big the pool, a pod derives at most four sign-ins' keys at once, and
 at most half the pool, so a burst of sign-ins leaves threads for everything
 else.
 
+A probe looks host names up on that pool for its Port and SSL Certificate
+checks, for HTTP checks whose host the DNS resolver's direct queries do not
+find (search domains, the hosts file), and for its own connections to
+OneUptime. A lookup holds its thread until the resolver answers or gives up,
+and lookups may take at most half of the pool: with Node.js's 4 threads, two
+lookups that a slow or unreachable resolver kept waiting held up every other
+lookup until they ended.
+
 To choose the size yourself, set `UV_THREADPOOL_SIZE` in the service's
-`extraEnv`:
+`extraEnv`, or in the probe's:
 
 ```yaml
 app:
   extraEnv:
     - name: UV_THREADPOOL_SIZE
       value: "32"
+probes:
+  one:
+    extraEnv:
+      - name: UV_THREADPOOL_SIZE
+        value: "16"
 ```
 
 A value that is not a number of threads (`0`, `abc`) is replaced with the
-size for the CPUs, and the pod's log says so. The probe and Runner images keep
-Node.js's 4 threads.
+size for the CPUs, and the pod's log says so. The Runner image keeps Node.js's
+4 threads: it runs one job at a time unless you raise its concurrency.
 
 ## Migration Job annotations
 

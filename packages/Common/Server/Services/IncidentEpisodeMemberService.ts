@@ -74,6 +74,8 @@ import QueryHelper from "../Types/Database/QueryHelper";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import DatabaseService, { PendingRecord } from "./DatabaseService";
 import EpisodeMemberAddScope from "../Utils/Episode/EpisodeMemberAddScope";
+import EpisodeMembersAddedPost from "../Utils/Episode/EpisodeMembersAddedPost";
+import { CreatedRecordType } from "../Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 
 /*
  * The unique index that lets at most one membership of an incident be its
@@ -457,16 +459,20 @@ export class Service extends ProjectReferencesService<Model> {
      * incident.
      */
     if (createBy.data.isOwnerNotifiedOfIncidentAdded === undefined) {
-      const existingMemberCount: PositiveNumber = await this.countBy({
+      // Whether it has any member: one row, not a count of them all (#12325).
+      const anyMember: Model | null = await this.findOneBy({
         query: {
           incidentEpisodeId: incidentEpisodeId,
+        },
+        select: {
+          _id: true,
         },
         props: {
           isRoot: true,
         },
       });
 
-      if (existingMemberCount.toNumber() === 0) {
+      if (!anyMember) {
         createBy.data.isOwnerNotifiedOfIncidentAdded = true;
       }
     }
@@ -786,15 +792,13 @@ export class Service extends ProjectReferencesService<Model> {
       },
     });
 
-    // Update episode's incidentCount and lastIncidentAddedAt
+    // The episode's count, up by this one, and its last-added time (#12325).
     if (!isAddedTogether) {
       try {
-        await IncidentEpisodeService.updateIncidentCount(
-          createdItem.incidentEpisodeId!,
-        );
-        await IncidentEpisodeService.updateLastIncidentAddedAt(
-          createdItem.incidentEpisodeId!,
-        );
+        await IncidentEpisodeService.countIncidentsAdded({
+          episodeId: createdItem.incidentEpisodeId!,
+          added: 1,
+        });
       } catch (error) {
         logger.error(
           `Error updating episode counts in IncidentEpisodeMemberService.onCreateSuccess: ${error}`,
@@ -1514,10 +1518,12 @@ export class Service extends ProjectReferencesService<Model> {
    * episode's created notification covers them all: none is announced again
    * as added. The episode's side is written once: its count, one feed entry
    * naming them, and its severity raised to the most severe of them, as a
-   * rule raises it for each incident that joins. An incident that cannot be
-   * added - in the episode already, or put in another one meanwhile in a
-   * project that allows an incident in only one - is skipped. Written as
-   * OneUptime. Hands back the ids added.
+   * rule raises it for each incident that joins. The entry waits in the
+   * episode's line with the incidents the rule adds after them, and names
+   * them all at once (EpisodeMembersAddedPost, #12325). An incident that
+   * cannot be added - in the episode already, or put in another one
+   * meanwhile in a project that allows an incident in only one - is
+   * skipped. Written as OneUptime. Hands back the ids added.
    */
   @CaptureSpan()
   public async addIncidentsGroupedByRule(data: {
@@ -1577,13 +1583,26 @@ export class Service extends ProjectReferencesService<Model> {
       }
     }
 
+    /*
+     * Their "added" entry waits in the episode's line, with the incidents
+     * the rule adds after them this window: one entry names them all,
+     * posted once (EpisodeMembersAddedPost, #12325). False when it is
+     * written here instead.
+     */
+    const isNamedLater: boolean = await EpisodeMembersAddedPost.queue({
+      memberType: CreatedRecordType.Incident,
+      projectId: data.projectId,
+      episodeId: data.incidentEpisodeId,
+      recordIds: addedIncidentIds,
+    });
+
     await this.updateEpisodeAfterAddingTogether({
       projectId: data.projectId,
       incidentEpisodeId: data.incidentEpisodeId,
       addedIncidentIds: addedIncidentIds,
       addedByUserId: undefined,
       raiseSeverity: true,
-      writeFeedItem: true,
+      writeFeedItem: !isNamedLater,
       postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
     });
 
@@ -1605,6 +1624,12 @@ export class Service extends ProjectReferencesService<Model> {
     addedByUserId: ObjectID | undefined;
     // Its post sent by the caller, later (FeedPostLater).
     postWorkspaceNotificationLater?: FeedPostLater | undefined;
+    /*
+     * When it is filed, in the feed's order: when the first of them was
+     * added, for an entry written later (EpisodeMembersAddedPost). Now,
+     * when not given.
+     */
+    postedAt?: Date | undefined;
   }): Promise<void> {
     if (data.incidentIds.length === 0) {
       return;
@@ -1672,6 +1697,7 @@ export class Service extends ProjectReferencesService<Model> {
           leadWithAuthor: true,
         },
         postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
+        postedAt: data.postedAt,
       });
     } catch (error) {
       logger.error(
@@ -1931,11 +1957,12 @@ export class Service extends ProjectReferencesService<Model> {
       incidentEpisodeId: data.incidentEpisodeId.toString(),
     };
 
+    // Up by as many as were added, with the last-added time (#12325).
     try {
-      await IncidentEpisodeService.updateIncidentCount(data.incidentEpisodeId);
-      await IncidentEpisodeService.updateLastIncidentAddedAt(
-        data.incidentEpisodeId,
-      );
+      await IncidentEpisodeService.countIncidentsAdded({
+        episodeId: data.incidentEpisodeId,
+        added: data.addedIncidentIds.length,
+      });
     } catch (error) {
       logger.error(
         `Error updating the episode's count after incidents were added together: ${error}`,

@@ -5,6 +5,7 @@ import { Browser, BrowserContext, Page } from "playwright";
 import BrowserType from "Common/Types/Monitor/SyntheticMonitors/BrowserType";
 import ScreenSizeType from "Common/Types/Monitor/SyntheticMonitors/ScreenSizeType";
 import SyntheticBrowser, {
+  SyntheticBrowserPage,
   SyntheticBrowserSession,
 } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticBrowser";
 import WorkerController from "../../../../Utils/Monitors/SyntheticRuntime/WorkerController";
@@ -16,6 +17,8 @@ import { SandboxExecutionResult } from "../../../../Utils/Monitors/SyntheticRunt
 import {
   SyntheticMonitorWorkerConfig,
   SyntheticMonitorWorkerResult,
+  SyntheticMonitorWorkerScreenSize,
+  SyntheticMonitorWorkerScreenSizeResult,
   isSyntheticMonitorWorkerConfig,
   isSyntheticMonitorWorkerResult,
 } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticMonitorWorkerTypes";
@@ -92,6 +95,12 @@ type SyntheticBrowserStartOptions = Parameters<
 type SyntheticBrowserCloseOptions = Parameters<
   typeof SyntheticBrowser.close
 >[0];
+type SyntheticBrowserOpenPageOptions = Parameters<
+  typeof SyntheticBrowser.openPage
+>[0];
+type SyntheticBrowserClosePageOptions = Parameters<
+  typeof SyntheticBrowser.closePage
+>[0];
 type WorkerControllerExecuteOptions = Parameters<
   typeof WorkerController.execute
 >[0];
@@ -141,15 +150,34 @@ const fakeEgress: SyntheticEgressProxy = {
   getBrowserRefusals: (): Array<never> => {
     return [];
   },
+  resetBrowserRefusals: (): void => {
+    // Nothing was refused.
+  },
 } as unknown as SyntheticEgressProxy;
 const fakeSession: SyntheticBrowserSession = {
   browser: fakeBrowser,
-  browserContext: {
-    name: "ephemeral-context",
-  } as unknown as BrowserContext,
-  page: { name: "tenant-page" } as unknown as Page,
   egress: fakeEgress,
 };
+// The tenant's page at a screen size, in a context of its own.
+const fakePage: SyntheticBrowserPage = createFakePage("desktop");
+
+const MOBILE: SyntheticMonitorWorkerScreenSize = {
+  screenSizeType: ScreenSizeType.Mobile,
+  viewport: { width: 360, height: 640 },
+};
+const TABLET: SyntheticMonitorWorkerScreenSize = {
+  screenSizeType: ScreenSizeType.Tablet,
+  viewport: { width: 1_024, height: 768 },
+};
+
+function createFakePage(name: string): SyntheticBrowserPage {
+  return {
+    browserContext: {
+      name: `${name}-context`,
+    } as unknown as BrowserContext,
+    page: { name: `${name}-page` } as unknown as Page,
+  };
+}
 
 function createDeferred<Value>(): Deferred<Value> {
   let resolve: ((value: Value) => void) | undefined;
@@ -185,9 +213,13 @@ function createConfig(
   return {
     code: "return { data: 'checked' };",
     browserType: BrowserType.Chromium,
-    screenSizeType: ScreenSizeType.Desktop,
+    screenSizes: [
+      {
+        screenSizeType: ScreenSizeType.Desktop,
+        viewport: { width: 1_366, height: 768 },
+      },
+    ],
     executablePath: "/opt/ms-playwright/chromium-1223/chrome-linux64/chrome",
-    viewport: { width: 1_366, height: 768 },
     timeoutInMs: 30_000,
     chromiumSandboxEnabled: true,
     args: { region: "eu" },
@@ -223,6 +255,14 @@ describe("SyntheticMonitorWorker lifecycle", () => {
     [SyntheticBrowserStartOptions]
   >;
   let closeMock: jest.Mock<Promise<void>, [SyntheticBrowserCloseOptions]>;
+  let openPageMock: jest.Mock<
+    Promise<SyntheticBrowserPage>,
+    [SyntheticBrowserOpenPageOptions]
+  >;
+  let closePageMock: jest.Mock<
+    Promise<void>,
+    [SyntheticBrowserClosePageOptions]
+  >;
   let executeMock: jest.Mock<
     Promise<SandboxExecutionResult>,
     [WorkerControllerExecuteOptions]
@@ -302,7 +342,12 @@ describe("SyntheticMonitorWorker lifecycle", () => {
       jest.doMock(SYNTHETIC_BROWSER_MODULE_PATH, () => {
         return {
           __esModule: true,
-          default: { start: startMock, close: closeMock },
+          default: {
+            start: startMock,
+            openPage: openPageMock,
+            closePage: closePageMock,
+            close: closeMock,
+          },
         };
       });
       jest.doMock(WORKER_CONTROLLER_MODULE_PATH, () => {
@@ -349,8 +394,9 @@ describe("SyntheticMonitorWorker lifecycle", () => {
     listener(message);
   }
 
-  function startEnvelope(): unknown {
-    const config: SyntheticMonitorWorkerConfig = createConfig();
+  function startEnvelope(
+    config: SyntheticMonitorWorkerConfig = createConfig(),
+  ): unknown {
     /*
      * An invalid config makes the worker exit silently, which would read as
      * "no reply" rather than as a broken harness.
@@ -461,6 +507,19 @@ describe("SyntheticMonitorWorker lifecycle", () => {
         events.push("browser:close");
       },
     );
+    openPageMock = jest.fn(
+      async (
+        _options: SyntheticBrowserOpenPageOptions,
+      ): Promise<SyntheticBrowserPage> => {
+        events.push("page:open");
+        return fakePage;
+      },
+    );
+    closePageMock = jest.fn(
+      async (_options: SyntheticBrowserClosePageOptions): Promise<void> => {
+        events.push("page:close");
+      },
+    );
     executeMock = jest.fn(
       async (
         _options: WorkerControllerExecuteOptions,
@@ -529,8 +588,13 @@ describe("SyntheticMonitorWorker lifecycle", () => {
         deliverStartMessage(startEnvelope());
         await waitFor(disconnected.promise, "the worker to disconnect");
 
+        /*
+         * The screen size's context is not closed on its own: it closes
+         * with the browser, after the reply, as a run's one context did.
+         */
         expect(events).toEqual([
           "browser:start",
+          "page:open",
           "controller:execute",
           "reply:sent",
           "reply:acknowledged",
@@ -543,28 +607,45 @@ describe("SyntheticMonitorWorker lifecycle", () => {
           browser: fakeBrowser,
           egress: fakeEgress,
         });
+        expect(closePageMock).not.toHaveBeenCalled();
         expect(disconnectMock).toHaveBeenCalledTimes(1);
 
         const reply: SyntheticWorkerSuccessEnvelope<SyntheticMonitorWorkerResult> =
           onlySuccess();
         expect(reply.result).toEqual({
-          returnValue: { data: "checked" },
-          logMessages: ["page loaded"],
-          capturedMetrics: [],
-          screenshots: { "home-page": SCREENSHOT_BYTES.toString("base64") },
+          screenSizes: [
+            {
+              screenSizeType: ScreenSizeType.Desktop,
+              elapsedInMs: expect.any(Number),
+              execution: {
+                returnValue: { data: "checked" },
+                logMessages: ["page loaded"],
+                capturedMetrics: [],
+                screenshots: {
+                  "home-page": SCREENSHOT_BYTES.toString("base64"),
+                },
+              },
+            },
+          ],
         });
 
         const config: SyntheticMonitorWorkerConfig = createConfig();
         expect(startMock).toHaveBeenCalledTimes(1);
         expect(startMock.mock.calls[0]?.[0].config).toEqual(config);
+        expect(openPageMock).toHaveBeenCalledTimes(1);
+        expect(openPageMock).toHaveBeenCalledWith({
+          browser: fakeBrowser,
+          browserType: config.browserType,
+          viewport: { width: 1_366, height: 768 },
+        });
         expect(executeMock).toHaveBeenCalledTimes(1);
         // The script's axios goes out through the browser's egress proxy.
         expect(executeMock).toHaveBeenCalledWith({
-          browserContext: fakeSession.browserContext,
-          page: fakeSession.page,
+          browserContext: fakePage.browserContext,
+          page: fakePage.page,
           code: config.code,
           browserType: config.browserType,
-          screenSizeType: config.screenSizeType,
+          screenSizeType: ScreenSizeType.Desktop,
           args: config.args,
           timeoutInMs: config.timeoutInMs,
           egress: fakeEgress,
@@ -626,6 +707,7 @@ describe("SyntheticMonitorWorker lifecycle", () => {
         expect(sentMessages).toHaveLength(1);
         expect(events).toEqual([
           "browser:start",
+          "page:open",
           "controller:execute",
           "reply:sent",
         ]);
@@ -633,12 +715,15 @@ describe("SyntheticMonitorWorker lifecycle", () => {
         await waitFor(closeCalled.promise, "the worker to close the browser");
         expect(events).toEqual([
           "browser:start",
+          "page:open",
           "controller:execute",
           "reply:sent",
           "reply:acknowledged",
           "browser:close",
         ]);
-        expect(onlySuccess().result.returnValue).toEqual({ data: "checked" });
+        expect(
+          onlySuccess().result.screenSizes[0]?.execution?.returnValue,
+        ).toEqual({ data: "checked" });
         expect(closeMock).toHaveBeenCalledWith({
           browser: fakeBrowser,
           egress: fakeEgress,
@@ -666,9 +751,8 @@ describe("SyntheticMonitorWorker lifecycle", () => {
       async () => {
         /*
          * SyntheticBrowser.start hands over the browser the moment it exists,
-         * so a context or page that then fails to open still leaves a browser
-         * process behind. The worker has to close it -- and still reply
-         * first.
+         * so whatever fails after that still leaves a browser process
+         * behind. The worker has to close it -- and still reply first.
          */
         startMock.mockImplementation(
           async (
@@ -698,6 +782,7 @@ describe("SyntheticMonitorWorker lifecycle", () => {
         ]);
         expect(closeMock).toHaveBeenCalledTimes(1);
         expect(closeMock).toHaveBeenCalledWith({ browser: fakeBrowser });
+        expect(openPageMock).not.toHaveBeenCalled();
         expect(executeMock).not.toHaveBeenCalled();
 
         const failure: SyntheticWorkerFailureEnvelope = onlyFailure();
@@ -769,7 +854,7 @@ describe("SyntheticMonitorWorker lifecycle", () => {
     ];
 
     test.each(controllerFailures)(
-      "a controller that throws $name is reported, then the browser is closed",
+      "a controller that throws $name is reported as its screen size's failure, then the browser is closed",
       async ({
         error,
         expectedMessage,
@@ -791,6 +876,7 @@ describe("SyntheticMonitorWorker lifecycle", () => {
 
         expect(events).toEqual([
           "browser:start",
+          "page:open",
           "controller:execute",
           "reply:sent",
           "reply:acknowledged",
@@ -803,10 +889,257 @@ describe("SyntheticMonitorWorker lifecycle", () => {
           egress: fakeEgress,
         });
 
-        const failure: SyntheticWorkerFailureEnvelope = onlyFailure();
-        expect(failure.error.message).toBe(expectedMessage);
-        expect(failure.error.kind).toBe(expectedKind);
-        expect(failure.error.internalDetail).toBe(expectedDetail);
+        /*
+         * The run itself went through, so it answers: its one screen size
+         * says why the script did not run there, exactly as a failed run's
+         * envelope used to.
+         */
+        const screenSize: SyntheticMonitorWorkerScreenSizeResult =
+          onlySuccess().result.screenSizes[0]!;
+        expect(onlySuccess().result.screenSizes).toHaveLength(1);
+        expect(screenSize.screenSizeType).toBe(ScreenSizeType.Desktop);
+        expect(screenSize.execution).toBeUndefined();
+        expect(screenSize.failure?.message).toBe(expectedMessage);
+        expect(screenSize.failure?.kind).toBe(expectedKind);
+        expect(screenSize.failure?.internalDetail).toBe(expectedDetail);
+        expect(screenSize.failure?.stack).toContain(expectedMessage);
+      },
+      TEST_TIMEOUT_IN_MS,
+    );
+  });
+
+  /*
+   * One worker, one browser, every screen size of the check in it (#12309):
+   * each size in a context of its own, one after another.
+   */
+  describe("screen sizes", () => {
+    function threeSizes(): SyntheticMonitorWorkerConfig {
+      return createConfig({
+        screenSizes: [...createConfig().screenSizes, MOBILE, TABLET],
+      });
+    }
+
+    function pageNamed(options: SyntheticBrowserOpenPageOptions): string {
+      return `${options.viewport.width}x${options.viewport.height}`;
+    }
+
+    beforeEach(() => {
+      openPageMock.mockImplementation(
+        async (
+          options: SyntheticBrowserOpenPageOptions,
+        ): Promise<SyntheticBrowserPage> => {
+          events.push(`page:open:${pageNamed(options)}`);
+          return createFakePage(pageNamed(options));
+        },
+      );
+      closePageMock.mockImplementation(
+        async (options: SyntheticBrowserClosePageOptions): Promise<void> => {
+          events.push(
+            `page:close:${(options.browserContext as unknown as { name: string }).name}`,
+          );
+        },
+      );
+      executeMock.mockImplementation(
+        async (
+          options: WorkerControllerExecuteOptions,
+        ): Promise<SandboxExecutionResult> => {
+          events.push(`controller:execute:${options.screenSizeType}`);
+          return {
+            ...createExecutionResult(),
+            returnValue: { data: options.screenSizeType },
+          };
+        },
+      );
+      jest
+        .spyOn(fakeEgress, "resetBrowserRefusals")
+        .mockImplementation((): void => {
+          events.push("egress:reset");
+        });
+    });
+
+    test(
+      "runs the script at every screen size in the one browser, each in a context of its own closed before the next opens",
+      async () => {
+        loadWorker();
+        deliverStartMessage(startEnvelope(threeSizes()));
+        await waitFor(disconnected.promise, "the worker to disconnect");
+
+        expect(events).toEqual([
+          "browser:start",
+          "egress:reset",
+          "page:open:1366x768",
+          `controller:execute:${ScreenSizeType.Desktop}`,
+          "page:close:1366x768-context",
+          "egress:reset",
+          "page:open:360x640",
+          `controller:execute:${ScreenSizeType.Mobile}`,
+          "page:close:360x640-context",
+          "egress:reset",
+          "page:open:1024x768",
+          `controller:execute:${ScreenSizeType.Tablet}`,
+          // The last size's context closes with the browser, after the reply.
+          "reply:sent",
+          "reply:acknowledged",
+          "browser:close",
+          "process:disconnect",
+        ]);
+        // One browser and one egress proxy for the three of them.
+        expect(startMock).toHaveBeenCalledTimes(1);
+        expect(closeMock).toHaveBeenCalledTimes(1);
+        expect(closeMock).toHaveBeenCalledWith({
+          browser: fakeBrowser,
+          egress: fakeEgress,
+        });
+        expect(launcherMock).not.toHaveBeenCalled();
+
+        // Each screen size's script ran on its own page, at its own size.
+        expect(
+          executeMock.mock.calls.map(
+            ([options]: [WorkerControllerExecuteOptions]): string => {
+              return `${options.screenSizeType} on ${(options.page as unknown as { name: string }).name}`;
+            },
+          ),
+        ).toEqual([
+          `${ScreenSizeType.Desktop} on 1366x768-page`,
+          `${ScreenSizeType.Mobile} on 360x640-page`,
+          `${ScreenSizeType.Tablet} on 1024x768-page`,
+        ]);
+        for (const [options] of executeMock.mock.calls) {
+          expect(options.egress).toBe(fakeEgress);
+          expect(options.timeoutInMs).toBe(30_000);
+        }
+
+        const screenSizes: Array<SyntheticMonitorWorkerScreenSizeResult> =
+          onlySuccess().result.screenSizes;
+        expect(
+          screenSizes.map(
+            (screenSize: SyntheticMonitorWorkerScreenSizeResult): unknown => {
+              return [
+                screenSize.screenSizeType,
+                screenSize.execution?.returnValue,
+              ];
+            },
+          ),
+        ).toEqual([
+          [ScreenSizeType.Desktop, { data: ScreenSizeType.Desktop }],
+          [ScreenSizeType.Mobile, { data: ScreenSizeType.Mobile }],
+          [ScreenSizeType.Tablet, { data: ScreenSizeType.Tablet }],
+        ]);
+        for (const screenSize of screenSizes) {
+          expect(Number.isSafeInteger(screenSize.elapsedInMs)).toBe(true);
+          expect(screenSize.elapsedInMs).toBeGreaterThanOrEqual(0);
+        }
+      },
+      TEST_TIMEOUT_IN_MS,
+    );
+
+    test(
+      "a screen size whose page does not open is reported for that size alone, and the others still run",
+      async () => {
+        openPageMock.mockImplementation(
+          async (
+            options: SyntheticBrowserOpenPageOptions,
+          ): Promise<SyntheticBrowserPage> => {
+            events.push(`page:open:${pageNamed(options)}`);
+            if (options.viewport.width === MOBILE.viewport.width) {
+              throw new SyntheticRuntimeFault({
+                message: BROWSER_START_FAULT_MESSAGE,
+                internalDetail: new Error(
+                  "browser.newContext: Target page, context or browser has been closed",
+                ),
+              });
+            }
+            return createFakePage(pageNamed(options));
+          },
+        );
+
+        loadWorker();
+        deliverStartMessage(startEnvelope(threeSizes()));
+        await waitFor(disconnected.promise, "the worker to disconnect");
+
+        // Nothing opened at the Mobile size, so there was nothing to close.
+        expect(events).toEqual([
+          "browser:start",
+          "egress:reset",
+          "page:open:1366x768",
+          `controller:execute:${ScreenSizeType.Desktop}`,
+          "page:close:1366x768-context",
+          "egress:reset",
+          "page:open:360x640",
+          "egress:reset",
+          "page:open:1024x768",
+          `controller:execute:${ScreenSizeType.Tablet}`,
+          "reply:sent",
+          "reply:acknowledged",
+          "browser:close",
+          "process:disconnect",
+        ]);
+
+        const screenSizes: Array<SyntheticMonitorWorkerScreenSizeResult> =
+          onlySuccess().result.screenSizes;
+        expect(screenSizes[0]?.execution?.returnValue).toEqual({
+          data: ScreenSizeType.Desktop,
+        });
+        expect(screenSizes[1]?.screenSizeType).toBe(ScreenSizeType.Mobile);
+        expect(screenSizes[1]?.execution).toBeUndefined();
+        expect(screenSizes[1]?.failure?.kind).toBe(
+          SYNTHETIC_RUNTIME_FAULT_KIND,
+        );
+        expect(screenSizes[1]?.failure?.message).toBe(
+          BROWSER_START_FAULT_MESSAGE,
+        );
+        expect(screenSizes[1]?.failure?.internalDetail).toContain(
+          "browser.newContext: Target page, context or browser has been closed",
+        );
+        expect(screenSizes[2]?.execution?.returnValue).toEqual({
+          data: ScreenSizeType.Tablet,
+        });
+      },
+      TEST_TIMEOUT_IN_MS,
+    );
+
+    test(
+      "a screen size whose script's controller throws still has its context closed before the next size opens",
+      async () => {
+        executeMock.mockImplementation(
+          async (
+            options: WorkerControllerExecuteOptions,
+          ): Promise<SandboxExecutionResult> => {
+            events.push(`controller:execute:${options.screenSizeType}`);
+            if (options.screenSizeType === ScreenSizeType.Desktop) {
+              throw new SyntheticRuntimeFault({
+                message: BOOTSTRAP_FAULT_MESSAGE,
+                internalDetail: BOOTSTRAP_DIAGNOSIS,
+              });
+            }
+            return createExecutionResult();
+          },
+        );
+
+        loadWorker();
+        deliverStartMessage(startEnvelope(threeSizes()));
+        await waitFor(disconnected.promise, "the worker to disconnect");
+
+        expect(events.slice(0, 6)).toEqual([
+          "browser:start",
+          "egress:reset",
+          "page:open:1366x768",
+          `controller:execute:${ScreenSizeType.Desktop}`,
+          "page:close:1366x768-context",
+          "egress:reset",
+        ]);
+        const screenSizes: Array<SyntheticMonitorWorkerScreenSizeResult> =
+          onlySuccess().result.screenSizes;
+        expect(screenSizes[0]?.failure?.message).toBe(BOOTSTRAP_FAULT_MESSAGE);
+        expect(screenSizes[0]?.failure?.internalDetail).toBe(
+          BOOTSTRAP_DIAGNOSIS,
+        );
+        expect(screenSizes[1]?.execution?.returnValue).toEqual({
+          data: "checked",
+        });
+        expect(screenSizes[2]?.execution?.returnValue).toEqual({
+          data: "checked",
+        });
       },
       TEST_TIMEOUT_IN_MS,
     );
@@ -901,7 +1234,9 @@ describe("SyntheticMonitorWorker lifecycle", () => {
         deliverStartMessage(startEnvelope());
         await waitFor(disconnected.promise, "the worker to disconnect");
 
-        expect(onlySuccess().result.returnValue).toEqual({ data: "checked" });
+        expect(
+          onlySuccess().result.screenSizes[0]?.execution?.returnValue,
+        ).toEqual({ data: "checked" });
         expect(startMock).toHaveBeenCalledTimes(1);
       },
       TEST_TIMEOUT_IN_MS,

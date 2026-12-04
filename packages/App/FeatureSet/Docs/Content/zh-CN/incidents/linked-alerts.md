@@ -335,7 +335,7 @@ curl -X DELETE https://oneuptime.com/api/incident-alert/<link-id> \
 - **只有当前状态才算数。** 向事件的 **状态时间线** 添加一条过去的条目——带有 **结束** 的那种——不会推动任何警报。
 - **单凭关联绝不会改变警报的状态。** 两个开关都关闭时，事件永远不会推动它的警报。
 
-警报会在事件之后立即在后台改变状态。每次变化都会经过警报自己的状态时间线，并带有诸如“Acknowledged because linked Incident INC-42 was acknowledged.”的原因，所以警报的 **状态时间线** 和信息流会显示它为什么被推动。警报的所有者不会因此收到状态变更通知，但这次状态变化会像任何其他警报状态变化一样发布到 Slack 和 Microsoft Teams。一个警报推动失败不会阻止其他警报。
+警报会在事件之后立即在后台改变状态。每次变化都会经过警报自己的状态时间线，并带有诸如“Acknowledged because linked Incident INC-42 was acknowledged.”的原因，所以警报的 **状态时间线** 和信息流会显示它为什么被推动。警报的所有者不会因此收到状态变更通知，这次状态变化也不会发布到 Slack 或 Microsoft Teams：发布的是事件自己的状态变化。一个警报推动失败不会阻止其他警报。
 
 ### 谁会推动关联的警报
 

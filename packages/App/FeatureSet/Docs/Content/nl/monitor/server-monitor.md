@@ -205,7 +205,7 @@ Elk rapport bevat de hostnaam van de server en:
 | Belasting | Gemiddelde belasting over 1, 5 en 15 minuten |
 | Netwerk | Voor elke interface: verzonden en ontvangen bytes en pakketten, fouten en weggevallen pakketten in en uit; plus gevestigde en luisterende verbindingen |
 | Host | Besturingssysteem, platform en versie, kernelversie en architectuur, uptime, opstarttijd, virtualisatie en aantal processen |
-| Processen | Tot 100 processen, die met het meeste CPU-gebruik en daarna geheugengebruik: naam, PID, opdracht, CPU in %, geheugen, status, threads, gebruiker en starttijd; een proces waarvan de opdrachtregel niet te lezen is, zoals een beveiligd Windows-proces, zonder zijn opdracht |
+| Processen | Tot 100 processen, die met het meeste CPU-gebruik en daarna geheugengebruik, en elk ander proces dat de procesfilters van de monitor noemen: naam, PID, opdracht, CPU in %, geheugen, status, threads, gebruiker en starttijd; een proces waarvan de opdrachtregel niet te lezen is, zoals een beveiligd Windows-proces, zonder zijn opdracht |
 
 Waarden die het besturingssysteem niet levert, worden weggelaten, en een criterium op een waarde die het rapport niet heeft, wordt niet vervuld: een ontbrekende waarde is geen 0. Het tabblad **Metrieken** van de monitor toont grafieken van beschikbaarheid, CPU, geheugen, schijfgebruik en -I/O, gemiddelde belasting, swap, netwerkverkeer en -fouten, verbindingen, uptime en het aantal processen.
 
@@ -229,6 +229,8 @@ Criteria bepalen wanneer de monitor online, verminderd of offline is, en wanneer
 | PID van serverproces | Of er een proces met deze PID draait | Wordt uitgevoerd, Wordt niet uitgevoerd |
 
 **Schijfpad** accepteert een koppelpunt of een apparaat, zoals `/`, `/mnt/data`, `C:\` of `/dev/sda1`; leeg gelaten is het `/`. Vul `*` in om elke schijf te controleren die de agent rapporteert: elke schijf die de drempel overschrijdt, krijgt een eigen waarschuwing, zodat een tweede schijf die volloopt niet verborgen blijft achter de openstaande waarschuwing van de eerste. Hoofdletters en een afsluitende `/` of `\` maken niet uit, en een apparaat staat voor de schijf die ervan is gekoppeld. Een pad dat geen schijf noemt die de agent rapporteert, komt niet overeen. Kan de agent de processen van de server niet lezen, dan heeft zijn rapport geen proceslijst en komt geen procesfilter overeen, of het nu controleert dat een proces draait of dat het niet draait.
+
+Een procesfilter controleert elk proces op de server, niet alleen de 100 die een rapport opsomt. Bij het starten, en daarna elke 5 minuten, vraagt de agent OneUptime naar de namen, opdrachtregels en PID's die de procesfilters van de monitor noemen, en elk rapport voegt een proces toe voor elk daarvan dat hij tussen de overige vindt. Een filter dat is toegevoegd of gewijzigd sinds de agent het laatst vroeg, controleert tot de volgende vraag alleen de processen die het rapport opsomt: een proces daartussen draait, en van een proces daarbuiten is niet bekend of het draait, dus aan geen van beide voorwaarden is voldaan. Een agent van versie 18.3.0 of ouder vraagt niet, en een proces buiten de 100 die hij opsomt, telt als niet actief: werk hem bij om elk proces te laten controleren.
 
 ### Over een periode evalueren
 

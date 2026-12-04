@@ -11,7 +11,7 @@ Een synthetische monitor bestuurt uw webapp volgens een schema in een echte brow
 
 ## Zo werkt het
 
-Bij elke controle voert een sonde uw script één keer uit voor elke browser en elk schermformaat dat u hebt gekozen, na elkaar. Elke uitvoering start een verse browser zonder cookies of opslag van eerdere uitvoeringen; het script bestuurt zijn pagina, maakt schermafbeeldingen en geeft een resultaat terug of gooit een fout. De sonde meldt elke uitvoering, en OneUptime toetst daar uw criteria aan.
+Bij elke controle voert een sonde uw script één keer uit voor elke browser en elk schermformaat dat u hebt gekozen, na elkaar. Elke uitvoering opent een verse browsercontext zonder cookies of opslag van eerdere uitvoeringen; het script bestuurt zijn pagina, maakt schermafbeeldingen en geeft een resultaat terug of gooit een fout. De sonde meldt elke uitvoering, en OneUptime toetst daar uw criteria aan.
 
 ```mermaid title="Eén controle van een synthetische monitor"
 sequenceDiagram
@@ -158,6 +158,8 @@ Een uitvoering bewaart tot 20 schermafbeeldingen, elk tot 10 MB en samen 50 MB. 
 
 Als een uitvoering een time-out krijgt, maakt de sonde ook een schermafbeelding van elke pagina die het script nog open heeft, zodat u ziet waar het is gestopt. De schermafbeelding van de eerste pagina heet `timed-out-page`, die van de andere `timed-out-page-2`, `timed-out-page-3` enzovoort, in de volgorde waarin de pagina's zijn geopend. De samenvatting van de monitor toont ze als “Pagina toen het script een time-out kreeg” en “Pagina 2 toen het script een time-out kreeg”, en de beschrijving van een incident of waarschuwing kan ze tonen zoals elke andere schermafbeelding. Ze tellen mee voor de limieten hierboven, na de schermafbeeldingen van het script zelf.
 
+Een controle bewaart over al haar uitvoeringen samen hoogstens 8 MiB aan schermafbeeldingen, zodat haar resultaat OneUptime bereikt: elke uitvoering krijgt een gelijk deel van wat de uitvoeringen ervoor overlieten, en bewaart de nieuwste van haar schermafbeeldingen die daarin passen. Een uitvoering die schermafbeeldingen weglaat, noemt ze in haar log.
+
 De schermafbeeldingen van een controle worden bewaard in de logboeken van de monitor zelf, niet in de logboeken van een incident of een waarschuwing en niet in de statuswijzigingen van een monitor: die bewaren de rest van de controle, en elke uitvoering waarvan de schermafbeeldingen zijn weggelaten, meldt dat (`areScreenshotsOmitted`). Schermafbeeldingen die daar al eerder zijn opgeslagen, worden na de upgrade beetje bij beetje gewist door een taak die elk uur draait, tot er geen meer over zijn.
 
 > [!NOTE]
@@ -276,6 +278,7 @@ Het script draait in een browser-worker, niet in Node.js, en kan geen eigen netw
 | Time-out van het script | 60 seconden. Workers in een time-out en alle nakomelingen van de browser worden beëindigd. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
 | Geheugen voor de hele procesboom van een uitvoering | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Beschrijfbare browseropslag | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
+| Schermafbeeldingen die een controle bewaart, over al haar browsers en schermformaten | 8 MiB, hoogstens 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
 | Gelijktijdige uitvoeringen op één sonde | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY` |
 | Pagina's per uitvoering | 8 | — |
 

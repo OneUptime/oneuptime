@@ -633,6 +633,20 @@ npm run i18n:unspelled -- --remove   # take out the ones the code no longer uses
 
 A sentence is spelled when the extractor finds it, or when any script in
 `packages` or `ee` spells it whole as a string. Tests and mocks do not count.
+A sentence a page makes of a name while it runs is spelled too, since no
+code spells it:
+
+- a name the code writes, read as words: words alone, cased as a title,
+  whose letters and digits are a name's. A feed's event type filter labels
+  `DockerSwarmClusterCreated` "Docker Swarm Cluster Created", and a
+  dropdown, the workflow step picker and a rule's criteria read an enum's
+  value, a table's name and a column's name the same way. A label the feed
+  writes its own way ("SLO Created" of `ServiceLevelObjectiveCreated`) is
+  the feed's own (`getFeedEventTypeLabel`);
+- a template with a model's name in its `{{itemName}}` or `{{itemsName}}`,
+  such as "Delete Status Page Subscriber", which a button, a dialog or a
+  workflow step looks up whole before the template.
+
 `i18n/NotSpelledWhole.json` keeps the sentences no code spells on purpose:
 
 - those the page puts together while it runs, such as `No ${noun} yet.`,

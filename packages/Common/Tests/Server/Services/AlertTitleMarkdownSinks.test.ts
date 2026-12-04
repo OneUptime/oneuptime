@@ -427,7 +427,7 @@ describe("the alert episode members' feed items", () => {
       .spyOn(AlertEpisodeService, "updateAlertCount")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(AlertEpisodeService, "updateLastAlertAddedAt")
+      .spyOn(AlertEpisodeService, "countAlertsAdded")
       .mockResolvedValue(undefined as never);
     // Removed from its only episode.
     jest.spyOn(AlertEpisodeMemberService, "findOneBy").mockResolvedValue(null);

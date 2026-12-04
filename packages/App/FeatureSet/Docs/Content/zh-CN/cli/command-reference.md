@@ -371,7 +371,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-在一次构建之后，从 CI 或 Xcode 构建阶段发送 iOS 应用的 dSYM，让 **异常** 中它的崩溃和卡顿的帧以其函数命名，并在不同版本之间按函数分组。它在你的机器上读取每个 dSYM：一个 `.dSYM` 包、包含它们的文件夹（例如归档的 `dSYMs` 文件夹）、App Store Connect 提供的包含它们的 zip，或 dSYM 的 DWARF 文件。它只发送每个二进制文件的 UUID、架构和函数名，并使用遥测摄取密钥写入，而不是 API 密钥。函数已被剥离的二进制文件会被跳过，并给出警告。参见 [上传 dSYM](/docs/rum/mobile-setup#上传-dsym)。
+在一次构建之后，从 CI 或 Xcode 构建阶段发送 iOS 应用的 dSYM，让 **异常** 中它的崩溃和卡顿的帧以其函数命名，并在不同版本之间按函数分组。它在你的机器上读取每个 dSYM：一个 `.dSYM` 包、包含它们的文件夹（例如归档的 `dSYMs` 文件夹）、App Store Connect 提供的包含它们的 zip，或 dSYM 的 DWARF 文件。它只发送每个二进制文件的 UUID、架构和函数名，并使用遥测摄取密钥写入，而不是 API 密钥。函数已被剥离的二进制文件会被跳过，并给出警告。当 OneUptime 繁忙并要求它等待时，它会按要求等待（最长 1 分钟）后重新发送；第 5 次尝试仍被拒绝时，它会失败。参见 [上传 dSYM](/docs/rum/mobile-setup#上传-dsym)。
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]

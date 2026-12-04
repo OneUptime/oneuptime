@@ -38,6 +38,14 @@ export type FacetValueCounter = (
   facetKey: string,
 ) => Promise<Array<PlannedFacetValue>>;
 
+/*
+ * Counts several resource facets' values in ONE ClickHouse read: facet key
+ * -> its values, each as that facet's own count would answer them.
+ */
+export type ResourceFacetsCounter = (
+  facetKeys: Array<string>,
+) => Promise<Record<string, Array<PlannedFacetValue>>>;
+
 // facetKey -> the Postgres rows listed for it. Resource facets only.
 export type ListedResourceFacets = Record<string, Array<ResourceFacetEntity>>;
 
@@ -57,6 +65,12 @@ export interface ResourceFacetListRequest {
 
 export interface PerFacetCountRequest extends ResourceFacetListRequest {
   countFacet: FacetValueCounter;
+  /*
+   * For a table that answers every resource facet with one GROUP BY
+   * (Exceptions, #12274): the resource facets that listed rows are counted
+   * by one call of this, whatever their number, not by countFacet each.
+   */
+  countResourceFacets?: ResourceFacetsCounter | undefined;
 }
 
 export default class ResourceFacetPlanner {
@@ -173,14 +187,16 @@ export default class ResourceFacetPlanner {
   }
 
   /*
-   * The whole flow for endpoints that count each facet with its own GROUP BY
-   * (Logs / Exceptions / Metrics):
+   * The whole flow for endpoints that count facets with GROUP BYs of their
+   * own (Logs / Exceptions / Metrics):
    *
    *   - a plain facet is counted as-is; a failing count degrades to [];
    *   - a resource facet waits for its listing. Nothing listed -> [] and NO
    *     count query. Otherwise its count runs and is merged into the listed
    *     rows; a failing count still returns the rows, with count 0, so the
-   *     sidebar keeps listing the project's resources.
+   *     sidebar keeps listing the project's resources. With
+   *     countResourceFacets (Exceptions), the facets that listed rows share
+   *     one count; without it (Logs / Metrics), each has its own.
    *
    * The response carries exactly one entry per distinct requested key.
    */
@@ -194,6 +210,17 @@ export default class ResourceFacetPlanner {
 
     const listingPromise: Promise<ListedResourceFacets> =
       ResourceFacetPlanner.listResourceFacets(request);
+
+    // Started with the listing, so it runs beside the plain facets' counts.
+    const sharedCounts: Promise<
+      Record<string, Array<PlannedFacetValue>>
+    > | null = request.countResourceFacets
+      ? ResourceFacetPlanner.countListedResourceFacets({
+          facetKeys,
+          listing: listingPromise,
+          countResourceFacets: request.countResourceFacets,
+        })
+      : null;
 
     const results: Array<readonly [string, Array<PlannedFacetValue>]> =
       await Promise.all(
@@ -217,11 +244,12 @@ export default class ResourceFacetPlanner {
               return [facetKey, []] as const;
             }
 
-            const values: Array<PlannedFacetValue> =
-              await ResourceFacetPlanner.countOrEmpty(
-                request.countFacet,
-                facetKey,
-              );
+            const values: Array<PlannedFacetValue> = sharedCounts
+              ? (await sharedCounts)[facetKey] || []
+              : await ResourceFacetPlanner.countOrEmpty(
+                  request.countFacet,
+                  facetKey,
+                );
 
             return [
               facetKey,
@@ -258,6 +286,36 @@ export default class ResourceFacetPlanner {
       return await countFacet(facetKey);
     } catch {
       return [];
+    }
+  }
+
+  /*
+   * The one count of every requested resource facet that listed rows, once
+   * the listing answers. Nothing listed: no count. Never rejects: a failing
+   * count answers no values, so each listed facet keeps its rows at count
+   * 0, as a failing count of its own did.
+   */
+  private static async countListedResourceFacets(data: {
+    facetKeys: Array<string>;
+    listing: Promise<ListedResourceFacets>;
+    countResourceFacets: ResourceFacetsCounter;
+  }): Promise<Record<string, Array<PlannedFacetValue>>> {
+    const listed: ListedResourceFacets = await data.listing;
+    const countedKeys: Array<string> =
+      ResourceFacetPlanner.getResourceFacetKeys(data.facetKeys).filter(
+        (facetKey: string): boolean => {
+          return ResourceFacetPlanner.hasListedEntities(listed, facetKey);
+        },
+      );
+
+    if (countedKeys.length === 0) {
+      return {};
+    }
+
+    try {
+      return (await data.countResourceFacets(countedKeys)) || {};
+    } catch {
+      return {};
     }
   }
 }

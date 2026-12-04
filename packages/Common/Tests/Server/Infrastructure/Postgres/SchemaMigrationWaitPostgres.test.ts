@@ -1,4 +1,5 @@
 import Database from "../../../../Server/Infrastructure/PostgresDatabase";
+import SchemaMigrationList from "../../../../Server/Infrastructure/Postgres/SchemaMigrationList";
 import SchemaMigrationRunner, {
   SchemaMigrationLockPolicy,
 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
@@ -47,7 +48,11 @@ import {
  *  - connect() returns only once the last migration has committed - not when
  *    the first one has - and the process can then run the query it needed;
  *  - when the migrations never come, connect() fails after the timeout and
- *    the process is not connected.
+ *    the process is not connected;
+ *  - with the app's own options, which list no migrations (#12145): the
+ *    runtime waits on this code's migrations by name (SchemaMigrationList,
+ *    here the two below), and the Job's runner loads the classes and applies
+ *    them.
  *
  * Opt in with RUN_POSTGRES_SCHEMA_MIGRATION_WAIT_TESTS=true:
  *
@@ -201,6 +206,33 @@ describePostgres("Waiting for the schema migrations, against Postgres", () => {
     } as DataSourceOptions;
   }
 
+  /* As the app's own options are: no migrations listed. */
+  function appOptions(
+    migrationsTableName: string,
+    migrationsRun: boolean,
+  ): DataSourceOptions {
+    const withoutMigrations: Record<string, unknown> = {
+      ...options(migrationsTableName, migrationsRun),
+    };
+    delete withoutMigrations["migrations"];
+    return withoutMigrations as unknown as DataSourceOptions;
+  }
+
+  /* This code's migrations, as SchemaMigrationList gives them, are the two above. */
+  function useTheseAsThisCodesMigrations(): {
+    names: ReturnType<typeof jest.spyOn>;
+    load: ReturnType<typeof jest.spyOn>;
+  } {
+    return {
+      names: jest
+        .spyOn(SchemaMigrationList, "getNames")
+        .mockResolvedValue([CREATE_AUDIT, ADD_IS_ARCHIVED]),
+      load: jest
+        .spyOn(SchemaMigrationList, "loadClasses")
+        .mockResolvedValue(MIGRATIONS),
+    };
+  }
+
   async function tableExists(table: string): Promise<boolean> {
     const rows: Array<{ found: string | null }> = (
       await admin.query(`SELECT to_regclass($1)::text AS found`, [
@@ -238,10 +270,11 @@ describePostgres("Waiting for the schema migrations, against Postgres", () => {
   function asRuntimeProcess(
     table: string,
     policy: SchemaMigrationWaitPolicy,
+    runtimeOptions: DataSourceOptions = options(table, false),
   ): void {
     jest
       .spyOn(Database, "getDatasourceOptions")
-      .mockReturnValue(options(table, false));
+      .mockReturnValue(runtimeOptions);
     const wait: typeof SchemaMigrationWait.waitForPendingMigrations =
       SchemaMigrationWait.waitForPendingMigrations.bind(SchemaMigrationWait);
     jest
@@ -387,5 +420,94 @@ describePostgres("Waiting for the schema migrations, against Postgres", () => {
     expect(Database.isConnected()).toBe(false);
     // And it touched nothing on the way.
     expect(await tableExists(table)).toBe(false);
+  });
+
+  describe("with the app's own options, which list no migrations", () => {
+    test("on a new database every one of this code's is pending, read by name, and reading that creates nothing", async () => {
+      const table: string = nextMigrationsTable();
+      const code: {
+        names: ReturnType<typeof jest.spyOn>;
+        load: ReturnType<typeof jest.spyOn>;
+      } = useTheseAsThisCodesMigrations();
+      const runtime: DataSource = await new DataSource(
+        appOptions(table, false),
+      ).initialize();
+
+      try {
+        expect(runtime.migrations).toEqual([]);
+        await expect(
+          SchemaMigrationWait.getPendingMigrationNames(runtime),
+        ).resolves.toEqual([CREATE_AUDIT, ADD_IS_ARCHIVED]);
+        expect(await tableExists(table)).toBe(false);
+        expect(code.names).toHaveBeenCalled();
+        expect(code.load).not.toHaveBeenCalled();
+      } finally {
+        await runtime.destroy();
+      }
+    });
+
+    test("the Job's runner loads them and applies them; a runtime process connects only once the last has committed", async () => {
+      const table: string = nextMigrationsTable();
+      const code: {
+        names: ReturnType<typeof jest.spyOn>;
+        load: ReturnType<typeof jest.spyOn>;
+      } = useTheseAsThisCodesMigrations();
+      asRuntimeProcess(table, WAIT_POLICY, appOptions(table, false));
+      const holder: Client = await holdOpen("Hot");
+      let holderOpen: boolean = true;
+
+      try {
+        let connected: boolean = false;
+        const connecting: Promise<DataSource> = Database.connect().then(
+          (dataSource: DataSource) => {
+            connected = true;
+            return dataSource;
+          },
+        );
+        // The runtime reads its names; it loads no migration.
+        await until(() => {
+          return code.names.mock.calls.length > 0;
+        });
+        expect(code.load).not.toHaveBeenCalled();
+
+        const migrating: Promise<Array<string>> =
+          SchemaMigrationRunner.runPendingMigrations(
+            appOptions(table, true),
+            LOCK_POLICY,
+          );
+
+        await until(async () => {
+          return (await applied(table)).includes(CREATE_AUDIT);
+        });
+        await pause(WAIT_POLICY.pollIntervalInMs * 10);
+        expect(await applied(table)).toEqual([CREATE_AUDIT]);
+        expect(connected).toBe(false);
+
+        await holder.query("COMMIT");
+        await holder.end();
+        holderOpen = false;
+
+        await expect(migrating).resolves.toEqual([
+          CREATE_AUDIT,
+          ADD_IS_ARCHIVED,
+        ]);
+        // Loaded once, by the runner.
+        expect(code.load).toHaveBeenCalledTimes(1);
+        const dataSource: DataSource = await connecting;
+
+        expect(connected).toBe(true);
+        const rows: Array<{ count: string }> = await dataSource.query(
+          `SELECT count(*) FROM "Hot" WHERE "isArchived" = false`,
+        );
+        expect(Number(rows[0]!.count)).toBe(200);
+      } finally {
+        if (holderOpen) {
+          await holder.query("ROLLBACK").catch(() => {
+            return undefined;
+          });
+          await holder.end();
+        }
+      }
+    });
   });
 });

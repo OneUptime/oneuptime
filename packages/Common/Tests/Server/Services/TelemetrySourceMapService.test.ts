@@ -43,6 +43,7 @@ import TelemetrySourceMapService, {
   MAX_SOURCE_MAPS_PER_RELEASE,
   SOURCE_MAP_RETENTION_DAYS,
 } from "../../../Server/Services/TelemetrySourceMapService";
+import TelemetrySourceMapContentService from "../../../Server/Services/TelemetrySourceMapContentService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import TelemetrySourceMap from "../../../Models/DatabaseModels/TelemetrySourceMap";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -894,8 +895,28 @@ describe("onBeforeCreate per-release ceiling, under either name of the service",
 });
 
 describe("replaceSourceMap", () => {
-  it("hard deletes existing rows for the same bundle before creating the new one", async () => {
-    const callOrder: Array<string> = [];
+  type CallOrder = Array<string>;
+
+  // The bundle's row as the database holds it before the upload: naming its JSON by hash.
+  const REPLACED_HASH: string = "a".repeat(64);
+
+  function mockReplaceSteps(callOrder: CallOrder): {
+    findBySpy: ReturnType<typeof jest.spyOn>;
+    hardDeleteSpy: ReturnType<typeof jest.spyOn>;
+    forgetSpy: ReturnType<typeof jest.spyOn>;
+  } {
+    const findBySpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(TelemetrySourceMapService, "findBy")
+      .mockImplementation(async () => {
+        callOrder.push("findBy");
+
+        const replaced: TelemetrySourceMap = makeRow("main.abc123.js");
+        replaced.projectId = PROJECT_ID;
+        replaced.serviceId = SERVICE_ID;
+        replaced.contentHash = REPLACED_HASH;
+
+        return [replaced];
+      });
 
     const hardDeleteSpy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(TelemetrySourceMapService, "hardDeleteBy")
@@ -903,6 +924,20 @@ describe("replaceSourceMap", () => {
         callOrder.push("hardDeleteBy");
         return 1;
       });
+
+    const forgetSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(TelemetrySourceMapContentService, "forgetUnnamed")
+      .mockImplementation(async () => {
+        callOrder.push("forgetUnnamed");
+        return 0;
+      });
+
+    return { findBySpy, hardDeleteSpy, forgetSpy };
+  }
+
+  it("hard deletes existing rows for the same bundle before creating the new one, and forgets their JSON once it is created", async () => {
+    const callOrder: CallOrder = [];
+    const { findBySpy, hardDeleteSpy, forgetSpy } = mockReplaceSteps(callOrder);
 
     const created: TelemetrySourceMap = new TelemetrySourceMap();
     const createSpy: ReturnType<typeof jest.spyOn> = jest
@@ -922,7 +957,25 @@ describe("replaceSourceMap", () => {
       });
 
     expect(result).toBe(created);
-    expect(callOrder).toEqual(["hardDeleteBy", "create"]);
+    expect(callOrder).toEqual([
+      "findBy",
+      "hardDeleteBy",
+      "create",
+      "forgetUnnamed",
+    ]);
+
+    // The JSON the replaced rows named is read off them first, by the same tuple.
+    const readArgs: {
+      query: Record<string, unknown>;
+      select: Record<string, unknown>;
+    } = findBySpy.mock.calls[0]![0] as never;
+    expect(readArgs.query).toEqual({
+      projectId: PROJECT_ID,
+      serviceId: SERVICE_ID,
+      serviceVersion: "1.4.2",
+      bundlePath: "main.abc123.js",
+    });
+    expect(readArgs.select["contentHash"]).toBe(true);
 
     // The delete targets exactly the (project, service, release, bundle) tuple.
     const deleteArgs: {
@@ -934,6 +987,11 @@ describe("replaceSourceMap", () => {
     expect(deleteArgs.query["serviceVersion"]).toBe("1.4.2");
     expect(deleteArgs.query["bundlePath"]).toBe("main.abc123.js");
     expect(deleteArgs.props["isRoot"]).toBe(true);
+    /*
+     * Without the delete hooks, which would forget the JSON at once: an
+     * unchanged map uploaded again would be deleted and kept again.
+     */
+    expect(deleteArgs.props["ignoreHooks"]).toBe(true);
 
     // The created row carries the same tuple plus the content.
     const createArgs: { data: TelemetrySourceMap } = createSpy.mock
@@ -943,6 +1001,36 @@ describe("replaceSourceMap", () => {
     expect(createArgs.data.serviceVersion).toBe("1.4.2");
     expect(createArgs.data.bundlePath).toBe("main.abc123.js");
     expect(createArgs.data.content).toBe(FIXTURE_MAP);
+
+    // Once the new row names what it keeps, the JSON only the replaced rows named goes.
+    expect(forgetSpy).toHaveBeenCalledWith([
+      {
+        projectId: PROJECT_ID,
+        serviceId: SERVICE_ID,
+        contentHash: REPLACED_HASH,
+      },
+    ]);
+  });
+
+  it("forgets the replaced rows' JSON when the new row could not be created", async () => {
+    const callOrder: CallOrder = [];
+    const { forgetSpy } = mockReplaceSteps(callOrder);
+
+    jest
+      .spyOn(TelemetrySourceMapService, "create")
+      .mockRejectedValue(new BadDataException("Source map is too large."));
+
+    await expect(
+      TelemetrySourceMapService.replaceSourceMap({
+        projectId: PROJECT_ID,
+        serviceId: SERVICE_ID,
+        serviceVersion: "1.4.2",
+        bundlePath: "main.abc123.js",
+        content: FIXTURE_MAP,
+      }),
+    ).rejects.toThrow("Source map is too large.");
+
+    expect(forgetSpy).toHaveBeenCalledTimes(1);
   });
 });
 

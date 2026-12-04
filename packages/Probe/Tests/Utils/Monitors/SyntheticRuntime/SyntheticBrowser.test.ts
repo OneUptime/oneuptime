@@ -17,6 +17,8 @@ import SyntheticBrowser, {
   FIREFOX_EGRESS_PREFERENCES,
   FIREFOX_NO_SYNC_LIBRARY_PATH,
   SYNTHETIC_BROWSER_CLOSE_TIMEOUT_IN_MS,
+  SYNTHETIC_BROWSER_OPEN_PAGE_TIMEOUT_IN_MS,
+  SyntheticBrowserPage,
   SyntheticBrowserSession,
 } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticBrowser";
 import SyntheticEgressProxy from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticEgressProxy";
@@ -68,6 +70,7 @@ interface FakeBrowser {
   >;
   readonly newPage: jest.Mock<Promise<Page>, []>;
   readonly close: jest.Mock<Promise<void>, []>;
+  readonly closeContext: jest.Mock<Promise<void>, []>;
 }
 
 interface CapturedTimer {
@@ -90,9 +93,13 @@ function createConfig(
   return {
     code: "return { data: true };",
     browserType: BrowserType.Chromium,
-    screenSizeType: ScreenSizeType.Desktop,
+    screenSizes: [
+      {
+        screenSizeType: ScreenSizeType.Desktop,
+        viewport: { width: 1_366, height: 768 },
+      },
+    ],
     executablePath: CHROMIUM_EXECUTABLE_PATH,
-    viewport: { width: 1_366, height: 768 },
     timeoutInMs: 30_000,
     chromiumSandboxEnabled: true,
     args: {},
@@ -115,9 +122,15 @@ function createFakeBrowser(
       return page;
     },
   );
+  const closeContext: jest.Mock<Promise<void>, []> = jest.fn(
+    async (): Promise<void> => {
+      // Closes immediately unless a test says otherwise.
+    },
+  );
   const context: BrowserContext = {
     name: "ephemeral-context",
     newPage,
+    close: closeContext,
   } as unknown as BrowserContext;
   const newContext: jest.Mock<
     Promise<BrowserContext>,
@@ -141,7 +154,7 @@ function createFakeBrowser(
     close,
   } as unknown as Browser;
 
-  return { browser, context, page, newContext, newPage, close };
+  return { browser, context, page, newContext, newPage, close, closeContext };
 }
 
 /*
@@ -152,6 +165,26 @@ function playwrightError(message: string): Error {
   const error: Error = new Error(message);
   error.stack = `${message}\n    at SyntheticBrowser.start (/usr/src/app/Utils/Monitors/SyntheticRuntime/SyntheticBrowser.ts:74:52)`;
   return error;
+}
+
+async function openExpectingFailure(data: {
+  browser: Browser;
+  browserType?: BrowserType | undefined;
+  timeoutInMs?: number | undefined;
+}): Promise<SyntheticRuntimeFault> {
+  return await SyntheticBrowser.openPage({
+    browser: data.browser,
+    browserType: data.browserType || BrowserType.Chromium,
+    viewport: { width: 360, height: 640 },
+    timeoutInMs: data.timeoutInMs,
+  }).then(
+    (): SyntheticRuntimeFault => {
+      throw new Error("Expected SyntheticBrowser.openPage to fail.");
+    },
+    (error: SyntheticRuntimeFault): SyntheticRuntimeFault => {
+      return error;
+    },
+  );
 }
 
 function launchOptionsOf(launcher: MockLauncher): LaunchOptions {
@@ -614,30 +647,26 @@ describe("SyntheticBrowser.start", () => {
     );
   });
 
-  test("opens the tenant page in an ephemeral context that refuses downloads", async () => {
+  test("hands back the browser and its egress proxy, and opens no page of its own (#12309)", async () => {
     const fake: FakeBrowser = createFakeBrowser();
     mockChromium.launch.mockResolvedValue(fake.browser);
 
     const session: SyntheticBrowserSession = await SyntheticBrowser.start({
-      config: createConfig({ viewport: { width: 414, height: 896 } }),
+      config: createConfig(),
     });
 
-    expect(fake.newContext).toHaveBeenCalledTimes(1);
-    expect(fake.newContext.mock.calls[0]![0]).toStrictEqual({
-      acceptDownloads: false,
-      viewport: { width: 414, height: 896 },
-    });
-    expect(fake.newPage).toHaveBeenCalledTimes(1);
     expect(session.browser).toBe(fake.browser);
-    expect(session.browserContext).toBe(fake.context);
-    expect(session.page).toBe(fake.page);
+    expect(session.egress).toBeInstanceOf(SyntheticEgressProxy);
+    expect(Object.keys(session).sort()).toEqual(["browser", "egress"]);
+    // Each screen size opens its own context, with its own viewport.
+    expect(fake.newContext).not.toHaveBeenCalled();
   });
 
   describe("onLaunched", () => {
-    test("receives the browser before the context is created", async () => {
+    test("receives the browser as soon as it is launched", async () => {
       /*
        * The worker closes whatever browser it was told about when a signal
-       * arrives. Hearing about the browser only once the page is open would
+       * arrives. Hearing about the browser only once a page is open would
        * leave one that is still creating its context with nobody to close it.
        */
       const fake: FakeBrowser = createFakeBrowser();
@@ -652,34 +681,7 @@ describe("SyntheticBrowser.start", () => {
 
       expect(onLaunched).toHaveBeenCalledTimes(1);
       expect(onLaunched.mock.calls[0]![0]).toBe(fake.browser);
-      expect(fake.newContext).toHaveBeenCalledTimes(1);
     });
-
-    test.each([
-      { label: "context", failures: { newContext: new Error("no context") } },
-      { label: "page", failures: { newPage: new Error("no page") } },
-    ])(
-      "still receives the browser when the $label cannot be created, so the caller can close it",
-      async ({
-        failures,
-      }: {
-        label: string;
-        failures: { newContext?: Error; newPage?: Error };
-      }) => {
-        const fake: FakeBrowser = createFakeBrowser(failures);
-        mockChromium.launch.mockResolvedValue(fake.browser);
-        const launchedBrowsers: Browser[] = [];
-
-        await startExpectingFailure(
-          createConfig(),
-          (browser: Browser): void => {
-            launchedBrowsers.push(browser);
-          },
-        );
-
-        expect(launchedBrowsers).toEqual([fake.browser]);
-      },
-    );
 
     test("is not called when no browser was launched", async () => {
       mockChromium.launch.mockRejectedValue(playwrightError("launch failed"));
@@ -706,41 +708,15 @@ describe("SyntheticBrowser.start", () => {
           ? CHROMIUM_EXECUTABLE_PATH
           : FIREFOX_EXECUTABLE_PATH;
 
-      cases.push(
-        {
-          label: `${browserType} launch rejects`,
-          browserType,
-          executablePath,
-          playwrightMessage: `browserType.launch: Failed to launch ${browserType.toLowerCase()} because executable doesn't exist at ${executablePath}`,
-          arrange: (launcher: MockLauncher, error: Error): void => {
-            launcher.launch.mockRejectedValue(error);
-          },
+      cases.push({
+        label: `${browserType} launch rejects`,
+        browserType,
+        executablePath,
+        playwrightMessage: `browserType.launch: Failed to launch ${browserType.toLowerCase()} because executable doesn't exist at ${executablePath}`,
+        arrange: (launcher: MockLauncher, error: Error): void => {
+          launcher.launch.mockRejectedValue(error);
         },
-        {
-          label: `${browserType} newContext rejects`,
-          browserType,
-          executablePath,
-          playwrightMessage:
-            "browser.newContext: Target page, context or browser has been closed",
-          arrange: (launcher: MockLauncher, error: Error): void => {
-            launcher.launch.mockResolvedValue(
-              createFakeBrowser({ newContext: error }).browser,
-            );
-          },
-        },
-        {
-          label: `${browserType} newPage rejects`,
-          browserType,
-          executablePath,
-          playwrightMessage:
-            "browserContext.newPage: Protocol error (Target.createTarget): Target closed",
-          arrange: (launcher: MockLauncher, error: Error): void => {
-            launcher.launch.mockResolvedValue(
-              createFakeBrowser({ newPage: error }).browser,
-            );
-          },
-        },
-      );
+      });
     }
 
     test.each(cases)(
@@ -795,6 +771,247 @@ describe("SyntheticBrowser.start", () => {
         );
       },
     );
+  });
+});
+
+/*
+ * One screen size's page (#12309): a check's browser opens a context for
+ * each screen size it runs at, one after another, so nothing one size's run
+ * leaves behind - cookies, storage, cache - reaches the next.
+ */
+describe("SyntheticBrowser.openPage", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("opens the tenant page in an ephemeral context of its own that refuses downloads", async () => {
+    const fake: FakeBrowser = createFakeBrowser();
+
+    const opened: SyntheticBrowserPage = await SyntheticBrowser.openPage({
+      browser: fake.browser,
+      browserType: BrowserType.Chromium,
+      viewport: { width: 414, height: 896 },
+    });
+
+    expect(fake.newContext).toHaveBeenCalledTimes(1);
+    expect(fake.newContext.mock.calls[0]![0]).toStrictEqual({
+      acceptDownloads: false,
+      viewport: { width: 414, height: 896 },
+    });
+    expect(fake.newPage).toHaveBeenCalledTimes(1);
+    expect(opened.browserContext).toBe(fake.context);
+    expect(opened.page).toBe(fake.page);
+    expect(fake.closeContext).not.toHaveBeenCalled();
+  });
+
+  test("opens a new context each time it is asked, with that screen size's viewport", async () => {
+    const fake: FakeBrowser = createFakeBrowser();
+
+    for (const viewport of [
+      { width: 1920, height: 1080 },
+      { width: 360, height: 640 },
+      { width: 1024, height: 768 },
+    ]) {
+      await SyntheticBrowser.openPage({
+        browser: fake.browser,
+        browserType: BrowserType.Firefox,
+        viewport,
+      });
+    }
+
+    expect(
+      fake.newContext.mock.calls.map((call: [BrowserContextOptions]) => {
+        return call[0].viewport;
+      }),
+    ).toEqual([
+      { width: 1920, height: 1080 },
+      { width: 360, height: 640 },
+      { width: 1024, height: 768 },
+    ]);
+  });
+
+  test("waits SYNTHETIC_BROWSER_OPEN_PAGE_TIMEOUT_IN_MS by default, and clears the timer once the page opens", async () => {
+    expect(SYNTHETIC_BROWSER_OPEN_PAGE_TIMEOUT_IN_MS).toBe(30_000);
+    const fake: FakeBrowser = createFakeBrowser();
+    const timers: CapturedTimer[] = captureTimers();
+
+    await SyntheticBrowser.openPage({
+      browser: fake.browser,
+      browserType: BrowserType.Chromium,
+      viewport: { width: 360, height: 640 },
+    });
+
+    expect(
+      timers.map((timer: CapturedTimer): number | undefined => {
+        return timer.delayInMs;
+      }),
+    ).toEqual([SYNTHETIC_BROWSER_OPEN_PAGE_TIMEOUT_IN_MS]);
+    expect(global.clearTimeout).toHaveBeenCalledWith(timers[0]!.handle);
+  });
+
+  describe("failures", () => {
+    const cases: Array<{
+      label: string;
+      browserType: BrowserType;
+      failures: { newContext?: Error; newPage?: Error };
+      playwrightMessage: string;
+      closesContext: boolean;
+    }> = [];
+
+    for (const browserType of [BrowserType.Chromium, BrowserType.Firefox]) {
+      cases.push(
+        {
+          label: `${browserType} newContext rejects`,
+          browserType,
+          failures: {
+            newContext: playwrightError(
+              "browser.newContext: Target page, context or browser has been closed",
+            ),
+          },
+          playwrightMessage:
+            "browser.newContext: Target page, context or browser has been closed",
+          closesContext: false,
+        },
+        {
+          label: `${browserType} newPage rejects`,
+          browserType,
+          failures: {
+            newPage: playwrightError(
+              "browserContext.newPage: Protocol error (Target.createTarget): Target closed",
+            ),
+          },
+          playwrightMessage:
+            "browserContext.newPage: Protocol error (Target.createTarget): Target closed",
+          // The context that opened is not left behind.
+          closesContext: true,
+        },
+      );
+    }
+
+    test.each(cases)(
+      "reports a probe-side runtime fault when $label",
+      async ({
+        browserType,
+        failures,
+        playwrightMessage,
+        closesContext,
+      }: {
+        label: string;
+        browserType: BrowserType;
+        failures: { newContext?: Error; newPage?: Error };
+        playwrightMessage: string;
+        closesContext: boolean;
+      }) => {
+        const fake: FakeBrowser = createFakeBrowser(failures);
+
+        const fault: SyntheticRuntimeFault = await openExpectingFailure({
+          browser: fake.browser,
+          browserType,
+        });
+
+        /*
+         * Nothing tenant-authored ran at this screen size and the site was
+         * never contacted, so this is the probe's fault: retried in a fresh
+         * worker, never paging anyone as the tenant's script error.
+         */
+        expect(fault).toBeInstanceOf(SyntheticRuntimeFault);
+        expect(isSyntheticRuntimeFault(fault)).toBe(true);
+        expect(fault.kind).toBe(SYNTHETIC_RUNTIME_FAULT_KIND);
+        expect(fault.message).toBe(
+          `Synthetic monitor could not start on this probe: the ${browserType} browser did not start. The monitored page was never opened, so this does not reflect the health of the monitored site.`,
+        );
+        expect(fault.message).not.toContain(playwrightMessage);
+        expect(fault.internalDetail).toContain(playwrightMessage);
+        expect(fake.closeContext).toHaveBeenCalledTimes(closesContext ? 1 : 0);
+      },
+    );
+
+    test("gives up on a browser that does not open the page in time, and closes the context once it opens", async () => {
+      /*
+       * Neither newContext nor newPage takes a timeout. A browser that has
+       * stopped answering would otherwise hold up every screen size after
+       * this one until the supervisor killed the worker, with their results.
+       */
+      const fake: FakeBrowser = createFakeBrowser();
+      let openContext: (context: BrowserContext) => void = (): void => {};
+      fake.newContext.mockImplementation((): Promise<BrowserContext> => {
+        return new Promise<BrowserContext>(
+          (resolve: (context: BrowserContext) => void): void => {
+            openContext = resolve;
+          },
+        );
+      });
+      const startedAtInMs: number = Date.now();
+
+      const fault: SyntheticRuntimeFault = await openExpectingFailure({
+        browser: fake.browser,
+        timeoutInMs: 50,
+      });
+
+      expect(Date.now() - startedAtInMs).toBeLessThan(5_000);
+      expect(isSyntheticRuntimeFault(fault)).toBe(true);
+      expect(fault.internalDetail).toContain(
+        "The browser did not open a context and a page within 50 ms.",
+      );
+      expect(fake.closeContext).not.toHaveBeenCalled();
+
+      // The context the browser opens late is closed, not left running.
+      openContext(fake.context);
+      await new Promise<void>((resolve: () => void): void => {
+        setImmediate(resolve);
+      });
+      await new Promise<void>((resolve: () => void): void => {
+        setImmediate(resolve);
+      });
+      expect(fake.closeContext).toHaveBeenCalledTimes(1);
+    }, 10_000);
+  });
+});
+
+describe("SyntheticBrowser.closePage", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("closes the screen size's context", async () => {
+    const fake: FakeBrowser = createFakeBrowser();
+
+    await SyntheticBrowser.closePage({ browserContext: fake.context });
+
+    expect(fake.closeContext).toHaveBeenCalledTimes(1);
+    expect(fake.close).not.toHaveBeenCalled();
+  });
+
+  test("returns once timeoutInMs has passed when the context never finishes closing", async () => {
+    const fake: FakeBrowser = createFakeBrowser();
+    fake.closeContext.mockImplementation((): Promise<void> => {
+      return new Promise<void>((): void => {
+        // Never settles.
+      });
+    });
+    const startedAtInMs: number = Date.now();
+
+    await SyntheticBrowser.closePage({
+      browserContext: fake.context,
+      timeoutInMs: 50,
+    });
+
+    const elapsedInMs: number = Date.now() - startedAtInMs;
+    expect(elapsedInMs).toBeGreaterThanOrEqual(45);
+    expect(elapsedInMs).toBeLessThan(SYNTHETIC_BROWSER_CLOSE_TIMEOUT_IN_MS);
+  }, 10_000);
+
+  test("swallows a close that rejects", async () => {
+    const fake: FakeBrowser = createFakeBrowser();
+    fake.closeContext.mockRejectedValue(
+      playwrightError(
+        "browserContext.close: Target page, context or browser has been closed",
+      ),
+    );
+
+    await expect(
+      SyntheticBrowser.closePage({ browserContext: fake.context }),
+    ).resolves.toBeUndefined();
   });
 });
 

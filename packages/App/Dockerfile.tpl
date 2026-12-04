@@ -136,6 +136,14 @@ COPY ./packages/Common /usr/src/Common
 # above so that it replaces any Common/build/mermaid-browser the build
 # context brought along (a build made on a developer's machine).
 RUN node /usr/src/Common/Scripts/build-mermaid-browser.js
+# The shared vendor assets, the brand images and mermaid's build, each script,
+# stylesheet and drawing with the brotli and the gzip the App sends in its
+# place, as it sends the frontends' (Common/UI/esbuild-precompress.js, #12519).
+# --write fails where a folder is not there or holds nothing to compress.
+RUN node /usr/src/Common/UI/esbuild-precompress.js --write \
+    /usr/src/Common/Server/Static/Vendor \
+    /usr/src/Common/Server/Static/Brand \
+    /usr/src/Common/build/mermaid-browser
 
 ENV PRODUCTION=true
 
@@ -238,11 +246,22 @@ RUN node /usr/src/Common/UI/esbuild-precompress.js --check \
     FeatureSet/AdminDashboard/public/dist \
     FeatureSet/StatusPage/public/dist \
     FeatureSet/PublicDashboard/public/dist
+# The session recorder's scripts, which customers' sites load: its build is
+# its own and writes no encodings, so they are compressed here, once (#12519).
+RUN node /usr/src/Common/UI/esbuild-precompress.js --write \
+    FeatureSet/BrowserRecorder/public/dist
 # The docs' and the API reference's Tailwind stylesheets, so their pages link
 # one file instead of generating their CSS in the browser (Utils/DocsTailwind.ts).
 # Written into FeatureSet/Docs/build and FeatureSet/APIReference/build, which
 # the pruned stages keep (they remove /usr/src/app/build, the type-check's).
 RUN npm run build-docs-css
+# The docs' own files and the two stylesheets just built, compressed once as
+# the vendor assets are, rather than by the ingress for every first visit
+# (#12519).
+RUN node /usr/src/Common/UI/esbuild-precompress.js --write \
+    FeatureSet/Docs/Static \
+    FeatureSet/Docs/build/tailwind \
+    FeatureSet/APIReference/build/tailwind
 # Type-check app server source (not packages/App/Tests, which the pruned stages
 # delete and the Compile workflow type-checks separately via `npm run compile`).
 # The JavaScript the image runs is compiled in the pruned stages below, after
@@ -404,6 +423,12 @@ RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/ap
 # Common/Server/Utils/OpenAPISpecPrebuilt.ts). Without it, every API pod
 # built the spec at every start: 7 to 10 s of a core, in a thread.
 RUN node /usr/src/Common/Server/Utils/OpenAPISpecPrebuild.js
+# Write the names of the schema migrations, in the order they run, from the
+# JavaScript just compiled, to Common/build/schema-migrations (#12145,
+# Common/Server/Infrastructure/Postgres/SchemaMigrationList.ts). A process that
+# never applies them - every one but the migrate job's, where the Helm chart
+# runs one - waits on these names instead of loading over 1,300 migrations.
+RUN node /usr/src/Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.js
 COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
 RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \
@@ -497,6 +522,8 @@ RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/ap
 # The whole OpenAPI spec, built from this edition's JavaScript, as
 # enterprise-pruned builds it.
 RUN node /usr/src/Common/Server/Utils/OpenAPISpecPrebuild.js
+# The schema migrations' names, written as enterprise-pruned writes them.
+RUN node /usr/src/Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.js
 COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
 RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \

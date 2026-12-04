@@ -8,8 +8,8 @@ import { ACTIVE_MONITOR_PRICE_IN_USD_PER_MONTH } from "Common/Types/Billing/PayA
 import ProjectBalanceType from "Common/Types/Billing/ProjectBalanceType";
 import SubscriptionPlan from "Common/Types/Billing/SubscriptionPlan";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
+import RecordActorType from "Common/Types/Database/RecordActor";
 import OneUptimeDate from "Common/Types/Date";
-import Decimal from "Common/Types/Decimal";
 import MarketplaceSubscriptionStatus from "Common/Types/Marketplace/MarketplaceSubscriptionStatus";
 import MarketplaceUsageReportStatus from "Common/Types/Marketplace/MarketplaceUsageReportStatus";
 import ObjectID from "Common/Types/ObjectID";
@@ -17,12 +17,16 @@ import { getAllEnvVars } from "Common/Server/EnvironmentConfig";
 import Semaphore, {
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
-import MarketplaceChargeService from "Common/Server/Services/MarketplaceChargeService";
+import MarketplaceChargeService, {
+  ClaimedMarketplaceCharge,
+} from "Common/Server/Services/MarketplaceChargeService";
 import MarketplaceSubscriptionService from "Common/Server/Services/MarketplaceSubscriptionService";
 import MarketplaceUsageReportService from "Common/Server/Services/MarketplaceUsageReportService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import TeamMemberService from "Common/Server/Services/TeamMemberService";
-import TelemetryUsageBillingService from "Common/Server/Services/TelemetryUsageBillingService";
+import TelemetryUsageBillingService, {
+  ClaimedUsageBilling,
+} from "Common/Server/Services/TelemetryUsageBillingService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import ActiveMonitorLimit from "Common/Server/Utils/Billing/ActiveMonitorLimit";
 import logger from "Common/Server/Utils/Logger";
@@ -38,6 +42,11 @@ import MarketplaceUsageCalculator, {
   MarketplaceUsageCharge,
 } from "./MarketplaceUsageCalculator";
 import MarketplacePurchases from "./MarketplacePurchases";
+/*
+ * Common's EntityManager, the one its services take: "typeorm" imported here
+ * can resolve to another copy, whose EntityManager is not Common's.
+ */
+import { EntityManager } from "Common/Server/Services/DatabaseService";
 
 /*
  * Reports what each marketplace-billed project owes to the marketplace that
@@ -63,9 +72,10 @@ import MarketplacePurchases from "./MarketplacePurchases";
  * dimension and would refuse a second as a duplicate.
  *
  * What a report bills - the period, the telemetry rows, the charges - is
- * claimed for it before the report is written, so no later report bills it
- * again, even after a crash part way through: that loses a report (logged
- * loudly) rather than billing anything twice.
+ * claimed for it in the transaction that writes the report, so no later
+ * report bills it again. A report that cannot be written, or a crash part
+ * way through, claims nothing: the next report bills it all, and nothing is
+ * billed twice.
  *
  * AWS and Microsoft keep one record per purchase and hour, and refuse any
  * other in that hour as a duplicate: each report is filed in the hour its
@@ -403,12 +413,18 @@ export default class MarketplaceUsageReporter {
    * is nothing to bill yet - a regular report waits for the hour to end; the
    * period still moves on, carrying any fraction of a cent.
    *
-   * Everything the report bills is claimed for it first - the telemetry rows
-   * marked reported, the charges given the report's id, the period and the
-   * carried fraction moved on - and the report is written last. A crash in
-   * between leaves that much unbilled, and logged; written first, the next
-   * run would price the same period, rows and charges again and bill them a
-   * second time.
+   * What the report bills is claimed for it, and the report written, in one
+   * transaction (#12575):
+   *   - the telemetry rows it read are marked reported under its id, in one
+   *     statement however many there are;
+   *   - the top-ups are given its id, in one more;
+   *   - the period and the carried fraction move on;
+   *   - the report is inserted.
+   * It is priced from what the two claims answer, so a row or a top-up that
+   * another report took meanwhile is billed once, by that report. All of it
+   * commits, or none of it does. A report that cannot be written, or a crash
+   * part way through, leaves the period, the rows and the top-ups for the
+   * next report, and nothing is billed twice.
    */
   private static async writeNextReport(
     purchase: MarketplaceSubscription,
@@ -487,13 +503,14 @@ export default class MarketplaceUsageReporter {
         project.currentActiveMonitorsCount ??
         (await ActiveMonitorLimit.refreshCount(projectId));
 
+      // The rows to claim, and their days: the claim answers what each costs.
       telemetryRows = await TelemetryUsageBillingService.findBy({
         query: {
           projectId: projectId,
           isReportedToBillingProvider: false,
           totalCostInUSD: QueryHelper.greaterThan(0),
         },
-        select: { _id: true, totalCostInUSD: true, day: true },
+        select: { _id: true, day: true },
         skip: 0,
         limit: LIMIT_MAX,
         props: { isRoot: true },
@@ -501,96 +518,144 @@ export default class MarketplaceUsageReporter {
     }
 
     const trialEndsAt: Date | null = project.trialEndsAt || null;
-    let telemetryInUSD: number = 0;
-    let trialTelemetryInUSD: number = 0;
-
-    for (const row of telemetryRows) {
-      const cost: number = Number(row.totalCostInUSD?.value || 0);
-
-      if (!Number.isFinite(cost) || cost <= 0) {
-        continue;
-      }
-
-      // Usage in the plan's trial is free, as it is on card billing.
-      if (MarketplaceUsageReporter.isTrialDay(row.day, trialEndsAt)) {
-        trialTelemetryInUSD += cost;
-        continue;
-      }
-
-      telemetryInUSD += cost;
-    }
 
     const charges: Array<MarketplaceCharge> =
       await MarketplaceChargeService.findUnbilled(purchase.id!);
 
-    let smsOrCallBalanceInUSD: number = 0;
-    let aiBalanceInUSD: number = 0;
-
-    for (const each of charges) {
-      const amount: number = Number(each.amountInUSD?.value || 0);
-
-      if (!Number.isFinite(amount) || amount <= 0) {
-        continue;
-      }
-
-      if (each.balanceType === ProjectBalanceType.AI) {
-        aiBalanceInUSD += amount;
-      } else {
-        smsOrCallBalanceInUSD += amount;
-      }
-    }
-
-    const charge: MarketplaceUsageCharge = MarketplaceUsageCalculator.calculate(
-      {
-        periodStart: periodStart,
-        periodEnd: periodEnd,
-        seats: seats,
-        seatPricePerMonthInUSD: options.chargesOnly
-          ? 0
-          : MarketplaceUsageReporter.getSeatPricePerMonth(
-              project.paymentProviderPlanId,
-            ),
-        trialEndsAt: trialEndsAt,
-        activeMonitors: activeMonitors,
-        activeMonitorPricePerMonthInUSD: ACTIVE_MONITOR_PRICE_IN_USD_PER_MONTH,
-        telemetryInUSD: telemetryInUSD,
-        chargesInUSD: smsOrCallBalanceInUSD + aiBalanceInUSD,
-        carriedInUSD: Number(purchase.unreportedUsageInUSD?.value || 0),
-      },
-    );
-
     // The report's id, given before anything is claimed for it.
     const reportId: ObjectID = ObjectID.generate();
 
-    // Claimed: the telemetry is in this report (or in the carried fraction).
-    for (const row of telemetryRows) {
-      await TelemetryUsageBillingService.updateOneById({
-        id: row.id!,
-        data: {
-          isReportedToBillingProvider: true,
-          reportedToBillingProviderAt: now,
+    let report: MarketplaceUsageReport | null = null;
+
+    try {
+      report = await MarketplaceUsageReportService.executeTransaction(
+        async (
+          manager: EntityManager,
+        ): Promise<MarketplaceUsageReport | null> => {
+          // The telemetry is this report's (or in the carried fraction).
+          const claimedRows: Array<ClaimedUsageBilling> =
+            await TelemetryUsageBillingService.claimUnreportedUsageBilling({
+              projectId: projectId,
+              ids: telemetryRows.map((row: TelemetryUsageBilling): ObjectID => {
+                return row.id!;
+              }),
+              billingReportId: reportId,
+              manager: manager,
+            });
+
+          // The top-ups are this report's.
+          const claimedCharges: Array<ClaimedMarketplaceCharge> =
+            await MarketplaceChargeService.claimUnbilled({
+              marketplaceSubscriptionId: purchase.id!,
+              ids: charges.map((each: MarketplaceCharge): ObjectID => {
+                return each.id!;
+              }),
+              marketplaceUsageReportId: reportId,
+              manager: manager,
+            });
+
+          const telemetry: { billedInUSD: number; trialInUSD: number } =
+            MarketplaceUsageReporter.priceClaimedTelemetry({
+              claimedRows: claimedRows,
+              rowsRead: telemetryRows,
+              trialEndsAt: trialEndsAt,
+            });
+
+          let smsOrCallBalanceInUSD: number = 0;
+          let aiBalanceInUSD: number = 0;
+
+          for (const each of claimedCharges) {
+            const amount: number = each.amountInUSD;
+
+            if (!Number.isFinite(amount) || amount <= 0) {
+              continue;
+            }
+
+            if (each.balanceType === ProjectBalanceType.AI) {
+              aiBalanceInUSD += amount;
+            } else {
+              smsOrCallBalanceInUSD += amount;
+            }
+          }
+
+          const charge: MarketplaceUsageCharge =
+            MarketplaceUsageCalculator.calculate({
+              periodStart: periodStart,
+              periodEnd: periodEnd,
+              seats: seats,
+              seatPricePerMonthInUSD: options.chargesOnly
+                ? 0
+                : MarketplaceUsageReporter.getSeatPricePerMonth(
+                    project.paymentProviderPlanId,
+                  ),
+              trialEndsAt: trialEndsAt,
+              activeMonitors: activeMonitors,
+              activeMonitorPricePerMonthInUSD:
+                ACTIVE_MONITOR_PRICE_IN_USD_PER_MONTH,
+              telemetryInUSD: telemetry.billedInUSD,
+              chargesInUSD: smsOrCallBalanceInUSD + aiBalanceInUSD,
+              carriedInUSD: Number(purchase.unreportedUsageInUSD?.value || 0),
+            });
+
+          await MarketplaceSubscriptionService.moveUsageReportedUntil({
+            id: purchase.id!,
+            usageReportedUntil: periodEnd,
+            unreportedUsageInUSD: charge.carriedOutInUSD,
+            manager: manager,
+          });
+
+          if (charge.quantity <= 0) {
+            return null;
+          }
+
+          const newReport: MarketplaceUsageReport =
+            new MarketplaceUsageReport();
+          newReport.id = reportId;
+          newReport.marketplaceSubscriptionId = purchase.id!;
+          newReport.projectId = projectId;
+          newReport.marketplace = purchase.marketplace!;
+          newReport.periodStart = periodStart;
+          newReport.periodEnd = periodEnd;
+          newReport.quantity = charge.quantity;
+          newReport.status = MarketplaceUsageReportStatus.Pending;
+          newReport.attempts = 0;
+          // As a create OneUptime makes itself stamps it.
+          newReport.createdByActorType = RecordActorType.System;
+          newReport.breakdown = {
+            ...charge.breakdown,
+            planId: project.paymentProviderPlanId || null,
+            trialEndsAt: trialEndsAt
+              ? OneUptimeDate.toString(trialEndsAt)
+              : null,
+            trialTelemetryWaivedInUSD: telemetry.trialInUSD,
+            telemetryRows: claimedRows.length,
+            smsOrCallBalanceInUSD: smsOrCallBalanceInUSD,
+            aiBalanceInUSD: aiBalanceInUSD,
+            charges: claimedCharges.length,
+            isUsageMetered: !options.chargesOnly,
+            isFinal: options.isFinal,
+          };
+
+          const written: Array<MarketplaceUsageReport> =
+            await MarketplaceUsageReportService.createMany({
+              items: [newReport],
+              props: { isRoot: true },
+              manager: manager,
+            });
+
+          return written[0] || newReport;
         },
-        props: { isRoot: true },
-      });
+      );
+    } catch (err) {
+      logger.error(
+        `Marketplace usage of purchase ${purchase.id?.toString()} (${purchase.marketplace}, project ${projectId.toString()}) for ${OneUptimeDate.toString(periodStart)} - ${OneUptimeDate.toString(periodEnd)} was NOT billed: its report ${reportId.toString()} could not be written, so nothing was claimed for it. ${
+          options.isFinal
+            ? "The purchase is ending, so only a later report of the purchase, if it is billed again, bills the period, its telemetry and its top-ups."
+            : "The next report bills the period, its telemetry and its top-ups."
+        }`,
+      );
+      throw err;
     }
-
-    // Claimed: the charges are this report's.
-    for (const each of charges) {
-      await MarketplaceChargeService.updateOneById({
-        id: each.id!,
-        data: { marketplaceUsageReportId: reportId },
-        props: { isRoot: true },
-      });
-    }
-
-    await MarketplaceSubscriptionService.updateOneById({
-      id: purchase.id!,
-      data: {
-        usageReportedUntil: periodEnd,
-        unreportedUsageInUSD: new Decimal(charge.carriedOutInUSD),
-      },
-      props: { isRoot: true },
-    });
 
     if (!options.chargesOnly) {
       // What the Billing page shows as the project's seats.
@@ -601,44 +666,50 @@ export default class MarketplaceUsageReporter {
       });
     }
 
-    if (charge.quantity <= 0) {
-      return null;
+    return report;
+  }
+
+  /*
+   * What the telemetry rows a report claimed cost: billed, and waived for
+   * the days of the plan's trial, as card billing waives them. Each row's
+   * cost is the claim's answer; its day is the read's, by id - a row's day
+   * never changes.
+   */
+  private static priceClaimedTelemetry(data: {
+    claimedRows: Array<ClaimedUsageBilling>;
+    rowsRead: Array<TelemetryUsageBilling>;
+    trialEndsAt: Date | null;
+  }): { billedInUSD: number; trialInUSD: number } {
+    const dayOfRow: Map<string, string | undefined> = new Map();
+
+    for (const row of data.rowsRead) {
+      dayOfRow.set(String(row.id?.toString()).toLowerCase(), row.day);
     }
 
-    const newReport: MarketplaceUsageReport = new MarketplaceUsageReport();
-    newReport.id = reportId;
-    newReport.marketplaceSubscriptionId = purchase.id!;
-    newReport.projectId = projectId;
-    newReport.marketplace = purchase.marketplace!;
-    newReport.periodStart = periodStart;
-    newReport.periodEnd = periodEnd;
-    newReport.quantity = charge.quantity;
-    newReport.status = MarketplaceUsageReportStatus.Pending;
-    newReport.attempts = 0;
-    newReport.breakdown = {
-      ...charge.breakdown,
-      planId: project.paymentProviderPlanId || null,
-      trialEndsAt: trialEndsAt ? OneUptimeDate.toString(trialEndsAt) : null,
-      trialTelemetryWaivedInUSD: trialTelemetryInUSD,
-      telemetryRows: telemetryRows.length,
-      smsOrCallBalanceInUSD: smsOrCallBalanceInUSD,
-      aiBalanceInUSD: aiBalanceInUSD,
-      charges: charges.length,
-      isUsageMetered: !options.chargesOnly,
-      isFinal: options.isFinal,
-    };
+    let billedInUSD: number = 0;
+    let trialInUSD: number = 0;
 
-    try {
-      return await MarketplaceUsageReportService.create({
-        data: newReport,
-        props: { isRoot: true },
-      });
-    } catch (err) {
-      logger.error(
-        `Marketplace usage of purchase ${purchase.id?.toString()} (${purchase.marketplace}, project ${projectId.toString()}) was NOT billed: ${charge.quantity} units for ${OneUptimeDate.toString(periodStart)} - ${OneUptimeDate.toString(periodEnd)} were claimed, and their report ${reportId.toString()} could not be written.`,
-      );
-      throw err;
+    for (const row of data.claimedRows) {
+      const cost: number = row.totalCostInUSD;
+
+      if (!Number.isFinite(cost) || cost <= 0) {
+        continue;
+      }
+
+      if (
+        MarketplaceUsageReporter.isTrialDay(
+          dayOfRow.get(row.id.toString().toLowerCase()),
+          data.trialEndsAt,
+        )
+      ) {
+        trialInUSD += cost;
+        continue;
+      }
+
+      billedInUSD += cost;
     }
+
+    return { billedInUSD: billedInUSD, trialInUSD: trialInUSD };
   }
 
   /*

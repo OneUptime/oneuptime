@@ -676,10 +676,10 @@ describe("every way a page starts is timed from its start (guard)", () => {
       const contexts: Array<string> = contextsOf(sourceOf(fileName), call);
 
       /*
-       * Where the record is made - and, for an incident or an alert, where
-       * its follow-up job takes its steps over from a server that stopped
-       * (RecordCreatedFollowUp, #12323): its pages are still timed from its
-       * creation.
+       * Where the record is made - and where its follow-up job takes its
+       * steps over from a server that stopped (RecordCreatedFollowUp, #12323
+       * for an incident or an alert, #12531 for an episode): its pages are
+       * still timed from its creation.
        */
       expect(contexts.length).toBeGreaterThan(0);
       expect(contexts.length).toBeLessThanOrEqual(2);

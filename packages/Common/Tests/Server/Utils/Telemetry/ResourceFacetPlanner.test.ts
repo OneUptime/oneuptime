@@ -1,7 +1,9 @@
 import ResourceFacetPlanner, {
   ListedResourceFacets,
   PlannedFacetValue,
+  ResourceFacetsCounter,
 } from "../../../../Server/Utils/Telemetry/ResourceFacetPlanner";
+import { TelemetryReadScope } from "../../../../Server/Utils/Telemetry/TelemetryReadScope";
 import ResourceFacetResolver, {
   ResolvedFacetValue,
   ResourceFacetEntity,
@@ -553,6 +555,389 @@ describe("ResourceFacetPlanner.countPerFacet", () => {
       severityText: [],
     });
     expect(counter.counted).toEqual(["severityText", "hostId"]);
+  });
+});
+
+/*
+ * A shared count of every resource facet that listed rows (#12274): records
+ * each call's keys, answers from a fixture table, or fails.
+ */
+function makeSharedCounter(data: {
+  values?: Record<string, Array<PlannedFacetValue>>;
+  fails?: "rejects" | "throws" | undefined;
+}): {
+  calls: Array<Array<string>>;
+  countResourceFacets: ResourceFacetsCounter;
+} {
+  const calls: Array<Array<string>> = [];
+
+  return {
+    calls,
+    countResourceFacets: (
+      facetKeys: Array<string>,
+    ): Promise<Record<string, Array<PlannedFacetValue>>> => {
+      calls.push([...facetKeys]);
+
+      if (data.fails === "throws") {
+        throw new Error("shared count threw");
+      }
+
+      if (data.fails === "rejects") {
+        return Promise.reject(new Error("shared count timed out"));
+      }
+
+      return Promise.resolve(
+        Object.fromEntries(
+          facetKeys.map(
+            (facetKey: string): [string, Array<PlannedFacetValue>] => {
+              return [facetKey, (data.values || {})[facetKey] || []];
+            },
+          ),
+        ),
+      );
+    },
+  };
+}
+
+describe("ResourceFacetPlanner.countPerFacet with one shared resource count (#12274)", () => {
+  test("Services and every resource type that listed rows are counted by ONE call; plain facets each by their own", async () => {
+    listedRows = {
+      primaryEntityId: [entity("s1", "checkout"), entity("s2", "billing")],
+      hostId: [entity("h1", "web-1")],
+      rumApplicationId: [entity("r1", "storefront")],
+      kubernetesClusterId: [entity("c1", "prod")],
+    };
+    const counter: ReturnType<typeof makeCounter> = makeCounter({
+      values: { exceptionType: [{ value: "TypeError", count: 4 }] },
+    });
+    const shared: ReturnType<typeof makeSharedCounter> = makeSharedCounter({
+      values: {
+        primaryEntityId: [
+          { value: "s2", count: 30 },
+          { value: "s1", count: 8 },
+        ],
+        hostId: [{ value: "h1", count: 5 }],
+        rumApplicationId: [{ value: "r1", count: 12 }],
+      },
+    });
+
+    const facets: Record<
+      string,
+      Array<PlannedFacetValue>
+    > = await ResourceFacetPlanner.countPerFacet({
+      projectId: PROJECT_ID,
+      facetKeys: [
+        "primaryEntityId",
+        ...RESOURCE_FACET_CATALOG_KEYS,
+        "exceptionType",
+      ],
+      limit: 500,
+      countFacet: counter.countFacet,
+      countResourceFacets: shared.countResourceFacets,
+    });
+
+    // One call, of the facets that listed rows, in request order.
+    expect(shared.calls).toEqual([
+      ["primaryEntityId", "hostId", "kubernetesClusterId", "rumApplicationId"],
+    ]);
+    // No resource facet is counted on its own.
+    expect(counter.counted).toEqual(["exceptionType"]);
+
+    expect(facets["primaryEntityId"]).toEqual([
+      { value: "s2", count: 30, displayName: "billing" },
+      { value: "s1", count: 8, displayName: "checkout" },
+    ]);
+    expect(facets["hostId"]).toEqual([
+      { value: "h1", count: 5, displayName: "web-1" },
+    ]);
+    expect(facets["rumApplicationId"]).toEqual([
+      { value: "r1", count: 12, displayName: "storefront" },
+    ]);
+    // Listed, and nothing in the window: its rows at count 0.
+    expect(facets["kubernetesClusterId"]).toEqual([
+      { value: "c1", count: 0, displayName: "prod" },
+    ]);
+    // Listed nothing: [], as before.
+    expect(facets["dockerSwarmClusterId"]).toEqual([]);
+    expect(facets["exceptionType"]).toEqual([{ value: "TypeError", count: 4 }]);
+    expect(Object.keys(facets)).toEqual([
+      "primaryEntityId",
+      ...RESOURCE_FACET_CATALOG_KEYS,
+      "exceptionType",
+    ]);
+  });
+
+  test("answers what a count per facet answers, for the same counts", async () => {
+    listedRows = {
+      primaryEntityId: [entity("s1", "checkout"), entity("s2", "billing")],
+      hostId: [entity("h1", "web-1"), entity("h2", "web-2")],
+      iotFleetId: [entity("f1", "sensors")],
+    };
+    const values: Record<string, Array<PlannedFacetValue>> = {
+      primaryEntityId: [
+        { value: "s1", count: 3 },
+        { value: "unlisted", count: 99 },
+      ],
+      hostId: [{ value: "h2", count: 6 }],
+      environment: [{ value: "prod", count: 9 }],
+    };
+    const facetKeys: Array<string> = [
+      "primaryEntityId",
+      "hostId",
+      "iotFleetId",
+      "proxmoxClusterId",
+      "environment",
+    ];
+
+    const perFacet: Record<
+      string,
+      Array<PlannedFacetValue>
+    > = await ResourceFacetPlanner.countPerFacet({
+      projectId: PROJECT_ID,
+      facetKeys,
+      limit: 500,
+      countFacet: makeCounter({ values }).countFacet,
+    });
+    const sharedFacets: Record<
+      string,
+      Array<PlannedFacetValue>
+    > = await ResourceFacetPlanner.countPerFacet({
+      projectId: PROJECT_ID,
+      facetKeys,
+      limit: 500,
+      countFacet: makeCounter({ values }).countFacet,
+      countResourceFacets: makeSharedCounter({ values }).countResourceFacets,
+    });
+
+    expect(sharedFacets).toEqual(perFacet);
+  });
+
+  test("nothing listed: the shared count never runs", async () => {
+    const shared: ReturnType<typeof makeSharedCounter> = makeSharedCounter({});
+    const counter: ReturnType<typeof makeCounter> = makeCounter({});
+
+    const facets: Record<
+      string,
+      Array<PlannedFacetValue>
+    > = await ResourceFacetPlanner.countPerFacet({
+      projectId: PROJECT_ID,
+      facetKeys: ["primaryEntityId", ...RESOURCE_FACET_CATALOG_KEYS],
+      limit: 500,
+      countFacet: counter.countFacet,
+      countResourceFacets: shared.countResourceFacets,
+    });
+
+    expect(shared.calls).toEqual([]);
+    expect(counter.counted).toEqual([]);
+    for (const facetKey of [
+      "primaryEntityId",
+      ...RESOURCE_FACET_CATALOG_KEYS,
+    ]) {
+      expect(facets[facetKey]).toEqual([]);
+    }
+  });
+
+  test("no resource facet asked for: no listing and no shared count", async () => {
+    const shared: ReturnType<typeof makeSharedCounter> = makeSharedCounter({});
+    const counter: ReturnType<typeof makeCounter> = makeCounter({
+      values: { environment: [{ value: "prod", count: 2 }] },
+    });
+
+    const facets: Record<
+      string,
+      Array<PlannedFacetValue>
+    > = await ResourceFacetPlanner.countPerFacet({
+      projectId: PROJECT_ID,
+      facetKeys: ["exceptionType", "environment"],
+      limit: 500,
+      countFacet: counter.countFacet,
+      countResourceFacets: shared.countResourceFacets,
+    });
+
+    expect(facets).toEqual({
+      exceptionType: [],
+      environment: [{ value: "prod", count: 2 }],
+    });
+    expect(shared.calls).toEqual([]);
+    expect(listEntitiesSpy.mock.calls).toHaveLength(0);
+  });
+
+  test.each(["rejects", "throws"] as const)(
+    "a shared count that %s keeps every listed facet's rows, at count 0",
+    async (fails: "rejects" | "throws") => {
+      listedRows = {
+        primaryEntityId: [entity("s1", "checkout")],
+        hostId: [entity("h1", "web-1")],
+      };
+      const counter: ReturnType<typeof makeCounter> = makeCounter({
+        values: { environment: [{ value: "prod", count: 2 }] },
+      });
+
+      const facets: Record<
+        string,
+        Array<PlannedFacetValue>
+      > = await ResourceFacetPlanner.countPerFacet({
+        projectId: PROJECT_ID,
+        facetKeys: ["primaryEntityId", "hostId", "environment"],
+        limit: 500,
+        countFacet: counter.countFacet,
+        countResourceFacets: makeSharedCounter({ fails }).countResourceFacets,
+      });
+
+      expect(facets).toEqual({
+        primaryEntityId: [{ value: "s1", count: 0, displayName: "checkout" }],
+        hostId: [{ value: "h1", count: 0, displayName: "web-1" }],
+        // A plain facet is not touched by it.
+        environment: [{ value: "prod", count: 2 }],
+      });
+    },
+  );
+
+  test("a facet the shared count did not answer keeps its rows at count 0", async () => {
+    listedRows = {
+      primaryEntityId: [entity("s1", "checkout")],
+      hostId: [entity("h1", "web-1")],
+    };
+
+    const facets: Record<
+      string,
+      Array<PlannedFacetValue>
+    > = await ResourceFacetPlanner.countPerFacet({
+      projectId: PROJECT_ID,
+      facetKeys: ["primaryEntityId", "hostId"],
+      limit: 500,
+      countFacet: makeCounter({}).countFacet,
+      countResourceFacets: (): Promise<
+        Record<string, Array<PlannedFacetValue>>
+      > => {
+        return Promise.resolve({
+          primaryEntityId: [{ value: "s1", count: 4 }],
+        });
+      },
+    });
+
+    expect(facets).toEqual({
+      primaryEntityId: [{ value: "s1", count: 4, displayName: "checkout" }],
+      hostId: [{ value: "h1", count: 0, displayName: "web-1" }],
+    });
+  });
+
+  test("a key asked for twice is counted once and answered once", async () => {
+    listedRows = { hostId: [entity("h1", "web-1")] };
+    const shared: ReturnType<typeof makeSharedCounter> = makeSharedCounter({
+      values: { hostId: [{ value: "h1", count: 2 }] },
+    });
+
+    const facets: Record<
+      string,
+      Array<PlannedFacetValue>
+    > = await ResourceFacetPlanner.countPerFacet({
+      projectId: PROJECT_ID,
+      facetKeys: ["hostId", "hostId"],
+      limit: 500,
+      countFacet: makeCounter({}).countFacet,
+      countResourceFacets: shared.countResourceFacets,
+    });
+
+    expect(shared.calls).toEqual([["hostId"]]);
+    expect(facets).toEqual({
+      hostId: [{ value: "h1", count: 2, displayName: "web-1" }],
+    });
+  });
+
+  test("the shared count runs beside the plain facets' counts, not after them", async () => {
+    listedRows = { hostId: [entity("h1", "web-1")] };
+
+    const sharedStarted: { resolve: () => void; promise: Promise<void> } =
+      ((): { resolve: () => void; promise: Promise<void> } => {
+        let resolve: () => void = (): void => {
+          // replaced below
+        };
+        const promise: Promise<void> = new Promise<void>(
+          (done: () => void): void => {
+            resolve = done;
+          },
+        );
+        return {
+          promise,
+          resolve: (): void => {
+            resolve();
+          },
+        };
+      })();
+
+    // The plain facet answers only once the shared count has started.
+    const facets: Record<
+      string,
+      Array<PlannedFacetValue>
+    > = await ResourceFacetPlanner.countPerFacet({
+      projectId: PROJECT_ID,
+      facetKeys: ["environment", "hostId"],
+      limit: 500,
+      countFacet: async (): Promise<Array<PlannedFacetValue>> => {
+        await sharedStarted.promise;
+        return [{ value: "prod", count: 1 }];
+      },
+      countResourceFacets: (
+        facetKeys: Array<string>,
+      ): Promise<Record<string, Array<PlannedFacetValue>>> => {
+        sharedStarted.resolve();
+        return Promise.resolve({
+          [facetKeys[0]!]: [{ value: "h1", count: 3 }],
+        });
+      },
+    });
+
+    expect(facets).toEqual({
+      environment: [{ value: "prod", count: 1 }],
+      hostId: [{ value: "h1", count: 3, displayName: "web-1" }],
+    });
+  });
+
+  test("a caller's limited scope keeps only what it may read, as with a count per facet", async () => {
+    listedRows = {
+      hostId: [
+        entity("h1", "web-1"),
+        entity("h2", "web-2"),
+        entity("h3", "web-3"),
+      ],
+    };
+    /*
+     * h2's telemetry is the caller's to read; h1 is kept because rows the
+     * caller reads name it; h3 is neither.
+     */
+    const scope: TelemetryReadScope = { readableIds: ["h2"], blockedIds: [] };
+    const values: Record<string, Array<PlannedFacetValue>> = {
+      hostId: [{ value: "h1", count: 4 }],
+    };
+
+    const perFacet: Record<
+      string,
+      Array<PlannedFacetValue>
+    > = await ResourceFacetPlanner.countPerFacet({
+      projectId: PROJECT_ID,
+      facetKeys: ["hostId"],
+      limit: 500,
+      scope,
+      countFacet: makeCounter({ values }).countFacet,
+    });
+    const sharedFacets: Record<
+      string,
+      Array<PlannedFacetValue>
+    > = await ResourceFacetPlanner.countPerFacet({
+      projectId: PROJECT_ID,
+      facetKeys: ["hostId"],
+      limit: 500,
+      scope,
+      countFacet: makeCounter({}).countFacet,
+      countResourceFacets: makeSharedCounter({ values }).countResourceFacets,
+    });
+
+    expect(sharedFacets).toEqual(perFacet);
+    expect(sharedFacets["hostId"]).toEqual([
+      { value: "h1", count: 4, displayName: "web-1" },
+      { value: "h2", count: 0, displayName: "web-2" },
+    ]);
   });
 });
 

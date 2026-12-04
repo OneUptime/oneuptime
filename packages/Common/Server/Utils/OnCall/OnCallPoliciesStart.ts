@@ -7,7 +7,8 @@ import CaptureSpan from "../Telemetry/CaptureSpan";
 
 /*
  * WHETHER A NEW INCIDENT'S OR ALERT'S ON-CALL POLICIES WERE STARTED BEFORE,
- * SO THAT NONE OF THEM RUNS TWICE FOR IT (#12323).
+ * SO THAT NONE OF THEM RUNS TWICE FOR IT (#12323). A new incident or alert
+ * episode's too (#12531).
  *
  * A record's create pages its on-call policies once, in its create's steps.
  * Those steps can run again for the same record. The follow-up job
@@ -41,7 +42,9 @@ export interface OnCallPoliciesStarted {
 // The record, by the execution log column that names it.
 export type OnCallPoliciesStartRecord =
   | { triggeredByIncidentId: ObjectID }
-  | { triggeredByAlertId: ObjectID };
+  | { triggeredByAlertId: ObjectID }
+  | { triggeredByIncidentEpisodeId: ObjectID }
+  | { triggeredByAlertEpisodeId: ObjectID };
 
 export default class OnCallPoliciesStart {
   /*

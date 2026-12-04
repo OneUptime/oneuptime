@@ -566,9 +566,15 @@ describe("in every language the Admin Dashboard speaks", () => {
         }
       }
 
-      // The settings are named as they are written, in every language.
+      /*
+       * The settings are named as they are written, in every language: each
+       * Docker Compose probe's own, with the name that tells them apart.
+       */
       const fix: string = String(locale[behindWords.fix]);
       expect(fix).toContain("GLOBAL_PROBE_1_MONITORING_WORKERS");
+      expect(fix).toContain("GLOBAL_PROBE_2_MONITORING_WORKERS");
+      expect(fix).toContain("GLOBAL_PROBE_1_NAME");
+      expect(fix).toContain("GLOBAL_PROBE_2_NAME");
       expect(fix).toContain("config.env");
       expect(fix).toContain("monitoringWorkers");
 
@@ -576,6 +582,11 @@ describe("in every language the Admin Dashboard speaks", () => {
       expect(devicesFix).toContain(
         "GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY",
       );
+      expect(devicesFix).toContain(
+        "GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY",
+      );
+      expect(devicesFix).toContain("GLOBAL_PROBE_1_NAME");
+      expect(devicesFix).toContain("GLOBAL_PROBE_2_NAME");
       expect(devicesFix).toContain("config.env");
       expect(devicesFix).toContain("networkDevicePollConcurrency");
     },

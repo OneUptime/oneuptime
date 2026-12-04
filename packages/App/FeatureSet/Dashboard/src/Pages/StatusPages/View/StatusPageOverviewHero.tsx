@@ -57,6 +57,7 @@ import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -333,22 +334,15 @@ const StatusPageOverviewHero: FunctionComponent<ComponentProps> = (
     void loadSnapshot({ isManualRefresh: false });
   }, [loadSnapshot]);
 
-  useEffect(() => {
-    const intervalMs: number | null =
-      getAutoRefreshIntervalInMs(autoRefreshInterval);
-
-    if (!intervalMs) {
-      return undefined;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      void loadSnapshot({ isManualRefresh: true });
-    }, intervalMs);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [autoRefreshInterval, loadSnapshot]);
+  /*
+   * The interval someone picked (off until they do): five reads a round, a
+   * list of monitors among them, so only while the tab is shown (#12441) -
+   * none while it is hidden, one on coming back, and none while the last
+   * round is still running.
+   */
+  useVisibilityAwareInterval((): Promise<void> => {
+    return loadSnapshot({ isManualRefresh: true });
+  }, getAutoRefreshIntervalInMs(autoRefreshInterval));
 
   const oneUptimeUrl: string = `${STATUS_PAGE_URL.toString()}/${statusPageIdString}`;
 

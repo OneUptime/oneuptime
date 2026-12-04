@@ -422,15 +422,24 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
       maxConnections: "max_connections",
     },
   },
+  /*
+   * The check names the global probe furthest behind, whichever it is, and
+   * Docker Compose runs two, each set by its own settings in config.env: so
+   * both, each with the GLOBAL_PROBE_n_NAME it goes with, never probe-1's
+   * for probe-2 (#11880).
+   */
   [InstanceCapacitySetting.ProbeCapacity]: {
     template: translationKey(
-      "Run more replicas of the probe, or let it check more monitors at once: raise its {{replicaCount}}, {{monitoringWorkers}} or {{monitorFetchLimit}} in the Helm values. On Docker Compose, raise {{compose}}.",
+      "Run more replicas of the probe, or let it check more monitors at once: raise its {{replicaCount}}, {{monitoringWorkers}} or {{monitorFetchLimit}} in the Helm values. On Docker Compose, raise {{compose1}} if {{name1}} is the probe's name, or {{compose2}} if {{name2}} is.",
     ),
     slots: {
       replicaCount: "replicaCount",
       monitoringWorkers: "monitoringWorkers",
       monitorFetchLimit: "monitorFetchLimit",
-      compose: "GLOBAL_PROBE_1_MONITORING_WORKERS",
+      compose1: "GLOBAL_PROBE_1_MONITORING_WORKERS",
+      name1: "GLOBAL_PROBE_1_NAME",
+      compose2: "GLOBAL_PROBE_2_MONITORING_WORKERS",
+      name2: "GLOBAL_PROBE_2_NAME",
     },
   },
 };

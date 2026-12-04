@@ -110,6 +110,8 @@ L'API risponde alle route dell'API HTTP di Loki, con `GET` o `POST`, sotto `/api
 
 Gli istanti sono nanosecondi dal 1970, secondi Unix o RFC 3339, e un intervallo è l'ora prima di `end`, salvo diversa indicazione. Una query di log restituisce `limit` righe, 100 per impostazione predefinita, le più recenti prima salvo con `direction=forward`. Le risposte sono nel formato di Loki, e gli errori sono testo semplice, come li scrive Loki. `/loki/api/v1/status/buildinfo` risponde come un server Loki 3.
 
+Le risposte delle query di metriche vengono conservate per qualche secondo. Una query di metriche il cui istante è adesso, o il cui intervallo finisce adesso, viene calcolata al massimo una volta ogni 15 secondi e condivisa da tutti quelli che la inviano e possono leggere gli stessi servizi; un intervallo di più di un'ora viene calcolato al massimo ogni 30 secondi, di più di un giorno ogni 45, e di una settimana o più ogni 60. Così chi guarda una dashboard condivide una sola risposta, e il suo punto più recente può essere vecchio di altrettanti secondi. Una query di metriche su un istante o un intervallo precedente risponde esattamente per l'istante che chiede, e una query di log legge le sue righe ogni volta. Ogni query conta per le 1.200 al minuto.
+
 ## Limiti
 
 Ogni query ha dei limiti, così una dashboard con molti pannelli non può sovraccaricare OneUptime:

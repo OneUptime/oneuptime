@@ -335,7 +335,7 @@ Bei ausgeschalteten Schaltern ändert das Verknüpfen nichts am Status einer War
 - **Nur der aktuelle Status zählt.** Einen vergangenen Eintrag zur **Zustands-Zeitachse** des Vorfalls hinzuzufügen – einen mit **Endet am** – bewegt keine Warnung.
 - **Verknüpfen allein ändert nie den Status einer Warnung.** Bei ausgeschalteten Schaltern bewegt der Vorfall seine Warnungen nie.
 
-Die Warnungen wechseln ihren Status im Hintergrund, kurz nach dem Vorfall. Jeder Wechsel läuft über die eigene Statuszeitachse der Warnung mit einer Ursache wie „Acknowledged because linked Incident INC-42 was acknowledged.“, sodass **Zustands-Zeitachse** und Feed der Warnung zeigen, warum sie sich bewegt hat. Die Eigentümer der Warnung erhalten dafür keine Statuswechsel-Benachrichtigung, aber der Statuswechsel wird wie jeder andere Statuswechsel einer Warnung in Slack und Microsoft Teams gepostet. Scheitert eine Warnung, bewegt zu werden, hält das die anderen nicht auf.
+Die Warnungen wechseln ihren Status im Hintergrund, kurz nach dem Vorfall. Jeder Wechsel läuft über die eigene Statuszeitachse der Warnung mit einer Ursache wie „Acknowledged because linked Incident INC-42 was acknowledged.“, sodass **Zustands-Zeitachse** und Feed der Warnung zeigen, warum sie sich bewegt hat. Die Eigentümer der Warnung erhalten dafür keine Statuswechsel-Benachrichtigung, und der Statuswechsel wird auch nicht in Slack oder Microsoft Teams gepostet: Gepostet wird der Statuswechsel des Vorfalls selbst. Scheitert eine Warnung, bewegt zu werden, hält das die anderen nicht auf.
 
 ### Wer eine verknüpfte Warnung bewegt
 

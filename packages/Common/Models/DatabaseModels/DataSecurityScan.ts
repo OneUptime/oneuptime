@@ -418,6 +418,28 @@ export default class DataSecurityScan extends BaseModel {
   })
   public requestsMade?: number = undefined;
 
+  /*
+   * The accounts a configuration read of an AWS organization connection
+   * covered, when a change in them made it due and it read those alone
+   * (#12625). Null when the read covered every account of its connection,
+   * and on a scan of any other kind: only such a read counts as the daily
+   * one (DataSecurityRunner.dueConnections).
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    computed: true,
+    title: "Accounts Read",
+    description:
+      "The only accounts a configuration read covered, when a change in them made it due. Not set when it read every account.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public accountScope?: Array<string> = undefined;
+
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
     type: TableColumnType.BigNumber,

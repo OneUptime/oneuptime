@@ -206,6 +206,9 @@ export const getDocsStaticCacheControl: (data: {
  * hands a .ps1 back as a string only when it is sent as text, which the
  * one-line Windows install command relies on.
  */
+// serve-static's own, for a file it has no maxAge for.
+export const DOCS_STATIC_DEFAULT_CACHE_CONTROL: string = "public, max-age=0";
+
 export const setDocsStaticHeaders: (
   res: ExpressResponse,
   filePath: string,
@@ -224,7 +227,12 @@ export const setDocsStaticHeaders: (
     version: request ? request.query[DOCS_STATIC_VERSION_PARAMETER] : undefined,
   });
 
-  if (cacheControl) {
-    res.setHeader("Cache-Control", cacheControl);
-  }
+  /*
+   * The rest as serve-static has always sent them, said here too for a file
+   * sent as the image compressed it, which serve-static does not send.
+   */
+  res.setHeader(
+    "Cache-Control",
+    cacheControl || DOCS_STATIC_DEFAULT_CACHE_CONTROL,
+  );
 };

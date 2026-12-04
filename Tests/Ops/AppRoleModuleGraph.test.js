@@ -26,8 +26,13 @@
  *     sign-in, the docs' routes or the telemetry routes;
  *   - a status page process loads the frontends, sign-in and the API, and
  *     none of the docs, MCP, the workers' jobs or the telemetry routes;
+ *   - no role loads the schema migrations' list: every process waits on
+ *     their names, and only the migrate job, or a process that applies them
+ *     as it starts, loads them, where SchemaMigrationRunner applies them
+ *     (#12145);
  *   - and the prune walk, which follows import(), still reaches every
- *     feature set, so the image keeps the packages each one needs.
+ *     feature set, so the image keeps the packages each one needs, and the
+ *     schema migrations, which a process that applies them loads.
  *
  * Only the program's own files are walked (App and Common): packages are
  * left out, as they are the same whichever role loads them.
@@ -322,6 +327,8 @@ function under(files, prefixes) {
 }
 
 const FEATURE_SET = "packages/App/FeatureSet/";
+const POSTGRES = "packages/Common/Server/Infrastructure/Postgres/";
+const SCHEMA_MIGRATIONS = `${POSTGRES}SchemaMigrations/`;
 
 describe("App/Index.ts imports each feature set where it starts it", () => {
   const source = parseIndex();
@@ -525,6 +532,26 @@ describe("what each role loads", () => {
     }
   });
 
+  /*
+   * Over 1,300 modules that a process which never applies them loaded for
+   * nothing. It waits on their names (SchemaMigrationWait); the runner
+   * loads them with import(), where they are applied. A feature may share a
+   * helper with the migration that backfilled its data (the shown images',
+   * the SLOs' labels and the incident custom fields' variable keys do): that
+   * one migration's module loads, the list does not.
+   */
+  test.each(Object.keys(ROLE_TIERS))(
+    "%s: not the schema migrations' list, and the wait for them",
+    async (role) => {
+      const files = await reached(role);
+
+      expect(files.has(`${SCHEMA_MIGRATIONS}Index.ts`)).toBe(false);
+      expect(under(files, [SCHEMA_MIGRATIONS]).length).toBeLessThan(10);
+      expect(files.has(`${POSTGRES}SchemaMigrationWait.ts`)).toBe(true);
+      expect(files.has(`${POSTGRES}SchemaMigrationRunner.ts`)).toBe(true);
+    },
+  );
+
   test("an ingest process loads a good deal less than one that starts everything", async () => {
     const ingest = await reached("ingest");
     const all = await reached("all");
@@ -556,5 +583,19 @@ describe("the image keeps every feature set", () => {
         kept: true,
       });
     }
+  });
+
+  test("and the schema migrations, which the App applies as it starts where nothing else does (Docker Compose)", async () => {
+    const files = reachedFrom(await graphOfApp(), [INDEX], true);
+    const migrations = fs
+      .readdirSync(path.join(REPO_ROOT, SCHEMA_MIGRATIONS))
+      .filter((name) => {
+        return /^\d{13}-.*\.ts$/.test(name);
+      });
+
+    expect(files.has(`${SCHEMA_MIGRATIONS}Index.ts`)).toBe(true);
+    expect(under(files, [SCHEMA_MIGRATIONS])).toHaveLength(
+      migrations.length + 1,
+    );
   });
 });

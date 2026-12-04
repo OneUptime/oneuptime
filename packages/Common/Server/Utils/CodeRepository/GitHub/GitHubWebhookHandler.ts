@@ -68,8 +68,8 @@ const DELIVERY_DEDUPE_NAMESPACE: string = "github-webhook-delivery";
 export interface GitHubWebhookHandlingResult {
   /*
    * True when this delivery started a run, wrote something to GitHub, or
-   * recorded that one of OneUptime's AI agent pull requests merged, closed
-   * or got new commits.
+   * recorded that one of OneUptime's AI agent pull requests merged, closed,
+   * got new commits or finished its CI.
    */
   handled: boolean;
   // A short machine-readable reason, for logs and tests.
@@ -148,6 +148,8 @@ export default class GitHubWebhookHandler {
           return await GitHubWebhookHandler.handleIssuesEvent(data);
         case GitHubWebhookEvent.PullRequest:
           return await GitHubWebhookHandler.handlePullRequestEvent(data);
+        case GitHubWebhookEvent.CheckSuite:
+          return await GitHubWebhookHandler.handleCheckSuiteEvent(data.payload);
         default:
           return NOT_HANDLED("event-not-interactive");
       }
@@ -206,8 +208,28 @@ export default class GitHubWebhookHandler {
       event === GitHubWebhookEvent.Issues ||
       event === GitHubWebhookEvent.PullRequest ||
       event === GitHubWebhookEvent.PullRequestReview ||
-      event === GitHubWebhookEvent.PullRequestReviewComment
+      event === GitHubWebhookEvent.PullRequestReviewComment ||
+      event === GitHubWebhookEvent.CheckSuite
     );
+  }
+
+  /*
+   * A check suite that completed: the CI of one of OneUptime's AI agent pull
+   * requests may have finished (GitHubFixPullRequestEvents, #12612). Nothing
+   * else here reads check suites.
+   */
+  private static async handleCheckSuiteEvent(
+    payload: JSONObject,
+  ): Promise<GitHubWebhookHandlingResult> {
+    const outcome: GitHubFixPullRequestOutcome =
+      await GitHubFixPullRequestEvents.onCheckSuiteEvent(payload);
+
+    return {
+      handled:
+        outcome === GitHubFixPullRequestOutcome.CiRead ||
+        outcome === GitHubFixPullRequestOutcome.DueForRead,
+      outcome: outcome,
+    };
   }
 
   /*

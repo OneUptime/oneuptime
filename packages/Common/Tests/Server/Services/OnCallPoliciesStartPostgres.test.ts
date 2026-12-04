@@ -1,6 +1,8 @@
 import Entities from "../../../Models/DatabaseModels/Index";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
+import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
 import AlertService from "../../../Server/Services/AlertService";
+import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeService";
 import IncidentService from "../../../Server/Services/IncidentService";
 import OnCallPoliciesStart, {
   OnCallPoliciesStarted,
@@ -21,7 +23,8 @@ jest.mock("../../../Server/Utils/Logger");
 
 /*
  * THE MARK THAT A NEW RECORD'S ON-CALL POLICIES STARTED, ON A REAL POSTGRES
- * (onCallPoliciesStartedAt, #12323).
+ * (onCallPoliciesStartedAt, #12323 for an incident or an alert, #12531 for an
+ * incident or alert episode).
  *
  * A record's create steps can run twice - where it was made, and in its
  * follow-up job taking over from a server that stopped - and both may reach
@@ -29,8 +32,8 @@ jest.mock("../../../Server/Utils/Logger");
  * that writes the mark only while it is empty: exactly one of them wins and
  * pages everything; the other reads the execution logs and pages only what
  * none names. Here the real services run the claim against copies of the
- * migrated Incident, Alert and OnCallDutyPolicyExecutionLog tables, racing
- * on separate connections.
+ * migrated Incident, Alert, IncidentEpisode, AlertEpisode and
+ * OnCallDutyPolicyExecutionLog tables, racing on separate connections.
  *
  * Opt in with RUN_POSTGRES_ON_CALL_POLICIES_START_TESTS=true and a migrated
  * database (ON_CALL_POLICIES_START_TEST_DATABASE_HOST, _PORT, _NAME;
@@ -42,7 +45,14 @@ const describePostgres: typeof describe.skip =
     ? describe
     : describe.skip;
 
-type Kind = "Incident" | "Alert";
+type Kind = "Incident" | "Alert" | "IncidentEpisode" | "AlertEpisode";
+
+const KINDS: Array<Kind> = [
+  "Incident",
+  "Alert",
+  "IncidentEpisode",
+  "AlertEpisode",
+];
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
 
@@ -53,12 +63,37 @@ interface Claimer {
 const SERVICE: Record<Kind, Claimer> = {
   Incident: IncidentService as unknown as Claimer,
   Alert: AlertService as unknown as Claimer,
+  IncidentEpisode: IncidentEpisodeService as unknown as Claimer,
+  AlertEpisode: AlertEpisodeService as unknown as Claimer,
+};
+
+// The execution logs' column that names a record of the kind.
+const LOG_COLUMN: Record<Kind, string> = {
+  Incident: "triggeredByIncidentId",
+  Alert: "triggeredByAlertId",
+  IncidentEpisode: "triggeredByIncidentEpisodeId",
+  AlertEpisode: "triggeredByAlertEpisodeId",
+};
+
+// What its policies' pages are sent as.
+const EVENT_TYPE: Record<Kind, string> = {
+  Incident: "Incident Created",
+  Alert: "Alert Created",
+  IncidentEpisode: "Incident Episode Created",
+  AlertEpisode: "Alert Episode Created",
 };
 
 function recordOf(kind: Kind, id: ObjectID): OnCallPoliciesStartRecord {
-  return kind === "Incident"
-    ? { triggeredByIncidentId: id }
-    : { triggeredByAlertId: id };
+  switch (kind) {
+    case "Incident":
+      return { triggeredByIncidentId: id };
+    case "Alert":
+      return { triggeredByAlertId: id };
+    case "IncidentEpisode":
+      return { triggeredByIncidentEpisodeId: id };
+    case "AlertEpisode":
+      return { triggeredByAlertEpisodeId: id };
+  }
 }
 
 describePostgres("the on-call policies' start mark, against Postgres", () => {
@@ -88,7 +123,7 @@ describePostgres("the on-call policies' start mark, against Postgres", () => {
     await database.initialize();
     await database.query(`CREATE SCHEMA "${schema}"`);
 
-    for (const table of ["Incident", "Alert", "OnCallDutyPolicyExecutionLog"]) {
+    for (const table of [...KINDS, "OnCallDutyPolicyExecutionLog"]) {
       await database.query(
         `CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING ALL)`,
       );
@@ -111,10 +146,31 @@ describePostgres("the on-call policies' start mark, against Postgres", () => {
     }
   });
 
-  describe.each(["Incident", "Alert"] as Array<Kind>)("an %s", (kind: Kind) => {
+  describe.each(KINDS)("a new %s", (kind: Kind) => {
     // A record as its insert writes it: its policies not started.
     async function seed(): Promise<ObjectID> {
       const id: ObjectID = ObjectID.generate();
+
+      if (kind === "IncidentEpisode" || kind === "AlertEpisode") {
+        const stateColumn: string =
+          kind === "IncidentEpisode"
+            ? "currentIncidentStateId"
+            : "currentAlertStateId";
+
+        await database.query(
+          `INSERT INTO "${schema}"."${kind}" ("_id", "projectId", "title", "${stateColumn}", "version")
+             VALUES ($1, $2, $3, $4, 1)`,
+          [
+            id.toString(),
+            PROJECT_ID.toString(),
+            "Checkout is down",
+            ObjectID.generate().toString(),
+          ],
+        );
+
+        return id;
+      }
+
       const severityColumn: string =
         kind === "Alert" ? "alertSeverityId" : "incidentSeverityId";
 
@@ -150,14 +206,14 @@ describePostgres("the on-call policies' start mark, against Postgres", () => {
       policyId: ObjectID,
     ): Promise<void> {
       await database.query(
-        `INSERT INTO "${schema}"."OnCallDutyPolicyExecutionLog" ("_id", "projectId", "onCallDutyPolicyId", "${kind === "Incident" ? "triggeredByIncidentId" : "triggeredByAlertId"}", "status", "statusMessage", "userNotificationEventType", "version")
+        `INSERT INTO "${schema}"."OnCallDutyPolicyExecutionLog" ("_id", "projectId", "onCallDutyPolicyId", "${LOG_COLUMN[kind]}", "status", "statusMessage", "userNotificationEventType", "version")
            VALUES ($1, $2, $3, $4, 'Executing', 'Started', $5, 1)`,
         [
           ObjectID.generate().toString(),
           PROJECT_ID.toString(),
           policyId.toString(),
           recordId.toString(),
-          kind === "Incident" ? "Incident Created" : "Alert Created",
+          EVENT_TYPE[kind],
         ],
       );
     }

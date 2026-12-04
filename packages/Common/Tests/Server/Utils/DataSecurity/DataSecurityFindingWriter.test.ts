@@ -1225,6 +1225,37 @@ describe("recordFailedScan", () => {
     expect(writtenScan().requestsMade).toBe(0);
   });
 
+  test("a failed read of only some accounts says which, so it counts for them alone; one of every account names none (#12625)", async () => {
+    await DataSecurityFindingWriter.recordFailedScan({
+      projectId: PROJECT_ID,
+      cloudConnectionId: ObjectID.generate(),
+      kind: DataSecurityScanKind.Configuration,
+      startedAt: STARTED_AT,
+      errorMessage: "The role cannot be assumed.",
+      accountScope: ["111111111111", "222222222222"],
+    });
+
+    expect(writtenScan().accountScope).toEqual([
+      "111111111111",
+      "222222222222",
+    ]);
+
+    for (const accountScope of [undefined, []]) {
+      scanSpy.mockClear();
+      await DataSecurityFindingWriter.recordFailedScan({
+        projectId: PROJECT_ID,
+        cloudConnectionId: ObjectID.generate(),
+        kind: DataSecurityScanKind.Configuration,
+        startedAt: STARTED_AT,
+        errorMessage: "The role cannot be assumed.",
+        accountScope,
+      });
+
+      // No scope: a read of every account, which the day's schedule counts.
+      expect(writtenScan().accountScope).toBeUndefined();
+    }
+  });
+
   test("a failure to record it is logged, never thrown", async () => {
     scanSpy.mockRejectedValue(new Error("Postgres went away"));
 

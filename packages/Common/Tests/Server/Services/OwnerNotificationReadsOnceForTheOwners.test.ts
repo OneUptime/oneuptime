@@ -1683,6 +1683,329 @@ describe("a notification's owners read what is theirs once (#12334)", () => {
     ).toHaveLength(1);
   });
 
+  /*
+   * #12603: the notifications that tell several people one after another,
+   * each seeded as they are told - an SLA breach's owners, a security
+   * case's people, a cost report's readers - tell them in one pass that
+   * names them all, as a delivery does. Whether each has a setting for the
+   * event yet is read once for everybody too (hasSettingFor), and only a
+   * setting that read finds is taken from it.
+   */
+  async function seedAndTellInOnePass(people: Array<User>): Promise<void> {
+    await SharedReads.newPass({
+      people: people.map((user: User): ObjectID | null => {
+        return user.id;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const person of people) {
+        await UserNotificationSettingService.ensureSettingExistsForUser({
+          userId: person.id!,
+          projectId: PROJECT_ID,
+          eventType: EVENT_TYPE,
+        });
+        await UserNotificationSettingService.sendUserNotification(
+          notificationFor(person),
+        );
+      }
+    });
+
+    await settle();
+  }
+
+  test("people a notification seeds and tells in one pass read each table once, whether they have a setting too: 30 as 3", async () => {
+    seedSettingsAsTheJobsDo();
+
+    const counted: Array<Record<string, number>> = [];
+
+    for (const count of [3, 30]) {
+      nextRowNumber = 0;
+      tables = emptyTables();
+      reads.length = 0;
+      sent.length = 0;
+      twilioReads.length = 0;
+      customChannelReads = 0;
+      projectReads = 0;
+
+      await seedAndTellInOnePass(owners(count));
+
+      // Each read was for everybody at once.
+      expect(
+        reads.filter((read: ReadMade): boolean => {
+          return !read.isForEverybody;
+        }),
+      ).toEqual([]);
+      expect(emailsSentTo()).toHaveLength(count);
+
+      counted.push(readCounts());
+    }
+
+    expect(counted[1]).toEqual(counted[0]);
+    // Whether they have a setting, then the setting: each read once.
+    expect(counted[1]!["settings"]).toBe(2);
+    expect(counted[1]!["settingCounts"]).toBeUndefined();
+    expect(readsOf("settings")[0]!.people).toBe(30);
+  });
+
+  test("seeding each on their own counted every person's setting: 30 people, 30 counts", async () => {
+    seedSettingsAsTheJobsDo();
+    const made: Array<User> = owners(30);
+
+    for (const person of made) {
+      await UserNotificationSettingService.ensureSettingExistsForUser({
+        userId: person.id!,
+        projectId: PROJECT_ID,
+        eventType: EVENT_TYPE,
+      });
+    }
+
+    expect(readCounts()["settingCounts"]).toBe(30);
+  });
+
+  test("a person the read for everybody finds no setting for reads their own before theirs is made, and only they do", async () => {
+    const build: () => Array<User> = (): Array<User> => {
+      nextRowNumber = 0;
+      tables = emptyTables();
+
+      return [
+        addOwner(tables, 1),
+        addOwner(tables, 2, { hasSetting: false }),
+        addOwner(tables, 3),
+        addOwner(tables, 4, { hasSetting: false }),
+        addOwner(tables, 5, { channels: { alertByCall: false } }),
+        addOwner(tables, 6, { hasSetting: false, isMember: false }),
+      ];
+    };
+
+    const seeded: Array<string> = seedSettingsAsTheJobsDo();
+
+    // Each seeded and told on their own, as before.
+    for (const person of build()) {
+      await UserNotificationSettingService.ensureSettingExistsForUser({
+        userId: person.id!,
+        projectId: PROJECT_ID,
+        eventType: EVENT_TYPE,
+      });
+      await UserNotificationSettingService.sendUserNotification(
+        notificationFor(person),
+      );
+    }
+
+    await settle();
+    const sentEachOnTheirOwn: Array<string> = sentInOrder();
+
+    sent.length = 0;
+    reads.length = 0;
+    seeded.length = 0;
+
+    await seedAndTellInOnePass(build());
+
+    // Exactly what each was sent before, a leaver nothing.
+    expect(sentInOrder()).toEqual(sentEachOnTheirOwn);
+    expect(emailsSentTo()).toEqual([
+      "owner1@example.com",
+      "owner2@example.com",
+      "owner3@example.com",
+      "owner4@example.com",
+      "owner5@example.com",
+    ]);
+
+    // Counted on their own: the three the read for everybody found nothing of.
+    expect(readsOf("settingCounts")).toHaveLength(3);
+    expect(seeded).toEqual(
+      [2, 4, 6].map((index: number): string => {
+        return ownerId(index).toString();
+      }),
+    );
+  });
+
+  test("a setting another server made since the read for everybody is found, not made a second time", async () => {
+    const made: Array<User> = [
+      addOwner(tables, 1, { hasSetting: false }),
+      addOwner(tables, 2, { hasSetting: false }),
+    ];
+    const seeded: Array<string> = seedSettingsAsTheJobsDo();
+
+    await SharedReads.newPass({
+      people: made.map((user: User): ObjectID | null => {
+        return user.id;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const person of made) {
+        await UserNotificationSettingService.ensureSettingExistsForUser({
+          userId: person.id!,
+          projectId: PROJECT_ID,
+          eventType: EVENT_TYPE,
+        });
+        await UserNotificationSettingService.sendUserNotification(
+          notificationFor(person),
+        );
+
+        if (person === made[0]) {
+          // Owner 2's, with SMS on: made elsewhere while owner 1 was told.
+          tables.settings.push({
+            _id: rowId(),
+            userId: ownerId(2).toString(),
+            projectId: PROJECT_ID.toString(),
+            eventType: EVENT_TYPE,
+            alertByEmail: true,
+            alertBySMS: true,
+          });
+        }
+      }
+    });
+    await settle();
+
+    expect(seeded).toEqual([ownerId(1).toString()]);
+    expect(emailsSentTo()).toEqual([
+      "owner1@example.com",
+      "owner2@example.com",
+    ]);
+    // Told as the setting another server made says.
+    expect(
+      sent.filter((one: Sent): boolean => {
+        return one.channel === "sms";
+      }),
+    ).toHaveLength(1);
+  });
+
+  /*
+   * And one another server made after everybody's settings were read - as
+   * a person who had one was told - is the one its person is told by.
+   * Their own count finds it, so their notification reads their own
+   * setting too. Handed the read for everybody's none of theirs, they were
+   * not told, where on their own they were.
+   */
+  test("REGRESSION: a setting another server made after everybody's settings were read is the one its person is told by", async () => {
+    const build: () => Array<User> = (): Array<User> => {
+      nextRowNumber = 0;
+      tables = emptyTables();
+
+      return [
+        // Has one: their notification reads everybody's settings.
+        addOwner(tables, 1),
+        addOwner(tables, 2, { hasSetting: false }),
+      ];
+    };
+
+    const seedAndTellEach: (people: Array<User>) => Promise<void> = async (
+      people: Array<User>,
+    ): Promise<void> => {
+      for (const person of people) {
+        await UserNotificationSettingService.ensureSettingExistsForUser({
+          userId: person.id!,
+          projectId: PROJECT_ID,
+          eventType: EVENT_TYPE,
+        });
+        await UserNotificationSettingService.sendUserNotification(
+          notificationFor(person),
+        );
+
+        if (person === people[0]) {
+          // Owner 2's, email and SMS on: made elsewhere as owner 1 was told.
+          tables.settings.push({
+            _id: rowId(),
+            userId: ownerId(2).toString(),
+            projectId: PROJECT_ID.toString(),
+            eventType: EVENT_TYPE,
+            alertByEmail: true,
+            alertBySMS: true,
+          });
+        }
+      }
+    };
+
+    const seeded: Array<string> = seedSettingsAsTheJobsDo();
+
+    // Each seeded and told on their own, as before.
+    await seedAndTellEach(build());
+    await settle();
+    const sentEachOnTheirOwn: Array<string> = sentInOrder();
+
+    sent.length = 0;
+    reads.length = 0;
+
+    const made: Array<User> = build();
+
+    await SharedReads.newPass({
+      people: made.map((user: User): ObjectID | null => {
+        return user.id;
+      }),
+    }).run(async (): Promise<void> => {
+      await seedAndTellEach(made);
+    });
+    await settle();
+
+    // Everybody's were read as owner 1 was told, before owner 2's was made.
+    expect(readsOf("settings")[0]).toEqual({
+      table: "settings",
+      isForEverybody: true,
+      people: 2,
+    });
+    // Found, not made a second time, and what each was sent on their own.
+    expect(seeded).toEqual([]);
+    expect(emailsSentTo()).toEqual([
+      "owner1@example.com",
+      "owner2@example.com",
+    ]);
+    expect(sentInOrder()).toEqual(sentEachOnTheirOwn);
+  });
+
+  test("a security case's seven events are each read once for everybody it tells, not once for each person", async () => {
+    const securityCaseEvents: Array<NotificationSettingEventType> = [
+      NotificationSettingEventType.SEND_SECURITY_CASE_OPENED_NOTIFICATION,
+      NotificationSettingEventType.SEND_SECURITY_CASE_ASSIGNED_NOTIFICATION,
+      NotificationSettingEventType.SEND_SECURITY_PLAYBOOK_APPROVAL_NOTIFICATION,
+      NotificationSettingEventType.SEND_SECURITY_CASE_TARGET_NOTIFICATION,
+      NotificationSettingEventType.SEND_SECURITY_CASE_TASK_ASSIGNED_NOTIFICATION,
+      NotificationSettingEventType.SEND_SECURITY_CASE_STEP_REGRESSED_NOTIFICATION,
+      NotificationSettingEventType.SEND_SECURITY_CASE_AI_HANDED_OFF_NOTIFICATION,
+    ];
+    const seeded: Array<string> = seedSettingsAsTheJobsDo();
+    const people: Array<User> = owners(10);
+
+    for (const person of people) {
+      for (const eventType of securityCaseEvents) {
+        tables.settings.push({
+          _id: rowId(),
+          userId: person.id!.toString(),
+          projectId: PROJECT_ID.toString(),
+          eventType: eventType,
+          alertByEmail: true,
+          alertByPush: true,
+        });
+      }
+    }
+
+    // Seeded as SecurityCaseNotifications seeds the people it tells.
+    const seedEveryone: () => Promise<void> = async (): Promise<void> => {
+      for (const person of people) {
+        await UserNotificationSettingService.addSecurityCaseNotificationSettings(
+          person.id!,
+          PROJECT_ID,
+        );
+      }
+    };
+
+    await seedEveryone();
+    expect(readsOf("settingCounts")).toHaveLength(70);
+
+    reads.length = 0;
+    await SharedReads.newPass({
+      people: people.map((user: User): ObjectID | null => {
+        return user.id;
+      }),
+    }).run(seedEveryone);
+
+    expect(readsOf("settingCounts")).toHaveLength(0);
+    expect(readsOf("settings")).toHaveLength(7);
+    expect(
+      readsOf("settings").every((read: ReadMade): boolean => {
+        return read.isForEverybody && read.people === 10;
+      }),
+    ).toBe(true);
+    expect(seeded).toEqual([]);
+  });
+
   test("outside a delivery's pass, a notification reads as it always did", async () => {
     const owner: User = owners(1)[0]!;
 

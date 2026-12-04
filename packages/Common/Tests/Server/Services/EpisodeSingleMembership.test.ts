@@ -143,8 +143,8 @@ interface Kind {
   validateNewMethod:
     | "validateIncidentsForNewEpisode"
     | "validateAlertsForNewEpisode";
-  countMethod: "updateIncidentCount" | "updateAlertCount";
-  lastAddedMethod: "updateLastIncidentAddedAt" | "updateLastAlertAddedAt";
+  // The episode's count, up by those added (#12325).
+  countMethod: "countIncidentsAdded" | "countAlertsAdded";
   episodeIdKey: "incidentEpisodeId" | "alertEpisodeId";
   idsKey: "incidentIds" | "alertIds";
   singleMembership: EpisodeSingleMembershipKind;
@@ -178,8 +178,7 @@ const KINDS: Array<Kind> = [
     heldMethod: "findIncidentIdsHeldInEpisodes",
     addMethod: "addIncidentsToEpisode",
     validateNewMethod: "validateIncidentsForNewEpisode",
-    countMethod: "updateIncidentCount",
-    lastAddedMethod: "updateLastIncidentAddedAt",
+    countMethod: "countIncidentsAdded",
     episodeIdKey: "incidentEpisodeId",
     idsKey: "incidentIds",
     singleMembership: INCIDENT_SINGLE_MEMBERSHIP,
@@ -213,8 +212,7 @@ const KINDS: Array<Kind> = [
     heldMethod: "findAlertIdsHeldInEpisodes",
     addMethod: "addAlertsToEpisode",
     validateNewMethod: "validateAlertsForNewEpisode",
-    countMethod: "updateAlertCount",
-    lastAddedMethod: "updateLastAlertAddedAt",
+    countMethod: "countAlertsAdded",
     episodeIdKey: "alertEpisodeId",
     idsKey: "alertIds",
     singleMembership: ALERT_SINGLE_MEMBERSHIP,
@@ -304,6 +302,16 @@ let memberReads: Array<{
   props: DatabaseCommonInteractionProps;
 }>;
 
+/*
+ * Every read of whether the episode has any member yet - for whether its
+ * owners are told of the first one added - with its query and what it
+ * selects. One row, not a count of them all (#12325).
+ */
+let episodeMemberReads: Array<{
+  query: Record<string, unknown>;
+  select?: Record<string, unknown> | undefined;
+}>;
+
 function member(
   kind: Kind,
   record: string,
@@ -375,14 +383,31 @@ function stubWorld(kind: Kind): void {
     return project;
   }) as never);
 
-  // One row: the duplicate check (this episode), or the latest membership.
+  /*
+   * One row: the duplicate check (this episode), or the latest membership -
+   * or, naming no record, whether the episode has any member yet: it has.
+   */
   jest
     .spyOn(kind.memberService, "findOneBy")
     .mockImplementation((async (findBy: {
       query: Record<string, unknown>;
+      select?: Record<string, unknown>;
       sort?: Record<string, unknown>;
       props: DatabaseCommonInteractionProps;
     }) => {
+      if (findBy.query[kind.recordIdColumn] === undefined) {
+        episodeMemberReads.push({
+          query: findBy.query,
+          select: findBy.select,
+        });
+
+        return member(
+          kind,
+          recordId(4),
+          idOf(findBy.query[kind.episodeIdColumn]),
+        );
+      }
+
       memberReads.push({
         query: findBy.query,
         sort: findBy.sort,
@@ -503,9 +528,6 @@ function stubWorld(kind: Kind): void {
     .spyOn(kind.episodeService, kind.countMethod)
     .mockResolvedValue(undefined as never);
   jest
-    .spyOn(kind.episodeService, kind.lastAddedMethod)
-    .mockResolvedValue(undefined as never);
-  jest
     .spyOn(kind.episodeService, "updateEpisodeSeverity")
     .mockResolvedValue(undefined as never);
   jest
@@ -588,6 +610,7 @@ beforeEach(() => {
   projectReads = [];
   creates = [];
   memberReads = [];
+  episodeMemberReads = [];
 });
 
 afterEach(() => {
@@ -900,6 +923,24 @@ describe.each(KINDS)("an $name's first membership", (kind: Kind) => {
     // The duplicate check (this episode), then the latest membership.
     expect(memberReads).toHaveLength(2);
     expect(memberReads[1]!.sort).toEqual({ createdAt: SortOrder.Descending });
+  });
+
+  test("whether the episode has a member yet is one row of it, not a count of them all (#12325)", async () => {
+    switchOff();
+
+    await marked(memberData(recordId(1)));
+
+    expect(episodeMemberReads).toHaveLength(1);
+    expect(Object.keys(episodeMemberReads[0]!.query)).toEqual([
+      kind.episodeIdColumn,
+    ]);
+    expect(idOf(episodeMemberReads[0]!.query[kind.episodeIdColumn])).toBe(
+      TARGET_EPISODE_ID,
+    );
+    expect(episodeMemberReads[0]!.select).toEqual({ _id: true });
+    expect(
+      (kind.memberService as unknown as { countBy: jest.Mock }).countBy,
+    ).not.toHaveBeenCalled();
   });
 });
 

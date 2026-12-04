@@ -24,16 +24,26 @@ import {
   LokiBounds,
   LokiCountingSource,
   LokiErrorAnswer,
+  LokiInstantQueryParameters,
+  LokiRangeQueryParameters,
   lokiLabelNamesOf,
   lokiLabelValuesOf,
   lokiSuccess,
+  nanosecondsToMilliseconds,
   readLokiBounds,
+  readLokiInstantQuery,
+  readLokiRangeQuery,
   readMatchSelectors,
   readStreamSelector,
   runLokiInstantQuery,
   runLokiRangeQuery,
   toLokiErrorAnswer,
 } from "../Utils/LogQL/LokiHttpApi";
+import CompatibleQueryAnswerCache, {
+  CompatibleQueryAnswerApi,
+  CompatibleQueryAnswerKey,
+  CompatibleQueryAnswerRoute,
+} from "../Utils/Telemetry/CompatibleQueryAnswerCache";
 import Log from "../../Models/AnalyticsModels/Log";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../Types/Exception/BadDataException";
@@ -383,24 +393,116 @@ const labelValues: (
 
 const router: ExpressRouter = Express.getRouter();
 
+/*
+ * A metric query's answer, kept for a few seconds for the next caller who
+ * asks the same of the same services (CompatibleQueryAnswerCache, #12266).
+ */
+const keptAnswer: (data: {
+  context: LokiRequestContext;
+  route: CompatibleQueryAnswerRoute;
+  readKey: () => CompatibleQueryAnswerKey | null;
+  work: () => Promise<JSONObject>;
+}) => Promise<JSONObject> = (data: {
+  context: LokiRequestContext;
+  route: CompatibleQueryAnswerRoute;
+  readKey: () => CompatibleQueryAnswerKey | null;
+  work: () => Promise<JSONObject>;
+}): Promise<JSONObject> => {
+  return CompatibleQueryAnswerCache.answer({
+    api: CompatibleQueryAnswerApi.Loki,
+    route: data.route,
+    projectId: data.context.projectId,
+    serviceFilter: data.context.serviceFilter,
+    nowMs: nanosecondsToMilliseconds(data.context.nowNs),
+    readKey: data.readKey,
+    work: data.work,
+  });
+};
+
 const instantQuery: LokiRouteHandler = handle(
   (context: LokiRequestContext): Promise<JSONObject> => {
-    return runLokiInstantQuery({
-      engine: context.engine,
-      source: context.counted,
-      params: context.params,
-      nowNs: context.nowNs,
+    return keptAnswer({
+      context,
+      route: CompatibleQueryAnswerRoute.Query,
+      readKey: (): CompatibleQueryAnswerKey | null => {
+        const asked: LokiInstantQueryParameters = readLokiInstantQuery(
+          context.params,
+          context.nowNs,
+        );
+
+        // A log query is refused at one time: said by the query, never kept.
+        if (asked.query.kind === "LogQuery") {
+          return null;
+        }
+
+        const timeMs: number = nanosecondsToMilliseconds(asked.timeNs);
+
+        return {
+          startMs: timeMs,
+          endMs: timeMs,
+          exactWindow: { timeNs: asked.timeNs.toString() },
+          parameters: { query: asked.queryText },
+        };
+      },
+      work: (): Promise<JSONObject> => {
+        return runLokiInstantQuery({
+          engine: context.engine,
+          source: context.counted,
+          params: context.params,
+          nowNs: context.nowNs,
+        });
+      },
     });
   },
 );
 
 const rangeQuery: LokiRouteHandler = handle(
   (context: LokiRequestContext): Promise<JSONObject> => {
-    return runLokiRangeQuery({
-      engine: context.engine,
-      source: context.counted,
-      params: context.params,
-      nowNs: context.nowNs,
+    return keptAnswer({
+      context,
+      route: CompatibleQueryAnswerRoute.QueryRange,
+      readKey: (): CompatibleQueryAnswerKey | null => {
+        const asked: LokiRangeQueryParameters = readLokiRangeQuery(
+          context.params,
+          context.nowNs,
+        );
+
+        /*
+         * Log lines are never kept. A client pages back through them by
+         * moving the end of its window to the nanosecond (Grafana's log
+         * panels, logcli), so a slot shared by neighbouring windows would
+         * hand it the page it already has; a live log panel's window is
+         * never asked twice; and a page of lines is the largest answer
+         * there is, up to 5,000 of them.
+         */
+        if (asked.query.kind === "LogQuery") {
+          return null;
+        }
+
+        return {
+          startMs: nanosecondsToMilliseconds(asked.bounds.startNs),
+          endMs: nanosecondsToMilliseconds(asked.bounds.endNs),
+          exactWindow: {
+            startNs: asked.bounds.startNs.toString(),
+            endNs: asked.bounds.endNs.toString(),
+          },
+          parameters: {
+            query: asked.queryText,
+            limit: asked.limit,
+            direction: asked.direction,
+            stepMs: asked.stepMs,
+            intervalMs: asked.intervalMs,
+          },
+        };
+      },
+      work: (): Promise<JSONObject> => {
+        return runLokiRangeQuery({
+          engine: context.engine,
+          source: context.counted,
+          params: context.params,
+          nowNs: context.nowNs,
+        });
+      },
     });
   },
 );

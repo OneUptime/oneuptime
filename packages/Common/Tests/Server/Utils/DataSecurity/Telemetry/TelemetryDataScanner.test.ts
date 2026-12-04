@@ -7,7 +7,10 @@ import {
   test,
 } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
-import { readStatementValues } from "../../../../Helpers/StatementEcho";
+import {
+  decodedQueryParams,
+  readStatementValues,
+} from "../../../../Helpers/StatementEcho";
 import RumApplication from "../../../../../Models/DatabaseModels/RumApplication";
 import Service from "../../../../../Models/DatabaseModels/Service";
 import AnalyticsDatabaseService, {
@@ -15,7 +18,10 @@ import AnalyticsDatabaseService, {
 } from "../../../../../Server/Services/AnalyticsDatabaseService";
 import RumApplicationService from "../../../../../Server/Services/RumApplicationService";
 import ServiceService from "../../../../../Server/Services/ServiceService";
-import { Statement } from "../../../../../Server/Utils/AnalyticsDatabase/Statement";
+import {
+  MAX_HEX_PARAMETER_LENGTH,
+  Statement,
+} from "../../../../../Server/Utils/AnalyticsDatabase/Statement";
 import {
   ContentScanOptions,
   ContentScanResult,
@@ -46,6 +52,7 @@ import {
   planMetricsToRead,
   readMetricRotationCursor,
   readMetricsToRead,
+  readNewestTimes,
   readTelemetryRecordValues,
   TELEMETRY_SCAN_MAX_BATCHED_METRIC_POINTS,
   TELEMETRY_SCAN_METRIC_SHARE_PER_OWNER,
@@ -130,6 +137,26 @@ function parameterAfter(statement: Statement, pattern: RegExp): unknown {
   return statement.query_params[match![1]!];
 }
 
+/*
+ * The times a wide table's sample reads its records at (#12640): sent hex
+ * encoded, in pieces when long, or as an empty array.
+ */
+const RECORD_TIMES: RegExp =
+  /IN \(SELECT fromUnixTimestamp64Nano\(toInt64\(arrayJoin\((?:CAST\((?:concat\()?unhex\(\{(p\d+)(?:_0)?:String\}|\{(p\d+):Array\(String\)\})/;
+
+// A piece of a long hex parameter: {p3_0:String}, {p3_1:String}, ...
+const HEX_PIECE: RegExp = /^p\d+_\d+$/;
+
+function recordTimesOf(statement: Statement): Array<string> {
+  const match: RegExpMatchArray | null = statement.query.match(RECORD_TIMES);
+
+  expect(match).not.toBeNull();
+
+  return decodedQueryParams(statement)[
+    (match![1] || match![2])!
+  ] as Array<string>;
+}
+
 function answer(rows: Array<JSONObject>): Results {
   return {
     json: (): Promise<unknown> => {
@@ -209,25 +236,80 @@ function listedSourcesOf(statement: Statement): Array<TelemetrySampleSource> {
     });
 }
 
+// How many of each owner's newest record times a listing picks (#12640).
+const NEWEST_PER_OWNER: RegExp =
+  /groupArraySorted\(\{(p\d+):Int32\}\)\(-toUnixTimestamp64Nano\((?:time|startTime)\)\)/;
+
+const NANOSECONDS_PER_MILLISECOND: bigint = BigInt(1_000_000);
+
+// The newest of an owner's records, as nanoseconds: its own, a millisecond apart.
+function newestTimesOf(ownerId: string, count: number): Array<string> {
+  const newest: bigint =
+    BigInt(Date.UTC(2026, 9, 27, 10, 59, 59)) * NANOSECONDS_PER_MILLISECOND -
+    BigInt(parseInt(ownerId.slice(-4), 16));
+
+  return Array.from({ length: count }, (_: unknown, index: number): string => {
+    return (newest - BigInt(index) * NANOSECONDS_PER_MILLISECOND).toString();
+  });
+}
+
+/*
+ * Each listed owner's newest record times, when the listing picks them:
+ * as many as it asks for, or as the owner has records.
+ */
+function withNewestTimes(
+  statement: Statement,
+  rows: Array<JSONObject>,
+): Array<JSONObject> {
+  const match: RegExpMatchArray | null =
+    statement.query.match(NEWEST_PER_OWNER);
+
+  if (!match) {
+    return rows;
+  }
+
+  const most: number = statement.query_params[match[1]!] as number;
+
+  return rows.map((row: JSONObject): JSONObject => {
+    if (row["newestTimes"] !== undefined) {
+      return row;
+    }
+
+    return {
+      ...row,
+      newestTimes: newestTimesOf(
+        String(row["ownerId"]),
+        Math.min(most, Number(row["records"])),
+      ),
+    };
+  });
+}
+
 /*
  * The rows ClickHouse would answer a statement with: a listing of several
  * sources gives each source's owners, each row naming its source.
  */
 function rowsFor(statement: Statement): Array<JSONObject> {
   if (isListingOfSeveral(statement)) {
-    return listedSourcesOf(statement).flatMap(
-      (source: TelemetrySampleSource): Array<JSONObject> => {
-        return (ownerRows[source] || []).map((row: JSONObject): JSONObject => {
-          return { ...row, ownerKind: source };
-        });
-      },
+    return withNewestTimes(
+      statement,
+      listedSourcesOf(statement).flatMap(
+        (source: TelemetrySampleSource): Array<JSONObject> => {
+          return (ownerRows[source] || []).map(
+            (row: JSONObject): JSONObject => {
+              return { ...row, ownerKind: source };
+            },
+          );
+        },
+      ),
     );
   }
 
-  return (
-    (isOwnersRead(statement) ? ownerRows : sampleRows)[sourceOf(statement)] ||
-    []
-  );
+  if (isOwnersRead(statement)) {
+    return withNewestTimes(statement, ownerRows[sourceOf(statement)] || []);
+  }
+
+  return sampleRows[sourceOf(statement)] || [];
 }
 
 /*
@@ -624,15 +706,22 @@ describe("the statements", () => {
         eventsPerSpan: 16,
         attributesPerEvent: 32,
       },
+      recordTimes: ["1761562798123456789", "1761562797000000000"],
     });
 
     expect(statement.query).toContain("substringUTF8(body, 1, {");
     expect(statement.query).toContain("arraySlice(mapKeys(attributes), 1, {");
-    // The keys first, from the light columns, then the wide ones of those.
+    // The records at the times the listing picked, and no other read of the table (#12640).
     expect(statement.query).toContain(
-      "AND (primaryEntityId, time) GLOBAL IN (SELECT primaryEntityId, time FROM ",
+      "AND time IN (SELECT fromUnixTimestamp64Nano(toInt64(arrayJoin(",
     );
-    expect(statement.query.match(/ BY primaryEntityId/g)?.length).toBe(2);
+    expect(recordTimesOf(statement)).toEqual([
+      "1761562798123456789",
+      "1761562797000000000",
+    ]);
+    expect(statement.query.match(/ FROM /g)).toHaveLength(1);
+    expect(statement.query).not.toContain("GLOBAL IN");
+    expect(statement.query.match(/ BY primaryEntityId/g)?.length).toBe(1);
     expect(statement.query).toContain("ORDER BY time DESC LIMIT {");
     expect(parameterAfter(statement, OWNERS_IN)).toEqual([CHECKOUT]);
     expect(parameterAfter(statement, LIMIT_BY)).toBe(25);
@@ -4588,6 +4677,343 @@ describe("each table's owners, listed in one read of its window (#12254)", () =>
     );
     expect(settings(sessions)).toBe(
       "SELECT rumApplicationId AS ownerId, uniq(sessionId) AS records FROM oneuptime.RumSessionV1 WHERE projectId = {p0:String} AND startTime >= {p1:DateTime64(9)} AND startTime <= {p2:DateTime64(9)} AND retentionDate >= now() GROUP BY rumApplicationId ORDER BY records DESC, ownerId ASC LIMIT {p3:Int32}",
+    );
+  });
+});
+
+/*
+ * A SAMPLE READS THE RECORDS ITS LISTING PICKED (#12640).
+ *
+ * A wide table's sample picked its records' keys by a subquery of its
+ * own, which read the window's light columns again: one more read of the
+ * window for each source sampled, more than half of what a scan read. The
+ * owners' listing, which reads every row of the window anyway, now picks
+ * the times of each owner's newest records beside its count, and the
+ * sample reads the records at those times. The table's window is read
+ * once a scan.
+ */
+describe("a sample reads the records its listing picked (#12640)", () => {
+  const WINDOW: { projectId: ObjectID; since: Date; until: Date } = {
+    projectId: PROJECT_ID,
+    since: new Date("2026-10-27T10:00:00.000Z"),
+    until: new Date("2026-10-27T11:00:00.000Z"),
+  };
+  const CAPS: {
+    textLength: number;
+    attributeValueLength: number;
+    attributesPerRecord: number;
+    eventsPerSpan: number;
+    attributesPerEvent: number;
+  } = {
+    textLength: 8192,
+    attributeValueLength: 4096,
+    attributesPerRecord: 128,
+    eventsPerSpan: 16,
+    attributesPerEvent: 32,
+  };
+  const WIDE_SOURCES: ReadonlyArray<TelemetrySampleSource> = [
+    TelemetrySampleSource.Logs,
+    TelemetrySampleSource.Traces,
+    TelemetrySampleSource.Exceptions,
+    TelemetrySampleSource.AiConversations,
+    TelemetrySampleSource.RumLogs,
+    TelemetrySampleSource.RumSpans,
+  ];
+
+  // The listings of a table's owners the scan sent.
+  function listingsOn(table: string): Array<Statement> {
+    return statements.filter((statement: Statement): boolean => {
+      return (
+        isOwnersRead(statement) &&
+        !isMetricsList(statement) &&
+        statement.query.includes(`.${table} `)
+      );
+    });
+  }
+
+  // How many of each owner's newest record times a listing picks, or null.
+  function newestPerOwnerOf(statement: Statement): number | null {
+    const match: RegExpMatchArray | null =
+      statement.query.match(NEWEST_PER_OWNER);
+
+    return match ? (statement.query_params[match[1]!] as number) : null;
+  }
+
+  function sampleOf(source: TelemetrySampleSource): Statement {
+    const samples: Array<Statement> = statementsOf(source, false);
+
+    expect(samples).toHaveLength(1);
+
+    return samples[0]!;
+  }
+
+  test("each wide table's listing picks its owners' newest record times, as many as a sample reads of one owner", async () => {
+    await scan();
+
+    const [logs] = listingsOn("LogItemV3");
+    const [spans] = listingsOn("SpanItemV3");
+    const [exceptions] = listingsOn("ExceptionItemV3");
+
+    // sampleSize 100, under the 1,000 rows a table.
+    expect(newestPerOwnerOf(logs!)).toBe(100);
+    expect(newestPerOwnerOf(spans!)).toBe(100);
+    expect(newestPerOwnerOf(exceptions!)).toBe(100);
+    // From the time column each table's window is read by.
+    expect(logs!.query).toContain(
+      " AS ownerId, arrayMap(t -> toString(-t), groupArraySorted({",
+    );
+    expect(logs!.query).toContain(
+      "})(-toUnixTimestamp64Nano(time))) AS newestTimes, count() AS records FROM ",
+    );
+    expect(spans!.query).toContain(
+      "})(-toUnixTimestamp64Nano(startTime))) AS newestTimes, count() AS records FROM ",
+    );
+    // A narrow table is read in one pass; a metric by its newest minute.
+    expect(listingsOn("RumSessionV1")[0]!.query).not.toContain("newestTimes");
+    expect(listingsOn("MetricItemV3")[0]!.query).not.toContain("newestTimes");
+    expect(statements.filter(isMetricsList)[0]!.query).not.toContain(
+      "groupArraySorted",
+    );
+
+    statements = [];
+    await scan(
+      options({
+        limits: { ...options().limits, maxRowsPerTable: 40 },
+      }),
+    );
+
+    expect(newestPerOwnerOf(listingsOn("LogItemV3")[0]!)).toBe(40);
+    expect(newestPerOwnerOf(listingsOn("SpanItemV3")[0]!)).toBe(40);
+  });
+
+  test("each sample reads the times its own owners were listed with, and reads its table no other way", async () => {
+    await scan();
+
+    // Each owner's newest, as many as it has, up to the 100 a sample reads of one.
+    expect(recordTimesOf(sampleOf(TelemetrySampleSource.Logs))).toEqual(
+      newestTimesOf(CHECKOUT, 100),
+    );
+    expect(recordTimesOf(sampleOf(TelemetrySampleSource.Traces))).toEqual(
+      newestTimesOf(CHECKOUT, 40),
+    );
+    expect(recordTimesOf(sampleOf(TelemetrySampleSource.Exceptions))).toEqual(
+      newestTimesOf(CHECKOUT, 5),
+    );
+    // Never the restricted AI tool's: its AI calls are listed, and not read.
+    expect(
+      recordTimesOf(sampleOf(TelemetrySampleSource.AiConversations)),
+    ).toEqual(newestTimesOf(CHECKOUT, 10));
+    expect(recordTimesOf(sampleOf(TelemetrySampleSource.RumLogs))).toEqual(
+      newestTimesOf(WEB_APP, 3),
+    );
+
+    for (const source of WIDE_SOURCES) {
+      for (const sample of statementsOf(source, false)) {
+        expect(sample.query.match(/ FROM /g)).toHaveLength(1);
+        expect(sample.query).not.toContain("GLOBAL IN");
+        expect(sample.query).not.toContain("groupArraySorted");
+      }
+    }
+
+    // A session is read in one pass, by no times.
+    expect(sampleOf(TelemetrySampleSource.RumSessions).query).not.toContain(
+      "fromUnixTimestamp64Nano",
+    );
+  });
+
+  test("with more owners than a read takes all of, each owner's newest are read, as many as its share, and the times are sent in pieces", async () => {
+    const owners: Array<string> = Array.from(
+      { length: 60 },
+      (_: unknown, index: number): string => {
+        return `0192f1a0-0000-7000-8000-0000000e${String(index).padStart(4, "0")}`;
+      },
+    );
+
+    ownerRows[TelemetrySampleSource.Logs] = owners.map(
+      (ownerId: string): JSONObject => {
+        return { ownerId, records: "5000" };
+      },
+    );
+    // One with fewer records than its share: all of them.
+    ownerRows[TelemetrySampleSource.Logs]![59]!["records"] = "7";
+
+    await scan();
+
+    const sample: Statement = sampleOf(TelemetrySampleSource.Logs);
+    // 5,000 records a read, 60 owners: 83 each.
+    const share: number = Math.floor(5000 / 60);
+    const expected: Array<string> = owners.flatMap(
+      (ownerId: string, index: number): Array<string> => {
+        return newestTimesOf(ownerId, index === 59 ? 7 : share);
+      },
+    );
+
+    expect(parameterAfter(sample, LIMIT_BY)).toBe(share);
+    expect(recordTimesOf(sample)).toEqual(expected);
+    expect(expected).toHaveLength(59 * share + 7);
+    // The listing picked 100 of each; the read asks for each one's share.
+    expect(newestPerOwnerOf(listingsOn("LogItemV3")[0]!)).toBe(100);
+    // About 110 KB of times: hex in pieces, each under what ClickHouse takes of a field.
+    expect(sample.query).toMatch(
+      /arrayJoin\(CAST\(concat\(unhex\(\{p\d+_0:String\}\), unhex\(\{p\d+_1:String\}\)/,
+    );
+
+    const pieces: Array<string> = Object.keys(sample.query_params).filter(
+      (name: string): boolean => {
+        return HEX_PIECE.test(name);
+      },
+    );
+
+    expect(pieces.length).toBeGreaterThanOrEqual(2);
+
+    for (const name of pieces) {
+      expect(String(sample.query_params[name]).length).toBeLessThanOrEqual(
+        MAX_HEX_PARAMETER_LENGTH,
+      );
+    }
+  });
+
+  test("an owner's listed times that are not nanosecond texts are never read by", async () => {
+    ownerRows[TelemetrySampleSource.Logs] = [
+      {
+        ownerId: CHECKOUT,
+        records: "1200",
+        newestTimes: [
+          "1761562798123456789",
+          // A JSON number has already lost its last digits.
+          Number("1761562797123456789"),
+          "1.761562796e18",
+          "",
+          "1761562795000000000; DROP TABLE",
+          "1761562794000000000",
+        ],
+      },
+    ];
+
+    await scan();
+
+    expect(recordTimesOf(sampleOf(TelemetrySampleSource.Logs))).toEqual([
+      "1761562798123456789",
+      "1761562794000000000",
+    ]);
+    expect(
+      readNewestTimes([
+        "0",
+        "-1",
+        "9223372036854775807",
+        "12345678901234567890",
+        "12a",
+        " 12",
+        null,
+        ["1"],
+      ]),
+    ).toEqual(["0", "-1", "9223372036854775807"]);
+    expect(readNewestTimes(undefined)).toEqual([]);
+    expect(readNewestTimes("1761562798123456789")).toEqual([]);
+  });
+
+  test("a wide table's sample with no times to read reads none of its records", () => {
+    const statement: Statement = buildTelemetrySampleStatement({
+      ...WINDOW,
+      source: TelemetrySampleSource.Traces,
+      ownerIds: [CHECKOUT],
+      perOwner: 10,
+      total: 10,
+      caps: CAPS,
+    });
+
+    expect(statement.query).toContain(
+      "AND startTime IN (SELECT fromUnixTimestamp64Nano(toInt64(arrayJoin({",
+    );
+    expect(recordTimesOf(statement)).toEqual([]);
+  });
+
+  test("the listings, built: each owner's newest record times beside its id and count, when asked for", () => {
+    const settings: (statement: Statement) => string = (
+      statement: Statement,
+    ): string => {
+      return statement.query.slice(0, statement.query.indexOf(" SETTINGS "));
+    };
+    const exceptions: Statement = buildTelemetryOwnersStatement({
+      ...WINDOW,
+      source: TelemetrySampleSource.Exceptions,
+      excludedOwnerIds: [],
+      limit: 200,
+      newestPerOwner: 25,
+    });
+
+    expect(settings(exceptions)).toBe(
+      "SELECT primaryEntityId AS ownerId, arrayMap(t -> toString(-t), groupArraySorted({p0:Int32})(-toUnixTimestamp64Nano(time))) AS newestTimes, count() AS records FROM oneuptime.ExceptionItemV3 WHERE projectId = {p1:String} AND time >= {p2:DateTime64(9)} AND time <= {p3:DateTime64(9)} AND retentionDate >= now() AND (assumeNotNull(primaryEntityType) IN ('', {p4:String}) AND isNotNull(primaryEntityType)) GROUP BY primaryEntityId ORDER BY records DESC, ownerId ASC LIMIT {p5:Int32}",
+    );
+    expect(exceptions.query_params["p0"]).toBe(25);
+
+    const spans: Statement = buildTelemetryOwnersOfTableStatement({
+      ...WINDOW,
+      sources: [
+        { source: TelemetrySampleSource.Traces, excludedOwnerIds: [AI_TOOL] },
+        { source: TelemetrySampleSource.AiConversations, excludedOwnerIds: [] },
+      ],
+      limit: 200,
+      newestPerOwner: 1000,
+    });
+
+    expect(spans.query).toContain(
+      "'') AS ownerKind, primaryEntityId AS ownerId, arrayMap(t -> toString(-t), groupArraySorted({",
+    );
+    expect(spans.query).toContain(
+      "})(-toUnixTimestamp64Nano(startTime))) AS newestTimes, count() AS records FROM oneuptime.SpanItemV3 WHERE ",
+    );
+    expect(newestPerOwnerOf(spans)).toBe(1000);
+    // Each source's own conditions, as before.
+    expect(listedSourcesOf(spans)).toEqual([
+      TelemetrySampleSource.Traces,
+      TelemetrySampleSource.AiConversations,
+    ]);
+    expect(excludedFrom(spans, TelemetrySampleSource.Traces)).toEqual([
+      AI_TOOL,
+    ]);
+    // Not asked for: none picked.
+    expect(
+      buildTelemetryOwnersOfTableStatement({
+        ...WINDOW,
+        sources: [
+          { source: TelemetrySampleSource.Traces, excludedOwnerIds: [] },
+        ],
+        limit: 200,
+      }).query,
+    ).not.toContain("newestTimes");
+
+    // Split by source, each owner keeps the times it was listed with.
+    expect(
+      splitOwnersBySource(
+        [
+          {
+            ownerKind: "Traces",
+            ownerId: CHECKOUT,
+            records: "40",
+            newestTimes: ["1761562798000000000"],
+          },
+          { ownerKind: "AiConversations", ownerId: CHECKOUT, records: "2" },
+        ],
+        [TelemetrySampleSource.Traces, TelemetrySampleSource.AiConversations],
+      ),
+    ).toEqual(
+      new Map([
+        [
+          TelemetrySampleSource.Traces,
+          [
+            {
+              ownerId: CHECKOUT,
+              records: "40",
+              newestTimes: ["1761562798000000000"],
+            },
+          ],
+        ],
+        [
+          TelemetrySampleSource.AiConversations,
+          [{ ownerId: CHECKOUT, records: "2" }],
+        ],
+      ]),
     );
   });
 });

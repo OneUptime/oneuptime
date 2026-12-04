@@ -223,6 +223,11 @@ function setUpService(data: {
       }
     }) as never);
 
+  // The verify sweep's answers, written only when they change a row.
+  jest
+    .spyOn(DashboardDomainService, "updateCnameStatusForDashboardDomain")
+    .mockResolvedValue(undefined as never);
+
   return service;
 }
 
@@ -933,6 +938,10 @@ describe("DashboardDomainService.verifyCnameWhoseCnameisNotVerified", () => {
       .spyOn(DashboardDomainService, "orderCertIfMissing")
       .mockResolvedValue(CertificateOrderOutcome.Ordered as never);
 
+    jest
+      .spyOn(DashboardDomainService, "updateCnameStatusForDashboardDomain")
+      .mockResolvedValue(undefined as never);
+
     jest.spyOn(DashboardDomainService, "findBy").mockImplementation((async (
       call: FindByCall,
     ) => {
@@ -958,7 +967,11 @@ describe("DashboardDomainService.verifyCnameWhoseCnameisNotVerified", () => {
 
     await DashboardDomainService.verifyCnameWhoseCnameisNotVerified();
 
-    expect(findByCalls[0]!.query).toEqual({ isCnameVerified: false });
+    // The domains due a check (CnameCheckSweep.test.ts holds it to the schedule).
+    expect(findByCalls[0]!.query).toEqual({
+      isCnameVerified: false,
+      updatedAt: expect.anything(),
+    });
     expect(checked.sort()).toEqual([
       "a.example.com",
       "b.example.com",
@@ -979,6 +992,10 @@ describe("DashboardDomainService.verifyCnameWhoseCnameisNotVerified", () => {
     jest
       .spyOn(DashboardDomainService, "orderCertIfMissing")
       .mockResolvedValue(CertificateOrderOutcome.Ordered as never);
+
+    jest
+      .spyOn(DashboardDomainService, "updateCnameStatusForDashboardDomain")
+      .mockResolvedValue(undefined as never);
 
     jest.spyOn(DashboardDomainService, "findBy").mockResolvedValue(
       Array.from({ length: total }, (_value: unknown, index: number) => {
@@ -1056,17 +1073,22 @@ describe("DashboardDomainService.verifyCnameWhoseCnameisNotVerified", () => {
     expect(service.ordered).toEqual([]);
   });
 
-  test("reads whether each domain serves an upload, and whether it is recorded as ordered", async () => {
+  test("reads with each due domain its token, whether it serves an upload, and whether it is recorded as ordering or serving a certificate", async () => {
     const { service } = setUpVerifySweep({ rows: [], verified: [] });
 
     await DashboardDomainService.verifyCnameWhoseCnameisNotVerified();
 
-    expect(service.findByCalls[0]!.query).toEqual({ isCnameVerified: false });
+    expect(service.findByCalls[0]!.query).toEqual({
+      isCnameVerified: false,
+      updatedAt: expect.anything(),
+    });
     expect(service.findByCalls[0]!.select).toEqual({
       _id: true,
       fullDomain: true,
+      cnameVerificationToken: true,
       isCustomCertificate: true,
       isSslOrdered: true,
+      isSslProvisioned: true,
     });
   });
 

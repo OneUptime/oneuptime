@@ -83,7 +83,7 @@ La **Cronologia** di un archivio dice cosa gli è successo, e chi l'ha fatto: qu
 | Cosa | Quando |
 | --- | --- |
 | Trovare nuovi archivi | Ogni 15 minuti |
-| Leggere la configurazione di una connessione cloud | Una volta al giorno, ed entro un'ora dopo che CloudTrail registra una modifica all'accesso, alla cifratura, ai backup o alla condivisione di un archivio di uno dei suoi account AWS, ma non prima di 3 ore dall'ultima lettura |
+| Leggere la configurazione di una connessione cloud | Una volta al giorno, ed entro un'ora dopo che CloudTrail registra una modifica all'accesso, alla cifratura, ai backup o alla condivisione di un archivio di uno dei suoi account AWS, ma non prima di 3 ore dall'ultima lettura di quell'account. In un'organizzazione AWS, quella lettura riguarda solo gli account con una modifica del genere |
 | Campionare il contenuto di un archivio | Ogni 24 ore, o con la frequenza indicata da **Scansiona ogni (ore)** |
 | Campionare la telemetria di ogni servizio | Ogni ora, sull'ultima ora |
 | Chiedere a un cluster di ricerca che gestisci se risponde senza credenziali | A ogni sua scansione del contenuto |

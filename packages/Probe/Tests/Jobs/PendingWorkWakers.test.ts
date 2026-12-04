@@ -43,6 +43,8 @@ jest.mock("Common/Server/Utils/BasicCron", () => {
   };
 });
 
+import CollectTableHealth from "../../Jobs/DataObservability/CollectTableHealth";
+import ScanDatabases from "../../Jobs/DataSecurity/ScanDatabases";
 import FetchScans from "../../Jobs/Discovery/FetchScans";
 import FetchMonitorTest from "../../Jobs/Monitor/FetchMonitorTest";
 import FetchDiagnostics from "../../Jobs/NetworkDevice/FetchDiagnostics";
@@ -53,8 +55,11 @@ import FetchPacketCaptures from "../../Jobs/PacketCapture/FetchPacketCaptures";
 import FetchStorageArrayWork from "../../Jobs/StorageArray/FetchStorageArrayWork";
 import FetchVMwareWork from "../../Jobs/VMware/FetchVMwareWork";
 import FetchXcpNgWork from "../../Jobs/XcpNg/FetchXcpNgWork";
-import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
+import ProbePendingWorkGate, {
+  DUE_WAKE_MARGIN_MS,
+} from "../../Utils/ProbePendingWorkGate";
 import {
+  PROBE_PENDING_WORK_DUE_IN_FIELD,
   PROBE_PENDING_WORK_FIELD,
   ProbePendingWorkFeature,
 } from "Common/Types/Probe/ProbePendingWork";
@@ -102,6 +107,22 @@ const WOKEN_JOBS: Array<WokenJob> = [
     feature: ProbePendingWorkFeature.OpenStackChecks,
     init: FetchOpenStackChecks,
   },
+  // A store added, or its scan or its tables' collection turned on (#12511).
+  { feature: ProbePendingWorkFeature.DataSecurity, init: ScanDatabases },
+  {
+    feature: ProbePendingWorkFeature.DataObservability,
+    init: CollectTableHealth,
+  },
+];
+
+/*
+ * The jobs that tick every five minutes, as they polled before hints, and
+ * are woken when their next work comes due as well (#12511): a scan due
+ * between two ticks would wait for the second.
+ */
+const WOKEN_WHEN_DUE: ReadonlyArray<ProbePendingWorkFeature> = [
+  ProbePendingWorkFeature.DataSecurity,
+  ProbePendingWorkFeature.DataObservability,
 ];
 
 function hints(
@@ -206,4 +227,44 @@ describe("each work job is woken when its hints turn to work (#12300)", () => {
       }),
     ).toBe(true);
   });
+});
+
+describe("a job that ticks every five minutes is woken when its work comes due (#12511)", () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ["performance"] });
+    ProbePendingWorkGate.reset();
+    mockCapturedCronJobs.length = 0;
+    mockRunBasicCronJobNow.mockClear();
+  });
+
+  afterEach(() => {
+    ProbePendingWorkGate.reset();
+    jest.useRealTimers();
+  });
+
+  test.each(WOKEN_JOBS)(
+    "$feature: woken at its due time only if it ticks every five minutes",
+    (job: WokenJob) => {
+      job.init();
+      const jobName: string = mockCapturedCronJobs[0]!.jobName;
+
+      ProbePendingWorkGate.updateFromAliveResponse(
+        {
+          [PROBE_PENDING_WORK_FIELD]: { [job.feature]: false },
+          [PROBE_PENDING_WORK_DUE_IN_FIELD]: { [job.feature]: 90_000 },
+        },
+        Date.now(),
+      );
+
+      jest.advanceTimersByTime(90_000 + DUE_WAKE_MARGIN_MS);
+
+      if (WOKEN_WHEN_DUE.includes(job.feature)) {
+        expect(mockRunBasicCronJobNow).toHaveBeenCalledTimes(1);
+        expect(mockRunBasicCronJobNow).toHaveBeenCalledWith(jobName);
+      } else {
+        // It ticks every ten seconds or every minute: its tick finds it.
+        expect(mockRunBasicCronJobNow).not.toHaveBeenCalled();
+      }
+    },
+  );
 });

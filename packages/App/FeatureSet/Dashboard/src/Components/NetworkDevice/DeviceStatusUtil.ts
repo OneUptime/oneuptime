@@ -7,9 +7,21 @@ import DeviceReachabilityUtil, {
 } from "Common/Utils/NetworkDevice/DeviceReachabilityUtil";
 import { NetworkDeviceMonitoringMethodUtil } from "Common/Types/NetworkDevice/NetworkDeviceMonitoringMethod";
 import ObjectID from "Common/Types/ObjectID";
+import OneUptimeDate from "Common/Types/Date";
 import MonitorNotCheckedReason from "Common/Types/Monitor/MonitorNotCheckedReason";
+import { ProbeConnectionStatus } from "Common/Models/DatabaseModels/Probe";
+import ProbeBehindUtil, {
+  ProbeBehindBy,
+  ProbeBehindByUnit,
+} from "Common/Types/Probe/ProbeBehind";
+import { PluralTemplate } from "Common/Types/Translator";
+import NetworkDeviceStalePoll, {
+  StalePoll,
+  StalePollState,
+} from "Common/Server/Utils/Monitor/NetworkDeviceStalePoll";
 import { getBoundMonitorNotCheckedReason } from "Common/Utils/NetworkDevice/BoundMonitorNotChecked";
 import {
+  translatePlural,
   translateTemplate,
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
@@ -182,6 +194,191 @@ export function getStaleTooltip(staleWindowInMinutes: number): string {
   return translateTemplate(
     "No poll has been attempted in the last {{minutes}} minutes, so this verdict may be out of date — check that this device's probe is online and keeping up with its fleet.",
     { minutes: staleWindowInMinutes },
+  );
+}
+
+/*
+ * A DEVICE WAITING ITS TURN ON A PROBE THAT IS BEHIND (#12619).
+ *
+ * Since #12606, a device whose probe is connected and behind on its network
+ * device polls may go as much longer without a poll as the probe is behind
+ * (plus five minutes) before its monitors say it is unreachable: it waits in
+ * the probe's queue, and its monitors keep the status of their last poll
+ * (NetworkDeviceStalePoll, StalePollState.WaitingForProbe). The Stale pill
+ * beside such a device is right - nothing has polled it lately - but its
+ * tooltip sent people to check that the probe is online and keeping up,
+ * when the page can say which probe, how far behind it is, and that the
+ * device's monitors are waiting with it. It says that now, decided by the
+ * rule the stale check itself runs, so the page and the monitors cannot
+ * disagree about which devices wait.
+ */
+
+/*
+ * What the pages that draw the Stale pill read for it, beside
+ * DEVICE_STATUS_SELECT: the device's address (a device with none is in no
+ * probe's queue) and its probe's name, connection, and how far behind it is
+ * on its network device polls (Types/Probe/ProbeBehind). Every reader of a
+ * device may read these (Probe's PROBE_PICKER_READERS).
+ */
+export const DEVICE_PROBE_WAIT_SELECT: {
+  hostname: boolean;
+  probe: {
+    name: boolean;
+    connectionStatus: boolean;
+    devicePollsLateSince: boolean;
+    devicePollsLastLateAt: boolean;
+    devicePollsLastLateDueAt: boolean;
+  };
+} = {
+  hostname: true,
+  probe: {
+    name: true,
+    connectionStatus: true,
+    devicePollsLateSince: true,
+    devicePollsLastLateAt: true,
+    devicePollsLastLateDueAt: true,
+  },
+};
+
+// A device's probe, as DEVICE_PROBE_WAIT_SELECT reads it.
+export interface DeviceWaitProbeRow {
+  name?: string | null | undefined;
+  connectionStatus?: ProbeConnectionStatus | string | null | undefined;
+  devicePollsLateSince?: Date | string | null | undefined;
+  devicePollsLastLateAt?: Date | string | null | undefined;
+  devicePollsLastLateDueAt?: Date | string | null | undefined;
+}
+
+// A device, as the pages that draw the Stale pill read it.
+export interface DeviceProbeWaitRow extends DeviceStatusRow {
+  probeId?: ObjectID | string | null | undefined;
+  isPollingEnabled?: boolean | null | undefined;
+  hostname?: string | null | undefined;
+  probe?: DeviceWaitProbeRow | null | undefined;
+}
+
+// A device waiting its turn: on which probe, and how far behind that is.
+export interface DeviceProbeWait {
+  // The probe's name, as written.
+  probeName: string;
+  // How far behind the probe is on its network device polls.
+  behindBy: ProbeBehindBy;
+}
+
+/*
+ * The Stale pill's tooltip for a device waiting its turn, by how far behind
+ * its probe is: in minutes, hours or days, as the probe lists say it
+ * (PROBE_BEHIND_BY). {{probe}}: the probe's name, as written.
+ */
+export const STALE_WAITING_FOR_PROBE_TOOLTIP: Record<
+  ProbeBehindByUnit,
+  PluralTemplate
+> = {
+  minute: {
+    one: "Its probe, {{probe}}, is {{count}} minute behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.",
+    other:
+      "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.",
+  },
+  hour: {
+    one: "Its probe, {{probe}}, is {{count}} hour behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.",
+    other:
+      "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.",
+  },
+  day: {
+    one: "Its probe, {{probe}}, is {{count}} day behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.",
+    other:
+      "Its probe, {{probe}}, is {{count}} days behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.",
+  },
+};
+
+// A Date, from the Date or the ISO string a row carries after a fetch.
+function toDate(value: Date | string | null | undefined): Date | undefined {
+  if (value === null || value === undefined || value === "") {
+    return undefined;
+  }
+
+  const date: Date = OneUptimeDate.fromString(value);
+
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
+
+/**
+ * Whether the device waits its turn on a probe that is behind - the stale
+ * check's own rule (NetworkDeviceStalePoll.getStalePoll) - and on which
+ * probe, how far behind; null when it does not, or the page did not read
+ * its probe's name.
+ */
+export function getDeviceProbeWait(
+  device: DeviceProbeWaitRow,
+  now: Date = OneUptimeDate.getCurrentDate(),
+): DeviceProbeWait | null {
+  const probe: DeviceWaitProbeRow | null | undefined = device.probe;
+  const probeName: string = (probe?.name || "").trim();
+
+  if (!probe || !probeName) {
+    return null;
+  }
+
+  const stalePoll: StalePoll = NetworkDeviceStalePoll.getStalePoll({
+    device: {
+      lastPolledAt: toDate(device.lastPolledAt),
+      pollingIntervalInMinutes: device.pollingIntervalInMinutes ?? undefined,
+      isPollingEnabled: device.isPollingEnabled ?? undefined,
+      probeId: device.probeId
+        ? new ObjectID(device.probeId.toString())
+        : undefined,
+      hostname: device.hostname ?? undefined,
+      monitoringMethod: device.monitoringMethod ?? undefined,
+    },
+    probe: {
+      name: probeName,
+      connectionStatus:
+        (probe.connectionStatus as ProbeConnectionStatus | null) ?? undefined,
+      devicePollsLateSince: toDate(probe.devicePollsLateSince),
+      devicePollsLastLateAt: toDate(probe.devicePollsLastLateAt),
+      devicePollsLastLateDueAt: toDate(probe.devicePollsLastLateDueAt),
+    },
+    now: now,
+  });
+
+  if (stalePoll.state !== StalePollState.WaitingForProbe) {
+    return null;
+  }
+
+  const behindByMs: number | null =
+    ProbeBehindUtil.getDevicePollsBehindByMs(probe);
+
+  if (behindByMs === null) {
+    return null;
+  }
+
+  return {
+    probeName: probeName,
+    behindBy: ProbeBehindUtil.getBehindByAmount(behindByMs),
+  };
+}
+
+/**
+ * The Stale pill's tooltip: for a device waiting its turn on a probe that is
+ * behind, which probe, how far behind, and that its monitors wait with it
+ * (getDeviceProbeWait); otherwise that nothing has polled it lately
+ * (getStaleTooltip).
+ */
+export function getStaleQualifierTooltip(
+  device: DeviceProbeWaitRow,
+  staleWindowInMinutes: number,
+  now?: Date,
+): string {
+  const wait: DeviceProbeWait | null = getDeviceProbeWait(device, now);
+
+  if (!wait) {
+    return getStaleTooltip(staleWindowInMinutes);
+  }
+
+  return translatePlural(
+    STALE_WAITING_FOR_PROBE_TOOLTIP[wait.behindBy.unit],
+    wait.behindBy.count,
+    { probe: wait.probeName },
   );
 }
 

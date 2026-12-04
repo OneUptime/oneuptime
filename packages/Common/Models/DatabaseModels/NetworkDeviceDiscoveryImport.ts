@@ -51,6 +51,17 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @Index(["projectId", "status"])
 @Index(["networkDeviceDiscoveryScanId", "createdAt"])
+/*
+ * The imports still going (ACTIVE_DISCOVERY_IMPORT_STATUSES), oldest first:
+ * every minute the sweep for the ones a dead worker left
+ * (DiscoveryImportRunner.sweep) reads them across every project (#12214).
+ * Partial: an import leaves it when it ends, so the sweep reads a few
+ * entries however many imports the table keeps. Keyed on what no write
+ * moves, so an import's progress writes stay HOT.
+ */
+@Index(["createdAt", "_id"], {
+  where: `"status" IN ('Queued', 'Running') AND "deletedAt" IS NULL`,
+})
 @TableMetadata({
   tableName: "NetworkDeviceDiscoveryImport",
   singularName: "Network Device Discovery Import",
@@ -364,8 +375,7 @@ export default class NetworkDeviceDiscoveryImport extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

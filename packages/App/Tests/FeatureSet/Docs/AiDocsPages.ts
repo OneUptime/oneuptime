@@ -197,6 +197,7 @@ export const OTHER_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Checks",
     "Read & write",
     "Permissions & events",
+    "Check suite",
     "Issue comment",
     "Pull request",
     "Pull request review",

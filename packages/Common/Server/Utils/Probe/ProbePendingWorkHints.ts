@@ -242,6 +242,52 @@ export default class ProbePendingWorkHints {
   }
 
   /*
+   * markPendingWithoutWaiting for work an edit made due, not a create
+   * (#12511): a connection or device moved to another probe, or made due at
+   * once by a changed setting, and a data store whose scan was turned on.
+   * The probe it was moved to may hold no hint of it, or a due time from
+   * before the edit. `readProbeIds` reads, once the edit is saved, the
+   * probe each such row is on now; each probe is marked once, for each of
+   * the features. Never throws: the edit is saved already, and a probe not
+   * marked finds the work at its fallback poll.
+   */
+  public static async markProbesPending(data: {
+    features: Array<ProbePendingWorkFeature>;
+    readProbeIds: () => Promise<Array<ObjectID | string | null | undefined>>;
+  }): Promise<void> {
+    if (data.features.length === 0) {
+      return;
+    }
+
+    let probeIds: Array<ObjectID | string | null | undefined> = [];
+
+    try {
+      probeIds = await data.readProbeIds();
+    } catch (err) {
+      logger.debug(
+        `ProbePendingWorkHints could not read the probes to mark pending for ${data.features.join(", ")}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return;
+    }
+
+    const marked: Set<string> = new Set();
+
+    for (const probeId of probeIds) {
+      const probeIdStr: string = probeId ? probeId.toString() : "";
+
+      if (!probeIdStr || marked.has(probeIdStr)) {
+        continue;
+      }
+
+      marked.add(probeIdStr);
+
+      for (const feature of data.features) {
+        ProbePendingWorkHints.markPendingWithoutWaiting(probeIdStr, feature);
+      }
+    }
+  }
+
+  /*
    * Reads optional pending-work hints for a probe during POST /alive.
    * Returns null when Redis is unavailable or no hints are recorded (fail-open).
    */

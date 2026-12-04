@@ -1075,6 +1075,30 @@ export default class AlertEpisode extends BaseModel {
   })
   public isOnCallPolicyExecuted?: boolean = undefined;
 
+  /*
+   * When the episode's create started its on-call policies (#12531): set
+   * once, by the step that pages them, in the write that claims them, before
+   * any of them runs. A later run of its create's steps - the follow-up job
+   * taking over from a server that stopped part-way (RecordCreatedFollowUp)
+   * - finds it set, and pages only the policies no execution log for the
+   * episode names yet: none runs twice for it. Null until then, for episodes
+   * with no on-call policy to run, and for every episode from before it.
+   * Written by that step and nobody else - computed: no caller's create is
+   * refused for it.
+   */
+  @ColumnAccessControl({ create: [], read: [], update: [] })
+  @TableColumn({
+    required: false,
+    computed: true,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "On-Call Policies Started At",
+    description:
+      "Internal: when the episode's create started its on-call policies, so that no later run of its create's steps runs one of them again.",
+  })
+  @Column({ type: ColumnType.Date, nullable: true })
+  public onCallPoliciesStartedAt?: Date = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [
@@ -1318,8 +1342,7 @@ export default class AlertEpisode extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

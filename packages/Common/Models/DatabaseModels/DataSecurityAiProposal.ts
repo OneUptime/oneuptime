@@ -617,8 +617,7 @@ export default class DataSecurityAiProposal extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "firstApprovedByUserId" })
@@ -686,8 +685,7 @@ export default class DataSecurityAiProposal extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "approvedByUserId" })
@@ -755,8 +753,7 @@ export default class DataSecurityAiProposal extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "dismissedByUserId" })
@@ -823,8 +820,7 @@ export default class DataSecurityAiProposal extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "undoneByUserId" })

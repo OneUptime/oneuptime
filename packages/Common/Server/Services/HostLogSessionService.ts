@@ -32,6 +32,8 @@ import AndroidAgentLogSessions, {
 } from "../../Utils/Host/AndroidAgentLogSessions";
 import { canonicalizeEntityValue } from "../../Utils/Telemetry/EntityKey";
 import logger from "../Utils/Logger";
+import InProcessMemo from "../Utils/InProcessMemo";
+import SingleFlight from "../Utils/SingleFlight";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import HostLogSessionNote, {
   HostLogSessionNoteResult,
@@ -56,6 +58,66 @@ export const LEVEL_NOT_OFFERED_MESSAGE: string =
 
 // The most sessions a device is told about at once.
 const MAX_SESSIONS_FOR_DEVICE: number = 10;
+
+/*
+ * THE DEVICES THAT HAVE A SESSION TO BE TOLD OF (#12292).
+ *
+ * Every device the Android agent runs on asks every minute
+ * (exchangeWithDevice), and there is almost never anything for it: a
+ * person asks for a log session, for one device, now and then. Each ask
+ * was three Postgres queries all the same - the host by its name, its
+ * sessions the clock may have ended, the sessions it is told - so a fleet
+ * of 50,000 devices was about 2,500 queries a second that found nothing.
+ *
+ * So each process keeps, for each project that has devices asking, the
+ * devices with a session to be told of: one waiting or running (one the
+ * clock has ended too, which the device's exchange ends in its row), or
+ * one cancelled within the hour a cancel is told
+ * (HOST_LOG_SESSION_CANCEL_NOTICE_MINUTES). They are kept by host
+ * identifier, folded as the exchange's host lookup folds the name a device
+ * sends (QueryHelper.findWithSameText). A device that is not one of them,
+ * and reports nothing, is answered with no sessions without a query: what
+ * the three queries would have answered it.
+ *
+ * A device that reports a session is exchanged as it always was. So is
+ * every device of a project whose devices cannot be known exactly: a host
+ * identifier that is not ASCII (Postgres' LOWER and JavaScript's may fold
+ * it differently), a session whose host was not read, more sessions than
+ * are read at once, or a read that failed.
+ *
+ * Kept for HOSTS_WITH_SESSIONS_TTL_IN_MS. A session asked for in this
+ * process forgets its project's devices at once (onCreateSuccess), and the
+ * device is told at its next exchange, as before. One asked for in another
+ * process is told once this one reads them again: at most half a minute
+ * later.
+ */
+export const HOSTS_WITH_SESSIONS_TTL_IN_MS: number = 30 * 1000;
+
+const HOSTS_WITH_SESSIONS_MAX_PROJECTS: number = 10_000;
+
+// The most sessions of each kind read at once for a project's devices.
+export const HOSTS_WITH_SESSIONS_MAX_SESSIONS: number = 5000;
+
+const ASCII_ONLY: RegExp = /^[\x20-\x7e]*$/;
+
+/*
+ * A project's devices with a session to be told of, by folded host
+ * identifier, or null when they cannot be known exactly.
+ */
+type HostsWithSessions = ReadonlySet<string> | null;
+
+const hostsWithSessionsMemo: InProcessMemo<HostsWithSessions> =
+  new InProcessMemo<HostsWithSessions>({
+    ttlInMs: HOSTS_WITH_SESSIONS_TTL_IN_MS,
+    maxEntries: HOSTS_WITH_SESSIONS_MAX_PROJECTS,
+  });
+
+/*
+ * Moved on each time a session is asked for in this process: a read of a
+ * project's devices begun before it is not kept, so it cannot hide the new
+ * session for the time it would be kept.
+ */
+let hostsWithSessionsGeneration: number = 0;
 
 /*
  * Log sessions (#9806, Types/Host/HostLogSession): asked for on an Android
@@ -208,6 +270,12 @@ export class Service extends ProjectReferencesService<Model> {
     createdItem: Model,
   ): Promise<Model> {
     const created: Model = await super.onCreateSuccess(onCreate, createdItem);
+
+    // Told at the device's next exchange (HOSTS_WITH_SESSIONS_TTL_IN_MS).
+    this.forgetHostsWithSessions(
+      createdItem.projectId || onCreate.createBy.data.projectId,
+    );
+
     // The saved row's device: onBeforeCreate left it in hostId, under either name it came.
     const hostId: ObjectID | undefined = createdItem.hostId;
 
@@ -356,6 +424,141 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Whether the device a name names may have a session to be told of:
+   * false only when it surely has none (HOSTS_WITH_SESSIONS_TTL_IN_MS).
+   */
+  private async mayHaveSessions(data: {
+    projectId: ObjectID;
+    hostName: string;
+  }): Promise<boolean> {
+    const hosts: HostsWithSessions = await this.findHostsWithSessions(
+      data.projectId,
+    );
+
+    return hosts === null || hosts.has(canonicalizeEntityValue(data.hostName));
+  }
+
+  /*
+   * A project's devices with a session to be told of, as this process
+   * keeps them: read when they are not kept, once however many devices ask
+   * at the same time (SingleFlight).
+   */
+  private async findHostsWithSessions(
+    projectId: ObjectID,
+  ): Promise<HostsWithSessions> {
+    const key: string = projectId.toString();
+    const kept: HostsWithSessions | undefined = hostsWithSessionsMemo.get(key);
+
+    if (kept !== undefined) {
+      return kept;
+    }
+
+    try {
+      return await SingleFlight.run(
+        `HostLogSessionService.hostsWithSessions:${key}`,
+        async (): Promise<HostsWithSessions> => {
+          const generation: number = hostsWithSessionsGeneration;
+          const hosts: HostsWithSessions =
+            await this.readHostsWithSessions(projectId);
+
+          if (generation === hostsWithSessionsGeneration) {
+            hostsWithSessionsMemo.set(key, hosts);
+          }
+
+          return hosts;
+        },
+      );
+    } catch (err) {
+      /*
+       * Not known, so the device is exchanged as it always was - which
+       * reports a database that cannot be read in its own answer.
+       */
+      logger.debug(
+        `Log sessions: could not read the devices of project ${key} with a session to be told of; exchanging in full.`,
+      );
+      logger.debug(err);
+      return null;
+    }
+  }
+
+  /*
+   * The devices of a project with a session waiting or running, or
+   * cancelled within the hour a cancel is told: the sessions the exchange
+   * may tell (exchangeWithDevice), read with their host's identifier.
+   */
+  private async readHostsWithSessions(
+    projectId: ObjectID,
+  ): Promise<HostsWithSessions> {
+    const now: Date = OneUptimeDate.getCurrentDate();
+
+    const waitingOrRunning: Array<Model> = await this.findBy({
+      query: {
+        projectId: projectId,
+        status: QueryHelper.any([...HOST_LOG_SESSION_ACTIVE_STATUSES]),
+      },
+      select: { _id: true, host: { hostIdentifier: true } },
+      skip: 0,
+      limit: HOSTS_WITH_SESSIONS_MAX_SESSIONS + 1,
+      props: { isRoot: true },
+    });
+
+    const cancelled: Array<Model> = await this.findBy({
+      query: {
+        projectId: projectId,
+        status: HostLogSessionStatus.Cancelled,
+        endedAt: QueryHelper.greaterThanEqualTo(
+          OneUptimeDate.addRemoveMinutes(
+            now,
+            -HOST_LOG_SESSION_CANCEL_NOTICE_MINUTES,
+          ),
+        ),
+      },
+      select: { _id: true, host: { hostIdentifier: true } },
+      skip: 0,
+      limit: HOSTS_WITH_SESSIONS_MAX_SESSIONS + 1,
+      props: { isRoot: true },
+    });
+
+    if (
+      waitingOrRunning.length > HOSTS_WITH_SESSIONS_MAX_SESSIONS ||
+      cancelled.length > HOSTS_WITH_SESSIONS_MAX_SESSIONS
+    ) {
+      return null;
+    }
+
+    const hosts: Set<string> = new Set<string>();
+
+    for (const session of [...waitingOrRunning, ...cancelled]) {
+      const hostIdentifier: unknown = session.host?.hostIdentifier;
+
+      if (
+        typeof hostIdentifier !== "string" ||
+        !ASCII_ONLY.test(hostIdentifier)
+      ) {
+        return null;
+      }
+
+      hosts.add(canonicalizeEntityValue(hostIdentifier));
+    }
+
+    return hosts;
+  }
+
+  /*
+   * Forget the devices with a session kept for a project - for every
+   * project without one - and any read of them begun before now.
+   */
+  public forgetHostsWithSessions(projectId?: ObjectID | undefined): void {
+    hostsWithSessionsGeneration++;
+
+    if (projectId) {
+      hostsWithSessionsMemo.delete(projectId.toString());
+    } else {
+      hostsWithSessionsMemo.clear();
+    }
+  }
+
+  /*
    * One exchange with a device's Android agent: what became of the
    * sessions it has, and the sessions open for it. The device is found by
    * its host.name in the key's project; a device OneUptime has not heard
@@ -366,6 +569,21 @@ export class Service extends ProjectReferencesService<Model> {
     projectId: ObjectID;
     request: DeviceLogSessionRequest;
   }): Promise<JSONObject> {
+    /*
+     * A device with nothing to report and no session to be told of - every
+     * device, nearly every minute - is answered without a query
+     * (HOSTS_WITH_SESSIONS_TTL_IN_MS above).
+     */
+    if (
+      data.request.reports.length === 0 &&
+      !(await this.mayHaveSessions({
+        projectId: data.projectId,
+        hostName: data.request.hostName,
+      }))
+    ) {
+      return AndroidAgentLogSessions.toAnswer([]);
+    }
+
     const host: Host | null = await HostService.findOneBy({
       query: {
         projectId: data.projectId,

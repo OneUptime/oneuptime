@@ -1581,8 +1581,7 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

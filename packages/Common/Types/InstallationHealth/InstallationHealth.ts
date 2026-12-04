@@ -30,6 +30,7 @@ import {
   ProbeFleetProbeDiagnostics,
   ProbeReplicaDiagnostics,
   ProbeReplicaIssueKind,
+  readProbeConfigEnvPrefix,
 } from "../Probe/ProbeReplicaDiagnostics";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
 import ServerSetupChecklistUtil, {
@@ -439,13 +440,21 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Give the workers more memory and CPU, and read the app's log for jobs that keep failing.",
     ),
   },
+  /*
+   * A global probe's fixes when OneUptime cannot tell whose settings in
+   * config.env it is set by (#11880): the Helm chart's probes, a probe run
+   * by hand. Docker Compose runs two, each set by its own, so the fix names
+   * both, each with the GLOBAL_PROBE_n_NAME it goes with, rather than
+   * probe-1's for either. One that says whose it is gets its own
+   * (INSTALLATION_HEALTH_COMPOSE_PROBE_FIX).
+   */
   [InstallationHealthFindingId.GlobalProbeBehind]: {
     title: translationKey("Global probes"),
     words: translationKey(
       "{{probe}} is behind: since {{time}}, its monitors have waited more than a minute past their check time, so they are checked less often than set.",
     ),
     fix: translationKey(
-      "Give the probe more CPU and memory, or let it check more monitors at once: raise GLOBAL_PROBE_1_MONITORING_WORKERS in config.env, or the probe's monitoringWorkers in the Helm values.",
+      "Give the probe more CPU and memory, or let it check more monitors at once: raise its monitoringWorkers in the Helm values. On Docker Compose, raise GLOBAL_PROBE_1_MONITORING_WORKERS in config.env if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_MONITORING_WORKERS if GLOBAL_PROBE_2_NAME is.",
     ),
   },
   [InstallationHealthFindingId.GlobalProbeDevicesBehind]: {
@@ -454,7 +463,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "{{probe}} is behind on its network devices: since {{time}}, they have waited more than a minute past their poll time, so they are polled less often than set.",
     ),
     fix: translationKey(
-      "Let the probe poll more devices at once: raise GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env, or the probe's networkDevicePollConcurrency in the Helm values, and give it the CPU to match.",
+      "Let the probe poll more devices at once, and give it the CPU to match: raise its networkDevicePollConcurrency in the Helm values. On Docker Compose, raise GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY if GLOBAL_PROBE_2_NAME is.",
     ),
   },
   [InstallationHealthFindingId.ProbeWorkRefused]: {
@@ -642,7 +651,13 @@ export const INSTALLATION_HEALTH_ABOUT_DEVICES: InstallationHealthPluralWords =
  * a minute against how many it needs to, and what to set - on its one copy,
  * or on the replicas the Helm chart runs (probes.<name>.replicaCount) -
  * rather than to raise the setting, never by how much. Or that it is
- * catching up, and nothing needs to change.
+ * catching up, and nothing needs to change. On its one copy, when OneUptime
+ * cannot tell whose settings in config.env it is set by, the fix names the
+ * Helm value and both Docker Compose probes' settings, each with the
+ * GLOBAL_PROBE_n_NAME it goes with; one that says whose it is gets its own
+ * (INSTALLATION_HEALTH_COMPOSE_PROBE_FIX). More copies than one are the
+ * Helm chart's to run: Docker Compose runs each of its probes as one
+ * container on the host's network and one port.
  */
 export const INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX: Readonly<{
   oneCopy: string;
@@ -650,7 +665,7 @@ export const INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX: Readonly<{
   catchingUp: string;
 }> = {
   oneCopy: translationKey(
-    "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env, or the probe's networkDevicePollConcurrency in the Helm values, to {{value}}, and give it the CPU to match.",
+    "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's networkDevicePollConcurrency in the Helm values to {{value}}, and give it the CPU to match. On Docker Compose, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env to {{value}} if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY if GLOBAL_PROBE_2_NAME is.",
   ),
   copies: translationKey(
     "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's replicaCount to {{copies}} and its networkDevicePollConcurrency to {{value}} in the Helm values, and give it the CPU to match.",
@@ -658,6 +673,35 @@ export const INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX: Readonly<{
   catchingUp: translationKey(
     "It polls {{polls}} a minute and needs to poll only {{due}} a minute to poll each as often as set, so it is catching up: nothing on it needs to change.",
   ),
+};
+
+/*
+ * The fixes of a global probe that Docker Compose runs and that says whose
+ * settings in config.env it is set by (configEnvPrefix, #11880): its own,
+ * {{setting}} - GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY for probe-2 -
+ * never another probe's. Behind on its monitors, on its network devices,
+ * and on them with what to set on its one copy.
+ */
+export const INSTALLATION_HEALTH_COMPOSE_PROBE_FIX: Readonly<{
+  monitorChecks: string;
+  devicePolls: string;
+  devicePollsOneCopy: string;
+}> = {
+  monitorChecks: translationKey(
+    "Give the probe more CPU and memory, or let it check more monitors at once: raise {{setting}} in config.env.",
+  ),
+  devicePolls: translationKey(
+    "Let the probe poll more devices at once, and give it the CPU to match: raise {{setting}} in config.env.",
+  ),
+  devicePollsOneCopy: translationKey(
+    "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set {{setting}} in config.env to {{value}}, and give it the CPU to match.",
+  ),
+};
+
+// Each kind of work's setting, after a Docker Compose probe's prefix.
+const COMPOSE_PROBE_SETTING_SUFFIXES: Record<ProbeBehindWork, string> = {
+  [ProbeBehindWork.MonitorChecks]: "_MONITORING_WORKERS",
+  [ProbeBehindWork.DevicePolls]: "_NETWORK_DEVICE_POLL_CONCURRENCY",
 };
 
 // A behind global probe's fix that says what to set, and what fills it in.
@@ -767,6 +811,14 @@ export interface InstallationHealthProbeBehind {
    * that does not read it.
    */
   capacity?: ProbeDevicePollCapacity | undefined;
+  /*
+   * Whose settings in config.env the probe is set by, when Docker Compose
+   * runs it and every copy of it says the same: GLOBAL_PROBE_2 for probe-2
+   * (getProbeConfigEnvPrefix, #11880). Its fix then names its own setting.
+   * Left out when OneUptime cannot tell, and by a reader that does not read
+   * it: the fix then names both probes' settings.
+   */
+  configEnvPrefix?: string | undefined;
 }
 
 // Valkey INFO snapshot evaluated by the doctor (primary or dedicated queue instance).
@@ -2194,7 +2246,9 @@ export default class InstallationHealthUtil {
    * resize global probes OneUptime was handing nothing to - but that
    * nothing on the probe needs to change (#11322). Otherwise one behind on
    * its network devices says what to set to keep up, when OneUptime can
-   * tell (getDevicePollFix, #11880).
+   * tell (getDevicePollFix, #11880). A probe that Docker Compose runs, and
+   * that says whose settings in config.env it is set by, is told its own
+   * setting (getComposeProbeSetting): probe-2's, never probe-1's.
    */
   public static probeFindings(
     facts: InstallationHealthFacts,
@@ -2230,10 +2284,24 @@ export default class InstallationHealthUtil {
             ? ProbeBehindUtil.getBehindByAmount(probe.behindByMs)
             : null;
         const hasTime: boolean = !Number.isNaN(Date.parse(probe.since));
+        const composeSetting: string | null = isWorkRefused
+          ? null
+          : InstallationHealthUtil.getComposeProbeSetting({
+              configEnvPrefix: probe.configEnvPrefix,
+              work: work,
+            });
         const sizedFix: InstallationHealthDevicePollFix | null =
           work === ProbeBehindWork.DevicePolls && !isWorkRefused
-            ? InstallationHealthUtil.getDevicePollFix(probe.capacity)
+            ? InstallationHealthUtil.getDevicePollFix(
+                probe.capacity,
+                composeSetting,
+              )
             : null;
+        const ownFix: string | null = composeSetting
+          ? work === ProbeBehindWork.DevicePolls
+            ? INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePolls
+            : INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.monitorChecks
+          : null;
         const plurals: Record<string, InstallationHealthPlural> = {
           ...(behindBy
             ? {
@@ -2257,13 +2325,17 @@ export default class InstallationHealthUtil {
             ? INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX
             : sizedFix
               ? sizedFix.fix
-              : words.fix,
+              : ownFix || words.fix,
           values: {
             probe: probe.name,
             ...(hasTime
               ? {}
               : { time: InstallationHealthUtil.formatTime(probe.since) }),
-            ...(sizedFix ? sizedFix.values : {}),
+            ...(sizedFix
+              ? sizedFix.values
+              : composeSetting
+                ? { setting: composeSetting }
+                : {}),
           },
           plurals: Object.keys(plurals).length > 0 ? plurals : undefined,
           times: hasTime ? { time: probe.since } : undefined,
@@ -2275,14 +2347,37 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * A Docker Compose probe's own setting for the work it is behind on -
+   * GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY for probe-2 - by whose
+   * settings in config.env it says it is set by (#11880). Null when it did
+   * not say, or said something that is not a probe's prefix
+   * (readProbeConfigEnvPrefix): its fix then names both probes' settings.
+   */
+  public static getComposeProbeSetting(data: {
+    configEnvPrefix: string | undefined;
+    work: ProbeBehindWork;
+  }): string | null {
+    const prefix: string | null = readProbeConfigEnvPrefix(
+      data.configEnvPrefix,
+    );
+
+    return prefix
+      ? `${prefix}${COMPOSE_PROBE_SETTING_SUFFIXES[data.work]}`
+      : null;
+  }
+
+  /*
    * A global probe behind on its network devices, in its fix (#11880): how
    * many devices it polls a minute against how many it needs to, and what
-   * to set, the value as it is typed. Null when OneUptime cannot tell, and
-   * when its copies did not say how many they may poll at once (before
-   * 18.3.0): its fix then says to raise the setting, as before.
+   * to set, the value as it is typed - on its one copy, `setting` when it
+   * is a Docker Compose probe's own (getComposeProbeSetting). Null when
+   * OneUptime cannot tell, and when its copies did not say how many they
+   * may poll at once (before 18.3.0): its fix then says to raise the
+   * setting, as before.
    */
   public static getDevicePollFix(
     capacity: ProbeDevicePollCapacity | undefined,
+    setting: string | null = null,
   ): InstallationHealthDevicePollFix | null {
     if (!capacity) {
       return null;
@@ -2318,11 +2413,17 @@ export default class InstallationHealthUtil {
     const value: string = capacity.suggestedPollsAtOnceEach.toString();
 
     if (capacity.suggestedCopies === 1) {
-      return {
-        fix: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.oneCopy,
-        values: { value: value },
-        plurals: plurals,
-      };
+      return setting
+        ? {
+            fix: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePollsOneCopy,
+            values: { setting: setting, value: value },
+            plurals: plurals,
+          }
+        : {
+            fix: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.oneCopy,
+            values: { value: value },
+            plurals: plurals,
+          };
     }
 
     return {

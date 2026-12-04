@@ -242,6 +242,14 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
 
     const podNameColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "podName",
+      /*
+       * A pod's name ends in hashes no two pods share: ZSTD(1) keeps it in
+       * 59% of what LZ4 did, the node's name in 42% and the provider id in
+       * 57% (#12232). The names a cluster, a namespace or a controller repeats
+       * over its rows stay on LZ4, which keeps them smaller
+       * (TelemetryColumnCodecs.test.ts lists them).
+       */
+      codec: { codec: "ZSTD", level: 1 },
       title: "Pod Name",
       description: "Name of the pod, when the row is pod- or container-level.",
       required: true,
@@ -276,6 +284,7 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
 
     const nodeNameColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "nodeName",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Node Name",
       description: "Node the workload ran on during the window.",
       required: true,
@@ -296,6 +305,7 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
 
     const providerIdColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "providerId",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Provider ID",
       description:
         "Cloud provider instance identifier of the node, when known.",

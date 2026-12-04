@@ -68,6 +68,11 @@ import { CloudSavingKind } from "../../../Types/Cloud/CloudCost";
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import Includes from "../../../Types/BaseDatabase/Includes";
+import {
+  CountByGroupResult,
+  CountByGroupRow,
+} from "../../../Types/Database/CountByGroup";
 import ProjectUtil from "../../../UI/Utils/Project";
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
@@ -423,14 +428,106 @@ describe("the App Platforms card links to exactly what it counts", () => {
     return resource;
   }
 
-  function listEnvironments(environments: Array<CloudResource>): void {
-    getJestSpyOn(ModelAPI, "getList").mockResolvedValue({
-      data: environments,
-      count: environments.length,
-      skip: 0,
-      limit: 100,
-    } as never);
-    getJestSpyOn(ModelAPI, "count").mockResolvedValue(4 as never);
+  // The apps each cloud's environments run.
+  const APPS_BY_CLOUD: Record<string, number> = { aws: 3, gcp: 1 };
+
+  interface Reads {
+    grouped: Array<{ query: JSONObject; groupBy: Array<string> }>;
+    counted: Array<JSONObject>;
+  }
+
+  /*
+   * The project's environments, as the server counts them (#12437): by
+   * cloud and account in one grouped count - at most `maxGroups` groups,
+   * the largest first - and the apps of the environments a count's
+   * relation filter names, APPS_BY_CLOUD's a cloud. The card never lists
+   * them: it read every environment, the first 10,000, to match them.
+   */
+  function holdEnvironments(
+    environments: Array<CloudResource>,
+    maxGroups: number = 1000,
+  ): Reads {
+    const reads: Reads = { grouped: [], counted: [] };
+
+    getJestSpyOn(ModelAPI, "getList").mockRejectedValue(
+      new Error("The card lists no environment."),
+    );
+    getJestSpyOn(ModelAPI, "countByGroup").mockImplementation((async (data: {
+      query: JSONObject;
+      groupBy: Array<string>;
+    }): Promise<CountByGroupResult> => {
+      reads.grouped.push({ query: data.query, groupBy: data.groupBy });
+
+      const accounts: unknown = data.query["cloudAccountId"];
+      const groups: Map<string, CountByGroupRow> = new Map<
+        string,
+        CountByGroupRow
+      >();
+
+      for (const environment of environments) {
+        if (
+          accounts instanceof Includes &&
+          !accounts.values.map(String).includes(environment.cloudAccountId!)
+        ) {
+          continue;
+        }
+
+        const values: CountByGroupRow["values"] = {
+          cloudProvider: environment.cloudProvider || null,
+          cloudAccountId: environment.cloudAccountId || null,
+        };
+        const key: string = JSON.stringify(values);
+        const group: CountByGroupRow = groups.get(key) || { values, count: 0 };
+
+        group.count += 1;
+        groups.set(key, group);
+      }
+
+      const sorted: Array<CountByGroupRow> = Array.from(groups.values()).sort(
+        (a: CountByGroupRow, b: CountByGroupRow): number => {
+          return b.count - a.count;
+        },
+      );
+
+      return {
+        groups: sorted.slice(0, maxGroups),
+        hasMore: sorted.length > maxGroups,
+      };
+    }) as never);
+
+    getJestSpyOn(ModelAPI, "count").mockImplementation((async (data: {
+      query: JSONObject;
+    }): Promise<number> => {
+      reads.counted.push(data.query);
+
+      const cloud: unknown = (data.query["cloudResource"] as JSONObject)[
+        "cloudProvider"
+      ];
+      const first: string =
+        cloud instanceof Includes ? String(cloud.values[0]) : String(cloud);
+
+      return APPS_BY_CLOUD[first.toLowerCase()] || 0;
+    }) as never);
+
+    return reads;
+  }
+
+  // A count's relation filter: the environments of one cloud's accounts.
+  function appsOf(cloudProvider: unknown, cloudAccountId: unknown): JSONObject {
+    return {
+      cloudResource: {
+        isArchived: false,
+        cloudResourceKind: CloudResourceKind.Environment,
+        cloudProvider,
+        cloudAccountId,
+      },
+    } as JSONObject;
+  }
+
+  function byCloud(queries: Array<JSONObject>): Array<JSONObject> {
+    return [...queries].sort((a: JSONObject, b: JSONObject): number => {
+      return JSON.stringify(a).localeCompare(JSON.stringify(b));
+    });
   }
 
   const READ: Array<{ provider: string; accountId: string }> = [
@@ -450,7 +547,7 @@ describe("the App Platforms card links to exactly what it counts", () => {
   }
 
   test("counts the environments in the accounts Cloud reads, and names those accounts as their telemetry spells them", async () => {
-    listEnvironments([
+    const reads: Reads = holdEnvironments([
       environment("10000000-0000-4000-8000-0000000000e1", "123456789012"),
       environment("10000000-0000-4000-8000-0000000000e2", "123456789012"),
       // Matched whatever its case; named as the environment spells it.
@@ -469,10 +566,79 @@ describe("the App Platforms card links to exactly what it counts", () => {
       apps: 4,
       accountIds: ["123456789012", "shop-prod"],
     });
+
+    // One grouped count of the environments, and one count a cloud of their apps.
+    expect(reads.grouped).toEqual([
+      {
+        query: {
+          isArchived: false,
+          cloudResourceKind: CloudResourceKind.Environment,
+        },
+        groupBy: ["cloudProvider", "cloudAccountId"],
+      },
+    ]);
+    expect(byCloud(reads.counted)).toEqual([
+      appsOf("aws", "123456789012"),
+      appsOf("gcp", "shop-prod"),
+    ]);
+    expect(ModelAPI.getList).not.toHaveBeenCalled();
+  });
+
+  test("an account its environments spell two ways is counted once, and its apps in one read", async () => {
+    const reads: Reads = holdEnvironments([
+      environment("10000000-0000-4000-8000-0000000000e3", "shop-prod", "gcp"),
+      environment("10000000-0000-4000-8000-0000000000e7", "shop-prod", "gcp"),
+      environment("10000000-0000-4000-8000-0000000000e8", "Shop-Prod", "gcp"),
+    ]);
+
+    expect(await fetchCloudAppPlatformsCounts(READ)).toEqual({
+      environments: 3,
+      apps: 1,
+      accountIds: ["Shop-Prod", "shop-prod"],
+    });
+    expect(reads.counted).toEqual([
+      appsOf("gcp", new Includes(["Shop-Prod", "shop-prod"])),
+    ]);
+  });
+
+  /*
+   * A grouped count answers the 1,000 largest groups. Past them - more
+   * accounts' environments than that - the card asks again for the
+   * accounts it reads, in the spellings an environment may store them in.
+   */
+  test("past the groups one count answers, it asks again for the accounts it reads", async () => {
+    const reads: Reads = holdEnvironments(
+      [
+        environment("10000000-0000-4000-8000-0000000000e1", "123456789012"),
+        environment("10000000-0000-4000-8000-0000000000e3", "shop-prod", "gcp"),
+        environment("10000000-0000-4000-8000-0000000000e4", "999999999999"),
+        environment("10000000-0000-4000-8000-0000000000e9", "999999999999"),
+        environment("10000000-0000-4000-8000-0000000000e6", "888888888888"),
+        environment("10000000-0000-4000-8000-0000000000ea", "888888888888"),
+      ],
+      2,
+    );
+
+    expect(await fetchCloudAppPlatformsCounts(READ)).toEqual({
+      environments: 2,
+      apps: 4,
+      accountIds: ["123456789012", "shop-prod"],
+    });
+    expect(reads.grouped).toHaveLength(2);
+    expect(reads.grouped[1]!.query).toEqual({
+      isArchived: false,
+      cloudResourceKind: CloudResourceKind.Environment,
+      cloudAccountId: new Includes([
+        "123456789012",
+        "SHOP-PROD",
+        "Shop-Prod",
+        "shop-prod",
+      ]),
+    });
   });
 
   test("each count opens its list with the Cloud Account chip set to those accounts", async () => {
-    listEnvironments([
+    holdEnvironments([
       environment("10000000-0000-4000-8000-0000000000e1", "123456789012"),
       environment("10000000-0000-4000-8000-0000000000e3", "shop-prod", "gcp"),
       environment("10000000-0000-4000-8000-0000000000e4", "999999999999"),
@@ -513,7 +679,7 @@ describe("the App Platforms card links to exactly what it counts", () => {
    * says nothing more.
    */
   test("says nothing of the environments in other accounts: the lists it opens hold none of them", async () => {
-    listEnvironments([
+    holdEnvironments([
       environment("10000000-0000-4000-8000-0000000000e1", "123456789012"),
       environment("10000000-0000-4000-8000-0000000000e4", "999999999999"),
       environment("10000000-0000-4000-8000-0000000000e6", "888888888888"),
@@ -536,7 +702,7 @@ describe("the App Platforms card links to exactly what it counts", () => {
   });
 
   test("no environment in the accounts Cloud reads: no card, and no apps counted", async () => {
-    listEnvironments([
+    holdEnvironments([
       environment("10000000-0000-4000-8000-0000000000e4", "999999999999"),
     ]);
 

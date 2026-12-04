@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import { EventEmitter } from "events";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import ObjectID from "Common/Types/ObjectID";
 import StatusCode from "Common/Types/API/StatusCode";
@@ -1753,6 +1754,146 @@ describe("recorder artifact delivery", () => {
     expect(res.headers["Cache-Control"]).toBe("no-store");
 
     latestPathSpy.mockRestore();
+  });
+});
+
+/*
+ * THE RECORDER GOES AS THE IMAGE COMPRESSED IT (#12519): the image writes
+ * each artifact's brotli and gzip beside it (Common/UI/esbuild-precompress.js
+ * --write), and a browser on a customer's site that takes one is sent it,
+ * with every header the artifact has always had.
+ */
+describe("recorder artifact delivery, compressed once", () => {
+  interface EsbuildPrecompressModule {
+    precompressFile: (filePath: string) => Promise<unknown>;
+  }
+
+  interface EncodedResponse extends FakeResponse {
+    sentRoot: string | null;
+    vary: (field: string) => void;
+    type: (extension: string) => void;
+    removeHeader: (name: string) => void;
+  }
+
+  const buildEncodedResponse: () => EncodedResponse = (): EncodedResponse => {
+    const res: EncodedResponse = {
+      ...buildResponse(),
+      sentRoot: null,
+      vary: (field: string): void => {
+        res.headers["Vary"] = field;
+      },
+      type: (extension: string): void => {
+        res.headers["Content-Type"] = `type of ${extension}`;
+      },
+      removeHeader: (name: string): void => {
+        delete res.headers[name];
+      },
+    } as EncodedResponse;
+
+    res.setHeader = (name: string, value: string): void => {
+      res.headers[name] = value;
+    };
+    res.sendFile = ((
+      filePath: string,
+      options: { root?: string } | ((error?: Error) => void),
+      callback?: (error?: Error) => void,
+    ): void => {
+      res.sentFilePath = filePath;
+      res.sentRoot = typeof options === "object" ? options.root || null : null;
+      res.headersSent = true;
+      (typeof options === "function" ? options : callback)?.();
+    }) as FakeResponse["sendFile"];
+
+    return res;
+  };
+
+  const latestHandler: () => (
+    req: ExpressRequest,
+    res: ExpressResponse,
+  ) => void | Promise<void> = (): ((
+    req: ExpressRequest,
+    res: ExpressResponse,
+  ) => void | Promise<void>) => {
+    const handlers: Array<unknown> | undefined =
+      registeredGetHandlers["/session-replay/latest/recorder.js"];
+
+    return handlers![handlers!.length - 1] as (
+      req: ExpressRequest,
+      res: ExpressResponse,
+    ) => void | Promise<void>;
+  };
+
+  let directory: string = "";
+  let recorderPath: string = "";
+
+  beforeEach(async () => {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-recorder-"));
+    recorderPath = path.join(directory, "recorder.js");
+    fs.writeFileSync(
+      recorderPath,
+      `(function(){${'var a="rrweb-recorder";'.repeat(400)}})();\n`,
+    );
+
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+    const precompress: EsbuildPrecompressModule = require(
+      path.resolve(__dirname, "../../../Common/UI/esbuild-precompress.js"),
+    ) as EsbuildPrecompressModule;
+
+    await precompress.precompressFile(recorderPath);
+  });
+
+  test("latest goes to a browser that takes brotli as its .br, with the artifact's own headers", async () => {
+    const latestPathSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(BrowserRecorderManifest, "getLatestRecorderPath")
+      .mockReturnValue(recorderPath);
+    const res: EncodedResponse = buildEncodedResponse();
+
+    await latestHandler()(
+      {
+        params: {},
+        headers: { "accept-encoding": "gzip, deflate, br" },
+      } as unknown as ExpressRequest,
+      res as unknown as ExpressResponse,
+    );
+
+    expect([res.sentRoot, res.sentFilePath]).toEqual([
+      directory,
+      "recorder.js.br",
+    ]);
+    expect(res.headers["Content-Encoding"]).toBe("br");
+    expect(res.headers["Content-Type"]).toBe(
+      BrowserRecorderManifest.ARTIFACT_CONTENT_TYPE,
+    );
+    expect(res.headers["Cache-Control"]).toBe("no-store");
+    expect(res.headers["Access-Control-Allow-Origin"]).toBe("*");
+    expect(res.headers["X-Content-Type-Options"]).toBe("nosniff");
+    expect(res.headers["Vary"]).toBe("Accept-Encoding");
+
+    latestPathSpy.mockRestore();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  test("latest goes as it is, with the same headers, to a client that takes neither", async () => {
+    const latestPathSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(BrowserRecorderManifest, "getLatestRecorderPath")
+      .mockReturnValue(recorderPath);
+    const res: EncodedResponse = buildEncodedResponse();
+
+    await latestHandler()(
+      { params: {}, headers: {} } as unknown as ExpressRequest,
+      res as unknown as ExpressResponse,
+    );
+
+    expect(res.sentFilePath).toBe(recorderPath);
+    expect(res.headers["Content-Encoding"]).toBeUndefined();
+    expect(res.headers["Content-Type"]).toBe(
+      BrowserRecorderManifest.ARTIFACT_CONTENT_TYPE,
+    );
+    expect(res.headers["Cache-Control"]).toBe("no-store");
+    expect(res.headers["Access-Control-Allow-Origin"]).toBe("*");
+
+    latestPathSpy.mockRestore();
+    fs.rmSync(directory, { recursive: true, force: true });
   });
 });
 

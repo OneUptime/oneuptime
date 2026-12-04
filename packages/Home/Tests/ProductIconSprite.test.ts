@@ -554,6 +554,8 @@ describe("serving the sprite", () => {
     expect(routes).toContain('app.locals["productIconSpriteHref"]');
     expect(route).toBeGreaterThan(0);
     expect(route).toBeLessThan(routes.indexOf('app.get("/*"'));
-    expect(route).toBeLessThan(routes.indexOf("ExpressStatic(StaticPath"));
+    expect(route).toBeLessThan(
+      routes.indexOf("PrecompressedFiles.getStaticFilesHandler({"),
+    );
   });
 });

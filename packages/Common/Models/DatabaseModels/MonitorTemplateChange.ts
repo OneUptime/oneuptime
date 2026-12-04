@@ -43,6 +43,17 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @Index(["projectId", "status"])
 @Index(["projectId", "monitorTemplateId", "createdAt"])
+/*
+ * The changes still going (ACTIVE_MONITOR_TEMPLATE_CHANGE_STATUSES), oldest
+ * first: every minute the sweep for the ones a dead worker left
+ * (MonitorTemplateChangeRunner.sweep) reads them across every project
+ * (#12214). Partial: a change leaves it when it ends, so the sweep reads a
+ * few entries however many changes the table keeps. Keyed on what no
+ * write moves, so a change's progress writes stay HOT.
+ */
+@Index(["createdAt", "_id"], {
+  where: `"status" IN ('Queued', 'Running') AND "deletedAt" IS NULL`,
+})
 @TableMetadata({
   tableName: "MonitorTemplateChange",
   singularName: "Monitor Template Change",
@@ -422,8 +433,7 @@ export default class MonitorTemplateChange extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

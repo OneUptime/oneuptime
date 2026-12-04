@@ -50,6 +50,12 @@ export enum ProbePendingWorkFeature {
   NetworkDevices = "networkDevices",
   DataSecurity = "dataSecurity",
   DataObservability = "dataObservability",
+  /*
+   * The probe's monitors (#12311): a poll of /monitor/list. Its hint says
+   * whether monitors may be waiting; when the next one comes due, the
+   * answer to the poll says itself (ProbeMonitorsDue).
+   */
+  Monitors = "monitors",
 }
 
 export const ALL_PROBE_PENDING_WORK_FEATURES: ReadonlyArray<ProbePendingWorkFeature> =

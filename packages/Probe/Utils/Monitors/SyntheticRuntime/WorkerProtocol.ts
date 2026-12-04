@@ -33,32 +33,39 @@ export interface SyntheticWorkerSuccessEnvelope<Result> {
   readonly result: Result;
 }
 
+/*
+ * Why a worker failed, flattened for IPC: in a failure envelope for the whole
+ * run, or in a run's result for one screen size of it that failed while the
+ * others ran (SyntheticMonitorWorkerTypes, #12309).
+ */
+export interface SyntheticWorkerFailure {
+  readonly message: string;
+  readonly stack?: string | undefined;
+  /*
+   * Present only when the worker failed to start itself, as opposed to the
+   * tenant's script failing. The supervisor needs to tell the two apart
+   * after the Error object itself has been flattened for IPC.
+   */
+  readonly kind?: SyntheticRuntimeFaultKind | undefined;
+  /*
+   * The worker's diagnosis of a `kind` failure: the Playwright error, and
+   * how far the runtime got before it stopped. It is for the probe's logs,
+   * never for the tenant, so it travels beside the message rather than in
+   * it -- and only with `kind`, because an ordinary worker failure already
+   * folds its whole stack into the message.
+   *
+   * Without it, the supervisor's view of a stalled bootstrap is the fault's
+   * own stack, which names where the fault was thrown and nothing about why.
+   */
+  readonly internalDetail?: string | undefined;
+}
+
 export interface SyntheticWorkerFailureEnvelope {
   readonly type: typeof SYNTHETIC_WORKER_RESULT_MESSAGE_TYPE;
   readonly version: typeof SYNTHETIC_WORKER_PROTOCOL_VERSION;
   readonly nonce: string;
   readonly ok: false;
-  readonly error: {
-    readonly message: string;
-    readonly stack?: string | undefined;
-    /*
-     * Present only when the worker failed to start itself, as opposed to the
-     * tenant's script failing. The supervisor needs to tell the two apart
-     * after the Error object itself has been flattened for IPC.
-     */
-    readonly kind?: SyntheticRuntimeFaultKind | undefined;
-    /*
-     * The worker's diagnosis of a `kind` failure: the Playwright error, and
-     * how far the runtime got before it stopped. It is for the probe's logs,
-     * never for the tenant, so it travels beside the message rather than in
-     * it -- and only with `kind`, because an ordinary worker failure already
-     * folds its whole stack into the message.
-     *
-     * Without it, the supervisor's view of a stalled bootstrap is the fault's
-     * own stack, which names where the fault was thrown and nothing about why.
-     */
-    readonly internalDetail?: string | undefined;
-  };
+  readonly error: SyntheticWorkerFailure;
 }
 
 export type SyntheticWorkerResultEnvelope<Result> =
@@ -158,6 +165,33 @@ export function createWorkerSuccessEnvelope<Result>(data: {
   };
 }
 
+// An error thrown in the worker, flattened for IPC.
+export function describeWorkerFailure(value: unknown): SyntheticWorkerFailure {
+  const error: Error =
+    value instanceof Error ? value : new Error(String(value));
+  const stack: string | undefined = error.stack
+    ? error.stack.substring(0, MAX_ERROR_STACK_LENGTH)
+    : undefined;
+  const isRuntimeFault: boolean = isSyntheticRuntimeFault(value);
+  const rawInternalDetail: unknown = isRuntimeFault
+    ? (value as { internalDetail?: unknown }).internalDetail
+    : undefined;
+  const internalDetail: string | undefined =
+    typeof rawInternalDetail === "string" && rawInternalDetail.length > 0
+      ? rawInternalDetail.substring(0, MAX_ERROR_INTERNAL_DETAIL_LENGTH)
+      : undefined;
+
+  return {
+    message: (error.message || "Synthetic worker failed.").substring(
+      0,
+      MAX_ERROR_MESSAGE_LENGTH,
+    ),
+    ...(stack ? { stack } : {}),
+    ...(isRuntimeFault ? { kind: SYNTHETIC_RUNTIME_FAULT_KIND } : {}),
+    ...(internalDetail ? { internalDetail } : {}),
+  };
+}
+
 export function createWorkerFailureEnvelope(data: {
   nonce: string;
   error: unknown;
@@ -166,35 +200,54 @@ export function createWorkerFailureEnvelope(data: {
     throw new Error("Synthetic worker nonce is invalid.");
   }
 
-  const error: Error =
-    data.error instanceof Error ? data.error : new Error(String(data.error));
-  const stack: string | undefined = error.stack
-    ? error.stack.substring(0, MAX_ERROR_STACK_LENGTH)
-    : undefined;
-  const isRuntimeFault: boolean = isSyntheticRuntimeFault(data.error);
-  const rawInternalDetail: unknown = isRuntimeFault
-    ? (data.error as { internalDetail?: unknown }).internalDetail
-    : undefined;
-  const internalDetail: string | undefined =
-    typeof rawInternalDetail === "string" && rawInternalDetail.length > 0
-      ? rawInternalDetail.substring(0, MAX_ERROR_INTERNAL_DETAIL_LENGTH)
-      : undefined;
-
   return {
     type: SYNTHETIC_WORKER_RESULT_MESSAGE_TYPE,
     version: SYNTHETIC_WORKER_PROTOCOL_VERSION,
     nonce: data.nonce,
     ok: false,
-    error: {
-      message: (error.message || "Synthetic worker failed.").substring(
-        0,
-        MAX_ERROR_MESSAGE_LENGTH,
-      ),
-      ...(stack ? { stack } : {}),
-      ...(isRuntimeFault ? { kind: SYNTHETIC_RUNTIME_FAULT_KIND } : {}),
-      ...(internalDetail ? { internalDetail } : {}),
-    },
+    error: describeWorkerFailure(data.error),
   };
+}
+
+// Whether a value is exactly what describeWorkerFailure makes.
+export function isWorkerFailure(
+  value: unknown,
+): value is SyntheticWorkerFailure {
+  if (!isRecord(value)) {
+    return false;
+  }
+
+  const expectedKeys: string[] = ["message"];
+  if (value["stack"] !== undefined) {
+    expectedKeys.push("stack");
+  }
+  if (value["kind"] !== undefined) {
+    expectedKeys.push("kind");
+  }
+  if (value["internalDetail"] !== undefined) {
+    expectedKeys.push("internalDetail");
+  }
+
+  return (
+    hasExactKeys(value, expectedKeys) &&
+    typeof value["message"] === "string" &&
+    value["message"].length > 0 &&
+    value["message"].length <= MAX_ERROR_MESSAGE_LENGTH &&
+    (value["stack"] === undefined ||
+      (typeof value["stack"] === "string" &&
+        value["stack"].length <= MAX_ERROR_STACK_LENGTH)) &&
+    (value["kind"] === undefined ||
+      value["kind"] === SYNTHETIC_RUNTIME_FAULT_KIND) &&
+    /*
+     * A diagnosis with no fault to describe is malformed, not merely
+     * redundant: an ordinary failure carries its detail in the message.
+     */
+    (value["internalDetail"] === undefined ||
+      (value["kind"] === SYNTHETIC_RUNTIME_FAULT_KIND &&
+        typeof value["internalDetail"] === "string" &&
+        value["internalDetail"].length > 0 &&
+        value["internalDetail"].length <= MAX_ERROR_INTERNAL_DETAIL_LENGTH))
+  );
 }
 
 export function isWorkerResultEnvelope<Result>(data: {
@@ -235,43 +288,8 @@ export function isWorkerResultEnvelope<Result>(data: {
     return false;
   }
 
-  if (
-    !hasExactKeys(data.value, ["type", "version", "nonce", "ok", "error"]) ||
-    !isRecord(data.value["error"])
-  ) {
-    return false;
-  }
-
-  const error: Record<string, unknown> = data.value["error"];
-  const expectedErrorKeys: string[] = ["message"];
-  if (error["stack"] !== undefined) {
-    expectedErrorKeys.push("stack");
-  }
-  if (error["kind"] !== undefined) {
-    expectedErrorKeys.push("kind");
-  }
-  if (error["internalDetail"] !== undefined) {
-    expectedErrorKeys.push("internalDetail");
-  }
-
   return (
-    hasExactKeys(error, expectedErrorKeys) &&
-    typeof error["message"] === "string" &&
-    error["message"].length > 0 &&
-    error["message"].length <= MAX_ERROR_MESSAGE_LENGTH &&
-    (error["stack"] === undefined ||
-      (typeof error["stack"] === "string" &&
-        error["stack"].length <= MAX_ERROR_STACK_LENGTH)) &&
-    (error["kind"] === undefined ||
-      error["kind"] === SYNTHETIC_RUNTIME_FAULT_KIND) &&
-    /*
-     * A diagnosis with no fault to describe is malformed, not merely
-     * redundant: an ordinary failure carries its detail in the message.
-     */
-    (error["internalDetail"] === undefined ||
-      (error["kind"] === SYNTHETIC_RUNTIME_FAULT_KIND &&
-        typeof error["internalDetail"] === "string" &&
-        error["internalDetail"].length > 0 &&
-        error["internalDetail"].length <= MAX_ERROR_INTERNAL_DETAIL_LENGTH))
+    hasExactKeys(data.value, ["type", "version", "nonce", "ok", "error"]) &&
+    isWorkerFailure(data.value["error"])
   );
 }

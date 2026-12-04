@@ -29,6 +29,18 @@ import FeedUpdateKinds, {
 import { NotificationRuleUpdateKind } from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import { applyAlertRelatedRecordPrivacyFilter } from "../Utils/Alert/AlertPrivacyFilter";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import { WorkflowEventOfRow } from "./DatabaseService";
+
+// The feed entry of one alert moved into a new state with others (createStateChangeFeedItems).
+export interface AlertStateChangeFeedItem {
+  alertId: ObjectID;
+  projectId: ObjectID;
+  feedInfoInMarkdown: string;
+  moreInformationInMarkdown?: string | undefined;
+  displayColor?: Color | undefined;
+  // When the alert moved.
+  postedAt: Date;
+}
 
 export class Service extends ProjectReferencesService<Model> {
   // countBy applies the exact same applyAlertRelatedRecordPrivacyFilter as onBeforeFind.
@@ -218,6 +230,91 @@ export class Service extends ProjectReferencesService<Model> {
         alertId: data.alertId?.toString(),
       } as LogAttributes);
       // we dont want to throw the error here, as this is a non-critical operation
+    }
+  }
+
+  /*
+   * THE FEED ENTRIES OF ALERTS MOVED INTO A NEW STATE TOGETHER, BY ONEUPTIME
+   * (AlertStatesChange, #12329): each worded as the alert's own state change
+   * words it, written with one INSERT for every few hundred, each with its
+   * On Create workflow event, as createAlertFeedItem's create posts it.
+   * None is posted to Slack or Microsoft Teams: what moved them - their
+   * episode, their incident - says so once, in its own channels. Never
+   * throws: entries that cannot be written are logged, as
+   * createAlertFeedItem logs one.
+   */
+  @CaptureSpan()
+  public async createStateChangeFeedItems(
+    items: Array<AlertStateChangeFeedItem>,
+  ): Promise<void> {
+    if (items.length === 0) {
+      return;
+    }
+
+    try {
+      const rows: Array<Model> = items.map(
+        (item: AlertStateChangeFeedItem): Model => {
+          const alertFeed: Model = new Model();
+          alertFeed.alertId = item.alertId;
+          alertFeed.projectId = item.projectId;
+          alertFeed.alertFeedEventType = AlertFeedEventType.AlertStateChanged;
+          alertFeed.feedInfoInMarkdown = item.feedInfoInMarkdown;
+          alertFeed.displayColor = item.displayColor || Blue500;
+          alertFeed.postedAt = item.postedAt;
+
+          if (item.moreInformationInMarkdown) {
+            alertFeed.moreInformationInMarkdown =
+              item.moreInformationInMarkdown;
+          }
+
+          return alertFeed;
+        },
+      );
+
+      const created: Array<Model> = await this.createMany({
+        items: rows,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      if (!this.getModel().enableWorkflowOn?.create) {
+        return;
+      }
+
+      const written: Array<{ id: ObjectID; projectId: ObjectID }> = [];
+
+      for (const row of created) {
+        if (row.id && row.projectId) {
+          written.push({ id: row.id, projectId: row.projectId });
+        }
+      }
+
+      // Whether a workflow listens, asked once for them all.
+      const events: Map<string, WorkflowEventOfRow> =
+        await this.getWorkflowEventsOfRows({
+          rows: written,
+          triggerType: "on-create",
+        });
+
+      for (const row of written) {
+        await this.triggerWorkflowAfterWrite({
+          id: row.id,
+          projectId: row.projectId,
+          triggerType: "on-create",
+          event: events.get(row.id.toString().toLowerCase()),
+        });
+      }
+    } catch (error) {
+      logger.error(
+        `AlertFeedService.createStateChangeFeedItems: the feed entries of ${items.length} alerts moved into a new state could not be written.`,
+        {
+          projectId: items[0]?.projectId?.toString(),
+        } as LogAttributes,
+      );
+      logger.error(error, {
+        projectId: items[0]?.projectId?.toString(),
+      } as LogAttributes);
     }
   }
 

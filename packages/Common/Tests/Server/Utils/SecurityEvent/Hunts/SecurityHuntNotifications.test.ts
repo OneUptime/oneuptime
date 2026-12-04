@@ -51,6 +51,7 @@ import {
 import { DETECTION_LATE_EVENT_WINDOW_IN_MINUTES } from "../../../../../Types/SecurityEvent/DetectionFindingConstants";
 import Timezone from "../../../../../Types/Timezone";
 import { getJestSpyOn } from "../../../../Spy";
+import PassesSeen, { idsAsSeen } from "../../../TestingUtils/PassesSeen";
 import {
   afterEach,
   beforeEach,
@@ -594,6 +595,25 @@ describe("who is told", () => {
     expect(propsOf).toHaveBeenCalledTimes(4);
     // And the hunt's channels, once.
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  test("the people told are seeded and told in one pass that names them all, what their notifications read of them read once for all (#12603)", async () => {
+    const seen: PassesSeen = new PassesSeen();
+    seed.mockImplementation((async (userId: ObjectID): Promise<void> => {
+      await seen.see("seed", userId);
+    }) as never);
+    send.mockImplementation((async (data: {
+      userId: ObjectID;
+    }): Promise<void> => {
+      await seen.see("send", data.userId);
+    }) as never);
+
+    await notify();
+
+    expect(seen.people("seed")).toEqual(idsAsSeen([MAYA, DIEGO]));
+    expect(seen.people("send")).toEqual(idsAsSeen([MAYA, DIEGO]));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([MAYA, DIEGO]));
   });
 
   test("reads the hunt as OneUptime, in its project", async () => {

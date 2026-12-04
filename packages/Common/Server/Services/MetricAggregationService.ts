@@ -1,4 +1,5 @@
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
+import { rowsWithAttribute } from "../Utils/AnalyticsDatabase/AttributeKeyPrefilter";
 import { appendAttributeFilters } from "../Utils/AnalyticsDatabase/AttributeFilterStatement";
 import {
   getQuerySettings,
@@ -471,15 +472,9 @@ export class MetricAggregationService {
       statement.append(" AND ");
       statement.append(primaryEntityTypeIsService());
     } else if (!isTopLevelColumn) {
-      statement.append(
-        SQL` AND has(attributeKeys, ${{
-          type: TableColumnType.Text,
-          value: request.facetKey,
-        }}) AND mapContains(attributes, ${{
-          type: TableColumnType.Text,
-          value: request.facetKey,
-        }})`,
-      );
+      // Its key's granules by the index alone, then its rows (#12510).
+      statement.append(" AND ");
+      statement.append(rowsWithAttribute(request.facetKey));
     }
 
     /*

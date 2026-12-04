@@ -32,6 +32,7 @@ import {
   UNKNOWN_DEVICE_POLL_CAPACITY,
 } from "../../../Types/Probe/ProbeDevicePollCapacity";
 import { getJestSpyOn } from "../../Spy";
+import PassesSeen, { idsAsSeen } from "../TestingUtils/PassesSeen";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -193,6 +194,35 @@ describe("telling a probe's owners it is Behind on its network device polls", ()
       probe_name: PROBE_NAME,
       probe_status: "Behind",
     });
+  });
+
+  it("tells its owners in one pass that names them all, what their notifications read of them read once for all (#12603)", async () => {
+    const owners: Array<ObjectID> = [
+      OWNER_ID,
+      new ObjectID("44444444-4444-4444-8444-444444444444"),
+    ];
+    getJestSpyOn(ProbeService, "getOwners").mockImplementation(
+      async (): Promise<Array<User>> => {
+        return owners.map((id: ObjectID): User => {
+          const owner: User = new User();
+          owner.id = id;
+          return owner;
+        });
+      },
+    );
+    const seen: PassesSeen = new PassesSeen();
+    getJestSpyOn(
+      UserNotificationSettingService,
+      "sendUserNotification",
+    ).mockImplementation(async (data: SentNotification): Promise<void> => {
+      await seen.see("send", data.userId);
+    });
+
+    await ProbeService.notifyOwnersOnStatusChange({ probeId: PROBE_ID });
+
+    expect(seen.people("send")).toEqual(idsAsSeen(owners));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    expect(seen.namedBy(1)).toEqual(idsAsSeen(owners));
   });
 
   it("a connection status change says what it always did, with nothing about polls", async () => {

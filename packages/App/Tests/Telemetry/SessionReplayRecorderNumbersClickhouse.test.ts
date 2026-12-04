@@ -232,10 +232,7 @@ jest.mock("../../FeatureSet/Telemetry/Utils/SessionReplayRateLimiter", () => {
   return {
     __esModule: true,
     default: {
-      consumeChunkAllowance: jest.fn(),
-      consumeByteBudget: jest.fn(),
-      consumeApplicationMonthlyBudget: jest.fn(),
-      refundByteBudget: jest.fn(),
+      consumeChunk: jest.fn(),
       getBytesUsedToday: jest.fn(),
     },
     SessionReplayLimitOutcome: {
@@ -243,6 +240,11 @@ jest.mock("../../FeatureSet/Telemetry/Utils/SessionReplayRateLimiter", () => {
       RateLimited: "rate-limited",
       BudgetExhausted: "budget-exhausted",
       CounterUnavailable: "counter-unavailable",
+    },
+    SessionReplayLimit: {
+      ChunkRate: "chunk-rate",
+      DailyBytes: "daily-bytes",
+      MonthlyBytes: "monthly-bytes",
     },
   };
 });
@@ -255,6 +257,9 @@ jest.mock(
     return {
       __esModule: true,
       isSessionErased: jest.fn(),
+      getErasedSessionsKey: (projectId: string): string => {
+        return `replay:erased:${projectId}`;
+      },
       ErasureTombstoneUnavailableError: FakeErasureTombstoneUnavailableError,
     };
   },

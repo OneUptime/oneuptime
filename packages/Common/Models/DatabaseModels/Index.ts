@@ -294,6 +294,7 @@ import SecurityProtectedEntity from "./SecurityProtectedEntity";
 import SecurityUserErasureRequest from "./SecurityUserErasureRequest";
 import SecurityBlock from "./SecurityBlock";
 import SecurityBlockEnforcement from "./SecurityBlockEnforcement";
+import SecurityBlockDestinationConfirmation from "./SecurityBlockDestinationConfirmation";
 import SecurityBlockCloudWaf from "./SecurityBlockCloudWaf";
 import SecurityBlocklistFeed from "./SecurityBlocklistFeed";
 import SecurityBlocklistFeedFetch from "./SecurityBlocklistFeedFetch";
@@ -553,6 +554,7 @@ import TelemetryIngestionTeamLabelBudget from "./TelemetryIngestionTeamLabelBudg
 import TelemetryException from "./TelemetryException";
 import TelemetryExceptionActivity from "./TelemetryExceptionActivity";
 import TelemetrySourceMap from "./TelemetrySourceMap";
+import TelemetrySourceMapContent from "./TelemetrySourceMapContent";
 import TelemetryDsym from "./TelemetryDsym";
 import InventoryItem from "./InventoryItem";
 import InventoryItemCustomField from "./InventoryItemCustomField";
@@ -843,6 +845,7 @@ const AllModelTypes: Array<{
   SecurityUserErasureRequest,
   SecurityBlock,
   SecurityBlockEnforcement,
+  SecurityBlockDestinationConfirmation,
   SecurityBlockCloudWaf,
   SecurityBlocklistFeed,
   SecurityBlocklistFeedFetch,
@@ -1276,6 +1279,7 @@ const AllModelTypes: Array<{
   TelemetryException,
   TelemetryExceptionActivity,
   TelemetrySourceMap,
+  TelemetrySourceMapContent,
   TelemetryDsym,
   InventoryItem,
   InventoryItemCustomField,

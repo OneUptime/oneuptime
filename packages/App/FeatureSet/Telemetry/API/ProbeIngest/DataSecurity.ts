@@ -16,6 +16,7 @@ import DataSecurityFindingWriter, {
 import {
   ClaimedDataStore,
   claimDueDataStoresForProbe,
+  getNextContentScanDueAt,
   isDataStoreContentScannableByProbe,
 } from "Common/Server/Utils/DataSecurity/DataSecurityProbeClaim";
 import {
@@ -48,6 +49,7 @@ import OneUptimeDate from "Common/Types/Date";
 import { getBuiltInDataType } from "Common/Types/DataSecurity/DataTypeCatalog";
 import {
   DataStoreExposureCheck,
+  DataStoreKind,
   getDataStoreExposureCheck,
 } from "Common/Types/DataSecurity/DataStoreKind";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -311,6 +313,16 @@ router.post(
         return Response.sendJsonObjectResponse(req, res, { stores: [] });
       }
 
+      const kinds: ReadonlyArray<DataStoreKind> = getProbeClaimableKinds({
+        readsSearchClusters: ProbeCapabilityUtil.has(
+          capabilities,
+          ProbeCapability.DataSecuritySearchScan,
+        ),
+      });
+
+      // Before the claim reads anything (ProbePendingWorkHints.recordPollOutcome).
+      const pollStartedAt: Date = OneUptimeDate.getCurrentDate();
+
       /*
        * Claimed in one self-committing statement (DataSecurityProbeClaim),
        * so two polls never get the same store - a search cluster only by a
@@ -320,21 +332,27 @@ router.post(
         {
           probeId,
           limit: DATA_SECURITY_PROBE_STORES_PER_POLL,
-          kinds: getProbeClaimableKinds({
-            readsSearchClusters: ProbeCapabilityUtil.has(
-              capabilities,
-              ProbeCapability.DataSecuritySearchScan,
-            ),
-          }),
+          kinds: kinds,
         },
       );
 
       if (claimed.length === 0) {
-        ProbePendingWorkHints.recordPollOutcome(
-          probeId,
-          ProbePendingWorkFeature.DataSecurity,
-          false,
-        ).catch(() => {});
+        /*
+         * Nothing to scan: the hints say when the next store comes due, so
+         * the probe asks then, not at its fallback poll (#12511).
+         */
+        ProbePendingWorkHints.recordEmptyPoll({
+          probeId: probeId,
+          feature: ProbePendingWorkFeature.DataSecurity,
+          pollStartedAt: pollStartedAt,
+          readNextDueAt: async (): Promise<Date | null> => {
+            return await getNextContentScanDueAt({
+              probeId: probeId,
+              after: pollStartedAt,
+              kinds: kinds,
+            });
+          },
+        }).catch(() => {});
         return Response.sendJsonObjectResponse(req, res, { stores: [] });
       }
 
@@ -342,6 +360,7 @@ router.post(
         probeId,
         ProbePendingWorkFeature.DataSecurity,
         true,
+        { pollStartedAt: pollStartedAt },
       ).catch(() => {});
 
       const stores: Array<DataStore> = await DataStoreService.findBy({

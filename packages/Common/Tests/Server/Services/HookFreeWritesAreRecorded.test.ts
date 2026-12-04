@@ -315,6 +315,14 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
     "AlertEpisodeOnCallRuleEngineServiceClass.applyRulesToEpisode AlertEpisode":
       Why.Automation,
   },
+  /*
+   * An episode's title and description written from its template, as its
+   * count goes up with the alerts added (#12325): kept in step with the
+   * count.
+   */
+  "packages/Common/Server/Services/AlertEpisodeService.ts": {
+    "Service.countAlertsAdded AlertEpisode": Why.Derived,
+  },
   // Throttled lastUsedAt stamp written on authenticated API key requests.
   "packages/Common/Server/Services/ApiKeyService.ts": {
     "Service.markUsed ApiKey": Why.Bookkeeping,
@@ -396,6 +404,14 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Services/IncidentEpisodeOnCallRuleEngineService.ts": {
     "IncidentEpisodeOnCallRuleEngineServiceClass.applyRulesToEpisode IncidentEpisode":
       Why.Automation,
+  },
+  /*
+   * An episode's title and description written from its template, as its
+   * count goes up with the incidents added (#12325): kept in step with the
+   * count.
+   */
+  "packages/Common/Server/Services/IncidentEpisodeService.ts": {
+    "Service.countIncidentsAdded IncidentEpisode": Why.Derived,
   },
   "packages/Common/Server/Services/IncidentOnCallRuleEngineService.ts": {
     "IncidentOnCallRuleEngineServiceClass.attachPolicies Incident":
@@ -593,6 +609,15 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
     "Service.attachLabels StorageArray": Why.Reported,
     // MERGE_COUNTS_BY_KIND_SQL: each kind's count as a batch reports it (#11000).
     "(module) StorageArray": Why.Reported,
+  },
+  /*
+   * The JSON of a service's source maps, kept once (#12293): written as a
+   * map is uploaded (the map's own create goes through the hooks) and
+   * deleted once no map names it, in step with the maps.
+   */
+  "packages/Common/Server/Services/TelemetrySourceMapContentService.ts": {
+    "Service.keep TelemetrySourceMapContent": Why.Derived,
+    "Service.forgetUnnamed TelemetrySourceMapContent": Why.Derived,
   },
   "packages/Common/Server/Services/VMwareVCenterService.ts": {
     "Service.attachLabels VMwareVCenter": Why.Reported,

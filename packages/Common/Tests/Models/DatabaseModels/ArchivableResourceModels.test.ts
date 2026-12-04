@@ -253,7 +253,7 @@ describe.each(ARCHIVABLE_MODELS)(
         ).toBe(true);
       });
 
-      test("archivedByUser points at the user, and is cleared rather than blocking when that user is deleted", () => {
+      test("archivedByUser points at the user, and keeps no key: deleting that user neither blocks nor clears it (#12212)", () => {
         const relation: RelationMetadataArgs | undefined = (
           getMetadataArgsStorage().relations as Array<RelationMetadataArgs>
         ).find((candidate: RelationMetadataArgs): boolean => {
@@ -272,7 +272,8 @@ describe.each(ARCHIVABLE_MODELS)(
         });
 
         expect(relation?.relationType).toBe("many-to-one");
-        expect(relation?.options.onDelete).toBe("SET NULL");
+        expect(relation?.options.createForeignKeyConstraints).toBe(false);
+        expect(relation?.options.onDelete).toBeUndefined();
         expect(joinColumn?.name).toBe("archivedByUserId");
         expect(model.getTableColumnMetadata("archivedByUser").modelType).toBe(
           User,

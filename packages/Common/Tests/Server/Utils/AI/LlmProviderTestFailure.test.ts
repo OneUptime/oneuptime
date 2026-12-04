@@ -7,6 +7,7 @@ import LLMService, {
 import LlmProviderTestFailure, {
   LLM_PROVIDER_TEST_FAILURE_MAX_LENGTH,
   LLM_PROVIDER_TEST_UNKNOWN_FAILURE,
+  LlmProviderTestedModel,
 } from "../../../../Server/Utils/LLM/LlmProviderTestFailure";
 import logger from "../../../../Server/Utils/Logger";
 import HTTPErrorResponse from "../../../../Types/API/HTTPErrorResponse";
@@ -273,6 +274,71 @@ describe("anything else", () => {
     expect(said.startsWith("OpenAI refused the test request (HTTP 400).")).toBe(
       true,
     );
+  });
+});
+
+/*
+ * The Fast Model Name failing once the Model Name answered (#12610): that
+ * first, then the same sentences, with the Fast Model Name where they would
+ * name the Model Name. It was asked at the address that had just answered,
+ * so a model not found there is the model, never the Base URL.
+ */
+describe("a Fast Model Name the provider refused, once the Model Name answered", () => {
+  test.each([
+    [404, "OpenAI found no such model (HTTP 404). Check the Fast Model Name."],
+    [
+      400,
+      "OpenAI refused the test request (HTTP 400). Check the Fast Model Name and the Additional Parameters.",
+    ],
+    [
+      403,
+      "OpenAI refused this API key (HTTP 403). Check that the key may use this model, and any network rules on the account.",
+    ],
+  ])("HTTP %d", (statusCode: number, expected: string) => {
+    expect(
+      LlmProviderTestFailure.describeFastModel(
+        httpError({ statusCode }),
+        LlmType.OpenAI,
+        "gpt-fast",
+      ),
+    ).toBe(
+      `The Model Name answered, but the Fast Model Name, gpt-fast, did not. ${expected}`,
+    );
+    expect(
+      LlmProviderTestFailure.describeStatus(
+        statusCode,
+        "OpenAI",
+        LlmProviderTestedModel.FastModel,
+      ),
+    ).toBe(expected);
+  });
+
+  test("the provider's own words follow on a line of their own", () => {
+    expect(
+      LlmProviderTestFailure.describeFastModel(
+        httpError({
+          statusCode: 404,
+          providerMessage:
+            "The model `gpt-fast` does not exist or you do not have access to it.",
+        }),
+        LlmType.OpenAI,
+        "gpt-fast",
+      ).split("\n"),
+    ).toEqual([
+      "The Model Name answered, but the Fast Model Name, gpt-fast, did not. OpenAI found no such model (HTTP 404). Check the Fast Model Name.",
+      "OpenAI answered: The model `gpt-fast` does not exist or you do not have access to it.",
+    ]);
+  });
+
+  test("a long answer is cut at the length the route always kept", () => {
+    const said: string = LlmProviderTestFailure.describeFastModel(
+      httpError({ statusCode: 400, providerMessage: "x".repeat(5000) }),
+      LlmType.OpenAI,
+      "gpt-fast",
+    );
+
+    expect(said.length).toBe(LLM_PROVIDER_TEST_FAILURE_MAX_LENGTH);
+    expect(said.endsWith("…")).toBe(true);
   });
 });
 

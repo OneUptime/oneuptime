@@ -183,6 +183,25 @@ function runFourChecksWithin(memoryMax: string): DriverResult {
       expect(result.memoryEvents["oom_kill"]).toBe(0);
     });
 
+    test("2048 MiB, the GLOBAL_PROBE_1_MEMORY_LIMIT npm start gives probe-1 on a server under 16 GB (#12514): one at a time, each held to 1.5 GiB, all four pass and nothing is killed", () => {
+      const result: DriverResult = runFourChecksWithin("2048M");
+
+      expect(result.memoryLimitBytes).toBe(2048 * MEBIBYTE);
+      expect(result.concurrency).toBe(1);
+      expect(result.perCheckBytes).toBe(1536 * MEBIBYTE);
+      expect(result.note).toBe(
+        "Synthetic monitors: 1 check at a time, each held to 1.5 GiB, to fit this probe's memory limit of 2 GiB with 384 MiB for the probe itself. Give the probe more memory to run more at once.",
+      );
+      expect(result.mostAtOnce).toBe(1);
+      expect(result.outcomes).toEqual([
+        { result: "OneUptime", error: null },
+        { result: "OneUptime", error: null },
+        { result: "OneUptime", error: null },
+        { result: "OneUptime", error: null },
+      ]);
+      expect(result.memoryEvents["oom_kill"]).toBe(0);
+    });
+
     test("768 MiB: one at a time, each held to the 384 MiB left, which the probe warns about; a check over it is stopped by the probe, not the kernel", () => {
       const result: DriverResult = runFourChecksWithin("768M");
 

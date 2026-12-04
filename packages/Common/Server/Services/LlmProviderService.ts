@@ -132,6 +132,7 @@ export class Service extends DatabaseService<Model> {
         // isUnownedGlobalProvider reads it.
         projectId: true,
         costPerMillionTokensInUSDCents: true,
+        fastModelCostPerMillionTokensInUSDCents: true,
       },
       props: {
         isRoot: true,
@@ -161,6 +162,7 @@ export class Service extends DatabaseService<Model> {
         isGlobalLlm: true,
         projectId: true,
         costPerMillionTokensInUSDCents: true,
+        fastModelCostPerMillionTokensInUSDCents: true,
       },
       props: {
         isRoot: true,
@@ -213,6 +215,7 @@ export class Service extends DatabaseService<Model> {
       additionalParams: boolean;
       isGlobalLlm: boolean;
       costPerMillionTokensInUSDCents: boolean;
+      fastModelCostPerMillionTokensInUSDCents: boolean;
     } = {
       _id: true,
       name: true,
@@ -225,6 +228,7 @@ export class Service extends DatabaseService<Model> {
       additionalParams: true,
       isGlobalLlm: true,
       costPerMillionTokensInUSDCents: true,
+      fastModelCostPerMillionTokensInUSDCents: true,
     };
 
     const defaultProvider: Model | null = await this.findOneBy({
@@ -298,6 +302,7 @@ export class Service extends DatabaseService<Model> {
         additionalParams: true,
         isGlobalLlm: true,
         costPerMillionTokensInUSDCents: true,
+        fastModelCostPerMillionTokensInUSDCents: true,
       },
       props: {
         isRoot: true,
@@ -402,6 +407,7 @@ export class Service extends DatabaseService<Model> {
           isGlobalLlm: true,
           projectId: true,
           costPerMillionTokensInUSDCents: true,
+          fastModelCostPerMillionTokensInUSDCents: true,
         },
         props: {
           isRoot: true,

@@ -18,6 +18,7 @@ import SecurityPlaybookRunService from "../../Services/SecurityPlaybookRunServic
 import TeamMemberService from "../../Services/TeamMemberService";
 import TeamService from "../../Services/TeamService";
 import UserNotificationSettingService from "../../Services/UserNotificationSettingService";
+import SharedReads from "../SharedReads";
 import UserService from "../../Services/UserService";
 import WorkspaceNotificationRuleService from "../../Services/WorkspaceNotificationRuleService";
 import { NotificationRuleUpdateKind } from "../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
@@ -3384,70 +3385,85 @@ export default class SecurityCaseNotifications {
   }): Promise<Array<SecurityCaseRecipient>> {
     const notified: Array<SecurityCaseRecipient> = [];
 
-    for (const recipient of data.recipients) {
-      try {
-        const message: SecurityCaseMessage = data.message(recipient);
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: data.recipients.map(
+        (recipient: SecurityCaseRecipient): ObjectID => {
+          return recipient.userId;
+        },
+      ),
+    }).run(async (): Promise<void> => {
+      for (const recipient of data.recipients) {
+        try {
+          const message: SecurityCaseMessage = data.message(recipient);
 
-        // A member who joined before these events existed gets them now.
-        await UserNotificationSettingService.addSecurityCaseNotificationSettings(
-          recipient.userId,
-          data.facts.projectId,
-        );
+          // A member who joined before these events existed gets them now.
+          await UserNotificationSettingService.addSecurityCaseNotificationSettings(
+            recipient.userId,
+            data.facts.projectId,
+          );
 
-        const emailEnvelope: EmailEnvelope = {
-          templateType: message.templateType,
-          vars: message.emailVars,
-          subject: message.subject,
-          isSubjectLiteral: true,
-        };
+          const emailEnvelope: EmailEnvelope = {
+            templateType: message.templateType,
+            vars: message.emailVars,
+            subject: message.subject,
+            isSubjectLiteral: true,
+          };
 
-        const sms: SMSMessage = {
-          message: message.smsText,
-        };
+          const sms: SMSMessage = {
+            message: message.smsText,
+          };
 
-        const callMessage: CallRequestMessage = {
-          data: [
-            {
-              sayMessage: message.callText,
-            },
-          ],
-        };
+          const callMessage: CallRequestMessage = {
+            data: [
+              {
+                sayMessage: message.callText,
+              },
+            ],
+          };
 
-        const pushMessage: PushNotificationMessage =
-          PushNotificationUtil.createSecurityCaseNotification({
-            title: message.pushTitle,
-            body: message.pushBody,
-            caseViewLink: data.url || data.facts.url,
-            type: message.pushType,
-            securityCaseId: data.facts.caseId.toString(),
-            projectId: data.facts.projectId.toString(),
-            requireInteraction: message.requireInteraction,
-            ...(data.runId ? { runId: data.runId.toString() } : {}),
+          const pushMessage: PushNotificationMessage =
+            PushNotificationUtil.createSecurityCaseNotification({
+              title: message.pushTitle,
+              body: message.pushBody,
+              caseViewLink: data.url || data.facts.url,
+              type: message.pushType,
+              securityCaseId: data.facts.caseId.toString(),
+              projectId: data.facts.projectId.toString(),
+              requireInteraction: message.requireInteraction,
+              ...(data.runId ? { runId: data.runId.toString() } : {}),
+            });
+
+          await UserNotificationSettingService.sendUserNotification({
+            userId: recipient.userId,
+            projectId: data.facts.projectId,
+            eventType: message.eventType,
+            emailEnvelope,
+            smsMessage: sms,
+            callRequestMessage: callMessage,
+            pushNotificationMessage: pushMessage,
+            ...(data.workspaceMessage
+              ? { workspaceMessage: data.workspaceMessage(recipient) }
+              : {}),
+            securityCaseId: data.facts.caseId,
+            forceImmediate: message.forceImmediate,
           });
 
-        await UserNotificationSettingService.sendUserNotification({
-          userId: recipient.userId,
-          projectId: data.facts.projectId,
-          eventType: message.eventType,
-          emailEnvelope,
-          smsMessage: sms,
-          callRequestMessage: callMessage,
-          pushNotificationMessage: pushMessage,
-          ...(data.workspaceMessage
-            ? { workspaceMessage: data.workspaceMessage(recipient) }
-            : {}),
-          securityCaseId: data.facts.caseId,
-          forceImmediate: message.forceImmediate,
-        });
-
-        notified.push(recipient);
-      } catch (error) {
-        logger.error(
-          `SecurityCaseNotifications: could not notify user ${recipient.userId.toString()} about case ${data.facts.caseId.toString()}:`,
-        );
-        logger.error(error);
+          notified.push(recipient);
+        } catch (error) {
+          logger.error(
+            `SecurityCaseNotifications: could not notify user ${recipient.userId.toString()} about case ${data.facts.caseId.toString()}:`,
+          );
+          logger.error(error);
+        }
       }
-    }
+    });
 
     return notified;
   }

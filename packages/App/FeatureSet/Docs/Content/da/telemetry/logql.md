@@ -110,6 +110,8 @@ API'et besvarer ruterne i Lokis HTTP-API, med `GET` eller `POST`, under `/api/lo
 
 Tider er nanosekunder siden 1970, Unix-sekunder eller RFC 3339, og et interval er timen før `end`, medmindre det siger andet. En logforespørgsel svarer med `limit` linjer, 100 som standard, de nyeste først, medmindre `direction=forward`. Svarene er i Lokis format, og fejl er ren tekst, som Loki skriver dem. `/loki/api/v1/status/buildinfo` svarer som en Loki 3-server.
 
+Svar på metrikforespørgsler gemmes i nogle få sekunder. En metrikforespørgsel, hvis tidspunkt er nu, eller hvis interval slutter nu, udregnes højst én gang hvert 15. sekund og deles af alle, der stiller den og må læse de samme tjenester; et interval på mere end en time udregnes højst hvert 30. sekund, på mere end et døgn hvert 45. og på en uge eller mere hvert 60. Derfor deler seerne af et dashboard ét svar, og dets nyeste punkt kan være så mange sekunder gammelt. En metrikforespørgsel om et tidligere tidspunkt eller interval svarer for præcis det tidspunkt, den spørger om, og en logforespørgsel læser sine linjer hver gang. Hver forespørgsel tæller med i de 1.200 i minuttet.
+
 ## Grænser
 
 Hver forespørgsel er begrænset, så et dashboard med mange paneler ikke kan overbelaste OneUptime:

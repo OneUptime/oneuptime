@@ -335,7 +335,7 @@ Med begge bryterne slått av endrer tilknytting ingenting ved tilstanden til et 
 - **Bare den gjeldende tilstanden teller.** Å legge til en tidligere oppføring i hendelsens **Tilstandstidslinje** — en med en **Slutter den** — flytter ikke noe varsel.
 - **Tilknytting alene endrer aldri tilstanden til et varsel.** Med begge bryterne slått av flytter hendelsen aldri varslene sine.
 
-Varslene skifter tilstand i bakgrunnen, rett etter at hendelsen gjør det. Hver endring går gjennom varselets egen tilstandstidslinje med en årsak som "Acknowledged because linked Incident INC-42 was acknowledged.", slik at varselets **Tilstandstidslinje** og feed viser hvorfor det ble flyttet. Varselets eiere får ikke et varsel om tilstandsendringen for det, men tilstandsendringen publiseres i Slack og Microsoft Teams som enhver annen tilstandsendring for et varsel. Kan ett varsel ikke flyttes, stopper ikke det de andre.
+Varslene skifter tilstand i bakgrunnen, rett etter at hendelsen gjør det. Hver endring går gjennom varselets egen tilstandstidslinje med en årsak som "Acknowledged because linked Incident INC-42 was acknowledged.", slik at varselets **Tilstandstidslinje** og feed viser hvorfor det ble flyttet. Varselets eiere får ikke et varsel om tilstandsendringen for det, og tilstandsendringen publiseres heller ikke i Slack eller Microsoft Teams: det gjør hendelsens egen tilstandsendring. Kan ett varsel ikke flyttes, stopper ikke det de andre.
 
 ### Hvem flytter et tilknyttet varsel
 

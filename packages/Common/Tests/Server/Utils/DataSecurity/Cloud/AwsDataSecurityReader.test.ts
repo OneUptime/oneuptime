@@ -30,6 +30,7 @@ import {
   AwsDataSecurityReadOptions,
   CREDENTIAL_REPORT_ATTEMPTS,
   createAwsObjectStoreReader,
+  getAwsReadAccountScope,
   readAwsDataSecurity,
 } from "../../../../../Server/Utils/DataSecurity/Cloud/Aws/AwsDataSecurityReader";
 import {
@@ -1798,6 +1799,299 @@ describe("who reaches a store through IAM", () => {
       [FAKE_ACCOUNT_ID, `arn:aws:iam::${FAKE_ACCOUNT_ID}:role/manager`],
       [member, `arn:aws:iam::${member}:role/member-admin`],
     ]);
+  });
+});
+
+/*
+ * A change in one member account of an organization reads that account
+ * (#12625): the organization's every account was read for it, every 3
+ * hours while changes kept coming. The accounts are still listed, so who
+ * is "external" is judged as in a read of every account.
+ */
+describe("a read of only some accounts of an organization", () => {
+  const MEMBER: string = "555566667777";
+  const SANDBOX: string = "333333333333";
+  const MEMBER_ROLE: string = `arn:aws:iam::${MEMBER}:role/OneUptimeReadOnly-5f3a9c1e`;
+
+  beforeEach(() => {
+    process.env["CLOUD_CONNECT_AWS_ACCESS_KEY_ID"] = "AKIAONEUPTIMESERVER1";
+    process.env["CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY"] =
+      "oneuptime-server-secret";
+  });
+
+  function organizationSettings(): CloudConnectionSettings {
+    const settings: CloudConnectionSettings = roleSettings();
+
+    settings.config["readScope"] = CloudConnectionSetupScope.Organization;
+    return settings;
+  }
+
+  // An organization of three accounts, each with a table, and the role in each.
+  function organizationFake(
+    extra: Partial<Parameters<typeof createFakeAws>[0]> = {},
+  ): FakeAws {
+    return createFakeAws({
+      regions: {
+        "us-east-1": {
+          metrics: [],
+          dynamoTables: [{ table: { TableName: "events" } }],
+        },
+      },
+      organizationAccounts: [
+        { Id: FAKE_ACCOUNT_ID, Name: "Management", State: "ACTIVE" },
+        { Id: MEMBER, Name: "Payments", State: "ACTIVE" },
+        { Id: SANDBOX, Name: "Sandbox", State: "ACTIVE" },
+      ],
+      ...extra,
+    });
+  }
+
+  function accountsOf(result: CloudDataSecurityReadResult): Array<string> {
+    return result.stores.map((store: CloudDataStoreRead): string => {
+      return store.identity.accountNumber;
+    });
+  }
+
+  function accountsAsked(fake: FakeAws): Array<string> {
+    return Array.from(
+      new Set(
+        [...fake.dataCalls, ...fake.iamCalls, ...fake.s3Calls].map(
+          (call: { account: string }): string => {
+            return call.account;
+          },
+        ),
+      ),
+    ).sort();
+  }
+
+  async function readOf(
+    fake: FakeAws,
+    accountIds?: Array<string> | undefined,
+  ): Promise<CloudDataSecurityReadResult> {
+    // Each read signs in afresh, as a read on its own does.
+    AssumedRoleCache.clear();
+    AwsServerIdentity.clearCache();
+
+    return await readAwsDataSecurity(
+      organizationSettings(),
+      readOptions(fake, accountIds ? { accountIds } : {}),
+    );
+  }
+
+  test("a change in one member account reads that account's stores, not the others': 18 requests, where a read of the organization's three accounts sends 46", async () => {
+    const everyAccount: FakeAws = organizationFake();
+    const oneAccount: FakeAws = organizationFake();
+
+    const all: CloudDataSecurityReadResult = await readOf(everyAccount);
+    const one: CloudDataSecurityReadResult = await readOf(oneAccount, [MEMBER]);
+
+    expect(accountsOf(all)).toEqual([FAKE_ACCOUNT_ID, MEMBER, SANDBOX]);
+    expect(accountsAsked(everyAccount)).toEqual(
+      [FAKE_ACCOUNT_ID, MEMBER, SANDBOX].sort(),
+    );
+
+    // The member's table alone, read through its own role; the organization still listed, once.
+    expect(accountsOf(one)).toEqual([MEMBER]);
+    expect(accountsAsked(oneAccount)).toEqual([MEMBER]);
+    // The management account's role, to list the organization; the member's, to read it.
+    expect(new Set(oneAccount.assumedRoles)).toEqual(
+      new Set([ROLE_ARN, MEMBER_ROLE]),
+    );
+    expect(oneAccount.organizationsCalls).toHaveLength(1);
+    expect(one.complete).toBe(true);
+    expect(one.warnings).toEqual([]);
+
+    /*
+     * Signing in to the management account's role and listing the
+     * organization: 3 requests. Each account's stores: 13 (S3, RDS,
+     * DynamoDB, Redshift, OpenSearch, ElastiCache, EFS and IAM). A member's
+     * own role: 2 more, to sign in to it.
+     */
+    const signInAndList: number = 3;
+    const ofAccount: number = 13;
+    const memberSignIn: number = 2;
+
+    expect({
+      everyAccount: everyAccount.requests.length,
+      oneAccount: oneAccount.requests.length,
+    }).toEqual({
+      everyAccount: signInAndList + ofAccount + 2 * (memberSignIn + ofAccount),
+      oneAccount: signInAndList + memberSignIn + ofAccount,
+    });
+    expect(everyAccount.requests).toHaveLength(46);
+    expect(oneAccount.requests).toHaveLength(18);
+  });
+
+  test("the accounts named are each read once, whatever their order or spaces, and an id that is no account is passed over", async () => {
+    const fake: FakeAws = organizationFake();
+
+    const result: CloudDataSecurityReadResult = await readOf(fake, [
+      ` ${SANDBOX}`,
+      MEMBER,
+      SANDBOX,
+      "not-an-account",
+    ]);
+
+    expect(accountsOf(result)).toEqual([MEMBER, SANDBOX]);
+    expect(accountsAsked(fake)).toEqual([SANDBOX, MEMBER].sort());
+  });
+
+  test("still listed, the organization's other accounts are not external to the account read", async () => {
+    const fake: FakeAws = organizationFake({
+      regions: { "us-east-1": { metrics: [] } },
+      buckets: [
+        {
+          name: "payments-exports",
+          region: "us-east-1",
+          policy: {
+            Version: "2012-10-17",
+            Statement: [
+              {
+                Effect: "Allow",
+                Principal: {
+                  AWS: [
+                    `arn:aws:iam::${SANDBOX}:role/reporting`,
+                    `arn:aws:iam::${OUTSIDE}:root`,
+                  ],
+                },
+                Action: "s3:GetObject",
+                Resource: "arn:aws:s3:::payments-exports/*",
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    const result: CloudDataSecurityReadResult = await readOf(fake, [MEMBER]);
+    const bucket: CloudDataStoreRead = storeNamed(result, "payments-exports");
+
+    expect(bucket.identity.accountNumber).toBe(MEMBER);
+    // As a read of every account would say: the sandbox is the organization's, the outsider is not.
+    expect(bucket.posture.sharedWithExternal).toEqual([OUTSIDE]);
+    expect(
+      bucket.access
+        .filter((entry: DataStoreAccessEntry): boolean => {
+          return entry.grantedVia === "Bucket policy";
+        })
+        .map((entry: DataStoreAccessEntry): string => {
+          return `${entry.principal} ${entry.isExternal ? "external" : "the organization's"}`;
+        })
+        .sort(),
+    ).toEqual([
+      `arn:aws:iam::${OUTSIDE}:root external`,
+      `arn:aws:iam::${SANDBOX}:role/reporting the organization's`,
+    ]);
+  });
+
+  test("a read naming no account of the organization reads none, and only lists them", async () => {
+    const fake: FakeAws = organizationFake();
+
+    const result: CloudDataSecurityReadResult = await readOf(fake, [OUTSIDE]);
+
+    expect(result.stores).toEqual([]);
+    expect(accountsAsked(fake)).toEqual([]);
+    expect(new Set(fake.assumedRoles)).toEqual(new Set([ROLE_ARN]));
+    expect(fake.organizationsCalls).toHaveLength(1);
+    expect(result.warnings).toEqual([]);
+  });
+
+  test("unlisted, the organization is read as its management account alone: a read of other accounts reads none, and says so", async () => {
+    const refused: FakeResponse = awsError(
+      400,
+      "AccessDeniedException",
+      "You don't have permissions to access this resource.",
+    );
+
+    const others: FakeAws = organizationFake({ organizationsError: refused });
+    const ofOthers: CloudDataSecurityReadResult = await readOf(others, [
+      MEMBER,
+    ]);
+
+    expect(ofOthers.stores).toEqual([]);
+    expect(accountsAsked(others)).toEqual([]);
+    expect(ofOthers.warnings).toEqual([
+      "The role may not call organizations:ListAccounts: the accounts whose changes made this read due were not read. Run the setup command again to allow it.",
+    ]);
+    expect(ofOthers.complete).toBe(false);
+
+    // Named, the management account is read, as a read of every account reads it.
+    const management: FakeAws = organizationFake({
+      organizationsError: refused,
+    });
+    const ofManagement: CloudDataSecurityReadResult = await readOf(management, [
+      FAKE_ACCOUNT_ID,
+      MEMBER,
+    ]);
+    const every: FakeAws = organizationFake({ organizationsError: refused });
+    const ofEvery: CloudDataSecurityReadResult = await readOf(every);
+
+    for (const result of [ofManagement, ofEvery]) {
+      expect(accountsOf(result)).toEqual([FAKE_ACCOUNT_ID]);
+      expect(result.warnings).toEqual([
+        "The role may not call organizations:ListAccounts: only the management account was read. Run the setup command again to allow it.",
+      ]);
+      expect(result.complete).toBe(false);
+    }
+  });
+
+  test("a connection of one account reads it whatever accounts are named", async () => {
+    const fake: FakeAws = fakeWithRegion({
+      dynamoTables: [{ table: { TableName: "events" } }],
+    });
+
+    const result: CloudDataSecurityReadResult = await read(fake, {
+      accountIds: [MEMBER],
+    });
+
+    expect(accountsOf(result)).toEqual([FAKE_ACCOUNT_ID]);
+  });
+});
+
+describe("getAwsReadAccountScope", () => {
+  function organizationSettings(
+    authMethod: CloudConnectionAuthMethod = CloudConnectionAuthMethod.AwsRole,
+  ): CloudConnectionSettings {
+    const settings: CloudConnectionSettings =
+      authMethod === CloudConnectionAuthMethod.AwsRole
+        ? roleSettings()
+        : keySettings();
+
+    settings.config["readScope"] = CloudConnectionSetupScope.Organization;
+    return settings;
+  }
+
+  test("of an organization connection: the AWS account ids named, trimmed, each once, in order", () => {
+    expect(
+      getAwsReadAccountScope(organizationSettings(), [
+        " 222222222222 ",
+        "111111111111",
+        "222222222222",
+        "",
+        "12345",
+        "arn:aws:iam::333333333333:root",
+      ]),
+    ).toEqual(["111111111111", "222222222222"]);
+  });
+
+  test("none, when the read covers every account: none named, none an account id, or a connection of one account", () => {
+    expect(getAwsReadAccountScope(organizationSettings(), undefined)).toBe(
+      undefined,
+    );
+    expect(getAwsReadAccountScope(organizationSettings(), [])).toBe(undefined);
+    expect(getAwsReadAccountScope(organizationSettings(), ["nope"])).toBe(
+      undefined,
+    );
+    expect(getAwsReadAccountScope(roleSettings(), ["111111111111"])).toBe(
+      undefined,
+    );
+    // An access key reads its own account, whatever the scope says.
+    expect(
+      getAwsReadAccountScope(
+        organizationSettings(CloudConnectionAuthMethod.AwsAccessKey),
+        ["111111111111"],
+      ),
+    ).toBe(undefined);
   });
 });
 

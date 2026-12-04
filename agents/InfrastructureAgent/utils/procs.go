@@ -228,6 +228,13 @@ func GetServerProcesses() []*model.ServerProcess {
 // listing the processes a second time (#12465). The count is 0 when the
 // processes could not be listed.
 func CollectServerProcesses() ([]*model.ServerProcess, uint64) {
+	return CollectServerProcessesWatching(nil)
+}
+
+// CollectServerProcessesWatching is CollectServerProcesses, with the processes
+// that have a value watch names - the monitor's process filters - reported
+// after the top ones, when a host runs more than are reported (#12655).
+func CollectServerProcessesWatching(watch *model.WatchedProcesses) ([]*model.ServerProcess, uint64) {
 	processList, err := listProcesses()
 	if err != nil {
 		slog.Error("Failed to fetch process list", "error", err)
@@ -276,13 +283,20 @@ func CollectServerProcesses() ([]*model.ServerProcess, uint64) {
 		reported = maxReportedProcesses
 	}
 	serverProcesses := make([]*model.ServerProcess, 0, reported)
-	for _, r := range ranked {
+	next := 0
+	for ; next < len(ranked); next++ {
 		if capped && len(serverProcesses) == maxReportedProcesses {
 			break
 		}
-		if proc := reportedProcess(r, totalMemory); proc != nil {
+		if proc := reportedProcess(ranked[next], totalMemory); proc != nil {
 			serverProcesses = append(serverProcesses, proc)
 		}
+	}
+
+	// The processes left out, looked through for what the monitor's process
+	// filters name - after the top ones, which may already have it.
+	if len(serverProcesses) > 0 {
+		serverProcesses = append(serverProcesses, watchedProcesses(watch, serverProcesses, ranked[next:], totalMemory)...)
 	}
 
 	if len(serverProcesses) == 0 {

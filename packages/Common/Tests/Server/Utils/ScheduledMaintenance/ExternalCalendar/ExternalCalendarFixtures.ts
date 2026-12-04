@@ -133,3 +133,36 @@ export const GOOGLE_HOLIDAYS_CALENDAR: string = calendar(
 
 // The clock every expansion test runs at: Thursday 15 October 2026, 10:20 UTC.
 export const NOW: Date = new Date("2026-10-15T10:20:00.000Z");
+
+/*
+ * A calendar about `bytes` long of the smallest events there are - a UID
+ * and a start, each on one of the 300 days after NOW - so the most events,
+ * and the most of ical.js's objects, a text that long can make (#12673).
+ */
+export function smallestEvents(bytes: number): string {
+  const lines: Array<string> = [];
+  let length: number = 0;
+  let index: number = 0;
+
+  while (length < bytes - 200) {
+    const day: Date = new Date(
+      Date.UTC(2026, 9, 16 + (index % 300), 9, index % 60),
+    );
+    const start: string = day
+      .toISOString()
+      .replace(/[-:]/g, "")
+      .replace(/\.\d{3}/, "");
+    const oneEvent: Array<string> = [
+      "BEGIN:VEVENT",
+      `UID:${index}`,
+      `DTSTART:${start}`,
+      "END:VEVENT",
+    ];
+
+    length += oneEvent.join("\r\n").length + 2;
+    lines.push(...oneEvent);
+    index++;
+  }
+
+  return calendar(lines);
+}

@@ -27,7 +27,10 @@ import AnalyticsDatabaseService, {
 import RumApplicationService from "../../../../../Server/Services/RumApplicationService";
 import ServiceService from "../../../../../Server/Services/ServiceService";
 import { getClickhouseDatabaseName } from "../../../../../Server/Utils/AnalyticsDatabase/ClusterConfig";
-import { Statement } from "../../../../../Server/Utils/AnalyticsDatabase/Statement";
+import {
+  MAX_HEX_PARAMETER_LENGTH,
+  Statement,
+} from "../../../../../Server/Utils/AnalyticsDatabase/Statement";
 import StatementGenerator from "../../../../../Server/Utils/AnalyticsDatabase/StatementGenerator";
 import { ContentScanOptions } from "../../../../../Server/Utils/DataSecurity/DataSecurityScanTypes";
 import {
@@ -36,6 +39,7 @@ import {
   scanProjectTelemetry,
   SOURCES_LISTED_TOGETHER,
   splitOwnersBySource,
+  TelemetryOwnersNotScanned,
   TelemetrySampleSource,
   TelemetryStoreScan,
 } from "../../../../../Server/Utils/DataSecurity/Telemetry/TelemetryDataScanner";
@@ -70,6 +74,17 @@ import ObjectID from "../../../../../Types/ObjectID";
  * project lists each table once and reads the stores it read before, the
  * same owners, the same counts and the same records; a project with no
  * RUM application lists none of its RUM telemetry.
+ *
+ * Each listing also picks the times of each owner's newest records, and
+ * each sample reads the records at those times, with no read of its own
+ * of the window (#12640). The fixture's owners write at the same seconds
+ * as each other: a sample reads each owner's newest records and no other
+ * owner's, at a sample of one, two or a hundred records an owner, and the
+ * primary key narrows its read by the times. Another project's exceptions
+ * are read the same way, and a service whose exceptions scanning is off is
+ * never read, though its exceptions sit at the very times read for another.
+ * A full read - five services' thousand newest logs each - sends its 5,000
+ * times in pieces, and reads exactly those records.
  *
  * Opt in against a local ClickHouse server, for example
  *   docker run --rm -p 127.0.0.1:8193:8123 -e CLICKHOUSE_PASSWORD=test clickhouse/clickhouse-server:26.7
@@ -115,6 +130,8 @@ const RUM_EMAIL: string = "mia.chen@acmecorp.io";
 
 let client: ClickHouseClient;
 let statements: Array<Statement> = [];
+// What the server answered each statement the scan sent.
+let answers: Map<Statement, Array<JSONObject>> = new Map();
 
 function inDatabase(statement: Statement): {
   query: string;
@@ -307,6 +324,78 @@ const SPANS: Array<JSONObject> = [
   }),
 ];
 
+// Another project's exceptions (#12640).
+const EXCEPTIONS_PROJECT_ID: ObjectID = new ObjectID(
+  "0192f1a0-0000-7000-8000-000000012257",
+);
+
+function exceptionRows(data: RowData): Array<JSONObject> {
+  return Array.from({ length: data.count }, (_: unknown, index: number) => {
+    const row: JSONObject = common(
+      { ...data, projectId: data.projectId || EXCEPTIONS_PROJECT_ID },
+      index,
+    );
+    const time: Date = new Date(
+      NOW.getTime() - (row["minutesAgo"] as number) * MINUTE,
+    );
+    delete row["minutesAgo"];
+
+    return {
+      ...row,
+      time: at(time),
+      exceptionType: "TypeError",
+      message: "Cannot read properties of undefined (reading 'total')",
+      stackTrace:
+        "TypeError: Cannot read properties of undefined\n    at checkout (cart.ts:12:7)",
+      fingerprint: `fingerprint-${rowNumber}`,
+      traceId: `4bf92f3577b34da6a3ce929d${String(rowNumber).padStart(8, "0")}`,
+      spanId: `00f067aa${String(rowNumber).padStart(8, "0")}`,
+    };
+  });
+}
+
+const EXCEPTIONS: Array<JSONObject> = [
+  ...exceptionRows({ owner: CHECKOUT, type: "OpenTelemetry", count: 4 }),
+  // A service whose exceptions scanning is off: at the same seconds.
+  ...exceptionRows({ owner: BILLING, type: "", count: 4 }),
+  // A Host's: not a service's.
+  ...exceptionRows({ owner: HOST, type: "Host", count: 3 }),
+  // Outside the window.
+  ...exceptionRows({
+    owner: CHECKOUT,
+    type: "OpenTelemetry",
+    count: 2,
+    minutesAgo: 120,
+  }),
+];
+
+/*
+ * Another project's five busy services, each with more logs than a sample
+ * reads of one, written at the same seconds as each other (#12640).
+ */
+const BUSY_PROJECT_ID: ObjectID = new ObjectID(
+  "0192f1a0-0000-7000-8000-000000012258",
+);
+const BUSY_SERVICES: Array<string> = [0, 1, 2, 3, 4].map(
+  (index: number): string => {
+    return `0192f1a0-0000-7000-8000-00000001227${index}`;
+  },
+);
+const BUSY_LOGS: Array<JSONObject> = BUSY_SERVICES.flatMap(
+  (owner: string): Array<JSONObject> => {
+    return logRows({
+      owner,
+      type: "OpenTelemetry",
+      count: 1200,
+      minutesAgo: 1,
+      projectId: BUSY_PROJECT_ID,
+    });
+  },
+);
+
+// A piece of a long hex parameter: {p3_0:String}, {p3_1:String}, ...
+const HEX_PIECE: RegExp = /^p\d+_\d+$/;
+
 type Exclusions = Partial<Record<TelemetrySampleSource, Array<string>>>;
 
 // Each source's owners, from the one read of its table.
@@ -405,6 +494,144 @@ function storesOf(scans: Array<TelemetryStoreScan>): Array<string> {
     .sort();
 }
 
+// When a fixture row was written, in milliseconds.
+function writtenAt(row: JSONObject): number {
+  return Date.parse(
+    `${String(row["time"] ?? row["startTime"]).replace(" ", "T")}Z`,
+  );
+}
+
+// Whether a fixture row is a service's: typed OpenTelemetry, or '' from before the type.
+function isServices(row: JSONObject): boolean {
+  return (
+    row["primaryEntityType"] === "OpenTelemetry" ||
+    row["primaryEntityType"] === ""
+  );
+}
+
+function isRum(row: JSONObject): boolean {
+  return row["primaryEntityType"] === "RealUserMonitor";
+}
+
+interface SourceRecords {
+  source: TelemetrySampleSource;
+  rows: Array<JSONObject>;
+  is: (row: JSONObject) => boolean;
+  // The project read: PROJECT_ID unless named.
+  projectId?: ObjectID | undefined;
+}
+
+// Each wide source's records, told apart as the product tells them apart.
+const RECORDS_OF: ReadonlyArray<SourceRecords> = [
+  { source: TelemetrySampleSource.Logs, rows: LOGS, is: isServices },
+  { source: TelemetrySampleSource.RumLogs, rows: LOGS, is: isRum },
+  {
+    source: TelemetrySampleSource.Traces,
+    rows: SPANS,
+    is: (row: JSONObject): boolean => {
+      return isServices(row) && row["isLlmSpan"] === false;
+    },
+  },
+  {
+    source: TelemetrySampleSource.AiConversations,
+    rows: SPANS,
+    is: (row: JSONObject): boolean => {
+      return isServices(row) && row["isLlmSpan"] === true;
+    },
+  },
+  { source: TelemetrySampleSource.RumSpans, rows: SPANS, is: isRum },
+  {
+    source: TelemetrySampleSource.Exceptions,
+    rows: EXCEPTIONS,
+    is: isServices,
+    projectId: EXCEPTIONS_PROJECT_ID,
+  },
+];
+
+/*
+ * When an owner's newest records of a source in the window were written,
+ * in milliseconds, the newest first: its own, of the project, still kept.
+ */
+function newestOf(
+  source: TelemetrySampleSource,
+  owner: string,
+  count: number,
+): Array<number> {
+  const records: SourceRecords = RECORDS_OF.find(
+    (entry: SourceRecords): boolean => {
+      return entry.source === source;
+    },
+  )!;
+
+  return records.rows
+    .filter((row: JSONObject): boolean => {
+      return (
+        records.is(row) &&
+        row["primaryEntityId"] === owner &&
+        row["projectId"] === (records.projectId || PROJECT_ID).toString() &&
+        writtenAt(row) >= WINDOW.since.getTime() &&
+        writtenAt(row) <= WINDOW.until.getTime() &&
+        Date.parse(`${String(row["retentionDate"]).replace(" ", "T")}Z`) >=
+          Date.now()
+      );
+    })
+    .map(writtenAt)
+    .sort((a: number, b: number): number => {
+      return b - a;
+    })
+    .slice(0, count);
+}
+
+// A time in milliseconds as the listing gives it: nanoseconds, as text.
+function asNanoseconds(milliseconds: number): string {
+  return (BigInt(milliseconds) * BigInt(1_000_000)).toString();
+}
+
+// The source a sample read is of, by its table and conditions.
+function sourceOfSample(statement: Statement): TelemetrySampleSource | null {
+  const isRumRead: boolean = Object.values(statement.query_params).includes(
+    "RealUserMonitor",
+  );
+
+  if (statement.query.includes(".ExceptionItemV3 ")) {
+    return TelemetrySampleSource.Exceptions;
+  }
+
+  if (statement.query.includes(".LogItemV3 ")) {
+    return isRumRead
+      ? TelemetrySampleSource.RumLogs
+      : TelemetrySampleSource.Logs;
+  }
+
+  if (statement.query.includes(".SpanItemV3 ")) {
+    if (isRumRead) {
+      return TelemetrySampleSource.RumSpans;
+    }
+
+    return statement.query.includes("isLlmSpan = 1")
+      ? TelemetrySampleSource.AiConversations
+      : TelemetrySampleSource.Traces;
+  }
+
+  return null;
+}
+
+// The scan's sample of a source, the one read of it that is not a listing.
+function sampleOf(source: TelemetrySampleSource): Statement {
+  const samples: Array<Statement> = statements.filter(
+    (statement: Statement): boolean => {
+      return (
+        !statement.query.includes(" AS records FROM ") &&
+        sourceOfSample(statement) === source
+      );
+    },
+  );
+
+  expect(samples).toHaveLength(1);
+
+  return samples[0]!;
+}
+
 integration(
   "each table's owners, listed in one read, in a real ClickHouse",
   () => {
@@ -472,6 +699,16 @@ integration(
         format: "JSONEachRow",
         values: SPANS,
       });
+      await client.insert({
+        table: `${database}.${new ExceptionInstance().tableName}`,
+        format: "JSONEachRow",
+        values: EXCEPTIONS,
+      });
+      await client.insert({
+        table: `${database}.${new Log().tableName}`,
+        format: "JSONEachRow",
+        values: BUSY_LOGS,
+      });
 
       // Every read the scan makes, against this database.
       jest
@@ -480,6 +717,8 @@ integration(
           statements.push(statement);
 
           const data: Array<JSONObject> = await run(statement);
+
+          answers.set(statement, data);
 
           return {
             json: (): Promise<unknown> => {
@@ -504,6 +743,7 @@ integration(
 
     beforeEach(() => {
       statements = [];
+      answers = new Map();
       jest
         .spyOn(RumApplicationService, "findBy")
         .mockResolvedValue([
@@ -528,35 +768,45 @@ integration(
 
     test("the fixture: each source's own listing tells every kind of row apart", async () => {
       const none: Exclusions = {};
+      /*
+       * Each owner and its count as a number: a 64-bit count is a JSON
+       * number on ClickHouse 26.7 and text on 24.8
+       * (output_format_json_quote_64bit_integers).
+       */
+      const counted: (
+        source: TelemetrySampleSource,
+      ) => Promise<Array<JSONObject>> = async (
+        source: TelemetrySampleSource,
+      ): Promise<Array<JSONObject>> => {
+        return (await listedAlone(source, 200, none)).map(
+          (row: JSONObject): JSONObject => {
+            return { ownerId: row["ownerId"], records: Number(row["records"]) };
+          },
+        );
+      };
 
-      expect(await listedAlone(TelemetrySampleSource.Logs, 200, none)).toEqual([
+      expect(await counted(TelemetrySampleSource.Logs)).toEqual([
         { ownerId: CHECKOUT, records: 6 },
         { ownerId: BILLING, records: 4 },
       ]);
       // As many rows each: the lower id first.
-      expect(
-        await listedAlone(TelemetrySampleSource.RumLogs, 200, none),
-      ).toEqual([
+      expect(await counted(TelemetrySampleSource.RumLogs)).toEqual([
         { ownerId: WEB_APP, records: 5 },
         { ownerId: MOBILE_APP, records: 5 },
       ]);
-      expect(
-        await listedAlone(TelemetrySampleSource.Traces, 200, none),
-      ).toEqual([
+      expect(await counted(TelemetrySampleSource.Traces)).toEqual([
         { ownerId: CHECKOUT, records: 8 },
         { ownerId: BILLING, records: 3 },
         { ownerId: AI_TOOL, records: 1 },
       ]);
-      expect(
-        await listedAlone(TelemetrySampleSource.AiConversations, 200, none),
-      ).toEqual([
+      expect(await counted(TelemetrySampleSource.AiConversations)).toEqual([
         { ownerId: AI_TOOL, records: 5 },
         { ownerId: ASSISTANT, records: 4 },
         { ownerId: CHECKOUT, records: 2 },
       ]);
-      expect(
-        await listedAlone(TelemetrySampleSource.RumSpans, 200, none),
-      ).toEqual([{ ownerId: WEB_APP, records: 7 }]);
+      expect(await counted(TelemetrySampleSource.RumSpans)).toEqual([
+        { ownerId: WEB_APP, records: 7 },
+      ]);
     });
 
     const EXCLUSIONS: Array<{ name: string; excluded: Exclusions }> = [
@@ -739,6 +989,307 @@ integration(
           `${DataStoreKind.TelemetryAiConversations} ${AI_TOOL}`,
         ].sort(),
       );
+    });
+
+    test("each wide table's listing picks the times of each owner's newest records: its own, the newest first, as many as asked", async () => {
+      for (const group of SOURCES_LISTED_TOGETHER) {
+        for (const newestPerOwner of [1, 3, 1000]) {
+          const together: Map<
+            TelemetrySampleSource,
+            Array<JSONObject>
+          > = splitOwnersBySource(
+            await run(
+              buildTelemetryOwnersOfTableStatement({
+                ...WINDOW,
+                sources: group.map(
+                  (
+                    source: TelemetrySampleSource,
+                  ): {
+                    source: TelemetrySampleSource;
+                    excludedOwnerIds: Array<string>;
+                  } => {
+                    return { source, excludedOwnerIds: [] };
+                  },
+                ),
+                limit: 200,
+                newestPerOwner,
+              }),
+            ),
+            [...group],
+          );
+
+          for (const source of group) {
+            const owners: Array<JSONObject> = together.get(source)!;
+
+            expect(owners.length).toBeGreaterThan(0);
+
+            for (const owner of owners) {
+              const ownerId: string = String(owner["ownerId"]);
+
+              expect({ source, ownerId, times: owner["newestTimes"] }).toEqual({
+                source,
+                ownerId,
+                times: newestOf(source, ownerId, newestPerOwner).map(
+                  asNanoseconds,
+                ),
+              });
+              // As many as asked, or as it has records.
+              expect((owner["newestTimes"] as Array<string>).length).toBe(
+                Math.min(newestPerOwner, Number(owner["records"])),
+              );
+            }
+          }
+        }
+      }
+
+      // A source listed on its own picks them the same way.
+      const traces: Array<JSONObject> = await run(
+        buildTelemetryOwnersStatement({
+          ...WINDOW,
+          source: TelemetrySampleSource.Traces,
+          excludedOwnerIds: [AI_TOOL],
+          limit: 200,
+          newestPerOwner: 2,
+        }),
+      );
+
+      expect(
+        traces.map((row: JSONObject): Array<unknown> => {
+          return [row["ownerId"], row["newestTimes"]];
+        }),
+      ).toEqual(
+        [CHECKOUT, BILLING].map((ownerId: string): Array<unknown> => {
+          return [
+            ownerId,
+            newestOf(TelemetrySampleSource.Traces, ownerId, 2).map(
+              asNanoseconds,
+            ),
+          ];
+        }),
+      );
+    });
+
+    // The owners each wide source's sample reads: never the restricted AI tool.
+    const READ_OWNERS: ReadonlyArray<[TelemetrySampleSource, Array<string>]> = [
+      [TelemetrySampleSource.Logs, [CHECKOUT, BILLING]],
+      [TelemetrySampleSource.RumLogs, [WEB_APP, MOBILE_APP]],
+      [TelemetrySampleSource.Traces, [CHECKOUT, BILLING]],
+      [TelemetrySampleSource.AiConversations, [ASSISTANT, CHECKOUT]],
+      [TelemetrySampleSource.RumSpans, [WEB_APP]],
+    ];
+
+    test("each sample reads each of its owners' newest records, at the times its listing picked, and no other owner's: at one, two and a hundred an owner", async () => {
+      for (const sampleSize of [1, 2, 100]) {
+        statements = [];
+        answers = new Map();
+
+        await scanProjectTelemetry({
+          projectId: PROJECT_ID,
+          sampleSize,
+          since: WINDOW.since,
+          options: options(),
+        });
+
+        for (const [source, owners] of READ_OWNERS) {
+          const sample: Statement = sampleOf(source);
+          const read: Array<string> = answers
+            .get(sample)!
+            .map((row: JSONObject): string => {
+              return `${String(row["ownerId"])} ${Number(row["readRecordTime"])}`;
+            })
+            .sort();
+          const expected: Array<string> = owners
+            .flatMap((ownerId: string): Array<string> => {
+              return newestOf(source, ownerId, sampleSize).map(
+                (milliseconds: number): string => {
+                  return `${ownerId} ${milliseconds}`;
+                },
+              );
+            })
+            .sort();
+
+          expect(expected.length).toBeGreaterThan(0);
+          expect({ sampleSize, source, read }).toEqual({
+            sampleSize,
+            source,
+            read: expected,
+          });
+          // The times came from the listing: the sample reads its table no other way.
+          expect(sample.query.match(/ FROM /g)).toHaveLength(1);
+          expect(sample.query).not.toContain("GLOBAL IN");
+        }
+
+        // Each table's window is read by its listing alone.
+        expect(listingsOn("LogItemV3")).toHaveLength(1);
+        expect(listingsOn("SpanItemV3")).toHaveLength(1);
+      }
+    });
+
+    test("the primary key narrows a sample's read by its times", async () => {
+      await scanProjectTelemetry({
+        projectId: PROJECT_ID,
+        sampleSize: 2,
+        since: WINDOW.since,
+        options: options(),
+      });
+
+      for (const [source, column] of [
+        [TelemetrySampleSource.Logs, "time"],
+        [TelemetrySampleSource.Traces, "startTime"],
+      ] as Array<[TelemetrySampleSource, string]>) {
+        const sample: Statement = sampleOf(source);
+        const explained: { text: () => Promise<string> } = await client.query({
+          query: `EXPLAIN indexes = 1 ${inDatabase(sample).query}`,
+          query_params: sample.query_params,
+          format: "TabSeparatedRaw",
+        });
+        const plan: string = await explained.text();
+
+        expect(plan).toMatch(
+          new RegExp(`PrimaryKey[\\s\\S]*\\b${column} in \\d+-element set`),
+        );
+      }
+    });
+
+    test("another project's exceptions: each service's newest read at the times its listing picked, and never those of a service whose exceptions scanning is off, written at the very same times", async () => {
+      const notScanned: TelemetryOwnersNotScanned = new Map([
+        [DataStoreKind.TelemetryExceptions, new Set([BILLING])],
+      ]);
+
+      for (const sampleSize of [1, 3, 100]) {
+        statements = [];
+        answers = new Map();
+
+        const scans: Array<TelemetryStoreScan> = await scanProjectTelemetry({
+          projectId: EXCEPTIONS_PROJECT_ID,
+          sampleSize,
+          since: WINDOW.since,
+          options: options(),
+          ownersNotScanned: notScanned,
+        });
+        const newest: Array<number> = newestOf(
+          TelemetrySampleSource.Exceptions,
+          CHECKOUT,
+          sampleSize,
+        );
+
+        expect(newest.length).toBe(Math.min(sampleSize, 4));
+        // Billing's exceptions were written at the very times read.
+        expect(
+          newestOf(TelemetrySampleSource.Exceptions, BILLING, sampleSize),
+        ).toEqual(newest);
+
+        // The listing picked the times of the one service read: its own.
+        const listings: Array<Statement> = listingsOn("ExceptionItemV3");
+
+        expect(listings).toHaveLength(1);
+        expect(
+          answers.get(listings[0]!)!.map((row: JSONObject): Array<unknown> => {
+            return [row["ownerId"], row["newestTimes"]];
+          }),
+        ).toEqual([[CHECKOUT, newest.map(asNanoseconds)]]);
+
+        // Its sample read those records, and no other service's.
+        const sample: Statement = sampleOf(TelemetrySampleSource.Exceptions);
+
+        expect({
+          sampleSize,
+          read: answers
+            .get(sample)!
+            .map((row: JSONObject): string => {
+              return `${String(row["ownerId"])} ${Number(row["readRecordTime"])}`;
+            })
+            .sort(),
+        }).toEqual({
+          sampleSize,
+          read: newest
+            .map((milliseconds: number): string => {
+              return `${CHECKOUT} ${milliseconds}`;
+            })
+            .sort(),
+        });
+        expect(sample.query.match(/ FROM /g)).toHaveLength(1);
+        expect(
+          scans.map((item: TelemetryStoreScan): string => {
+            return `${item.kind} ${item.serviceId}`;
+          }),
+        ).toEqual([`${DataStoreKind.TelemetryExceptions} ${CHECKOUT}`]);
+
+        // The primary key narrows the read by the times.
+        const explained: { text: () => Promise<string> } = await client.query({
+          query: `EXPLAIN indexes = 1 ${inDatabase(sample).query}`,
+          query_params: sample.query_params,
+          format: "TabSeparatedRaw",
+        });
+
+        expect(await explained.text()).toMatch(
+          /PrimaryKey[\s\S]*\btime in \d+-element set/,
+        );
+      }
+    });
+
+    test("a full read, five services' thousand newest logs each: its 5,000 times sent in pieces, and exactly those records read", async () => {
+      const scans: Array<TelemetryStoreScan> = await scanProjectTelemetry({
+        projectId: BUSY_PROJECT_ID,
+        sampleSize: 1000,
+        since: WINDOW.since,
+        options: options(),
+      });
+      const sample: Statement = sampleOf(TelemetrySampleSource.Logs);
+
+      // The server took the read, and answered it.
+      expect(answers.has(sample)).toBe(true);
+
+      const expected: Array<string> = BUSY_SERVICES.flatMap(
+        (owner: string): Array<string> => {
+          return BUSY_LOGS.filter((row: JSONObject): boolean => {
+            return row["primaryEntityId"] === owner;
+          })
+            .map(writtenAt)
+            .sort((a: number, b: number): number => {
+              return b - a;
+            })
+            .slice(0, 1000)
+            .map((milliseconds: number): string => {
+              return `${owner} ${milliseconds}`;
+            });
+        },
+      ).sort();
+      const read: Array<string> = answers
+        .get(sample)!
+        .map((row: JSONObject): string => {
+          return `${String(row["ownerId"])} ${Number(row["readRecordTime"])}`;
+        })
+        .sort();
+
+      expect(read).toHaveLength(5000);
+      expect(read).toEqual(expected);
+      expect(
+        scans
+          .map((item: TelemetryStoreScan): string => {
+            return `${item.kind} ${item.serviceId}`;
+          })
+          .sort(),
+      ).toEqual(
+        BUSY_SERVICES.map((owner: string): string => {
+          return `${DataStoreKind.TelemetryLogs} ${owner}`;
+        }).sort(),
+      );
+
+      // About 110 KB of times: their hex in pieces, each under what ClickHouse takes of a field.
+      const pieces: Array<string> = Object.keys(sample.query_params).filter(
+        (name: string): boolean => {
+          return HEX_PIECE.test(name);
+        },
+      );
+
+      expect(pieces.length).toBeGreaterThanOrEqual(2);
+
+      for (const name of pieces) {
+        expect(String(sample.query_params[name]).length).toBeLessThanOrEqual(
+          MAX_HEX_PARAMETER_LENGTH,
+        );
+      }
     });
   },
 );

@@ -1,3 +1,4 @@
+import SchemaMigrationList from "../../../../Server/Infrastructure/Postgres/SchemaMigrationList";
 import SchemaMigrationWait, {
   SchemaMigrationWaitPolicy,
   SchemaMigrationWaitTimeoutError,
@@ -25,7 +26,9 @@ import { DataSource } from "typeorm";
  *    schema;
  *  - a read that fails is tried again, not taken for "nothing pending";
  *  - DATABASE_MIGRATION_WAIT_TIMEOUT_MS=0 does not wait at all;
- *  - the pending list only reads: on a new database it creates nothing.
+ *  - the pending list only reads: on a new database it creates nothing;
+ *  - the app's own pool lists no migrations: it waits on this code's by name
+ *    (SchemaMigrationList) and loads none of them (#12145).
  *
  * The real thing, against Postgres, is SchemaMigrationWaitPostgres.test.ts.
  */
@@ -193,6 +196,18 @@ describe("SchemaMigrationWait", () => {
 
     test("on a new database it says the schema is being created", async () => {
       const h: Harness = harness();
+      h.reads.push([...KNOWN], []);
+
+      await SchemaMigrationWait.waitForPendingMigrations(h.dataSource, POLICY);
+
+      expect(h.infos[0]).toContain(
+        "Waiting for the database schema to be created before starting: none of this code's 3 schema migrations is applied yet.",
+      );
+    });
+
+    test("for the app's pool, which lists no migrations, it counts this code's by name", async () => {
+      const h: Harness = harness([]);
+      jest.spyOn(SchemaMigrationList, "getNames").mockResolvedValue([...KNOWN]);
       h.reads.push([...KNOWN], []);
 
       await SchemaMigrationWait.waitForPendingMigrations(h.dataSource, POLICY);
@@ -428,6 +443,8 @@ describe("SchemaMigrationWait", () => {
     function database(data: {
       hasMigrationsTable: boolean;
       recorded: Array<string>;
+      // What its options list. Out of order on purpose: they run by timestamp.
+      listed?: Array<string>;
     }): FakeDatabase {
       const createTable: Mock<() => Promise<void>> = jest.fn<
         () => Promise<void>
@@ -484,10 +501,11 @@ describe("SchemaMigrationWait", () => {
             return `"${name}"`;
           },
         },
-        // Out of order on purpose: they run by timestamp.
-        migrations: [ONLINE_INDEX, KNOWN[0]!, ARCHIVE].map((name: string) => {
-          return { name: name };
-        }),
+        migrations: (data.listed || [ONLINE_INDEX, KNOWN[0]!, ARCHIVE]).map(
+          (name: string) => {
+            return { name: name };
+          },
+        ),
         createQueryRunner: () => {
           return queryRunner;
         },
@@ -536,6 +554,78 @@ describe("SchemaMigrationWait", () => {
       await expect(
         SchemaMigrationWait.getPendingMigrationNames(db.dataSource),
       ).resolves.toEqual([]);
+    });
+
+    /*
+     * The app's own pool: its options list no migrations, so that only a
+     * process applying them loads them. It waits on this code's by name.
+     */
+    describe("for the app's pool, which lists none", () => {
+      test("on a new database: every one of this code's, and none of them loaded", async () => {
+        const names: ReturnType<typeof jest.spyOn> = jest
+          .spyOn(SchemaMigrationList, "getNames")
+          .mockResolvedValue([...KNOWN]);
+        const load: ReturnType<typeof jest.spyOn> = jest.spyOn(
+          SchemaMigrationList,
+          "loadClasses",
+        );
+        const db: FakeDatabase = database({
+          hasMigrationsTable: false,
+          recorded: [],
+          listed: [],
+        });
+
+        await expect(
+          SchemaMigrationWait.getPendingMigrationNames(db.dataSource),
+        ).resolves.toEqual(KNOWN);
+        expect(names).toHaveBeenCalledTimes(1);
+        expect(load).not.toHaveBeenCalled();
+        expect(db.createTable).not.toHaveBeenCalled();
+      });
+
+      test("on a migrated database: only what it has not recorded", async () => {
+        jest
+          .spyOn(SchemaMigrationList, "getNames")
+          .mockResolvedValue([...KNOWN]);
+        const db: FakeDatabase = database({
+          hasMigrationsTable: true,
+          recorded: [KNOWN[0]!],
+          listed: [],
+        });
+
+        await expect(
+          SchemaMigrationWait.getPendingMigrationNames(db.dataSource),
+        ).resolves.toEqual([ARCHIVE, ONLINE_INDEX]);
+      });
+
+      test("after a rollback: nothing", async () => {
+        jest
+          .spyOn(SchemaMigrationList, "getNames")
+          .mockResolvedValue([...KNOWN]);
+        const db: FakeDatabase = database({
+          hasMigrationsTable: true,
+          recorded: [...KNOWN, "AddSomethingNewer1899999999999"],
+          listed: [],
+        });
+
+        await expect(
+          SchemaMigrationWait.getPendingMigrationNames(db.dataSource),
+        ).resolves.toEqual([]);
+      });
+
+      test("names it cannot read are a failed read, which the wait tries again", async () => {
+        const failure: Error = new Error("names.json is not a list of names");
+        jest.spyOn(SchemaMigrationList, "getNames").mockRejectedValue(failure);
+        const db: FakeDatabase = database({
+          hasMigrationsTable: true,
+          recorded: [],
+          listed: [],
+        });
+
+        await expect(
+          SchemaMigrationWait.getPendingMigrationNames(db.dataSource),
+        ).rejects.toBe(failure);
+      });
     });
   });
 

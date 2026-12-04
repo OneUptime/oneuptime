@@ -5,6 +5,7 @@ import {
 } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
 import {
   primaryEntityTypeIs,
+  primaryEntityTypeIsAnyOf,
   primaryEntityTypeIsService,
   primaryEntityTypeIsServiceOrUntyped,
   primaryEntityTypeIsSql,
@@ -121,6 +122,105 @@ describe("primaryEntityTypeIsService", () => {
     expect(statement.query).toBe(
       "SELECT 1 WHERE TRUE AND (assumeNotNull(primaryEntityType) IN ('', {p0:String}) AND isNotNull(primaryEntityType)) OR FALSE",
     );
+  });
+});
+
+describe("primaryEntityTypeIsAnyOf (#12274)", () => {
+  test("a Service's and the types asked for, not NULL, each type bound", () => {
+    const statement: Statement = primaryEntityTypeIsAnyOf({
+      services: true,
+      types: [ServiceType.Host, ServiceType.RealUserMonitor],
+    });
+
+    expect(statement.query).toBe(
+      "(assumeNotNull(primaryEntityType) IN ('', {p0:String}, {p1:String}, {p2:String}) AND isNotNull(primaryEntityType))",
+    );
+    expect(statement.query_params).toStrictEqual({
+      p0: "OpenTelemetry",
+      p1: "Host",
+      p2: "RealUserMonitor",
+    });
+    expect(statement.query).not.toMatch(PLAIN_COMPARISON);
+  });
+
+  test("the types alone: no '' and no OpenTelemetry", () => {
+    const statement: Statement = primaryEntityTypeIsAnyOf({
+      services: false,
+      types: [ServiceType.KubernetesCluster],
+    });
+
+    expect(statement.query).toBe(
+      "(assumeNotNull(primaryEntityType) IN ({p0:String}) AND isNotNull(primaryEntityType))",
+    );
+    expect(statement.query_params).toStrictEqual({ p0: "KubernetesCluster" });
+  });
+
+  test("a Service's alone reads the rows primaryEntityTypeIsService reads", () => {
+    const statement: Statement = primaryEntityTypeIsAnyOf({
+      services: true,
+      types: [],
+    });
+
+    expect(statement.query).toBe(primaryEntityTypeIsService().query);
+    expect(statement.query_params).toStrictEqual(
+      primaryEntityTypeIsService().query_params,
+    );
+  });
+
+  test("a type asked for twice is bound once", () => {
+    const statement: Statement = primaryEntityTypeIsAnyOf({
+      services: false,
+      types: [ServiceType.Host, ServiceType.Host, ServiceType.IoTDevice],
+    });
+
+    expect(statement.query_params).toStrictEqual({
+      p0: "Host",
+      p1: "IoTDevice",
+    });
+  });
+
+  test("every type of the catalog, in one condition", () => {
+    const statement: Statement = primaryEntityTypeIsAnyOf({
+      services: true,
+      types: ALL_TYPES,
+    });
+
+    expect(Object.values(statement.query_params)).toEqual([
+      "OpenTelemetry",
+      ...ALL_TYPES,
+    ]);
+    expect(statement.query).not.toMatch(PLAIN_COMPARISON);
+  });
+
+  test("nothing asked for matches no row", () => {
+    const statement: Statement = SQL`SELECT count() FROM ExceptionItemV3 WHERE TRUE AND `;
+
+    statement.append(primaryEntityTypeIsAnyOf({ services: false, types: [] }));
+
+    expect(statement.query).toBe(
+      "SELECT count() FROM ExceptionItemV3 WHERE TRUE AND 0",
+    );
+    expect(statement.query_params).toStrictEqual({});
+  });
+
+  test("bracketed and numbered after the read's own parameters", () => {
+    const statement: Statement = SQL`SELECT 1 WHERE projectId = ${{
+      type: TableColumnType.ObjectID,
+      value: ObjectID.generate(),
+    }} AND `;
+
+    statement.append(
+      primaryEntityTypeIsAnyOf({
+        services: true,
+        types: [ServiceType.ServerlessFunction],
+      }),
+    );
+    statement.append(" OR FALSE");
+
+    expect(statement.query).toBe(
+      "SELECT 1 WHERE projectId = {p0:String} AND (assumeNotNull(primaryEntityType) IN ('', {p1:String}, {p2:String}) AND isNotNull(primaryEntityType)) OR FALSE",
+    );
+    expect(statement.query_params["p2"]).toBe("ServerlessFunction");
   });
 });
 

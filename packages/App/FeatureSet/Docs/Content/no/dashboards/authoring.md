@@ -108,7 +108,7 @@ I visningsmodus angir verktøylinjens tidsintervallvelger vinduet som alle diagr
 
 Lister over hendelser, varsler, monitorer og ressurser viser den nåværende tilstanden sin, uansett tidsintervall.
 
-Ved siden av tidsintervallet leser menyen for automatisk oppdatering hver widget på nytt med 5 sekunders, 10 sekunders, 30 sekunders, 1 minutts, 5 minutters eller 15 minutters mellomrom, med en nedtelling til neste oppdatering. La den være av mens du feilsøker, slik at visningen står stille. Dashbordet åpnes med den automatiske standardoppdateringen sin: av, med mindre noen som redigerer det, velger en annen.
+Ved siden av tidsintervallet leser menyen for automatisk oppdatering hver widget på nytt med 5 sekunders, 10 sekunders, 30 sekunders, 1 minutts, 5 minutters eller 15 minutters mellomrom, med en nedtelling til neste oppdatering. En widget som er rullet ut av syne, leses på nytt når du ruller tilbake til den. Hvis ikke alle lesingene fra forrige oppdatering har kommet tilbake når den neste står for tur, som når serveren er treg, hopper dashbordet over den oppdateringen i stedet for å be om alt to ganger. La den være av mens du feilsøker, slik at visningen står stille. Dashbordet åpnes med den automatiske standardoppdateringen sin: av, med mindre noen som redigerer det, velger en annen.
 
 Tidsintervallvelgeren, variablene og den automatiske oppdateringen vises så snart dashbordet har en widget.
 

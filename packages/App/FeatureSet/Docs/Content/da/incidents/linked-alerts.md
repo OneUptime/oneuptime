@@ -335,7 +335,7 @@ Med begge kontakter slået fra ændrer tilknytning intet ved en advarsels tilsta
 - **Kun den aktuelle tilstand tæller.** At tilføje en tidligere post til hændelsens **Tilstandstidslinje** — en med et **Slutter den** — flytter ingen advarsel.
 - **Tilknytning alene ændrer aldrig en advarsels tilstand.** Med begge kontakter slået fra flytter hændelsen aldrig sine advarsler.
 
-Advarslerne skifter tilstand i baggrunden, lige efter hændelsen gør. Hver ændring går gennem advarslens egen tilstandstidslinje med en årsag som "Acknowledged because linked Incident INC-42 was acknowledged.", så advarslens **Tilstandstidslinje** og feed viser, hvorfor den flyttede sig. Advarslens ejere får ingen notifikation om tilstandsændringen for den, men tilstandsændringen slås op i Slack og Microsoft Teams som enhver anden tilstandsændring for en advarsel. Kan én advarsel ikke flyttes, stopper det ikke de andre.
+Advarslerne skifter tilstand i baggrunden, lige efter hændelsen gør. Hver ændring går gennem advarslens egen tilstandstidslinje med en årsag som "Acknowledged because linked Incident INC-42 was acknowledged.", så advarslens **Tilstandstidslinje** og feed viser, hvorfor den flyttede sig. Advarslens ejere får ingen notifikation om tilstandsændringen for den, og tilstandsændringen slås heller ikke op i Slack eller Microsoft Teams: det gør hændelsens egen tilstandsændring. Kan én advarsel ikke flyttes, stopper det ikke de andre.
 
 ### Hvem flytter en tilknyttet advarsel
 

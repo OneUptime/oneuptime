@@ -32,7 +32,10 @@ import {
   MAX_DBT_NODES,
 } from "./DbtArtifacts";
 import { OpenLineageRunEvent, OpenLineageRunState } from "./OpenLineageEvent";
-import OpenLineageIngest, { ProjectCatalog } from "./OpenLineageIngest";
+import OpenLineageIngest, {
+  LineageEdgeToKeep,
+  ProjectCatalog,
+} from "./OpenLineageIngest";
 import { UsageAsset, UsageStore } from "./TableUsageMatching";
 
 /*
@@ -57,6 +60,12 @@ export const DBT_TEST_INTERVAL_IN_MINUTES: number = 1440;
 
 // The most lineage edges one upload writes.
 export const MAX_DBT_LINEAGE_EDGES: number = 10_000;
+
+/*
+ * The most edges one upsertLineageEdges call keeps (#12296): an upload's
+ * edges are read back in one query per this many, not one query per edge.
+ */
+export const DBT_LINEAGE_EDGES_PER_UPSERT: number = 1000;
 
 export interface DbtIngestSummary {
   projectName: string;
@@ -356,7 +365,15 @@ export default class DbtIngest {
       }
     }
 
-    let edges: number = 0;
+    /*
+     * The upload's lineage, kept once its tables are written: read back and
+     * written DBT_LINEAGE_EDGES_PER_UPSERT edges at a time (#12296). It was
+     * kept an edge at a time, a query or two each - thousands of round trips
+     * on every dbt run of a large project, all while its upload waited.
+     */
+    const edges: Array<LineageEdgeToKeep> = [];
+    // Each edge's table, to say which could not be kept.
+    const edgeTables: Array<string> = [];
 
     for (const [uniqueId, asset] of data.matched) {
       const table: DbtTable = data.manifest.tables.get(uniqueId)!;
@@ -394,22 +411,43 @@ export default class DbtIngest {
         }
 
         for (const upstreamDataAssetId of upstreams) {
-          if (edges >= MAX_DBT_LINEAGE_EDGES) {
+          if (edges.length >= MAX_DBT_LINEAGE_EDGES) {
             break;
           }
 
-          await OpenLineageIngest.upsertLineage({
-            projectId: data.projectId,
+          edges.push({
             upstreamDataAssetId,
             downstreamDataAssetId: asset.dataAssetId,
-            pipelineId: data.pipeline.id!,
-            at: data.now,
           });
-          edges++;
+          edgeTables.push(uniqueId);
         }
       } catch (error) {
         logger.error(
           `Data Observability: could not record dbt node ${uniqueId} of project ${data.projectId.toString()}`,
+        );
+        logger.error(error);
+      }
+    }
+
+    for (
+      let start: number = 0;
+      start < edges.length;
+      start += DBT_LINEAGE_EDGES_PER_UPSERT
+    ) {
+      try {
+        await OpenLineageIngest.upsertLineageEdges({
+          projectId: data.projectId,
+          pipelineId: data.pipeline.id!,
+          edges: edges.slice(start, start + DBT_LINEAGE_EDGES_PER_UPSERT),
+          at: data.now,
+        });
+      } catch (error) {
+        const tables: Set<string> = new Set<string>(
+          edgeTables.slice(start, start + DBT_LINEAGE_EDGES_PER_UPSERT),
+        );
+
+        logger.error(
+          `Data Observability: could not record the lineage of ${tables.size} dbt node(s) of project ${data.projectId.toString()}, among them ${Array.from(tables).slice(0, 5).join(", ")}`,
         );
         logger.error(error);
       }

@@ -5,6 +5,7 @@ import Database, {
 import SchemaMigrationRunner, {
   SchemaMigrationLockPolicy,
 } from "../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
+import SchemaMigrationList from "../../../Server/Infrastructure/Postgres/SchemaMigrationList";
 import SchemaMigrationWait from "../../../Server/Infrastructure/Postgres/SchemaMigrationWait";
 import GracefulShutdown from "../../../Server/Utils/GracefulShutdown";
 import logger from "../../../Server/Utils/Logger";
@@ -351,6 +352,8 @@ describe("SchemaMigrationRunner.applySessionLockTimeout", () => {
         events.push("applyPendingMigrations");
         return ["M1"];
       });
+    // The app's options list no migrations: the runner loads this code's.
+    jest.spyOn(SchemaMigrationList, "loadClasses").mockResolvedValue([]);
 
     const appOptions: DataSourceOptions = {
       type: "postgres",

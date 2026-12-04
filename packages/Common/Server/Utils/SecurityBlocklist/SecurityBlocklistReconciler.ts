@@ -44,7 +44,10 @@ import {
   SecurityBlockChallengeDestination,
   getSecurityBlockActionAt,
 } from "../../../Types/SecurityBlocklist/SecurityBlockChallenge";
-import { SecurityBlockEnforcementState } from "../../../Types/SecurityBlocklist/SecurityBlockEnforcement";
+import {
+  SecurityBlockEnforcementState,
+  getSecurityBlockEnforcementConfirmedAt,
+} from "../../../Types/SecurityBlocklist/SecurityBlockEnforcement";
 import { SecurityBlocklistFeedEntry } from "../../../Types/SecurityBlocklist/SecurityBlocklistFeed";
 import {
   SECURITY_PROTECTED_RECORD_SOURCES,
@@ -99,8 +102,10 @@ import {
  *
  * A case's timeline hears when a destination first holds its block and
  * when one does not apply it, once each; a pass that changes nothing writes
- * nothing but the confirmation it renews, for all of a destination's rows
- * in one statement (#12366).
+ * no block's row, only the destination's confirmation (#12499): when it
+ * was last read back and found to hold its blocks, kept once for the
+ * destination (SecurityBlockEnforcementService.confirmDestination) and
+ * read as each Applied row's confirmation.
  *
  * What each destination is asked to do with a block is the block's action
  * at that destination (getSecurityBlockActionAt, #10350): an automatic
@@ -154,9 +159,8 @@ export const SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS: number =
   5 * 60 * 1000;
 
 /*
- * How far a confirmation must move before a pass writes it again: a pass
- * that confirms a destination's rows writes them all in one statement
- * (#12366), and one a minute after the last writes nothing.
+ * How far a destination's confirmation must move before a pass writes it
+ * again (#12366, #12499): a pass a minute after the last writes nothing.
  */
 export const SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS: number = 60 * 1000;
 
@@ -662,7 +666,7 @@ export function planSecurityBlocklistDestination(data: {
   };
 }
 
-// The rows a pass confirms and changes nothing else of, by when they were confirmed (in ms).
+// The rows a pass confirms that had no confirmation of their own, by when they were confirmed (in ms).
 type SecurityBlockConfirmations = Map<number, Array<ObjectID>>;
 
 // What a row is to be, before it is compared with what it is.
@@ -886,13 +890,25 @@ export default class SecurityBlocklistReconciler {
       }),
     );
 
-    const rows: Array<SecurityBlockEnforcement> =
-      await SecurityBlockEnforcementService.findForReconcile({
+    /*
+     * The rows as they are written - each with its own confirmation - and
+     * when each destination was last read back, which an Applied row's
+     * confirmation is the later of (#12499).
+     */
+    const [rows, destinationConfirmations]: [
+      Array<SecurityBlockEnforcement>,
+      Map<string, Date>,
+    ] = await Promise.all([
+      SecurityBlockEnforcementService.findForReconcile({
         projectId: data.projectId,
         activeBlockIds: blocks.map((block: SecurityBlock): ObjectID => {
           return block.id!;
         }),
-      });
+      }),
+      SecurityBlockEnforcementService.findDestinationConfirmations(
+        data.projectId,
+      ),
+    ]);
 
     // The ended blocks whose rows are still to settle, for their values.
     const endedIds: Array<ObjectID> = Array.from(
@@ -950,6 +966,8 @@ export default class SecurityBlocklistReconciler {
           rows: rows.filter((row: SecurityBlockEnforcement): boolean => {
             return row.destinationKey === destination.key;
           }),
+          destinationConfirmedAt:
+            destinationConfirmations.get(destination.key) || null,
           now,
           heldBack,
           onlyDue: data.onlyDue,
@@ -1031,6 +1049,8 @@ export default class SecurityBlocklistReconciler {
     blocks: Array<SecurityBlock>;
     ended: Array<SecurityBlock>;
     rows: Array<SecurityBlockEnforcement>;
+    // When the destination was last read back and found to hold its blocks (#12499); null: never.
+    destinationConfirmedAt?: Date | null | undefined;
     now: Date;
     // The blocks held back as protected now, with why (#10640); null: could not be read.
     heldBack?: Map<string, SecurityBlockHeldBack> | null | undefined;
@@ -1065,6 +1085,7 @@ export default class SecurityBlocklistReconciler {
         blocks: data.blocks,
         ended: endedWithRows,
         rowsByBlock,
+        destinationConfirmedAt: data.destinationConfirmedAt,
         now,
         heldBack: data.heldBack,
         onlyDue: data.onlyDue === true,
@@ -1125,6 +1146,7 @@ export default class SecurityBlocklistReconciler {
     blocks: Array<SecurityBlock>;
     ended: Array<SecurityBlock>;
     rowsByBlock: Map<string, SecurityBlockEnforcement>;
+    destinationConfirmedAt?: Date | null | undefined;
     now: Date;
     heldBack?: Map<string, SecurityBlockHeldBack> | null | undefined;
     onlyDue: boolean;
@@ -1159,6 +1181,7 @@ export default class SecurityBlocklistReconciler {
         this.isRowDue({
           destination: data.destination,
           row,
+          destinationConfirmedAt: data.destinationConfirmedAt,
           heldBack: data.heldBack,
           id,
           now: data.now,
@@ -1193,9 +1216,10 @@ export default class SecurityBlocklistReconciler {
    *     and it is not (#10640) - unless what the project protects could not
    *     be read;
    *   - it is Applied, and was confirmed
-   *     SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS ago or more: read back,
-   *     so what someone removed at the provider is put back and what holds
-   *     stays confirmed.
+   *     SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS ago or more - at the
+   *     later of its own confirmation and its destination's (#12499) - or
+   *     never: read back, so what someone removed at the provider is put
+   *     back and what holds stays confirmed.
    *
    * Not a row Failed for good - a block the destination cannot hold, does
    * not fit, or holds with its rule turned off: a change, or the sweep,
@@ -1204,6 +1228,7 @@ export default class SecurityBlocklistReconciler {
   private static isRowDue(data: {
     destination: SecurityBlockDestination;
     row: SecurityBlockEnforcement;
+    destinationConfirmedAt?: Date | null | undefined;
     heldBack?: Map<string, SecurityBlockHeldBack> | null | undefined;
     id: string;
     now: Date;
@@ -1236,9 +1261,15 @@ export default class SecurityBlocklistReconciler {
       return false;
     }
 
+    const confirmedAt: Date | null = getSecurityBlockEnforcementConfirmedAt({
+      state: row.state,
+      lastConfirmedAt: row.lastConfirmedAt,
+      destinationConfirmedAt: data.destinationConfirmedAt,
+    });
+
     return (
-      !row.lastConfirmedAt ||
-      data.now.getTime() - new Date(row.lastConfirmedAt).getTime() >=
+      !confirmedAt ||
+      data.now.getTime() - confirmedAt.getTime() >=
         SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS
     );
   }
@@ -1405,8 +1436,16 @@ export default class SecurityBlocklistReconciler {
   }): Promise<void> {
     const { destination, now, plan } = data;
 
-    // The rows whose only change is a newer confirmation, by when: written together at the end (#12366).
+    // The rows with no confirmation of their own that this read-back confirms, by when: written together at the end (#12366).
     const confirmations: SecurityBlockConfirmations = new Map();
+
+    /*
+     * The rows this read-back found and left Applied, and the earliest of
+     * their confirmations: what the destination's confirmation stands for
+     * (#12499).
+     */
+    const confirmedIds: Array<ObjectID> = [];
+    let confirmedAt: Date | null = null;
 
     const confirmedByKey: Map<string, SecurityBlockHeldItem> = new Map(
       (data.confirmed || []).map(
@@ -1600,7 +1639,7 @@ export default class SecurityBlocklistReconciler {
         };
       }
 
-      await this.writeRow({
+      const rowId: ObjectID | null = await this.writeRow({
         projectId: data.projectId,
         destination,
         block,
@@ -1609,6 +1648,21 @@ export default class SecurityBlocklistReconciler {
         now,
         confirmations,
       });
+
+      if (
+        rowId &&
+        target.state === SecurityBlockEnforcementState.Applied &&
+        target.lastConfirmedAt
+      ) {
+        confirmedIds.push(rowId);
+
+        if (
+          !confirmedAt ||
+          target.lastConfirmedAt.getTime() < confirmedAt.getTime()
+        ) {
+          confirmedAt = target.lastConfirmedAt;
+        }
+      }
     }
 
     for (const block of data.ended) {
@@ -1681,10 +1735,29 @@ export default class SecurityBlocklistReconciler {
       });
     }
 
-    for (const [confirmedAt, ids] of confirmations) {
+    for (const [time, ids] of confirmations) {
       await SecurityBlockEnforcementService.confirmByIds({
         ids,
-        confirmedAt: new Date(confirmedAt),
+        confirmedAt: new Date(time),
+      });
+    }
+
+    /*
+     * One row for the destination, not one per block (#12499): read back,
+     * it was found holding every block whose row the pass left Applied, as
+     * of the earliest of their confirmations - for a feed, the fetch they
+     * were all in. Any other Applied row of it is no longer confirmed by
+     * it. Last, once every row is written: a pass that stops part way
+     * leaves the destination's confirmation where it was. Nothing when the
+     * read failed, or found none of its blocks.
+     */
+    if (data.confirmed !== null && confirmedAt && confirmedIds.length > 0) {
+      await SecurityBlockEnforcementService.confirmDestination({
+        projectId: data.projectId,
+        destinationKey: destination.key,
+        confirmedIds,
+        confirmedAt,
+        refreshInMs: SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS,
       });
     }
   }
@@ -1802,12 +1875,16 @@ export default class SecurityBlocklistReconciler {
 
   /*
    * One row as it is to be: created when the block has none here, written
-   * when anything it says changed (or its confirmation moved by
-   * SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS), and the case's timeline
-   * told when the destination first holds the block or first does not
-   * apply it. A row whose only change is a newer confirmation is handed to
-   * `confirmations`, when given, to be written with the destination's other
-   * rows in one statement (#12366).
+   * when anything it says changed, and the case's timeline told when the
+   * destination first holds the block or first does not apply it. Its own
+   * confirmation is written when it changes state or has none (#12499):
+   * an Applied row that keeps its state is confirmed by its destination's
+   * confirmation (recordPass), and takes a newer one of its own along only
+   * when it is written anyway, once that moved by
+   * SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS. A row whose only change
+   * is a confirmation is handed to `confirmations`, when given, to be
+   * written with the destination's other rows in one statement (#12366).
+   * Returns the row's id.
    */
   private static async writeRow(data: {
     projectId: ObjectID;
@@ -1817,8 +1894,9 @@ export default class SecurityBlocklistReconciler {
     target: RowTarget;
     now: Date;
     confirmations?: SecurityBlockConfirmations | undefined;
-  }): Promise<void> {
+  }): Promise<ObjectID | null> {
     const { destination, block, row, target, now } = data;
+    let rowId: ObjectID | null = row?.id || null;
 
     if (!row) {
       const created: SecurityBlockEnforcement = new SecurityBlockEnforcement();
@@ -1859,10 +1937,13 @@ export default class SecurityBlocklistReconciler {
         created.retryAt = target.retryAt;
       }
 
-      await SecurityBlockEnforcementService.create({
-        data: created,
-        props: { isRoot: true },
-      });
+      const saved: SecurityBlockEnforcement =
+        await SecurityBlockEnforcementService.create({
+          data: created,
+          props: { isRoot: true },
+        });
+
+      rowId = saved?.id || null;
     } else {
       const changes: Record<string, unknown> = {};
       const sameTime: (
@@ -1910,6 +1991,14 @@ export default class SecurityBlocklistReconciler {
         changes["appliedAt"] = target.appliedAt;
       }
 
+      if ((row.failedAttempts || 0) !== target.failedAttempts) {
+        changes["failedAttempts"] = target.failedAttempts;
+      }
+
+      if (!sameTime(row.retryAt, target.retryAt)) {
+        changes["retryAt"] = target.retryAt;
+      }
+
       if (target.lastConfirmedAt) {
         const last: number | null = row.lastConfirmedAt
           ? new Date(row.lastConfirmedAt).getTime()
@@ -1918,19 +2007,12 @@ export default class SecurityBlocklistReconciler {
         if (
           changes["state"] !== undefined ||
           last === null ||
-          target.lastConfirmedAt.getTime() - last >=
-            SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS
+          (Object.keys(changes).length > 0 &&
+            target.lastConfirmedAt.getTime() - last >=
+              SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS)
         ) {
           changes["lastConfirmedAt"] = target.lastConfirmedAt;
         }
-      }
-
-      if ((row.failedAttempts || 0) !== target.failedAttempts) {
-        changes["failedAttempts"] = target.failedAttempts;
-      }
-
-      if (!sameTime(row.retryAt, target.retryAt)) {
-        changes["retryAt"] = target.retryAt;
       }
 
       const changed: Array<string> = Object.keys(changes);
@@ -1997,6 +2079,8 @@ export default class SecurityBlocklistReconciler {
         postedAt: now,
       });
     }
+
+    return rowId;
   }
 
   private static errorText(error: unknown): string {

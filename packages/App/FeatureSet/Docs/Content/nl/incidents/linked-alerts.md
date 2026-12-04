@@ -335,7 +335,7 @@ Met beide schakelaars uit verandert koppelen niets aan de status van een waarsch
 - **Alleen de huidige status telt.** Een item uit het verleden toevoegen aan de **Statustijdlijn** van het incident — een met een **Eindigt op** — verplaatst geen enkele waarschuwing.
 - **Alleen koppelen verandert nooit de status van een waarschuwing.** Met beide schakelaars uit verplaatst het incident zijn waarschuwingen nooit.
 
-De waarschuwingen veranderen op de achtergrond van status, net na het incident. Elke wijziging gaat via de eigen statustijdlijn van de waarschuwing met een oorzaak zoals "Acknowledged because linked Incident INC-42 was acknowledged.", zodat de **Statustijdlijn** en de feed van de waarschuwing laten zien waarom ze werd verplaatst. De eigenaren van de waarschuwing krijgen er geen melding van een statuswijziging voor, maar de statuswijziging wordt in Slack en Microsoft Teams geplaatst zoals elke andere statuswijziging van een waarschuwing. Als één waarschuwing niet kan worden verplaatst, houdt dat de andere niet tegen.
+De waarschuwingen veranderen op de achtergrond van status, net na het incident. Elke wijziging gaat via de eigen statustijdlijn van de waarschuwing met een oorzaak zoals "Acknowledged because linked Incident INC-42 was acknowledged.", zodat de **Statustijdlijn** en de feed van de waarschuwing laten zien waarom ze werd verplaatst. De eigenaren van de waarschuwing krijgen er geen melding van een statuswijziging voor, en de statuswijziging wordt ook niet in Slack of Microsoft Teams geplaatst: de statuswijziging van het incident zelf wel. Als één waarschuwing niet kan worden verplaatst, houdt dat de andere niet tegen.
 
 ### Wie een gekoppelde waarschuwing verplaatst
 

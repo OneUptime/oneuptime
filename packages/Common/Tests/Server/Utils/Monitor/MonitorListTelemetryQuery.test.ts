@@ -210,6 +210,21 @@ describe("MonitorListTelemetryQuery.getTelemetry", () => {
     );
     expect(sql.split(`mp."lastMonitoringLog"`)).toHaveLength(3);
     expect(sql).toContain(`WHEN m."monitorType" = $3 THEN NULL`);
+
+    /*
+     * The two fields kept beside the log (lastCheckTimes, #12493) are read
+     * first; the log only for a row without them, and Postgres evaluates a
+     * CASE's branches in order.
+     */
+    expect(sql).toContain(
+      `WHEN jsonb_typeof(mp."lastCheckTimes") = 'object' THEN mp."lastCheckTimes"`,
+    );
+    expect(sql.indexOf(`mp."lastCheckTimes"`)).toBeLessThan(
+      sql.indexOf(`mp."lastMonitoringLog"`),
+    );
+    expect(sql.indexOf(`WHEN m."monitorType" = $3 THEN NULL`)).toBeLessThan(
+      sql.indexOf(`mp."lastCheckTimes"`),
+    );
   });
 
   test("works each monitor's values out from its rows, in the order they were read, each check read as the browser read it", async () => {

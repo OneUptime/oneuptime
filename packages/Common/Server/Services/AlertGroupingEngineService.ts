@@ -27,6 +27,8 @@ import AlertService from "./AlertService";
 import AlertEpisodeService from "./AlertEpisodeService";
 import AlertEpisodeMemberService from "./AlertEpisodeMemberService";
 import EpisodeMembersBatch from "../Utils/Episode/EpisodeMembersBatch";
+import EpisodeMembersAddedPost from "../Utils/Episode/EpisodeMembersAddedPost";
+import { CreatedRecordType } from "../Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 import FeedPostLater from "../Utils/Feed/FeedPostLater";
 import AlertEpisodeOwnerUserService from "./AlertEpisodeOwnerUserService";
 import AlertEpisodeOwnerTeamService from "./AlertEpisodeOwnerTeamService";
@@ -1925,9 +1927,9 @@ class AlertGroupingEngineServiceClass {
   ): string {
     /*
      * The template as the episode stores it, with the count filled in - just
-     * as AlertEpisodeService.updateAlertCount writes the title and
-     * description again as alerts join or leave. So they only ever change by
-     * their count.
+     * as AlertEpisodeService writes the title and description again as
+     * alerts join (countAlertsAdded) or leave (updateAlertCount). So they
+     * only ever change by their count.
      */
     let result: string = this.preprocessTemplate(values, template);
 
@@ -2061,11 +2063,24 @@ class AlertGroupingEngineServiceClass {
     }
 
     /*
+     * Its "alert added" entry waits in the episode's line, with the others
+     * the rule adds this window: one entry names them all, posted once
+     * (EpisodeMembersAddedPost, #12325). False when it is to be written
+     * here instead.
+     */
+    const isNamedLater: boolean = await EpisodeMembersAddedPost.queue({
+      memberType: CreatedRecordType.Alert,
+      projectId: alert.projectId!,
+      episodeId: episodeId,
+      recordIds: [alert.id!],
+    });
+
+    /*
      * The episode's side, as the member's hook wrote it for one alert
-     * added alone: its count, its last-added time and its "alert added"
-     * entry, in that order - the entry's Slack and Microsoft Teams post
-     * handed to the caller, which sends it once the group's lock is given
-     * back (FeedPostLater, #12325). Never throws.
+     * added alone: its count, its last-added time and - when it is not
+     * named later - its "alert added" entry, in that order, the entry's
+     * Slack and Microsoft Teams post handed to the caller, which sends it
+     * once the group's lock is given back (FeedPostLater). Never throws.
      */
     await AlertEpisodeMemberService.updateEpisodeAfterAddingTogether({
       projectId: alert.projectId!,
@@ -2073,7 +2088,7 @@ class AlertGroupingEngineServiceClass {
       addedAlertIds: [alert.id!],
       addedByUserId: undefined,
       raiseSeverity: false,
-      writeFeedItem: true,
+      writeFeedItem: !isNamedLater,
       postWorkspaceNotificationLater: postWorkspaceNotificationLater,
     });
   }

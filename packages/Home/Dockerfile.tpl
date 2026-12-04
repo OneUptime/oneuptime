@@ -156,6 +156,14 @@ COPY --exclude=Tests ./packages/Common /usr/src/Common
 # above so that it replaces any Common/build/mermaid-browser the build
 # context brought along (a build made on a developer's machine).
 RUN node /usr/src/Common/Scripts/build-mermaid-browser.js
+# The shared vendor assets, the brand images and mermaid's build, each script,
+# stylesheet and drawing with the brotli and the gzip Home sends in its place
+# (Common/UI/esbuild-precompress.js, #12519). --write fails where a folder is
+# not there or holds nothing to compress.
+RUN node /usr/src/Common/UI/esbuild-precompress.js --write \
+    /usr/src/Common/Server/Static/Vendor \
+    /usr/src/Common/Server/Static/Brand \
+    /usr/src/Common/build/mermaid-browser
 
 WORKDIR /usr/src/app
 # Copy app source. --chown sets node (UID 1000) ownership at copy time so we
@@ -181,6 +189,9 @@ USER node
 # attributes in the blog's posts as well as the views, so it runs after the
 # blog is in place, and --require-blog fails the build if the blog is not there.
 RUN npm run build:css -- --require-blog
+# The site's own files and the stylesheet just built, compressed once, rather
+# than by the ingress for every first visit (#12519).
+RUN node /usr/src/Common/UI/esbuild-precompress.js --write Static build/tailwind
 # Per-build metadata last so the heavy layers above stay cacheable across commits
 # and across the community + enterprise build passes.
 ARG GIT_SHA

@@ -1,12 +1,18 @@
 import { describe, expect, test } from "@jest/globals";
+import { getFeedEventTypeLabel } from "Common/UI/Components/Feed/FeedOptions";
+import fs from "fs";
+import path from "path";
 import {
   getDefaultContext,
   I18nContext,
   runUnspelled,
   UnspelledSummary,
 } from "../../FeatureSet/Dashboard/scripts/i18n/I18n";
+import { LocaleTree } from "../../FeatureSet/Dashboard/scripts/i18n/LocaleFiles";
 import {
+  getUnspelledReport,
   NOT_SPELLED_WHOLE_FILE,
+  UnspelledReport,
   UnspelledSentence,
 } from "../../FeatureSet/Dashboard/scripts/i18n/UnspelledSentences";
 
@@ -64,4 +70,102 @@ describe("the sentences of en.json no code spells whole", () => {
     },
     WHOLE_SCAN_TIMEOUT_IN_MS,
   );
+});
+
+/*
+ * A FEED'S EVENT TYPE LABELS ARE NEVER TAKEN OUT (#12562).
+ *
+ * The event type filter of every activity feed labels each event type by
+ * its name (getFeedEventTypeLabel: DockerSwarmClusterCreated reads "Docker
+ * Swarm Cluster Created", ServiceLevelObjectiveCreated "SLO Created") and
+ * looks the label up whole, so no code spells one. --remove took eleven of
+ * them out of every locale while the report did not read names. Here the
+ * report reads the feeds' models alone, and counts every label of every
+ * event type spelled: a new event type's label is the moment its model
+ * names it, and --remove leaves it.
+ */
+describe("a feed's event type labels", () => {
+  const MODELS_DIRECTORY: string = "packages/Common/Models/DatabaseModels";
+
+  const getFeedEventTypeLabels: (repositoryRoot: string) => Array<string> = (
+    repositoryRoot: string,
+  ): Array<string> => {
+    const labels: Set<string> = new Set<string>();
+    const directory: string = path.join(repositoryRoot, MODELS_DIRECTORY);
+
+    for (const file of fs.readdirSync(directory).sort()) {
+      if (!file.endsWith(".ts")) {
+        continue;
+      }
+
+      const source: string = fs.readFileSync(
+        path.join(directory, file),
+        "utf8",
+      );
+      const enumNames: Array<string> = Array.from(
+        source.matchAll(/export enum (\w+FeedEventType)\b/g),
+        (match: RegExpMatchArray): string => {
+          return match[1] as string;
+        },
+      );
+
+      if (enumNames.length === 0) {
+        continue;
+      }
+
+      // The values the model exports: loaded, not parsed.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+      const exported: Record<string, unknown> = require(
+        path.join(directory, file.replace(/\.ts$/, "")),
+      );
+
+      for (const enumName of enumNames) {
+        for (const value of Object.values(
+          exported[enumName] as Record<string, string>,
+        )) {
+          labels.add(getFeedEventTypeLabel(value));
+        }
+      }
+    }
+
+    return Array.from(labels);
+  };
+
+  test("are each counted spelled by the report from the feeds' models alone, so --remove never takes one out", () => {
+    const repositoryRoot: string = getDefaultContext().repositoryRoot;
+    const labels: Array<string> = getFeedEventTypeLabels(repositoryRoot);
+
+    // Every feed's: an empty scan would pass whatever the report did.
+    expect(labels.length).toBeGreaterThan(200);
+    expect(labels).toEqual(
+      expect.arrayContaining([
+        "Docker Swarm Cluster Created",
+        "Burn Rate Rule Added",
+        "Issue Fix Not Applied",
+        "Video Call Transcript Added",
+      ]),
+    );
+
+    const english: LocaleTree = {};
+
+    for (const label of labels) {
+      english[label] = label;
+    }
+
+    const report: UnspelledReport = getUnspelledReport({
+      repositoryRoot: repositoryRoot,
+      english: english,
+      // Not the Dashboard's pages, which spell many labels whole: the models alone.
+      sourceRoots: [],
+      codeDirectories: [MODELS_DIRECTORY],
+      listed: [],
+    });
+
+    expect(report.sentences).toBe(labels.length);
+    expect(
+      report.unspelled.map((entry: UnspelledSentence): string => {
+        return entry.sentence;
+      }),
+    ).toEqual([]);
+  });
 });

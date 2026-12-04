@@ -549,8 +549,7 @@ export default class LlmProvider extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -660,6 +659,31 @@ export default class LlmProvider extends BaseModel {
     default: 0,
   })
   public costPerMillionTokensInUSDCents?: number = undefined;
+
+  /*
+   * What a call on the Fast Model Name costs per million tokens (#12611),
+   * set by the server like the price above: a vendor's small model usually
+   * costs a fraction of its large one. A global provider's call that ran on
+   * the fast model is charged this, and every other call, and a fast one
+   * while this is empty, the price above (getCostPerMillionTokensForCall).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: PROVIDER_READERS,
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Fast Model Cost Per Million Tokens (USD Cents)",
+    description:
+      "Cost per million tokens of calls on the Fast Model Name, in USD cents. Used for billing on global providers. Empty: the Cost Per Million Tokens.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public fastModelCostPerMillionTokensInUSDCents?: number = undefined;
 
   /*
    * How long OneUptime waits for the provider to answer one request

@@ -527,8 +527,11 @@ Docker のメモリが 16 GB 未満のサーバーでは、`npm start` が各サ
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse（バイト） | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
 | `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` の Node.js ヒープ（MB） | 1/16 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 全体（Node.js プロセスと合成監視の実行で使うブラウザー） | — | 2048 MB |
 | `INGRESS_NODE_MAX_HEAP_MB` | `ingress` の Node.js ヒープ（MB） | 1/20 | 384 MB |
 | `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | `global-runner` の Node.js ヒープ（MB） | 1/20 | 384 MB |
+
+`GLOBAL_PROBE_1_MEMORY_LIMIT` は、設定されるどのサーバーでも 2048 MB です。プローブと 1.5 GiB までの合成監視の実行 1 回分が収まる大きさなので、`probe-1` は合成監視の実行を 1 つずつ行い、起動時にそのことをログに出力します。実行のブラウザーは通常 600 から 900 MiB で、実行している間だけメモリを使うため、この上限は 5 分の 4 には含まれません。`config.env` で `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` または `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` が設定されている間は、`npm start` は `probe-1` に上限を与えず、起動のたびにそのことを表示します。リリース 18.3.0 以前の `config.env` ではこれらが `4` と `1610612736`、つまり 1 回あたり最大 1.5 GiB の実行を同時に 4 つ行う設定で、2048 MB には収まりません。上限を設定させるには、両方を空にしてください。
 
 `npm start` が埋めるのは、空または存在しない設定だけです。自分で設定した値はそのまま残り、空にした設定は次回の起動時に改めて算出されます。16 GB 以上では何も設定せず、各サービスは自身の既定値を使います。低 RAM オーバーレイを使う場合も、オーバーレイ自体が各コンテナを制限するため、何も設定しません。これらの設定より前のインストールでは `VALKEY_MAX_MEMORY=2gb` が `config.env` にあり、`npm start` はこれを残します。上限の合計がメモリに対して大きすぎると表示されたら、この設定を空にしてください。
 

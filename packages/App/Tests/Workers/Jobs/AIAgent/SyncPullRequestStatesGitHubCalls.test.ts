@@ -26,8 +26,10 @@ import {
  * open one on GitHub once a day besides, when its row says it is due
  * (nextSyncAt) - every run, as before, where the installation's pull
  * request deliveries do not reach the server (GitHubPullRequestDeliveries).
- * Here, a day of the job's 48 runs against a fake GitHub that counts its
- * calls; the rows and the clock are the test's.
+ * Where its check suite deliveries do too (GitHubCheckSuiteDeliveries,
+ * #12612), running CI is not read on every run: the check suite webhook
+ * says when it finishes. Here, a day of the job's 48 runs against a fake
+ * GitHub that counts its calls; the rows and the clock are the test's.
  */
 
 type CronHandler = (deadline?: JobDeadline) => Promise<void>;
@@ -97,14 +99,16 @@ import AIAgentTaskPullRequest from "Common/Models/DatabaseModels/AIAgentTaskPull
 import CodeRepository from "Common/Models/DatabaseModels/CodeRepository";
 import AIAgentTaskPullRequestService from "Common/Server/Services/AIAgentTaskPullRequestService";
 import GitHubInstallationBinding from "Common/Server/Utils/CodeRepository/GitHub/GitHubInstallationBinding";
-import GitHubPullRequestDeliveries from "Common/Server/Utils/CodeRepository/GitHub/GitHubPullRequestDeliveries";
+import GitHubCheckSuiteDeliveries from "Common/Server/Utils/CodeRepository/GitHub/GitHubCheckSuiteDeliveries";
+import GitHubPullRequestDeliveries, {
+  GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES,
+} from "Common/Server/Utils/CodeRepository/GitHub/GitHubPullRequestDeliveries";
 import GitHubUtil, {
   GitHubCheckRunsSummary,
   GitHubInstallationToken,
   GitHubPullRequestMerge,
 } from "Common/Server/Utils/CodeRepository/GitHub/GitHub";
 import {
-  GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES,
   NEXT_RUN_READ_INTERVAL_MINUTES,
   PENDING_CI_READ_HOURS,
   SYNC_PULL_REQUEST_STATES_JOB_NAME,
@@ -127,6 +131,7 @@ let calls: Map<number, number>;
 let tokenRequests: number;
 let ciConclusion: FixPullRequestCiStatus;
 let deliveriesAsked: number;
+let checkSuiteDeliveriesAsked: number;
 
 function pullRequest(data: {
   number: number;
@@ -222,6 +227,15 @@ beforeEach(() => {
     .mockImplementation(async (): Promise<boolean> => {
       deliveriesAsked++;
       return true;
+    });
+
+  // Its check suite deliveries do not, unless a test says otherwise.
+  checkSuiteDeliveriesAsked = 0;
+  jest
+    .spyOn(GitHubCheckSuiteDeliveries, "hasReceived")
+    .mockImplementation(async (): Promise<boolean> => {
+      checkSuiteDeliveriesAsked++;
+      return false;
     });
 
   jest
@@ -384,6 +398,44 @@ describe("AIAgent:SyncPullRequestStates, a day of it, on GitHub", () => {
 
     expect(isBound).toHaveBeenCalledTimes(1);
     expect(deliveriesAsked).toBe(1);
+    expect(checkSuiteDeliveriesAsked).toBe(1);
+  });
+
+  test("an installation whose check suite deliveries arrive: CI still running is read once, and then when a check suite completes, not on every run", async () => {
+    rows = [pullRequest({ number: 13 })];
+    ciConclusion = FixPullRequestCiStatus.Pending;
+
+    jest
+      .spyOn(GitHubCheckSuiteDeliveries, "hasReceived")
+      .mockResolvedValue(true);
+
+    await runTheDay();
+
+    // Once at 00:00, two calls; the check suite webhook says when it is done.
+    expect(calls.get(13)).toBe(2);
+    expect(rows[0]!.ciStatus).toBe(FixPullRequestCiStatus.Pending);
+    expect(rows[0]!.nextSyncAt).toEqual(
+      OneUptimeDate.addRemoveMinutes(
+        START,
+        GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES,
+      ),
+    );
+  });
+
+  test("an installation whose check suite deliveries arrive but whose pull request deliveries do not: every run, as before", async () => {
+    rows = [pullRequest({ number: 15 })];
+    ciConclusion = FixPullRequestCiStatus.Pending;
+
+    jest
+      .spyOn(GitHubCheckSuiteDeliveries, "hasReceived")
+      .mockResolvedValue(true);
+    jest
+      .spyOn(GitHubPullRequestDeliveries, "hasReceived")
+      .mockResolvedValue(false);
+
+    await runTheDay();
+
+    expect(calls.get(15)).toBe(2 * RUNS_A_DAY);
   });
 
   test("an installation whose pull request deliveries have not reached the server: every run, as before", async () => {
@@ -408,6 +460,7 @@ describe("when a GitHub pull request read now is read next", () => {
     wasSince?: Date | undefined;
     is: FixPullRequestCiStatus | null;
     pullRequestEventsArrive?: boolean | undefined;
+    checkSuiteEventsArrive?: boolean | undefined;
   }): number {
     const row: AIAgentTaskPullRequest = new AIAgentTaskPullRequest();
 
@@ -425,6 +478,7 @@ describe("when a GitHub pull request read now is read next", () => {
         ci: data.is ? summary(data.is) : null,
         now,
         pullRequestEventsArrive: data.pullRequestEventsArrive ?? true,
+        checkSuiteEventsArrive: data.checkSuiteEventsArrive ?? false,
       }).getTime() -
         now.getTime()) /
       60000
@@ -440,7 +494,30 @@ describe("when a GitHub pull request read now is read next", () => {
       expect(readNextAfter({ is, pullRequestEventsArrive: false })).toBe(
         NEXT_RUN_READ_INTERVAL_MINUTES,
       );
+      expect(
+        readNextAfter({
+          is,
+          pullRequestEventsArrive: false,
+          checkSuiteEventsArrive: true,
+        }),
+      ).toBe(NEXT_RUN_READ_INTERVAL_MINUTES);
     }
+  });
+
+  test("running, where its installation's check suite deliveries arrive: a day later, as the check suite webhook says when it finishes", () => {
+    expect(
+      readNextAfter({
+        was: FixPullRequestCiStatus.Green,
+        is: FixPullRequestCiStatus.Pending,
+        checkSuiteEventsArrive: true,
+      }),
+    ).toBe(GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES);
+    expect(
+      readNextAfter({
+        is: FixPullRequestCiStatus.Green,
+        checkSuiteEventsArrive: true,
+      }),
+    ).toBe(GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES);
   });
 
   test("settled, or not read: a day later, give or take five minutes", () => {

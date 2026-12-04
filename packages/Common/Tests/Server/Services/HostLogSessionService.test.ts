@@ -17,6 +17,8 @@ jest.mock("../../../Server/Utils/PasswordHash", () => {
 });
 
 import HostLogSessionService, {
+  HOSTS_WITH_SESSIONS_MAX_SESSIONS,
+  HOSTS_WITH_SESSIONS_TTL_IN_MS,
   NOT_AN_ANDROID_DEVICE_MESSAGE,
   ONLY_CANCEL_MESSAGE,
   SESSION_ALREADY_OPEN_MESSAGE,
@@ -41,6 +43,7 @@ import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
 import {
   CANCELLED_MESSAGE,
+  DeviceLogSessionReport,
   NOBODY_ALLOWED_MESSAGE,
 } from "../../../Utils/Host/AndroidAgentLogSessions";
 import {
@@ -106,12 +109,29 @@ let host: Host | null = null;
 let sessions: Array<HostLogSession> = [];
 let updates: Array<{ id: string; data: Record<string, unknown> }> = [];
 
+// The name the device's agent sends, and its host's identifier.
+const DEVICE_NAME: string = "store-0412-kiosk-02";
+
+function hostNamed(hostIdentifier: string): Host {
+  const named: Host = new Host();
+  named.hostIdentifier = hostIdentifier;
+  return named;
+}
+
 function session(data: Partial<HostLogSession>): HostLogSession {
   const row: HostLogSession = new HostLogSession();
   row._id = (data._id || ObjectID.generate()).toString();
   Object.assign(row, data);
   row.hostId = data.hostId || HOST_ID;
   row.projectId = data.projectId || PROJECT_ID;
+  // Its device, as a read that selects the host joins it.
+  row.host =
+    data.host ||
+    hostNamed(
+      row.hostId.toString() === HOST_ID.toString()
+        ? DEVICE_NAME
+        : `another-device-${row.hostId.toString()}`,
+    );
   return row;
 }
 
@@ -122,8 +142,8 @@ function androidHost(): Host {
   return found;
 }
 
-// QueryHelper.any's statuses: a Raw IN with the values as its one parameter.
-function asStatuses(value: unknown): Array<string> | undefined {
+// A Raw operator's one parameter: QueryHelper.any's values, a comparison's value.
+function parameterOf(value: unknown): unknown {
   const parameters: unknown = (
     value as { objectLiteralParameters?: unknown } | undefined
   )?.objectLiteralParameters;
@@ -132,11 +152,23 @@ function asStatuses(value: unknown): Array<string> | undefined {
     return undefined;
   }
 
-  const values: unknown = Object.values(parameters)[0];
+  return Object.values(parameters)[0];
+}
+
+// The statuses a query names: one, or QueryHelper.any's.
+function asStatuses(value: unknown): Array<string> | undefined {
+  if (typeof value === "string") {
+    return [value];
+  }
+
+  const values: unknown = parameterOf(value);
   return Array.isArray(values) ? (values as Array<string>) : undefined;
 }
 
-// The rows a query names: by id, by host and by status, as the service asks.
+/*
+ * The rows a query names: by id, by host, by status and by when they
+ * ended (QueryHelper.greaterThanEqualTo), as the service asks.
+ */
 function matching(query: Record<string, unknown>): Array<HostLogSession> {
   return sessions.filter((row: HostLogSession): boolean => {
     if (query["_id"] && row._id?.toString() !== query["_id"]!.toString()) {
@@ -150,10 +182,29 @@ function matching(query: Record<string, unknown>): Array<HostLogSession> {
       return false;
     }
 
+    if (
+      query["projectId"] &&
+      row.projectId?.toString() !== query["projectId"]!.toString()
+    ) {
+      return false;
+    }
+
     const statuses: Array<string> | undefined = asStatuses(query["status"]);
 
     if (statuses && !statuses.includes(row.status as string)) {
       return false;
+    }
+
+    if (query["endedAt"] !== undefined) {
+      const since: unknown = parameterOf(query["endedAt"]);
+
+      if (!(since instanceof Date)) {
+        throw new Error("This test reads endedAt only as a time it is after.");
+      }
+
+      if (!row.endedAt || row.endedAt.getTime() < since.getTime()) {
+        return false;
+      }
     }
 
     return true;
@@ -164,6 +215,8 @@ beforeEach(() => {
   host = androidHost();
   sessions = [];
   updates = [];
+  // Each test's sessions are its own: none kept from the one before.
+  HostLogSessionService.forgetHostsWithSessions();
 
   jest
     .spyOn(
@@ -664,7 +717,7 @@ describe("an exchange with the device's agent", () => {
     const answer: JSONObject = await HostLogSessionService.exchangeWithDevice({
       projectId: PROJECT_ID,
       request: {
-        hostName: "store-0412-kiosk-02",
+        hostName: DEVICE_NAME,
         reports: reports.map((report: JSONObject) => {
           return {
             id: new ObjectID(report["id"] as string),
@@ -811,5 +864,359 @@ describe("an exchange with the device's agent", () => {
     ];
 
     expect(await exchange([])).toEqual([]);
+  });
+});
+
+/*
+ * Issue #12292: every device asks every minute, and there is almost never
+ * anything for it. A device with nothing to report, and no session to be
+ * told of, is answered without a query; its project's devices with a
+ * session are read once a half minute, in two queries, however many
+ * devices ask.
+ */
+describe("a device's exchange when there is nothing for it", () => {
+  type Spied = { mock: { calls: Array<Array<unknown>> } };
+
+  function callsOf(method: unknown): Array<Array<unknown>> {
+    return (method as Spied).mock.calls;
+  }
+
+  // Every read and write the exchange can make, as the spies above saw them.
+  function queries(): {
+    host: number;
+    devicesWithSessions: number;
+    sessions: number;
+    writes: number;
+  } {
+    const reads: Array<Array<unknown>> = callsOf(HostLogSessionService.findBy);
+    const devicesWithSessions: number = reads.filter(
+      (call: Array<unknown>): boolean => {
+        return isDevicesRead(call[0]);
+      },
+    ).length;
+
+    return {
+      host: callsOf(HostService.findOneBy).length,
+      devicesWithSessions: devicesWithSessions,
+      sessions:
+        reads.length -
+        devicesWithSessions +
+        callsOf(HostLogSessionService.findOneBy).length,
+      writes: callsOf(HostLogSessionService.updateOneById).length,
+    };
+  }
+
+  const NONE: {
+    host: number;
+    devicesWithSessions: number;
+    sessions: number;
+    writes: number;
+  } = { host: 0, devicesWithSessions: 0, sessions: 0, writes: 0 };
+
+  // The read of a project's devices with a session: it joins their host.
+  function isDevicesRead(args: unknown): boolean {
+    return Boolean(
+      (args as { select?: Record<string, unknown> } | undefined)?.select?.[
+        "host"
+      ],
+    );
+  }
+
+  function forgetQueries(): void {
+    for (const method of [
+      HostService.findOneBy,
+      HostLogSessionService.findBy,
+      HostLogSessionService.findOneBy,
+      HostLogSessionService.updateOneById,
+    ]) {
+      (method as unknown as { mockClear: () => void }).mockClear();
+    }
+  }
+
+  async function poll(
+    hostName: string,
+    reports: Array<DeviceLogSessionReport> = [],
+  ): Promise<Array<JSONObject>> {
+    const answer: JSONObject = await HostLogSessionService.exchangeWithDevice({
+      projectId: PROJECT_ID,
+      request: { hostName: hostName, reports: reports },
+    });
+
+    return answer["sessions"] as Array<JSONObject>;
+  }
+
+  function requested(): HostLogSession {
+    return session({
+      status: HostLogSessionStatus.Requested,
+      durationMinutes: 30,
+      minimumLevel: HostLogSessionLevel.Info,
+      expiresAt: new Date(Date.now() + 50 * 60 * 1000),
+      createdAt: new Date(Date.now() - 60 * 1000),
+    });
+  }
+
+  test("a device with nothing to report and no session is answered without a query, once its project's devices are read", async () => {
+    expect(await poll(DEVICE_NAME)).toEqual([]);
+
+    // The project's devices with a session to be told of: none, read once.
+    expect(queries()).toEqual({ ...NONE, devicesWithSessions: 2 });
+
+    forgetQueries();
+
+    for (let device: number = 0; device < 50; device++) {
+      expect(await poll(`store-0412-kiosk-${device}`)).toEqual([]);
+    }
+
+    expect(await poll(DEVICE_NAME)).toEqual([]);
+    expect(queries()).toEqual(NONE);
+  });
+
+  test("devices asking at the same moment share one read of their project's devices", async () => {
+    const answers: Array<Array<JSONObject>> = await Promise.all(
+      Array.from({ length: 25 }, (_: unknown, device: number) => {
+        return poll(`store-0412-kiosk-${device}`);
+      }),
+    );
+
+    expect(answers).toEqual(
+      Array.from({ length: 25 }, () => {
+        return [];
+      }),
+    );
+    expect(queries()).toEqual({ ...NONE, devicesWithSessions: 2 });
+  });
+
+  test("a device with a session waiting is told it, by its name in any case, and the project's other devices still cost nothing", async () => {
+    const asked: HostLogSession = requested();
+    sessions = [asked];
+
+    expect(await poll("  STORE-0412-Kiosk-02 ")).toEqual([
+      expect.objectContaining({
+        id: asked._id!.toString(),
+        status: "Requested",
+      }),
+    ]);
+    expect(queries().host).toBe(1);
+
+    forgetQueries();
+
+    expect(await poll("store-0413-kiosk-01")).toEqual([]);
+    expect(queries()).toEqual(NONE);
+  });
+
+  test("a session cancelled within the hour is told; one cancelled before it is no reason to ask", async () => {
+    sessions = [
+      session({
+        status: HostLogSessionStatus.Cancelled,
+        endedAt: new Date(Date.now() - 5 * 60 * 1000),
+      }),
+    ];
+
+    expect(await poll(DEVICE_NAME)).toEqual([
+      expect.objectContaining({ status: "Cancelled" }),
+    ]);
+
+    HostLogSessionService.forgetHostsWithSessions();
+    forgetQueries();
+    sessions = [
+      session({
+        status: HostLogSessionStatus.Cancelled,
+        endedAt: new Date(Date.now() - 61 * 60 * 1000),
+      }),
+    ];
+
+    expect(await poll(DEVICE_NAME)).toEqual([]);
+    expect(queries()).toEqual({ ...NONE, devicesWithSessions: 2 });
+  });
+
+  test("a session the clock has ended keeps its device asked, so its exchange ends it in its row", async () => {
+    const stale: HostLogSession = session({
+      status: HostLogSessionStatus.AwaitingApproval,
+      expiresAt: new Date(Date.now() - 30 * 60 * 1000),
+    });
+    sessions = [stale];
+
+    expect(await poll(DEVICE_NAME)).toEqual([]);
+    expect(updates).toEqual([
+      {
+        id: stale._id!.toString(),
+        data: {
+          status: HostLogSessionStatus.Expired,
+          statusMessage: NOBODY_ALLOWED_MESSAGE,
+          endedAt: expect.any(Date),
+        },
+      },
+    ]);
+  });
+
+  test("a device that reports a session is exchanged in full, whatever this process keeps", async () => {
+    // Kept: the project has no device with a session.
+    expect(await poll(DEVICE_NAME)).toEqual([]);
+
+    const asked: HostLogSession = requested();
+    sessions = [asked];
+    forgetQueries();
+
+    expect(
+      await poll(DEVICE_NAME, [
+        {
+          id: new ObjectID(asked._id!.toString()),
+          status: HostLogSessionStatus.AwaitingApproval,
+        },
+      ]),
+    ).toEqual([
+      expect.objectContaining({
+        id: asked._id!.toString(),
+        status: "AwaitingApproval",
+      }),
+    ]);
+    expect(queries().host).toBe(1);
+  });
+
+  test("a session asked for in this process is told at the device's next exchange", async () => {
+    expect(await poll(DEVICE_NAME)).toEqual([]);
+
+    const onCreate: OnCreate<HostLogSession> = await ask(createBy({}));
+    const created: HostLogSession = requested();
+    sessions.push(created);
+    await hooks.onCreateSuccess(onCreate, created);
+
+    expect(await poll(DEVICE_NAME)).toEqual([
+      expect.objectContaining({ id: created._id!.toString() }),
+    ]);
+  });
+
+  test("one asked for in another process is told once this one reads its devices again: within half a minute", async () => {
+    const start: number = Date.now();
+    const clock: { mockReturnValue: (value: number) => void } = jest
+      .spyOn(Date, "now")
+      .mockReturnValue(start);
+
+    expect(await poll(DEVICE_NAME)).toEqual([]);
+
+    // Saved by another process: this one was not told.
+    const asked: HostLogSession = requested();
+    sessions = [asked];
+
+    clock.mockReturnValue(start + HOSTS_WITH_SESSIONS_TTL_IN_MS - 1);
+    expect(await poll(DEVICE_NAME)).toEqual([]);
+
+    clock.mockReturnValue(start + HOSTS_WITH_SESSIONS_TTL_IN_MS);
+    expect(await poll(DEVICE_NAME)).toEqual([
+      expect.objectContaining({ id: asked._id!.toString() }),
+    ]);
+  });
+
+  test("a read of the devices begun before a session was asked for here is not kept", async () => {
+    let entered!: () => void;
+    const hasEntered: Promise<void> = new Promise<void>(
+      (resolve: () => void): void => {
+        entered = resolve;
+      },
+    );
+    let release!: () => void;
+    const released: Promise<void> = new Promise<void>(
+      (resolve: () => void): void => {
+        release = resolve;
+      },
+    );
+    let held: boolean = true;
+
+    jest
+      .spyOn(HostLogSessionService, "findBy")
+      .mockImplementation((async (args: { query: Record<string, unknown> }) => {
+        if (held && isDevicesRead(args)) {
+          entered();
+          await released;
+        }
+
+        return matching(args.query);
+      }) as never);
+
+    const first: Promise<Array<JSONObject>> = poll(DEVICE_NAME);
+    await hasEntered;
+
+    // Asked for while the read is under way, which did not see it.
+    HostLogSessionService.forgetHostsWithSessions(PROJECT_ID);
+    release();
+    expect(await first).toEqual([]);
+    held = false;
+
+    const asked: HostLogSession = requested();
+    sessions = [asked];
+
+    expect(await poll(DEVICE_NAME)).toEqual([
+      expect.objectContaining({ id: asked._id!.toString() }),
+    ]);
+  });
+
+  test("a project whose devices cannot be known exactly is exchanged as it always was", async () => {
+    // A host identifier that Postgres and JavaScript may fold apart.
+    sessions = [
+      session({
+        status: HostLogSessionStatus.Requested,
+        hostId: ObjectID.generate(),
+        host: hostNamed("KİOSK-İSTANBUL-01"),
+      }),
+    ];
+
+    expect(await poll(DEVICE_NAME)).toEqual([]);
+    expect(await poll(DEVICE_NAME)).toEqual([]);
+    expect(queries().host).toBe(2);
+
+    // More sessions than are read at once.
+    HostLogSessionService.forgetHostsWithSessions();
+    forgetQueries();
+    sessions = Array.from(
+      { length: HOSTS_WITH_SESSIONS_MAX_SESSIONS + 1 },
+      (): HostLogSession => {
+        return session({
+          status: HostLogSessionStatus.Collecting,
+          hostId: ObjectID.generate(),
+        });
+      },
+    );
+
+    expect(await poll(DEVICE_NAME)).toEqual([]);
+    expect(queries().host).toBe(1);
+
+    // A session whose device was not read with it.
+    HostLogSessionService.forgetHostsWithSessions();
+    forgetQueries();
+    const unread: HostLogSession = session({
+      status: HostLogSessionStatus.Requested,
+      hostId: ObjectID.generate(),
+    });
+    delete unread.host;
+    sessions = [unread];
+
+    expect(await poll(DEVICE_NAME)).toEqual([]);
+    expect(queries().host).toBe(1);
+  });
+
+  test("a read of the devices that fails is not kept, and the device is exchanged as it always was", async () => {
+    const asked: HostLogSession = requested();
+    sessions = [asked];
+    let fails: boolean = true;
+
+    jest
+      .spyOn(HostLogSessionService, "findBy")
+      .mockImplementation((async (args: { query: Record<string, unknown> }) => {
+        if (fails && isDevicesRead(args)) {
+          throw new Error("The database is not reachable.");
+        }
+
+        return matching(args.query);
+      }) as never);
+
+    expect(await poll(DEVICE_NAME)).toEqual([
+      expect.objectContaining({ id: asked._id!.toString() }),
+    ]);
+
+    fails = false;
+    forgetQueries();
+
+    expect(await poll("store-0413-kiosk-01")).toEqual([]);
+    expect(queries()).toEqual({ ...NONE, devicesWithSessions: 2 });
   });
 });

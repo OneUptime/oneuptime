@@ -11,7 +11,7 @@ En syntetisk monitor styrer din webapp i en rigtig browser efter en tidsplan med
 
 ## Sådan fungerer det
 
-Ved hver kontrol kører en sonde dit script én gang for hver browser og skærmstørrelse, du har valgt, den ene efter den anden. Hver kørsel starter en frisk browser uden cookies eller lager fra tidligere kørsler; scriptet styrer sin side, tager skærmbilleder og returnerer et resultat eller kaster en fejl. Sonden rapporterer hver kørsel, og OneUptime evaluerer dine kriterier ud fra dem.
+Ved hver kontrol kører en sonde dit script én gang for hver browser og skærmstørrelse, du har valgt, den ene efter den anden. Hver kørsel åbner en frisk browserkontekst uden cookies eller lager fra tidligere kørsler; scriptet styrer sin side, tager skærmbilleder og returnerer et resultat eller kaster en fejl. Sonden rapporterer hver kørsel, og OneUptime evaluerer dine kriterier ud fra dem.
 
 ```mermaid title="Én kontrol af en syntetisk monitor"
 sequenceDiagram
@@ -158,6 +158,8 @@ En kørsel gemmer op til 20 skærmbilleder, hvert på op til 10 MB og 50 MB i al
 
 Når en kørsel får timeout, tager sonden også et skærmbillede af hver side, scriptet stadig har åben, så du kan se, hvor det stoppede. Skærmbilledet af den første side hedder `timed-out-page`, og de andres `timed-out-page-2`, `timed-out-page-3` og så videre, i den rækkefølge siderne blev åbnet. Monitorens resumé viser dem som »Side, da scriptet fik timeout« og »Side 2, da scriptet fik timeout«, og en hændelses eller advarsels beskrivelse kan vise dem som ethvert andet skærmbillede. De tæller med i grænserne ovenfor, efter scriptets egne skærmbilleder.
 
+En kontrol gemmer højst 8 MiB skærmbilleder på tværs af alle sine kørsler, så dens resultat når frem til OneUptime: hver kørsel får en lige stor andel af det, kørslerne før den efterlod, og gemmer de seneste af sine skærmbilleder, der er plads til. En kørsel, der udelader skærmbilleder, nævner dem i sin log.
+
 En kontrols skærmbilleder gemmes i monitorens egne logfiler, ikke i en hændelses eller en advarsels logfiler eller i en monitors statusændringer: de gemmer resten af kontrollen, og hver kørsel, hvis skærmbilleder er udeladt, siger det (`areScreenshotsOmitted`). Skærmbilleder, der allerede er gemt der, ryddes efter opgraderingen af et job, der kører hver time, lidt ad gangen, indtil der ikke er nogen tilbage.
 
 > [!NOTE]
@@ -276,6 +278,7 @@ Scriptet kører i en browser-worker, ikke i Node.js, og kan ikke åbne sine egne
 | Timeout for scriptet | 60 sekunder. Workers, der får timeout, og alle browserens underprocesser afsluttes. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
 | Hukommelse til en kørsels samlede procestræ | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Skrivbart browserlager | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
+| Skærmbilleder, en kontrol gemmer, på tværs af dens browsere og skærmstørrelser | 8 MiB, højst 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
 | Samtidige kørsler på én sonde | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY` |
 | Sider pr. kørsel | 8 | — |
 

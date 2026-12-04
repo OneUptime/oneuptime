@@ -20,9 +20,14 @@ import IncidentEpisodeStateTimelineService from "../../../Server/Services/Incide
 import IncidentService from "../../../Server/Services/IncidentService";
 import IncidentStateService from "../../../Server/Services/IncidentStateService";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
+import AlertStatesChange, {
+  AlertStatesChangeResult,
+} from "../../../Server/Utils/Alert/AlertStatesChange";
 import ProjectScopedReferenceValidator from "../../../Server/Utils/Database/ProjectScopedReferenceValidator";
+import logger from "../../../Server/Utils/Logger";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ObjectID from "../../../Types/ObjectID";
+import { STATE_CHANGED_BY_EPISODE } from "../../../Utils/Monitor/StatusChangeNotes";
 import { getJestSpyOn } from "../../Spy";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
 import {
@@ -33,6 +38,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { FindOperator } from "typeorm";
 
 // Every refusal below is deliberate; @CaptureSpan logs each one's stack.
 jest.mock("../../../Server/Utils/Logger");
@@ -46,7 +52,9 @@ jest.mock("../../../Server/Utils/Logger");
  *     (resolved on its own, or in a state of the project's own after
  *     Resolved), is left where it is. The report this pins: a resolved
  *     episode moved back up its list cascaded the move to its members as
- *     OneUptime;
+ *     OneUptime. Every member is moved, a page of them at a time - not the
+ *     newest 10,000 only - and an alert episode's alerts are moved together,
+ *     a page at a time (AlertStatesChange, #12329);
  *   - the grouping rule's reopen goes through the timeline's own reopen
  *     (createReopen), and is the only change that does;
  *   - an update that writes an episode's state is held to the rule before
@@ -107,14 +115,75 @@ function statesOf<T extends IncidentState | AlertState>(
   };
 }
 
+// A FindOperator's one value: what QueryHelper.any or greaterThan was given.
+function valueOf(operator: FindOperator<unknown>): unknown {
+  return Object.values(operator.objectLiteralParameters || {})[0];
+}
+
+/*
+ * The members' reads, as the database answers a read a page at a time
+ * (forEachBatchByKeyset): in the order of their ids, past the last one read.
+ */
+function stubMemberPages(service: unknown, members: Array<BaseModel>): void {
+  getJestSpyOn(service, "findBy").mockImplementation((async (args: {
+    query: Record<string, unknown>;
+    limit?: number;
+  }): Promise<Array<BaseModel>> => {
+    const past: unknown = args.query["_id"];
+    const after: string | null =
+      past instanceof FindOperator ? String(valueOf(past)).toLowerCase() : null;
+
+    return members
+      .filter((member: BaseModel): boolean => {
+        return after === null || member._id!.toString() > after;
+      })
+      .slice(0, args.limit ?? members.length);
+  }) as never);
+}
+
+// The records a read asks for by their ids (QueryHelper.any).
+function stubRecordsById(service: unknown, records: Array<BaseModel>): void {
+  getJestSpyOn(service, "findBy").mockImplementation((async (args: {
+    query: Record<string, unknown>;
+  }): Promise<Array<BaseModel>> => {
+    const ids: unknown = args.query["_id"];
+    const wanted: Set<string> = new Set<string>(
+      ((ids instanceof FindOperator ? valueOf(ids) : []) as Array<unknown>).map(
+        (id: unknown): string => {
+          return String(id).toLowerCase();
+        },
+      ),
+    );
+
+    return records.filter((record: BaseModel): boolean => {
+      return wanted.has(record._id!.toString());
+    });
+  }) as never);
+}
+
+// Ids in the order a read by id returns them.
+function idsInOrder(count: number): Array<ObjectID> {
+  return Array.from({ length: count }, (): ObjectID => {
+    return ObjectID.generate();
+  }).sort((a: ObjectID, b: ObjectID): number => {
+    return a.toString().localeCompare(b.toString());
+  });
+}
+
 interface EpisodeKind {
   name: string;
   states: () => States;
   stubProjectStates: (states: States) => void;
-  // The members, each in a state: stubs their reads.
+  // The members, each in a state, in the order of their ids: stubs their reads.
   stubMembers: (states: Array<ObjectID | undefined>) => Array<ObjectID>;
-  // Records each member move the cascade makes.
-  stubMemberMoves: () => Array<{ memberId: string; stateId: string }>;
+  /*
+   * Records each member move the cascade makes: for an alert episode, a
+   * page of its alerts moved together. A move whose members `failOn` says
+   * fails throws.
+   */
+  stubMemberMoves: (
+    failOn?: (memberIds: Array<string>) => boolean,
+  ) => Array<{ memberId: string; stateId: string }>;
   cascade: (stateId: ObjectID) => Promise<void>;
   episodeService: unknown;
   timelineService: unknown;
@@ -143,18 +212,19 @@ const INCIDENT_EPISODE: EpisodeKind = {
     ).mockResolvedValue(states.all);
   },
   stubMembers: (memberStates: Array<ObjectID | undefined>): Array<ObjectID> => {
-    const ids: Array<ObjectID> = memberStates.map((): ObjectID => {
-      return ObjectID.generate();
-    });
+    const ids: Array<ObjectID> = idsInOrder(memberStates.length);
 
-    getJestSpyOn(IncidentEpisodeMemberService, "findBy").mockResolvedValue(
+    stubMemberPages(
+      IncidentEpisodeMemberService,
       ids.map((id: ObjectID): IncidentEpisodeMember => {
         const member: IncidentEpisodeMember = new IncidentEpisodeMember();
+        member._id = id.toString();
         member.incidentId = id;
         return member;
       }),
     );
-    getJestSpyOn(IncidentService, "findBy").mockResolvedValue(
+    stubRecordsById(
+      IncidentService,
       ids.map((id: ObjectID, index: number): Incident => {
         const incident: Incident = new Incident();
         incident._id = id.toString();
@@ -170,7 +240,9 @@ const INCIDENT_EPISODE: EpisodeKind = {
 
     return ids;
   },
-  stubMemberMoves: (): Array<{ memberId: string; stateId: string }> => {
+  stubMemberMoves: (
+    failOn?: (memberIds: Array<string>) => boolean,
+  ): Array<{ memberId: string; stateId: string }> => {
     const moves: Array<{ memberId: string; stateId: string }> = [];
 
     getJestSpyOn(IncidentService, "changeIncidentState").mockImplementation(
@@ -178,6 +250,10 @@ const INCIDENT_EPISODE: EpisodeKind = {
         incidentId: ObjectID;
         incidentStateId: ObjectID;
       }): Promise<void> => {
+        if (failOn?.([data.incidentId.toString()])) {
+          throw new Error("The database went away.");
+        }
+
         moves.push({
           memberId: data.incidentId.toString(),
           stateId: data.incidentStateId.toString(),
@@ -258,18 +334,19 @@ const ALERT_EPISODE: EpisodeKind = {
     );
   },
   stubMembers: (memberStates: Array<ObjectID | undefined>): Array<ObjectID> => {
-    const ids: Array<ObjectID> = memberStates.map((): ObjectID => {
-      return ObjectID.generate();
-    });
+    const ids: Array<ObjectID> = idsInOrder(memberStates.length);
 
-    getJestSpyOn(AlertEpisodeMemberService, "findBy").mockResolvedValue(
+    stubMemberPages(
+      AlertEpisodeMemberService,
       ids.map((id: ObjectID): AlertEpisodeMember => {
         const member: AlertEpisodeMember = new AlertEpisodeMember();
+        member._id = id.toString();
         member.alertId = id;
         return member;
       }),
     );
-    getJestSpyOn(AlertService, "findBy").mockResolvedValue(
+    stubRecordsById(
+      AlertService,
       ids.map((id: ObjectID, index: number): Alert => {
         const alert: Alert = new Alert();
         alert._id = id.toString();
@@ -285,20 +362,39 @@ const ALERT_EPISODE: EpisodeKind = {
 
     return ids;
   },
-  stubMemberMoves: (): Array<{ memberId: string; stateId: string }> => {
+  stubMemberMoves: (
+    failOn?: (memberIds: Array<string>) => boolean,
+  ): Array<{ memberId: string; stateId: string }> => {
     const moves: Array<{ memberId: string; stateId: string }> = [];
 
-    getJestSpyOn(AlertService, "changeAlertState").mockImplementation(
-      (async (data: {
-        alertId: ObjectID;
-        alertStateId: ObjectID;
-      }): Promise<void> => {
+    getJestSpyOn(AlertStatesChange, "change").mockImplementation((async (data: {
+      alertIds: Array<ObjectID>;
+      alertStateId: ObjectID;
+    }): Promise<AlertStatesChangeResult> => {
+      const memberIds: Array<string> = data.alertIds.map(
+        (alertId: ObjectID): string => {
+          return alertId.toString();
+        },
+      );
+
+      if (failOn?.(memberIds)) {
+        throw new Error("The database went away.");
+      }
+
+      for (const memberId of memberIds) {
         moves.push({
-          memberId: data.alertId.toString(),
+          memberId: memberId,
           stateId: data.alertStateId.toString(),
         });
-      }) as never,
-    );
+      }
+
+      return {
+        movedAlertIds: data.alertIds,
+        movedAloneAlertIds: [],
+        failedAlertIds: [],
+        followUp: Promise.resolve(),
+      };
+    }) as never);
 
     return moves;
   },
@@ -307,7 +403,6 @@ const ALERT_EPISODE: EpisodeKind = {
       projectId: PROJECT_ID,
       episodeId: EPISODE_ID,
       alertStateId: stateId,
-      props: { isRoot: true },
     });
   },
   episodeService: AlertEpisodeService,
@@ -443,32 +538,50 @@ describe.each(KINDS)("$name", (kind: EpisodeKind) => {
       ).toEqual([stateless.toString(), unlisted.toString()]);
     });
 
-    test("a member whose move still fails is logged, and the others go on", async () => {
-      const [first, second] = kind.stubMembers([
-        states.created,
-        states.created,
-      ]) as [ObjectID, ObjectID];
-      const moved: Array<string> = [];
+    test("a move that still fails is logged, and the other members go on", async () => {
+      // Two pages of members: an alert episode moves each page together.
+      const ids: Array<ObjectID> = kind.stubMembers(
+        Array.from({ length: 1001 }, (): ObjectID => {
+          return states.created;
+        }),
+      );
+      const first: string = ids[0]!.toString();
+      const moves: Array<{ memberId: string; stateId: string }> =
+        kind.stubMemberMoves((memberIds: Array<string>): boolean => {
+          return memberIds.includes(first);
+        });
 
-      getJestSpyOn(
-        kind === INCIDENT_EPISODE ? IncidentService : AlertService,
-        kind === INCIDENT_EPISODE ? "changeIncidentState" : "changeAlertState",
-      ).mockImplementation((async (data: {
-        incidentId?: ObjectID;
-        alertId?: ObjectID;
-      }): Promise<void> => {
-        const id: string = (data.incidentId || data.alertId)!.toString();
+      await expect(kind.cascade(states.acknowledged)).resolves.toBeUndefined();
 
-        if (id === first.toString()) {
-          throw new Error("The database went away.");
-        }
+      const moved: Array<string> = moves.map((move: { memberId: string }) => {
+        return move.memberId;
+      });
+      expect(moved).not.toContain(first);
+      // The member on the second page.
+      expect(moved).toContain(ids[1000]!.toString());
+      expect(logger.error).toHaveBeenCalled();
+    });
 
-        moved.push(id);
-      }) as never);
+    test("every member is moved, however many: not the newest 10,000 only", async () => {
+      const ids: Array<ObjectID> = kind.stubMembers(
+        Array.from({ length: 10_001 }, (): ObjectID => {
+          return states.created;
+        }),
+      );
+      const moves: Array<{ memberId: string; stateId: string }> =
+        kind.stubMemberMoves();
 
-      await kind.cascade(states.acknowledged);
+      await kind.cascade(states.resolved);
 
-      expect(moved).toEqual([second.toString()]);
+      expect(
+        moves.map((move: { memberId: string }) => {
+          return move.memberId;
+        }),
+      ).toEqual(
+        ids.map((id: ObjectID): string => {
+          return id.toString();
+        }),
+      );
     });
   });
 
@@ -758,3 +871,125 @@ describe.each(KINDS)("$name", (kind: EpisodeKind) => {
     });
   });
 });
+
+/*
+ * AN ALERT EPISODE'S ALERTS ARE MOVED TOGETHER (AlertStatesChange, #12329):
+ * a page of them at a time, as OneUptime, with the episode named as the
+ * cause - not one by one, each a row of its timeline written on its own and
+ * a post to Slack and Microsoft Teams.
+ */
+describe("an alert episode's alerts are moved together", () => {
+  let states: States;
+  let change: ReturnType<typeof getJestSpyOn>;
+
+  beforeEach(() => {
+    states = ALERT_EPISODE.states();
+    ALERT_EPISODE.stubProjectStates(states);
+    change = getJestSpyOn(AlertStatesChange, "change").mockResolvedValue({
+      movedAlertIds: [],
+      movedAloneAlertIds: [],
+      failedAlertIds: [],
+      followUp: Promise.resolve(),
+    } as never);
+  });
+
+  test("a page of them at a time, as OneUptime, with the episode as the cause", async () => {
+    const ids: Array<ObjectID> = ALERT_EPISODE.stubMembers(
+      Array.from({ length: 2500 }, (): ObjectID => {
+        return states.created;
+      }),
+    );
+
+    await ALERT_EPISODE.cascade(states.resolved);
+
+    expect(
+      change.mock.calls.map((call: Array<{ alertIds: Array<ObjectID> }>) => {
+        return call[0]!.alertIds.length;
+      }),
+    ).toEqual([1000, 1000, 500]);
+    expect(change.mock.calls[0]![0]).toEqual({
+      projectId: PROJECT_ID,
+      alertStateId: states.resolved,
+      alertIds: ids.slice(0, 1000),
+      rootCause: STATE_CHANGED_BY_EPISODE,
+    });
+  });
+
+  test("an alert there already, or past it, is not handed on", async () => {
+    const [open] = ALERT_EPISODE.stubMembers([
+      states.created,
+      states.resolved,
+      states.closed,
+    ]) as [ObjectID, ObjectID, ObjectID];
+
+    await ALERT_EPISODE.cascade(states.resolved);
+
+    expect(change).toHaveBeenCalledTimes(1);
+    expect(change.mock.calls[0]![0].alertIds).toEqual([open]);
+  });
+
+  test("a page of alerts that are all there already hands on nothing", async () => {
+    ALERT_EPISODE.stubMembers([states.resolved, states.closed]);
+
+    await ALERT_EPISODE.cascade(states.resolved);
+
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  test("the project's states are read once, however many pages", async () => {
+    ALERT_EPISODE.stubMembers(
+      Array.from({ length: 2001 }, (): ObjectID => {
+        return states.created;
+      }),
+    );
+
+    await ALERT_EPISODE.cascade(states.resolved);
+
+    expect(change).toHaveBeenCalledTimes(3);
+    expect(AlertStateService.getAllAlertStates).toHaveBeenCalledTimes(1);
+  });
+
+  test("an episode with no alerts reads no states and moves nothing", async () => {
+    ALERT_EPISODE.stubMembers([]);
+
+    await ALERT_EPISODE.cascade(states.resolved);
+
+    expect(AlertStateService.getAllAlertStates).not.toHaveBeenCalled();
+    expect(change).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * AN EPISODE'S CHANGE IS CARRIED OVER TO ITS MEMBERS ONCE (#12329): by its
+ * timeline's own hook. changeEpisodeState no longer runs the cascade a
+ * second time, which read every member again and moved none of them.
+ */
+describe.each(KINDS)(
+  "$name's change is carried over to its members once",
+  (kind: EpisodeKind) => {
+    test("changeEpisodeState writes the row of its timeline, and moves no member itself", async () => {
+      const states: States = kind.states();
+      kind.stubProjectStates(states);
+
+      getJestSpyOn(kind.timelineService, "findOneBy").mockResolvedValue(
+        kind.makeTimeline(states.created, new Date("2026-10-11T08:00:00.000Z")),
+      );
+      const creates: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+        kind.timelineService,
+        "create",
+      ).mockResolvedValue(undefined as never);
+      const cascades: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+        kind.episodeService,
+        kind === INCIDENT_EPISODE
+          ? "cascadeStateToMemberIncidents"
+          : "cascadeStateToMemberAlerts",
+      ).mockResolvedValue(undefined as never);
+
+      await kind.changeEpisodeState({ stateId: states.resolved });
+
+      expect(creates).toHaveBeenCalledTimes(1);
+      // The timeline's hook carries it over; the create is stubbed here.
+      expect(cascades).not.toHaveBeenCalled();
+    });
+  },
+);

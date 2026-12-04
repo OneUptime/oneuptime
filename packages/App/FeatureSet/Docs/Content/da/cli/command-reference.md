@@ -371,7 +371,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-Sender en iOS-apps dSYMs efter et build, fra CI eller en byggefase i Xcode, så stakrammerne i dens nedbrud og hængninger under **Undtagelser** navngives efter deres funktioner og grupperes efter dem fra den ene udgivelse til den næste. Den læser hver dSYM på din maskine: en `.dSYM`-pakke, en mappe med dem, såsom et arkivs `dSYMs`-mappe, en zip med dem, som App Store Connect leverer dem, eller en dSYM's DWARF-fil. Den sender kun hver binærfils UUID, arkitektur og funktionsnavne og skriver med en telemetri-indtagelsesnøgle, ikke en API-nøgle. En binærfil, hvis funktionssymboler er fjernet, udelades med en advarsel. Se [Upload dine dSYM'er](/docs/rum/mobile-setup#upload-dine-dsymer).
+Sender en iOS-apps dSYMs efter et build, fra CI eller en byggefase i Xcode, så stakrammerne i dens nedbrud og hængninger under **Undtagelser** navngives efter deres funktioner og grupperes efter dem fra den ene udgivelse til den næste. Den læser hver dSYM på din maskine: en `.dSYM`-pakke, en mappe med dem, såsom et arkivs `dSYMs`-mappe, en zip med dem, som App Store Connect leverer dem, eller en dSYM's DWARF-fil. Den sender kun hver binærfils UUID, arkitektur og funktionsnavne og skriver med en telemetri-indtagelsesnøgle, ikke en API-nøgle. En binærfil, hvis funktionssymboler er fjernet, udelades med en advarsel. Når OneUptime har travlt og beder den vente, venter den så længe, som den bliver bedt om, højst et minut, og sender dem igen; efter femte forsøg fejler den. Se [Upload dine dSYM'er](/docs/rum/mobile-setup#upload-dine-dsymer).
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]

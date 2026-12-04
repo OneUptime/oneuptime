@@ -7,6 +7,7 @@ import {
   RequestHandler,
 } from "./Express";
 import logger from "./Logger";
+import PrecompressedFiles from "./PrecompressedFiles";
 import fs from "fs";
 import path from "path";
 import {
@@ -33,6 +34,13 @@ import {
  * Home, and nginx sends `/` to whichever of the two the install has (App when
  * billing is off, which is every self-hosted install). A path only one of them
  * answers would 404 for the other.
+ *
+ * The App and Home images write, beside each script, stylesheet and drawing
+ * here and in mermaid's build, its brotli and its gzip
+ * (Common/UI/esbuild-precompress.js --write), and those are sent to a browser
+ * that takes them (PrecompressedFiles), where the ingress gzipped the same
+ * bytes again for every first visit (#12519). Each answer's Cache-Control is
+ * set by its own setHeaders, the same whichever is sent.
  */
 
 /**
@@ -116,6 +124,21 @@ const IMMUTABLE_CACHE_MAX_AGE_MILLISECONDS: number = 365 * 24 * 60 * 60 * 1000;
  */
 const REVALIDATE_CACHE_MAX_AGE_MILLISECONDS: number = 60 * 60 * 1000;
 
+// What serve-static's maxAge said for each, said by the answer itself.
+export const VENDOR_ASSET_CACHE_CONTROL: string = `public, max-age=${IMMUTABLE_CACHE_MAX_AGE_MILLISECONDS / 1000}`;
+
+export const REVALIDATE_CACHE_CONTROL: string = `public, max-age=${REVALIDATE_CACHE_MAX_AGE_MILLISECONDS / 1000}`;
+
+const setCacheControl: (
+  cacheControl: string,
+) => (res: ExpressResponse) => void = (
+  cacheControl: string,
+): ((res: ExpressResponse) => void) => {
+  return (res: ExpressResponse): void => {
+    res.setHeader("Cache-Control", cacheControl);
+  };
+};
+
 /* Where the build puts its content-hashed chunks, relative to its mount. */
 const MERMAID_CHUNK_PREFIX: string = `/${MERMAID_BROWSER_CHUNK_DIRECTORY}/`;
 
@@ -147,6 +170,20 @@ export const createMermaidAssetsHandler: CreateMermaidAssetsHandlerFunction = (
     redirect: false,
   }) as RequestHandler;
 
+  // Each as the image compressed it, where it did and the browser takes it.
+  const sendImmutableCompressed: RequestHandler = PrecompressedFiles.getHandler(
+    {
+      root: directory,
+      setHeaders: setCacheControl(VENDOR_ASSET_CACHE_CONTROL),
+    },
+  );
+
+  const sendRevalidatingCompressed: RequestHandler =
+    PrecompressedFiles.getHandler({
+      root: directory,
+      setHeaders: setCacheControl(REVALIDATE_CACHE_CONTROL),
+    });
+
   let checkedForBuild: boolean = false;
 
   return (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
@@ -170,11 +207,21 @@ export const createMermaidAssetsHandler: CreateMermaidAssetsHandlerFunction = (
       }
     }
 
-    if (req.path.startsWith(MERMAID_CHUNK_PREFIX)) {
-      return serveImmutable(req, res, next);
-    }
+    const isChunk: boolean = req.path.startsWith(MERMAID_CHUNK_PREFIX);
+    const sendCompressed: RequestHandler = isChunk
+      ? sendImmutableCompressed
+      : sendRevalidatingCompressed;
+    const sendAsItIs: RequestHandler = isChunk
+      ? serveImmutable
+      : serveRevalidating;
 
-    return serveRevalidating(req, res, next);
+    return sendCompressed(req, res, (error?: unknown): void => {
+      if (error) {
+        return next(error);
+      }
+
+      return sendAsItIs(req, res, next);
+    });
   };
 };
 
@@ -197,19 +244,20 @@ export const ARABIC_SCRIPT_FONT_FILE_PATTERN: RegExp =
 export const IMMUTABLE_CACHE_CONTROL: string = `public, max-age=${IMMUTABLE_CACHE_MAX_AGE_MILLISECONDS / 1000}, immutable`;
 
 /*
- * A year for everything here, as maxAge says; a file named for its content
- * immutable too, so no browser asks for it again on a reload.
+ * A year for everything here; a file named for its content immutable too,
+ * so no browser asks for it again on a reload.
  */
 export const setVendorAssetHeaders: (
   res: ExpressResponse,
   filePath: string,
 ) => void = (res: ExpressResponse, filePath: string): void => {
-  if (
+  res.setHeader(
+    "Cache-Control",
     INTER_SUBSET_FILE_PATTERN.test(filePath) ||
-    ARABIC_SCRIPT_FONT_FILE_PATTERN.test(filePath)
-  ) {
-    res.setHeader("Cache-Control", IMMUTABLE_CACHE_CONTROL);
-  }
+      ARABIC_SCRIPT_FONT_FILE_PATTERN.test(filePath)
+      ? IMMUTABLE_CACHE_CONTROL
+      : VENDOR_ASSET_CACHE_CONTROL,
+  );
 };
 
 export type MountVendorAssetsFunction = (app: ExpressApplication) => void;
@@ -218,6 +266,13 @@ const mountVendorAssets: MountVendorAssetsFunction = (
   app: ExpressApplication,
 ): void => {
   if (fs.existsSync(VendorAssetsPath)) {
+    app.use(
+      VendorAssetsRoute,
+      PrecompressedFiles.getHandler({
+        root: VendorAssetsPath,
+        setHeaders: setVendorAssetHeaders,
+      }),
+    );
     app.use(
       VendorAssetsRoute,
       ExpressStatic(VendorAssetsPath, {
@@ -242,6 +297,13 @@ const mountVendorAssets: MountVendorAssetsFunction = (
      * Revalidating rather than immutable: the filename carries no version, so
      * a rebrand must not be stuck behind a year-old cache entry.
      */
+    app.use(
+      `${VendorAssetsRoute}/${BrandAssetsRouteSegment}`,
+      PrecompressedFiles.getHandler({
+        root: BrandAssetsPath,
+        setHeaders: setCacheControl(REVALIDATE_CACHE_CONTROL),
+      }),
+    );
     app.use(
       `${VendorAssetsRoute}/${BrandAssetsRouteSegment}`,
       ExpressStatic(BrandAssetsPath, {

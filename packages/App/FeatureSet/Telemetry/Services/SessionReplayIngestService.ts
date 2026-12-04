@@ -8,7 +8,10 @@ import GlobalCache, {
 } from "Common/Server/Infrastructure/GlobalCache";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
-import { isSessionErased } from "Common/Server/Utils/SessionReplay/SessionReplayErasureTombstone";
+import {
+  getErasedSessionsKey,
+  isSessionErased,
+} from "Common/Server/Utils/SessionReplay/SessionReplayErasureTombstone";
 import SessionReplayHealthCounters from "Common/Server/Utils/SessionReplay/SessionReplayHealthCounters";
 import SessionReplayIdentity from "Common/Server/Utils/SessionReplay/SessionReplayIdentity";
 import SessionReplayGateCache, {
@@ -74,9 +77,14 @@ import SessionReplayEnvelopeParser, {
   SessionReplayParseResult,
 } from "../Utils/SessionReplayEnvelopeParser";
 import SessionReplayRateLimiter, {
+  SessionReplayLimit,
   SessionReplayLimitDecision,
   SessionReplayLimitOutcome,
+  SessionReplayMonthlyBudget,
 } from "../Utils/SessionReplayRateLimiter";
+import SessionReplayActiveIndex, {
+  SessionReplayActiveIndexWrite,
+} from "../Utils/SessionReplayActiveIndex";
 import SessionReplayScrubService, {
   CompiledScrubRule,
   SessionReplayScrubResult,
@@ -209,6 +217,24 @@ const ACTIVE_SESSION_TTL_SECONDS: number = 6 * 60 * 60;
  * so a late chunk or a late finalization still finds them.
  */
 const SESSION_SIDECAR_TTL_SECONDS: number = 6 * 60 * 60;
+
+// A command's reply in a pipeline, as ioredis hands it back: the error it failed with, or what it answered.
+type PipelinedReply = [Error | null, unknown];
+
+/*
+ * What processFromQueue reads of a session in Valkey ahead of its frames
+ * (readAhead), each read taken once, by the first frame that needs it.
+ */
+enum SessionReplayRead {
+  // SISMEMBER of the project's erasure tombstone.
+  ErasureTombstone = "erasure-tombstone",
+  // GET of the session-start memo.
+  SessionStart = "session-start",
+  // HGETALL of the session's form fields, where a rule reads them.
+  FormFields = "form-fields",
+  // GET of the header carry, where a frame of the session writes a header.
+  HeaderCarry = "header-carry",
+}
 
 /*
  * Header attribute carrying the recorder's capability list. The manifest
@@ -741,124 +767,85 @@ export default class SessionReplayIngestService {
       }
     }
 
-    const rateDecision: SessionReplayLimitDecision =
-      await SessionReplayRateLimiter.consumeChunkAllowance({
+    /*
+     * The customer's own monthly ceiling on this application, distinct from
+     * the operator's instance-wide daily cap. It is the one budget a
+     * customer can configure, so it must actually be enforced - a budget
+     * field that is stored and displayed but never consulted is worse than
+     * no field, because it promises a protection that does not exist.
+     */
+    let monthly: SessionReplayMonthlyBudget | null = null;
+
+    if (policy.monthlyBudgetInGB !== null && policy.monthlyBudgetInGB > 0) {
+      monthly = {
+        rumApplicationId: policy.rumApplicationId,
+        budgetBytes: Math.floor(policy.monthlyBudgetInGB * 1024 * 1024 * 1024),
+      };
+    }
+
+    /*
+     * The chunk rate, the project's day and, while the application has a
+     * budget of its own, its month: charged in that order, in one call
+     * (#12294). The limiter stops where a counter refuses the request or
+     * cannot be charged, so a rate-limited request charges no budget, and
+     * gives back the day's bytes of a request the month refused or could
+     * not charge, so one exhausted application does not eat its sibling
+     * applications' daily headroom (audit finding ingest-7).
+     *
+     * Nothing is refunded here. The limiter has already decided what to
+     * give back: everything after the crossing request, nothing of the
+     * crossing request itself, so the counter rests at or over the limit
+     * and /config's budget pause and the health card's daily-budget-spent
+     * state can actually fire. Refunding again from here would push the
+     * counter back under the limit and make both unreachable while the gate
+     * refuses every chunk.
+     */
+    const limitDecision: SessionReplayLimitDecision =
+      await SessionReplayRateLimiter.consumeChunk({
         projectId: data.projectId,
         chunkCount: Math.max(1, data.chunkCount),
+        bytes: data.payloadBytes,
+        monthly: monthly,
       });
 
-    if (rateDecision.outcome === SessionReplayLimitOutcome.RateLimited) {
+    if (limitDecision.outcome === SessionReplayLimitOutcome.RateLimited) {
       return {
         outcome: SessionReplayGateOutcome.RateLimited,
         directive: "throttle",
         configEpoch: policy.configEpoch,
-        retryAfterSeconds: rateDecision.retryAfterSeconds,
+        retryAfterSeconds: limitDecision.retryAfterSeconds,
         reason: "rate-limited",
         policy,
       };
     }
 
-    if (rateDecision.outcome === SessionReplayLimitOutcome.CounterUnavailable) {
-      return {
-        outcome: SessionReplayGateOutcome.StorageUnavailable,
-        directive: "throttle",
-        configEpoch: policy.configEpoch,
-        retryAfterSeconds: 30,
-        reason: "rate-counter-unavailable",
-        policy,
-      };
-    }
-
-    const budgetDecision: SessionReplayLimitDecision =
-      await SessionReplayRateLimiter.consumeByteBudget({
-        projectId: data.projectId,
-        bytes: data.payloadBytes,
-      });
-
-    if (budgetDecision.outcome === SessionReplayLimitOutcome.BudgetExhausted) {
-      /*
-       * No refund here. The limiter has already decided what to give back:
-       * everything after the crossing request, nothing of the crossing
-       * request itself, so the counter rests at or over the limit and
-       * /config's budget pause and the health card's daily-budget-spent
-       * state can actually fire. Refunding again from here would push the
-       * counter back under the limit and make both unreachable while the
-       * gate refuses every chunk.
-       */
-      return {
-        outcome: SessionReplayGateOutcome.Stop,
-        directive: "stop",
-        configEpoch: policy.configEpoch,
-        reason: "budget-exhausted",
-        policy,
-      };
-    }
-
     if (
-      budgetDecision.outcome === SessionReplayLimitOutcome.CounterUnavailable
+      limitDecision.outcome === SessionReplayLimitOutcome.CounterUnavailable
     ) {
       return {
         outcome: SessionReplayGateOutcome.StorageUnavailable,
         directive: "throttle",
         configEpoch: policy.configEpoch,
         retryAfterSeconds: 30,
-        reason: "budget-counter-unavailable",
+        reason:
+          limitDecision.limit === SessionReplayLimit.ChunkRate
+            ? "rate-counter-unavailable"
+            : "budget-counter-unavailable",
         policy,
       };
     }
 
-    /*
-     * The customer's own monthly ceiling on this application, distinct from
-     * the operator's instance-wide daily cap above. It is the one budget a
-     * customer can configure, so it must actually be enforced - a budget
-     * field that is stored and displayed but never consulted is worse than
-     * no field, because it promises a protection that does not exist.
-     */
-    if (policy.monthlyBudgetInGB !== null && policy.monthlyBudgetInGB > 0) {
-      const monthlyDecision: SessionReplayLimitDecision =
-        await SessionReplayRateLimiter.consumeApplicationMonthlyBudget({
-          projectId: data.projectId,
-          rumApplicationId: policy.rumApplicationId,
-          bytes: data.payloadBytes,
-          budgetBytes: Math.floor(
-            policy.monthlyBudgetInGB * 1024 * 1024 * 1024,
-          ),
-        });
-
-      if (
-        monthlyDecision.outcome === SessionReplayLimitOutcome.BudgetExhausted
-      ) {
-        /*
-         * The daily counter above already took these bytes for a request
-         * the monthly ceiling now refuses; give them back so one exhausted
-         * application does not eat its sibling applications' daily headroom
-         * (audit finding ingest-7). The monthly counter refunds itself.
-         */
-        await this.refundDailyByteBudget(data.projectId, data.payloadBytes);
-
-        return {
-          outcome: SessionReplayGateOutcome.Stop,
-          directive: "stop",
-          configEpoch: policy.configEpoch,
-          reason: "app-monthly-budget-exhausted",
-          policy,
-        };
-      }
-
-      if (
-        monthlyDecision.outcome === SessionReplayLimitOutcome.CounterUnavailable
-      ) {
-        await this.refundDailyByteBudget(data.projectId, data.payloadBytes);
-
-        return {
-          outcome: SessionReplayGateOutcome.StorageUnavailable,
-          directive: "throttle",
-          configEpoch: policy.configEpoch,
-          retryAfterSeconds: 30,
-          reason: "budget-counter-unavailable",
-          policy,
-        };
-      }
+    if (limitDecision.outcome === SessionReplayLimitOutcome.BudgetExhausted) {
+      return {
+        outcome: SessionReplayGateOutcome.Stop,
+        directive: "stop",
+        configEpoch: policy.configEpoch,
+        reason:
+          limitDecision.limit === SessionReplayLimit.MonthlyBytes
+            ? "app-monthly-budget-exhausted"
+            : "budget-exhausted",
+        policy,
+      };
     }
 
     /*
@@ -886,22 +873,6 @@ export default class SessionReplayIngestService {
       reason: "accepted",
       policy,
     };
-  }
-
-  /*
-   * Give bytes back to the project's daily counter when a LATER gate
-   * refused a request the daily counter had already charged. The refund
-   * itself lives in the limiter, which owns the key and the "never refund
-   * the crossing request" rule (audit finding ingest-7).
-   */
-  private static async refundDailyByteBudget(
-    projectId: ObjectID,
-    bytes: number,
-  ): Promise<void> {
-    await SessionReplayRateLimiter.refundByteBudget({
-      projectId: projectId,
-      bytes: bytes,
-    });
   }
 
   private static async rememberSealHint(data: {
@@ -1128,6 +1099,19 @@ export default class SessionReplayIngestService {
       SessionReplayFormFieldNames
     >();
 
+    /*
+     * What the loop reads of each session in Valkey - its erasure
+     * tombstone, its start memo, its form fields where a rule reads them,
+     * its header carry where a frame writes a header - read for every
+     * session of the job in one round trip before it (#12294). See
+     * readAhead.
+     */
+    const readAhead: Map<string, PipelinedReply> = await this.readAhead({
+      projectId: projectId,
+      frames: parsed.frames,
+      readsFormFields: compiledRules.length > 0,
+    });
+
     for (const frame of parsed.frames) {
       const envelope: SessionReplayChunkEnvelope = frame.envelope;
 
@@ -1225,6 +1209,11 @@ export default class SessionReplayIngestService {
         sessionIsErased = await isSessionErased({
           projectId: projectId.toString(),
           sessionId: envelope.sessionId,
+          answered: this.takeReadAhead(
+            readAhead,
+            SessionReplayRead.ErasureTombstone,
+            envelope.sessionId,
+          ),
         });
 
         erasedSessionCache.set(envelope.sessionId, sessionIsErased);
@@ -1289,6 +1278,11 @@ export default class SessionReplayIngestService {
         formFields = await SessionReplayFormFields.load({
           projectId: projectId,
           sessionId: envelope.sessionId,
+          held: this.takeReadAhead(
+            readAhead,
+            SessionReplayRead.FormFields,
+            envelope.sessionId,
+          ),
         });
         formFieldsCache.set(envelope.sessionId, formFields);
       }
@@ -1333,6 +1327,7 @@ export default class SessionReplayIngestService {
         envelope: envelope,
         jobData: jobData,
         cache: sessionStartCache,
+        readAhead: readAhead,
       });
 
       const clockSkewMs: number = SessionReplayIngestBounds.getClockSkewMs(
@@ -1395,6 +1390,7 @@ export default class SessionReplayIngestService {
           envelope: envelope,
           cache: headerCarryCache,
           compiledRules: compiledRules,
+          readAhead: readAhead,
         });
 
         headerRows.push(
@@ -1494,6 +1490,148 @@ export default class SessionReplayIngestService {
   }
 
   /*
+   * WHAT THE FRAME LOOP READS OF A JOB'S SESSIONS, IN ONE ROUND TRIP (#12294).
+   *
+   * The loop reads four things of a session in Valkey, at its first frame
+   * that gets that far: the erasure tombstone (SISMEMBER), the session-start
+   * memo (GET), the form fields where a rule reads them (HGETALL) and the
+   * header carry where a frame writes a header (GET). Each was a round trip
+   * of its own, awaited in turn, on every chunk a recorder uploads. They
+   * are plain reads, so they are read here, for every session of the job,
+   * in one pipeline before the loop; each reply is then taken by the frame
+   * that would have made the read, and makes of the reply - an answer or
+   * an error - what that read made of it: a tombstone that could not be
+   * read still fails the job, and a memo, carry or form fields that could
+   * not be read are still logged and done without.
+   *
+   * The writes stay where they were, after the frames they depend on. When
+   * the pipeline cannot be sent at all, nothing is read ahead, and each
+   * read is made on its own, as before.
+   */
+  private static async readAhead(data: {
+    projectId: ObjectID;
+    frames: Array<ParsedSessionReplayFrame>;
+    readsFormFields: boolean;
+  }): Promise<Map<string, PipelinedReply>> {
+    const replies: Map<string, PipelinedReply> = new Map<
+      string,
+      PipelinedReply
+    >();
+
+    // Each session of the job, and whether a frame of it writes a header.
+    const sessions: Map<string, boolean> = new Map<string, boolean>();
+
+    for (const frame of data.frames) {
+      const envelope: SessionReplayChunkEnvelope = frame.envelope;
+
+      if (!envelope.sessionId) {
+        continue;
+      }
+
+      sessions.set(
+        envelope.sessionId,
+        sessions.get(envelope.sessionId) === true ||
+          this.shouldWriteProvisionalHeader(envelope),
+      );
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (sessions.size === 0 || !client || !Redis.isConnected()) {
+      return replies;
+    }
+
+    const projectId: string = data.projectId.toString();
+    const reads: Array<string> = [];
+
+    try {
+      const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+
+      for (const [sessionId, writesHeader] of sessions) {
+        pipeline.sismember(getErasedSessionsKey(projectId), sessionId);
+        reads.push(
+          this.readAheadKey(SessionReplayRead.ErasureTombstone, sessionId),
+        );
+
+        pipeline.get(`${SESSION_START_KEY_PREFIX}${projectId}:${sessionId}`);
+        reads.push(
+          this.readAheadKey(SessionReplayRead.SessionStart, sessionId),
+        );
+
+        if (data.readsFormFields) {
+          pipeline.hgetall(
+            SessionReplayFormFields.keyFor(projectId, sessionId),
+          );
+          reads.push(
+            this.readAheadKey(SessionReplayRead.FormFields, sessionId),
+          );
+        }
+
+        if (writesHeader) {
+          pipeline.get(`${SESSION_CARRY_KEY_PREFIX}${projectId}:${sessionId}`);
+          reads.push(
+            this.readAheadKey(SessionReplayRead.HeaderCarry, sessionId),
+          );
+        }
+      }
+
+      const answered: Array<PipelinedReply> | null = await pipeline.exec();
+
+      if (!answered || answered.length !== reads.length) {
+        return replies;
+      }
+
+      reads.forEach((read: string, index: number): void => {
+        replies.set(read, answered[index]!);
+      });
+    } catch (err) {
+      // Each read is made on its own, and says for itself what failed.
+      logger.debug(
+        `SessionReplayIngestService: could not read ahead the sessions of a job for project ${projectId}`,
+      );
+      logger.debug(err);
+      replies.clear();
+    }
+
+    return replies;
+  }
+
+  private static readAheadKey(
+    read: SessionReplayRead,
+    sessionId: string,
+  ): string {
+    return `${read}:${sessionId}`;
+  }
+
+  /*
+   * A read the job made ahead of its frames, taken out of it: each is
+   * taken once, by the first frame that needs it, and the frames after it
+   * use what this job made of it. Undefined when it was not read ahead,
+   * and the caller reads it on its own.
+   */
+  private static takeReadAhead(
+    readAhead: Map<string, PipelinedReply>,
+    read: SessionReplayRead,
+    sessionId: string,
+  ): PipelinedReply | undefined {
+    const key: string = this.readAheadKey(read, sessionId);
+    const reply: PipelinedReply | undefined = readAhead.get(key);
+
+    readAhead.delete(key);
+
+    return reply;
+  }
+
+  // A GET read ahead, as the GET itself answered: its value, or the error it threw.
+  private static heldString(reply: PipelinedReply): string | null {
+    if (reply[0]) {
+      throw reply[0];
+    }
+
+    return typeof reply[1] === "string" ? reply[1] : null;
+  }
+
+  /*
    * Does this chunk, once written, end its tab by the shared rule
    * (Common/Utils/Rum/SessionReplayRecordingEnded, hasTabRecordingEnded)?
    *
@@ -1584,6 +1722,8 @@ export default class SessionReplayIngestService {
     envelope: SessionReplayChunkEnvelope;
     jobData: SessionReplayIngestJobData;
     cache: Map<string, SessionStartMemo>;
+    // The job's reads ahead of its frames: the memo's GET, when it was read.
+    readAhead: Map<string, PipelinedReply>;
   }): Promise<SessionStartMemo> {
     const cached: SessionStartMemo | undefined = data.cache.get(
       data.envelope.sessionId,
@@ -1598,10 +1738,16 @@ export default class SessionReplayIngestService {
     const client: ClientType | null = Redis.getClient();
     const isRedisUsable: boolean = Boolean(client) && Redis.isConnected();
 
-    if (client && isRedisUsable) {
+    const held: PipelinedReply | undefined = this.takeReadAhead(
+      data.readAhead,
+      SessionReplayRead.SessionStart,
+      data.envelope.sessionId,
+    );
+
+    if (held || (client && isRedisUsable)) {
       try {
         const remembered: SessionStartMemo | null = this.parseSessionStartMemo(
-          await client.get(key),
+          held ? this.heldString(held) : await client!.get(key),
         );
 
         if (remembered) {
@@ -1723,6 +1869,8 @@ export default class SessionReplayIngestService {
     cache: Map<string, SessionHeaderCarry>;
     // The project's rules for the application, which a session's tags go through.
     compiledRules: Array<CompiledScrubRule>;
+    // The job's reads ahead of its frames: the carry's GET, when it was read.
+    readAhead: Map<string, PipelinedReply>;
   }): Promise<SessionHeaderCarry> {
     const envelope: SessionReplayChunkEnvelope = data.envelope;
 
@@ -1795,9 +1943,19 @@ export default class SessionReplayIngestService {
 
     let previous: SessionHeaderCarry | null = cached ?? null;
 
-    if (!previous && client && isRedisUsable) {
+    const held: PipelinedReply | undefined = previous
+      ? undefined
+      : this.takeReadAhead(
+          data.readAhead,
+          SessionReplayRead.HeaderCarry,
+          envelope.sessionId,
+        );
+
+    if (!previous && (held || (client && isRedisUsable))) {
       try {
-        previous = this.parseHeaderCarry(await client.get(key));
+        previous = this.parseHeaderCarry(
+          held ? this.heldString(held) : await client!.get(key),
+        );
       } catch (err) {
         logger.warn(
           `SessionReplayIngestService: could not read the header carry for ${envelope.sessionId}`,
@@ -2855,51 +3013,56 @@ export default class SessionReplayIngestService {
       endedMembers.add(this.getSessionTabMember(envelope));
     }
 
-    let isActiveRegistered: boolean = false;
+    /*
+     * One call, in the order the commands were awaited one by one, each
+     * going on or stopping where it did (SessionReplayActiveIndex, #12294):
+     *
+     *  - one multi-member ZADD of the active tabs, not one round trip per
+     *    (session, tab), and its EXPIRE;
+     *  - the SADD of the finalizer's project index. Without it the first
+     *    recordings of a newly enabled project sat provisional (0 chunks,
+     *    0 duration) until the finalizer's periodic keyspace SCAN happened
+     *    to find the key - which on a large keyspace it can miss for good
+     *    (audit findings ingest-15, workers-lifecycle-6). The ended job
+     *    walks the same index;
+     *  - the ended tabs' ZADD and its EXPIRE - never an ended member
+     *    without its active one: the finalizer removes active members up to
+     *    an ended candidate's score, and an ended entry newer than (or
+     *    without) its active entry has no meaning. If the active ZADD
+     *    failed the tab simply falls back to the idle path, like a tab that
+     *    never sent a final chunk.
+     */
+    let written: SessionReplayActiveIndexWrite;
 
     try {
-      /* One multi-member ZADD, not one round trip per (session, tab). */
-      await client.zadd(
-        activeKey,
-        ...this.toScoreMemberPairs(score, activeMembers),
-      );
-      isActiveRegistered = true;
-
-      await client.expire(activeKey, ACTIVE_SESSION_TTL_SECONDS);
-
-      /*
-       * The finalizer's project index. Without this the first recordings of
-       * a newly enabled project sat provisional (0 chunks, 0 duration) until
-       * the finalizer's periodic keyspace SCAN happened to find the key -
-       * which on a large keyspace it can miss for good (audit findings
-       * ingest-15, workers-lifecycle-6). The ended job walks the same index.
-       */
-      await client.sadd(ACTIVE_PROJECTS_KEY, projectId.toString());
+      written = await SessionReplayActiveIndex.record({
+        client: client,
+        activeKey: activeKey,
+        projectsKey: ACTIVE_PROJECTS_KEY,
+        endedKey: endedKey,
+        projectId: projectId.toString(),
+        score: score,
+        ttlSeconds: ACTIVE_SESSION_TTL_SECONDS,
+        activeMembers: Array.from(activeMembers),
+        endedMembers: Array.from(endedMembers),
+      });
     } catch (err) {
+      // The call itself failed: as the first ZADD throwing did.
       logger.warn(
         `SessionReplayIngestService: could not register active sessions for project ${projectId.toString()}`,
       );
       logger.warn(err);
-    }
-
-    /*
-     * Never an ended member without its active one: the finalizer removes
-     * active members up to an ended candidate's score, and an ended entry
-     * newer than (or without) its active entry has no meaning. If the active
-     * ZADD failed the tab simply falls back to the idle path, like a tab
-     * that never sent a final chunk.
-     */
-    if (!isActiveRegistered || endedMembers.size === 0) {
       return;
     }
 
-    try {
-      await client.zadd(
-        endedKey,
-        ...this.toScoreMemberPairs(score, endedMembers),
+    if (written.activeFailure) {
+      logger.warn(
+        `SessionReplayIngestService: could not register active sessions for project ${projectId.toString()}`,
       );
-      await client.expire(endedKey, ACTIVE_SESSION_TTL_SECONDS);
-    } catch (err) {
+      logger.warn(written.activeFailure);
+    }
+
+    if (written.endedFailure) {
       /*
        * Only the EARLY trigger is lost, never correctness: the rows are
        * written and the active member stands. The session is still
@@ -2910,7 +3073,7 @@ export default class SessionReplayIngestService {
       logger.warn(
         `SessionReplayIngestService: could not register ended sessions for project ${projectId.toString()}; they will be finalized early only if another tab of the same session is a candidate, otherwise on the idle window`,
       );
-      logger.warn(err);
+      logger.warn(written.endedFailure);
     }
   }
 
@@ -2922,20 +3085,6 @@ export default class SessionReplayIngestService {
     envelope: SessionReplayChunkEnvelope,
   ): string {
     return `${envelope.sessionId}:${envelope.tabId}`;
-  }
-
-  /* ZADD's flat [score, member, score, member, ...] argument list. */
-  private static toScoreMemberPairs(
-    score: number,
-    members: Set<string>,
-  ): Array<string | number> {
-    const scoreMemberPairs: Array<string | number> = [];
-
-    for (const member of members) {
-      scoreMemberPairs.push(score, member);
-    }
-
-    return scoreMemberPairs;
   }
 
   /*

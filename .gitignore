@@ -35,6 +35,9 @@ packages/Common/build/npm/
 # The OpenAPI spec the App image builds (Common/Server/Utils/OpenAPISpecPrebuild.ts)
 packages/Common/build/openapi-spec/
 
+# The schema migrations' names the App and ingress images write (Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.ts)
+packages/Common/build/schema-migrations/
+
 .idea
 # testing
 **/coverage

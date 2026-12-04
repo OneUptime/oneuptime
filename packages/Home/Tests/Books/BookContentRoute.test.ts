@@ -314,7 +314,7 @@ describe("Routes.ts wiring for the reader", () => {
   test("the content route comes before the static files and the catch-all 404", () => {
     const route: number = routesSource.indexOf(CONTENT_ROUTE);
     const staticFiles: number = routesSource.indexOf(
-      "ExpressStatic(StaticPath",
+      "PrecompressedFiles.getStaticFilesHandler({",
     );
     const catchAll: number = routesSource.indexOf('app.get("/*"');
 

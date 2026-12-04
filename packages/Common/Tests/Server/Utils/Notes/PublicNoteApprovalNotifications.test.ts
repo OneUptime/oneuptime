@@ -10,6 +10,7 @@ import ProjectService from "../../../../Server/Services/ProjectService";
 import ScheduledMaintenancePublicNoteService from "../../../../Server/Services/ScheduledMaintenancePublicNoteService";
 import ScheduledMaintenanceService from "../../../../Server/Services/ScheduledMaintenanceService";
 import UserNotificationSettingService from "../../../../Server/Services/UserNotificationSettingService";
+import PassesSeen, { idsAsSeen } from "../../TestingUtils/PassesSeen";
 import UserService from "../../../../Server/Services/UserService";
 import PublicNoteApprovalEngine, {
   PublicNoteApprovalHost,
@@ -502,6 +503,39 @@ describe("PublicNoteApprovalNotifications: who is told", () => {
     expect(sent[0]!.data.emailEnvelope.isSubjectLiteral).toBe(true);
     // A request waits for them: the push stays until they act on it.
     expect(sent[0]!.data.pushNotificationMessage.requireInteraction).toBe(true);
+  });
+
+  test("the approvers asked are seeded and told in one pass that names them all, what their notifications read of them read once for all (#12603)", async () => {
+    const seen: PassesSeen = new PassesSeen();
+    jest
+      .spyOn(
+        UserNotificationSettingService,
+        "addPublicNoteApprovalNotificationSettings",
+      )
+      .mockImplementation((async (userId: ObjectID): Promise<void> => {
+        await seen.see("seed", userId);
+      }) as never);
+    jest
+      .spyOn(UserNotificationSettingService, "sendUserNotification")
+      .mockImplementation((async (data: {
+        userId: ObjectID;
+      }): Promise<void> => {
+        await seen.see("send", data.userId);
+      }) as never);
+
+    await PublicNoteApprovalNotifications.askApprovers({
+      facts: facts(),
+      userIds: [BOB, CAROL],
+      namedUserIds: [BOB],
+      sentByUserId: ALICE,
+      stepLabel: "Approval",
+      canRead: canReadAll,
+    });
+
+    expect(seen.people("seed")).toEqual(idsAsSeen([BOB, CAROL]));
+    expect(seen.people("send")).toEqual(idsAsSeen([BOB, CAROL]));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([BOB, CAROL]));
   });
 
   test("skips who has left the project, or cannot read the note", async () => {

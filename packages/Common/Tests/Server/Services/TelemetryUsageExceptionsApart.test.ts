@@ -35,6 +35,7 @@ import RumSessionService from "../../../Server/Services/RumSessionService";
 import SecurityEventService from "../../../Server/Services/SecurityEventService";
 import SpanService from "../../../Server/Services/SpanService";
 import TelemetryUsageBillingService, {
+  ClaimedUsageBilling,
   getBilledExceptionsFilter,
   TelemetryResourceUsage,
 } from "../../../Server/Services/TelemetryUsageBillingService";
@@ -838,13 +839,16 @@ describe("billing on, for a paying project: what traces cost is unchanged", () =
     ).toEqual([]);
   });
 
-  test("the marketplace usage reports' query, which takes every row that costs something, takes that one row", async () => {
+  test("the marketplace usage reports' read and claim, which take every row that costs something, take that one row", async () => {
     await TelemetryUsageBillingService.stageUnstagedTelemetryUsageForProject({
       projectId: PROJECT_ID,
       productType: ProductType.Traces,
     });
 
-    // As ee/Server/CloudMarketplace/MarketplaceUsageReporter asks for them.
+    /*
+     * As ee/Server/CloudMarketplace/MarketplaceUsageReporter reads them, and
+     * then claims them, pricing each from what the claim answers (#12575).
+     */
     const owed: Array<TelemetryUsageBilling> =
       await TelemetryUsageBillingService.findBy({
         query: {
@@ -852,18 +856,25 @@ describe("billing on, for a paying project: what traces cost is unchanged", () =
           isReportedToBillingProvider: false,
           totalCostInUSD: QueryHelper.greaterThan(0),
         },
-        select: { _id: true, totalCostInUSD: true, day: true },
+        select: { _id: true, day: true },
         skip: 0,
         limit: 1000,
         props: { isRoot: true },
       });
 
     expect(owed).toHaveLength(1);
-    expect(
-      owed.reduce((sum: number, row: TelemetryUsageBilling): number => {
-        return sum + Number(row.totalCostInUSD!.value);
-      }, 0),
-    ).toBeCloseTo(5, 10);
+
+    const claimed: Array<ClaimedUsageBilling> =
+      await TelemetryUsageBillingService.claimUnreportedUsageBilling({
+        projectId: PROJECT_ID,
+        ids: owed.map((row: TelemetryUsageBilling): ObjectID => {
+          return row.id!;
+        }),
+        billingReportId: ObjectID.generate(),
+      });
+
+    expect(claimed).toHaveLength(1);
+    expect(claimed[0]!.totalCostInUSD).toBeCloseTo(5, 10);
   });
 
   test("a row's exceptions part never changes what it costs", async () => {
@@ -1133,7 +1144,20 @@ describe("what charges for usage", () => {
     );
     expect(unreported).not.toContain("exceptionDataIngestedInGB");
 
-    // The cloud marketplaces' hourly usage reports, where ee/ is checked out.
+    // The claim a report takes its rows with answers what each costs, and nothing more.
+    const claim: string = service.slice(
+      service.indexOf("export const CLAIM_UNREPORTED_USAGE_STATEMENT"),
+      service.indexOf("export const RELEASE_CLAIMED_USAGE_STATEMENT"),
+    );
+
+    expect(claim).toContain('RETURNING "_id", "totalCostInUSD")');
+    expect(claim).not.toContain("exceptionDataIngestedInGB");
+
+    /*
+     * The cloud marketplaces' hourly usage reports, where ee/ is checked
+     * out: they read the rows' ids and days, and price each row from what
+     * the claim answers it costs (#12575).
+     */
     const reporter: string = path.join(
       __dirname,
       "../../../../../ee/Server/CloudMarketplace/MarketplaceUsageReporter.ts",
@@ -1144,8 +1168,9 @@ describe("what charges for usage", () => {
         .readFileSync(reporter, "utf8")
         .replace(/\s+/g, " ");
 
+      expect(source).toContain("select: { _id: true, day: true },");
       expect(source).toContain(
-        "select: { _id: true, totalCostInUSD: true, day: true },",
+        "TelemetryUsageBillingService.claimUnreportedUsageBilling(",
       );
       expect(source).not.toContain("exceptionDataIngestedInGB");
     }
@@ -1462,10 +1487,13 @@ describe("billing on, for a paying project: the exceptions found in logs (issue 
     ).toBe(true);
   });
 
-  test("the marketplace usage reports' query takes both rows, at the old total", async () => {
+  test("the marketplace usage reports' read and claim take both rows, at the old total", async () => {
     await stageBoth();
 
-    // As ee/Server/CloudMarketplace/MarketplaceUsageReporter asks for them.
+    /*
+     * As ee/Server/CloudMarketplace/MarketplaceUsageReporter reads them, and
+     * then claims them, pricing each from what the claim answers (#12575).
+     */
     const owed: Array<TelemetryUsageBilling> =
       await TelemetryUsageBillingService.findBy({
         query: {
@@ -1473,16 +1501,27 @@ describe("billing on, for a paying project: the exceptions found in logs (issue 
           isReportedToBillingProvider: false,
           totalCostInUSD: QueryHelper.greaterThan(0),
         },
-        select: { _id: true, totalCostInUSD: true, day: true },
+        select: { _id: true, day: true },
         skip: 0,
         limit: 1000,
         props: { isRoot: true },
       });
 
     expect(owed).toHaveLength(2);
+
+    const claimed: Array<ClaimedUsageBilling> =
+      await TelemetryUsageBillingService.claimUnreportedUsageBilling({
+        projectId: PROJECT_ID,
+        ids: owed.map((row: TelemetryUsageBilling): ObjectID => {
+          return row.id!;
+        }),
+        billingReportId: ObjectID.generate(),
+      });
+
+    expect(claimed).toHaveLength(2);
     expect(
-      owed.reduce((sum: number, row: TelemetryUsageBilling): number => {
-        return sum + Number(row.totalCostInUSD!.value);
+      claimed.reduce((sum: number, row: ClaimedUsageBilling): number => {
+        return sum + row.totalCostInUSD;
       }, 0),
     ).toBeCloseTo(10, 10);
   });

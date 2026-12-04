@@ -34,6 +34,11 @@ import LlmType from "../../../Types/LLM/LlmType";
  *    whose answer it was and the limit, and to check the Base URL.
  *  - Anything else LLMService says in words already (a key that is required,
  *    a refusal): as it is.
+ *
+ * A provider that names a Fast Model Name is asked that model too, once its
+ * Model Name answered (#12610). When only the fast model fails, the test
+ * says so first, then the same words, with the Fast Model Name where they
+ * would name the Model Name (describeFastModel).
  */
 
 // How each provider is named in a sentence, at its start and inside it.
@@ -62,8 +67,52 @@ export const LLM_PROVIDER_TEST_FAILURE_MAX_LENGTH: number = 1000;
 export const LLM_PROVIDER_TEST_UNKNOWN_FAILURE: string =
   "Failed to connect to the LLM provider. Please verify the API key, model name, and base URL.";
 
+/*
+ * The provider's two models, as its form names them. The test asks the
+ * Model Name first. It asks the Fast Model Name only after the Model Name
+ * answered, at the same Base URL, with the same key and Additional
+ * Parameters.
+ */
+export enum LlmProviderTestedModel {
+  Model = "Model Name",
+  FastModel = "Fast Model Name",
+}
+
 export default class LlmProviderTestFailure {
   public static describe(error: unknown, llmType: LlmType): string {
+    return LlmProviderTestFailure.shorten(
+      LlmProviderTestFailure.explain(
+        error,
+        llmType,
+        LlmProviderTestedModel.Model,
+      ),
+    );
+  }
+
+  /*
+   * A test whose Model Name answered and whose Fast Model Name did not
+   * (#12610): that first, since the person may have changed only one of
+   * them, then what went wrong with the fast model and what to check.
+   */
+  public static describeFastModel(
+    error: unknown,
+    llmType: LlmType,
+    fastModelName: string,
+  ): string {
+    return LlmProviderTestFailure.shorten(
+      `The Model Name answered, but the Fast Model Name, ${fastModelName}, did not. ${LlmProviderTestFailure.explain(
+        error,
+        llmType,
+        LlmProviderTestedModel.FastModel,
+      )}`,
+    );
+  }
+
+  private static explain(
+    error: unknown,
+    llmType: LlmType,
+    model: LlmProviderTestedModel,
+  ): string {
     const names: { subject: string; object: string } = PROVIDER_NAMES[
       llmType
     ] || { subject: "The LLM provider", object: "the LLM provider" };
@@ -71,7 +120,7 @@ export default class LlmProviderTestFailure {
     let text: string;
 
     if (error instanceof LLMProviderHTTPException) {
-      text = LlmProviderTestFailure.describeAnswer(error, names.subject);
+      text = LlmProviderTestFailure.describeAnswer(error, names.subject, model);
     } else if (error instanceof LLMProviderAnswerTooLargeException) {
       // It answered, so "could not reach" would send the person the wrong way.
       text = `${error.describe(names.subject)} Check the Base URL: it should be the provider's API.`;
@@ -86,6 +135,10 @@ export default class LlmProviderTestFailure {
       text = LLM_PROVIDER_TEST_UNKNOWN_FAILURE;
     }
 
+    return text;
+  }
+
+  private static shorten(text: string): string {
     return text.length > LLM_PROVIDER_TEST_FAILURE_MAX_LENGTH
       ? `${text.substring(0, LLM_PROVIDER_TEST_FAILURE_MAX_LENGTH - 1)}…`
       : text;
@@ -93,9 +146,14 @@ export default class LlmProviderTestFailure {
 
   /*
    * What a status says, and what to check for it, of the provider named
-   * `subject`. With the status, so the person can look it up.
+   * `subject`, for the model the request asked for. With the status, so the
+   * person can look it up.
    */
-  public static describeStatus(statusCode: number, subject: string): string {
+  public static describeStatus(
+    statusCode: number,
+    subject: string,
+    model: LlmProviderTestedModel = LlmProviderTestedModel.Model,
+  ): string {
     const status: string = `(HTTP ${statusCode})`;
 
     if (statusCode === 401) {
@@ -107,7 +165,13 @@ export default class LlmProviderTestFailure {
     }
 
     if (statusCode === 404) {
-      return `${subject} found no such model, or nothing at the Base URL ${status}. Check the Model Name and the Base URL.`;
+      /*
+       * The fast model is asked at the address that has just answered the
+       * Model Name, so what the provider did not find there is the model.
+       */
+      return model === LlmProviderTestedModel.FastModel
+        ? `${subject} found no such model ${status}. Check the Fast Model Name.`
+        : `${subject} found no such model, or nothing at the Base URL ${status}. Check the Model Name and the Base URL.`;
     }
 
     if (statusCode === 429) {
@@ -122,16 +186,17 @@ export default class LlmProviderTestFailure {
       return `${subject} could not answer the request ${status}. Test again in a few minutes.`;
     }
 
-    return `${subject} refused the test request ${status}. Check the Model Name and the Additional Parameters.`;
+    return `${subject} refused the test request ${status}. Check the ${model} and the Additional Parameters.`;
   }
 
   private static describeAnswer(
     error: LLMProviderHTTPException,
     subject: string,
+    model: LlmProviderTestedModel,
   ): string {
     const lead: string =
       error.hint ||
-      LlmProviderTestFailure.describeStatus(error.statusCode, subject);
+      LlmProviderTestFailure.describeStatus(error.statusCode, subject, model);
 
     const answer: string = error.providerMessage.trim();
 

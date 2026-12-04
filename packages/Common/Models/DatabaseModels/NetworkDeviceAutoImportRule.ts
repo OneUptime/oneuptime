@@ -705,14 +705,10 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
-  @JoinColumn({
-    name: "createdByUserId",
-    foreignKeyConstraintName: "FK_nd_auto_import_rule_createdByUserId",
-  })
+  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({

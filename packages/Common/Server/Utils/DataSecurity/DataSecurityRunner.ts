@@ -23,9 +23,11 @@ import DataSourceHttpFetch, {
   DataSourceHttpResponse,
 } from "../DataSource/HttpFetch";
 import {
+  getAwsReadAccountScope,
   readAwsDataSecurity,
   createAwsObjectStoreReader,
 } from "./Cloud/Aws/AwsDataSecurityReader";
+import { isAccountId } from "./Cloud/Aws/AwsPolicyGrammar";
 import {
   createAzureBlobObjectStoreReader,
   listAzureBlobContainers,
@@ -57,7 +59,10 @@ import {
   DECLARED_STORE_DISCOVERED_FROM,
   SWEEP_STORE_SOURCES,
 } from "./DataStoreSources";
-import { queueDataStoreOwnerProposals } from "./DataSecurityJobs";
+import {
+  DataSecurityConnectionRead,
+  queueDataStoreOwnerProposals,
+} from "./DataSecurityJobs";
 import DataSecurityFindingWriter, {
   CustomDataTypeSummary,
   DataSecurityScanKind,
@@ -212,8 +217,14 @@ export const MAX_CHANGED_ACCOUNTS_READ: number = 10000;
  * per connection, however many reads the day holds. The day's reads were
  * listed whole and cut at LIMIT_MAX, in no order, and a connection whose
  * reads fell past the cut looked unread, and was read again (#12357).
+ *
+ * A read of every account of the connection is its row with no accountId.
+ * A read of only some (DataSecurityScan.accountScope, #12625) is a row for
+ * each account it read, by connection and account, and no full read: the
+ * day's full read still comes due. A scope that is empty, or not a list,
+ * reads as a full read; neither is ever written.
  */
-export const LAST_CONFIGURATION_READS_STATEMENT: string = `SELECT "cloudConnectionId", MAX("startedAt") AS "lastReadAt" FROM "DataSecurityScan" WHERE "kind" = $1 AND "startedAt" >= $2 AND "cloudConnectionId" IS NOT NULL AND "deletedAt" IS NULL GROUP BY "cloudConnectionId"`;
+export const LAST_CONFIGURATION_READS_STATEMENT: string = `SELECT "scan"."cloudConnectionId", "account"."accountId", MAX("scan"."startedAt") AS "lastReadAt" FROM "DataSecurityScan" AS "scan" LEFT JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof("scan"."accountScope") = 'array' THEN "scan"."accountScope" END) AS "account"("accountId") ON TRUE WHERE "scan"."kind" = $1 AND "scan"."startedAt" >= $2 AND "scan"."cloudConnectionId" IS NOT NULL AND "scan"."deletedAt" IS NULL GROUP BY "scan"."cloudConnectionId", "account"."accountId"`;
 
 // The most containers of one Azure storage account one scan samples.
 const MAX_CONTAINERS_PER_ACCOUNT: number = 10;
@@ -363,6 +374,22 @@ function accountKeyOf(data: {
   return [data.projectId, data.provider, data.accountId.trim()]
     .join("|")
     .toLowerCase();
+}
+
+// The key a connection's account is known by across its reads and its changes.
+function connectionAccountKeyOf(
+  cloudConnectionId: string,
+  accountId: string,
+): string {
+  return `${cloudConnectionId}|${accountId.trim()}`.toLowerCase();
+}
+
+// Each connection's configuration reads since a time (LAST_CONFIGURATION_READS_STATEMENT).
+interface ConnectionReads {
+  // When its last read of every account started, by connection id.
+  fullReadAt: Map<string, Date>;
+  // When each account's last read of only some accounts started, by connectionAccountKeyOf.
+  accountReadAt: Map<string, Date>;
 }
 
 // What the connection's setup granted Data Security: off until someone opts in.
@@ -879,9 +906,17 @@ export default class DataSecurityRunner {
    * log cannot be read, connections are judged by their last read alone.
    * Every connection Data Security is on for is judged, however many
    * (listDataSecurityConnections, #12626).
+   *
+   * A change is judged by its account's own last read (#12625): the
+   * connection's last read of every account, or a later read of only some
+   * that read it. An AWS connection whose changes are all in accounts it
+   * can name is read for those accounts alone (accountIds): of an
+   * organization, a change in one member account reads that account, not
+   * all of them. Only a read of every account counts as the day's, so each
+   * account is still read in full once a day.
    */
   public static async dueConnections(): Promise<
-    Array<{ projectId: ObjectID; cloudConnectionId: ObjectID }>
+    Array<DataSecurityConnectionRead>
   > {
     const now: Date = OneUptimeDate.getCurrentDate();
     const connections: Array<CloudConnection> =
@@ -895,8 +930,11 @@ export default class DataSecurityRunner {
       now,
       -CONFIGURATION_READ_INTERVAL_IN_HOURS,
     );
-    const lastReadAt: Map<string, Date> = await this.lastReadsSince(since);
-    const changedAt: Map<string, Date> = await this.postureChangesByConnection({
+    const reads: ConnectionReads = await this.lastReadsSince(since);
+    const changedAt: Map<
+      string,
+      Map<string, Date>
+    > = await this.postureChangesByConnection({
       connections,
       since,
     });
@@ -904,22 +942,61 @@ export default class DataSecurityRunner {
       now,
       -POSTURE_CHANGE_READ_INTERVAL_IN_HOURS,
     ).getTime();
-    const due: Array<{ projectId: ObjectID; cloudConnectionId: ObjectID }> = [];
+    const due: Array<DataSecurityConnectionRead> = [];
 
     for (const connection of connections) {
       const id: string = connection.id!.toString();
-      const readAt: Date | undefined = lastReadAt.get(id);
-      const changed: Date | undefined = changedAt.get(id);
+      const fullReadAt: Date | undefined = reads.fullReadAt.get(id);
 
-      if (
-        !readAt ||
-        (changed &&
-          changed.getTime() > readAt.getTime() &&
-          readAt.getTime() <= settledAt)
-      ) {
+      if (!fullReadAt) {
         due.push({
           projectId: connection.projectId!,
           cloudConnectionId: connection.id!,
+        });
+        continue;
+      }
+
+      // Of an AWS connection, the accounts its changes name; of any other, none: it is read whole.
+      const isAws: boolean =
+        String(connection.provider || "").toLowerCase() ===
+        CloudProvider.AWS.toLowerCase();
+      const changes: Map<string, Date> = changedAt.get(id) || new Map();
+      const accountIds: Array<string> = [];
+      let isEveryAccountDue: boolean = false;
+
+      for (const [accountId, changed] of changes) {
+        const accountReadAt: Date | undefined = reads.accountReadAt.get(
+          connectionAccountKeyOf(id, accountId),
+        );
+        const readAt: Date =
+          accountReadAt && accountReadAt.getTime() > fullReadAt.getTime()
+            ? accountReadAt
+            : fullReadAt;
+
+        if (
+          changed.getTime() <= readAt.getTime() ||
+          readAt.getTime() > settledAt
+        ) {
+          continue;
+        }
+
+        if (isAws && isAccountId(accountId)) {
+          accountIds.push(accountId);
+        } else {
+          isEveryAccountDue = true;
+        }
+      }
+
+      if (isEveryAccountDue) {
+        due.push({
+          projectId: connection.projectId!,
+          cloudConnectionId: connection.id!,
+        });
+      } else if (accountIds.length > 0) {
+        due.push({
+          projectId: connection.projectId!,
+          cloudConnectionId: connection.id!,
+          accountIds: accountIds.sort(),
         });
       }
     }
@@ -990,16 +1067,24 @@ export default class DataSecurityRunner {
     }
   }
 
-  // When each connection's last configuration read since `since` started, in one statement.
-  private static async lastReadsSince(since: Date): Promise<Map<string, Date>> {
+  /*
+   * When each connection's last configuration read since `since` started,
+   * in one statement: its last read of every account, and each account's
+   * last read of only some (#12625).
+   */
+  private static async lastReadsSince(since: Date): Promise<ConnectionReads> {
     const rows: Array<{
       cloudConnectionId: string | null;
+      accountId?: string | null | undefined;
       lastReadAt: Date | string | null;
     }> = await DataSecurityScanService.getRepository().manager.query(
       LAST_CONFIGURATION_READS_STATEMENT,
       [DataSecurityScanKind.Configuration, since],
     );
-    const lastReadAt: Map<string, Date> = new Map();
+    const reads: ConnectionReads = {
+      fullReadAt: new Map(),
+      accountReadAt: new Map(),
+    };
 
     for (const row of rows) {
       const readAt: Date | null = row.lastReadAt
@@ -1010,24 +1095,45 @@ export default class DataSecurityRunner {
         continue;
       }
 
-      lastReadAt.set(String(row.cloudConnectionId), readAt);
+      const id: string = String(row.cloudConnectionId);
+      // No account: a read of every one. An account: a read of only some, which read it.
+      const isFullRead: boolean =
+        row.accountId === null || row.accountId === undefined;
+      const accountId: string = isFullRead ? "" : String(row.accountId).trim();
+
+      if (!isFullRead && !accountId) {
+        continue;
+      }
+
+      const readsOf: Map<string, Date> = isFullRead
+        ? reads.fullReadAt
+        : reads.accountReadAt;
+      const key: string = isFullRead
+        ? id
+        : connectionAccountKeyOf(id, accountId);
+      const known: Date | undefined = readsOf.get(key);
+
+      if (!known || readAt.getTime() > known.getTime()) {
+        readsOf.set(key, readAt);
+      }
     }
 
-    return lastReadAt;
+    return reads;
   }
 
   /*
-   * The newest change since `since` that makes each connection's read due,
-   * by connection id: each account's newest change goes to the connection
-   * that reads the account, or, when no data-security connection does, to
-   * every one of its project and cloud. Empty when the change log cannot
-   * be read.
+   * The newest change since `since` of each account, by the id of the
+   * connection whose read it makes due, then by account (trimmed, in small
+   * letters; "" when the log names none): each account's newest change goes
+   * to the connection that reads the account, or, when no data-security
+   * connection does, to every one of its project and cloud. Empty when the
+   * change log cannot be read.
    */
   private static async postureChangesByConnection(data: {
     connections: Array<CloudConnection>;
     since: Date;
-  }): Promise<Map<string, Date>> {
-    const changedAt: Map<string, Date> = new Map();
+  }): Promise<Map<string, Map<string, Date>>> {
+    const changedAt: Map<string, Map<string, Date>> = new Map();
     const changes: Array<AccountPostureChange> =
       await this.postureChangesByAccount(data.since);
 
@@ -1057,13 +1163,18 @@ export default class DataSecurityRunner {
             );
           });
 
+      const accountId: string = change.accountId.trim().toLowerCase();
+
       for (const target of targets) {
         const id: string = target.id!.toString();
-        const known: Date | undefined = changedAt.get(id);
+        const byAccount: Map<string, Date> = changedAt.get(id) || new Map();
+        const known: Date | undefined = byAccount.get(accountId);
 
         if (!known || change.changedAt.getTime() > known.getTime()) {
-          changedAt.set(id, change.changedAt);
+          byAccount.set(accountId, change.changedAt);
         }
+
+        changedAt.set(id, byAccount);
       }
     }
 
@@ -1174,10 +1285,16 @@ export default class DataSecurityRunner {
     return readers;
   }
 
-  // Reads one connection's stores' configuration and access, and records it.
+  /*
+   * Reads one connection's stores' configuration and access, and records
+   * it. Of an AWS organization connection, only `accountIds` when it names
+   * any (#12625): the scan says which (DataSecurityScan.accountScope), and
+   * the other accounts' stores keep what their last read found.
+   */
   public static async readConnection(
     projectId: ObjectID,
     cloudConnectionId: ObjectID,
+    options?: { accountIds?: Array<string> | undefined } | undefined,
   ): Promise<void> {
     const startedAt: Date = OneUptimeDate.getCurrentDate();
     const connection: CloudConnection | null =
@@ -1206,6 +1323,8 @@ export default class DataSecurityRunner {
     const requests: CountedTransport = countRequests(
       DataSourceHttpFetch.fetch.bind(DataSourceHttpFetch),
     );
+    // The only accounts read, when only some are: a read that fails counts for them alone too.
+    let accountScope: Array<string> | undefined = undefined;
 
     try {
       const settings: CloudConnectionSettings =
@@ -1219,10 +1338,12 @@ export default class DataSecurityRunner {
 
       if (connection.provider === CloudProvider.AWS) {
         provider = DataStoreProvider.Aws;
+        accountScope = getAwsReadAccountScope(settings, options?.accountIds);
         result = await readAwsDataSecurity(settings, {
           projectId,
           connectionId: cloudConnectionId,
           connectedAccountIds: accounts,
+          ...(accountScope ? { accountIds: accountScope } : {}),
           transport: requests.transport,
         });
       } else if (connection.provider === CloudProvider.Azure) {
@@ -1262,6 +1383,11 @@ export default class DataSecurityRunner {
       scan.durationInMs = scan.finishedAt.getTime() - startedAt.getTime();
       scan.storesRead = recorded;
       scan.requestsMade = requests.count();
+
+      if (accountScope) {
+        scan.accountScope = accountScope;
+      }
+
       scan.findingsFound = 0;
       scan.readLog = result.stores
         .slice(0, 200)
@@ -1287,6 +1413,7 @@ export default class DataSecurityRunner {
         errorMessage:
           error instanceof Error ? error.message : "The read failed.",
         requestsMade: requests.count(),
+        ...(accountScope ? { accountScope } : {}),
       });
     }
   }

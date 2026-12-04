@@ -26,6 +26,11 @@
  * MINIMUM_BYTES long. An encoding is written only when it is smaller than the
  * file, and one a file no longer has is removed. Largest first, as many at a
  * time as zlib has threads.
+ *
+ * The images run it too, with --write below, over the files they copy rather
+ * than build with build(): the shared vendor assets and mermaid's build, the
+ * docs' own files, the sites' Tailwind stylesheets and the marketing site's
+ * (#12519).
  */
 
 const fs = require("fs");
@@ -275,7 +280,7 @@ async function precompressBuild(options) {
 }
 
 // What every production build ships compressed, whatever else it holds.
-const CHECKED_EXTENSIONS = [".js", ".css"];
+const CHECKED_EXTENSIONS = [".js", ".mjs", ".css"];
 
 /*
  * Each of `directories` (a production build's folder): the scripts and
@@ -354,10 +359,60 @@ function check(directories) {
   return failed ? 1 : 0;
 }
 
+/*
+ * node esbuild-precompress.js --write <directory>...
+ *
+ * Writes the encodings of every file in each directory (precompressBuild),
+ * for files an image copies rather than builds: the vendor assets, mermaid's
+ * build, the docs' own files, the sites' Tailwind stylesheets (#12519).
+ * Fails, rather than leave them to the ingress, where a directory is not
+ * there or holds nothing to compress: a path that is wrong.
+ */
+async function write(directories) {
+  if (directories.length === 0) {
+    console.error("Usage: node esbuild-precompress.js --write <directory>...");
+    return 2;
+  }
+
+  let failed = false;
+
+  for (const directory of directories) {
+    if (!fs.existsSync(directory)) {
+      console.error(`❌ ${directory} is not there.`);
+      failed = true;
+      continue;
+    }
+
+    const result = await precompressBuild({ outdir: directory });
+
+    if (result.files === 0) {
+      console.error(`❌ ${directory} holds nothing to compress.`);
+      failed = true;
+      continue;
+    }
+
+    console.log(`✅ ${directory}: ${result.describe()}`);
+  }
+
+  return failed ? 1 : 0;
+}
+
 if (require.main === module) {
   const [flag, ...directories] = process.argv.slice(2);
 
-  process.exitCode = flag === "--check" ? check(directories) : check([]);
+  if (flag === "--write") {
+    write(directories).then(
+      (exitCode) => {
+        process.exitCode = exitCode;
+      },
+      (error) => {
+        console.error(error);
+        process.exitCode = 1;
+      },
+    );
+  } else {
+    process.exitCode = flag === "--check" ? check(directories) : check([]);
+  }
 }
 
 module.exports = {
@@ -377,4 +432,5 @@ module.exports = {
   precompressBuild,
   findUncompressed,
   check,
+  write,
 };

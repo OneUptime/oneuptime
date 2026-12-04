@@ -1,8 +1,9 @@
 /*
  * A new incident's or alert's follow-up job (RecordCreatedFollowUp, #12323),
- * from the side of the server that made the record: the job is queued before
- * the create returns, its lease is kept while the first steps run, and the
- * rest is handed to it once they are done. Without a job - no Valkey, an
+ * and an episode's (#12531), from the side of the server that made the
+ * record: the job is queued before the create returns, its lease is kept
+ * while the first steps run, and the rest is handed to it once they are
+ * done. Without a job - no Valkey, an
  * add that failed or came too late, the queue turned off - every step runs
  * where the record was made, as it always did, and a job that lands late is
  * taken back, so the steps never run twice.
@@ -269,6 +270,60 @@ describe("RecordCreatedFollowUp.begin", () => {
 
     await handle.handOver();
   });
+
+  test.each([
+    [CreatedRecordType.IncidentEpisode, "incidentepisode", "incidentEpisodeId"],
+    [CreatedRecordType.AlertEpisode, "alertepisode", "alertEpisodeId"],
+  ])(
+    "an episode's job is named for the episode, and its telemetry names it by the episode's own key (#12531) - %s",
+    async (recordType: CreatedRecordType, jobName: string, key: string) => {
+      connectRedis();
+      addJob.mockResolvedValue(fakeJob() as unknown as QueueJob);
+      const episodeId: ObjectID = ObjectID.generate();
+
+      const handle: RecordCreatedFollowUpHandle = RecordCreatedFollowUp.begin({
+        recordType: recordType,
+        recordId: episodeId,
+        projectId: projectId,
+        context: { startingStage: "Open" },
+      });
+      await handle.isQueued();
+
+      expect(addJob.mock.calls[0]![1]).toBe(
+        `record-created-follow-up-${jobName}-${episodeId.toString()}`,
+      );
+      expect(addJob.mock.calls[0]![3]).toEqual({
+        recordType: recordType,
+        recordId: episodeId.toString(),
+        projectId: projectId.toString(),
+        stage: RecordCreatedFollowUpStage.FirstSteps,
+        context: { startingStage: "Open" },
+        [key]: episodeId.toString(),
+      });
+
+      await handle.handOver();
+    },
+  );
+
+  test.each([
+    [CreatedRecordType.Incident, "incidentId"],
+    [CreatedRecordType.Alert, "alertId"],
+    [CreatedRecordType.IncidentEpisode, "incidentEpisodeId"],
+    [CreatedRecordType.AlertEpisode, "alertEpisodeId"],
+  ])(
+    "knows %s as a record whose create it follows up, named by %s",
+    (recordType: CreatedRecordType, key: string) => {
+      expect(RecordCreatedFollowUp.isRecordType(recordType)).toBe(true);
+      expect(RecordCreatedFollowUp.getRecordKey(recordType)).toBe(key);
+    },
+  );
+
+  test.each(["Episode", "incident", "toString", "", undefined, null, 7])(
+    "knows %p as no such record",
+    (value: unknown) => {
+      expect(RecordCreatedFollowUp.isRecordType(value)).toBe(false);
+    },
+  );
 
   test("without Valkey there is no job: every step runs where the record was made", async () => {
     jest.spyOn(Redis, "getClient").mockReturnValue(null);

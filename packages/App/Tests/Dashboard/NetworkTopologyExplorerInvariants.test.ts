@@ -156,9 +156,9 @@ describe("the level poll", () => {
   });
 
   /*
-   * Read through a ref rather than captured in the interval's closure: the
-   * interval is created once per drill level, and a captured boolean would
-   * keep answering with whatever the view was at the moment it was set up.
+   * Read through a ref rather than captured in the refresh's closure, so a
+   * refresh answers with the view as it is when it runs, not as it was when
+   * the closure was made.
    */
   test("reads the current view through a ref, not a captured value", () => {
     expect(EXPLORER_CODE).toContain(

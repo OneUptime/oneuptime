@@ -30,6 +30,28 @@ import ProbePendingWorkUtil, {
  * often (Jobs/PendingWorkRefresh): one request for every feature, not a
  * poll of each. A feature whose hint turns from "nothing" to "work" in any
  * answer has its job woken at once (setWaker), not at its next tick.
+ *
+ * A FEATURE WHOSE OWN ANSWERS SAY WHAT THEY LEFT (#12311). The answer to a
+ * probe's ask for monitors says, when the claim handed out every monitor
+ * that was due, when the next one comes due (Types/Probe/ProbeMonitorsDue),
+ * and noteAnswer keeps it: while the hint says no monitor is waiting, the
+ * probe's workers ask when it comes, or at the fallback poll, and the
+ * workers whose moments come before it do not ask. An answer that does not
+ * say - a full batch, a failed or busy ask, an older server - keeps every
+ * worker asking, as without hints. A due time is kept until a poll at or
+ * after it is made, and of two kept at once, the sooner: the answers to
+ * asks made at the same moment - two workers, two replicas - can each miss
+ * the next runs of the monitors the other's claim was moving, which the
+ * other answer has.
+ *
+ * A JOB WOKEN WHEN ITS WORK COMES DUE (#12511). A due time is polled at the
+ * first tick on or after it, so a job that ticks every five minutes - Data
+ * Security's scans, Data Observability's collections, as often as they
+ * polled before hints - gained nothing from one: a scan due a minute after
+ * a tick waited four more. A job that says so when it sets its waker
+ * (`whenDue`) is also woken at the due time the latest hints give, while
+ * they say nothing is waiting: one timer per feature, set again at each
+ * answer. Without hints it ticks as it always did.
  */
 export const DEFAULT_PENDING_WORK_FALLBACK_INTERVAL_MS: number = 5 * 60 * 1000;
 export const INTERACTIVE_PENDING_WORK_FALLBACK_INTERVAL_MS: number = 60 * 1000;
@@ -43,6 +65,13 @@ export const PENDING_WORK_HINT_STALE_AFTER_MS: number = 3 * 60 * 1000;
  * polled only every 10 minutes.
  */
 export const PENDING_WORK_FALLBACK_TOLERANCE_MS: number = 2 * 1000;
+
+/*
+ * How long after its due time a job woken when due is run: a timer may fire
+ * a moment before the clock its due time was set on reaches it, and the
+ * tick must find the due time come (shouldPoll).
+ */
+export const DUE_WAKE_MARGIN_MS: number = 1000;
 
 const INTERACTIVE_FEATURES: ReadonlySet<ProbePendingWorkFeature> = new Set([
   ProbePendingWorkFeature.MonitorTests,
@@ -73,6 +102,21 @@ export default class ProbePendingWorkGate {
   private static lastRefreshAskedAtMs: number = 0;
   // What runs a feature's job now, when its hint turns to "work".
   private static wakers: Map<ProbePendingWorkFeature, () => void> = new Map();
+  // The features whose job is also woken when their work comes due (#12511).
+  private static wakesWhenDue: Set<ProbePendingWorkFeature> = new Set();
+  private static dueWakeTimers: Map<
+    ProbePendingWorkFeature,
+    ReturnType<typeof setTimeout>
+  > = new Map();
+  /*
+   * Per feature whose answers say what they left (noteAnswer): whether the
+   * last one left work waiting, and the soonest due time its answers gave
+   * that no poll has been made at or after yet, on this probe's clock.
+   */
+  private static answerLeftWork: Map<ProbePendingWorkFeature, boolean> =
+    new Map();
+  private static answerDueAtMs: Map<ProbePendingWorkFeature, number> =
+    new Map();
 
   public static reset(): void {
     ProbePendingWorkGate.lastHints = null;
@@ -83,6 +127,60 @@ export default class ProbePendingWorkGate {
     ProbePendingWorkGate.refreshInMs = null;
     ProbePendingWorkGate.lastRefreshAskedAtMs = 0;
     ProbePendingWorkGate.wakers.clear();
+    ProbePendingWorkGate.clearDueWakes();
+    ProbePendingWorkGate.wakesWhenDue.clear();
+    ProbePendingWorkGate.answerLeftWork.clear();
+    ProbePendingWorkGate.answerDueAtMs.clear();
+  }
+
+  /*
+   * What the answer to one of the feature's own polls said of the work it
+   * left (#12311), for a poll sent at `askedAtMs`:
+   *
+   *   - `dueInMs` undefined: it did not say it handed out everything that
+   *     was due - a full batch, a failed or busy ask, an older server - so
+   *     work may be waiting, and the feature polls at every tick;
+   *   - null: it handed out everything due, and nothing comes due;
+   *   - a number: it handed out everything due, and the next work comes due
+   *     that many milliseconds on. Counted from when the poll was sent, not
+   *     from when its answer came, so the due time is never later than the
+   *     server meant: at most early by the time the ask took to reach it.
+   *
+   * A due time an earlier answer gave that no poll has been made at or
+   * after since is kept if it is the sooner: the claim behind an answer can
+   * miss the monitors another claim of the probe was moving at that moment,
+   * and the answer to that claim has them.
+   */
+  public static noteAnswer(
+    feature: ProbePendingWorkFeature,
+    data: { askedAtMs: number; dueInMs: number | null | undefined },
+  ): void {
+    if (data.dueInMs === undefined) {
+      ProbePendingWorkGate.answerLeftWork.set(feature, true);
+      return;
+    }
+
+    ProbePendingWorkGate.answerLeftWork.set(feature, false);
+
+    if (data.dueInMs === null || !Number.isFinite(data.dueInMs)) {
+      return;
+    }
+
+    const dueAtMs: number = data.askedAtMs + Math.max(0, data.dueInMs);
+    const keptDueAtMs: number | undefined =
+      ProbePendingWorkGate.answerDueAtMs.get(feature);
+
+    ProbePendingWorkGate.answerDueAtMs.set(
+      feature,
+      keptDueAtMs === undefined ? dueAtMs : Math.min(keptDueAtMs, dueAtMs),
+    );
+  }
+
+  // When the feature's answers say its next work comes due, if they do.
+  public static getAnswerDueAtMs(
+    feature: ProbePendingWorkFeature,
+  ): number | undefined {
+    return ProbePendingWorkGate.answerDueAtMs.get(feature);
   }
 
   /*
@@ -110,6 +208,7 @@ export default class ProbePendingWorkGate {
        */
       ProbePendingWorkGate.lastHints = null;
       ProbePendingWorkGate.lastHintsAtMs = 0;
+      ProbePendingWorkGate.clearDueWakes();
       return null;
     }
 
@@ -147,18 +246,94 @@ export default class ProbePendingWorkGate {
       }
     }
 
+    ProbePendingWorkGate.armDueWakes(nowMs);
+
     return ProbePendingWorkGate.lastHints;
+  }
+
+  /*
+   * For each feature woken when due: a timer at the due time these hints
+   * give, while they say nothing is waiting, in place of the one an earlier
+   * answer set. Its tick, run then, polls: the due time has come since the
+   * last poll (shouldPoll). A due time past the fallback poll is left to a
+   * later answer, which comes before it.
+   */
+  private static armDueWakes(nowMs: number): void {
+    for (const feature of ProbePendingWorkGate.wakesWhenDue) {
+      ProbePendingWorkGate.clearDueWake(feature);
+
+      const dueAtMs: number | undefined =
+        ProbePendingWorkGate.dueAtMs.get(feature);
+
+      if (
+        ProbePendingWorkGate.lastHints?.[feature] !== false ||
+        dueAtMs === undefined
+      ) {
+        continue;
+      }
+
+      const delayMs: number = Math.max(0, dueAtMs - nowMs) + DUE_WAKE_MARGIN_MS;
+
+      if (
+        delayMs > ProbePendingWorkGate.getDefaultFallbackIntervalMs(feature)
+      ) {
+        continue;
+      }
+
+      const timer: ReturnType<typeof setTimeout> = setTimeout((): void => {
+        ProbePendingWorkGate.dueWakeTimers.delete(feature);
+        ProbePendingWorkGate.wake(feature);
+      }, delayMs);
+
+      // A probe shutting down does not wait for its next due time.
+      timer.unref?.();
+
+      ProbePendingWorkGate.dueWakeTimers.set(feature, timer);
+    }
+  }
+
+  private static clearDueWake(feature: ProbePendingWorkFeature): void {
+    const timer: ReturnType<typeof setTimeout> | undefined =
+      ProbePendingWorkGate.dueWakeTimers.get(feature);
+
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      ProbePendingWorkGate.dueWakeTimers.delete(feature);
+    }
+  }
+
+  private static clearDueWakes(): void {
+    for (const feature of [...ProbePendingWorkGate.dueWakeTimers.keys()]) {
+      ProbePendingWorkGate.clearDueWake(feature);
+    }
+  }
+
+  // Whether a timer will wake the feature's job when its work comes due.
+  public static isDueWakeArmed(feature: ProbePendingWorkFeature): boolean {
+    return ProbePendingWorkGate.dueWakeTimers.has(feature);
   }
 
   /*
    * Runs `wake` when the feature's hint turns from "nothing" to "work": the
    * feature's job registers it, to be run now rather than at its next tick.
+   * With `whenDue`, also when the feature's next work comes due, as the
+   * hints say (#12511): for a job that ticks less often than its work
+   * comes due.
    */
   public static setWaker(
     feature: ProbePendingWorkFeature,
     wake: () => void,
+    options?: { whenDue?: boolean | undefined } | undefined,
   ): void {
     ProbePendingWorkGate.wakers.set(feature, wake);
+
+    if (options?.whenDue) {
+      ProbePendingWorkGate.wakesWhenDue.add(feature);
+      return;
+    }
+
+    ProbePendingWorkGate.wakesWhenDue.delete(feature);
+    ProbePendingWorkGate.clearDueWake(feature);
   }
 
   private static wake(feature: ProbePendingWorkFeature): void {
@@ -272,6 +447,11 @@ export default class ProbePendingWorkGate {
       return true;
     }
 
+    // The last answer to a poll of its own did not say it left nothing.
+    if (ProbePendingWorkGate.answerLeftWork.get(feature) === true) {
+      return true;
+    }
+
     const lastPolledAt: number | undefined =
       ProbePendingWorkGate.lastPolledAtMs.get(feature);
 
@@ -286,6 +466,14 @@ export default class ProbePendingWorkGate {
     const dueAt: number | undefined = ProbePendingWorkGate.dueAtMs.get(feature);
 
     if (dueAt !== undefined && dueAt <= nowMs && lastPolledAt < dueAt) {
+      return true;
+    }
+
+    // The due time an answer of its own gave has come (markPolled clears it).
+    const answerDueAt: number | undefined =
+      ProbePendingWorkGate.answerDueAtMs.get(feature);
+
+    if (answerDueAt !== undefined && answerDueAt <= nowMs) {
       return true;
     }
 
@@ -304,5 +492,16 @@ export default class ProbePendingWorkGate {
     nowMs: number = Date.now(),
   ): void {
     ProbePendingWorkGate.lastPolledAtMs.set(feature, nowMs);
+
+    /*
+     * A due time an answer gave is this poll's to claim once it has come:
+     * the poll's own answer says when the next work comes due.
+     */
+    const answerDueAt: number | undefined =
+      ProbePendingWorkGate.answerDueAtMs.get(feature);
+
+    if (answerDueAt !== undefined && answerDueAt <= nowMs) {
+      ProbePendingWorkGate.answerDueAtMs.delete(feature);
+    }
   }
 }

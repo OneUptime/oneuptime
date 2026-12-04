@@ -1322,7 +1322,7 @@ describe("Queues (MessageQueue) models", () => {
       );
     });
 
-    test("the project relation cascades; the user relations survive their user", () => {
+    test("the project relation cascades; the user relations survive their user, keeping no key (#12212)", () => {
       expect(relationArgs(MessageQueue, "project").options.onDelete).toBe(
         "CASCADE",
       );
@@ -1331,9 +1331,13 @@ describe("Queues (MessageQueue) models", () => {
         ["createdByUser", "createdByUserId"],
         ["archivedByUser", "archivedByUserId"],
       ] as Array<[string, string]>) {
-        expect(relationArgs(MessageQueue, property).options.onDelete).toBe(
-          "SET NULL",
-        );
+        expect(
+          relationArgs(MessageQueue, property).options
+            .createForeignKeyConstraints,
+        ).toBe(false);
+        expect(
+          relationArgs(MessageQueue, property).options.onDelete,
+        ).toBeUndefined();
         expect(joinColumnArgs(MessageQueue, property).name).toBe(idColumn);
         expect(model.getTableColumnMetadata(property).modelType).toBe(User);
       }

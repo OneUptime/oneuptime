@@ -24,6 +24,8 @@ import ObjectID from "../../Types/ObjectID";
 import Dashboard from "../../Models/DatabaseModels/Dashboard";
 import DashboardDomain from "../../Models/DatabaseModels/DashboardDomain";
 import { DASHBOARD_MASTER_PASSWORD_INVALID_MESSAGE } from "../../Types/Dashboard/MasterPassword";
+import { isPublicDashboardImagesByRouteRequest } from "../../Types/Dashboard/PublicDashboardImages";
+import Select from "../Types/Database/Select";
 import {
   DashboardAccessState,
   isDashboardLockedWithoutPassword,
@@ -178,6 +180,21 @@ const SERVED_IMAGE_SELECT: {
 } = {
   file: true,
   fileType: true,
+  projectId: true,
+};
+
+/*
+ * How the metadata and the view config read the dashboard's images when
+ * the app asks for them by their routes (#12479): whose each is - its id
+ * and its project - and never its bytes. The app loads each image from its
+ * own route (serveDashboardImage), which reads the bytes and keeps them in
+ * memory with their ETag.
+ */
+const SERVED_IMAGE_OWNERSHIP_SELECT: {
+  _id: true;
+  projectId: true;
+} = {
+  _id: true,
   projectId: true,
 };
 
@@ -715,6 +732,54 @@ export default class DashboardAPI extends BaseAPI<
     };
   }
 
+  /*
+   * Whether the visitor making this request may have the dashboard's
+   * favicon, and whether any cache may keep it. The favicon is shown on the
+   * password prompt and the sign-in page too, and the metadata names it
+   * for them, so it is served to a visitor who has yet to enter the
+   * password or sign in - kept by their own browser only. It is refused to
+   * an address the IP allowlist does not name (403), and a dashboard the
+   * link answers nobody for is refused in the words the logos' route uses.
+   * Throws the refusal.
+   */
+  private static async checkFaviconAccess(
+    dashboardId: ObjectID,
+    req: ExpressRequest,
+  ): Promise<{ isOpenToEveryone: boolean }> {
+    const access: PublicDashboardAccessResult =
+      await DashboardService.getPublicAccess({
+        dashboardId,
+        req,
+      });
+
+    if (
+      access.access === PublicDashboardAccess.NotFound ||
+      access.access === PublicDashboardAccess.Forbidden
+    ) {
+      throw access.error;
+    }
+
+    if (access.access !== PublicDashboardAccess.Granted) {
+      return { isOpenToEveryone: false };
+    }
+
+    return {
+      isOpenToEveryone:
+        (await DashboardService.getPublicAccessForEveryone({ dashboardId }))
+          .access === PublicDashboardAccess.Granted,
+    };
+  }
+
+  /*
+   * One of the dashboard's images, from its own route (#12479), with a
+   * strong ETag - 304 for a browser that has it - and a Cache-Control that
+   * lets any cache keep the image of a dashboard open to everyone, and only
+   * the visitor's own browser keep that of one behind a password, a sign-in
+   * or an IP allowlist. The logos are served only to a visitor the link
+   * lets in, as the metadata and the view config name them only for such a
+   * visitor; the favicon to its password prompt and sign-in page too
+   * (checkFaviconAccess).
+   */
   private static async serveDashboardImage(data: {
     req: ExpressRequest;
     res: ExpressResponse;
@@ -724,20 +789,30 @@ export default class DashboardAPI extends BaseAPI<
       data.req.params["dashboardIdOrDomain"] as string,
     );
 
-    const accessResult: {
-      hasReadAccess: boolean;
-      isOpenToEveryone?: boolean | undefined;
-      error?: NotAuthenticatedException | ForbiddenException;
-    } = await DashboardService.hasReadAccess({
-      dashboardId,
-      req: data.req,
-    });
+    let isOpenToEveryone: boolean = false;
 
-    if (!accessResult.hasReadAccess) {
-      throw (
-        accessResult.error ||
-        new BadDataException("Access denied to this dashboard.")
-      );
+    if (data.relation === "faviconFile") {
+      isOpenToEveryone = (
+        await DashboardAPI.checkFaviconAccess(dashboardId, data.req)
+      ).isOpenToEveryone;
+    } else {
+      const accessResult: {
+        hasReadAccess: boolean;
+        isOpenToEveryone?: boolean | undefined;
+        error?: NotAuthenticatedException | ForbiddenException;
+      } = await DashboardService.hasReadAccess({
+        dashboardId,
+        req: data.req,
+      });
+
+      if (!accessResult.hasReadAccess) {
+        throw (
+          accessResult.error ||
+          new BadDataException("Access denied to this dashboard.")
+        );
+      }
+
+      isOpenToEveryone = accessResult.isOpenToEveryone === true;
     }
 
     const image: CachedDashboardImage | null =
@@ -754,7 +829,7 @@ export default class DashboardAPI extends BaseAPI<
     }
 
     const cacheControl: string = `${
-      accessResult.isOpenToEveryone ? "public" : "private"
+      isOpenToEveryone ? "public" : "private"
     }, max-age=${DASHBOARD_IMAGE_MAX_AGE_SECONDS}`;
 
     Response.sendCachedFileResponse(data.req, data.res, image, cacheControl);
@@ -911,11 +986,12 @@ export default class DashboardAPI extends BaseAPI<
     );
 
     /*
-     * Dedicated ETag-cached binary image routes for public dashboards
-     * (favicon, logo, dark-theme logo). Protected by the same public rate
-     * limiter, read-access check, and project-ownership guard as the other
-     * public dashboard routes so browsers/CDNs can cache images by ETag
-     * instead of re-fetching base64 blobs on every load.
+     * Each of a public dashboard's images from its own route - the favicon,
+     * the logo and the dark theme logo - where the public app loads them
+     * (#12479), held to the dashboard's project, behind the same rate limit
+     * as every public route, and cached by ETag (serveDashboardImage). The
+     * logos answer only a visitor the link lets in; the favicon answers its
+     * password prompt and sign-in page too, as the metadata does.
      */
     const registerDashboardImageRoute: (
       segment: string,
@@ -945,6 +1021,7 @@ export default class DashboardAPI extends BaseAPI<
       );
     };
 
+    // The favicon: also for the password prompt and the sign-in page.
     registerDashboardImageRoute("favicon", "faviconFile");
     registerDashboardImageRoute("logo", "logoFile");
     registerDashboardImageRoute("dark-theme-logo", "darkThemeLogoFile");
@@ -1140,6 +1217,12 @@ export default class DashboardAPI extends BaseAPI<
      *   NotFound          404 "Dashboard not found", word for word what an id
      *                     no dashboard has gets: a dashboard shared only with
      *                     its project, or archived, says nothing about itself
+     *
+     * The app asks for the images by their routes ({ "images": "routes" },
+     * #12479): the favicon and the logo are then named by their files
+     * (faviconFileId, logoFileId), and only whose each is is read. Asked
+     * without, as a tab still running the app from before asks, they are
+     * sent as their bytes (faviconFile, logoFile), as that app draws them.
      */
     this.router.post(
       `${new this.entityType()
@@ -1170,6 +1253,13 @@ export default class DashboardAPI extends BaseAPI<
           const isUnlocked: boolean =
             access.access === PublicDashboardAccess.Granted;
 
+          const isImagesByRoute: boolean =
+            isPublicDashboardImagesByRouteRequest(req.body);
+
+          const imageSelect: Select<File> = isImagesByRoute
+            ? SERVED_IMAGE_OWNERSHIP_SELECT
+            : SERVED_IMAGE_SELECT;
+
           const dashboard: Dashboard | null =
             await DashboardService.findOneById({
               id: dashboardId,
@@ -1180,18 +1270,18 @@ export default class DashboardAPI extends BaseAPI<
                     projectId: true,
                     name: true,
                     pageTitle: true,
-                    faviconFile: SERVED_IMAGE_SELECT,
+                    faviconFile: imageSelect,
                     theme: true,
                     description: true,
                     pageDescription: true,
-                    logoFile: SERVED_IMAGE_SELECT,
+                    logoFile: imageSelect,
                   }
                 : {
                     _id: true,
                     projectId: true,
                     name: true,
                     pageTitle: true,
-                    faviconFile: SERVED_IMAGE_SELECT,
+                    faviconFile: imageSelect,
                     theme: true,
                   },
               props: {
@@ -1235,12 +1325,23 @@ export default class DashboardAPI extends BaseAPI<
             signedInAs: signedInAs,
             pageTitle: dashboard.pageTitle || "",
             // Its images only when they are files of its own project.
-            faviconFile: DashboardAPI.getFileAsBase64JSONObject(
-              FileOwnership.keepProjectFile(
-                dashboard.faviconFile,
-                dashboard.projectId,
-              ),
-            ),
+            ...(isImagesByRoute
+              ? {
+                  faviconFileId: DashboardAPI.getFileId(
+                    FileOwnership.keepProjectFile(
+                      dashboard.faviconFile,
+                      dashboard.projectId,
+                    ),
+                  ),
+                }
+              : {
+                  faviconFile: DashboardAPI.getFileAsBase64JSONObject(
+                    FileOwnership.keepProjectFile(
+                      dashboard.faviconFile,
+                      dashboard.projectId,
+                    ),
+                  ),
+                }),
             /*
              * Light, Dark or System: how the dashboard looks to visitors,
              * its password prompt included, read the way the page's HTML
@@ -1253,14 +1354,27 @@ export default class DashboardAPI extends BaseAPI<
              */
             description: isUnlocked ? dashboard.description || "" : "",
             pageDescription: isUnlocked ? dashboard.pageDescription || "" : "",
-            logoFile: isUnlocked
-              ? DashboardAPI.getFileAsBase64JSONObject(
-                  FileOwnership.keepProjectFile(
-                    dashboard.logoFile,
-                    dashboard.projectId,
-                  ),
-                )
-              : null,
+            ...(isImagesByRoute
+              ? {
+                  logoFileId: isUnlocked
+                    ? DashboardAPI.getFileId(
+                        FileOwnership.keepProjectFile(
+                          dashboard.logoFile,
+                          dashboard.projectId,
+                        ),
+                      )
+                    : null,
+                }
+              : {
+                  logoFile: isUnlocked
+                    ? DashboardAPI.getFileAsBase64JSONObject(
+                        FileOwnership.keepProjectFile(
+                          dashboard.logoFile,
+                          dashboard.projectId,
+                        ),
+                      )
+                    : null,
+                }),
           });
         } catch (err) {
           next(err);
@@ -1297,6 +1411,19 @@ export default class DashboardAPI extends BaseAPI<
             );
           }
 
+          /*
+           * The app asks for the logos by their routes (#12479), as the
+           * metadata's images: named by their files, and only whose each
+           * is read. Asked without, as a tab still running the app from
+           * before asks, they are sent as their bytes.
+           */
+          const isImagesByRoute: boolean =
+            isPublicDashboardImagesByRouteRequest(req.body);
+
+          const imageSelect: Select<File> = isImagesByRoute
+            ? SERVED_IMAGE_OWNERSHIP_SELECT
+            : SERVED_IMAGE_SELECT;
+
           const dashboard: Dashboard | null =
             await DashboardService.findOneById({
               id: dashboardId,
@@ -1309,8 +1436,8 @@ export default class DashboardAPI extends BaseAPI<
                 dashboardViewConfig: true,
                 pageTitle: true,
                 pageDescription: true,
-                logoFile: SERVED_IMAGE_SELECT,
-                darkThemeLogoFile: SERVED_IMAGE_SELECT,
+                logoFile: imageSelect,
+                darkThemeLogoFile: imageSelect,
               },
               props: {
                 isRoot: true,
@@ -1330,25 +1457,42 @@ export default class DashboardAPI extends BaseAPI<
             description: dashboard.description || "",
             pageTitle: dashboard.pageTitle || "",
             pageDescription: dashboard.pageDescription || "",
-            // Its logo only when it is a file of its own project.
-            logoFile: DashboardAPI.getFileAsBase64JSONObject(
-              FileOwnership.keepProjectFile(
-                dashboard.logoFile,
-                dashboard.projectId,
-              ),
-            ),
             /*
-             * The logo for its dark theme, drawn instead of the logo while
-             * the page is dark - and, like the logo, only when it is a file
-             * of its own project. Only here: the page draws its header
-             * from this answer, and /metadata's logo is read by nobody.
+             * Its logo, and the logo for its dark theme, drawn instead of
+             * the logo while the page is dark - each only when it is a file
+             * of its own project. The dark theme logo only here: the page
+             * draws its header from this answer, and /metadata's logo is
+             * read by nobody.
              */
-            darkThemeLogoFile: DashboardAPI.getFileAsBase64JSONObject(
-              FileOwnership.keepProjectFile(
-                dashboard.darkThemeLogoFile,
-                dashboard.projectId,
-              ),
-            ),
+            ...(isImagesByRoute
+              ? {
+                  logoFileId: DashboardAPI.getFileId(
+                    FileOwnership.keepProjectFile(
+                      dashboard.logoFile,
+                      dashboard.projectId,
+                    ),
+                  ),
+                  darkThemeLogoFileId: DashboardAPI.getFileId(
+                    FileOwnership.keepProjectFile(
+                      dashboard.darkThemeLogoFile,
+                      dashboard.projectId,
+                    ),
+                  ),
+                }
+              : {
+                  logoFile: DashboardAPI.getFileAsBase64JSONObject(
+                    FileOwnership.keepProjectFile(
+                      dashboard.logoFile,
+                      dashboard.projectId,
+                    ),
+                  ),
+                  darkThemeLogoFile: DashboardAPI.getFileAsBase64JSONObject(
+                    FileOwnership.keepProjectFile(
+                      dashboard.darkThemeLogoFile,
+                      dashboard.projectId,
+                    ),
+                  ),
+                }),
             /*
              * External Data Source widgets are stripped: they cannot render
              * for an anonymous viewer, and their config IS the query — raw
@@ -3078,6 +3222,18 @@ export default class DashboardAPI extends BaseAPI<
       ...data.query,
       [stateColumn]: new Includes(allowed),
     };
+  }
+
+  /*
+   * An image as an answer names it for the app that asks for the images by
+   * their routes (#12479): its file's id, or null for an image the
+   * dashboard does not have. The caller holds the file to the dashboard's
+   * project first (FileOwnership.keepProjectFile), as for its bytes.
+   */
+  private static getFileId(file: File | undefined): string | null {
+    const id: string = file?._id ? file._id.toString() : "";
+
+    return id || null;
   }
 
   private static getFileAsBase64JSONObject(

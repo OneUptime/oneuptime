@@ -83,10 +83,11 @@ export default class SessionReplayUsage {
    * and a counter it failed to read must never be published as 0 - that
    * reads as "no usage" to every monitor watching the series.
    *
-   * Values are returned as stored, not clamped: a refund that straddles
-   * 00:00 UTC can leave a negative daily key (see
-   * SessionReplayRateLimiter.refundByteBudget), and what a negative count
-   * should mean is the caller's decision.
+   * Values are returned as stored, not clamped: a refund that straddled
+   * 00:00 UTC could leave a negative daily key (the gate's refunds once
+   * built the day's key again; SessionReplayRateLimiter now gives back the
+   * key it charged, in the same call), and what a negative count should
+   * mean is the caller's decision.
    */
   public static async readByteCounters(
     keys: Array<string>,

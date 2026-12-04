@@ -169,9 +169,7 @@ jest.mock("../../FeatureSet/Telemetry/Utils/SessionReplayRateLimiter", () => {
   return {
     __esModule: true,
     default: {
-      consumeChunkAllowance: jest.fn(),
-      consumeByteBudget: jest.fn(),
-      consumeApplicationMonthlyBudget: jest.fn(),
+      consumeChunk: jest.fn(),
       getBytesUsedToday: jest.fn(),
     },
     SessionReplayLimitOutcome: {
@@ -179,6 +177,11 @@ jest.mock("../../FeatureSet/Telemetry/Utils/SessionReplayRateLimiter", () => {
       RateLimited: "rate-limited",
       BudgetExhausted: "budget-exhausted",
       CounterUnavailable: "counter-unavailable",
+    },
+    SessionReplayLimit: {
+      ChunkRate: "chunk-rate",
+      DailyBytes: "daily-bytes",
+      MonthlyBytes: "monthly-bytes",
     },
   };
 });
@@ -196,8 +199,8 @@ type MockedFn = ReturnType<typeof jest.fn>;
 const getPolicyMock: MockedFn =
   SessionReplayGateCache.getPolicy as unknown as MockedFn;
 const submitMock: MockedFn = TelemetryFanInWriter.submit as unknown as MockedFn;
-const consumeChunkAllowanceMock: MockedFn =
-  SessionReplayRateLimiter.consumeChunkAllowance as unknown as MockedFn;
+const consumeChunkMock: MockedFn =
+  SessionReplayRateLimiter.consumeChunk as unknown as MockedFn;
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
 
@@ -224,7 +227,7 @@ describe("session replay is off when the instance does not offer it", () => {
 
     /* Cheapest-first ordering: nothing downstream is even consulted. */
     expect(getPolicyMock).not.toHaveBeenCalled();
-    expect(consumeChunkAllowanceMock).not.toHaveBeenCalled();
+    expect(consumeChunkMock).not.toHaveBeenCalled();
   });
 
   test("a job already on the queue is dropped rather than written", async () => {

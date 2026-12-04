@@ -52,6 +52,7 @@ import { JSDOM } from "jsdom";
 import { AddressInfo } from "net";
 import os from "os";
 import path from "path";
+import zlib from "zlib";
 
 /*
  * How the marketing site gets its Tailwind CSS: built into one hashed file
@@ -322,6 +323,147 @@ describe("serving the stylesheet", () => {
   });
 });
 
+/*
+ * The image writes the stylesheet's brotli and gzip beside it
+ * (Common/UI/esbuild-precompress.js --write, Dockerfile.tpl), and a browser
+ * that takes one is sent it, with the stylesheet's own headers (#12519).
+ */
+describe("serving the stylesheet the image compressed", () => {
+  interface EsbuildPrecompressModule {
+    precompressFile: (filePath: string) => Promise<unknown>;
+  }
+
+  interface EncodedAnswer {
+    status: number;
+    headers: http.IncomingHttpHeaders;
+    body: Buffer;
+  }
+
+  // Long enough to compress, as the site's 196 KB is.
+  const CSS: string = `.flex{display:flex}${".home-a{color:red}".repeat(400)}`;
+  let directory: string;
+  let server: http.Server;
+  let port: number = 0;
+  let compressed: TailwindStylesheet;
+
+  const request: (
+    urlPath: string,
+    acceptEncoding?: string,
+  ) => Promise<EncodedAnswer> = (
+    urlPath: string,
+    acceptEncoding?: string,
+  ): Promise<EncodedAnswer> => {
+    return new Promise<EncodedAnswer>(
+      (
+        resolve: (answer: EncodedAnswer) => void,
+        reject: (error: Error) => void,
+      ) => {
+        http
+          .get(
+            {
+              host: "127.0.0.1",
+              port: port,
+              path: urlPath,
+              agent: false,
+              headers: acceptEncoding
+                ? { "accept-encoding": acceptEncoding }
+                : {},
+            },
+            (response: http.IncomingMessage) => {
+              const chunks: Array<Buffer> = [];
+              response.on("data", (chunk: Buffer) => {
+                chunks.push(chunk);
+              });
+              response.on("end", () => {
+                resolve({
+                  status: response.statusCode || 0,
+                  headers: response.headers,
+                  body: Buffer.concat(chunks),
+                });
+              });
+            },
+          )
+          .on("error", reject);
+      },
+    );
+  };
+
+  beforeAll(async () => {
+    directory = path.join(temporaryDirectory(), "tailwind");
+    compressed = writeTailwindStylesheet(CSS, directory);
+
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+    const precompress: EsbuildPrecompressModule = require(
+      path.join(HOME_ROOT, "..", "Common", "UI", "esbuild-precompress.js"),
+    ) as EsbuildPrecompressModule;
+
+    await precompress.precompressFile(compressed.filePath);
+
+    const app: ExpressApplication = createExpressApp();
+    app.get(
+      TailwindStylesheetRoutePattern,
+      serveTailwindStylesheet(compressed),
+    );
+    app.use((_req: ExpressRequest, res: ExpressResponse) => {
+      res.status(404).send("not found");
+    });
+
+    server = http.createServer(app);
+    await new Promise<void>((resolve: () => void) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    port = (server.address() as AddressInfo).port;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve: () => void) => {
+      server.close(() => {
+        resolve();
+      });
+    });
+    fs.rmSync(path.dirname(directory), { recursive: true, force: true });
+  });
+
+  test("goes to a browser that takes brotli as its .br, as CSS cached for a year", async () => {
+    const answer: EncodedAnswer = await request(compressed.href, "gzip, br");
+
+    expect(answer.status).toBe(200);
+    expect(answer.headers["content-encoding"]).toBe("br");
+    expect(zlib.brotliDecompressSync(answer.body).toString()).toBe(CSS);
+    expect(answer.headers["content-type"]).toMatch(/^text\/css/);
+    expect(answer.headers["cache-control"]).toBe(
+      "public, max-age=31536000, immutable",
+    );
+    expect(String(answer.headers["vary"]).toLowerCase()).toContain(
+      "accept-encoding",
+    );
+  });
+
+  test("goes as its gzip, never to be kept, to a page of another build", async () => {
+    const answer: EncodedAnswer = await request(
+      "/css/tailwind.ba9876543210.css",
+      "gzip",
+    );
+
+    expect(answer.status).toBe(200);
+    expect(answer.headers["content-encoding"]).toBe("gzip");
+    expect(zlib.gunzipSync(answer.body).toString()).toBe(CSS);
+    expect(answer.headers["cache-control"]).toBe("no-store");
+  });
+
+  test("goes as it is, with the same headers, to a client that takes neither", async () => {
+    const answer: EncodedAnswer = await request(compressed.href);
+
+    expect(answer.status).toBe(200);
+    expect(answer.headers["content-encoding"]).toBeUndefined();
+    expect(answer.body.toString()).toBe(CSS);
+    expect(answer.headers["content-type"]).toBe("text/css; charset=UTF-8");
+    expect(answer.headers["cache-control"]).toBe(
+      "public, max-age=31536000, immutable",
+    );
+  });
+});
+
 describe("Routes.ts", () => {
   const routes: string = fs.readFileSync(
     path.join(HOME_ROOT, "Routes.ts"),
@@ -343,7 +485,9 @@ describe("Routes.ts", () => {
 
     expect(route).toBeGreaterThan(0);
     expect(route).toBeLessThan(routes.indexOf('app.get("/*"'));
-    expect(route).toBeLessThan(routes.indexOf("ExpressStatic(StaticPath"));
+    expect(route).toBeLessThan(
+      routes.indexOf("PrecompressedFiles.getStaticFilesHandler({"),
+    );
   });
 });
 

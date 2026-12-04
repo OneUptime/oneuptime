@@ -156,6 +156,9 @@ jobs:
           DASHBOARD_PRIVATE_USER_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           DASHBOARD_PRIVATE_USER_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           DASHBOARD_PRIVATE_USER_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          EPISODE_COUNT_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          EPISODE_COUNT_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          EPISODE_COUNT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           EPISODE_MEMBERS_BULK_ADD_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           EPISODE_MEMBERS_BULK_ADD_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           EPISODE_MEMBERS_BULK_ADD_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -165,6 +168,9 @@ jobs:
           EPISODE_MEMBER_PRIVATE_ENDS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           EPISODE_MEMBER_PRIVATE_ENDS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           EPISODE_MEMBER_PRIVATE_ENDS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          EPISODE_STATE_CASCADE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          EPISODE_STATE_CASCADE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          EPISODE_STATE_CASCADE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           EXTERNAL_CALENDAR_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           EXTERNAL_CALENDAR_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           EXTERNAL_CALENDAR_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -212,9 +218,11 @@ jobs:
           RUN_POSTGRES_COLLABORATIVE_POSTMORTEM_TESTS: "true"
           RUN_POSTGRES_CREATED_NOTIFICATION_HOLD_TESTS: "true"
           RUN_POSTGRES_DASHBOARD_PRIVATE_USER_TESTS: "true"
+          RUN_POSTGRES_EPISODE_COUNT_TESTS: "true"
           RUN_POSTGRES_EPISODE_MEMBERS_BULK_ADD_TESTS: "true"
           RUN_POSTGRES_EPISODE_MEMBER_PRIVACY_TESTS: "true"
           RUN_POSTGRES_EPISODE_MEMBER_PRIVATE_ENDS_TESTS: "true"
+          RUN_POSTGRES_EPISODE_STATE_CASCADE_TESTS: "true"
           RUN_POSTGRES_EXTERNAL_CALENDAR_TESTS: "true"
           RUN_POSTGRES_FORM_PRIVATE_USER_TESTS: "true"
           RUN_POSTGRES_HUNTRESS_TESTS: "true"
@@ -278,6 +286,8 @@ jobs:
           Tests/Server/Services/PrivateRecordActionsPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/CascadeRunsAndFixesWithTheirRecordPostgres.test.ts
           Tests/Server/Services/EpisodeMembersBulkAddPostgres.test.ts
+          Tests/Server/Services/EpisodeStateCascadePostgres.test.ts
+          Tests/Server/Services/EpisodeCountByIncrementPostgres.test.ts
           Tests/Server/Services/OnCallHistoryKeptPostgres.test.ts
           Tests/Server/Utils/Database/ContiguousOrderMovePostgres.test.ts
           Tests/Server/Services/EpisodeMemberPrivacyPostgres.test.ts
@@ -614,6 +624,9 @@ jobs:
           CLOUD_STREAM_KEY_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           CLOUD_STREAM_KEY_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           CLOUD_STREAM_KEY_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          CNAME_CHECK_SWEEP_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          CNAME_CHECK_SWEEP_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          CNAME_CHECK_SWEEP_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           DATABASE_SERVER_SQL_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           DATABASE_SERVER_SQL_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           DATABASE_SERVER_SQL_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -668,6 +681,7 @@ jobs:
           RUN_POSTGRES_CLOUD_COST_REPORT_TESTS: "true"
           RUN_POSTGRES_CLOUD_RESOURCE_SWEEP_TESTS: "true"
           RUN_POSTGRES_CLOUD_STREAM_KEY_TESTS: "true"
+          RUN_POSTGRES_CNAME_CHECK_SWEEP_TESTS: "true"
           RUN_POSTGRES_DATABASE_SERVER_SQL_TESTS: "true"
           RUN_POSTGRES_DEFAULT_PAGING_LADDER_TESTS: "true"
           RUN_POSTGRES_DROP_DELETED_BY_USER_COLUMNS_TESTS: "true"
@@ -744,6 +758,7 @@ jobs:
           Tests/Server/Services/UserSignupIdTakeoverPostgres.test.ts
           Tests/Server/Services/ReminderRuleLookupPostgres.test.ts
           Tests/Server/Services/StatusPageSubscriberNotificationTemplateLookupPostgres.test.ts
+          Tests/Server/Services/CnameCheckSweepPostgres.test.ts
           --forceExit
 
       - name: Run shard 2 Common Postgres suites (batch 2/3)
@@ -1334,11 +1349,15 @@ jobs:
           AUDIT_LOG_EXPORT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           BACKUP_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           BACKUP_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          MARKETPLACE_USAGE_CLAIM_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          MARKETPLACE_USAGE_CLAIM_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          MARKETPLACE_USAGE_CLAIM_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           METERED_REPORT_VISITS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           METERED_REPORT_VISITS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           METERED_REPORT_VISITS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_AUDIT_LOG_EXPORT_TESTS: "true"
           RUN_POSTGRES_BACKUP_TESTS: "true"
+          RUN_POSTGRES_MARKETPLACE_USAGE_CLAIM_TESTS: "true"
           RUN_POSTGRES_METERED_REPORT_VISITS_TESTS: "true"
           RUN_POSTGRES_SCIM_TOKEN_AT_REST_TESTS: "true"
           RUN_POSTGRES_SEAT_RECONCILIATION_TESTS: "true"
@@ -1360,6 +1379,7 @@ jobs:
           Tests/Server/Backup/PostgresBackupEnginePostgres.test.ts
           Tests/Server/Billing/MeteredReportVisitsPostgres.test.ts
           Tests/Server/Billing/SeatReconciliationPostgres.test.ts
+          Tests/Server/CloudMarketplace/MarketplaceUsageReportClaimPostgres.test.ts
           --forceExit
 
       # ─── Shard 4 ────────────────────────────────────────────────────────
@@ -1425,6 +1445,7 @@ jobs:
           RUN_POSTGRES_OPENSTACK_INVENTORY_TESTS: "true"
           RUN_POSTGRES_PLAN_LIMIT_TESTS: "true"
           RUN_POSTGRES_RUN_RECORD_SEARCH_TESTS: "true"
+          RUN_POSTGRES_SOURCE_MAP_TESTS: "true"
           RUN_POSTGRES_SPARSE_LOG_INDEX_TESTS: "true"
           RUN_POSTGRES_SSO_FILTER_WRITES_TESTS: "true"
           RUN_POSTGRES_TOOL_IMPORT_TESTS: "true"
@@ -1433,6 +1454,9 @@ jobs:
           RUN_RECORD_SEARCH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           RUN_RECORD_SEARCH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           RUN_RECORD_SEARCH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          SOURCE_MAP_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          SOURCE_MAP_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          SOURCE_MAP_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           SPARSE_LOG_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SPARSE_LOG_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SPARSE_LOG_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1453,6 +1477,7 @@ jobs:
           Tests/Server/Services/AIInvestigationDecisionPostgres.test.ts
           Tests/Server/Services/AIRunCoverAlertPostgres.test.ts
           Tests/Server/Services/AIRunRecordingPostgres.test.ts
+          Tests/Server/Services/TelemetrySourceMapContentPostgres.test.ts
           Tests/Server/Utils/CodeRepository/GitHubRunsAwaitingReportPostgres.test.ts
           Tests/Server/Services/VMwareResourceSwapRatesPostgres.test.ts
           Tests/Server/Utils/AI/AiAffectedResourceLinksPostgres.test.ts
@@ -1809,6 +1834,7 @@ jobs:
           Tests/Server/API/KubernetesWarningEventsMonitorsPostgres.test.ts
           Tests/Server/API/SecurityWatchlistReadersPostgres.test.ts
           Tests/Server/API/HostServiceMonitorsPostgres.test.ts
+          Tests/Server/API/MonitorSeriesOpenRecordsPostgres.test.ts
           Tests/Server/API/ListFiltersPastTheCapPostgres.test.ts
           Tests/Server/API/CloudAccountRecommendationsPostgres.test.ts
           Tests/Server/Utils/SecurityEvent/TurnOnRecommendedPostgres.test.ts
@@ -2096,6 +2122,9 @@ jobs:
         if: matrix.shard == 9
         working-directory: packages/Common
         env:
+          CROSS_PROJECT_SWEEP_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          CROSS_PROJECT_SWEEP_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          CROSS_PROJECT_SWEEP_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           DATA_SECURITY_DISCOVERY_WRITES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           DATA_SECURITY_DISCOVERY_WRITES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           DATA_SECURITY_DISCOVERY_WRITES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2108,6 +2137,9 @@ jobs:
           HOLIDAY_CALENDAR_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           HOLIDAY_CALENDAR_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           HOLIDAY_CALENDAR_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          KEYS_TO_USER_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          KEYS_TO_USER_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          KEYS_TO_USER_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           MAINTENANCE_MONITORS_PAUSED_TOGETHER_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           MAINTENANCE_MONITORS_PAUSED_TOGETHER_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           MAINTENANCE_MONITORS_PAUSED_TOGETHER_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2144,10 +2176,12 @@ jobs:
           RELATED_IDS_READ_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           RELATED_IDS_READ_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           RELATED_IDS_READ_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          RUN_POSTGRES_CROSS_PROJECT_SWEEP_INDEX_TESTS: "true"
           RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS: "true"
           RUN_POSTGRES_DELETE_WORKFLOW_EVENTS_TESTS: "true"
           RUN_POSTGRES_FIND_ALL_BY_KEYSET_TESTS: "true"
           RUN_POSTGRES_HOLIDAY_CALENDAR_TESTS: "true"
+          RUN_POSTGRES_KEYS_TO_USER_TESTS: "true"
           RUN_POSTGRES_MAINTENANCE_MONITORS_PAUSED_TOGETHER_TESTS: "true"
           RUN_POSTGRES_METRIC_TYPE_UNIQUE_NAME_TESTS: "true"
           RUN_POSTGRES_MONITOR_DELETE_CLEAN_UP_TESTS: "true"
@@ -2188,6 +2222,8 @@ jobs:
           Tests/Server/Infrastructure/Postgres/IndexesOnMarkdownAndCiphertextPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/MergeDuplicateMetricTypesAndAddUniqueNamePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/IndexOnlyRowsStillToNotifyPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/KeysToUserPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/CrossProjectSweepIndexesPostgres.test.ts
           Tests/Server/Services/FindAllByKeysetPostgres.test.ts
           Tests/Server/Services/TelemetryUsageClaimPostgres.test.ts
           Tests/Server/Services/OnCallPoliciesStartPostgres.test.ts

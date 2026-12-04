@@ -78,8 +78,8 @@ jest.mock("Common/Server/Utils/Logger", () => {
  * server's opens CLICKHOUSE_DATABASE, on a server with no `oneuptime`
  * database. Each statement runs as the job or the API sends it, through
  * the same service, and reads the spans and metrics written there.
- * Tests/Workers/Jobs/TelemetryEntity's other ClickHouse suites run the
- * client-span, database endpoint and message queue queries the same way.
+ * The other ClickHouse suites in Tests/Workers/Jobs/TelemetryEntity/ run
+ * the client-span, database endpoint and message queue queries the same way.
  *
  * Opt in locally by pointing TEST_CLICKHOUSE_URL at a disposable server:
  *

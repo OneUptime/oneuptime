@@ -49,6 +49,7 @@ import {
   SecurityCaseTargetAlertKind,
 } from "../../../../Utils/SecurityCase/SecurityCaseTargets";
 import { getJestSpyOn } from "../../../Spy";
+import PassesSeen, { idsAsSeen } from "../../TestingUtils/PassesSeen";
 import {
   buildDefaultTestPrioritiesWithTargets,
   testPriorityId,
@@ -806,6 +807,40 @@ describe("who is told that a case is about to miss a target", () => {
     expect(
       (channelPosts[0]!["workspaceNotification"] as JSONObject)["updateKinds"],
     ).toEqual([NotificationRuleUpdateKind.ResponseTargets]);
+  });
+
+  test("the people told are seeded and told in one pass that names them all, what their notifications read of them read once for all (#12603)", async () => {
+    members = [
+      member("Owner", 1, [Permission.ProjectOwner]),
+      member("Analyst", 2, [Permission.SecurityMember]),
+      member("Viewer", 3, [Permission.SecurityViewer]),
+      member("Developer", 4, [Permission.ProjectMember]),
+    ];
+    const seen: PassesSeen = new PassesSeen();
+    getJestSpyOn(
+      UserNotificationSettingService,
+      "addSecurityCaseNotificationSettings",
+    ).mockImplementation((async (userId: ObjectID): Promise<void> => {
+      await seen.see("seed", userId);
+    }) as never);
+    getJestSpyOn(
+      UserNotificationSettingService,
+      "sendUserNotification",
+    ).mockImplementation(async (args: unknown): Promise<void> => {
+      await seen.see("send", (args as { userId: ObjectID }).userId);
+    });
+
+    await alert();
+
+    const told: Array<string> = idsAsSeen(
+      members.slice(0, 3).map((person: Member): ObjectID => {
+        return person.id;
+      }),
+    );
+    expect(seen.people("seed")).toEqual(told);
+    expect(seen.people("send")).toEqual(told);
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    expect(seen.namedBy(1)).toEqual(told);
   });
 
   test("a watcher whose chosen priority the case does not reach is not told", async () => {

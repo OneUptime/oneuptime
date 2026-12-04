@@ -701,8 +701,7 @@ export default class Project extends TenantModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -2707,7 +2706,14 @@ export default class Project extends TenantModel {
    * catch-up reads them to find the projects whose skipped incidents and
    * alerts may be waiting for the reset. Internal, like the owner notice
    * flags below: no one reads or writes them through the API.
+   *
+   * Each is indexed where it is set (#12214): every five minutes the
+   * catch-up reads the projects one stopped lately, across every project,
+   * and with no index that was a read of the whole table. A project no
+   * limit ever stopped costs no entry, and a column written once a day at
+   * most costs its index next to nothing.
    */
+  @Index({ where: '"aiDailyTokenLimitReachedAt" IS NOT NULL' })
   @ColumnAccessControl({
     create: [],
     read: [],
@@ -2727,6 +2733,7 @@ export default class Project extends TenantModel {
   })
   public aiDailyTokenLimitReachedAt?: Date = undefined;
 
+  @Index({ where: '"aiDailySpendLimitReachedAt" IS NOT NULL' })
   @ColumnAccessControl({
     create: [],
     read: [],

@@ -5,6 +5,7 @@ import {
   PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES,
   PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
   PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES,
+  PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK,
   PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS,
   NO_PROXY,
 } from "../../../Config";
@@ -23,16 +24,26 @@ import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import LocalFile from "Common/Server/Utils/LocalFile";
 import os from "os";
 import path from "path";
-import { SYNTHETIC_MONITOR_WORKER_STARTUP_ALLOWANCE_IN_MS } from "../SyntheticRuntime/Limits";
+import {
+  MAX_NODE_TIMER_DELAY_IN_MS,
+  SYNTHETIC_MONITOR_WORKER_STARTUP_ALLOWANCE_IN_MS,
+} from "../SyntheticRuntime/Limits";
 import ProcessRunner, {
   SyntheticProcessRunnerError,
+  createWorkerFailureError,
 } from "../SyntheticRuntime/ProcessRunner";
 import { isSyntheticRuntimeFault } from "../SyntheticRuntime/SyntheticRuntimeFault";
 import { SYNTHETIC_RUNTIME_CONTROLLER_HOST } from "../SyntheticRuntime/ControllerOrigin";
+import CheckScreenshotBudget from "../SyntheticRuntime/CheckScreenshotBudget";
 import {
+  MAX_SCREEN_SIZES_PER_WORKER,
   SyntheticMonitorWorkerConfig,
+  SyntheticMonitorWorkerExecution,
   SyntheticMonitorWorkerProxy,
   SyntheticMonitorWorkerResult,
+  SyntheticMonitorWorkerScreenSizeResult,
+  getRunScreenshotBytes,
+  getScreenshotBytes,
   isSyntheticMonitorWorkerResult,
 } from "../SyntheticRuntime/SyntheticMonitorWorkerTypes";
 
@@ -55,6 +66,15 @@ interface SyntheticMonitorAttempt {
    * the controller page, or the sandbox failed to start.
    */
   isRuntimeFault: boolean;
+  // The bytes of the attempt's screenshots (#12310).
+  screenshotBytes: number;
+}
+
+// One screen size's attempts in one browser, until it passes or stops retrying.
+interface ScreenSizeAttempts {
+  screenSizeType: ScreenSizeType;
+  attemptHistory: Array<RetryAttempt>;
+  response?: SyntheticMonitorResponse | undefined;
 }
 
 export interface SyntheticMonitorOptions {
@@ -84,171 +104,257 @@ export default class SyntheticMonitor {
     workingDirectory: path.resolve(__dirname, "../../.."),
   });
 
+  /*
+   * Every browser the monitor names runs the script at every screen size it
+   * names, browser by browser. A browser runs all of them in one worker, one
+   * launch of the browser and one egress proxy (#12309), each screen size in
+   * a browser context of its own; the responses still come one per browser
+   * and screen size, in the order they always came.
+   */
   public static async execute(
     options: SyntheticMonitorOptions,
   ): Promise<Array<SyntheticMonitorResponse> | null> {
     const results: Array<SyntheticMonitorResponse> = [];
+    const screenSizeTypes: Array<ScreenSizeType> =
+      options.screenSizeTypes || [];
+    const browserTypes: Array<BrowserType> = options.browserTypes || [];
+    // Every browser and screen size of the check shares one budget (#12310).
+    const screenshotBudget: CheckScreenshotBudget = new CheckScreenshotBudget({
+      bytes: PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK,
+      combinations: browserTypes.length * screenSizeTypes.length,
+    });
 
-    for (const browserType of options.browserTypes || []) {
-      for (const screenSizeType of options.screenSizeTypes || []) {
-        logger.debug(
-          `Running Synthetic Monitor: ${options?.monitorId?.toString()}, Screen Size: ${screenSizeType}, Browser: ${browserType}`,
-        );
+    for (const browserType of browserTypes) {
+      if (screenSizeTypes.length === 0) {
+        continue;
+      }
 
-        const result: SyntheticMonitorResponse | null =
-          await this.executeWithRetry({
-            script: options.script,
-            browserType: browserType,
-            screenSizeType: screenSizeType,
-            retryCountOnError: options.retryCountOnError || 0,
-            totpSecrets: options.totpSecrets,
-          });
+      logger.debug(
+        `Running Synthetic Monitor: ${options?.monitorId?.toString()}, Screen Sizes: ${screenSizeTypes.join(", ")}, Browser: ${browserType}`,
+      );
 
-        if (result) {
-          result.browserType = browserType;
-          result.screenSizeType = screenSizeType;
-          results.push(result);
-        }
+      const responses: Array<SyntheticMonitorResponse> =
+        await this.executeWithRetry({
+          script: options.script,
+          browserType: browserType,
+          screenSizeTypes: screenSizeTypes,
+          retryCountOnError: options.retryCountOnError || 0,
+          totpSecrets: options.totpSecrets,
+          screenshotBudget,
+        });
+
+      for (const [index, response] of responses.entries()) {
+        response.browserType = browserType;
+        response.screenSizeType = screenSizeTypes[index]!;
+        results.push(response);
       }
     }
 
     return results;
   }
 
+  /*
+   * Runs the script at every screen size, then again at each one whose
+   * script failed, for as long as that screen size's retries last. Each
+   * screen size keeps its own count and history, as it did with a worker of
+   * its own: a retry runs the screen sizes that failed and no other.
+   */
   private static async executeWithRetry(options: {
     script: string;
     browserType: BrowserType;
-    screenSizeType: ScreenSizeType;
+    screenSizeTypes: Array<ScreenSizeType>;
     retryCountOnError: number;
-    currentRetry?: number;
-    attemptHistory?: Array<RetryAttempt>;
     totpSecrets?: TotpSecrets | undefined;
-  }): Promise<SyntheticMonitorResponse | null> {
-    const currentRetry: number = options.currentRetry || 0;
-    const attemptHistory: Array<RetryAttempt> = options.attemptHistory || [];
+    screenshotBudget: CheckScreenshotBudget;
+  }): Promise<Array<SyntheticMonitorResponse>> {
+    const screenSizes: Array<ScreenSizeAttempts> = options.screenSizeTypes.map(
+      (screenSizeType: ScreenSizeType): ScreenSizeAttempts => {
+        return { screenSizeType, attemptHistory: [] };
+      },
+    );
+    let pending: Array<ScreenSizeAttempts> = screenSizes;
 
-    const attempt: SyntheticMonitorAttempt =
-      await this.executeByBrowserAndScreenSize({
-        script: options.script,
-        browserType: options.browserType,
-        screenSizeType: options.screenSizeType,
-        totpSecrets: options.totpSecrets,
-      });
-    const result: SyntheticMonitorResponse = attempt.response;
+    while (pending.length > 0) {
+      const attempts: Array<SyntheticMonitorAttempt> =
+        await this.executeByBrowserAndScreenSizes({
+          script: options.script,
+          browserType: options.browserType,
+          screenSizeTypes: pending.map(
+            (screenSize: ScreenSizeAttempts): ScreenSizeType => {
+              return screenSize.screenSizeType;
+            },
+          ),
+          totpSecrets: options.totpSecrets,
+          screenshotBudget: options.screenshotBudget,
+        });
+      const retrying: Array<ScreenSizeAttempts> = [];
+      let retryDelayInMs: number = 0;
 
-    /*
-     * Two different budgets, and the larger wins: what the tenant asked for
-     * when THEIR script fails, and our own floor when the probe's runtime is
-     * what failed. Without the second one, the customer-visible failure this
-     * whole path exists to prevent -- a transient bootstrap stall reported as
-     * their script erroring -- reaches them on the very first attempt,
-     * because Retry Count On Error defaults to zero.
-     */
-    const maxRetries: number = attempt.isRuntimeFault
-      ? Math.max(
-          options.retryCountOnError,
-          SYNTHETIC_RUNTIME_FAULT_RETRY_ATTEMPTS,
-        )
-      : options.retryCountOnError;
+      for (const [index, screenSize] of pending.entries()) {
+        const attempt: SyntheticMonitorAttempt = attempts[index]!;
+        const result: SyntheticMonitorResponse = attempt.response;
+        const currentRetry: number = screenSize.attemptHistory.length;
 
-    attemptHistory.push({
-      attemptNumber: currentRetry + 1,
-      scriptError: result.scriptError,
-      executionTimeInMS: result.executionTimeInMS,
-    });
+        /*
+         * Two different budgets, and the larger wins: what the tenant asked
+         * for when THEIR script fails, and our own floor when the probe's
+         * runtime is what failed. Without the second one, the
+         * customer-visible failure this whole path exists to prevent -- a
+         * transient bootstrap stall reported as their script erroring --
+         * reaches them on the very first attempt, because Retry Count On
+         * Error defaults to zero.
+         */
+        const maxRetries: number = attempt.isRuntimeFault
+          ? Math.max(
+              options.retryCountOnError,
+              SYNTHETIC_RUNTIME_FAULT_RETRY_ATTEMPTS,
+            )
+          : options.retryCountOnError;
 
-    // If there's an error and we haven't exceeded retry count, retry
-    if (result.scriptError && currentRetry < maxRetries) {
-      /*
-       * A runtime fault's message is OneUptime's own. A script's error is
-       * the script's - Playwright quotes the URL a page failed to load, a
-       * monitor secret in it - and is reported with the check, where the
-       * server hides the monitor's secrets (#10825): never logged here.
-       */
-      logger.debug(
-        attempt.isRuntimeFault
-          ? `Synthetic Monitor runtime fault, retrying (${currentRetry + 1}/${maxRetries}): ${result.scriptError}`
-          : `Synthetic Monitor script error, retrying (${currentRetry + 1}/${maxRetries}).`,
-      );
+        screenSize.attemptHistory.push({
+          attemptNumber: currentRetry + 1,
+          scriptError: result.scriptError,
+          executionTimeInMS: result.executionTimeInMS,
+        });
 
-      // Wait a bit before retrying
-      await new Promise((resolve: (value: void) => void) => {
-        setTimeout(
-          resolve,
-          attempt.isRuntimeFault
-            ? SYNTHETIC_RUNTIME_FAULT_RETRY_DELAY_IN_MS
-            : RETRY_DELAY_IN_MS,
-        );
-      });
+        // If there's an error and we haven't exceeded retry count, retry
+        if (result.scriptError && currentRetry < maxRetries) {
+          /*
+           * A runtime fault's message is OneUptime's own. A script's error is
+           * the script's - Playwright quotes the URL a page failed to load, a
+           * monitor secret in it - and is reported with the check, where the
+           * server hides the monitor's secrets (#10825): never logged here.
+           */
+          logger.debug(
+            attempt.isRuntimeFault
+              ? `Synthetic Monitor runtime fault, retrying (${currentRetry + 1}/${maxRetries}): ${result.scriptError}`
+              : `Synthetic Monitor script error, retrying (${currentRetry + 1}/${maxRetries}).`,
+          );
 
-      return this.executeWithRetry({
-        script: options.script,
-        browserType: options.browserType,
-        screenSizeType: options.screenSizeType,
-        retryCountOnError: options.retryCountOnError,
-        currentRetry: currentRetry + 1,
-        attemptHistory: attemptHistory,
-        totpSecrets: options.totpSecrets,
-      });
+          retrying.push(screenSize);
+          // Only the attempt the check reports keeps its screenshots.
+          options.screenshotBudget.giveBack(attempt.screenshotBytes);
+          retryDelayInMs = Math.max(
+            retryDelayInMs,
+            attempt.isRuntimeFault
+              ? SYNTHETIC_RUNTIME_FAULT_RETRY_DELAY_IN_MS
+              : RETRY_DELAY_IN_MS,
+          );
+          continue;
+        }
+
+        screenSize.response = result;
+      }
+
+      if (retrying.length > 0) {
+        // Wait a bit before retrying
+        await new Promise((resolve: (value: void) => void) => {
+          setTimeout(resolve, retryDelayInMs);
+        });
+      }
+
+      pending = retrying;
     }
 
-    result.totalAttempts = attemptHistory.length;
-    /*
-     * Per-attempt history is only useful when more than one attempt occurred.
-     * Skip populating it for clean single-attempt runs to keep the log payload small.
-     */
-    if (attemptHistory.length > 1) {
-      result.retryAttempts = attemptHistory;
-    }
-
-    return result;
+    return screenSizes.map(
+      (screenSize: ScreenSizeAttempts): SyntheticMonitorResponse => {
+        const response: SyntheticMonitorResponse = screenSize.response!;
+        response.totalAttempts = screenSize.attemptHistory.length;
+        /*
+         * Per-attempt history is only useful when more than one attempt
+         * occurred. Skip populating it for clean single-attempt runs to keep
+         * the log payload small.
+         */
+        if (screenSize.attemptHistory.length > 1) {
+          response.retryAttempts = screenSize.attemptHistory;
+        }
+        return response;
+      },
+    );
   }
 
-  private static async executeByBrowserAndScreenSize(options: {
+  /*
+   * One attempt at each screen size, in as few workers as hold them all.
+   * Each run is given its share of the check's screenshot budget, and what
+   * it kept is the check's from then on.
+   */
+  private static async executeByBrowserAndScreenSizes(options: {
     script: string;
     browserType: BrowserType;
-    screenSizeType: ScreenSizeType;
+    screenSizeTypes: Array<ScreenSizeType>;
     totpSecrets?: TotpSecrets | undefined;
-  }): Promise<SyntheticMonitorAttempt> {
-    if (!options) {
-      // this should never happen
-      options = {
-        script: "",
-        browserType: BrowserType.Chromium,
-        screenSizeType: ScreenSizeType.Desktop,
-      };
+    screenshotBudget: CheckScreenshotBudget;
+  }): Promise<Array<SyntheticMonitorAttempt>> {
+    const attempts: Array<SyntheticMonitorAttempt> = [];
+
+    for (
+      let start: number = 0;
+      start < options.screenSizeTypes.length;
+      start += MAX_SCREEN_SIZES_PER_WORKER
+    ) {
+      const screenSizeTypes: Array<ScreenSizeType> =
+        options.screenSizeTypes.slice(
+          start,
+          start + MAX_SCREEN_SIZES_PER_WORKER,
+        );
+      const runAttempts: Array<SyntheticMonitorAttempt> =
+        await this.executeInWorker({
+          script: options.script,
+          browserType: options.browserType,
+          screenSizeTypes,
+          totpSecrets: options.totpSecrets,
+          maxScreenshotBytes: options.screenshotBudget.getAllowance(
+            screenSizeTypes.length,
+          ),
+        });
+
+      options.screenshotBudget.take({
+        bytes: runAttempts.reduce(
+          (total: number, attempt: SyntheticMonitorAttempt): number => {
+            return total + attempt.screenshotBytes;
+          },
+          0,
+        ),
+        combinations: screenSizeTypes.length,
+      });
+      attempts.push(...runAttempts);
     }
 
-    const scriptResult: SyntheticMonitorResponse = {
-      logMessages: [],
-      capturedMetrics: [],
-      scriptError: undefined,
-      result: undefined,
-      screenshots: {},
-      executionTimeInMS: 0,
-      browserType: options.browserType,
-      screenSizeType: options.screenSizeType,
-    };
+    return attempts;
+  }
 
+  private static async executeInWorker(options: {
+    script: string;
+    browserType: BrowserType;
+    screenSizeTypes: Array<ScreenSizeType>;
+    totpSecrets?: TotpSecrets | undefined;
+    // What the run may keep of its screenshots, at all its screen sizes.
+    maxScreenshotBytes: number;
+  }): Promise<Array<SyntheticMonitorAttempt>> {
     /*
      * Started before the try so a failed run is timed too. A runtime fault
      * used to report 0 ms, which made a bootstrap that stalled for a minute and
      * a browser that failed instantly look identical in the monitor log.
      */
     const startTime: [number, number] = process.hrtime();
+    let result: SyntheticMonitorWorkerResult;
 
     try {
       const workerConfig: SyntheticMonitorWorkerConfig = {
         code: options.script,
         browserType: options.browserType,
-        screenSizeType: options.screenSizeType,
+        screenSizes: options.screenSizeTypes.map(
+          (screenSizeType: ScreenSizeType) => {
+            return {
+              screenSizeType,
+              viewport: this.getViewportHeightAndWidth({ screenSizeType }),
+            };
+          },
+        ),
         executablePath:
           options.browserType === BrowserType.Chromium
             ? await this.getChromeExecutablePath()
             : await this.getFirefoxExecutablePath(),
-        viewport: this.getViewportHeightAndWidth({
-          screenSizeType: options.screenSizeType,
-        }),
         timeoutInMs: PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS,
         chromiumSandboxEnabled:
           PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED,
@@ -267,6 +373,7 @@ export default class SyntheticMonitor {
           privateNetworkHint: PROBE_PRIVATE_NETWORK_HINT,
         },
         args: {},
+        maxScreenshotBytes: options.maxScreenshotBytes,
       };
 
       // Only a script that references one-time code secrets is handed any.
@@ -282,83 +389,235 @@ export default class SyntheticMonitor {
           SyntheticMonitorWorkerResult
         >({
           payload: workerConfig,
-          timeoutInMs:
-            PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS +
-            SYNTHETIC_MONITOR_WORKER_STARTUP_ALLOWANCE_IN_MS,
+          timeoutInMs: this.getWorkerTimeoutInMs(
+            options.screenSizeTypes.length,
+          ),
           queueTimeoutInMs: SYNTHETIC_MONITOR_WORKER_STARTUP_ALLOWANCE_IN_MS,
           validateResult: isSyntheticMonitorWorkerResult,
         });
-      const result: SyntheticMonitorWorkerResult = processResult.result;
+      result = processResult.result;
 
+      if (!this.answersFor(result, options.screenSizeTypes)) {
+        throw new Error(
+          "Synthetic worker answered for other screen sizes than the ones it was asked to run.",
+        );
+      }
+
+      if (
+        getRunScreenshotBytes(result.screenSizes) > options.maxScreenshotBytes
+      ) {
+        throw new Error(
+          "Synthetic worker kept more screenshot bytes than its share of the check's screenshot budget.",
+        );
+      }
+    } catch (err: unknown) {
+      return this.toFailedAttempts({
+        error: err,
+        executionTimeInMS: this.getElapsedTimeInMs(startTime),
+        browserType: options.browserType,
+        screenSizeTypes: options.screenSizeTypes,
+      });
+    }
+
+    const runTimeInMs: number = this.getElapsedTimeInMs(startTime);
+    const workerTimeInMs: number = result.screenSizes.reduce(
+      (total: number, screenSize: SyntheticMonitorWorkerScreenSizeResult) => {
+        return total + screenSize.elapsedInMs;
+      },
+      0,
+    );
+
+    return result.screenSizes.map(
+      (
+        screenSizeResult: SyntheticMonitorWorkerScreenSizeResult,
+      ): SyntheticMonitorAttempt => {
+        /*
+         * The run's time less what the worker spent at its other screen
+         * sizes: the time a run of this screen size's own would have taken,
+         * the worker and the browser starting included, as before #12309.
+         */
+        const executionTimeInMS: number = Math.max(
+          0,
+          runTimeInMs - (workerTimeInMs - screenSizeResult.elapsedInMs),
+        );
+
+        if (screenSizeResult.failure) {
+          return this.toFailedAttempts({
+            error: createWorkerFailureError({
+              failure: screenSizeResult.failure,
+            }),
+            executionTimeInMS,
+            browserType: options.browserType,
+            screenSizeTypes: [screenSizeResult.screenSizeType],
+          })[0]!;
+        }
+
+        // A screen size that did not fail ran (isSyntheticMonitorWorkerResult).
+        return this.toAttempt({
+          execution: screenSizeResult.execution!,
+          executionTimeInMS,
+          browserType: options.browserType,
+          screenSizeType: screenSizeResult.screenSizeType,
+        });
+      },
+    );
+  }
+
+  // Whether a worker answered for exactly the screen sizes it was given.
+  private static answersFor(
+    result: SyntheticMonitorWorkerResult,
+    screenSizeTypes: Array<ScreenSizeType>,
+  ): boolean {
+    return (
+      result.screenSizes.length === screenSizeTypes.length &&
+      result.screenSizes.every(
+        (
+          screenSize: SyntheticMonitorWorkerScreenSizeResult,
+          index: number,
+        ): boolean => {
+          return screenSize.screenSizeType === screenSizeTypes[index];
+        },
+      )
+    );
+  }
+
+  /*
+   * A worker gets, for each screen size it runs, what a worker running that
+   * screen size alone got: the script's timeout and the allowance for
+   * starting up. Never past what a Node.js timer can wait.
+   */
+  private static getWorkerTimeoutInMs(screenSizeCount: number): number {
+    return Math.min(
+      MAX_NODE_TIMER_DELAY_IN_MS,
+      screenSizeCount *
+        (PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS +
+          SYNTHETIC_MONITOR_WORKER_STARTUP_ALLOWANCE_IN_MS),
+    );
+  }
+
+  private static toAttempt(data: {
+    execution: SyntheticMonitorWorkerExecution;
+    executionTimeInMS: number;
+    browserType: BrowserType;
+    screenSizeType: ScreenSizeType;
+  }): SyntheticMonitorAttempt {
+    const execution: SyntheticMonitorWorkerExecution = data.execution;
+    const scriptResult: SyntheticMonitorResponse = {
+      logMessages: execution.logMessages,
+      capturedMetrics: execution.capturedMetrics || [],
+      scriptError: undefined,
+      result: undefined,
+      screenshots: { ...execution.screenshots },
       /*
        * Time the run waited for a one-time code about to expire is
        * OneUptime's wait, not the monitored site's: it is left out.
        */
-      scriptResult.executionTimeInMS = Math.max(
+      executionTimeInMS: Math.max(
         0,
-        this.getElapsedTimeInMs(startTime) - (result.totpWaitInMs || 0),
+        data.executionTimeInMS - (execution.totpWaitInMs || 0),
+      ),
+      browserType: data.browserType,
+      screenSizeType: data.screenSizeType,
+    };
+
+    if (scriptResult.capturedMetrics.length > 0) {
+      logger.debug(
+        `Synthetic Monitor - Captured ${scriptResult.capturedMetrics.length} custom metrics`,
       );
-
-      scriptResult.logMessages = result.logMessages;
-      scriptResult.capturedMetrics = result.capturedMetrics || [];
-
-      if (scriptResult.capturedMetrics.length > 0) {
-        logger.debug(
-          `Synthetic Monitor - Captured ${scriptResult.capturedMetrics.length} custom metrics`,
-        );
-      }
-
-      scriptResult.screenshots = { ...result.screenshots };
-      scriptResult.result = this.toJsonSafeResult(
-        this.getReturnedData(result.returnValue),
-      );
-
-      if (result.scriptError) {
-        /*
-         * The worker sets scriptError in exactly one place: the tenant's
-         * Playwright script threw, timed out, or returned more data than the
-         * result cap allows. A worker or browser failure surfaces as a
-         * rejection in the catch below instead, which stays loud.
-         *
-         * The error itself is reported with the check, never logged here:
-         * Playwright quotes the URL a page failed to load, and the server
-         * filled the monitor's secrets into the script. The server hides
-         * them in what the check reports (#10825); the probe cannot tell
-         * which text was one.
-         */
-        logger.error(
-          `Synthetic Monitor script failed (browser: ${options.browserType}, screen size: ${options.screenSizeType}). Its error is reported with the check.`,
-          EXTERNAL_FAULT,
-        );
-        scriptResult.scriptError = result.scriptError;
-      }
-    } catch (err: unknown) {
-      scriptResult.executionTimeInMS = this.getElapsedTimeInMs(startTime);
-
-      if (this.isRuntimeFault(err)) {
-        /*
-         * Ours, not theirs: no EXTERNAL_FAULT here, and the worker's diagnosis
-         * is logged separately so the probe operator still gets the Playwright
-         * detail that the tenant-facing message deliberately leaves out.
-         */
-        logger.error(
-          `Synthetic Monitor runtime fault after ${scriptResult.executionTimeInMS} ms (browser: ${options.browserType}, screen size: ${options.screenSizeType}): ${(err as Error).message}`,
-        );
-        const detail: string | undefined = this.getRuntimeFaultDetail(err);
-        if (detail) {
-          logger.error(detail);
-        }
-
-        scriptResult.scriptError = (err as Error).message;
-        return { response: scriptResult, isRuntimeFault: true };
-      }
-
-      logger.error(err);
-      scriptResult.scriptError =
-        (err as Error)?.message || (err as Error).toString();
     }
 
-    return { response: scriptResult, isRuntimeFault: false };
+    scriptResult.result = this.toJsonSafeResult(
+      this.getReturnedData(execution.returnValue),
+    );
+
+    if (execution.scriptError) {
+      /*
+       * The worker sets scriptError in exactly one place: the tenant's
+       * Playwright script threw, timed out, or returned more data than the
+       * result cap allows. A worker or browser failure surfaces as a
+       * failure instead (toFailedAttempts), which stays loud.
+       *
+       * The error itself is reported with the check, never logged here:
+       * Playwright quotes the URL a page failed to load, and the server
+       * filled the monitor's secrets into the script. The server hides
+       * them in what the check reports (#10825); the probe cannot tell
+       * which text was one.
+       */
+      logger.error(
+        `Synthetic Monitor script failed (browser: ${data.browserType}, screen size: ${data.screenSizeType}). Its error is reported with the check.`,
+        EXTERNAL_FAULT,
+      );
+      scriptResult.scriptError = execution.scriptError;
+    }
+
+    return {
+      response: scriptResult,
+      isRuntimeFault: false,
+      screenshotBytes: getScreenshotBytes(execution.screenshots),
+    };
+  }
+
+  /*
+   * What each screen size reports when its run failed outside the tenant's
+   * script: the whole worker, or this screen size's part of it. Logged once
+   * for the screen sizes it failed together.
+   */
+  private static toFailedAttempts(data: {
+    error: unknown;
+    executionTimeInMS: number;
+    browserType: BrowserType;
+    screenSizeTypes: Array<ScreenSizeType>;
+  }): Array<SyntheticMonitorAttempt> {
+    const error: unknown = data.error;
+    const isRuntimeFault: boolean = this.isRuntimeFault(error);
+    let scriptError: string;
+
+    if (isRuntimeFault) {
+      /*
+       * Ours, not theirs: no EXTERNAL_FAULT here, and the worker's diagnosis
+       * is logged separately so the probe operator still gets the Playwright
+       * detail that the tenant-facing message deliberately leaves out.
+       */
+      logger.error(
+        `Synthetic Monitor runtime fault after ${data.executionTimeInMS} ms (browser: ${data.browserType}, ${this.describeScreenSizes(data.screenSizeTypes)}): ${(error as Error).message}`,
+      );
+      const detail: string | undefined = this.getRuntimeFaultDetail(error);
+      if (detail) {
+        logger.error(detail);
+      }
+
+      scriptError = (error as Error).message;
+    } else {
+      logger.error(error);
+      scriptError = (error as Error)?.message || (error as Error).toString();
+    }
+
+    return data.screenSizeTypes.map(
+      (screenSizeType: ScreenSizeType): SyntheticMonitorAttempt => {
+        return {
+          response: {
+            logMessages: [],
+            capturedMetrics: [],
+            scriptError,
+            result: undefined,
+            screenshots: {},
+            executionTimeInMS: data.executionTimeInMS,
+            browserType: data.browserType,
+            screenSizeType,
+          },
+          isRuntimeFault,
+          screenshotBytes: 0,
+        };
+      },
+    );
+  }
+
+  private static describeScreenSizes(
+    screenSizeTypes: Array<ScreenSizeType>,
+  ): string {
+    return screenSizeTypes.length === 1
+      ? `screen size: ${screenSizeTypes[0]}`
+      : `screen sizes: ${screenSizeTypes.join(", ")}`;
   }
 
   /**

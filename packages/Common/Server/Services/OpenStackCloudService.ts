@@ -845,17 +845,37 @@ export class Service extends ProjectReferencesService<Model> {
         }),
       );
 
-      await this.afterConnectionWrites({
-        changes: carryForward.openStackConnectionChanges.filter(
+      const changes: Array<OpenStackConnectionChange> =
+        carryForward.openStackConnectionChanges.filter(
           (change: OpenStackConnectionChange): boolean => {
             return (
               Boolean(change.openStackCloudId) &&
               updatedIds.has(change.openStackCloudId!.toString())
             );
           },
-        ),
+        );
+
+      await this.afterConnectionWrites({
+        changes: changes,
         userId: onUpdate.updateBy.props.userId,
       });
+
+      /*
+       * A cloud the write made due at once (OpenStackCloudConnection.
+       * afterWrite) waits on the probe that collects it now, and that probe
+       * is told within seconds, not at its fallback poll: one it was moved
+       * to may hold no hint of it at all (#12511). Its checks that name no
+       * probe of their own moved with it.
+       */
+      await this.markProbesPendingOf(
+        changes
+          .filter((change: OpenStackConnectionChange): boolean => {
+            return change.isConnectionChanged && !change.isSwitchedToAgent;
+          })
+          .map((change: OpenStackConnectionChange): ObjectID => {
+            return change.openStackCloudId!;
+          }),
+      );
     }
 
     /*
@@ -1009,6 +1029,44 @@ export class Service extends ProjectReferencesService<Model> {
         });
       }
     }
+  }
+
+  /*
+   * Marks the OpenStack work of the probes these clouds are on now pending:
+   * their collections, and the checks that name no probe of their own.
+   */
+  private async markProbesPendingOf(
+    openStackCloudIds: Array<ObjectID>,
+  ): Promise<void> {
+    if (openStackCloudIds.length === 0) {
+      return;
+    }
+
+    await ProbePendingWorkHints.markProbesPending({
+      features: [
+        ProbePendingWorkFeature.OpenStackWork,
+        ProbePendingWorkFeature.OpenStackChecks,
+      ],
+      readProbeIds: async (): Promise<Array<ObjectID | undefined>> => {
+        const clouds: Array<Model> = await this.findBy({
+          query: {
+            _id: QueryHelper.any(openStackCloudIds),
+          },
+          select: {
+            collectionProbeId: true,
+          },
+          limit: openStackCloudIds.length,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+        return clouds.map((cloud: Model): ObjectID | undefined => {
+          return cloud.collectionProbeId;
+        });
+      },
+    });
   }
 }
 

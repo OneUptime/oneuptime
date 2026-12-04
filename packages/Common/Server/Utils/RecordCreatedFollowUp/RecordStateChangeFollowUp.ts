@@ -457,6 +457,59 @@ export default class RecordStateChangeFollowUp {
     );
   }
 
+  /*
+   * Of `recordIds`, those with state changes waiting in their line, by
+   * their ids in lower case: one round trip to Valkey for them all. A state
+   * change made for one of them joins its line (queue); one made for any
+   * other posts where it is made. None when the follow-up queue is turned
+   * off or Valkey cannot be reached or read: queue then posts every change
+   * where it is made, too. Never throws.
+   */
+  public static async findRecordsWithWaiting(
+    recordType: CreatedRecordType,
+    recordIds: Array<ObjectID>,
+  ): Promise<Set<string>> {
+    const withWaiting: Set<string> = new Set<string>();
+
+    if (recordIds.length === 0 || !RecordCreatedFollowUp.isEnabled()) {
+      return withWaiting;
+    }
+
+    const client: ClientType | null = this.getConnectedClient();
+
+    if (!client) {
+      return withWaiting;
+    }
+
+    try {
+      const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+
+      for (const recordId of recordIds) {
+        pipeline.exists(this.getLineKey(recordType, recordId));
+      }
+
+      const results: Array<[Error | null, unknown]> | null =
+        await pipeline.exec();
+
+      this.throwIfAnyCommandFailed(results);
+
+      for (const [index, [, count]] of (results || []).entries()) {
+        const recordId: ObjectID | undefined = recordIds[index];
+
+        if (recordId && Number(count) > 0) {
+          withWaiting.add(recordId.toString().toLowerCase());
+        }
+      }
+    } catch (err) {
+      logger.warn(
+        `Could not read which of ${recordIds.length} ${recordType.toLowerCase()}s have state changes waiting to be posted; their state changes are posted where they are made: ${err}`,
+      );
+      withWaiting.clear();
+    }
+
+    return withWaiting;
+  }
+
   // A line's member read back: what it posts, or null when it cannot be read.
   private static readMember(member: string): WaitingStateChange {
     try {

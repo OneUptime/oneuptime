@@ -1,6 +1,6 @@
 import OnlineDdl from "../../../../Server/Infrastructure/Postgres/OnlineDdl";
-import { AddHolidayCalendars1809188900000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188900000-AddHolidayCalendars";
-import { AddHolidayCalendarKeys1809188910000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188910000-AddHolidayCalendarKeys";
+import { AddHolidayCalendars1809189240000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189240000-AddHolidayCalendars";
+import { AddHolidayCalendarKeys1809189250000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189250000-AddHolidayCalendarKeys";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 import AlertEpisodeOnCallRule from "../../../../Models/DatabaseModels/AlertEpisodeOnCallRule";
 import AlertOnCallRule from "../../../../Models/DatabaseModels/AlertOnCallRule";
@@ -31,8 +31,8 @@ import { afterEach, beforeAll, describe, expect, jest, test } from "@jest/global
  * run them on Postgres.
  */
 
-const TABLES_MIGRATION: string = "AddHolidayCalendars1809188900000";
-const KEYS_MIGRATION: string = "AddHolidayCalendarKeys1809188910000";
+const TABLES_MIGRATION: string = "AddHolidayCalendars1809189240000";
+const KEYS_MIGRATION: string = "AddHolidayCalendarKeys1809189250000";
 const TRAILING_TIMESTAMP: RegExp = /(\d{13})$/;
 const CREATE_TABLE_PATTERN: RegExp = /^CREATE TABLE "([A-Za-z]+)"/;
 const INDEX_NAME_PATTERN: RegExp = /CREATE (?:UNIQUE )?INDEX "([^"]+)"/;
@@ -51,8 +51,8 @@ const RULES: Array<string> = [
 type MigrationClass = new () => MigrationInterface;
 
 const MIGRATIONS: Array<MigrationClass> = [
-  AddHolidayCalendars1809188900000,
-  AddHolidayCalendarKeys1809188910000,
+  AddHolidayCalendars1809189240000,
+  AddHolidayCalendarKeys1809189250000,
 ];
 
 async function record(
@@ -101,10 +101,10 @@ let keysUp: Array<string> = [];
 let keysDown: Array<string> = [];
 
 beforeAll(async () => {
-  tablesUp = await record(new AddHolidayCalendars1809188900000(), "up");
-  tablesDown = await record(new AddHolidayCalendars1809188900000(), "down");
-  keysUp = await record(new AddHolidayCalendarKeys1809188910000(), "up");
-  keysDown = await record(new AddHolidayCalendarKeys1809188910000(), "down");
+  tablesUp = await record(new AddHolidayCalendars1809189240000(), "up");
+  tablesDown = await record(new AddHolidayCalendars1809189240000(), "down");
+  keysUp = await record(new AddHolidayCalendarKeys1809189250000(), "up");
+  keysDown = await record(new AddHolidayCalendarKeys1809189250000(), "down");
 });
 
 afterEach(() => {
@@ -125,8 +125,8 @@ function createTable(table: string): string {
 
 describe("the holiday calendar migrations", () => {
   test("name themselves after their timestamps", () => {
-    expect(new AddHolidayCalendars1809188900000().name).toBe(TABLES_MIGRATION);
-    expect(new AddHolidayCalendarKeys1809188910000().name).toBe(
+    expect(new AddHolidayCalendars1809189240000().name).toBe(TABLES_MIGRATION);
+    expect(new AddHolidayCalendarKeys1809189250000().name).toBe(
       KEYS_MIGRATION,
     );
   });
@@ -143,13 +143,13 @@ describe("the holiday calendar migrations", () => {
       ).toHaveLength(1);
     }
 
-    const at: number = registered.indexOf(AddHolidayCalendars1809188900000);
+    const at: number = registered.indexOf(AddHolidayCalendars1809189240000);
 
-    expect(registered[at + 1]).toBe(AddHolidayCalendarKeys1809188910000);
+    expect(registered[at + 1]).toBe(AddHolidayCalendarKeys1809189250000);
 
     for (let before: number = 0; before < at; before++) {
       expect(timestampOf(registered[before]!)).toBeLessThan(
-        timestampOf(AddHolidayCalendars1809188900000),
+        timestampOf(AddHolidayCalendars1809189240000),
       );
     }
   });
@@ -164,19 +164,19 @@ describe("the holiday calendar migrations", () => {
 
     expect(
       files.filter((file: string): boolean => {
-        return file.startsWith(`${timestampOf(AddHolidayCalendars1809188900000)}-`);
+        return file.startsWith(`${timestampOf(AddHolidayCalendars1809189240000)}-`);
       }),
-    ).toEqual(["1809188900000-AddHolidayCalendars.ts"]);
+    ).toEqual(["1809189240000-AddHolidayCalendars.ts"]);
     expect(
       files.filter((file: string): boolean => {
         return file.startsWith(
-          `${timestampOf(AddHolidayCalendarKeys1809188910000)}-`,
+          `${timestampOf(AddHolidayCalendarKeys1809189250000)}-`,
         );
       }),
-    ).toEqual(["1809188910000-AddHolidayCalendarKeys.ts"]);
+    ).toEqual(["1809189250000-AddHolidayCalendarKeys.ts"]);
   });
 
-  test("the first creates the two tables and touches nothing else but the five new columns, the project and the users", () => {
+  test("the first creates the two tables and touches nothing else but the five new columns and the project", () => {
     const created: Array<string> = tablesUp
       .map((sql: string) => {
         return sql.match(CREATE_TABLE_PATTERN)?.[1] || null;
@@ -196,7 +196,7 @@ describe("the holiday calendar migrations", () => {
     }
 
     expect([...mentioned].sort()).toEqual(
-      [CALENDARS, HOLIDAYS, LAYERS, ...RULES, "Project", "User"].sort(),
+      [CALENDARS, HOLIDAYS, LAYERS, ...RULES, "Project"].sort(),
     );
   });
 
@@ -277,7 +277,7 @@ describe("the holiday calendar migrations", () => {
     expect(indexOn(HOLIDAYS, '"holidayCalendarId", "startsOn"')).toBe(true);
   });
 
-  test("calendars and holidays go with their project, holidays with their calendar; a user's removal leaves them", () => {
+  test("calendars and holidays go with their project, holidays with their calendar; who created them keeps no key to their account", () => {
     expect(
       tablesUp.filter((sql: string) => {
         return sql.includes(
@@ -290,13 +290,14 @@ describe("the holiday calendar migrations", () => {
         `ALTER TABLE "${HOLIDAYS}" ADD CONSTRAINT "FK_25e34144304bca8a9fed8cdfff1" FOREIGN KEY ("holidayCalendarId") REFERENCES "${CALENDARS}"("_id") ON DELETE CASCADE`,
       ),
     );
-    expect(
-      tablesUp.filter((sql: string) => {
-        return sql.includes(
-          'FOREIGN KEY ("createdByUserId") REFERENCES "User"("_id") ON DELETE SET NULL',
-        );
-      }),
-    ).toHaveLength(2);
+    /*
+     * A column that says who did something keeps no key to "User" (#12212):
+     * deleting an account reads neither table, and the record keeps naming
+     * the person.
+     */
+    for (const sql of [...tablesUp, ...tablesDown]) {
+      expect(sql).not.toContain('REFERENCES "User"');
+    }
   });
 
   test("the first's down() undoes it: every index, key, column and table, the holidays before their calendars", () => {
@@ -343,7 +344,7 @@ describe("the holiday calendar migrations", () => {
   });
 
   test("the second runs outside a transaction, and makes every index and key online", () => {
-    expect(new AddHolidayCalendarKeys1809188910000().transaction).toBe(false);
+    expect(new AddHolidayCalendarKeys1809189250000().transaction).toBe(false);
     expect(
       keysUp.every((step: string): boolean => {
         return step.startsWith("online: ");
