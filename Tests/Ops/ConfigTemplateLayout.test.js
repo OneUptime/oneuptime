@@ -79,6 +79,10 @@ const READERS = [
   "docker-compose.yml",
   "backup.sh",
   "restore.sh",
+  // BACKUP_SCHEDULE and BACKUP_AT: the nightly backup npm start schedules (#12897).
+  "Scripts/Install/BackupSchedule.js",
+  // BACKUP_OFFSITE_*: where each backup is copied off the server (#12899).
+  "Scripts/Install/BackupOffsite.sh",
 ];
 
 // The compose files npm start runs, which hand settings to the containers.
@@ -90,7 +94,13 @@ const COMPOSE_READERS = [
 ];
 
 // The scripts that read config.env themselves.
-const SCRIPT_READERS = ["backup.sh", "restore.sh"];
+const SCRIPT_READERS = [
+  "backup.sh",
+  "restore.sh",
+  // The nightly backup npm start schedules (#12897), and where each backup is copied off the server (#12899).
+  "Scripts/Install/BackupSchedule.js",
+  "Scripts/Install/BackupOffsite.sh",
+];
 
 /*
  * The settings of config.example.env no compose file hands a container and
@@ -352,7 +362,7 @@ describe("every setting of config.example.env is read by something (#12877)", ()
     });
   };
 
-  test("by a compose file, by backup.sh or restore.sh, or by what READ_ELSEWHERE names", () => {
+  test("by a compose file, by a backup script, or by what READ_ELSEWHERE names", () => {
     expect(keysOf(TEMPLATE).length).toBeGreaterThan(350);
     expect(unreadSettings(TEMPLATE)).toEqual([]);
   });

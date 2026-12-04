@@ -7,9 +7,9 @@ import logger from "../Logger";
  * monitors busy for twelve hours. Every probe stayed Connected, the global
  * probes were known to be behind within a minute, and nobody at OneUptime
  * was told until a customer was: the busy warning was a warn line, which a
- * server at LOG_LEVEL=ERROR (OneUptime Cloud, and config.example.env) never
- * writes, and the master admins' outage notifications go nowhere on
- * OneUptime Cloud until its operator turns them on.
+ * server at LOG_LEVEL=ERROR (OneUptime Cloud, and config.example.env until
+ * #12762) never writes, and the master admins' outage notifications go
+ * nowhere on OneUptime Cloud until its operator turns them on.
  *
  * So each alarm here is an error line - written at LOG_LEVEL=ERROR, and
  * exported with the server's own telemetry - that starts with

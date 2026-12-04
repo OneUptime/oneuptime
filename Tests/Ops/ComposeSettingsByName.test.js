@@ -73,6 +73,29 @@ const keptOutOfApp = (name) => {
   return kind === "platform" || kind === "internal";
 };
 
+/*
+ * Files of the server's code whose reads no Docker Compose app container
+ * makes, by file, with what they read: a name read in them alone need not
+ * reach the app. Any other read of the same name still does.
+ */
+const NOT_READ_IN_COMPOSE_APP = {
+  "ProbeDeployment.ts":
+    "the probes' PROBE_DEPLOYED_BY, PROBE_HELM_VALUES_PATH, PROBE_AUTOSCALER and PROBE_AUTOSCALER_MAX_REPLICAS, which the Helm chart sets on each probe: the probe reads them (Probe/Config.ts) and reports them to the app (#12962)",
+  "MigratedVersion.ts":
+    "ONEUPTIME_ALLOW_MAJOR_SKIP, for the guard of the migrate Job (App/Migrate.ts), which only the Helm chart runs: on Docker Compose, npm run update reads it from config.env (#12864)",
+};
+
+const readOnlyOutsideComposeApp = (name) => {
+  const files = Array.from(reads.names.get(name) || []);
+
+  return (
+    files.length > 0 &&
+    files.every((file) => {
+      return path.basename(file) in NOT_READ_IN_COMPOSE_APP;
+    })
+  );
+};
+
 let reads = null;
 
 beforeAll(() => {
@@ -109,11 +132,37 @@ describe("every setting the server reads reaches the app container on Docker Com
     const environment = BASE.services.app.environment;
     const unreached = Array.from(reads.names.keys())
       .filter((name) => {
-        return !(name in environment) && !keptOutOfApp(name);
+        return (
+          !(name in environment) &&
+          !keptOutOfApp(name) &&
+          !readOnlyOutsideComposeApp(name)
+        );
       })
       .sort();
 
     expect(unreached).toEqual([]);
+  });
+
+  test("each file whose reads no Compose app container makes is one the server's code reads a setting in", () => {
+    const readerFiles = new Set();
+
+    for (const files of reads.names.values()) {
+      for (const file of files) {
+        readerFiles.add(path.basename(file));
+      }
+    }
+
+    expect(
+      Object.keys(NOT_READ_IN_COMPOSE_APP).filter((file) => {
+        return !readerFiles.has(file);
+      }),
+    ).toEqual([]);
+    expect(readOnlyOutsideComposeApp("ONEUPTIME_ALLOW_MAJOR_SKIP")).toBe(true);
+    expect(readOnlyOutsideComposeApp("PROBE_DEPLOYED_BY")).toBe(true);
+    // A name read anywhere else is not one of theirs.
+    expect(
+      readOnlyOutsideComposeApp("IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW"),
+    ).toBe(false);
   });
 
   test("IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW in config.env reaches the app, by name alone", () => {

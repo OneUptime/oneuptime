@@ -20,6 +20,8 @@ up-to-date list see [`values.yaml`](../values.yaml).
 | `global.clusterDomain` | Kubernetes cluster domain.                                                                   | `cluster.local` |    |
 | `nodeEnvironment`  | Node environment. Leave as `production` unless doing local development.                          | `production`    |    |
 | `logLevel`         | One of `INFO`, `WARN`, `ERROR`, `DEBUG`.                                                         | `INFO`          |    |
+| `app.logLevel`, `worker.logLevel`, `telemetryWriter.logLevel`, `ingest.logLevel`, `globalRunner.logLevel`, `probes.<name>.logLevel` | One service's own `LOG_LEVEL`, so DEBUG for the worker rolls the worker alone. Empty follows `logLevel`. To log more for a while without a rollout, raise one service's level in the Admin Dashboard instead: **OneUptime Health > Diagnostic Logs**. | `nil`           |    |
+| `logFormat`        | `text`: each line starts with its time, level and request reference. `json`: one JSON object a line. | `text`          |    |
 
 ## Application secrets
 
@@ -33,6 +35,21 @@ in three ways, in this order of precedence:
    own `<release>-secrets` Secret on install and keeps it across upgrades.
    With Argo CD, set `gitops: argocd` so that it is made in the cluster
    instead: see [Argo CD and `helm template`](#argo-cd-and-helm-template).
+
+A key set inline is kept in `<release>-secrets` too, and every pod reads it
+from there, as it reads a generated one. No Deployment, StatefulSet, Job or
+CronJob spec holds it, so whoever can read those and not Secrets (Kubernetes'
+`view` role, `kubectl describe`, Argo CD's UI) cannot read the key. The same
+goes for each probe's `key`, `globalRunner.key` and the secret of ClickHouse's
+cold tier (see [Databases](databases.md#s3--gcs--azure-cold-tiering)). A pod
+that reads such a key restarts when you change it, as it did while the key was
+in its spec. With `migrate.hook: true`, the migrate Job of an upgrade runs
+before Helm writes `<release>-secrets`, so it reads the keys it takes
+(`oneuptimeSecret`, `encryptionSecret`, `globalRunner.key`) from
+`<release>-migrate-keys`, a Secret Helm makes just before the Job and deletes
+once the upgrade's hooks succeed. `helm uninstall` leaves `<release>-secrets`
+in place, with the keys set inline in it: delete it yourself if you want them
+gone, once you no longer need the encrypted data or the keys.
 
 | Parameter                                              | Description                                                       | Default |
 |--------------------------------------------------------|-------------------------------------------------------------------|---------|
@@ -92,6 +109,19 @@ externalSecrets:
       name: one-uptime
       passwordKey: register-probe-key
 ```
+
+### Rotating encryptionSecret
+
+A new `encryptionSecret` alone cannot read what the old one encrypted. On an
+install that holds data, run the pods with both keys, then the rotation Job,
+as [Rotate ENCRYPTION_SECRET](https://oneuptime.com/docs/self-hosted/secrets#rotate-encryption_secret)
+describes:
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `encryptionSecretRotation.previousSecret.existingSecret.name` | Name of a Secret you made holding the key `encryptionSecret` replaces. Every pod gets it as `ENCRYPTION_SECRET_PREVIOUS`: it reads what either key encrypted, and writes with the new one. | `nil` |
+| `encryptionSecretRotation.previousSecret.existingSecret.passwordKey` | Key inside that Secret. | `encryption-secret` |
+| `encryptionSecretRotation.runJob` | Run the `<release>-rotate-encryption-secret-<revision>` Job, which encrypts every stored value again with `encryptionSecret`. Set it on an upgrade after the one that rolled the pods with both keys; it needs `previousSecret`. | `false` |
 
 ### Keys read from a file
 
@@ -170,8 +200,9 @@ a key it does not recognise. They are configured per component rather than in
 | `globalRunner.existingSecret.name`           | Name of an existing Secret holding the bundled global Runner's key (`GLOBAL_RUNNER_KEY`). | `nil`   |
 | `globalRunner.existingSecret.passwordKey`    | Key inside that Secret.                                             | `nil`   |
 
-An inline `probes.<key>.key` / `globalRunner.key` still wins; with neither set,
-the chart generates the value into `<release>-secrets` as before. As with
+An inline `probes.<key>.key` / `globalRunner.key` still wins, and is kept in
+`<release>-secrets`, which the pods read it from; with neither set, the chart
+generates the value into `<release>-secrets` as before. As with
 `externalSecrets`, a key you serve yourself is not written into the
 chart-managed Secret at all.
 
@@ -232,12 +263,39 @@ gitops: argocd
 - **The migrate Job is an Argo CD `Sync` hook,** which Argo CD deletes and
   creates again on each sync, so a new version syncs without annotations of
   your own (see [Migration Job annotations](#migration-job-annotations)).
+- **Disks grow, and the database-layout check runs, in the cluster.**
+  `helm upgrade` reads the live StatefulSets: it keeps each data volume's
+  template as it is, grows the claims when you raise a size, and refuses to
+  move OneUptime to an operator's empty database while the data is in the
+  built-in one. Under `helm template` it could do none of that: raising
+  `clickhouse.persistence.size` or changing `global.storageClass` failed the
+  sync with "updates to statefulset spec ... are forbidden". A second
+  `PreSync` hook Job, `<release>-storage-sync`, now does it before the sync
+  applies anything:
+  - it fails the sync with the message `helm upgrade` gives when
+    `postgresOperator.cnpg` or `clickhouseOperator.altinity` would be turned
+    on or off while the data is on the other side
+    (`allowDatabaseLayoutChange` lets one sync through);
+  - it grows each claim to the size you set, as
+    [Growing a data volume](databases.md#growing-a-data-volume) describes.
+    When a claim cannot grow, the sync stops before anything changes, and the
+    Job's log says what to do;
+  - when the data volume template of the built-in PostgreSQL, ClickHouse or
+    Valkey StatefulSet changes (its size, its storage class, or Valkey's
+    `persistence.enabled`), it deletes that StatefulSet with
+    `--cascade=orphan`, and the sync creates it again with the new template.
+    Its pod keeps running and its claim keeps its data; a claim that exists
+    keeps its size and storage class, and the new template applies to claims
+    made from then on. It deletes no pod and no claim, and no StatefulSet
+    whose template stays the same.
 
-The Job runs the chart's `kubectl` image (`image.overrides.kubectl` replaces
-it), as a ServiceAccount whose Role reads and patches only these Secrets, by
-name. Kubernetes cannot limit creating to names, so it may also create Secrets
-in their namespace. Argo CD and Helm delete the Job, its ServiceAccount and its
-Role once it succeeds.
+The Jobs run the chart's `kubectl` image (`image.overrides.kubectl` replaces
+it). The keys Job runs as a ServiceAccount whose Role reads and patches only
+these Secrets, by name. Kubernetes cannot limit creating to names, so it may
+also create Secrets in their namespace. The storage Job's Role reads only the
+release's database StatefulSets, their claims and the operators' databases,
+by name, and deletes and patches only those StatefulSets and claims. Argo CD
+and Helm delete each Job, its ServiceAccount and its Role once it succeeds.
 
 **An application that already runs** keeps its keys when you set
 `gitops: argocd`. The chart's Secrets then leave the manifest, and Argo CD
@@ -292,7 +350,7 @@ Secret. The pods start without it.
 |------------------------------|----------------------------------------------------------------------|----------------|
 | `nginx.ports.http`           | Port the gateway's Service serves OneUptime on. On a port other than 80, put it in `host` as well. See [Serve OneUptime on another port](installation.md#serve-oneuptime-on-another-port). | `80` |
 | `nginx.ports.https`          | Port the gateway's Service serves HTTPS on: status pages on custom domains, and OneUptime itself with `ssl.provision`. | `443` |
-| `nginx.service.type`         | Service type for the bundled OneUptime ingress gateway.              | `LoadBalancer` |
+| `nginx.service.type`         | The gateway's Service type: `LoadBalancer`, `NodePort` or `ClusterIP`. Empty: `LoadBalancer`, or `ClusterIP` on a new install with `ingress.enabled` or `gatewayApi.enabled`; an upgrade keeps the type the Service has. See [Use your own ingress controller](#use-your-own-ingress-controller). | `""` |
 | `nginx.service.loadBalancerIP` | Load balancer IP for the nginx service.                            | `nil`          |
 | `nginx.service.externalTrafficPolicy` | `Local` keeps each visitor's own address on the way to the gateway. Empty keeps Kubernetes' default, `Cluster`. See [Visitor addresses](#visitor-addresses). | `""` |
 | `nginx.listenAddress`        | The one address the gateway listens on inside its pod, such as `0.0.0.0:` (IPv4 only). Empty: every IPv4 and IPv6 address it has. | `""` |
@@ -302,7 +360,391 @@ Secret. The pods start without it.
 | `nginx.edgeRateLimit.enabled` | Rate limits the public status page and dashboard APIs at the gateway, per visitor address, and answers `429` past the limit. Turn it on only where the gateway sees each visitor's own address: see [Visitor addresses](#visitor-addresses). | `false` |
 | `nginx.edgeRateLimit.requestsPerSecond` | Requests a second each visitor address may send, from 1 to 999999. | `60` |
 | `nginx.edgeRateLimit.burst` | Requests each visitor address may send at once above that, from 0 to 999999. | `120` |
+| `ingress.enabled`            | An Ingress to the gateway, for an ingress controller you already run. It also makes a new install's gateway Service internal and sets `trustedProxyHops` for `ingress.className`. See [Use your own ingress controller](#use-your-own-ingress-controller). | `false` |
+| `ingress.className`          | Your controller's IngressClass. With `nginx`, `traefik`, `alb`, `gce` or `gce-internal` the chart sets `trustedProxyHops` and the annotations the controller needs; any other class needs `trustedProxyHops`. Empty: the cluster's default class. | `""` |
+| `ingress.annotations`        | Annotations of the Ingress. They win over the ones the chart adds for its class. | `{}` |
+| `ingress.hosts`              | The Ingress's rules, each a `host` and `paths` (default `/`, `Prefix`). An entry without `host` matches every other name: status pages and dashboards on custom domains. Empty: one rule for `host` without its port, or for every name when `host` is an IP address. | `[]` |
+| `ingress.tls`                | TLS for the Ingress (`secretName` and `hosts`), when your controller ends HTTPS. | `[]` |
+| `ingress.serviceName`        | The Service the Ingress forwards to. Empty: the gateway, `<release>-nginx`, or the app, `<release>-app`, with `nginx.enabled: false`. A Service of yours needs `trustedProxyHops`. | `""` |
+| `ingress.servicePort`        | That Service's port. Empty: `nginx.ports.http`, or `app.ports.http` with `nginx.enabled: false`. | `nil` |
+| `ingress.extraProxyHops`     | Proxies in front of your controller that add to `X-Forwarded-For`, such as a CDN or WAF: added to the `trustedProxyHops` the chart sets. | `0` |
+| `gatewayApi.enabled`         | Gateway API routes to the gateway, for a Gateway you already run. It also makes a new install's gateway Service internal and sets `trustedProxyHops` to `2`. See [Use Gateway API](#use-gateway-api). | `false` |
+| `gatewayApi.parentRefs`      | The Gateway the routes attach to, as a route's `parentRefs`: its `name`, and its `namespace`, `sectionName` or `port` as needed. Required. | `[]` |
+| `gatewayApi.hostnames`       | The names the HTTPRoute answers. Empty: `host` without its port, or every name when `host` is an IP address. | `[]` |
+| `gatewayApi.annotations`     | Annotations of every route. | `{}` |
+| `gatewayApi.timeouts`        | The HTTPRoute's `request` and `backendRequest` timeouts, such as `300s`. Empty: your Gateway's own, which is 15 seconds for Envoy Gateway. | `{}` |
+| `gatewayApi.customDomains`   | A second HTTPRoute, without names, for status pages and dashboards on custom domains. | `false` |
+| `gatewayApi.grpcRoute.enabled` | A GRPCRoute for OTLP over gRPC. It needs a name or a listener of its own. | `false` |
+| `gatewayApi.grpcRoute.hostnames` | The GRPCRoute's own names, such as `otlp.example.com`. Empty: the HTTPRoute's, on a listener of its own. | `[]` |
+| `gatewayApi.grpcRoute.parentRefs` | The GRPCRoute's own listener, named by its `sectionName`. Empty: `gatewayApi.parentRefs`. | `[]` |
+| `gatewayApi.extraProxyHops`  | Proxies in front of your Gateway that add to `X-Forwarded-For`, such as a CDN, and `1` for GKE's Gateways: added to the `trustedProxyHops` the chart sets. | `0` |
+| `metalLb.ipAddressPool.enabled` | A MetalLB address pool for the gateway's Service, on a cluster without a cloud load balancer: the chart creates the pool and an advertisement that announces it, and the Service takes its address from the pool. See [MetalLB](#metallb). | `false` |
+| `metalLb.ipAddressPool.addresses` | The pool's addresses, which nothing else on your network may use: one address (`192.0.2.10/32`), a range (`192.0.2.10-192.0.2.20`) or a CIDR (`192.0.2.0/28`). Required with the pool on. | `nil` |
+| `metalLb.ipAddressPool.namespace` | The namespace MetalLB runs in, where the pool and its advertisement go. | `metallb-system` |
+| `metalLb.ipAddressPool.advertisement` | How MetalLB announces the pool: `l2`, `bgp` or `none`. See [MetalLB](#metallb). | `l2` |
+| `metalLb.enabled`            | Deprecated: turns the pool on, as `metalLb.ipAddressPool.enabled` does. | `false` |
+| `metalLb.ipAdddressPool`     | Deprecated, misspelt: its `enabled` turns the pool on, and its `addresses` count while `metalLb.ipAddressPool.addresses` is empty. | `nil` |
 | `statusPage.cnameRecord`     | CNAME record for the status page. See [Custom domains](custom-domains.md). | `nil`    |
+
+## Use your own ingress controller
+
+To bring people in through an ingress controller you already run, turn on the
+chart's Ingress and name the controller's class (for a Gateway of Gateway API,
+see [Use Gateway API](#use-gateway-api)):
+
+```yaml
+ingress:
+  enabled: true
+  className: nginx
+```
+
+The chart then sets up the rest for that controller, unless your values say
+otherwise:
+
+- **The gateway's Service is internal.** On a new install `<release>-nginx` is
+  a `ClusterIP` Service, so your controller is the only way in. An upgrade
+  keeps the type the Service already has: see
+  [Existing installs](#existing-installs).
+- **`trustedProxyHops` follows the class.** Your controller adds each
+  visitor's address to `X-Forwarded-For`, and the gateway then adds the
+  controller's, so OneUptime reads the visitor's address that many entries in
+  from the end:
+
+  | `ingress.className` | Controller | `trustedProxyHops` |
+  |---------------------|------------|--------------------|
+  | `nginx` | ingress-nginx, or F5's NGINX Ingress Controller | `2` |
+  | `traefik` | Traefik | `2` |
+  | `alb` | AWS Load Balancer Controller | `2` |
+  | `gce`, `gce-internal` | GKE Ingress. Google's load balancers add their own address too. | `3` |
+
+  It is one less with `nginx.enabled: false`, where the Ingress forwards to
+  the app itself. A CDN or WAF in front of your controller that adds to
+  `X-Forwarded-For`, such as Cloudflare, adds one more: set
+  `ingress.extraProxyHops: 1`. For any other class, or an `ingress.serviceName`
+  of your own, set `trustedProxyHops` yourself: `helm install` stops and says
+  so rather than guess. `trustedProxyHops`, once set, always wins. See
+  [Trusted proxies](#trusted-proxies).
+- **Annotations for the class**, under your own in `ingress.annotations`,
+  which win:
+  - `nginx`: request bodies of up to 50 MB, and 300 seconds to read and send.
+    ingress-nginx otherwise refuses bodies over 1 MB, which OpenTelemetry
+    batches and attachments pass. F5's controller gets the same through its
+    `nginx.org/` annotations.
+  - `alb`: `alb.ingress.kubernetes.io/target-type: ip`, since an ALB reaches
+    an internal Service only at its pods.
+  - `gce` and `gce-internal`: the class in the `kubernetes.io/ingress.class`
+    annotation, which GKE reads instead of `spec.ingressClassName`. The
+    gateway's Service gets `cloud.google.com/neg: '{"ingress": true}'`, which
+    GKE needs to reach an internal Service.
+
+`helm install` and `helm upgrade` say which hop count is in effect.
+
+**Your controller must see visitors' addresses.** OneUptime trusts the address
+your controller writes, so the controller's own Service has to keep it: for
+ingress-nginx behind a load balancer that passes the visitor's address through,
+`externalTrafficPolicy: Local` on the controller's Service (see
+[Visitor addresses](#visitor-addresses)), or the PROXY protocol where the load
+balancer sends it.
+
+**What else each controller needs:**
+
+- **Traefik** has no limit on request bodies. Traefik 3 gives a request 60
+  seconds to arrive (its entry point's `respondingTimeouts.readTimeout`): for
+  large uploads on slow links, raise it in Traefik's own configuration.
+- **An AWS ALB** is internal unless the Ingress says
+  `alb.ingress.kubernetes.io/scheme: internet-facing`, and it closes a
+  connection idle for 60 seconds. For longer requests, add
+  `alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=300`.
+- **GKE**'s load balancer waits 30 seconds for an answer, and asks `/` whether
+  the gateway is healthy. Give the gateway's Service a BackendConfig with a
+  300-second timeout and a health check on `/status`:
+
+  ```yaml
+  apiVersion: cloud.google.com/v1
+  kind: BackendConfig
+  metadata:
+    name: oneuptime-backend
+  spec:
+    timeoutSec: 300
+    healthCheck:
+      type: HTTP
+      requestPath: /status
+  ```
+
+  and name it in `nginx.service.annotations`:
+  `cloud.google.com/backend-config: '{"default": "oneuptime-backend"}'`.
+
+**Status pages and dashboards on custom domains.** The Ingress has one rule,
+for `host`, unless `ingress.hosts` says otherwise. To route the custom domains
+through your controller too, add an entry without `host`, which matches every
+other name:
+
+```yaml
+ingress:
+  hosts:
+    - host: oneuptime.example.com
+    - paths:
+        - path: /
+          pathType: Prefix
+```
+
+Their HTTPS then ends at your controller, which needs a certificate for each
+name, from cert-manager for example: the certificates OneUptime orders for
+custom domains are served on the gateway's own HTTPS port, which the Ingress
+does not use.
+
+### Existing installs
+
+Changing a `LoadBalancer` Service's type releases its external address, and
+whatever still uses that address stops working. So an upgrade that turns on
+`ingress.enabled` (or `gatewayApi.enabled`, below) keeps the gateway's
+`LoadBalancer` or `NodePort` Service, and
+`helm upgrade` prints ACTION REQUIRED: the Service is a second way in, around
+your controller's TLS and any firewall in front of it. While it is,
+`trustedProxyHops` stays at `1`: with the count your controller needs, whoever
+comes in through the gateway's own Service would choose the address OneUptime
+sees. To switch:
+
+1. Point everything that uses the gateway's address at your controller: DNS
+   records, the CNAME records of custom domains, probes and OpenTelemetry
+   exporters.
+2. Set `nginx.service.type: ClusterIP` (and remove `nginx.service.externalIPs`,
+   if you set any), and run `helm upgrade`. The chart then sets
+   `trustedProxyHops` for your class.
+
+`helm template`, and tools that deploy with it such as Argo CD, cannot see the
+live Service, so they render as a new install does: there, set
+`nginx.service.type: LoadBalancer` to keep the gateway's address.
+
+## Use Gateway API
+
+To bring people in through a Gateway you already run (Envoy Gateway, Istio,
+Cilium, NGINX Gateway Fabric, Traefik, GKE), turn on the chart's Gateway API
+routes and name the Gateway:
+
+```yaml
+gatewayApi:
+  enabled: true
+  parentRefs:
+    - name: eg
+      namespace: envoy-gateway-system
+```
+
+The chart renders an HTTPRoute, `<release>-http`, for `host` without its port
+(or the names in `gatewayApi.hostnames`), to the gateway's Service on
+`nginx.ports.http`. Your cluster needs Gateway API's CRDs, which your Gateway's
+implementation installs: v1.1 or later for the GRPCRoute below. A Gateway in
+another namespace takes routes from its own namespace alone unless its
+listener's `allowedRoutes` lets OneUptime's attach:
+
+```yaml
+allowedRoutes:
+  namespaces:
+    from: All # or Selector, with a selector for OneUptime's namespace
+```
+
+As with an Ingress, the chart sets up the rest unless your values say
+otherwise:
+
+- **The gateway's Service is internal** on a new install. An upgrade keeps a
+  `LoadBalancer` or `NodePort` Service: see [Existing installs](#existing-installs).
+- **`trustedProxyHops` is `2`.** Your Gateway adds each visitor's address to
+  `X-Forwarded-For`, as Envoy Gateway, Istio, Cilium, NGINX Gateway Fabric and
+  Traefik do, and the gateway then adds the Gateway's. GKE's Gateways add their
+  load balancer's address too: set `gatewayApi.extraProxyHops: 1`, and 1 more
+  for each CDN or proxy in front. With an Ingress as well, the two must need
+  the same count, or `helm install` asks you to set `trustedProxyHops`.
+
+`helm install` and `helm upgrade` say which hop count is in effect, and
+`diagnose.sh` says whether your Gateway accepted each route.
+
+**Timeouts.** Envoy Gateway ends a request after 15 seconds unless the route
+says otherwise, and some of OneUptime's take longer: the gateway itself waits up
+to 300 seconds for AI answers. Give the route as long:
+
+```yaml
+gatewayApi:
+  timeouts:
+    request: 300s
+```
+
+The chart sets no timeout by itself, since some Gateways refuse a route that
+sets one.
+
+**OTLP over gRPC.** OpenTelemetry exporters that send OTLP over gRPC come in by
+a GRPCRoute, `<release>-otlp-grpc`, to the ingest tier when it runs, or to the
+app: the gateway takes gRPC only over HTTPS it serves itself, which a Gateway
+that ends HTTPS does not reach. A Gateway may refuse one of an HTTPRoute and a
+GRPCRoute that share a name on a listener, keeping the older, and that can be
+the HTTPRoute people reach OneUptime through. So the GRPCRoute needs a name of
+its own, pointed at your Gateway (exporters then send to
+`https://otlp.example.com`):
+
+```yaml
+gatewayApi:
+  grpcRoute:
+    enabled: true
+    hostnames:
+      - otlp.example.com
+```
+
+or a listener of its own, such as one on port 4317, with the HTTPRoute's
+listener named too (exporters then send to `https://oneuptime.example.com:4317`):
+
+```yaml
+gatewayApi:
+  parentRefs:
+    - name: eg
+      namespace: envoy-gateway-system
+      sectionName: https
+  grpcRoute:
+    enabled: true
+    parentRefs:
+      - name: eg
+        namespace: envoy-gateway-system
+        sectionName: otlp-grpc
+```
+
+`helm install` stops, and says why, on a GRPCRoute that could share a name and
+a listener with one of the HTTPRoutes.
+
+**Status pages and dashboards on custom domains.**
+`gatewayApi.customDomains: true` adds a second HTTPRoute,
+`<release>-custom-domains`, without names: it takes every name no other route
+on the listener has. Your Gateway then needs a
+listener that takes those names (one without a `hostname`), and for HTTPS a
+certificate for each, from cert-manager for example: the certificates
+OneUptime orders for custom domains are served on the gateway's own HTTPS
+port, which the routes do not use. With it on, the GRPCRoute needs a listener
+of its own.
+
+### Gateways
+
+- **Envoy Gateway** and **Istio** (in its Gateway API mode) serve a Gateway like
+  this one, with `gatewayClassName: eg` (Envoy Gateway's quick start) or
+  `istio`, and a Secret holding the certificate for `host`:
+
+  ```yaml
+  apiVersion: gateway.networking.k8s.io/v1
+  kind: Gateway
+  metadata:
+    name: eg
+    namespace: envoy-gateway-system
+  spec:
+    gatewayClassName: eg
+    listeners:
+      - name: https
+        protocol: HTTPS
+        port: 443
+        hostname: oneuptime.example.com
+        tls:
+          certificateRefs:
+            - name: oneuptime-tls
+        allowedRoutes:
+          namespaces:
+            from: All
+  ```
+
+  Each adds the visitor's address to `X-Forwarded-For` as it comes, so
+  `trustedProxyHops` is `2` with nothing more to set, provided the Gateway's
+  own Service keeps visitors' addresses: see
+  [Visitor addresses](#visitor-addresses).
+- **GKE**'s Gateways add their load balancer's address too
+  (`gatewayApi.extraProxyHops: 1`). Their load balancer waits 30 seconds for an
+  answer and asks `/` whether the gateway is healthy: give the gateway's
+  Service a `GCPBackendPolicy` with `timeoutSec: 300` and a `HealthCheckPolicy`
+  with `requestPath: /status`.
+- **OpenShift**'s router serves an Ingress (`ingress.enabled` with
+  `ingress.className: openshift-default`), or a Route of your own to
+  `<release>-nginx`:
+
+  ```bash
+  oc create route edge --service=<release>-nginx --hostname=oneuptime.example.com
+  ```
+
+  It adds the visitor's address to `X-Forwarded-For`, as its default
+  `forwardedHeaderPolicy`, `Append`, says, so set `trustedProxyHops: 2`, and
+  `nginx.service.type: ClusterIP` with a Route of your own.
+
+## MetalLB
+
+The gateway's Service is a `LoadBalancer` Service, which a cloud gives an
+address. On bare metal, or any cluster without a load balancer of its own,
+nothing does, and `kubectl get service my-oneuptime-nginx` shows
+`EXTERNAL-IP <pending>` for good. [MetalLB](https://metallb.io) gives such
+Services addresses from pools of addresses you own. Install it (0.13 or
+later, see [its installation guide](https://metallb.io/installation/)), and
+give the chart addresses on your network that nothing else uses:
+
+```yaml
+metalLb:
+  ipAddressPool:
+    enabled: true
+    addresses:
+      - 192.0.2.10/32
+```
+
+In `metalLb.ipAddressPool.namespace`, `metallb-system` by default, the chart
+then creates:
+
+- `my-oneuptime-metallb-address-pool`, an `IPAddressPool` of those
+  addresses;
+- `my-oneuptime-metallb-advertisement`, which announces that pool and no
+  other. MetalLB gives out a pool's addresses but answers on them only once
+  an advertisement covers the pool: without one, the Service gets an address
+  that nothing answers on.
+
+The gateway's Service then asks MetalLB for its address from the pool, with
+the annotation `metallb.io/address-pool` and its older name,
+`metallb.universe.tf/address-pool`. `kubectl get service my-oneuptime-nginx`
+shows the address as its `EXTERNAL-IP`: point `host`'s DNS record at it.
+Whoever runs `helm install` needs the rights to create the pool and its
+advertisement in MetalLB's namespace.
+
+**The addresses** may be one address (`192.0.2.10/32`), a range
+(`192.0.2.10-192.0.2.20`) or a CIDR (`192.0.2.0/28`). No machine, router or
+DHCP server may use them, your nodes included: with `l2`, a node MetalLB
+picks answers for each address it gives out, whoever else has it. With
+`l2`, they must also be on the network your nodes are on.
+
+**How MetalLB announces them**, `metalLb.ipAddressPool.advertisement`:
+
+- `l2`, the default: an `L2Advertisement`. One node answers for the address
+  on its network (ARP, or NDP for IPv6), and another takes over when it
+  fails, so every visitor comes in through that node.
+- `bgp`: a `BGPAdvertisement`, which tells your routers about the address
+  through the BGP peers (`BGPPeer`) you set up in MetalLB.
+- `none`: no advertisement, for when one of yours covers the pool (an
+  advertisement without `ipAddressPools` or `ipAddressPoolSelectors` covers
+  every pool). Beside one of yours of the same kind, the chart's changes
+  nothing, so you can keep `l2` or `bgp` too.
+
+**Visitor addresses.** MetalLB passes each visitor's address through. Set
+`nginx.service.externalTrafficPolicy: Local` to keep it on the way to the
+gateway (see [Visitor addresses](#visitor-addresses)); with `l2`, MetalLB then
+answers from a node that runs a gateway pod.
+
+**A pool of your own.** To have the gateway's Service take its address from
+a pool you made yourself, leave `metalLb.ipAddressPool` off and name your
+pool in the Service's annotations:
+
+```yaml
+nginx:
+  service:
+    annotations:
+      metallb.io/address-pool: my-pool
+```
+
+**`metalLb.enabled`** is deprecated. It used to have the Service ask for the
+chart's pool without creating it, unless `metalLb.ipAddressPool.enabled` was
+on too, and the Service then waited for an address for good. It now turns
+the pool on, as `metalLb.ipAddressPool.enabled` does. `helm install` and
+`helm upgrade` stop when the pool has no addresses, and say to set
+`metalLb.ipAddressPool.addresses`.
+
+If the Service still shows `EXTERNAL-IP <pending>`,
+`kubectl describe service my-oneuptime-nginx` shows MetalLB's reason in its
+events, and the chart's `diagnose.sh` says what to check.
 
 ## Status page micro-cache
 
@@ -560,7 +1002,8 @@ every boot.
 | Parameter                | Description                                                                                                        | Default |
 |--------------------------|--------------------------------------------------------------------------------------------------------------------|---------|
 | `queueDashboard.enabled` | Mount the BullMQ (Bull Board) queue inspector UI at `/worker/inspect/queue/<queueDashboard.secret>`. Requires a non-empty `secret`. | `false` |
-| `queueDashboard.secret`  | URL path segment used to reach the queue dashboard. Set to a long random string. Not mounted while empty.         | `nil`   |
+| `queueDashboard.secret`  | URL path segment used to reach the queue dashboard. Set to a long random string. Not mounted while empty. Kept in the Secret `<release>-integrations`, which the pods read. | `nil`   |
+| `queueDashboard.existingSecret.name` | A Secret of yours that holds it instead, under `existingSecret.secretKey` (empty: `secret`). Takes the place of `secret`. See [Integration credentials](#integration-credentials). | `nil`   |
 
 ## Security & scheduling
 
@@ -1098,6 +1541,20 @@ fails and is logged.
 |----------------------------|------------------------------------------------|---------|
 | `instanceCheckIn.disabled` | Set to `true` to make no call at all.          | `false` |
 
+## Heartbeat
+
+Every minute, while PostgreSQL, ClickHouse and Valkey answer and a server takes
+the background jobs, the worker sends a POST of the OneUptime version to
+`selfMonitoring.heartbeatUrl`: the URL of an Incoming Request monitor on
+OneUptime Cloud or another OneUptime, or of any service that alerts when the
+requests stop. When OneUptime, its databases or its workers stop, so do the
+requests, and someone outside is told. See
+[Watch OneUptime from outside](https://oneuptime.com/docs/installation/kubernetes#watch-oneuptime-from-outside).
+
+| Parameter                     | Description                                             | Default |
+|-------------------------------|---------------------------------------------------------|---------|
+| `selfMonitoring.heartbeatUrl` | The URL to call. Leave it empty to make no call at all. | `""`    |
+
 ## Trusted proxies
 
 `X-Forwarded-For` is a list, and each proxy appends the address it accepted the
@@ -1107,13 +1564,16 @@ Only the entries written by a proxy you run mean anything, and those are at the
 and it is what decides which address status page and public dashboard IP
 allowlists — and IP rate limits — actually check.
 
-The default of `1` is correct for a stock install: the chart's own nginx
+Left empty, the chart sets it. `1` for a stock install: the chart's own nginx
 gateway is the only thing that touches the header, and the `LoadBalancer`
 Service in front of it is L4 and does not. Whether the address the gateway
 writes is the visitor's own is up to that Service: see
-[Visitor addresses](#visitor-addresses).
+[Visitor addresses](#visitor-addresses). With `ingress.enabled`, what your
+controller's class needs: see
+[Use your own ingress controller](#use-your-own-ingress-controller). With
+`gatewayApi.enabled`, `2`: see [Use Gateway API](#use-gateway-api).
 
-**Raise it if you put your own HTTP proxy in front.** A CDN or WAF that appends
+**Set it if you put your own HTTP proxy in front.** A CDN or WAF that appends
 to `X-Forwarded-For` — Cloudflare, an AWS ALB, an ingress-nginx of your own —
 makes this `2`, and each further appending proxy adds one.
 
@@ -1136,7 +1596,7 @@ or servers in one. Both are read from the address `trustedProxyHops` picks.
 
 | Parameter          | Description                                                                                          | Default |
 |--------------------|------------------------------------------------------------------------------------------------------|---------|
-| `trustedProxyHops` | Number of appending reverse proxies you run in front of OneUptime. `0` ignores `X-Forwarded-For` entirely and uses the connecting address. | `1` |
+| `trustedProxyHops` | Number of appending reverse proxies you run in front of OneUptime. `0` ignores `X-Forwarded-For` entirely and uses the connecting address. Empty: `1`, or what `ingress.className` needs with `ingress.enabled`, or `2` with `gatewayApi.enabled`. | `nil` |
 
 ## Locations in security emails
 
@@ -1211,8 +1671,9 @@ Balancer, and the load balancers of DigitalOcean, Hetzner and Linode, among
 others - show the gateway their own address whatever the policy. There, put an
 ingress controller of your own in front that takes the visitor's address from
 the load balancer (most read the PROXY protocol, which these load balancers
-can send), make the gateway's Service internal (`nginx.service.type:
-ClusterIP`), and set `trustedProxyHops: 2`.
+can send), and bring people in through it with the chart's Ingress, which
+makes the gateway's Service internal and sets `trustedProxyHops`: see
+[Use your own ingress controller](#use-your-own-ingress-controller).
 
 Do not raise `trustedProxyHops` to make up for a shared address: past the
 proxies a visitor really passes through, it reads an entry the visitor writes.
@@ -1273,7 +1734,7 @@ switch is flipped in the Admin Dashboard. See
 | Parameter                      | Description                                                                                       | Default |
 |--------------------------------|---------------------------------------------------------------------------------------------------|---------|
 | `twilio.accountSid`            | The Account SID (it starts with `AC`). Setting it makes OneUptime read the account's other values.  | `nil`   |
-| `twilio.authToken`             | The account's auth token. Or leave it empty and name a Secret in `twilio.existingSecret.name`.   | `nil`   |
+| `twilio.authToken`             | The account's auth token, kept in the Secret `<release>-integrations`, which the pods read. Or leave it empty and name a Secret in `twilio.existingSecret.name`. | `nil`   |
 | `twilio.existingSecret.name`   | A Secret of your own that holds the auth token, under `twilio.existingSecret.authTokenKey`.      | `nil`   |
 | `twilio.usedFor`               | `calls-and-sms` (what empty means), `sms-only` or `calls-only`.                                  | `nil`   |
 | `twilio.primaryPhoneNumber`    | The number calls go out from, with its country code, quoted: `"+14155550100"`.                     | `nil`   |
@@ -1308,9 +1769,12 @@ it changes. See
 | `vapid.existingSecret.name`          | Read the private key from a Secret you manage instead of `vapid.privateKey`.     | `nil`                          |
 | `vapid.existingSecret.privateKeyKey` | The key of that Secret that holds the private key.                               | `privateKey`                   |
 
-`vapid.privateKey` keeps the key in the release's values, which Helm stores with
-every revision. To keep it out of them, put the key in a Secret in the
-release's namespace and name that Secret instead:
+Set in `vapid.privateKey`, the key is kept in the Secret
+`<release>-integrations`, which the pods read, and in no pod spec (see
+[Integration credentials](#integration-credentials)). It is still in the
+release's values, which Helm stores with every revision. To keep it out of
+them, put the key in a Secret in the release's namespace and name that Secret
+instead:
 
 ```console
 kubectl create secret generic oneuptime-vapid -n oneuptime --from-literal=privateKey=<private key>
@@ -1324,8 +1788,8 @@ vapid:
 ```
 
 Every pod that is given `VAPID_PRIVATE_KEY` (app, worker, telemetry writer,
-nginx, home, test server and the migrate Job) then reads it from that Secret,
-and the chart writes no copy of it. Set `vapid.privateKey` or
+home, test server and the migrate Job; not the nginx gateway, which sends no
+web push) then reads it from that Secret, and the chart writes no copy of it. Set `vapid.privateKey` or
 `vapid.existingSecret.name`, not both: the chart refuses the two together and
 says which to clear. The public key stays in `vapid.publicKey`.
 
@@ -1409,7 +1873,7 @@ settings. See
 |-----------|-------------|---------|
 | `openTelemetryExporter.endpoint` | The OTLP endpoint, such as `https://oneuptime.example.com/otlp`. OneUptime adds `/v1/traces`, `/v1/metrics` and `/v1/logs` itself. | `nil` |
 | `openTelemetryExporter.headers` | The headers it is sent with, each `name=value`, separated by `;`, or by `,` as in `OTEL_EXPORTER_OTLP_HEADERS`, such as `x-oneuptime-token=<a Server ingestion key>`. A signal is sent only with a header: one set here, or one set in `OTEL_EXPORTER_OTLP_HEADERS` or that signal's `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (with `extraEnv`), which the exporters send as well. | `nil` |
-| `openTelemetryExporter.existingSecret.name` | A Secret of yours that holds the headers, under `existingSecret.headersKey` (empty: `headers`), so the token they carry is in no pod spec. Takes the place of `headers`. | `nil` |
+| `openTelemetryExporter.existingSecret.name` | A Secret of yours that holds the headers, under `existingSecret.headersKey` (empty: `headers`), so the token they carry is not in the values Helm stores either. Takes the place of `headers`, which are otherwise kept in the Secret `<release>-integrations`, in no pod spec. | `nil` |
 | `openTelemetryExporter.metricsTemporality` | How its counters and histograms are sent: empty, the OpenTelemetry default, for running totals; `delta` for what happened since the last point, which a OneUptime project reads exactly. Sets `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`. Keep it empty for a backend that reads running totals itself, such as Prometheus. | `nil` |
 | `openTelemetryExporter.tracesSampleRatio` | The share of its own requests, jobs and cron runs whose traces are sent, from `0` to `1` (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`). Empty sends them all. A trace is sent whole or not at all, decided alike in every pod; a job is traced when the request that queued it was, and OneUptime AI's own calls are always sent. Lower it on a busy installation to spend less CPU and memory on tracing; errors are still logged and counted. `OTEL_TRACES_SAMPLER`, set with `extraEnv`, replaces both ratios. | `nil` (`1`) |
 | `openTelemetryExporter.ingestTracesSampleRatio` | The share of telemetry ingest requests (OTLP, logs, the compatible endpoints, uploads, probe collections) whose traces are sent, from `0` to `1` (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`). Empty sends one in ten: they are most of the requests, and all alike. | `nil` (`0.1`) |
@@ -1418,28 +1882,82 @@ settings. See
 
 ## Integration credentials
 
-The GitHub App's `clientSecret`, `privateKey` and `webhookSecret`, and
-billing's `privateKey` and `webhookSecret`, set in your values, are kept in
-the Secret `<release>-integrations`, which the pods read: none is in a pod
-spec, where anyone who can read a Deployment could read it. The Secret is kept
-on `helm uninstall`, as the chart's other Secrets are, and the pods restart
-when one of them changes. Or keep them in a Secret of yours:
+The credentials you set in your values are kept in the Secret
+`<release>-integrations`, each under the name of the variable that reads it,
+and the pods read them there: none is in a pod spec, where anyone who can read
+a Deployment, a Job or a CronJob could read it (Kubernetes' `view` role, which
+cannot read Secrets, `kubectl describe`, Argo CD's UI). They are:
+
+- the integrations' secrets: `gitHubApp`, `slackApp`, `microsoftTeamsApp`,
+  `zoomApp`, `googleMeetApp`, `microsoftTeamsMeetingsApp`,
+  `microsoftSignInApp`, `googleSignInApp`, `cloudConnect.aws`, each of
+  `cloudMarketplace`'s, `twilio.authToken`, the password or key of `email`,
+  and `billing`'s;
+- `openTelemetryExporter.headers`, the token of OneUptime's own telemetry;
+- `vapid.privateKey`, `letsEncrypt.accountKey`, `captcha.secretKey`,
+  `analytics.googleAnalytics.measurementProtocolApiSecret`,
+  `marketing.webhook.secret`, `inboundEmail.webhookSecret`,
+  `expo.accessToken`, `queueDashboard.secret` and
+  `cronJobs.e2e.registeredUserPassword`.
+
+The LLM's `vllm.apiKey` and `vllm.huggingFace.token` are kept in
+`<release>-vllm` the same way. A pod restarts when a credential it reads
+changes, as it did while the credential was in its spec. The Secret is kept on
+`helm uninstall`, as the chart's other Secrets are. A credential you clear, or
+move to a Secret of yours, can stay in it unread: to drop it, delete the
+Secret (`kubectl delete secret <release>-integrations`) and run `helm upgrade`
+right after, which writes it again with what is still set. With
+`migrate.hook: true`, the migrate Job of an upgrade runs before Helm writes
+the Secret: it reads the credentials as they were before that upgrade, and
+none that the upgrade adds.
+
+The nginx gateway gets only the two it reads, from the Secret: the telemetry
+headers and the Let's Encrypt account key. It checks no CAPTCHA and sends no
+web push, mobile push or analytics, so it gets no CAPTCHA secret key, VAPID
+private key, Expo token or Google Analytics secret, nor any integration's
+settings, the Global LLM Provider, or the marketing, inbound email and queue
+dashboard secrets. The CAPTCHA site key and the VAPID public key, which every
+browser is given, stay plain values.
+
+Or keep any of them in a Secret of yours, in the release's namespace, and name
+it in the block's `existingSecret`: the pods read it there, and the chart
+keeps no copy. They read it when they start, so restart them after you change
+it.
 
 ```yaml
 gitHubApp:
   existingSecret:
     name: github-app            # keys: clientSecret, privateKey, webhookSecret
     privateKeyKey: private-key.pem   # a key of another name, for any of them
-billing:
+captcha:
   existingSecret:
-    name: stripe                # keys: privateKey, webhookSecret
+    name: hcaptcha              # key: secretKey
 ```
 
-The other integrations take an `existingSecret` of their own (`slackApp`,
-`microsoftTeamsApp`, `zoomApp`, `googleMeetApp`, `microsoftTeamsMeetingsApp`,
-`microsoftSignInApp`, `googleSignInApp`, `twilio`, `email`): set inline, their
-credentials are still plain values in the pods' spec. The nginx gateway gets
-no integration's settings or credentials.
+| `existingSecret` of         | The keys it reads, unless you name others                                        |
+|-----------------------------|----------------------------------------------------------------------------------|
+| `gitHubApp`                 | `clientSecret`, `privateKey`, `webhookSecret` (`clientSecretKey`, `privateKeyKey`, `webhookSecretKey`) |
+| `billing`                   | `privateKey`, `webhookSecret` (`privateKeyKey`, `webhookSecretKey`)              |
+| `openTelemetryExporter`     | `headers` (`headersKey`)                                                         |
+| `captcha`                   | `secretKey` (`secretKeyKey`)                                                     |
+| `analytics.googleAnalytics` | `measurementProtocolApiSecret` (`measurementProtocolApiSecretKey`)               |
+| `marketing.webhook`         | `secret` (`secretKey`)                                                           |
+| `inboundEmail`              | `webhookSecret` (`webhookSecretKey`)                                             |
+| `expo`                      | `accessToken` (`accessTokenKey`)                                                 |
+| `queueDashboard`            | `secret` (`secretKey`)                                                           |
+| `cronJobs.e2e`              | `registeredUserPassword` (`registeredUserPasswordKey`)                           |
+| `vapid`                     | `privateKey` (`privateKeyKey`): see [Web push notifications](#web-push-notifications) |
+| `letsEncrypt`               | `accountKey` (`accountKeyKey`)                                                   |
+| `twilio`                    | `authToken` (`authTokenKey`): see [SMS and calls (Twilio)](#sms-and-calls-twilio) |
+| `email`                     | the one password or key the settings read: `smtpPassword`, `smtpOAuthClientSecret`, `sendgridApiKey`, `amazonSesSecretAccessKey`, `mailgunApiKey`, `postmarkServerToken` or `resendApiKey` (`key`) |
+
+The Secret takes the place of the value: set in both, the value is not read.
+For `vapid`, `letsEncrypt`, `twilio` and `email`, the chart refuses the two
+together and says which to clear. `slackApp`, `microsoftTeamsApp`, `zoomApp`,
+`googleMeetApp`, `microsoftTeamsMeetingsApp`, `microsoftSignInApp`,
+`googleSignInApp`, `cloudConnect.aws` and each of `cloudMarketplace`'s take an
+`existingSecret` too, with every key named, as the comment of each block in
+`values.yaml` shows.
 
 ## Other
 

@@ -101,7 +101,7 @@ Quando siete reperibili per una policy, la campanella in alto a destra lo indica
 ## Risoluzione dei problemi
 
 :::details Nessuno è stato avvisato per un nuovo incidente
-Aprite la pagina **Esecuzioni di reperibilità** dell'incidente. Se è vuota, l'incidente non aveva nessuna policy di reperibilità: non ne è stata scelta nessuna e nessuna regola di reperibilità corrispondeva. Un'esecuzione con **Esecuzione completata - nessuno è stato notificato** ha percorso ogni regola di escalation senza trovare nessuno: di solito una pianificazione in cui nessuno è reperibile. Vedi [Log di esecuzione](/docs/on-call/policies#log-di-esecuzione). Un'esecuzione **In attesa** attende l'orario di lavoro, per una regola di reperibilità impostata su **Solo durante l'orario di lavoro**, e non chiama nessuno finché non inizia.
+Aprite la pagina **Esecuzioni di reperibilità** dell'incidente. Se è vuota, l'incidente non aveva nessuna policy di reperibilità: non ne è stata scelta nessuna e nessuna regola di reperibilità corrispondeva. Un'esecuzione con **Esecuzione completata - nessuno è stato notificato** ha percorso ogni regola di escalation senza trovare nessuno: di solito una pianificazione in cui nessuno è reperibile. Vedi [Log di esecuzione](/docs/on-call/policies#log-di-esecuzione). Un'esecuzione **In attesa** attende l'orario di lavoro, per una regola di reperibilità impostata su **Solo durante l'orario di lavoro**, e non chiama nessuno finché non inizia. Un'esecuzione che non ha trovato nessuno mentre una pianificazione era fuori orario attende invece gli [orari di reperibilità](/docs/on-call/schedules#orari-di-reperibilità) di quella pianificazione.
 :::
 
 :::details Qualcuno è stato avvisato sul canale sbagliato, o per niente

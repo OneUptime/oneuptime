@@ -10,6 +10,7 @@ import {
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { escapeRegExp } from "../../Utils/RegExpEscape";
 
 /*
  * A server whose secrets come from files (#12881): ENCRYPTION_SECRET_FILE
@@ -59,6 +60,7 @@ const MANAGED_KEYS: Array<string> = [
   "CLICKHOUSE_PASSWORD_FILE",
   "GLOBAL_EMAIL_SMTP_PASSWORD",
   "GLOBAL_EMAIL_SMTP_PASSWORD_FILE",
+  "LOG_FORMAT",
 ];
 
 // A key of an operator's own, and what OneUptime stored encrypted with it.
@@ -70,6 +72,16 @@ const DIRECTORY: string = fs.mkdtempSync(
 );
 
 const originalEnv: NodeJS.ProcessEnv = { ...process.env };
+
+/*
+ * The line a message is said in as the process starts: in the shape of every
+ * other line OneUptime logs (#12829), its time and INFO before it.
+ */
+function loggedLine(message: string): RegExp {
+  return new RegExp(
+    `^\\d{4}-\\d{2}-\\d{2}T[\\d:.]+Z INFO ${escapeRegExp(message)}$`,
+  );
+}
 
 function secretFile(name: string, contents: string): string {
   const file: string = path.join(DIRECTORY, name);
@@ -188,10 +200,33 @@ describe("ENCRYPTION_SECRET_FILE, with no ENCRYPTION_SECRET", () => {
         replacedSetting: false,
       },
     ]);
-    expect(said).toContain(
-      `ENCRYPTION_SECRET is read from ${file}, the file ENCRYPTION_SECRET_FILE names.`,
+    expect(said).toContainEqual(
+      expect.stringMatching(
+        loggedLine(
+          `ENCRYPTION_SECRET is read from ${file}, the file ENCRYPTION_SECRET_FILE names.`,
+        ),
+      ),
     );
     expect(said.join("\n")).not.toContain(KEY);
+  });
+
+  it("says it as one JSON object with LOG_FORMAT=json, as every other line (#12829)", async () => {
+    const said: Array<string> = [];
+    jest.spyOn(console, "log").mockImplementation((...line: unknown[]) => {
+      said.push(line.join(" "));
+    });
+    const file: string = secretFile("encryption_secret", KEY);
+
+    await loadConfig({ ENCRYPTION_SECRET_FILE: file, LOG_FORMAT: "json" });
+
+    const line: string | undefined = said.find((entry: string) => {
+      return entry.includes("ENCRYPTION_SECRET_FILE");
+    });
+
+    expect(JSON.parse(line || "null")).toMatchObject({
+      level: "INFO",
+      message: `ENCRYPTION_SECRET is read from ${file}, the file ENCRYPTION_SECRET_FILE names.`,
+    });
   });
 
   it("stops the process, naming the setting and the file, when the file cannot be read", async () => {
@@ -222,8 +257,12 @@ describe("a secret in a file and in its variable", () => {
     });
 
     expect(config.ClusterKey.toString()).toBe("cluster-key-from-file");
-    expect(said).toContain(
-      `ONEUPTIME_SECRET is read from ${file}, the file ONEUPTIME_SECRET_FILE names. ONEUPTIME_SECRET is set too, and is not used: the file wins.`,
+    expect(said).toContainEqual(
+      expect.stringMatching(
+        loggedLine(
+          `ONEUPTIME_SECRET is read from ${file}, the file ONEUPTIME_SECRET_FILE names. ONEUPTIME_SECRET is set too, and is not used: the file wins.`,
+        ),
+      ),
     );
   });
 });

@@ -42,7 +42,7 @@ const RENAMED_FROM = {
 const REMOVED_SETTINGS = [
   {
     name: "FLUENT_LOGS_CONCURRENCY",
-    lastShippedIn: "18.3.0",
+    lastShippedIn: "18.4.0",
     why: "Nothing in OneUptime read it.",
   },
 ];

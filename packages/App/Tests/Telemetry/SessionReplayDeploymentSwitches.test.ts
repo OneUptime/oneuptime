@@ -18,7 +18,7 @@ import ObjectID from "Common/Types/ObjectID";
  *                                       config.env, the Helm chart's
  *                                       sessionReplay.enabledByDefault and
  *                                       the code ship. It read `!== "false"`
- *                                       up to 18.3.0, so a Helm install,
+ *                                       up to 18.4.0, so a Helm install,
  *                                       which set nothing, recorded.
  *   SESSION_REPLAY_INGEST_ENABLED       the kill switch: false refuses every
  *                                       upload. It did nothing on Docker

@@ -17,7 +17,10 @@ import {
 import {
   ProbeReplicaDiagnostics,
   getProbeConfigEnvPrefix,
+  getProbeHelmDeployment,
 } from "../../../Types/Probe/ProbeReplicaDiagnostics";
+import { ProbeHelmDeployment } from "../../../Types/Probe/ProbeDeployment";
+import { ProbeHelmDeploymentRunning } from "../../../Types/InstallationHealth/ProbeFixOnDeployment";
 import { ServerAlertChannel } from "../../../Types/ServerSending/ServerAlerts";
 import ProbeDevicePollCapacityReader, {
   LIVE_COPY_WITHIN_MS,
@@ -145,6 +148,10 @@ export default class GlobalProbesBehind {
    * cannot tell: OneUptime Health's fix then names both probes' settings,
    * each with the name it goes with. One read a probe, however many kinds
    * of work it is behind on; the store never throws.
+   *
+   * And how the Helm chart runs it, with how many copies were heard from
+   * (getProbeHelmDeployment, #12962): null when they say it is not the
+   * chart's, or not alike; left out when none was heard from.
    */
   public static async withConfigEnvPrefixes(data: {
     behind: Array<InstallationHealthProbeBehind>;
@@ -154,6 +161,8 @@ export default class GlobalProbesBehind {
       string,
       string | null
     >();
+    const helms: Map<string, ProbeHelmDeploymentRunning | null | undefined> =
+      new Map<string, ProbeHelmDeploymentRunning | null | undefined>();
 
     for (const entry of data.behind) {
       if (prefixes.has(entry.id)) {
@@ -174,13 +183,36 @@ export default class GlobalProbesBehind {
           withinMs: LIVE_COPY_WITHIN_MS,
         }),
       );
+
+      const heard: {
+        helm: ProbeHelmDeployment | null;
+        running: number;
+      } | null = getProbeHelmDeployment({
+        replicas: replicas,
+        now: data.now,
+        withinMs: LIVE_COPY_WITHIN_MS,
+      });
+
+      helms.set(
+        entry.id,
+        heard
+          ? heard.helm
+            ? { ...heard.helm, running: heard.running }
+            : null
+          : undefined,
+      );
     }
 
     return data.behind.map(
       (entry: InstallationHealthProbeBehind): InstallationHealthProbeBehind => {
         const prefix: string | null = prefixes.get(entry.id) || null;
+        const helm: ProbeHelmDeploymentRunning | null | undefined = helms.get(
+          entry.id,
+        );
+        const withHelm: InstallationHealthProbeBehind =
+          helm === undefined ? entry : { ...entry, helm: helm };
 
-        return prefix ? { ...entry, configEnvPrefix: prefix } : entry;
+        return prefix ? { ...withHelm, configEnvPrefix: prefix } : withHelm;
       },
     );
   }

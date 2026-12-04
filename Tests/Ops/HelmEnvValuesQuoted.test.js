@@ -948,7 +948,9 @@ describe("the oneuptime chart hands every credential and free-text setting to it
 
       for (const [workload, entry] of envEntries(documents)) {
         if (entry.name === "OPENTELEMETRY_EXPORTER_OTLP_HEADERS") {
-          expect({ workload, value: entry.value }).toEqual({
+          // Read from <release>-integrations (#12865): what the pod reads is
+          // what the Secret holds.
+          expect({ workload, value: podValue(documents, entry) }).toEqual({
             workload,
             value: headers,
           });

@@ -1,6 +1,8 @@
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import DashboardSideMenu from "../SideMenu";
+import ServerMessagingChannelStatusCard from "../../../Components/ServerSetup/ServerMessagingChannelStatusCard";
+import { ServerExtendedSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
 import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
@@ -46,6 +48,8 @@ const SettingsWhatsApp: FunctionComponent = (): ReactElement => {
   // The guide in the reader's language (#8677), laid out the way it reads.
   const whatsappSetupMarkdown: string = buildWhatsAppSetupMarkdown(translator);
   const [isSendingTest, setIsSendingTest] = useState<boolean>(false);
+  // Changed after each test message: the status card reads again (#12951).
+  const [statusReloadKey, setStatusReloadKey] = useState<number>(0);
   const [testError, setTestError] = useState<string>("");
   const [testSuccess, setTestSuccess] = useState<string>("");
 
@@ -76,6 +80,12 @@ const SettingsWhatsApp: FunctionComponent = (): ReactElement => {
       ]}
       sideMenu={<DashboardSideMenu />}
     >
+      {/* Whether its messages go out, and why not (#12951). */}
+      <ServerMessagingChannelStatusCard
+        channel={ServerExtendedSendingChannel.WhatsApp}
+        reloadKey={statusReloadKey}
+      />
+
       <CardModelDetail
         name="Meta WhatsApp Settings"
         cardProps={{
@@ -313,6 +323,9 @@ const SettingsWhatsApp: FunctionComponent = (): ReactElement => {
               setTestError(API.getFriendlyMessage(err));
             } finally {
               setIsSendingTest(false);
+              setStatusReloadKey((key: number): number => {
+                return key + 1;
+              });
             }
           }}
         />

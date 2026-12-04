@@ -243,11 +243,12 @@ func (a *serverOwnedAPI) field(id, name string) interface{} {
 // serverOwnedTerraform is Terraform driving the provider through its
 // protocol server.
 type serverOwnedTerraform struct {
-	t       *testing.T
-	ctx     context.Context
-	api     *serverOwnedAPI
-	server  tfprotov6.ProviderServer
-	schemas map[string]*tfprotov6.Schema
+	t                 *testing.T
+	ctx               context.Context
+	api               *serverOwnedAPI
+	server            tfprotov6.ProviderServer
+	schemas           map[string]*tfprotov6.Schema
+	dataSourceSchemas map[string]*tfprotov6.Schema
 }
 
 func newServerOwnedTerraform(t *testing.T) *serverOwnedTerraform {
@@ -273,6 +274,7 @@ func newServerOwnedTerraform(t *testing.T) *serverOwnedTerraform {
 	failOnErrors(t, "configuring the provider", configured.Diagnostics)
 	tf.server = server
 	tf.schemas = schemas.ResourceSchemas
+	tf.dataSourceSchemas = schemas.DataSourceSchemas
 	for _, attribute := range tf.schemas["oneuptime_monitor"].Block.Attributes {
 		if attribute.Type != nil && attribute.Type.Is(tftypes.Bool) {
 			tf.api.flags = append(tf.api.flags, apiName(attribute.Name))
@@ -323,6 +325,19 @@ func (tf *serverOwnedTerraform) attribute(name string) *tfprotov6.SchemaAttribut
 	}
 	tf.t.Fatalf("oneuptime_monitor has no attribute %s", name)
 	return nil
+}
+
+// Whether the schema has an attribute of that name.
+func hasAttribute(schema *tfprotov6.Schema, name string) bool {
+	if schema == nil || schema.Block == nil {
+		return false
+	}
+	for _, attribute := range schema.Block.Attributes {
+		if attribute.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (tf *serverOwnedTerraform) config(values map[string]tftypes.Value) tftypes.Value {
@@ -472,10 +487,18 @@ func TestServerOwnedAttributesAreDeclaredAsOneUptimeKeepsThem(t *testing.T) {
 		t.Errorf("current_monitor_status_id does not say a configuration only starts it: %q", status.Description)
 	}
 
+	/*
+	 * Every evaluation of a telemetry monitor moves them
+	 * (x-oneuptime-volatile): the resource keeps neither in state, so no
+	 * refresh reports OneUptime's evaluations as a change, and the monitor's
+	 * data source still reads them (#12470).
+	 */
 	for _, name := range []string{"telemetry_monitor_last_monitor_at", "telemetry_monitor_next_monitor_at"} {
-		attribute := tf.attribute(name)
-		if attribute.Optional || attribute.Required || !attribute.Computed {
-			t.Errorf("%s: optional %v, required %v, computed %v; want read only", name, attribute.Optional, attribute.Required, attribute.Computed)
+		if hasAttribute(tf.schemas["oneuptime_monitor"], name) {
+			t.Errorf("the oneuptime_monitor resource keeps %s in state, which every evaluation moves", name)
+		}
+		if !hasAttribute(tf.dataSourceSchemas["oneuptime_monitor"], name) {
+			t.Errorf("the oneuptime_monitor data source does not read %s", name)
 		}
 	}
 }
@@ -569,8 +592,14 @@ func TestATelemetryMonitorsEvaluationsAreNeverAChange(t *testing.T) {
 	})
 	state := tf.apply(nothing, config)
 	id := stringOf(t, state, "id")
-	if got := stringOf(t, state, "telemetry_monitor_last_monitor_at"); got != serverOwnedFirstRun {
-		t.Errorf("the state holds the last evaluation %s, want %s", got, serverOwnedFirstRun)
+	// The API answers with its evaluations, and the state keeps none of them (#12470).
+	if got := tf.api.field(id, "telemetryMonitorLastMonitorAt"); got != serverOwnedFirstRun {
+		t.Fatalf("the monitor's last evaluation is %v, want %s", got, serverOwnedFirstRun)
+	}
+	for _, name := range []string{"telemetry_monitor_last_monitor_at", "telemetry_monitor_next_monitor_at"} {
+		if _, kept := attributesOf(t, state)[name]; kept {
+			t.Errorf("the state keeps %s", name)
+		}
 	}
 
 	for _, run := range [][2]string{{serverOwnedSecondRun, serverOwnedThirdRun}, {serverOwnedThirdRun, "2026-11-19T10:03:00.000Z"}} {
@@ -580,9 +609,6 @@ func TestATelemetryMonitorsEvaluationsAreNeverAChange(t *testing.T) {
 			"currentMonitorStatusId":        serverOwnedOffline,
 		})
 		state = tf.refresh(state)
-		if got := stringOf(t, state, "telemetry_monitor_last_monitor_at"); got != run[0] {
-			t.Errorf("the refresh read the last evaluation %s, want %s", got, run[0])
-		}
 		tf.requireNoChanges(state, config)
 	}
 

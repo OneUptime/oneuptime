@@ -13,7 +13,9 @@ import {
   HOME_OVERVIEW_TOTAL_READS,
   readDashboardHomeOverview,
   readPage,
+  withOwners,
 } from "../../../Server/API/DashboardHomeOverviewAPI";
+import OwnedByFilter from "../../../Server/Types/Database/OwnedByFilter";
 import DataObservabilityAPI, {
   DataObservabilityAttentionState,
 } from "../../../Server/API/DataObservabilityAPI";
@@ -51,8 +53,13 @@ import AIInsightStatus from "../../../Types/AI/AIInsightStatus";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import IsNull from "../../../Types/BaseDatabase/IsNull";
+import OwnedBy, {
+  OWNED_BY_QUERY_KEY,
+  OwnedByMatch,
+} from "../../../Types/BaseDatabase/OwnedBy";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import {
+  DashboardHomeOverviewRequest,
   DashboardHomeOverviewResponse,
   DashboardHomeOverviewSignalJSON,
   getHomeOverviewSignalsOf,
@@ -65,6 +72,7 @@ import {
   HomeOverviewPart,
   HomeOverviewSignal,
   HomeOverviewTotal,
+  readDashboardHomeOverviewOwners,
   readDashboardHomeOverviewRequest,
 } from "../../../Types/Dashboard/DashboardHomeOverview";
 import {
@@ -861,6 +869,357 @@ describe("a page and its count, read as BaseAPI's get-list reads them", () => {
     });
 
     expect(callsOf(monitors.countBy)[0]?.useReadReplica).toBe(true);
+  });
+});
+
+/*
+ * HOME FILTERED BY OWNER, IN ITS ONE REQUEST (#12701).
+ *
+ * Home's Owner chip narrows its five parts to what the chip matches: the
+ * request carries the chip's filter as a list's query carries it (OwnedBy,
+ * under "owners"), and each part's page and count are read with it, in the
+ * part's own query - so the services answer it exactly as the list the part
+ * opens answers it, held to the owner tables' read permission and with Me
+ * and My teams read for the person asking. The totals are never filtered:
+ * they say whether the project has monitors and SLOs at all.
+ */
+describe("filtered by owner", () => {
+  const SRE_TEAM: string = "66666666-6666-4666-8666-666666666661";
+  const PAYMENTS_TEAM: string = "66666666-6666-4666-8666-666666666662";
+  const OTHER_USER: ObjectID = new ObjectID(
+    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  );
+
+  const bySre: () => OwnedBy = (): OwnedBy => {
+    return new OwnedBy({ match: OwnedByMatch.AnyOf, teamIds: [SRE_TEAM] });
+  };
+
+  // Every part's page and count, by the service it went to.
+  const partReads: () => Array<ReadCall> = (): Array<ReadCall> => {
+    return [
+      ...callsOf(incidents.findBy),
+      ...callsOf(incidents.countBy),
+      ...callsOf(alerts.findBy),
+      ...callsOf(alerts.countBy),
+      ...callsOf(monitors.findBy),
+      ...callsOf(maintenance.findBy),
+      ...callsOf(maintenance.countBy),
+      ...callsOf(slos.findBy),
+      ...callsOf(monitors.countBy).filter((read: ReadCall): boolean => {
+        return (read.query as JSONObject)["currentMonitorStatus"] !== undefined;
+      }),
+      ...callsOf(slos.countBy).filter((read: ReadCall): boolean => {
+        return (read.query as JSONObject)["sloStatus"] !== undefined;
+      }),
+    ];
+  };
+
+  // The two totals' counts.
+  const totalReads: () => Array<ReadCall> = (): Array<ReadCall> => {
+    return [
+      ...callsOf(monitors.countBy).filter((read: ReadCall): boolean => {
+        return (read.query as JSONObject)["currentMonitorStatus"] === undefined;
+      }),
+      ...callsOf(slos.countBy).filter((read: ReadCall): boolean => {
+        return (read.query as JSONObject)["sloStatus"] === undefined;
+      }),
+    ];
+  };
+
+  const ownersOf: (read: ReadCall) => unknown = (read: ReadCall): unknown => {
+    return (read.query as unknown as Record<string, unknown>)[
+      OWNED_BY_QUERY_KEY
+    ];
+  };
+
+  const readWhole: (data: {
+    owners?: OwnedBy | null | undefined;
+    props?: DatabaseCommonInteractionProps | undefined;
+  }) => Promise<DashboardHomeOverviewResponse> = (data: {
+    owners?: OwnedBy | null | undefined;
+    props?: DatabaseCommonInteractionProps | undefined;
+  }): Promise<DashboardHomeOverviewResponse> => {
+    return readDashboardHomeOverview({
+      props: data.props || readerProps(),
+      request: {
+        parts: [...HOME_OVERVIEW_PARTS],
+        totals: [...HOME_OVERVIEW_TOTALS],
+        owners: data.owners,
+      },
+    });
+  };
+
+  describe("what a request sends", () => {
+    test("the chip's filter, read back as a list's filter is", () => {
+      const read: OwnedBy | undefined | null = readDashboardHomeOverviewRequest(
+        {
+          parts: ["activeIncidents"],
+          totals: [],
+          owners: bySre().toJSON(),
+        },
+      ).request.owners;
+
+      expect(read).toBeInstanceOf(OwnedBy);
+      expect(read!.toJSON()).toEqual(bySre().toJSON());
+    });
+
+    test("every way the chip matches travels as it is", () => {
+      for (const ownedBy of [
+        new OwnedBy({
+          match: OwnedByMatch.NoneOf,
+          userIds: [USER_ID.toString()],
+          teamIds: [PAYMENTS_TEAM],
+        }),
+        new OwnedBy({ match: OwnedByMatch.NoOwner }),
+        new OwnedBy({ match: OwnedByMatch.AnyOwner }),
+        new OwnedBy({ me: true, myTeams: true }),
+      ]) {
+        // Through JSON, as the browser sends it.
+        const sent: JSONObject = JSON.parse(
+          JSON.stringify({ owners: ownedBy.toJSON() }),
+        ) as JSONObject;
+
+        expect(
+          readDashboardHomeOverviewOwners(sent["owners"])!.toJSON(),
+        ).toEqual(ownedBy.toJSON());
+      }
+    });
+
+    test("Me and My teams stay words: the request names no one's ids for them", () => {
+      const read: OwnedBy | null = readDashboardHomeOverviewOwners({
+        _type: "OwnedBy",
+        match: "AnyOf",
+        me: true,
+        myTeams: true,
+      });
+
+      expect(read!.me).toBe(true);
+      expect(read!.myTeams).toBe(true);
+      expect(read!.userIds).toEqual([]);
+      expect(read!.teamIds).toEqual([]);
+      expect(read!.isReadForReader).toBe(true);
+    });
+
+    test("no filter, none read: an unfiltered request reads as it always has", () => {
+      for (const body of [
+        { parts: ["activeIncidents"], totals: [] },
+        { parts: ["activeIncidents"], totals: [], owners: null },
+      ]) {
+        // Its signals always named (#12726): none, when it named none.
+        expect(readDashboardHomeOverviewRequest(body)).toEqual({
+          request: {
+            parts: [HomeOverviewPart.ActiveIncidents],
+            totals: [],
+            signals: [],
+          },
+          unknownNames: [],
+        });
+        expect(
+          OWNED_BY_QUERY_KEY in readDashboardHomeOverviewRequest(body).request,
+        ).toBe(false);
+      }
+    });
+
+    test.each([
+      ["a chip key, not a filter", "team:sre"],
+      ["a list of ids", [SRE_TEAM]],
+      ["a number", 42],
+      ["a filter without its type", { match: "AnyOf", teamIds: [SRE_TEAM] }],
+      [
+        "another type",
+        { _type: "Search", match: "AnyOf", teamIds: [SRE_TEAM] },
+      ],
+      ["a filter that names nobody", { _type: "OwnedBy", match: "AnyOf" }],
+      [
+        "a match there is not",
+        { _type: "OwnedBy", match: "Everyone", teamIds: [SRE_TEAM] },
+      ],
+      [
+        "an id that is not one",
+        { _type: "OwnedBy", match: "AnyOf", teamIds: ["sre"] },
+      ],
+      [
+        "nobody, naming somebody",
+        { _type: "OwnedBy", match: "NoOwner", teamIds: [SRE_TEAM] },
+      ],
+    ] as Array<[string, unknown]>)(
+      "%s is refused, never read as the whole project",
+      (_case: string, owners: unknown) => {
+        expect(() => {
+          readDashboardHomeOverviewRequest({
+            parts: [...HOME_OVERVIEW_PARTS],
+            totals: [...HOME_OVERVIEW_TOTALS],
+            owners: owners,
+          });
+        }).toThrow(BadDataException);
+      },
+    );
+  });
+
+  describe("what the server reads", () => {
+    test("every part's page and count carry the filter, as the list it opens does", async () => {
+      const ownedBy: OwnedBy = bySre();
+
+      await readWhole({ owners: ownedBy });
+
+      const reads: Array<ReadCall> = partReads();
+
+      // Five parts, a page and a count each.
+      expect(reads).toHaveLength(2 * 5);
+
+      for (const read of reads) {
+        expect(ownersOf(read)).toBe(ownedBy);
+      }
+    });
+
+    test("the totals never do: they are the project's, whoever owns what", async () => {
+      await readWhole({ owners: bySre() });
+
+      const totals: Array<ReadCall> = totalReads();
+
+      expect(totals).toHaveLength(2);
+
+      for (const read of totals) {
+        expect(read.query).toEqual({
+          projectId: PROJECT_ID,
+          isArchived: false,
+        });
+      }
+    });
+
+    test("the filter only adds to a part's query: the rest of it is the unfiltered one", async () => {
+      await readWhole({});
+
+      const unfiltered: Array<ReadCall> = partReads();
+
+      jest.clearAllMocks();
+
+      await readWhole({ owners: bySre() });
+
+      const filtered: Array<ReadCall> = partReads();
+
+      expect(filtered).toHaveLength(unfiltered.length);
+
+      filtered.forEach((read: ReadCall, index: number) => {
+        const query: Record<string, unknown> = {
+          ...(read.query as unknown as Record<string, unknown>),
+        };
+
+        delete query[OWNED_BY_QUERY_KEY];
+
+        expect(query).toEqual(unfiltered[index]!.query);
+        expect(read.select).toEqual(unfiltered[index]!.select);
+        expect(read.sort).toEqual(unfiltered[index]!.sort);
+        expect(read.limit).toEqual(unfiltered[index]!.limit);
+      });
+    });
+
+    test("unfiltered, no read carries a filter at all", async () => {
+      for (const owners of [undefined, null]) {
+        jest.clearAllMocks();
+
+        await readWhole({ owners: owners });
+
+        for (const read of [...partReads(), ...totalReads()]) {
+          expect(OWNED_BY_QUERY_KEY in (read.query as JSONObject)).toBe(false);
+        }
+      }
+    });
+
+    test("filtered, every read is still the reader's own, in the project asked for", async () => {
+      await readWhole({
+        owners: bySre(),
+        props: readerProps({ isMultiTenantRequest: true }),
+      });
+
+      for (const read of [...partReads(), ...totalReads()]) {
+        expect(read.props?.userId?.toString()).toBe(USER_ID.toString());
+        expect(read.props?.tenantId?.toString()).toBe(PROJECT_ID.toString());
+        expect(read.props?.isRoot).toBe(false);
+        expect(read.props?.isMultiTenantRequest).toBeUndefined();
+      }
+    });
+
+    test("Me and My teams are read for the person asking, as their list reads them", async () => {
+      const meAndMyTeams: OwnedBy = new OwnedBy({ me: true, myTeams: true });
+
+      // The same request, from two people in different teams.
+      for (const [userId, teamIds] of [
+        [USER_ID, [SRE_TEAM]],
+        [OTHER_USER, [PAYMENTS_TEAM, SRE_TEAM]],
+      ] as Array<[ObjectID, Array<string>]>) {
+        jest.clearAllMocks();
+
+        await readWhole({
+          owners: meAndMyTeams,
+          props: readerProps({
+            userId: userId,
+            userTeamIds: teamIds.map((teamId: string): ObjectID => {
+              return new ObjectID(teamId);
+            }),
+          }),
+        });
+
+        for (const read of partReads()) {
+          // The query keeps the words; the service reads them for its caller.
+          expect(ownersOf(read)).toBe(meAndMyTeams);
+
+          const forCaller: OwnedBy = OwnedByFilter.readForCaller(
+            read.query as unknown as Record<string, unknown>,
+            read.props!,
+          )[OWNED_BY_QUERY_KEY] as OwnedBy;
+
+          expect(forCaller.getOwnerUserIds()).toEqual([userId.toString()]);
+          expect(forCaller.getOwnerTeamIds()).toEqual(teamIds);
+        }
+      }
+    });
+
+    test("a part with nothing open is not read, filtered or not", async () => {
+      incidentStates.mockResolvedValue([] as never);
+
+      const answer: DashboardHomeOverviewResponse = await readWhole({
+        owners: bySre(),
+      });
+
+      expect(answer.activeIncidents).toEqual({ items: [], count: 0 });
+      expect(incidents.findBy).not.toHaveBeenCalled();
+      expect(incidents.countBy).not.toHaveBeenCalled();
+    });
+
+    test("a part asked alone after a change carries the filter; its total with it does not", async () => {
+      const ownedBy: OwnedBy = bySre();
+
+      await readDashboardHomeOverview({
+        props: readerProps(),
+        request: {
+          parts: [HomeOverviewPart.NotOperationalMonitors],
+          totals: [HomeOverviewTotal.TotalMonitors],
+          owners: ownedBy,
+        },
+      });
+
+      expect(ownersOf(callsOf(monitors.findBy)[0]!)).toBe(ownedBy);
+      expect(
+        callsOf(monitors.countBy).map((read: ReadCall): unknown => {
+          return ownersOf(read);
+        }),
+      ).toEqual(expect.arrayContaining([ownedBy, undefined]));
+      expect(callsOf(monitors.countBy)).toHaveLength(2);
+    });
+
+    test("withOwners adds the filter under owners, and leaves an unfiltered query as it is", () => {
+      const query: Record<string, unknown> = { projectId: PROJECT_ID };
+      const ownedBy: OwnedBy = bySre();
+
+      expect(withOwners<Incident>(query, null)).toBe(query);
+      expect(withOwners<Incident>(query, ownedBy)).toEqual({
+        projectId: PROJECT_ID,
+        owners: ownedBy,
+      });
+      // The query it was given is not changed.
+      expect(query).toEqual({ projectId: PROJECT_ID });
+    });
   });
 });
 
@@ -1702,5 +2061,189 @@ describe("who may read a project's Home (#12726)", () => {
       });
 
     expect(answer[HomeOverviewPart.ActiveIncidents]?.count).toBe(7);
+  });
+});
+
+/*
+ * THE OWNER FILTER BESIDE THE SIGNALS (#12701, #12726).
+ *
+ * Home names no signal while it filters by owner: none of that work has
+ * owners. But a request may still carry both - an older tab, or a script
+ * calling the API - and then the filter narrows the five parts alone, as it
+ * does with the totals: every signal is read for the whole project, exactly
+ * as it is unfiltered.
+ */
+describe("the owner filter beside the signals (#12701, #12726)", () => {
+  const SRE_TEAM: string = "66666666-6666-4666-8666-666666666661";
+
+  const bySre: () => OwnedBy = (): OwnedBy => {
+    return new OwnedBy({ match: OwnedByMatch.AnyOf, teamIds: [SRE_TEAM] });
+  };
+
+  test("a request may carry both, and each is read back as it was sent", () => {
+    const read: DashboardHomeOverviewRequest = readDashboardHomeOverviewRequest(
+      {
+        parts: ["activeIncidents"],
+        signals: ["newAiInsights", "unresolvedExceptions"],
+        owners: bySre().toJSON(),
+      },
+    ).request;
+
+    expect(read.parts).toEqual([HomeOverviewPart.ActiveIncidents]);
+    expect(read.signals).toEqual([
+      HomeOverviewSignal.UnresolvedExceptions,
+      HomeOverviewSignal.NewAiInsights,
+    ]);
+    expect(read.owners).toBeInstanceOf(OwnedBy);
+    expect(read.owners!.toJSON()).toEqual(bySre().toJSON());
+  });
+
+  test("only the parts are narrowed: every signal is read for the whole project", async () => {
+    const signals: SignalSpies = spyOnSignals();
+    const ownedBy: OwnedBy = bySre();
+
+    const answer: DashboardHomeOverviewResponse =
+      await readDashboardHomeOverview({
+        props: readerProps(),
+        request: {
+          parts: [...HOME_OVERVIEW_PARTS],
+          totals: [...HOME_OVERVIEW_TOTALS],
+          signals: [...HOME_OVERVIEW_SIGNALS],
+          owners: ownedBy,
+        },
+      });
+
+    // The parts carry the filter...
+    for (const spy of [incidents.findBy, alerts.findBy, maintenance.findBy]) {
+      expect(callsOf(spy).length).toBeGreaterThan(0);
+
+      for (const read of callsOf(spy)) {
+        expect(
+          (read.query as unknown as Record<string, unknown>)[
+            OWNED_BY_QUERY_KEY
+          ],
+        ).toBe(ownedBy);
+      }
+    }
+
+    // ... and no signal's read does, nor any of their statuses'.
+    const signalReads: Array<ReadCall> = [
+      signals.statuses,
+      signals.cases.findBy,
+      signals.cases.countBy,
+      signals.runs.findBy,
+      signals.runs.countBy,
+      signals.dataSecurityIssues.findBy,
+      signals.dataSecurityIssues.countBy,
+      signals.exceptions.findBy,
+      signals.exceptions.countBy,
+      signals.insights.findBy,
+      signals.insights.countBy,
+    ].flatMap((spy: SpyInstance): Array<ReadCall> => {
+      return callsOf(spy);
+    });
+
+    expect(signalReads.length).toBeGreaterThanOrEqual(
+      HOME_OVERVIEW_SIGNALS.length,
+    );
+
+    for (const read of signalReads) {
+      expect(OWNED_BY_QUERY_KEY in (read.query as JSONObject)).toBe(false);
+    }
+
+    // Data Observability's issues (#12739) are worked out once, for the reader and the whole project.
+    expect(signals.dataObservability).toHaveBeenCalledTimes(1);
+    const dataObservabilityRead: {
+      projectId: ObjectID;
+      reader: DatabaseCommonInteractionProps;
+    } = signals.dataObservability.mock.calls[0]![0] as {
+      projectId: ObjectID;
+      reader: DatabaseCommonInteractionProps;
+    };
+    expect(dataObservabilityRead.projectId).toEqual(PROJECT_ID);
+    expect(dataObservabilityRead.reader.userId).toEqual(USER_ID);
+    expect(dataObservabilityRead.reader.isRoot).toBe(false);
+
+    // Each signal answers as it does unfiltered.
+    expect(signalOf(answer, HomeOverviewSignal.OpenSecurityCases).count).toBe(
+      4,
+    );
+    expect(
+      signalOf(answer, HomeOverviewSignal.OpenDataSecurityIssues).count,
+    ).toBe(12);
+    expect(
+      signalOf(answer, HomeOverviewSignal.OpenDataObservabilityIssues).count,
+    ).toBe(7);
+    expect(
+      signalOf(answer, HomeOverviewSignal.UnresolvedExceptions).count,
+    ).toBe(230);
+    expect(signalOf(answer, HomeOverviewSignal.NewAiInsights).count).toBe(3);
+  });
+
+  test("the signals read the same with the filter as without it", async () => {
+    const signals: SignalSpies = spyOnSignals();
+
+    interface SignalsRead {
+      reads: Array<ReadCall>;
+      // What Data Observability's reader was asked: whose, for which project.
+      dataObservability: Array<unknown>;
+    }
+
+    const read: (owners: OwnedBy | null) => Promise<SignalsRead> = async (
+      owners: OwnedBy | null,
+    ): Promise<SignalsRead> => {
+      jest.clearAllMocks();
+
+      await readDashboardHomeOverview({
+        props: readerProps(),
+        request: {
+          parts: [HomeOverviewPart.ActiveIncidents],
+          totals: [],
+          signals: [...HOME_OVERVIEW_SIGNALS],
+          owners: owners,
+        },
+      });
+
+      return {
+        reads: [
+          signals.statuses,
+          signals.cases.findBy,
+          signals.runs.findBy,
+          signals.dataSecurityIssues.findBy,
+          signals.exceptions.findBy,
+          signals.insights.findBy,
+        ].flatMap((spy: SpyInstance): Array<ReadCall> => {
+          return callsOf(spy);
+        }),
+        dataObservability: signals.dataObservability.mock.calls.map(
+          (call: Array<unknown>): unknown => {
+            const asked: {
+              projectId: ObjectID;
+              reader: DatabaseCommonInteractionProps;
+            } = call[0] as {
+              projectId: ObjectID;
+              reader: DatabaseCommonInteractionProps;
+            };
+
+            return { projectId: asked.projectId, reader: asked.reader };
+          },
+        ),
+      };
+    };
+
+    const unfiltered: SignalsRead = await read(null);
+    const filtered: SignalsRead = await read(bySre());
+
+    expect(unfiltered.reads.length).toBeGreaterThan(0);
+    expect(filtered.reads).toHaveLength(unfiltered.reads.length);
+
+    filtered.reads.forEach((call: ReadCall, index: number) => {
+      expect(call.query).toEqual(unfiltered.reads[index]!.query);
+      expect(call.select).toEqual(unfiltered.reads[index]!.select);
+      expect(call.limit).toEqual(unfiltered.reads[index]!.limit);
+    });
+
+    expect(unfiltered.dataObservability).toHaveLength(1);
+    expect(filtered.dataObservability).toEqual(unfiltered.dataObservability);
   });
 });

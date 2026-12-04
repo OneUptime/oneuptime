@@ -83,6 +83,8 @@ const NOT_PASSED = {
     "APP_VERSION",
     "BACKUP_POSTGRES_BIN_DIR",
     "GIT_SHA",
+    // The Helm chart's release, for the app to find its migrate Job (#12889).
+    "HELM_RELEASE_NAME",
     "HOME",
     "HOSTNAME",
     "HTTPS_PROXY",

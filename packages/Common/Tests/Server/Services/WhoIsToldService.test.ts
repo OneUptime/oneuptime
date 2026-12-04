@@ -7281,4 +7281,20 @@ describe("the resolver's pure helpers", () => {
     expect(canServerSendBy(statuses, ServerSendingChannel.Push)).toBe(true);
     expect(canServerSendBy([], ServerSendingChannel.Email)).toBeNull();
   });
+
+  test("a number Twilio refused while other SMS went out (#12941) leaves the server able to send SMS: no 'server cannot send'", () => {
+    const sms: ServerChannelStatus = {
+      ...serverStatus(ServerSendingChannel.SMS, ServerSendingState.Working),
+      recipientRefusals: [
+        {
+          recipient: "+15555550123",
+          reason:
+            "Twilio error 21610: The recipient replied STOP, so Twilio no longer sends them SMS from this number.",
+          at: "2026-12-04T09:00:00.000Z",
+        },
+      ],
+    };
+
+    expect(canServerSendBy([sms], ServerSendingChannel.SMS)).toBe(true);
+  });
 });

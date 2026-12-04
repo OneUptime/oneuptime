@@ -199,7 +199,14 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     breadcrumb: ["OneUptime Health"],
     icon: IconProp.Logs,
     iconColor: "emerald",
-    keywords: ["service logs", "diagnostics", "health logs", "logs"],
+    keywords: [
+      "service logs",
+      "diagnostics",
+      "health logs",
+      "logs",
+      "log level",
+      "debug",
+    ],
   },
   {
     id: "admin-health-telemetry",

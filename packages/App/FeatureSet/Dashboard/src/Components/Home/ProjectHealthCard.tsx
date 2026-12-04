@@ -3,10 +3,12 @@ import AppLink from "../AppLink/AppLink";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { HomeCounts } from "./HomeOverviewData";
+import { HomeOwnerFacets } from "./HomeOwnerFilter";
 import { formatRelativeTime, isJustNow } from "./HomeRelativeTime";
 import OverviewStats from "./OverviewStats";
 import {
   getProjectHealth,
+  OWNERS_SCOPE_NOTE,
   ProjectHealth,
   ProjectHealthKind,
   ProjectHealthTone,
@@ -28,6 +30,10 @@ import React, { FunctionComponent, ReactElement } from "react";
  * thing open - red for an incident, amber for anything else that needs
  * someone, indigo for maintenance in progress, green when all is well and
  * grey before anything is monitored.
+ *
+ * Filtered by owner (#12701), it says so under the sentence, in every state
+ * but the one whose headline already names the owners picked: a red "2
+ * active incidents" that are one team's must not read as the project's.
  */
 
 export interface ComponentProps {
@@ -53,6 +59,12 @@ export interface ComponentProps {
    * before Data Observability's issues land.
    */
   isAwaitingSignals?: boolean | undefined;
+  /*
+   * The counts are what the Owner chip's people and teams own (#12701), and
+   * the numbers open their lists with the same chip set (`ownerFacets`).
+   */
+  isFilteredByOwner?: boolean | undefined;
+  ownerFacets?: HomeOwnerFacets | null | undefined;
 }
 
 /*
@@ -89,7 +101,9 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
 
   const verdict: ProjectHealth | null = props.counts
-    ? getProjectHealth(props.counts)
+    ? getProjectHealth(props.counts, {
+        isFilteredByOwner: props.isFilteredByOwner,
+      })
     : null;
 
   // What the headline says now: nothing yet, while a signal may still move it.
@@ -252,6 +266,21 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
                 >
                   {translateProjectHealthText(translator, health.summary)}
                 </p>
+                {props.isFilteredByOwner &&
+                health.kind !== ProjectHealthKind.OwnersClear ? (
+                  <p
+                    data-testid="home-health-owner-scope"
+                    className="mt-2 flex max-w-2xl items-start gap-1.5 text-xs font-medium text-gray-600"
+                  >
+                    <Icon
+                      icon={IconProp.Filter}
+                      className="mt-px h-3.5 w-3.5 flex-none"
+                    />
+                    <span className="min-w-0">
+                      {translator.translateText(OWNERS_SCOPE_NOTE)}
+                    </span>
+                  </p>
+                ) : null}
                 {health.kind === ProjectHealthKind.NotSetUp &&
                 props.canCreateMonitor ? (
                   <AppLink
@@ -295,7 +324,11 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
           {refreshButton}
         </div>
       </div>
-      <OverviewStats counts={props.counts} isLoading={props.isLoading} />
+      <OverviewStats
+        counts={props.counts}
+        isLoading={props.isLoading}
+        ownerFacets={props.isFilteredByOwner ? props.ownerFacets : null}
+      />
     </section>
   );
 };

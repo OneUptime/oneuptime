@@ -1,4 +1,4 @@
-import { LogLevel } from "../EnvironmentConfig";
+import { LogFormat, LogLevel } from "../EnvironmentConfig";
 import OneUptimeTelemetry, {
   TelemetryCounter,
   TelemetryLogger,
@@ -12,7 +12,16 @@ import { ERROR_CLASS_ATTRIBUTE_KEY } from "../../Types/Telemetry/UnitOfWork";
 import { SeverityNumber } from "@opentelemetry/api-logs";
 import Exception from "../../Types/Exception/Exception";
 import { JSONObject } from "../../Types/JSON";
-import ConfigLogLevel from "../Types/ConfigLogLevel";
+import ConfigLogLevel, {
+  isConfigLogLevelEnabled,
+  moreVerboseConfigLogLevel,
+  parseConfigLogLevel,
+} from "../Types/ConfigLogLevel";
+import ConfigLogFormat, {
+  parseConfigLogFormat,
+} from "../Types/ConfigLogFormat";
+import { formatLogLine } from "./LogLine";
+import { toErrorReference } from "../../Types/Exception/UnexplainedError";
 import {
   REDACTED,
   isSensitiveLogKey,
@@ -53,6 +62,63 @@ export interface LogAttributes {
 export const EXTERNAL_FAULT: LogAttributes = {
   [ERROR_CLASS_ATTRIBUTE_KEY]: ErrorClass.UserError,
 };
+
+// The attribute OPERATOR_NOTICE sets. A switch: it is never written to a sink.
+export const OPERATOR_NOTICE_ATTRIBUTE_KEY: string = "oneuptime.log.notice";
+
+/**
+ * Attach to a line an operator must see whatever LOG_LEVEL says, at the
+ * level it is logged at: a crash of the process, a migration's progress, a
+ * refused callback the docs tell operators to look for.
+ *
+ *   logger.info(`Applying schema migration ${name} (3 of 12)`, OPERATOR_NOTICE);
+ *
+ * Only LOG_LEVEL=OFF silences such a line. Docker Compose ran at ERROR for
+ * years, and a line meant for the operator that logger.info or logger.warn
+ * wrote there was printed nowhere. Use it for lines that are few by nature
+ * or limited in number by their caller: it is no way around LOG_LEVEL for
+ * the ordinary flow of a busy server.
+ */
+export const OPERATOR_NOTICE: LogAttributes = {
+  [OPERATOR_NOTICE_ATTRIBUTE_KEY]: true,
+};
+
+const isOperatorNotice: (attributes?: LogAttributes) => boolean = (
+  attributes?: LogAttributes,
+): boolean => {
+  try {
+    return attributes?.[OPERATOR_NOTICE_ATTRIBUTE_KEY] === true;
+  } catch {
+    return false;
+  }
+};
+
+/*
+ * The level this process was started with, read once: EnvironmentConfig
+ * accepts LOG_LEVEL in any case already, and this is the last guard. A
+ * value that names no level logs at INFO, never as if OFF had been chosen
+ * (#12873): that turned off every line, crashes included.
+ */
+const CONFIGURED_LOG_LEVEL: ConfigLogLevel =
+  parseConfigLogLevel(LogLevel) || ConfigLogLevel.INFO;
+
+/*
+ * The shape of the lines this process prints (#12829), read once: text, the
+ * default, or json when LOG_FORMAT says so. EnvironmentConfig reads it in
+ * any case already, and this is the last guard.
+ */
+const CONFIGURED_LOG_FORMAT: ConfigLogFormat =
+  parseConfigLogFormat(LogFormat) || ConfigLogFormat.TEXT;
+
+/*
+ * A level raised for a while in OneUptime Health > Diagnostic Logs (#12835,
+ * RaisedLogLevel.ts): logged at until `untilMs`, and LOG_LEVEL again from
+ * then on, whether or not anything clears it.
+ */
+export interface LogLevelOverride {
+  level: ConfigLogLevel;
+  untilMs: number;
+}
 
 export interface RequestLike {
   requestId?: string;
@@ -147,13 +213,20 @@ export default class logger {
     }
   }
 
-  // `body` has already been through redactBody -- see the level methods.
-  private static record(level: string, body: LogBody): string | undefined {
+  /*
+   * `body` has already been through redactBody -- see the level methods.
+   * `time` is the one the line printed for it carries.
+   */
+  private static record(
+    level: string,
+    body: LogBody,
+    time: string = new Date().toISOString(),
+  ): string | undefined {
     try {
       const message: string = this.serializeRedactedBody(body);
 
       this.recentLogs.push({
-        time: new Date().toISOString(),
+        time: time,
         level: level,
         message:
           message.length > this.maxRecentLogMessageLength
@@ -189,40 +262,114 @@ export default class logger {
     return this.recentLogs.slice(this.recentLogs.length - limit);
   }
 
-  public static getLogLevel(): ConfigLogLevel {
-    if (!LogLevel) {
-      return ConfigLogLevel.INFO;
-    }
+  // A raised level and when it ends (#12835): null for none.
+  private static levelOverride: LogLevelOverride | null = null;
 
-    return LogLevel;
+  // The level this process was started with: LOG_LEVEL's.
+  public static getConfiguredLogLevel(): ConfigLogLevel {
+    return CONFIGURED_LOG_LEVEL;
   }
 
-  public static isLevelEnabled(level: ConfigLogLevel): boolean {
-    const current: ConfigLogLevel = this.getLogLevel();
+  /*
+   * Log at `override.level` until `override.untilMs` (#12835), or at
+   * LOG_LEVEL again for null. A raise only ever adds lines: never less than
+   * LOG_LEVEL logs, and LOG_LEVEL=OFF still prints nothing.
+   */
+  public static setLogLevelOverride(override: LogLevelOverride | null): void {
+    this.levelOverride = override;
+  }
 
-    switch (level) {
-      case ConfigLogLevel.DEBUG:
-        return current === ConfigLogLevel.DEBUG;
-      case ConfigLogLevel.INFO:
-        return (
-          current === ConfigLogLevel.DEBUG || current === ConfigLogLevel.INFO
-        );
-      case ConfigLogLevel.WARN:
-        return (
-          current === ConfigLogLevel.DEBUG ||
-          current === ConfigLogLevel.INFO ||
-          current === ConfigLogLevel.WARN
-        );
-      case ConfigLogLevel.ERROR:
-        return (
-          current === ConfigLogLevel.DEBUG ||
-          current === ConfigLogLevel.INFO ||
-          current === ConfigLogLevel.WARN ||
-          current === ConfigLogLevel.ERROR
-        );
-      default:
-        return false;
+  /*
+   * The level this process logs at: LOG_LEVEL's, or a raised one while it
+   * lasts. Read for every line, so it costs a clock read at most - the raise
+   * itself is read elsewhere, every few seconds.
+   */
+  public static getLogLevel(): ConfigLogLevel {
+    const configured: ConfigLogLevel = this.getConfiguredLogLevel();
+    const override: LogLevelOverride | null = this.levelOverride;
+
+    if (
+      !override ||
+      configured === ConfigLogLevel.OFF ||
+      Date.now() >= override.untilMs
+    ) {
+      return configured;
     }
+
+    return moreVerboseConfigLogLevel(configured, override.level);
+  }
+
+  // The shape of the lines this process prints: LOG_FORMAT's.
+  public static getLogFormat(): ConfigLogFormat {
+    return CONFIGURED_LOG_FORMAT;
+  }
+
+  /*
+   * The line a record is printed as (#12829), in LOG_FORMAT (LogLine.ts):
+   * the time, the level and, inside a request, its reference before the
+   * body, or one JSON object. `body` has been through redactBody, and
+   * `serialized` is what record() kept of it, so neither is redacted or
+   * serialized again. `attributes` are those OpenTelemetry's record gets: a
+   * JSON line carries them, redacted the same way.
+   */
+  private static lineOf(data: {
+    level: string;
+    time: string;
+    body: LogBody;
+    serialized: string | undefined;
+    attributes?: LogAttributes | undefined;
+  }): string {
+    try {
+      const ambient: Record<string, string | number | boolean> =
+        TelemetryContext.getAttributes();
+      const requestId: unknown =
+        data.attributes?.requestId || ambient["requestId"];
+      const format: ConfigLogFormat = this.getLogFormat();
+      const json: boolean = format === ConfigLogFormat.JSON;
+
+      return formatLogLine(format, {
+        time: data.time,
+        level: data.level,
+        body: data.body,
+        message:
+          data.serialized !== undefined
+            ? data.serialized
+            : this.serializeRedactedBody(data.body),
+        reference:
+          typeof requestId === "string" ? toErrorReference(requestId) : null,
+        service: json ? OneUptimeTelemetry.serviceName : null,
+        attributes: json
+          ? this.sanitizeAttributes(ambient, data.attributes)
+          : undefined,
+      });
+    } catch {
+      // A line that could not be shaped is still printed, as it reads.
+      return data.serialized !== undefined
+        ? data.serialized
+        : this.serializeRedactedBody(data.body);
+    }
+  }
+
+  // Whether a line logged at `level` is written.
+  public static isLevelEnabled(level: ConfigLogLevel): boolean {
+    return isConfigLogLevelEnabled(this.getLogLevel(), level);
+  }
+
+  /*
+   * Whether a line logged at `level` with these attributes is written: when
+   * its level is on, and, for an OPERATOR_NOTICE, at every level but OFF.
+   */
+  private static isWritten(
+    level: ConfigLogLevel,
+    attributes?: LogAttributes,
+  ): boolean {
+    if (this.isLevelEnabled(level)) {
+      return true;
+    }
+
+    return (
+      isOperatorNotice(attributes) && this.getLogLevel() !== ConfigLogLevel.OFF
+    );
   }
 
   /*
@@ -337,6 +484,11 @@ export default class logger {
       }
 
       for (const key of keys) {
+        // A switch for this logger, not a fact about the line.
+        if (key === OPERATOR_NOTICE_ATTRIBUTE_KEY) {
+          continue;
+        }
+
         try {
           const value: string | number | boolean | undefined = source[key];
 
@@ -366,29 +518,22 @@ export default class logger {
   }
 
   public static info(message: LogBody, attributes?: LogAttributes): void {
-    const logLevel: ConfigLogLevel = this.getLogLevel();
-
-    if (logLevel === ConfigLogLevel.DEBUG || logLevel === ConfigLogLevel.INFO) {
+    if (this.isWritten(ConfigLogLevel.INFO, attributes)) {
       const body: LogBody = this.redactBody(message);
+      const time: string = new Date().toISOString();
+      const serialized: string | undefined = this.record("INFO", body, time);
 
       // eslint-disable-next-line no-console
-      console.info(body);
-
-      const serialized: string | undefined = this.record("INFO", body);
+      console.info(
+        this.lineOf({ level: "INFO", time, body, serialized, attributes }),
+      );
 
       this.emitRedacted(body, SeverityNumber.INFO, attributes, serialized);
     }
   }
 
   public static error(message: LogBody, attributes?: LogAttributes): void {
-    const logLevel: ConfigLogLevel = this.getLogLevel();
-
-    if (
-      logLevel === ConfigLogLevel.DEBUG ||
-      logLevel === ConfigLogLevel.INFO ||
-      logLevel === ConfigLogLevel.WARN ||
-      logLevel === ConfigLogLevel.ERROR
-    ) {
+    if (this.isWritten(ConfigLogLevel.ERROR, attributes)) {
       const body: LogBody = this.redactBody(message);
       /*
        * An explicit `error.class` attribute is a site-level declaration and is
@@ -416,13 +561,14 @@ export default class logger {
          * whose Exception declares another class, and - from the recorder -
          * a class a site declared a client's outside any request.
          *
-         * Deliberately NOT this.warn(): Logger.warn is gated on
-         * DEBUG/INFO/WARN and config.example.env ships LOG_LEVEL=ERROR, so
-         * routing through warn() would delete the line from stdout AND from
-         * the support-bundle ring buffer on every Docker Compose install —
-         * and those lines are how an operator discovers a tenant
-         * misconfiguration. Keep the ERROR-level gate; export at WARN
-         * severity.
+         * Deliberately NOT this.warn(): Logger.warn prints only at
+         * DEBUG/INFO/WARN, and LOG_LEVEL=ERROR is what config.example.env
+         * shipped until #12762 (Docker Compose installs made before then
+         * keep it) and what OneUptime Cloud runs at, so routing through
+         * warn() would delete the line from stdout there, and from the
+         * OTLP export — and those lines are how an operator discovers a
+         * tenant misconfiguration. Keep the ERROR-level gate; export at
+         * WARN severity.
          *
          * Kept inside error() rather than added as a new Logger method
          * because a number of test suites mock the logger with `error` and no
@@ -435,28 +581,37 @@ export default class logger {
          * FULL STACK STRING whenever redaction fired, and that stack
          * otherwise parses straight into an Issue.
          */
-        // eslint-disable-next-line no-console
-        console.warn(body);
+        const demotedAttributes: LogAttributes = {
+          ...(attributes || {}),
+          [ERROR_CLASS_ATTRIBUTE_KEY]: errorClass,
+        };
+        const warnTime: string = new Date().toISOString();
+        const serializedWarn: string | undefined = this.record(
+          "WARN",
+          body,
+          warnTime,
+        );
 
-        const serializedWarn: string | undefined = this.record("WARN", body);
+        // eslint-disable-next-line no-console
+        console.warn(
+          this.lineOf({
+            level: "WARN",
+            time: warnTime,
+            body,
+            serialized: serializedWarn,
+            attributes: demotedAttributes,
+          }),
+        );
 
         this.emitRedacted(
           body,
           SeverityNumber.WARN,
-          {
-            ...(attributes || {}),
-            [ERROR_CLASS_ATTRIBUTE_KEY]: errorClass,
-          },
+          demotedAttributes,
           serializedWarn,
         );
 
         return;
       }
-
-      // eslint-disable-next-line no-console
-      console.error(body);
-
-      const serializedError: string | undefined = this.record("ERROR", body);
 
       /*
        * Preserve structured exception details for actionable ERROR logs when
@@ -482,48 +637,75 @@ export default class logger {
         }
       }
 
+      const errorAttributes: LogAttributes = {
+        ...errorDetails,
+        ...(attributes || {}),
+        [ERROR_CLASS_ATTRIBUTE_KEY]: errorClass,
+      };
+      const time: string = new Date().toISOString();
+      const serializedError: string | undefined = this.record(
+        "ERROR",
+        body,
+        time,
+      );
+
+      // eslint-disable-next-line no-console
+      console.error(
+        this.lineOf({
+          level: "ERROR",
+          time,
+          body,
+          serialized: serializedError,
+          attributes: errorAttributes,
+        }),
+      );
+
       this.emitRedacted(
         body,
         SeverityNumber.ERROR,
-        {
-          ...errorDetails,
-          ...(attributes || {}),
-          [ERROR_CLASS_ATTRIBUTE_KEY]: errorClass,
-        },
+        errorAttributes,
         serializedError,
       );
     }
   }
 
   public static warn(message: LogBody, attributes?: LogAttributes): void {
-    const logLevel: ConfigLogLevel = this.getLogLevel();
-
-    if (
-      logLevel === ConfigLogLevel.DEBUG ||
-      logLevel === ConfigLogLevel.INFO ||
-      logLevel === ConfigLogLevel.WARN
-    ) {
+    if (this.isWritten(ConfigLogLevel.WARN, attributes)) {
       const body: LogBody = this.redactBody(message);
+      const time: string = new Date().toISOString();
+      const serialized: string | undefined = this.record("WARN", body, time);
 
       // eslint-disable-next-line no-console
-      console.warn(body);
-
-      const serialized: string | undefined = this.record("WARN", body);
+      console.warn(
+        this.lineOf({ level: "WARN", time, body, serialized, attributes }),
+      );
 
       this.emitRedacted(body, SeverityNumber.WARN, attributes, serialized);
+      return;
+    }
+
+    /*
+     * Below LOG_LEVEL=ERROR, and not OFF: neither printed nor exported, but
+     * kept in the recent logs (#12762). Diagnostic Logs and the support
+     * bundle read them, and they are where a warning an install at ERROR
+     * hides is found afterwards: telemetry that could not be stored, a
+     * datastore a check could not read.
+     */
+    if (this.getLogLevel() !== ConfigLogLevel.OFF) {
+      this.record("WARN", this.redactBody(message));
     }
   }
 
   public static debug(message: LogBody, attributes?: LogAttributes): void {
-    const logLevel: ConfigLogLevel = this.getLogLevel();
-
-    if (logLevel === ConfigLogLevel.DEBUG) {
+    if (this.isWritten(ConfigLogLevel.DEBUG, attributes)) {
       const body: LogBody = this.redactBody(message);
+      const time: string = new Date().toISOString();
+      const serialized: string | undefined = this.record("DEBUG", body, time);
 
       // eslint-disable-next-line no-console
-      console.debug(body);
-
-      const serialized: string | undefined = this.record("DEBUG", body);
+      console.debug(
+        this.lineOf({ level: "DEBUG", time, body, serialized, attributes }),
+      );
 
       this.emitRedacted(body, SeverityNumber.DEBUG, attributes, serialized);
     }
@@ -591,15 +773,26 @@ export default class logger {
   }
 
   public static trace(message: LogBody, attributes?: LogAttributes): void {
-    const logLevel: ConfigLogLevel = this.getLogLevel();
-
-    if (logLevel === ConfigLogLevel.DEBUG) {
+    if (this.isWritten(ConfigLogLevel.DEBUG, attributes)) {
       const body: LogBody = this.redactBody(message);
+      const time: string = new Date().toISOString();
+      const serialized: string | undefined = this.record("TRACE", body, time);
+      const line: string = this.lineOf({
+        level: "TRACE",
+        time,
+        body,
+        serialized,
+        attributes,
+      });
 
-      // eslint-disable-next-line no-console
-      console.trace(body);
-
-      const serialized: string | undefined = this.record("TRACE", body);
+      if (this.getLogFormat() === ConfigLogFormat.JSON) {
+        // console.trace adds where it was called from, over many lines.
+        // eslint-disable-next-line no-console
+        console.debug(line);
+      } else {
+        // eslint-disable-next-line no-console
+        console.trace(line);
+      }
 
       this.emitRedacted(body, SeverityNumber.TRACE, attributes, serialized);
     }

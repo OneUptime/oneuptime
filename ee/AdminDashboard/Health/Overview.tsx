@@ -161,11 +161,39 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
   const failingQueues: number = toNumberOrNull(queues["failingQueues"]) || 0;
   const unavailableQueues: number =
     toNumberOrNull(queues["unavailableQueues"]) || 0;
+  // Queues no server takes jobs from, or whose scheduled jobs are overdue (#12927).
+  const withoutWorkersQueues: number =
+    toNumberOrNull(queues["withoutWorkersQueues"]) || 0;
+  const overdueQueues: number = toNumberOrNull(queues["overdueQueues"]) || 0;
+  const workersUnknownQueues: number =
+    toNumberOrNull(queues["workersUnknownQueues"]) || 0;
   const failedJobs: number = toNumberOrNull(queues["failedJobs"]) || 0;
 
   let queueStatus: HealthStatus;
   if (unavailableQueues > 0) {
     queueStatus = { text: "Degraded", color: Red };
+  } else if (withoutWorkersQueues > 0) {
+    queueStatus = {
+      text: translator.translatePlural(
+        {
+          one: "{{count}} without workers",
+          other: "{{count}} without workers",
+        },
+        withoutWorkersQueues,
+      ),
+      color: Red,
+    };
+  } else if (overdueQueues > 0) {
+    queueStatus = {
+      text: translator.translatePlural(
+        {
+          one: "{{count}} behind schedule",
+          other: "{{count}} behind schedule",
+        },
+        overdueQueues,
+      ),
+      color: Red,
+    };
   } else if (failingQueues > 0) {
     queueStatus = {
       text: translator.translatePlural(
@@ -247,6 +275,10 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
                         failedJobs,
                       ),
                     ]
+                  : []),
+                // Where Valkey would not say who works the queues (#12927).
+                ...(workersUnknownQueues > 0
+                  ? [translator.translateText("Workers unknown") as string]
                   : []),
               ],
               translator,

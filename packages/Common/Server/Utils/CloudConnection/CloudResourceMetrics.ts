@@ -115,6 +115,7 @@ import AzureCloudConnector, {
   selectAzureMetrics,
 } from "./Azure/AzureCloudConnector";
 import { AzureMetricDefinition } from "./Azure/AzureArm";
+import { readAzureResourcesWithoutMetrics } from "./Azure/AzureMetricMemory";
 import { findCloudAddedMetricReaders } from "./CloudAddedMetricReaders";
 import CloudConnectionPullRunner from "./CloudConnectionPullRunner";
 import CloudConnectionScheduler from "./CloudConnectionScheduler";
@@ -673,7 +674,9 @@ export default class CloudResourceMetrics {
   }
 
   // The resource's ARM id: as its metrics name it, else its provider id.
-  private static azureResourceIdOf(target: CloudResourceTarget): string {
+  private static azureResourceIdOf(
+    target: Pick<CloudResourceTarget, "attributes" | "resource">,
+  ): string {
     return (
       target.attributes[AZURE_MONITOR_RESOURCE_ID_ATTRIBUTE] ||
       String(target.resource.providerResourceId || "")
@@ -2065,6 +2068,22 @@ export default class CloudResourceMetrics {
       return null;
     }
 
+    /*
+     * Azure Monitor keeps no metrics of it - a private endpoint's network
+     * interface (#12990) - so the reads never ask: there is nothing to say
+     * of how they went.
+     */
+    if (
+      CloudResourceMetrics.isAzureWithoutMetrics({
+        resource: target.resource,
+        provider: target.provider,
+        connection,
+        attributes: target.attributes || {},
+      })
+    ) {
+      return null;
+    }
+
     if (!connection.isEnabled) {
       return {
         state: CloudMetricCollectionState.Off,
@@ -2154,15 +2173,42 @@ export default class CloudResourceMetrics {
 
     const state: CloudConnectionPullState =
       CloudConnectionPullRunner.readPullState(target.connection.pullState);
-    const armId: string = CloudResourceMetrics.azureResourceIdOf(
-      target as CloudResourceTarget,
-    ).toLowerCase();
+    const armId: string =
+      CloudResourceMetrics.azureResourceIdOf(target).toLowerCase();
 
     return armId
       ? readCloudResourceMetricStatus(
           (state.azureMetricStatus as JSONObject | undefined)?.[armId],
         )
       : {};
+  }
+
+  /*
+   * Whether the connection's inventory found Azure Monitor keeps no
+   * metrics of the resource (azureResourcesWithoutMetrics), so its reads
+   * leave it out.
+   */
+  private static isAzureWithoutMetrics(
+    target: Pick<
+      CloudResourceTarget,
+      "resource" | "provider" | "connection" | "attributes"
+    >,
+  ): boolean {
+    if (target.provider !== CloudProvider.Azure || !target.connection) {
+      return false;
+    }
+
+    const state: CloudConnectionPullState =
+      CloudConnectionPullRunner.readPullState(target.connection.pullState);
+    const armId: string =
+      CloudResourceMetrics.azureResourceIdOf(target).toLowerCase();
+
+    return (
+      Boolean(armId) &&
+      readAzureResourcesWithoutMetrics(state.azureResourcesWithoutMetrics).has(
+        armId,
+      )
+    );
   }
 
   // What the reasons need of the connection: none when no connection reads the resource.

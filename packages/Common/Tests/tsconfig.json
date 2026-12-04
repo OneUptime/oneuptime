@@ -7,8 +7,8 @@
    * those (see ../Scripts/compile-tests.js). Its "include" and "exclude" are
    * inherited and resolve against packages/Common, where they are written.
    * The tsconfig.json in Tests/App, Tests/UI, Tests/Server,
-   * Tests/Server/Services, Tests/Server/Utils and Tests/Types are the other
-   * parts.
+   * Tests/Server/API, Tests/Server/Services, Tests/Server/Utils and
+   * Tests/Types are the other parts.
    *
    * It exists because TypeScript picks a file's project by the nearest
    * tsconfig.json - editors, and ESLint's typed linting (projectService in

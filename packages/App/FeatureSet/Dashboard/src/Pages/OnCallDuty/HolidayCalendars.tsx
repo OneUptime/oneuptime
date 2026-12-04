@@ -73,7 +73,8 @@ const HolidayCalendars: FunctionComponent<
         singularName="Holiday Calendar"
         pluralName="Holiday Calendars"
         isDeleteable={true}
-        isEditable={true}
+        // Created here; its name and description are edited on its own page.
+        isEditable={false}
         isCreateable={true}
         isViewable={true}
         viewPageRoute={Navigation.getCurrentRoute()}

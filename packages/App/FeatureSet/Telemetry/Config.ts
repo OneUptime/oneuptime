@@ -297,7 +297,7 @@ export const SESSION_REPLAY_INGEST_ENABLED: boolean =
  * it on once ClickHouse's disk and SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY
  * are sized for it.
  *
- * Up to 18.3.0 this read `!== "false"`, so the code's default was on while
+ * Up to 18.4.0 this read `!== "false"`, so the code's default was on while
  * the Compose template shipped off, and a Helm install, which set nothing,
  * recorded end users' sessions without anyone deciding it should. Read in
  * any letter case, so a TRUE written by hand still means on.

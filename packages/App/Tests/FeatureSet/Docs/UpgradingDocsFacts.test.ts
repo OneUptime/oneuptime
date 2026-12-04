@@ -349,6 +349,57 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
     expect(job).toContain("kind: Job");
   });
 
+  it("refuses a Helm upgrade that skips a major version, in the chart and in the migration Job, unless migrate.allowMajorSkip (#12864)", () => {
+    expect(page).toContain(
+      "`helm upgrade` refuses an upgrade that skips a major version, and so does the migration Job: take the latest chart of each major version in turn, with `--version`. To skip one anyway, with a backup you have checked, set `migrate.allowMajorSkip: true` for that upgrade.",
+    );
+
+    // Off by default, and the schema knows it.
+    expect(
+      objectAt(yamlOf(`${CHART}/values.yaml`), "migrate")["allowMajorSkip"],
+    ).toBe(false);
+    expect(
+      objectAt(
+        JSON.parse(source(`${CHART}/values.schema.json`)) as Record<
+          string,
+          unknown
+        >,
+        "properties",
+        "migrate",
+        "properties",
+        "allowMajorSkip",
+      )["type"],
+    ).toBe("boolean");
+
+    // helm upgrade: from the version the app Deployment runs, where lookup reads the cluster.
+    const guard: string = source(`${CHART}/templates/major-version-guard.yaml`);
+
+    expect(guard).toContain("{{- if not .Values.migrate.allowMajorSkip }}");
+    expect(guard).toContain('lookup "apps/v1" "Deployment"');
+    expect(guard).toContain("Refusing to skip multiple major versions");
+
+    // The migration Job: told of the override as npm run update reads it, and checking before it migrates anything.
+    expect(source(`${CHART}/templates/migrate-job.yaml`)).toContain(
+      "- name: ONEUPTIME_ALLOW_MAJOR_SKIP",
+    );
+    expect(source("Scripts/Install/Update.js")).toContain(
+      "isTruthy(environment.ONEUPTIME_ALLOW_MAJOR_SKIP)",
+    );
+    expect(
+      source("packages/Common/Server/Utils/Database/MigratedVersion.ts"),
+    ).toContain('environment["ONEUPTIME_ALLOW_MAJOR_SKIP"]');
+
+    const migrate: string = source("packages/App/Migrate.ts");
+    const check: number = migrate.indexOf(
+      "await MigratedVersion.refuseMajorVersionSkip(",
+    );
+
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(
+      migrate.indexOf("await PostgresAppInstance.connect();"),
+    );
+  });
+
   it("makes the migrations a blocking pre-upgrade hook with migrate.hook: true", () => {
     expect(page).toContain(
       "On Helm with `migrate.hook: true`, `helm upgrade` waits for the migrations, by default for 5 minutes.",
@@ -383,7 +434,7 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
 
     expect(scheduledBackup).toContain("kind: ScheduledBackup");
     expect(scheduledBackup).toContain(
-      "{{- if and $cnpg.enabled $backup.enabled }}",
+      '{{- if and (include "oneuptime.postgres.onCnpg" .) $backup.enabled }}',
     );
   });
 });

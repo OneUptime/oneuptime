@@ -1,5 +1,5 @@
 import { PostgresMigrationWaitTimeoutMs } from "../../EnvironmentConfig";
-import logger from "../../Utils/Logger";
+import logger, { OPERATOR_NOTICE } from "../../Utils/Logger";
 import Sleep from "../../../Types/Sleep";
 import SchemaMigrationList from "./SchemaMigrationList";
 import {
@@ -155,6 +155,7 @@ export default class SchemaMigrationWait {
             `The schema migrations this code needs are applied, after ${Math.round(
               waitedInMs / 1000,
             )} s of waiting; continuing to start.`,
+            OPERATOR_NOTICE,
           );
         }
         return;
@@ -171,6 +172,7 @@ export default class SchemaMigrationWait {
                   pending!,
                 )}.`
           } DATABASE_MIGRATION_WAIT_TIMEOUT_MS is 0, so this process starts anyway, on the schema it found; what needs a missing migration fails until it is applied.`,
+          OPERATOR_NOTICE,
         );
         return;
       }
@@ -194,12 +196,19 @@ export default class SchemaMigrationWait {
             `Could not read which schema migrations are applied: ${this.getErrorMessage(
               lastError,
             )}. Trying again in ${Math.round(policy.pollIntervalInMs / 1000)} s.`,
+            OPERATOR_NOTICE,
           );
           loggedAt = now;
         }
       } else if (!explained) {
+        /*
+         * Said whatever LOG_LEVEL says, at most once a minute (#12884): a pod
+         * that waits for the migrations has nothing else to say, and one
+         * that says nothing looks hung.
+         */
         logger.info(
           await this.getWaitExplanation(dataSource, pending!, policy),
+          OPERATOR_NOTICE,
         );
         explained = true;
         loggedAt = now;
@@ -208,6 +217,7 @@ export default class SchemaMigrationWait {
           `Still waiting, after ${Math.round(waitedInMs / 1000)} s, for ${
             pending!.length
           } schema migration(s): ${this.describeMigrations(pending!)}.`,
+          OPERATOR_NOTICE,
         );
         loggedAt = now;
       }

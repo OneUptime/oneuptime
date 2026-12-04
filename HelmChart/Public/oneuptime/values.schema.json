@@ -47,7 +47,7 @@
                 "argocd",
                 null
             ],
-            "description": "argocd when Argo CD installs the chart: the keys and database passwords are made in the cluster by a hook Job (secrets.generateInCluster), and the migrate Job is an Argo CD Sync hook. Empty for helm install / helm upgrade and Flux."
+            "description": "argocd when Argo CD installs the chart: the keys and database passwords are made in the cluster by a hook Job (secrets.generateInCluster), the migrate Job is an Argo CD Sync hook, and a hook Job grows the databases' disks, makes a database StatefulSet whose volume template changes again and runs the database-layout check in the cluster (templates/storage-sync-job.yaml). Empty for helm install / helm upgrade and Flux."
         },
         "ssl": {
             "type": "object",
@@ -125,6 +125,40 @@
         "disableSignup": {
             "type": "boolean",
             "description": "true turns the sign-up page off from a new server's first start: only people invited to a project can create an account. Read once, while the server is new; from then on Admin Dashboard > Settings > Authentication decides. The admin account is created either way."
+        },
+        "encryptionSecretRotation": {
+            "type": "object",
+            "description": "Rotating encryptionSecret on an install that holds data: the Secret holding the key it replaces (ENCRYPTION_SECRET_PREVIOUS), and the Job that encrypts every stored value again with the new key.",
+            "properties": {
+                "previousSecret": {
+                    "type": "object",
+                    "properties": {
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "passwordKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "runJob": {
+                    "type": "boolean"
+                }
+            },
+            "additionalProperties": false
         },
         "ipWhitelist": {
             "type": [
@@ -314,24 +348,49 @@
         },
         "metalLb": {
             "type": "object",
+            "description": "MetalLB, for the gateway's LoadBalancer Service on a cluster without a cloud load balancer. See \"MetalLB\" in the chart's docs/configuration.md.",
             "properties": {
                 "enabled": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: turns on metalLb.ipAddressPool, as metalLb.ipAddressPool.enabled does."
                 },
                 "ipAddressPool": {
                     "type": "object",
                     "properties": {
                         "enabled": {
-                            "type": "boolean"
+                            "type": "boolean",
+                            "description": "Creates a MetalLB address pool of metalLb.ipAddressPool.addresses and an advertisement that announces it, and has the gateway Service take its address from that pool."
                         },
                         "addresses": {
                             "type": [
                                 "array",
                                 "null"
                             ],
+                            "description": "The pool's addresses: one address (192.0.2.10/32), a range (192.0.2.10-192.0.2.20) or a CIDR (192.0.2.0/28). Required with the pool on.",
                             "items": {
                                 "type": "string"
                             }
+                        },
+                        "namespace": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The namespace MetalLB runs in, where the pool and its advertisement go. Empty: metallb-system."
+                        },
+                        "advertisement": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "enum": [
+                                "l2",
+                                "bgp",
+                                "none",
+                                "",
+                                null
+                            ],
+                            "description": "How MetalLB announces the pool: l2 (an L2Advertisement), bgp (a BGPAdvertisement, for the BGP peers you set up in MetalLB) or none (an advertisement of yours covers the pool). Empty: l2."
                         }
                     },
                     "additionalProperties": false
@@ -360,7 +419,7 @@
         },
         "ingress": {
             "type": "object",
-            "description": "Optional Kubernetes networking.k8s.io/v1 Ingress fronting the OneUptime gateway or app Service.",
+            "description": "Optional Kubernetes networking.k8s.io/v1 Ingress fronting the OneUptime gateway or app Service, for an ingress controller of yours. With it on, a new install's gateway Service is ClusterIP, and trustedProxyHops and the annotations follow className.",
             "properties": {
                 "enabled": {
                     "type": "boolean"
@@ -444,6 +503,160 @@
                         "integer",
                         "null"
                     ]
+                },
+                "extraProxyHops": {
+                    "description": "Proxies in front of your ingress controller that add to X-Forwarded-For, such as a CDN: added to the trustedProxyHops the chart sets from className.",
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                }
+            },
+            "additionalProperties": false
+        },
+        "gatewayApi": {
+            "type": "object",
+            "description": "Gateway API routes (gateway.networking.k8s.io/v1) to the OneUptime gateway, for a Gateway of yours. With it on, a new install's gateway Service is ClusterIP, and trustedProxyHops is 2.",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "parentRefs": {
+                    "description": "The Gateway the routes attach to, as a route's parentRefs. Required with enabled.",
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "name"
+                        ],
+                        "properties": {
+                            "group": {
+                                "type": "string"
+                            },
+                            "kind": {
+                                "type": "string"
+                            },
+                            "namespace": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            },
+                            "sectionName": {
+                                "type": "string"
+                            },
+                            "port": {
+                                "type": "integer"
+                            }
+                        },
+                        "additionalProperties": false
+                    }
+                },
+                "hostnames": {
+                    "description": "The names the HTTPRoute answers. Empty: host, without its port.",
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "annotations": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "timeouts": {
+                    "description": "The HTTPRoute's timeouts, such as request: 300s. Empty: the Gateway's own.",
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "request": {
+                            "type": "string"
+                        },
+                        "backendRequest": {
+                            "type": "string"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "customDomains": {
+                    "description": "A second HTTPRoute, without names, for status pages and dashboards on custom domains.",
+                    "type": [
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "grpcRoute": {
+                    "description": "A GRPCRoute for OTLP over gRPC, with a name (hostnames) or a listener (parentRefs) of its own.",
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "hostnames": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "parentRefs": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "items": {
+                                "type": "object",
+                                "required": [
+                                    "name"
+                                ],
+                                "properties": {
+                                    "group": {
+                                        "type": "string"
+                                    },
+                                    "kind": {
+                                        "type": "string"
+                                    },
+                                    "namespace": {
+                                        "type": "string"
+                                    },
+                                    "name": {
+                                        "type": "string"
+                                    },
+                                    "sectionName": {
+                                        "type": "string"
+                                    },
+                                    "port": {
+                                        "type": "integer"
+                                    }
+                                },
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "extraProxyHops": {
+                    "description": "Proxies in front of your Gateway that add to X-Forwarded-For, such as a CDN, and 1 for GKE's Gateway: added to the trustedProxyHops the chart sets.",
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
                 }
             },
             "additionalProperties": false
@@ -726,11 +939,17 @@
                             ]
                         },
                         "type": {
-                            "type": "string",
+                            "description": "The gateway Service's type. Empty: LoadBalancer, or ClusterIP on a new install with ingress.enabled; an upgrade keeps the type the Service has.",
+                            "type": [
+                                "string",
+                                "null"
+                            ],
                             "enum": [
+                                "",
                                 "LoadBalancer",
                                 "ClusterIP",
-                                "NodePort"
+                                "NodePort",
+                                null
                             ]
                         },
                         "externalTrafficPolicy": {
@@ -1046,11 +1265,33 @@
                         "enabled": {
                             "type": "boolean"
                         },
+                        "migrateFrom": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "standalone"
+                            ]
+                        },
+                        "migrateStep": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "cutover"
+                            ]
+                        },
                         "instances": {
                             "type": "integer"
                         },
                         "synchronousReplicas": {
                             "type": "integer"
+                        },
+                        "dataDurability": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "required",
+                                "preferred"
+                            ]
                         },
                         "imageName": {
                             "type": "string"
@@ -1144,6 +1385,20 @@
                     "properties": {
                         "enabled": {
                             "type": "boolean"
+                        },
+                        "migrateFrom": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "standalone"
+                            ]
+                        },
+                        "migrateStep": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "cutover"
+                            ]
                         },
                         "image": {
                             "type": "object",
@@ -2086,6 +2341,10 @@
                 },
                 "hook": {
                     "type": "boolean"
+                },
+                "allowMajorSkip": {
+                    "type": "boolean",
+                    "description": "Let one upgrade skip a major version: the chart's check of the version the app Deployment runs (templates/major-version-guard.yaml) and the migrate Job's check of the version the database is migrated to (ONEUPTIME_ALLOW_MAJOR_SKIP) both let it through."
                 },
                 "gitopsSafeNaming": {
                     "type": "boolean"
@@ -3106,6 +3365,10 @@
             "additionalProperties": false,
             "description": "The in-cluster cache and BullMQ queue backend (Valkey, the BSD-licensed fork of Redis 7.2). Renamed from `redis:` in 13.0.0; the old key still works and is layered on top of whatever is set here."
         },
+        "chartDefaultsVersion": {
+            "type": "string",
+            "description": "The version of the chart this values.yaml comes with, stamped by the release pipeline. Do not set it: the notes compare it with the chart's version to tell an upgrade that kept an older chart's defaults, and its image.tag (helm upgrade --reuse-values)."
+        },
         "image": {
             "type": "object",
             "properties": {
@@ -3577,6 +3840,26 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "description": "A Secret of yours that holds the Measurement Protocol API secret, in place of measurementProtocolApiSecret (#12865).",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "measurementProtocolApiSecretKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key that holds it. Empty: measurementProtocolApiSecret."
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -3601,6 +3884,26 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "description": "A Secret of yours that holds the webhook's secret, in place of secret (#12865).",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "secretKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key that holds it. Empty: secret."
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -3625,6 +3928,26 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the CAPTCHA secret key, in place of secretKey (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "secretKeyKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: secretKey."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -3703,6 +4026,26 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the Expo access token, in place of accessToken (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "accessTokenKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: accessToken."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -4320,8 +4663,24 @@
             },
             "additionalProperties": false
         },
+        "selfMonitoring": {
+            "type": "object",
+            "properties": {
+                "heartbeatUrl": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                }
+            },
+            "additionalProperties": false
+        },
         "trustedProxyHops": {
-            "type": "integer",
+            "description": "How many proxies in front of OneUptime append to X-Forwarded-For. Empty: 1, or what ingress.className needs with ingress.enabled.",
+            "type": [
+                "integer",
+                "null"
+            ],
             "minimum": 0
         },
         "trustedGeoHeaders": {
@@ -4389,6 +4748,26 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the queue dashboard's secret, in place of secret (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "secretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: secret."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -4514,6 +4893,21 @@
                         },
                         "replicaCount": {
                             "type": "integer"
+                        },
+                        "logLevel": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "enum": [
+                                null,
+                                "",
+                                "DEBUG",
+                                "INFO",
+                                "WARN",
+                                "ERROR",
+                                "OFF"
+                            ]
                         },
                         "automountServiceAccountToken": {
                             "type": "boolean"
@@ -5421,6 +5815,13 @@
                 "OFF"
             ]
         },
+        "logFormat": {
+            "type": "string",
+            "enum": [
+                "text",
+                "json"
+            ]
+        },
         "cronJobs": {
             "type": "object",
             "properties": {
@@ -5453,6 +5854,26 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "description": "A Secret of yours that holds the e2e test user's password, in place of registeredUserPassword (#12865).",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "registeredUserPasswordKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key that holds it. Empty: registeredUserPassword."
+                                }
+                            },
+                            "additionalProperties": false
                         },
                         "statusPageUrl": {
                             "type": [
@@ -6820,6 +7241,21 @@
                 "replicaCount": {
                     "type": "integer"
                 },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
+                },
                 "databaseMaxOpenConnections": {
                     "type": [
                         "integer",
@@ -7377,6 +7813,21 @@
                 "replicaCount": {
                     "type": "integer"
                 },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
+                },
                 "role": {
                     "type": [
                         "string",
@@ -7882,6 +8333,21 @@
                 "replicaCount": {
                     "type": "integer",
                     "minimum": 1
+                },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
                 },
                 "role": {
                     "type": [
@@ -9052,6 +9518,26 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the inbound email webhook's secret, in place of webhookSecret (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "webhookSecretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: webhookSecret."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -9219,6 +9705,21 @@
                 },
                 "replicaCount": {
                     "type": "integer"
+                },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
                 },
                 "concurrency": {
                     "type": "integer",
@@ -10019,10 +10520,18 @@
         },
         "testHook": {
             "type": "object",
-            "description": "The helm test hook pod.",
+            "description": "The helm test hook pod: `helm test <release> --logs` checks OneUptime from inside the cluster.",
             "properties": {
                 "enabled": {
                     "type": "boolean"
+                },
+                "external": {
+                    "type": "boolean",
+                    "description": "Also ask <httpProtocol>://<host> from inside the cluster, labelled as an external check."
+                },
+                "resources": {
+                    "type": "object",
+                    "description": "The test pod's resources. Empty: requests 50m CPU and 64Mi memory, and a 256Mi memory limit."
                 }
             },
             "additionalProperties": false
@@ -10044,7 +10553,11 @@
         },
         "allowDatabaseLayoutChange": {
             "type": "boolean",
-            "description": "Let one upgrade move an existing install between the built-in database StatefulSets and the operator-managed databases while its data is still in the other layout (templates/database-layout-guard.yaml)."
+            "description": "Let one upgrade move an existing install between the built-in database StatefulSets and the operator-managed databases while its data is still in the other layout (templates/database-layout-guard.yaml, and templates/storage-sync-job.yaml under gitops: argocd)."
+        },
+        "highAvailability": {
+            "type": "boolean",
+            "description": "Run a new install's PostgreSQL and ClickHouse highly available on the bundled operators, with the queue Valkey; an install whose data is in the built-in databases keeps them (templates/_database-operators.tpl)."
         },
         "sizing": {
             "type": "object",
@@ -10071,6 +10584,21 @@
                         "null"
                     ],
                     "minimum": 0
+                },
+                "logLevel": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "DEBUG",
+                        "INFO",
+                        "WARN",
+                        "ERROR",
+                        "OFF"
+                    ]
                 },
                 "role": {
                     "type": [

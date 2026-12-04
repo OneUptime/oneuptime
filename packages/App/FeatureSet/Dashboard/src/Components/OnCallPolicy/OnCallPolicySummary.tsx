@@ -19,6 +19,8 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import OneUptimeDate from "Common/Types/Date";
+import ScheduleOnCallHours from "Common/Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -73,6 +75,12 @@ interface EscalationChainSchedule {
   id: string;
   name: string;
   isCovered: boolean;
+  /*
+   * Nobody on call because the schedule is in its off hours (#12654): when
+   * its on-call hours begin. Null when somebody is on call and when nobody
+   * is inside its hours - a gap.
+   */
+  offHoursUntil: Date | null;
   currentUser: OnCallRosterPerson | null;
 }
 
@@ -112,6 +120,8 @@ interface PolicyOverview {
   /*
    * Levels whose only responders are schedules with nobody on call right now.
    * These pass the "has responders" check but would still notify no one.
+   * A schedule in its off hours is not one of them (#12654): a page that
+   * finds nobody in it waits until its on-call hours begin.
    */
   levelsUncoveredBySchedule: number;
 }
@@ -281,6 +291,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
               name: true,
               // See levelsUncoveredBySchedule below.
               currentUserIdOnRoster: true,
+              rosterOffHoursUntil: true,
             },
           },
           sort: {},
@@ -323,6 +334,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
         string,
         {
           currentUserIdOnRoster: string | null;
+          rosterOffHoursUntil: Date | null;
           currentUser: OnCallRosterPerson | null;
         }
       > = new Map();
@@ -340,6 +352,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
             select: {
               _id: true,
               currentUserIdOnRoster: true,
+              rosterOffHoursUntil: true,
               currentUserOnRoster: {
                 _id: true,
                 name: true,
@@ -367,6 +380,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
           );
           scheduleRosterById.set(normalizedScheduleId, {
             currentUserIdOnRoster: currentUserId || null,
+            rosterOffHoursUntil: schedule.rosterOffHoursUntil || null,
             currentUser: toRosterPerson(
               schedule.currentUserOnRoster,
               fallbackUserLabel,
@@ -412,6 +426,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
       const rulesTargetingSchedules: Set<string> = new Set<string>();
       const fallbackUserLabel: string =
         translator.translateText("User") || "User";
+      const now: Date = OneUptimeDate.getCurrentDate();
 
       for (const join of scheduleJoins.data) {
         const rawScheduleId: string =
@@ -425,6 +440,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
         const rosterInfo:
           | {
               currentUserIdOnRoster: string | null;
+              rosterOffHoursUntil: Date | null;
               currentUser: OnCallRosterPerson | null;
             }
           | undefined = id ? scheduleRosterById.get(id) : undefined;
@@ -439,6 +455,19 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
             currentUser ||
             join.onCallDutyPolicySchedule?.currentUserIdOnRoster,
         );
+        /*
+         * Off hours (#12654): nobody is meant to be on call, and a page
+         * that finds nobody waits until the hours begin - so the level
+         * still reaches somebody, later.
+         */
+        const offHoursUntil: Date | null = isCovered
+          ? null
+          : ScheduleOnCallHours.getRosterOffHoursUntil(
+              rosterInfo
+                ? rosterInfo.rosterOffHoursUntil
+                : join.onCallDutyPolicySchedule?.rosterOffHoursUntil,
+              now,
+            );
         const scheduleName: string =
           join.onCallDutyPolicySchedule?.name?.toString() ||
           translator.translateTemplate("On-call schedule");
@@ -461,6 +490,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
                 id: rawScheduleId,
                 name: scheduleName,
                 isCovered,
+                offHoursUntil,
                 currentUser,
               });
             }
@@ -469,7 +499,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
         if (ruleId) {
           rulesWithResponders.add(ruleId);
           rulesTargetingSchedules.add(ruleId);
-          if (isCovered) {
+          if (isCovered || offHoursUntil) {
             rulesWithCoveredResponders.add(ruleId);
           }
         }
@@ -824,7 +854,11 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
                       isUserContent={true}
                       icon={IconProp.Calendar}
                       tone={
-                        schedule.isCovered ? PillTone.Info : PillTone.Warning
+                        schedule.isCovered
+                          ? PillTone.Info
+                          : schedule.offHoursUntil
+                            ? PillTone.Neutral
+                            : PillTone.Warning
                       }
                       dataTestId="policy-summary-schedule-pill"
                     />
@@ -843,6 +877,14 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
                           )}
                         </span>
                       </span>
+                    ) : schedule.offHoursUntil ? (
+                      <Pill
+                        text="Off hours"
+                        tone={PillTone.Neutral}
+                        icon={IconProp.Moon}
+                        size={PillSize.Small}
+                        dataTestId="policy-summary-schedule-off-hours"
+                      />
                     ) : !schedule.isCovered ? (
                       <Pill
                         text="No one on call"

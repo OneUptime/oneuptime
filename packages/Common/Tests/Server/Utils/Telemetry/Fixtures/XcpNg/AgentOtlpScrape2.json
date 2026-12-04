@@ -6,7 +6,7 @@
 {
 "key": "oneuptime.agent.version",
 "value": {
-"stringValue": "0.165.0"
+"stringValue": "0.165.1"
 }
 },
 {
@@ -4300,7 +4300,7 @@
 {
 "key": "oneuptime.agent.version",
 "value": {
-"stringValue": "0.165.0"
+"stringValue": "0.165.1"
 }
 },
 {

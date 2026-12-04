@@ -1234,16 +1234,17 @@ describe("merging config.env", () => {
   });
 
   test("names a setting config.env holds that a release removed, and leaves its line", () => {
+    // 18.4.0, cut from its own branch, still ships it: the release after it does not.
     return inWorkspace(
-      "18.4.0",
+      "18.5.0",
       `${TEMPLATE}\nFLUENT_LOGS_CONCURRENCY=100\n`,
       (directory) => {
         const out = logger();
 
-        mergeConfig({ cwd: directory, log: out.log, release: "18.4.0" });
+        mergeConfig({ cwd: directory, log: out.log, release: "18.5.0" });
 
         expect(out.lines).toContain(
-          "  ✓ FLUENT_LOGS_CONCURRENCY in config.env does nothing any more: Nothing in OneUptime read it. 18.3.0 was the last release with it. You can delete its line.",
+          "  ✓ FLUENT_LOGS_CONCURRENCY in config.env does nothing any more: Nothing in OneUptime read it. 18.4.0 was the last release with it. You can delete its line.",
         );
         expect(
           fs.readFileSync(path.join(directory, "config.env"), "utf8"),

@@ -12,6 +12,9 @@ import DefaultExpoPushReceiptQueue, {
 } from "../Infrastructure/ExpoPushReceiptQueue";
 import logger from "../Utils/Logger";
 import { recordProviderReport } from "../Utils/OnCall/OnCallNotificationStatus";
+import ServerPushDeliveryReports, {
+  ServerPushReceiptReading,
+} from "../Utils/ServerSending/ServerPushDeliveryReports";
 import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
@@ -49,6 +52,10 @@ import UserNotificationStatus from "../../Types/UserNotification/UserNotificatio
  *    InvalidCredentials, MismatchSenderId...) says nothing about the phone,
  *    which is left as it is; the error is logged for whoever runs the
  *    deployment.
+ *  - Push credentials Apple or Google refuse (InvalidCredentials,
+ *    MismatchSenderId, InvalidProviderToken) also say the server's push
+ *    fails, until a receipt says a push was delivered
+ *    (ServerPushDeliveryReports, #12936).
  *
  * Each receipt read is counted for the platform's operator
  * (notification.delivery.count): delivered, undelivered (the phone's app is
@@ -335,6 +342,9 @@ export default class ExpoPushReceiptService {
       };
     }> = [];
 
+    // What the receipts say of the server's pushes, told once a way (#12936).
+    const readings: Array<ServerPushReceiptReading> = [];
+
     for (const entry of pending) {
       const receipt: ExpoPushReceiptResult | undefined = receipts.get(
         entry.receiptId,
@@ -344,6 +354,20 @@ export default class ExpoPushReceiptService {
       if (!receipt) {
         notReadyYet.push(entry);
         continue;
+      }
+
+      // Read before and told then: one read again is not told again.
+      if (!entry.isDeliveryCounted) {
+        readings.push({
+          via: entry.via,
+          deviceType: entry.deviceType,
+          sentAt: entry.sentAt,
+          isDelivered: receipt.status === "ok",
+          code:
+            receipt.status === "ok"
+              ? undefined
+              : receipt.details?.error || undefined,
+        });
       }
 
       if (receipt.status === "ok") {
@@ -358,6 +382,15 @@ export default class ExpoPushReceiptService {
       run.summary.notDelivered++;
       notDelivered.push({ entry: entry, receipt: receipt });
     }
+
+    // Never throws: how the server's pushes go is only told.
+    await ServerPushDeliveryReports.record({
+      readings: readings,
+      // Without an Expo access token, pushes go through the relay.
+      currentVia: PushNotificationService.hasExpoAccessToken()
+        ? "expo"
+        : "relay",
+    });
 
     /*
      * Not delivered, but not written down: the push log or the page's row
