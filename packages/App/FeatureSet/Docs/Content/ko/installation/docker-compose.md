@@ -423,7 +423,7 @@ npm start
 
 ## 백업과 복원
 
-PostgreSQL에는 모니터, 인시던트, 상태 페이지, 사용자 등 여러분이 구성한 모든 것이 들어 있습니다. `npm run backup`은 이를 `Backups` 폴더의 파일로 덤프합니다. Enterprise Edition에서는 Admin Dashboard에서 PostgreSQL과 ClickHouse를 일정에 따라 자체 스토리지에 백업할 수도 있습니다. [백업](/docs/installation/backups)을 참조하세요.
+PostgreSQL holds everything you configure: monitors, incidents, status pages, users. `npm run backup` dumps it to a file in the `Backups` folder, and `npm start` schedules it every night. The Enterprise Edition can also back up PostgreSQL and ClickHouse on a schedule, to storage you own, from the Admin Dashboard: see [Backups](/docs/installation/backups).
 
 :::steps
 ### 백업 스크립트에 데이터베이스 비밀번호 알려 주기
@@ -436,9 +436,19 @@ PostgreSQL에는 모니터, 인시던트, 상태 페이지, 사용자 등 여러
 npm run backup
 ```
 
-It runs Docker directly without `sudo` and writes `Backups/db-<date>T<time>Z-v<version>.backup`, named for when it started, in UTC, and the OneUptime version that made it. After a good backup it deletes the ones made more than `BACKUP_KEEP_DAYS` days before it (14 by default; 0 keeps them all), and it refuses to start when the folder has less room than the last backup's size and a fifth more, rather than fill the disk the database lives on. Run it at least once a day, and back up `config.env` (especially `ENCRYPTION_SECRET`) separately.
+It runs Docker directly without `sudo` and writes `Backups/db-<date>T<time>Z-v<version>.backup`, named for when it started, in UTC, and the OneUptime version that made it. After a good backup it deletes the ones made more than `BACKUP_KEEP_DAYS` days before it (14 by default; 0 keeps them all), and it refuses to start when the folder has less room than the last backup's size and a fifth more, rather than fill the disk the database lives on. Back up `config.env` (especially `ENCRYPTION_SECRET`) separately.
 
 실행할 때마다 결과가 OneUptime에 전달되므로, Admin Dashboard의 서버 설정에 마지막 백업이 언제 끝났는지 표시되고, 백업이 실패했거나 마지막 백업이 일주일보다 오래되었으면 그렇게 표시됩니다. 덤프가 실패한 실행은 그렇게 알리고 오류로 끝나므로 cron 작업도 알 수 있습니다.
+
+### Check the nightly backup
+
+`npm start` schedules `npm run backup` every day at 03:00, this server's time: with a systemd timer, `oneuptime-backup.timer`, when it runs as root, else in `/etc/cron.d/oneuptime-backup`, else in your crontab. Each scheduled run writes what it did to `Backups/backup.log`, and leaves 2 GB free on the disk besides its dump (a tenth of a disk smaller than 20 GB): when there is less room, it makes no dump, and Server Setup says the backup failed for lack of disk space. Where it is a systemd timer, this says when it runs next:
+
+```bash
+systemctl list-timers oneuptime-backup.timer
+```
+
+In a crontab, `crontab -l` shows it. To back up at another time, set `BACKUP_AT` in `config.env` (such as `BACKUP_AT=01:30`) and run `npm start`. To turn the schedule off, set `BACKUP_SCHEDULE=off` and run `npm start`. `npm run doctor` says when the schedule is missing or out of date, and `npm run doctor -- --fix` puts it back. `npm start` schedules nothing while the Enterprise Edition's scheduled backups are on, or while a cron job of your own runs `npm run backup`. `backup.sh` and `restore.sh` run from their own folder, so `bash /opt/oneuptime/backup.sh` works from any folder.
 
 ### 백업을 서버 밖으로 복사
 

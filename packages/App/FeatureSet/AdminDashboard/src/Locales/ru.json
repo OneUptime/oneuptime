@@ -4276,6 +4276,8 @@
   "Backed up with npm run backup.": "Резервные копии делает npm run backup.",
   "npm run backup did not finish a backup. Run it on the server to see why.": "npm run backup не завершил ни одной резервной копии. Запустите его на сервере, чтобы увидеть почему.",
   "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.": "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.",
+  "Failing: the last backup failed on {{time}} for lack of disk space.": "Failing: the last backup failed on {{time}} for lack of disk space.",
+  "There was not enough free disk space for the next backup, so nothing was written. Free some space, or keep fewer days of backups (BACKUP_KEEP_DAYS in config.env). Run npm run backup on the server to see how much it needs.": "There was not enough free disk space for the next backup, so nothing was written. Free some space, or keep fewer days of backups (BACKUP_KEEP_DAYS in config.env). Run npm run backup on the server to see how much it needs.",
   "Send test push": "Отправить тестовый push",
   "The test push was accepted for {{to}}. If it does not show, look at the notification settings of that phone or browser.": "Тестовый push принят для {{to}}. Если он не появится, проверьте настройки уведомлений этого телефона или браузера.",
   "None of your devices took the test push: {{reason}}": "Ни одно из ваших устройств не приняло тестовый push: {{reason}}",

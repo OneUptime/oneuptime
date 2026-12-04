@@ -5,6 +5,7 @@ import {
   BACKUP_SCRIPT_RUN_PATH,
   BACKUP_SCRIPT_RUN_URL_PATH,
   BackupScriptClickhouseOutcome,
+  BackupScriptRefusal,
   BackupScriptRun,
   isBackupScriptClickhouseFailed,
   readBackupScriptCheckIn,
@@ -252,6 +253,83 @@ describe("how the ClickHouse part went", () => {
       `const CLICKHOUSE_OUTCOMES = ${JSON.stringify(
         Object.values(BackupScriptClickhouseOutcome),
       ).replace(/,/g, ", ")};`,
+    );
+  });
+});
+
+/*
+ * #12897: a run backup.sh refused, because the backup folder had no room
+ * for its dump, says so beside its failure, so the checklist can say the
+ * backup failed for lack of disk space.
+ */
+describe("why a run was refused", () => {
+  test("no-room is kept beside a failed run, and read back whole", () => {
+    expect(
+      readBackupScriptCheckIn({
+        succeeded: false,
+        sizeInBytes: null,
+        refused: "no-room",
+      }),
+    ).toEqual({ succeeded: false, sizeInBytes: null, refused: "no-room" });
+
+    const run: BackupScriptRun = toBackupScriptRun({
+      checkIn: {
+        succeeded: false,
+        sizeInBytes: null,
+        refused: BackupScriptRefusal.NoRoom,
+      },
+      now: NOW,
+    });
+
+    expect(run).toEqual({
+      at: NOW.toISOString(),
+      succeeded: false,
+      sizeInBytes: null,
+      refused: "no-room",
+    });
+    expect(readBackupScriptRun(JSON.parse(JSON.stringify(run)))).toEqual(run);
+  });
+
+  test("a run that made its dump was not refused, and anything but no-room is left out", () => {
+    expect(
+      readBackupScriptCheckIn({
+        succeeded: true,
+        sizeInBytes: 10,
+        refused: "no-room",
+      }),
+    ).toEqual({ succeeded: true, sizeInBytes: 10 });
+
+    for (const refused of [undefined, null, "", "NO-ROOM", "disk", true, {}]) {
+      expect(
+        readBackupScriptCheckIn({
+          succeeded: false,
+          sizeInBytes: null,
+          refused: refused,
+        }),
+      ).toEqual({ succeeded: false, sizeInBytes: null });
+      expect(
+        readBackupScriptRun({
+          at: NOW.toISOString(),
+          succeeded: false,
+          sizeInBytes: null,
+          refused: refused,
+        }),
+      ).toEqual({ at: NOW.toISOString(), succeeded: false, sizeInBytes: null });
+    }
+  });
+
+  test("the script sends the same words", () => {
+    const tool: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../..",
+        "Scripts/Install/BackupScriptRun.js",
+      ),
+      "utf8",
+    );
+
+    expect(tool).toContain(
+      `const REFUSALS = ${JSON.stringify(Object.values(BackupScriptRefusal))};`,
     );
   });
 });

@@ -73,6 +73,7 @@ import { getClickhouseDiskSnapshots } from "Common/Server/Utils/AnalyticsDatabas
 import CustomDomainServerReadiness from "Common/Server/Utils/CustomDomain/CustomDomainServerReadiness";
 import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
 import BackupScriptRuns from "Common/Server/Utils/ServerSetup/BackupScriptRuns";
+import EnterpriseBackupSchedule from "Common/Server/Utils/Backup/EnterpriseBackupSchedule";
 import ServerProducts from "Common/Server/Utils/ServerProducts/ServerProducts";
 import { ServerProductsAnswer } from "Common/Types/Product/ServerProductsAnswer";
 import {
@@ -1128,6 +1129,11 @@ export interface InstallationHealthReaders {
   // Which products the server switches off (#7481): what Settings > Products reads.
   serverProducts: () => Promise<ServerProductsAnswer>;
   /*
+   * Whether the Enterprise Edition's scheduled backups are on (#12897), so
+   * `npm start` schedules no `npm run backup` beside them.
+   */
+  areScheduledBackupsOn?: () => Promise<boolean>;
+  /*
    * The global probes that are behind (#9488, #9499): what Health > Global
    * Probes reads.
    */
@@ -1525,6 +1531,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   serverProducts: (): Promise<ServerProductsAnswer> => {
     return ServerProducts.getAnswer();
   },
+  areScheduledBackupsOn: (): Promise<boolean> => {
+    return EnterpriseBackupSchedule.isOn();
+  },
   globalProbesBehind: (): Promise<Array<InstallationHealthProbeBehind>> => {
     return readGlobalProbesBehind();
   },
@@ -1760,6 +1769,7 @@ export async function getInstallationHealthFacts(
     latestVersion,
     serverSetup,
     serverProducts,
+    areScheduledBackupsOn,
     globalProbesBehind,
     probeWorkRefusals,
     valkeyHealth,
@@ -1798,6 +1808,14 @@ export async function getInstallationHealthFacts(
           readers.serverProducts,
           null,
           "the products switched off on this server",
+        )
+      : Promise.resolve(null),
+    // And the Enterprise Edition's backup settings (#12897).
+    isPostgresConnected && readers.areScheduledBackupsOn
+      ? readOr<boolean | null>(
+          readers.areScheduledBackupsOn,
+          null,
+          "whether scheduled backups are on",
         )
       : Promise.resolve(null),
     isPostgresConnected
@@ -1953,6 +1971,7 @@ export async function getInstallationHealthFacts(
     },
     serverSetup: serverSetup,
     serverProducts: serverProducts,
+    areScheduledBackupsOn: areScheduledBackupsOn,
   };
 }
 

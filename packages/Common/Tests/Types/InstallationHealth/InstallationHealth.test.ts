@@ -66,6 +66,7 @@ import ServerSetupChecklistUtil, {
   ServerSetupFacts,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import { BackupScriptRefusal } from "../../../Types/Backup/BackupScriptRun";
 import path from "path";
 
 /*
@@ -217,6 +218,32 @@ describe("a healthy server", () => {
       addressProof: "nonce.signature",
       checkedAt: EARLIER,
     });
+  });
+
+  // #12897: for npm start, which schedules npm run backup unless they are on.
+  test("its answer says whether the Enterprise Edition's scheduled backups are on, when it was asked", () => {
+    for (const isOn of [true, false, null]) {
+      expect(
+        InstallationHealthUtil.getAnswer({
+          facts: healthyFacts({ areScheduledBackupsOn: isOn }),
+          addressProof: null,
+          checkedAt: EARLIER,
+        }).areScheduledBackupsOn,
+      ).toBe(isOn);
+    }
+
+    expect(
+      "areScheduledBackupsOn" in
+        JSON.parse(
+          JSON.stringify(
+            InstallationHealthUtil.getAnswer({
+              facts: healthyFacts(),
+              addressProof: null,
+              checkedAt: EARLIER,
+            }),
+          ),
+        ),
+    ).toBe(false);
   });
 });
 
@@ -1018,6 +1045,29 @@ describe("the server setup checklist, in its own words", () => {
     expect(finding.id).toBe("setup-email");
     expect(finding.sentence).toBe(
       "Failing: emails have not gone out since 2026-11-10 09:30 UTC.",
+    );
+  });
+
+  // #12897: a run backup.sh refused for want of room says so, as Server Setup does.
+  test("a backup refused for lack of disk space says so, and since when", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          lastBackup: null,
+          lastScriptBackup: {
+            at: EARLIER,
+            succeeded: false,
+            sizeInBytes: null,
+            refused: BackupScriptRefusal.NoRoom,
+          },
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-backups");
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.sentence).toBe(
+      "Failing: the last backup failed on 2026-11-10 09:30 UTC for lack of disk space.",
     );
   });
 

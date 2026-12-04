@@ -183,6 +183,9 @@ Backups/*.backup.partial
 Backups/clickhouse-*/
 Backups/*.sql
 Backups/*.tar
+# What the nightly backup npm start schedules did (backup.sh --scheduled).
+Backups/backup.log
+Backups/backup.log.1
 
 .env
 

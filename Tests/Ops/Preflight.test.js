@@ -2780,7 +2780,12 @@ describe("npm start", () => {
         }
       }
       // The modules the steps require besides one another.
-      for (const file of ["StartOutput.js", "MemoryBudget.js"]) {
+      for (const file of [
+        "StartOutput.js",
+        "MemoryBudget.js",
+        // The doctor's: the nightly backup it schedules (#12897).
+        "BackupSchedule.js",
+      ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
           path.join(directory, "Scripts", "Install", file),
@@ -2880,6 +2885,7 @@ describe("the scripts run on an older Node.js", () => {
   scripts.push("./Scripts/Install/StartOutput.js");
   scripts.push("./Scripts/Install/MergeEnvTemplate.js");
   scripts.push("./Scripts/Install/MemoryBudget.js");
+  scripts.push("./Scripts/Install/BackupSchedule.js");
 
   // Code without its comments and string literals.
   function codeOf(source) {

@@ -33,7 +33,10 @@ import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../../../Types/ServerSending/ServerSetUpProblem";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
-import { BackupScriptClickhouseOutcome } from "../../../Types/Backup/BackupScriptRun";
+import {
+  BackupScriptClickhouseOutcome,
+  BackupScriptRefusal,
+} from "../../../Types/Backup/BackupScriptRun";
 import { seededRandom, SeededRandom } from "../../Helpers/SeededRandom";
 
 /*
@@ -278,8 +281,8 @@ describe("the catalogue", () => {
               },
         /*
          * npm run backup's last run: none, failed, fresh or a week old and
-         * more (#7026), and its ClickHouse part unsaid, ok, failed or
-         * skipped (#12910).
+         * more (#7026), its ClickHouse part unsaid, ok, failed or skipped
+         * (#12910), and refused for lack of disk space or not (#12897).
          */
         lastScriptBackup:
           random(2) === 0
@@ -294,6 +297,7 @@ describe("the catalogue", () => {
                   BackupScriptClickhouseOutcome.Failed,
                   BackupScriptClickhouseOutcome.Skipped,
                 ][random(4)],
+                refused: [undefined, BackupScriptRefusal.NoRoom][random(2)],
               },
         push: channel(ServerSendingChannel.Push, pick()),
         isBrowserPushSetUp: random(2) === 1,
@@ -1829,6 +1833,73 @@ describe("backups npm run backup made", () => {
         ServerSetupCheckId.Backups,
       ).status,
     ).toBe(ServerSetupStatus.Failing);
+  });
+
+  /*
+   * #12897: backup.sh refuses a dump the disk has no room for, so that it
+   * never fills the disk the database lives on. That run failed, and says
+   * why: for lack of disk space, and what to do about it.
+   */
+  test("a run refused for lack of disk space is failing, and says so in its status and its reason", () => {
+    const refused: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: false,
+          sizeInBytes: null,
+          clickhouse: BackupScriptClickhouseOutcome.Skipped,
+          refused: BackupScriptRefusal.NoRoom,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(refused.status).toBe(ServerSetupStatus.Failing);
+    expect(refused.backupMadeBy).toBe(ServerSetupBackupMadeBy.Script);
+    expect(refused.backupRefused).toBe(BackupScriptRefusal.NoRoom);
+    expect(refused.reason).toBe(SERVER_SETUP_BACKUP_SCRIPT_WORDS.noRoom);
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.noRoom).toBe(
+      "There was not enough free disk space for the next backup, so nothing was written. Free some space, or keep fewer days of backups (BACKUP_KEEP_DAYS in config.env). Run npm run backup on the server to see how much it needs.",
+    );
+    expect(ServerSetupChecklistUtil.getStatusWords(refused)).toBe(
+      "Failing: the last backup failed on {{time}} for lack of disk space.",
+    );
+    expect(refused.canChoose).toBe(ServerSetupChoiceKind.Confirmed);
+
+    // Read back in a browser as the server said it; anything else is left out.
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [refused] })),
+      );
+
+    expect(read!.checks[0]!.backupRefused).toBe(BackupScriptRefusal.NoRoom);
+    expect(ServerSetupChecklistUtil.getStatusWords(read!.checks[0]!)).toBe(
+      SERVER_SETUP_BACKUP_SCRIPT_WORDS.failedForRoom,
+    );
+    expect(
+      ServerSetupChecklistUtil.parseAnswer({
+        checks: [{ id: "backups", status: "failing", backupRefused: "full" }],
+      })!.checks[0]!.backupRefused,
+    ).toBeUndefined();
+  });
+
+  test("a failed dump that was not refused says the dump failed, as before", () => {
+    const failed: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: false,
+          sizeInBytes: null,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(failed.reason).toBe(SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed);
+    expect(failed.backupRefused).toBeUndefined();
+    expect(ServerSetupChecklistUtil.getStatusWords(failed)).toBe(
+      "Failing: the last backup failed on {{time}}.",
+    );
   });
 
   test("a failed dump says the dump failed, whatever the ClickHouse part said", () => {

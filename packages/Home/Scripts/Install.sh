@@ -604,7 +604,7 @@ configure_host() {
 
     if [ "$is_fresh_config" = "true" ]; then
         say ""
-        say "Tip: schedule daily backups with 'npm run backup' (and back up config.env / ENCRYPTION_SECRET separately)."
+        say "Tip: npm start schedules 'npm run backup' every night into ./Backups (BACKUP_SCHEDULE and BACKUP_AT in config.env). Keep a copy of config.env (ENCRYPTION_SECRET) off this server too."
     fi
 }
 

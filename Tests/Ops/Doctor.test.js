@@ -353,6 +353,7 @@ const runDoctor = async (options) => {
       },
       interfaces: {},
       now: NOW,
+      backupSchedule: given.backupSchedule,
     });
 
     return {
@@ -2687,6 +2688,115 @@ describe("after npm start", () => {
     const result = await runDoctor({ argv: ["--after-start"], config: null });
 
     expect(result.code).toBe(0);
+  });
+});
+
+/*
+ * #12897: npm start schedules the nightly `npm run backup`, and the doctor
+ * says what is missing (BackupSchedule.js, tested in BackupSchedule.test.js).
+ * Here: what the doctor hands it and does with its answer.
+ */
+describe("the nightly backup", () => {
+  const scheduleThat = (answer) => {
+    const calls = [];
+
+    return {
+      calls: calls,
+      backupSchedule: (given) => {
+        calls.push(given);
+        return answer || { lines: [], findings: [] };
+      },
+    };
+  };
+
+  test("after npm start it is put in place, and what changed is said before the summary", async () => {
+    const schedule = scheduleThat({
+      lines: ["  ✓ Backups: npm run backup now runs every day at 03:00."],
+      findings: [finding("ok", "npm run backup runs every day at 03:00.")],
+    });
+    const result = await runDoctor({
+      argv: ["--after-start"],
+      backupSchedule: schedule.backupSchedule,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      "  ✓ Backups: npm run backup now runs every day at 03:00.\n✓ Everything looks right.",
+    );
+    expect(schedule.calls).toHaveLength(1);
+    expect(schedule.calls[0].apply).toBe(true);
+    expect(schedule.calls[0].settings.get("HOST")).toBe(
+      "oneuptime.example.com",
+    );
+    // The folder npm start ran in, where config.env is.
+    expect(path.basename(schedule.calls[0].folder)).toMatch(/^doctor-/);
+  });
+
+  test("npm run doctor only checks it, and says what is missing among what needs attention", async () => {
+    const schedule = scheduleThat({
+      lines: [],
+      findings: [
+        finding(
+          "warn",
+          "Nothing runs npm run backup on this server, so it is not backed up.",
+          "Run npm run doctor -- --fix (or npm start) to run it every day at 03:00, this server's time.",
+        ),
+      ],
+    });
+    const result = await runDoctor({ backupSchedule: schedule.backupSchedule });
+
+    expect(schedule.calls[0].apply).toBe(false);
+    expect(result.output).toContain(
+      "Nothing runs npm run backup on this server, so it is not backed up.",
+    );
+    // Worth a look: the doctor still exits 0.
+    expect(result.code).toBe(0);
+  });
+
+  test("npm run doctor -- --fix puts it in place", async () => {
+    const schedule = scheduleThat();
+
+    await runDoctor({
+      argv: ["--fix"],
+      backupSchedule: schedule.backupSchedule,
+    });
+
+    expect(schedule.calls[0].apply).toBe(true);
+  });
+
+  test("whether the Enterprise Edition's scheduled backups are on comes from the server's answer, and is undefined when it did not say", async () => {
+    for (const [answer, expected] of [
+      [serverAnswer([], { areScheduledBackupsOn: true }), true],
+      [serverAnswer([], { areScheduledBackupsOn: false }), false],
+      [serverAnswer([], { areScheduledBackupsOn: null }), null],
+      [serverAnswer(), undefined],
+    ]) {
+      const schedule = scheduleThat();
+
+      await runDoctor({
+        argv: ["--after-start"],
+        network: { doctor: { status: 200, json: answer } },
+        backupSchedule: schedule.backupSchedule,
+      });
+
+      expect(schedule.calls[0].areScheduledBackupsOn).toBe(expected);
+    }
+
+    const unanswered = scheduleThat();
+
+    await runDoctor({
+      argv: ["--after-start"],
+      network: { doctor: { status: 503, json: null } },
+      backupSchedule: unanswered.backupSchedule,
+    });
+
+    expect(unanswered.calls[0].areScheduledBackupsOn).toBe(undefined);
+  });
+
+  test("a folder without backup.sh, as these tests' are, is left alone by the real schedule", async () => {
+    const result = await runDoctor({ argv: ["--after-start"] });
+
+    expect(result.output).toBe("✓ Everything looks right.");
   });
 });
 

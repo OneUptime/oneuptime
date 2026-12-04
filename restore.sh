@@ -70,8 +70,24 @@ set -euo pipefail
 # a * in it included - read the way npm start reads them: the script runs
 # itself again through Scripts/Install/WithConfig.sh. It used to export
 # $(grep -v '^#' config.env | xargs), which split values at their spaces.
+#
+# It runs from its own folder, wherever it was started (#12897), so
+# config.env, Scripts/Install and ./Backups are this installation's. A backup
+# named by a relative path is made absolute first, from where it was started.
 if [ "${ONEUPTIME_WITH_CONFIG:-}" != "1" ]; then
-    ONEUPTIME_WITH_CONFIG=1 exec sh ./Scripts/Install/WithConfig.sh bash "$0" "$@"
+    RESTORE_ARGUMENTS=()
+    for arg in "$@"; do
+        case "$arg" in
+            -* | /*) RESTORE_ARGUMENTS+=("$arg") ;;
+            */*) RESTORE_ARGUMENTS+=("$PWD/$arg") ;;
+            *) RESTORE_ARGUMENTS+=("$arg") ;;
+        esac
+    done
+
+    set -- ${RESTORE_ARGUMENTS[@]+"${RESTORE_ARGUMENTS[@]}"}
+
+    cd "$(dirname "$0")"
+    ONEUPTIME_WITH_CONFIG=1 exec sh ./Scripts/Install/WithConfig.sh bash "./${0##*/}" "$@"
 fi
 
 # What backups are called, and when each was made and by which version (#12903).

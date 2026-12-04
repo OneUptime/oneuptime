@@ -31,6 +31,7 @@ const {
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
+const { scheduleBackups } = require("./BackupSchedule");
 
 /*
  * WHY
@@ -1645,7 +1646,8 @@ const succeeded = (result) => {
  * something is marked ✗, 0 otherwise (always 0 after `npm start`).
  * Options, every effect passed in: cwd, env, log, argv, runCommand
  * (spawnSync's signature), request(url, { method, headers }),
- * certificate(hostname, port), interfaces, now.
+ * certificate(hostname, port), interfaces, now, and backupSchedule
+ * (BackupSchedule.js's scheduleBackups' signature).
  */
 const run = async (options) => {
   const given = options || {};
@@ -1841,6 +1843,8 @@ const run = async (options) => {
   const publicUrl = hostIsAnAddress ? publicUrlOf(settings) : null;
   const secret = String(settings.get("ONEUPTIME_SECRET") || "").trim();
   let addressProof = null;
+  // Whether the Enterprise Edition's scheduled backups are on (#12897); undefined when not asked.
+  let areScheduledBackupsOn;
 
   if (ready && ready.status === 200 && secret && !isPlaceholderValue(secret)) {
     /*
@@ -1858,10 +1862,31 @@ const run = async (options) => {
 
     if (answer && answer.status === 200 && answer.json) {
       addressProof = answer.json.addressProof || null;
+      areScheduledBackupsOn = answer.json.areScheduledBackupsOn;
       // Which products the server switches off (#7481).
       add(productsFindings(answer.json.products, publicUrl));
     }
   }
+
+  /*
+   * The nightly `npm run backup` (#12897, BackupSchedule.js): npm start and
+   * --fix put it in place as BACKUP_SCHEDULE and BACKUP_AT say, unless the
+   * Enterprise Edition's scheduled backups are on; the doctor says what is
+   * missing. What it changed is said at once.
+   */
+  const backups = (given.backupSchedule || scheduleBackups)({
+    folder: cwd,
+    settings: settings,
+    env: composeEnv,
+    apply: afterStart || shouldFix,
+    areScheduledBackupsOn: areScheduledBackupsOn,
+  });
+
+  for (const line of backups.lines) {
+    log(line);
+  }
+
+  add(backups.findings);
 
   // HOST, from outside the containers, and its certificate.
   const host = String(settings.get("HOST") || "").trim();

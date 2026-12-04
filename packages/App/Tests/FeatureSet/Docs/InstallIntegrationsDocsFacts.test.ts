@@ -143,6 +143,7 @@ const SOURCES: Record<string, string> = {
     "packages/App/FeatureSet/StatusPage/src/Utils/AddressNotSetUp.ts",
   backup: "backup.sh",
   backupDumps: "Scripts/Install/BackupDumps.sh",
+  backupSchedule: "Scripts/Install/BackupSchedule.js",
   restore: "restore.sh",
   ingressConfig: "packages/Nginx/default.conf.template",
   ingressTemplates: "packages/Nginx/envsubst-on-templates.sh",
@@ -2290,7 +2291,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(scriptsOf("rootPackage")["restore"]).toBe("bash ./restore.sh");
     // config.env read as text, value by value (Scripts/Install/WithConfig.sh).
     expect(backup).toContain(
-      'exec sh ./Scripts/Install/WithConfig.sh bash "$0" "$@"',
+      'exec sh ./Scripts/Install/WithConfig.sh bash "./${0##*/}" "$@"',
     );
     expect(backup).not.toContain("sudo docker run");
     expect(backup).toContain("docker run --net=host --rm");
@@ -2314,7 +2315,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
       'backup_dumps_prune "$BACKUP_FOLDER" "$((10#$BACKUP_KEEP_DAYS))" "$BACKUP_FILE_NAME"',
     );
     expect(backup).toContain(
-      'if ! BACKUP_ROOM="$(backup_dumps_have_room "$BACKUP_FOLDER")"; then',
+      'if ! BACKUP_ROOM="$(backup_dumps_have_room "$BACKUP_FOLDER" "$BACKUP_RESERVE" "$BACKUP_ESTIMATE")"; then',
     );
     expect(readSource("backupDumps")).toContain("needed=$((size + size / 5))");
     expect(config.get("BACKUP_KEEP_DAYS")).toBe("14");
@@ -2338,13 +2339,64 @@ describe("Docker Compose, against the compose files and scripts", () => {
     const backup: string = readSource("backup");
 
     expect(backup).toContain(
-      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" --clickhouse="$CLICKHOUSE_OUTCOME" || true',
+      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" "${BACKUP_REPORT_OPTIONS[@]}" || true',
+    );
+    expect(backup).toContain(
+      'BACKUP_REPORT_OPTIONS=(--clickhouse="$CLICKHOUSE_OUTCOME")',
     );
     expect(backup).toContain('exit "$BACKUP_EXIT"');
     expect(backup).toContain("BACKUP_EXIT=1");
 
     expect(page).toContain(
       "Each run tells OneUptime how it went, so Server Setup in the Admin Dashboard shows when the last backup finished, and says so when a backup failed or the last one is more than a week old. A run whose dump failed says so and ends with an error, so a cron job can tell.",
+    );
+  });
+
+  /*
+   * #12897: npm start schedules the nightly backup, where and when the page
+   * says, and the page says how to move it, turn it off and see it.
+   */
+  it("npm start schedules the backup every night, where and when the page says, and how to change it", () => {
+    const schedule: string = readSource("backupSchedule");
+    const backup: string = readSource("backup");
+    const config: Map<string, string> = configExample();
+
+    // 03:00 by default, in config.example.env and in what npm start reads.
+    expect(config.get("BACKUP_SCHEDULE")).toBe("daily");
+    expect(config.get("BACKUP_AT")).toBe("03:00");
+    expect(schedule).toContain('const DEFAULT_TIME = "03:00";');
+    // Where it goes, in order: systemd as root, /etc/cron.d, the crontab.
+    expect(schedule).toContain('const SCHEDULE_NAME = "oneuptime-backup";');
+    expect(schedule).toContain('const CRON_DIRECTORY = "/etc/cron.d";');
+    expect(schedule).toContain("Persistent=true");
+    expect(schedule).toContain('"--scheduled"');
+    // The log, and the room a scheduled run leaves.
+    expect(backup).toContain('BACKUP_LOG="$BACKUP_FOLDER/backup.log"');
+    expect(readSource("backupDumps")).toContain(
+      "BACKUP_DUMPS_RESERVE_BYTES=2147483648",
+    );
+    expect(readSource("backupDumps")).toContain(
+      'if [ $((disk / 10)) -lt "$BACKUP_DUMPS_RESERVE_BYTES" ]; then',
+    );
+    // Run from anywhere, as cron and systemd start it.
+    expect(backup).toContain('cd "$(dirname "$0")"');
+
+    expect(page).toContain(
+      "`npm start` schedules `npm run backup` every day at 03:00, this server's time: with a systemd timer, `oneuptime-backup.timer`, when it runs as root, else in `/etc/cron.d/oneuptime-backup`, else in your crontab.",
+    );
+    expect(page).toContain(
+      "Each scheduled run writes what it did to `Backups/backup.log`, and leaves 2 GB free on the disk besides its dump (a tenth of a disk smaller than 20 GB): when there is less room, it makes no dump, and Server Setup says the backup failed for lack of disk space.",
+    );
+    expect(page).toContain("systemctl list-timers oneuptime-backup.timer");
+    expect(page).toContain("In a crontab, `crontab -l` shows it.");
+    expect(page).toContain(
+      "To back up at another time, set `BACKUP_AT` in `config.env` (such as `BACKUP_AT=01:30`) and run `npm start`. To turn the schedule off, set `BACKUP_SCHEDULE=off` and run `npm start`.",
+    );
+    expect(page).toContain(
+      "`npm run doctor` says when the schedule is missing or out of date, and `npm run doctor -- --fix` puts it back.",
+    );
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.failedForRoom).toContain(
+      "for lack of disk space",
     );
   });
 

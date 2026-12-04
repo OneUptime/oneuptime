@@ -2,7 +2,15 @@
 #
 # Takes a PostgreSQL backup of this OneUptime installation (`npm run backup`).
 # Configure DATABASE_BACKUP_* in config.env (leaving DATABASE_BACKUP_PASSWORD
-# empty automatically reuses DATABASE_PASSWORD). Run it at least once a day.
+# empty automatically reuses DATABASE_PASSWORD).
+#
+# npm start schedules it every night (BACKUP_SCHEDULE and BACKUP_AT in
+# config.env, Scripts/Install/BackupSchedule.js, #12897), as
+# `bash <this folder>/backup.sh --scheduled`. It runs from its own folder
+# wherever it is started, and --scheduled writes what it did to backup.log in
+# the backup folder, and keeps 2 GB free on that disk besides the dump (a
+# tenth of a disk smaller than 20 GB), so a night's backup never fills the
+# disk the database lives on.
 #
 # Each dump is named for when it was made, in UTC, and the OneUptime that
 # made it - Backups/db-2026-12-04T0215Z-v18.3.0.backup - and after a good one
@@ -22,12 +30,17 @@
 
 set -euo pipefail
 
+# Run from this script's own folder, wherever it was started: cron and
+# systemd start in $HOME or / (#12897), and config.env, Scripts/Install and
+# ./Backups are this installation's, as under npm run backup.
+cd "$(dirname "$0")"
+
 # config.env's settings, each value as written - a value with spaces, quotes or
 # a * in it included - read the way npm start reads them: the script runs
 # itself again through Scripts/Install/WithConfig.sh. It used to export
 # $(grep -v '^#' config.env | xargs), which split values at their spaces.
 if [ "${ONEUPTIME_WITH_CONFIG:-}" != "1" ]; then
-    ONEUPTIME_WITH_CONFIG=1 exec sh ./Scripts/Install/WithConfig.sh bash "$0" "$@"
+    ONEUPTIME_WITH_CONFIG=1 exec sh ./Scripts/Install/WithConfig.sh bash "./${0##*/}" "$@"
 fi
 
 # What dumps are called, when each was made and by which version, and which
@@ -38,8 +51,11 @@ fi
 WITH_CLICKHOUSE="${BACKUP_CLICKHOUSE:-false}"
 USE_CLICKHOUSE_NATIVE_BACKUP="${CLICKHOUSE_NATIVE_BACKUP:-false}"
 CH_BACKUP_DEST="${CLICKHOUSE_BACKUP_DESTINATION:-}"
+# The nightly run npm start schedules (#12897), rather than one run by hand.
+SCHEDULED="false"
 for arg in "$@"; do
     case "$arg" in
+        --scheduled) SCHEDULED="true" ;;
         --with-clickhouse) WITH_CLICKHOUSE="true" ;;
         --clickhouse-native-backup)
             WITH_CLICKHOUSE="true"
@@ -99,6 +115,30 @@ resolve_backup_directory() {
 
 BACKUP_FOLDER="$(resolve_backup_directory "${DATABASE_BACKUP_DIRECTORY:-./Backups}")"
 
+# A scheduled run has nobody watching it (#12897): what it says goes to
+# backup.log in the backup folder, which starts again as backup.log.1 past a
+# megabyte. The run writes to a pipe, and each line is added to the log as it
+# comes, so a disk too full for the log - which the run says it found - never
+# stops the run before it has told OneUptime.
+if [ "$SCHEDULED" = "true" ] && [ "${ONEUPTIME_BACKUP_LOGGED:-}" != "1" ]; then
+    BACKUP_LOG="$BACKUP_FOLDER/backup.log"
+    mkdir -p "$BACKUP_FOLDER" 2>/dev/null || true
+
+    if [ -f "$BACKUP_LOG" ] && [ "$(backup_dump_size "$BACKUP_LOG")" -gt 1048576 ]; then
+        mv -f "$BACKUP_LOG" "$BACKUP_LOG.1" 2>/dev/null || true
+    fi
+
+    set +e
+    {
+        echo ""
+        echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) The backup npm start scheduled (BACKUP_SCHEDULE in config.env):"
+        ONEUPTIME_BACKUP_LOGGED=1 bash "./${0##*/}" "$@" 2>&1
+    } | while IFS= read -r line || [ -n "$line" ]; do
+        printf '%s\n' "$line" >>"$BACKUP_LOG" 2>/dev/null
+    done
+    exit "${PIPESTATUS[0]}"
+fi
+
 # The dump's name, worked out once: a backup that runs past midnight is
 # written, measured and reported under one name. When it starts, in UTC, and
 # the version of OneUptime that makes it: the one the app runs, else the one
@@ -110,6 +150,18 @@ BACKUP_FILE_NAME="$(backup_dump_name "$(backup_dump_now)" "$(backup_dumps_instal
 BACKUP_PARTIAL_NAME="$BACKUP_FILE_NAME.partial"
 
 mkdir -p "$BACKUP_FOLDER"
+
+# One backup at a time (#12897): the nightly one and one run by hand in the
+# same minute would write the same dump. Where the server has flock
+# (util-linux, on every Linux), a run holds this script while it runs.
+if command -v flock >/dev/null 2>&1; then
+    exec 9<"$0"
+
+    if ! flock -n 9; then
+        echo "Backup not started: another backup of this OneUptime is running. Run it again once that one has finished."
+        exit 1
+    fi
+fi
 
 echo "Starting backup...."
 
@@ -142,10 +194,44 @@ echo "Starting backup...."
 # First, room for it (#12903): the last dump's size and a fifth more must be
 # free in the folder. A dump that fills the disk the database lives on stops
 # the database too, so a run without that room is refused, and reported as
-# failed.
+# failed for lack of disk space. A scheduled run (#12897) also leaves 2 GB
+# free on that disk (a tenth of a disk smaller than 20 GB), and before its
+# first dump goes by the size of the database itself.
 BACKUP_STATUS=0
 BACKUP_REFUSED=""
-if ! BACKUP_ROOM="$(backup_dumps_have_room "$BACKUP_FOLDER")"; then
+BACKUP_RESERVE=0
+BACKUP_ESTIMATE=""
+if [ "$SCHEDULED" = "true" ]; then
+    # What psql answers to <statement>, on one line, or nothing.
+    backup_database_says() {
+        PGPASSWORD="$DATABASE_BACKUP_PASSWORD" docker run --net=host --rm \
+            -e PGPASSWORD \
+            postgres:15 /usr/bin/psql --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" \
+            --no-align --tuples-only --command="$1" 2>/dev/null
+    }
+
+    # A night the server was off is backed up when it boots (systemd's
+    # Persistent=true), maybe before OneUptime is up: PostgreSQL gets ten
+    # minutes to answer before the run goes on.
+    BACKUP_WAITED=0
+    until backup_database_says "SELECT 1" >/dev/null; do
+        if [ "$BACKUP_WAITED" -ge 600 ]; then
+            echo "PostgreSQL has not answered for ten minutes. Backing up anyway, to say what fails."
+            break
+        fi
+
+        sleep 15
+        BACKUP_WAITED=$((BACKUP_WAITED + 15))
+    done
+
+    BACKUP_RESERVE="$(backup_dumps_reserve_bytes "$BACKUP_FOLDER")"
+    BACKUP_RESERVE="${BACKUP_RESERVE:-0}"
+
+    if [ -z "$(backup_dumps_newest "$BACKUP_FOLDER")" ]; then
+        BACKUP_ESTIMATE="$(backup_database_says "SELECT pg_database_size(current_database())" | tr -cd '0-9' || true)"
+    fi
+fi
+if ! BACKUP_ROOM="$(backup_dumps_have_room "$BACKUP_FOLDER" "$BACKUP_RESERVE" "$BACKUP_ESTIMATE")"; then
     BACKUP_STATUS=1
     BACKUP_REFUSED="$BACKUP_ROOM"
 fi
@@ -275,10 +361,15 @@ if [ "$BACKUP_EXIT" -eq 0 ] && [ "$WITH_CLICKHOUSE" = "true" ]; then
 fi
 
 # Tell OneUptime how it went, so the Admin Dashboard's Server Setup reads the
-# server's backups rather than asking (Scripts/Install/BackupScriptRun.js).
-# It never changes the backup or this script's exit status.
+# server's backups rather than asking (Scripts/Install/BackupScriptRun.js),
+# and why a run was refused (#12897). It never changes the backup or this
+# script's exit status, and Node.js is needed for it alone.
+BACKUP_REPORT_OPTIONS=(--clickhouse="$CLICKHOUSE_OUTCOME")
+if [ -n "$BACKUP_REFUSED" ]; then
+    BACKUP_REPORT_OPTIONS+=(--refused=no-room)
+fi
 if command -v node >/dev/null 2>&1; then
-    node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" --clickhouse="$CLICKHOUSE_OUTCOME" || true
+    node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" "${BACKUP_REPORT_OPTIONS[@]}" || true
 else
     echo "OneUptime was not told about this backup: Node.js is not installed on this server."
 fi

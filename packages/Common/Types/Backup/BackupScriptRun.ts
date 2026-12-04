@@ -12,8 +12,9 @@
  *
  * What is recorded is what the checklist needs and nothing else: when the
  * server was told (the run had just finished), whether pg_dump succeeded,
- * the size of the dump it wrote, and how its ClickHouse part went when it
- * was asked for one (#12910). Never a path, a host or a credential.
+ * the size of the dump it wrote, how its ClickHouse part went when it was
+ * asked for one (#12910), and why a run that made no dump was refused
+ * (#12897). Never a path, a host or a credential.
  * One record, GlobalConfig.backupScriptLastRun, replaced by every run.
  *
  * Who may tell it: only the server's operator. The script presents the
@@ -49,6 +50,16 @@ export enum BackupScriptClickhouseOutcome {
   Skipped = "skipped",
 }
 
+/*
+ * Why a run made no dump although it ran (#12897): the backup folder had no
+ * room for it. backup.sh refuses a dump that would fill the disk the
+ * database lives on, and the checklist says the backup failed for lack of
+ * disk space rather than "did not finish".
+ */
+export enum BackupScriptRefusal {
+  NoRoom = "no-room",
+}
+
 // One run of `npm run backup`, as the server keeps it.
 export interface BackupScriptRun {
   // When the server was told, as an ISO date: the run had just finished.
@@ -62,6 +73,8 @@ export interface BackupScriptRun {
    * so, which reads as a run that backed up PostgreSQL alone.
    */
   clickhouse?: BackupScriptClickhouseOutcome | undefined;
+  // Why a failed run made no dump, when it was refused (#12897); never for one that succeeded.
+  refused?: BackupScriptRefusal | undefined;
 }
 
 // What the script sends: how the run went. The server keeps the time itself.
@@ -69,6 +82,7 @@ export interface BackupScriptCheckIn {
   succeeded: boolean;
   sizeInBytes: number | null;
   clickhouse?: BackupScriptClickhouseOutcome | undefined;
+  refused?: BackupScriptRefusal | undefined;
 }
 
 const isObject: (value: unknown) => value is Record<string, unknown> = (
@@ -107,11 +121,33 @@ const clickhouseOutcomeOf: (value: unknown) => {
 };
 
 /*
+ * `refused`, to spread into a record, when a run that failed says why it
+ * was refused; nothing for any other value, or for a run that succeeded.
+ */
+const refusalOf: (
+  succeeded: boolean,
+  value: unknown,
+) => {
+  refused?: BackupScriptRefusal;
+} = (
+  succeeded: boolean,
+  value: unknown,
+): {
+  refused?: BackupScriptRefusal;
+} => {
+  return !succeeded &&
+    Object.values(BackupScriptRefusal).includes(value as BackupScriptRefusal)
+    ? { refused: value as BackupScriptRefusal }
+    : {};
+};
+
+/*
  * What a request to the route carries, or null when it is not a check-in:
  * `succeeded` must be true or false; a size that is not a whole number of
  * bytes is left out, and so is any size of a run that failed; `clickhouse`
  * is kept when it is ok, failed or skipped, and left out otherwise, as an
- * older script leaves it out. Nothing else the body holds is read.
+ * older script leaves it out; `refused` is kept when a failed run says
+ * no-room. Nothing else the body holds is read.
  *
  * An older server reads `succeeded` and `sizeInBytes` alone, so it still
  * takes the newer script's check-in, as a run that backed up PostgreSQL.
@@ -131,6 +167,7 @@ export const readBackupScriptCheckIn: (
     succeeded: succeeded,
     sizeInBytes: succeeded ? readSize(body["sizeInBytes"]) : null,
     ...clickhouseOutcomeOf(body["clickhouse"]),
+    ...refusalOf(succeeded, body["refused"]),
   };
 };
 
@@ -165,6 +202,7 @@ export const readBackupScriptRun: (value: unknown) => BackupScriptRun | null = (
     succeeded: succeeded,
     sizeInBytes: succeeded ? readSize(value["sizeInBytes"]) : null,
     ...clickhouseOutcomeOf(value["clickhouse"]),
+    ...refusalOf(succeeded, value["refused"]),
   };
 };
 
@@ -181,6 +219,7 @@ export const toBackupScriptRun: (data: {
     succeeded: data.checkIn.succeeded,
     sizeInBytes: data.checkIn.succeeded ? data.checkIn.sizeInBytes : null,
     ...clickhouseOutcomeOf(data.checkIn.clickhouse),
+    ...refusalOf(data.checkIn.succeeded, data.checkIn.refused),
   };
 };
 

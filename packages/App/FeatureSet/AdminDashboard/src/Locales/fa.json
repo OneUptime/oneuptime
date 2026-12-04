@@ -4276,6 +4276,8 @@
   "Backed up with npm run backup.": "با npm run backup پشتیبان گرفته می‌شود.",
   "npm run backup did not finish a backup. Run it on the server to see why.": "npm run backup هیچ پشتیبانی را تمام نکرد. آن را روی سرور اجرا کنید تا دلیلش را ببینید.",
   "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.": "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.",
+  "Failing: the last backup failed on {{time}} for lack of disk space.": "Failing: the last backup failed on {{time}} for lack of disk space.",
+  "There was not enough free disk space for the next backup, so nothing was written. Free some space, or keep fewer days of backups (BACKUP_KEEP_DAYS in config.env). Run npm run backup on the server to see how much it needs.": "There was not enough free disk space for the next backup, so nothing was written. Free some space, or keep fewer days of backups (BACKUP_KEEP_DAYS in config.env). Run npm run backup on the server to see how much it needs.",
   "Send test push": "فرستادن اعلان پوش آزمایشی",
   "The test push was accepted for {{to}}. If it does not show, look at the notification settings of that phone or browser.": "اعلان پوش آزمایشی برای {{to}} پذیرفته شد. اگر نشان داده نشد، تنظیمات اعلان آن گوشی یا مرورگر را ببینید.",
   "None of your devices took the test push: {{reason}}": "هیچ‌کدام از دستگاه‌های شما اعلان پوش آزمایشی را نگرفت: {{reason}}",

@@ -305,6 +305,8 @@ describe("npm run update", () => {
         "StartOutput.js",
         "MergeEnvTemplate.js",
         "MemoryBudget.js",
+        // The doctor's: the nightly backup it schedules (#12897).
+        "BackupSchedule.js",
       ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),

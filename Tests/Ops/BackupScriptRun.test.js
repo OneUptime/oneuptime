@@ -32,6 +32,7 @@ const { execFile } = require("child_process");
 const {
   BACKUP_SCRIPT_RUN_PATH,
   CLICKHOUSE_OUTCOMES,
+  REFUSALS,
   backupOutcomeOf,
   describeAnswer,
   optionsOf,
@@ -104,6 +105,29 @@ describe("how the run went", () => {
     }
   });
 
+  test("why a run made no dump - no room for it (#12897) - is said of a failed run alone, and only as one of the reasons there are", () => {
+    expect(REFUSALS).toEqual(["no-room"]);
+    expect(backupOutcomeOf("1", null, "skipped", "no-room")).toEqual({
+      succeeded: false,
+      sizeInBytes: null,
+      clickhouse: "skipped",
+      refused: "no-room",
+    });
+
+    // A run that made its dump was not refused; a reason that is none is left out.
+    expect(backupOutcomeOf("0", 10, "skipped", "no-room")).toEqual({
+      succeeded: true,
+      sizeInBytes: 10,
+      clickhouse: "skipped",
+    });
+    for (const refused of [undefined, "", "NO-ROOM", "disk"]) {
+      expect(backupOutcomeOf("1", null, undefined, refused)).toEqual({
+        succeeded: false,
+        sizeInBytes: null,
+      });
+    }
+  });
+
   test("the options after the dump are --name=value; anything else is ignored", () => {
     expect(
       optionsOf(["--clickhouse=failed", "stray", "-x", "--offsite=true"]),
@@ -128,6 +152,19 @@ describe("what it says", () => {
     ).toBe(
       "OneUptime was told that this backup failed: Server Setup in the Admin Dashboard says so until a backup succeeds.",
     );
+  });
+
+  test("told of a run refused for lack of disk space: says so (#12897)", () => {
+    expect(
+      describeAnswer(
+        { status: 200 },
+        { succeeded: false, sizeInBytes: null, refused: "no-room" },
+        "http://localhost",
+      ),
+    ).toEqual({
+      told: true,
+      line: "OneUptime was told that this backup failed for lack of disk space: Server Setup in the Admin Dashboard says so until a backup succeeds.",
+    });
   });
 
   test("told of a ClickHouse part that failed: says so, and that Server Setup shows it", () => {
@@ -459,6 +496,44 @@ describe("run as backup.sh runs it", () => {
         succeeded: true,
         sizeInBytes: "PGDMP 12345".length,
         clickhouse: "failed",
+      },
+    ]);
+  });
+
+  test("a run refused for lack of disk space is told so (#12897)", async () => {
+    const received = [];
+    const port = await serve((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        received.push(JSON.parse(body));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      });
+    });
+
+    const result = await runTool(
+      { ONEUPTIME_SECRET: SECRET, ONEUPTIME_HTTP_PORT: `127.0.0.1:${port}` },
+      [
+        "1",
+        path.join(directory, "db-18.backup"),
+        "--clickhouse=skipped",
+        "--refused=no-room",
+      ],
+    );
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(
+      "OneUptime was told that this backup failed for lack of disk space",
+    );
+    expect(received).toEqual([
+      {
+        succeeded: false,
+        sizeInBytes: null,
+        clickhouse: "skipped",
+        refused: "no-room",
       },
     ]);
   });

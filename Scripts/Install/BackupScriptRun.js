@@ -20,11 +20,13 @@ const { isPlaceholderValue } = require("./ReplacePlaceholderSecrets");
  * WHAT IT SENDS, AND TO WHOM
  *
  * Whether pg_dump finished and wrote a dump that is not empty, the dump's
- * size, and how the ClickHouse part went - ok, failed, or skipped when it
- * was not asked for (#12910): { succeeded, sizeInBytes, clickhouse }.
- * `succeeded` stays PostgreSQL's alone, so an older server, which reads
- * `succeeded` and `sizeInBytes` and nothing else, takes it as it did. Never
- * a path, a host or a password. The server keeps the time it was told.
+ * size, how the ClickHouse part went - ok, failed, or skipped when it was
+ * not asked for (#12910) - and why a run that made no dump was refused:
+ * no-room, the backup folder had no room for it (#12897):
+ * { succeeded, sizeInBytes, clickhouse, refused }. `succeeded` stays
+ * PostgreSQL's alone, so an older server, which reads `succeeded` and
+ * `sizeInBytes` and nothing else, takes it as it did. Never a path, a host
+ * or a password. The server keeps the time it was told.
  *
  * It asks the ingress on this server (ONEUPTIME_HTTP_PORT, as `npm run
  * doctor` does, under the name localhost whatever address it is published
@@ -42,12 +44,11 @@ const { isPlaceholderValue } = require("./ReplacePlaceholderSecrets");
  * answers 404, a key it does not take - is said in one line, and the backup
  * stays in its folder.
  *
- *   node Scripts/Install/BackupScriptRun.js <pg_dump's exit status> <the dump> [--clickhouse=ok|failed|skipped]
+ *   node Scripts/Install/BackupScriptRun.js <pg_dump's exit status> <the dump> [--clickhouse=ok|failed|skipped] [--refused=no-room]
  *
  * Anything after the dump is an option, --name=value, so what a later run
- * reports (an offsite copy, #12899; why a run was refused, #12897) is one
- * more option rather than one more position. An option it does not know is
- * ignored.
+ * reports (an offsite copy, #12899) is one more option rather than one more
+ * position. An option it does not know is ignored.
  *
  * backup.sh runs it through Scripts/Install/WithConfig.sh, so config.env's
  * settings are in its environment. CommonJS with no dependencies and no
@@ -62,6 +63,9 @@ const REQUEST_TIMEOUT_MS = 10 * 1000;
 
 // How the ClickHouse part of a run went: Common/Types/Backup/BackupScriptRun's BackupScriptClickhouseOutcome.
 const CLICKHOUSE_OUTCOMES = ["ok", "failed", "skipped"];
+
+// Why a run made no dump: Common/Types/Backup/BackupScriptRun's BackupScriptRefusal.
+const REFUSALS = ["no-room"];
 
 /*
  * Pure: the --name=value options after the dump, as { name: value }. An
@@ -83,11 +87,12 @@ const optionsOf = (args) => {
 
 /*
  * Pure: how the run went, from pg_dump's exit status, the dump's size (null
- * when there is no dump to measure) and how the ClickHouse part went. A
- * ClickHouse outcome that is not ok, failed or skipped is left out, as a
- * backup.sh from before it said one leaves it out.
+ * when there is no dump to measure), how the ClickHouse part went and why
+ * the run was refused. A ClickHouse outcome that is not ok, failed or
+ * skipped is left out, as a backup.sh from before it said one leaves it out,
+ * and so is a refusal that is not one, or of a run that made its dump.
  */
-const backupOutcomeOf = (exitStatus, sizeInBytes, clickhouse) => {
+const backupOutcomeOf = (exitStatus, sizeInBytes, clickhouse, refused) => {
   const succeeded =
     String(exitStatus).trim() === "0" &&
     typeof sizeInBytes === "number" &&
@@ -99,6 +104,10 @@ const backupOutcomeOf = (exitStatus, sizeInBytes, clickhouse) => {
 
   if (CLICKHOUSE_OUTCOMES.indexOf(clickhouse) !== -1) {
     outcome.clickhouse = clickhouse;
+  }
+
+  if (!succeeded && REFUSALS.indexOf(refused) !== -1) {
+    outcome.refused = refused;
   }
 
   return outcome;
@@ -129,7 +138,10 @@ const describeAnswer = (answer, outcome, ingressUrl) => {
     let line =
       "OneUptime was told about this backup: Server Setup in the Admin Dashboard shows when the last one finished.";
 
-    if (!outcome.succeeded) {
+    if (outcome.refused === "no-room") {
+      line =
+        "OneUptime was told that this backup failed for lack of disk space: Server Setup in the Admin Dashboard says so until a backup succeeds.";
+    } else if (!outcome.succeeded) {
       line =
         "OneUptime was told that this backup failed: Server Setup in the Admin Dashboard says so until a backup succeeds.";
     } else if (outcome.clickhouse === "failed") {
@@ -248,6 +260,7 @@ const run = async (given) => {
     argv[0],
     file ? sizeOf(file) : null,
     options.clickhouse,
+    options.refused,
   );
   const secret = String(env.ONEUPTIME_SECRET || "").trim();
   const ingress = ingressRequestOf(env.ONEUPTIME_HTTP_PORT);
@@ -284,6 +297,7 @@ const run = async (given) => {
 module.exports = {
   BACKUP_SCRIPT_RUN_PATH,
   CLICKHOUSE_OUTCOMES,
+  REFUSALS,
   backupOutcomeOf,
   describeAnswer,
   optionsOf,

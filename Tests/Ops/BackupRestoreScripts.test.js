@@ -352,7 +352,16 @@ describe("backup.sh and restore.sh agree on the artifact name", () => {
  * ("fail-after-writing") or come out empty ("empty").
  * STUB_RESTORE="fail" makes pg_restore fail with exit code 2.
  * STUB_APP_VERSION is the version the running app answers with, and
- * STUB_DF_AVAILABLE_KB the room `df` says the folder has (#12903).
+ * STUB_DF_AVAILABLE_KB the room `df` says the folder has (#12903), on a disk
+ * of STUB_DF_TOTAL_KB (100 GB unless set); STUB_PG_DATABASE_SIZE is the
+ * database's size psql answers with (#12897).
+ *
+ * The script runs from the copy's folder, as `bash backup.sh`, unless `from`
+ * names another folder to start it in ("/", or a folder of the copy's): then
+ * it is run by its absolute path. `onlyPath` runs it as cron would, with no
+ * environment but PATH - the stubs' folder, /usr/bin and /bin - and `wrap`
+ * is a command to run it under (flock, to hold the copy's lock). `backupLog`
+ * is what Backups/backup.log holds after it ran (#12897).
  *
  * The scripts source Scripts/Install/BackupDumps.sh, so the copy has it too.
  * `files` writes files into the copy before it runs - a path under it, and
@@ -374,7 +383,7 @@ describe("backup.sh and restore.sh agree on the artifact name", () => {
  * what the Valkey container was given to run.
  *
  * @param {string} scriptPath
- * @param {{input?: string, env?: object, config?: Array<string>, args?: Array<string>, withoutNode?: boolean, skipDumpFixture?: boolean, createDumpAt?: string, files?: object, extraConfig?: Array<string>}} [options]
+ * @param {{input?: string, env?: object, config?: Array<string>, args?: Array<string>, withoutNode?: boolean, skipDumpFixture?: boolean, createDumpAt?: string, files?: object, extraConfig?: Array<string>, from?: string, onlyPath?: boolean, wrap?: Array<string>}} [options]
  */
 function runScript(scriptPath, options) {
   const settings = options || {};
@@ -524,6 +533,7 @@ function runScript(scriptPath, options) {
         '      "CREATE DATABASE "*) if [ -n "${STUB_PG_CREATE_EXIT:-}" ]; then exit "$STUB_PG_CREATE_EXIT"; fi ;;',
         '      *" RENAME TO "*) if [ -n "${STUB_PG_RENAME_EXIT:-}" ]; then exit "$STUB_PG_RENAME_EXIT"; fi ;;',
         '      "SELECT NOT EXISTS "*) printf "false\\n" ;;',
+        '      *pg_database_size*) printf "%s\\n" "${STUB_PG_DATABASE_SIZE:-}" ;;',
         "    esac",
         "  done",
         "  exit 0",
@@ -559,7 +569,7 @@ function runScript(scriptPath, options) {
       [
         'if [ -n "${STUB_DF_AVAILABLE_KB:-}" ]; then',
         "  printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n'",
-        "  printf '/dev/stub 104857600 0 %s 1%% /\\n' \"$STUB_DF_AVAILABLE_KB\"",
+        '  printf \'/dev/stub %s 0 %s 1%% /\\n\' "${STUB_DF_TOTAL_KB:-104857600}" "$STUB_DF_AVAILABLE_KB"',
         "  exit 0",
         "fi",
         `exec ${JSON.stringify(realDf)} "$@"`,
@@ -604,19 +614,36 @@ function runScript(scriptPath, options) {
       pathValue = binDirectory;
     }
 
-    const result = spawnSync("bash", [script, ...(settings.args || [])], {
-      cwd: directory,
+    // Where it starts (#12897): its own folder, or another, by its absolute path.
+    const startIn = settings.from
+      ? path.resolve(directory, settings.from)
+      : directory;
+    fs.mkdirSync(startIn, { recursive: true });
+    const command = (settings.wrap || []).concat([
+      "bash",
+      settings.from ? path.join(directory, script) : script,
+      ...(settings.args || []),
+    ]);
+
+    const result = spawnSync(command[0], command.slice(1), {
+      cwd: startIn,
       encoding: "utf8",
       input: settings.input === undefined ? "" : settings.input,
-      env: Object.assign(
-        {},
-        process.env,
-        { PATH: pathValue },
-        settings.env || {},
-      ),
+      env: settings.onlyPath
+        ? Object.assign(
+            { PATH: `${binDirectory}:/usr/bin:/bin` },
+            settings.env || {},
+          )
+        : Object.assign(
+            {},
+            process.env,
+            { PATH: pathValue },
+            settings.env || {},
+          ),
     });
 
     const backupsFolder = path.join(directory, "Backups");
+    const backupLog = path.join(backupsFolder, "backup.log");
 
     return {
       status: result.status,
@@ -639,6 +666,10 @@ function runScript(scriptPath, options) {
       backups: fs.existsSync(backupsFolder)
         ? fs.readdirSync(backupsFolder).sort()
         : [],
+      backupLog:
+        fs.existsSync(backupLog) && fs.statSync(backupLog).isFile()
+          ? fs.readFileSync(backupLog, "utf8")
+          : undefined,
     };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -862,7 +893,8 @@ describe("backup.sh and restore.sh read config.env's values as written", () => {
   ])("%s no longer exports config.env with xargs", (_name, code) => {
     expect(code).not.toContain("xargs");
     expect(code).toContain(
-      'exec sh ./Scripts/Install/WithConfig.sh bash "$0" "$@"',
+      // From its own folder, wherever it was started (#12897).
+      'exec sh ./Scripts/Install/WithConfig.sh bash "./${0##*/}" "$@"',
     );
   });
 });
@@ -999,8 +1031,12 @@ describe("backup.sh tells OneUptime how it went", () => {
 
   test("the report reads nothing of the key or the database password from the command line", () => {
     expect(backupCode).toContain(
-      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" --clickhouse="$CLICKHOUSE_OUTCOME" || true',
+      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" "${BACKUP_REPORT_OPTIONS[@]}" || true',
     );
+    expect(backupCode).toContain(
+      'BACKUP_REPORT_OPTIONS=(--clickhouse="$CLICKHOUSE_OUTCOME")',
+    );
+    expect(backupCode).toContain("BACKUP_REPORT_OPTIONS+=(--refused=no-room)");
 
     const reportLine = backupCode.split("\n").find((line) => {
       return line.includes("BackupScriptRun.js");
@@ -1738,6 +1774,228 @@ describe("backup.sh checks for room first (#12903)", () => {
 
     expect(run.status).toBe(0);
     expect(run.databaseCommand).toMatch(/pg_dump\b/);
+  });
+});
+
+/*
+ * #12897: npm start schedules `bash <folder>/backup.sh --scheduled`, which
+ * cron or systemd start in $HOME or /, with no environment but PATH. The
+ * script runs from its own folder; a scheduled run writes what it said to
+ * Backups/backup.log, leaves 2 GB free on the disk besides its dump (a tenth
+ * of a smaller disk), goes by the database's size before its first dump,
+ * and tells OneUptime a refused run failed for lack of disk space.
+ */
+describe("backup.sh runs every night with nobody watching (#12897)", () => {
+  const lastDump = dumpName(daysAgo(1), "18.3.0");
+  const tenKilobytes = { [`Backups/${lastDump}`]: "x".repeat(10240) };
+  const GB_IN_KB = 1024 * 1024;
+
+  test("started from /, by its absolute path, with nothing but PATH, it reads its own config.env and writes into its own Backups", () => {
+    const run = runScript(BACKUP_PATH, { from: "/", onlyPath: true });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("Backup completed successfully");
+    expect(run.pgPassword).toBe("notarealpassword");
+    expect(
+      run.backups.filter((file) => {
+        return DATED_DUMP_NAME.test(file);
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("--scheduled writes what it says to Backups/backup.log, after the time it started, and says nothing", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      from: "/",
+      onlyPath: true,
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toBe("");
+    expect(run.backupLog).toMatch(
+      /^\n\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z The backup npm start scheduled \(BACKUP_SCHEDULE in config\.env\):\nStarting backup\.\.\.\./,
+    );
+    expect(run.backupLog).toContain("Backup completed successfully");
+    expect(run.nodeArguments[1]).toBe("0");
+  });
+
+  test("the log is added to, and starts again as backup.log.1 past a megabyte", () => {
+    const kept = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      files: { "Backups/backup.log": "the night before\n" },
+    });
+
+    expect(kept.backupLog.startsWith("the night before\n\n")).toBe(true);
+
+    const rotated = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      files: { "Backups/backup.log": "x".repeat(1048577) },
+    });
+
+    expect(rotated.backups).toContain("backup.log.1");
+    expect(rotated.backupLog.startsWith("\n")).toBe(true);
+  });
+
+  test("a log it cannot write never stops the run before it has told OneUptime", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      // A folder where the log goes: every write to it fails, as on a full disk.
+      files: { "Backups/backup.log/kept": "" },
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.databaseCommand).toMatch(/pg_dump\b/);
+    expect(run.nodeArguments[1]).toBe("0");
+  });
+
+  test("a scheduled run leaves 2 GB free on the disk besides its dump: refused, nothing written, and OneUptime told it failed for lack of disk space", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      files: tenKilobytes,
+      env: { STUB_DF_AVAILABLE_KB: String(GB_IN_KB) },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.databaseCommand).not.toMatch(/pg_dump\b/);
+    expect(run.backupLog).toContain("Backup refused: ");
+    expect(run.backupLog).toContain(
+      `has 1.0 GB free, and the last dump, ${lastDump}, is 10.0 KB, so the next one needs about 12.0 KB: its size and a fifth more, and a scheduled backup leaves 2.0 GB free on the disk besides`,
+    );
+    expect(run.backups).toEqual(["backup.log", lastDump]);
+    expect(run.nodeArguments.slice(1)).toEqual([
+      "1",
+      expect.stringMatching(/\/Backups\/db-.*\.backup$/),
+      "--clickhouse=skipped",
+      "--refused=no-room",
+    ]);
+  });
+
+  test("the same room is enough for a run by hand, which keeps no more than its dump needs", () => {
+    const run = runScript(BACKUP_PATH, {
+      files: tenKilobytes,
+      env: { STUB_DF_AVAILABLE_KB: String(GB_IN_KB) },
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.nodeArguments).not.toContain("--refused=no-room");
+  });
+
+  test("on a disk smaller than 20 GB, a tenth of it is kept free", () => {
+    const smallDisk = { STUB_DF_TOTAL_KB: String(10 * GB_IN_KB) };
+    const enough = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      files: tenKilobytes,
+      env: Object.assign(
+        { STUB_DF_AVAILABLE_KB: String(GB_IN_KB + 12) },
+        smallDisk,
+      ),
+    });
+    const short = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      files: tenKilobytes,
+      env: Object.assign({ STUB_DF_AVAILABLE_KB: String(GB_IN_KB) }, smallDisk),
+    });
+
+    expect(enough.status).toBe(0);
+    expect(short.status).toBe(1);
+    expect(short.backupLog).toContain(
+      "and a scheduled backup leaves 1.0 GB free on the disk besides",
+    );
+  });
+
+  test("before its first dump, a scheduled run goes by the database's size", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      env: {
+        STUB_DF_AVAILABLE_KB: String(6 * GB_IN_KB),
+        STUB_PG_DATABASE_SIZE: String(5 * 1024 * 1024 * 1024),
+      },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.backupLog).toContain(
+      "has 6.0 GB free, and the database is 5.0 GB, which its first dump could need, and a scheduled backup leaves 2.0 GB free on the disk besides",
+    );
+    expect(run.nodeArguments).toContain("--refused=no-room");
+
+    const roomy = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      env: {
+        STUB_DF_AVAILABLE_KB: String(8 * GB_IN_KB),
+        STUB_PG_DATABASE_SIZE: String(5 * 1024 * 1024 * 1024),
+      },
+    });
+
+    expect(roomy.status).toBe(0);
+  });
+
+  test("a scheduled run asks PostgreSQL first, as the night a server was off is backed up when it boots; a run by hand does not", () => {
+    const asksFirst = (run) => {
+      const asked = run.calls.findIndex((call) => {
+        return call.includes("--command=SELECT 1");
+      });
+      const dumped = run.calls.findIndex((call) => {
+        return /\/usr\/bin\/pg_dump /.test(call);
+      });
+
+      return asked !== -1 && asked < dumped;
+    };
+
+    expect(asksFirst(runScript(BACKUP_PATH, { args: ["--scheduled"] }))).toBe(
+      true,
+    );
+    expect(asksFirst(runScript(BACKUP_PATH))).toBe(false);
+  });
+
+  test("a failed dump is not a refusal: OneUptime is told it failed, not why", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--scheduled"],
+      env: { STUB_DUMP: "fail" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.nodeArguments).not.toContain("--refused=no-room");
+  });
+
+  const flock = spawnSync("bash", ["--norc", "-c", "command -v flock"], {
+    encoding: "utf8",
+  }).stdout.trim();
+
+  (flock ? test : test.skip)(
+    "one backup at a time: a run while another holds the script is not started",
+    () => {
+      const run = runScript(BACKUP_PATH, {
+        wrap: [flock, "-n", "backup.sh"],
+      });
+
+      expect(run.status).toBe(1);
+      expect(run.stdout).toContain(
+        "Backup not started: another backup of this OneUptime is running.",
+      );
+      expect(run.databaseCommand).not.toMatch(/pg_dump\b/);
+      expect(run.nodeArguments).toEqual([]);
+    },
+  );
+});
+
+describe("restore.sh runs from its own folder (#12897)", () => {
+  test("a backup named by a path is read from where it was started; the rest is the installation's", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      skipDumpFixture: true,
+      from: "Backups",
+      args: ["./db-2026-12-01T0215Z-v18.3.0.backup"],
+      files: { "Backups/db-2026-12-01T0215Z-v18.3.0.backup": "PGDMP" },
+      env: { STUB_APP_VERSION: "18.3.0" },
+    });
+
+    expect(run.stdout).toContain("db-2026-12-01T0215Z-v18.3.0.backup");
+    expect(run.status).toBe(0);
+    expect(
+      run.calls.some((call) => {
+        return RESTORE_INTO.test(call);
+      }),
+    ).toBe(true);
   });
 });
 
