@@ -633,7 +633,7 @@ npm run doctor -- --logs
 
 It exits with `1` when something marked ✗ needs fixing, so a script can run it. The Admin Dashboard shows what OneUptime sees of itself at the top of **OneUptime Health**, and on Kubernetes `HelmChart/Public/diagnose.sh` prints it, then checks the address people open and its certificate.
 
-OneUptime's background jobs check what it sees of itself every 5 minutes, and keep what they find for 90 days. **OneUptime Health** shows the last check, with since when each problem has been there and what cleared in the last 24 hours. **OneUptime Health > History** shows the last 30 days: when each problem began, when it cleared, and each day's share of checks that found nothing to fix. If the last check is more than 15 minutes old, both pages say so: check that the `app` service, or the `worker` service of the scale overlay, is running. **Re-check** on the page, `npm run doctor` and `diagnose.sh` always check right away.
+OneUptime's background jobs check what it sees of itself every 5 minutes, and keep what they find for 90 days. **OneUptime Health** shows the last check, with since when each problem has been there and what cleared in the last 24 hours, and its History page shows the last 30 days: when each problem began, when it cleared, and each day's share of checks that found nothing to fix. If the last check is more than 15 minutes old, both pages say so: check that the `app` service, or the `worker` service of the scale overlay, is running. Re-check on the page, `npm run doctor` and `diagnose.sh` always check right away.
 
 ## Troubleshooting
 

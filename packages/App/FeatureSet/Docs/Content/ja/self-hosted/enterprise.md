@@ -54,7 +54,7 @@ flowchart TB
 | [カスタム通知チャネル](/docs/self-hosted/custom-notification-channels): 自社のアプリなど、独自のサービスを通じて人を呼び出す | なし | あり | 該当なし |
 | [セッションの長さ](/docs/self-hosted/session-length): サインインしたままでいられる時間と、OneUptime を使わずにいられる時間 | なし | あり | 該当なし |
 | ClickHouse の容量ビュー、容量アラート、ディスクの自動整理 | あり | あり | 該当なし |
-| 管理者ダッシュボードの移行ステータス、サポートバンドル、グローバルプローブ | あり | あり | 該当なし |
+| Migration status, support bundle, global probes, and what needed attention and when, in the Admin Dashboard | あり | あり | 該当なし |
 | Enterprise ライセンス、シート、インスタンスの管理 | なし | あり | 該当なし |
 
 どちらのエディションでも、シングルサインオンにはプロジェクト、プライベートなステータスページ、インスタンス全体の「Require SSO to sign in」が含まれます。
