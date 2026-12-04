@@ -28,9 +28,21 @@ import ts from "typescript";
  * (`sum(groupCount) OVER (...)`) or by plain arithmetic: that reads the
  * aggregate, which is what such a read means to do.
  *
+ * A value need not read the name to stand in for its column: `true AS
+ * isPinnedCopy` beside `WHERE isPinnedCopy = false` keeps no row, which is
+ * how the pin job copied no chunk (#12559). Given the names of the analytics
+ * models' columns, findAliasShadows also names an alias that is one of them
+ * and is read in WHERE or PREWHERE of its own SELECT, whatever its
+ * expression (#12580). Its other expressions, ORDER BY and HAVING read such
+ * aliases on purpose, and are left to the rule above.
+ *
  * findAliasShadows reads SQL text - a statement as built, or what a source
  * file's string and template literals say (sqlTextsOf, every
- * `${...}` read as a name of its own) - and names each such alias.
+ * `${...}` read as a name of its own) - and names each such alias. A
+ * statement whose WHERE keyword a helper in another function appends reads,
+ * in its own function's literals, as a FROM that goes on with `AND
+ * <condition>`: with no WHERE or PREWHERE of its own, those conditions are
+ * read as its WHERE (#12580).
  * findAliasesSpellingColumns is the strict form for statements that keep the
  * stricter rule: no alias may be a name any expression, WHERE, PREWHERE or
  * GROUP BY of its SELECT reads, its own expression included.
@@ -559,10 +571,53 @@ function selectLevels(tokens: Array<Token>): Array<SelectLevel> {
       }
     }
 
+    readHelperWhere(level);
     levels.push(level);
   });
 
   return levels;
+}
+
+// The clauses a helper's `AND <condition>` lands in when its literal follows the statement's FROM.
+const CLAUSES_BEFORE_WHERE: ReadonlyArray<string> = ["FROM", "FINAL"];
+
+/*
+ * A WHERE a helper in another function wrote (#12580): the statement's own
+ * literals read `... FROM t AND retentionDate >= now()`, its WHERE keyword
+ * in the helper's. With no WHERE or PREWHERE of its own, what follows the
+ * first AND outside parentheses is its WHERE. A JOIN's ON keeps its own AND:
+ * ON is a clause of its own.
+ */
+function readHelperWhere(level: SelectLevel): void {
+  if (level.clauses.has("WHERE") || level.clauses.has("PREWHERE")) {
+    return;
+  }
+
+  for (const clause of CLAUSES_BEFORE_WHERE) {
+    const tokens: Array<Token> | undefined = level.clauses.get(clause);
+
+    if (!tokens) {
+      continue;
+    }
+
+    let depth: number = 0;
+    const and: number = tokens.findIndex((token: Token): boolean => {
+      if (isSymbol(token, "(")) {
+        depth++;
+      } else if (isSymbol(token, ")")) {
+        depth--;
+      }
+
+      return depth === 0 && isWord(token, "AND");
+    });
+
+    if (and >= 0) {
+      level.clauses.set(clause, tokens.slice(0, and));
+      level.clauses.set("WHERE", tokens.slice(and + 1));
+
+      return;
+    }
+  }
 }
 
 interface NameRead {
@@ -733,7 +788,15 @@ function aliasedExpression(tokens: Array<Token>): AliasedExpression | null {
   };
 }
 
-export function findAliasShadows(sql: string): Array<AliasShadow> {
+/*
+ * `columns`: the names of the analytics models' columns, for the rule on an
+ * alias that is one of them, read in WHERE or PREWHERE (#12580). Without
+ * them, only an alias that spells a column is looked at.
+ */
+export function findAliasShadows(
+  sql: string,
+  columns: ReadonlySet<string> = new Set<string>(),
+): Array<AliasShadow> {
   const shadows: Array<AliasShadow> = [];
 
   for (const level of selectLevels(tokenizeSql(sql))) {
@@ -745,19 +808,25 @@ export function findAliasShadows(sql: string): Array<AliasShadow> {
 
     aliased.forEach(
       (expression: AliasedExpression | null, position: number): void => {
-        // Only an alias that spells a column: its own expression reads the name.
-        if (
-          !expression ||
-          !namesRead(expression.body).some((read: NameRead): boolean => {
+        if (!expression) {
+          return;
+        }
+
+        // An alias that spells a column: its own expression reads the name.
+        const spellsColumn: boolean = namesRead(expression.body).some(
+          (read: NameRead): boolean => {
             return read.name === expression.alias;
-          })
-        ) {
+          },
+        );
+
+        if (!spellsColumn && !columns.has(expression.alias)) {
           return;
         }
 
         const isAggregate: boolean = callsAnAggregate(expression.body);
 
-        level.expressions.forEach(
+        // Only an alias that spells a column is looked for in the other expressions.
+        (spellsColumn ? level.expressions : []).forEach(
           (other: Array<Token>, otherPosition: number): void => {
             if (otherPosition === position) {
               return;
@@ -974,11 +1043,31 @@ function literalText(node: ts.Node): string | null {
   return null;
 }
 
+const BARE_NAME: RegExp = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/*
+ * A literal that is one name and no SQL word, such as the key of a result
+ * row (`row["chunkCount"]`): a name, not SQL, and joined after a statement
+ * it would read as a name its WHERE reads (#12580).
+ */
+function isBareName(text: string): boolean {
+  const upper: string = text.toUpperCase();
+
+  return (
+    BARE_NAME.test(text) &&
+    upper !== "SELECT" &&
+    !KEYWORDS.has(upper) &&
+    !CLAUSES.has(upper) &&
+    !STATEMENTS.has(upper)
+  );
+}
+
 /*
  * What a source file says in SQL: each string or template literal that
  * holds a SELECT, and - since a statement is often appended in pieces (the
  * SELECT list in one literal, its WHERE in the next) - the literals of each
- * function body joined in order. A `${...}` is read as SQL_PLACEHOLDER.
+ * function body joined in order, leaving out each that is a bare name
+ * (isBareName). A `${...}` is read as SQL_PLACEHOLDER.
  */
 export function sqlTextsOf(file: string, sourceText: string): Array<SqlText> {
   const source: ts.SourceFile = ts.createSourceFile(
@@ -1036,15 +1125,21 @@ export function sqlTextsOf(file: string, sourceText: string): Array<SqlText> {
       }
     }
 
-    if (literals.length > 1) {
-      const joined: string = literals
+    const sqlLiterals: Array<{ line: number; text: string }> = literals.filter(
+      (literal: { line: number; text: string }): boolean => {
+        return !isBareName(literal.text);
+      },
+    );
+
+    if (sqlLiterals.length > 1) {
+      const joined: string = sqlLiterals
         .map((literal: { line: number; text: string }): string => {
           return literal.text;
         })
         .join(" ");
 
       if (countSelects(joined) > 0) {
-        texts.push({ file, line: literals[0]!.line, text: joined });
+        texts.push({ file, line: sqlLiterals[0]!.line, text: joined });
       }
     }
   }
