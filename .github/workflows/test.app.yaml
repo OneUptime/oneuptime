@@ -197,9 +197,17 @@ jobs:
   # migrations, boot and both suites read a table's projections from its
   # definition (#12666). ClickHouseMigrationUtilProjections, the unit suite
   # of that read, is not here: it asks no server, and replays definitions
-  # recorded from 24.8 and 26.7. Tests/Ops/ClickhouseSuitesRunInCi.test.js
-  # pins this list. Nightly and by hand, not on every pull request: the
-  # organization runs twenty jobs at once, and pull requests queue for them.
+  # recorded from 24.8 and 26.7. So do the migrations that build the
+  # attribute indexes (MaterializeAttributeValuesIndexClickhouse, which 24.8
+  # failed until d481c0bd9b8, and MaterializeAttributeMapKeysIndexClickhouse,
+  # #12623): each adds its index to every install's tables and builds it on
+  # their parts. And three of Common's, whose reads ask
+  # ClickHouse's match() for patterns: LogQL's and PromQL's label matchers,
+  # and Data Security's detector prefilters. 24.8 reads a flag that opens
+  # with text as text a value must hold, and a LogQL =~ matcher read no lines
+  # there (#12718). Tests/Ops/ClickhouseSuitesRunInCi.test.js pins these
+  # lists. Nightly and by hand, not on every pull request: the organization
+  # runs twenty jobs at once, and pull requests queue for them.
   clickhouse-versions:
     name: ClickHouse versions
     if: ${{ github.event_name != 'pull_request' }}
@@ -236,7 +244,7 @@ jobs:
         with:
           working-directory: packages/App
       # One server at a time, each version's failures reported apart.
-      - name: The security scans' reads, their reads of what arrived, the reads of a person's values, and the migrations that drop projections, against each version
+      - name: The security scans' reads, their reads of what arrived, the reads of a person's values, and the migrations that drop projections or build attribute indexes, against each version
         working-directory: packages/App
         run: |
           cp ../../config.example.env ../../config.env
@@ -250,7 +258,31 @@ jobs:
             echo "::group::ClickHouse $(wget -qO- "http://default:test@localhost:$port/?query=SELECT%20version()")"
             TEST_CLICKHOUSE_URL="http://default:test@localhost:$port" \
               NODE_OPTIONS=--max-old-space-size=4096 \
-              node node_modules/.bin/jest Tests/Telemetry/SecurityScanQueriesClickhouse.test.ts Tests/Telemetry/SecurityScanArrivalsClickhouse.test.ts Tests/Telemetry/PersonalValuesClickhouse.test.ts Tests/Workers/DataMigrations/DropReplacedHistogramProjectionsClickhouse.test.ts Tests/Workers/DataMigrations/DropTraceByIdAndExceptionGroupProjectionsClickhouse.test.ts --runInBand --forceExit \
+              node node_modules/.bin/jest Tests/Telemetry/SecurityScanQueriesClickhouse.test.ts Tests/Telemetry/SecurityScanArrivalsClickhouse.test.ts Tests/Telemetry/PersonalValuesClickhouse.test.ts Tests/Workers/DataMigrations/DropReplacedHistogramProjectionsClickhouse.test.ts Tests/Workers/DataMigrations/DropTraceByIdAndExceptionGroupProjectionsClickhouse.test.ts Tests/Workers/DataMigrations/MaterializeAttributeValuesIndexClickhouse.test.ts Tests/Workers/DataMigrations/MaterializeAttributeMapKeysIndexClickhouse.test.ts --runInBand --forceExit \
+              || failed="$failed $port"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "The suite failed against the servers on ports:$failed"
+            exit 1
+          fi
+      # Runs even when App's failed, so one run reports both.
+      - name: LogQL's and PromQL's label matchers, and the detector prefilters, against each version
+        if: ${{ !cancelled() }}
+        working-directory: packages/Common
+        run: |
+          cp ../../config.example.env ../../config.env
+          export $(grep -v '^#' ../../config.env | xargs)
+          failed=""
+          for port in 18131 18132 18133 18134; do
+            for attempt in $(seq 1 60); do
+              wget -qO- "http://localhost:$port/ping" >/dev/null 2>&1 && break
+              sleep 2
+            done
+            echo "::group::ClickHouse $(wget -qO- "http://default:test@localhost:$port/?query=SELECT%20version()")"
+            TEST_CLICKHOUSE_URL="http://default:test@localhost:$port" \
+              NODE_OPTIONS=--max-old-space-size=4096 \
+              node node_modules/.bin/jest Tests/Server/Utils/LogQL/LogQLClickhouseIntegration.test.ts Tests/Server/Utils/PromQL/PromQLMetricSeriesSourceClickhouseIntegration.test.ts Tests/Server/Utils/DataSecurity/Telemetry/DetectorPrefilterClickhouseIntegration.test.ts --runInBand --forceExit \
               || failed="$failed $port"
             echo "::endgroup::"
           done

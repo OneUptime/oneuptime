@@ -92,7 +92,7 @@ import {
   getStaleEntitiesQuery,
   getStaleRelationshipsQuery,
 } from "Common/Server/Utils/Telemetry/InventoryLastSeen";
-import { FindOperator } from "typeorm";
+import { type FindOperator } from "Common/Server/Types/Database/QueryHelper";
 
 // Imported for its side effect too: RunCron (mocked above) records the handler.
 import { PRUNE_STALE_ENTITIES_TIME_LIMIT_MS } from "../../../../FeatureSet/Workers/Jobs/TelemetryEntity/PruneStaleEntities";

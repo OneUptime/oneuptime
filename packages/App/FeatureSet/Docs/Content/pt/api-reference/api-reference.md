@@ -124,6 +124,21 @@ Cada ID pelo qual uma solicitação filtra ou que ela escreve - `_id`, um campo 
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
 
+### Contar por grupo
+
+`POST /api/<resource>/count-by-group` diz, em uma só requisição, quantos dos registros que uma `query` encontra têm cada valor de um a três campos: os monitores de cada status, por exemplo, e quantos deles estão pausados. Nomeie os campos em `groupBy`, cada um uma vez:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+A resposta é `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: o valor de cada grupo em cada campo, e quantos registros o têm. Um valor é JSON: um ID como texto, uma data como texto ISO, `null` para nenhum. Os maiores grupos vêm primeiro, no máximo 1.000 deles, e `hasMore` é `true` quando havia mais.
+
+Um campo com poucos valores pode ser agrupado: o ID de outro registro, uma chave liga/desliga, um texto curto como um status ou um tipo, ou um número. O próprio `_id` do registro, um campo único de cada registro, um segredo e uma data não podem, e um `groupBy` que cite um deles é recusado com um `400`, assim como um que não cite nenhum campo, mais de três ou um campo duas vezes. Um campo que você não pode ler é recusado com um `422`, como seria uma lista que o selecionasse. Como `/count`, conta só os registros que você pode ler: um incidente privado só para quem pode vê-lo. Alguns recursos recusam uma contagem por grupo com um `400`, entre eles os alertas: as leituras deles escondem registros de alguns leitores de formas que uma contagem por grupo não consegue seguir. Conte-os com `/count`, um valor de cada vez. A [referência completa da API](/reference) lista os campos pelos quais cada recurso pode ser agrupado.
+
 ### Códigos de status
 
 | Código | O que significa | Saiba mais |

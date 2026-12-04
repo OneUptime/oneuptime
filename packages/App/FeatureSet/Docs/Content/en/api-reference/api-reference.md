@@ -124,6 +124,21 @@ Every ID a request filters by or writes - `_id`, a field such as `monitorId`, an
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
 
+### Count by group
+
+`POST /api/<resource>/count-by-group` says how many of the records a `query` matches have each value of one to three fields, in one request: the monitors of each status, say, and how many of them are paused. Name the fields in `groupBy`, each once:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+The answer is `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: each group's value of each field, and how many records have them. A value is JSON: an ID as text, a date as ISO text, `null` for none. The largest groups come first, at most 1,000 of them, and `hasMore` is `true` when there were more.
+
+A field with few values can be grouped: the ID of another record, a switch, short text such as a status or a kind, or a number. The record's own `_id`, a field unique to each record, a secret and a date can't be, and a `groupBy` naming one is refused with a `400`, as is one naming no field, more than three or one twice. A field you may not read is refused with a `422`, as a list selecting it would be. Like `/count`, it counts only the records you may read: a private incident only for those who may see it. Some resources refuse a count by group with a `400`, alerts among them: their reads keep records from some readers in ways a count by group cannot follow. Count them with `/count`, one value at a time. The [full API reference](/reference) lists the fields each resource can be grouped by.
+
 ### Status codes
 
 | Code | What it means | Read more |

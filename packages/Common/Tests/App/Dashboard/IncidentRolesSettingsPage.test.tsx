@@ -113,6 +113,7 @@ import Color from "../../../Types/Color";
 import IconProp from "../../../Types/Icon/IconProp";
 import Permission from "../../../Types/Permission";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import ModelListCache from "../../../UI/Utils/ModelListCache";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
 import {
@@ -378,6 +379,42 @@ afterEach(() => {
 });
 
 describe("the Incident Roles page", () => {
+  /*
+   * A monitor's criteria read the project's roles through ModelListCache
+   * (#12706). The page drops them each time its list is read - after a
+   * role is added, edited or deleted too - so the next criteria shown read
+   * the roles as they are now, not the cached minute's.
+   */
+  test("drops the roles a monitor's criteria cached, each time its list is read", async () => {
+    ModelListCache.invalidateAll();
+
+    const readAsCriteriaDo: () => Promise<unknown> = (): Promise<unknown> => {
+      return ModelListCache.getList<IncidentRole>({
+        modelType: IncidentRole,
+        query: {},
+        limit: 100,
+        skip: 0,
+        select: { name: true },
+        sort: {},
+      });
+    };
+
+    await readAsCriteriaDo();
+    await readAsCriteriaDo();
+    // Cached: read once.
+    expect(roleListRequests).toHaveLength(1);
+
+    await renderPage();
+
+    const readsWithThePage: number = roleListRequests.length;
+
+    // Dropped: the next criteria shown read the roles again.
+    await readAsCriteriaDo();
+    expect(roleListRequests).toHaveLength(readsWithThePage + 1);
+
+    ModelListCache.invalidateAll();
+  });
+
   test("a new project's list is Incident Commander alone", async () => {
     await renderPage();
 

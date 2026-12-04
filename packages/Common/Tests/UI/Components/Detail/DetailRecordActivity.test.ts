@@ -120,6 +120,23 @@ describe("what a read asks for", () => {
   test("a person is read for who they are, and nothing more", () => {
     expect(EVERY_COLUMN["createdByUser"]).toEqual({ name: true, email: true });
   });
+
+  test("a relation is to a person by its table's name, whatever a minified build calls the User class (#12419)", () => {
+    const name: PropertyDescriptor | undefined =
+      Object.getOwnPropertyDescriptor(User, "name");
+
+    try {
+      Object.defineProperty(User, "name", { value: "e", configurable: true });
+
+      expect(
+        getRecordActivitySelect(new Monitor(), (): boolean => {
+          return true;
+        }),
+      ).toEqual(EVERY_COLUMN);
+    } finally {
+      Object.defineProperty(User, "name", name!);
+    }
+  });
 });
 
 describe("what the line says", () => {

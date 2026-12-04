@@ -124,6 +124,21 @@ curl -X POST 'https://oneuptime.com/api/monitor/get-list' \
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
 
+### 按组计数
+
+`POST /api/<resource>/count-by-group` 用一次请求说明 `query` 匹配的记录中，一到三个字段的每个值各有多少条：例如每种状态的监视器有多少个，其中有多少个已暂停。在 `groupBy` 中列出这些字段，每个只列一次：
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+响应为 `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`：每个组在每个字段上的值，以及有多少条记录具有这些值。值是 JSON：ID 为文本，日期为 ISO 文本，没有值时为 `null`。最大的组排在最前，最多 1,000 个；还有更多组时，`hasMore` 为 `true`。
+
+值较少的字段可以分组：另一条记录的 ID、开关、状态或类型之类的短文本，或数字。记录自己的 `_id`、每条记录唯一的字段、机密和日期不行，列出其中之一的 `groupBy` 会以 `400` 被拒绝，没有列出字段、列出超过三个或把一个字段列了两次的也一样。你无权读取的字段会以 `422` 被拒绝，就像选择它的列表会被拒绝一样。与 `/count` 一样，它只计数你可以读取的记录：私有事件只对可以看到它的人计数。一些资源会以 `400` 拒绝按组计数，警报就是其中之一：它们的读取以按组计数无法跟随的方式对部分读者隐藏记录。请用 `/count` 逐个值地计数。[完整的 API 参考](/reference)列出了每个资源可以按哪些字段分组。
+
 ### 状态码
 
 | 状态码 | 含义 | 了解更多 |

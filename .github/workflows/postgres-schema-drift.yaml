@@ -2132,6 +2132,9 @@ jobs:
         if: matrix.shard == 9
         working-directory: packages/Common
         env:
+          CLOUD_APP_LAST_SEEN_WRITES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          CLOUD_APP_LAST_SEEN_WRITES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          CLOUD_APP_LAST_SEEN_WRITES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           CROSS_PROJECT_SWEEP_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           CROSS_PROJECT_SWEEP_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           CROSS_PROJECT_SWEEP_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2186,6 +2189,7 @@ jobs:
           RELATED_IDS_READ_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           RELATED_IDS_READ_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           RELATED_IDS_READ_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          RUN_POSTGRES_CLOUD_APP_LAST_SEEN_WRITES_TESTS: "true"
           RUN_POSTGRES_CROSS_PROJECT_SWEEP_INDEX_TESTS: "true"
           RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS: "true"
           RUN_POSTGRES_DELETE_WORKFLOW_EVENTS_TESTS: "true"
@@ -2237,6 +2241,7 @@ jobs:
           Tests/Server/Infrastructure/Postgres/KeysToUserPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/CrossProjectSweepIndexesPostgres.test.ts
           Tests/Server/Services/InventoryLastSeenWritesPostgres.test.ts
+          Tests/Server/Services/CloudAppLastSeenWritesPostgres.test.ts
           Tests/Server/Services/FindAllByKeysetPostgres.test.ts
           Tests/Server/Services/TelemetryUsageClaimPostgres.test.ts
           Tests/Server/Services/OnCallPoliciesStartPostgres.test.ts

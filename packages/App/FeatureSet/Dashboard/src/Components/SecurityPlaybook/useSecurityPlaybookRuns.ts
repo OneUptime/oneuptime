@@ -5,6 +5,7 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
 import ModelEventType from "Common/Types/Realtime/ModelEventType";
 import { isFinishedSecurityPlaybookRunStatus } from "Common/Types/SecurityPlaybook/SecurityPlaybookRunStatus";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate from "Common/UI/Utils/PermissionGate";
@@ -139,19 +140,16 @@ const useSecurityPlaybookRuns: (data: {
     },
   );
 
-  useEffect(() => {
-    if (!hasRunGoing) {
-      return;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      void load();
-    }, RUN_POLL_INTERVAL_IN_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [hasRunGoing, load]);
+  /*
+   * While a run shown is still going, the runs are read again every 4
+   * seconds - paused while the tab is hidden, and read once on coming back
+   * (#12692). A read still on its way is left to land. New runs are still
+   * heard of as they are created (above).
+   */
+  useVisibilityAwareInterval(
+    load,
+    hasRunGoing ? RUN_POLL_INTERVAL_IN_MS : null,
+  );
 
   return {
     runs,

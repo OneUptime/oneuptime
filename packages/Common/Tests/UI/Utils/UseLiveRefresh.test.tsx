@@ -571,6 +571,40 @@ describe("starting over and stopping", () => {
     );
   });
 
+  test("other kinds whose classes a minified build calls the same: it knows them apart by their tables (#12419)", () => {
+    const kinds: Array<{ new (): BaseModel }> = [Monitor, Alert];
+    const names: Array<PropertyDescriptor | undefined> = kinds.map(
+      (modelType: { new (): BaseModel }): PropertyDescriptor | undefined => {
+        return Object.getOwnPropertyDescriptor(modelType, "name");
+      },
+    );
+
+    try {
+      for (const modelType of kinds) {
+        Object.defineProperty(modelType, "name", {
+          value: "e",
+          configurable: true,
+        });
+      }
+
+      const harness: Harness = mount({ modelTypes: [Monitor] });
+
+      harness.rerender({ modelTypes: [Alert] });
+
+      expect(described(active())).toEqual(
+        [
+          `Alert:Create:${PROJECT_ID}`,
+          `Alert:Delete:${PROJECT_ID}`,
+          `Alert:Update:${PROJECT_ID}`,
+        ].sort(),
+      );
+    } finally {
+      kinds.forEach((modelType: { new (): BaseModel }, index: number) => {
+        Object.defineProperty(modelType, "name", names[index]!);
+      });
+    }
+  });
+
   test("once it has gone: no subscription, no read, no timer left behind", async () => {
     const harness: Harness = mount();
 

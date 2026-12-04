@@ -70,7 +70,8 @@ const HANDLES_ARCHIVED: Array<string> = [
  * AlertStateUtil's getIncidentStatesToDraw / getAlertStatesToDraw, through
  * the cache, and hand them to the header (#12443). Those read the archive
  * switch too, so the header's state menu still leaves archived states out
- * - which is why neither util is listed here any more.
+ * - which is why neither util is listed here any more. An episode's page
+ * does the same now (#12706), so neither episode page is listed either.
  */
 const READS_EVERY_VALUE: Record<string, string> = {
   "Components/Postmortem/Document/usePostmortemIncidentFacts.ts":
@@ -105,15 +106,11 @@ const READS_EVERY_VALUE: Record<string, string> = {
     "previews the colour of every status a status page's history can show",
   "Pages/Alerts/EpisodeView/Alerts.tsx":
     "shows the states of an episode's alerts",
-  "Pages/Alerts/EpisodeView/Index.tsx":
-    "works out an episode's times from its state timeline",
   "Pages/Alerts/View/Incidents.tsx": "shows the states of an alert's incidents",
   "Pages/Incidents/EpisodeCreate.tsx":
     "an episode's role cards are drawn by the role picker, which leaves archived roles out (getPickableIncidentRoleChoices)",
   "Pages/Incidents/EpisodeView/Incidents.tsx":
     "shows the states of an episode's incidents",
-  "Pages/Incidents/EpisodeView/Index.tsx":
-    "works out an episode's times from its state timeline",
   "Pages/Incidents/View/Alerts.tsx": "shows the states of an incident's alerts",
   "Pages/MonitorGroup/View/Index.tsx":
     "works out a group's status from the statuses its monitors are in",

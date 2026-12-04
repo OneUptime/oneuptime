@@ -56,6 +56,8 @@ Uma sessão de edição termina quando ninguém edita o post-mortem por dois min
 
 Escrever um post-mortem exige o papel Proprietário do projeto, Administrador do projeto, Membro do projeto, Administrador de incidentes ou Membro de incidentes, ou um papel personalizado com a permissão Edit Incident. Quem pode ler o incidente pode ler o post-mortem dele. Quem não pode escrevê-lo vê **Somente leitura** no cabeçalho do cartão, e o post-mortem como está escrito.
 
+Para escrever sem mais nada na tela, clique em **Tela cheia**, o botão quadrado ao lado de **⋯** no cabeçalho do cartão, ou no menu **⋯**. O post-mortem passa então a ocupar a janela, sob uma barra que nomeia o incidente e mantém à vista quem mais está com ele aberto, se as suas edições foram guardadas, os comentários e o menu **⋯**. Em uma tela larga, os comentários ficam ao lado do post-mortem enquanto você rola. Nada é aberto de novo na entrada nem na saída: as palavras que você estava lendo ficam onde estavam, e também um comentário que você estava escrevendo. **Sair da tela cheia**, ou Esc, o traz de volta à página; um Esc que fecha um menu, uma caixa de diálogo ou a lista `/` faz só isso. Quem pode ler o post-mortem pode lê-lo em tela cheia.
+
 ## Comentar e mencionar pessoas
 
 Discuta o post-mortem onde ele é escrito. **Comentários**, ao lado do post-mortem em uma tela larga e abaixo dele nas demais, lista as discussões abertas: primeiro as que estão sobre trechos do post-mortem, na ordem em que os trechos aparecem, e depois as que estão sobre o post-mortem inteiro. Esse painel aparece enquanto houver discussões abertas, e o botão no cabeçalho do cartão que as conta, **Mostrar comentários** ou **Ocultar comentários**, o mostra e o oculta.

@@ -124,6 +124,21 @@ curl -X POST 'https://oneuptime.com/api/monitor/get-list' \
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
 
+### 그룹별 개수
+
+`POST /api/<resource>/count-by-group`는 `query`와 일치하는 레코드 가운데 한 개에서 세 개까지 필드의 각 값마다 몇 개가 있는지 한 번의 요청으로 알려 줍니다. 예를 들어 상태별 모니터 수와 그중 일시 중지된 모니터 수입니다. 필드는 `groupBy`에 각각 한 번씩 지정하세요.
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+응답은 `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`입니다. 각 그룹의 필드별 값과 그 값을 가진 레코드 수입니다. 값은 JSON이며, ID는 텍스트로, 날짜는 ISO 텍스트로, 값이 없으면 `null`로 옵니다. 가장 큰 그룹부터 최대 1,000개가 오며, 더 많았으면 `hasMore`가 `true`입니다.
+
+값의 종류가 적은 필드로 그룹을 나눌 수 있습니다. 다른 레코드의 ID, 스위치, 상태나 종류 같은 짧은 텍스트, 숫자가 그렇습니다. 레코드 자체의 `_id`, 레코드마다 고유한 필드, 시크릿, 날짜는 안 되며, 그중 하나를 지정한 `groupBy`는 `400`으로 거부됩니다. 필드를 하나도 지정하지 않거나, 세 개보다 많이 지정하거나, 한 필드를 두 번 지정해도 마찬가지입니다. 읽을 권한이 없는 필드는 그 필드를 선택하는 목록처럼 `422`로 거부됩니다. `/count`처럼 읽을 수 있는 레코드만 셉니다. 비공개 인시던트는 그것을 볼 수 있는 사람에게만 세어집니다. 경고 등 일부 리소스는 그룹별 개수를 `400`으로 거부합니다. 이들의 읽기는 그룹별 개수가 따를 수 없는 방식으로 일부 레코드를 일부 독자에게서 숨기기 때문입니다. 이들은 `/count`로 한 번에 한 값씩 세세요. 각 리소스를 그룹으로 나눌 수 있는 필드는 [전체 API 참조](/reference)에 나와 있습니다.
+
 ### 상태 코드
 
 | 코드 | 의미 | 더 읽기 |

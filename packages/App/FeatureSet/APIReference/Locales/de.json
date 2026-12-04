@@ -452,7 +452,11 @@
       "schemaShowFewer": "Weniger Eigenschaften anzeigen",
       "aggregateFieldsHeading": "aggregateBy-Felder",
       "responseStatusLabel": "Antwortstatus",
-      "codeLanguageSelectAria": "Programmiersprache wählen"
+      "codeLanguageSelectAria": "Programmiersprache wählen",
+      "countByGroupHeading": "Anzahl nach Gruppe",
+      "countByGroupIntro": "Dieser Endpunkt zählt deine {{title}} nach den Werten von einem bis drei Feldern, in einer Anfrage: wie viele von denen, auf die die Abfrage passt, jeden Wert haben. Die größten Gruppen kommen zuerst, höchstens 1.000 davon, und hasMore ist true, wenn es mehr gab. Ein Feld, das du nicht lesen darfst, wird abgelehnt, wie eine Liste, die es auswählt.",
+      "groupByDescription": "Ein bis drei Felder, jedes einmal. Gruppieren lässt sich nach: {{fields}}.",
+      "countByGroupRequestTitle": "Anzahl-nach-Gruppe-Anfrage"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "Ebenen lesen",

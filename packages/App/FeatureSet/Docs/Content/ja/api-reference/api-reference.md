@@ -124,6 +124,21 @@ curl -X POST 'https://oneuptime.com/api/monitor/get-list' \
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
 
+### グループごとの件数
+
+`POST /api/<resource>/count-by-group` は、`query` に一致するレコードのうち、1 ～ 3 個のフィールドの値ごとに何件あるかを 1 回のリクエストで答えます。たとえば、ステータスごとのモニターの数や、そのうち一時停止中のものの数です。フィールドは `groupBy` に、それぞれ 1 回ずつ指定します。
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+応答は `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }` で、各グループの各フィールドの値と、それを持つレコードの件数です。値は JSON で、ID はテキスト、日付は ISO 形式のテキスト、値がなければ `null` です。大きいグループから順に最大 1,000 個が返り、それより多かった場合は `hasMore` が `true` になります。
+
+グループ化できるのは、値の種類が少ないフィールドです。別のレコードの ID、スイッチ、ステータスや種類などの短いテキスト、数値がこれにあたります。レコード自身の `_id`、レコードごとに一意なフィールド、シークレット、日付はグループ化できず、それらを指定した `groupBy` は `400` で拒否されます。フィールドを 1 つも指定しない場合、3 つより多く指定した場合、同じフィールドを 2 回指定した場合も同じです。読む権限のないフィールドは、それを選択する一覧と同じく `422` で拒否されます。`/count` と同じく、数えるのは読む権限のあるレコードだけです。非公開のインシデントは、それを見られる人にだけ数えられます。アラートなど一部のリソースは、グループごとの件数を `400` で拒否します。これらの読み取りは、グループごとの件数では追えない方法で一部のレコードを一部の読み手から隠すためです。これらは `/count` で値を 1 つずつ数えてください。各リソースをグループ化できるフィールドは [API リファレンスの全体](/reference) に記載されています。
+
 ### ステータスコード
 
 | コード | 意味 | 詳細 |

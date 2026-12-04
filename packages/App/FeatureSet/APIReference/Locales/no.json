@@ -452,7 +452,11 @@
       "schemaShowFewer": "Vis færre egenskaper",
       "aggregateFieldsHeading": "aggregateBy-felter",
       "responseStatusLabel": "Svarstatus",
-      "codeLanguageSelectAria": "Velg kodespråk"
+      "codeLanguageSelectAria": "Velg kodespråk",
+      "countByGroupHeading": "Antall etter gruppe",
+      "countByGroupIntro": "Dette endepunktet teller dine {{title}} etter verdiene av ett til tre felt, i én forespørsel: hvor mange av dem spørringen treffer, som har hver verdi. De største gruppene kommer først, høyst 1 000 av dem, og hasMore er true når det var flere. Et felt du ikke har lov til å lese, avvises, slik en liste som velger det ville blitt.",
+      "groupByDescription": "Ett til tre felt, hvert én gang. Disse kan det grupperes etter: {{fields}}.",
+      "countByGroupRequestTitle": "Antall etter gruppe-forespørsel"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "Les lag",

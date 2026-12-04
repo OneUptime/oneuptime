@@ -47,6 +47,7 @@ import {
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, {
   Fragment,
   FunctionComponent,
@@ -196,71 +197,81 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
   };
 
   /*
+   * The reads watched as the list last drew them, and null once it has
+   * gone: a look that answers after they changed - a read started, or one
+   * ended - or after the list went away is dropped, and the next look asks
+   * again.
+   */
+  const watchedReads: MutableRefObject<Record<string, ReadInProgress> | null> =
+    useRef<Record<string, ReadInProgress> | null>(reading);
+
+  useEffect(() => {
+    watchedReads.current = reading;
+
+    return () => {
+      watchedReads.current = null;
+    };
+  }, [reading]);
+
+  /*
    * While a read started here runs, ask now and then whether it has ended,
    * and load the list again once one has: the row then says how it went.
    * Asked of the one connection, so the list itself does not flicker.
+   *
+   * Every READ_NOW_POLL_MS while a read is watched, paused while the tab is
+   * hidden (#12692): none while it is hidden, one on coming back, and none
+   * while the last look is still running. A read is given up on
+   * READ_NOW_GIVE_UP_MS after it started by the clock, so one that ran out
+   * while the tab was hidden is let go on the look on coming back.
    */
-  useEffect(() => {
-    const ids: Array<string> = Object.keys(reading);
+  useVisibilityAwareInterval(
+    async (): Promise<void> => {
+      const watched: Record<string, ReadInProgress> = reading;
+      const ended: Array<string> = [];
 
-    if (ids.length === 0) {
-      return;
-    }
+      for (const id of Object.keys(watched)) {
+        const read: ReadInProgress | undefined = watched[id];
 
-    let isCurrent: boolean = true;
+        if (!read || Date.now() - read.startedAt > READ_NOW_GIVE_UP_MS) {
+          ended.push(id);
+          continue;
+        }
 
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      void (async (): Promise<void> => {
-        const ended: Array<string> = [];
-
-        for (const id of ids) {
-          const read: ReadInProgress | undefined = reading[id];
-
-          if (!read || Date.now() - read.startedAt > READ_NOW_GIVE_UP_MS) {
+        try {
+          if (
+            await hasCloudConnectionReadEnded({
+              connectionId: new ObjectID(id),
+              before: read.before,
+            })
+          ) {
             ended.push(id);
-            continue;
+          }
+        } catch {
+          // Asked again at the next look.
+        }
+      }
+
+      if (watchedReads.current !== watched || ended.length === 0) {
+        return;
+      }
+
+      setReading(
+        (
+          current: Record<string, ReadInProgress>,
+        ): Record<string, ReadInProgress> => {
+          const next: Record<string, ReadInProgress> = { ...current };
+
+          for (const id of ended) {
+            delete next[id];
           }
 
-          try {
-            if (
-              await hasCloudConnectionReadEnded({
-                connectionId: new ObjectID(id),
-                before: read.before,
-              })
-            ) {
-              ended.push(id);
-            }
-          } catch {
-            // Asked again at the next tick.
-          }
-        }
-
-        if (!isCurrent || ended.length === 0) {
-          return;
-        }
-
-        setReading(
-          (
-            current: Record<string, ReadInProgress>,
-          ): Record<string, ReadInProgress> => {
-            const next: Record<string, ReadInProgress> = { ...current };
-
-            for (const id of ended) {
-              delete next[id];
-            }
-
-            return next;
-          },
-        );
-        refresh();
-      })();
-    }, READ_NOW_POLL_MS);
-
-    return () => {
-      isCurrent = false;
-      clearInterval(timer);
-    };
-  }, [reading]);
+          return next;
+        },
+      );
+      refresh();
+    },
+    Object.keys(reading).length > 0 ? READ_NOW_POLL_MS : null,
+  );
 
   // A read someone started from the list, not yet ended.
   const isReading: (item: CloudConnection) => boolean = (

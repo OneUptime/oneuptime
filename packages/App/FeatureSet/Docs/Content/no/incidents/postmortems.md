@@ -56,6 +56,8 @@ En redigeringsøkt avsluttes når ingen har redigert etteranalysen på to minutt
 
 Å skrive en etteranalyse krever rollen Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator eller Hendelsesmedlem, eller en egendefinert rolle med tillatelsen Edit Incident. Alle som kan lese hendelsen, kan lese etteranalysen. Den som ikke kan skrive den, ser **Kun visning** i kortets overskrift, og etteranalysen slik den er skrevet.
 
+For å skrive uten noe annet på skjermen klikker du på **Fullskjerm**, den kvadratiske knappen ved siden av **⋯** i kortets overskrift, eller i menyen **⋯**. Etteranalysen fyller da vinduet, under en linje øverst som navngir hendelsen og hele tiden viser hvem andre som har den åpen, om endringene dine er tatt vare på, kommentarene og menyen **⋯**. På en bred skjerm blir kommentarene stående ved siden av etteranalysen mens du blar. Ingenting åpnes på nytt på vei inn eller ut: ordene du leste, blir der de var, og det samme gjør en kommentar du holdt på å skrive. **Avslutt fullskjerm**, eller Esc, tar den tilbake til siden; en Esc som lukker en meny, en dialog eller listen `/`, gjør bare det. Alle som kan lese etteranalysen, kan lese den i fullskjerm.
+
 ## Kommenter og nevn personer
 
 Diskuter etteranalysen der den skrives. **Kommentarer**, ved siden av etteranalysen på en bred skjerm og ellers under den, viser de åpne trådene: først de som gjelder ord i etteranalysen, i den rekkefølgen ordene kommer, deretter de som gjelder hele etteranalysen. Panelet vises mens det finnes åpne tråder, og knappen med antallet deres i kortets overskrift, **Vis kommentarer** eller **Skjul kommentarer**, viser og skjuler det.

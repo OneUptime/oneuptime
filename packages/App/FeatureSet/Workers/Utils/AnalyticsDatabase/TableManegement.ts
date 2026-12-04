@@ -742,7 +742,7 @@ export default class AnalyticsTableManagement {
   ): Promise<void> {
     const indexedColumns: Array<AnalyticsTableColumn> =
       service.model.tableColumns.filter((column: AnalyticsTableColumn) => {
-        return Boolean(column.skipIndex);
+        return column.getSkipIndexes().length > 0;
       });
 
     if (indexedColumns.length === 0) {
@@ -762,29 +762,32 @@ export default class AnalyticsTableManagement {
     }
 
     for (const column of indexedColumns) {
-      const indexName: string = column.skipIndex!.name;
+      // Each index of the column, so a second one is added like the first.
+      for (const index of column.getSkipIndexes()) {
+        const indexName: string = index.name;
 
-      if (existingIndexNames.has(indexName)) {
-        continue;
-      }
+        if (existingIndexNames.has(indexName)) {
+          continue;
+        }
 
-      const indexStatement: Statement | null =
-        service.statementGenerator.toAddSkipIndexStatement(column);
+        const indexStatement: Statement | null =
+          service.statementGenerator.toAddSkipIndexStatement(column, index);
 
-      if (!indexStatement) {
-        continue;
-      }
+        if (!indexStatement) {
+          continue;
+        }
 
-      try {
-        logger.info(
-          `Skip index ${indexName} is missing on ${service.model.tableName} - adding it.`,
-        );
-        await service.execute(indexStatement, MigrationExecuteOptions);
-      } catch (error) {
-        logger.error({
-          message: `Failed to add missing skip index ${indexName} on ${service.model.tableName}`,
-          error: (error as Error).message,
-        });
+        try {
+          logger.info(
+            `Skip index ${indexName} is missing on ${service.model.tableName} - adding it.`,
+          );
+          await service.execute(indexStatement, MigrationExecuteOptions);
+        } catch (error) {
+          logger.error({
+            message: `Failed to add missing skip index ${indexName} on ${service.model.tableName}`,
+            error: (error as Error).message,
+          });
+        }
       }
     }
   }

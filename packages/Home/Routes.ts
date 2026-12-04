@@ -101,7 +101,11 @@ import { redirectLegacyUrl } from "./Utils/LegacyRedirects";
 import { BackToMetal } from "./Utils/Books/BookCatalog";
 import { DefaultBookStore } from "./Utils/Books/BookStore";
 import { handleBookContent } from "./Utils/Books/BookContentRoute";
-import { getBookPageAssets } from "./Utils/StaticAssets";
+import {
+  getBookPageAssets,
+  getStaticCacheControl,
+  versionedStaticPath,
+} from "./Utils/StaticAssets";
 import {
   GuidePageContent,
   getGuidePageContent,
@@ -196,6 +200,15 @@ const HomeFeatureSet: FeatureSet = {
     app.locals["tailwindStylesheetHref"] = tailwindStylesheet
       ? tailwindStylesheet.href
       : null;
+
+    /*
+     * The address a page loads one of its scripts under Static/js by, which
+     * names the script's content (Utils/StaticAssets.ts): the header's menus,
+     * the site's measurement and a blog post's features (#12711).
+     */
+    app.locals["homeScriptUrl"] = (assetPath: string): string => {
+      return versionedStaticPath(assetPath);
+    };
 
     if (tailwindStylesheet) {
       logger.info(`Serving compiled Tailwind CSS: ${tailwindStylesheet.href}`);
@@ -2676,13 +2689,20 @@ const HomeFeatureSet: FeatureSet = {
      * The site's own files, kept a year. Each script, stylesheet and drawing
      * goes as the image compressed it (Common/UI/esbuild-precompress.js
      * --write) to a browser that takes it, rather than gzipped again by the
-     * ingress for every first visit (#12519).
+     * ingress for every first visit (#12519). An address that names content
+     * the file no longer has is kept by nothing (getStaticCacheControl).
      */
     app.use(
       PrecompressedFiles.getStaticFilesHandler({
         root: StaticPath,
-        setHeaders: (res: ExpressResponse): void => {
-          res.setHeader("Cache-Control", "public,max-age=31536000,immutable");
+        setHeaders: (res: ExpressResponse, filePath: string): void => {
+          res.setHeader(
+            "Cache-Control",
+            getStaticCacheControl({
+              filePath: filePath,
+              version: res.req?.query?.["v"],
+            }),
+          );
         },
       }),
     );

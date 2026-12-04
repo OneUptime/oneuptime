@@ -452,7 +452,11 @@
       "schemaShowFewer": "僅顯示部分屬性",
       "aggregateFieldsHeading": "aggregateBy 欄位",
       "responseStatusLabel": "回應狀態",
-      "codeLanguageSelectAria": "選擇程式碼語言"
+      "codeLanguageSelectAria": "選擇程式碼語言",
+      "countByGroupHeading": "依群組計數",
+      "countByGroupIntro": "此端點在一次請求中依一到三個欄位的值為您的 {{title}} 計數：查詢比對到的記錄中，每個值各有多少筆。最大的群組排在最前，最多 1,000 個；還有更多群組時，hasMore 為 true。您無權讀取的欄位會被拒絕，就像選取它的清單會被拒絕一樣。",
+      "groupByDescription": "一到三個欄位，每個只列一次。可以依以下欄位分組：{{fields}}。",
+      "countByGroupRequestTitle": "依群組計數請求"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "讀取層",

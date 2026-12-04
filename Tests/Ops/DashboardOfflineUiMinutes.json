@@ -30,6 +30,7 @@
     "The dashboard full-screen suite of 2026-11-24 (#10409: 27 tests, at 1280 and on a 390px phone) took 3.75 minutes locally, its bundle built, on a machine other work ran on: 3.75 minutes times 1.26, 4.7, until App Test's runs measure it.",
     "The XCP-ng pool pages suite of 2026-11-26 (#10995: 24 tests, at 1280 and on a 390px phone, in dark mode, German and Persian) took 59 s locally with CI=1, its bundle built, on a machine other work ran on: 0.98 minutes times 1.26, 1.2, until App Test's runs measure it.",
     "The axe checks of 2026-11-20 (SuiteHelpers/Axe, #10297) are added to their suites' minutes the same way, times 1.26, until App Test's runs measure them: the shared UI suite's, on ?section=a11y and ?section=keyboard at 1280 and 390, light and dark (8 tests, 60.5 s locally), 3.6 to 4.9; the navigation search suite's, on the header with Help and the profile menu open (4 tests, 27.6 s locally), 6.7 to 7.3; and the suite helpers' own, axeViolations against a page that breaks each rule, in Chromium and Firefox (8 tests, 38.3 s locally), 1.8 to 2.6. With them group 4 and group 9 ran past 22 minutes, so the navigation search and shared UI suites moved to group 13, which had the most room.",
+    "The postmortems suite's looks at a postmortem written full screen, of 2026-12-04 - its bar, Esc typed in it, one Esc doing one thing, the comments held beside it, the words being read kept in place, a viewer, a phone and dark mode (#12705: 7 tests, 31 s locally) - are added to its minutes the same way, times 1.26: 1.4 to 2.1, until App Test's runs measure it.",
     "Tests/Ops/DashboardOfflineUiBudget holds every group of .github/workflows/test.app.yaml's dashboard-offline-ui to ending within 22 minutes on its run step's two lanes, its suites started at these minutes as RunUiSuites.js starts them."
   ],
   "measuredOn": "2026-11-17",
@@ -126,7 +127,7 @@
     "test-pencil-button-ui": 0.3,
     "test-permissions-per-tab-ui": 0.5,
     "test-postmortem-rules-ui": 1.2,
-    "test-postmortems-ui": 1.4,
+    "test-postmortems-ui": 2.1,
     "test-product-analytics-saved-views-ui": 0.8,
     "test-product-onboarding-ui": 1.7,
     "test-profiles-ui": 2.7,

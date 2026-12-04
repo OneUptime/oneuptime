@@ -42,6 +42,9 @@
       { method: 'POST', path: pageData.apiPath + '/:id/get-item', label: t('pages.model.getItemHeading'), href: '#get-item-by-id' },
       { method: 'POST', path: pageData.apiPath + '/count', label: t('pages.model.countHeading'), href: '#count' }
    ];
+   if (pageData.countByGroup) {
+      overviewEndpoints.push({ method: 'POST', path: pageData.apiPath + '/count-by-group', label: t('pages.model.countByGroupHeading'), href: '#count-by-group' });
+   }
    if (pageData.showAggregate) {
       overviewEndpoints.push({ method: 'POST', path: pageData.apiPath + '/aggregate', label: t('pages.model.aggregateHeading'), href: '#aggregate' });
    }
@@ -309,6 +312,42 @@
             </div>
          </div>
       </section>
+
+      <%#
+         A grouped count (#12670), for a resource the OpenAPI spec documents
+         one of: Service/Model.ts's getCountByGroupExample.
+      -%>
+      <% if (pageData.countByGroup) { %>
+      <!-- COUNT BY GROUP ENDPOINT -->
+      <section class="ref-endpoint" aria-labelledby="count-by-group">
+         <div class="ref-endpoint__grid">
+            <div class="ref-endpoint__docs">
+               <h2 id="count-by-group" data-http-method="POST" class="ref-endpoint__title"><%= t('pages.model.countByGroupHeading') %></h2>
+               <%- include('../partials/endpoint', { methods: ['POST'], path: pageData.apiPath + '/count-by-group' }) -%>
+               <p class="ref-endpoint__intro"><%= t('pages.model.countByGroupIntro', { title: pageData.title }) %></p>
+               <%- include('../partials/param-list', {
+                  heading: t('pages.model.requestBody'),
+                  items: [
+                     { name: 'groupBy', type: 'array', description: t('pages.model.groupByDescription', { fields: pageData.countByGroup.columns.join(', ') }) },
+                     queryParam
+                  ]
+               }) -%>
+            </div>
+
+            <div class="ref-endpoint__examples">
+               <%- include('../partials/code-tabs', {
+                  title: t('pages.model.countByGroupRequestTitle'),
+                  requestUrl: pageData.apiPath + "/count-by-group",
+                  requestType: "POST",
+                  codeExamples: pageData.codeExamples.countByGroup
+               }) -%>
+
+               <% const countByGroupResponseCode = JSON.stringify(pageData.countByGroup.response, null, 4); %>
+               <%- include('../partials/response-tabs', { title: t('pages.model.responseTitle'), code: countByGroupResponseCode, idSeed: pageData.apiPath + '-count-by-group', includeNotFound: false }) -%>
+            </div>
+         </div>
+      </section>
+      <% } %>
 
       <% if(pageData.showAggregate){ %>
       <!-- AGGREGATE ENDPOINT -->

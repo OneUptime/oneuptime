@@ -124,6 +124,21 @@ Chaque identifiant sur lequel une requête filtre ou qu'elle écrit - `_id`, un 
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
 
+### Compter par groupe
+
+`POST /api/<resource>/count-by-group` indique, en une seule requête, combien des enregistrements auxquels correspond une `query` ont chaque valeur d'un à trois champs : les moniteurs de chaque statut, par exemple, et combien d'entre eux sont en pause. Nommez les champs dans `groupBy`, chacun une fois :
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+La réponse est `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }` : la valeur de chaque groupe pour chaque champ, et le nombre d'enregistrements qui l'ont. Une valeur est du JSON : un ID en texte, une date en texte ISO, `null` pour aucune. Les plus grands groupes viennent en premier, au plus 1 000, et `hasMore` vaut `true` quand il y en avait davantage.
+
+Un champ à peu de valeurs peut être groupé : l'ID d'un autre enregistrement, un interrupteur, un texte court comme un statut ou un type, ou un nombre. Le propre `_id` de l'enregistrement, un champ unique à chaque enregistrement, un secret et une date ne le peuvent pas, et un `groupBy` qui en nomme un est refusé avec un `400`, tout comme un qui ne nomme aucun champ, plus de trois ou un champ deux fois. Un champ que vous n'avez pas le droit de lire est refusé avec un `422`, comme le serait une liste qui le sélectionne. Comme `/count`, il ne compte que les enregistrements que vous pouvez lire : un incident privé seulement pour ceux qui peuvent le voir. Certaines ressources refusent un comptage par groupe avec un `400`, dont les alertes : leurs lectures cachent des enregistrements à certains lecteurs d'une façon qu'un comptage par groupe ne peut pas suivre. Comptez-les avec `/count`, une valeur à la fois. La [référence complète de l'API](/reference) liste les champs par lesquels chaque ressource peut être groupée.
+
 ### Codes d'état
 
 | Code | Ce qu'il signifie | Pour en savoir plus |

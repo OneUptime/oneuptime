@@ -4,6 +4,7 @@ import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEn
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
 import { RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import { attributeValuesSkipIndex } from "../../Types/AnalyticsDatabase/AttributeValueIndex";
+import { attributeMapKeysSkipIndex } from "../../Types/AnalyticsDatabase/AttributeMapKeysIndex";
 import { arrivalSecondsSkipIndex } from "../../Types/AnalyticsDatabase/ArrivalIndex";
 import AnalyticsTableColumn, {
   SkipIndexType,
@@ -268,6 +269,11 @@ export default class Log extends AnalyticsBaseModel {
        * it and how an existing install gets it.
        */
       skipIndex: attributeValuesSkipIndex(),
+      /*
+       * A bloom filter over the map's own keys, beside idx_attribute_keys
+       * until attributeKeys is dropped (AttributeMapKeysIndex, #12623).
+       */
+      additionalSkipIndexes: [attributeMapKeysSkipIndex()],
       accessControl: {
         read: [
           Permission.ProjectOwner,

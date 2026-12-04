@@ -86,6 +86,8 @@ interface RecordedDialog {
   onSuccess?: ((item: unknown) => Promise<void>) | undefined;
   onClose?: (() => void) | undefined;
   formProps: {
+    id?: string | undefined;
+    name?: string | undefined;
     formType: unknown;
     fields: Array<{
       field: Record<string, true>;
@@ -250,6 +252,27 @@ afterEach(() => {
 });
 
 describe("a marked row's Rename, through the Monitors list", () => {
+  test("its form is named and found by the table's name, whatever a minified build calls the class (#12419)", async () => {
+    const name: PropertyDescriptor | undefined =
+      Object.getOwnPropertyDescriptor(Monitor, "name");
+
+    try {
+      Object.defineProperty(Monitor, "name", {
+        value: "e",
+        configurable: true,
+      });
+
+      renderMonitors();
+
+      const dialog: RecordedDialog = await openRename(TWIN_A);
+
+      expect(dialog.formProps.id).toBe("rename-Monitor-form");
+      expect(dialog.formProps.name).toBe("rename-Monitor-form");
+    } finally {
+      Object.defineProperty(Monitor, "name", name!);
+    }
+  });
+
   test("opens a dialog with the name alone, for the record it was pressed on, through the list's own API", async () => {
     renderMonitors();
 

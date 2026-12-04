@@ -124,6 +124,21 @@ Ogni ID per cui una richiesta filtra o che scrive - `_id`, un campo come `monito
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
 
+### Contare per gruppo
+
+`POST /api/<resource>/count-by-group` dice, in una sola richiesta, quanti dei record trovati da una `query` hanno ciascun valore dei campi indicati, da uno a tre: i monitor di ciascuno stato, per esempio, e quanti di essi sono in pausa. Nomina i campi in `groupBy`, ciascuno una volta:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+La risposta è `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: il valore di ciascun gruppo in ciascun campo, e quanti record lo hanno. Un valore è JSON: un ID come testo, una data come testo ISO, `null` per nessuno. I gruppi più grandi vengono prima, al massimo 1.000, e `hasMore` è `true` quando ce n'erano altri.
+
+Si può raggruppare per un campo con pochi valori: l'ID di un altro record, un interruttore, un testo breve come uno stato o un tipo, o un numero. L'`_id` del record stesso, un campo unico per ciascun record, un segreto e una data no, e un `groupBy` che ne nomina uno viene rifiutato con un `400`, come uno che non nomina alcun campo, più di tre o uno due volte. Un campo che non puoi leggere viene rifiutato con un `422`, come lo sarebbe un elenco che lo seleziona. Come `/count`, conta solo i record che puoi leggere: un incidente privato solo per chi può vederlo. Alcune risorse rifiutano un conteggio per gruppo con un `400`, tra cui gli avvisi: le loro letture nascondono record ad alcuni lettori in modi che un conteggio per gruppo non può seguire. Contali con `/count`, un valore alla volta. Il [riferimento API completo](/reference) elenca i campi per cui ciascuna risorsa può essere raggruppata.
+
 ### Codici di stato
 
 | Codice | Cosa significa | Per saperne di più |

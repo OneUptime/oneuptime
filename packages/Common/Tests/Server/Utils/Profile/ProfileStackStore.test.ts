@@ -509,6 +509,37 @@ describe("When a stack cannot be stored, its samples keep their frames", () => {
     expect(submitted).toHaveLength(0);
   });
 
+  test("a frame holds the separator and another stack joins to the same text: its samples keep their frames, though that stack is stored under their hash", async () => {
+    // std::operator| of <bitset>, as ingest names its frames.
+    const bitset: Array<string> = [
+      "std::operator|@/usr/include/c++/12/bitset:1500",
+      "main@/app/src/main.cc:5",
+    ];
+    /*
+     * A frame whose function did not resolve, and its file's: the same
+     * text joined, so the same hash.
+     */
+    const unresolved: Array<string> = [
+      "std::operator",
+      "@/usr/include/c++/12/bitset:1500",
+      "main@/app/src/main.cc:5",
+    ];
+
+    expect(hashOf(unresolved)).toBe(hashOf(bitset));
+
+    // The unresolved stack is stored, and settles.
+    expect(await ingest([keptFifteenDays(unresolved)])).toEqual([false]);
+    clock += PROFILE_STACK_SETTLE_TIME_MS;
+    expect(await ingest([keptFifteenDays(unresolved)])).toEqual([true]);
+
+    /*
+     * A sample of <bitset>'s stack, under the same hash: read back without
+     * its frames, it would be given the unresolved stack's three.
+     */
+    expect(await ingest([keptFifteenDays(bitset)])).toEqual([false]);
+    expect(submitted).toHaveLength(1);
+  });
+
   test("no frames, or no hash to read them back by: nothing to leave out", async () => {
     const leftOut: Array<boolean> = await ingest([
       { frames: [], retentionDate: new Date(clock + DAY) },

@@ -124,6 +124,21 @@ Jede ID, nach der eine Anfrage filtert oder die sie schreibt - `_id`, ein Feld w
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
 
+### Nach Gruppe zählen
+
+`POST /api/<resource>/count-by-group` sagt in einer Anfrage, wie viele der Datensätze, auf die eine `query` passt, jeden Wert von einem bis drei Feldern haben: etwa die Monitore jedes Status und wie viele davon pausiert sind. Nennen Sie die Felder in `groupBy`, jedes einmal:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+Die Antwort ist `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: der Wert jeder Gruppe in jedem Feld und wie viele Datensätze ihn haben. Ein Wert ist JSON: eine ID als Text, ein Datum als ISO-Text, `null` für keinen. Die größten Gruppen kommen zuerst, höchstens 1.000 davon, und `hasMore` ist `true`, wenn es mehr gab.
+
+Ein Feld mit wenigen Werten lässt sich gruppieren: die ID eines anderen Datensatzes, ein Schalter, kurzer Text wie ein Status oder eine Art, oder eine Zahl. Die eigene `_id` des Datensatzes, ein Feld, das für jeden Datensatz eindeutig ist, ein Geheimnis und ein Datum nicht, und ein `groupBy`, das eines davon nennt, wird mit einem `400` abgelehnt, ebenso eines, das kein Feld, mehr als drei oder eines zweimal nennt. Ein Feld, das Sie nicht lesen dürfen, wird mit einem `422` abgelehnt, wie eine Liste, die es auswählt. Wie `/count` zählt sie nur die Datensätze, die Sie lesen dürfen: einen privaten Vorfall nur für die, die ihn sehen dürfen. Manche Ressourcen lehnen eine Zählung nach Gruppe mit einem `400` ab, darunter Warnungen: Deren Lesevorgänge halten Datensätze vor manchen Lesern auf eine Weise zurück, der eine Zählung nach Gruppe nicht folgen kann. Zählen Sie sie mit `/count`, einen Wert nach dem anderen. Die [vollständige API-Referenz](/reference) nennt die Felder, nach denen sich jede Ressource gruppieren lässt.
+
 ### Statuscodes
 
 | Code | Bedeutung | Mehr dazu |

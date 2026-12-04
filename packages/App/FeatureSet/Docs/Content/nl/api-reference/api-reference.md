@@ -124,6 +124,21 @@ Elke ID waarop een verzoek filtert of die het schrijft - `_id`, een veld zoals `
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
 
+### Tellen per groep
+
+`POST /api/<resource>/count-by-group` vertelt in één verzoek hoeveel van de records waarmee een `query` overeenkomt elke waarde van één tot drie velden hebben: de monitors van elke status bijvoorbeeld, en hoeveel daarvan gepauzeerd zijn. Noem de velden in `groupBy`, elk één keer:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+Het antwoord is `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: de waarde van elke groep in elk veld, en hoeveel records die hebben. Een waarde is JSON: een ID als tekst, een datum als ISO-tekst, `null` voor geen. De grootste groepen komen eerst, hooguit 1.000, en `hasMore` is `true` als er meer waren.
+
+Een veld met weinig waarden kan worden gegroepeerd: het ID van een ander record, een schakelaar, korte tekst zoals een status of een soort, of een getal. Het eigen `_id` van het record, een veld dat voor elk record uniek is, een geheim en een datum niet, en een `groupBy` die er een noemt, wordt geweigerd met een `400`, net als een die geen veld, meer dan drie of een veld twee keer noemt. Een veld dat je niet mag lezen, wordt geweigerd met een `422`, zoals een lijst die het selecteert zou worden. Net als `/count` telt het alleen de records die je mag lezen: een privé-incident alleen voor wie het mag zien. Sommige resources weigeren een telling per groep met een `400`, waaronder waarschuwingen: hun leesacties houden records voor sommige lezers verborgen op een manier die een telling per groep niet kan volgen. Tel ze met `/count`, één waarde tegelijk. De [volledige API-referentie](/reference) noemt de velden waarop elke resource kan worden gegroepeerd.
+
 ### Statuscodes
 
 | Code | Wat het betekent | Meer lezen |

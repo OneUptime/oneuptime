@@ -6,6 +6,15 @@ import Models from "../../../Models/DatabaseModels/Index";
 import OpenAPIUtil from "../../../Server/Utils/OpenAPI";
 import { JSONObject } from "../../../Types/JSON";
 import {
+  COUNT_BY_GROUP_MAX_COLUMNS,
+  COUNT_BY_GROUP_MAX_GROUPS,
+  countByGroupResultToJSON,
+} from "../../../Types/Database/CountByGroup";
+import {
+  COUNT_BY_GROUP_REFUSED_TABLES,
+  getCountByGroupColumns,
+} from "../../../Utils/DeveloperDocs/CountByGroupFacts";
+import {
   getListOrderFacts,
   listOrderFactsToJSON,
 } from "../../../Utils/DeveloperDocs/ListOrderFacts";
@@ -1087,9 +1096,9 @@ describe("OpenAPI specification", () => {
      * The same `type` in BaseSchema left every database model's query, sort
      * and select with no field. Each lists its fields now, a query field
      * referring to its type's filter (Tests/Utils/Schema/ModelSchemaQuery
-     * holds them to what the API takes). Records of a database table are not
-     * grouped - findBy refuses a groupBy - so their group by lists none, and
-     * no path refers to it.
+     * holds them to what the API takes). A list of a database table's
+     * records is not grouped - findBy refuses a groupBy - so its group by is
+     * a grouped count's alone (#12670, below).
      */
     it("lists the fields of every model's query, sort and select, its creation time among them", () => {
       const problems: Array<string> = [];
@@ -1117,12 +1126,12 @@ describe("OpenAPI specification", () => {
           }
         }
 
-        const groupBy: JSONObject = schemas[
+        const groupBy: JSONObject | undefined = schemas[
           `${model.tableName}GroupBySchema`
-        ] as JSONObject;
+        ] as JSONObject | undefined;
 
-        if (Object.keys((groupBy["properties"] || {}) as JSONObject).length) {
-          problems.push(`${model.tableName}GroupBySchema: has fields`);
+        if (groupBy && groupBy["type"] !== "array") {
+          problems.push(`${model.tableName}GroupBySchema: not a list of names`);
         }
       }
 
@@ -1431,6 +1440,251 @@ describe("OpenAPI specification", () => {
   });
 
   /*
+   * A GROUPED COUNT (#12670). Every resource's API answers POST
+   * <path>/count-by-group beside /count (BaseAPI, #12436): how many of the
+   * records a query matches have each value of one to three fields, in one
+   * request. Documented for every database model an API key may read, with
+   * a field to group by, whose service answers it - not for the ones whose
+   * services keep records from some readers by reads of their own that a
+   * grouped count cannot narrow by, which refuse it
+   * (DeveloperDocs/CountByGroupFacts; CountByGroupFacts in
+   * Tests/Server/Services holds that to the services).
+   */
+  describe("a grouped count", () => {
+    const COUNT_BY_GROUP: string = "/count-by-group";
+
+    function groupedCount(model: DatabaseBaseModel): JSONObject | undefined {
+      return (
+        paths[`${model.crudApiPath?.toString()}${COUNT_BY_GROUP}`] as
+          | JSONObject
+          | undefined
+      )?.["post"] as JSONObject | undefined;
+    }
+
+    function bodyOf(operation: JSONObject): JSONObject {
+      return (
+        ((operation["requestBody"] as JSONObject)["content"] as JSONObject)[
+          "application/json"
+        ] as JSONObject
+      )["schema"] as JSONObject;
+    }
+
+    function referred(ref: unknown): JSONObject {
+      return schemas[
+        String(ref).replace("#/components/schemas/", "")
+      ] as JSONObject;
+    }
+
+    function documentedModels(): Array<DatabaseBaseModel> {
+      return Models.map((modelType: new () => DatabaseBaseModel) => {
+        return new modelType();
+      }).filter((model: DatabaseBaseModel): boolean => {
+        return Boolean(
+          model.tableName && model.enableDocumentation && model.crudApiPath,
+        );
+      });
+    }
+
+    it("is documented for every model that answers it, and for none that refuses it", () => {
+      const problems: Array<string> = [];
+      let documented: number = 0;
+
+      for (const model of documentedModels()) {
+        const answers: boolean = getCountByGroupColumns(model).length > 0;
+
+        if (answers) {
+          documented++;
+        }
+
+        if (Boolean(groupedCount(model)) !== answers) {
+          problems.push(
+            `${model.tableName}: ${answers ? "answers it, undocumented" : "refuses it, documented"}`,
+          );
+        }
+      }
+
+      expect(problems).toEqual([]);
+      expect(documented).toBeGreaterThan(400);
+
+      /*
+       * Alerts are kept from some readers by their service's own reads: they
+       * count by /count. Incidents and exception groups are too, and their
+       * services narrow a grouped count as their count (#12442): they answer.
+       */
+      for (const [table, answers] of [
+        ["Alert", false],
+        ["Incident", true],
+        ["TelemetryException", true],
+      ] as Array<[string, boolean]>) {
+        expect([table, COUNT_BY_GROUP_REFUSED_TABLES.includes(table)]).toEqual([
+          table,
+          !answers,
+        ]);
+
+        const model: DatabaseBaseModel = documentedModels().find(
+          (candidate: DatabaseBaseModel): boolean => {
+            return candidate.tableName === table;
+          },
+        )!;
+
+        expect([table, Boolean(groupedCount(model))]).toEqual([table, answers]);
+        expect(paths[`${model.crudApiPath?.toString()}/count`]).toBeDefined();
+      }
+
+      // Every path ends one of the models': none is left over.
+      const groupedPaths: Array<string> = Object.keys(paths).filter(
+        (path: string): boolean => {
+          return path.endsWith(COUNT_BY_GROUP);
+        },
+      );
+
+      expect(groupedPaths.length).toBe(documented);
+    });
+
+    it("takes a query and one to three of the model's fields to group by, each once", () => {
+      const problems: Array<string> = [];
+
+      for (const model of documentedModels()) {
+        const operation: JSONObject | undefined = groupedCount(model);
+
+        if (!operation) {
+          continue;
+        }
+
+        const body: JSONObject = bodyOf(operation);
+        const properties: JSONObject = body["properties"] as JSONObject;
+        const groupBy: JSONObject = referred(
+          (properties["groupBy"] as JSONObject)["$ref"],
+        );
+
+        const expected: JSONObject = {
+          body: {
+            type: "object",
+            required: ["groupBy"],
+            properties: {
+              query: {
+                $ref: `#/components/schemas/${model.tableName}QuerySchema`,
+              },
+              groupBy: {
+                $ref: `#/components/schemas/${model.tableName}GroupBySchema`,
+              },
+            },
+          },
+          required: true,
+          groupBy: {
+            type: "array",
+            items: { type: "string", enum: getCountByGroupColumns(model) },
+            minItems: 1,
+            maxItems: COUNT_BY_GROUP_MAX_COLUMNS,
+            uniqueItems: true,
+          },
+          operationId: `countByGroup${model.tableName}`,
+        };
+        const actual: JSONObject = {
+          body: body,
+          required: (operation["requestBody"] as JSONObject)["required"],
+          groupBy: groupBy,
+          operationId: operation["operationId"],
+        };
+
+        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+          problems.push(
+            `${model.tableName}: ${JSON.stringify(actual).slice(0, 300)}`,
+          );
+        }
+      }
+
+      expect(problems).toEqual([]);
+
+      // The monitors' status strip groups by these two (#12436).
+      const monitor: DatabaseBaseModel = documentedModels().find(
+        (candidate: DatabaseBaseModel): boolean => {
+          return candidate.tableName === "Monitor";
+        },
+      )!;
+      const fields: Array<string> = (
+        (schemas["MonitorGroupBySchema"] as JSONObject)["items"] as JSONObject
+      )["enum"] as Array<string>;
+
+      expect(fields).toEqual(
+        expect.arrayContaining([
+          "currentMonitorStatusId",
+          "disableActiveMonitoring",
+          "monitorType",
+          "projectId",
+        ]),
+      );
+
+      // Not its id, a field unique to it, a secret, a date or a long text.
+      for (const field of [
+        "_id",
+        "slug",
+        "serverMonitorSecretKey",
+        "createdAt",
+        "description",
+        "monitorSteps",
+      ]) {
+        expect([field, fields.includes(field)]).toEqual([field, false]);
+      }
+
+      expect(groupedCount(monitor)?.["summary"]).toBe("Count Monitor by group");
+    });
+
+    it("answers the shared CountByGroupAnswer: the largest groups first, their values and counts, and hasMore", () => {
+      const problems: Array<string> = [];
+
+      for (const model of documentedModels()) {
+        const operation: JSONObject | undefined = groupedCount(model);
+
+        if (!operation) {
+          continue;
+        }
+
+        const answer: JSONObject = (
+          ((operation["responses"] as JSONObject)["200"] as JSONObject)[
+            "content"
+          ] as JSONObject
+        )["application/json"] as JSONObject;
+
+        if (
+          JSON.stringify(answer["schema"]) !==
+          JSON.stringify({ $ref: "#/components/schemas/CountByGroupAnswer" })
+        ) {
+          problems.push(`${model.tableName}: ${JSON.stringify(answer)}`);
+        }
+      }
+
+      expect(problems).toEqual([]);
+
+      const shared: JSONObject = schemas["CountByGroupAnswer"] as JSONObject;
+      const properties: JSONObject = shared["properties"] as JSONObject;
+      const groups: JSONObject = properties["groups"] as JSONObject;
+      const group: JSONObject = groups["items"] as JSONObject;
+
+      // The answer's own fields, as the API writes them.
+      const written: JSONObject = countByGroupResultToJSON({
+        groups: [{ values: { currentMonitorStatusId: "a" }, count: 12 }],
+        hasMore: false,
+      });
+
+      expect(Object.keys(properties).sort()).toEqual(
+        Object.keys(written).sort(),
+      );
+      expect(Object.keys(group["properties"] as JSONObject).sort()).toEqual(
+        Object.keys((written["groups"] as Array<JSONObject>)[0]!).sort(),
+      );
+      expect(groups["maxItems"]).toBe(COUNT_BY_GROUP_MAX_GROUPS);
+      expect(String(shared["description"])).toContain(
+        "the largest groups first, at most 1,000 of them",
+      );
+      expect((properties["hasMore"] as JSONObject)["type"]).toBe("boolean");
+      expect(
+        ((group["properties"] as JSONObject)["count"] as JSONObject)["type"],
+      ).toBe("integer");
+    });
+  });
+
+  /*
    * A PROJECT'S OWN TWILIO ACCOUNT AND MAIL SERVER (#7737).
    *
    * Settings > Notification Channels: the Twilio account that sends a
@@ -1582,6 +1836,8 @@ describe("OpenAPI specification", () => {
           [
             `post ${channel.crudApiPath}/get-list`,
             `post ${channel.crudApiPath}/count`,
+            // Counted by group too (#12670).
+            `post ${channel.crudApiPath}/count-by-group`,
             `post ${channel.crudApiPath}`,
             `post ${channel.crudApiPath}/{id}/get-item`,
             `put ${channel.crudApiPath}/{id}`,

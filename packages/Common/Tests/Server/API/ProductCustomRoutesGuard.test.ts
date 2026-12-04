@@ -1478,6 +1478,12 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
       },
     ),
     ...decided(
+      "The server's own, with its cluster key alone (ClusterKeyAuthorization): the ingress reads the TLS certificates nginx serves - the primary host's, and every custom domain's whatever its product - as a POST naming the set, the request the ingress's certificate fetch makes instead of reading PostgreSQL (#12140). It only reads, and no person or product calls it: nginx keeps serving every domain while a product is off, as its database sidecar did.",
+      {
+        "packages/App/API/IngressCertificates.ts": 1,
+      },
+    ),
+    ...decided(
       "OneUptime AI's own setup - its LLM providers and MCP servers, a test of one - which every product's AI uses: Project Settings.",
       {
         "packages/Common/Server/API/LlmProviderAPI.ts": 2,

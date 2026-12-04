@@ -4,6 +4,7 @@ import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEn
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
 import { retentionTtlRoundedUpToEventDay } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import { attributeValuesSkipIndex } from "../../Types/AnalyticsDatabase/AttributeValueIndex";
+import { attributeMapKeysSkipIndex } from "../../Types/AnalyticsDatabase/AttributeMapKeysIndex";
 import { arrivalSecondsSkipIndex } from "../../Types/AnalyticsDatabase/ArrivalIndex";
 import AnalyticsTableColumn, {
   SkipIndexType,
@@ -543,6 +544,11 @@ export default class Span extends AnalyticsBaseModel {
        * range. See AttributeValueIndex.
        */
       skipIndex: attributeValuesSkipIndex(),
+      /*
+       * A bloom filter over the map's own keys, beside idx_attribute_keys
+       * until attributeKeys is dropped (AttributeMapKeysIndex, #12623).
+       */
+      additionalSkipIndexes: [attributeMapKeysSkipIndex()],
       accessControl: {
         read: [
           Permission.ProjectOwner,

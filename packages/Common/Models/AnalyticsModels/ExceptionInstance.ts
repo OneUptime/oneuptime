@@ -15,6 +15,7 @@ import Permission from "../../Types/Permission";
 import Service from "../DatabaseModels/Service";
 import { SpanStatus } from "./Span";
 import ServiceType from "../../Types/Telemetry/ServiceType";
+import { attributeMapKeysSkipIndex } from "../../Types/AnalyticsDatabase/AttributeMapKeysIndex";
 
 @OperationalResource()
 @OwnedThrough("primaryEntityId", Service, { includeProjectScope: true })
@@ -712,6 +713,11 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
       defaultValue: {},
       type: TableColumnType.MapStringString,
       mapKeysColumn: "attributeKeys",
+      /*
+       * A bloom filter over the map's own keys, beside idx_attribute_keys
+       * until attributeKeys is dropped (AttributeMapKeysIndex, #12623).
+       */
+      additionalSkipIndexes: [attributeMapKeysSkipIndex()],
       accessControl: {
         read: [
           Permission.ProjectOwner,
