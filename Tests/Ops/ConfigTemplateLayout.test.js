@@ -31,6 +31,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const yaml = require("js-yaml");
 const {
   RENAMED_FROM,
   REMOVED_SETTINGS,
@@ -39,6 +40,7 @@ const {
 const {
   knownSettingNames,
   settingNameFindings,
+  settingsComposeReads,
 } = require("../../Scripts/Install/ConfigSettings");
 const {
   GENERATED_SECRETS,
@@ -78,6 +80,32 @@ const READERS = [
   "backup.sh",
   "restore.sh",
 ];
+
+// The compose files npm start runs, which hand settings to the containers.
+const COMPOSE_READERS = [
+  "docker-compose.base.yml",
+  "docker-compose.yml",
+  "docker-compose.scale.yml",
+  "docker-compose.low-ram.yml",
+];
+
+// The scripts that read config.env themselves.
+const SCRIPT_READERS = ["backup.sh", "restore.sh"];
+
+/*
+ * The settings of config.example.env no compose file hands a container and
+ * no script of SCRIPT_READERS reads, each with what reads it instead. Any
+ * other such setting fails the test that reads the whole file (#12877).
+ */
+const READ_ELSEWHERE = {
+  COMPOSE_PROJECT_NAME: "Docker Compose itself, as the name of the stack",
+  DATABASE_MIGRATIONS_HOST:
+    "npm run generate-postgres-migration and npm run check-postgres-schema-drift, on this machine",
+  DATABASE_MIGRATIONS_PORT:
+    "npm run generate-postgres-migration and npm run check-postgres-schema-drift, on this machine",
+  SERVER_APP_HOSTNAME:
+    "no one from config.env: Docker Compose sets it to app, the app service's name, which the line shows",
+};
 
 function read(relativePath) {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
@@ -294,6 +322,85 @@ describe("config.example.env opens on what a self-hoster needs", () => {
     });
 
     expect(twice).toEqual([]);
+  });
+});
+
+describe("every setting of config.example.env is read by something (#12877)", () => {
+  /*
+   * A setting nothing reads does nothing in config.env, without a word:
+   * SESSION_REPLAY_INGEST_ENABLED, the kill switch the template documents,
+   * was one until the app took it by name. Each setting of the whole file is
+   * handed to a container by a compose file npm start runs, read by a backup
+   * script, or named here with what reads it instead.
+   */
+  const unreadSettings = (templateText) => {
+    const composeReads = new Set();
+
+    for (const file of COMPOSE_READERS) {
+      for (const name of settingsComposeReads(read(file))) {
+        composeReads.add(name);
+      }
+    }
+    const scripts = SCRIPT_READERS.map(read).join("\n");
+
+    return keysOf(templateText).filter((key) => {
+      return (
+        !composeReads.has(key) &&
+        !new RegExp(`\\b${key}\\b`).test(scripts) &&
+        !(key in READ_ELSEWHERE)
+      );
+    });
+  };
+
+  test("by a compose file, by backup.sh or restore.sh, or by what READ_ELSEWHERE names", () => {
+    expect(keysOf(TEMPLATE).length).toBeGreaterThan(350);
+    expect(unreadSettings(TEMPLATE)).toEqual([]);
+  });
+
+  test("a setting none of them names fails it", () => {
+    const withMadeUp = `${TEMPLATE}\n# Read by nothing.\nMADE_UP_SETTING=1\n`;
+
+    expect(unreadSettings(withMadeUp)).toEqual(["MADE_UP_SETTING"]);
+  });
+
+  test("each name READ_ELSEWHERE lists is in the template, and no compose file hands it on", () => {
+    const keys = keysOf(TEMPLATE);
+    const composeText = COMPOSE_READERS.map(read).join("\n");
+
+    for (const name of Object.keys(READ_ELSEWHERE)) {
+      expect({ name, inTemplate: keys.includes(name) }).toEqual({
+        name,
+        inTemplate: true,
+      });
+      expect({
+        name,
+        interpolated: composeText.includes(`\${${name}`),
+      }).toEqual({ name, interpolated: false });
+    }
+  });
+
+  test("the session replay settings are among them: the app container takes each one", () => {
+    const replay = keysOf(TEMPLATE).filter((key) => {
+      return /SESSION_REPLAY/.test(key);
+    });
+    const appEnvironment = yaml.load(read("docker-compose.base.yml")).services
+      .app.environment;
+
+    expect(replay).toEqual(
+      expect.arrayContaining([
+        "SESSION_REPLAY_INGEST_ENABLED",
+        "SESSION_REPLAY_ENABLED_BY_DEFAULT",
+        "TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY",
+      ]),
+    );
+    expect(replay.length).toBeGreaterThanOrEqual(9);
+
+    for (const key of replay) {
+      expect({ key, inApp: key in appEnvironment }).toEqual({
+        key,
+        inApp: true,
+      });
+    }
   });
 });
 

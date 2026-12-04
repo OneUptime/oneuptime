@@ -11,6 +11,19 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — **Session replay is off unless you turn it
+  on.** The chart had no session replay values, so a Helm install ran with
+  replay on, while Docker Compose ships it off. Both are off now: recordings
+  are the largest table OneUptime writes, and could fill ClickHouse's disk
+  before anyone sized it. After this upgrade the recorders on your pages and
+  apps are told to stop. **If your projects record sessions**, set
+  `sessionReplay.enabledByDefault: true` in your values before you upgrade.
+  An `extraEnv` entry that sets `SESSION_REPLAY_ENABLED_BY_DEFAULT` to `true`
+  keeps working too.
+  The other session replay settings are values now as well, such as
+  `sessionReplay.maxBytesPerProjectPerDay`. See
+  [Session replay](configuration.md#session-replay).
+
 - **Unreleased (after 18.3.0)** — The GitHub App's and billing's credentials
   set in your values move out of the pods' spec into the Secret
   `<release>-integrations`, which the pods read: with them set, the pods that

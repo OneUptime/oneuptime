@@ -976,6 +976,36 @@ Also:
   before OneUptime 18.1.0, so a values file copied from it then may still hold
   it; OneUptime Health warns while it does.
 
+## Session replay
+
+Session replay records what end users do on the pages and apps a project sets
+it up on. It is off until you turn it on, as on Docker Compose: recordings are
+the largest table OneUptime writes, so size ClickHouse's disk and
+`sessionReplay.maxBytesPerProjectPerDay` first. Then set:
+
+```yaml
+sessionReplay:
+  enabledByDefault: true
+```
+
+Every pod of OneUptime's server gets the same values: the `app` pods that
+answer the recorders, the `ingest` pods that take their uploads, and the
+`worker` and `telemetryWriter` pods that store them. An `extraEnv` entry of the
+same name still wins, as [Extra environment variables and volumes](#extra-environment-variables-and-volumes)
+says. See [Session Replay](https://oneuptime.com/docs/telemetry/session-replay#self-hosted-notes)
+for what each setting does.
+
+| Parameter                                    | Description                                                                                          | Default |
+|----------------------------------------------|------------------------------------------------------------------------------------------------------|---------|
+| `sessionReplay.enabledByDefault`             | Offer session replay on this server. Off, every recorder is told to stop, whatever a project's own settings say (`SESSION_REPLAY_ENABLED_BY_DEFAULT`). | `false` |
+| `sessionReplay.ingestEnabled`                | `false` refuses every recording from every project at once, without changing a project's settings (`SESSION_REPLAY_INGEST_ENABLED`). | `true` |
+| `sessionReplay.maxBytesPerProjectPerDay`     | Bytes of recordings one project may upload in a day. Past it, its recorders are told to stop until the next day. | `1073741824` (1 GiB) |
+| `sessionReplay.maxChunksPerProjectPerMinute` | Chunks one project may upload in a minute. Past it, uploads are answered `429` with a `Retry-After`. | `20000` |
+| `sessionReplay.debug`                        | Make every recorder this server serves print its decisions to the browser console. Turn it on, collect one reload, and turn it off. | `false` |
+| `sessionReplay.trustedGeoHeader`             | The one request header, lowercased, whose country is recorded with a session, such as `cf-ipcountry` behind Cloudflare. Name it only when your edge always writes it itself. | `""` (no country) |
+| `sessionReplay.inlineStagingMaxBytes`        | Chunks up to this many bytes ride in the queue job; a larger one waits in Valkey until a worker stores it. | `65536` |
+| `sessionReplay.workerConcurrency`            | Chunks one pod decodes and stores at once.                                                           | `20` |
+
 ## Private network access
 
 Two instance-wide gates decide whether outbound requests a project member

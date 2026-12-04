@@ -4147,6 +4147,49 @@
             },
             "additionalProperties": false
         },
+        "sessionReplay": {
+            "type": "object",
+            "description": "Session replay on this server: whether it is offered, the switch that refuses every upload, and its limits. Every pod of OneUptime's server gets the same values.",
+            "properties": {
+                "enabledByDefault": {
+                    "type": "boolean",
+                    "description": "Offer session replay on this server (SESSION_REPLAY_ENABLED_BY_DEFAULT). Off, every recorder is told to stop, whatever a project's own settings say."
+                },
+                "ingestEnabled": {
+                    "type": "boolean",
+                    "description": "Accept recordings (SESSION_REPLAY_INGEST_ENABLED). false refuses every recording from every project at once."
+                },
+                "maxBytesPerProjectPerDay": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Bytes of recordings one project may upload in a day (SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY)."
+                },
+                "maxChunksPerProjectPerMinute": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Chunks one project may upload in a minute (SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE)."
+                },
+                "debug": {
+                    "type": "boolean",
+                    "description": "Make every recorder this server serves print its decisions to the browser console (SESSION_REPLAY_DEBUG)."
+                },
+                "trustedGeoHeader": {
+                    "type": "string",
+                    "description": "The one request header, lowercased, whose country is recorded with a session (SESSION_REPLAY_TRUSTED_GEO_HEADER). Empty records no country."
+                },
+                "inlineStagingMaxBytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Chunks up to this many bytes ride in the queue job; a larger one waits in Valkey (SESSION_REPLAY_INLINE_STAGING_MAX_BYTES)."
+                },
+                "workerConcurrency": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Chunks one pod decodes and stores at once (SESSION_REPLAY_WORKER_CONCURRENCY)."
+                }
+            },
+            "additionalProperties": false
+        },
         "incomingRequests": {
             "type": "object",
             "description": "What a grouped Incoming Request monitor keeps waiting to be evaluated, and how many requests one job evaluates. The app refuses a value outside these bounds too, and uses its default.",

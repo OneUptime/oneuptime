@@ -2226,6 +2226,40 @@ telemetry:
   # derived from valkey.master.resources.limits.memory). 0 turns it off.
   valkeyMemoryLimitPercent: 85
 
+# Session replay: recordings of what end users do on the pages and apps a
+# project records. Every pod of OneUptime's server gets the same values, so
+# the pods that answer the recorders, take their uploads and store them
+# agree. Docker Compose's config.env ships the same defaults.
+# https://oneuptime.com/docs/telemetry/session-replay#self-hosted-notes
+sessionReplay:
+  # Offer session replay on this server. Off, every recorder is told to stop,
+  # whatever a project's own settings say. Turn it on once ClickHouse's disk
+  # and maxBytesPerProjectPerDay below are sized for recordings, the largest
+  # table OneUptime writes.
+  enabledByDefault: false
+  # false refuses every recording from every project at once, without
+  # changing a project's settings.
+  ingestEnabled: true
+  # Bytes of recordings one project may upload in a day (1 GiB). Past it,
+  # its recorders are told to stop until the next day.
+  maxBytesPerProjectPerDay: 1073741824
+  # Chunks one project may upload in a minute. Past it, uploads are answered
+  # 429 with a Retry-After.
+  maxChunksPerProjectPerMinute: 20000
+  # true makes every recorder this server serves print its decisions to the
+  # browser console: turn it on, collect one reload, and turn it off.
+  debug: false
+  # The one request header, lowercased, whose country is recorded with a
+  # session: cf-ipcountry behind Cloudflare, x-vercel-ip-country behind
+  # Vercel. Name it only when your edge always writes it itself. Empty
+  # records no country.
+  trustedGeoHeader: ""
+  # Chunks up to this many bytes ride in the queue job; a larger one waits in
+  # Valkey until a worker stores it.
+  inlineStagingMaxBytes: 65536
+  # Chunks one pod decodes and stores at once.
+  workerConcurrency: 20
+
 # Incoming Request monitors whose criteria group by a payload field evaluate
 # every request they receive, in order: each waits in Valkey until its
 # monitor's job reaches it. How many requests, and how many megabytes of them,

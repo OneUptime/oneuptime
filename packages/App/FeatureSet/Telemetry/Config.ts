@@ -279,32 +279,33 @@ export const SESSION_REPLAY_INGEST_ENABLED: boolean =
   process.env["SESSION_REPLAY_INGEST_ENABLED"] !== "false";
 
 /*
- * Whether a newly-configured deployment offers session replay at all.
+ * Whether this deployment offers session replay at all.
  *
- * Defaults to TRUE. Session replay is on out of the box, and this switch is
- * how an operator turns it OFF for the whole instance:
- * SESSION_REPLAY_ENABLED_BY_DEFAULT=false makes the config endpoint answer
+ * OFF unless set to true, the one default every way of running OneUptime
+ * ships (#12877): config.example.env's SESSION_REPLAY_ENABLED_BY_DEFAULT=false
+ * on Docker Compose, the Helm chart's sessionReplay.enabledByDefault: false,
+ * and this expression when neither sets it. Off, the config endpoint answers
  * `enabled:false, directive:"stop"` for every application, so recorders
  * already live on customer pages stop recording rather than merely stopping
- * uploads.
+ * uploads, and the ingest path refuses what a stale recorder still sends.
  *
- * The comment here used to say the opposite - "defaults to FALSE, and stays
- * false on self-hosted installs" - and so did the self-hosted docs, which
- * told operators to set it to `true` to ENABLE the feature. Both described
- * the reverse of the one-line expression below, so an operator following the
- * docs performed a no-op believing they had enabled it, and the value that
- * actually does something (`false`) was documented nowhere.
+ * Why off: plan gating is a no-op when BILLING_ENABLED=false, so nothing
+ * stops a self-hosted install from running 100% sampling at long retention
+ * on a single ClickHouse node - and because replay is the fattest table, the
+ * capacity pruner could start dropping partitions, destroying that
+ * customer's logs and traces to make room for recordings. An operator turns
+ * it on once ClickHouse's disk and SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY
+ * are sized for it.
  *
- * The concern behind the old comment is real and unchanged: plan gating is a
- * no-op when BILLING_ENABLED=false, so nothing stops a self-hosted install
- * from running 100% sampling at long retention on a single ClickHouse node -
- * and because replay is the fattest table, the capacity pruner could start
- * dropping partitions, destroying that customer's logs and traces to make
- * room for recordings. SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY is the
- * bound for that, and the self-hosted docs now say so.
+ * Up to 18.3.0 this read `!== "false"`, so the code's default was on while
+ * the Compose template shipped off, and a Helm install, which set nothing,
+ * recorded end users' sessions without anyone deciding it should. Read in
+ * any letter case, so a TRUE written by hand still means on.
  */
 export const SESSION_REPLAY_ENABLED_BY_DEFAULT: boolean =
-  process.env["SESSION_REPLAY_ENABLED_BY_DEFAULT"] !== "false";
+  (process.env["SESSION_REPLAY_ENABLED_BY_DEFAULT"] || "")
+    .trim()
+    .toLowerCase() === "true";
 
 /*
  * Ask every browser recorder this deployment serves to print its decisions
