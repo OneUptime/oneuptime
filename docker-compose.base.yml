@@ -750,6 +750,11 @@ services:
       SMS_HIGH_RISK_COST_IN_CENTS: ${SMS_HIGH_RISK_COST_IN_CENTS}
       CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE: ${CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_APP}
+      # OneUptime's own metrics for a Prometheus to scrape, at /metrics on
+      # this port (see config.example.env). Not published: a Prometheus on
+      # the oneuptime network scrapes app:<port>. The worker and telemetry
+      # writer of docker-compose.scale.yml, which extend this, serve theirs.
+      OPENTELEMETRY_PROMETHEUS_PORT: ${OPENTELEMETRY_PROMETHEUS_PORT:-}
       ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_APP}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY}
       # AI investigations this container runs at once — see config.example.env.
@@ -930,6 +935,11 @@ services:
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
       OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
       OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
+      # OneUptime's own metrics for a Prometheus to scrape (see
+      # config.example.env), on a port of this probe's own: the probes share
+      # this computer's network, so they listen on 127.0.0.1 only.
+      OPENTELEMETRY_PROMETHEUS_PORT: ${GLOBAL_PROBE_1_PROMETHEUS_PORT:-}
+      OTEL_EXPORTER_PROMETHEUS_HOST: 127.0.0.1
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3874}/status/ready\" >/dev/null"]
       interval: 15s
@@ -1006,6 +1016,9 @@ services:
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
       OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
       OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
+      # As probe-1's, on a port of its own.
+      OPENTELEMETRY_PROMETHEUS_PORT: ${GLOBAL_PROBE_2_PROMETHEUS_PORT:-}
+      OTEL_EXPORTER_PROMETHEUS_HOST: 127.0.0.1
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3875}/status/ready\" >/dev/null"]
       interval: 15s

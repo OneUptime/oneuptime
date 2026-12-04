@@ -1763,6 +1763,43 @@ settings. See
 | `openTelemetryExporter.kubernetesClusterName` | Reported as `k8s.cluster.name`, so its pods group under this cluster in Topology. | `nil` |
 | `openTelemetryExporter.captureAiMessageContent` | Record what OneUptime AI's own calls said, prompts and answers included (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`). | `false` |
 
+### Prometheus and Grafana
+
+A Prometheus can scrape the same metrics, beside the export above or without
+it. Each part is off by default.
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `metrics.prometheus.enabled` | Serve the metrics in Prometheus's text format at `/metrics` on `metrics.prometheus.port` (`OPENTELEMETRY_PROMETHEUS_PORT`), in the app, worker, telemetry-writer, ingest and probe pods, each through a ClusterIP Service of its own, `<release>-<workload>-metrics`. No ingress, Gateway route or LoadBalancer serves them. A workload whose `disableTelemetryCollection` is `true` records no metric and serves none. Counters and histograms are running totals, whatever `openTelemetryExporter.metricsTemporality` says. | `false` |
+| `metrics.prometheus.port` | The port they are served on. | `9464` |
+| `metrics.serviceMonitor.enabled` | A Prometheus Operator ServiceMonitor, `<release>-metrics`, that scrapes those Services; it turns `metrics.prometheus` on too. Rendered only where the cluster has the `monitoring.coreos.com/v1` ServiceMonitor CRD, which kube-prometheus-stack installs; elsewhere the install succeeds, and its notes say it was left out. | `false` |
+| `metrics.serviceMonitor.interval`, `metrics.serviceMonitor.scrapeTimeout` | How often it scrapes, and how long it waits for an answer. Empty: your Prometheus's own. | `30s`, `nil` |
+| `metrics.serviceMonitor.labels` | Labels your Prometheus selects ServiceMonitors by, such as `release: kube-prometheus-stack`. | `{}` |
+| `metrics.prometheusRule.enabled` | A PrometheusRule, `<release>-metrics`, of alerts on these metrics: a job of the queue on-call paging runs on keeps failing, a scheduled job keeps failing, a queue's backlog keeps growing, event-loop lag over 500 ms, queries waiting for a database connection, over 5% of requests answered with a 5xx error, and a pod Prometheus cannot scrape. They read what the ServiceMonitor scrapes. Rendered only where the cluster has the PrometheusRule CRD. | `false` |
+| `metrics.prometheusRule.labels` | Labels your Prometheus selects rules by. | `{}` |
+| `metrics.grafanaDashboard.enabled` | A ConfigMap, `<release>-grafana-dashboard`, holding a Grafana dashboard of these metrics, labelled `grafana_dashboard: "1"` for the Grafana sidecar to load, as kube-prometheus-stack's does. | `false` |
+| `metrics.grafanaDashboard.namespace` | The ConfigMap's namespace. Empty: the release's. | `nil` |
+| `metrics.grafanaDashboard.annotations`, `metrics.grafanaDashboard.labels` | Its annotations, such as `grafana_folder: OneUptime`, and labels, which win over the chart's. | `{}` |
+
+With kube-prometheus-stack, whose Prometheus selects by its release's name:
+
+```yaml
+metrics:
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+  prometheusRule:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+  grafanaDashboard:
+    enabled: true
+```
+
+What each metric and alert means is in
+[Monitor OneUptime](https://oneuptime.com/docs/self-hosted/monitor-oneuptime).
+
 ## Integration credentials
 
 The GitHub App's `clientSecret`, `privateKey` and `webhookSecret`, and

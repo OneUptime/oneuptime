@@ -3003,6 +3003,55 @@ openTelemetryExporter:
   # example when this exporter sends to another project than the agent.
   skipAgentPodLogs: true
 
+# OneUptime's own metrics for a Prometheus to scrape (#12831): the same
+# metrics openTelemetryExporter sends, beside it or without it. Off by
+# default. See https://oneuptime.com/docs/self-hosted/monitor-oneuptime
+metrics:
+  prometheus:
+    # Serve them in Prometheus's text format at /metrics on port, in the app,
+    # worker, telemetry-writer, ingest and probe pods
+    # (OPENTELEMETRY_PROMETHEUS_PORT), each through a ClusterIP Service of its
+    # own, <release>-<workload>-metrics. No ingress, Gateway route or
+    # LoadBalancer serves it. A workload whose disableTelemetryCollection is
+    # true serves none. Counters and histograms are running totals, whatever
+    # openTelemetryExporter.metricsTemporality says.
+    enabled: false
+    port: 9464
+  serviceMonitor:
+    # A Prometheus Operator ServiceMonitor that scrapes those Services; it
+    # turns prometheus on too. Rendered only when the cluster has the
+    # monitoring.coreos.com/v1 ServiceMonitor CRD, as kube-prometheus-stack
+    # installs it.
+    enabled: false
+    # Empty: your Prometheus's own scrape interval and timeout.
+    interval: 30s
+    scrapeTimeout:
+    # Labels your Prometheus selects ServiceMonitors by, such as
+    # release: kube-prometheus-stack (its serviceMonitorSelector).
+    labels: {}
+  prometheusRule:
+    # Alert rules on these metrics: a job that on-call paging depends on
+    # failing, a scheduled job failing, a queue backlog that keeps growing,
+    # event-loop lag, queries waiting for a database connection, the share of
+    # 5xx answers, and a pod Prometheus cannot scrape. They read what the
+    # ServiceMonitor scrapes. Rendered only with the monitoring.coreos.com/v1
+    # PrometheusRule CRD.
+    enabled: false
+    # Labels your Prometheus selects rules by, such as
+    # release: kube-prometheus-stack (its ruleSelector).
+    labels: {}
+  grafanaDashboard:
+    # A ConfigMap holding a Grafana dashboard of these metrics, labelled
+    # grafana_dashboard: "1" for the Grafana sidecar to load, as
+    # kube-prometheus-stack's does.
+    enabled: false
+    # Empty: the release's namespace. Set Grafana's when its sidecar watches
+    # its own namespace only.
+    namespace:
+    # Such as grafana_folder: OneUptime, for a sidecar that reads folders.
+    annotations: {}
+    labels: {}
+
 # Browser RUM uses a separate, deliberately public credential. Only use a
 # OneUptime Browser ingestion key with an origin allowlist; never put a Server
 # key or arbitrary collector Authorization header here.

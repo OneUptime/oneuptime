@@ -32,6 +32,7 @@ import {
 } from "@opentelemetry/sdk-logs";
 import {
   MeterProvider,
+  MetricReader,
   PeriodicExportingMetricReader,
 } from "@opentelemetry/sdk-metrics";
 import type { PushMetricExporter } from "@opentelemetry/sdk-metrics/build/src/export/MetricExporter";
@@ -69,6 +70,15 @@ import {
   readOtlpExporterHeaders,
   type OtlpExporterHeaders,
 } from "./Telemetry/OtlpExporterHeaders";
+import {
+  createPrometheusMetricReader,
+  METRIC_CARDINALITY_LIMIT,
+  NOT_SERVED_WITH_TELEMETRY_OFF,
+  OneUptimePrometheusExporter,
+  PROMETHEUS_PORT_SETTING,
+  readPrometheusPort,
+  type PrometheusPortSetting,
+} from "./Telemetry/PrometheusMetricsEndpoint";
 import fs from "fs";
 import os from "os";
 
@@ -135,6 +145,13 @@ export default class Telemetry {
   public static loggerProvider: LoggerProvider | null = null;
 
   public static metricReader: PeriodicExportingMetricReader | undefined;
+
+  /*
+   * The reader that serves OneUptime's own metrics to Prometheus, when
+   * OPENTELEMETRY_PROMETHEUS_PORT is set (#12831): beside metricReader, the
+   * OTLP one, or alone. See PrometheusMetricsEndpoint.
+   */
+  public static prometheusReader: OneUptimePrometheusExporter | undefined;
 
   public static serviceName: string | null = null;
 
@@ -296,6 +313,14 @@ export default class Telemetry {
     this.serviceName = data.serviceName;
 
     if (DisableTelemetry) {
+      /*
+       * Nothing is recorded, so nothing is served: an operator who set the
+       * Prometheus port is told why it does not answer.
+       */
+      if (process.env[PROMETHEUS_PORT_SETTING]?.trim()) {
+        logger.error(NOT_SERVED_WITH_TELEMETRY_OFF, EXTERNAL_FAULT);
+      }
+
       return null;
     }
 
@@ -375,7 +400,27 @@ export default class Telemetry {
           exportIntervalMillis: exportIntervalMillis,
           exportTimeoutMillis: exportTimeoutMillis,
           cardinalityLimits: {
-            default: 5_000,
+            default: METRIC_CARDINALITY_LIMIT,
+          },
+        });
+      }
+
+      /*
+       * OneUptime's own metrics for Prometheus to scrape, on the port
+       * OPENTELEMETRY_PROMETHEUS_PORT names (#12831): a second reader, with
+       * or without the OTLP one. A setting that is not a port, or a port
+       * that is taken, is told to the operator (below, once the logger
+       * provider is in place), and nothing is served.
+       */
+      const prometheusPort: PrometheusPortSetting = readPrometheusPort(
+        process.env[PROMETHEUS_PORT_SETTING],
+      );
+
+      if (prometheusPort.port !== null) {
+        this.prometheusReader = createPrometheusMetricReader({
+          port: prometheusPort.port,
+          onServeFailure: (line: string): void => {
+            logger.error(line, EXTERNAL_FAULT);
           },
         });
       }
@@ -388,7 +433,7 @@ export default class Telemetry {
        * MeterProvider rather than a pre-init no-op meter.
        */
       this.meter = null;
-      if (this.metricReader && this.meterProvider) {
+      if ((this.metricReader || this.prometheusReader) && this.meterProvider) {
         this.meterProvider = null;
       }
       const meterProvider: MeterProvider = this.getMeterProvider();
@@ -448,6 +493,10 @@ export default class Telemetry {
       }
 
       this.warnAboutUnreadableHeaders(headersRead);
+
+      if (prometheusPort.problem) {
+        logger.error(prometheusPort.problem, EXTERNAL_FAULT);
+      }
 
       /*
        * Every signal is exported only with a header, or with headers set to
@@ -586,11 +635,25 @@ export default class Telemetry {
 
   public static getMeterProvider(): MeterProvider {
     if (!this.meterProvider) {
+      /*
+       * Every reader Telemetry.init built: the OTLP one, and the one that
+       * serves Prometheus (#12831). Each keeps its own copy of every metric.
+       */
+      const readers: Array<MetricReader> = [];
+
+      if (this.metricReader) {
+        readers.push(this.metricReader);
+      }
+
+      if (this.prometheusReader) {
+        readers.push(this.prometheusReader);
+      }
+
       this.meterProvider = new MeterProvider({
         resource: this.getResource({
           serviceName: this.serviceName || "default",
         }),
-        readers: this.metricReader ? [this.metricReader] : [],
+        readers: readers,
       });
 
       OpenTelemetryAPI.metrics.setGlobalMeterProvider(this.meterProvider);
@@ -761,7 +824,8 @@ export default class Telemetry {
       return false;
     }
 
-    return Boolean(this.metricReader);
+    // Read by OTLP, by Prometheus (#12831), or by both.
+    return Boolean(this.metricReader || this.prometheusReader);
   }
 
   public static getTracer(): opentelemetry.api.Tracer {

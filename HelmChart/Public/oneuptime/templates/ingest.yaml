@@ -153,6 +153,9 @@ spec:
               value: "true"
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.ingest.disableTelemetryCollection | quote }}
+            {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $.Values.ingest.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             - name: ENABLE_PROFILING
               value: {{ $.Values.ingest.enableProfiling | quote }}
             {{- include "oneuptime.env.telemetryWriterUrl" . | nindent 12 }}
@@ -180,6 +183,9 @@ spec:
             - containerPort: {{ $.Values.ingest.ports.mqtt | default 1883 }}
               protocol: TCP
               name: mqtt
+            {{- with (include "oneuptime.metrics.containerPort" (dict "Values" $.Values "DisableTelemetry" $.Values.ingest.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- if $ingestEffResources }}
           resources:
             {{- toYaml $ingestEffResources | nindent 12 }}

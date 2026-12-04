@@ -161,6 +161,9 @@ spec:
               value: {{ $.Values.billing.callDefaultValueInCentsPerMinute | quote }}
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.app.disableTelemetryCollection | quote }}
+            {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $.Values.app.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             - name: ENABLE_PROFILING
               value: {{ $.Values.app.enableProfiling | quote }}
             - name: TELEMETRY_CONCURRENCY
@@ -253,6 +256,9 @@ spec:
             - containerPort: {{ $.Values.app.ports.mqtt | default 1883 }}
               protocol: TCP
               name: mqtt
+            {{- with (include "oneuptime.metrics.containerPort" (dict "Values" $.Values "DisableTelemetry" $.Values.app.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- if $appEffResources }}
           resources:
             {{- toYaml $appEffResources | nindent 12 }}

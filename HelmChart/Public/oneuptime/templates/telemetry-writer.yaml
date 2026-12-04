@@ -187,6 +187,9 @@ spec:
               value: "false"
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.telemetryWriter.disableTelemetryCollection | quote }}
+            {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $.Values.telemetryWriter.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             - name: ENABLE_PROFILING
               value: {{ $.Values.telemetryWriter.enableProfiling | quote }}
             # Admission cap for concurrently-served insert requests; beyond it
@@ -237,6 +240,9 @@ spec:
             - containerPort: {{ $.Values.telemetryWriter.ports.http }}
               protocol: TCP
               name: http
+            {{- with (include "oneuptime.metrics.containerPort" (dict "Values" $.Values "DisableTelemetry" $.Values.telemetryWriter.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- if $twEffResources }}
           resources:
             {{- toYaml $twEffResources | nindent 12 }}

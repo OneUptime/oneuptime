@@ -271,6 +271,9 @@ spec:
             - name: DISABLE_TELEMETRY
               value: {{ $val.disableTelemetryCollection | quote }}
             {{- end }}
+            {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $val.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- if $val.enableProfiling }}
             - name: ENABLE_PROFILING
               value: {{ $val.enableProfiling | quote }}
@@ -296,6 +299,9 @@ spec:
             - containerPort: {{ $probePort }}
               protocol: TCP
               name: http
+            {{- with (include "oneuptime.metrics.containerPort" (dict "Values" $.Values "DisableTelemetry" $val.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- if $probeEffResources }}
           resources:
             {{- toYaml $probeEffResources | nindent 12 }}
