@@ -1,9 +1,11 @@
 {
   /*
    * The project every file in this directory belongs to: exactly
-   * ../../../tsconfig.tests.server-api.json, the part of `npm run
-   * compile-tests` that type-checks Tests/Server/API (#12701). Its "include"
-   * is inherited and resolves against packages/Common, where it is written.
+   * ../../../tsconfig.tests.server-api.json, the whole of Tests/Server/API,
+   * which `npm run compile-tests` checks in two parts by name
+   * (tsconfig.tests.server-api-a-o.json and -p-z.json) (#12701). Its
+   * "include" is inherited and resolves against packages/Common, where it is
+   * written.
    *
    * It exists because TypeScript picks a file's project by the nearest
    * tsconfig.json - editors, and ESLint's typed linting (projectService in

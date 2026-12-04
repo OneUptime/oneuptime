@@ -110,12 +110,14 @@
  * On 2026-12-04 (#12701) the server part (Tests/Server but its Utils and
  * Services) used 7.31 GiB of its heap (91%, 15,090 files; 88% in CI the day
  * before), once a Postgres suite of Home's owner filter brought the
- * Dashboard's Home sources into it. Tests/Server/API (671 tests, most of them
- * Postgres suites) became a part of its own, with
- * Tests/Server/API/tsconfig.json extending it for editors and typed ESLint.
- * Measured the same way:
- *   - ../tsconfig.tests.server-api.json (Tests/Server/API, 13,878 files):
- *     6.35 GiB (79%);
+ * Dashboard's Home sources into it. Tests/Server/API (672 tests, most of them
+ * Postgres suites) left it. As one part the folder used 6.35 to 6.77 GiB
+ * (79% to 85%) in two runs, so it is two parts by name, as the services' and
+ * utils' tests are, and ../tsconfig.tests.server-api.json is the whole
+ * folder, for editors and ESLint (Tests/Server/API/tsconfig.json extends
+ * it). Measured the same way:
+ *   - ../tsconfig.tests.server-api-a-o.json (12,308 files): 5.85 GiB (73%);
+ *   - ../tsconfig.tests.server-api-p-z.json (12,974 files): 5.89 GiB (74%);
  *   - ../tsconfig.tests.server.json (what was left, 12,067 files):
  *     5.44 GiB (68%).
  *
@@ -180,7 +182,8 @@ const PARTS = [
   "tsconfig.tests.app-rest.json",
   "tsconfig.tests.ui.json",
   "tsconfig.tests.server.json",
-  "tsconfig.tests.server-api.json",
+  "tsconfig.tests.server-api-a-o.json",
+  "tsconfig.tests.server-api-p-z.json",
   "tsconfig.tests.server-services-a-m.json",
   "tsconfig.tests.server-services-n-z.json",
   "tsconfig.tests.server-utils-a-o.json",
