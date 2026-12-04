@@ -408,6 +408,63 @@ describe("the facts", () => {
     expect(logger.error).toHaveBeenCalled();
   });
 
+  /*
+   * #12897: whether the Enterprise Edition's scheduled backups are on, for
+   * npm start, which then schedules no npm run backup beside them. A fact
+   * the doctor's answer carries, never a finding.
+   */
+  test("whether scheduled backups are on is read while PostgreSQL answers, carried in the answer, and is no finding", async () => {
+    for (const isOn of [true, false]) {
+      const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({
+          areScheduledBackupsOn: async (): Promise<boolean> => {
+            return isOn;
+          },
+        }),
+      );
+
+      expect(facts.areScheduledBackupsOn).toBe(isOn);
+      expect(InstallationHealthUtil.evaluate(facts)).toEqual([]);
+      expect(
+        InstallationHealthUtil.getAnswer({
+          facts: facts,
+          addressProof: null,
+          checkedAt: "2026-11-18T10:00:00.000Z",
+        }).areScheduledBackupsOn,
+      ).toBe(isOn);
+    }
+  });
+
+  test("whether scheduled backups are on is not asked while PostgreSQL is down, and a failed read is none", async () => {
+    const asked: Array<string> = [];
+    const down: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        areScheduledBackupsOn: async (): Promise<boolean> => {
+          asked.push("areScheduledBackupsOn");
+          return true;
+        },
+      }),
+    );
+
+    expect(asked).toEqual([]);
+    expect(down.areScheduledBackupsOn).toBe(null);
+
+    const failed: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        areScheduledBackupsOn: async (): Promise<boolean> => {
+          throw new Error("relation does not exist");
+        },
+      }),
+    );
+
+    expect(failed.areScheduledBackupsOn).toBe(null);
+    expect(InstallationHealthUtil.evaluate(failed)).toEqual([]);
+    expect(logger.error).toHaveBeenCalled();
+  });
+
   test("a global probe that is behind is a finding to look at, with when it fell behind and where to fix it (#9488)", async () => {
     const facts: InstallationHealthFacts = await getInstallationHealthFacts(
       readers({

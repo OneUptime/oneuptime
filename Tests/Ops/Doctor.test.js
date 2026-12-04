@@ -519,6 +519,8 @@ const runDoctor = async (options) => {
       },
       interfaces: {},
       now: NOW,
+      backupSchedule: given.backupSchedule,
+      offsiteCheck: given.offsiteCheck,
     });
 
     const files = {};
@@ -4585,6 +4587,197 @@ describe("when a step of npm start fails (#12806)", () => {
     expect(result.stdout).not.toContain(
       "Run npm run doctor at any time to check again.",
     );
+  });
+});
+
+/*
+ * #12897: npm start schedules the nightly `npm run backup`, and the doctor
+ * says what is missing (BackupSchedule.js, tested in BackupSchedule.test.js).
+ * Here: what the doctor hands it and does with its answer.
+ */
+describe("the nightly backup", () => {
+  const scheduleThat = (answer) => {
+    const calls = [];
+
+    return {
+      calls: calls,
+      backupSchedule: (given) => {
+        calls.push(given);
+        return answer || { lines: [], findings: [] };
+      },
+    };
+  };
+
+  test("after npm start it is put in place, and what changed is said before the summary", async () => {
+    const schedule = scheduleThat({
+      lines: ["  ✓ Backups: npm run backup now runs every day at 03:00."],
+      findings: [finding("ok", "npm run backup runs every day at 03:00.")],
+    });
+    const result = await runDoctor({
+      argv: ["--after-start"],
+      backupSchedule: schedule.backupSchedule,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      "  ✓ Backups: npm run backup now runs every day at 03:00.\n✓ Everything looks right.",
+    );
+    expect(schedule.calls).toHaveLength(1);
+    expect(schedule.calls[0].apply).toBe(true);
+    expect(schedule.calls[0].settings.get("HOST")).toBe(
+      "oneuptime.example.com",
+    );
+    // The folder npm start ran in, where config.env is.
+    expect(path.basename(schedule.calls[0].folder)).toMatch(/^doctor-/);
+  });
+
+  test("npm run doctor only checks it, and says what is missing among what needs attention", async () => {
+    const schedule = scheduleThat({
+      lines: [],
+      findings: [
+        finding(
+          "warn",
+          "Nothing runs npm run backup on this server, so it is not backed up.",
+          "Run npm run doctor -- --fix (or npm start) to run it every day at 03:00, this server's time.",
+        ),
+      ],
+    });
+    const result = await runDoctor({ backupSchedule: schedule.backupSchedule });
+
+    expect(schedule.calls[0].apply).toBe(false);
+    expect(result.output).toContain(
+      "Nothing runs npm run backup on this server, so it is not backed up.",
+    );
+    // Worth a look: the doctor still exits 0.
+    expect(result.code).toBe(0);
+  });
+
+  test("npm run doctor -- --fix puts it in place", async () => {
+    const schedule = scheduleThat();
+
+    await runDoctor({
+      argv: ["--fix"],
+      backupSchedule: schedule.backupSchedule,
+    });
+
+    expect(schedule.calls[0].apply).toBe(true);
+  });
+
+  test("whether the Enterprise Edition's scheduled backups are on comes from the server's answer, and is undefined when it did not say", async () => {
+    for (const [answer, expected] of [
+      [serverAnswer([], { areScheduledBackupsOn: true }), true],
+      [serverAnswer([], { areScheduledBackupsOn: false }), false],
+      [serverAnswer([], { areScheduledBackupsOn: null }), null],
+      [serverAnswer(), undefined],
+    ]) {
+      const schedule = scheduleThat();
+
+      await runDoctor({
+        argv: ["--after-start"],
+        network: { doctor: { status: 200, json: answer } },
+        backupSchedule: schedule.backupSchedule,
+      });
+
+      expect(schedule.calls[0].areScheduledBackupsOn).toBe(expected);
+    }
+
+    const unanswered = scheduleThat();
+
+    await runDoctor({
+      argv: ["--after-start"],
+      network: { doctor: { status: 503, json: null } },
+      backupSchedule: unanswered.backupSchedule,
+    });
+
+    expect(unanswered.calls[0].areScheduledBackupsOn).toBe(undefined);
+  });
+
+  test("a folder without backup.sh, as these tests' are, is left alone by the real schedule", async () => {
+    const result = await runDoctor({ argv: ["--after-start"] });
+
+    expect(result.output).toBe("✓ Everything looks right.");
+  });
+});
+
+/*
+ * #12899: npm run doctor tries BACKUP_OFFSITE_DESTINATION before a night's
+ * copy does (BackupOffsiteCheck.js, tested in BackupOffsiteCheck.test.js).
+ * Here: when the doctor asks it, with what, and what it does with its answer.
+ */
+describe("the copy of each backup off the server", () => {
+  const DESTINATION = ["BACKUP_OFFSITE_DESTINATION=s3://my-bucket/oneuptime"];
+
+  const checkThat = (answer) => {
+    const calls = [];
+
+    return {
+      calls: calls,
+      offsiteCheck: (given) => {
+        calls.push(given);
+        return answer || { findings: [] };
+      },
+    };
+  };
+
+  test("npm run doctor tries it, in the folder, with config.env's settings, and says what it found among what needs attention", async () => {
+    const check = checkThat({
+      findings: [
+        finding(
+          "warn",
+          "npm run backup cannot copy backups off this server, to BACKUP_OFFSITE_DESTINATION: each backup stays on this server only, and each run ends with an error.",
+          "Check BACKUP_OFFSITE_DESTINATION and the BACKUP_OFFSITE_* settings beside it in config.env, as the test says above, then run npm run doctor again.",
+        ),
+      ],
+    });
+    const result = await runDoctor({
+      config: healthyConfig(DESTINATION),
+      offsiteCheck: check.offsiteCheck,
+    });
+
+    expect(check.calls).toHaveLength(1);
+    expect(path.basename(check.calls[0].folder)).toMatch(/^doctor-/);
+    expect(check.calls[0].settings.get("BACKUP_OFFSITE_DESTINATION")).toBe(
+      "s3://my-bucket/oneuptime",
+    );
+    expect(check.calls[0].env.BACKUP_OFFSITE_DESTINATION).toBe(
+      "s3://my-bucket/oneuptime",
+    );
+    expect(result.output).toContain(
+      "npm run backup cannot copy backups off this server, to BACKUP_OFFSITE_DESTINATION",
+    );
+    // Worth a look: the doctor still exits 0.
+    expect(result.code).toBe(0);
+  });
+
+  test("not after npm start, which does not wait on the destination", async () => {
+    const check = checkThat();
+
+    await runDoctor({
+      argv: ["--after-start"],
+      config: healthyConfig(DESTINATION),
+      offsiteCheck: check.offsiteCheck,
+    });
+
+    expect(check.calls).toEqual([]);
+  });
+
+  test("not while Docker does not work, which the doctor says first", async () => {
+    const check = checkThat();
+
+    await runDoctor({
+      config: healthyConfig(DESTINATION),
+      docker: { dockerFails: true },
+      offsiteCheck: check.offsiteCheck,
+    });
+
+    expect(check.calls).toEqual([]);
+  });
+
+  test("with the setting empty, as it ships, the real check says nothing", async () => {
+    const result = await runDoctor();
+
+    expect(result.output).not.toContain("off this server");
+    expect(result.output).not.toContain("BACKUP_OFFSITE_DESTINATION");
   });
 });
 

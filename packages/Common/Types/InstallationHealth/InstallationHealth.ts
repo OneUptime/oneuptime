@@ -1160,6 +1160,12 @@ export interface InstallationHealthFacts {
   // Null when it could not be read (PostgreSQL does not answer).
   serverSetup: ServerSetupChecklistAnswer | null;
   /*
+   * Whether the Enterprise Edition's scheduled backups are on (#12897):
+   * `npm start` then schedules no `npm run backup`. Null when it could not
+   * be read, left out by a reader that does not ask.
+   */
+  areScheduledBackupsOn?: boolean | null | undefined;
+  /*
    * What Admin Dashboard > Settings > Products reads (Server/Utils/
    * ServerProducts): null when it could not be read, left out by a reader
    * that does not ask.
@@ -1224,6 +1230,12 @@ export interface InstallationHealthAnswer {
    * left out on a server that sends none, and from one older than this.
    */
   selfHeartbeat?: InstallationHealthSelfHeartbeat | null | undefined;
+  /*
+   * Whether the Enterprise Edition's scheduled backups are on (#12897):
+   * `npm start` reads it, and schedules no `npm run backup` while they
+   * are. Null when it could not be read; left out by an older server.
+   */
+  areScheduledBackupsOn?: boolean | null | undefined;
   /*
    * A proof this installation answers at its custom-domain-readiness
    * address (CustomDomainServerReadiness): `npm run doctor` asks HOST for
@@ -3024,6 +3036,7 @@ export default class InstallationHealthUtil {
       ...(data.facts.selfHeartbeat
         ? { selfHeartbeat: data.facts.selfHeartbeat }
         : {}),
+      areScheduledBackupsOn: data.facts.areScheduledBackupsOn,
       addressProof: data.addressProof,
       checkedAt: data.checkedAt,
     };
