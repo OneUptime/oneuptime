@@ -98,7 +98,7 @@ Um TLS stattdessen an einem eigenen Ingress-Controller zu beenden, lassen Sie `s
 
 ## Das Admin-Konto anlegen
 
-Öffnen Sie Ihre Adresse, etwa `https://oneuptime.example.com`, und registrieren Sie sich. Das erste Konto auf einem neuen Server wird sein Master-Admin, der das Admin Dashboard unter `/admin` öffnen kann.
+Open the sign-up link that holds your server's setup token, and sign up. Das erste Konto auf einem neuen Server wird sein Master-Admin, der das Admin Dashboard unter `/admin` öffnen kann. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **Es hat funktioniert, wenn** `/admin` das Admin Dashboard öffnet. Solange E-Mail, HTTPS oder die Entscheidung über Registrierungen noch offen sind, öffnet es auf **Diesen Server fertig einrichten**.
 

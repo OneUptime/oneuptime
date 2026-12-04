@@ -98,7 +98,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 ## एडमिन खाता बनाएँ
 
-अपना पता खोलें, जैसे `https://oneuptime.example.com`, और साइन अप करें। नए सर्वर का पहला खाता उसका मास्टर एडमिन बनता है, जो `/admin` पर Admin Dashboard खोल सकता है।
+Open the sign-up link that holds your server's setup token, and sign up. नए सर्वर का पहला खाता उसका मास्टर एडमिन बनता है, जो `/admin` पर Admin Dashboard खोल सकता है। Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **काम कर गया जब** `/admin` Admin Dashboard खोले। जब तक ईमेल, HTTPS या साइन-अप का फ़ैसला बाक़ी है, वह **इस सर्वर का सेटअप पूरा करें** पर खुलता है।
 

@@ -108,6 +108,12 @@ docker compose -f compose.quickstart.yml up -d
 
 首次启动时，`init-secrets` 会在持久化 Docker 卷中生成随机 256 位密钥，重启后会自动复用；ClickHouse 配置也已直接内置在 Compose 文件中。如需自定义 `HOST`、HTTPS、端口或你自己的密钥，只需在 `compose.quickstart.yml` 同级目录放置标准 `.env` 文件，然后再次运行 `docker compose -f compose.quickstart.yml up -d`。
 
+Then create the admin account with the sign-up link the app writes to its log once it is up: only that link, which holds the server's setup token, can create the first account. This finds it:
+
+```bash
+docker compose -f compose.quickstart.yml logs app | grep "Create the admin account at"
+```
+
 ### 完整仓库安装
 
 :::steps
@@ -154,9 +160,11 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 
 ### 创建第一个账号
 
-打开 `http://` 加上你的 `HOST`（例如 `http://localhost`）并注册。新实例上的第一个账号会成为它的主管理员，可以在 `/admin` 打开 Admin Dashboard。
+Open the sign-up link `npm start` prints after **OneUptime is up!**, such as `http://localhost/accounts/register?setup=...`, and sign up. 新实例上的第一个账号会成为它的主管理员，可以在 `/admin` 打开 Admin Dashboard。Only a link that holds the server's setup token, `ONEUPTIME_SETUP_TOKEN` in `config.env`, can create that account: a sign-up without it is refused, so nobody who finds your server first can make themselves its admin. `npm run status-check` prints the link again. Once the server has an account, the token is not used.
 
-在你之后，任何能访问该页面的人都可以注册。要阻止这一点，请打开 Admin Dashboard，前往 **设置 > 认证**，然后关闭 **允许注册**。你邀请加入项目的人仍然可以创建账号。
+To create the account without a browser, set `ONEUPTIME_FIRST_ADMIN_EMAIL` and `ONEUPTIME_FIRST_ADMIN_PASSWORD` (15 to 100 characters) in `config.env` before the first start: OneUptime creates the account as it starts, and you can then delete the password from `config.env`. The installer at `https://oneuptime.com/install.sh` asks for them.
+
+在你之后，任何能访问该页面的人都可以注册。要阻止这一点，请打开 Admin Dashboard，前往 **设置 > 认证**，然后关闭 **允许注册**。你邀请加入项目的人仍然可以创建账号。To have sign-up off from the first start, set `DISABLE_SIGNUP=true` in `config.env` before it: OneUptime reads it once, while the server is new, and the switch decides from then on.
 
 然后在 `/admin/setup` 完成服务器设置，在那里设置并测试邮件、短信和电话：参见[完成服务器设置](/docs/installation/self-hosting-guide#完成服务器设置)。
 :::
@@ -173,6 +181,7 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 | `REGISTER_PROBE_KEY` | 向你的实例注册探测器。 |
 | `GLOBAL_PROBE_1_KEY`、`GLOBAL_PROBE_2_KEY` | Docker Compose 可以运行的全局探测器（默认运行 `probe-1`）。 |
 | `GLOBAL_RUNNER_KEY` | 内置的全局 Runner，运行所有项目的 JavaScript 步骤和 AI 代码修复。 |
+| `ONEUPTIME_SETUP_TOKEN` | Creating a new server's first account, its admin: only a sign-up link that holds it can. Not used once the server has an account. |
 
 > [!IMPORTANT]
 > OneUptime 启动后，请保持这些密钥不变。PostgreSQL 只在创建数据库时采用密码，而之后更改 `ENCRYPTION_SECRET` 会让所有用旧密钥加密的值都无法读取。因此 `npm start` 只在全新安装、PostgreSQL 创建数据库之前设置 `DATABASE_PASSWORD` 和 `ENCRYPTION_SECRET`。

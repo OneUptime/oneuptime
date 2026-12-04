@@ -25,6 +25,29 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 
 **已生效的标志：** `kubectl get pods` 显示每个 Pod 都是 `Running`，并且该地址能打开 OneUptime。接下来的步骤见[自托管指南](/docs/installation/self-hosting-guide)：HTTPS、管理员账号，以及邮件、短信和电话。
 
+### Create the admin account
+
+The first account on a new server becomes its master admin, and only the sign-up link that holds the server's setup token can create it. The chart keeps the token in the `my-oneuptime-secrets` Secret, and `helm install` prints the command that prints the link:
+
+```bash
+echo "http://oneuptime.example.com/accounts/register?setup=$(kubectl get secret my-oneuptime-secrets -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+To have OneUptime create the account as it starts, with no browser, put its password in a Secret and name it in `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-first-admin --from-literal=password='<15 to 100 characters>'
+```
+
+```yaml title="values.yaml"
+firstAdmin:
+  email: you@example.com
+  existingSecret:
+    name: oneuptime-first-admin
+```
+
+Once the server has an account, neither is used, and you can delete that Secret. To have sign-up off from the first start, so that only people invited to a project can create an account, also set `disableSignup: true`. OneUptime reads it once, while the server is new: from then on, **Let people sign up** under **Settings > Authentication** in the Admin Dashboard decides.
+
 ## 备份你的数据
 
 OneUptime 把数据保存在集群的持久卷上：PostgreSQL 保存你的项目、监视器、事件、状态页和用户，ClickHouse 保存你的日志、链路追踪和指标。请用下面任一方式，把两者都备份到集群之外的存储：

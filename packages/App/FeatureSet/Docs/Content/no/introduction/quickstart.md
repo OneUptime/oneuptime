@@ -16,7 +16,7 @@ flowchart TB
 
 ## Før du begynner
 
-- **En konto.** På OneUptime Cloud registrerer du deg på [oneuptime.com](https://oneuptime.com/accounts/register) og åpner lenken i e-posten du får. På din egen installasjon åpner du den i nettleseren og registrerer deg: den første kontoen blir hovedadministrator. Se [Docker Compose](/docs/installation/docker-compose) for å installere en.
+- **En konto.** På OneUptime Cloud registrerer du deg på [oneuptime.com](https://oneuptime.com/accounts/register) og åpner lenken i e-posten du får. On your own installation, the first account becomes the master admin, and only the sign-up link that holds the installation's setup token can create it: `npm start` prints that link. Se [Docker Compose](/docs/installation/docker-compose) for å installere en.
 - **Et nettsted å følge med på.** Enhver adresse som svarer over HTTP eller HTTPS, for eksempel forsiden til bedriften din.
 
 ## Opprett et prosjekt

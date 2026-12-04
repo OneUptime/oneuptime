@@ -16,7 +16,7 @@ flowchart TB
 
 ## 始める前に
 
-- **アカウント。** OneUptime Cloud では [oneuptime.com](https://oneuptime.com/accounts/register) でサインアップし、届いたメールのリンクを開きます。自分のインストールでは、ブラウザーで開いてサインアップします。最初のアカウントがマスター管理者になります。インストール方法は [Docker Compose](/docs/installation/docker-compose) を参照してください。
+- **アカウント。** OneUptime Cloud では [oneuptime.com](https://oneuptime.com/accounts/register) でサインアップし、届いたメールのリンクを開きます。On your own installation, the first account becomes the master admin, and only the sign-up link that holds the installation's setup token can create it: `npm start` prints that link. インストール方法は [Docker Compose](/docs/installation/docker-compose) を参照してください。
 - **監視するウェブサイト。** HTTP または HTTPS で応答するアドレスなら何でもかまいません。たとえば会社のホームページです。
 
 ## プロジェクトを作成する

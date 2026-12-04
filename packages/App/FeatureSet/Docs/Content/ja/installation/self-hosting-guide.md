@@ -98,7 +98,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 ## 管理者アカウントを作成する
 
-`https://oneuptime.example.com` のような自分のアドレスを開いてサインアップします。新しいサーバーの最初のアカウントがマスター管理者になり、`/admin` で Admin Dashboard を開けます。
+Open the sign-up link that holds your server's setup token, and sign up. 新しいサーバーの最初のアカウントがマスター管理者になり、`/admin` で Admin Dashboard を開けます。Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **うまくいったかどうか:** `/admin` で Admin Dashboard が開けば完了です。メール、HTTPS、サインアップについての選択が終わるまでは、**このサーバーのセットアップを完了する** の画面で開きます。
 

@@ -108,6 +108,12 @@ docker compose -f compose.quickstart.yml up -d
 
 初回起動時に `init-secrets` がランダムな 256 ビットのシークレットを永続的な Docker ボリュームへ生成するため、再起動後も自動的に再利用されます。ClickHouse の設定も Compose ファイル内に直接組み込まれています。独自の `HOST`、HTTPS、ポート、またはシークレットを設定するには、`compose.quickstart.yml` と同じディレクトリに標準の `.env` ファイルを置き、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。
 
+Then create the admin account with the sign-up link the app writes to its log once it is up: only that link, which holds the server's setup token, can create the first account. This finds it:
+
+```bash
+docker compose -f compose.quickstart.yml logs app | grep "Create the admin account at"
+```
+
 ### リポジトリ全体からのインストール
 
 :::steps
@@ -154,9 +160,11 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 
 ### 最初のアカウントを作成する
 
-`http://` に続けて `HOST` を開き (例: `http://localhost`)、サインアップします。新しいインスタンスの最初のアカウントはマスター管理者になり、`/admin` で Admin Dashboard を開けます。
+Open the sign-up link `npm start` prints after **OneUptime is up!**, such as `http://localhost/accounts/register?setup=...`, and sign up. 新しいインスタンスの最初のアカウントはマスター管理者になり、`/admin` で Admin Dashboard を開けます。Only a link that holds the server's setup token, `ONEUPTIME_SETUP_TOKEN` in `config.env`, can create that account: a sign-up without it is refused, so nobody who finds your server first can make themselves its admin. `npm run status-check` prints the link again. Once the server has an account, the token is not used.
 
-ページにアクセスできる人は誰でも、あなたのあとにサインアップできます。それを止めるには、Admin Dashboard を開いて **設定 > 認証** に移動し、 **サインアップを許可** をオフにします。プロジェクトに招待した人は引き続きアカウントを作成できます。
+To create the account without a browser, set `ONEUPTIME_FIRST_ADMIN_EMAIL` and `ONEUPTIME_FIRST_ADMIN_PASSWORD` (15 to 100 characters) in `config.env` before the first start: OneUptime creates the account as it starts, and you can then delete the password from `config.env`. The installer at `https://oneuptime.com/install.sh` asks for them.
+
+ページにアクセスできる人は誰でも、あなたのあとにサインアップできます。それを止めるには、Admin Dashboard を開いて **設定 > 認証** に移動し、 **サインアップを許可** をオフにします。プロジェクトに招待した人は引き続きアカウントを作成できます。To have sign-up off from the first start, set `DISABLE_SIGNUP=true` in `config.env` before it: OneUptime reads it once, while the server is new, and the switch decides from then on.
 
 続いて `/admin/setup` でサーバーのセットアップを完了します。ここでメール、SMS、電話を設定してテストします。[サーバーのセットアップを完了する](/docs/installation/self-hosting-guide#サーバーのセットアップを完了する)を参照してください。
 :::
@@ -173,6 +181,7 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 | `REGISTER_PROBE_KEY` | インスタンスへのプローブの登録。 |
 | `GLOBAL_PROBE_1_KEY`、`GLOBAL_PROBE_2_KEY` | Docker Compose が実行できるグローバルプローブ (デフォルトでは `probe-1` が動きます)。 |
 | `GLOBAL_RUNNER_KEY` | すべてのプロジェクトの JavaScript のステップと AI によるコード修正を実行する、同梱のグローバル Runner。 |
+| `ONEUPTIME_SETUP_TOKEN` | Creating a new server's first account, its admin: only a sign-up link that holds it can. Not used once the server has an account. |
 
 > [!IMPORTANT]
 > OneUptime を起動したあとは、シークレットを変えないでください。PostgreSQL はデータベースを作成するときにしかパスワードを受け取りません。また、あとから `ENCRYPTION_SECRET` を変えると、古い値で暗号化されたものはすべて読めなくなります。そのため `npm start` が `DATABASE_PASSWORD` と `ENCRYPTION_SECRET` を設定するのは、PostgreSQL がデータベースを作成する前の新規インストールのときだけです。

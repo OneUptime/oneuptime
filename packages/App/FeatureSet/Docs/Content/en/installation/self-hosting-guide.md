@@ -98,7 +98,7 @@ To end TLS at an ingress controller of your own instead, keep `ssl.provision` of
 
 ## Create the admin account
 
-Open your address, such as `https://oneuptime.example.com`, and sign up. The first account on a new server becomes its master admin, who can open the Admin Dashboard at `/admin`.
+Open the sign-up link that holds your server's setup token, and sign up. The first account on a new server becomes its master admin, who can open the Admin Dashboard at `/admin`. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **It worked when** `/admin` opens the Admin Dashboard. While email, HTTPS or the choice about sign-ups is still open, it opens on **Finish setting up this server**.
 

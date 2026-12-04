@@ -25,6 +25,29 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 
 **It worked when** `kubectl get pods` shows every pod `Running` and the address opens OneUptime. The [Self-Hosting Guide](/docs/installation/self-hosting-guide) goes on from there: HTTPS, the admin account, and email, SMS and calls.
 
+### Create the admin account
+
+The first account on a new server becomes its master admin, and only the sign-up link that holds the server's setup token can create it. The chart keeps the token in the `my-oneuptime-secrets` Secret, and `helm install` prints the command that prints the link:
+
+```bash
+echo "http://oneuptime.example.com/accounts/register?setup=$(kubectl get secret my-oneuptime-secrets -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+To have OneUptime create the account as it starts, with no browser, put its password in a Secret and name it in `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-first-admin --from-literal=password='<15 to 100 characters>'
+```
+
+```yaml title="values.yaml"
+firstAdmin:
+  email: you@example.com
+  existingSecret:
+    name: oneuptime-first-admin
+```
+
+Once the server has an account, neither is used, and you can delete that Secret. To have sign-up off from the first start, so that only people invited to a project can create an account, also set `disableSignup: true`. OneUptime reads it once, while the server is new: from then on, **Let people sign up** under **Settings > Authentication** in the Admin Dashboard decides.
+
 ## Back up your data
 
 OneUptime keeps its data on the cluster's persistent volumes: PostgreSQL holds your projects, monitors, incidents, status pages and users, and ClickHouse holds your logs, traces and metrics. Back both up to storage outside the cluster, in one of these ways:

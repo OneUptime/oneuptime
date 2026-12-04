@@ -98,7 +98,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 ## 建立管理員帳號
 
-開啟你的位址，例如 `https://oneuptime.example.com`，然後註冊。新伺服器上的第一個帳號會成為它的主要管理員，可以在 `/admin` 開啟 Admin Dashboard。
+Open the sign-up link that holds your server's setup token, and sign up. 新伺服器上的第一個帳號會成為它的主要管理員，可以在 `/admin` 開啟 Admin Dashboard。Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **已生效的標誌：** `/admin` 開啟 Admin Dashboard。在電子郵件、HTTPS 或關於註冊的選擇還沒完成時，它會開在 **完成此伺服器的設定** 上。
 

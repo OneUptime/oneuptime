@@ -16,7 +16,7 @@ flowchart TB
 
 ## Bevor Sie beginnen
 
-- **Ein Konto.** Registrieren Sie sich bei OneUptime Cloud auf [oneuptime.com](https://oneuptime.com/accounts/register) und öffnen Sie den Link in der E-Mail, die Sie erhalten. Öffnen Sie bei Ihrer eigenen Installation diese im Browser und registrieren Sie sich: Das erste Konto wird Master-Admin. Wie Sie eine Installation einrichten, steht unter [Docker Compose](/docs/installation/docker-compose).
+- **Ein Konto.** Registrieren Sie sich bei OneUptime Cloud auf [oneuptime.com](https://oneuptime.com/accounts/register) und öffnen Sie den Link in der E-Mail, die Sie erhalten. On your own installation, the first account becomes the master admin, and only the sign-up link that holds the installation's setup token can create it: `npm start` prints that link. Wie Sie eine Installation einrichten, steht unter [Docker Compose](/docs/installation/docker-compose).
 - **Eine Website, die Sie überwachen möchten.** Jede Adresse, die über HTTP oder HTTPS antwortet, etwa die Startseite Ihres Unternehmens.
 
 ## Ein Projekt erstellen

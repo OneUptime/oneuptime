@@ -148,6 +148,9 @@ const SOURCES: Record<string, string> = {
     "packages/App/FeatureSet/Workers/Jobs/CoreSsl/ProvisionPrimaryDomain.ts",
   environmentConfig: `${COMMON_SERVER}/EnvironmentConfig.ts`,
   userService: `${COMMON_SERVER}/Services/UserService.ts`,
+  firstAdminFromConfiguration: `${COMMON_SERVER}/Utils/FirstAdmin/FirstAdminFromConfiguration.ts`,
+  globalConfigFromEnv:
+    "packages/App/FeatureSet/Workers/DataMigrations/UpdateGlobalCongfigFromEnv.ts",
   startServer: `${COMMON_SERVER}/Utils/StartServer.ts`,
   serviceRoute: "packages/Common/ServiceRoute.ts",
   accountsApiPaths: "packages/App/FeatureSet/Accounts/src/Utils/ApiPaths.ts",
@@ -1395,15 +1398,30 @@ describe("Local Development, against the scripts it runs", () => {
     );
   });
 
-  it("the first account to sign up becomes the master admin, and the Admin Dashboard is at /admin", () => {
-    expect(readSource("userService")).toContain(
-      "data.user.isMasterAdmin = await this.isInstanceAwaitingFirstUser();",
+  /*
+   * #12837: the first account becomes the master admin, and only a sign-up
+   * that holds the server's setup token creates it. The App writes the link
+   * that holds it to its log while the server has no account, and npm start
+   * prints it once OneUptime is up.
+   */
+  it("the first account becomes the master admin, only through the link that holds the setup token, and the Admin Dashboard is at /admin", () => {
+    const userService: string = readSource("userService");
+
+    expect(userService).toContain(
+      "FirstAdminSetupToken.assertMatches(data.setupToken);",
     );
+    expect(userService).toContain("data.user.isMasterAdmin = isFirstAccount;");
     expect(readSource("serviceRoute")).toContain(
       'export const AdminDashboardRoute: Route = new Route("/admin");',
     );
     expect(page).toContain(
       "The first account becomes the master admin, who can open the Admin Dashboard at `http://localhost/admin`.",
+    );
+    expect(page).toContain(
+      "Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up.",
+    );
+    expect(readSource("firstAdminFromConfiguration")).toContain(
+      "`Create the admin account at ${",
     );
     expect(english(COMPOSE)).toContain(
       "The first account on a new instance becomes its master admin, who can open the Admin Dashboard at `/admin`.",
@@ -1428,6 +1446,58 @@ describe("Local Development, against the scripts it runs", () => {
 
 describe("Docker Compose, against the compose files and scripts", () => {
   const page: string = english(COMPOSE);
+
+  it("npm start prints the link that creates the admin account, and npm run status-check prints it again", () => {
+    const statusCheck: string = readSource("statusCheck");
+
+    expect(page).toContain(
+      "Open the sign-up link `npm start` prints after **OneUptime is up!**, such as `http://localhost/accounts/register?setup=...`, and sign up.",
+    );
+    expect(page).toContain("`npm run status-check` prints the link again.");
+    expect(scriptsOf("rootPackage")["status-check"]).toBe(
+      "bash ./Tests/Scripts/status-check.sh",
+    );
+    expect(scriptsOf("rootPackage")["start"]).toContain("npm run status-check");
+    expect(statusCheck).toContain(
+      '/accounts/register?setup=$(url_encode "$SETUP_TOKEN")',
+    );
+    expect(statusCheck).toContain(
+      "SETUP_TOKEN=$(read_setting ONEUPTIME_SETUP_TOKEN)",
+    );
+  });
+
+  it("the admin account can be created without a browser, from config.env, as the installer asks", () => {
+    const configExample: string = readSource("configExample");
+
+    expect(page).toContain(
+      "To create the account without a browser, set `ONEUPTIME_FIRST_ADMIN_EMAIL` and `ONEUPTIME_FIRST_ADMIN_PASSWORD` (15 to 100 characters) in `config.env` before the first start",
+    );
+    for (const setting of [
+      "ONEUPTIME_FIRST_ADMIN_EMAIL=",
+      "ONEUPTIME_FIRST_ADMIN_PASSWORD=",
+      "DISABLE_SIGNUP=false",
+    ]) {
+      expect(configExample.split("\n")).toContain(setting);
+    }
+    expect(readSource("homeInstaller")).toContain(
+      'set_config_literal "ONEUPTIME_FIRST_ADMIN_PASSWORD" "$password"',
+    );
+    expect(readSource("baseCompose")).toContain(
+      "ONEUPTIME_FIRST_ADMIN_PASSWORD: ${ONEUPTIME_FIRST_ADMIN_PASSWORD:-}",
+    );
+  });
+
+  it("DISABLE_SIGNUP turns sign-up off from the first start, and the Admin Dashboard's switch decides after", () => {
+    expect(page).toContain(
+      "To have sign-up off from the first start, set `DISABLE_SIGNUP=true` in `config.env` before it: OneUptime reads it once, while the server is new, and the switch decides from then on.",
+    );
+    expect(readSource("baseCompose")).toContain(
+      "DISABLE_SIGNUP: ${DISABLE_SIGNUP:-false}",
+    );
+    expect(readSource("globalConfigFromEnv")).toContain(
+      'disableSignup: process.env["DISABLE_SIGNUP"] === "true",',
+    );
+  });
 
   it("each service in the table runs the image the table names", () => {
     const release: Record<string, ComposeService> = composeServices("compose");
@@ -1703,7 +1773,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     ].sort();
     const start: string = scriptsOf("rootPackage")["start"] as string;
 
-    expect(shipped.length).toBe(9);
+    expect(shipped.length).toBe(10);
     expect(named).toEqual(shipped);
     expect(setByNpmStart).toEqual(shipped);
     for (const step of [

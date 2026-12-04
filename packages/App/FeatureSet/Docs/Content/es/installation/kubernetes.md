@@ -25,6 +25,29 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 
 **Ha funcionado cuando** `kubectl get pods` muestra todos los pods `Running` y la dirección abre OneUptime. La [Guía de autoalojamiento](/docs/installation/self-hosting-guide) sigue desde ahí: HTTPS, la cuenta de administración y el correo, los SMS y las llamadas.
 
+### Create the admin account
+
+The first account on a new server becomes its master admin, and only the sign-up link that holds the server's setup token can create it. The chart keeps the token in the `my-oneuptime-secrets` Secret, and `helm install` prints the command that prints the link:
+
+```bash
+echo "http://oneuptime.example.com/accounts/register?setup=$(kubectl get secret my-oneuptime-secrets -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+To have OneUptime create the account as it starts, with no browser, put its password in a Secret and name it in `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-first-admin --from-literal=password='<15 to 100 characters>'
+```
+
+```yaml title="values.yaml"
+firstAdmin:
+  email: you@example.com
+  existingSecret:
+    name: oneuptime-first-admin
+```
+
+Once the server has an account, neither is used, and you can delete that Secret. To have sign-up off from the first start, so that only people invited to a project can create an account, also set `disableSignup: true`. OneUptime reads it once, while the server is new: from then on, **Let people sign up** under **Settings > Authentication** in the Admin Dashboard decides.
+
 ## Hacer copias de seguridad de tus datos
 
 OneUptime guarda sus datos en los volúmenes persistentes del clúster: PostgreSQL contiene tus proyectos, monitores, incidentes, páginas de estado y usuarios, y ClickHouse tus logs, trazas y métricas. Haz copias de seguridad de ambos en un almacenamiento fuera del clúster, de una de estas formas:

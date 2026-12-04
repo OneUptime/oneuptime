@@ -98,7 +98,7 @@ For å avslutte TLS i en egen ingress controller i stedet, lar du `ssl.provision
 
 ## Opprett administratorkontoen
 
-Åpne adressen din, som `https://oneuptime.example.com`, og registrer deg. Den første kontoen på en ny server blir hovedadministratoren, som kan åpne Admin Dashboard på `/admin`.
+Open the sign-up link that holds your server's setup token, and sign up. Den første kontoen på en ny server blir hovedadministratoren, som kan åpne Admin Dashboard på `/admin`. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **Det virket når** `/admin` åpner Admin Dashboard. Så lenge e-post, HTTPS eller valget om registrering fortsatt står åpent, åpner det på **Gjør ferdig oppsettet av denne serveren**.
 

@@ -102,7 +102,13 @@ OneUptime 啟動時會先移轉資料庫，在新安裝上這需要幾分鐘。�
 kubectl get service --namespace <namespace>
 ```
 
-名稱以 `-nginx` 結尾的服務會有一個 `EXTERNAL-IP`：請為您的網域名稱建立一筆指向它的 DNS 記錄。開啟該網域名稱並註冊。新安裝上的第一個帳號會成為它的主管理員，可以在 `/admin` 開啟管理員儀表板。
+名稱以 `-nginx` 結尾的服務會有一個 `EXTERNAL-IP`：請為您的網域名稱建立一筆指向它的 DNS 記錄。新安裝上的第一個帳號會成為它的主管理員，可以在 `/admin` 開啟管理員儀表板。Only the sign-up link that holds the installation's setup token can create it. This prints the link, with the name you gave the installation in place of `<name>`:
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+Open it and sign up.
 
 一小時內，版本標籤就會顯示 Enterprise Edition，並註明透過您的雲端市集取得授權。主管理員可以在管理員儀表板的頁首與 Dashboard 的頁尾看到版本標籤。
 

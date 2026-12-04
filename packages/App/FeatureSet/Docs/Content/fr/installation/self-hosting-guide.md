@@ -98,7 +98,7 @@ Pour terminer TLS sur votre propre contrôleur d'ingress à la place, laissez `s
 
 ## Créer le compte administrateur
 
-Ouvrez votre adresse, comme `https://oneuptime.example.com`, et inscrivez-vous. Le premier compte d'un nouveau serveur en devient l'administrateur principal, qui peut ouvrir l'Admin Dashboard à `/admin`.
+Open the sign-up link that holds your server's setup token, and sign up. Le premier compte d'un nouveau serveur en devient l'administrateur principal, qui peut ouvrir l'Admin Dashboard à `/admin`. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **Cela a fonctionné quand** `/admin` ouvre l'Admin Dashboard. Tant que l'e-mail, HTTPS ou le choix sur les inscriptions restent ouverts, il s'ouvre sur **Terminez la configuration de ce serveur**.
 
