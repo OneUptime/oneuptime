@@ -253,6 +253,44 @@ check_pod_health() {
   fi
 }
 
+# What OneUptime logs, whatever LOG_LEVEL is but OFF, when ENCRYPTION_SECRET
+# is not the key its database was encrypted with (#12874,
+# Common/Server/Utils/EncryptionKeyCheck.ts). The app, every worker and the
+# migrate Job then stop at start rather than write anything with the wrong
+# key, so OneUptime's own checks cannot say it: the pods' logs do.
+ENCRYPTION_SECRET_MISMATCH_LINE="ENCRYPTION_SECRET is not the key this database was encrypted with"
+
+# The pods that are not running well - not ready, restarted, or failed (a
+# Job's) - whose log, or whose log before their last restart, says so.
+check_encryption_secret_logs() {
+  local pods
+  pods=$(kc get pods -l appname=oneuptime \
+    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{" "}{.status.containerStatuses[0].ready}{" "}{.status.containerStatuses[0].restartCount}{"\n"}{end}' \
+    2>/dev/null || true)
+
+  local stopped=""
+  local pod phase ready restarts logs
+  while IFS=' ' read -r pod phase ready restarts; do
+    [ -z "$pod" ] && continue
+    if [ "$phase" = "Running" ] && [ "$ready" = "true" ] && [ "${restarts:-0}" = "0" ]; then
+      continue
+    fi
+    # Read whole, then matched without a pipe: a pod that never restarted
+    # has no --previous log, and pipefail would fail a grep that matched.
+    logs=$({ kc logs "$pod" --all-containers=true --tail=200; kc logs "$pod" --all-containers=true --previous --tail=200; } 2>/dev/null || true)
+    if [[ "$logs" == *"$ENCRYPTION_SECRET_MISMATCH_LINE"* ]]; then
+      stopped="${stopped:+$stopped, }$pod"
+    fi
+  done <<< "$pods"
+
+  if [ -n "$stopped" ]; then
+    crit "ENCRYPTION_SECRET is not the key this database was encrypted with: $stopped"
+    add_finding "CRIT" "encryption-secret" \
+      "ENCRYPTION_SECRET is not the key this database was encrypted with, so these pods stopped at start: $stopped. Stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match." \
+      "Set ENCRYPTION_SECRET back to the value it had when the data was written: the chart's encryptionSecret, the encryption-secret key of the ${RELEASE}-secrets Secret, or your secret store (externalSecrets.encryptionSecret). Then run helm upgrade. https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database"
+  fi
+}
+
 # ---------------------------------------------------------------------------
 # 2. Resource usage (CPU/memory)
 # ---------------------------------------------------------------------------
@@ -1906,6 +1944,7 @@ fi
 
 discover
 check_pod_health
+check_encryption_secret_logs
 check_server_findings
 check_external_address
 check_resources

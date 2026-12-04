@@ -1,5 +1,6 @@
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import Redis from "Common/Server/Infrastructure/Redis";
+import InstanceEncryptionKeyCheckService from "Common/Server/Services/InstanceEncryptionKeyCheckService";
 import {
   ClickhouseAppInstance,
   ClickhouseIngestInstance,
@@ -45,6 +46,16 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
    * delays the migration instead of the migration blocking the table.
    */
   await PostgresAppInstance.connect();
+
+  /*
+   * Before a data migration reads or writes a stored credential: whether
+   * ENCRYPTION_SECRET is the key this database was encrypted with (#12874).
+   * A key check it does not read stops the Job here, with a line naming
+   * ENCRYPTION_SECRET, unless ALLOW_ENCRYPTION_SECRET_MISMATCH=true: what
+   * the migrations would encrypt with the wrong key would leave the database
+   * under two keys once the right one is back.
+   */
+  await InstanceEncryptionKeyCheckService.checkAtBoot();
 
   /*
    * Data migrations write through the Service layer, which emits realtime

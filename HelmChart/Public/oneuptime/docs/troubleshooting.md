@@ -11,6 +11,14 @@ disks, the queues, the version, and the server's setup steps such as email and
 probes. These are the same findings `npm run doctor` prints on Docker Compose
 and the Admin Dashboard shows at the top of **OneUptime Health**.
 
+When `encryptionSecret` is not the key the database was encrypted with - after
+a reinstall that made a new `<release>-secrets` Secret, for example - the app,
+the workers and the migrate Job stop at start, so nothing is written with the
+wrong key. The script finds the reason in their logs and says which value to
+set back. To start them with the key they have anyway, set
+`ALLOW_ENCRYPTION_SECRET_MISMATCH` to `"true"` in the chart's `extraEnv`; see
+[Secrets](https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database).
+
 Then it checks the address people open, the `host` in your values, as the
 doctor does on Docker Compose:
 

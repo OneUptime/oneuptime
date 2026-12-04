@@ -1773,11 +1773,21 @@ describe("restore.sh restores the newest backup unless told which, and says how 
       config: STOCK_CONFIG,
     });
 
-    // Declined: it said all this, asked, and restored nothing.
+    /*
+     * Declined: it said all this, asked, and restored nothing. Before it
+     * asked, pg_restore only read the backup: its list, and the data its
+     * ENCRYPTION_SECRET is checked with (#12874).
+     */
     expect(run.status).toBe(1);
-    expect(run.databaseArguments.join(" ")).not.toMatch(
-      /pg_restore\b(?!.*--list)/,
-    );
+    expect(changesMade(run)).toEqual([]);
+    expect(
+      run.calls.filter((call) => {
+        return /\/pg_restore\b/.test(call);
+      }),
+    ).toEqual([
+      expect.stringMatching(/\/pg_restore --list /),
+      expect.stringMatching(/\/pg_restore --data-only /),
+    ]);
     expect(summaryLine(run.stdout, "Dump file")).toMatch(
       new RegExp(`/Backups/${newest.replace(/\./g, "\\.")}$`),
     );
@@ -2591,5 +2601,142 @@ describe("Scripts/Install/ClearPermissionCaches.sh (#12896)", () => {
     ).toContain(
       "export const RESTORE_CLEARED_CACHE_PREFIXES: ReadonlyArray<string> = [\n  GLOBAL_PERMISSION_PREFIX,\n  PROJECT_PERMISSION_PREFIX,\n];",
     );
+  });
+});
+
+/**
+ * restore.sh checks ENCRYPTION_SECRET against the backup before it asks, so
+ * before anything is stopped or changed (#12874). pg_restore, with no
+ * database to connect to, writes the data of the backup's key check, and of
+ * a few small tables with credentials, to its standard output;
+ * Scripts/Install/EncryptionKeyCheck.js decrypts it with ENCRYPTION_SECRET
+ * and answers 0 (it is the key), 3 (it is not) or anything else (it cannot
+ * tell). Here `node` is the stub, and STUB_NODE_EXIT is its answer:
+ * Tests/Ops/EncryptionKeyCheck.test.js runs the real one.
+ */
+describe("restore.sh checks ENCRYPTION_SECRET before it asks (#12874)", () => {
+  const keyCheck = require("../../Scripts/Install/EncryptionKeyCheck");
+  const KEY_EXTRACT = /\/usr\/bin\/pg_restore --data-only\b/;
+  const REMINDER =
+    "Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup.";
+  const CHECK_IT =
+    "Check that ENCRYPTION_SECRET in config.env is the one of the installation that made the backup.";
+
+  // Where in a run's calls the first one matching `pattern` is, or -1.
+  const indexOf = (run, pattern) => {
+    return run.calls.findIndex((call) => {
+      return pattern.test(call);
+    });
+  };
+
+  test("reads only the data of the key check and the sample tables, from the backup, with no database to connect to; the right key restores and says so", () => {
+    const run = runScript(RESTORE_PATH, { input: "y\n" });
+    const extract = run.calls[indexOf(run, KEY_EXTRACT)];
+
+    expect(extract).toContain(`${CONTAINER_DATA_DIR}/db-31.backup`);
+    expect(extract).not.toContain("--dbname");
+    expect(extract).not.toContain("--clean");
+    expect(
+      run.databaseArguments
+        .filter((argument) => {
+          return argument.startsWith("--table=");
+        })
+        .map((argument) => {
+          return argument.slice("--table=".length);
+        }),
+    ).toEqual([keyCheck.KEY_CHECK_TABLE, ...keyCheck.SAMPLE_TABLES]);
+    expect(run.nodeArguments).toEqual([
+      "./Scripts/Install/EncryptionKeyCheck.js",
+    ]);
+    // Asked before anything changes.
+    expect(indexOf(run, KEY_EXTRACT)).toBeLessThan(
+      run.calls.indexOf(changesMade(run)[0]),
+    );
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "ENCRYPTION_SECRET in config.env is this backup's key.",
+    );
+    expect(run.stdout).not.toContain(REMINDER);
+    expect(run.stdout).not.toContain(CHECK_IT);
+  });
+
+  test("a backup ENCRYPTION_SECRET is not the key of: stopped with exit code 3 before it asks, nothing changed, naming the value to set", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_NODE_EXIT: "3" },
+    });
+
+    expect(run.status).toBe(3);
+    expect(changesMade(run)).toEqual([]);
+    expect(run.stdout).not.toContain("Starting restore");
+    expect(run.stdout).not.toContain("Restore Completed");
+    expect(run.stderr).toContain(
+      "Restore stopped, and nothing was changed: ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with.",
+    );
+    expect(run.stderr).toContain(
+      "Set ENCRYPTION_SECRET in config.env to the value it had on the installation that made this backup (your config.env backup, or your secret store), then run npm run restore again.",
+    );
+    expect(run.stderr).toContain(
+      "To restore anyway, set ALLOW_ENCRYPTION_SECRET_MISMATCH=true in config.env.",
+    );
+  });
+
+  test("ALLOW_ENCRYPTION_SECRET_MISMATCH=true in config.env restores anyway, and says what that means", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_NODE_EXIT: "3" },
+      extraConfig: ["ALLOW_ENCRYPTION_SECRET_MISMATCH=true"],
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with, and ALLOW_ENCRYPTION_SECRET_MISMATCH is true: restoring anyway.",
+    );
+    expect(indexOf(run, RESTORE_INTO)).toBeGreaterThan(-1);
+    expect(run.stdout).toContain("Restore Completed");
+    expect(run.stdout).toContain(CHECK_IT);
+    expect(run.stdout).toContain(REMINDER);
+  });
+
+  test.each([
+    [
+      "a backup it cannot tell about",
+      { env: { STUB_NODE_EXIT: "2" } },
+      "Could not tell whether ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: make sure it is, or the restored credentials cannot be read.",
+    ],
+    [
+      "a server without Node.js",
+      { withoutNode: true },
+      "Node.js is not installed on this server, so this backup's ENCRYPTION_SECRET was not checked.",
+    ],
+  ])("%s: restores, saying so, with the reminder", (_name, options, said) => {
+    const run = runScript(RESTORE_PATH, { input: "y\n", ...options });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(said);
+    expect(indexOf(run, RESTORE_INTO)).toBeGreaterThan(-1);
+    expect(run.stdout).toContain("Restore Completed");
+    expect(run.stdout).toContain(CHECK_IT);
+    expect(run.stdout).toContain(REMINDER);
+  });
+
+  test("a backup that is not there is refused before its key is asked; a declined restore was asked, and changed nothing", () => {
+    const missing = runScript(RESTORE_PATH, {
+      input: "y\n",
+      skipDumpFixture: true,
+      extraConfig: ["DATABASE_RESTORE_FILENAME=db-05.backup"],
+    });
+
+    expect(missing.status).toBe(1);
+    expect(missing.nodeArguments).toEqual([]);
+    expect(indexOf(missing, KEY_EXTRACT)).toBe(-1);
+
+    const declined = runScript(RESTORE_PATH, { input: "n\n" });
+
+    expect(declined.status).toBe(1);
+    expect(declined.nodeArguments).toEqual([
+      "./Scripts/Install/EncryptionKeyCheck.js",
+    ]);
+    expect(changesMade(declined)).toEqual([]);
   });
 });

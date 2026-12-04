@@ -782,6 +782,32 @@ export const EncryptionSecret: ObjectID = new ObjectID(
 );
 
 /*
+ * Start even though the database's key check says ENCRYPTION_SECRET is not
+ * the key the database was encrypted with (#12874, EncryptionKeyCheck).
+ * Without it, OneUptime stops at boot instead. Meant for as long as it takes
+ * to find the right key: meanwhile stored credentials read as empty, and
+ * what OneUptime writes is encrypted with the wrong key.
+ */
+export const AllowEncryptionSecretMismatch: boolean =
+  (process.env["ALLOW_ENCRYPTION_SECRET_MISMATCH"] || "")
+    .trim()
+    .toLowerCase() === "true";
+
+/*
+ * The ENCRYPTION_SECRET a rotation replaces (#12875), while it is under way:
+ * OneUptime reads what either key encrypted, finds a hash either key made,
+ * and writes with ENCRYPTION_SECRET only. Null when unset or empty
+ * (Encryption.getPreviousSecret also takes one equal to ENCRYPTION_SECRET for
+ * none). Set by npm run rotate-encryption-secret, or the Helm chart's
+ * encryptionSecretRotation.previousSecret.
+ */
+export const EncryptionSecretPrevious: ObjectID | null = process.env[
+  "ENCRYPTION_SECRET_PREVIOUS"
+]
+  ? new ObjectID(process.env["ENCRYPTION_SECRET_PREVIOUS"])
+  : null;
+
+/*
  * The ENCRYPTION_SECRET values that ship in this repository, and are therefore
  * as public as the source tree itself.
  *
@@ -853,7 +879,7 @@ export const IsEncryptionSecretInsecure: boolean = ((): boolean => {
  * exported and the process entrypoint emits it.
  */
 export const EncryptionSecretWarning: string | null = IsEncryptionSecretInsecure
-  ? 'ENCRYPTION_SECRET is unset or still one of the placeholder values shipped in this repository ("secret", or the "please-change-this-to-random-value" that config.example.env sets). Every encrypted database column (integration tokens, SMTP credentials, on-call calendar feed tokens) is protected only by a key that is public in the OneUptime repository. Set ENCRYPTION_SECRET to a long random value in config.env (or the Helm chart) before storing anything sensitive. Note that changing it later makes values encrypted with the old key unreadable. Sign-in and other tokens are not signed with it: until it is set, OneUptime signs them with a random key it generated for this installation and keeps in the database.'
+  ? 'ENCRYPTION_SECRET is unset or still one of the placeholder values shipped in this repository ("secret", or the "please-change-this-to-random-value" that config.example.env sets). Every encrypted database column (integration tokens, SMTP credentials, on-call calendar feed tokens) is protected only by a key that is public in the OneUptime repository. Set ENCRYPTION_SECRET to a long random value in config.env (or the Helm chart) before storing anything sensitive. Once anything is stored, rotate it with npm run rotate-encryption-secret (Docker Compose) or the rotation Job (Kubernetes): changing the value alone makes values encrypted with the old key unreadable. Sign-in and other tokens are not signed with it: until it is set, OneUptime signs them with a random key it generated for this installation and keeps in the database.'
   : null;
 
 export const OpenSourceDeploymentWebhookUrl: string =

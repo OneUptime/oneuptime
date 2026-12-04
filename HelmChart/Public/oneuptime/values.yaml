@@ -236,6 +236,24 @@ firstAdmin:
 # link or firstAdmin.
 disableSignup: false
 
+# Rotating encryptionSecret on an install that holds data (#12875). A new
+# encryptionSecret alone cannot read what the old one encrypted. Instead, set
+# encryptionSecret (or externalSecrets.encryptionSecret) to the new key and
+# previousSecret to a Secret you made holding the key it replaces: every pod
+# then reads what either key encrypted, and writes with the new one. Once
+# every pod runs with both, set runJob: true and upgrade again: a Job
+# (<release>-rotate-encryption-secret-<revision>) encrypts every stored value
+# again with the new key, and its log lists the API keys and SCIM tokens not
+# hashed again yet. Take previousSecret out once it lists none.
+# https://oneuptime.com/docs/self-hosted/secrets#rotate-encryption_secret
+encryptionSecretRotation:
+  previousSecret:
+    existingSecret:
+      name:
+      # Defaults to encryption-secret.
+      passwordKey:
+  runJob: false
+
 # Comma-separated list of egress IP addresses that probes use for monitoring checks.
 # Customers can use this to whitelist probe traffic in their firewalls.
 # This is returned as a JSON array via the /ip-whitelist API endpoint.

@@ -37,6 +37,7 @@ import {
   ClickhouseMigrationInstance,
 } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
+import InstanceEncryptionKeyCheckService from "Common/Server/Services/InstanceEncryptionKeyCheckService";
 import InstanceTokenSigningKeyService from "Common/Server/Services/InstanceTokenSigningKeyService";
 import Queue from "Common/Server/Infrastructure/Queue";
 import QueueHandover from "Common/Server/Infrastructure/QueueHandover";
@@ -202,6 +203,16 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 
     // Connect to Postgres database
     await PostgresAppInstance.connect();
+
+    /*
+     * Before anything reads or writes a stored credential: whether
+     * ENCRYPTION_SECRET is the key this database was encrypted with (#12874,
+     * EncryptionKeyCheck) - one query and one decrypt. When the database's
+     * key check says it is not, the boot stops here with a line naming
+     * ENCRYPTION_SECRET, unless ALLOW_ENCRYPTION_SECRET_MISMATCH=true, so
+     * nothing is written with the wrong key.
+     */
+    await InstanceEncryptionKeyCheckService.checkAtBoot();
 
     /*
      * Before anything signs or checks a token: an installation whose

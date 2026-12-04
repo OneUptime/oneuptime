@@ -95,6 +95,19 @@ externalSecrets:
       passwordKey: register-probe-key
 ```
 
+### Rotating encryptionSecret
+
+A new `encryptionSecret` alone cannot read what the old one encrypted. On an
+install that holds data, run the pods with both keys, then the rotation Job,
+as [Rotate ENCRYPTION_SECRET](https://oneuptime.com/docs/self-hosted/secrets#rotate-encryption_secret)
+describes:
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `encryptionSecretRotation.previousSecret.existingSecret.name` | Name of a Secret you made holding the key `encryptionSecret` replaces. Every pod gets it as `ENCRYPTION_SECRET_PREVIOUS`: it reads what either key encrypted, and writes with the new one. | `nil` |
+| `encryptionSecretRotation.previousSecret.existingSecret.passwordKey` | Key inside that Secret. | `encryption-secret` |
+| `encryptionSecretRotation.runJob` | Run the `<release>-rotate-encryption-secret-<revision>` Job, which encrypts every stored value again with `encryptionSecret`. Set it on an upgrade after the one that rolled the pods with both keys; it needs `previousSecret`. | `false` |
+
 ### Keys read from a file
 
 An inline key is used without the whitespace around it, so a key read from a

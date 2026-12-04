@@ -167,6 +167,7 @@ const SOURCES: Record<string, string> = {
   chartAppHeadlessService: `${CHART}/templates/app-headless-service.yaml`,
   chartNginx: `${CHART}/templates/nginx.yaml`,
   chartIngress: `${CHART}/templates/ingress.yaml`,
+  chartEdge: `${CHART}/templates/_edge.tpl`,
   chartProbe: `${CHART}/templates/probe.yaml`,
   chartManifest: `${CHART}/Chart.yaml`,
   cnpgScheduledBackup: `${CHART}/templates/postgresql-cnpg-scheduledbackup.yaml`,
@@ -2432,6 +2433,31 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(page).not.toContain("drops every object in the backup");
   });
 
+  /*
+   * #12874: the restore reads the backup's key check before it asks, so
+   * before it stops OneUptime or restores anything, and stops when
+   * ENCRYPTION_SECRET is not its key. The page says so, as the script does
+   * it.
+   */
+  it("the restore checks ENCRYPTION_SECRET against the backup before it asks, and stops when it is not the backup's key", () => {
+    const restore: string = readSource("restore");
+    const check: number = restore.indexOf(
+      "node ./Scripts/Install/EncryptionKeyCheck.js",
+    );
+
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(restore.indexOf("read -r -p "));
+    expect(check).toBeLessThan(
+      restore.indexOf("/usr/bin/pg_restore --no-owner"),
+    );
+    expect(restore).toContain('if [ "$KEY_CHECK_STATUS" -eq 3 ]; then');
+    expect(restore).toContain("exit 3");
+
+    expect(page).toContain(
+      "Before it asks, it also checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops when it is not: set `ENCRYPTION_SECRET` to the value it had on the installation that made the backup, then run it again.",
+    );
+  });
+
   it("npm run update merges new settings, pulls the images and starts, keeping your own values and asking for no sudo password", () => {
     const update: string = scriptsOf("rootPackage")["update"] as string;
     const merged: string = mergeEnvScript.mergeEnvTemplate(
@@ -2982,8 +3008,12 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     expect(readSource("chartAppHeadlessService")).toContain(
       "  clusterIP: None\n",
     );
+    // The Ingress's backend: the gateway, or the app with nginx.enabled false (oneuptime.ingress.backend).
     expect(readSource("chartIngress")).toContain(
-      '{{- $defaultServiceName := ternary (printf "%s-nginx" .Release.Name) (printf "%s-app" .Release.Name) .Values.nginx.enabled }}',
+      '{{- $backend := include "oneuptime.ingress.backend" . | fromYaml }}',
+    );
+    expect(readSource("chartEdge")).toContain(
+      "{{- $name := $ingress.serviceName | default (ternary $gateway $app .Values.nginx.enabled) -}}",
     );
 
     expect(page).toContain(

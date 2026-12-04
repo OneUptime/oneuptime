@@ -211,6 +211,12 @@ x-common-runtime-variables: &common-runtime-variables
   REDIS_TLS_SENTINEL_MODE: ${VALKEY_TLS_SENTINEL_MODE:-${REDIS_TLS_SENTINEL_MODE:-}}
 
   ENCRYPTION_SECRET: ${ENCRYPTION_SECRET}
+  # "true" starts OneUptime even when ENCRYPTION_SECRET is not the key its
+  # database was encrypted with, which it otherwise refuses (#12874).
+  ALLOW_ENCRYPTION_SECRET_MISMATCH: ${ALLOW_ENCRYPTION_SECRET_MISMATCH:-}
+  # The key ENCRYPTION_SECRET replaces, while npm run rotate-encryption-secret
+  # rotates it (#12875): read, never written with. Empty otherwise.
+  ENCRYPTION_SECRET_PREVIOUS: ${ENCRYPTION_SECRET_PREVIOUS:-}
 
   # A new server's first account, its admin (#12837): only a sign-up that
   # holds ONEUPTIME_SETUP_TOKEN creates it, or the app as it starts, from

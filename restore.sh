@@ -19,7 +19,9 @@
 # (DATABASE_RESTORE_USERNAME) must be allowed to create databases, and own
 # the database it restores (or be a superuser), to rename it. Check that
 # ENCRYPTION_SECRET in config.env is the one of the installation that made the
-# backup: without it, the secrets the backup holds cannot be read.
+# backup: without it, the secrets the backup holds cannot be read. The restore
+# checks it before it asks, and stops when it does not match
+# (Scripts/Install/EncryptionKeyCheck.js, #12874).
 #
 # HOW IT RESTORES (#12896)
 #
@@ -413,6 +415,54 @@ if [ -n "$DUMP_VERSION" ] && [ -n "$INSTALLED_VERSION" ] && backup_dump_version_
     echo "OneUptime $DUMP_VERSION made it. The restore brings its data up to $INSTALLED_VERSION."
 fi
 
+# Whether ENCRYPTION_SECRET in config.env is the key this backup was
+# encrypted with (#12874), asked before the restore asks, so before anything
+# is stopped or dropped. pg_restore, with no database to connect to, writes
+# the data of the backup's key check (and, for a backup made before it, of a
+# few small tables with credentials) to its standard output;
+# Scripts/Install/EncryptionKeyCheck.js decrypts it with ENCRYPTION_SECRET
+# and answers 0 (it is the key), 3 (it is not) or anything else (it cannot
+# tell). A restore with the wrong key reads every credential as empty, fails
+# every password sign-in, and OneUptime then will not start on it, so 3
+# stops here. ALLOW_ENCRYPTION_SECRET_MISMATCH=true restores anyway.
+KEY_CHECK_STATUS=0
+if command -v node >/dev/null 2>&1; then
+    # node's answer is the pipeline's, whatever pg_restore's was.
+    (
+        set +o pipefail
+        docker run --rm \
+            --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
+            postgres:15 /usr/bin/pg_restore --data-only \
+            --table=InstanceEncryptionKeyCheck \
+            --table=GlobalConfig \
+            --table=ProjectSMTPConfig \
+            --table=ProjectCallSMSConfig \
+            --table=Probe \
+            --table=TelemetryIngestionKey \
+            --table=ProjectOIDC \
+            --table=GlobalOIDC \
+            --table=WorkflowVariable \
+            --table=MonitorSecret \
+            "/var/lib/postgresql/data/$DUMP_NAME" 2>/dev/null \
+            | node ./Scripts/Install/EncryptionKeyCheck.js
+    ) || KEY_CHECK_STATUS=$?
+else
+    echo "Node.js is not installed on this server, so this backup's ENCRYPTION_SECRET was not checked."
+    KEY_CHECK_STATUS=2
+fi
+
+if [ "$KEY_CHECK_STATUS" -eq 3 ]; then
+    if [ "${ALLOW_ENCRYPTION_SECRET_MISMATCH:-}" = "true" ]; then
+        echo "ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with, and ALLOW_ENCRYPTION_SECRET_MISMATCH is true: restoring anyway. Its stored credentials will read as empty, password sign-ins will fail, and API, probe and ingestion keys will not match until ENCRYPTION_SECRET is the backup's."
+    else
+        echo "Restore stopped, and nothing was changed: ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with. Restored, its stored credentials would read as empty, password sign-ins would fail, and API, probe and ingestion keys would not match." >&2
+        echo "Set ENCRYPTION_SECRET in config.env to the value it had on the installation that made this backup (your config.env backup, or your secret store), then run npm run restore again. To restore anyway, set ALLOW_ENCRYPTION_SECRET_MISMATCH=true in config.env." >&2
+        exit 3
+    fi
+elif [ "$KEY_CHECK_STATUS" -ne 0 ]; then
+    echo "Could not tell whether ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: make sure it is, or the restored credentials cannot be read."
+fi
+
 restore_step "Checking PostgreSQL"
 
 # The database the restore works from: postgres, else template1, as the
@@ -498,7 +548,9 @@ if [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
     echo "  - OneUptime starts again."
 fi
 echo "If a step fails, $DATABASE_RESTORE_NAME stays as it is."
-echo "Check that ENCRYPTION_SECRET in config.env is the one of the installation that made the backup."
+if [ "$KEY_CHECK_STATUS" -ne 0 ]; then
+    echo "Check that ENCRYPTION_SECRET in config.env is the one of the installation that made the backup."
+fi
 echo ""
 
 if [ "${DATABASE_RESTORE_ASSUME_YES:-}" = "1" ]; then
@@ -755,4 +807,8 @@ fi
 if [ "$SAFETY_BACKUP" = "true" ]; then
     echo "It is also saved in $BACKUPS_FOLDER/$SAFETY_NAME: npm run restore -- $SAFETY_NAME restores it."
 fi
-echo "Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup."
+if [ "$KEY_CHECK_STATUS" -eq 0 ]; then
+    echo "ENCRYPTION_SECRET in config.env is this backup's key."
+else
+    echo "Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup."
+fi
