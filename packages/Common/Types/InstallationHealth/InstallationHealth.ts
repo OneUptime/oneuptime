@@ -3396,6 +3396,8 @@ export default class InstallationHealthUtil {
           isPostgresNearConnectionLimit: isPostgresNearConnectionLimit,
           isClickhouseRefusingInserts: isClickhouseRefusingInserts,
           hasTelemetryWriters: Boolean(facts.queueWorkers?.hasTelemetryWriters),
+          // A critical queue's is the critical workers' (#12914).
+          criticalWorkerQueues: facts.queueWorkers?.criticalWorkerQueues,
         }) || {
           fix:
             QueueWorkersHealthUtil.getBacklogFix(facts.queueWorkers, queue) ||

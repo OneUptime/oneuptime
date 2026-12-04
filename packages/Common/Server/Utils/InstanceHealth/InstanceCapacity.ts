@@ -4,6 +4,7 @@ import Probe, {
 import PostgresAppInstance from "../../Infrastructure/PostgresDatabase";
 import Queue, { QueueName } from "../../Infrastructure/Queue";
 import Redis from "../../Infrastructure/Redis";
+import WorkerQueues from "../../Infrastructure/WorkerQueues";
 import MonitorProbeService from "../../Services/MonitorProbeService";
 import ProbeService from "../../Services/ProbeService";
 import logger from "../Logger";
@@ -504,5 +505,7 @@ export async function readInstanceCapacityFacts(
     installKind: getServerInstallKind(process.env),
     // The workers' in the words of who runs the jobs (#12931).
     queueJobsRunBy: readQueueJobsRunBy(process.env),
+    // The critical queues' in the critical workers' words (#12914).
+    criticalWorkerQueues: WorkerQueues.getCriticalWorkerQueues(),
   };
 }

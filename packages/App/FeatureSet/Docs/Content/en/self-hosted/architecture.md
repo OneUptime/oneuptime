@@ -92,6 +92,8 @@ To have a server work the queues again:
 
   Pods that keep restarting are often short of memory: raise `worker.resources`, then run `helm upgrade`.
 
+When the queues are the ones `WORKER_QUEUES=-critical` leaves to the critical workers (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` and `RecordCreatedFollowUp`), the fix names the critical workers instead. On Docker Compose, check that `COMPOSE_PROFILES` names `critical-worker`, run `npm start`, and read their log with `npm run logs --services=critical-worker`. On Kubernetes, see why the `<release>-critical-worker` pods take no jobs the same way, and raise `criticalWorker.resources` for pods that keep restarting. When the critical workers fall behind, OneUptime Health names `CRITICAL_WORKER_REPLICAS` on Docker Compose, and `criticalWorker.keda.maxReplicas` or `criticalWorker.replicaCount` on Kubernetes.
+
 Some managed Valkey and Redis services do not answer `CLIENT LIST`. There OneUptime cannot count the workers, and says so rather than call the queues healthy: `npm run doctor` no longer says the queues are moving, and the Background Queues page shows their workers as unknown. A queue whose scheduled jobs are late is still named.
 
 ## Connections out of your network

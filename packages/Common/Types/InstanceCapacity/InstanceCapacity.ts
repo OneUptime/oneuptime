@@ -14,6 +14,7 @@ import {
   QueueJobsRunBy,
   QueueJobsSetting,
   QueueWaitLimit,
+  getQueueJobsRunByOf,
   getQueueJobsSetting,
   getQueueWaitLimit,
   getQueueWaitShareOfLimit,
@@ -231,6 +232,12 @@ export interface InstanceCapacityFacts {
    * on an install OneUptime can tell. Left out: both.
    */
   queueJobsRunBy?: QueueJobsRunBy | undefined;
+  /*
+   * The critical queues the install leaves to critical workers of their
+   * own (WORKER_QUEUES=-critical, #12914): the Workers setting of a queue
+   * among them is the critical workers'. Left out: none.
+   */
+  criticalWorkerQueues?: Array<string> | undefined;
 }
 
 // Whether each check was near its limit when it was last evaluated.
@@ -301,7 +308,8 @@ export interface InstanceCapacityResult {
   installKind?: ServerInstallKind | undefined;
   /*
    * The Workers setting only: who runs the background jobs (#12931), so
-   * it names the app's setting or the workers'. Left out: both.
+   * it names the app's setting or the workers' - the critical workers',
+   * for a queue the install leaves to them (#12914). Left out: both.
    */
   queueJobsRunBy?: QueueJobsRunBy | undefined;
 }
@@ -710,17 +718,23 @@ export default class InstanceCapacityUtil {
 
     /*
      * Each setting in the words of this install (#12793), and the
-     * workers' in the words of who runs the jobs (#12931).
+     * workers' in the words of who runs the jobs of the queue named
+     * (#12931): the critical workers, for a queue left to them (#12914).
      */
     return installKind || queueJobsRunBy
       ? results.map(
           (result: InstanceCapacityResult): InstanceCapacityResult => {
+            const runBy: QueueJobsRunBy | undefined = getQueueJobsRunByOf({
+              queue: result.queue?.queue,
+              runBy: queueJobsRunBy,
+              criticalWorkerQueues: data.facts.criticalWorkerQueues,
+            });
+
             return {
               ...result,
               ...(installKind ? { installKind: installKind } : {}),
-              ...(queueJobsRunBy &&
-              result.setting === InstanceCapacitySetting.Workers
-                ? { queueJobsRunBy: queueJobsRunBy }
+              ...(runBy && result.setting === InstanceCapacitySetting.Workers
+                ? { queueJobsRunBy: runBy }
                 : {}),
             };
           },

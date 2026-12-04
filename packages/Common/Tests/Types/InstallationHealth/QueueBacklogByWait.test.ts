@@ -21,9 +21,16 @@ import {
   QUEUE_WAIT_SECONDS,
   QueueJobsRunBy,
   QueueJobsSetting,
+  getQueueJobsRunByOf,
   getQueueWaitLimit,
   readQueueJobsRunBy,
+  readQueueJobsRunByValue,
 } from "../../../Types/InstanceCapacity/QueueWait";
+import {
+  INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX as QUEUE_WORKERS_BACKLOG_FIX,
+  InstallationHealthQueueWorkers,
+} from "../../../Types/InstallationHealth/QueueWorkersHealth";
+import { CRITICAL_WORKER_QUEUES } from "../../../Types/Queue/WorkerQueues";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { describe, expect, test } from "@jest/globals";
@@ -413,6 +420,148 @@ describe("the fix names this install's setting, the same as Capacity's", () => {
         ).toBe(runBy);
       }
     }
+  });
+
+  describe("a critical queue the install leaves to critical workers (#12914)", () => {
+    const queueWorkersOn: (
+      installKind: ServerInstallKind,
+    ) => InstallationHealthQueueWorkers = (
+      installKind: ServerInstallKind,
+    ): InstallationHealthQueueWorkers => {
+      return {
+        installKind: installKind,
+        queuesWorkedHere: [],
+        criticalWorkerQueues: [...CRITICAL_WORKER_QUEUES],
+      };
+    };
+    const criticalFixOf: (
+      installKind: ServerInstallKind,
+      queue: string,
+    ) => InstallationHealthFinding = (
+      installKind: ServerInstallKind,
+      queue: string,
+    ): InstallationHealthFinding => {
+      return fixOf(
+        installKind,
+        QueueJobsRunBy.Workers,
+        { queueWorkers: queueWorkersOn(installKind) },
+        [{ queue: queue, oldestWaitingMs: 20 * MINUTE }],
+      );
+    };
+
+    test("on Docker Compose: CRITICAL_WORKER_REPLICAS, never WORKER_REPLICAS", () => {
+      const finding: InstallationHealthFinding = criticalFixOf(
+        ServerInstallKind.DockerCompose,
+        "WorkerCritical",
+      );
+
+      expect(finding.fix).toBe(
+        QUEUE_JOBS_SETTINGS[ServerInstallKind.DockerCompose][
+          QueueJobsRunBy.CriticalWorkers
+        ].template,
+      );
+      expect(finding.fixSentence).toBe(
+        "Let more critical workers run: raise CRITICAL_WORKER_REPLICAS in config.env, and give them the memory and CPU to match.",
+      );
+      expect(finding.fixSentence).not.toMatch(HELM_ONLY);
+    });
+
+    test("on the Helm chart: criticalWorker.keda.maxReplicas with KEDA, or criticalWorker.replicaCount", () => {
+      expect(
+        criticalFixOf(ServerInstallKind.Kubernetes, "MonitorIngest")
+          .fixSentence,
+      ).toBe(
+        "Let more critical workers run: raise criticalWorker.keda.maxReplicas with KEDA, or criticalWorker.replicaCount.",
+      );
+    });
+
+    test("the queues the critical workers do not take keep the workers' setting", () => {
+      for (const queue of ["Worker", "WorkerNotifications", "Telemetry"]) {
+        expect(criticalFixOf(ServerInstallKind.Kubernetes, queue).fix).toBe(
+          QUEUE_JOBS_SETTINGS[ServerInstallKind.Kubernetes][
+            QueueJobsRunBy.Workers
+          ].template,
+        );
+      }
+    });
+
+    test("an install OneUptime cannot tell names the critical workers on both", () => {
+      expect(
+        criticalFixOf(ServerInstallKind.Unknown, "WorkerCritical").fix,
+      ).toBe(QUEUE_WORKERS_BACKLOG_FIX.criticalWorkers);
+    });
+
+    test("Capacity's setting is the same sentence, and the page reads it back", () => {
+      for (const installKind of [
+        ServerInstallKind.DockerCompose,
+        ServerInstallKind.Kubernetes,
+      ]) {
+        const result: InstanceCapacityResult = InstanceCapacityUtil.evaluate({
+          facts: {
+            valkey: [],
+            queues: [{ queue: "WorkerCritical", oldestWaitingMs: 20 * MINUTE }],
+            postgres: null,
+            probes: null,
+            hasGlobalProbes: null,
+            isTelemetryWriterShedding: false,
+            valkeyRefusePercent: 0,
+            installKind: installKind,
+            queueJobsRunBy: QueueJobsRunBy.Workers,
+            criticalWorkerQueues: [...CRITICAL_WORKER_QUEUES],
+          },
+        })[1]!;
+
+        expect(result.queueJobsRunBy).toBe(QueueJobsRunBy.CriticalWorkers);
+        expect(
+          InstanceCapacityUtil.getSettingSentence(
+            result.setting,
+            result.installKind,
+            result.queueJobsRunBy,
+          ).template,
+        ).toBe(criticalFixOf(installKind, "WorkerCritical").fix);
+        expect(
+          InstanceCapacityUtil.parseResult(JSON.parse(JSON.stringify(result)))
+            ?.queueJobsRunBy,
+        ).toBe(QueueJobsRunBy.CriticalWorkers);
+      }
+    });
+
+    test("who runs one queue's jobs", () => {
+      const critical: Array<string> = [...CRITICAL_WORKER_QUEUES];
+
+      expect(
+        getQueueJobsRunByOf({
+          queue: "WorkerCritical",
+          runBy: QueueJobsRunBy.Workers,
+          criticalWorkerQueues: critical,
+        }),
+      ).toBe(QueueJobsRunBy.CriticalWorkers);
+      expect(
+        getQueueJobsRunByOf({
+          queue: "Worker",
+          runBy: QueueJobsRunBy.Workers,
+          criticalWorkerQueues: critical,
+        }),
+      ).toBe(QueueJobsRunBy.Workers);
+      // No critical workers: whoever runs the background jobs, as before.
+      expect(
+        getQueueJobsRunByOf({
+          queue: "WorkerCritical",
+          runBy: QueueJobsRunBy.App,
+        }),
+      ).toBe(QueueJobsRunBy.App);
+      expect(
+        getQueueJobsRunByOf({
+          queue: undefined,
+          runBy: QueueJobsRunBy.App,
+          criticalWorkerQueues: critical,
+        }),
+      ).toBe(QueueJobsRunBy.App);
+      expect(readQueueJobsRunByValue("critical-workers")).toBe(
+        QueueJobsRunBy.CriticalWorkers,
+      );
+      expect(readQueueJobsRunByValue("critical")).toBeUndefined();
+    });
   });
 
   test("an install OneUptime cannot tell keeps the fix that names neither", () => {

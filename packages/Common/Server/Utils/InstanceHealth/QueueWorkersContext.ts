@@ -1,4 +1,5 @@
 import QueueWorker from "../../Infrastructure/QueueWorker";
+import WorkerQueues from "../../Infrastructure/WorkerQueues";
 import { getServerInstallKind } from "../ServerSetup/ServerInstallKind";
 import Dictionary from "../../../Types/Dictionary";
 import { InstallationHealthQueueWorkers } from "../../../Types/InstallationHealth/QueueWorkersHealth";
@@ -6,9 +7,10 @@ import { InstallationHealthQueueWorkers } from "../../../Types/InstallationHealt
 /*
  * WHO WORKS THE QUEUES ON THIS INSTALL, as the server that answers sees it
  * (#12927): how it was installed, the queues it built a worker for itself,
- * the worker pods' deployment on Kubernetes, and whether the workers hand
- * telemetry to telemetry writers. OneUptime Health words each queue
- * finding's fix by it (QueueWorkersHealth).
+ * the worker pods' deployment on Kubernetes, the critical queues its
+ * WORKER_QUEUES leaves to critical workers and their deployment (#12914),
+ * and whether the workers hand telemetry to telemetry writers. OneUptime
+ * Health words each queue finding's fix by it (QueueWorkersHealth).
  */
 
 /*
@@ -66,6 +68,8 @@ export const readQueueWorkersContext: (
     installKind: getServerInstallKind(env),
     queuesWorkedHere: QueueWorker.getQueuesWorkedHere(),
     workerDeployment: getWorkerDeploymentName(env),
+    criticalWorkerQueues: WorkerQueues.getCriticalWorkerQueues(env),
+    criticalWorkerDeployment: getCriticalWorkerDeploymentName(env),
     // As TelemetryWriterClient reads it: forwarding is on while the URL is set.
     hasTelemetryWriters: Boolean((env["TELEMETRY_WRITER_URL"] || "").trim()),
   };

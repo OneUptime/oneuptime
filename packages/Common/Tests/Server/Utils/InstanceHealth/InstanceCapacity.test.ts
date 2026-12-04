@@ -4,6 +4,7 @@ import Probe, {
 import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatabase";
 import Queue, { QueueName } from "../../../../Server/Infrastructure/Queue";
 import Redis from "../../../../Server/Infrastructure/Redis";
+import WorkerQueues from "../../../../Server/Infrastructure/WorkerQueues";
 import MonitorProbeService from "../../../../Server/Services/MonitorProbeService";
 import ProbeService from "../../../../Server/Services/ProbeService";
 import logger from "../../../../Server/Utils/Logger";
@@ -646,6 +647,8 @@ describe("everything the checks read", () => {
       installKind: getServerInstallKind(process.env),
       // And who runs the background jobs, which the workers' is (#12931).
       queueJobsRunBy: readQueueJobsRunBy(process.env),
+      // And the critical queues left to critical workers, whose is theirs (#12914).
+      criticalWorkerQueues: WorkerQueues.getCriticalWorkerQueues(process.env),
     });
   });
 });
