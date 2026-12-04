@@ -53,7 +53,7 @@ import {
 import { keyForContainer } from "../Telemetry/TelemetryEntity";
 import {
   PromQLMetricRow,
-  parsePromQLMetricRow,
+  parsePromQLMetricRows,
   promQLSeriesFromRows,
 } from "./PromQLMetricRows";
 
@@ -506,34 +506,78 @@ export interface PromQLMetricRowsStatementData {
 }
 
 /*
- * The SELECT for a selector's rows in the metric table. `time` holds whole
- * seconds, so the window is widened to them here and narrowed to the
- * millisecond, from timeUnixNano, when the rows become series.
+ * Each column of a series' points, as a list in the order of its points
+ * (`points`, below): the point's time, value, count and sum, then its
+ * histogram's bucket counts and bounds and its summary's quantiles and
+ * values - a list a point, sent only for a series one of whose points has
+ * any, so a gauge or a sum sends none.
+ */
+const SERIES_POINT_COLUMNS: string = [
+  "arrayMap(p -> p.1, points) AS timestampsMs",
+  "arrayMap(p -> p.2, points) AS values",
+  "arrayMap(p -> p.3, points) AS counts",
+  "arrayMap(p -> p.4, points) AS sums",
+  "if(arrayExists(p -> notEmpty(p.5), points), arrayMap(p -> p.5, points), []) AS bucketCounts",
+  "if(arrayExists(p -> notEmpty(p.6), points), arrayMap(p -> p.6, points), []) AS explicitBounds",
+  "if(arrayExists(p -> notEmpty(p.7), points), arrayMap(p -> p.7, points), []) AS summaryQuantiles",
+  "if(arrayExists(p -> notEmpty(p.8), points), arrayMap(p -> p.8, points), []) AS summaryValues",
+].join(", ");
+
+/*
+ * The SELECT for a selector's points in the metric table, a row per series
+ * (#12691). The points are read as they always were - the window's, at
+ * most `limit` of them - and grouped by the series they are stored as:
+ * name, point type, temporality and attributes. Each series' attributes
+ * are sent once, not with every point, and each of its points' columns as
+ * a list (SERIES_POINT_COLUMNS), oldest first; parsePromQLMetricRows reads
+ * them back into points that share the series' attributes. A point is a
+ * tuple until then: a list of a Nullable column would leave out its NULLs,
+ * a stale marker's value and count.
+ *
+ * A 3-hour range query over 768 request counters reads 568,320 points: as
+ * a row each, with six attributes, its answer was 329 MB of JSON for Node
+ * to parse, and with sixteen, 587 MB - past the longest string V8 holds,
+ * so the read failed whatever the time it was given.
+ *
+ * `time` holds whole seconds, so the window is widened to them here and
+ * narrowed to the millisecond, from timeUnixNano, when the rows become
+ * series.
  */
 export const buildPromQLMetricRowsStatement: (
   data: PromQLMetricRowsStatementData,
 ) => Statement = (data: PromQLMetricRowsStatementData): Statement => {
-  const statement: Statement = SQL`SELECT name, metricPointType, aggregationTemporality, attributes, if(timeUnixNano > 0, toInt64(intDiv(timeUnixNano, 1000000)), toUnixTimestamp64Milli(time)) AS timestampMs, value, count, sum, bucketCounts, explicitBounds, summaryQuantiles, summaryValues FROM ${AnalyticsTableName.Metric} WHERE projectId = ${{
-    type: TableColumnType.ObjectID,
-    value: data.projectId,
-  }} AND name IN (${{
-    type: TableColumnType.Text,
-    value: new Includes(data.storedNames),
-  }}) AND time >= ${{
-    type: TableColumnType.DateTime64,
-    value: toWholeSecond(data.startTimeMs),
-  }} AND time <= ${{
-    type: TableColumnType.DateTime64,
-    value: toWholeSecond(data.endTimeMs),
-  }}`;
+  const statement: Statement = SQL`SELECT name, metricPointType, aggregationTemporality, attributes, `;
+  statement.append(SERIES_POINT_COLUMNS);
+  statement.append(
+    " FROM (SELECT name, metricPointType, aggregationTemporality, attributes, arraySort(p -> p.1, groupArray((timestampMs, value, count, sum, bucketCounts, explicitBounds, summaryQuantiles, summaryValues))) AS points FROM (",
+  );
+  statement.append(
+    SQL`SELECT name, metricPointType, aggregationTemporality, attributes, if(timeUnixNano > 0, toInt64(intDiv(timeUnixNano, 1000000)), toUnixTimestamp64Milli(time)) AS timestampMs, value, count, sum, bucketCounts, explicitBounds, summaryQuantiles, summaryValues FROM ${AnalyticsTableName.Metric} WHERE projectId = ${{
+      type: TableColumnType.ObjectID,
+      value: data.projectId,
+    }} AND name IN (${{
+      type: TableColumnType.Text,
+      value: new Includes(data.storedNames),
+    }}) AND time >= ${{
+      type: TableColumnType.DateTime64,
+      value: toWholeSecond(data.startTimeMs),
+    }} AND time <= ${{
+      type: TableColumnType.DateTime64,
+      value: toWholeSecond(data.endTimeMs),
+    }}`,
+  );
 
   // Rows past their retention stay on disk until the midnight after it.
   statement.append(" AND retentionDate >= now()");
   TelemetryReadScopeUtil.appendServiceFilter(statement, data.serviceFilter);
   appendEntityKeyPushdown(statement, data.projectId, data.matchers);
   appendAttributeMatchers(statement, data.matchers, "attributes");
+  // The limit is on points, before they are grouped: what the read may hold.
   statement.append(
     SQL` LIMIT ${{ type: TableColumnType.Number, value: data.limit }}`,
+  );
+  statement.append(
+    ") GROUP BY name, metricPointType, aggregationTemporality, attributes)",
   );
   statement.append(promQLReadSettings());
 
@@ -715,9 +759,14 @@ export default class PromQLMetricSeriesSource implements PromQLSeriesSource {
 
     const rows: Array<PromQLMetricRow> = [];
 
+    // A row of the metric table's read is a series, the mutable read's a point.
     for (const batch of await Promise.all(reads)) {
       for (const row of batch) {
-        rows.push(parsePromQLMetricRow(row as Record<string, unknown>));
+        for (const point of parsePromQLMetricRows(
+          row as Record<string, unknown>,
+        )) {
+          rows.push(point);
+        }
       }
     }
 
