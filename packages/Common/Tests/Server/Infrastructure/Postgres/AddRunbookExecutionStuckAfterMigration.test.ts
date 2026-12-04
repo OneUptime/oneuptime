@@ -168,9 +168,7 @@ describe("the two are registered", () => {
 
     expect(
       positionOf(AddRunbookExecutionStuckAfter1809188701570),
-    ).toBeGreaterThan(
-      positionOf(AddDataStoreWatchedTables1809188692552),
-    );
+    ).toBeGreaterThan(positionOf(AddDataStoreWatchedTables1809188692552));
     expect(
       positionOf(AddRunbookExecutionStuckAfterIndex1809188701571),
     ).toBeGreaterThan(positionOf(AddRunbookExecutionStuckAfter1809188701570));
