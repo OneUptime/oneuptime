@@ -54,6 +54,7 @@ import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import Link from "Common/UI/Components/Link/Link";
 import { TABLE_HEADER_SEARCH_CLEAR_BUTTON_CLASS_NAME } from "Common/UI/Components/Table/TableHeaderControls";
 import { CLEAR_SEARCH } from "Common/UI/Components/Table/TableEmptyStateBuilders";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import API from "Common/UI/Utils/API/API";
 import {
   CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME,
@@ -394,21 +395,20 @@ const CodeTaskList: FunctionComponent<ComponentProps> = (
     },
   );
 
-  useEffect(() => {
-    if (!hasWorkingTask) {
-      return;
-    }
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      load(shown).catch(() => {
+  /*
+   * While a task is in progress, the list reads itself again every 8
+   * seconds, as many tasks as it shows - paused while the tab is hidden, and
+   * read once on coming back (#12692). A read still on its way is left to
+   * land.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return load(shown).catch(() => {
         // handled inside load
       });
-    }, CODE_TASK_LIST_POLL_MS);
-
-    return () => {
-      clearInterval(interval);
-    };
-  }, [hasWorkingTask, load, shown]);
+    },
+    hasWorkingTask ? CODE_TASK_LIST_POLL_MS : null,
+  );
 
   const isFiltered: boolean =
     filter !== CodeTaskListFilter.All || Boolean(search);

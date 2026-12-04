@@ -16,6 +16,7 @@ import React, {
 } from "react";
 import Route from "Common/Types/API/Route";
 import Icon from "Common/UI/Components/Icon/Icon";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { getTranslatedLineDirection } from "Common/UI/Utils/LineDirection";
 import {
@@ -518,24 +519,21 @@ const ReplayRailComponent: React.ForwardRefRenderFunction<
   }, [props.isExpiredFootage, store]);
 
   /*
-   * Live sessions: refresh whatever is loaded, once a minute. The interval
-   * only ticks; the store decides what is due. Ticking at the refresh
-   * interval itself skipped every other tick (the slot's age fell short
-   * by the read's latency), so the refresh really ran every two minutes.
+   * Live sessions: refresh whatever is loaded, once a minute. The tick only
+   * asks; the store decides what is due. Ticking at the refresh interval
+   * itself skipped every other tick (the slot's age fell short by the
+   * read's latency), so the refresh really ran every two minutes.
+   *
+   * It asks every 5 seconds while the session is live, paused while the tab
+   * is hidden (#12692): one ask on coming back, and none while the reads
+   * the last ask started are still out.
    */
-  useEffect(() => {
-    if (!store || props.isFinalized) {
-      return;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval((): void => {
-      void store.refreshIfDue();
-    }, REPLAY_BACKEND_SIGNALS_REFRESH_TICK_MS);
-
-    return (): void => {
-      clearInterval(timer);
-    };
-  }, [store, props.isFinalized]);
+  useVisibilityAwareInterval(
+    async (): Promise<void> => {
+      await store?.refreshIfDue();
+    },
+    store && !props.isFinalized ? REPLAY_BACKEND_SIGNALS_REFRESH_TICK_MS : null,
+  );
 
   /* ---- Telemetry adapted onto the session clock. ---- */
 

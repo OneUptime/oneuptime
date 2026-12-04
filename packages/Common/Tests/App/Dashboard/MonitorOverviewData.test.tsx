@@ -49,6 +49,7 @@ import AnalyticsModelAPI from "../../../UI/Utils/AnalyticsModelAPI/AnalyticsMode
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import ProjectUtil from "../../../UI/Utils/Project";
+import { tickOnTheInterval } from "./SlowLoadHarness";
 
 /*
  * useMonitorOverviewData owns every read the monitor overview makes of the
@@ -63,7 +64,9 @@ import ProjectUtil from "../../../UI/Utils/Project";
  * - a tick never cancels a load still in flight, and a load that is slow
  *   to land says so;
  * - a slow or stale response never overwrites newer data or leaks one
- *   monitor's data onto another.
+ *   monitor's data onto another;
+ * - the poll runs through useVisibilityAwareInterval (#12692): nothing
+ *   while the tab is hidden, and each minute spread by up to a tenth.
  */
 
 const NOW: Date = new Date("2026-09-21T12:00:00.000Z");
@@ -361,6 +364,8 @@ async function renderLoaded(
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["performance"] });
   jest.setSystemTime(NOW);
+  // The minute's spread pinned at the middle: every poll comes on the minute.
+  tickOnTheInterval();
 
   server = {
     monitors: {
@@ -605,13 +610,9 @@ describe("useMonitorOverviewData: the first load", () => {
     await poll();
 
     // Hidden across a tick, then back: one catch-up.
-    visibilityState = "hidden";
+    await setVisibility("hidden");
     await poll();
-    visibilityState = "visible";
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    await flush();
+    await setVisibility("visible");
 
     expect(getItemSpy).toHaveBeenCalledTimes(5);
     expect(apiGetRequests()).toHaveLength(1);
@@ -915,16 +916,12 @@ describe("useMonitorOverviewData: the poll", () => {
     expect(result.current.pollCount).toBe(1);
     expect(result.current.refreshCount).toBe(2);
 
-    visibilityState = "hidden";
+    await setVisibility("hidden");
     await poll();
     expect(getItemSpy).toHaveBeenCalledTimes(2);
     expect(result.current.pollCount).toBe(1);
 
-    visibilityState = "visible";
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    await flush();
+    await setVisibility("visible");
 
     expect(getItemSpy).toHaveBeenCalledTimes(3);
     expect(result.current.pollCount).toBe(2);
@@ -1184,6 +1181,76 @@ describe("useMonitorOverviewData: coming back to the tab", () => {
     jest.setSystemTime(secondsFromNow(90));
     await setVisibility("visible");
 
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test("hidden for an hour it polls nothing; shown again, once at once, and again a minute later", async () => {
+    const { result } = await renderLoaded();
+
+    await setVisibility("hidden");
+    await advance(60 * 60 * 1000);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.pollCount).toBe(0);
+
+    await setVisibility("visible");
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+    expect(result.current.pollCount).toBe(1);
+
+    await advance(MONITOR_OVERVIEW_REFRESH_INTERVAL_MS - 1_000);
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+    await advance(1_000);
+    expect(getItemSpy).toHaveBeenCalledTimes(3);
+    expect(result.current.pollCount).toBe(2);
+  });
+
+  /*
+   * The tick hands no promise back to the interval, so the catch-up still
+   * runs while a poll is out: it sends nothing on top of it, and says the
+   * server is slow. Were the tick to return fetchData's promise, the
+   * interval would skip it, and the page would wait without a word.
+   */
+  test("a poll still out when the tab comes back: the catch-up sends nothing on top of it, and says the server is slow", async () => {
+    const { result } = await renderLoaded();
+
+    const slowRead: Deferred<Monitor | null> = createDeferred<Monitor | null>();
+    getItemSpy.mockImplementationOnce(() => {
+      return slowRead.promise;
+    });
+
+    // The tick at 60 s starts a poll whose Monitor read is slow.
+    await poll();
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+    expect(result.current.refreshError).toBe("");
+
+    await setVisibility("hidden");
+    await advance(5 * 60 * 1000);
+    await setVisibility("visible");
+
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+    expect(result.current.pollCount).toBe(1);
+    expect(result.current.refreshError).toBe(
+      MONITOR_OVERVIEW_SLOW_FETCH_MESSAGE,
+    );
+
+    await act(async () => {
+      slowRead.resolve(server.monitors[MONITOR_ID.toString()]!);
+    });
+    await flush();
+
+    expect(result.current.refreshError).toBe("");
+    expect(result.current.refreshCount).toBe(2);
+  });
+
+  test("its minute is spread by up to a tenth either way, so tabs opened together do not poll in step", async () => {
+    // The earliest a tab can draw: six seconds before the minute.
+    jest.spyOn(Math, "random").mockReturnValue(0);
+
+    await renderLoaded();
+
+    await advance(54 * 1000 - 1);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    await advance(1);
     expect(getItemSpy).toHaveBeenCalledTimes(2);
   });
 });

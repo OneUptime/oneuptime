@@ -37,6 +37,12 @@ import { createTranslator, Translator } from "../../../Types/Translator";
 import Clipboard from "../../../UI/Utils/Clipboard";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import { goTo, PROJECT_ID } from "./SideMenuHarness";
+import {
+  advance,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
+import { Deferred, deferred } from "./TimeRangeZoomPageHarness";
 
 const RUNBOOK_ID: string = "77777777-0000-4000-8000-0000000000e1";
 const EXECUTION_ID: string = "88888888-0000-4000-8000-0000000000e1";
@@ -114,6 +120,11 @@ function stubExecutionApi(
 
 beforeEach(() => {
   setDocumentVisibility("visible");
+  /*
+   * The poll spreads each read by up to 10% either way (#12692); pinned at
+   * the middle, it reads exactly on its interval.
+   */
+  tickOnTheInterval();
 });
 
 afterEach(() => {
@@ -163,7 +174,7 @@ describe("RunbookDuration helpers", () => {
 });
 
 describe("ExecutionView adaptive polling, durations and output copy", () => {
-  test("polls every 2s while Running, pauses while hidden, and refreshes immediately on focus", async () => {
+  test("polls every 2s while Running, pauses while hidden, and refreshes at once when shown again", async () => {
     jest.useFakeTimers({ now: NOW });
 
     const execution: RunbookExecution = makeExecution({
@@ -359,5 +370,156 @@ describe("ExecutionView adaptive polling, durations and output copy", () => {
         "## Root Cause\nConnection pool exhausted.",
       );
     });
+  });
+});
+
+/*
+ * #12692: a run's page reads it again through useVisibilityAwareInterval.
+ * It kept a setInterval of its own, stopped by hand while the tab was
+ * hidden, and read at once on every return to the tab, however short the
+ * glance away - every 2 seconds while steps run, every 15 while a step
+ * waits for a person, and not at all once the run is done.
+ */
+describe("ExecutionView polling while the tab is hidden", () => {
+  const MINUTE_MS: number = 60 * 1000;
+
+  function renderPage(): void {
+    render(
+      <MemoryRouter>
+        <ExecutionView
+          pageRoute={new Route("/runbooks/executions")}
+          currentProject={null}
+          hasPaymentMethod={true}
+        />
+      </MemoryRouter>,
+    );
+  }
+
+  function runningExecution(): RunbookExecution {
+    return makeExecution({
+      status: RunbookExecutionStatus.Running,
+      startedAt: new Date(NOW.getTime() - 10_000),
+    });
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: NOW });
+  });
+
+  test("hidden for an hour it reads nothing; shown again, once at once, and again 2 seconds later", async () => {
+    const getItemSpy: SpyInstance<GetItem> = stubExecutionApi(() => {
+      return runningExecution();
+    });
+
+    renderPage();
+
+    await screen.findByTestId("runbook-execution-live-status");
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE_MS);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    await setTabVisibility("visible");
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+
+    await advance(RUNBOOK_ACTIVE_POLL_INTERVAL_MS - 500);
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+    await advance(500);
+    expect(getItemSpy).toHaveBeenCalledTimes(3);
+  });
+
+  test("a read that outlasts the 2 seconds is left to land: no read starts on top of it", async () => {
+    const execution: RunbookExecution = runningExecution();
+    const getItemSpy: SpyInstance<GetItem> = stubExecutionApi(() => {
+      return execution;
+    });
+
+    renderPage();
+
+    await screen.findByTestId("runbook-execution-live-status");
+
+    const held: Deferred<RunbookExecution> = deferred<RunbookExecution>();
+    getItemSpy.mockImplementation((() => {
+      return held.promise;
+    }) as unknown as typeof ModelAPI.getItem);
+
+    await advance(RUNBOOK_ACTIVE_POLL_INTERVAL_MS);
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+
+    // Ten seconds go by while it runs: not a read among them.
+    await advance(5 * RUNBOOK_ACTIVE_POLL_INTERVAL_MS);
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+
+    getItemSpy.mockImplementation((async () => {
+      return execution;
+    }) as unknown as typeof ModelAPI.getItem);
+    await act(async () => {
+      held.resolve(execution);
+    });
+
+    // The next 2 seconds read once more, not the five it skipped.
+    await advance(RUNBOOK_ACTIVE_POLL_INTERVAL_MS);
+    expect(getItemSpy).toHaveBeenCalledTimes(3);
+  });
+
+  test("a glance away within a wait's 15 seconds reads nothing extra: the next read still comes when the 15 seconds are up", async () => {
+    const getItemSpy: SpyInstance<GetItem> = stubExecutionApi(() => {
+      return makeExecution({
+        status: RunbookExecutionStatus.WaitingForManualStep,
+        startedAt: new Date(NOW.getTime() - 20_000),
+        stepExecutions: [
+          {
+            step: {
+              id: "step-manual",
+              order: 0,
+              title: "Confirm failover",
+              type: RunbookStepType.Manual,
+              config: {},
+            },
+            status: RunbookStepExecutionStatus.WaitingForUser,
+            startedAt: new Date(NOW.getTime() - 10_000).toISOString(),
+          },
+        ],
+      });
+    });
+
+    renderPage();
+
+    await screen.findByText("Confirm failover");
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    // Away for five seconds, five seconds into the wait.
+    await advance(5_000);
+    await setTabVisibility("hidden");
+    await advance(5_000);
+    await setTabVisibility("visible");
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    await advance(RUNBOOK_WAITING_POLL_INTERVAL_MS - 10_000 - 500);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+    await advance(500);
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test("once the run is done it is read no more", async () => {
+    let status: RunbookExecutionStatus = RunbookExecutionStatus.Running;
+    const getItemSpy: SpyInstance<GetItem> = stubExecutionApi(() => {
+      return makeExecution({
+        status: status,
+        startedAt: new Date(NOW.getTime() - 10_000),
+      });
+    });
+
+    renderPage();
+
+    await screen.findByTestId("runbook-execution-live-status");
+
+    status = RunbookExecutionStatus.Completed;
+    await advance(RUNBOOK_ACTIVE_POLL_INTERVAL_MS);
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+
+    await advance(60 * MINUTE_MS);
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
   });
 });

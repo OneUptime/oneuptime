@@ -21,6 +21,12 @@ import * as React from "react";
 import { chooseDropdownOption } from "../../DropdownPicks";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * The project's Meraki connections at the foot of the network's Traffic
@@ -43,6 +49,11 @@ import { getJestSpyOn } from "../../Spy";
  * devices here, with Add devices beside them for who may; an ask followed
  * while it runs, every few seconds, and for a day after what it added and
  * what it could not, with why.
+ *
+ * A read or an ask is followed only while the tab is shown (#12692):
+ * nothing while it is hidden, once on coming back, and never a look on top
+ * of one still running. A read is still let go seven minutes after it
+ * started, by the clock.
  */
 
 const NOW: Date = new Date("2026-10-24T12:00:00.000Z");
@@ -268,6 +279,7 @@ function testBodies(): Array<JSONObject> {
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
   jest.setSystemTime(NOW);
+  tickOnTheInterval();
   connections = [connection(FIRST_ID)];
   getListMock.mockReset();
   getListMock.mockImplementation(async () => {
@@ -316,6 +328,7 @@ afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
   jest.useRealTimers();
+  resetTabVisibility();
 });
 
 describe("the list", () => {
@@ -806,6 +819,104 @@ describe("one button, the next thing to do", () => {
 
     expect(screen.getByTestId("meraki-edit")).toBeInTheDocument();
     expect(document.activeElement).toBe(screen.getByTestId("meraki-edit-key"));
+  });
+});
+
+/*
+ * #12692: a read watched here was asked about every five seconds on a
+ * setInterval of its own, on and on in a tab left hidden.
+ */
+describe("a read watched here, only while the tab is shown", () => {
+  const MINUTE: number = 60 * 1000;
+
+  // Read now on the first row; the connection still reads as it did.
+  async function startRead(): Promise<void> {
+    await renderCard();
+    fireEvent.click(
+      within(rows()[0]!).getByTestId("meraki-connection-read-now"),
+    );
+    await flush();
+    getItemMock.mockImplementation(async () => {
+      return connection(FIRST_ID);
+    });
+  }
+
+  test("hidden, nothing is asked; shown again, once at once, and every five seconds after", async () => {
+    await startRead();
+
+    await setTabVisibility("hidden");
+    await advance(3 * MINUTE);
+    expect(getItemMock).not.toHaveBeenCalled();
+
+    await setTabVisibility("visible");
+    expect(getItemMock).toHaveBeenCalledTimes(1);
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(
+      within(rows()[0]!).getByTestId("meraki-connection-status"),
+    ).toHaveTextContent("Reading now…");
+
+    await advance(READ_NOW_POLL_MS - 1000);
+    expect(getItemMock).toHaveBeenCalledTimes(1);
+    await advance(1000);
+    expect(getItemMock).toHaveBeenCalledTimes(2);
+  });
+
+  test("seven minutes after it started it is let go, though the tab was hidden all along: once shown, the list and the page read again", async () => {
+    await startRead();
+    const listReads: number = getListMock.mock.calls.length;
+
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE);
+    expect(getItemMock).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
+
+    await setTabVisibility("visible");
+
+    // Past its time, it is not asked about: it is let go.
+    expect(getItemMock).not.toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(getListMock.mock.calls.length).toBe(listReads + 1);
+    expect(
+      within(rows()[0]!).getByTestId("meraki-connection-status"),
+    ).not.toHaveTextContent("Reading now…");
+
+    await advance(READ_NOW_POLL_MS * 4);
+    expect(getItemMock).not.toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  test("an ask that outlasts the five seconds is left to land: none starts on top of it", async () => {
+    await startRead();
+
+    let answer: () => void = (): void => {};
+
+    getItemMock.mockImplementation(() => {
+      return new Promise((resolve: (value: unknown) => void) => {
+        answer = (): void => {
+          resolve(connection(FIRST_ID));
+        };
+      });
+    });
+
+    await advance(READ_NOW_POLL_MS);
+    expect(getItemMock).toHaveBeenCalledTimes(1);
+
+    // A minute goes by while it runs: not an ask among it.
+    await advance(MINUTE);
+    expect(getItemMock).toHaveBeenCalledTimes(1);
+
+    getItemMock.mockImplementation(async () => {
+      return connection(FIRST_ID);
+    });
+    await act(async () => {
+      answer();
+    });
+    await flush();
+
+    // The next five seconds ask once more, not the twelve it skipped.
+    await advance(READ_NOW_POLL_MS);
+    expect(getItemMock).toHaveBeenCalledTimes(2);
+    expect(onChanged).not.toHaveBeenCalled();
   });
 });
 
@@ -1354,6 +1465,39 @@ describe("the organization's devices that are not network devices here", () => {
         return line.state;
       }),
     ).toEqual(["added"]);
+  });
+
+  test("an ask is followed only while the tab is shown: nothing while it is hidden, once on coming back (#12692)", async () => {
+    connections = [counted(FIRST_ID, COUNTS, { lastDeviceAdd: state() })];
+    await renderCard();
+
+    getItemMock.mockImplementation(async () => {
+      return counted(FIRST_ID, COUNTS, {
+        lastDeviceAdd: state({
+          status: NetworkControllerDeviceAddStatus.Adding,
+          updatedAt: NOW.toISOString(),
+          toAddCount: 12,
+          addedCount: 3,
+        }),
+      });
+    });
+
+    await setTabVisibility("hidden");
+    await advance(2 * 60 * 1000);
+    expect(getItemMock).not.toHaveBeenCalled();
+
+    await setTabVisibility("visible");
+    expect(getItemMock).toHaveBeenCalledTimes(1);
+    expect(lines(rows()[0]!)).toEqual([
+      {
+        state: "adding",
+        text: "Adding devices from Meraki: 3 of 12 so far.",
+      },
+    ]);
+
+    await advance(READ_NOW_POLL_MS);
+    expect(getItemMock).toHaveBeenCalledTimes(2);
+    expect(onChanged).not.toHaveBeenCalled();
   });
 
   test("what an ask did, for a day: the devices and sites it added, and why the rest could not be added - one line a reason, the most common first", async () => {

@@ -5,7 +5,7 @@ import ts from "typescript";
 
 /*
  * #12426: A PAGE UNDER Pages/**\/View/ READS AGAIN ON A TIMER ONLY WHILE ITS
- * TAB IS SHOWN.
+ * TAB IS SHOWN - AND, SINCE #12692, EVERY OTHER MODULE OF THE DASHBOARD.
  *
  * The infrastructure overviews - a Kubernetes cluster, a host and its
  * process, service and unit pages, a Docker or Podman host, a Proxmox
@@ -25,23 +25,32 @@ import ts from "typescript";
  * OpenStackPagesReadWhileShown, AIInsightViewTriage and the *SlowLoads
  * suites).
  *
- * This reads every module in a View folder of the Dashboard's pages with
- * the TypeScript parser and fails on a setInterval whose callback calls
- * anything but a state setter or the clock: a timer around a read. Use
- * useAutoRefresh or useVisibilityAwareInterval instead. A clock that reads
- * nothing (the SLA countdown's second hand) passes. The few left below say
- * why, or which issue moves them; the list only shrinks.
+ * #12692 took the rule to every module of the Dashboard, its components and
+ * hooks among them: some forty more polls - an AI hold or triage, a fix
+ * being written, a connection or a first record awaited, a collection, a
+ * scan or a capture under way, a live session replay, the monitor and SLO
+ * overviews - each read every few seconds on a setInterval of its own for
+ * as long as something was pending, hidden tab or not. They read through
+ * useVisibilityAwareInterval now.
+ *
+ * This reads every module of the Dashboard's source with the TypeScript
+ * parser and fails on a setInterval whose callback calls anything but a
+ * state setter or the clock: a timer around a read. Use useAutoRefresh or
+ * useVisibilityAwareInterval instead. A clock that reads nothing (the SLA
+ * countdown's second hand) passes. The few timers left below each say why
+ * (TIMERS_LEFT); the list only shrinks.
  */
 
-const PAGES_DIR: string = path.join(
+const DASHBOARD_DIR: string = path.join(
   __dirname,
   "..",
   "..",
   "FeatureSet",
   "Dashboard",
   "src",
-  "Pages",
 );
+
+const PAGES_DIR: string = path.join(DASHBOARD_DIR, "Pages");
 
 const TYPESCRIPT_MODULE: RegExp = /\.tsx?$/;
 const DECLARATION_FILE: RegExp = /\.d\.ts$/;
@@ -49,14 +58,91 @@ const SET_INTERVAL_OF: RegExp = /\.setInterval$/;
 const STATE_SETTER: RegExp = /^set[A-Z]\w*$/;
 const CLOCK_READ: RegExp = /^OneUptimeDate\.\w+$/;
 
-const POLLS_LEFT: Record<string, string> = {
-  "Runbook/View/ExecutionView.tsx":
-    "stops while the tab is hidden and reads once on coming back, by hand, and only while an execution runs",
-};
+/*
+ * The timers the scan reads as polls that stay on a setInterval of their
+ * own: each by its module (from the Dashboard's src) and a call its
+ * callback makes, which tells it apart from any other timer of the module,
+ * and why it stays. Some read nothing at all - a clock the scan cannot see
+ * into, its tick handed over by name - and the rest read only while a
+ * dialog is open, which nobody leaves open in a hidden tab for long, or
+ * already stop while the tab is hidden, by hand, for a reason the hook does
+ * not cover.
+ */
+interface TimerLeft {
+  file: string;
+  calls: string;
+  why: string;
+}
 
-// A path under Pages, with forward slashes.
-function toPagePath(file: string): string {
-  return path.relative(PAGES_DIR, file).split(path.sep).join("/");
+const MODAL_ONLY: string =
+  "It reads only while its dialog is open, every few seconds until what the dialog waits for arrives: closing the dialog stops it.";
+
+const TIMERS_LEFT: Array<TimerLeft> = [
+  {
+    file: "Components/Cloud/Connect/CloudStreamParts.tsx",
+    calls: "readCloudStreamStatus",
+    why: MODAL_ONLY,
+  },
+  {
+    file: "Components/Network/AddProbeModal.tsx",
+    calls: "checkConnection",
+    why: MODAL_ONLY,
+  },
+  {
+    file: "Components/SecurityEvents/CloudflareBlocking/CloudflareBlockingModal.tsx",
+    calls: "load",
+    why: MODAL_ONLY,
+  },
+  {
+    file: "Components/SecurityEvents/CrowdSec/CrowdSecSendAlertsModal.tsx",
+    calls: "ModelAPI.getItem",
+    why: MODAL_ONLY,
+  },
+  {
+    file: "Components/SecurityEvents/NeuVector/NeuVectorSendAlertsModal.tsx",
+    calls: "ModelAPI.getItem",
+    why: MODAL_ONLY,
+  },
+  {
+    file: "Components/MonitorSecret/TotpCodePreview.tsx",
+    calls: "now",
+    why: "A clock: the code's countdown, every second, from the moment it shows. It reads nothing.",
+  },
+  {
+    file: "Components/NotificationMethods/VerificationCodeModal.tsx",
+    calls: "clearInterval",
+    why: "A clock: the resend countdown of an open dialog, which stops itself at zero. It reads nothing.",
+  },
+  {
+    file: "Components/OnCallPolicy/OnCallScheduleLayer/LayersPreview.tsx",
+    calls: "tick",
+    why: "A clock: it moves the preview's now line, and reads nothing.",
+  },
+  {
+    file: "Components/OnCallPolicy/ScheduleTimeline/ScheduleTimeline.tsx",
+    calls: "tick",
+    why: "A clock: it moves the timeline's now line, and reads nothing.",
+  },
+  {
+    file: "Components/SessionReplay/SessionReplayPlayer.tsx",
+    calls: "accrue",
+    why: "A clock: it counts the seconds of a replay watched, and reads nothing.",
+  },
+  {
+    file: "Components/SessionReplay/SessionReplayPlayer.tsx",
+    calls: "send",
+    why: "It sends the seconds watched, and reads nothing; it sends what is left as the tab is hidden, and nothing while no second more was watched.",
+  },
+  {
+    file: "Components/SessionReplay/SessionReplayTable.tsx",
+    calls: "refreshSilently",
+    why: "It stops while the tab is hidden and reads once on coming back, by hand: coming back also starts its 20 silent reads again, which needs a listener of its own.",
+  },
+];
+
+// A path under the Dashboard's src, with forward slashes.
+function toSourcePath(file: string): string {
+  return path.relative(DASHBOARD_DIR, file).split(path.sep).join("/");
 }
 
 function modulesIn(directory: string): Array<string> {
@@ -78,12 +164,8 @@ function modulesIn(directory: string): Array<string> {
   return found;
 }
 
-// Every module with a folder named View on its path under Pages.
-const VIEW_MODULES: Array<string> = modulesIn(PAGES_DIR).filter(
-  (file: string): boolean => {
-    return toPagePath(file).split("/").slice(0, -1).includes("View");
-  },
-);
+// Every module of the Dashboard's source: its pages, components, hooks and utilities.
+const DASHBOARD_MODULES: Array<string> = modulesIn(DASHBOARD_DIR);
 
 interface TimerUse {
   line: number;
@@ -163,7 +245,21 @@ function pollsIn(source: ts.SourceFile): Array<TimerUse> {
 }
 
 function pollsInFile(file: string): Array<TimerUse> {
-  return pollsIn(parse(file, fs.readFileSync(file, "utf8")));
+  const text: string = fs.readFileSync(file, "utf8");
+
+  // Most modules have no timer at all: only those that do are parsed.
+  if (!text.includes("setInterval")) {
+    return [];
+  }
+
+  return pollsIn(parse(file, text));
+}
+
+// A listed timer's own: in its module, its callback making the call it names.
+function isLeft(file: string, poll: TimerUse): boolean {
+  return TIMERS_LEFT.some((left: TimerLeft): boolean => {
+    return left.file === file && poll.calls.includes(left.calls);
+  });
 }
 
 function pollsInText(text: string): Array<TimerUse> {
@@ -171,14 +267,18 @@ function pollsInText(text: string): Array<TimerUse> {
 }
 
 describe("the scan itself", () => {
-  test("finds the pages: every View folder's modules", () => {
-    expect(VIEW_MODULES.length).toBeGreaterThan(300);
-    expect(VIEW_MODULES.map(toPagePath)).toEqual(
+  test("finds every module of the Dashboard: its pages, components and hooks", () => {
+    expect(DASHBOARD_MODULES.length).toBeGreaterThan(5000);
+    expect(DASHBOARD_MODULES.map(toSourcePath)).toEqual(
       expect.arrayContaining([
-        "Kubernetes/View/Index.tsx",
-        "Host/View/Overview.tsx",
-        "OpenStack/View/Checks.tsx",
-        "Kubernetes/View/AI/Agent.tsx",
+        "Pages/Kubernetes/View/Index.tsx",
+        "Pages/Host/View/Overview.tsx",
+        "Pages/OpenStack/View/Checks.tsx",
+        "Pages/Kubernetes/View/AI/Agent.tsx",
+        "Components/Cloud/CloudAttentionCard.tsx",
+        "Components/AI/AiHoldNotice.tsx",
+        "Components/Monitor/Overview/useMonitorOverviewData.ts",
+        "Pages/Runbook/View/ExecutionView.tsx",
       ]),
     );
   });
@@ -220,40 +320,64 @@ describe("the scan itself", () => {
   });
 });
 
-describe("a page under a View folder", () => {
+describe("a module of the Dashboard", () => {
   test("runs no timer around a read but those listed, each with its reason", () => {
     const unlisted: Array<string> = [];
 
-    for (const file of VIEW_MODULES) {
-      const page: string = toPagePath(file);
-
-      if (POLLS_LEFT[page]) {
-        continue;
-      }
+    for (const file of DASHBOARD_MODULES) {
+      const module: string = toSourcePath(file);
 
       for (const poll of pollsInFile(file)) {
-        unlisted.push(`${page}:${poll.line} calls ${poll.calls.join(", ")}`);
+        if (isLeft(module, poll)) {
+          continue;
+        }
+
+        unlisted.push(`${module}:${poll.line} calls ${poll.calls.join(", ")}`);
       }
     }
 
     /*
      * A new one: refresh through useAutoRefresh (Components/TelemetryResource)
      * when the person picks how often, or useVisibilityAwareInterval
-     * (Common/UI/Hooks) when the page does - returning the round's promise,
-     * so a tick never starts one on top of another.
+     * (Common/UI/Hooks) when the code does - `pending ? INTERVAL_MS : null`,
+     * returning the round's promise, so a tick never starts one on top of
+     * another.
      */
     expect(unlisted).toEqual([]);
   });
 
-  test.each(Object.keys(POLLS_LEFT))(
-    "%s is still on the list only while it still polls: once moved, take it off",
-    (page: string) => {
-      const file: string = path.join(PAGES_DIR, ...page.split("/"));
+  test.each(
+    TIMERS_LEFT.map((left: TimerLeft): [string, string, string] => {
+      return [left.file, left.calls, left.why];
+    }),
+  )(
+    "%s's timer calling %s is still on the list only while it is still there: once moved, take it off",
+    (file: string, calls: string, why: string) => {
+      const full: string = path.join(DASHBOARD_DIR, ...file.split("/"));
 
-      expect(fs.existsSync(file)).toBe(true);
-      expect(pollsInFile(file).length).toBeGreaterThan(0);
+      expect(fs.existsSync(full)).toBe(true);
+      expect(
+        pollsInFile(full).filter((poll: TimerUse): boolean => {
+          return poll.calls.includes(calls);
+        }).length,
+      ).toBeGreaterThan(0);
+      // Said as a sentence a reviewer reads.
+      expect(why).toMatch(/^[A-Z].+\.$/);
     },
   );
+
+  test("each listed timer is told apart from the module's others: one entry, one timer", () => {
+    for (const left of TIMERS_LEFT) {
+      const full: string = path.join(DASHBOARD_DIR, ...left.file.split("/"));
+
+      expect({
+        left: `${left.file} ${left.calls}`,
+        timers: pollsInFile(full).filter((poll: TimerUse): boolean => {
+          return poll.calls.includes(left.calls);
+        }).length,
+      }).toEqual({ left: `${left.file} ${left.calls}`, timers: 1 });
+    }
+  });
 });
 
 /*
@@ -374,6 +498,78 @@ describe.each(MOVED_IN_12441)(
       expect(countOf(source, "useVisibilityAwareInterval(")).toBe(1);
       expect(source).not.toContain("setInterval(");
       expect(pollsInFile(full)).toEqual([]);
+    });
+  },
+);
+
+/*
+ * #12692: every other poll of the Dashboard that read on a setInterval of
+ * its own while something was pending - an AI hold, triage, fix or round,
+ * a connection, a first record or first data awaited, a collection, a
+ * scan, a capture or a device add under way, a template change, a live
+ * session replay - and the monitor and SLO overviews, the fleet console
+ * and a runbook's run, which skipped their ticks while hidden by hand.
+ * Each reads through useVisibilityAwareInterval now, as many times as it
+ * polled, and keeps no timer around a read. What each does - nothing while
+ * the tab is hidden, one read on coming back, none on top of a read still
+ * running where the tick waits for its read - is rendered for real in its
+ * own suite in Common/Tests/App/Dashboard (and Common/Tests/UI/Rum for the
+ * replay's rail and pin).
+ */
+const MOVED_IN_12692: Array<[string, number]> = [
+  ["Components/AI/AiHoldNotice.tsx", 1],
+  ["Components/AIInsights/UseInsightFixTasks.ts", 1],
+  ["Components/AutoRemediation/RemediationStep.tsx", 2],
+  ["Components/AutoRemediation/useRemediationRounds.ts", 1],
+  ["Components/Code/CodeTaskList.tsx", 1],
+  ["Components/Exceptions/ExceptionAIAssistance.tsx", 1],
+  ["Components/SecurityCase/AiResponse/SecurityCaseAiHoldNotice.tsx", 1],
+  ["Components/SecurityCase/AiResponse/SecurityCaseAiResponseSection.tsx", 1],
+  ["Components/SecurityCase/SecurityCaseAiCard.tsx", 2],
+  ["Components/SecurityPlaybook/useSecurityPlaybookRuns.ts", 1],
+  ["Components/Cloud/Connect/CloudConnectionsTable.tsx", 1],
+  ["Components/HostCollector/HostConnectionWatch.tsx", 1],
+  ["Components/Infrastructure/UseFirstRecordWatch.ts", 1],
+  ["Components/Network/useNetworkProbes.ts", 1],
+  ["Components/ResourceOnboarding/ResourceConnectionWatch.tsx", 2],
+  ["Components/SecurityEvents/SecurityEventsSetupGuide.tsx", 1],
+  ["Components/Telemetry/Documentation.tsx", 1],
+  ["Components/NetworkEvents/NetworkEventsView.tsx", 1],
+  ["Pages/SecurityEvents/Settings/ErasureRequests.tsx", 1],
+  ["Components/OpenStack/OpenStackCollectionStatusCard.tsx", 1],
+  ["Components/VMware/VMwareCollectionStatusCard.tsx", 1],
+  ["Components/XcpNg/XcpNgConnectionStatusCard.tsx", 1],
+  ["Pages/StorageArray/ConnectionView.tsx", 1],
+  ["Components/NetworkTraffic/Meraki/MerakiConnectionsCard.tsx", 2],
+  ["Components/NetworkTraffic/Meraki/MerakiDeviceAppliance.tsx", 1],
+  ["Components/NetworkDevice/useDiscoveryScanLiveUpdates.ts", 1],
+  ["Components/NetworkDevice/useNetworkDeviceRefresh.ts", 1],
+  ["Components/PacketCapture/PacketCapturesTable.tsx", 1],
+  ["Components/Monitor/TemplateChange/MonitorTemplateChangesNotice.tsx", 1],
+  ["Pages/Monitor/Settings/MonitorTemplatesView.tsx", 1],
+  ["Components/SessionReplay/Rail/ReplayRail.tsx", 1],
+  ["Components/SessionReplay/ReplayPinControl.tsx", 1],
+  ["Components/SessionReplay/SessionReplayPlayer.tsx", 1],
+  ["Components/Fleet/FleetConsoleView.tsx", 1],
+  ["Components/Monitor/Overview/useMonitorOverviewData.ts", 1],
+  ["Components/Slo/useSloOverviewData.ts", 1],
+  ["Pages/Runbook/View/ExecutionView.tsx", 1],
+];
+
+describe.each(MOVED_IN_12692)(
+  "%s reads again only while its tab is shown (#12692)",
+  (module: string, hookCalls: number) => {
+    const full: string = path.join(DASHBOARD_DIR, ...module.split("/"));
+
+    test("through useVisibilityAwareInterval, once a poll, with no timer around a read", () => {
+      const source: string = fs.readFileSync(full, "utf8");
+
+      expect(countOf(source, "useVisibilityAwareInterval(")).toBe(hookCalls);
+      expect(
+        pollsInFile(full).filter((poll: TimerUse): boolean => {
+          return !isLeft(module, poll);
+        }),
+      ).toEqual([]);
     });
   },
 );

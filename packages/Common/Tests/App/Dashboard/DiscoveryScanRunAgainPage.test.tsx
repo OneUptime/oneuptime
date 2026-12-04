@@ -31,6 +31,7 @@ import Column from "../../../UI/Components/ModelTable/Column";
 import ActionButtonSchema from "../../../UI/Components/ActionButton/ActionButtonSchema";
 import { getDiscoveryScanRunRoute } from "../../../Utils/NetworkDiscovery/DiscoveryScanRun";
 import DiscoveryImportFakeServer from "./DiscoveryImportFakeServer";
+import { tickOnTheInterval } from "./SlowLoadHarness";
 
 /*
  * RUN AGAIN ON NETWORK > DISCOVERY (OneUptime issue #10334), as the page
@@ -155,10 +156,8 @@ function runAgainButton(): HTMLElement | null {
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["performance"] });
   jest.setSystemTime(new Date("2026-11-22T10:00:00Z"));
-  Object.defineProperty(document, "hidden", {
-    configurable: true,
-    value: false,
-  });
+  // The live updates read every ten seconds exactly: their spread pinned (#12692).
+  tickOnTheInterval();
   capturedTable = null;
   mockRows = [];
   jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);

@@ -50,6 +50,7 @@ import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/Resizab
 import useResizableColumns, {
   ResizableColumns,
 } from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -60,7 +61,6 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
 } from "react";
 
@@ -134,9 +134,6 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
     column: "status",
     direction: "asc",
   });
-  const lastFetchedAtRef: React.MutableRefObject<number> = useRef<number>(
-    Date.now(),
-  );
   const [activeModal, setActiveModal] = useState<{
     item: FleetItem;
     mode: "upgrade" | "troubleshoot";
@@ -166,7 +163,6 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
         });
         setItems(result.items);
         setHadPartialFailure(result.hadPartialFailure);
-        lastFetchedAtRef.current = Date.now();
       } catch {
         setHadPartialFailure(true);
       } finally {
@@ -181,45 +177,17 @@ const FleetConsoleView: FunctionComponent = (): ReactElement => {
     void fetchFleet(false);
   }, [fetchFleet]);
 
-  useEffect(() => {
-    if (!autoRefreshEnabled) {
-      return undefined;
-    }
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      if (
-        typeof document !== "undefined" &&
-        document.visibilityState !== "visible"
-      ) {
-        return;
-      }
-      void fetchFleet(true);
-    }, FLEET_AUTO_REFRESH_INTERVAL_MS);
-
-    const handleVisibilityChange: () => void = (): void => {
-      if (
-        typeof document !== "undefined" &&
-        document.visibilityState === "visible" &&
-        Date.now() - lastFetchedAtRef.current >= FLEET_AUTO_REFRESH_INTERVAL_MS
-      ) {
-        void fetchFleet(true);
-      }
-    };
-
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", handleVisibilityChange);
-    }
-
-    return () => {
-      clearInterval(interval);
-      if (typeof document !== "undefined") {
-        document.removeEventListener(
-          "visibilitychange",
-          handleVisibilityChange,
-        );
-      }
-    };
-  }, [autoRefreshEnabled, fetchFleet]);
+  /*
+   * Auto-refresh reads the fleet again, quietly, every 30 seconds while it
+   * is on, paused while the tab is hidden (#12692): one read on coming back
+   * once 30 seconds have passed, and none while the last one is still out.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return fetchFleet(true);
+    },
+    autoRefreshEnabled ? FLEET_AUTO_REFRESH_INTERVAL_MS : null,
+  );
 
   const summary: FleetSummaryCounts = useMemo(() => {
     return getFleetSummaryCounts(items);

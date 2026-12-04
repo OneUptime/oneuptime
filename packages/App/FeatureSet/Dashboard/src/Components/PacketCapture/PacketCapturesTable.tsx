@@ -52,6 +52,7 @@ import PermissionGate, {
 } from "Common/UI/Utils/PermissionGate";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, {
   Fragment,
   FunctionComponent,
@@ -191,32 +192,34 @@ const PacketCapturesTable: FunctionComponent<ComponentProps> = (
     { sentence: PACKET_CAPTURE_STOP_REFUSED_MESSAGE },
   );
 
+  const refresh: () => void = (): void => {
+    setRefreshToggle(OneUptimeDate.getCurrentDate().toISOString());
+  };
+
   /*
-   * While something is waiting or running: re-read the list every few
-   * seconds, and tick the running clocks every second in between.
+   * While something is waiting or running: re-read the list every five
+   * seconds - paused while the tab is hidden, once on coming back (#12692) -
+   * and tick the running clocks every second in between.
    */
+  useVisibilityAwareInterval(
+    refresh,
+    isActive ? PACKET_CAPTURE_POLL_INTERVAL_IN_MS : null,
+  );
+
   useEffect(() => {
     if (!isActive) {
       return;
     }
 
-    const poll: ReturnType<typeof setInterval> = setInterval(() => {
-      setRefreshToggle(OneUptimeDate.getCurrentDate().toISOString());
-    }, PACKET_CAPTURE_POLL_INTERVAL_IN_MS);
-
+    // A clock: it reads nothing, so it may tick on its own.
     const tick: ReturnType<typeof setInterval> = setInterval(() => {
       setNow(OneUptimeDate.getCurrentDate());
     }, 1000);
 
     return () => {
-      clearInterval(poll);
       clearInterval(tick);
     };
   }, [isActive]);
-
-  const refresh: () => void = (): void => {
-    setRefreshToggle(OneUptimeDate.getCurrentDate().toISOString());
-  };
 
   const renderStatus: (item: PacketCapture) => ReactElement = (
     item: PacketCapture,
