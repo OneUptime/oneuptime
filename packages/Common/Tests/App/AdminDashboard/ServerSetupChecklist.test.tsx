@@ -105,6 +105,8 @@ import {
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
 } from "../../../Types/Backup/BackupScriptRun";
+import { BackupFrequency } from "../../../Types/Backup/BackupSchedule";
+import { SERVER_SETUP_BACKUP_SCHEDULE_WORDS } from "../../../Types/ServerSetup/ServerSetupBackupSchedule";
 import {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -891,6 +893,51 @@ describe("what done was checked against", () => {
       "The bucket refused the upload.",
     ]);
     expect(actionsOf(failed)[0]).toBe(
+      "route | Set up backups | /admin/settings/backups",
+    );
+  });
+
+  // #12900: when the schedule runs the next backup; a schedule turned off is not "Backed up on a schedule.".
+  test("a backup on time: when the next one runs; a schedule turned off: out of date, and where to turn it on", () => {
+    const finishedAt: string = new Date(
+      Date.now() - 3 * 60 * 60 * 1000,
+    ).toISOString();
+    const next: string = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const onSchedule: (isEnabled: boolean) => ServerSetupRow = (
+      isEnabled: boolean,
+    ): ServerSetupRow => {
+      return row(
+        rowsFor(
+          answerFor({
+            lastBackup: { succeeded: true, finishedAt, error: null },
+            backupSchedule: {
+              isEnabled,
+              frequency: BackupFrequency.Daily,
+              nextBackupAt: next,
+              isLicensed: true,
+            },
+            hasScheduledBackups: true,
+          }),
+        ),
+        ServerSetupCheckId.Backups,
+      );
+    };
+
+    const onTime: ServerSetupRow = onSchedule(true);
+
+    expect(words(onTime.status)).toBe("Backed up on a schedule.");
+    expect(onTime.checked.map(words)).toEqual([
+      `The last backup finished on [${finishedAt}].`,
+      `The next backup runs on [${next}].`,
+    ]);
+
+    const off: ServerSetupRow = onSchedule(false);
+
+    expect(off.isFinished).toBe(false);
+    expect(words(off.status)).toBe(
+      `Scheduled backups are off; the last one finished on [${finishedAt}].`,
+    );
+    expect(actionsOf(off)[0]).toBe(
       "route | Set up backups | /admin/settings/backups",
     );
   });
@@ -1974,6 +2021,8 @@ const ALL_WORDS: Array<string> = Array.from(
     ...Object.values(SERVER_TEST_SEND_WORDS),
     ...Object.values(SERVER_TEST_CARD_COPY),
     ...Object.values(SERVER_SETUP_BACKUP_SCRIPT_WORDS),
+    // What the Backups item says of the Enterprise Edition's schedule (#12900).
+    ...Object.values(SERVER_SETUP_BACKUP_SCHEDULE_WORDS),
     ...Object.values(SERVER_TEST_PUSH_REASONS),
     SERVER_TEST_PUSH_DESCRIPTION,
     // Settings > Call and SMS's check of its own gateway (#7029).

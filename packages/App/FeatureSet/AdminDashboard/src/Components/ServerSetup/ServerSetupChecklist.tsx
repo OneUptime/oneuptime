@@ -11,6 +11,7 @@ import {
   ServerSendingState,
 } from "Common/Types/ServerSending/ServerSendingStatus";
 import { BackupScriptOffsiteOutcome } from "Common/Types/Backup/BackupScriptRun";
+import { SERVER_SETUP_BACKUP_SCHEDULE_WORDS } from "Common/Types/ServerSetup/ServerSetupBackupSchedule";
 import ServerSetupChecklistUtil, {
   getServerSetupBackupGuides,
   SERVER_SETUP_ADMIN_PATHS,
@@ -611,6 +612,14 @@ export const getServerSetupRow: (data: {
           template: SERVER_SETUP_CHECKED_WORDS.lastBackup,
           values: { time: time },
         });
+
+        // When the schedule makes the next one (#12900).
+        if (check.nextBackupAt) {
+          checked.push({
+            template: SERVER_SETUP_BACKUP_SCHEDULE_WORDS.nextBackup,
+            values: { time: data.formatTime(check.nextBackupAt) },
+          });
+        }
 
         // Kept on this server only: where to copy it (#12899).
         if (check.backupOffsite === BackupScriptOffsiteOutcome.Skipped) {

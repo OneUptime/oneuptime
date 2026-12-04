@@ -17,6 +17,7 @@ import {
   getServerTwilioProjectCallVoices,
 } from "../ServerTwilioConfig";
 import { getServerInstallKind } from "./ServerInstallKind";
+import EnterpriseBackupSchedule from "../Backup/EnterpriseBackupSchedule";
 import ServedCertificate from "../InstanceHealth/ServedCertificate";
 import { toServerEmailSettings } from "../ServerEmailSettings";
 import ServerSendingStatus from "../ServerSending/ServerSendingStatus";
@@ -316,6 +317,7 @@ export default class ServerSetupChecklist {
     const [
       globalProbes,
       lastBackup,
+      backupSchedule,
       hasAiProvider,
       hasSingleSignOn,
       servedCertificate,
@@ -334,6 +336,15 @@ export default class ServerSetupChecklist {
         },
         null,
         "the last backup",
+        unreadable,
+      ),
+      // The schedule the last backup is judged by (#12900).
+      ServerSetupChecklist.orDefault<ServerSetupFacts["backupSchedule"]>(
+        () => {
+          return EnterpriseBackupSchedule.read();
+        },
+        null,
+        "the backup schedule",
         unreadable,
       ),
       ServerSetupChecklist.orDefault<boolean>(
@@ -388,6 +399,7 @@ export default class ServerSetupChecklist {
         lastFailure: config?.updateCheckLastFailure || null,
       },
       lastBackup: lastBackup,
+      backupSchedule: backupSchedule,
       lastScriptBackup: readBackupScriptRun(config?.backupScriptLastRun),
       hasScheduledBackups: EnterpriseEdition.isLoaded(),
       installKind: getServerInstallKind(process.env),

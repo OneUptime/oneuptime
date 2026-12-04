@@ -6,6 +6,12 @@ import {
   isBackupScriptClickhouseFailed,
   isBackupScriptOffsiteFailed,
 } from "../Backup/BackupScriptRun";
+import {
+  getBackupScheduleStop,
+  getBackupScheduleStopWords,
+  ServerSetupBackupSchedule,
+  ServerSetupBackupScheduleStop,
+} from "./ServerSetupBackupSchedule";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
   ServerGlobalProbesStatus,
@@ -696,6 +702,13 @@ export interface ServerSetupFacts {
     error: string | null;
   } | null;
   /*
+   * The Enterprise Edition's backup schedule (#12900): whether it is on,
+   * how often, when it runs next and whether the license lets it. Null
+   * where backups are not set up, or the schedule could not be read; left
+   * out by an older server. The last backup is not judged by it then.
+   */
+  backupSchedule?: ServerSetupBackupSchedule | null | undefined;
+  /*
    * The last run of `npm run backup` that told the server it ran (#7026):
    * none on a server it never told, or whose script is older than that.
    */
@@ -780,6 +793,13 @@ export interface ServerSetupCheckResult {
    * when it backed up and said (Backups only, #12899).
    */
   backupOffsite?: BackupScriptOffsiteOutcome | undefined;
+  /*
+   * Why the Enterprise Edition's scheduled backups made no backup lately,
+   * when the check is out of date for it (Backups only, #12900).
+   */
+  backupScheduleStop?: ServerSetupBackupScheduleStop | undefined;
+  // When the schedule runs the next backup, as an ISO date, while it backs up on time (Backups only, #12900).
+  nextBackupAt?: string | undefined;
   /*
    * Each app, where it stands and why it fails (Slack and Microsoft Teams
    * only, #12944): what the row says under it, and OneUptime Health's
@@ -1237,6 +1257,12 @@ export default class ServerSetupChecklistUtil {
    *
    *   - A scheduled backup: done or failing, as #6824 had it. A failed one
    *     is the server's own job failing, and no confirmation undoes it.
+   *     One that succeeded is out of date (stale) when the schedule stopped
+   *     making backups (#12900): turned off, no longer licensed, or late
+   *     (ServerSetupBackupSchedule). An admin may then say the server is
+   *     backed up some other way, and a confirmation made after that backup
+   *     says more than it; the schedule's next backup says more again. On
+   *     time, it says when the next one runs.
    *   - A script's run: done while it is less than a week old, then out of
    *     date (stale); failing when pg_dump did not finish - or was refused
    *     for lack of disk space (#12897), which it says - or when it did
@@ -1358,6 +1384,18 @@ export default class ServerSetupChecklistUtil {
       return answer;
     }
 
+    // A backup the server made that succeeded, judged by the schedule that made it (#12900).
+    if (scheduled && scheduled.succeeded && facts.backupSchedule) {
+      return ServerSetupChecklistUtil.evaluateScheduledBackup({
+        facts: facts,
+        scheduled: scheduled,
+        schedule: facts.backupSchedule,
+        choice: choice || null,
+        now: now,
+        withBackupFacts: withBackupFacts,
+      });
+    }
+
     let status: ServerSetupStatus = choice
       ? ServerSetupStatus.Confirmed
       : ServerSetupStatus.NotSetUp;
@@ -1381,6 +1419,83 @@ export default class ServerSetupChecklistUtil {
       }),
       scheduled ? ServerSetupBackupMadeBy.Schedule : null,
     );
+  }
+
+  /*
+   * A scheduled backup that succeeded (#12900): done while the schedule
+   * makes backups on time, with when the next one runs; out of date when
+   * it stopped, and why. A confirmation made after that backup says the
+   * server is backed up some other way.
+   */
+  private static evaluateScheduledBackup(data: {
+    facts: ServerSetupFacts;
+    scheduled: NonNullable<ServerSetupFacts["lastBackup"]>;
+    schedule: ServerSetupBackupSchedule;
+    choice: ServerSetupChoice | null;
+    now: Date;
+    withBackupFacts: (
+      answer: ServerSetupCheckResult,
+      madeBy: ServerSetupBackupMadeBy | null,
+    ) => ServerSetupCheckResult;
+  }): ServerSetupCheckResult {
+    const stop: ServerSetupBackupScheduleStop | null = getBackupScheduleStop({
+      schedule: data.schedule,
+      lastFinishedAt: data.scheduled.finishedAt,
+      now: data.now,
+    });
+
+    if (!stop) {
+      const answer: ServerSetupCheckResult = data.withBackupFacts(
+        ServerSetupChecklistUtil.result({
+          id: ServerSetupCheckId.Backups,
+          status: ServerSetupStatus.Done,
+          facts: data.facts,
+          time: data.scheduled.finishedAt,
+          isChoiceApplicable: false,
+        }),
+        ServerSetupBackupMadeBy.Schedule,
+      );
+
+      if (data.schedule.nextBackupAt) {
+        answer.nextBackupAt = data.schedule.nextBackupAt;
+      }
+
+      return answer;
+    }
+
+    const finishedAt: number | null = ServerSetupChecklistUtil.timeOf(
+      data.scheduled.finishedAt,
+    );
+    const choiceAt: number | null = data.choice
+      ? ServerSetupChecklistUtil.timeOf(data.choice.at)
+      : null;
+
+    if (choiceAt !== null && (finishedAt === null || choiceAt > finishedAt)) {
+      return data.withBackupFacts(
+        ServerSetupChecklistUtil.result({
+          id: ServerSetupCheckId.Backups,
+          status: ServerSetupStatus.Confirmed,
+          facts: data.facts,
+        }),
+        null,
+      );
+    }
+
+    const answer: ServerSetupCheckResult = data.withBackupFacts(
+      ServerSetupChecklistUtil.result({
+        id: ServerSetupCheckId.Backups,
+        status: ServerSetupStatus.Stale,
+        facts: data.facts,
+        time: data.scheduled.finishedAt,
+        // Offered while it is out of date: an admin who backs the server up some other way says so.
+        isChoiceApplicable: true,
+      }),
+      ServerSetupBackupMadeBy.Schedule,
+    );
+
+    answer.backupScheduleStop = stop;
+
+    return answer;
   }
 
   private static evaluateUpdateChecks(
@@ -1654,6 +1769,7 @@ export default class ServerSetupChecklistUtil {
    * where the Enterprise Edition's say "Backed up on a schedule.", and a
    * run refused for lack of disk space says that (#12897). Whether it was
    * copied off the server is said too, and a copy that failed (#12899).
+   * Scheduled backups that stopped say why (#12900).
    */
   public static getStatusWords(check: {
     id: ServerSetupCheckId;
@@ -1661,6 +1777,7 @@ export default class ServerSetupChecklistUtil {
     backupMadeBy?: ServerSetupBackupMadeBy | undefined;
     backupRefused?: BackupScriptRefusal | undefined;
     backupOffsite?: BackupScriptOffsiteOutcome | undefined;
+    backupScheduleStop?: ServerSetupBackupScheduleStop | undefined;
     isUndelivered?: boolean | undefined;
   }): string {
     // Sent, and not delivered (#12936): said so, not that nothing went out.
@@ -1706,6 +1823,15 @@ export default class ServerSetupChecklistUtil {
       check.backupRefused === BackupScriptRefusal.NoRoom
     ) {
       return SERVER_SETUP_BACKUP_SCRIPT_WORDS.failedForRoom;
+    }
+
+    // Scheduled backups that stopped making backups, and why (#12900).
+    if (
+      check.id === ServerSetupCheckId.Backups &&
+      check.status === ServerSetupStatus.Stale &&
+      check.backupScheduleStop
+    ) {
+      return getBackupScheduleStopWords(check.backupScheduleStop);
     }
 
     return SERVER_SETUP_STATUS_WORDS[check.id][check.status] || "";
@@ -1838,6 +1964,19 @@ export default class ServerSetupChecklistUtil {
                       "backupOffsite"
                     ] as BackupScriptOffsiteOutcome,
                   }
+                : {}),
+              ...(Object.values(ServerSetupBackupScheduleStop).includes(
+                row["backupScheduleStop"] as ServerSetupBackupScheduleStop,
+              )
+                ? {
+                    backupScheduleStop: row[
+                      "backupScheduleStop"
+                    ] as ServerSetupBackupScheduleStop,
+                  }
+                : {}),
+              ...(typeof row["nextBackupAt"] === "string" &&
+              !Number.isNaN(new Date(row["nextBackupAt"]).getTime())
+                ? { nextBackupAt: row["nextBackupAt"] }
                 : {}),
             }
           : {}),
