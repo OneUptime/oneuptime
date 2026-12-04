@@ -23,7 +23,9 @@ import MonitorHeartbeatState, {
   HeartbeatKind,
   HeartbeatWrite,
 } from "Common/Server/Utils/Monitor/MonitorHeartbeatState";
-import ReceivingCoverage from "Common/Server/Utils/Telemetry/ReceivingCoverage";
+import ReceivingCoverage, {
+  TELEMETRY_EVALUATION_MAX_DEFERRAL_MS,
+} from "Common/Server/Utils/Telemetry/ReceivingCoverage";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ProjectService from "Common/Server/Services/ProjectService";
 import OneUptimeDate from "Common/Types/Date";
@@ -212,6 +214,14 @@ const checkHeartbeatPage: (
         );
 
   const checkedAt: Date = OneUptimeDate.getCurrentDate();
+
+  /*
+   * Read after the arrivals: a store emptied before they were read is found
+   * empty here too (isWithinArrivalStoreGrace).
+   */
+  const keepingSince: Date | null =
+    await IncomingRequestReceivedAtStore.getKeepingSince(checkedAt);
+
   const candidates: Array<{
     monitor: Monitor;
     request: IncomingMonitorRequest;
@@ -287,6 +297,20 @@ const checkHeartbeatPage: (
     if (skippableIds.has(candidate.monitor.id!.toString().toLowerCase())) {
       logger.debug(
         `Incoming request monitor ${candidate.monitor.id?.toString()}: its latest request was evaluated and no heartbeat window has passed since. Skipping.`,
+      );
+      continue;
+    }
+
+    if (
+      isWithinArrivalStoreGrace({
+        monitorSteps: candidate.monitor.monitorSteps,
+        receivedAt: candidate.request.incomingRequestReceivedAt,
+        checkedAt: checkedAt,
+        keepingSince: keepingSince,
+      })
+    ) {
+      logger.debug(
+        `Incoming request monitor ${candidate.monitor.id?.toString()}: the arrival store has kept arrivals for less than its heartbeat window, and none from it. Skipping.`,
       );
       continue;
     }
@@ -468,6 +492,21 @@ const checkHeartBeat: (monitor: Monitor) => Promise<void> = async (
     }
 
     if (
+      isWithinArrivalStoreGrace({
+        monitorSteps: monitor.monitorSteps,
+        receivedAt: incomingRequest.incomingRequestReceivedAt,
+        checkedAt: checkedAt,
+        keepingSince:
+          await IncomingRequestReceivedAtStore.getKeepingSince(checkedAt),
+      })
+    ) {
+      logger.debug(
+        `Incoming request monitor ${monitor.id?.toString()}: the arrival store has kept arrivals for less than its heartbeat window, and none from it. Skipping.`,
+      );
+      return;
+    }
+
+    if (
       await isWithinReceivingOutageGrace({
         monitorSteps: monitor.monitorSteps,
         receivedAt: incomingRequest.incomingRequestReceivedAt,
@@ -573,6 +612,60 @@ function getShortestHeartbeatWindowMinutes(
   }
 
   return shortest ?? DEFAULT_HEARTBEAT_GRACE_WINDOW_MINUTES;
+}
+
+/*
+ * Whether the arrival store has not kept arrivals long enough to say this
+ * monitor fell silent (IncomingRequestReceivedAtStore.getKeepingSince).
+ *
+ * Right after the store comes back empty, a monitor's latest arrival is the
+ * time Postgres kept, which trails the arrivals by however far behind the
+ * queue was. On 2026-11-27 the queue's Valkey, where the store lives too,
+ * restarted empty while heartbeats were eleven minutes behind, and the next
+ * sweep set twelve monitors with live senders Offline against their
+ * ten-minute window. The queue's loss watch (TelemetryQueueLossWatch)
+ * records such a loss as time OneUptime was not receiving, but only at an
+ * ingress process's next receiving heartbeat, up to 30 seconds later, and
+ * through a batched write: a sweep in between judged the stale time.
+ *
+ * So a monitor the store has heard nothing from since it started keeping
+ * arrivals is judged once the store has kept them for the monitor's whole
+ * heartbeat window, and never more than TELEMETRY_EVALUATION_MAX_DEFERRAL_MS
+ * (15 minutes) after it started: as long as a telemetry check waits after
+ * time OneUptime was not receiving. By then the loss watch has long recorded
+ * what the queue lost, so the lost time no longer counts toward a longer
+ * window (ReceivingSilence), and a day-long window is not left unjudged for
+ * a day after a restart, or after the release that brings this in. A sender
+ * that is up is heard from well before then, and one that stopped is judged
+ * as before, at most that late. With the store keeping arrivals for longer,
+ * or unable to say, this never skips.
+ */
+function isWithinArrivalStoreGrace(data: {
+  monitorSteps: MonitorSteps | undefined;
+  receivedAt: Date | undefined;
+  checkedAt: Date;
+  keepingSince: Date | null | undefined;
+}): boolean {
+  if (!(data.keepingSince instanceof Date)) {
+    return false;
+  }
+
+  // Not a Date - a stored value track() could not parse: judged as before.
+  if (!(data.receivedAt instanceof Date)) {
+    return false;
+  }
+
+  // The store has kept an arrival from this monitor since it started.
+  if (data.receivedAt.getTime() >= data.keepingSince.getTime()) {
+    return false;
+  }
+
+  const graceInMs: number = Math.min(
+    getShortestHeartbeatWindowMinutes(data.monitorSteps) * 60_000,
+    TELEMETRY_EVALUATION_MAX_DEFERRAL_MS,
+  );
+
+  return data.checkedAt.getTime() - data.keepingSince.getTime() < graceInMs;
 }
 
 /*

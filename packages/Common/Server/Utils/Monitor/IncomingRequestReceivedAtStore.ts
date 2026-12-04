@@ -54,6 +54,13 @@ export default class IncomingRequestReceivedAtStore {
     OneUptimeDate.getSecondsInDays(1);
 
   /*
+   * The note of since when the store has kept arrivals (getKeepingSince),
+   * in the markers' namespace. A marker is named by a SHA-256 in hex, so no
+   * secret key's marker can be named this.
+   */
+  public static readonly KEEPING_SINCE_KEY: string = "keeping-since";
+
+  /*
    * Ingest edge: record that a request on this secret key arrived at
    * receivedAt, if the key is one a trusted caller has registered. Never
    * creates a key and never throws.
@@ -263,6 +270,77 @@ export default class IncomingRequestReceivedAtStore {
     }
 
     return fallback;
+  }
+
+  /*
+   * Heartbeat cron: since when the store has kept every arrival, or null
+   * when Redis cannot say.
+   *
+   * A store that comes back empty - its Valkey restarted without its data,
+   * was flushed, or failed over to an empty replica - has lost every arrival
+   * it held. The cron then re-registers each monitor with the time Postgres
+   * kept, which trails the arrivals by however far behind the queue was. On
+   * 2026-11-27 that was about eleven minutes: the queue's Valkey restarted
+   * empty, and twelve monitors whose senders were up were set Offline within
+   * a minute. What the store says of a monitor from before this instant may
+   * be that stale time, not a silence it saw.
+   *
+   * The first call to find the note missing writes now, so the instant is
+   * when the store started keeping arrivals again, at most one sweep late.
+   * Every call re-arms the note for as long as a marker lives: it lapses only
+   * if no sweep runs for that long, and starts again then. Never throws.
+   */
+  @CaptureSpan()
+  public static async getKeepingSince(now: Date): Promise<Date | null> {
+    const nowInMs: number | null = this.toEpochMs(now);
+
+    if (nowInMs === null) {
+      return null;
+    }
+
+    try {
+      const startedNow: boolean =
+        await GlobalCache.setStringIfNotExistsOrExtend(
+          this.NAMESPACE,
+          this.KEEPING_SINCE_KEY,
+          String(nowInMs),
+          {
+            expiresInSeconds: this.EXPIRES_IN_SECONDS,
+          },
+        );
+
+      if (startedNow) {
+        logger.info(
+          "The incoming request arrival store holds no arrival from before now: it is new, or its Valkey came back empty. A heartbeat monitor it has not heard from since is judged once it has kept arrivals for the monitor's heartbeat window, at most 15 minutes from now.",
+        );
+
+        return new Date(nowInMs);
+      }
+
+      const stored: string | null = await GlobalCache.getString(
+        this.NAMESPACE,
+        this.KEEPING_SINCE_KEY,
+      );
+
+      // Emptied again between the two calls: it keeps arrivals from now.
+      if (stored === null) {
+        return new Date(nowInMs);
+      }
+
+      const storedInMs: number = Number(stored);
+
+      return Number.isFinite(storedInMs) ? new Date(storedInMs) : null;
+    } catch (err) {
+      /*
+       * Debug, as isTracked: the arrivals read beside it logs a Redis that
+       * fails, once per sweep page.
+       */
+      logger.debug(
+        "Could not read since when the incoming request arrival store has kept arrivals. Heartbeat monitors are judged as if it always had.",
+      );
+      logger.debug(err);
+      return null;
+    }
   }
 
   /*

@@ -125,8 +125,9 @@ jest.mock("Common/Server/Utils/Monitor/MonitorResource", () => {
 
 /*
  * The arrival store is Redis-backed; its own logic is covered by
- * IncomingRequestReceivedAtStore.test.ts. Here track() answers whatever each
- * test needs, and the pure clamp is the real one.
+ * IncomingRequestReceivedAtStore.test.ts. Here track() and getKeepingSince()
+ * answer whatever each test needs - getKeepingSince nothing, a store that
+ * cannot say, unless a test sets it - and the pure clamp is the real one.
  */
 jest.mock("Common/Server/Utils/Monitor/IncomingRequestReceivedAtStore", () => {
   const actual: {
@@ -139,6 +140,7 @@ jest.mock("Common/Server/Utils/Monitor/IncomingRequestReceivedAtStore", () => {
     __esModule: true,
     default: {
       track: jest.fn(),
+      getKeepingSince: jest.fn(),
       getReceivedAtAsOf: actual.default.getReceivedAtAsOf,
     },
   };
@@ -180,6 +182,8 @@ const mockedLogger: { error: jest.Mock; debug: jest.Mock } =
   };
 const trackMock: jest.Mock =
   IncomingRequestReceivedAtStore.track as unknown as jest.Mock;
+const keepingSinceMock: jest.Mock =
+  IncomingRequestReceivedAtStore.getKeepingSince as unknown as jest.Mock;
 
 const NOW: Date = new Date("2026-07-27T10:00:00.000Z");
 const CREATED_AT: Date = new Date("2026-07-01T00:00:00.000Z");
@@ -2062,5 +2066,276 @@ describe("IncomingRequestMonitor:CheckHeartbeat writes and evaluates only when s
     const evaluated: IncomingMonitorRequest = monitorResourceMock.mock
       .calls[0]![0] as IncomingMonitorRequest;
     expect(evaluated.monitorId.toString()).toBe(MONITOR_B_ID.toString());
+  });
+});
+
+/*
+ * 2026-11-27: the queue's Valkey, where the arrival store lives too,
+ * restarted empty while heartbeats were about eleven minutes behind. The
+ * next sweep re-registered each monitor with the time Postgres kept - its
+ * last heartbeat a worker had stored, 23:46:43 to 23:46:50 - and set twelve
+ * monitors whose senders were up Offline against their ten-minute window,
+ * 23:58:17 to 23:58:36. The queue's loss watch records such a loss as time
+ * OneUptime was not receiving, but only at an ingress process's next
+ * receiving heartbeat, up to 30 seconds later: a sweep in between judged the
+ * stale time. The store now says since when it has kept arrivals
+ * (getKeepingSince), and a monitor it has heard nothing from since is judged
+ * once it has kept them for the monitor's whole heartbeat window.
+ */
+describe("IncomingRequestMonitor:CheckHeartbeat right after the arrival store comes back empty", () => {
+  const SECRET_KEY: ObjectID = new ObjectID(
+    "733adc28-ffb0-46b1-ae05-876239a9f9b8",
+  );
+
+  // The last heartbeat a worker stored: 11.5 minutes before this tick.
+  const LAST_STORED: Date = new Date(NOW.getTime() - 11.5 * 60_000);
+
+  const NOT_RECEIVED_IN_10_MINUTES: CriteriaFilter = {
+    checkOn: CheckOn.IncomingRequest,
+    filterType: FilterType.NotRecievedInMinutes,
+    value: 10,
+  };
+
+  function secondsBefore(date: Date, seconds: number): Date {
+    return new Date(date.getTime() - seconds * 1000);
+  }
+
+  // "Incoming Request not received in N minutes" sets it Offline, as Jake's.
+  function stepsWithWindow(minutes: number): MonitorSteps {
+    return {
+      data: {
+        monitorStepsInstanceArray: [
+          {
+            data: {
+              monitorCriteria: {
+                data: {
+                  monitorCriteriaInstanceArray: [
+                    {
+                      data: {
+                        filters: [
+                          {
+                            ...NOT_RECEIVED_IN_10_MINUTES,
+                            value: minutes,
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    } as unknown as MonitorSteps;
+  }
+
+  function heartbeatMonitor(
+    values: { id?: ObjectID; windowInMinutes?: number; lastStored?: Date } = {},
+  ): Monitor {
+    return makeMonitor({
+      id: values.id || MONITOR_A_ID,
+      monitorSteps: stepsWithWindow(values.windowInMinutes || 10),
+      incomingRequestSecretKey: SECRET_KEY,
+      incomingMonitorRequestAsReceived: {
+        incomingRequestReceivedAt: values.lastStored || LAST_STORED,
+      } as IncomingMonitorRequest,
+    });
+  }
+
+  function evaluatedMonitorIds(): Array<string> {
+    return monitorResourceMock.mock.calls.map((call: Array<unknown>) => {
+      return (call[0] as IncomingMonitorRequest).monitorId.toString();
+    });
+  }
+
+  afterEach(() => {
+    // What a test made the store say stays with that test.
+    keepingSinceMock.mockReset();
+    jest.restoreAllMocks();
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    // Results queued for a page a test's sweep never asked for go with it.
+    monitorService.findBy.mockReset();
+
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockImplementation(() => {
+      return new Date(NOW);
+    });
+
+    monitorService.findBy.mockResolvedValue([]);
+    monitorService.getEnabledMonitorQuery.mockReturnValue(
+      ENABLED_MONITOR_QUERY,
+    );
+    monitorService.updateColumnsByIdWithoutHooks.mockResolvedValue(undefined);
+    monitorService.rewriteLatestIncomingRequestForReaders.mockResolvedValue(
+      true,
+    );
+    projectService.getActiveProjectStatusQuery.mockReturnValue(
+      ACTIVE_PROJECT_QUERY,
+    );
+    monitorResourceMock.mockResolvedValue(undefined);
+
+    // The store came back empty: it re-registers the time Postgres kept.
+    trackMock.mockImplementation((input: { receivedAt: Date | string }) => {
+      return Promise.resolve(OneUptimeDate.fromString(input.receivedAt));
+    });
+
+    // ...and has kept arrivals for the 20 seconds since.
+    keepingSinceMock.mockResolvedValue(secondsBefore(NOW, 20));
+  });
+
+  test("the stored time alone reads as a sender gone silent: what set the twelve monitors Offline", async () => {
+    await expect(
+      IncomingRequestCriteria.isMonitorInstanceCriteriaFilterMet({
+        dataToProcess: {
+          projectId: PROJECT_ID,
+          monitorId: MONITOR_A_ID,
+          incomingRequestReceivedAt: LAST_STORED,
+          checkedAt: NOW,
+          onlyCheckForIncomingRequestReceivedAt: true,
+        },
+        criteriaFilter: NOT_RECEIVED_IN_10_MINUTES,
+      }),
+    ).resolves.toContain("not received in 10 minutes");
+  });
+
+  test("a monitor the store has heard nothing from since it came back empty is not judged inside its window", async () => {
+    monitorService.findBy.mockResolvedValueOnce([heartbeatMonitor()]);
+
+    await runWorkerTick();
+
+    expect(trackMock).toHaveBeenCalledTimes(1);
+    expect(monitorResourceMock).not.toHaveBeenCalled();
+  });
+
+  test("it is still not judged a second before the store has kept arrivals for its whole window", async () => {
+    keepingSinceMock.mockResolvedValue(secondsBefore(NOW, 10 * 60 - 1));
+    monitorService.findBy.mockResolvedValueOnce([heartbeatMonitor()]);
+
+    await runWorkerTick();
+
+    expect(monitorResourceMock).not.toHaveBeenCalled();
+  });
+
+  test("a sender that really stopped is judged missing once the store has kept arrivals for its whole window, at most one window late", async () => {
+    keepingSinceMock.mockResolvedValue(secondsBefore(NOW, 10 * 60));
+    monitorService.findBy.mockResolvedValueOnce([heartbeatMonitor()]);
+
+    await runWorkerTick();
+
+    expect(monitorResourceMock).toHaveBeenCalledTimes(1);
+    const payload: IncomingMonitorRequest = monitorResourceMock.mock
+      .calls[0]![0] as IncomingMonitorRequest;
+    expect(payload.incomingRequestReceivedAt.getTime()).toBe(
+      LAST_STORED.getTime(),
+    );
+
+    await expect(
+      IncomingRequestCriteria.isMonitorInstanceCriteriaFilterMet({
+        dataToProcess: payload,
+        criteriaFilter: NOT_RECEIVED_IN_10_MINUTES,
+      }),
+    ).resolves.toContain("not received in 10 minutes");
+  });
+
+  test("a heartbeat the store kept since it came back is judged at once, and reads as received", async () => {
+    const arrivedAt: Date = secondsBefore(NOW, 5);
+    trackMock.mockResolvedValue(new Date(arrivedAt));
+    monitorService.findBy.mockResolvedValueOnce([heartbeatMonitor()]);
+
+    await runWorkerTick();
+
+    expect(monitorResourceMock).toHaveBeenCalledTimes(1);
+    const payload: IncomingMonitorRequest = monitorResourceMock.mock
+      .calls[0]![0] as IncomingMonitorRequest;
+    expect(payload.incomingRequestReceivedAt.getTime()).toBe(
+      arrivedAt.getTime(),
+    );
+
+    await expect(
+      IncomingRequestCriteria.isMonitorInstanceCriteriaFilterMet({
+        dataToProcess: payload,
+        criteriaFilter: NOT_RECEIVED_IN_10_MINUTES,
+      }),
+    ).resolves.toBeNull();
+  });
+
+  test("each monitor waits for its own window: a 10-minute one is judged where a 60-minute one still waits", async () => {
+    // The store has kept arrivals for 12 minutes, with none from either.
+    keepingSinceMock.mockResolvedValue(secondsBefore(NOW, 12 * 60));
+    const lastStored: Date = secondsBefore(NOW, 25 * 60);
+    monitorService.findBy.mockResolvedValueOnce([
+      heartbeatMonitor({ id: MONITOR_A_ID, windowInMinutes: 10, lastStored }),
+      heartbeatMonitor({ id: MONITOR_B_ID, windowInMinutes: 60, lastStored }),
+    ]);
+
+    await runWorkerTick();
+
+    expect(evaluatedMonitorIds()).toEqual([MONITOR_A_ID.toString()]);
+  });
+
+  /*
+   * A day-long window - a nightly backup's heartbeat, say - is not left
+   * unjudged for a day after the store comes back, or after the release
+   * that brings the note in: it waits as long as a telemetry check waits
+   * after time OneUptime was not receiving. By then the loss watch has
+   * recorded what the queue lost, and the lost time does not count.
+   */
+  test("a longer window waits at most 15 minutes after the store came back", async () => {
+    const lastStored: Date = secondsBefore(NOW, 25 * 60);
+    const monitors: Array<Monitor> = [
+      heartbeatMonitor({ id: MONITOR_A_ID, windowInMinutes: 60, lastStored }),
+      heartbeatMonitor({ id: MONITOR_B_ID, windowInMinutes: 1440, lastStored }),
+    ];
+
+    keepingSinceMock.mockResolvedValue(secondsBefore(NOW, 15 * 60 - 1));
+    monitorService.findBy.mockResolvedValueOnce(monitors);
+    await runWorkerTick();
+    expect(evaluatedMonitorIds()).toEqual([]);
+
+    keepingSinceMock.mockResolvedValue(secondsBefore(NOW, 15 * 60));
+    monitorService.findBy.mockResolvedValueOnce(monitors);
+    await runWorkerTick();
+    expect(evaluatedMonitorIds()).toEqual([
+      MONITOR_A_ID.toString(),
+      MONITOR_B_ID.toString(),
+    ]);
+  });
+
+  test("a store that has kept arrivals for days never holds a monitor back", async () => {
+    keepingSinceMock.mockResolvedValue(new Date(CREATED_AT));
+    monitorService.findBy.mockResolvedValueOnce([heartbeatMonitor()]);
+
+    await runWorkerTick();
+
+    expect(monitorResourceMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("a store that cannot say judges every monitor as before", async () => {
+    keepingSinceMock.mockResolvedValue(null);
+    monitorService.findBy.mockResolvedValueOnce([heartbeatMonitor()]);
+
+    await runWorkerTick();
+
+    expect(monitorResourceMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("the store is asked once a page, at the check time, after the arrivals are read", async () => {
+    monitorService.findBy.mockResolvedValueOnce([
+      heartbeatMonitor({ id: MONITOR_A_ID }),
+      heartbeatMonitor({ id: MONITOR_B_ID }),
+    ]);
+
+    await runWorkerTick();
+
+    expect(keepingSinceMock).toHaveBeenCalledTimes(1);
+    expect((keepingSinceMock.mock.calls[0]![0] as Date).getTime()).toBe(
+      NOW.getTime(),
+    );
+    expect(keepingSinceMock.mock.invocationCallOrder[0]!).toBeGreaterThan(
+      Math.max(...trackMock.mock.invocationCallOrder),
+    );
   });
 });
