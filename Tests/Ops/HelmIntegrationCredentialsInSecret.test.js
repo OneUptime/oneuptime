@@ -1,14 +1,22 @@
 /*
- * The credentials of OneUptime's integrations, set in the chart's values,
- * are in no pod spec (#12865).
+ * The credentials set in the chart's values are in no pod spec (#12865).
  *
- * Set inline, the GitHub App's client secret, private key and webhook secret
- * and billing's private key and webhook secret were plain `value:`s in the
- * spec of every pod that runs the server's code: whoever could read a
- * Deployment or a Job could read them, Kubernetes' built-in `view` role
- * (which cannot read Secrets), kubectl describe and Argo CD's UI among them.
- * The chart keeps them in the Secret <release>-integrations, which the pods
- * read with secretKeyRef (templates/_integrations.tpl).
+ * Set inline, each credential was a plain `value:` in the spec of every pod
+ * that reads it: whoever could read a Deployment, a Job or a CronJob could
+ * read it, Kubernetes' built-in `view` role (which cannot read Secrets),
+ * kubectl describe and Argo CD's UI among them. The chart keeps the
+ * credentials of the integrations (the GitHub App, Slack, Microsoft Teams,
+ * Zoom, Google Meet, the sign-in apps, Cloud Connect, the cloud marketplaces,
+ * Twilio, email, billing), the headers of OneUptime's own telemetry and the
+ * secrets of web push, Let's Encrypt, CAPTCHA, Google Analytics, the marketing
+ * and inbound email webhooks, Expo, the queue dashboard and the e2e cron in
+ * the Secret <release>-integrations, which the pods read with secretKeyRef
+ * (templates/_integrations.tpl). The LLM's API key and Hugging Face token
+ * were already in <release>-vllm, and are held to the same here.
+ *
+ * The nginx gateway reads none of the integrations, checks no CAPTCHA, sends
+ * no web push, no mobile push and no analytics: it gets none of those, only
+ * the telemetry headers and the Let's Encrypt account key, from the Secret.
  *
  * tests/integration-credentials_test.yaml holds the wiring template by
  * template; helm-unittest only sees the templates a test names. Here the
@@ -30,6 +38,7 @@ const ONEUPTIME_CHART = path.join(
   "oneuptime",
 );
 const RELEASE = "oneuptime";
+const INTEGRATIONS = `${RELEASE}-integrations`;
 
 const HELM_PROBE = spawnSync("helm", ["version", "--short"], {
   encoding: "utf8",
@@ -39,36 +48,157 @@ const HELM_MISSING = Boolean(HELM_PROBE.error) || HELM_PROBE.status !== 0;
 if (HELM_MISSING && !process.env.CI) {
   // eslint-disable-next-line no-console
   console.warn(
-    "Where the integrations' credentials land is not checked: helm is not on PATH (CI has it, see .github/workflows/test.ops.yaml).",
+    "Where the credentials set in the values land is not checked: helm is not on PATH (CI has it, see .github/workflows/test.ops.yaml).",
   );
 }
 
 const describeWithHelm =
   HELM_MISSING && !process.env.CI ? describe.skip : describe;
 
-// Each credential: the value that sets it, the variable that reads it, and a
-// value nothing else in the chart renders, so every place it lands is found.
+/*
+ * Each credential: the value that sets it, the Secret that keeps it, and the
+ * variables that read it there, each with its key. A credential of
+ * <release>-integrations is kept under the name of the one variable that
+ * reads it. Each gets a value nothing else in the chart renders, so every
+ * place it lands is found.
+ */
+function inIntegrations(setting, variable) {
+  return { setting, secret: INTEGRATIONS, reads: [[variable, variable]] };
+}
+
 const CREDENTIALS = [
-  ["gitHubApp.clientSecret", "GITHUB_APP_CLIENT_SECRET"],
-  ["gitHubApp.privateKey", "GITHUB_APP_PRIVATE_KEY"],
-  ["gitHubApp.webhookSecret", "GITHUB_APP_WEBHOOK_SECRET"],
-  ["billing.privateKey", "BILLING_PRIVATE_KEY"],
-  ["billing.webhookSecret", "BILLING_WEBHOOK_SECRET"],
-].map(([setting, variable]) => {
+  inIntegrations("gitHubApp.clientSecret", "GITHUB_APP_CLIENT_SECRET"),
+  inIntegrations("gitHubApp.privateKey", "GITHUB_APP_PRIVATE_KEY"),
+  inIntegrations("gitHubApp.webhookSecret", "GITHUB_APP_WEBHOOK_SECRET"),
+  inIntegrations("billing.privateKey", "BILLING_PRIVATE_KEY"),
+  inIntegrations("billing.webhookSecret", "BILLING_WEBHOOK_SECRET"),
+  inIntegrations(
+    "openTelemetryExporter.headers",
+    "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
+  ),
+  inIntegrations("twilio.authToken", "GLOBAL_TWILIO_AUTH_TOKEN"),
+  inIntegrations("email.smtp.password", "GLOBAL_EMAIL_SMTP_PASSWORD"),
+  inIntegrations(
+    "email.smtp.oauth.clientSecret",
+    "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET",
+  ),
+  inIntegrations("email.sendgrid.apiKey", "GLOBAL_EMAIL_SENDGRID_API_KEY"),
+  inIntegrations(
+    "email.amazonSes.secretAccessKey",
+    "GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY",
+  ),
+  inIntegrations("email.mailgun.apiKey", "GLOBAL_EMAIL_MAILGUN_API_KEY"),
+  inIntegrations(
+    "email.postmark.serverToken",
+    "GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN",
+  ),
+  inIntegrations("email.resend.apiKey", "GLOBAL_EMAIL_RESEND_API_KEY"),
+  inIntegrations("slackApp.clientSecret", "SLACK_APP_CLIENT_SECRET"),
+  inIntegrations("slackApp.signingSecret", "SLACK_APP_SIGNING_SECRET"),
+  inIntegrations(
+    "microsoftTeamsApp.clientSecret",
+    "MICROSOFT_TEAMS_APP_CLIENT_SECRET",
+  ),
+  inIntegrations("zoomApp.clientSecret", "ZOOM_APP_CLIENT_SECRET"),
+  inIntegrations("zoomApp.webhookSecretToken", "ZOOM_APP_WEBHOOK_SECRET_TOKEN"),
+  inIntegrations("googleMeetApp.clientSecret", "GOOGLE_MEET_APP_CLIENT_SECRET"),
+  inIntegrations(
+    "microsoftTeamsMeetingsApp.clientSecret",
+    "MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_SECRET",
+  ),
+  inIntegrations(
+    "cloudConnect.aws.secretAccessKey",
+    "CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY",
+  ),
+  inIntegrations(
+    "microsoftSignInApp.clientSecret",
+    "MICROSOFT_SIGN_IN_CLIENT_SECRET",
+  ),
+  inIntegrations(
+    "googleSignInApp.clientSecret",
+    "GOOGLE_SIGN_IN_CLIENT_SECRET",
+  ),
+  inIntegrations(
+    "cloudMarketplace.aws.secretAccessKey",
+    "AWS_MARKETPLACE_SECRET_ACCESS_KEY",
+  ),
+  inIntegrations(
+    "cloudMarketplace.aws.eventsSecret",
+    "AWS_MARKETPLACE_EVENTS_SECRET",
+  ),
+  inIntegrations(
+    "cloudMarketplace.azure.clientSecret",
+    "AZURE_MARKETPLACE_CLIENT_SECRET",
+  ),
+  inIntegrations(
+    "cloudMarketplace.googleCloud.serviceAccountKey",
+    "GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY",
+  ),
+  inIntegrations(
+    "cloudMarketplace.vercel.clientSecret",
+    "VERCEL_MARKETPLACE_CLIENT_SECRET",
+  ),
+  inIntegrations("vapid.privateKey", "VAPID_PRIVATE_KEY"),
+  inIntegrations("letsEncrypt.accountKey", "LETS_ENCRYPT_ACCOUNT_KEY"),
+  inIntegrations("captcha.secretKey", "CAPTCHA_SECRET_KEY"),
+  inIntegrations(
+    "analytics.googleAnalytics.measurementProtocolApiSecret",
+    "GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET",
+  ),
+  inIntegrations("marketing.webhook.secret", "MARKETING_WEBHOOK_SECRET"),
+  inIntegrations("inboundEmail.webhookSecret", "INBOUND_EMAIL_WEBHOOK_SECRET"),
+  inIntegrations("expo.accessToken", "EXPO_ACCESS_TOKEN"),
+  inIntegrations("queueDashboard.secret", "QUEUE_DASHBOARD_SECRET"),
+  inIntegrations(
+    "cronJobs.e2e.registeredUserPassword",
+    "E2E_TEST_REGISTERED_USER_PASSWORD",
+  ),
+  {
+    setting: "vllm.apiKey",
+    secret: `${RELEASE}-vllm`,
+    reads: [
+      ["VLLM_API_KEY", "api-key"],
+      ["GLOBAL_LLM_PROVIDER_API_KEY", "api-key"],
+    ],
+  },
+  {
+    setting: "vllm.huggingFace.token",
+    secret: `${RELEASE}-vllm`,
+    reads: [
+      ["HF_TOKEN", "hf-token"],
+      ["HUGGING_FACE_HUB_TOKEN", "hf-token"],
+    ],
+  },
+].map((credential) => {
   return {
-    setting,
-    variable,
-    sentinel: `sentinel-${setting.replace(/\./g, "-")}-4f2d9a`,
+    ...credential,
+    sentinel: `sentinel-${credential.setting.replace(/\./g, "-")}-4f2d9a`,
   };
 });
 
-// Every workload the chart runs, switched on at once.
+// What the nginx gateway reads of them: the headers of its own telemetry, and
+// the account key its certificate jobs share the code of.
+const GATEWAY_READS = [
+  "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
+  "LETS_ENCRYPT_ACCOUNT_KEY",
+];
+
+// Every workload the chart runs, switched on at once, and what the
+// credentials above need beside them to be read at all: Twilio's account,
+// the server type the email settings describe, the e2e cron.
 const ALL_ON = {
   worker: { enabled: true },
   home: { enabled: true },
   telemetryWriter: { enabled: true },
   testServer: { enabled: true },
   billing: { enabled: true },
+  vllm: { enabled: true },
+  twilio: { accountSid: "AC00000000000000000000000000000000" },
+  email: {
+    serverType: "custom-smtp",
+    smtp: { host: "smtp.example.com", username: "mailer" },
+  },
+  cronJobs: { e2e: { enabled: true } },
 };
 
 const WORKLOAD_KINDS = [
@@ -125,12 +255,12 @@ function render(values) {
   return yaml.loadAll(result.stdout).filter(Boolean);
 }
 
-function withSentinels(extra = {}) {
+function withSentinels() {
   const values = JSON.parse(JSON.stringify(ALL_ON));
   for (const credential of CREDENTIALS) {
     setPath(values, credential.setting, credential.sentinel);
   }
-  return { ...values, ...extra };
+  return values;
 }
 
 // Every container's env entries of every workload, as [workload, entry].
@@ -157,9 +287,24 @@ function envEntries(documents) {
   return entries;
 }
 
-describeWithHelm("the integrations' credentials set in the values", () => {
-  test("are in no document but the Secret <release>-integrations", () => {
-    const documents = render(withSentinels());
+function gatewayEntries(documents) {
+  return envEntries(documents)
+    .filter(([workload]) => {
+      return workload === `Deployment/${RELEASE}-nginx`;
+    })
+    .map(([, entry]) => {
+      return entry;
+    });
+}
+
+describeWithHelm("the credentials set in the values", () => {
+  let documents;
+
+  beforeAll(() => {
+    documents = render(withSentinels());
+  });
+
+  test("are in no document but the Secret that keeps each", () => {
     const holders = [];
 
     for (const document of documents) {
@@ -175,89 +320,135 @@ describeWithHelm("the integrations' credentials set in the values", () => {
 
     expect(holders.sort()).toEqual(
       CREDENTIALS.map((credential) => {
-        return `Secret/${RELEASE}-integrations: ${credential.setting}`;
+        return `Secret/${credential.secret}: ${credential.setting}`;
       }).sort(),
     );
   });
 
-  test("are kept there under the name of the variable that reads each, as set", () => {
-    const secret = render(withSentinels()).find((document) => {
+  test("are kept in <release>-integrations under the name of the variable that reads each, as set", () => {
+    const secret = documents.find((document) => {
       return (
-        document.kind === "Secret" &&
-        document.metadata.name === `${RELEASE}-integrations`
+        document.kind === "Secret" && document.metadata.name === INTEGRATIONS
       );
     });
 
     expect(secret.stringData).toEqual(
       Object.fromEntries(
-        CREDENTIALS.map((credential) => {
-          return [credential.variable, credential.sentinel];
+        CREDENTIALS.filter((credential) => {
+          return credential.secret === INTEGRATIONS;
+        }).map((credential) => {
+          return [credential.reads[0][0], credential.sentinel];
         }),
       ),
     );
   });
 
-  test("are read from it by every entry of every workload that has one", () => {
+  test("are read from it by every entry of every workload that has one, and each by some workload", () => {
     const misread = [];
-    let entries = 0;
+    const readers = Object.fromEntries(
+      CREDENTIALS.map((credential) => {
+        return [credential.setting, 0];
+      }),
+    );
 
-    for (const [workload, entry] of envEntries(render(withSentinels()))) {
-      const credential = CREDENTIALS.find((each) => {
-        return each.variable === entry.name;
-      });
-      if (!credential) {
-        continue;
-      }
-      entries += 1;
-      const ref = (entry.valueFrom || {}).secretKeyRef || {};
-      if (
-        entry.value !== undefined ||
-        ref.name !== `${RELEASE}-integrations` ||
-        ref.key !== credential.variable
-      ) {
-        misread.push(`${workload} ${entry.name}: ${JSON.stringify(entry)}`);
+    for (const [workload, entry] of envEntries(documents)) {
+      for (const credential of CREDENTIALS) {
+        const read = credential.reads.find(([variable]) => {
+          return variable === entry.name;
+        });
+        if (!read) {
+          continue;
+        }
+        readers[credential.setting] += 1;
+        const ref = (entry.valueFrom || {}).secretKeyRef || {};
+        if (
+          entry.value !== undefined ||
+          ref.name !== credential.secret ||
+          ref.key !== read[1]
+        ) {
+          misread.push(`${workload} ${entry.name}: ${JSON.stringify(entry)}`);
+        }
       }
     }
 
     expect(misread).toEqual([]);
+    // A credential kept but read by no workload would be a variable renamed
+    // on one side only.
+    expect(
+      Object.entries(readers)
+        .filter(([, count]) => {
+          return count === 0;
+        })
+        .map(([setting]) => {
+          return setting;
+        }),
+    ).toEqual([]);
     // The app, home, telemetry writer, test server, worker and migrate Job
-    // read each of the five.
-    expect(entries).toBeGreaterThanOrEqual(CREDENTIALS.length * 5);
+    // read each of the server's.
+    expect(readers["gitHubApp.privateKey"]).toBeGreaterThanOrEqual(5);
+    expect(readers["captcha.secretKey"]).toBeGreaterThanOrEqual(5);
   });
 
-  test("are not given to the nginx gateway, nor is any other integration's credential", () => {
-    const documents = render(
-      withSentinels({
-        slackApp: { clientSecret: "slack-client-secret" },
-        twilio: {
-          accountSid: "AC00000000000000000000000000000000",
-          authToken: "twilio-auth-token",
-        },
+  test("are not given to the nginx gateway, but the two it reads, from the Secret", () => {
+    const gateway = gatewayEntries(documents);
+    const names = gateway.map((entry) => {
+      return entry.name;
+    });
+    const unread = new Set(
+      CREDENTIALS.flatMap((credential) => {
+        return credential.reads.map(([variable]) => {
+          return variable;
+        });
+      }).filter((variable) => {
+        return !GATEWAY_READS.includes(variable);
       }),
     );
-    const gateway = envEntries(documents)
-      .filter(([workload]) => {
-        return workload === `Deployment/${RELEASE}-nginx`;
-      })
-      .map(([, entry]) => {
-        return entry.name;
-      });
 
-    const integrations = new Set([
-      ...CREDENTIALS.map((credential) => {
-        return credential.variable;
-      }),
-      "SLACK_APP_CLIENT_SECRET",
-      "GLOBAL_TWILIO_AUTH_TOKEN",
-      "ONEUPTIME_INTEGRATIONS_REVISION",
-    ]);
-
-    // The gateway's entries were found, and none is an integration's.
-    expect(gateway).toContain("DATABASE_PASSWORD");
+    // The gateway's entries were found, and none is a credential it does
+    // not read.
+    expect(names).toContain("DATABASE_PASSWORD");
     expect(
-      gateway.filter((name) => {
-        return integrations.has(name);
+      names.filter((name) => {
+        return unread.has(name);
       }),
     ).toEqual([]);
+
+    expect(
+      gateway
+        .filter((entry) => {
+          return GATEWAY_READS.includes(entry.name);
+        })
+        .map((entry) => {
+          return [entry.name, entry.valueFrom];
+        })
+        .sort(),
+    ).toEqual(
+      GATEWAY_READS.map((name) => {
+        return [name, { secretKeyRef: { name: INTEGRATIONS, key: name } }];
+      }).sort(),
+    );
+  });
+
+  // Not by the value of a credential only the server's pods read: a new
+  // Slack secret restarts the server, not the gateway.
+  test("restart the nginx gateway only when one of the two it reads changes", () => {
+    const revision = (values) => {
+      const entry = gatewayEntries(render(values)).find((each) => {
+        return each.name === "ONEUPTIME_INTEGRATIONS_REVISION";
+      });
+      return entry && entry.value;
+    };
+
+    const values = withSentinels();
+    const before = revision(values);
+    setPath(values, "slackApp.clientSecret", "another-slack-client-secret");
+    setPath(values, "captcha.secretKey", "another-captcha-secret-key");
+    const otherChanged = revision(values);
+    setPath(values, "letsEncrypt.accountKey", "another-account-key");
+    const accountKeyChanged = revision(values);
+
+    expect(before).toMatch(/^[0-9a-f]{64}$/);
+    expect(otherChanged).toBe(before);
+    expect(accountKeyChanged).not.toBe(before);
   });
 });

@@ -215,7 +215,8 @@ spec:
           {{- end }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
-            {{- include "oneuptime.env.common" . | nindent 12 }}
+            {{- /* WithoutIntegrations: the gateway reads none of the integrations' credentials, nor the secrets of CAPTCHA, Google Analytics, web push, Expo or the queue dashboard (#12865). */ -}}
+            {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WithoutIntegrations" true) | nindent 12 }}
             {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "WithoutIntegrations" true "PostgresPasswordFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.nginx.databaseMaxOpenConnections))) | nindent 12 }}
             - name: NGINX_LISTEN_ADDRESS
               value: {{ $.Values.nginx.listenAddress | quote }}

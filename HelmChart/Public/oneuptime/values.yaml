@@ -1953,8 +1953,14 @@ analytics:
     # trial that converts into a payment reaches Google Analytics as a
     # purchase, sent by the server because no browser is present when the card
     # is charged. Empty sends nothing, and so does googleTagManager.enabled:
-    # false.
+    # false. Set here, it is kept in the Secret <release>-integrations, which
+    # the pods read.
     measurementProtocolApiSecret:
+    # A Secret of yours that holds it instead, under measurementProtocolApiSecretKey
+    # (empty: measurementProtocolApiSecret). Takes its place when name is set.
+    existingSecret:
+      name:
+      measurementProtocolApiSecretKey:
 
 # OneUptime's internal marketing conversion ledger (SaaS only). Conversions are
 # recorded for OneUptime's own reporting and are never sent to ad platforms.
@@ -1964,7 +1970,14 @@ marketing:
   # secret is refused rather than sent unsigned.
   webhook:
     url:
+    # Set here, the secret is kept in the Secret <release>-integrations, which
+    # the pods read.
     secret:
+    # A Secret of yours that holds it instead, under secretKey (empty:
+    # secret). Takes the place of secret when name is set.
+    existingSecret:
+      name:
+      secretKey:
 
 
 # CAPTCHA Configuration
@@ -1972,7 +1985,15 @@ marketing:
 captcha:
   enabled: false
   siteKey:
+  # Set here, the secret key is kept in the Secret <release>-integrations,
+  # which the pods that check a CAPTCHA read (not the nginx gateway). The site
+  # key is public: every browser is given it.
   secretKey:
+  # A Secret of yours that holds the secret key instead, under secretKeyKey
+  # (empty: secretKey). Takes the place of secretKey when name is set.
+  existingSecret:
+    name:
+    secretKeyKey:
 
 # Outbound webhook egress policy.
 #
@@ -2035,8 +2056,14 @@ vapid:
 
 # Expo access token for sending mobile push notifications directly via Expo SDK.
 # If not set, notifications are relayed through the push notification relay URL.
+# Set here, it is kept in the Secret <release>-integrations, which the pods read.
 expo:
   accessToken:
+  # A Secret of yours that holds it instead, under accessTokenKey (empty:
+  # accessToken). Takes the place of accessToken when name is set.
+  existingSecret:
+    name:
+    accessTokenKey:
 
 # Push notification relay URL for self-hosted instances without Expo credentials
 pushNotification:
@@ -2983,7 +3010,14 @@ cronJobs:
     enabled: false
     isUserRegistered: false
     registeredUserEmail:
+    # Set here, it is kept in the Secret <release>-integrations, which the
+    # cron's pods read.
     registeredUserPassword:
+    # A Secret of yours that holds it instead, under registeredUserPasswordKey
+    # (empty: registeredUserPassword). Takes its place when name is set.
+    existingSecret:
+      name:
+      registeredUserPasswordKey:
     # This is the URL of the status page you want to test. This is used to check if the status page is up and running.
     statusPageUrl:
     failedWebhookUrl:
@@ -4381,15 +4415,28 @@ inboundEmail:
   # -hex 32 makes one), which the Destination URL in SendGrid's Inbound Parse
   # settings ends with: https://<your OneUptime host>/incoming-email/sendgrid/<this value>.
   # While it is empty, OneUptime refuses every email SendGrid delivers, and
-  # helm install / helm upgrade say so.
+  # helm install / helm upgrade say so. Set here, it is kept in the Secret
+  # <release>-integrations, which the pods read.
   webhookSecret:
+  # A Secret of yours that holds it instead, under webhookSecretKey (empty:
+  # webhookSecret). Takes the place of webhookSecret when name is set.
+  existingSecret:
+    name:
+    webhookSecretKey:
 
 # BullMQ Queue Dashboard (Bull Board)
 # When enabled, exposes the queue inspector UI at /worker/inspect/queue/<secret>.
 # Both `enabled` and a non-empty `secret` are required to mount the dashboard.
 queueDashboard:
   enabled: false
+  # Set here, it is kept in the Secret <release>-integrations, which the pods
+  # read.
   secret:
+  # A Secret of yours that holds it instead, under secretKey (empty: secret).
+  # Takes the place of secret when name is set.
+  existingSecret:
+    name:
+    secretKey:
 
 # KEDA (Kubernetes Event-driven Autoscaling). Two flags, because who runs the
 # operator and who owns the ScaledObjects are separate questions:

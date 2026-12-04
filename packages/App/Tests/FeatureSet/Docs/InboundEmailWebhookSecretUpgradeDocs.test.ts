@@ -265,10 +265,16 @@ describe("the note and the setup guide are true to the code", () => {
     expect(source("HelmChart/Public/oneuptime/templates/NOTES.txt")).toContain(
       "ACTION REQUIRED -- incoming email is refused until inboundEmail.webhookSecret is set.",
     );
+    // From inboundEmail.existingSecret, else from the Secret <release>-integrations, which keeps inboundEmail.webhookSecret (#12865).
     expect(
       source("HelmChart/Public/oneuptime/templates/_helpers.tpl"),
     ).toContain(
-      '- name: INBOUND_EMAIL_WEBHOOK_SECRET\n  value: {{ default "" $.Values.inboundEmail.webhookSecret | quote }}',
+      '- name: INBOUND_EMAIL_WEBHOOK_SECRET\n  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" $.Values.inboundEmail.existingSecret "KeyOf" "webhookSecretKey" "Key" "webhookSecret") }}\n  {{- . | nindent 2 }}\n  {{- else }}\n  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "INBOUND_EMAIL_WEBHOOK_SECRET" "Optional" $.IntegrationsOptional) }}\n',
+    );
+    expect(
+      source("HelmChart/Public/oneuptime/templates/_integrations.tpl"),
+    ).toContain(
+      '(list "INBOUND_EMAIL_WEBHOOK_SECRET" $inboundEmail.webhookSecret ',
     );
     expect(source("docker-compose.base.yml")).toContain(
       "INBOUND_EMAIL_WEBHOOK_SECRET: ${INBOUND_EMAIL_WEBHOOK_SECRET}",
