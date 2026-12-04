@@ -564,12 +564,54 @@ describe("config.env", () => {
     );
 
     expect(findings).toEqual([
-      finding(
-        "warn",
-        "DATABASE_PASSWORD in config.env is still the placeholder config.example.env ships, which everybody knows.",
-        "Change it in PostgreSQL and in config.env together: https://oneuptime.com/docs/installation/docker-compose#change-the-database-password",
+      Object.assign(
+        finding(
+          "warn",
+          "DATABASE_PASSWORD in config.env is still the placeholder config.example.env ships, which everybody knows.",
+          "Change it in PostgreSQL and in config.env together: https://oneuptime.com/docs/installation/docker-compose#change-the-database-password",
+        ),
+        // OneUptime Health's finding on the same password (#12774).
+        { covers: ["shipped-datastore-password"] },
       ),
     ]);
+  });
+
+  /*
+   * #12774: the server names the same secrets on OneUptime Health while it
+   * runs with them. Each line here says them in place of the server's
+   * finding (withoutFindingsSaid), so one thing is said once.
+   */
+  test("the placeholders say OneUptime Health's findings on the same secrets in their place", () => {
+    const secrets = configFindings(readSettings(TEMPLATE), {}).find(
+      (entry) => {
+        return entry.message.indexOf("GLOBAL_PROBE_1_KEY") !== -1;
+      },
+    );
+
+    expect(secrets.covers).toEqual([
+      "shipped-probe-key",
+      "shipped-cluster-key",
+      "shipped-datastore-password",
+    ]);
+  });
+
+  test("a datastore OneUptime does not run, which the doctor leaves to the operator, leaves the server's finding on the passwords to say", () => {
+    const findings = configFindings(
+      settingsOf(
+        healthyConfig([
+          "DATABASE_PASSWORD=please-change-this-to-random-value",
+          "CLICKHOUSE_HOST=clickhouse.internal.example.com",
+          "CLICKHOUSE_PASSWORD=please-change-this-to-random-value",
+        ]).split("\n"),
+      ),
+      {},
+    );
+
+    expect(
+      findings.map((entry) => {
+        return entry.covers;
+      }),
+    ).toEqual([[]]);
   });
 
   test("a placeholder ENCRYPTION_SECRET is worth a look, and its fix rotates it on an install that holds data (#12875)", () => {
@@ -617,6 +659,60 @@ describe("config.env", () => {
 
     expect(findings.map((entry) => entry.message)).toContain(
       "ONEUPTIME_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
+    );
+  });
+});
+
+/*
+ * #12774: OneUptime Health names a REGISTER_PROBE_KEY it refuses, which
+ * config.env's placeholder line says too: npm run doctor says it once.
+ */
+describe("a secret config.env and the server both name", () => {
+  const PROBE_KEY_WORDS =
+    "REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository, so OneUptime refuses it and no probe can register as a global probe.";
+  const PROBE_KEY_FIX =
+    "Set REGISTER_PROBE_KEY to a long random value (openssl rand -hex 32 makes one): in config.env and run npm start (Docker Compose), or as registerProbeKey in your Helm values and run helm upgrade (Kubernetes). Give every global probe you run elsewhere the same value.";
+  const PROBE_KEY_REFUSED = {
+    id: "shipped-probe-key",
+    level: "fix",
+    title: "Global probe registration",
+    words: PROBE_KEY_WORDS,
+    fix: PROBE_KEY_FIX,
+    values: {},
+    adminPath: null,
+    guidePath: "/docs/self-hosted/secrets#register_probe_key",
+    sentence: PROBE_KEY_WORDS,
+    fixSentence: PROBE_KEY_FIX,
+  };
+  const answering = (answer) => {
+    return {
+      doctor: { status: 200, body: JSON.stringify(answer), json: answer },
+    };
+  };
+
+  test("is said once, by config.env's line", async () => {
+    const result = await runDoctor({
+      config: healthyConfig([
+        "REGISTER_PROBE_KEY=please-change-this-to-random-value",
+      ]),
+      network: answering(serverAnswer([PROBE_KEY_REFUSED])),
+    });
+
+    expect(result.output).toContain(
+      "  ✗ REGISTER_PROBE_KEY in config.env is still the placeholder config.example.env ships, which everybody knows.",
+    );
+    expect(result.output).not.toContain("Global probe registration");
+    expect(result.output).toContain("1 thing to fix.");
+  });
+
+  test("is said by the server while config.env holds a value of its own, as after npm start with a server that runs with an empty one", async () => {
+    const result = await runDoctor({
+      argv: ["--after-start"],
+      network: answering(serverAnswer([PROBE_KEY_REFUSED])),
+    });
+
+    expect(result.output).toContain(
+      `  ✗ Global probe registration: ${PROBE_KEY_WORDS}`,
     );
   });
 });

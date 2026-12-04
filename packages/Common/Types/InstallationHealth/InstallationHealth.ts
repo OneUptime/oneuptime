@@ -50,6 +50,7 @@ import SelfHeartbeatHealthUtil, {
 } from "./SelfHeartbeatHealth";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
+  ServerSetupCheckId,
   ServerSetupCheckResult,
   ServerSetupCheckTier,
   ServerSetupChecklistAnswer,
@@ -177,6 +178,16 @@ export enum InstallationHealthFindingId {
   InsecureTlsBypass = "insecure-tls-bypass",
   ShippedEncryptionSecret = "shipped-encryption-secret",
   /*
+   * What the app says once at boot (#12774): REGISTER_PROBE_KEY or
+   * ONEUPTIME_SECRET unset or a value the repository ships, datastore
+   * passwords that still hold one, and incoming email on without a webhook
+   * secret OneUptime may use.
+   */
+  ShippedProbeKey = "shipped-probe-key",
+  ShippedClusterKey = "shipped-cluster-key",
+  ShippedDatastorePassword = "shipped-datastore-password",
+  InboundEmailSecretMissing = "inbound-email-secret-missing",
+  /*
    * TELEMETRY_WAIT_FOR_ASYNC_INSERT off, as config.env files made before
    * 18.1.0 had it (#12836): writes acknowledged before ClickHouse stores
    * them. Scripts/Install/ChangedDefaults.js names this id.
@@ -261,6 +272,10 @@ export const INSTALLATION_HEALTH_GUIDES: {
   selfHeartbeat: string;
   selfHeartbeatOnKubernetes: string;
   encryptionSecretMismatch: string;
+  registerProbeKey: string;
+  clusterKey: string;
+  datastorePasswords: string;
+  inboundEmailSecret: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   upgrading: "/docs/installation/upgrading",
@@ -276,6 +291,12 @@ export const INSTALLATION_HEALTH_GUIDES: {
     "/docs/installation/kubernetes#watch-oneuptime-from-outside",
   encryptionSecretMismatch:
     "/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
+  // The other secrets, each with how it is changed and what that costs (#12774).
+  registerProbeKey: "/docs/self-hosted/secrets#register_probe_key",
+  clusterKey: "/docs/self-hosted/secrets#oneuptime_secret",
+  datastorePasswords: "/docs/self-hosted/secrets#datastore-passwords",
+  inboundEmailSecret:
+    "/docs/self-hosted/sendgrid-inbound-email#configure-oneuptime",
 };
 
 /*
@@ -656,6 +677,42 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "On an install that already stores credentials, rotate it with npm run rotate-encryption-secret (Docker Compose) or the rotation Job (Kubernetes): changing the value alone makes stored credentials unreadable.",
     ),
   },
+  [InstallationHealthFindingId.ShippedProbeKey]: {
+    title: translationKey("Global probe registration"),
+    words: translationKey(
+      "REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository, so OneUptime refuses it and no probe can register as a global probe.",
+    ),
+    fix: translationKey(
+      "Set REGISTER_PROBE_KEY to a long random value (openssl rand -hex 32 makes one): in config.env and run npm start (Docker Compose), or as registerProbeKey in your Helm values and run helm upgrade (Kubernetes). Give every global probe you run elsewhere the same value.",
+    ),
+  },
+  [InstallationHealthFindingId.ShippedClusterKey]: {
+    title: translationKey("Cluster key"),
+    words: translationKey(
+      "ONEUPTIME_SECRET is unset or still a value shipped in the OneUptime repository, so OneUptime refuses it from every caller: a script or integration that calls OneUptime with it fails.",
+    ),
+    fix: translationKey(
+      "Set ONEUPTIME_SECRET to a long random value (openssl rand -hex 32 makes one): in config.env and run npm start (Docker Compose), or as oneuptimeSecret in your Helm values and run helm upgrade (Kubernetes).",
+    ),
+  },
+  [InstallationHealthFindingId.ShippedDatastorePassword]: {
+    title: translationKey("Datastore passwords"),
+    words: translationKey(
+      "These datastore passwords still hold a value shipped in the OneUptime repository, which is public: {{settings}}.",
+    ),
+    fix: translationKey(
+      "With Docker Compose, npm start gives the ClickHouse and Valkey it runs a random password; change PostgreSQL's in PostgreSQL first, then set the same value in config.env and run npm start. On Kubernetes, and for a datastore OneUptime does not run, change the password on the datastore first, then in your Helm values or config.env.",
+    ),
+  },
+  [InstallationHealthFindingId.InboundEmailSecretMissing]: {
+    title: translationKey("Incoming email"),
+    words: translationKey(
+      "INBOUND_EMAIL_DOMAIN is set, but INBOUND_EMAIL_WEBHOOK_SECRET is unset, blank or a placeholder, so OneUptime refuses every email delivered to the inbound domain: none reaches an Incoming Email monitor or a workflow.",
+    ),
+    fix: translationKey(
+      "Set INBOUND_EMAIL_WEBHOOK_SECRET to the long random value the Destination URL in SendGrid's Inbound Parse settings ends with, changing that URL first if it does not end with one of your own: in config.env and run npm start (Docker Compose), or as inboundEmail.webhookSecret in your Helm values and run helm upgrade (Kubernetes).",
+    ),
+  },
   [InstallationHealthFindingId.EncryptionSecretMismatch]: {
     title: translationKey("Encryption secret"),
     words: translationKey(
@@ -1033,6 +1090,18 @@ export interface InstallationHealthSharedVisitorAddress {
 export interface InstallationHealthRuntimeConfig {
   isTlsVerifyDisabled?: boolean | undefined;
   isEncryptionSecretShipped?: boolean | undefined;
+  /*
+   * What the app says once at boot (#12774, Server/Utils/InstanceHealth/
+   * BootWarningFacts): REGISTER_PROBE_KEY and ONEUPTIME_SECRET unset or a
+   * value the repository ships, the datastore passwords that still hold
+   * one - their settings' names, never a value - and incoming email on
+   * (INBOUND_EMAIL_DOMAIN) without a webhook secret OneUptime may use.
+   * Left out by a server from before them.
+   */
+  isRegisterProbeKeyShipped?: boolean | undefined;
+  isClusterKeyShipped?: boolean | undefined;
+  shippedDatastorePasswords?: Array<string> | undefined;
+  isInboundEmailSecretMissing?: boolean | undefined;
   // TELEMETRY_WAIT_FOR_ASYNC_INSERT off: writes acknowledged before ClickHouse stores them.
   isTelemetryFireAndForget?: boolean | undefined;
   /*
@@ -2038,6 +2107,10 @@ export default class InstallationHealthUtil {
         );
       }
 
+      findings.push(
+        ...InstallationHealthUtil.bootWarningFindings(config, facts),
+      );
+
       if (config.isTelemetryFireAndForget === true) {
         findings.push(
           InstallationHealthUtil.ofCatalogue({
@@ -2103,6 +2176,118 @@ export default class InstallationHealthUtil {
     }
 
     return findings;
+  }
+
+  /*
+   * What the app says once at boot about its settings (#12774), by the
+   * setting's name and never its value:
+   *
+   *   - REGISTER_PROBE_KEY refused: no global probe can register, something
+   *     to fix while global probes are expected, and only worth a look once
+   *     an admin chose to do without them (the setup checklist's Probes
+   *     step);
+   *   - ONEUPTIME_SECRET refused from every caller: OneUptime's own services
+   *     use a key of the installation's own instead, so only a caller from
+   *     outside fails, worth a look;
+   *   - datastore passwords still public, worth a look: the app cannot
+   *     change a datastore's password, and OneUptime works;
+   *   - incoming email refused, something to fix while it is on.
+   *
+   * The three secrets are silent in development, as the encryption secret
+   * is. Email that is refused is refused there too.
+   */
+  private static bootWarningFindings(
+    config: InstallationHealthRuntimeConfig,
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const findings: Array<InstallationHealthFinding> = [];
+    const isDevelopment: boolean = config.isDevelopment === true;
+
+    if (config.isRegisterProbeKeyShipped === true && !isDevelopment) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ShippedProbeKey,
+          level: InstallationHealthUtil.isProbesStepSkipped(facts)
+            ? InstallationHealthLevel.Warn
+            : InstallationHealthLevel.Fix,
+          guidePath: INSTALLATION_HEALTH_GUIDES.registerProbeKey,
+        }),
+      );
+    }
+
+    if (config.isClusterKeyShipped === true && !isDevelopment) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ShippedClusterKey,
+          level: InstallationHealthLevel.Warn,
+          guidePath: INSTALLATION_HEALTH_GUIDES.clusterKey,
+        }),
+      );
+    }
+
+    const datastorePasswords: Array<string> =
+      InstallationHealthUtil.settingNames(config.shippedDatastorePasswords);
+
+    if (datastorePasswords.length > 0 && !isDevelopment) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ShippedDatastorePassword,
+          level: InstallationHealthLevel.Warn,
+          values: { settings: datastorePasswords.join(", ") },
+          guidePath: INSTALLATION_HEALTH_GUIDES.datastorePasswords,
+        }),
+      );
+    }
+
+    if (config.isInboundEmailSecretMissing === true) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.InboundEmailSecretMissing,
+          level: InstallationHealthLevel.Fix,
+          guidePath: INSTALLATION_HEALTH_GUIDES.inboundEmailSecret,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
+   * Settings' names as a finding shows them: each an environment variable's
+   * name, once. Anything else is left out, so that a value handed over by
+   * mistake is never shown.
+   */
+  private static settingNames(names: Array<string> | undefined): Array<string> {
+    const kept: Array<string> = [];
+    const settingName: RegExp = /^[A-Z][A-Z0-9_]{0,99}$/;
+
+    for (const name of Array.isArray(names) ? names : []) {
+      const trimmed: string = typeof name === "string" ? name.trim() : "";
+
+      if (settingName.test(trimmed) && !kept.includes(trimmed)) {
+        kept.push(trimmed);
+      }
+    }
+
+    return kept;
+  }
+
+  /*
+   * Whether an admin chose to do without global probes: the setup
+   * checklist's Probes step skipped. Unread, they are expected, as Docker
+   * Compose and the Helm chart both run global probes from the start.
+   */
+  private static isProbesStepSkipped(facts: InstallationHealthFacts): boolean {
+    return Boolean(
+      facts.serverSetup?.checks.some(
+        (check: ServerSetupCheckResult): boolean => {
+          return (
+            check.id === ServerSetupCheckId.Probes &&
+            check.status === ServerSetupStatus.Skipped
+          );
+        },
+      ),
+    );
   }
 
   public static tlsCertificateFindings(
