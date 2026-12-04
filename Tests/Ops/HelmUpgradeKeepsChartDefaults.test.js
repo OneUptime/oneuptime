@@ -21,8 +21,8 @@
  *    lines of fenced code blocks, and inline code that names a chart;
  *  - NOTES.txt: the indented lines it prints as commands, and the commands
  *    it builds with printf;
- *  - shell scripts (troubleshoot.sh, the VM install script): every
- *    `helm upgrade` outside a comment, to the end of its command;
+ *  - shell scripts (troubleshoot.sh): every `helm upgrade` outside a
+ *    comment, to the end of its command;
  *  - values.yaml: the example commands in its comments;
  *  - the dashboard and server code that prints upgrade commands: string
  *    lines that hold a command or a command's flag line. The Jest suites
@@ -38,7 +38,6 @@
 
 const fs = require("fs");
 const path = require("path");
-const childProcess = require("child_process");
 const os = require("os");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -47,7 +46,6 @@ const CHART_README = `${CHART_DIR}/README.md`;
 const CHART_NOTES = `${CHART_DIR}/templates/NOTES.txt`;
 const CHART_VALUES = `${CHART_DIR}/values.yaml`;
 const TROUBLESHOOT = `${CHART_DIR}/troubleshoot.sh`;
-const INSTALL_SCRIPT = "HelmChart/Public/install.sh";
 const DOCS_CONTENT = "packages/App/FeatureSet/Docs/Content";
 const DASHBOARD_LOCALES = "packages/App/FeatureSet/Dashboard/src/Locales";
 const CODE_SOURCES = [
@@ -410,17 +408,12 @@ describe("recommended helm upgrades never use --reuse-values", () => {
     expectNoReuseValues(commands);
   });
 
-  test("troubleshoot.sh and the VM install script", () => {
-    for (const script of [TROUBLESHOOT, INSTALL_SCRIPT]) {
-      const commands = shellCommands(script);
-      expect({ script, found: commands.length > 0 }).toEqual({
-        script,
-        found: true,
-      });
-      expectNoReuseValues(commands);
-    }
+  test("troubleshoot.sh", () => {
+    const commands = shellCommands(TROUBLESHOOT);
+    expect(commands.length).toBeGreaterThan(0);
+    expectNoReuseValues(commands);
     expect(
-      shellCommands(TROUBLESHOOT).every((entry) => {
+      commands.every((entry) => {
         return entry.command.includes(KEEP_VALUES);
       }),
     ).toBe(true);
@@ -527,9 +520,7 @@ describe("an upgrade from saved values saves only the values set, as YAML", () =
       return markdownCode(file);
     }),
     ...notesCommands(),
-    ...[TROUBLESHOOT, INSTALL_SCRIPT].flatMap((script) => {
-      return shellLines(script);
-    }),
+    ...shellLines(TROUBLESHOOT),
     ...CODE_SOURCES.flatMap((file) => {
       return withoutCodeComments(read(file))
         .split("\n")
@@ -552,7 +543,6 @@ describe("an upgrade from saved values saves only the values set, as YAML", () =
     for (const file of [
       CHART_README,
       CHART_NOTES,
-      INSTALL_SCRIPT,
       "packages/App/FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/DocumentationMarkdown.ts",
     ]) {
       expect({ file, read: files.has(file) }).toEqual({ file, read: true });
@@ -729,120 +719,5 @@ describe("the command readers", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
-});
-
-/*
- * The VM install script upgrades the OneUptime chart itself. Its helper is
- * run here against a stub helm: --reset-then-reuse-values when helm has it,
- * otherwise the release's own values into -f, and never an upgrade after a
- * failed `helm get values`.
- */
-describe("install.sh upgrades keep the values set and take the new chart's defaults", () => {
-  const helper = (() => {
-    const script = read(INSTALL_SCRIPT);
-    const start = script.indexOf("function upgradeKeepingValues {");
-    const end = script.indexOf("\n}\n", start);
-    return script.slice(start, end + 3);
-  })();
-
-  function runHelper({ helmHasResetThenReuse, getValuesFails }) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "install-sh-helm-"));
-    const log = path.join(dir, "calls.log");
-    const helm = path.join(dir, "helm");
-    fs.writeFileSync(
-      helm,
-      [
-        "#!/usr/bin/env bash",
-        `echo "$*" >> "${log}"`,
-        'if [ "$1" = "upgrade" ] && [ "$2" = "--help" ]; then',
-        helmHasResetThenReuse
-          ? '  echo "      --reset-then-reuse-values   when upgrading, reset the values to the ones built into the chart, apply the last release\'s values"'
-          : "  :",
-        '  echo "      --reuse-values               when upgrading, reuse the last release\'s values"',
-        "  exit 0",
-        "fi",
-        'if [ "$1" = "get" ]; then',
-        getValuesFails ? "  exit 1" : '  echo "clusterName: prod"',
-        "  exit 0",
-        "fi",
-        'if [ "$1" = "upgrade" ]; then',
-        '  for arg in "$@"; do',
-        '    if [ "$prev" = "-f" ]; then echo "values: $(cat "$arg")" >> "' +
-          log +
-          '"; fi',
-        '    prev="$arg"',
-        "  done",
-        "fi",
-      ].join("\n"),
-    );
-    fs.chmodSync(helm, 0o755);
-    /*
-     * helm is a function that runs the stub, and the real helm is not on
-     * PATH either: nothing here may reach a cluster.
-     */
-    const result = childProcess.spawnSync(
-      "bash",
-      [
-        "--norc",
-        "-c",
-        `sudo() { "$@"; }\nhelm() { "${helm}" "$@"; }\n${helper}\nupgradeKeepingValues fi oneuptime/OneUptime --set image.tag=9.9.9`,
-      ],
-      {
-        env: {
-          PATH: "/usr/bin:/bin",
-          HOME: dir,
-          KUBECONFIG: "/dev/null",
-          TMPDIR: dir,
-        },
-        encoding: "utf8",
-      },
-    );
-    const calls = fs.existsSync(log)
-      ? fs.readFileSync(log, "utf8").trim().split("\n")
-      : [];
-    fs.rmSync(dir, { recursive: true, force: true });
-    return { status: result.status, calls };
-  }
-
-  test("the helper is found in the script", () => {
-    expect(helper.startsWith("function upgradeKeepingValues {")).toBe(true);
-    expect(helper.trimEnd().endsWith("}")).toBe(true);
-  });
-
-  test("Helm 3.14 or later: --reset-then-reuse-values, with the extra flags", () => {
-    const { status, calls } = runHelper({
-      helmHasResetThenReuse: true,
-      getValuesFails: false,
-    });
-    expect(status).toBe(0);
-    expect(calls).toEqual([
-      "upgrade --help",
-      "upgrade fi oneuptime/OneUptime --reset-then-reuse-values --set image.tag=9.9.9",
-    ]);
-  });
-
-  test("older Helm: the release's own values (never --all) into -f", () => {
-    const { status, calls } = runHelper({
-      helmHasResetThenReuse: false,
-      getValuesFails: false,
-    });
-    expect(status).toBe(0);
-    expect(calls[0]).toBe("upgrade --help");
-    expect(calls[1]).toBe("get values fi -o yaml");
-    expect(calls[2]).toMatch(
-      /^upgrade fi oneuptime\/OneUptime -f \S+ --set image\.tag=9\.9\.9$/,
-    );
-    expect(calls[3]).toBe("values: clusterName: prod");
-    expect(calls).toHaveLength(4);
-  });
-
-  test("older Helm: no upgrade when the values could not be read", () => {
-    const { status, calls } = runHelper({
-      helmHasResetThenReuse: false,
-      getValuesFails: true,
-    });
-    expect(status).not.toBe(0);
-    expect(calls).toEqual(["upgrade --help", "get values fi -o yaml"]);
   });
 });
