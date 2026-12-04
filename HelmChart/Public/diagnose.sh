@@ -863,6 +863,69 @@ check_autoscaling() {
 }
 
 # ---------------------------------------------------------------------------
+# 8b. The gateway Service's external address
+#
+# A LoadBalancer Service shows EXTERNAL-IP <pending> until something gives it
+# an address: a cloud's load balancer, or on bare metal MetalLB, from the pool
+# the Service asks for in its address-pool annotation (metalLb.ipAddressPool,
+# #12871). Until then nobody reaches OneUptime through it, unless it has
+# externalIPs (nginx.service.externalIPs), which count as its addresses.
+# ---------------------------------------------------------------------------
+
+check_gateway_address() {
+  section "The gateway Service's address"
+  local service rc
+  service=$(kc get service "${RELEASE}-nginx" \
+    -o jsonpath='{.spec.type}|{.status.loadBalancer.ingress[*].ip} {.status.loadBalancer.ingress[*].hostname} {.spec.externalIPs[*]}|{.metadata.annotations.metallb\.io/address-pool} {.metadata.annotations.metallb\.universe\.tf/address-pool}' \
+    2>&1)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    case "$service" in
+      *NotFound*|*"not found"*)
+        info "No Service ${RELEASE}-nginx: the chart's gateway is off (nginx.enabled), so it has no address to check."
+        ;;
+      *)
+        info "Could not read the Service ${RELEASE}-nginx, so this does not check its address: $(printf '%s\n' "$service" | head -n1)"
+        ;;
+    esac
+    return
+  fi
+
+  local type addresses pools pool
+  IFS='|' read -r type addresses pools <<EOF
+$service
+EOF
+  addresses=$(printf '%s' "$addresses" | awk '{$1=$1; print}')
+  pool=$(printf '%s' "$pools" | awk '{print $1}')
+
+  if [ "$type" != "LoadBalancer" ]; then
+    info "The Service ${RELEASE}-nginx is ${type:-of no type}, so it has no external address of its own to check."
+    return
+  fi
+  if [ -n "$addresses" ]; then
+    if [ -n "$pool" ]; then
+      ok "The Service ${RELEASE}-nginx has the external address ${addresses}, from the MetalLB pool ${pool}"
+    else
+      ok "The Service ${RELEASE}-nginx has the external address ${addresses}"
+    fi
+    return
+  fi
+
+  local describe="kubectl describe service ${RELEASE}-nginx --namespace ${NAMESPACE}"
+  if [ -n "$pool" ]; then
+    warn "The Service ${RELEASE}-nginx has no external address yet (EXTERNAL-IP <pending>): MetalLB has given it none from the pool ${pool}"
+    add_finding "WARN" "nginx" \
+      "The Service ${RELEASE}-nginx has no external address yet (EXTERNAL-IP <pending>), so nobody reaches OneUptime through it: MetalLB has given it none from the pool ${pool}." \
+      "${describe} shows MetalLB's reason. Check that MetalLB runs, and that the pool ${pool} exists and has an address no other Service holds (kubectl get ipaddresspools --all-namespaces). The chart creates that pool from metalLb.ipAddressPool.addresses: see \"MetalLB\" in the chart's docs/configuration.md."
+    return
+  fi
+  warn "The Service ${RELEASE}-nginx has no external address yet (EXTERNAL-IP <pending>)"
+  add_finding "WARN" "nginx" \
+    "The Service ${RELEASE}-nginx has no external address yet (EXTERNAL-IP <pending>), so nobody reaches OneUptime through it." \
+    "${describe} shows why. In a cloud, the cloud's load balancer gives it one. On bare metal, or a cluster without a load balancer, nothing does: install MetalLB and set metalLb.ipAddressPool (see \"MetalLB\" in the chart's docs/configuration.md), or set nginx.service.type to NodePort. Then run helm upgrade."
+}
+
+# ---------------------------------------------------------------------------
 # 9a. How visitors reach OneUptime
 #
 # With the release's Ingress (ingress.enabled, #12855), OneUptime reads each
@@ -1824,6 +1887,7 @@ check_valkey
 check_storage
 check_logs
 check_autoscaling
+check_gateway_address
 check_routing
 check_gateway_routes
 check_ingress
