@@ -11,6 +11,14 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — The GitHub App's and billing's credentials
+  set in your values move out of the pods' spec into the Secret
+  `<release>-integrations`, which the pods read: with them set, the pods that
+  run the server's code restart once on this upgrade. `gitHubApp`, `billing`
+  and `openTelemetryExporter` take an `existingSecret`. The nginx gateway no
+  longer gets the integrations' settings, so it restarts once in any case. See
+  [Integration credentials](configuration.md#integration-credentials).
+
 - **Unreleased (after 18.3.0)** — **A database's `password` and
   `existingSecret` together are refused.** For `externalPostgres`,
   `externalClickhouse`, `externalValkey` and `externalValkey.queue`, the

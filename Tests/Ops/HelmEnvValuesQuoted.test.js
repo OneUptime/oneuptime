@@ -774,10 +774,15 @@ function misread(
 
     seen.add(entry.name);
 
-    if (entry.value !== expected[entry.name] || entry.valueFrom) {
+    // An entry that reads a Secret of the render, as the integrations'
+    // credentials read <release>-integrations (#12865), holds what the
+    // Secret holds; one that reads a Secret the render does not have, nothing.
+    const read = entry.valueFrom ? podValue(documents, entry) : entry.value;
+
+    if (read !== expected[entry.name]) {
       wrong.push(
         `${workload} ${entry.name}: ${JSON.stringify(
-          entry.valueFrom ? { valueFrom: entry.valueFrom } : entry.value,
+          entry.valueFrom ? { valueFrom: entry.valueFrom, read } : entry.value,
         )}`,
       );
     }

@@ -1862,6 +1862,14 @@ billing:
   privateKey:
   # Stripe webhook secret for automatic invoice emails (get from Stripe Dashboard > Developers > Webhooks)
   webhookSecret: 
+  # privateKey and webhookSecret, set here, are kept in the Secret
+  # <release>-integrations, which the pods read. Or name a Secret of yours
+  # that holds them, under these keys (empty: privateKey, webhookSecret); it
+  # takes their place when name is set.
+  existingSecret:
+    name:
+    privateKeyKey:
+    webhookSecretKey:
   smsDefaultValueInCents:
   whatsAppTextDefaultValueInCents:
   callDefaultValueInCentsPerMinute:
@@ -2760,6 +2768,12 @@ openTelemetryExporter:
   # put a value that holds ': ' or ' #' in quotes: YAML reads those itself
   # before the chart sees the value.
   headers:
+  # A Secret of yours that holds the headers instead, under headersKey
+  # (empty: headers), so the token they carry is in no pod spec. Takes the
+  # place of headers when name is set.
+  existingSecret:
+    name:
+    headersKey:
   # How OneUptime's own counters and histograms are sent: empty, the
   # OpenTelemetry default, sends running totals since each process started
   # (as cumulative does); delta sends what happened since the last point.
@@ -4218,9 +4232,19 @@ gitHubApp:
   id:
   name:
   clientId:
+  # Set here, the three credentials below are kept in the Secret
+  # <release>-integrations, which the pods read; none is in a pod spec.
   clientSecret:
   privateKey:
   webhookSecret:
+  # A Secret of yours that holds them instead, under these keys (empty:
+  # clientSecret, privateKey, webhookSecret). Takes the place of the three
+  # above when name is set.
+  existingSecret:
+    name:
+    clientSecretKey:
+    privateKeyKey:
+    webhookSecretKey:
 
 # Sign in with Microsoft: a multi-tenant Microsoft Entra app registration
 # (work, school and personal Microsoft accounts) that lets people sign in to

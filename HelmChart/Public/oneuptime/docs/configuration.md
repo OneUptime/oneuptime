@@ -1301,11 +1301,37 @@ settings. See
 |-----------|-------------|---------|
 | `openTelemetryExporter.endpoint` | The OTLP endpoint, such as `https://oneuptime.example.com/otlp`. OneUptime adds `/v1/traces`, `/v1/metrics` and `/v1/logs` itself. | `nil` |
 | `openTelemetryExporter.headers` | The headers it is sent with, each `name=value`, separated by `;`, or by `,` as in `OTEL_EXPORTER_OTLP_HEADERS`, such as `x-oneuptime-token=<a Server ingestion key>`. A signal is sent only with a header: one set here, or one set in `OTEL_EXPORTER_OTLP_HEADERS` or that signal's `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (with `extraEnv`), which the exporters send as well. | `nil` |
+| `openTelemetryExporter.existingSecret.name` | A Secret of yours that holds the headers, under `existingSecret.headersKey` (empty: `headers`), so the token they carry is in no pod spec. Takes the place of `headers`. | `nil` |
 | `openTelemetryExporter.metricsTemporality` | How its counters and histograms are sent: empty, the OpenTelemetry default, for running totals; `delta` for what happened since the last point, which a OneUptime project reads exactly. Sets `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`. Keep it empty for a backend that reads running totals itself, such as Prometheus. | `nil` |
 | `openTelemetryExporter.tracesSampleRatio` | The share of its own requests, jobs and cron runs whose traces are sent, from `0` to `1` (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`). Empty sends them all. A trace is sent whole or not at all, decided alike in every pod; a job is traced when the request that queued it was, and OneUptime AI's own calls are always sent. Lower it on a busy installation to spend less CPU and memory on tracing; errors are still logged and counted. `OTEL_TRACES_SAMPLER`, set with `extraEnv`, replaces both ratios. | `nil` (`1`) |
 | `openTelemetryExporter.ingestTracesSampleRatio` | The share of telemetry ingest requests (OTLP, logs, the compatible endpoints, uploads, probe collections) whose traces are sent, from `0` to `1` (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`). Empty sends one in ten: they are most of the requests, and all alike. | `nil` (`0.1`) |
 | `openTelemetryExporter.kubernetesClusterName` | Reported as `k8s.cluster.name`, so its pods group under this cluster in Topology. | `nil` |
 | `openTelemetryExporter.captureAiMessageContent` | Record what OneUptime AI's own calls said, prompts and answers included (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`). | `false` |
+
+## Integration credentials
+
+The GitHub App's `clientSecret`, `privateKey` and `webhookSecret`, and
+billing's `privateKey` and `webhookSecret`, set in your values, are kept in
+the Secret `<release>-integrations`, which the pods read: none is in a pod
+spec, where anyone who can read a Deployment could read it. The Secret is kept
+on `helm uninstall`, as the chart's other Secrets are, and the pods restart
+when one of them changes. Or keep them in a Secret of yours:
+
+```yaml
+gitHubApp:
+  existingSecret:
+    name: github-app            # keys: clientSecret, privateKey, webhookSecret
+    privateKeyKey: private-key.pem   # a key of another name, for any of them
+billing:
+  existingSecret:
+    name: stripe                # keys: privateKey, webhookSecret
+```
+
+The other integrations take an `existingSecret` of their own (`slackApp`,
+`microsoftTeamsApp`, `zoomApp`, `googleMeetApp`, `microsoftTeamsMeetingsApp`,
+`microsoftSignInApp`, `googleSignInApp`, `twilio`, `email`): set inline, their
+credentials are still plain values in the pods' spec. The nginx gateway gets
+no integration's settings or credentials.
 
 ## Other
 

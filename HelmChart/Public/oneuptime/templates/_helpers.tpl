@@ -2414,7 +2414,11 @@ or dod. Not a secret: the Dashboard reads it too, for its links to Teams.
 - name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
   value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}
 {{- end }}
-{{- if $.Values.openTelemetryExporter.headers }}
+{{- $headersFromSecret := include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.openTelemetryExporter).existingSecret "KeyOf" "headersKey" "Key" "headers") }}
+{{- if $headersFromSecret }}
+- name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+  {{- $headersFromSecret | nindent 2 }}
+{{- else if $.Values.openTelemetryExporter.headers }}
 - name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
   value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}
 {{- end }}
@@ -3282,6 +3286,12 @@ to `default`, and would render as unset - a relay again where billing is on.
 */}}
 - name: PUSH_NOTIFICATION_RELAY_SERVER_ENABLED
   value: {{ if kindIs "bool" ($.Values.pushNotification).relayServerEnabled }}{{ ternary "true" "false" ($.Values.pushNotification).relayServerEnabled | quote }}{{ else }}""{{ end }}
+{{- /*
+  The integrations' settings and credentials, from here to the cloud
+  marketplaces', and billing's further down: WithoutIntegrations leaves them
+  out of the nginx gateway, which reads none of them (#12865).
+*/}}
+{{- if not $.WithoutIntegrations }}
 {{- include "oneuptime.env.twilio" $ }}
 {{- include "oneuptime.env.email" $ }}
 
@@ -3399,14 +3409,39 @@ they have one; without one either, AWS accounts connect with an access key.
   value: {{ default "" (($.Values.cloudConnect).aws).secretAccessKey | quote }}
   {{- end }}
 
+{{- /* From gitHubApp.existingSecret, else from <release>-integrations when set (#12865). */}}
 - name: GITHUB_APP_CLIENT_SECRET
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.gitHubApp).existingSecret "KeyOf" "clientSecretKey" "Key" "clientSecret") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "GITHUB_APP_CLIENT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.gitHubApp.clientSecret }}
+  {{- end }}
+  {{- end }}
 
 - name: GITHUB_APP_PRIVATE_KEY
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.gitHubApp).existingSecret "KeyOf" "privateKeyKey" "Key" "privateKey") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "GITHUB_APP_PRIVATE_KEY" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ $.Values.gitHubApp.privateKey | quote }}
+  {{- end }}
+  {{- end }}
 
 - name: GITHUB_APP_WEBHOOK_SECRET
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.gitHubApp).existingSecret "KeyOf" "webhookSecretKey" "Key" "webhookSecret") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "GITHUB_APP_WEBHOOK_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.gitHubApp.webhookSecret }}
+  {{- end }}
+  {{- end }}
 
 - name: MICROSOFT_SIGN_IN_CLIENT_SECRET
   {{- if ($.Values.microsoftSignInApp).existingSecret }}
@@ -3500,6 +3535,7 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- else }}
   value: {{ default "" ((($.Values.cloudMarketplace).vercel).clientSecret) | quote }}
   {{- end }}
+{{- end }}
 
 - name: CAPTCHA_SECRET_KEY
   value: {{ default "" $.Values.captcha.secretKey | quote }}
@@ -4096,11 +4132,31 @@ values are set. Secrets can come from an existing Kubernetes secret.
 
 ## DATABASE SSL ENDS HERE
 
+{{- if not $.WithoutIntegrations }}
+{{- /* From billing.existingSecret, else from <release>-integrations when set (#12865). */}}
 - name: BILLING_PRIVATE_KEY
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.billing).existingSecret "KeyOf" "privateKeyKey" "Key" "privateKey") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "BILLING_PRIVATE_KEY" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.billing.privateKey }}
+  {{- end }}
+  {{- end }}
 
 - name: BILLING_WEBHOOK_SECRET
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.billing).existingSecret "KeyOf" "webhookSecretKey" "Key" "webhookSecret") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "BILLING_WEBHOOK_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.billing.webhookSecret }}
+  {{- end }}
+  {{- end }}
+{{- include "oneuptime.integrations.revisionEnv" $ }}
+{{- end }}
 
 - name: DISABLE_AUTOMATIC_INCIDENT_CREATION
   value: {{ $.Values.incidents.disableAutomaticCreation | squote }}
@@ -4370,6 +4426,10 @@ Usage:
 {{- $exporter := .Values.openTelemetryExporter | default dict -}}
 {{- $endpoint := trim (toString (default "" $exporter.endpoint)) -}}
 {{- $hasHeaders := ne (trim (toString (default "" $exporter.headers))) "" -}}
+{{- if trim (toString (default "" ($exporter.existingSecret | default dict).name)) -}}
+{{- /* The headers read from openTelemetryExporter.existingSecret (#12865). */ -}}
+{{- $hasHeaders = true -}}
+{{- end -}}
 {{- $extraEnv := .ExtraEnv | default list -}}
 {{- if kindIs "string" $extraEnv -}}
 {{- $extraEnv = fromYamlArray $extraEnv -}}
