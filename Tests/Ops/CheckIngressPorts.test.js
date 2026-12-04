@@ -556,6 +556,7 @@ describe("npm start runs it", () => {
         "StartOutput.js",
         "MemoryBudget.js",
         "ScaleTiers.js",
+        "ComposeFiles.js",
         "ChangedDefaults.js",
         "EditConfig.js",
       ]) {

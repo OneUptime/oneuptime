@@ -2,10 +2,12 @@
 # Monitoring, Status Pages, Incidents, and On-Call without heavy telemetry
 # ingestion or the bundled global Runner.
 #
-# Usage:
-#   COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
-# or:
-#   sh ./Scripts/Install/WithConfig.sh docker compose -f docker-compose.yml -f docker-compose.low-ram.yml up -d
+# Usage: name it in config.env, then run npm start:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml
+# WithConfig.sh hands config.env to Compose, so npm start, npm run update and
+# every other npm script keep it, with docker-compose.override.yml after it
+# when you keep one (#12841). Named with -f, or before npm start on the
+# command line, the next npm start or npm run update leaves it out.
 #
 # What this changes:
 #   - Scopes the server to monitoring-and-status-pages and stops telemetry

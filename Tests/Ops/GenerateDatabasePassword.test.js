@@ -392,6 +392,36 @@ describe("asking Docker whether the bundled PostgreSQL has created its database"
     );
   });
 
+  test("with COMPOSE_FILE set, Compose reads docker-compose.override.yml too, as npm start hands it (#12841): an override that moves PostgreSQL's data is the volume asked", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-db-"));
+
+    try {
+      fs.writeFileSync(
+        path.join(directory, "docker-compose.override.yml"),
+        "services:\n  postgres:\n    volumes:\n      - /data/postgres:/var/lib/postgresql/data\n",
+      );
+      const docker = dockerAnswering(DATABASE_STATE.CREATED);
+
+      bundledDatabaseState(
+        settingsOf([
+          "COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml",
+          `DATABASE_PASSWORD=${PLACEHOLDER}`,
+        ]),
+        {
+          cwd: directory,
+          env: { PATH: "/usr/bin" },
+          runDocker: docker.runDocker,
+        },
+      );
+
+      expect(docker.calls[0].options.env.COMPOSE_FILE).toBe(
+        "docker-compose.yml:docker-compose.low-ram.yml:docker-compose.override.yml",
+      );
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test("a docker that cannot be run is an unknown state, not an error", () => {
     expect(
       bundledDatabaseState(settingsOf([]), {
@@ -787,6 +817,7 @@ describe("wiring", () => {
         "StartOutput.js",
         "MemoryBudget.js",
         "ScaleTiers.js",
+        "ComposeFiles.js",
         "ChangedDefaults.js",
         "EditConfig.js",
       ]) {

@@ -31,7 +31,8 @@ const {
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
-const { runningFindings, hasOverrideFileIn } = require("./ScaleTiers");
+const { runningFindings } = require("./ScaleTiers");
+const { composeEnvOf } = require("./ComposeFiles");
 const {
   changedDefaultFindings,
   readTemplateSettings,
@@ -1727,10 +1728,12 @@ const run = async (options) => {
   const settings = readSettings(rawConfig);
   // Compose gets config.env's settings over the shell's, as npm start exports them.
   const composeEnv = Object.assign({}, env, Object.fromEntries(settings));
+  // ...and the files WithConfig.sh hands it (ComposeFiles.js).
+  const filesEnv = composeEnvOf(composeEnv, cwd);
   const runInCwd = (command, args) => {
     return (given.runCommand || defaultRunCommand)(command, args, {
       cwd: cwd,
-      env: composeEnv,
+      env: filesEnv,
     });
   };
   const logsOf = (service, lines) => {
@@ -1842,7 +1845,6 @@ const run = async (options) => {
           containers: parsedContainers,
           runCommand: runInCwd,
           cwd: cwd,
-          hasOverrideFile: hasOverrideFileIn(cwd, fs),
         }).map((entry) => {
           return finding(entry.level, entry.message, entry.fix);
         }),

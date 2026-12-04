@@ -38,6 +38,19 @@
 # is the default. Without the file, the command runs with the environment as
 # it is.
 #
+# THE FILES COMPOSE READS (#12841)
+#
+# Compose reads docker-compose.override.yml by itself only while COMPOSE_FILE
+# is unset. When COMPOSE_FILE names files, as it does for the low-RAM and
+# scale overlays, and none of Compose's override names, the override Compose
+# would have read - the first of compose.override.yml, compose.override.yaml,
+# docker-compose.override.yml and docker-compose.override.yaml here - goes
+# last, so it keeps the last word, and a `docker compose` command says so on
+# stderr. An empty COMPOSE_FILE names no file, and Compose refuses it, so it
+# is read as unset. Scripts/Install/ComposeFiles.js does the same for the
+# scripts that run Compose themselves, and Tests/Ops/ComposeFiles.test.js
+# holds the two to each other.
+#
 # No line costs a process: every step is the shell's own parameter expansion,
 # so a config.env of hundreds of settings is read in a moment.
 
@@ -114,6 +127,58 @@ if [ -f "$_wc_file" ]; then
 
         export "$_wc_name=$_wc_value"
     done < "$_wc_file"
+fi
+
+_wc_separator="${COMPOSE_PATH_SEPARATOR:-:}"
+_wc_overrides="compose.override.yml compose.override.yaml docker-compose.override.yml docker-compose.override.yaml"
+
+# Whether COMPOSE_FILE names a file called $1, in any folder.
+names_file() {
+    _wc_rest="$COMPOSE_FILE$_wc_separator"
+    while [ -n "$_wc_rest" ]; do
+        trim "${_wc_rest%%"$_wc_separator"*}"
+        _wc_rest="${_wc_rest#*"$_wc_separator"}"
+        _wc_trimmed="${_wc_trimmed##*/}"
+        if [ "${_wc_trimmed##*\\}" = "$1" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+if [ -n "${COMPOSE_FILE+set}" ]; then
+    trim "$COMPOSE_FILE"
+    if [ -z "$_wc_trimmed" ]; then
+        unset COMPOSE_FILE
+    fi
+fi
+
+if [ -n "${COMPOSE_FILE:-}" ]; then
+    _wc_named=""
+    for _wc_override in $_wc_overrides; do
+        if names_file "$_wc_override"; then
+            _wc_named="$_wc_override"
+        fi
+    done
+
+    if [ -z "$_wc_named" ]; then
+        for _wc_override in $_wc_overrides; do
+            if [ -f "$_wc_override" ]; then
+                case "$COMPOSE_FILE" in
+                    *"$_wc_separator") export COMPOSE_FILE="$COMPOSE_FILE$_wc_override" ;;
+                    *) export COMPOSE_FILE="$COMPOSE_FILE$_wc_separator$_wc_override" ;;
+                esac
+                # Said where Compose reads COMPOSE_FILE: no -f before its command.
+                if [ "${1:-}" = "docker" ] && [ "${2:-}" = "compose" ]; then
+                    case "${3:-}" in
+                        "" | -*) ;;
+                        *) echo "$_wc_override is read too, after the files COMPOSE_FILE names." >&2 ;;
+                    esac
+                fi
+                break
+            fi
+        done
+    fi
 fi
 
 exec "$@"

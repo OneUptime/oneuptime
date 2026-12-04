@@ -134,6 +134,8 @@ const running = (service, extra) => {
  */
 const fakeDocker = (state) => {
   const calls = [];
+  // The COMPOSE_FILE each `docker compose` call was given, null for none.
+  const composeFiles = [];
   const given = state || {};
   const containers =
     given.containers ||
@@ -141,8 +143,17 @@ const fakeDocker = (state) => {
       return running(service);
     });
 
-  const runCommand = (command, args) => {
+  const runCommand = (command, args, options) => {
     calls.push([command].concat(args).join(" "));
+    if (args[0] === "compose") {
+      const env = (options && options.env) || {};
+
+      composeFiles.push(
+        Object.prototype.hasOwnProperty.call(env, "COMPOSE_FILE")
+          ? env.COMPOSE_FILE
+          : null,
+      );
+    }
     const ok = (stdout) => {
       return { status: 0, stdout: stdout, stderr: "" };
     };
@@ -200,7 +211,7 @@ const fakeDocker = (state) => {
     return { status: 1, stdout: "", stderr: `unexpected ${command}` };
   };
 
-  return { runCommand: runCommand, calls: calls };
+  return { runCommand: runCommand, calls: calls, composeFiles: composeFiles };
 };
 
 // The server's answer: a healthy one, or with these findings.
@@ -711,6 +722,38 @@ describe("the services", () => {
     ].join("\n");
 
     expect(logLinesOf(log, 2)).toEqual(["second", "Error: third | with a bar"]);
+  });
+});
+
+/*
+ * The files npm start hands Compose (#12841): WithConfig.sh adds
+ * docker-compose.override.yml to a COMPOSE_FILE that leaves it out, so the
+ * doctor's own Compose commands read it too, and check the services and
+ * containers npm start runs.
+ */
+describe("the files Compose reads", () => {
+  test("with COMPOSE_FILE in config.env, every Compose command of the doctor reads docker-compose.override.yml last, as npm start does", async () => {
+    const result = await runDoctor({
+      config: healthyConfig([
+        "COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml",
+      ]),
+      files: { "docker-compose.override.yml": "services: {}\n" },
+    });
+
+    expect(result.docker.composeFiles.length).toBeGreaterThan(0);
+    expect(new Set(result.docker.composeFiles)).toEqual(
+      new Set([
+        "docker-compose.yml:docker-compose.low-ram.yml:docker-compose.override.yml",
+      ]),
+    );
+  });
+
+  test("with no COMPOSE_FILE, Compose picks the files itself, as before", async () => {
+    const result = await runDoctor({
+      files: { "docker-compose.override.yml": "services: {}\n" },
+    });
+
+    expect(new Set(result.docker.composeFiles)).toEqual(new Set([null]));
   });
 });
 

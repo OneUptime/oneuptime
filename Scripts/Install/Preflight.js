@@ -20,7 +20,13 @@ const {
   applyMemoryBudget,
   usesLowRamOverride,
 } = require("./MemoryBudget");
-const { startFindings, hasOverrideFileIn } = require("./ScaleTiers");
+const { startFindings } = require("./ScaleTiers");
+const {
+  composeEnvOf,
+  composeFilesOf,
+  isFileIn,
+  overrideFindings,
+} = require("./ComposeFiles");
 
 /*
  * WHY
@@ -49,6 +55,10 @@ const { startFindings, hasOverrideFileIn } = require("./ScaleTiers");
  *     (DISABLE_QUEUE_WORKERS=true, DATABASE_HOST=pgbouncer, ...) is a service
  *     of the Compose project, as COMPOSE_FILE and COMPOSE_PROFILES in
  *     config.env make it (Scripts/Install/ScaleTiers.js says why).
+ *   - The override files: Compose reads one, the one COMPOSE_FILE names or
+ *     else the first it finds, and WithConfig.sh adds it to a COMPOSE_FILE
+ *     that leaves it out (Scripts/Install/ComposeFiles.js says why). One it
+ *     would leave out, as when two are there, is said.
  *   - HOST, HTTP_PROTOCOL and PROVISION_SSL: the shapes that break sign-in or
  *     certificates, an IPv6 HOST without brackets, a name with a character
  *     no domain name has, and HOST's DNS.
@@ -1592,6 +1602,11 @@ const run = async (options) => {
   const settings = config.settings;
   // Compose gets config.env's settings over the shell's, as npm start exports them.
   const composeEnv = Object.assign({}, env, Object.fromEntries(settings));
+  /*
+   * ...with the files WithConfig.sh hands it: the override at the end of a
+   * COMPOSE_FILE that leaves it out (ComposeFiles.js).
+   */
+  const filesEnv = composeEnvOf(composeEnv, cwd);
 
   const docker = dockerFindings(runInCwd);
   report(docker.findings);
@@ -1609,8 +1624,8 @@ const run = async (options) => {
         freeDiskBytes(runInCwd, docker.docker.rootDirectory),
         docker.docker.rootDirectory,
         {
-          file: composeEnv.COMPOSE_FILE,
-          separator: composeEnv.COMPOSE_PATH_SEPARATOR,
+          file: filesEnv.COMPOSE_FILE,
+          separator: filesEnv.COMPOSE_PATH_SEPARATOR,
         },
       ),
     );
@@ -1627,32 +1642,31 @@ const run = async (options) => {
       applyMemoryBudget({
         path: path.join(cwd, CONFIG_FILE),
         memoryBytes: docker.docker.memoryBytes,
-        composeFile: composeEnv.COMPOSE_FILE,
-        composePathSeparator: composeEnv.COMPOSE_PATH_SEPARATOR,
+        composeFile: filesEnv.COMPOSE_FILE,
+        composePathSeparator: filesEnv.COMPOSE_PATH_SEPARATOR,
         reportTotal: docker.docker.memoryBytes >= MINIMUM_MEMORY_BYTES,
       }).findings,
     );
   }
 
+  // An override file Compose would leave out (ComposeFiles.js).
+  report(overrideFindings(composeFilesOf(composeEnv, isFileIn(cwd))));
+
   if (dockerWorks && settings.size > 0) {
-    const composeConfig = renderedComposeConfig(runInCwd, composeEnv);
+    const composeConfig = renderedComposeConfig(runInCwd, filesEnv);
 
     report(
       await portFindings({
         runCommand: runInCwd,
         isPortInUse: given.isPortInUse,
-        env: composeEnv,
+        env: filesEnv,
         config: composeConfig,
       }),
     );
 
     // The scale overlay's tiers config.env hands work to (ScaleTiers.js).
     if (composeConfig) {
-      report(
-        startFindings(composeEnv, composeConfig, {
-          hasOverrideFile: hasOverrideFileIn(cwd, fs),
-        }),
-      );
+      report(startFindings(composeEnv, composeConfig));
     }
   }
 

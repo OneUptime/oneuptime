@@ -230,7 +230,8 @@ function portsInUse(pairs) {
   return { asked: asked, isPortInUse: isPortInUse };
 }
 
-function workspace(config) {
+// A folder with config.example.env, `config` as config.env, and `files` ({ name: contents }).
+function workspace(config, files) {
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), "oneuptime-preflight-"),
   );
@@ -244,12 +245,16 @@ function workspace(config) {
     fs.writeFileSync(path.join(directory, "config.env"), config);
   }
 
+  for (const [name, contents] of Object.entries(files || {})) {
+    fs.writeFileSync(path.join(directory, name), contents);
+  }
+
   return directory;
 }
 
 async function runWith(options) {
   const lines = [];
-  const directory = workspace(options.config);
+  const directory = workspace(options.config, options.files);
 
   try {
     const code = await run({
@@ -2661,6 +2666,7 @@ describe("run as a script", () => {
       "StartOutput.js",
       "MemoryBudget.js",
       "ScaleTiers.js",
+      "ComposeFiles.js",
     ]) {
       fs.copyFileSync(
         path.join(REPO_ROOT, "Scripts", "Install", file),
@@ -2785,6 +2791,7 @@ describe("npm start", () => {
         "StartOutput.js",
         "MemoryBudget.js",
         "ScaleTiers.js",
+        "ComposeFiles.js",
         "ChangedDefaults.js",
         "EditConfig.js",
       ]) {
@@ -3294,16 +3301,16 @@ describe("the scale overlay's tiers", () => {
   describe("what to add to config.env", () => {
     test("COMPOSE_PROFILES keeps the profiles it lists, ClamAV's among them", () => {
       expect(
-        composeSettingsFor({ COMPOSE_PROFILES: "clamav" }, ["worker"], false),
+        composeSettingsFor({ COMPOSE_PROFILES: "clamav" }, ["worker"]),
       ).toEqual([
         "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
         "COMPOSE_PROFILES=clamav,worker",
       ]);
     });
 
-    test("with no COMPOSE_FILE, docker-compose.override.yml stays, last, as Compose reads it now", () => {
-      expect(composeSettingsFor({}, ["worker"], true)).toEqual([
-        "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml:docker-compose.override.yml",
+    test("never docker-compose.override.yml, which WithConfig.sh adds after COMPOSE_FILE's files, and which, named, would stop Compose once deleted (#12841)", () => {
+      expect(composeSettingsFor({}, ["worker"])).toEqual([
+        "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
         "COMPOSE_PROFILES=worker",
       ]);
     });
@@ -3316,7 +3323,6 @@ describe("the scale overlay's tiers", () => {
             COMPOSE_PROFILES: "worker",
           },
           ["worker", "pgbouncer"],
-          true,
         ),
       ).toEqual(["COMPOSE_PROFILES=worker,pgbouncer"]);
     });
@@ -3329,7 +3335,6 @@ describe("the scale overlay's tiers", () => {
             COMPOSE_PATH_SEPARATOR: ";",
           },
           ["worker"],
-          false,
         ),
       ).toEqual([
         "COMPOSE_FILE=docker-compose.yml;docker-compose.scale.yml;docker-compose.mine.yml",
@@ -3338,7 +3343,7 @@ describe("the scale overlay's tiers", () => {
     });
 
     test("nothing missing, nothing to add", () => {
-      expect(composeSettingsFor({}, [], true)).toEqual([]);
+      expect(composeSettingsFor({}, [])).toEqual([]);
     });
   });
 
@@ -3465,6 +3470,89 @@ describe("the scale overlay's tiers", () => {
         // ClamAV's profile stays on.
         expect(Boolean(project.services.clamav)).toBe(before.length > 0);
       },
+    );
+  });
+});
+
+describe("the override files (#12841)", () => {
+  const OVERRIDE = "services:\n  app:\n    environment:\n      MINE: yes\n";
+
+  // A healthy Docker whose `docker compose config` records the COMPOSE_FILE it was given.
+  function recordingDocker() {
+    const given = [];
+
+    return {
+      given: given,
+      docker: healthyDocker({
+        "docker compose config": (_line, options) => {
+          given.push(
+            Object.prototype.hasOwnProperty.call(options.env, "COMPOSE_FILE")
+              ? options.env.COMPOSE_FILE
+              : null,
+          );
+          return answered(JSON.stringify(renderedConfig()));
+        },
+      }),
+    };
+  }
+
+  test("with COMPOSE_FILE in config.env, Compose renders the ports with docker-compose.override.yml last, as WithConfig.sh hands it", async () => {
+    const recorded = recordingDocker();
+    const result = await runWith({
+      config: `${TEMPLATE}\nCOMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml\n`,
+      files: { "docker-compose.override.yml": OVERRIDE },
+      docker: recorded.docker,
+    });
+
+    expect(result.code).toBe(0);
+    expect(recorded.given).toEqual([
+      "docker-compose.yml:docker-compose.low-ram.yml:docker-compose.override.yml",
+    ]);
+    expect(
+      result.lines.filter((line) => {
+        return line.indexOf("override") !== -1;
+      }),
+    ).toEqual([]);
+  });
+
+  test("with no COMPOSE_FILE, Compose picks the files itself, as before", async () => {
+    const recorded = recordingDocker();
+
+    await runWith({
+      config: TEMPLATE,
+      files: { "docker-compose.override.yml": OVERRIDE },
+      docker: recorded.docker,
+    });
+
+    expect(recorded.given).toEqual([null]);
+  });
+
+  test("an override file Compose will not read is said, with where its settings go", async () => {
+    const result = await runWith({
+      config: TEMPLATE,
+      files: {
+        "compose.override.yml": OVERRIDE,
+        "docker-compose.override.yml": OVERRIDE,
+      },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.lines).toContain(
+      "  ! docker-compose.override.yml is in this folder, but Compose does not read it: it reads one override file alone, compose.override.yml. Move what it holds into compose.override.yml, then remove it.",
+    );
+  });
+
+  test("one named in COMPOSE_FILE, and another beside it that it leaves out", async () => {
+    const result = await runWith({
+      config: `${TEMPLATE}\nCOMPOSE_FILE=docker-compose.yml:docker-compose.override.yml\n`,
+      files: {
+        "docker-compose.override.yml": OVERRIDE,
+        "docker-compose.override.yaml": OVERRIDE,
+      },
+    });
+
+    expect(result.lines).toContain(
+      "  ! docker-compose.override.yaml is in this folder, but Compose does not read it: COMPOSE_FILE names docker-compose.override.yml instead. Name it in COMPOSE_FILE too, or move what it holds into docker-compose.override.yml.",
     );
   });
 });
