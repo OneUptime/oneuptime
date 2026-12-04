@@ -82,9 +82,11 @@ import {
 } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
 import {
+  ServerExtendedSendingChannel,
   ServerSendingChannel,
   ServerSendingState,
 } from "Common/Types/ServerSending/ServerSendingStatus";
+import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -1333,5 +1335,54 @@ describe("what each provider said, where the doctor reads it (#12942)", () => {
     // Nothing else changes.
     expect(answer.checks[0]!.status).toBe(ServerSetupStatus.Failing);
     expect(answer.openRequired).toEqual([ServerSetupCheckId.Email]);
+  });
+});
+
+// Since when a messaging channel fails, as the doctor reads it (#12951).
+describe("a messaging channel's since when, where the doctor reads it (#12951)", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("is read beside what it answered", async () => {
+    jest
+      .spyOn(ServerSendingStatus, "getExtendedChannelStatuses")
+      .mockResolvedValue([
+        {
+          channel: ServerExtendedSendingChannel.Telegram,
+          state: ServerSendingState.Failing,
+          hasWorked: true,
+          lastWorkedAt: "2026-11-09T09:30:00.000Z",
+          failingSince: "2026-11-10T09:30:00.000Z",
+          lastFailure: "Unauthorized",
+          setUpProblem: null,
+        },
+        {
+          channel: ServerExtendedSendingChannel.WhatsApp,
+          state: ServerSendingState.NotSetUp,
+          hasWorked: false,
+          lastWorkedAt: null,
+          failingSince: null,
+          lastFailure: null,
+          setUpProblem: "Meta WhatsApp access token is not configured.",
+        },
+      ]);
+
+    expect(
+      await DEFAULT_INSTALLATION_HEALTH_READERS.extendedSendingChannels!(),
+    ).toEqual([
+      {
+        channel: ServerExtendedSendingChannel.Telegram,
+        state: ServerSendingState.Failing,
+        lastFailure: "Unauthorized",
+        failingSince: "2026-11-10T09:30:00.000Z",
+      },
+      {
+        channel: ServerExtendedSendingChannel.WhatsApp,
+        state: ServerSendingState.NotSetUp,
+        lastFailure: null,
+        failingSince: null,
+      },
+    ]);
   });
 });

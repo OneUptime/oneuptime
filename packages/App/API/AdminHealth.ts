@@ -1662,6 +1662,8 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
             lastFailure: entry.lastFailure
               ? scrubSecretsFromText(entry.lastFailure)
               : null,
+            // Since when it fails, for Admin Health and the doctor (#12951).
+            failingSince: entry.failingSince,
           };
         },
       );

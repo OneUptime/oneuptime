@@ -10,6 +10,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
@@ -2200,6 +2201,74 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(findings[1]!.adminPath).toBe(
         INSTALLATION_HEALTH_ADMIN_PATHS.telegram,
       );
+    });
+
+    test("a failing messaging channel says since when, in the reader's zone, when the server says (#12951)", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          extendedSendingChannels: [
+            {
+              channel: "telegram",
+              state: ServerSendingState.Failing,
+              lastFailure: "Unauthorized",
+              failingSince: EARLIER,
+            },
+          ],
+        }),
+      );
+
+      expect(finding.words).toBe(
+        INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
+      );
+      expect(finding.times).toEqual({ since: EARLIER });
+      expect(finding.sentence).toBe(
+        "Telegram notifications have been failing since 2026-11-10 09:30 UTC: Unauthorized",
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+
+      // An older server, or a time that is none: said as before, without it.
+      for (const failingSince of [undefined, null, "not a time"]) {
+        const older: InstallationHealthFinding = only(
+          healthyFacts({
+            extendedSendingChannels: [
+              {
+                channel: "telegram",
+                state: ServerSendingState.Failing,
+                lastFailure: "Unauthorized",
+                failingSince: failingSince,
+              },
+            ],
+          }),
+        );
+
+        expect(older.words).not.toBe(
+          INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
+        );
+        expect(older.times).toBeUndefined();
+        expect(older.sentence).toContain("Unauthorized");
+      }
+
+      // And it survives the trip to the doctor and back.
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: healthyFacts({
+            extendedSendingChannels: [
+              {
+                channel: "whatsapp",
+                state: ServerSendingState.Failing,
+                lastFailure: "Invalid token",
+                failingSince: EARLIER,
+              },
+            ],
+          }),
+          addressProof: null,
+          checkedAt: EARLIER,
+        },
+      );
+
+      expect(
+        InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer))),
+      ).toEqual(answer);
     });
 
     test("getAnswer records all new checks and parseAnswer round-trips every Day 2 finding", () => {

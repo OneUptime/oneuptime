@@ -743,6 +743,12 @@ export const INSTALLATION_HEALTH_LICENSE_GRACE_WORDS: string = translationKey(
 export const INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS: string =
   translationKey("The OneUptime Enterprise license expires in {{expiresIn}}.");
 
+// Variant wording for a messaging channel failing since a time it knows ({{since}}, #12951).
+export const INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS: string =
+  translationKey(
+    "{{channel}} notifications have been failing since {{since}}: {{error}}",
+  );
+
 /*
  * A count's two English sentences, as a PluralTemplate holds them: `other`
  * is the translation key, and `one` is read for the counts a language calls
@@ -918,6 +924,8 @@ export interface InstallationHealthExtendedSendingChannel {
   channel: string;
   state: string;
   lastFailure?: string | null | undefined;
+  // Since when it fails, ISO (#12951). Left out by a server from before it.
+  failingSince?: string | null | undefined;
 }
 
 // The facts the server reads to answer.
@@ -2105,17 +2113,27 @@ export default class InstallationHealthUtil {
             ? INSTALLATION_HEALTH_ADMIN_PATHS.telegram
             : INSTALLATION_HEALTH_ADMIN_PATHS.setup;
 
+      // Since when, in the reader's zone, when the server says (#12951).
+      const since: string | null =
+        entry.failingSince &&
+        !Number.isNaN(new Date(entry.failingSince).getTime())
+          ? entry.failingSince
+          : null;
+
       findings.push(
         InstallationHealthUtil.finding({
           id: `${InstallationHealthFindingId.ExtendedSendingChannelFailing}-${key}`,
           level: InstallationHealthLevel.Warn,
           title: catalogue.title,
-          words: catalogue.words,
+          words: since
+            ? INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS
+            : catalogue.words,
           fix: catalogue.fix,
           values: {
             channel: displayChannel,
             error: entry.lastFailure?.trim() || "Unknown error.",
           },
+          ...(since ? { times: { since: since } } : {}),
           adminPath: adminPath,
         }),
       );
