@@ -82,7 +82,7 @@ export const HOLIDAY_DATE_NOT_A_DATE_MESSAGE: string =
   "Write a holiday's days as YYYY-MM-DD, such as 2026-12-25.";
 export const HOLIDAY_ENDS_BEFORE_IT_STARTS_MESSAGE: string =
   "A holiday's last day cannot be before its first day.";
-export const HOLIDAY_TOO_LONG_MESSAGE: string = `A holiday can last at most ${HOLIDAY_MAX_LENGTH_IN_DAYS} days.`;
+export const HOLIDAY_TOO_LONG_MESSAGE: string = `A holiday can last at most ${HOLIDAY_MAX_LENGTH_IN_DAYS}\u00A0days.`;
 export const HOLIDAY_NAME_MISSING_MESSAGE: string = "Name the holiday.";
 export const HOLIDAY_CALENDAR_LIMIT_MESSAGE: string = `A project can have up to ${HOLIDAY_CALENDARS_PER_PROJECT} holiday calendars. Delete one to add another.`;
 export const HOLIDAYS_PER_CALENDAR_LIMIT_MESSAGE: string = `A holiday calendar can hold up to ${HOLIDAYS_PER_CALENDAR} holidays. Delete past ones to add more.`;

@@ -103,6 +103,17 @@ const HolidayCalendarView: FunctionComponent<
           modelType: HolidayCalendar,
           id: "model-detail-holiday-calendar",
           fields: [
+            /*
+             * Drawn as the card's record line, not a row: its ID, who
+             * created the calendar and who last changed it.
+             */
+            {
+              field: {
+                _id: true,
+              },
+              title: "Holiday Calendar ID",
+              fieldType: FieldType.ObjectID,
+            },
             {
               field: {
                 name: true,
@@ -150,7 +161,7 @@ const HolidayCalendarView: FunctionComponent<
         cardProps={{
           title: "Holidays",
           description:
-            "The days nobody in a layer off on this calendar is on call, and an on-call rule leaving it out of its working hours does not page: from the start of the first day to the end of the last, on each schedule's and rule's own clock.",
+            "The days nobody in a layer off on this calendar is on call, and an on-call rule leaving it out of its working hours does not page: whole days, on each schedule's and rule's own clock.",
         }}
         noItemsMessage="No holidays typed in. Add one, or follow a public holiday calendar's link below."
         sortBy="startsOn"
