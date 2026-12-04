@@ -36,7 +36,24 @@ import TelemetryFanInWriter, {
  * fail or hold up the job: a write runs on its own, is never awaited by the
  * job, and only logs when it fails. A stack is written once a process a
  * week or so, its samples' frames left out in between.
+ *
+ * IN TWO RELEASES. Leaving a sample's frames out is gated, by
+ * PROFILE_SAMPLES_LEAVE_OUT_FRAMES, and the gate is off in the release
+ * that adds ProfileStackV1: that release keeps the frames on every sample,
+ * and stores the stacks and writes their hashes as above. The release
+ * before it reads no stored stack, so a sample written without its frames
+ * would have none there, should an install be rolled back to it. Flame
+ * graphs, function lists, focuses and the pprof export would lose its
+ * stack, and Profiles monitors' stack shares would stop matching it, until
+ * it aged out. The release after turns the gate on (#12728), when every
+ * release it may be rolled back to reads the stored stacks.
  */
+
+/*
+ * Whether a sample whose stack is stored is written without its frames:
+ * the gate above. Off in this release - see "IN TWO RELEASES".
+ */
+export const PROFILE_SAMPLES_LEAVE_OUT_FRAMES: boolean = false;
 
 /*
  * How long after ClickHouse took this process's write of a stack its
@@ -170,11 +187,25 @@ export class ProfileStackBatch {
     new Map<string, Array<ProfileStackEntry>>();
   private claims: Array<ProfileStackClaim> = [];
   private wasWritten: boolean = false;
+  // Whether a stored stack's samples leave their frames out (the gate).
+  private readonly isLeavingOutFrames: boolean;
+
+  /*
+   * `leavesOutFrames` is the gate for this batch, the release's own
+   * (ProfileStackStore.isLeavingOutFrames) unless it is given: the tests
+   * of the release that turns it on run with it on.
+   */
+  public constructor(options?: { leavesOutFrames?: boolean | undefined }) {
+    this.isLeavingOutFrames =
+      options?.leavesOutFrames ?? ProfileStackStore.isLeavingOutFrames();
+  }
 
   /*
    * Whether a sample of this stack, kept until `retentionDate`, may be
-   * written without its frames. When it may not, the stack is stored with
-   * this batch, unless a write of it for as long is already on its way.
+   * written without its frames: never while the gate is off, as in this
+   * release (PROFILE_SAMPLES_LEAVE_OUT_FRAMES). Whether or not it may, the
+   * stack is stored with this batch, unless it is stored already, or a
+   * write of it for as long is on its way.
    */
   public leavesOutFrames(data: {
     projectId: string;
@@ -203,7 +234,10 @@ export class ProfileStackBatch {
     const stored: StoredProfileStack | undefined = storedStacks.get(key);
 
     if (stored && stored.storedUntilMs >= storedUntil.getTime()) {
-      return data.now.getTime() >= stored.framesLeftOutFromMs;
+      return (
+        this.isLeavingOutFrames &&
+        data.now.getTime() >= stored.framesLeftOutFromMs
+      );
     }
 
     if (this.wasWritten) {
@@ -266,6 +300,15 @@ export class ProfileStackBatch {
 }
 
 export default class ProfileStackStore {
+  /*
+   * Whether a stored stack's samples leave their frames out in this
+   * release: PROFILE_SAMPLES_LEAVE_OUT_FRAMES. A function, so a test can
+   * turn it on for the ingest it runs.
+   */
+  public static isLeavingOutFrames(): boolean {
+    return PROFILE_SAMPLES_LEAVE_OUT_FRAMES;
+  }
+
   // A batch's write, run on its own: see ProfileStackBatch.write.
   public static write(data: {
     stacksByProject: Map<string, Array<ProfileStackEntry>>;

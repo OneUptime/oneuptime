@@ -26,6 +26,10 @@ import ObjectID from "../../Types/ObjectID";
  * keeps its frames, as every sample written before #12234 does: the reads
  * take a stack's frames from its samples when they have them, and from
  * here when they do not (ProfileAggregationService, ProfileSampleService).
+ * In the release that adds this table every sample keeps its frames, so a
+ * rollback to the release before, which reads no stack stored here, loses
+ * none: leaving them out waits for the release after (ProfileStackStore,
+ * "IN TWO RELEASES"; #12728).
  *
  * One row per project and hash, kept for as long as the samples it was
  * written for may be on disk, rounded up to the next
