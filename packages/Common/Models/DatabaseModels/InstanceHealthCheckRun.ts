@@ -72,6 +72,7 @@ export default class InstanceHealthCheckRun extends BaseModel {
     title: "Fix Count",
     description: "How many findings of the check need fixing.",
     defaultValue: 0,
+    isDefaultValueColumn: true,
   })
   @Column({
     nullable: false,
@@ -91,6 +92,7 @@ export default class InstanceHealthCheckRun extends BaseModel {
     title: "Warn Count",
     description: "How many findings of the check are warnings.",
     defaultValue: 0,
+    isDefaultValueColumn: true,
   })
   @Column({
     nullable: false,
@@ -111,6 +113,7 @@ export default class InstanceHealthCheckRun extends BaseModel {
     description:
       "Every check could run: no datastore went unanswered. A check that is not complete closes no period.",
     defaultValue: true,
+    isDefaultValueColumn: true,
   })
   @Column({
     nullable: false,

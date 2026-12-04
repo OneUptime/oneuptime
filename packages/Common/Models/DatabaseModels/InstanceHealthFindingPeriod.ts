@@ -222,6 +222,7 @@ export default class InstanceHealthFindingPeriod extends BaseModel {
     title: "Check Count",
     description: "How many checks saw the finding in this period.",
     defaultValue: 1,
+    isDefaultValueColumn: true,
   })
   @Column({
     nullable: false,
@@ -242,6 +243,7 @@ export default class InstanceHealthFindingPeriod extends BaseModel {
     description:
       "How many checks in a row, each able to run every check, have not seen the finding since it was last seen.",
     defaultValue: 0,
+    isDefaultValueColumn: true,
   })
   @Column({
     nullable: false,
