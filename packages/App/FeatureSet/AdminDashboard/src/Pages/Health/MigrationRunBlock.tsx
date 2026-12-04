@@ -18,7 +18,7 @@ import {
   formatCompactDuration,
   formatCompactDurationAgo,
 } from "Common/Utils/Milliseconds";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, { FunctionComponent, ReactElement, ReactNode } from "react";
 import { formatHealthDateTime as formatDateTime } from "./HealthTime";
 
 /*
@@ -106,11 +106,11 @@ const RUNNER_WORDS: Record<MigrationRunRunner, string> = {
 
 const Row: FunctionComponent<{
   label: string;
-  children: ReactElement | string;
+  children: ReactNode;
   testId: string;
 }> = (props: {
   label: string;
-  children: ReactElement | string;
+  children: ReactNode;
   testId: string;
 }): ReactElement => {
   return (
