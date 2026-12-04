@@ -288,6 +288,13 @@ function routesUnderTest(modelTriggerPath: string): Array<RouteUnderTest> {
     route("packages/App/API/AdminHealth.ts", "POST", '"/backup-run"', [
       "/api/admin/health/backup-run",
     ]),
+    // The ingress asks for the TLS certificates nginx serves (#12140).
+    route(
+      "packages/App/API/IngressCertificates.ts",
+      "POST",
+      '"/certificates"',
+      ["/api/ingress/certificates"],
+    ),
   ];
 }
 
@@ -494,6 +501,12 @@ async function startInstallation(
 
       // The OneUptime Health router, where App/Index.ts mounts it: the doctor's POST.
       app.use("/api/admin/health", require_("../../API/AdminHealth").default);
+
+      // The ingress's certificates, where App/Index.ts mounts them.
+      app.use(
+        "/api/ingress",
+        require_("../../API/IngressCertificates").default,
+      );
 
       app.use(require_("Common/Server/Utils/StartServer").expressErrorHandler);
 

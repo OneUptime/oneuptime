@@ -201,23 +201,33 @@ else
   unset PROVISION_SSL
 fi
 
-# nginx, and the certificate sidecar beside it (Index.ts), which copies the
-# certificates from the database to disk for nginx and answers the status
-# checks on PORT.
+# nginx, and the certificate sidecar beside it, which copies the certificates
+# to disk for nginx and answers the status checks on PORT. It copies them in
+# one of two ways (#12140):
+#   - from the app (CertificateFetch.js): plain Node.js, which asks the app
+#     for them with ONEUPTIME_SECRET;
+#   - from the database (Index.ts, through package.json's start script):
+#     Common's data layer, which reads them from PostgreSQL itself, and holds
+#     400 MB and more.
+# It starts from the app. When CertificateFetch.js exits with
+# SIDECAR_FALL_BACK_STATUS, because it cannot ask the app (ONEUPTIME_SECRET is
+# still a value this repository ships, or the app has no route for the
+# certificates or refuses the key), the sidecar copies them from the database
+# instead, at once, and for as long as the container runs.
 #
 # The container lives as long as nginx does: when nginx exits, the container
 # exits with nginx's status, and Docker or Kubernetes starts it again. When
-# the sidecar exits (PostgreSQL does not answer as it starts, or the kernel
-# kills it for memory), nginx keeps serving with the certificates it has on
-# disk, and the sidecar starts again: 5 seconds later, then 10, 20, 40, and
-# every 60 after that, and 5 again once a run has lasted five minutes
+# the sidecar exits otherwise (PostgreSQL does not answer as it starts, or
+# the kernel kills it for memory), nginx keeps serving with the certificates
+# it has on disk, and the sidecar starts again: 5 seconds later, then 10, 20,
+# 40, and every 60 after that, and 5 again once a run has lasted five minutes
 # (NGINX_SIDECAR_STEADY_SECONDS, for the tests). Its exit used to end the
 # container, and nginx and all traffic with it: with PostgreSQL down, every
 # 50 seconds (#12140).
 
-# Start the certificate sidecar directly through package.json's start script
-# (which sizes V8's heap to the container's cgroup memory limit and execs node),
-# avoiding an intermediate npm process so SIGTERM reaches node directly.
+# Start the certificate sidecar directly, avoiding an intermediate npm process
+# so SIGTERM reaches node directly. (The database's start script sizes V8's
+# heap to the container's cgroup memory limit, and execs node.)
 start_sidecar() {
   sh -c "$SIDECAR_START_CMD" &
   SIDECAR_PID=$!
@@ -283,6 +293,12 @@ run_nginx_and_sidecar() {
     elif [ "$ended" = "$SIDECAR_PID" ]; then
       ran=$((SECONDS - SIDECAR_STARTED_AT))
       SIDECAR_PID=""
+      if [ "$status" = "$SIDECAR_FALL_BACK_STATUS" ] && [ "$SIDECAR_START_CMD" != "$SIDECAR_FROM_DATABASE_START_CMD" ]; then
+        echo "run.sh: the certificate sidecar cannot ask the app for the certificates, so it copies them from the database instead, for as long as this container runs." >&2
+        SIDECAR_START_CMD=$SIDECAR_FROM_DATABASE_START_CMD
+        start_sidecar
+        continue
+      fi
       if [ "$ran" -ge "${NGINX_SIDECAR_STEADY_SECONDS:-300}" ]; then
         delay=5
       fi
@@ -300,6 +316,10 @@ run_nginx_and_sidecar() {
   done
 }
 
-SIDECAR_START_CMD=$(node -e 'process.stdout.write(require("./package.json").scripts.start)')
+SIDECAR_FROM_APP_START_CMD="exec node CertificateFetch.js"
+SIDECAR_FROM_DATABASE_START_CMD=$(node -e 'process.stdout.write(require("./package.json").scripts.start)')
+# CertificateFetch.js's FALL_BACK_EXIT_STATUS: it cannot ask the app.
+SIDECAR_FALL_BACK_STATUS=78
+SIDECAR_START_CMD=$SIDECAR_FROM_APP_START_CMD
 
 run_nginx_and_sidecar
