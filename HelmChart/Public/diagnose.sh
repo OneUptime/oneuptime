@@ -2288,11 +2288,20 @@ const isShippedSecretValue = (value) => {
 };
 const secret = process.env.ONEUPTIME_SECRET || "";
 if (!isShippedSecretValue(secret)) {
+  /*
+   * The app answers within about 10 seconds, each read it makes under a
+   * deadline (#12760): one that takes 20 is stuck. A timer, not a signal on
+   * the request: ClusterKeyGuard holds the request that presents the key to
+   * its headers, method and redirect. Unref, so an answer ends the script.
+   */
+  setTimeout(() => {
+    console.log("ERROR|the app did not answer within 20 seconds; a datastore may be hanging");
+    process.exit(0);
+  }, 20000).unref();
   fetch("http://127.0.0.1:" + port + "/api/admin/health/doctor", {
     method: "POST",
     redirect: "manual",
     headers: { clusterkey: encodeURIComponent(secret) },
-    signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(20000) : undefined,
   })
     .then(async (response) => {
       if (response.status !== 200) {
@@ -2360,10 +2369,6 @@ if (!isShippedSecretValue(secret)) {
       }
     })
     .catch((error) => {
-      if (error && (error.name === "TimeoutError" || error.name === "AbortError")) {
-        console.log("ERROR|the app did not answer within 20 seconds; a datastore may be hanging");
-        return;
-      }
       console.log("ERROR|" + clean(error && error.message));
     });
 } else {

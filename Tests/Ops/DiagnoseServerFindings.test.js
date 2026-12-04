@@ -273,7 +273,7 @@ describe("the script the app pod runs", () => {
    */
   test("an app that takes the question but does not answer within 20 seconds is said so", async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-hang-"));
-    const preload = path.join(directory, "short-timeout.js");
+    const preload = path.join(directory, "short-deadline.js");
     const asked = path.join(directory, "asked.txt");
     const sockets = [];
     const hanging = http.createServer(() => {
@@ -283,10 +283,14 @@ describe("the script the app pod runs", () => {
     fs.writeFileSync(
       preload,
       [
-        "const timeout = AbortSignal.timeout.bind(AbortSignal);",
-        "AbortSignal.timeout = (ms) => {",
-        `  require("fs").appendFileSync(${JSON.stringify(asked)}, ms + "\\n");`,
-        "  return timeout(50);",
+        // The script's 20 seconds, in 50 ms; every other timer as it is.
+        "const setTimeoutOf = global.setTimeout;",
+        "global.setTimeout = (callback, ms, ...rest) => {",
+        "  if (ms === 20000) {",
+        `    require("fs").appendFileSync(${JSON.stringify(asked)}, ms + "\\n");`,
+        "    return setTimeoutOf(callback, 50, ...rest);",
+        "  }",
+        "  return setTimeoutOf(callback, ms, ...rest);",
         "};",
       ].join("\n"),
     );
