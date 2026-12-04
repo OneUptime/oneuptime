@@ -10,6 +10,7 @@ Een bereikbaarheidsschema bepaalt wie er op elk moment dienst heeft. Mensen wiss
 - [Lagen](#lagen): Stapel rotaties, beperk de diensturen en voeg een vangnet toe.
 - [Als iemand afwezig is](#als-iemand-afwezig-is): Iemand in de rotatie overslaan tot die terug is.
 - [Feestdagen](#feestdagen): Leg de feestdagen van uw team één keer vast en geef een laag op die dagen vrij.
+- [Bereikbaarheidsuren](#bereikbaarheidsuren): Aangeven dat er in een schema alleen tijdens de actieve uren van de lagen iemand bereikbaar hoeft te zijn.
 - [API en Terraform](#schemas-maken-met-de-api-of-terraform): Maak schema's en hun rotaties als code.
 :::
 
@@ -132,6 +133,21 @@ Op elke feestdag heeft niemand in de laag dienst, van het begin van de dag tot h
 
 Een voorbeeld: een laag die van maandag tot en met vrijdag van 08:00 tot 16:00 in Europe/Copenhagen dienst heeft en vrij is op de feestdagen van een agenda met 25 december erin, heeft op vrijdag 25 december 2026 niemand van dienst en heeft vanaf 08:00 op maandag 28 december weer dienst. Een bereikbaarheidsregel die alleen tijdens werktijden oproept, kan dezelfde feestdagen weglaten: zie [Waarschuwingsregels en instellingen](/docs/alerts/settings) en [Incidentinstellingen en automatisering](/docs/incidents/settings).
 
+## Bereikbaarheidsuren
+
+Een schema dekt de klok rond, tenzij anders aangegeven: elk moment waarop niemand erin dienst heeft, is een dekkingsgat. Voor een team dat alleen tijdens kantooruren dienst heeft, met lagen die van maandag tot en met vrijdag van 08:00 tot 16:00 actief zijn, is zo elke avond en elk weekend een gat.
+
+Om alleen tijdens de actieve uren van de lagen iemand bereikbaar te hebben, opent u het **Overzicht** van het schema en zet u **Alleen tijdens de actieve uren van de lagen** aan op de kaart **Bereikbaarheidsuren**. De instelling wordt opgeslagen zodra u ze omzet, en staat voor elk schema uit tot u ze aanzet. De bereikbaarheidsuren van het schema zijn dan de uren waarin ten minste één van de lagen actief is: de **Actieve uren** van elke laag, vanaf de start van de laag, zonder haar **Feestdagen**. Daarbuiten is het buiten diensttijd, en hoeft er niemand bereikbaar te zijn:
+
+- Het uiteindelijke schema toont **Buiten diensttijd** en tot wanneer, in plaats van een gat, en telt alleen de bereikbaarheidsuren als het zegt hoeveel er gedekt is.
+- De **Tijdlijn van bereikbaarheidsschema's** tekent buiten de bereikbaarheidsuren geen gat, en toont **Buiten diensttijd** onder de naam van het schema.
+- De lijst **Bereikbaarheidsschema's** en het bereikbaarheidsbeleid dat via het schema oproept, tonen ook **Buiten diensttijd**, en de inrichtingsstatus telt het niet als een schema waarin niemand bereikbaar is.
+- Een gat binnen de bereikbaarheidsuren blijft een gat, en wordt gemeld zoals voorheen.
+
+Geen oproep gaat verloren door buiten diensttijd. Als een oproep alle escalatieregels doorloopt en niemand bereikt terwijl een schema dat de regels oproepen buiten diensttijd is, wacht de uitvoering als **Wachten**, zegt ze wanneer het oproepen begint en roept ze opnieuw op vanaf de eerste escalatieregel zodra de bereikbaarheidsuren van het schema beginnen. Wordt het incident of de waarschuwing eerst bevestigd of opgelost, dan eindigt de uitvoering zonder oproep. Een testoproep wacht niet: die toont wat een oproep nu zou doen.
+
+Bereikbaarheidsuren die niet binnen 62 dagen opnieuw beginnen, zijn geen buiten diensttijd: is er dan niemand bereikbaar, dan is dat een gat. Zolang een schema de klok rond dekt, zeggen het uiteindelijke schema en de pagina **Lagen** wanneer de gaten buiten de actieve uren van de lagen vallen, met een link naar de schakelaar.
+
 ## Schema's maken met de API of Terraform
 
 Bereikbaarheidsschema's zijn de resource `/api/on-call-duty-policy-schedule`; hun lagen en de mensen daarin zijn de resources `/api/on-call-duty-schedule-layer` en `/api/on-call-duty-schedule-layer-user`.
@@ -140,6 +156,7 @@ Bereikbaarheidsschema's zijn de resource `/api/on-call-duty-policy-schedule`; hu
 - Een schema dat zonder deze waarden wordt gemaakt, heeft zoals voorheen geen lagen; de Terraform-resource voor schema's stuurt ze niet mee.
 - Een laag die zonder `rotation` wordt gemaakt, draagt elke week over, en een laag zonder `restrictionTimes` heeft de klok rond dienst, zoals een nieuwe laag in het dashboard begint.
 - Feestdagenagenda's zijn de resource `/api/holiday-calendar`, en hun feestdagen de resource `/api/holiday`: de `startsOn` en `endsOn` van een feestdag zijn datums zoals `2026-12-25`, en de `calendarUrl` van een agenda, de iCal-link ervan, kan worden geschreven maar wordt nooit teruggelezen. De `holidayCalendarId` van een laag is de agenda op de feestdagen waarvan de laag vrij is; `null` geeft de laag ook op feestdagen weer dienst.
+- De `coversOnlyActiveHours` van een schema, `false` tenzij ingesteld, is `true` als er alleen tijdens de actieve uren van de lagen iemand bereikbaar hoeft te zijn. `rosterOffHoursUntil` is alleen-lezen: zolang het schema buiten diensttijd is, geeft het aan wanneer de bereikbaarheidsuren beginnen.
 - De `restrictionTimes` van een laag, haar actieve uren, noemen het type onder `restrictionType`: `None` (de klok rond dienst), `Daily` of `Weekly`. `restictionType`, de oudere spelling zonder de tweede "r", wordt ook gelezen, en elk antwoord bevat het type onder beide, zodat een client of een Terraform-configuratie die met een van beide is geschreven blijft werken; de laag wordt opgeslagen met `restrictionType`. `restictionType` in antwoorden is verouderd: antwoorden bevatten het tot de eerste hoofdversie die op of na 1 juni 2027 uitkomt, en schrijfacties zullen het altijd lezen. Schrijf `restrictionType`.
 - Een `Weekly`-venster, `{"startDay", "startTime", "endDay", "endTime"}`, heeft dienst op de dagen die het noemt: zijn `startTime` en `endTime` moeten in de tijdzone van het schema op zijn `startDay` en `endDay` vallen. Een venster waarvan de tijd op een andere dag valt, wordt geweigerd met een `400` die het venster noemt, de dag waarop de tijd valt en een tijd op de genoemde dag om in plaats daarvan te sturen. Een weggelaten dag is de dag waarop de tijd valt. Een venster dat precies wordt teruggestuurd zoals de laag het bevat, wordt niet opnieuw beoordeeld, zodat een client die een laag leest en terugschrijft daarom niet wordt geweigerd. In een schema zonder tijdzone, waarvan de tijden in die van de server worden gelezen, wordt een tijd alleen geweigerd als hij in geen enkele tijdzone op zijn dag valt.
 - Bij een upgrade van OneUptime wordt elk opgeslagen venster waarvan de tijden op andere dagen vallen dan het noemt, en in geen enkele tijdzone op die dagen, op hetzelfde tijdstip van de dag naar de dagen verplaatst die het noemt, en wordt opnieuw bepaald wie er dienst heeft. Een venster waarvan de tijden in een andere tijdzone op zijn dagen vallen, wat kan gebeuren bij een venster dat in een andere zone is ingesteld of is opgeslagen voordat de tijdzone van zijn schema veranderde, blijft zoals het is, zodat het oproept zoals voorheen, en wordt gemarkeerd met **Actieve uren te controleren**.
