@@ -55,7 +55,10 @@ const CHRISTMAS_DAY: HolidayDates = {
 // The three months the Final schedule reads ahead.
 const WINDOW_DAYS: number = 90;
 
-function officeHours(from: string = "08:00", to: string = "16:00"): RestrictionTimes {
+function officeHours(
+  from: string = "08:00",
+  to: string = "16:00",
+): RestrictionTimes {
   return WorkingHours.fromSimpleHours({
     days: [0, 1, 2, 3, 4],
     from: from,
@@ -142,7 +145,9 @@ function coverage(data: {
 }
 
 function onClock(date: Date | null | undefined): string | null {
-  return date ? moment.tz(date, COPENHAGEN).format("ddd YYYY-MM-DD HH:mm") : null;
+  return date
+    ? moment.tz(date, COPENHAGEN).format("ddd YYYY-MM-DD HH:mm")
+    : null;
 }
 
 function describeGaps(gaps: Array<CoverageGap>): Array<string> {

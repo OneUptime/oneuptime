@@ -124,11 +124,27 @@ export default class ScheduleOnCallHours {
     });
   }
 
+  /*
+   * How far to read a schedule's on-call hours for its coverage from `now`
+   * to `windowEnd` (ScheduleShiftUtil.getCoverageState): to the end of the
+   * window, so a gap anywhere in it is seen, and on as far as paging looks
+   * for the hours to begin again (ON_CALL_HOURS_LOOKAHEAD_DAYS), so off
+   * hours that end past a short window are still off hours - whichever is
+   * later.
+   */
+  public static getReadUntil(now: Date, windowEnd: Date): Date {
+    const lookahead: Date = OneUptimeDate.addRemoveDays(
+      now,
+      ON_CALL_HOURS_LOOKAHEAD_DAYS,
+    );
+
+    return windowEnd.getTime() > lookahead.getTime()
+      ? new Date(windowEnd.getTime())
+      : lookahead;
+  }
+
   // Whether a moment is inside the windows: at or after a start, before its end.
-  public static isWithin(
-    windows: Array<OnCallHoursWindow>,
-    at: Date,
-  ): boolean {
+  public static isWithin(windows: Array<OnCallHoursWindow>, at: Date): boolean {
     const time: number = at.getTime();
 
     return windows.some((window: OnCallHoursWindow): boolean => {
@@ -242,6 +258,30 @@ export default class ScheduleOnCallHours {
     }
 
     return { isOffHours: true, onCallHoursBeginAt: beginAt };
+  }
+
+  /*
+   * When a schedule's off hours end, as its roster has them
+   * (OnCallDutyPolicySchedule.rosterOffHoursUntil): the moment while it is
+   * still ahead, null otherwise. A moment that has passed says nothing - the
+   * hours have begun and the roster's refresh has not caught up yet - so a
+   * list or a policy never shows a gap as off hours.
+   */
+  public static getRosterOffHoursUntil(
+    rosterOffHoursUntil: Date | string | null | undefined,
+    now: Date,
+  ): Date | null {
+    if (!rosterOffHoursUntil) {
+      return null;
+    }
+
+    const until: Date = new Date(rosterOffHoursUntil);
+
+    if (isNaN(until.getTime()) || until.getTime() <= now.getTime()) {
+      return null;
+    }
+
+    return until;
   }
 
   /*

@@ -191,7 +191,11 @@ function expectSameHours(
 
   const mismatches: Array<string> = [];
 
-  for (let index: number = 0; index < Math.max(hours.length, engine.length); index++) {
+  for (
+    let index: number = 0;
+    index < Math.max(hours.length, engine.length);
+    index++
+  ) {
     const mine: OnCallHoursWindow | undefined = hours[index];
     const theirs: OnCallHoursWindow | undefined = engine[index];
 
@@ -330,13 +334,11 @@ describe("ScheduleOnCallHours - the hours of an office-hours schedule", () => {
   test("are the same whoever is in the layer, and with nobody in it", () => {
     const from: Date = tzInstant("2026-12-05 00:00", COPENHAGEN);
     const until: Date = tzInstant("2026-12-14 00:00", COPENHAGEN);
-    const withAlice: Array<OnCallHoursWindow> = ScheduleOnCallHours.getWindows(
-      {
-        layers: [{ ...office, users: [ALICE] }],
-        from,
-        until,
-      },
-    );
+    const withAlice: Array<OnCallHoursWindow> = ScheduleOnCallHours.getWindows({
+      layers: [{ ...office, users: [ALICE] }],
+      from,
+      until,
+    });
     const withNobody: Array<OnCallHoursWindow> = ScheduleOnCallHours.getWindows(
       {
         layers: [{ ...office, users: [] }],
@@ -627,12 +629,12 @@ describe("ScheduleOnCallHours - off hours, for a page that found nobody", () => 
       handOffAt: "2026-12-21 09:00",
     });
 
-    expect(offHoursAt([startsNextWeek], "2026-12-08 10:00", COPENHAGEN)).toEqual(
-      {
-        isOffHours: true,
-        onCallHoursBeginAt: tzInstant("2026-12-14 09:00", COPENHAGEN),
-      },
-    );
+    expect(
+      offHoursAt([startsNextWeek], "2026-12-08 10:00", COPENHAGEN),
+    ).toEqual({
+      isOffHours: true,
+      onCallHoursBeginAt: tzInstant("2026-12-14 09:00", COPENHAGEN),
+    });
   });
 
   test("with no on-call hours in the weeks ahead, it is a gap and not off hours", () => {
@@ -888,9 +890,7 @@ describe("ScheduleOnCallHours - the same hours the engine puts somebody on call"
 
       expect(engineStart).not.toBeNull();
       expect(
-        Math.abs(
-          answer.onCallHoursBeginAt!.getTime() - engineStart!.getTime(),
-        ),
+        Math.abs(answer.onCallHoursBeginAt!.getTime() - engineStart!.getTime()),
       ).toBeLessThanOrEqual(ON_CALL_HOURS_SETTLE_SECONDS * 1000);
     }
   });
@@ -1072,5 +1072,94 @@ describe("ScheduleOnCallHours - inside and outside the hours", () => {
         minutes(25, 26).start,
       ),
     ).toBe(10 * 60);
+  });
+});
+
+/*
+ * What the schedules list, a policy's levels and the Schedule Timeline read
+ * of a schedule's roster (rosterOffHoursUntil): when its off hours end, only
+ * while that is ahead - a moment that has passed means the hours began and
+ * the roster has not caught up, and must never make a gap look calm.
+ */
+describe("ScheduleOnCallHours.getRosterOffHoursUntil", () => {
+  const NOW: Date = new Date("2026-12-04T18:00:00.000Z");
+
+  test("a moment ahead is when the off hours end", () => {
+    expect(
+      ScheduleOnCallHours.getRosterOffHoursUntil(
+        new Date("2026-12-07T07:00:00.000Z"),
+        NOW,
+      ),
+    ).toEqual(new Date("2026-12-07T07:00:00.000Z"));
+  });
+
+  test("as the API sends it, an ISO string", () => {
+    expect(
+      ScheduleOnCallHours.getRosterOffHoursUntil(
+        "2026-12-07T07:00:00.000Z",
+        NOW,
+      ),
+    ).toEqual(new Date("2026-12-07T07:00:00.000Z"));
+  });
+
+  test("a moment that has passed, or is now, says nothing", () => {
+    for (const until of [
+      new Date("2026-12-04T17:59:59.000Z"),
+      new Date("2026-12-04T18:00:00.000Z"),
+    ]) {
+      expect(ScheduleOnCallHours.getRosterOffHoursUntil(until, NOW)).toBeNull();
+    }
+  });
+
+  test("nothing, or nothing readable, says nothing", () => {
+    for (const until of [null, undefined, "", "not a date"]) {
+      expect(ScheduleOnCallHours.getRosterOffHoursUntil(until, NOW)).toBeNull();
+    }
+  });
+});
+
+/*
+ * The Final Schedule reads three months ahead; paging looks 62 days ahead
+ * for the hours to begin again. A schedule's on-call hours are read as far
+ * as the later of the two: a gap in the third month is still a gap, and
+ * off hours that end past a short window are still off hours.
+ */
+describe("ScheduleOnCallHours.getReadUntil", () => {
+  const NOW: Date = new Date("2026-12-04T18:00:00.000Z");
+
+  test("a window longer than the look-ahead is read to its end", () => {
+    const windowEnd: Date = new Date("2027-03-04T18:00:00.000Z");
+
+    expect(ScheduleOnCallHours.getReadUntil(NOW, windowEnd)).toEqual(windowEnd);
+  });
+
+  test("a shorter window is read on as far as paging looks ahead", () => {
+    expect(
+      ScheduleOnCallHours.getReadUntil(
+        NOW,
+        new Date("2026-12-11T18:00:00.000Z"),
+      ).getTime(),
+    ).toBe(NOW.getTime() + ON_CALL_HOURS_LOOKAHEAD_DAYS * 24 * 3600 * 1000);
+  });
+
+  test("REGRESSION: an office-hours gap in the third month of the Final Schedule's window is counted", () => {
+    // Mon-Fri 08:00-16:00 in Copenhagen.
+    const office: LayerProps = layer({
+      restrictionTimes: weekdays(COPENHAGEN),
+      timezone: COPENHAGEN,
+    });
+
+    const windowEnd: Date = new Date("2027-03-04T18:00:00.000Z");
+
+    const windows: Array<OnCallHoursWindow> = ScheduleOnCallHours.getWindows({
+      layers: [office],
+      from: NOW,
+      until: ScheduleOnCallHours.getReadUntil(NOW, windowEnd),
+    });
+
+    // The last of them is in the window's last days, not 62 days out.
+    expect(windows[windows.length - 1]!.end.getTime()).toBeGreaterThan(
+      new Date("2027-03-01T00:00:00.000Z").getTime(),
+    );
   });
 });
