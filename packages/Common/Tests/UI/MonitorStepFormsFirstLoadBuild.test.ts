@@ -104,9 +104,10 @@ const WITH_THOSE_FORMS: ReadonlyArray<LeftOut> = [
     input: "Dashboard/src/Components/HostCollector/AddHostModal.tsx",
   },
   {
-    name: "every type's recommended alerts, which those dialogs offer",
-    file: "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalog.ts",
-    input: "Types/Monitor/Recommendation/MonitorRecommendationCatalog.ts",
+    // One type's at a time, as each dialog offers its own (#12734).
+    name: "a type's recommended alerts, which those dialogs offer",
+    file: "Common/Types/Monitor/Recommendation/Catalog/KubernetesRecommendations.ts",
+    input: "Types/Monitor/Recommendation/Catalog/KubernetesRecommendations.ts",
   },
   {
     name: "OpenStack's alert templates",
