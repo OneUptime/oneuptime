@@ -44,7 +44,10 @@ import {
   toPromQLStoredMetric,
 } from "../../../Utils/PromQL/PromQLMetricNames";
 import PromQLLabelOrigins from "../../../Utils/PromQL/PromQLLabelOrigins";
-import { compilePromQLRegex } from "../../../Utils/PromQL/PromQLRegex";
+import {
+  compilePromQLRegex,
+  toClickHouseAnchoredPattern,
+} from "../../../Utils/PromQL/PromQLRegex";
 import {
   keyForHost,
   keyForKubernetesCluster,
@@ -341,18 +344,6 @@ const regexMatchesEmpty: (pattern: string) => boolean | null = (
 };
 
 /*
- * ClickHouse RE2 pattern equivalent to PromQL's full-string dotall match:
- * `\A` and `\z` stay anchored to the whole string even if `pattern` turns on
- * `(?m)`, and `(?s)` makes `.` match newlines, matching Prometheus'
- * `^(?s:<pattern>)$`.
- */
-const toClickHouseAnchoredRegex: (pattern: string) => string = (
-  pattern: string,
-): string => {
-  return `(?s)\\A(?:${pattern})\\z`;
-};
-
-/*
  * Attribute matchers ClickHouse can check before rows leave the server.
  * The JS PromQL engine checks every matcher again on the materialized
  * series, so every pushed-down predicate only has to be a lossless superset:
@@ -443,7 +434,7 @@ const appendAttributeMatchers: (
         continue;
       }
 
-      const re2Pattern: string = toClickHouseAnchoredRegex(matcher.value);
+      const re2Pattern: string = toClickHouseAnchoredPattern(matcher.value);
       statement.append(
         SQL` AND (arrayExists((k, v) -> v != '' AND match(v, ${{
           type: TableColumnType.Text,
@@ -470,7 +461,7 @@ const appendAttributeMatchers: (
         appendNormalizedKeyMatch(statement, matcher.name);
         statement.append(`, ${keysAndValues})`);
       } else {
-        const re2Pattern: string = toClickHouseAnchoredRegex(matcher.value);
+        const re2Pattern: string = toClickHouseAnchoredPattern(matcher.value);
         statement.append(
           SQL` AND NOT (arrayExists((k, v) -> v != '' AND match(v, ${{
             type: TableColumnType.Text,

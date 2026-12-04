@@ -267,13 +267,16 @@ describe("every ClickHouse suite runs in a workflow", () => {
 
 /*
  * The nightly ClickHouse versions job (test.app.yaml: clickhouse-versions)
- * runs some of App's suites again, against each older ClickHouse a
- * self-hosted install may run, one server at a time, with the URL set in
- * the step's own shell: the security scans' reads, the reads of a person's
- * values, and the data migrations that drop projections, which a 24.8
- * server without system.projections failed (#12666). The list is pinned, so
- * a suite cannot drop out of it unnoticed, and each one it names reads the
- * URL, so none of them skips itself there.
+ * runs some of App's and Common's suites again, against each older
+ * ClickHouse a self-hosted install may run, one server at a time, with the
+ * URL set in each step's own shell: the security scans' reads, the reads of
+ * a person's values, the data migrations that drop projections, which a
+ * 24.8 server without system.projections failed (#12666), and the reads
+ * that ask ClickHouse's match() for patterns - LogQL's and PromQL's label
+ * matchers, and the detector prefilters - one of which 24.8 read as
+ * matching nothing (#12718). The lists are pinned, so a suite cannot drop
+ * out of them unnoticed, and each one they name reads the URL, so none of
+ * them skips itself there.
  */
 describe("the nightly ClickHouse versions job", () => {
   const JOB = `${WORKFLOWS_DIR}/test.app.yaml: clickhouse-versions: `;
@@ -283,6 +286,9 @@ describe("the nightly ClickHouse versions job", () => {
     "packages/App/Tests/Telemetry/SecurityScanQueriesClickhouse.test.ts",
     "packages/App/Tests/Workers/DataMigrations/DropReplacedHistogramProjectionsClickhouse.test.ts",
     "packages/App/Tests/Workers/DataMigrations/DropTraceByIdAndExceptionGroupProjectionsClickhouse.test.ts",
+    "packages/Common/Tests/Server/Utils/DataSecurity/Telemetry/DetectorPrefilterClickhouseIntegration.test.ts",
+    "packages/Common/Tests/Server/Utils/LogQL/LogQLClickhouseIntegration.test.ts",
+    "packages/Common/Tests/Server/Utils/PromQL/PromQLMetricSeriesSourceClickhouseIntegration.test.ts",
   ];
   const jestSteps = STEPS.filter((step) => {
     return (
@@ -291,22 +297,27 @@ describe("the nightly ClickHouse versions job", () => {
     );
   });
 
-  test("runs its suites from App's folder, each against a server's URL", () => {
-    expect(jestSteps).toHaveLength(1);
+  test("runs its suites from their packages' folders, each against a server's URL", () => {
+    expect(
+      jestSteps.map((step) => {
+        return step.directory;
+      }),
+    ).toEqual(["packages/App", "packages/Common"]);
 
-    const [step] = jestSteps;
-    const named = [
-      ...step.run.matchAll(/(?:^|\s)(Tests\/\S+\.test\.ts)(?=\s)/g),
-    ]
-      .map((match) => {
-        return `packages/App/${match[1]}`;
+    const named = jestSteps
+      .flatMap((step) => {
+        expect(step.run).toContain(
+          'TEST_CLICKHOUSE_URL="http://default:test@localhost:$port"',
+        );
+
+        return [
+          ...step.run.matchAll(/(?:^|\s)(Tests\/\S+\.test\.ts)(?=\s)/g),
+        ].map((match) => {
+          return `${step.directory}/${match[1]}`;
+        });
       })
       .sort();
 
-    expect(step.directory).toBe("packages/App");
-    expect(step.run).toContain(
-      'TEST_CLICKHOUSE_URL="http://default:test@localhost:$port"',
-    );
     expect(named).toEqual(NIGHTLY_SUITES);
   });
 

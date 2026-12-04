@@ -182,12 +182,15 @@ const appendMatchers: (
         return;
       }
 
-      // Anchored, as a label matcher's pattern is (PromQLRegex).
+      /*
+       * Anchored, as a label matcher's pattern is, in the form every
+       * ClickHouse version reads alike (toClickHouseAnchoredPattern, #12718).
+       */
       statement.append(` match(${column}, `);
       statement.append(
         SQL`${{
           type: TableColumnType.Text,
-          value: compilePromQLRegex(matcher.value).anchoredPattern,
+          value: compilePromQLRegex(matcher.value).clickHousePattern,
         }}`,
       );
       statement.append(")");
