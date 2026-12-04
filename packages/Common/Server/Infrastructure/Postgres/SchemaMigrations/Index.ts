@@ -1326,6 +1326,7 @@ import { DropOpenStackResourceLastSeenIndex1809189420000 } from "./1809189420000
 import { SetOpenStackResourceFillfactor1809189430000 } from "./1809189430000-SetOpenStackResourceFillfactor";
 import { DropCloudAppLastSeenIndex1809189440000 } from "./1809189440000-DropCloudAppLastSeenIndex";
 import { AddMonitorStatusHistoryRetention1809189450000 } from "./1809189450000-AddMonitorStatusHistoryRetention";
+import { IndexMonitorFeedCreatedAt1809189460000 } from "./1809189460000-IndexMonitorFeedCreatedAt";
 
 export default [
   InitialMigration,
@@ -2656,4 +2657,5 @@ export default [
   SetOpenStackResourceFillfactor1809189430000,
   DropCloudAppLastSeenIndex1809189440000,
   AddMonitorStatusHistoryRetention1809189450000,
+  IndexMonitorFeedCreatedAt1809189460000,
 ];
