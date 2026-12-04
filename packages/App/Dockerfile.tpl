@@ -423,6 +423,12 @@ RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/ap
 # Common/Server/Utils/OpenAPISpecPrebuilt.ts). Without it, every API pod
 # built the spec at every start: 7 to 10 s of a core, in a thread.
 RUN node /usr/src/Common/Server/Utils/OpenAPISpecPrebuild.js
+# Write the names of the schema migrations, in the order they run, from the
+# JavaScript just compiled, to Common/build/schema-migrations (#12145,
+# Common/Server/Infrastructure/Postgres/SchemaMigrationList.ts). A process that
+# never applies them - every one but the migrate job's, where the Helm chart
+# runs one - waits on these names instead of loading over 1,300 migrations.
+RUN node /usr/src/Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.js
 COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
 RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \
@@ -516,6 +522,8 @@ RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/ap
 # The whole OpenAPI spec, built from this edition's JavaScript, as
 # enterprise-pruned builds it.
 RUN node /usr/src/Common/Server/Utils/OpenAPISpecPrebuild.js
+# The schema migrations' names, written as enterprise-pruned writes them.
+RUN node /usr/src/Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.js
 COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
 RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \

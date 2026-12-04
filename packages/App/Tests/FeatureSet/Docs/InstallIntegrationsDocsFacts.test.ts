@@ -154,7 +154,7 @@ const SOURCES: Record<string, string> = {
   serviceRoute: "packages/Common/ServiceRoute.ts",
   accountsApiPaths: "packages/App/FeatureSet/Accounts/src/Utils/ApiPaths.ts",
   postgresMigrations: `${COMMON_SERVER}/Infrastructure/Postgres/SchemaMigrations/Index.ts`,
-  postgresDataSource: `${COMMON_SERVER}/Infrastructure/Postgres/DataSourceOptions.ts`,
+  postgresMigrationList: `${COMMON_SERVER}/Infrastructure/Postgres/SchemaMigrationList.ts`,
   chartValues: `${CHART}/values.yaml`,
   chartHelpers: `${CHART}/templates/_helpers.tpl`,
   chartValkeyConfig: `${CHART}/templates/valkey-configmap.yaml`,
@@ -1376,8 +1376,9 @@ describe("Local Development, against the scripts it runs", () => {
       "bash ./Scripts/Postgres/CheckSchemaDrift.sh",
     );
     expect(readSource("postgresMigrations")).toContain("export default [");
-    expect(readSource("postgresDataSource")).toContain(
-      'import Migrations from "./SchemaMigrations/Index";',
+    // What the migrate Job applies: Index.ts's list (SchemaMigrationList, #12145).
+    expect(readSource("postgresMigrationList")).toContain(
+      'await import("./SchemaMigrations/Index")',
     );
     expect(page).toContain(
       "Register the new file in `packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts`: it does not run until it is listed there.",

@@ -1,5 +1,6 @@
 import dataSourceOptions from "./DataSourceOptions";
 import { getHostPostgresPort } from "./HostPostgresPort";
+import SchemaMigrations from "./SchemaMigrations/Index";
 import { DataSource } from "typeorm";
 
 /*
@@ -17,6 +18,12 @@ const dataSourceOptionToMigrate: any = {
   ...dataSourceOptions,
   host: process.env["DATABASE_MIGRATIONS_HOST"] || "localhost",
   port: getHostPostgresPort(process.env),
+  /*
+   * The CLI applies them (migration:run, which the schema drift check runs
+   * first). The app's own options list none: they are loaded only where
+   * they are applied (SchemaMigrationList).
+   */
+  migrations: SchemaMigrations,
 };
 
 // Migrations and schema drift checks always target the single primary host.
