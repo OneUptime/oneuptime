@@ -599,15 +599,16 @@ describe("Runner", () => {
    * Installing Common in the image that ships put 810 MB of packages and
    * Common's 181 MB of tests in it, for a Runner that loads a fraction of
    * them: 1.6 GB unpacked, a 474 MB download. The build stage installs,
-   * type-checks and prunes; the image copies /usr/src out of it and installs
-   * nothing (PruneUnreachablePackages.test.js covers the prune, and
-   * RunnerImageRuntime.test.js starts the image and has it run steps).
+   * type-checks and prunes, Common's packages and the modules of its source
+   * the Runner never loads (--source); the image copies /usr/src out of it
+   * and installs nothing (PruneUnreachablePackages.test.js covers the prune,
+   * and RunnerImageRuntime.test.js starts the image and has it run steps).
    */
   describe("ships only what the Runner runs", () => {
     const PRUNE_COPY =
       "COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js";
     const PRUNE_RUN =
-      "RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --package /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e \"for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }\" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests";
+      "RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --package /usr/src/Common --source /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e \"for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }\" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests";
     const PRECOMPILE =
       "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
 
@@ -839,8 +840,9 @@ describe("Probe", () => {
    * every start command requires first. The files that start or load them by
    * a computed name are entry loaders, and so is SqlMonitor, which loads the
    * SQL Server driver with createRequire() from the probe's own packages.
+   * --source takes out of Common the modules the probe never loads.
    */
-  const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${SYNTHETIC}/SyntheticMonitorWorker.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${SYNTHETIC}/ProcessRunner.ts --entry-loader /usr/src/app/Utils/Monitors/MonitorTypes/SqlMonitor.ts --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build && chmod -R a+rX /usr/src/Common /usr/src/app`;
+  const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${SYNTHETIC}/SyntheticMonitorWorker.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${SYNTHETIC}/ProcessRunner.ts --entry-loader /usr/src/app/Utils/Monitors/MonitorTypes/SqlMonitor.ts --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common --source /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build && chmod -R a+rX /usr/src/Common /usr/src/app`;
   const PRECOMPILE =
     "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
   const INSTALL =
@@ -2167,9 +2169,10 @@ describe("Nginx", () => {
    * Installing Common in the image that ships put 1.1 GB in an image of
    * 1.5 GB: every package any part of OneUptime needs, npm's download cache
    * and Common's tests, for a sidecar that loads about 105 MB of packages.
-   * The build stage installs, type-checks and prunes; the image copies
-   * /usr/src out of it and installs nothing (PruneUnreachablePackages.test.js
-   * covers the prune itself).
+   * The build stage installs, type-checks and prunes, Common's packages and
+   * the modules of its source the sidecar never loads (--source); the image
+   * copies /usr/src out of it and installs nothing
+   * (PruneUnreachablePackages.test.js covers the prune itself).
    */
   describe("ships only what the certificate sidecar runs", () => {
     const PRUNE_COPY =
@@ -2181,7 +2184,7 @@ describe("Nginx", () => {
      * starter through as an entry loader, as the App's image does.
      */
     const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
-    const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests && chmod +x /usr/src/app/run.sh`;
+    const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common --source /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests && chmod +x /usr/src/app/run.sh`;
     // What the prune keeps of ONNX Runtime: what the model's thread loads.
     const SLIM_COPY =
       "COPY ./Scripts/Docker/FetchDataSecurityModel.js /tmp/FetchDataSecurityModel.js";
