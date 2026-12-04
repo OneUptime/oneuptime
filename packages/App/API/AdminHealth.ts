@@ -38,6 +38,15 @@ import {
 import OwnCheckRuns from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import { readBootWarningFacts } from "Common/Server/Utils/InstanceHealth/BootWarningFacts";
 import { readChartFindings } from "Common/Server/Utils/InstanceHealth/ChartFindings";
+import {
+  DATA_MIGRATED_BY_FIELD,
+  MigratedBy,
+  MigrationsAhead,
+  SCHEMA_MIGRATIONS_AHEAD_FIELD,
+  getMigrationsAhead,
+  readMigratedByAhead,
+  readSchemaMigrationsAhead,
+} from "Common/Server/Utils/InstanceHealth/MigrationsAhead";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
 import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
 import {
@@ -323,6 +332,7 @@ async function getPostgresMigrationStatus(): Promise<JSONObject> {
     latestDefinedMigration: null,
     latestAppliedMigration: null,
     pendingMigrations: [],
+    migrationsAhead: [],
     recentFailures: [],
     lastFailedAt: null,
   };
@@ -384,6 +394,12 @@ async function getPostgresMigrationStatus(): Promise<JSONObject> {
     result["totalPending"] = pending.length;
     result["isUpToDate"] = pending.length === 0;
 
+    // Recorded here and not shipped in this build: a newer OneUptime's (#12775).
+    result[SCHEMA_MIGRATIONS_AHEAD_FIELD] = readSchemaMigrationsAhead({
+      definedNames: definedNames,
+      rows: rows,
+    });
+
     const lastRow: { name: string; timestamp: string } | undefined =
       rows[rows.length - 1];
 
@@ -427,6 +443,7 @@ async function getDataMigrationStatus(): Promise<JSONObject> {
     lastExecutedMigration: null,
     nextPendingMigration: null,
     pendingMigrations: [],
+    migratedBy: null,
     recentFailures: [],
     lastFailedAt: null,
   };
@@ -489,6 +506,15 @@ async function getDataMigrationStatus(): Promise<JSONObject> {
     result["recentFailures"] = failures;
     result["lastFailedAt"] =
       failures.length > 0 ? (failures[0] as JSONObject)["attemptedAt"] : null;
+
+    // The newest version ahead of this build that ran the migrations here (#12775).
+    const migratedBy: MigratedBy | null = readMigratedByAhead({
+      definedNames: await SchemaMigrationList.getNames(),
+      rows: rows,
+    });
+    result[DATA_MIGRATED_BY_FIELD] = migratedBy
+      ? { version: migratedBy.version, at: migratedBy.at }
+      : null;
   } catch (err) {
     logger.error("AdminHealth: failed to read data migration status");
     logger.error(err);
@@ -1980,6 +2006,11 @@ export async function getInstallationHealthFacts(
       ? toNumberOrNull(status["totalPending"]) || 0
       : 0;
   };
+  // Migrations a newer OneUptime applied (#12775): said only where there are some.
+  const migrationsAhead: MigrationsAhead | null = getMigrationsAhead({
+    postgres: postgresMigrations,
+    dataMigrations: dataMigrations,
+  });
 
   return {
     isPostgresConnected: isPostgresConnected,
@@ -1997,6 +2028,7 @@ export async function getInstallationHealthFacts(
           failure:
             getPendingMigrationFailure(postgresMigrations) ||
             getPendingMigrationFailure(dataMigrations),
+          ...(migrationsAhead ? { ahead: migrationsAhead } : {}),
         }
       : null,
     clickhouseDisks: clickhouseDisks,

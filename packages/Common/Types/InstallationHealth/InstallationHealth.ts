@@ -52,6 +52,11 @@ import {
   InstallationHealthChartFinding,
   judgeChartFindings,
 } from "./ChartFindings";
+import {
+  INSTALLATION_HEALTH_DATABASE_MIGRATED_BY_WORDS,
+  INSTALLATION_HEALTH_MIGRATIONS,
+  InstallationHealthMigrationsAhead,
+} from "./DatabaseAheadHealth";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
   ServerSetupCheckId,
@@ -146,6 +151,8 @@ export enum InstallationHealthFindingId {
   ClickhouseTooManyParts = "clickhouse-too-many-parts",
   MigrationFailed = "migration-failed",
   MigrationsPending = "migrations-pending",
+  // Migrations a newer OneUptime applied, after a rollback (#12775).
+  DatabaseNewerThanApp = "database-newer-than-app",
   ClickhouseDisk = "clickhouse-disk",
   QueueBacklog = "queue-backlog",
   /*
@@ -522,6 +529,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Wait a few minutes. If they do not finish, restart OneUptime and read the app's log.",
+    ),
+  },
+  [InstallationHealthFindingId.DatabaseNewerThanApp]: {
+    title: translationKey("Database migrations"),
+    words: translationKey(
+      "The database was migrated by a newer version of OneUptime than this one: it has {{migrations}} this version does not know.",
+    ),
+    fix: translationKey(
+      "If you rolled back on purpose and the release notes say that rollback is safe, or an upgrade is replacing this server, nothing needs doing. Otherwise run the newer version again (APP_TAG in config.env and npm run update, or image.tag in your Helm values and helm upgrade), or restore the backup taken before the upgrade: this version may fail where the newer one changed the database.",
     ),
   },
   [InstallationHealthFindingId.ClickhouseDisk]: {
@@ -1195,6 +1211,8 @@ export interface InstallationHealthFacts {
       reason: string;
       at: string | null;
     } | null;
+    // Migrations a newer OneUptime applied (#12775); left out by a server from before it.
+    ahead?: InstallationHealthMigrationsAhead | null | undefined;
   } | null;
   clickhouseDisks: Array<{
     name: string;
@@ -2672,6 +2690,50 @@ export default class InstallationHealthUtil {
     ];
   }
 
+  /*
+   * A database a newer OneUptime migrated (#12775): worth a look, never
+   * more, since a documented rollback is one and nothing stops. How many
+   * migrations this version does not know, and the newer version that ran
+   * on it, from when, where that version recorded it.
+   */
+  public static databaseAheadFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const ahead: InstallationHealthMigrationsAhead | null | undefined =
+      facts.migrations?.ahead;
+
+    if (!ahead || !(ahead.count > 0)) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.DatabaseNewerThanApp
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.DatabaseNewerThanApp,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: ahead.migratedBy
+          ? INSTALLATION_HEALTH_DATABASE_MIGRATED_BY_WORDS
+          : catalogue.words,
+        fix: catalogue.fix,
+        values: ahead.migratedBy ? { version: ahead.migratedBy.version } : {},
+        plurals: {
+          migrations: {
+            count: ahead.count,
+            ...INSTALLATION_HEALTH_MIGRATIONS,
+          },
+        },
+        times: ahead.migratedBy ? { time: ahead.migratedBy.at } : undefined,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+        guidePath: INSTALLATION_HEALTH_GUIDES.upgrading,
+      }),
+    ];
+  }
+
   // ClickHouse's fullest disk, when it is short of room.
   public static diskFindings(
     facts: InstallationHealthFacts,
@@ -3249,6 +3311,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.postgresHealthFindings(facts),
       ...InstallationHealthUtil.clickhouseHealthFindings(facts),
       ...InstallationHealthUtil.migrationFindings(facts),
+      ...InstallationHealthUtil.databaseAheadFindings(facts),
       ...InstallationHealthUtil.queueWorkerFindings(facts),
       ...InstallationHealthUtil.ownCheckFindings(facts),
       ...InstallationHealthUtil.selfHeartbeatFindings(facts),

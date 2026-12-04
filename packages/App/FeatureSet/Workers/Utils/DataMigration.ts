@@ -16,6 +16,7 @@ import logger from "Common/Server/Utils/Logger";
 import DataMigration from "Common/Models/DatabaseModels/DataMigration";
 import { LIMIT_INFINITY } from "Common/Types/Database/LimitMax";
 import DataMigrationBase from "../DataMigrations/DataMigrationBase";
+import { recordMigratedBy } from "./MigratedByRecord";
 import PostgresDatabase, {
   DatabaseSource,
 } from "Common/Server/Infrastructure/PostgresDatabase";
@@ -89,6 +90,12 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
     );
     logger.error(err, { service: "workers" });
   }
+
+  /*
+   * Which version ran the migrations here, once per version (#12775): what
+   * the Health page names after a rollback. Never throws.
+   */
+  await recordMigratedBy({ executedNames: executedNames });
 
   const pendingMigrations: Array<DataMigrationBase> = DataMigrations.filter(
     (migration: DataMigrationBase): boolean => {
