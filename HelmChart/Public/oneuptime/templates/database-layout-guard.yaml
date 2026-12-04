@@ -7,40 +7,68 @@
   empty one and points OneUptime at it; turning it off points OneUptime back
   at the built-in StatefulSet. Either way the data stays where it was, and
   OneUptime comes up empty: no users, no monitors, no history. Nothing failed,
-  so it looked like data loss. HelmChart/Docs/MigratePostgresStandaloneToOperator.md
-  moves the data first; it creates the operator's database under the chart's
-  name before the switch, so the switch it ends with passes this check.
+  so it looked like data loss. migrateFrom: standalone moves the data instead
+  (postgresql-cnpg-move.yaml, clickhouse-altinity-move.yaml): while it is set
+  these checks give way to the move's own, below, which keep OneUptime from
+  going back to a database that misses what it wrote since the cutover.
 
   Only against a real cluster: under `helm template` lookup returns nothing,
   and an operator's API that the cluster does not serve yet holds nothing.
-  allowDatabaseLayoutChange: true lets one upgrade through on purpose.
+  allowDatabaseLayoutChange: true lets one upgrade through on purpose. The
+  move's values themselves are checked always (oneuptime.databaseMove.validate).
+  Tested in tests/database-layout-guard_test.yaml and
+  tests/database-move-*_test.yaml.
 */}}
-{{- if not .Values.allowDatabaseLayoutChange }}
+{{- include "oneuptime.databaseMove.validate" . }}
 {{- $release := .Release.Name }}
 {{- $namespace := .Release.Namespace }}
+{{- $cnpgCluster := include "oneuptime.cnpg.liveCluster" . | fromYaml }}
+{{- $cnpgState := include "oneuptime.cnpg.moveState" . }}
+
+{{- /* A cutover cannot copy into a cluster it did not make: never let through. */}}
+{{- if and (include "oneuptime.cnpg.cutover" .) (eq $cnpgState "abandoned") }}
+{{- fail (printf "postgresOperator.cnpg.migrateStep is cutover, but the CloudNativePG cluster %s-postgresql-cnpg is left from an earlier move that OneUptime went back from, and it holds what OneUptime wrote while it ran there. The cutover copies the built-in PostgreSQL's data into a new cluster of that name: once nothing in the old one is needed, delete it (kubectl delete cluster %s-postgresql-cnpg -n %s) and run this upgrade again." $release $release $namespace) }}
+{{- end }}
+{{- if and (include "oneuptime.cnpg.cutover" .) (eq $cnpgState "none") }}
+{{- fail (printf "postgresOperator.cnpg.migrateStep is cutover, but a CloudNativePG cluster %s-postgresql-cnpg already exists that this move did not make, and it may hold data. The cutover copies the built-in PostgreSQL's data into a new cluster of that name: once nothing in that one is needed, delete it (kubectl delete cluster %s-postgresql-cnpg -n %s) and run this upgrade again." $release $release $namespace) }}
+{{- end }}
+
+{{- if not .Values.allowDatabaseLayoutChange }}
 {{- $override := "Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade." }}
 
 {{- $standalonePostgres := lookup "apps/v1" "StatefulSet" $namespace (printf "%s-postgresql" $release) }}
-{{- $cnpgCluster := dict }}
-{{- if .Capabilities.APIVersions.Has "postgresql.cnpg.io/v1" }}
-{{- $cnpgCluster = lookup "postgresql.cnpg.io/v1" "Cluster" $namespace (printf "%s-postgresql-cnpg" $release) }}
+{{- if include "oneuptime.cnpg.moving" . }}
+{{- if and (not (include "oneuptime.cnpg.cutover" .)) (eq $cnpgState "done") }}
+{{- fail (printf "postgresOperator.cnpg.migrateStep is empty, but the cutover already copied this install's Postgres data into the CloudNativePG cluster %s-postgresql-cnpg, and OneUptime may have written there since. This upgrade would point OneUptime back at the built-in PostgreSQL, which misses all of that. Keep migrateStep: cutover, or remove migrateFrom as well to finish the move. To go back anyway, set allowDatabaseLayoutChange: true for that one upgrade." $release) }}
 {{- end }}
-{{- if and .Values.postgresOperator.cnpg.enabled $standalonePostgres (not $cnpgCluster) }}
-{{- fail (printf "postgresOperator.cnpg.enabled is true, but this install's Postgres data is in the built-in StatefulSet %s-postgresql, and no CloudNativePG cluster holds it yet. This upgrade would start an empty database and point OneUptime at it. Move the data first: HelmChart/Docs/MigratePostgresStandaloneToOperator.md. %s" $release $override) }}
+{{- else }}
+{{- if and (include "oneuptime.cnpg.on" .) $standalonePostgres (not $cnpgCluster) }}
+{{- fail (printf "postgresOperator.cnpg.enabled is true, but this install's Postgres data is in the built-in StatefulSet %s-postgresql, and no CloudNativePG cluster holds it yet. This upgrade would start an empty database and point OneUptime at it. To move the data, set postgresOperator.cnpg.migrateFrom: standalone as well: HelmChart/Docs/MigratePostgresStandaloneToOperator.md. %s" $release $override) }}
 {{- end }}
-{{- if and (not .Values.postgresOperator.cnpg.enabled) .Values.postgresql.enabled $cnpgCluster }}
+{{- if and (include "oneuptime.cnpg.on" .) (eq $cnpgState "copying") }}
+{{- fail (printf "postgresOperator.cnpg.migrateFrom is empty, but the copy of this install's Postgres data into the CloudNativePG cluster %s-postgresql-cnpg did not finish, so it may miss some of it. Set postgresOperator.cnpg.migrateFrom: standalone and migrateStep: cutover again to finish the copy, then remove them. %s" $release $override) }}
+{{- end }}
+{{- if and (include "oneuptime.cnpg.on" .) (eq $cnpgState "abandoned") }}
+{{- fail (printf "postgresOperator.cnpg.migrateFrom is empty, but OneUptime went back to the built-in PostgreSQL after its data was copied into the CloudNativePG cluster %s-postgresql-cnpg, so that cluster misses what OneUptime wrote since. Move the data again: delete that cluster once nothing in it is needed (kubectl delete cluster %s-postgresql-cnpg -n %s), then set postgresOperator.cnpg.migrateFrom: standalone. %s" $release $release $namespace $override) }}
+{{- end }}
+{{- if and (not (include "oneuptime.cnpg.on" .)) .Values.postgresql.enabled $cnpgCluster }}
 {{- fail (printf "postgresOperator.cnpg.enabled is false, but this install's Postgres data is in the CloudNativePG cluster %s-postgresql-cnpg. This upgrade would point OneUptime at the built-in Postgres StatefulSet instead, which does not have it. Set postgresOperator.cnpg.enabled: true again, or copy the data to the built-in Postgres first. %s" $release $override) }}
+{{- end }}
 {{- end }}
 
 {{- $standaloneClickhouse := lookup "apps/v1" "StatefulSet" $namespace (printf "%s-clickhouse-shard0" $release) }}
-{{- $altinityInstallation := dict }}
-{{- if .Capabilities.APIVersions.Has "clickhouse.altinity.com/v1" }}
-{{- $altinityInstallation = lookup "clickhouse.altinity.com/v1" "ClickHouseInstallation" $namespace (printf "%s-clickhouse-altinity" $release) }}
+{{- $altinityInstallation := include "oneuptime.altinity.liveInstallation" . | fromYaml }}
+{{- if include "oneuptime.altinity.moving" . }}
+{{- $altinityState := index ((($altinityInstallation).metadata).annotations | default dict) "oneuptime.com/move-state" | default "" }}
+{{- if and (not (include "oneuptime.altinity.cutover" .)) (eq $altinityState "done") }}
+{{- fail (printf "clickhouseOperator.altinity.migrateStep is empty, but the cutover already switched OneUptime to the ClickHouseInstallation %s-clickhouse-altinity, and it has written telemetry there since. This upgrade would point OneUptime back at the built-in ClickHouse, which misses all of that. Keep migrateStep: cutover, or remove migrateFrom as well to finish the switch. To go back anyway, set allowDatabaseLayoutChange: true for that one upgrade." $release) }}
 {{- end }}
-{{- if and .Values.clickhouseOperator.altinity.enabled $standaloneClickhouse (not $altinityInstallation) }}
-{{- fail (printf "clickhouseOperator.altinity.enabled is true, but this install's telemetry is in the built-in ClickHouse StatefulSet %s-clickhouse-shard0, and no ClickHouseInstallation holds it yet. This upgrade would start an empty ClickHouse and point OneUptime at it: logs, traces and metrics would be gone from view. Move the data first: HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md. %s" $release $override) }}
+{{- else }}
+{{- if and (include "oneuptime.altinity.on" .) $standaloneClickhouse (not $altinityInstallation) }}
+{{- fail (printf "clickhouseOperator.altinity.enabled is true, but this install's telemetry is in the built-in ClickHouse StatefulSet %s-clickhouse-shard0, and no ClickHouseInstallation holds it yet. This upgrade would start an empty ClickHouse and point OneUptime at it: logs, traces and metrics would be gone from view. To switch with the telemetry kept, set clickhouseOperator.altinity.migrateFrom: standalone as well: HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md. %s" $release $override) }}
 {{- end }}
-{{- if and (not .Values.clickhouseOperator.altinity.enabled) .Values.clickhouse.enabled $altinityInstallation }}
+{{- if and (not (include "oneuptime.altinity.on" .)) .Values.clickhouse.enabled $altinityInstallation }}
 {{- fail (printf "clickhouseOperator.altinity.enabled is false, but this install's telemetry is in the ClickHouseInstallation %s-clickhouse-altinity. This upgrade would point OneUptime at the built-in ClickHouse StatefulSet instead, which does not have it. Set clickhouseOperator.altinity.enabled: true again, or copy the data to the built-in ClickHouse first. %s" $release $override) }}
+{{- end }}
 {{- end }}
 {{- end }}

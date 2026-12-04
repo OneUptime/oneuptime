@@ -12,7 +12,7 @@ production high availability, PostgreSQL and ClickHouse can run under a
 **bundled operator**.
 
 > **Migrating an existing install** from a standalone database to its operator?
-> Follow the runbooks:
+> The chart moves it in two upgrades, with `migrateFrom: standalone`:
 > [PostgreSQL: Standalone → CloudNativePG](../../../Docs/MigratePostgresStandaloneToOperator.md) ·
 > [ClickHouse: Standalone → Altinity](../../../Docs/MigrateClickhouseStandaloneToOperator.md).
 
@@ -189,10 +189,11 @@ Enabling the operator bootstraps a **fresh, empty** cluster — it does not migr
 data from an existing StatefulSet. So on an install whose data is in the
 built-in Postgres, the chart refuses to turn the operator on (and, the other
 way round, to turn it off while the data is in its cluster) rather than point
-OneUptime at an empty database. Follow the
-[migration runbook](../../../Docs/MigratePostgresStandaloneToOperator.md) to move
-your data; its last step passes that check by itself. `allowDatabaseLayoutChange: true`
-lets one upgrade through on purpose. See [Docs/Postgres.md](../../../Docs/Postgres.md) for day-2
+OneUptime at an empty database. To move your data, set
+`postgresOperator.cnpg.migrateFrom: standalone` with the operator: the chart
+copies the data and switches OneUptime over in two upgrades
+([migration guide](../../../Docs/MigratePostgresStandaloneToOperator.md)).
+`allowDatabaseLayoutChange: true` lets one upgrade through on purpose. See [Docs/Postgres.md](../../../Docs/Postgres.md) for day-2
 operations (including [PgBouncer connection pooling](../../../Docs/Postgres.md)).
 
 ---
@@ -454,9 +455,12 @@ StatefulSet/Service/ConfigMap are not rendered, and OneUptime connects (as the
 `<release>-clickhouse-altinity` on port `8123`. A ClickHouse Keeper ensemble
 (`<release>-clickhouse-keeper`) is created to coordinate replication; bring your
 own ZooKeeper/Keeper instead with `clickhouseOperator.altinity.zookeeper.nodes`.
-Follow the [migration runbook](../../../Docs/MigrateClickhouseStandaloneToOperator.md)
-to move your data, and see [Docs/Clickhouse.md](../../../Docs/Clickhouse.md) for
-scaling and backups (via [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)).
+To switch an existing install, set `clickhouseOperator.altinity.migrateFrom: standalone`
+with the operator: the chart switches OneUptime over in two upgrades, and keeps
+the built-in ClickHouse running in between for you to copy its telemetry
+([migration guide](../../../Docs/MigrateClickhouseStandaloneToOperator.md)).
+See [Docs/Clickhouse.md](../../../Docs/Clickhouse.md) for scaling and backups
+(via [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)).
 
 > **Bundled-operator notes.** The Altinity operator is cluster-scoped and owns
 > the ClickHouse CRDs. Do not enable it in more than one OneUptime release per

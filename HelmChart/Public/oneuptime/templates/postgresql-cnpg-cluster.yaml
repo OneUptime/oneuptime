@@ -1,6 +1,6 @@
 {{- define "oneuptime.cnpg.cluster" }}
 {{- $cnpg := .Values.postgresOperator.cnpg }}
-{{- if $cnpg.enabled }}
+{{- if include "oneuptime.cnpg.on" . }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -141,9 +141,17 @@ spec:
   them once the operator serves them (oneuptime.cnpg.applyAfterInstall,
   oneuptime.applyWhenServedJob); the next upgrade takes them into the release.
   Tested in tests/cnpg-one-pass-install_test.yaml.
+
+  While postgresOperator.cnpg.migrateFrom moves an install's data here, the
+  cutover's hook creates the Cluster with the data in it
+  (templates/postgresql-cnpg-move.yaml), and the release takes it over in the
+  next upgrade (oneuptime.cnpg.clusterRendered).
 */}}
 {{- include "oneuptime.cnpg.validateSynchronous" . }}
-{{- $cnpgCluster := include "oneuptime.cnpg.cluster" . }}
+{{- $cnpgCluster := "" }}
+{{- if include "oneuptime.cnpg.clusterRendered" . }}
+{{- $cnpgCluster = include "oneuptime.cnpg.cluster" . }}
+{{- end }}
 {{- if trim $cnpgCluster }}
 {{- if eq (include "oneuptime.cnpg.applyAfterInstall" .) "true" }}
 {{- $cnpgObjects := $cnpgCluster }}

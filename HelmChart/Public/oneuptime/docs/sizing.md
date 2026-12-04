@@ -56,10 +56,11 @@ operator that the chart can only install when told to:
 
 For a new install that will grow, start on the operator layout: it grows by
 adding instances, replicas and shards, never by moving data to a new
-database. An existing install moves to it with the runbooks
+database. An existing install moves to it in two upgrades, with
+`migrateFrom: standalone`
 ([Postgres](../../../Docs/MigratePostgresStandaloneToOperator.md),
 [ClickHouse](../../../Docs/MigrateClickhouseStandaloneToOperator.md)); the
-chart refuses the switch until then, rather than start OneUptime on an empty
+chart refuses the switch without it, rather than start OneUptime on an empty
 database.
 
 ```bash

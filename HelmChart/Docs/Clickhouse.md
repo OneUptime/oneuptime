@@ -109,7 +109,9 @@ clickhouseOperator:
 When `clickhouseOperator.altinity.enabled` is `true`:
 
 - The built-in `StatefulSet`, its `Service`s and `ConfigMap` are **not** rendered
-  (regardless of `clickhouse.enabled`; the operator path takes precedence).
+  (regardless of `clickhouse.enabled`; the operator path takes precedence),
+  except while `clickhouseOperator.altinity.migrateFrom` switches OneUptime off
+  them ([below](#migrating-existing-statefulset-data-into-the-operator)).
 - A `ClickHouseInstallation` (CHI) named `<release>-clickhouse-altinity` is created.
 - The app connects as the `oneuptime` user to the root CHI service
   `<release>-clickhouse-altinity` on port `8123`, using the password in the
@@ -257,11 +259,14 @@ chart additionally disables `processors_profile_log` by default (see
 #### Migrating existing StatefulSet data into the operator
 
 Turning on `clickhouseOperator.altinity.enabled` bootstraps a **fresh, empty**
-ClickHouse — it does not copy data from the existing `StatefulSet`. To migrate,
-keep the old `StatefulSet` running (`clickhouse.enabled: true`,
-`clickhouseOperator.altinity.enabled: false`) and copy data over with
-`clickhouse-backup` or `remoteSecure()`/`INSERT ... SELECT remote(...)` from the
-old service into the new CHI, then cut the app over by enabling the operator.
+ClickHouse — it does not copy data from the existing `StatefulSet`. On an
+install whose telemetry is there, set `clickhouseOperator.altinity.migrateFrom:
+standalone` with it: the first upgrade installs the operator and keeps OneUptime
+on the `StatefulSet`, and the second (`migrateStep: cutover`) creates the CHI and
+switches OneUptime over to it. The old `StatefulSet` keeps running until you
+remove `migrateFrom`, so you can copy its telemetry into the new CHI with
+`clickhouse-backup` or `INSERT ... SELECT` from `remote(...)` in between. See
+[Migrating ClickHouse: Standalone → Altinity Operator](./MigrateClickhouseStandaloneToOperator.md).
 
 #### Troubleshooting: migration fails with "Distributed DDL task ... is not finished on N of M hosts" (code 159, TIMEOUT_EXCEEDED)
 

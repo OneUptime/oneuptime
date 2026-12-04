@@ -231,10 +231,10 @@ clusters); any setting below still overrides it individually.
   Read [Operator-managed PostgreSQL](databases.md#operator-managed-high-availability)
   and [Operator-managed ClickHouse](databases.md#operator-managed-high-availability-1)
   before you turn them on. An operator starts a new, empty database, so an
-  install that already has data moves it first with the runbooks
-  ([PostgreSQL](../../../Docs/MigratePostgresStandaloneToOperator.md),
+  install that already has data moves it with `migrateFrom: standalone`, in two
+  upgrades ([PostgreSQL](../../../Docs/MigratePostgresStandaloneToOperator.md),
   [ClickHouse](../../../Docs/MigrateClickhouseStandaloneToOperator.md)); the
-  chart refuses the switch until then rather than start empty. Under a `scale`
+  chart refuses the switch without it rather than start empty. Under a `scale`
   profile, an operator left at its stock size gets the profile's: from
   `medium` up, a primary and two standbys, and two ClickHouse replicas, with
   the shards planned for a new installation (two for `large`, four for

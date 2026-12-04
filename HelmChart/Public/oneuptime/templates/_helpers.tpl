@@ -1340,10 +1340,10 @@ NOTES.txt.
 */}}
 {{- define "oneuptime.persistence.volumes" -}}
 {{- $volumes := list -}}
-{{- if and .Values.postgresql.enabled (not .Values.postgresOperator.cnpg.enabled) -}}
+{{- if include "oneuptime.postgres.standalone" . -}}
 {{- $volumes = append $volumes (dict "service" "postgresql" "statefulSet" (printf "%s-postgresql" .Release.Name) "configured" (toString .Values.postgresql.primary.persistence.size) "stockDefault" "25Gi" "sizeKey" "postgresql.primary.persistence.size") -}}
 {{- end -}}
-{{- if and .Values.clickhouse.enabled (not .Values.clickhouseOperator.altinity.enabled) -}}
+{{- if include "oneuptime.clickhouse.standalone" . -}}
 {{- $volumes = append $volumes (dict "service" "clickhouse" "statefulSet" (printf "%s-clickhouse-shard0" .Release.Name) "configured" (toString .Values.clickhouse.persistence.size) "stockDefault" "25Gi" "sizeKey" "clickhouse.persistence.size") -}}
 {{- end -}}
 {{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
@@ -2226,7 +2226,7 @@ externalPostgres) — never the pgbouncer pooler. These are what pgbouncer point
 its upstream at, and what the app points at directly when pgbouncer is disabled.
 */}}
 {{- define "oneuptime.postgres.backendHost" -}}
-{{- if .Values.postgresOperator.cnpg.enabled -}}
+{{- if include "oneuptime.postgres.onCnpg" . -}}
 {{ .Release.Name }}-postgresql-cnpg-rw.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
 {{- else if .Values.postgresql.enabled -}}
 {{ .Release.Name }}-postgresql.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
@@ -2236,7 +2236,7 @@ its upstream at, and what the app points at directly when pgbouncer is disabled.
 {{- end -}}
 
 {{- define "oneuptime.postgres.backendPort" -}}
-{{- if .Values.postgresOperator.cnpg.enabled -}}
+{{- if include "oneuptime.postgres.onCnpg" . -}}
 5432
 {{- else if .Values.postgresql.enabled -}}
 {{ .Values.postgresql.primary.service.ports.postgresql }}
@@ -2246,7 +2246,7 @@ its upstream at, and what the app points at directly when pgbouncer is disabled.
 {{- end -}}
 
 {{- define "oneuptime.postgres.backendUser" -}}
-{{- if or .Values.postgresOperator.cnpg.enabled .Values.postgresql.enabled -}}
+{{- if or (include "oneuptime.postgres.onCnpg" .) .Values.postgresql.enabled -}}
 postgres
 {{- else -}}
 {{ .Values.externalPostgres.username }}
@@ -2261,7 +2261,7 @@ its userlist at startup.
 */}}
 {{- define "oneuptime.postgres.backendPasswordEnv" -}}
 - name: PGB_DB_PASSWORD
-  {{- if .Values.postgresOperator.cnpg.enabled }}
+  {{- if include "oneuptime.postgres.onCnpg" . }}
   valueFrom:
     secretKeyRef:
       name: {{ printf "%s-postgresql-cnpg-superuser" .Release.Name }}
@@ -2818,7 +2818,7 @@ choice as DATABASE_PASSWORD's, which renders externalPostgres.existingSecret
 after externalPostgres.password, so the existing Secret wins when both are set.
 */}}
 {{- define "oneuptime.postgres.passwordSecret" -}}
-{{- if .Values.postgresOperator.cnpg.enabled -}}
+{{- if include "oneuptime.postgres.onCnpg" . -}}
 name: {{ printf "%s-postgresql-cnpg-superuser" .Release.Name }}
 key: password
 {{- else if .Values.postgresql.enabled -}}
@@ -3594,7 +3594,8 @@ values are set. Secrets can come from an existing Kubernetes secret.
 - name: DISABLE_SIGNUP
   value: {{ toString (default false $.Values.disableSignup) | quote }}
 
-{{- $chAltinity := $.Values.clickhouseOperator.altinity }}
+{{- /* enabled: whether OneUptime connects to the Altinity operator's ClickHouse, which it does not while migrateFrom moves it there before the cutover (oneuptime.clickhouse.onAltinity). */}}
+{{- $chAltinity := set (deepCopy $.Values.clickhouseOperator.altinity) "enabled" (eq (include "oneuptime.clickhouse.onAltinity" $) "true") }}
 - name: CLICKHOUSE_USER
   {{- if $chAltinity.enabled }}
   value: {{ include "oneuptime.envValue" ($chAltinity.auth.username | default "oneuptime") }}
@@ -3997,7 +3998,8 @@ values are set. Secrets can come from an existing Kubernetes secret.
 {{- end }}
 
 # Postgres configuration
-{{- $cnpg := $.Values.postgresOperator.cnpg }}
+{{- /* enabled: whether OneUptime connects to CloudNativePG, which it does not while migrateFrom moves the data there before the cutover (oneuptime.postgres.onCnpg). */}}
+{{- $cnpg := set (deepCopy $.Values.postgresOperator.cnpg) "enabled" (eq (include "oneuptime.postgres.onCnpg" $) "true") }}
 {{- $pgbouncerEnabled := eq (include "oneuptime.pgbouncer.enabled" (dict "Values" $.Values)) "true" }}
 
 - name: DATABASE_HOST
@@ -5252,7 +5254,7 @@ up for, not measured throughput. docs/sizing.md.
 {{- $lines = append $lines "" -}}
 {{- /* Databases: where the data lives, and how many copies. */ -}}
 {{- $cnpg := $V.postgresOperator.cnpg -}}
-{{- if $cnpg.enabled -}}
+{{- if include "oneuptime.postgres.onCnpg" . -}}
 {{- $lines = append $lines (printf "  Postgres: CloudNativePG, %s instance(s), a %s volume each." (include "oneuptime.cnpg.instances" .) (toString (($cnpg.persistence).size | default "25Gi"))) -}}
 {{- else if $V.postgresql.enabled -}}
 {{- $state := include "oneuptime.persistence.state" (dict "Root" . "Service" "postgresql") | fromYaml -}}
@@ -5261,7 +5263,7 @@ up for, not measured throughput. docs/sizing.md.
 {{- $lines = append $lines "  Postgres: your own (externalPostgres)." -}}
 {{- end -}}
 {{- $altinity := $V.clickhouseOperator.altinity -}}
-{{- if $altinity.enabled -}}
+{{- if include "oneuptime.clickhouse.onAltinity" . -}}
 {{- $shards := int (include "oneuptime.altinity.shards" .) -}}
 {{- $replicas := int (include "oneuptime.altinity.replicas" .) -}}
 {{- $lines = append $lines (printf "  ClickHouse: Altinity operator, %d shard(s) x %d replica(s) = %d pods, a %s volume each." $shards $replicas (mul $shards $replicas) (toString (($altinity.persistence).size | default "25Gi"))) -}}
@@ -5347,7 +5349,7 @@ Tested in tests/capacity-budget-warnings_test.yaml.
 {{- $pgLimit := 0 -}}
 {{- $pgSource := "" -}}
 {{- $cnpg := ($V.postgresOperator).cnpg | default dict -}}
-{{- if $cnpg.enabled -}}
+{{- if include "oneuptime.postgres.onCnpg" . -}}
 {{- $pgLimit = int (toString ((($cnpg.parameters | default dict).max_connections) | default "500")) -}}
 {{- $scale := include "oneuptime.scale" . -}}
 {{- if and $scale (eq $pgLimit 500) -}}
@@ -5385,7 +5387,7 @@ Tested in tests/capacity-budget-warnings_test.yaml.
 {{- $chLimit := 0 -}}
 {{- $chSource := "" -}}
 {{- $altinity := ($V.clickhouseOperator).altinity | default dict -}}
-{{- if $altinity.enabled -}}
+{{- if include "oneuptime.clickhouse.onAltinity" . -}}
 {{- $chLimit = int (toString ((($altinity.settings | default dict).max_concurrent_queries) | default "100")) -}}
 {{- $chSource = "clickhouseOperator.altinity.settings.max_concurrent_queries" -}}
 {{- else if ($V.clickhouse).enabled -}}

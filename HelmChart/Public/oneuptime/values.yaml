@@ -56,10 +56,11 @@ scale: ""
 # StatefulSets and the operator-managed databases (postgresOperator.cnpg,
 # clickhouseOperator.altinity) while the data is still in the other layout:
 # the new layout starts empty, so OneUptime would come up with no users,
-# monitors or history. Move the data first
-# (HelmChart/Docs/MigratePostgresStandaloneToOperator.md); its last step passes
-# this check by itself. Set true for one upgrade to switch anyway, for
-# instance to start empty on purpose.
+# monitors or history. Move the data with the operator's migrateFrom value
+# (postgresOperator.cnpg.migrateFrom, clickhouseOperator.altinity.migrateFrom;
+# HelmChart/Docs/MigratePostgresStandaloneToOperator.md), which this check
+# lets through. Set true for one upgrade to switch anyway, for instance to
+# start empty on purpose.
 allowDatabaseLayoutChange: false
 
 # Print a sizing report after install or upgrade: pods per service at the
@@ -643,7 +644,8 @@ postgresql:
 # =============================================================================
 # Operator-managed PostgreSQL (opt-in). A SEPARATE top-level object — NOT nested
 # under "postgresql" above. When postgresOperator.cnpg.enabled is true:
-#   * the postgresql StatefulSet / Service / ConfigMaps above are NOT rendered;
+#   * the postgresql StatefulSet / Service / ConfigMaps above are NOT rendered
+#     (except while migrateFrom below moves their data);
 #   * an operator-managed CloudNativePG "Cluster" is created instead;
 #   * the CloudNativePG operator is installed as a bundled chart dependency
 #     (gated by this flag — see Chart.yaml; tune the operator itself under the
@@ -653,11 +655,26 @@ postgresql:
 # for the StatefulSet). This object is self-contained — it does not read any
 # postgresql.* values. "cnpg" is nested so other operators can be added later.
 #
-# NOTE: enabling this bootstraps a FRESH, empty cluster (initdb). It does NOT
-# migrate data from an existing StatefulSet — see HelmChart/Docs/Postgres.md.
+# NOTE: enabling this alone bootstraps a FRESH, empty cluster (initdb). To move
+# an existing install's data from the StatefulSet, use migrateFrom below.
 postgresOperator:
   cnpg:
     enabled: false
+    # Moves an existing install's data from the built-in PostgreSQL StatefulSet
+    # (postgresql: above) into the CloudNativePG cluster, in two upgrades
+    # (HelmChart/Docs/MigratePostgresStandaloneToOperator.md):
+    #   1. enabled: true and migrateFrom: standalone. Installs the operator;
+    #      OneUptime keeps running on the StatefulSet.
+    #   2. migrateStep: cutover as well. Makes the StatefulSet's database
+    #      read-only, copies it into a new CloudNativePG cluster (pg_dump and
+    #      pg_restore, so across major versions too), checks that every table
+    #      has as many rows on both sides, and starts OneUptime on the new
+    #      cluster. Give helm upgrade a --timeout long enough for the copy. If
+    #      it fails, the upgrade fails and OneUptime stays on the StatefulSet.
+    # Then remove both: the next upgrade stops the StatefulSet and keeps its
+    # volume, for you to delete once you no longer need it.
+    migrateFrom: ""
+    migrateStep: ""
     # 1 = single primary. >1 = primary + (N-1) hot standbys for HA.
     instances: 1
     # Route read-only queries to CloudNativePG's `-ro` read-replica Service
@@ -1056,7 +1073,8 @@ clickhouse:
 # =============================================================================
 # Operator-managed ClickHouse (opt-in). A SEPARATE top-level object — NOT nested
 # under "clickhouse" above. When clickhouseOperator.altinity.enabled is true:
-#   * the clickhouse StatefulSet / Service / ConfigMap above are NOT rendered;
+#   * the clickhouse StatefulSet / Service / ConfigMap above are NOT rendered
+#     (except while migrateFrom below moves OneUptime off them);
 #   * an operator-managed "ClickHouseInstallation" (CHI) is created instead;
 #   * the Altinity ClickHouse operator is installed as a bundled chart dependency
 #     (gated by this flag — see Chart.yaml; tune the operator itself under the
@@ -1067,11 +1085,25 @@ clickhouse:
 # StatefulSet). This object is self-contained — it does not read any clickhouse.*
 # values. "altinity" is nested so other operators can be added later.
 #
-# NOTE: enabling this bootstraps a FRESH, empty ClickHouse. It does NOT migrate
-# data from an existing StatefulSet — see HelmChart/Docs/Clickhouse.md.
+# NOTE: enabling this bootstraps a FRESH, empty ClickHouse. It does NOT copy
+# data from an existing StatefulSet. To switch an existing install, use
+# migrateFrom below.
 clickhouseOperator:
   altinity:
     enabled: false
+    # Switches an existing install from the built-in ClickHouse StatefulSet
+    # (clickhouse: above) to the operator, in two upgrades
+    # (HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md):
+    #   1. enabled: true and migrateFrom: standalone. Installs the operator and
+    #      ClickHouse Keeper; OneUptime keeps writing to the StatefulSet.
+    #   2. migrateStep: cutover as well. Starts the new ClickHouse, waits until
+    #      it runs, and switches OneUptime to it. It starts empty: the telemetry
+    #      so far stays in the StatefulSet, which keeps running, so you can copy
+    #      what you want to keep (the guide above says how).
+    # Then remove both: the next upgrade stops the StatefulSet and keeps its
+    # volume, for you to delete once you no longer need it.
+    migrateFrom: ""
+    migrateStep: ""
     # ClickHouse operand image. Pin a specific version for production. The
     # same patch as clickhouse.image above, for its time zone data.
     image:

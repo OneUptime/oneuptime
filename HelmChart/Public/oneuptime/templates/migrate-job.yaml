@@ -186,13 +186,13 @@ spec:
               echo "clickhouse reachable at $CHHOST:$CHPORT"
           env:
             - name: CHHOST
-              {{- if .Values.clickhouseOperator.altinity.enabled }}
+              {{- if include "oneuptime.clickhouse.onAltinity" . }}
               value: {{ .Release.Name }}-clickhouse-altinity.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
               {{- else }}
               value: {{ .Release.Name }}-clickhouse.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
               {{- end }}
             - name: CHPORT
-              {{- if .Values.clickhouseOperator.altinity.enabled }}
+              {{- if include "oneuptime.clickhouse.onAltinity" . }}
               value: "8123"
               {{- else }}
               value: {{ .Values.clickhouse.service.ports.http | quote }}

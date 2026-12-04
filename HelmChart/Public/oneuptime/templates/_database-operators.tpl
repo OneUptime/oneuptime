@@ -9,7 +9,7 @@ nothing. Tested in tests/cnpg-synchronous-replicas_test.yaml.
 */}}
 {{- define "oneuptime.cnpg.validateSynchronous" -}}
 {{- $cnpg := .Values.postgresOperator.cnpg -}}
-{{- if $cnpg.enabled -}}
+{{- if include "oneuptime.cnpg.on" . -}}
 {{- $sync := int (default 0 $cnpg.synchronousReplicas) -}}
 {{- $instances := int (include "oneuptime.cnpg.instances" .) -}}
 {{- if and (gt $sync 0) (ge $sync $instances) -}}
@@ -34,6 +34,170 @@ postgresOperator.cnpg.instances is {{ $configured }}, which scale: {{ include "o
 {{- end -}}
 
 {{/*
+Which layout each database runs in, while an install moves its data from a
+built-in StatefulSet onto an operator (#12854). Each returns "true" or
+nothing, so `if include ...` reads it.
+
+  oneuptime.cnpg.on           the chart runs PostgreSQL with CloudNativePG for
+                              this install: it installs the operator, and
+                              keeps the cluster's superuser Secret;
+  oneuptime.cnpg.moving       ...and the data is still being moved there from
+                              the built-in StatefulSet
+                              (postgresOperator.cnpg.migrateFrom: standalone);
+  oneuptime.cnpg.cutover      ...in the upgrade that copies it and switches
+                              OneUptime over (migrateStep: cutover), and every
+                              one after it while those two stay set;
+  oneuptime.postgres.standalone  the built-in StatefulSet, its Services and
+                              ConfigMaps are rendered: without the operator,
+                              and while the data moves, as the copy's source;
+  oneuptime.postgres.onCnpg   OneUptime connects to the CloudNativePG cluster;
+  oneuptime.cnpg.clusterRendered  the release holds the Cluster object. While
+                              the data moves, the cutover's hook creates it
+                              (Helm refuses to update an object that a
+                              pre-upgrade hook created in the same upgrade), so
+                              the release takes it over in the next upgrade,
+                              which finds it (lookup).
+
+The same for ClickHouse and the Altinity operator: oneuptime.altinity.on,
+oneuptime.altinity.moving, oneuptime.altinity.cutover,
+oneuptime.clickhouse.standalone, oneuptime.clickhouse.onAltinity and
+oneuptime.altinity.installationRendered. The step is chosen by values, never
+by what lookup finds, so `helm template` (Argo CD) renders the same step.
+Tested in tests/database-move-postgres_test.yaml and
+tests/database-move-clickhouse_test.yaml.
+*/}}
+{{- define "oneuptime.cnpg.on" -}}
+{{- if .Values.postgresOperator.cnpg.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.cnpg.moving" -}}
+{{- if and (include "oneuptime.cnpg.on" .) (eq (toString (default "" .Values.postgresOperator.cnpg.migrateFrom)) "standalone") -}}true{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.cnpg.cutover" -}}
+{{- if and (include "oneuptime.cnpg.moving" .) (eq (toString (default "" .Values.postgresOperator.cnpg.migrateStep)) "cutover") -}}true{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.postgres.standalone" -}}
+{{- if and .Values.postgresql.enabled (or (not (include "oneuptime.cnpg.on" .)) (include "oneuptime.cnpg.moving" .)) -}}true{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.postgres.onCnpg" -}}
+{{- if and (include "oneuptime.cnpg.on" .) (or (not (include "oneuptime.cnpg.moving" .)) (include "oneuptime.cnpg.cutover" .)) -}}true{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.cnpg.clusterRendered" -}}
+{{- if include "oneuptime.cnpg.on" . -}}
+{{- if not (include "oneuptime.cnpg.moving" .) -}}
+true
+{{- else if and (include "oneuptime.cnpg.cutover" .) (include "oneuptime.cnpg.liveCluster" . | fromYaml) -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The CloudNativePG cluster as the API server has it, as YAML ({} when there is
+none, the API is not served, or under `helm template`), and the state a move
+left on it (its oneuptime.com/move-state annotation): "" with no cluster,
+"none" on a cluster no move made, else copying, done or abandoned.
+*/}}
+{{- define "oneuptime.cnpg.liveCluster" -}}
+{{- if .Capabilities.APIVersions.Has "postgresql.cnpg.io/v1" -}}
+{{- toYaml (lookup "postgresql.cnpg.io/v1" "Cluster" .Release.Namespace (printf "%s-postgresql-cnpg" .Release.Name)) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.cnpg.moveState" -}}
+{{- $live := include "oneuptime.cnpg.liveCluster" . | fromYaml -}}
+{{- if $live -}}
+{{- index ((($live).metadata).annotations | default dict) "oneuptime.com/move-state" | default "none" -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.altinity.on" -}}
+{{- if .Values.clickhouseOperator.altinity.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.altinity.moving" -}}
+{{- if and (include "oneuptime.altinity.on" .) (eq (toString (default "" .Values.clickhouseOperator.altinity.migrateFrom)) "standalone") -}}true{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.altinity.cutover" -}}
+{{- if and (include "oneuptime.altinity.moving" .) (eq (toString (default "" .Values.clickhouseOperator.altinity.migrateStep)) "cutover") -}}true{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.clickhouse.standalone" -}}
+{{- if and .Values.clickhouse.enabled (or (not (include "oneuptime.altinity.on" .)) (include "oneuptime.altinity.moving" .)) -}}true{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.clickhouse.onAltinity" -}}
+{{- if and (include "oneuptime.altinity.on" .) (or (not (include "oneuptime.altinity.moving" .)) (include "oneuptime.altinity.cutover" .)) -}}true{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.altinity.installationRendered" -}}
+{{- if include "oneuptime.altinity.on" . -}}
+{{- if not (include "oneuptime.altinity.moving" .) -}}
+true
+{{- else if and (include "oneuptime.altinity.cutover" .) (include "oneuptime.altinity.liveInstallation" . | fromYaml) -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.altinity.liveInstallation" -}}
+{{- if .Capabilities.APIVersions.Has "clickhouse.altinity.com/v1" -}}
+{{- toYaml (lookup "clickhouse.altinity.com/v1" "ClickHouseInstallation" .Release.Namespace (printf "%s-clickhouse-altinity" .Release.Name)) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Whether Helm renders against a real cluster: lookup reads kube-system there,
+and nothing under `helm template` (as oneuptime.cnpg.applyAfterInstall
+decides it). "true" or nothing.
+*/}}
+{{- define "oneuptime.databaseMove.liveCluster" -}}
+{{- if lookup "v1" "Namespace" "" "kube-system" -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Refuses move values that cannot work, with the value to set. Renders nothing.
+Not skipped by allowDatabaseLayoutChange: none of these is a layout change.
+*/}}
+{{- define "oneuptime.databaseMove.validate" -}}
+{{- $cnpg := .Values.postgresOperator.cnpg -}}
+{{- $cnpgFrom := toString (default "" $cnpg.migrateFrom) -}}
+{{- $cnpgStep := toString (default "" $cnpg.migrateStep) -}}
+{{- if and $cnpgFrom (not (include "oneuptime.cnpg.on" .)) -}}
+{{- fail "postgresOperator.cnpg.migrateFrom is standalone, but postgresOperator.cnpg.enabled is false: migrateFrom moves the built-in PostgreSQL's data onto CloudNativePG. Set postgresOperator.cnpg.enabled: true as well, or remove migrateFrom." -}}
+{{- end -}}
+{{- if and $cnpgStep (not $cnpgFrom) -}}
+{{- fail "postgresOperator.cnpg.migrateStep is cutover, but postgresOperator.cnpg.migrateFrom is empty: the cutover copies the data of the built-in PostgreSQL that migrateFrom: standalone names. Set postgresOperator.cnpg.migrateFrom: standalone as well, or remove migrateStep." -}}
+{{- end -}}
+{{- if and (include "oneuptime.cnpg.moving" .) (not .Values.postgresql.enabled) -}}
+{{- fail "postgresOperator.cnpg.migrateFrom is standalone, but postgresql.enabled is false, which removes the built-in PostgreSQL the data is copied from. Keep postgresql.enabled: true until the move is done; once migrateFrom is removed, the chart stops running it anyway." -}}
+{{- end -}}
+{{- if and (include "oneuptime.cnpg.cutover" .) (not (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1")) (include "oneuptime.databaseMove.liveCluster" .) -}}
+{{- fail "postgresOperator.cnpg.migrateStep is cutover, but this Kubernetes cluster does not serve CloudNativePG's API yet, so nothing could run the cluster the data is copied into. Run this upgrade without migrateStep first: it installs the operator and keeps OneUptime on the built-in PostgreSQL. Then run it again with migrateStep: cutover." -}}
+{{- end -}}
+{{- $altinity := .Values.clickhouseOperator.altinity -}}
+{{- $altinityFrom := toString (default "" $altinity.migrateFrom) -}}
+{{- $altinityStep := toString (default "" $altinity.migrateStep) -}}
+{{- if and $altinityFrom (not (include "oneuptime.altinity.on" .)) -}}
+{{- fail "clickhouseOperator.altinity.migrateFrom is standalone, but clickhouseOperator.altinity.enabled is false: migrateFrom moves OneUptime from the built-in ClickHouse onto the Altinity operator. Set clickhouseOperator.altinity.enabled: true as well, or remove migrateFrom." -}}
+{{- end -}}
+{{- if and $altinityStep (not $altinityFrom) -}}
+{{- fail "clickhouseOperator.altinity.migrateStep is cutover, but clickhouseOperator.altinity.migrateFrom is empty: the cutover moves OneUptime off the built-in ClickHouse that migrateFrom: standalone names. Set clickhouseOperator.altinity.migrateFrom: standalone as well, or remove migrateStep." -}}
+{{- end -}}
+{{- if and (include "oneuptime.altinity.moving" .) (not .Values.clickhouse.enabled) -}}
+{{- fail "clickhouseOperator.altinity.migrateFrom is standalone, but clickhouse.enabled is false, which removes the built-in ClickHouse that keeps the telemetry so far. Keep clickhouse.enabled: true until you no longer need it; once migrateFrom is removed, the chart stops running it anyway." -}}
+{{- end -}}
+{{- if and (include "oneuptime.altinity.cutover" .) (not (.Capabilities.APIVersions.Has "clickhouse.altinity.com/v1")) (include "oneuptime.databaseMove.liveCluster" .) -}}
+{{- fail "clickhouseOperator.altinity.migrateStep is cutover, but this Kubernetes cluster does not serve the Altinity operator's API yet, so nothing could run the ClickHouse OneUptime would switch to. Run this upgrade without migrateStep first: it installs the operator and keeps OneUptime on the built-in ClickHouse. Then run it again with migrateStep: cutover." -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 What `helm install` and `helm upgrade` print about the operator-managed
 databases (NOTES.txt). Each block starts with a blank line, as the other notes
 do, and nothing is printed when there is nothing to say.
@@ -41,10 +205,12 @@ do, and nothing is printed when there is nothing to say.
 - synchronousReplicas one below the instances (#12872): every commit waits for
   every standby, so writes stop while any one of them restarts, unless
   dataDurability is preferred. Allowed, as CloudNativePG allows it, but said.
+- migrateFrom: standalone (#12854): the step that comes next, and once the
+  move is done, the built-in StatefulSet's volume the chart keeps.
 */}}
 {{- define "oneuptime.databaseOperators.notes" }}
 {{- $cnpg := .Values.postgresOperator.cnpg }}
-{{- if $cnpg.enabled }}
+{{- if include "oneuptime.cnpg.on" . }}
 {{- $sync := int (default 0 $cnpg.synchronousReplicas) }}
 {{- $instances := int (include "oneuptime.cnpg.instances" .) }}
 {{- if and (gt $sync 0) (eq (add $sync 1) $instances) (ne (toString $cnpg.dataDurability) "preferred") }}
@@ -60,5 +226,81 @@ postgresOperator.cnpg.instances to {{ add $sync 2 }}, or set
 postgresOperator.cnpg.dataDurability: preferred to keep taking writes then,
 on fewer copies.
 {{- end }}
+{{- end }}
+{{- $release := .Release.Name }}
+{{- $namespace := .Release.Namespace }}
+{{- if include "oneuptime.cnpg.cutover" . }}
+
+NEXT STEP -- finish moving OneUptime's PostgreSQL data onto CloudNativePG.
+
+OneUptime runs on the CloudNativePG cluster {{ $release }}-postgresql-cnpg now:
+the cutover copied the built-in PostgreSQL's data into it, and every table has
+as many rows there (kubectl get cluster {{ $release }}-postgresql-cnpg
+--namespace {{ $namespace }} -o jsonpath='{.metadata.annotations}' shows how
+many). The built-in PostgreSQL still runs, read-only. Once OneUptime works as
+you expect, remove postgresOperator.cnpg.migrateFrom and migrateStep and run
+helm upgrade again, changing nothing else: that takes the cluster into the
+release as it runs, stops the built-in PostgreSQL, and keeps its volume until
+you delete it. To go back instead, helm rollback {{ $release }} to the
+revision with migrateFrom alone (helm history {{ $release }} lists them): the
+built-in PostgreSQL takes writes again, and misses what OneUptime wrote since.
+{{- else if include "oneuptime.cnpg.moving" . }}
+
+NEXT STEP -- copy OneUptime's PostgreSQL data into CloudNativePG.
+
+postgresOperator.cnpg.migrateFrom is standalone: this {{ ternary "install" "upgrade" .Release.IsInstall }} brings the
+CloudNativePG operator, and OneUptime keeps running on the built-in PostgreSQL
+({{ $release }}-postgresql). To copy its data into a new CloudNativePG cluster
+and switch OneUptime over, run the same upgrade with
+postgresOperator.cnpg.migrateStep: cutover as well:
+
+  helm upgrade {{ $release }} oneuptime/oneuptime --namespace {{ $namespace }} --reset-then-reuse-values --set postgresOperator.cnpg.migrateStep=cutover --timeout 2h
+
+While it copies, OneUptime shows its data but cannot save changes. The copy
+takes about as long as a pg_dump and pg_restore of the database: give
+--timeout more than that. If anything fails, the upgrade fails, and OneUptime
+runs on the built-in PostgreSQL as before. Details:
+HelmChart/Docs/MigratePostgresStandaloneToOperator.md
+{{- else if and (include "oneuptime.postgres.onCnpg" .) (lookup "v1" "PersistentVolumeClaim" $namespace (printf "data-%s-postgresql-0" $release)) }}
+
+Note: the built-in PostgreSQL's volume data-{{ $release }}-postgresql-0 is still
+there, with OneUptime's data from before it moved to CloudNativePG. Delete it
+once you no longer need it:
+kubectl delete pvc data-{{ $release }}-postgresql-0 --namespace {{ $namespace }}
+{{- end }}
+{{- if include "oneuptime.altinity.cutover" . }}
+
+NEXT STEP -- finish switching OneUptime to the Altinity operator's ClickHouse.
+
+OneUptime writes its telemetry to the ClickHouseInstallation
+{{ $release }}-clickhouse-altinity now. The built-in ClickHouse still runs, with
+the telemetry from before: copy what you want to keep
+(HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md), then remove
+clickhouseOperator.altinity.migrateFrom and migrateStep and run helm upgrade
+again, changing nothing else. That takes the installation into the release as
+it runs, stops the built-in ClickHouse, and keeps its volume until you delete
+it.
+{{- else if include "oneuptime.altinity.moving" . }}
+
+NEXT STEP -- switch OneUptime to the Altinity operator's ClickHouse.
+
+clickhouseOperator.altinity.migrateFrom is standalone: this {{ ternary "install" "upgrade" .Release.IsInstall }} brings the
+Altinity operator and ClickHouse Keeper, and OneUptime keeps writing its
+telemetry to the built-in ClickHouse ({{ $release }}-clickhouse). To start the
+new ClickHouse and switch OneUptime to it, run the same upgrade with
+clickhouseOperator.altinity.migrateStep: cutover as well:
+
+  helm upgrade {{ $release }} oneuptime/oneuptime --namespace {{ $namespace }} --reset-then-reuse-values --set clickhouseOperator.altinity.migrateStep=cutover --timeout 30m
+
+The upgrade waits for the new ClickHouse's pods to start, so give --timeout
+the time they take to pull their images. The new ClickHouse starts empty. The built-in one keeps the telemetry so far,
+and keeps running until you remove migrateFrom, so you can copy what you want
+to keep: HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md
+{{- else if and (include "oneuptime.clickhouse.onAltinity" .) (lookup "v1" "PersistentVolumeClaim" $namespace (printf "data-%s-clickhouse-shard0-0" $release)) }}
+
+Note: the built-in ClickHouse's volume data-{{ $release }}-clickhouse-shard0-0 is
+still there, with OneUptime's telemetry from before it switched to the Altinity
+operator. Delete it once you no longer need it:
+kubectl delete pvc data-{{ $release }}-clickhouse-shard0-0 --namespace {{ $namespace }}
 {{- end }}
 {{- end }}

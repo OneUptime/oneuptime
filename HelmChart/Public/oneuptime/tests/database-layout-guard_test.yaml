@@ -39,7 +39,7 @@ tests:
       postgresOperator.cnpg.enabled: true
     asserts:
       - failedTemplate:
-          errorMessage: "postgresOperator.cnpg.enabled is true, but this install's Postgres data is in the built-in StatefulSet ou-postgresql, and no CloudNativePG cluster holds it yet. This upgrade would start an empty database and point OneUptime at it. Move the data first: HelmChart/Docs/MigratePostgresStandaloneToOperator.md. Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade."
+          errorMessage: "postgresOperator.cnpg.enabled is true, but this install's Postgres data is in the built-in StatefulSet ou-postgresql, and no CloudNativePG cluster holds it yet. This upgrade would start an empty database and point OneUptime at it. To move the data, set postgresOperator.cnpg.migrateFrom: standalone as well: HelmChart/Docs/MigratePostgresStandaloneToOperator.md. Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade."
 
   - it: refuses it too in the upgrade that brings the operator, before its API is served
     kubernetesProvider:
@@ -60,7 +60,7 @@ tests:
       postgresOperator.cnpg.enabled: true
     asserts:
       - failedTemplate:
-          errorMessage: "postgresOperator.cnpg.enabled is true, but this install's Postgres data is in the built-in StatefulSet ou-postgresql, and no CloudNativePG cluster holds it yet. This upgrade would start an empty database and point OneUptime at it. Move the data first: HelmChart/Docs/MigratePostgresStandaloneToOperator.md. Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade."
+          errorMessage: "postgresOperator.cnpg.enabled is true, but this install's Postgres data is in the built-in StatefulSet ou-postgresql, and no CloudNativePG cluster holds it yet. This upgrade would start an empty database and point OneUptime at it. To move the data, set postgresOperator.cnpg.migrateFrom: standalone as well: HelmChart/Docs/MigratePostgresStandaloneToOperator.md. Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade."
 
   - it: lets the runbook's cutover through - the cluster it imported into already exists
     kubernetesProvider:
@@ -191,7 +191,7 @@ tests:
       clickhouseOperator.altinity.enabled: true
     asserts:
       - failedTemplate:
-          errorMessage: "clickhouseOperator.altinity.enabled is true, but this install's telemetry is in the built-in ClickHouse StatefulSet ou-clickhouse-shard0, and no ClickHouseInstallation holds it yet. This upgrade would start an empty ClickHouse and point OneUptime at it: logs, traces and metrics would be gone from view. Move the data first: HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md. Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade."
+          errorMessage: "clickhouseOperator.altinity.enabled is true, but this install's telemetry is in the built-in ClickHouse StatefulSet ou-clickhouse-shard0, and no ClickHouseInstallation holds it yet. This upgrade would start an empty ClickHouse and point OneUptime at it: logs, traces and metrics would be gone from view. To switch with the telemetry kept, set clickhouseOperator.altinity.migrateFrom: standalone as well: HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md. Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade."
 
   - it: refuses to turn the Altinity operator off while the telemetry is in its installation
     kubernetesProvider:

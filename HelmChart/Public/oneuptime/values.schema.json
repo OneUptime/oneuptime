@@ -1024,6 +1024,20 @@
                         "enabled": {
                             "type": "boolean"
                         },
+                        "migrateFrom": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "standalone"
+                            ]
+                        },
+                        "migrateStep": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "cutover"
+                            ]
+                        },
                         "instances": {
                             "type": "integer"
                         },
@@ -1130,6 +1144,20 @@
                     "properties": {
                         "enabled": {
                             "type": "boolean"
+                        },
+                        "migrateFrom": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "standalone"
+                            ]
+                        },
+                        "migrateStep": {
+                            "type": "string",
+                            "enum": [
+                                "",
+                                "cutover"
+                            ]
                         },
                         "image": {
                             "type": "object",

@@ -140,7 +140,8 @@ When `postgresOperator.cnpg.enabled` is `true`:
 
 - The built-in `StatefulSet`, its `Service`s and `ConfigMap`s are **not**
   rendered (regardless of `postgresql.enabled`; the operator path takes
-  precedence).
+  precedence), except while `postgresOperator.cnpg.migrateFrom` moves their
+  data ([below](#migrating-existing-statefulset-data-into-cloudnativepg)).
 - A CloudNativePG `Cluster` named `<release>-postgresql-cnpg` is created.
 - The app connects as the `postgres` superuser to the read-write service
   `<release>-postgresql-cnpg-rw` on port `5432`, using the password in the
@@ -307,10 +308,14 @@ continuous WAL archiving (full PITR).
 Turning on `postgresOperator.cnpg.enabled` bootstraps a **fresh, empty**
 cluster — it does **not** copy data from the existing standalone `StatefulSet`
 (different PVC ownership, a `pgdata` sub-directory layout, and a different runtime
-UID mean there's no supported in-place PV hand-off). The full step-by-step
-migration runbook — operator-native logical import, `pg_basebackup`, and manual
-`pg_dump`/`pg_restore`, plus quiescing, verification, rollback, and cleanup —
-lives in its own doc:
+UID mean there's no supported in-place PV hand-off). On an install whose data is
+there, set `postgresOperator.cnpg.migrateFrom: standalone` with it: the first
+upgrade installs the operator and keeps OneUptime on the `StatefulSet`, and the
+second (`migrateStep: cutover`) copies the data into the new cluster with
+`pg_dump`/`pg_restore`, checks the row counts, and switches OneUptime over. The
+guide to that, and to moving the data by hand (operator-native logical import,
+`pg_basebackup`, and manual `pg_dump`/`pg_restore`, plus quiescing,
+verification, rollback, and cleanup), lives in its own doc:
 
 ➡️ **[Migrating PostgreSQL: Standalone → CloudNativePG Operator](./MigratePostgresStandaloneToOperator.md)**
 
