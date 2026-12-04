@@ -17,6 +17,7 @@ import QueueJobConnections, {
 } from "./Postgres/QueueJobConnections";
 import DatabaseDataSourceOptions from "./Postgres/DataSourceOptions";
 import SchemaMigrationRunner, {
+  SCHEMA_MIGRATION_LOCK_POLICY,
   SchemaMigrationLockTimeoutError,
 } from "./Postgres/SchemaMigrationRunner";
 import SchemaMigrationWait, {
@@ -435,6 +436,13 @@ export default class Database {
             if (runsSchemaMigrations) {
               await SchemaMigrationRunner.runPendingMigrations(
                 dataSourceOptions,
+                SCHEMA_MIGRATION_LOCK_POLICY,
+                /*
+                 * This pool sees whether a migration that runs long waits
+                 * for a lock: the migrations' own connection is busy with
+                 * it (#12884).
+                 */
+                { observer: dataSource },
               );
             } else {
               /*

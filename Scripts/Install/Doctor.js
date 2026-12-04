@@ -32,6 +32,10 @@ const {
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
 const { logLevelFindings } = require("./LogLevel");
+const {
+  migrationInProgressOf,
+  migrationInProgressFinding,
+} = require("./MigrationProgress");
 
 /*
  * WHY
@@ -56,6 +60,9 @@ const { logLevelFindings } = require("./LogLevel");
  *     every line, out of the logs: a note (LogLevel.js, #12762).
  *   - Docker, and every service of this install: running and healthy, or
  *     which one is not, with the last lines of its log.
+ *   - A service starting, or failing its health check, while it applies a
+ *     database migration: which one, and to let it finish
+ *     (MigrationProgress.js, #12884).
  *   - OneUptime answers at the ingress on this server.
  *   - HOST reaches this OneUptime from outside the containers: it asks HOST
  *     for a proof the server signed, so another server at that address is
@@ -812,6 +819,15 @@ const coreSslLogLinesOf = (output, limit) => {
 const serviceFindings = (services, containers, logsOf, settings) => {
   const findings = [];
   const healthy = [];
+  // Each service's log is read once, however many checks look at it.
+  const readLogsOf = logsOf;
+  const logsRead = new Map();
+  logsOf = (service) => {
+    if (!logsRead.has(service)) {
+      logsRead.set(service, readLogsOf(service));
+    }
+    return logsRead.get(service);
+  };
 
   for (const service of services) {
     const container = containers.find((entry) => {
@@ -884,6 +900,14 @@ const serviceFindings = (services, containers, logsOf, settings) => {
           `${logFix} Then run npm start to start it again.${probePortHint(serviceLogs)}${heapOutOfMemoryHint(service, serviceLogs, settings)}`,
           serviceLogs,
         ),
+      );
+    } else if (
+      (health === "starting" || health === "unhealthy") &&
+      migrationInProgressOf(logsOf(service))
+    ) {
+      // Busy with a migration, not hung: restarting it would start it over.
+      findings.push(
+        migrationInProgressFinding(service, logsOf(service), finding),
       );
     } else if (health === "unhealthy") {
       const serviceLogs = logsOf(service);

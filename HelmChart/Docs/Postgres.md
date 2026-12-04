@@ -608,7 +608,8 @@ Notes on the migration Job:
 
 With the migrate Job owning migrations, a runtime pod (app, worker,
 telemetry-writer, nginx) waits at boot for the schema migrations its code
-needs; see the notes above for why.
+needs; see the notes above for why. Its log says so once a minute, whatever
+`logLevel` is, with the migrations it waits for.
 
 #### How long a new pod waits
 
@@ -695,7 +696,10 @@ retried, backing off from one second to thirty, until it gets through or
 `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` passes for that migration; then the
 Job fails, and its log names the oldest open transactions in the database and
 the tables they hold, which is usually the culprit (a report, a backup, a
-session left idle in a transaction).
+session left idle in a transaction). Meanwhile its log says, whatever
+`logLevel` is, each migration as it starts and is done, and every 30 seconds
+while one runs longer, whether it is waiting for a lock: with
+`DATABASE_MIGRATION_LOCK_TIMEOUT_MS` at `0`, which session holds it.
 
 | Variable | Default | |
 | --- | --- | --- |

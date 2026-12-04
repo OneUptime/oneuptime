@@ -2,6 +2,7 @@ import Database from "../../../Server/Infrastructure/PostgresDatabase";
 import DatabaseDataSourceOptions from "../../../Server/Infrastructure/Postgres/DataSourceOptions";
 import SchemaMigrationList from "../../../Server/Infrastructure/Postgres/SchemaMigrationList";
 import SchemaMigrationRunner, {
+  SCHEMA_MIGRATION_LOCK_POLICY,
   SchemaMigrationLockTimeoutError,
 } from "../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
 import SchemaMigrationWait, {
@@ -154,7 +155,10 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
     const dataSource: DataSource = await Database.connect();
 
     expect(events).toEqual(["initialize", "migrate"]);
-    expect(runner).toHaveBeenCalledWith(options);
+    // The pool watches the migrations' heartbeat for lock waits (#12884).
+    expect(runner).toHaveBeenCalledWith(options, SCHEMA_MIGRATION_LOCK_POLICY, {
+      observer: dataSource,
+    });
     expect(Database.getDataSource()).toBe(dataSource);
   });
 

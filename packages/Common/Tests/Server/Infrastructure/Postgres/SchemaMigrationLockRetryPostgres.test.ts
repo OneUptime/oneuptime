@@ -5,7 +5,7 @@ import SchemaMigrationRunner, {
   SchemaMigrationLockPolicy,
   SchemaMigrationLockTimeoutError,
 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
-import logger from "../../../../Server/Utils/Logger";
+import logger, { OPERATOR_NOTICE } from "../../../../Server/Utils/Logger";
 import ObjectID from "../../../../Types/ObjectID";
 import {
   afterAll,
@@ -18,7 +18,12 @@ import {
   test,
 } from "@jest/globals";
 import { Client } from "pg";
-import { DataSourceOptions, MigrationInterface, QueryRunner } from "typeorm";
+import {
+  DataSource,
+  DataSourceOptions,
+  MigrationInterface,
+  QueryRunner,
+} from "typeorm";
 
 /*
  * Schema migrations against a busy table, on a real Postgres.
@@ -336,6 +341,71 @@ describePostgres("Schema migrations on a busy table, against Postgres", () => {
     await reads.stop();
 
     expect(reads.failures[0]).toContain("lock timeout");
+  });
+
+  test("a migration waiting for its lock says whose, and once applied how long it took, at LOG_LEVEL=ERROR (#12884)", async () => {
+    const said: Array<{ message: string; attributes: unknown }> = [];
+    jest
+      .spyOn(logger, "info")
+      .mockImplementation((message: unknown, attributes?: unknown) => {
+        said.push({ message: String(message), attributes: attributes });
+      });
+    const holder: Client = await holdOpen("Hot");
+    const holderPid: number = (
+      await holder.query("SELECT pg_backend_pid() AS pid")
+    ).rows[0].pid;
+    // The app's pool, in production; here a connection of the test's own.
+    const observer: DataSource = {
+      isInitialized: true,
+      query: async (sql: string, parameters?: Array<unknown>) => {
+        return (await admin.query(sql, parameters)).rows;
+      },
+    } as unknown as DataSource;
+    const waitingFor: string = `waiting for a lock held by pid ${holderPid} (`;
+
+    const run: Promise<Array<string>> =
+      SchemaMigrationRunner.runPendingMigrations(
+        options([ADD_COLUMN]),
+        { ...POLICY, lockTimeoutInMs: 0 },
+        { observer: observer, heartbeatIntervalInMs: 200 },
+      );
+
+    await until(() => {
+      return said.some((line: { message: string }) => {
+        return line.message.includes(waitingFor);
+      });
+    });
+    await holder.query("COMMIT");
+    await holder.end();
+
+    await expect(run).resolves.toEqual(["AddIsArchivedToHot1799000000001"]);
+
+    const messages: Array<string> = said.map((line: { message: string }) => {
+      return line.message;
+    });
+    const heartbeat: string = messages.find((message: string) => {
+      return message.includes(waitingFor);
+    })!;
+
+    expect(messages).toContain(
+      "Applying schema migration AddIsArchivedToHot1799000000001 (1 of 1).",
+    );
+    expect(heartbeat).toMatch(
+      /^Still applying schema migration AddIsArchivedToHot1799000000001 \(1 of 1\), \d+(ms|s) so far: waiting for a lock held by pid \d+ \(.*idle in transaction, in a transaction open \d+(ms|s)\)\.$/,
+    );
+    const applied: RegExp =
+      /^Applied schema migration AddIsArchivedToHot1799000000001 \(1 of 1\) in \d+(ms|s)\.$/;
+    expect(
+      messages.some((message: string) => {
+        return applied.test(message);
+      }),
+    ).toBe(true);
+    // Each said at every LOG_LEVEL but OFF.
+    for (const line of said) {
+      if (line.message.includes("schema migration")) {
+        expect(line.attributes).toBe(OPERATOR_NOTICE);
+      }
+    }
   });
 
   test("bounded, the migration steps aside: the app's reads never fail, and it is applied once the holder is gone", async () => {

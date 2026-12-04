@@ -649,7 +649,7 @@ Another program on the server, often a web server, holds the port. `npm start` c
 :::
 
 :::details npm start ends with "Maximum retries reached"
-The check that ends `npm start` gave up before OneUptime answered. The first start can take longer than the check waits, while images download and the databases are created. See what is running and read the logs:
+The check that ends `npm start` gave up before OneUptime answered. The first start can take longer than the check waits, while images download and the databases are created. So can an upgrade, while the database migrations run: the app's log says which one runs, every 30 seconds while one runs long, and whether it waits for a lock. Let it finish, as restarting OneUptime rolls the migration in progress back and the next start runs it again. See what is running and read the logs:
 
 ```bash
 npm run ps
