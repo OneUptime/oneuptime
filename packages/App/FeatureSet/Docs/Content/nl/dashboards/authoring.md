@@ -108,7 +108,7 @@ In leesmodus bepaalt de tijdsbereikkiezer van de werkbalk het venster dat elke g
 
 Lijsten met incidenten, waarschuwingen, monitors en resources tonen hun huidige toestand, wat het tijdsbereik ook is.
 
-Naast het tijdsbereik leest het menu voor automatisch vernieuwen elke widget opnieuw elke 5 seconden, 10 seconden, 30 seconden, 1 minuut, 5 minuten of 15 minuten, met een aftelling tot de volgende vernieuwing. Laat het uit staan terwijl je onderzoek doet, zodat het beeld stil blijft staan. Het dashboard opent met zijn standaard automatisch vernieuwen: uit, tenzij iemand die het bewerkt iets anders instelt.
+Naast het tijdsbereik leest het menu voor automatisch vernieuwen elke widget opnieuw elke 5 seconden, 10 seconden, 30 seconden, 1 minuut, 5 minuten of 15 minuten, met een aftelling tot de volgende vernieuwing. Een widget die buiten beeld is gescrold, wordt opnieuw gelezen zodra je ernaar terugscrolt. Zijn de leesacties van de vorige vernieuwing nog niet allemaal terug als de volgende aan de beurt is, zoals wanneer de server traag is, dan slaat het dashboard die vernieuwing over in plaats van alles twee keer op te vragen. Laat het uit staan terwijl je onderzoek doet, zodat het beeld stil blijft staan. Het dashboard opent met zijn standaard automatisch vernieuwen: uit, tenzij iemand die het bewerkt iets anders instelt.
 
 De tijdsbereikkiezer, de variabelen en automatisch vernieuwen verschijnen zodra het dashboard een widget heeft.
 

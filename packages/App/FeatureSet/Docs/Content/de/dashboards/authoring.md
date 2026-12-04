@@ -108,7 +108,7 @@ In der Ansicht legt die Zeitbereichsauswahl der Werkzeugleiste das Fenster fest,
 
 Listen von Vorfällen, Warnungen, Monitoren und Ressourcen zeigen ihren aktuellen Zustand, unabhängig vom Zeitbereich.
 
-Neben dem Zeitbereich liest das Menü der automatischen Aktualisierung jedes Widget alle 5 Sekunden, 10 Sekunden, 30 Sekunden, 1 Minute, 5 Minuten oder 15 Minuten neu, mit einem Countdown bis zur nächsten Aktualisierung. Lassen Sie sie aus, während Sie untersuchen, damit die Ansicht stillhält. Das Dashboard öffnet sich mit seiner standardmäßigen automatischen Aktualisierung: aus, es sei denn, jemand legt beim Bearbeiten eine andere fest.
+Neben dem Zeitbereich liest das Menü der automatischen Aktualisierung jedes Widget alle 5 Sekunden, 10 Sekunden, 30 Sekunden, 1 Minute, 5 Minuten oder 15 Minuten neu, mit einem Countdown bis zur nächsten Aktualisierung. Ein Widget, das aus dem sichtbaren Bereich gescrollt ist, wird neu gelesen, sobald Sie zu ihm zurückscrollen. Sind die Abfragen der letzten Aktualisierung bei der nächsten noch nicht alle zurück, etwa weil der Server langsam ist, überspringt das Dashboard diese Aktualisierung, statt alles zweimal abzufragen. Lassen Sie sie aus, während Sie untersuchen, damit die Ansicht stillhält. Das Dashboard öffnet sich mit seiner standardmäßigen automatischen Aktualisierung: aus, es sei denn, jemand legt beim Bearbeiten eine andere fest.
 
 Die Zeitbereichsauswahl, die Variablen und die automatische Aktualisierung erscheinen, sobald das Dashboard ein Widget hat.
 
