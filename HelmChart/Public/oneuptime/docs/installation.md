@@ -65,10 +65,20 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-`helm install` ends by printing the address to open. Once the pods are running
-(`kubectl get pods`), open it and sign up: the first account becomes the admin
-of this OneUptime. For the full list of settings you can put in `values.yaml`,
-see the [Configuration reference](configuration.md).
+`helm install` ends by printing the address to open, and the command that
+prints the sign-up link that creates the admin account:
+
+```console
+echo "http://<host>/accounts/register?setup=$(kubectl get secret my-oneuptime-secrets -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+Once the pods are running (`kubectl get pods`), open that link and sign up.
+The first account becomes the admin of this OneUptime, and only a link that
+holds the server's setup token can create it. To have OneUptime create the
+account as it starts instead, set `firstAdmin`: see
+[The admin account](configuration.md#the-admin-account). For the full list of
+settings you can put in `values.yaml`, see the
+[Configuration reference](configuration.md).
 
 ## Serve OneUptime on another port
 

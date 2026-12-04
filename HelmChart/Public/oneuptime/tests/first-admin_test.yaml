@@ -1,0 +1,268 @@
+# A new server's first account, its admin (#1358, #12837). Only a sign-up
+# link that holds the server's setup token creates it: the chart keeps the
+# token in `<release>-secrets` (setup-token), every OneUptime pod reads it
+# from there, and the notes print the command that reads the link
+# (tests/notes-first-run_test.yaml). Or firstAdmin has OneUptime create the
+# account as it starts, with its password from the operator's Secret.
+# disableSignup turns sign-up off from the first start (DISABLE_SIGNUP).
+suite: the first admin account
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # ---------------------------------------------------------------------------
+  # The setup token
+  # ---------------------------------------------------------------------------
+  - it: a new install gets a setup token of its own
+    templates:
+      - templates/secrets.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-secrets
+    asserts:
+      - matchRegex:
+          path: stringData.setup-token
+          pattern: "^[a-zA-Z0-9]{32}$"
+
+  - it: an upgrade with no token to carry over (helm template, or a Secret an older chart made) gets one too
+    templates:
+      - templates/secrets.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-secrets
+    release:
+      name: ou
+      namespace: oneuptime
+      upgrade: true
+    asserts:
+      - matchRegex:
+          path: stringData.setup-token
+          pattern: "^[a-zA-Z0-9]{32}$"
+
+  - it: the setup token is there when the operator's own Secrets hold the other keys
+    templates:
+      - templates/secrets.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-secrets
+    set:
+      externalSecrets.oneuptimeSecret.existingSecret.name: mine
+      externalSecrets.oneuptimeSecret.existingSecret.passwordKey: cluster-key
+      externalSecrets.encryptionSecret.existingSecret.name: mine
+      externalSecrets.encryptionSecret.existingSecret.passwordKey: encryption-key
+    asserts:
+      - matchRegex:
+          path: stringData.setup-token
+          pattern: "^[a-zA-Z0-9]{32}$"
+
+  - it: a setup token from the operator's own Secret is not generated here
+    templates:
+      - templates/secrets.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-secrets
+    set:
+      externalSecrets.setupToken.existingSecret.name: mine
+      externalSecrets.setupToken.existingSecret.passwordKey: first-admin-token
+    asserts:
+      - notExists:
+          path: stringData.setup-token
+
+  - it: nor on upgrade
+    templates:
+      - templates/secrets.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-secrets
+    release:
+      name: ou
+      namespace: oneuptime
+      upgrade: true
+    set:
+      externalSecrets.setupToken.existingSecret.name: mine
+      externalSecrets.setupToken.existingSecret.passwordKey: first-admin-token
+    asserts:
+      - notExists:
+          path: stringData.setup-token
+
+  - it: the app reads it from the operator's Secret then
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      externalSecrets.setupToken.existingSecret.name: mine
+      externalSecrets.setupToken.existingSecret.passwordKey: first-admin-token
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SETUP_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: mine
+                key: first-admin-token
+                optional: true
+
+  - it: and the notes read the link's token from there
+    templates:
+      - templates/NOTES.txt
+    set:
+      host: oneuptime.example.com
+      externalSecrets.setupToken.existingSecret.name: mine
+      externalSecrets.setupToken.existingSecret.passwordKey: first-admin-token
+    asserts:
+      - matchRegexRaw:
+          pattern: 'echo "http://oneuptime\.example\.com/accounts/register\?setup=\$\(kubectl get secret mine --namespace oneuptime -o jsonpath=''\{\.data\.first-admin-token\}'' \| base64 -d\)"'
+
+  - it: the app reads the setup token from the chart's Secret, and still starts without it
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SETUP_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: ou-secrets
+                key: setup-token
+                optional: true
+
+  - it: the migrate Job, which writes the link to its log while the server has no account, reads the same token
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SETUP_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: ou-secrets
+                key: setup-token
+                optional: true
+
+  # ---------------------------------------------------------------------------
+  # firstAdmin
+  # ---------------------------------------------------------------------------
+  - it: without firstAdmin, no pod is told to create an admin account
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_FIRST_ADMIN_EMAIL
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_FIRST_ADMIN_PASSWORD
+          any: true
+
+  - it: firstAdmin gives the migrate Job the admin's email, name and password, the password from the operator's Secret
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      firstAdmin.email: " ada@example.com "
+      firstAdmin.name: Ada Lovelace
+      firstAdmin.existingSecret.name: oneuptime-first-admin
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_FIRST_ADMIN_EMAIL
+            value: ada@example.com
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_FIRST_ADMIN_NAME
+            value: Ada Lovelace
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_FIRST_ADMIN_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-first-admin
+                key: password
+                optional: true
+
+  - it: firstAdmin.existingSecret.passwordKey names the key that holds the password
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      firstAdmin.email: ada@example.com
+      firstAdmin.existingSecret.name: oneuptime-first-admin
+      firstAdmin.existingSecret.passwordKey: admin-password
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_FIRST_ADMIN_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-first-admin
+                key: admin-password
+                optional: true
+
+  # Every workload refuses it, as every one reads the runtime env
+  # (oneuptime.env.runtime). helm stops at the first template that fails, and
+  # helm-unittest names only that one: with the chart's defaults it is
+  # nginx's (tests/host_test.yaml says the same of host).
+  - it: firstAdmin.email without the Secret that holds the password is refused, saying what to do
+    templates:
+      - templates/nginx.yaml
+    set:
+      firstAdmin.email: ada@example.com
+    asserts:
+      - failedTemplate:
+          errorMessage: "firstAdmin.email is set, but firstAdmin.existingSecret.name is not, so OneUptime cannot create the admin account: its password comes from a Secret. Create one (kubectl create secret generic oneuptime-first-admin --from-literal=password='<15 to 100 characters>') and set firstAdmin.existingSecret.name to its name, or take firstAdmin.email out to create the account with the setup link."
+
+  # ---------------------------------------------------------------------------
+  # disableSignup
+  # ---------------------------------------------------------------------------
+  - it: sign-up stays on by default
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DISABLE_SIGNUP
+            value: "false"
+
+  - it: disableSignup turns it off from the first start
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      disableSignup: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DISABLE_SIGNUP
+            value: "true"

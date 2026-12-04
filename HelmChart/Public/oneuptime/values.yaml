@@ -193,6 +193,34 @@ oneuptimeSecret:
 registerProbeKey:
 encryptionSecret:
 
+# The admin account (#1358, #12837). A new server's first account becomes its
+# admin, and only a sign-up link that holds the server's setup token creates
+# it: the chart keeps the token in `<release>-secrets` (setup-token), and the
+# notes helm install prints say how to read the link. Or set these, and
+# OneUptime creates the admin account as it starts, with no browser:
+#
+#   kubectl create secret generic oneuptime-first-admin --namespace <namespace> \
+#     --from-literal=password='<15 to 100 characters>'
+#
+# Once the server has an account, neither is used, and you can delete that
+# Secret.
+firstAdmin:
+  # The admin's email address. Needs existingSecret.name too.
+  email: ""
+  # The admin's name. "Admin" when empty.
+  name: ""
+  # The Secret that holds the admin's password, and its key.
+  existingSecret:
+    name: ""
+    passwordKey: password
+
+# true turns the sign-up page off from a new server's first start: only people
+# invited to a project can create an account. Read once, while the server is
+# new; from then on Admin Dashboard > Settings > Authentication > "Let people
+# sign up" decides. The admin account is created either way, with the setup
+# link or firstAdmin.
+disableSignup: false
+
 # Comma-separated list of egress IP addresses that probes use for monitoring checks.
 # Customers can use this to whitelist probe traffic in their firewalls.
 # This is returned as a JSON array via the /ip-whitelist API endpoint.
@@ -213,6 +241,12 @@ externalSecrets:
       name:
       passwordKey:
   registerProbeKey:
+    existingSecret:
+      name:
+      passwordKey:
+  # The setup token, what the sign-up that creates a new server's admin holds
+  # (#12837, firstAdmin above). Without it, the chart keeps one of its own.
+  setupToken:
     existingSecret:
       name:
       passwordKey:
