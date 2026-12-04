@@ -37,6 +37,18 @@
                 "https"
             ]
         },
+        "gitops": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "enum": [
+                "",
+                "argocd",
+                null
+            ],
+            "description": "argocd when Argo CD installs the chart: the keys and database passwords are made in the cluster by a hook Job (secrets.generateInCluster), and the migrate Job is an Argo CD Sync hook. Empty for helm install / helm upgrade and Flux."
+        },
         "ssl": {
             "type": "object",
             "properties": {
@@ -220,6 +232,16 @@
                         }
                     },
                     "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+        "secrets": {
+            "type": "object",
+            "properties": {
+                "generateInCluster": {
+                    "type": "boolean",
+                    "description": "Make the keys and database passwords the chart generates in the cluster, with a hook Job that never changes one that exists, instead of in the rendered manifests. gitops: argocd turns it on."
                 }
             },
             "additionalProperties": false
@@ -3366,6 +3388,33 @@
                     ],
                     "description": "Stripe webhook secret for automatic invoice emails"
                 },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds billing's private key and webhook secret, in place of the values (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "privateKeyKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: privateKey."
+                        },
+                        "webhookSecretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: webhookSecret."
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "smsDefaultValueInCents": {
                     "type": [
                         "integer",
@@ -5179,6 +5228,26 @@
                     ],
                     "description": "Headers OneUptime's own telemetry is exported with: name=value, several separated by ';', or by ',' with percent-encoded values as in OTEL_EXPORTER_OTLP_HEADERS. A value may hold '='."
                 },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the exporter's headers, in place of headers (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "headersKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: headers."
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "metricsTemporality": {
                     "type": [
                         "string",
@@ -5445,7 +5514,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "The address of your own database. Required with postgresql.enabled false, unless postgresOperator.cnpg runs PostgreSQL: the chart refuses to install without it."
                 },
                 "port": {
                     "type": [
@@ -5479,10 +5549,12 @@
                             "type": [
                                 "string",
                                 "null"
-                            ]
+                            ],
+                            "description": "The key of existingSecret.name that holds the password. Empty: password."
                         }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "description": "A Secret of yours that holds the password, instead of password: setting both is refused."
                 },
                 "database": {
                     "type": [
@@ -5700,7 +5772,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "The address of your own database. Required with valkey.enabled false, unless externalValkey.sentinel is on: the chart refuses to install without it."
                 },
                 "port": {
                     "type": [
@@ -5740,10 +5813,12 @@
                             "type": [
                                 "string",
                                 "null"
-                            ]
+                            ],
+                            "description": "The key of existingSecret.name that holds the password. Empty: password."
                         }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "description": "A Secret of yours that holds the password, instead of password: setting both is refused."
                 },
                 "database": {
                     "type": [
@@ -5958,7 +6033,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "The address of your own database. Required with clickhouse.enabled false, unless clickhouseOperator.altinity runs ClickHouse: the chart refuses to install without it."
                 },
                 "clusterName": {
                     "type": [
@@ -6001,10 +6077,12 @@
                             "type": [
                                 "string",
                                 "null"
-                            ]
+                            ],
+                            "description": "The key of existingSecret.name that holds the password. Empty: password."
                         }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "description": "A Secret of yours that holds the password, instead of password: setting both is refused."
                 },
                 "database": {
                     "type": [
@@ -8603,6 +8681,40 @@
                         "string",
                         "null"
                     ]
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the GitHub App's client secret, private key and webhook secret, in place of the values (#12865).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "clientSecretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: clientSecret."
+                        },
+                        "privateKeyKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: privateKey."
+                        },
+                        "webhookSecretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: webhookSecret."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false

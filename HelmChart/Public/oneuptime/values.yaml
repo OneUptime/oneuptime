@@ -32,6 +32,21 @@ global:
 host: localhost
 httpProtocol: http
 
+# Set to argocd when Argo CD installs this chart. Argo CD renders the chart
+# with `helm template`, which cannot read the cluster, so a key the chart
+# generates into the manifests would be a new random one on every render: a
+# new encryption key, database passwords the databases refuse, new probes.
+# With argocd:
+#   - a hook Job makes the keys and the database passwords in the cluster
+#     (secrets.generateInCluster below) and never changes one that exists;
+#   - the migrate Job is an Argo CD Sync hook, so a new version syncs.
+# An application that already runs keeps its keys: the hook marks its Secrets
+# for Argo CD to keep (Prune=false) before they leave the manifest. Leave it
+# empty for helm install / helm upgrade, and for Flux, which installs through
+# Helm itself and keeps the keys as helm upgrade does. See "Argo CD and helm
+# template" in docs/configuration.md.
+gitops: ""
+
 # One-flag sizing profile: "" (stock single-node defaults), "small", "medium",
 # "large", or "petabyte".
 #
@@ -250,6 +265,18 @@ externalSecrets:
     existingSecret:
       name:
       passwordKey:
+
+secrets:
+  # true: make the keys and database passwords the chart generates in the
+  # cluster, with a pre-install/pre-upgrade hook Job, instead of in the
+  # rendered manifests. The Job creates each Secret that is missing
+  # (<release>-secrets and the databases' password Secrets), writes a key only
+  # when it is missing or set in these values, and never changes one that
+  # exists; keys you serve from Secrets of your own are left alone. Two renders
+  # of the same values are then the same, byte for byte. It needs Helm's
+  # pre-install and pre-upgrade hooks, which helm install, helm upgrade and
+  # Argo CD run. gitops: argocd turns it on.
+  generateInCluster: false
 
 deployment:
   # When set to true, no OneUptime deployments are provisioned. Only databases (Valkey, ClickHouse, Postgres) will be running.
@@ -1441,9 +1468,10 @@ migrate:
   # Optional PriorityClass so the migration run isn't preempted under pressure.
   priorityClassName: ""
   # Annotations for the migrate Job itself, for example
-  # argocd.argoproj.io/hook: Sync under Argo CD (see "Migration Job annotations"
-  # in docs/configuration.md). With hook: true the chart writes the Job's
-  # helm.sh/hook annotations itself; a helm.sh/hook-weight ("-5") or
+  # argocd.argoproj.io/hook: Sync under Argo CD, which gitops: argocd writes
+  # itself (see "Migration Job annotations" in docs/configuration.md). With
+  # hook: true the chart writes the Job's helm.sh/hook annotations itself; a
+  # helm.sh/hook-weight ("-5") or
   # helm.sh/hook-delete-policy (before-hook-creation) here replaces the chart's.
   # helm.sh/hook itself is refused here: it comes from `hook`, which also
   # decides whether the pods wait for the Job.
@@ -1868,6 +1896,14 @@ billing:
   privateKey:
   # Stripe webhook secret for automatic invoice emails (get from Stripe Dashboard > Developers > Webhooks)
   webhookSecret: 
+  # privateKey and webhookSecret, set here, are kept in the Secret
+  # <release>-integrations, which the pods read. Or name a Secret of yours
+  # that holds them, under these keys (empty: privateKey, webhookSecret); it
+  # takes their place when name is set.
+  existingSecret:
+    name:
+    privateKeyKey:
+    webhookSecretKey:
   smsDefaultValueInCents:
   whatsAppTextDefaultValueInCents:
   callDefaultValueInCentsPerMinute:
@@ -2766,6 +2802,12 @@ openTelemetryExporter:
   # put a value that holds ': ' or ' #' in quotes: YAML reads those itself
   # before the chart sees the value.
   headers:
+  # A Secret of yours that holds the headers instead, under headersKey
+  # (empty: headers), so the token they carry is in no pod spec. Takes the
+  # place of headers when name is set.
+  existingSecret:
+    name:
+    headersKey:
   # How OneUptime's own counters and histograms are sent: empty, the
   # OpenTelemetry default, sends running totals since each process started
   # (as cumulative does); delta sends what happened since the last point.
@@ -2988,6 +3030,8 @@ extraTemplates:
 # External Postgres Configuration
 # You need to set postgresql.enabled to false if you're using an external postgres database.
 externalPostgres:
+  # Required with postgresql.enabled false, unless postgresOperator.cnpg runs
+  # PostgreSQL: the chart refuses to install without it.
   host:
   port:
   username:
@@ -2995,10 +3039,12 @@ externalPostgres:
   # stored without the line ending the file ends with, "\n" or "\r\n", and
   # otherwise exactly as written: a space it begins or ends with is kept.
   password:
-  # If you're using an existing secret for the password, please use this instead of password.
+  # If you're using an existing secret for the password, please use this instead of password:
+  # setting both is refused.
   existingSecret:
     name:
-    # This is the key in the secret where the password is stored.
+    # This is the key in the secret where the password is stored
+    # (empty: password).
     passwordKey:
   database:
   # Optional: your Postgres' max_connections. Only read by the chart's
@@ -3028,6 +3074,8 @@ externalPostgres:
 # is layered on top of whatever is set here.
 
 externalValkey:
+  # Required with valkey.enabled false, unless sentinel below is on: the chart
+  # refuses to install without it.
   host:
   port:
   username:
@@ -3035,10 +3083,12 @@ externalValkey:
   # ends with, and otherwise exactly as written, as externalPostgres.password.
   password:
   ipFamily:
-  # If you're using an existing secret for the password, please use this instead of password.
+  # If you're using an existing secret for the password, please use this instead of password:
+  # setting both is refused.
   existingSecret:
     name:
-    # This is the key in the secret where the password is stored.
+    # This is the key in the secret where the password is stored
+    # (empty: password).
     passwordKey:
   database:
   # Optional Redis/Valkey Sentinel HA configuration. When enabled, emits
@@ -3097,6 +3147,8 @@ externalRedis: {}
 ## External Clickhouse Configuration
 # You need to set clickhouse.enabled to false if you're using an external clickhouse database.
 externalClickhouse:
+  # Required with clickhouse.enabled false, unless clickhouseOperator.altinity
+  # runs ClickHouse: the chart refuses to install without it.
   host:
   ## If the host is https, set this to true. Otherwise, set it to false.
   isHostHttps: false
@@ -3110,10 +3162,12 @@ externalClickhouse:
   ## (<remote_servers>), with Keeper/ZooKeeper configured for ReplicatedMergeTree.
   ## Defaults to "oneuptime".
   clusterName: oneuptime
-  # If you're using an existing secret for the password, please use this instead of password.
+  # If you're using an existing secret for the password, please use this instead of password:
+  # setting both is refused.
   existingSecret:
     name:
-    # This is the key in the secret where the password is stored.
+    # This is the key in the secret where the password is stored
+    # (empty: password).
     passwordKey:
   database:
   # Optional: your ClickHouse's max_concurrent_queries (ClickHouse's own
@@ -4212,9 +4266,19 @@ gitHubApp:
   id:
   name:
   clientId:
+  # Set here, the three credentials below are kept in the Secret
+  # <release>-integrations, which the pods read; none is in a pod spec.
   clientSecret:
   privateKey:
   webhookSecret:
+  # A Secret of yours that holds them instead, under these keys (empty:
+  # clientSecret, privateKey, webhookSecret). Takes the place of the three
+  # above when name is set.
+  existingSecret:
+    name:
+    clientSecretKey:
+    privateKeyKey:
+    webhookSecretKey:
 
 # Sign in with Microsoft: a multi-tenant Microsoft Entra app registration
 # (work, school and personal Microsoft accounts) that lets people sign in to

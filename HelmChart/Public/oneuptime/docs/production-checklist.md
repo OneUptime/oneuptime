@@ -49,8 +49,11 @@ goes through the same steps in order, from installing the chart to a test page.
 ### Keep your keys and passwords
 
 The chart makes OneUptime's keys and the database passwords on the first
-`helm install`, and keeps them on every `helm upgrade`. Set them yourself, so
-that nothing can replace them, and keep a copy outside the cluster.
+`helm install`, and keeps them on every `helm upgrade`. `helm uninstall`
+leaves them in their Secrets, beside the databases' volumes, so installing
+again under the same name reuses them (see
+[Uninstalling](installation.md#uninstalling)). Set them yourself, so that
+nothing can replace them, and keep a copy outside the cluster.
 
 - [ ] **Set the keys and passwords in your values:**
 
@@ -98,10 +101,15 @@ that nothing can replace them, and keep a copy outside the cluster.
   | `admin-password` | `clickhouse.auth.password` |
   | `valkey-password` | `valkey.auth.password` |
 
-- [ ] **Deploy with Argo CD, Flux, or anything else built on `helm template`?**
-  Then the step above is required: `helm template` makes new random values on
-  every sync. Set `globalRunner.key` too. See
-  [Probe and Runner identity keys](configuration.md#probe-and-runner-identity-keys).
+- [ ] **Deploy with Argo CD?** Set `gitops: argocd`. Argo CD renders the chart
+  with `helm template`, which cannot read the keys back from the cluster, so
+  without it every render makes new ones. With it, a hook Job makes the keys
+  and passwords in the cluster and never changes one, and the migrate Job runs
+  on each sync. With another tool built on `helm template`, set
+  `secrets.generateInCluster: true` if it runs Helm hooks, or take the step
+  above, `globalRunner.key` included. Flux installs through Helm and keeps the
+  keys as `helm upgrade` does. See
+  [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
 - [ ] **Keep your values in Git?** Keep the keys in Secrets you manage instead
   of in the file: `externalSecrets`, `probes.<name>.existingSecret`,
   `globalRunner.existingSecret`, `postgresql.auth.existingSecret`,

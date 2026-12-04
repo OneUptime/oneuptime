@@ -80,6 +80,11 @@ account as it starts instead, set `firstAdmin`: see
 settings you can put in `values.yaml`, see the
 [Configuration reference](configuration.md).
 
+Installing with Argo CD instead? Add `gitops: argocd` to the values, so that
+OneUptime's keys and database passwords are made once in the cluster rather
+than anew on every render: see
+[Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
+
 ## Serve OneUptime on another port
 
 The chart's gateway Service, `my-oneuptime-nginx`, listens on ports 80 and
@@ -166,6 +171,48 @@ To remove the `my-oneuptime` release:
 ```console
 helm uninstall my-oneuptime
 ```
+
+`helm uninstall` leaves your data in the namespace on purpose. It keeps:
+
+- the Secrets that hold OneUptime's keys and the database passwords:
+  `my-oneuptime-secrets` (the encryption key, the cluster key and the probe
+  keys), `my-oneuptime-postgresql`, `my-oneuptime-clickhouse` and
+  `my-oneuptime-valkey`, and `my-oneuptime-valkey-queue`,
+  `my-oneuptime-postgresql-cnpg-superuser`, `my-oneuptime-clickhouse-altinity`
+  and `my-oneuptime-altinity-clickhouse-operator` when you turned those on;
+- the databases' volumes: `data-my-oneuptime-postgresql-0`, and the others
+  named `data-my-oneuptime-...`.
+
+A later `helm install my-oneuptime` in the same namespace picks up where the
+last one stopped. It reuses the kept keys and passwords, so the databases
+accept OneUptime again and it reads what it stored. Its install notes name the
+Secrets it reused.
+
+Back up the encryption key before you uninstall, and keep the copy outside
+the cluster. Without it, nothing OneUptime encrypted can be read, nobody can
+sign in with a password, and every API, probe and ingestion key stops working
+([Keep your keys](https://oneuptime.com/docs/installation/kubernetes#keep-your-keys)):
+
+```console
+kubectl get secret my-oneuptime-secrets -o jsonpath='{.data.encryption-secret}' | base64 --decode
+```
+
+To start fresh instead, with new keys and empty databases, delete the kept
+Secrets and the volumes together after the uninstall. Deleting only the
+Secrets locks the next install out of the kept databases, and deleting a
+volume deletes its data for good:
+
+```console
+kubectl delete secret --ignore-not-found my-oneuptime-secrets \
+  my-oneuptime-postgresql my-oneuptime-clickhouse my-oneuptime-valkey my-oneuptime-redis \
+  my-oneuptime-valkey-queue my-oneuptime-postgresql-cnpg-superuser \
+  my-oneuptime-clickhouse-altinity my-oneuptime-altinity-clickhouse-operator
+kubectl get pvc -o name | grep -E '/data-my-oneuptime-(postgresql|clickhouse-shard0|clickhouse-keeper|valkey|valkey-queue|vllm)-[0-9]+$' | xargs kubectl delete
+```
+
+With CloudNativePG or the Altinity operator, the database is kept too, as
+below: delete its `Cluster` or `ClickHouseInstallation`, and the
+ClickHouseInstallation's volumes, as [Databases](databases.md) says.
 
 > **Heads up:** if you enabled a bundled operator (CloudNativePG or Altinity),
 > `helm uninstall` keeps the database itself (the chart marks it

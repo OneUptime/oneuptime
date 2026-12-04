@@ -171,7 +171,11 @@ spec:
               value: "3874"
               {{- end }}
             - name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+              {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.openTelemetryExporter).existingSecret "KeyOf" "headersKey" "Key" "headers") }}
+              {{- . | nindent 14 }}
+              {{- else }}
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}
+              {{- end }}
             - name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}
             {{- if $.Values.openTelemetryExporter.metricsTemporality }}

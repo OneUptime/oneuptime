@@ -79,7 +79,7 @@ externalPostgres:
   # Use an existing secret instead of an inline password
   existingSecret:
     name:
-    passwordKey:   # key in the secret holding the password
+    passwordKey:   # key in the secret holding the password (default: password)
   database:
   ssl:
     enabled: false
@@ -87,6 +87,12 @@ externalPostgres:
     cert:     # optional
     key:      # optional
 ```
+
+The chart refuses to install with `postgresql.enabled: false` and no
+`externalPostgres.host`, unless `postgresOperator.cnpg` runs PostgreSQL, rather
+than leave OneUptime looking for a host named `postgres`. Set `password` or
+`existingSecret`, not both; `existingSecret.passwordKey` is `password` when
+empty.
 
 ### Operator-managed (high availability)
 
@@ -298,7 +304,7 @@ externalValkey:
   # Use an existing secret instead of an inline password
   existingSecret:
     name:
-    passwordKey:   # key in the secret holding the password
+    passwordKey:   # key in the secret holding the password (default: password)
   database:
   # Optional Redis/Valkey Sentinel HA configuration:
   sentinel:
@@ -316,6 +322,12 @@ externalValkey:
     cert:     # optional
     key:      # optional
 ```
+
+The chart refuses to install with `valkey.enabled: false` and neither
+`externalValkey.host` nor `externalValkey.sentinel`, rather than leave OneUptime
+looking for a host named `redis`. Set `password` or `existingSecret`, not
+both, here and in `externalValkey.queue`; `existingSecret.passwordKey` is
+`password` when empty.
 
 
 ### A separate queue Valkey
@@ -477,7 +489,7 @@ externalClickhouse:
   # Use an existing secret instead of an inline password
   existingSecret:
     name:
-    passwordKey:   # key in the secret holding the password
+    passwordKey:   # key in the secret holding the password (default: password)
   database:
   # Optional dedicated read-replica endpoint (CLICKHOUSE_READ_HOST / CLICKHOUSE_READ_PORT)
   readReplica:
@@ -489,6 +501,12 @@ externalClickhouse:
     cert:     # optional
     key:      # optional
 ```
+
+The chart refuses to install with `clickhouse.enabled: false` and no
+`externalClickhouse.host`, unless `clickhouseOperator.altinity` runs ClickHouse,
+rather than leave OneUptime looking for a host named `clickhouse`. Set
+`password` or `existingSecret`, not both; `existingSecret.passwordKey` is
+`password` when empty.
 
 ---
 

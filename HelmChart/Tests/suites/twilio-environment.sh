@@ -77,13 +77,13 @@ ACCOUNT_SETTINGS=(
 )
 
 # The workloads that run the server's env helper (oneuptime.env.runtime) today,
-# as tests/vapid-existing-secret.sh lists them. A workload in neither this list
-# nor the render fails below, so a new one is looked at rather than quietly
-# given -- or quietly denied -- the account.
+# as tests/vapid-existing-secret.sh lists them, but the nginx gateway, which
+# sends no SMS and is given no integration's credentials (#12865). A workload
+# in neither this list nor the render fails below, so a new one is looked at
+# rather than quietly given -- or quietly denied -- the account.
 EXPECTED_WORKLOADS=(
     Deployment@oneuptime-app
     Deployment@oneuptime-home
-    Deployment@oneuptime-nginx
     Deployment@oneuptime-telemetry-writer
     Deployment@oneuptime-test-server
     Deployment@oneuptime-worker

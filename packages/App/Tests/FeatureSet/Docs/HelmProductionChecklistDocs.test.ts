@@ -454,26 +454,31 @@ describe("the keys and passwords the checklist says to keep", () => {
     3,
     "Keep your keys and passwords",
   );
+  /*
+   * The Secrets the chart generates, one after another in
+   * oneuptime.generatedSecrets (templates/_secrets.tpl), each added to the
+   * list once its keys are made. templates/secrets.yaml writes every one.
+   */
   const template: string = repoFile(
-    "HelmChart/Public/oneuptime/templates/secrets.yaml",
+    "HelmChart/Public/oneuptime/templates/_secrets.tpl",
   );
+  const ADDED: string = "{{- $secrets = append $secrets ";
 
-  // The Secret the chart names `<release>-<secret>`, as its template writes it.
+  /*
+   * What makes the Secret the chart names `<release>-<secret>`: its keys,
+   * from the Secret added before it to the line that adds it.
+   */
   function secretTemplate(secret: string): string {
-    const documents: Array<string> = template.split(/^---[ \t]*$/m);
-    const found: Array<string> = documents.filter(
-      (document: string): boolean => {
-        return (
-          document.includes(
-            `name: {{ printf "%s-%s" $.Release.Name "${secret}"`,
-          ) ||
-          new RegExp(
-            `^  name: \\{\\{ \\.Release\\.Name \\}\\}-${secret}$`,
-            "m",
-          ).test(document)
-        );
-      },
-    );
+    const parts: Array<string> = template.split(ADDED);
+    const found: Array<string> = parts
+      .map((part: string, index: number): string => {
+        return part.startsWith(`(dict "name" (printf "%s-${secret}" $release)`)
+          ? (parts[index - 1] as string)
+          : "";
+      })
+      .filter((part: string): boolean => {
+        return part !== "";
+      });
 
     expect({ secret, documents: found.length }).toEqual({
       secret,
@@ -488,8 +493,8 @@ describe("the keys and passwords the checklist says to keep", () => {
       const document: string = secretTemplate(copied.secret);
       const written: boolean =
         copied.key === "probe-<name>"
-          ? document.includes('{{printf "probe-%s" $key}}:')
-          : new RegExp(`^\\s+${copied.key}:`, "m").test(document);
+          ? document.includes('(printf "probe-%s" $name)')
+          : document.includes(`"${copied.key}"`);
 
       expect({ ...copied, written }).toEqual({ ...copied, written: true });
     }

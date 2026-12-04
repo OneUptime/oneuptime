@@ -16,6 +16,7 @@ up-to-date list see [`values.yaml`](../values.yaml).
 | `ssl.provision`    | Auto-provision a Let's Encrypt certificate for the primary host (needs public ports 80 & 443).  | `false`         |    |
 | `oneuptimeSecret`  | Value used for `ONEUPTIME_SECRET`, the cluster key OneUptime's own services present to each other. Leave it empty for a generated one, or set a long random string. A value the repository ships (`secret`, a `please-change-this` placeholder) is refused. The bundled global Runner never holds it. | `nil`           |    |
 | `encryptionSecret` | Value used for `ENCRYPTION_SECRET`. Set to a long random string in production.                   | `nil`           |    |
+| `gitops`           | `argocd` when Argo CD installs the chart: a hook Job makes the keys and database passwords in the cluster, and the migrate Job is an Argo CD `Sync` hook. See [Argo CD and `helm template`](#argo-cd-and-helm-template). | `""`            | 🚨 with Argo CD |
 | `global.clusterDomain` | Kubernetes cluster domain.                                                                   | `cluster.local` |    |
 | `nodeEnvironment`  | Node environment. Leave as `production` unless doing local development.                          | `production`    |    |
 | `logLevel`         | One of `INFO`, `WARN`, `ERROR`, `DEBUG`.                                                         | `INFO`          |    |
@@ -30,6 +31,8 @@ in three ways, in this order of precedence:
    block below. Leave the inline values blank when you use this.
 3. Not at all — the chart then generates a random 32-character value into its
    own `<release>-secrets` Secret on install and keeps it across upgrades.
+   With Argo CD, set `gitops: argocd` so that it is made in the cluster
+   instead: see [Argo CD and `helm template`](#argo-cd-and-helm-template).
 
 | Parameter                                              | Description                                                       | Default |
 |--------------------------------------------------------|-------------------------------------------------------------------|---------|
@@ -137,13 +140,16 @@ keeps the global Runner under a fixed id and takes its key from the same value
 the global Runner gets, so a regenerated key rotates it rather than leaving a
 second one behind.
 
-**Why this matters for GitOps.** `helm template` — what Argo CD and Flux render
-with — always takes the chart's install branch, so a chart-generated key is a new
-random value on every reconcile. For an identity key that means a new probe is
-registered each time and the previous one is orphaned. Because a monitor's probe
-list is fixed when the monitor is created and never back-filled, the monitor keeps
-pointing at a probe that no longer runs and **monitoring stops with no error
-anywhere**. Point these at Secrets you own to pin the identities.
+**Why this matters for Argo CD.** `helm template`, which Argo CD renders the
+chart with, cannot read back the key the cluster keeps, so without
+`gitops: argocd` a chart-generated key is a new random value on every render.
+For an identity key that means a new probe is registered each time and the
+previous one is orphaned. Because a monitor's probe list is fixed when the
+monitor is created and never back-filled, the monitor keeps pointing at a probe
+that no longer runs and **monitoring stops with no error anywhere**. Set
+`gitops: argocd` (see [Argo CD and `helm template`](#argo-cd-and-helm-template)),
+or point these at Secrets you own to pin the identities. Flux installs through
+Helm, which reads the kept keys back, so it keeps them as `helm upgrade` does.
 
 ```yaml
 probes:
@@ -156,6 +162,53 @@ globalRunner:
     name: oneuptime-identities
     passwordKey: global-runner-key
 ```
+
+### Argo CD and `helm template`
+
+`helm install` and `helm upgrade` read the keys and passwords the chart
+generated back from the cluster, and keep them. So does Flux, which installs
+through Helm. `helm template` cannot read the cluster, and Argo CD renders the
+chart with it: a key the chart generates into the manifest is a new random one
+on every render, and the next sync applies it. A new `encryptionSecret` cannot
+read what the old one encrypted, and nobody can sign in with a password; the
+database refuses a new PostgreSQL password, as it keeps the one it was set up
+with; a new probe key registers a new probe and leaves your monitors on the old
+one. With Argo CD, set:
+
+```yaml
+gitops: argocd
+```
+
+- **The keys and database passwords are made in the cluster.** The manifest
+  holds none of them, so two renders of the same values are the same, byte for
+  byte. A hook Job, `<release>-secrets-generate`, which Argo CD runs as a
+  `PreSync` hook, creates each of the chart's Secrets that is missing
+  (`<release>-secrets`, `<release>-postgresql`, `<release>-clickhouse`,
+  `<release>-valkey`, and the operators' when they are on), writes a key only
+  when it is missing or set in your values, and never changes one that exists.
+  It leaves alone a key you serve from a Secret of your own (`externalSecrets`,
+  `probes.<name>.existingSecret`, `globalRunner.existingSecret`, a database's
+  `auth.existingSecret`). The pods read the same Secrets as before.
+- **The migrate Job is an Argo CD `Sync` hook,** which Argo CD deletes and
+  creates again on each sync, so a new version syncs without annotations of
+  your own (see [Migration Job annotations](#migration-job-annotations)).
+
+The Job runs the chart's `kubectl` image (`image.overrides.kubectl` replaces
+it), as a ServiceAccount whose Role reads and patches only these Secrets, by
+name. Kubernetes cannot limit creating to names, so it may also create Secrets
+in their namespace. Argo CD and Helm delete the Job, its ServiceAccount and its
+Role once it succeeds.
+
+**An application that already runs** keeps its keys when you set
+`gitops: argocd`. The chart's Secrets then leave the manifest, and Argo CD
+would prune them in that sync. The hook runs before, and marks each of them
+`argocd.argoproj.io/sync-options: Prune=false,Delete=false` and
+`argocd.argoproj.io/compare-options: IgnoreExtraneous`: Argo CD keeps them, also
+when the application is deleted, and does not count them as out of sync.
+
+`secrets.generateInCluster: true` makes the keys in the cluster without the
+rest of `gitops: argocd`, for `helm install`, `helm upgrade` and other tools
+that run Helm's `pre-install` and `pre-upgrade` hooks.
 
 ## The admin account
 
@@ -781,8 +834,10 @@ named `<release>-migrate-1` on every sync, and Kubernetes does not let the pod
 template of an existing Job change: a sync of a new version fails until the
 Job is deleted, `migrate.ttlSecondsAfterFinished` after it finished, and from
 then on the application shows OutOfSync until a sync creates the Job again.
-Make the Job an Argo CD `Sync` hook instead, which Argo CD deletes and creates
-again on each sync:
+With `gitops: argocd` the chart makes the Job an Argo CD `Sync` hook, which
+Argo CD deletes and creates again on each sync, with these annotations (unless
+`migrate.annotations` names an Argo CD hook of its own, or `migrate.hook` is
+`true`). Without `gitops: argocd`, set them yourself:
 
 ```yaml
 migrate:
@@ -790,6 +845,13 @@ migrate:
     argocd.argoproj.io/hook: Sync
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
 ```
+
+The other way is `migrate.gitopsSafeNaming: true`, which names the Job from the
+app image and the chart version: each new version gets a Job of its own, and a
+sync of the same version leaves it as it is. The application still shows
+OutOfSync once `migrate.ttlSecondsAfterFinished` has deleted the finished Job,
+until a sync runs it again, and with pruning off the Jobs of older versions
+stay until that setting deletes them too.
 
 Use `Sync` with `migrate.hook: false` (the default), so the Job runs while the
 new pods start and wait for it. A `PreSync` hook runs before anything else is
@@ -1275,11 +1337,37 @@ settings. See
 |-----------|-------------|---------|
 | `openTelemetryExporter.endpoint` | The OTLP endpoint, such as `https://oneuptime.example.com/otlp`. OneUptime adds `/v1/traces`, `/v1/metrics` and `/v1/logs` itself. | `nil` |
 | `openTelemetryExporter.headers` | The headers it is sent with, each `name=value`, separated by `;`, or by `,` as in `OTEL_EXPORTER_OTLP_HEADERS`, such as `x-oneuptime-token=<a Server ingestion key>`. A signal is sent only with a header: one set here, or one set in `OTEL_EXPORTER_OTLP_HEADERS` or that signal's `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (with `extraEnv`), which the exporters send as well. | `nil` |
+| `openTelemetryExporter.existingSecret.name` | A Secret of yours that holds the headers, under `existingSecret.headersKey` (empty: `headers`), so the token they carry is in no pod spec. Takes the place of `headers`. | `nil` |
 | `openTelemetryExporter.metricsTemporality` | How its counters and histograms are sent: empty, the OpenTelemetry default, for running totals; `delta` for what happened since the last point, which a OneUptime project reads exactly. Sets `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`. Keep it empty for a backend that reads running totals itself, such as Prometheus. | `nil` |
 | `openTelemetryExporter.tracesSampleRatio` | The share of its own requests, jobs and cron runs whose traces are sent, from `0` to `1` (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`). Empty sends them all. A trace is sent whole or not at all, decided alike in every pod; a job is traced when the request that queued it was, and OneUptime AI's own calls are always sent. Lower it on a busy installation to spend less CPU and memory on tracing; errors are still logged and counted. `OTEL_TRACES_SAMPLER`, set with `extraEnv`, replaces both ratios. | `nil` (`1`) |
 | `openTelemetryExporter.ingestTracesSampleRatio` | The share of telemetry ingest requests (OTLP, logs, the compatible endpoints, uploads, probe collections) whose traces are sent, from `0` to `1` (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`). Empty sends one in ten: they are most of the requests, and all alike. | `nil` (`0.1`) |
 | `openTelemetryExporter.kubernetesClusterName` | Reported as `k8s.cluster.name`, so its pods group under this cluster in Topology. | `nil` |
 | `openTelemetryExporter.captureAiMessageContent` | Record what OneUptime AI's own calls said, prompts and answers included (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`). | `false` |
+
+## Integration credentials
+
+The GitHub App's `clientSecret`, `privateKey` and `webhookSecret`, and
+billing's `privateKey` and `webhookSecret`, set in your values, are kept in
+the Secret `<release>-integrations`, which the pods read: none is in a pod
+spec, where anyone who can read a Deployment could read it. The Secret is kept
+on `helm uninstall`, as the chart's other Secrets are, and the pods restart
+when one of them changes. Or keep them in a Secret of yours:
+
+```yaml
+gitHubApp:
+  existingSecret:
+    name: github-app            # keys: clientSecret, privateKey, webhookSecret
+    privateKeyKey: private-key.pem   # a key of another name, for any of them
+billing:
+  existingSecret:
+    name: stripe                # keys: privateKey, webhookSecret
+```
+
+The other integrations take an `existingSecret` of their own (`slackApp`,
+`microsoftTeamsApp`, `zoomApp`, `googleMeetApp`, `microsoftTeamsMeetingsApp`,
+`microsoftSignInApp`, `googleSignInApp`, `twilio`, `email`): set inline, their
+credentials are still plain values in the pods' spec. The nginx gateway gets
+no integration's settings or credentials.
 
 ## Other
 

@@ -11,6 +11,37 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — The GitHub App's and billing's credentials
+  set in your values move out of the pods' spec into the Secret
+  `<release>-integrations`, which the pods read: with them set, the pods that
+  run the server's code restart once on this upgrade. `gitHubApp`, `billing`
+  and `openTelemetryExporter` take an `existingSecret`. The nginx gateway no
+  longer gets the integrations' settings, so it restarts once in any case. See
+  [Integration credentials](configuration.md#integration-credentials).
+
+- **Unreleased (after 18.3.0)** — **A database's `password` and
+  `existingSecret` together are refused.** For `externalPostgres`,
+  `externalClickhouse`, `externalValkey` and `externalValkey.queue`, the
+  Secret used to win without a word; the upgrade now stops and names the value
+  to clear. Clear the inline `password` (`--set externalPostgres.password=""`)
+  to keep reading the Secret. `existingSecret.passwordKey` is `password` when
+  empty, where the pods used to fail to start. The chart also refuses a
+  built-in database turned off without the address of yours
+  (`externalPostgres.host`, `externalClickhouse.host`, `externalValkey.host`),
+  which left OneUptime looking for hosts named `postgres`, `clickhouse` and
+  `redis`. See [Databases](databases.md).
+
+- **Unreleased (after 18.3.0)** — **With Argo CD, set `gitops: argocd`.**
+  Argo CD renders the chart with `helm template`, which cannot read the keys
+  and database passwords the chart generated back from the cluster, so each
+  render made new ones, and the next sync applied them. With `gitops: argocd`
+  a hook Job makes them in the cluster and never changes one, the manifest
+  holds none, and the migrate Job is an Argo CD `Sync` hook, so a new version
+  syncs without annotations of your own. An application that already runs
+  keeps the Secrets it has: the hook marks them for Argo CD to keep before
+  they leave the manifest. Nothing changes without the setting. See
+  [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
+
 - **Unreleased (after 18.3.0)** — Without a `scale` profile,
   every pod requests CPU and memory, and each Node.js service gets a
   memory limit ([Resources](configuration.md#resources)). Before, a service

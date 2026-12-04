@@ -146,9 +146,10 @@ every installation the same password):
   still the password the operator chart ships (`clickhouse_operator_password`),
   `helm upgrade` prints how to change it.
 - A password set as `altinity-clickhouse-operator.secret.password` replaces it.
-  Set one when the chart is rendered with `helm template` (as Argo CD does):
-  `helm template` cannot read the stored Secret, so it would make a new password
-  on every render.
+  `helm template`, which Argo CD renders the chart with, cannot read the stored
+  Secret, so it would make a new password on every render: with Argo CD, set
+  `gitops: argocd`, which makes the password in the cluster instead, or set one
+  here.
 
 To change the password, set `altinity-clickhouse-operator.secret.password` to a
 long random value (`openssl rand -hex 32` makes one), run `helm upgrade`, then

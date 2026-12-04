@@ -1,0 +1,349 @@
+# The PostgreSQL, ClickHouse and Valkey OneUptime connects to (#12857).
+#
+# Three mistakes in the values of a database you run yourself rendered
+# without a word, and failed later with an error that named something else:
+#
+# - A built-in database off, and no external host. DATABASE_HOST,
+#   CLICKHOUSE_HOST and VALKEY_HOST rendered empty, the app fell back to the
+#   host names of Docker Compose (postgres, clickhouse, redis), and the
+#   migrate Job and every pod failed with `getaddrinfo ENOTFOUND postgres`, a
+#   host nobody set. The chart now refuses it and names the value to set
+#   (oneuptime.validateDatastores, templates/_datastores.tpl). An operator
+#   running the database, a Sentinel, or the host set through the chart-wide
+#   extraEnv is enough.
+# - existingSecret.name without passwordKey rendered `key:` empty, which the
+#   API server refused with a field path. The key is now `password`.
+# - A password and existingSecret.name both set rendered the variable with two
+#   valueFrom, and the Secret won without a word. That is now refused, as it is
+#   for the built-in PostgreSQL (oneuptime.externalPasswordSecret).
+suite: the databases OneUptime is pointed at
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # ---------------------------------------------------------------------------
+  # A built-in database off needs an address
+  # ---------------------------------------------------------------------------
+  - it: refuses PostgreSQL off without externalPostgres.host, and names it
+    templates:
+      - templates/nginx.yaml
+    set:
+      postgresql.enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresql.enabled is false, so the chart runs no PostgreSQL, but externalPostgres.host is empty: OneUptime would look for one at the host name postgres. Set externalPostgres.host to the address of your PostgreSQL, with externalPostgres.port, username, database, and password or existingSecret.name; or set postgresql.enabled back to true, or postgresOperator.cnpg.enabled to true for one the CloudNativePG operator runs."
+
+  - it: refuses ClickHouse off without externalClickhouse.host, and names it
+    templates:
+      - templates/nginx.yaml
+    set:
+      clickhouse.enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "clickhouse.enabled is false, so the chart runs no ClickHouse, but externalClickhouse.host is empty: OneUptime would look for one at the host name clickhouse. Set externalClickhouse.host to the address of your ClickHouse, with externalClickhouse.port, username, database, and password or existingSecret.name; or set clickhouse.enabled back to true, or clickhouseOperator.altinity.enabled to true for one the Altinity operator runs."
+
+  - it: refuses Valkey off without externalValkey.host, and names it
+    templates:
+      - templates/nginx.yaml
+    set:
+      valkey.enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "valkey.enabled is false, so the chart runs no Valkey, but externalValkey.host is empty: OneUptime would look for one at the host name redis. Set externalValkey.host to the address of your Valkey or Redis, with externalValkey.port, and password or existingSecret.name, or reach it through Sentinel with externalValkey.sentinel; or set valkey.enabled back to true."
+
+  - it: says every database without an address at once
+    templates:
+      - templates/nginx.yaml
+    set:
+      postgresql.enabled: false
+      clickhouse.enabled: false
+      valkey.enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresql.enabled is false, so the chart runs no PostgreSQL, but externalPostgres.host is empty: OneUptime would look for one at the host name postgres. Set externalPostgres.host to the address of your PostgreSQL, with externalPostgres.port, username, database, and password or existingSecret.name; or set postgresql.enabled back to true, or postgresOperator.cnpg.enabled to true for one the CloudNativePG operator runs. clickhouse.enabled is false, so the chart runs no ClickHouse, but externalClickhouse.host is empty: OneUptime would look for one at the host name clickhouse. Set externalClickhouse.host to the address of your ClickHouse, with externalClickhouse.port, username, database, and password or existingSecret.name; or set clickhouse.enabled back to true, or clickhouseOperator.altinity.enabled to true for one the Altinity operator runs. valkey.enabled is false, so the chart runs no Valkey, but externalValkey.host is empty: OneUptime would look for one at the host name redis. Set externalValkey.host to the address of your Valkey or Redis, with externalValkey.port, and password or existingSecret.name, or reach it through Sentinel with externalValkey.sentinel; or set valkey.enabled back to true."
+
+  - it: connects to the PostgreSQL CloudNativePG runs, with the built-in one off
+    templates:
+      - templates/app.yaml
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_HOST
+            value: ou-postgresql-cnpg-rw.oneuptime.svc.cluster.local
+
+  - it: connects to the ClickHouse the Altinity operator runs, with the built-in one off
+    templates:
+      - templates/app.yaml
+    set:
+      clickhouse.enabled: false
+      clickhouseOperator.altinity.enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_HOST
+            value: ou-clickhouse-altinity.oneuptime.svc.cluster.local
+
+  - it: reaches a cache of yours through Sentinel, without a host
+    templates:
+      - templates/app.yaml
+    set:
+      valkey.enabled: false
+      externalValkey.sentinel.enabled: true
+      externalValkey.sentinel.nodes:
+        - sentinel-0.example.com:26379
+      externalValkey.sentinel.masterName: mymaster
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_SENTINELS
+            value: sentinel-0.example.com:26379
+
+  - it: takes the hosts from the chart-wide extraEnv
+    templates:
+      - templates/app.yaml
+    set:
+      postgresql.enabled: false
+      clickhouse.enabled: false
+      valkey.enabled: false
+      extraEnv:
+        - name: DATABASE_HOST
+          value: db.internal
+        - name: CLICKHOUSE_HOST
+          value: clickhouse.internal
+        - name: REDIS_HOST
+          value: cache.internal
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_HOST
+            value: db.internal
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: REDIS_HOST
+            value: cache.internal
+
+  # ---------------------------------------------------------------------------
+  # The password: an existing Secret's key is `password` unless set
+  # ---------------------------------------------------------------------------
+  - it: reads each password from an existing Secret under `password` when no passwordKey is set
+    templates:
+      - templates/app.yaml
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+      externalPostgres.existingSecret.name: own-postgres
+      clickhouse.enabled: false
+      externalClickhouse.host: clickhouse.example.com
+      externalClickhouse.existingSecret.name: own-clickhouse
+      valkey.enabled: false
+      externalValkey.host: cache.example.com
+      externalValkey.existingSecret.name: own-cache
+      externalValkey.queue.host: queue.example.com
+      externalValkey.queue.existingSecret.name: own-queue
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: own-postgres
+                key: password
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-postgres-password
+            secret:
+              secretName: own-postgres
+              items:
+                - key: password
+                  path: password
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: own-clickhouse
+                key: password
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: own-cache
+                key: password
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: REDIS_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: own-cache
+                key: password
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_QUEUE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: own-queue
+                key: password
+
+  - it: gives pgbouncer the same key of your PostgreSQL's Secret
+    templates:
+      - templates/pgbouncer.yaml
+    set:
+      pgbouncer.enabled: true
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+      externalPostgres.existingSecret.name: own-postgres
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PGB_DB_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: own-postgres
+                key: password
+
+  - it: reads the passwordKey you set
+    templates:
+      - templates/app.yaml
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+      externalPostgres.existingSecret.name: own-postgres
+      externalPostgres.existingSecret.passwordKey: postgres-password
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: own-postgres
+                key: postgres-password
+
+  - it: reads a password set in the values from the chart's Secret, as before
+    templates:
+      - templates/app.yaml
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+      externalPostgres.password: postgres-password-in-the-values
+      clickhouse.enabled: false
+      externalClickhouse.host: clickhouse.example.com
+      externalClickhouse.password: clickhouse-password-in-the-values
+      valkey.enabled: false
+      externalValkey.host: cache.example.com
+      externalValkey.password: cache-password-in-the-values
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: ou-external-postgres
+                key: password
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: ou-external-clickhouse
+                key: password
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: ou-external-valkey
+                key: password
+
+  # ---------------------------------------------------------------------------
+  # A password and an existing Secret: one of them
+  # ---------------------------------------------------------------------------
+  - it: refuses externalPostgres.password with externalPostgres.existingSecret.name
+    templates:
+      - templates/nginx.yaml
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+      externalPostgres.password: postgres-password-in-the-values
+      externalPostgres.existingSecret.name: own-postgres
+    asserts:
+      - failedTemplate:
+          errorMessage: 'externalPostgres.password and externalPostgres.existingSecret.name are both set. Set one of them: to read the password from the Secret own-postgres, clear password (--set externalPostgres.password="").'
+
+  - it: refuses externalClickhouse.password with externalClickhouse.existingSecret.name
+    templates:
+      - templates/nginx.yaml
+    set:
+      clickhouse.enabled: false
+      externalClickhouse.host: clickhouse.example.com
+      externalClickhouse.password: clickhouse-password-in-the-values
+      externalClickhouse.existingSecret.name: own-clickhouse
+    asserts:
+      - failedTemplate:
+          errorMessage: 'externalClickhouse.password and externalClickhouse.existingSecret.name are both set. Set one of them: to read the password from the Secret own-clickhouse, clear password (--set externalClickhouse.password="").'
+
+  - it: refuses externalValkey.password with externalValkey.existingSecret.name
+    templates:
+      - templates/nginx.yaml
+    set:
+      valkey.enabled: false
+      externalValkey.host: cache.example.com
+      externalValkey.password: cache-password-in-the-values
+      externalValkey.existingSecret.name: own-cache
+    asserts:
+      - failedTemplate:
+          errorMessage: 'externalValkey.password and externalValkey.existingSecret.name are both set. Set one of them: to read the password from the Secret own-cache, clear password (--set externalValkey.password="").'
+
+  - it: refuses externalValkey.queue.password with externalValkey.queue.existingSecret.name
+    templates:
+      - templates/nginx.yaml
+    set:
+      externalValkey.queue.host: queue.example.com
+      externalValkey.queue.password: queue-password-in-the-values
+      externalValkey.queue.existingSecret.name: own-queue
+    asserts:
+      - failedTemplate:
+          errorMessage: 'externalValkey.queue.password and externalValkey.queue.existingSecret.name are both set. Set one of them: to read the password from the Secret own-queue, clear password (--set externalValkey.queue.password="").'

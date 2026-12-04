@@ -280,9 +280,9 @@ tests:
       - templates/NOTES.txt
     asserts:
       - matchRegexRaw:
-          pattern: 'Note for GitOps \(Argo CD / Flux / helm template\):'
+          pattern: 'Note for GitOps \(Argo CD / helm template\):'
       - matchRegexRaw:
-          pattern: 'postgresql\.auth\.existingSecret'
+          pattern: 'postgresql\.auth\.postgresPassword'
 
   - it: omits the GitOps auto-generated secret notice when existingSecrets are supplied
     templates:
@@ -294,11 +294,17 @@ tests:
       externalSecrets.encryptionSecret.existingSecret.passwordKey: encryption-secret
       externalSecrets.registerProbeKey.existingSecret.name: app-secrets
       externalSecrets.registerProbeKey.existingSecret.passwordKey: register-probe-key
+      externalSecrets.setupToken.existingSecret.name: app-secrets
+      externalSecrets.setupToken.existingSecret.passwordKey: setup-token
       postgresql.auth.existingSecret.name: pg-secret
       clickhouse.auth.existingSecret.name: ch-secret
       clickhouse.auth.existingSecret.passwordKey: admin-password
       valkey.auth.existingSecret.name: vk-secret
       valkey.auth.existingSecret.passwordKey: valkey-password
+      probes.one.existingSecret.name: app-secrets
+      probes.one.existingSecret.passwordKey: probe-one
+      globalRunner.existingSecret.name: app-secrets
+      globalRunner.existingSecret.passwordKey: global-runner-key
     asserts:
       - notMatchRegexRaw:
           pattern: 'Note for GitOps'

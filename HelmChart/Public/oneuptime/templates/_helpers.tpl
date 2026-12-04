@@ -2277,16 +2277,16 @@ its userlist at startup.
       name: {{ printf "%s-postgresql" .Release.Name }}
       key: postgres-password
       {{- end }}
-  {{- else if .Values.externalPostgres.existingSecret.name }}
-  valueFrom:
-    secretKeyRef:
-      name: {{ .Values.externalPostgres.existingSecret.name }}
-      key: {{ .Values.externalPostgres.existingSecret.passwordKey }}
   {{- else }}
+  {{- $external := include "oneuptime.externalPasswordSecret" (dict "Path" "externalPostgres" "Config" .Values.externalPostgres "Secret" (printf "%s-external-postgres" .Release.Name)) }}
   valueFrom:
     secretKeyRef:
+      {{- if $external }}
+      {{- $external | nindent 6 }}
+      {{- else }}
       name: {{ printf "%s-external-postgres" .Release.Name }}
       key: password
+      {{- end }}
   {{- end }}
 {{- end -}}
 
@@ -2414,7 +2414,11 @@ or dod. Not a secret: the Dashboard reads it too, for its links to Teams.
 - name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
   value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}
 {{- end }}
-{{- if $.Values.openTelemetryExporter.headers }}
+{{- $headersFromSecret := include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.openTelemetryExporter).existingSecret "KeyOf" "headersKey" "Key" "headers") }}
+{{- if $headersFromSecret }}
+- name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+  {{- $headersFromSecret | nindent 2 }}
+{{- else if $.Values.openTelemetryExporter.headers }}
 - name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
   value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}
 {{- end }}
@@ -2529,6 +2533,7 @@ the button when it is set; the secret is in oneuptime.env.runtime.
 - name: GITHUB_APP_CLIENT_ID
   value: {{ $.Values.gitHubApp.clientId | quote }}
 {{- include "oneuptime.validateHost" $ }}
+{{- include "oneuptime.validateDatastores" $ }}
 - name: HOST
   value: {{ include "oneuptime.envValue" $.Values.host }}
 - name: PROVISION_SSL
@@ -2814,8 +2819,9 @@ never linger in plain text in Helm release values.
 {{/*
 The Secret and key DATABASE_PASSWORD comes from (oneuptime.env.runtime), as
 YAML with `name` and `key`, or nothing when it comes from no Secret. Same
-choice as DATABASE_PASSWORD's, which renders externalPostgres.existingSecret
-after externalPostgres.password, so the existing Secret wins when both are set.
+choice as DATABASE_PASSWORD's: for your own PostgreSQL,
+oneuptime.externalPasswordSecret's (templates/_datastores.tpl), which refuses
+externalPostgres.password and externalPostgres.existingSecret together.
 */}}
 {{- define "oneuptime.postgres.passwordSecret" -}}
 {{- if .Values.postgresOperator.cnpg.enabled -}}
@@ -2830,12 +2836,8 @@ key: {{ include "oneuptime.postgresql.existingSecretPasswordKey" . }}
 name: {{ printf "%s-postgresql" .Release.Name }}
 key: postgres-password
 {{- end }}
-{{- else if .Values.externalPostgres.existingSecret.name -}}
-name: {{ .Values.externalPostgres.existingSecret.name }}
-key: {{ .Values.externalPostgres.existingSecret.passwordKey }}
-{{- else if .Values.externalPostgres.password -}}
-name: {{ printf "%s-external-postgres" .Release.Name }}
-key: password
+{{- else -}}
+{{- include "oneuptime.externalPasswordSecret" (dict "Path" "externalPostgres" "Config" .Values.externalPostgres "Secret" (printf "%s-external-postgres" .Release.Name)) -}}
 {{- end -}}
 {{- end }}
 
@@ -3284,6 +3286,12 @@ to `default`, and would render as unset - a relay again where billing is on.
 */}}
 - name: PUSH_NOTIFICATION_RELAY_SERVER_ENABLED
   value: {{ if kindIs "bool" ($.Values.pushNotification).relayServerEnabled }}{{ ternary "true" "false" ($.Values.pushNotification).relayServerEnabled | quote }}{{ else }}""{{ end }}
+{{- /*
+  The integrations' settings and credentials, from here to the cloud
+  marketplaces', and billing's further down: WithoutIntegrations leaves them
+  out of the nginx gateway, which reads none of them (#12865).
+*/}}
+{{- if not $.WithoutIntegrations }}
 {{- include "oneuptime.env.twilio" $ }}
 {{- include "oneuptime.env.email" $ }}
 
@@ -3401,14 +3409,39 @@ they have one; without one either, AWS accounts connect with an access key.
   value: {{ default "" (($.Values.cloudConnect).aws).secretAccessKey | quote }}
   {{- end }}
 
+{{- /* From gitHubApp.existingSecret, else from <release>-integrations when set (#12865). */}}
 - name: GITHUB_APP_CLIENT_SECRET
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.gitHubApp).existingSecret "KeyOf" "clientSecretKey" "Key" "clientSecret") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "GITHUB_APP_CLIENT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.gitHubApp.clientSecret }}
+  {{- end }}
+  {{- end }}
 
 - name: GITHUB_APP_PRIVATE_KEY
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.gitHubApp).existingSecret "KeyOf" "privateKeyKey" "Key" "privateKey") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "GITHUB_APP_PRIVATE_KEY" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ $.Values.gitHubApp.privateKey | quote }}
+  {{- end }}
+  {{- end }}
 
 - name: GITHUB_APP_WEBHOOK_SECRET
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.gitHubApp).existingSecret "KeyOf" "webhookSecretKey" "Key" "webhookSecret") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "GITHUB_APP_WEBHOOK_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.gitHubApp.webhookSecret }}
+  {{- end }}
+  {{- end }}
 
 - name: MICROSOFT_SIGN_IN_CLIENT_SECRET
   {{- if ($.Values.microsoftSignInApp).existingSecret }}
@@ -3502,6 +3535,7 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- else }}
   value: {{ default "" ((($.Values.cloudMarketplace).vercel).clientSecret) | quote }}
   {{- end }}
+{{- end }}
 
 - name: CAPTCHA_SECRET_KEY
   value: {{ default "" $.Values.captcha.secretKey | quote }}
@@ -3627,17 +3661,10 @@ values are set. Secrets can come from an existing Kubernetes secret.
         key: admin-password
         {{- end }}
   {{- else }}
-  {{- if $.Values.externalClickhouse.password }}
+  {{- with include "oneuptime.externalPasswordSecret" (dict "Path" "externalClickhouse" "Config" $.Values.externalClickhouse "Secret" (printf "%s-external-clickhouse" $.Release.Name)) }}
   valueFrom:
     secretKeyRef:
-        name: {{ printf "%s-%s" $.Release.Name "external-clickhouse"  }}
-        key: password
-  {{- end }}
-  {{- if $.Values.externalClickhouse.existingSecret.name }}
-  valueFrom:
-    secretKeyRef:
-        name: {{ printf "%s" $.Values.externalClickhouse.existingSecret.name }}
-        key: {{ $.Values.externalClickhouse.existingSecret.passwordKey }}
+        {{- . | nindent 8 }}
   {{- end }}
   {{- end }}
 - name: CLICKHOUSE_HOST
@@ -3807,17 +3834,10 @@ values are set. Secrets can come from an existing Kubernetes secret.
       key: valkey-password
       {{- end }}
   {{- else }}
-  {{- if $externalValkey.password }}
+  {{- with include "oneuptime.externalPasswordSecret" (dict "Path" "externalValkey" "Config" $externalValkey "Secret" (printf "%s-external-valkey" $.Release.Name)) }}
   valueFrom:
     secretKeyRef:
-        name: {{ printf "%s-%s" $.Release.Name "external-valkey"  }}
-        key: password
-  {{- end }}
-  {{- if $externalValkey.existingSecret.name }}
-  valueFrom:
-    secretKeyRef:
-        name: {{ printf "%s" $externalValkey.existingSecret.name }}
-        key: {{ $externalValkey.existingSecret.passwordKey }}
+        {{- . | nindent 8 }}
   {{- end }}
   {{- end }}
 - name: {{ $name }}_IP_FAMILY
@@ -3950,18 +3970,11 @@ values are set. Secrets can come from an existing Kubernetes secret.
 - name: {{ $name }}_QUEUE_PORT
   value: {{ $externalQueue.port | toString | quote }}
 {{- end }}
-{{- if (($externalQueue.existingSecret).name) }}
+{{- with include "oneuptime.externalPasswordSecret" (dict "Path" "externalValkey.queue" "Config" $externalQueue "Secret" (printf "%s-external-valkey-queue" $.Release.Name)) }}
 - name: {{ $name }}_QUEUE_PASSWORD
   valueFrom:
     secretKeyRef:
-      name: {{ $externalQueue.existingSecret.name }}
-      key: {{ $externalQueue.existingSecret.passwordKey }}
-{{- else if $externalQueue.password }}
-- name: {{ $name }}_QUEUE_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      name: {{ printf "%s-%s" $.Release.Name "external-valkey-queue" }}
-      key: password
+      {{- . | nindent 6 }}
 {{- end }}
 {{- if not (kindIs "invalid" $externalQueue.database) }}
 {{- if ne (toString $externalQueue.database) "" }}
@@ -4067,17 +4080,10 @@ values are set. Secrets can come from an existing Kubernetes secret.
         key: postgres-password
         {{- end }}
   {{- else }}
-  {{- if $.Values.externalPostgres.password }}
+  {{- with include "oneuptime.externalPasswordSecret" (dict "Path" "externalPostgres" "Config" $.Values.externalPostgres "Secret" (printf "%s-external-postgres" $.Release.Name)) }}
   valueFrom:
     secretKeyRef:
-        name: {{ printf "%s-%s" $.Release.Name "external-postgres"  }}
-        key: password
-  {{- end }}
-  {{- if $.Values.externalPostgres.existingSecret.name }}
-  valueFrom:
-    secretKeyRef:
-        name: {{ printf "%s" $.Values.externalPostgres.existingSecret.name }}
-        key: {{ $.Values.externalPostgres.existingSecret.passwordKey }}
+        {{- . | nindent 8 }}
   {{- end }}
   {{- end }}
 {{- if and .PostgresPasswordFile (include "oneuptime.postgres.passwordSecret" $) }}
@@ -4165,11 +4171,31 @@ values are set. Secrets can come from an existing Kubernetes secret.
 
 ## DATABASE SSL ENDS HERE
 
+{{- if not $.WithoutIntegrations }}
+{{- /* From billing.existingSecret, else from <release>-integrations when set (#12865). */}}
 - name: BILLING_PRIVATE_KEY
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.billing).existingSecret "KeyOf" "privateKeyKey" "Key" "privateKey") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "BILLING_PRIVATE_KEY" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.billing.privateKey }}
+  {{- end }}
+  {{- end }}
 
 - name: BILLING_WEBHOOK_SECRET
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.billing).existingSecret "KeyOf" "webhookSecretKey" "Key" "webhookSecret") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "BILLING_WEBHOOK_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
   value: {{ include "oneuptime.envValue" $.Values.billing.webhookSecret }}
+  {{- end }}
+  {{- end }}
+{{- include "oneuptime.integrations.revisionEnv" $ }}
+{{- end }}
 
 - name: DISABLE_AUTOMATIC_INCIDENT_CREATION
   value: {{ $.Values.incidents.disableAutomaticCreation | squote }}
@@ -4439,6 +4465,10 @@ Usage:
 {{- $exporter := .Values.openTelemetryExporter | default dict -}}
 {{- $endpoint := trim (toString (default "" $exporter.endpoint)) -}}
 {{- $hasHeaders := ne (trim (toString (default "" $exporter.headers))) "" -}}
+{{- if trim (toString (default "" ($exporter.existingSecret | default dict).name)) -}}
+{{- /* The headers read from openTelemetryExporter.existingSecret (#12865). */ -}}
+{{- $hasHeaders = true -}}
+{{- end -}}
 {{- $extraEnv := .ExtraEnv | default list -}}
 {{- if kindIs "string" $extraEnv -}}
 {{- $extraEnv = fromYamlArray $extraEnv -}}
