@@ -557,7 +557,10 @@ describe("an upgrade from saved values saves only the values set, as YAML", () =
     ]) {
       expect({ file, read: files.has(file) }).toEqual({ file, read: true });
     }
-    // Both Kubernetes agent pages, in each of the 17 languages.
+    /*
+     * Both Kubernetes agent pages, and the guide that moves an install to
+     * another cluster (#12898), in each of the 17 languages.
+     */
     const docs = [...files].filter((file) => {
       return file.startsWith(DOCS_CONTENT);
     });
@@ -570,6 +573,7 @@ describe("an upgrade from saved values saves only the values set, as YAML", () =
     expect(docs.sort()).toEqual(
       [...languages].sort().flatMap((language) => {
         return [
+          `${DOCS_CONTENT}/${language}/installation/move.md`,
           `${DOCS_CONTENT}/${language}/monitor/kubernetes-agent.md`,
           `${DOCS_CONTENT}/${language}/telemetry/kubernetes-agent.md`,
         ];

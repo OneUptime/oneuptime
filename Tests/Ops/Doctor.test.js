@@ -2276,7 +2276,7 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
     }
   });
 
-  test("an app that runs with a key it refuses from everyone: said as a key it did not accept, and the datastores are checked", async () => {
+  test("an app that runs with a key it refuses from everyone: said, with how to give it one, and the datastores are checked", async () => {
     const result = await runDoctor({
       network: { ready: POSTGRES_NOT_CONNECTED },
       docker: {
@@ -2291,7 +2291,10 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
     });
 
     expect(result.output).toContain(
-      "! OneUptime did not accept ONEUPTIME_SECRET from config.env, so it runs with another one and the doctor cannot ask it how it is.",
+      [
+        "! OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
+        "      Fix: Set ONEUPTIME_SECRET in config.env to a long random value (openssl rand -hex 32) and run npm start, so OneUptime runs with it.",
+      ].join("\n"),
     );
     expect(result.output).toContain(
       "• PostgreSQL accepts the DATABASE_PASSWORD in config.env",
@@ -2383,16 +2386,37 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
     );
   });
 
-  test("a placeholder ONEUPTIME_SECRET: the app is not asked, and the datastores are", async () => {
+  /*
+   * config.env's key is for the request at the ingress alone
+   * (ClusterKeyGuard): the script inside the app's container holds back the
+   * key the container runs with when the app refuses it from every caller.
+   */
+  test("a placeholder ONEUPTIME_SECRET: the doctor never sends it, the app's script holds it back, and the datastores are asked", async () => {
+    const PLACEHOLDER = "please-change-this-to-random-value";
     const result = await runDoctor({
-      config: healthyConfig([
-        "ONEUPTIME_SECRET=please-change-this-to-random-value",
-      ]),
+      config: healthyConfig([`ONEUPTIME_SECRET=${PLACEHOLDER}`]),
       network: { ready: POSTGRES_NOT_CONNECTED },
-      docker: { exec: DATASTORES_ANSWER },
+      docker: {
+        exec: Object.assign({}, DATASTORES_ANSWER, {
+          app: {
+            status: 0,
+            stdout: `${APP_ANSWER_MARK}${JSON.stringify({ skipped: true })}\n`,
+            stderr: "",
+          },
+        }),
+      },
     });
 
-    expect(execsIn(result, "app")).toEqual([]);
+    expect(execsIn(result, "app")).toHaveLength(1);
+    for (const call of result.docker.calls) {
+      expect(call).not.toContain(PLACEHOLDER);
+    }
+    for (const entry of result.network.requests) {
+      expect(entry.headers.clusterkey).toBeUndefined();
+    }
+    expect(result.output).toContain(
+      "! OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships",
+    );
     expect(execsIn(result, "postgres")).toHaveLength(1);
   });
 

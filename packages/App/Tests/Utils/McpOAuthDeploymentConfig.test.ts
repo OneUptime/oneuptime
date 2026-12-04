@@ -43,6 +43,17 @@ const COMPOSE_SERVICES_THAT_NEED_THEM: Array<string> = ["app", "home"];
 
 const RUNTIME_VARIABLES_ANCHOR: string = "common-runtime-variables";
 
+/*
+ * The merge key that hands a service the shared runtime environment: the
+ * anchor alone, or one of a list - the App's environment also merges the
+ * settings config.env names, <<: [*common-runtime-variables,
+ * *settings-by-name] (#12878).
+ */
+const RUNTIME_VARIABLES_MERGE: RegExp = new RegExp(
+  `^\\s*<<: (\\*${RUNTIME_VARIABLES_ANCHOR}|\\[(.*, )?\\*${RUNTIME_VARIABLES_ANCHOR}(, .*)?\\])$`,
+  "m",
+);
+
 function readRepoFile(relativePath: string): string {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
 }
@@ -207,7 +218,7 @@ describe("docker-compose.base.yml", () => {
     (service: string) => {
       const block: string = composeServiceBlock(compose, service);
 
-      expect(block).toContain(`<<: *${RUNTIME_VARIABLES_ANCHOR}`);
+      expect(block).toMatch(RUNTIME_VARIABLES_MERGE);
 
       // And does not override either switch with a value of its own.
       for (const name of SWITCHES) {
