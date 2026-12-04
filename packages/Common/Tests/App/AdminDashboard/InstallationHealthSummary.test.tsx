@@ -80,6 +80,7 @@ import InstallationHealthSummary, {
   INSTALLATION_HEALTH_COPY,
   INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstallationHealthSummary";
+import { UNCHECKED_COPY } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/UncheckedChecks";
 import {
   FINDINGS_HISTORY_API_ROUTE,
   FINDINGS_HISTORY_COPY,
@@ -100,18 +101,25 @@ import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
 import InstallationHealthUtil, {
+  INSTALLATION_HEALTH_CHECK_TITLES,
+  INSTALLATION_HEALTH_SECONDS,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_SETUP_FIX,
+  INSTALLATION_HEALTH_SLOW_PING_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
+  INSTALLATION_HEALTH_UNCHECKED_FIX,
+  INSTALLATION_HEALTH_UNCHECKED_WORDS,
   INSTALLATION_HEALTH_WORDS,
   InstallationHealthAnswer,
+  InstallationHealthCheck,
   InstallationHealthFacts,
   InstallationHealthFindingId,
   InstallationHealthLevel,
+  InstallationHealthUncheckedReason,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import {
   NOT_RECEIVING_TIMES,
@@ -545,6 +553,209 @@ describe("the card", () => {
     expect(rows[0]).toHaveTextContent(
       "Check that Valkey is running, and read its log for the reason.",
     );
+  });
+
+  /*
+   * #12759: a check that could not run is never read as all right. With
+   * nothing found, the card says how many checks ran and how many could
+   * not, and names them, a row for each reason.
+   */
+  test("nothing found while a check could not run: how many ran of how many, never everything looks right, and the check named with why", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        isValkeyConnected: true,
+        clickhouseDisks: [],
+        version: {
+          current: "14.0.108",
+          latest: "14.0.108",
+          isUpdateAvailable: false,
+          isUpdateCheckDisabled: false,
+        },
+        serverSetup: null,
+        // Valkey did not list its connections: who works the queues is not known.
+        queues: [{ name: "Worker", waiting: 0, workers: null, overdue: null }],
+        ownChecks: { alertsLateSince: null, capacityLateSince: null },
+      }),
+    );
+
+    await renderIn("en");
+
+    const total: number = Object.values(InstallationHealthCheck).length;
+
+    expect(screen.queryByTestId("installation-health-all-right")).toBeNull();
+    expect(
+      screen.getByTestId("installation-health-unchecked-summary"),
+    ).toHaveTextContent(
+      `Nothing wrong found in ${total - 1} of ${total} checks; 1 could not run.`,
+    );
+
+    const rows: Array<HTMLElement> = screen.getAllByRole("listitem");
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveAttribute(
+      "data-testid",
+      `installation-health-unchecked-${InstallationHealthCheck.QueueWorkers}`,
+    );
+    expect(
+      within(rows[0]!).getByTestId("installation-health-unchecked-title"),
+    ).toHaveTextContent("Queue workers");
+    expect(
+      within(rows[0]!).getByTestId("installation-health-unchecked-words"),
+    ).toHaveTextContent(
+      INSTALLATION_HEALTH_UNCHECKED_WORDS[
+        InstallationHealthUncheckedReason.ConnectionsUnlisted
+      ],
+    );
+  });
+
+  test("a check whose own read failed is a finding worth a look, said once, not again in a row of its own", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        isValkeyConnected: true,
+        clickhouseDisks: [],
+        version: {
+          current: "14.0.108",
+          latest: "14.0.108",
+          isUpdateAvailable: false,
+          isUpdateCheckDisabled: false,
+        },
+        serverSetup: null,
+        queues: [{ name: "Worker", waiting: 0, workers: 1, overdue: 0 }],
+        ownChecks: { alertsLateSince: null, capacityLateSince: null },
+        unchecked: [
+          {
+            check: InstallationHealthCheck.ClickhouseDisk,
+            reason: InstallationHealthUncheckedReason.Failed,
+            error: "Timeout error.",
+          },
+        ],
+      }),
+    );
+
+    await renderIn("en");
+
+    const rows: Array<HTMLElement> = screen.getAllByRole("listitem");
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveAttribute("data-level", "warn");
+    expect(
+      within(rows[0]!).getByTestId("installation-health-finding-title"),
+    ).toHaveTextContent("ClickHouse disk");
+    expect(
+      within(rows[0]!).getByTestId("installation-health-finding-words"),
+    ).toHaveTextContent("Could not be checked: Timeout error.");
+    expect(rows[0]).toHaveTextContent(INSTALLATION_HEALTH_UNCHECKED_FIX.failed);
+    // Counted with the findings, in the verdict's words since #12795.
+    expect(
+      screen.getByTestId("installation-health-warn-count"),
+    ).toHaveTextContent("1 to watch");
+    expect(screen.queryByTestId("installation-health-all-right")).toBeNull();
+    expect(
+      screen.queryByTestId("installation-health-unchecked-summary"),
+    ).toBeNull();
+  });
+
+  /*
+   * #12760: a check whose read ran out of time says the seconds it had in
+   * the reader's plural, as a finding's counts are, not as the server wrote
+   * them in English.
+   */
+  test("a check that ran out of time says its seconds in the reader's plural", async () => {
+    respond({
+      findings: [],
+      checked: [InstallationHealthCheck.Clickhouse],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.QueueWorkers,
+          title: "Queue workers",
+          words:
+            INSTALLATION_HEALTH_UNCHECKED_WORDS[
+              InstallationHealthUncheckedReason.TimedOut
+            ],
+          // Not what the card says: it says the count.
+          values: { seconds: "1 seconds" },
+          plurals: {
+            seconds: { count: 1, ...INSTALLATION_HEALTH_SECONDS },
+          },
+          sentence: "Could not be checked: no answer within 1 seconds.",
+        },
+      ],
+      version: {},
+      checkedAt: EARLIER,
+    });
+
+    await renderIn("en");
+
+    expect(
+      screen.getByTestId(
+        `installation-health-unchecked-${InstallationHealthCheck.QueueWorkers}`,
+      ),
+    ).toHaveTextContent("Could not be checked: no answer within 1 second.");
+  });
+
+  test("checks that could not run for one reason share a row, after the findings, naming each", async () => {
+    const words: string =
+      INSTALLATION_HEALTH_UNCHECKED_WORDS[
+        InstallationHealthUncheckedReason.DatastoreDown
+      ];
+    const sentence: string =
+      "Could not be checked, as PostgreSQL does not answer.";
+
+    respond({
+      findings: [
+        {
+          id: InstallationHealthFindingId.Postgres,
+          level: "fix",
+          title: "PostgreSQL",
+          words:
+            "PostgreSQL does not answer, so OneUptime cannot read or save anything.",
+        },
+      ],
+      checked: [InstallationHealthCheck.Clickhouse],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.Migrations,
+          title: "Database migrations",
+          words: words,
+          values: { datastore: "PostgreSQL" },
+          sentence: sentence,
+        },
+        {
+          check: InstallationHealthCheck.Version,
+          title: "Version",
+          words: words,
+          values: { datastore: "PostgreSQL" },
+          sentence: sentence,
+        },
+      ],
+      version: {},
+      checkedAt: EARLIER,
+    });
+
+    await renderIn("en");
+
+    const rows: Array<HTMLElement> = screen.getAllByRole("listitem");
+
+    expect(
+      rows.map((row: HTMLElement): string | null => {
+        return row.getAttribute("data-testid");
+      }),
+    ).toEqual([
+      `installation-health-${InstallationHealthFindingId.Postgres}`,
+      `installation-health-unchecked-${InstallationHealthCheck.Migrations}`,
+    ]);
+    expect(
+      within(rows[1]!).getByTestId("installation-health-unchecked-title"),
+    ).toHaveTextContent("Database migrations, Version");
+    expect(
+      within(rows[1]!).getByTestId("installation-health-unchecked-words"),
+    ).toHaveTextContent(sentence);
+    // Something to fix: no count of checks in its place.
+    expect(
+      screen.queryByTestId("installation-health-unchecked-summary"),
+    ).toBeNull();
   });
 
   /*
@@ -1494,6 +1705,14 @@ const CARD_WORDS: Array<string> = [
   // The heartbeat someone outside watches (#12784).
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
   ...Object.values(INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE),
+  // The checks that could not run, by name, and why (#12759).
+  UNCHECKED_COPY.summary.other,
+  ...Object.values(INSTALLATION_HEALTH_CHECK_TITLES),
+  ...Object.values(INSTALLATION_HEALTH_UNCHECKED_WORDS),
+  ...Object.values(INSTALLATION_HEALTH_UNCHECKED_FIX),
+  // A read or a ping that ran out of time, and its seconds (#12760).
+  INSTALLATION_HEALTH_SECONDS.other,
+  ...Object.values(INSTALLATION_HEALTH_SLOW_PING_WORDS),
   INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   // A failing channel's words with why (#12942).
   ...Object.values(INSTALLATION_HEALTH_SETUP_REASON_WORDS),

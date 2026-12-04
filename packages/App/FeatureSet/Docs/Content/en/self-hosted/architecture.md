@@ -89,7 +89,7 @@ To have a server work the queues again:
 
   Pods that keep restarting are often short of memory: raise `worker.resources`, then run `helm upgrade`.
 
-Some managed Valkey and Redis services do not answer `CLIENT LIST`. There OneUptime cannot count the workers, and says so rather than call the queues healthy: `npm run doctor` no longer says the queues are moving, and the Background Queues page shows their workers as unknown. A queue whose scheduled jobs are late is still named.
+Some managed Valkey and Redis services do not answer `CLIENT LIST`. There OneUptime cannot count the workers, and says so rather than call the queues healthy: the top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` name **Queue workers** as a check that could not run, and the Background Queues page shows their workers as unknown. A queue whose scheduled jobs are late is still named.
 
 ## Connections out of your network
 

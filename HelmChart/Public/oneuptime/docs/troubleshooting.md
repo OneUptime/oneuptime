@@ -12,7 +12,10 @@ Valkey answer, the migrations, the queues, the disks. It prints each finding
 with its fix, then checks that the chart's ingress gateway serves OneUptime
 for your `host`. It asks from inside the cluster, so it needs no `kubectl
 exec` permission, and it fails on anything to fix. The server's setup steps
-still open, such as email and HTTPS, are listed and do not fail it. A test
+still open, such as email and HTTPS, are listed and do not fail it. So are
+OneUptime's checks that could not run, such as whether a server takes jobs
+from the queues where Valkey does not list its connections: while one could
+not run, it says how many found nothing instead of that they pass. A test
 that passes looks like:
 
 ```console
@@ -56,7 +59,15 @@ disks, the queues, telemetry it accepted and then lost and the times it was not
 receiving in the last day, telemetry it refuses now because too much waits in
 its queue, whether the clocks of PostgreSQL, ClickHouse and Valkey agree with
 its own, the version, and the server's setup steps such as email and probes. These are the same findings `npm run doctor` prints on Docker Compose
-and the Admin Dashboard shows at the top of **OneUptime Health**.
+and the Admin Dashboard shows at the top of **OneUptime Health**. A check
+OneUptime could not run, such as a query that ran out of time or a ClickHouse
+replica that did not answer, is named with why and never counted as passing:
+the line that says the datastores answer is printed only when every check ran.
+Each check gets a few seconds, so OneUptime answers within about 10: a
+datastore that takes connections but does not answer in time is named as too
+slow. When the app does not answer within 20 seconds, as when a datastore
+hangs, the script says so and goes on, and it stops its `kubectl exec` into the
+app pod after 30.
 
 OneUptime's background jobs check them every 5 minutes and keep what they
 find for 90 days. **OneUptime Health > History** in the Admin Dashboard shows

@@ -2265,10 +2265,14 @@ check_ingress() {
 # ---------------------------------------------------------------------------
 
 # Run with node inside the app pod. Prints one line a finding,
-# LEVEL|TITLE|WHAT IS WRONG|FIX, then VERSION|<version> and PROOF|<a proof
-# only this installation answers, for the address check after it>;
-# SKIP|WHY|FIX when the pod's key is one the app refuses, so nothing is
-# asked; ERROR|<why> when the app does not answer.
+# LEVEL|TITLE|WHAT IS WRONG|FIX, then UNCHECKED|CHECKS|WHY for each reason
+# checks could not run that are no finding of their own and
+# UNCHECKED_COUNT|<could not run>|<ran> (#12759), VERSION|<version> and
+# PROOF|<a proof only this installation answers, for the address check
+# after it>; SKIP|WHY|FIX when the pod's key is one the app refuses, so
+# nothing is asked; ERROR|<why> when the app does not answer, or not within
+# 20 seconds (#12760): it answers within about 10, every read it makes
+# under a deadline, so one that takes longer is stuck.
 SERVER_FINDINGS_SCRIPT='
 const port = process.env.PORT || "3002";
 const clean = (text) => String(text || "").replace(/[|\s]+/g, " ").trim();
@@ -2284,6 +2288,16 @@ const isShippedSecretValue = (value) => {
 };
 const secret = process.env.ONEUPTIME_SECRET || "";
 if (!isShippedSecretValue(secret)) {
+  /*
+   * The app answers within about 10 seconds, each read it makes under a
+   * deadline (#12760): one that takes 20 is stuck. A timer, not a signal on
+   * the request: ClusterKeyGuard holds the request that presents the key to
+   * its headers, method and redirect. Unref, so an answer ends the script.
+   */
+  setTimeout(() => {
+    console.log("ERROR|the app did not answer within 20 seconds; a datastore may be hanging");
+    process.exit(0);
+  }, 20000).unref();
   fetch("http://127.0.0.1:" + port + "/api/admin/health/doctor", {
     method: "POST",
     redirect: "manual",
@@ -2300,6 +2314,26 @@ if (!isShippedSecretValue(secret)) {
           continue;
         }
         console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence)].join("|"));
+      }
+      if (Array.isArray(answer.unchecked)) {
+        const findingIds = (answer.findings || []).map((finding) => finding && finding.id);
+        const groups = [];
+        for (const entry of answer.unchecked) {
+          if (!entry || !entry.sentence || findingIds.indexOf("unchecked-" + entry.check) !== -1) {
+            continue;
+          }
+          const title = clean(entry.title || entry.check);
+          const group = groups.find((other) => other.sentence === entry.sentence);
+          if (group) {
+            group.titles.push(title);
+          } else {
+            groups.push({ sentence: entry.sentence, titles: [title] });
+          }
+        }
+        for (const group of groups) {
+          console.log("UNCHECKED|" + group.titles.join(", ") + "|" + clean(group.sentence));
+        }
+        console.log("UNCHECKED_COUNT|" + answer.unchecked.length + "|" + (Array.isArray(answer.checked) ? answer.checked.length : 0));
       }
       if (answer.products && typeof answer.products === "object") {
         const p = answer.products;
@@ -2350,10 +2384,12 @@ SERVER_ADDRESS_PROOF=""
 # then adds no finding of its own (#12931).
 SERVER_FINDINGS_ANSWERED=false
 
-# Turns the script's lines into findings: fix is CRIT, warn is WARN.
+# Turns the script's lines into findings: fix is CRIT, warn is WARN, and a
+# check that could not run INFO (#12759).
 report_server_findings() {
   local output="$1"
   local line level title sentence fix found=0 checked=""
+  local unchecked=0 ran=0 unchecked_lines=""
 
   while IFS= read -r line; do
     case "$line" in
@@ -2381,6 +2417,15 @@ report_server_findings() {
       CHECKED\|*)
         checked=",${line#CHECKED|},"
         ;;
+      UNCHECKED\|*)
+        unchecked_lines="${unchecked_lines}${line#UNCHECKED|}
+"
+        ;;
+      UNCHECKED_COUNT\|*)
+        line="${line#UNCHECKED_COUNT|}"
+        unchecked="${line%%|*}"
+        ran="${line#*|}"
+        ;;
       PROOF\|*)
         SERVER_ADDRESS_PROOF="${line#PROOF|}"
         ;;
@@ -2403,7 +2448,28 @@ report_server_findings() {
 $output
 EOF
 
-  if [ "$found" -eq 0 ]; then
+  # The checks that could not run and are no finding of their own, a line
+  # for each reason: never read as a pass (#12759).
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    title="${line%%|*}"
+    sentence="${line#*|}"
+    info "$title: $sentence"
+    add_finding "INFO" "$title" "$sentence" "See Admin > OneUptime Health, and read the app pod's log: kubectl -n $NAMESPACE logs deploy/${RELEASE}-app --tail=200"
+  done <<EOF
+$unchecked_lines
+EOF
+
+  case "$unchecked" in
+    ''|*[!0-9]*) unchecked=0 ;;
+  esac
+  case "$ran" in
+    ''|*[!0-9]*) ran=0 ;;
+  esac
+
+  if [ "$found" -eq 0 ] && [ "$unchecked" -gt 0 ]; then
+    info "Nothing wrong found in $ran of the server's $((ran + unchecked)) checks; $unchecked could not run."
+  elif [ "$found" -eq 0 ]; then
     # The queues are moving only when the app read that a server works each
     # of them and their scheduled jobs are on time: it lists queue-workers.
     case "$checked" in
@@ -2416,6 +2482,35 @@ EOF
         ;;
     esac
   fi
+}
+
+# Seconds the app pod's own checks may take in all (#12760): the script
+# above gives up on the app at 20, so this stops only a kubectl exec that
+# hangs.
+SERVER_FINDINGS_TIMEOUT=30
+
+# Runs a command and stops it after <seconds>, answering 124 then, as
+# timeout(1) does, which macOS does not have. The command runs in a process
+# group of its own, so what it started stops with it. Its stderr is not
+# shown. A sleep that cannot run stops nothing: the command then has no
+# deadline, rather than none of its time.
+run_within() {
+  local seconds="$1"; shift
+  (
+    set -m
+    started=$SECONDS
+    "$@" </dev/null &
+    job=$!
+    ( sleep "$seconds" && kill -TERM -- "-$job" ) </dev/null >/dev/null 2>&1 &
+    watcher=$!
+    wait "$job"
+    status=$?
+    kill -TERM -- "-$watcher" 2>/dev/null
+    if [ "$status" -gt 128 ] && [ $((SECONDS - started)) -ge "$seconds" ]; then
+      exit 124
+    fi
+    exit "$status"
+  ) 2>/dev/null
 }
 
 check_server_findings() {
@@ -2434,8 +2529,13 @@ check_server_findings() {
     return
   fi
 
-  local output
-  output=$(kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT")
+  local output status=0
+  output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT") || status=$?
+  if [ "$status" -eq 124 ]; then
+    # Stopped: said as the app not answering, never as no node to run.
+    output="${output:+$output
+}ERROR|the app pod did not answer within $SERVER_FINDINGS_TIMEOUT seconds"
+  fi
   if [ -z "$output" ]; then
     APP_EXEC_ERROR=$(kube_error)
     APP_EXEC_ERROR="${APP_EXEC_ERROR:-kubectl exec gave no output}"

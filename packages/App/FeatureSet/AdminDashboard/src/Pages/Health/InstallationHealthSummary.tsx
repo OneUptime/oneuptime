@@ -1,5 +1,6 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import { UncheckedRows, UncheckedSummary } from "./UncheckedChecks";
 import {
   FINDINGS_HISTORY_COPY,
   FindingsHistoryState,
@@ -498,16 +499,19 @@ export const SelfHeartbeatLine: FunctionComponent<{
 
 /*
  * Findings, worst first, one row each, with what the Workers' record says
- * of each (#12786) when it was read.
+ * of each (#12786) when it was read. Then `after`: the checks that could
+ * not run (#12759), in the same list.
  */
 export const FindingList: FunctionComponent<{
   findings: Array<InstallationHealthFinding>;
   history?: InstallationHealthHistoryAnswer | null | undefined;
   now?: Date | undefined;
+  after?: ReactElement | undefined;
 }> = (props: {
   findings: Array<InstallationHealthFinding>;
   history?: InstallationHealthHistoryAnswer | null | undefined;
   now?: Date | undefined;
+  after?: ReactElement | undefined;
 }): ReactElement => {
   const now: Date = props.now || OneUptimeDate.getCurrentDate();
 
@@ -528,6 +532,7 @@ export const FindingList: FunctionComponent<{
           );
         },
       )}
+      {props.after}
     </ul>
   );
 };
@@ -760,7 +765,8 @@ const InstallationHealthSummary: FunctionComponent<
             />
             {findings.length > 0 ? <FindingList findings={findings} /> : <></>}
           </div>
-        ) : findings.length === 0 ? (
+        ) : findings.length === 0 &&
+          (state.answer.unchecked || []).length === 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div
               className="flex items-center gap-2 text-sm text-gray-700"
@@ -806,15 +812,20 @@ const InstallationHealthSummary: FunctionComponent<
                     : InstallationHealthLevel.Warn
                 }
               >
-                <Icon
-                  icon={
-                    fixCount > 0
-                      ? IconProp.CircleClose
-                      : IconProp.ExclaimationCircle
-                  }
-                  size={SizeProp.Regular}
-                  className={`h-5 w-5 flex-shrink-0 ${fixCount > 0 ? "text-red-500" : "text-amber-500"}`}
-                />
+                {/* Nothing found, and some checks could not run (#12759). */}
+                {fixCount + warnCount === 0 ? (
+                  <UncheckedSummary answer={state.answer} />
+                ) : (
+                  <Icon
+                    icon={
+                      fixCount > 0
+                        ? IconProp.CircleClose
+                        : IconProp.ExclaimationCircle
+                    }
+                    size={SizeProp.Regular}
+                    className={`h-5 w-5 flex-shrink-0 ${fixCount > 0 ? "text-red-500" : "text-amber-500"}`}
+                  />
+                )}
                 {fixCount > 0 ? (
                   <span
                     className="font-semibold text-red-700"
@@ -885,7 +896,12 @@ const InstallationHealthSummary: FunctionComponent<
                 <></>
               )}
             </div>
-            <FindingList findings={findings} history={record} now={now} />
+            <FindingList
+              findings={findings}
+              history={record}
+              now={now}
+              after={<UncheckedRows answer={state.answer} />}
+            />
           </div>
         )}
         {state.kind === "answer" && state.answer.selfHeartbeat ? (
