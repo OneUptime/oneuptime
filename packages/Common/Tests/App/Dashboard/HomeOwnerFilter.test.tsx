@@ -658,7 +658,9 @@ function answer(): void {
 
       if (isTotal) {
         return Promise.resolve(
-          read.modelType === Monitor ? project.totalMonitors : project.totalSlos,
+          read.modelType === Monitor
+            ? project.totalMonitors
+            : project.totalSlos,
         );
       }
 

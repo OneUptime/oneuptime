@@ -81,7 +81,7 @@ import {
  *     once, a team's records not its members', an owner row marked deleted
  *     no owner - and nothing closed, resolved, ended, healthy, archived,
  *     switched off or of another project, whoever owns it;
- *   - Me and My teams (#12735) are read for whoever opens Home: the same
+ *   - Me and My teams (#12702) are read for whoever opens Home: the same
  *     filter shows Ada her records and Bob his, and My teams what their
  *     team owns;
  *   - the totals that tell "nothing is wrong" from "nothing is set up" stay
@@ -1393,9 +1393,7 @@ describePostgres(
         expect(JSON.stringify(home.posts)).not.toContain(
           reader.userId.toString(),
         );
-        expect(JSON.stringify(home.posts)).not.toContain(
-          sreTeamId.toString(),
-        );
+        expect(JSON.stringify(home.posts)).not.toContain(sreTeamId.toString());
 
         for (const kind of HOME_KINDS) {
           const list: HomeList<BaseModel> = home.overview[kind.list];

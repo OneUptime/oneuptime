@@ -915,12 +915,13 @@ describe("filtered by owner", () => {
 
   describe("what a request sends", () => {
     test("the chip's filter, read back as a list's filter is", () => {
-      const read: OwnedBy | undefined | null =
-        readDashboardHomeOverviewRequest({
+      const read: OwnedBy | undefined | null = readDashboardHomeOverviewRequest(
+        {
           parts: ["activeIncidents"],
           totals: [],
           owners: bySre().toJSON(),
-        }).request.owners;
+        },
+      ).request.owners;
 
       expect(read).toBeInstanceOf(OwnedBy);
       expect(read!.toJSON()).toEqual(bySre().toJSON());

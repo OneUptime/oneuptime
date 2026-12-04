@@ -2691,7 +2691,7 @@ describe("Home Page & Shortcuts", () => {
 
   /*
    * Home's Owner chip is every list's (useResourceOwners), so Me and My
-   * teams (#12735) come first in it; Home sends them as words in its one
+   * teams (#12702) come first in it; Home sends them as words in its one
    * request (#12710), and the server reads them for whoever asks (#12701).
    */
   it("says Me and My teams come first in Home's Owner chip, and a link keeps them for whoever opens it", () => {
