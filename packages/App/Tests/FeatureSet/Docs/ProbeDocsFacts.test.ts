@@ -51,6 +51,8 @@ import {
   getProbeDockerRunCommandsThroughProxy,
 } from "../../../FeatureSet/Dashboard/src/Components/Probe/ProbeRunCommand";
 import { prose } from "./DocsTranslationChecks";
+import DocsPlaceholders from "../../../FeatureSet/Docs/Utils/Placeholders";
+import { AppVersion } from "Common/Server/EnvironmentConfig";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -162,6 +164,12 @@ const ENV_VAR_CONSTANT: RegExp = /_ENV_VAR: string =\s*"([A-Z0-9_]+)"/g;
 // A name a page could mean as one of the probe's variables.
 const VARIABLE_NAME: RegExp =
   /\b(PROBE_[A-Z0-9_]+|ONEUPTIME_URL|REGISTER_PROBE_KEY|PORT|HTTPS?_PROXY(?:_URL)?|NO_PROXY|https?_proxy|no_proxy)\b/g;
+/*
+ * A token the docs fill in as they serve a page, such as
+ * {{PROBE_IMAGE_TAG}}, the release in an image's tag (Docs/Utils/
+ * Placeholders, #12960): no variable anybody sets.
+ */
+const DOCS_PLACEHOLDER: RegExp = /\{\{[A-Z][A-Z0-9_]*\}\}/g;
 // A number as the probe writes one: "45000", "2_147_483_647" or "1.25".
 const NUMBER_LITERAL: RegExp = /^\d[\d_]*(?:\.\d+)?$/;
 const IDENTIFIER: RegExp = /^[A-Z][A-Z0-9_]*$/;
@@ -426,11 +434,11 @@ function variablesTheProbeReads(): Array<string> {
 // The variables a text names: in code spans and in its code blocks.
 function variablesNamedIn(markdown: string): Array<string> {
   return sorted(
-    Array.from(markdown.matchAll(VARIABLE_NAME)).map(
-      (match: RegExpMatchArray): string => {
-        return match[1] as string;
-      },
-    ),
+    Array.from(
+      markdown.replace(DOCS_PLACEHOLDER, " ").matchAll(VARIABLE_NAME),
+    ).map((match: RegExpMatchArray): string => {
+      return match[1] as string;
+    }),
   );
 }
 
@@ -1082,7 +1090,9 @@ describe("the Custom Probes page: creating and installing a probe", () => {
   /*
    * The card prints the command the Add a probe dialog prints
    * (ProbeRunCommand), line for line as the page writes it: one option a
-   * line, so the whole command reads without scrolling sideways.
+   * line, so the whole command reads without scrolling sideways. Both start
+   * the release of the OneUptime that serves them (#12960): the page as that
+   * OneUptime renders it.
    */
   it("runs the probe with the command the setup card gives", () => {
     const card: string = readSource(PROBE_SETUP_CARD);
@@ -1092,11 +1102,12 @@ describe("the Custom Probes page: creating and installing a probe", () => {
       })?.code || "";
 
     expect(card).toContain("code={getProbeDockerRunCommand(command)}");
-    expect(docker.trim()).toBe(
+    expect(DocsPlaceholders.render(docker.trim(), "en")).toBe(
       getProbeDockerRunCommand({
         probeKey: "<probe-key>",
         probeId: "<probe-id>",
         oneUptimeUrl: "https://oneuptime.com",
+        serverVersion: AppVersion,
       }),
     );
   });
@@ -1147,6 +1158,7 @@ describe("the Custom Probes page: proxies", () => {
       probeKey: "<probe-key>",
       probeId: "<probe-id>",
       oneUptimeUrl: "https://oneuptime.com",
+      serverVersion: AppVersion,
     });
 
     expect(card).toContain(
@@ -1154,7 +1166,7 @@ describe("the Custom Probes page: proxies", () => {
     );
     expect(docker.trim()).not.toBe("");
     expect(cardCommands).toContain(
-      `# With HTTP/HTTPS proxy\n${docker.trim()}\n`,
+      `# With HTTP/HTTPS proxy\n${DocsPlaceholders.render(docker.trim(), "en")}\n`,
     );
   });
 

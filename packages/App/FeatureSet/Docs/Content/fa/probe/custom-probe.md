@@ -60,13 +60,13 @@ docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
@@ -95,7 +95,7 @@ spec:
     spec:
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               value: "<probe-key>"
@@ -124,6 +124,8 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Each setup starts the probe again after it crashes and after its host restarts: Docker and Docker Compose with the `unless-stopped` restart policy, which the install script sets too, and Kubernetes with its Deployment. A probe started with an older command, without `--restart`, stays stopped after a reboot: give it the policy with `docker update --restart unless-stopped oneuptime-probe`.
 
+Each setup starts the probe from the image of the release this OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, as the install script and the command on the probe's page do, so the probe runs every check OneUptime hands it. These docs name the release of the OneUptime that serves them: on a self-hosted OneUptime, open them there, or copy the command from the probe's page.
+
 بدون شبکهٔ میزبان، مانند Deployment کوبرنتیز بالا یا Docker روی یک شبکهٔ bridge، بررسی‌های پراب از نشانی خود میزبان از دستگاه بیرون می‌روند، نشانی‌ای که پراب از درون کانتینرش نمی‌بیند. `PROBE_HOST_IP_ADDRESSES` آن نشانی را به پراب می‌گوید تا [رویدادهای امنیتی](/docs/telemetry/security-events) نظرسنجی‌ها، کشف‌ها و بررسی‌های مانیتور پراب را کار خود آن بشناسد. Deployment کوبرنتیز آن را از `status.hostIPs` می‌گیرد که هر دو نشانی یک گرهٔ دوپشته‌ای را دارد؛ در کوبرنتیز قدیمی‌تر از 1.29 از `status.hostIP` استفاده کنید. روی یک شبکهٔ bridge در Docker، نشانی میزبان را خودتان بدهید، مانند `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
 
 ### بررسی اتصال
@@ -146,30 +148,43 @@ Each setup starts the probe again after it crashes and after its host restarts: 
 
 ## به‌روزرسانی پراب
 
-پراب نسخهٔ ایمیجی را اجرا می‌کند که از آن راه‌اندازی شده است، پس برای به‌روزرسانی آن، با همان شناسه و کلید پراب، آن را از یک ایمیج تازه‌تر دوباره راه‌اندازی کنید. ایمیج `oneuptime/probe:release` همیشه تازه‌ترین نسخه است.
+A probe runs the release of the image it was started from. To update it, start it again with the same probe ID and key from the image of the release OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. The `oneuptime/probe:release` image is always the newest release, which can be newer than a self-hosted OneUptime.
 
 :::tabs
 @tab Docker
 ```bash
-docker pull oneuptime/probe:release
+docker pull oneuptime/probe:{{PROBE_IMAGE_TAG}}
 docker rm -f oneuptime-probe
 ```
 
 سپس فرمان [اجرای پراب](#اجرای-پراب) را دوباره اجرا کنید.
 @tab Docker Compose
+
+Set the probe's `image` in `docker-compose.yml` to `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, then:
+
 ```bash
 docker compose pull oneuptime-probe
 docker compose up -d oneuptime-probe
 ```
 @tab Kubernetes
 ```bash
-kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-به‌جای `<version>` نسخه‌ای را بنویسید که باید اجرا شود، مانند `17.1.0`، و همان ایمیج را در `oneuptime-probe.yaml` هم بنویسید تا با اعمال دوبارهٔ فایل بماند.
+Write the same image in `oneuptime-probe.yaml`, so that applying the file again keeps it.
+@tab install.sh
+```bash
+./oneuptime-probe/update.sh
+```
+
+`update.sh` is in the probe's folder, `./oneuptime-probe` unless you set `ONEUPTIME_PROBE_DIR`. It asks OneUptime which release it runs, starts the probe from that release's image and writes the release into the probe's `.env`. When OneUptime cannot be reached, it changes nothing and says so. For a probe installed before the install script wrote `update.sh`, run `install.sh` again with the same ID and key.
+
+To keep the probe on OneUptime's release with nobody running `update.sh`, set `ONEUPTIME_PROBE_DAILY_UPDATE=true` when you run `install.sh`: it adds `update.sh` to the crontab of the user who runs it, once a day.
 :::
 
 صفحهٔ پراب نسخه‌ای را که اجرا می‌کند زیر **وضعیت پراب** نشان می‌دهد. پرابی قدیمی‌تر از 17.1.0 نمی‌تواند کدهای یک [راز کد یک‌بارمصرف](/docs/monitor/monitor-secrets#ورود-با-کد-یکبارمصرف) را بسازد: صفحه‌اش این را می‌گوید، و فرم مانیتوری که بررسی‌اش می‌کند هم. همین دربارهٔ پرابی هم صدق می‌کند که قدیمی‌تر از آن است که بدنهٔ درخواست یک مانیتور API را بفرستد، وقتی یک آرایهٔ JSON، یک مقدار تنها یا متن است.
+
+A probe on a later release than OneUptime, such as one started from `oneuptime/probe:release` before a self-hosted OneUptime was upgraded to it, says so on its page too, with the image of OneUptime's release to start it from.
 
 وقتی پرابی یک نسخهٔ اصلی یا بیشتر از OneUptime عقب بیفتد، به مالکانش یک بار خبر داده می‌شود، همراه با آنچه ندارد و پیوندی به این بخش؛ پرابی که مالکی ندارد به مالکان پروژه خبر می‌دهد. دوباره فقط وقتی خبر داده می‌شود که از یک نسخهٔ اصلی بعدی عقب بیفتد، یا پس از به‌روزرسانی دوباره عقب بیفتد. هر کس با **پراب یک نسخهٔ اصلی عقب است** در **تنظیمات کاربر** > **تنظیمات اعلان** انتخاب می‌کند که چگونه باخبر شود: در آغاز با ایمیل. پرابی که فقط چند نسخهٔ فرعی عقب است این را در صفحهٔ خودش نشان می‌دهد و به کسی خبر داده نمی‌شود.
 
@@ -210,13 +225,13 @@ docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e HTTP_PROXY_URL=http://proxy.example.com:8080 \
   -e HTTPS_PROXY_URL=http://proxy.example.com:8080 \
   -e NO_PROXY=localhost,.internal.example.com \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
@@ -246,7 +261,7 @@ spec:
     spec:
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               value: "<probe-key>"
@@ -318,7 +333,7 @@ This probe cannot send IPv6 traffic (ping6: connect: Cannot assign requested add
 
 ```bash
 docker network create --ipv6 oneuptime-probe-ipv6
-docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:release
+docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
 Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 برای شبکه برمی‌گزینند و IPv6 خروجی پراب را پشت نشانی میزبان masquerade می‌کنند. نسخه‌های قدیمی‌تر به یک زیرشبکهٔ IPv6 صریح (برای نمونه `docker network create --ipv6 --subnet fd00:0:0:1::/64 oneuptime-probe-ipv6`) و `"ip6tables": true` همراه با `"experimental": true` در `/etc/docker/daemon.json` نیاز دارند. با Docker Compose، `network_mode: host` را بردارید و `enable_ipv6: true` را روی شبکهٔ پراب بگذارید.

@@ -60,13 +60,13 @@ docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
@@ -95,7 +95,7 @@ spec:
     spec:
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               value: "<probe-key>"
@@ -124,6 +124,8 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Each setup starts the probe again after it crashes and after its host restarts: Docker and Docker Compose with the `unless-stopped` restart policy, which the install script sets too, and Kubernetes with its Deployment. A probe started with an older command, without `--restart`, stays stopped after a reboot: give it the policy with `docker update --restart unless-stopped oneuptime-probe`.
 
+Each setup starts the probe from the image of the release this OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, as the install script and the command on the probe's page do, so the probe runs every check OneUptime hands it. These docs name the release of the OneUptime that serves them: on a self-hosted OneUptime, open them there, or copy the command from the probe's page.
+
 不使用主机网络时，例如上面的 Kubernetes Deployment，或 Docker 的桥接网络，探测器的检查会从主机自身的地址离开机器，而探测器在容器内看不到这个地址。`PROBE_HOST_IP_ADDRESSES` 把这个地址告诉它，使 [安全事件](/docs/telemetry/security-events) 能把探测器的轮询、发现和监控检查认作它自己的工作。Kubernetes Deployment 从 `status.hostIPs` 设置它，其中包含双栈节点的两个地址；在早于 1.29 的 Kubernetes 上，请使用 `status.hostIP`。在 Docker 桥接网络上，请自行提供主机的地址，例如 `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`。
 
 ### 检查它是否连接
@@ -146,30 +148,43 @@ Each setup starts the probe again after it crashes and after its host restarts: 
 
 ## 更新探测器
 
-探测器运行的是启动它的镜像的版本，因此要更新它，请使用同一个探测器 ID 和密钥，从更新的镜像重新启动它。`oneuptime/probe:release` 镜像始终是最新版本。
+A probe runs the release of the image it was started from. To update it, start it again with the same probe ID and key from the image of the release OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. The `oneuptime/probe:release` image is always the newest release, which can be newer than a self-hosted OneUptime.
 
 :::tabs
 @tab Docker
 ```bash
-docker pull oneuptime/probe:release
+docker pull oneuptime/probe:{{PROBE_IMAGE_TAG}}
 docker rm -f oneuptime-probe
 ```
 
 然后再次运行[运行探测器](#运行探测器)中的命令。
 @tab Docker Compose
+
+Set the probe's `image` in `docker-compose.yml` to `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, then:
+
 ```bash
 docker compose pull oneuptime-probe
 docker compose up -d oneuptime-probe
 ```
 @tab Kubernetes
 ```bash
-kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-将 `<version>` 替换为要运行的版本，例如 `17.1.0`，并在 `oneuptime-probe.yaml` 中写入同一个镜像，这样再次应用该文件时它会保留。
+Write the same image in `oneuptime-probe.yaml`, so that applying the file again keeps it.
+@tab install.sh
+```bash
+./oneuptime-probe/update.sh
+```
+
+`update.sh` is in the probe's folder, `./oneuptime-probe` unless you set `ONEUPTIME_PROBE_DIR`. It asks OneUptime which release it runs, starts the probe from that release's image and writes the release into the probe's `.env`. When OneUptime cannot be reached, it changes nothing and says so. For a probe installed before the install script wrote `update.sh`, run `install.sh` again with the same ID and key.
+
+To keep the probe on OneUptime's release with nobody running `update.sh`, set `ONEUPTIME_PROBE_DAILY_UPDATE=true` when you run `install.sh`: it adds `update.sh` to the crontab of the user who runs it, once a day.
 :::
 
 探测器的页面在 **探测器状态** 下显示它运行的版本。早于 17.1.0 的探测器无法生成[一次性验证码密钥](/docs/monitor/monitor-secrets#使用一次性验证码登录)的验证码：它的页面会说明这一点，它检查的监视器的表单也会。过旧而无法发送 JSON 数组、单个值或文本形式的 API 监视器请求正文的探测器也是如此。
+
+A probe on a later release than OneUptime, such as one started from `oneuptime/probe:release` before a self-hosted OneUptime was upgraded to it, says so on its page too, with the image of OneUptime's release to start it from.
 
 当探测器落后 OneUptime 一个或更多主版本时，它的所有者会收到一次通知，说明它缺少什么，并附上本节的链接；没有所有者的探测器会通知项目所有者。只有当它落后于更新的主版本，或在更新后再次落后时，才会再次通知他们。每个人在 **用户设置 → 通知设置** 下的 **探测器落后一个主版本** 中选择接收方式：默认通过电子邮件。只落后几个次版本的探测器会在其页面上显示，不会通知任何人。
 
@@ -210,13 +225,13 @@ docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e HTTP_PROXY_URL=http://proxy.example.com:8080 \
   -e HTTPS_PROXY_URL=http://proxy.example.com:8080 \
   -e NO_PROXY=localhost,.internal.example.com \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
@@ -246,7 +261,7 @@ spec:
     spec:
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               value: "<probe-key>"
@@ -318,7 +333,7 @@ This probe cannot send IPv6 traffic (ping6: connect: Cannot assign requested add
 
 ```bash
 docker network create --ipv6 oneuptime-probe-ipv6
-docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:release
+docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
 Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把探测器的出站 IPv6 伪装在主机地址之后。更早的版本需要显式的 IPv6 子网（例如 `docker network create --ipv6 --subnet fd00:0:0:1::/64 oneuptime-probe-ipv6`），以及 `/etc/docker/daemon.json` 中的 `"ip6tables": true` 和 `"experimental": true`。使用 Docker Compose 时，删除 `network_mode: host`，并在探测器的网络上设置 `enable_ipv6: true`。

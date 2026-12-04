@@ -1,3 +1,5 @@
+import ProbeImage from "Common/Types/Probe/ProbeImage";
+
 /*
  * The command that runs a custom probe, as the Network area's "Add a probe"
  * dialog and the probe's own page (CustomProbeDocumentation) print it: the
@@ -19,10 +21,12 @@
  * refuses until whoever runs it sets this to true. False is the probe's
  * own default, so the line changes nothing until someone changes it.
  *
+ * The image is the release this OneUptime runs, as install.sh picks it
+ * (#12960, Types/Probe/ProbeImage): `oneuptime/probe:release`, the newest
+ * release, can be newer than a self-hosted OneUptime.
+ *
  * Plain logic, free of React and of the browser, so App/Tests can read it.
  */
-
-export const PROBE_DOCKER_IMAGE: string = "oneuptime/probe:release";
 
 /*
  * The restart policy of every way to run a probe: this command, the docs'
@@ -39,6 +43,11 @@ export interface ProbeRunCommandData {
   probeKey: string;
   // Where the probe reaches OneUptime, such as https://oneuptime.com.
   oneUptimeUrl: string;
+  /*
+   * The release this OneUptime runs: APP_VERSION, as env.js hands it to the
+   * page ("" in development). The probe starts from that release's image.
+   */
+  serverVersion: string;
 }
 
 /*
@@ -71,7 +80,7 @@ function getDockerRunLines(
     ...moreEnvironment.map((variable: string): string => {
       return `  -e ${variable} \\`;
     }),
-    `  -d ${PROBE_DOCKER_IMAGE}`,
+    `  -d ${ProbeImage.getImage(data.serverVersion)}`,
   ];
 }
 

@@ -60,13 +60,13 @@ docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
@@ -95,7 +95,7 @@ spec:
     spec:
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               value: "<probe-key>"
@@ -124,6 +124,8 @@ Met hostnetwerk (`--network host`, `network_mode: host`) gebruikt de sonde het e
 
 Each setup starts the probe again after it crashes and after its host restarts: Docker and Docker Compose with the `unless-stopped` restart policy, which the install script sets too, and Kubernetes with its Deployment. A probe started with an older command, without `--restart`, stays stopped after a reboot: give it the policy with `docker update --restart unless-stopped oneuptime-probe`.
 
+Each setup starts the probe from the image of the release this OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, as the install script and the command on the probe's page do, so the probe runs every check OneUptime hands it. These docs name the release of the OneUptime that serves them: on a self-hosted OneUptime, open them there, or copy the command from the probe's page.
+
 Zonder hostnetwerk, zoals in de Kubernetes-Deployment hierboven of met Docker op een bridgenetwerk, verlaten de controles van de sonde de machine vanaf het eigen adres van de host, dat de sonde vanuit haar container niet kan zien. `PROBE_HOST_IP_ADDRESSES` geeft haar dat adres door, zodat [Beveiligingsgebeurtenissen](/docs/telemetry/security-events) de polls, detecties en monitorcontroles van de sonde herkent als haar eigen werk. De Kubernetes-Deployment zet het vanuit `status.hostIPs`, dat beide adressen van een dual-stack-node bevat; gebruik op Kubernetes ouder dan 1.29 `status.hostIP`. Geef op een Docker-bridgenetwerk zelf het adres van de host op, bijvoorbeeld `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
 
 ### Controleren of hij verbinding maakt
@@ -146,30 +148,43 @@ Monitors die sondes niet controleren (Handmatig, Inkomend verzoek, Inkomende e-m
 
 ## Een sonde bijwerken
 
-Een sonde draait de versie van de image waarmee hij is gestart, dus om hem bij te werken, start u hem opnieuw vanaf een nieuwere image met dezelfde sonde-ID en sleutel. De image `oneuptime/probe:release` is altijd de nieuwste versie.
+A probe runs the release of the image it was started from. To update it, start it again with the same probe ID and key from the image of the release OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. The `oneuptime/probe:release` image is always the newest release, which can be newer than a self-hosted OneUptime.
 
 :::tabs
 @tab Docker
 ```bash
-docker pull oneuptime/probe:release
+docker pull oneuptime/probe:{{PROBE_IMAGE_TAG}}
 docker rm -f oneuptime-probe
 ```
 
 Voer daarna de opdracht uit [De sonde starten](#de-sonde-starten) opnieuw uit.
 @tab Docker Compose
+
+Set the probe's `image` in `docker-compose.yml` to `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, then:
+
 ```bash
 docker compose pull oneuptime-probe
 docker compose up -d oneuptime-probe
 ```
 @tab Kubernetes
 ```bash
-kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-Vervang `<version>` door de versie die moet draaien, zoals `17.1.0`, en zet dezelfde image in `oneuptime-probe.yaml`, zodat die blijft als u het bestand opnieuw toepast.
+Write the same image in `oneuptime-probe.yaml`, so that applying the file again keeps it.
+@tab install.sh
+```bash
+./oneuptime-probe/update.sh
+```
+
+`update.sh` is in the probe's folder, `./oneuptime-probe` unless you set `ONEUPTIME_PROBE_DIR`. It asks OneUptime which release it runs, starts the probe from that release's image and writes the release into the probe's `.env`. When OneUptime cannot be reached, it changes nothing and says so. For a probe installed before the install script wrote `update.sh`, run `install.sh` again with the same ID and key.
+
+To keep the probe on OneUptime's release with nobody running `update.sh`, set `ONEUPTIME_PROBE_DAILY_UPDATE=true` when you run `install.sh`: it adds `update.sh` to the crontab of the user who runs it, once a day.
 :::
 
 De pagina van de sonde toont onder **Sondestatus** de versie die hij draait. Een sonde ouder dan 17.1.0 kan de codes van een [geheim voor eenmalige codes](/docs/monitor/monitor-secrets#aanmelden-met-een-eenmalige-code) niet maken: zijn pagina zegt dat, en ook het formulier van een monitor die hij controleert. Hetzelfde geldt voor een sonde die te oud is om de body van het verzoek van een API-monitor te versturen die een JSON-array, één waarde of tekst is.
+
+A probe on a later release than OneUptime, such as one started from `oneuptime/probe:release` before a self-hosted OneUptime was upgraded to it, says so on its page too, with the image of OneUptime's release to start it from.
 
 Raakt een sonde een hoofdversie of meer achter op OneUptime, dan worden haar eigenaren één keer gewaarschuwd, met wat ze mist en een link naar deze sectie; een sonde zonder eigenaren waarschuwt de Projecteigenaren. Ze worden pas opnieuw gewaarschuwd wanneer ze achterraakt op een latere hoofdversie, of opnieuw achterraakt nadat ze is bijgewerkt. Iedereen kiest hoe hij het hoort met **Sonde een hoofdversie achter**, onder **Gebruikersinstellingen → Meldingsinstellingen**: in het begin per e-mail. Een sonde die alleen subversies achterloopt, zegt dat op haar pagina, en niemand wordt gewaarschuwd.
 
@@ -210,13 +225,13 @@ docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e HTTP_PROXY_URL=http://proxy.example.com:8080 \
   -e HTTPS_PROXY_URL=http://proxy.example.com:8080 \
   -e NO_PROXY=localhost,.internal.example.com \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
@@ -246,7 +261,7 @@ spec:
     spec:
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               value: "<probe-key>"
@@ -318,7 +333,7 @@ Kunt u geen hostnetwerk gebruiken, koppel de sonde dan aan een Docker-netwerk me
 
 ```bash
 docker network create --ipv6 oneuptime-probe-ipv6
-docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:release
+docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
 Docker Engine 27 en nieuwer kiest een IPv6-subnet voor het netwerk en maskeert het uitgaande IPv6 van de sonde achter het adres van de host. Oudere versies hebben een expliciet IPv6-subnet nodig (bijvoorbeeld `docker network create --ipv6 --subnet fd00:0:0:1::/64 oneuptime-probe-ipv6`) en `"ip6tables": true` met `"experimental": true` in `/etc/docker/daemon.json`. Met Docker Compose verwijdert u `network_mode: host` en zet u `enable_ipv6: true` op het netwerk van de sonde.

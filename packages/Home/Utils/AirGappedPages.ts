@@ -1001,7 +1001,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           key: "run-probe",
           title: "Run it from your registry",
           description:
-            "Start the probe from your own registry, with `ONEUPTIME_URL` set to your install.",
+            "Start the probe from your own registry, at the release your install runs, with `ONEUPTIME_URL` set to your install.",
         },
         {
           key: "private-addresses",
@@ -1020,7 +1020,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           "  -e PROBE_ID=<probe-id> \\",
           "  -e ONEUPTIME_URL=https://oneuptime.example.com \\",
           "  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true \\",
-          "  -d registry.example.com/oneuptime/probe:release",
+          "  -d registry.example.com/oneuptime/probe:<version>",
         ].join("\n"),
         separator: "=",
       },
@@ -2350,7 +2350,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           key: "host-network",
           title: "Run it on host networking",
           description:
-            "Start it on the device network from the image you mirrored, so devices can reach its ports.",
+            "Start it on the device network from the image you mirrored, at the release your install runs, so devices can reach its ports.",
         },
         {
           key: "point-devices",
@@ -2366,7 +2366,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
         text: [
           "services:",
           "  oneuptime-probe:",
-          "    image: registry.example.com/oneuptime/probe:release",
+          "    image: registry.example.com/oneuptime/probe:<version>",
           "    container_name: oneuptime-probe",
           "    environment:",
           "      - PROBE_KEY=<probe-key>",

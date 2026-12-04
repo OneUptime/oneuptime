@@ -16,10 +16,9 @@ import {
   RUN_PROBE_WAITING_WITHOUT_KEY,
   getDefaultProbeName,
 } from "../../FeatureSet/Dashboard/src/Components/Network/AddProbeCopy";
-import {
-  PROBE_DOCKER_IMAGE,
-  getProbeDockerRunCommand,
-} from "../../FeatureSet/Dashboard/src/Components/Probe/ProbeRunCommand";
+import { getProbeDockerRunCommand } from "../../FeatureSet/Dashboard/src/Components/Probe/ProbeRunCommand";
+import DocsPlaceholders from "../../FeatureSet/Docs/Utils/Placeholders";
+import { AppVersion } from "Common/Server/EnvironmentConfig";
 
 /*
  * The Network area's "Add a probe" dialog (Components/Network/AddProbeModal):
@@ -88,17 +87,44 @@ describe("the command the run step prints", () => {
     probeId: "c5d2e7d0-7f7b-4b6e-9a1e-2d1e8d6d9b10",
     probeKey: "c0ffee00-1111-4222-8333-444455556666",
     oneUptimeUrl: "https://oneuptime.example.com",
+    serverVersion: "18.3.0",
   });
 
-  test("names the probe, its key and the server, one option per line", () => {
+  test("names the probe, its key, the server and its release, one option per line", () => {
     expect(command.split("\n")).toEqual([
       "docker run --name oneuptime-probe --network host --restart unless-stopped \\",
       "  -e PROBE_KEY=c0ffee00-1111-4222-8333-444455556666 \\",
       "  -e PROBE_ID=c5d2e7d0-7f7b-4b6e-9a1e-2d1e8d6d9b10 \\",
       "  -e ONEUPTIME_URL=https://oneuptime.example.com \\",
       "  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \\",
-      "  -d oneuptime/probe:release",
+      "  -d oneuptime/probe:18.3.0",
     ]);
+  });
+
+  /*
+   * `oneuptime/probe:release` is the newest release, which a self-hosted
+   * OneUptime that has not upgraded yet is older than: a probe started from
+   * it ran ahead of its server (#12960). The probe starts from the release
+   * its OneUptime runs, as install.sh starts it.
+   */
+  test("starts the release this OneUptime runs, not the newest one", () => {
+    expect(command).not.toContain("oneuptime/probe:release");
+  });
+
+  test("starts the newest release when this OneUptime runs none", () => {
+    for (const serverVersion of ["", "1.0.0", "18.4.0-rc.1"]) {
+      const lines: Array<string> = getProbeDockerRunCommand({
+        probeId: "p",
+        probeKey: "k",
+        oneUptimeUrl: "https://oneuptime.example.com",
+        serverVersion: serverVersion,
+      }).split("\n");
+
+      expect({ serverVersion, last: lines[lines.length - 1] }).toEqual({
+        serverVersion,
+        last: "  -d oneuptime/probe:release",
+      });
+    }
   });
 
   /*
@@ -142,21 +168,25 @@ describe("the command the run step prints", () => {
 
   /*
    * The docs page the dialog links to for every other way of running a
-   * probe shows this command first: the two must not drift.
+   * probe shows this command first: the two must not drift. Both start the
+   * release of the OneUptime that serves them, read from the same
+   * APP_VERSION: the docs as that OneUptime renders them.
    */
   test("is the docs' Docker command, with the placeholders filled in", () => {
-    const docs: string = fs.readFileSync(
-      path.join(DOCS_EN, "probe", "custom-probe.md"),
-      "utf8",
+    const docs: string = DocsPlaceholders.render(
+      fs.readFileSync(path.join(DOCS_EN, "probe", "custom-probe.md"), "utf8"),
+      "en",
     );
     const documented: string = getProbeDockerRunCommand({
       probeId: "<probe-id>",
       probeKey: "<probe-key>",
       oneUptimeUrl: "https://oneuptime.com",
+      serverVersion: AppVersion,
     });
+    const image: string = documented.split("\n").pop()!.replace("  -d ", "");
 
     expect(docs).toContain("```bash\n" + documented + "\n```");
-    expect(docs).toContain(`image: ${PROBE_DOCKER_IMAGE}`);
+    expect(docs).toContain(`image: ${image}`);
   });
 });
 

@@ -60,13 +60,13 @@ docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
@@ -95,7 +95,7 @@ spec:
     spec:
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               value: "<probe-key>"
@@ -124,6 +124,8 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Each setup starts the probe again after it crashes and after its host restarts: Docker and Docker Compose with the `unless-stopped` restart policy, which the install script sets too, and Kubernetes with its Deployment. A probe started with an older command, without `--restart`, stays stopped after a reboot: give it the policy with `docker update --restart unless-stopped oneuptime-probe`.
 
+Each setup starts the probe from the image of the release this OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, as the install script and the command on the probe's page do, so the probe runs every check OneUptime hands it. These docs name the release of the OneUptime that serves them: on a self-hosted OneUptime, open them there, or copy the command from the probe's page.
+
 होस्ट नेटवर्किंग के बिना, जैसे ऊपर वाले Kubernetes Deployment में या ब्रिज नेटवर्क पर Docker के साथ, प्रोब की जाँचें होस्ट के अपने पते से मशीन से बाहर जाती हैं, जिसे प्रोब अपने कंटेनर के अंदर से नहीं देख सकता। `PROBE_HOST_IP_ADDRESSES` उसे यह पता बताता है, ताकि [सुरक्षा इवेंट](/docs/telemetry/security-events) प्रोब की पोलिंग, डिस्कवरी और मॉनिटर जाँचों को उसका अपना काम पहचानें। Kubernetes Deployment इसे `status.hostIPs` से सेट करता है, जिसमें डुअल-स्टैक नोड के दोनों पते होते हैं; 1.29 से पुराने Kubernetes पर `status.hostIP` इस्तेमाल करें। Docker ब्रिज नेटवर्क पर होस्ट का पता खुद दें, जैसे `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`।
 
 ### जाँचें कि यह कनेक्ट होता है
@@ -146,30 +148,43 @@ Each setup starts the probe again after it crashes and after its host restarts: 
 
 ## प्रोब अपडेट करें
 
-प्रोब उसी इमेज का संस्करण चलाता है जिससे उसे शुरू किया गया था, इसलिए उसे अपडेट करने के लिए उसी प्रोब ID और कुंजी के साथ उसे किसी नई इमेज से फिर से शुरू करें। `oneuptime/probe:release` इमेज में हमेशा सबसे नया संस्करण होता है।
+A probe runs the release of the image it was started from. To update it, start it again with the same probe ID and key from the image of the release OneUptime runs, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. The `oneuptime/probe:release` image is always the newest release, which can be newer than a self-hosted OneUptime.
 
 :::tabs
 @tab Docker
 ```bash
-docker pull oneuptime/probe:release
+docker pull oneuptime/probe:{{PROBE_IMAGE_TAG}}
 docker rm -f oneuptime-probe
 ```
 
 फिर [प्रोब चलाएँ](#प्रोब-चलाएँ) वाला कमांड दोबारा चलाएँ।
 @tab Docker Compose
+
+Set the probe's `image` in `docker-compose.yml` to `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, then:
+
 ```bash
 docker compose pull oneuptime-probe
 docker compose up -d oneuptime-probe
 ```
 @tab Kubernetes
 ```bash
-kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-`<version>` की जगह वह संस्करण लिखें जिसे चलाना है, जैसे `17.1.0`, और यही इमेज `oneuptime-probe.yaml` में भी लिखें, ताकि फ़ाइल दोबारा लागू करने पर भी वह बनी रहे।
+Write the same image in `oneuptime-probe.yaml`, so that applying the file again keeps it.
+@tab install.sh
+```bash
+./oneuptime-probe/update.sh
+```
+
+`update.sh` is in the probe's folder, `./oneuptime-probe` unless you set `ONEUPTIME_PROBE_DIR`. It asks OneUptime which release it runs, starts the probe from that release's image and writes the release into the probe's `.env`. When OneUptime cannot be reached, it changes nothing and says so. For a probe installed before the install script wrote `update.sh`, run `install.sh` again with the same ID and key.
+
+To keep the probe on OneUptime's release with nobody running `update.sh`, set `ONEUPTIME_PROBE_DAILY_UPDATE=true` when you run `install.sh`: it adds `update.sh` to the crontab of the user who runs it, once a day.
 :::
 
 प्रोब के पेज पर **प्रोब स्थिति** के नीचे वह संस्करण दिखता है जो वह चलाता है। 17.1.0 से पुराना प्रोब किसी [वन-टाइम कोड सीक्रेट](/docs/monitor/monitor-secrets#वन-टाइम-कोड-से-साइन-इन-करना) के कोड नहीं बना सकता: उसका पेज यह बताता है, और वह जिस मॉनिटर की जाँच करता है, उसका फ़ॉर्म भी। यही बात उस प्रोब पर भी लागू होती है जो किसी API मॉनिटर की ऐसी अनुरोध बॉडी भेजने के लिए बहुत पुराना है जो JSON ऐरे, एक मान या टेक्स्ट हो।
+
+A probe on a later release than OneUptime, such as one started from `oneuptime/probe:release` before a self-hosted OneUptime was upgraded to it, says so on its page too, with the image of OneUptime's release to start it from.
 
 जब कोई प्रोब OneUptime से एक या अधिक मेजर रिलीज़ पीछे रह जाता है, तो उसके स्वामियों को एक बार बताया जाता है, साथ में यह कि उसमें क्या नहीं है और इस सेक्शन का लिंक; बिना स्वामी वाला प्रोब प्रोजेक्ट स्वामियों को बताता है। उन्हें दोबारा तभी बताया जाता है जब वह किसी बाद की मेजर रिलीज़ से पीछे रह जाए, या अपडेट होने के बाद फिर से पीछे रह जाए। हर व्यक्ति **उपयोगकर्ता सेटिंग्स → सूचना सेटिंग्स** में **प्रोब एक मेजर रिलीज़ पीछे** से चुनता है कि उसे यह कैसे पता चले: शुरुआत में ईमेल से। जो प्रोब सिर्फ़ माइनर रिलीज़ से पीछे है, वह अपने पेज पर यह दिखाता है, और किसी को नहीं बताया जाता।
 
@@ -210,13 +225,13 @@ docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e HTTP_PROXY_URL=http://proxy.example.com:8080 \
   -e HTTPS_PROXY_URL=http://proxy.example.com:8080 \
   -e NO_PROXY=localhost,.internal.example.com \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
@@ -246,7 +261,7 @@ spec:
     spec:
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               value: "<probe-key>"
@@ -318,7 +333,7 @@ This probe cannot send IPv6 traffic (ping6: connect: Cannot assign requested add
 
 ```bash
 docker network create --ipv6 oneuptime-probe-ipv6
-docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:release
+docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
 Docker Engine 27 और बाद के संस्करण नेटवर्क के लिए एक IPv6 सबनेट चुनते हैं और प्रोब के बाहर जाने वाले IPv6 को होस्ट के पते के पीछे मास्करेड करते हैं। पुराने संस्करणों को एक स्पष्ट IPv6 सबनेट चाहिए (उदाहरण के लिए `docker network create --ipv6 --subnet fd00:0:0:1::/64 oneuptime-probe-ipv6`) और `/etc/docker/daemon.json` में `"experimental": true` के साथ `"ip6tables": true`। Docker Compose में `network_mode: host` हटाएँ और प्रोब के नेटवर्क पर `enable_ipv6: true` सेट करें।

@@ -69003,5 +69003,7 @@
   "Me": "من",
   "Whose holidays these are, for whoever reads it later.": "اینکه این تعطیلات مال کیست، برای کسی که بعداً آن را می‌خواند.",
   "Final day": "روز آخر",
-  "You are not in any team": "در هیچ تیمی نیستید"
+  "You are not in any team": "در هیچ تیمی نیستید",
+  "This probe runs {{probeVersion}}, newer than this OneUptime ({{serverVersion}}). Update OneUptime, or start the probe again from {{image}}.": "This probe runs {{probeVersion}}, newer than this OneUptime ({{serverVersion}}). Update OneUptime, or start the probe again from {{image}}.",
+  "To update it, start it again from {{image}} with the same ID and key. If install.sh installed it, run update.sh in the folder install.sh made.": "To update it, start it again from {{image}} with the same ID and key. If install.sh installed it, run update.sh in the folder install.sh made."
 }

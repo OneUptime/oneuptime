@@ -10,9 +10,11 @@ import {
 } from "../FeatureSet/Docs/DocsContentSupport";
 import {
   PROBE_RESTART_POLICY,
+  ProbeRunCommandData,
   getProbeDockerRunCommand,
   getProbeDockerRunCommandsThroughProxy,
 } from "../../FeatureSet/Dashboard/src/Components/Probe/ProbeRunCommand";
+import { PROBE_IMAGE_TAG_PLACEHOLDER } from "../../FeatureSet/Docs/Utils/Placeholders";
 
 /*
  * EVERY WAY TO RUN A CUSTOM PROBE BRINGS IT BACK, ON THE HOST'S NETWORK
@@ -224,14 +226,11 @@ function airGappedCodeBlocks(): Array<string> {
   });
 }
 
-const COMMAND_DATA: {
-  probeId: string;
-  probeKey: string;
-  oneUptimeUrl: string;
-} = {
+const COMMAND_DATA: ProbeRunCommandData = {
   probeId: "c5d2e7d0-7f7b-4b6e-9a1e-2d1e8d6d9b10",
   probeKey: "c0ffee00-1111-4222-8333-444455556666",
   oneUptimeUrl: "https://oneuptime.example.com",
+  serverVersion: "18.3.0",
 };
 
 describe("every way to run a custom probe restarts it, on the host's network", () => {
@@ -281,6 +280,91 @@ describe("every way to run a custom probe restarts it, on the host's network", (
     expect(countOf(recipes, "docker run")).toBeGreaterThanOrEqual(1);
     expect(countOf(recipes, "Docker Compose")).toBeGreaterThanOrEqual(1);
     expectEveryRecipeSound(recipes);
+  });
+});
+
+/*
+ * EVERY WAY TO RUN A CUSTOM PROBE STARTS THE RELEASE ITS ONEUPTIME RUNS
+ * (#12960).
+ *
+ * `oneuptime/probe:release` is the newest release, which a self-hosted
+ * OneUptime that has not upgraded yet is older than: a probe started from it
+ * ran ahead of its server. The dashboard's commands name the release
+ * OneUptime runs; the docs' code names {{PROBE_IMAGE_TAG}}, which the
+ * OneUptime that serves them renders as its release; install.sh's compose
+ * file reads the release it wrote into the probe's .env
+ * (Probe/Tests/Install/InstallScript); and the website's air-gapped pages,
+ * which know no install, say <version>. Prose may still name
+ * `oneuptime/probe:release`, to say what it is.
+ */
+const PROBE_IMAGE_TAG: RegExp = /oneuptime\/probe:([^\s"'`]+)/g;
+
+// The tag of every probe image a block of code names.
+function probeImageTagsIn(code: string): Array<string> {
+  return Array.from(code.matchAll(PROBE_IMAGE_TAG)).map(
+    (match: RegExpMatchArray): string => {
+      return match[1] as string;
+    },
+  );
+}
+
+// The tag of every probe image the docs' code names, in one language.
+function docsProbeImageTags(
+  language: string,
+): Array<{ where: string; tag: string }> {
+  return listPages(language).flatMap(
+    (page: string): Array<{ where: string; tag: string }> => {
+      return scanMarkdown(readPage(language, page)).fences.flatMap(
+        (fence: DocsFence): Array<{ where: string; tag: string }> => {
+          return probeImageTagsIn(fence.code).map((tag: string) => {
+            return { where: `${language}/${page}:${fence.line}`, tag: tag };
+          });
+        },
+      );
+    },
+  );
+}
+
+describe("every way to run a custom probe starts the release its OneUptime runs", () => {
+  test("the dashboard's commands", () => {
+    expect(
+      probeImageTagsIn(
+        [
+          getProbeDockerRunCommand(COMMAND_DATA),
+          getProbeDockerRunCommandsThroughProxy(COMMAND_DATA),
+        ].join("\n"),
+      ),
+    ).toEqual(["18.3.0", "18.3.0", "18.3.0"]);
+  });
+
+  test.each(DOCS_LANGUAGES)("the docs' code, in %s", (language: string) => {
+    const tags: Array<{ where: string; tag: string }> =
+      docsProbeImageTags(language);
+
+    // The pages that run and update a probe are read (control).
+    expect(tags.length).toBeGreaterThanOrEqual(15);
+    expect(
+      tags.filter((entry: { tag: string }): boolean => {
+        return entry.tag !== PROBE_IMAGE_TAG_PLACEHOLDER;
+      }),
+    ).toEqual([]);
+  });
+
+  test("install.sh's compose file", () => {
+    expect(probeImageTagsIn(installScriptComposeFile())).toEqual([
+      "${PROBE_IMAGE_TAG:-release}",
+    ]);
+  });
+
+  test("the website's air-gapped pages", () => {
+    const tags: Array<string> = airGappedCodeBlocks().flatMap(
+      (code: string): Array<string> => {
+        return probeImageTagsIn(code);
+      },
+    );
+
+    expect(tags.length).toBeGreaterThanOrEqual(2);
+    expect(Array.from(new Set(tags))).toEqual(["<version>"]);
   });
 });
 
