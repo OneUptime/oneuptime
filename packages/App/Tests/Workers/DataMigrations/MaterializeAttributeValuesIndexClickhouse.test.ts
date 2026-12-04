@@ -89,6 +89,7 @@ jest.mock("Common/Server/Utils/AnalyticsDatabase/ClusterConfig", () => {
 });
 
 import MetricService from "Common/Server/Services/MetricService";
+import { ClickHouseSettings } from "Common/Server/Services/AnalyticsDatabaseService";
 import { getStorageTableName } from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
 import MaterializeAttributeValuesIndex from "../../../FeatureSet/Workers/DataMigrations/MaterializeAttributeValuesIndex";
 
@@ -139,6 +140,12 @@ integration("MaterializeAttributeValuesIndex against ClickHouse", () => {
   let clickhouse: ClickhouseDatabase;
   let client: ClickhouseClient;
   let original: Record<string, unknown> | undefined;
+  /*
+   * The suite's own reads leave the query condition cache out, where the
+   * server has one (ClickHouse 25.3 and later; 24.8 knows no such setting
+   * and refuses a query that names it).
+   */
+  let readSettings: ClickHouseSettings = {};
 
   async function rows<T>(
     query: string,
@@ -148,7 +155,7 @@ integration("MaterializeAttributeValuesIndex against ClickHouse", () => {
       query: query,
       query_params: queryParams,
       format: "JSONEachRow",
-      clickhouse_settings: { use_query_condition_cache: 0 },
+      clickhouse_settings: readSettings,
     });
 
     return (await result.json()) as Array<T>;
@@ -402,6 +409,20 @@ integration("MaterializeAttributeValuesIndex against ClickHouse", () => {
     clickhouse = new ClickhouseDatabase(options);
     client = await clickhouse.connect(options);
 
+    const conditionCache: { json: () => Promise<unknown> } = await client.query(
+      {
+        query:
+          "SELECT count() AS known FROM system.settings WHERE name = 'use_query_condition_cache'",
+        format: "JSONEachRow",
+      },
+    );
+    const [known] = (await conditionCache.json()) as Array<{
+      known: string | number;
+    }>;
+
+    readSettings =
+      Number(known?.known || 0) > 0 ? { use_query_condition_cache: 0 } : {};
+
     original = {
       database: MetricService.database,
       databaseClient: MetricService.databaseClient,
@@ -470,13 +491,17 @@ integration("MaterializeAttributeValuesIndex against ClickHouse", () => {
         { database: database },
       );
 
+      /*
+       * ClickHouse 26.7 writes the command down in brackets, 24.8 without:
+       * the same command either way.
+       */
       expect(
         queued.map((mutation: { table: string; command: string }): string => {
-          return `${mutation.table}: ${mutation.command}`;
+          return `${mutation.table}: ${mutation.command.replace(/^\((.*)\)$/, "$1")}`;
         }),
       ).toEqual([
-        `${LOG_TABLE}: (MATERIALIZE INDEX idx_attribute_values)`,
-        `${SPAN_TABLE}: (MATERIALIZE INDEX idx_attribute_values)`,
+        `${LOG_TABLE}: MATERIALIZE INDEX idx_attribute_values`,
+        `${SPAN_TABLE}: MATERIALIZE INDEX idx_attribute_values`,
       ]);
     });
 

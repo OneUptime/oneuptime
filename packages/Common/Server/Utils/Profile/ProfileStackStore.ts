@@ -87,15 +87,33 @@ function stackKey(projectId: string, stacktraceHash: string): string {
 }
 
 /*
+ * Whether each frames array a sample hands in may be stored (isStorable),
+ * worked out once an array: ingest hands every sample of a stack the same
+ * one.
+ */
+const storableFrames: WeakMap<ReadonlyArray<string>, boolean> = new WeakMap<
+  ReadonlyArray<string>,
+  boolean
+>();
+
+/*
  * Whether a stack's frames may be stored once and read back by its hash:
  * not when a frame holds the "|" its hash joins the frames with (C++'s
  * operator|, say), since two such stacks could join to the same text and
- * be read back as each other. Such a stack's samples keep their frames.
+ * be read back as each other. Such a stack's samples keep their frames -
+ * even when the other stack is stored under their hash.
  */
 function isStorable(frames: ReadonlyArray<string>): boolean {
-  return frames.every((frame: string): boolean => {
-    return !frame.includes(PROFILE_STACK_FRAME_SEPARATOR);
-  });
+  let storable: boolean | undefined = storableFrames.get(frames);
+
+  if (storable === undefined) {
+    storable = frames.every((frame: string): boolean => {
+      return !frame.includes(PROFILE_STACK_FRAME_SEPARATOR);
+    });
+    storableFrames.set(frames, storable);
+  }
+
+  return storable;
 }
 
 function releaseClaims(claims: ReadonlyArray<ProfileStackClaim>): void {
@@ -165,8 +183,16 @@ export class ProfileStackBatch {
     retentionDate: Date;
     now: Date;
   }): boolean {
-    // No frames, nothing to leave out; no hash, nothing to read them back by.
-    if (data.frames.length === 0 || !data.stacktraceHash) {
+    /*
+     * No frames, nothing to leave out; no hash, nothing to read them back
+     * by; a frame holding the separator, no hash that names this stack
+     * alone: another stack stored under it would be read back for it.
+     */
+    if (
+      data.frames.length === 0 ||
+      !data.stacktraceHash ||
+      !isStorable(data.frames)
+    ) {
       return false;
     }
 
@@ -180,7 +206,7 @@ export class ProfileStackBatch {
       return data.now.getTime() >= stored.framesLeftOutFromMs;
     }
 
-    if (this.wasWritten || !isStorable(data.frames)) {
+    if (this.wasWritten) {
       return false;
     }
 

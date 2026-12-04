@@ -312,8 +312,17 @@ export default class CloudApp extends BaseModel {
   })
   public previousRevision?: string = undefined;
 
+  /*
+   * In no index: the ingest moves it up to three times an app every five
+   * minutes, once per kind of telemetry (CloudAppService.recordApp), and
+   * only a write that changes no indexed column can be a HOT update. What
+   * reads it - the age-out of an environment's apps that stopped sending
+   * (CloudAppService.deleteUnseenForResource), the App Platforms summary's
+   * count of the apps heard from in its live window, the apps table's Last
+   * Seen filter - reads an environment's or a project's apps by an index of
+   * theirs and checks this on the row (#12720).
+   */
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Date,
