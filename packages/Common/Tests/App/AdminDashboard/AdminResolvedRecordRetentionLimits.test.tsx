@@ -1557,6 +1557,8 @@ describe("Settings > Data Retention", () => {
       "Full Check Retention",
       // How long it keeps OneUptime AI's tasks, investigations and chats (#12205).
       "AI History Retention",
+      // How long it keeps every monitor's status changes and feed (#12211).
+      "Monitor Status History Retention",
       "Telemetry Data Retention Limits",
       "Monitor Log Retention Settings",
       "Monitor Metric Retention Settings",
