@@ -68940,7 +68940,7 @@
   "Paste the iCal (.ics) link of a public holiday calendar. It is read at once, and every day after that.": "پیوند iCal (.ics) یک تقویم تعطیلات رسمی را جای‌گذاری کنید. بی‌درنگ خوانده می‌شود و پس از آن هر روز.",
   "Public holidays of our Copenhagen office.": "تعطیلات رسمی دفتر ما در کپنهاگ.",
   "Read it now instead of tomorrow.": "به‌جای فردا، همین حالا آن را بخوانید.",
-  "Stop following this calendar link? The holidays read from it are forgotten. The holidays typed in stay.": "دنبال کردن این پیوند تقویم متوقف شود؟ تعطیلاتی که از آن خوانده شده‌اند فراموش می‌شوند. تعطیلاتی که دستی وارد شده‌اند می‌مانند.",
+  "Stop following the link to {{host}}? The holidays read from it are forgotten. The holidays typed in stay.": "دنبال کردن پیوند به {{host}} متوقف شود؟ تعطیلاتی که از آن خوانده شده‌اند فراموش می‌شوند. تعطیلاتی که دستی وارد شده‌اند می‌مانند.",
   "The all-day events of the calendar link, read every day. Change them in the calendar itself.": "رویدادهای تمام‌روز پیوند تقویم که هر روز خوانده می‌شوند. آن‌ها را در خود تقویم تغییر دهید.",
   "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "ارز بودجه، با سه حرف: USD، EUR، GBP. هزینه‌هایی که با آن صورت‌حساب شده‌اند شمرده می‌شوند؛ بودجه‌ای به USD هزینه‌های تبدیل‌شده به دلار آمریکا را هم می‌شمارد.",
   "Next Rollup Due At": "زمان تجمیع بعدی",

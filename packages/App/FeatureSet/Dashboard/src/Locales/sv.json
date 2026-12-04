@@ -68940,7 +68940,7 @@
   "Paste the iCal (.ics) link of a public holiday calendar. It is read at once, and every day after that.": "Klistra in iCal-länken (.ics) till en offentlig helgdagskalender. Den läses direkt och sedan varje dag.",
   "Public holidays of our Copenhagen office.": "Helgdagarna för vårt kontor i Köpenhamn.",
   "Read it now instead of tomorrow.": "Läs den nu i stället för i morgon.",
-  "Stop following this calendar link? The holidays read from it are forgotten. The holidays typed in stay.": "Sluta följa den här kalenderlänken? Helgdagarna som lästs från den glöms. Helgdagarna som skrivits in finns kvar.",
+  "Stop following the link to {{host}}? The holidays read from it are forgotten. The holidays typed in stay.": "Sluta följa länken till {{host}}? Helgdagarna som lästs från den glöms. Helgdagarna som skrivits in finns kvar.",
   "The all-day events of the calendar link, read every day. Change them in the calendar itself.": "Kalenderlänkens heldagshändelser, lästa varje dag. Ändra dem i själva kalendern.",
   "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "Budgetens valuta, med tre bokstäver: USD, EUR, GBP. Kostnader som faktureras i den räknas; en budget i USD räknar också kostnader omräknade till amerikanska dollar.",
   "Next Rollup Due At": "Nästa sammanställning planerad",
