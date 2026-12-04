@@ -255,14 +255,14 @@ OneUptime følger hele CNAME-kæden, så en post, der peger på et af dine egne 
 
 Så snart CNAME-posten er fundet, siger dialogen "Din CNAME-post er bekræftet." og hvad der derefter sker med certifikatet. Det gratis certifikat bestilles i det øjeblik. Hvis forespørgsler til adressen stadig ikke når OneUptime, for eksempel fordi en proxy foran en selvhostet server ikke sender adressen videre, siger dialogen det: certifikatet kan ikke udstedes, før de gør.
 
-OneUptime tjekker CNAME-posten for hvert ubekræftet domæne hvert 15. minut og bekræfter dit, så snart den er live, uanset om du vender tilbage eller ej. Indtil et domæne er bekræftet, og dets certifikat er på plads, har dets række handlingen **DNS-opsætning**, der åbner den samme dialog. På et bekræftet domæne, hvis certifikatbestilling bliver ved med at mislykkes, eller hvis certifikat er udløbet, bestiller **Tjek nu** der igen og viser, hvorfor den sidste bestilling mislykkedes. Den bestiller højst én gang pr. domæne hvert 15. minut; ind imellem bliver OneUptime selv ved med at prøve igen.
+OneUptime tjekker CNAME-posten for hvert ubekræftet domæne og bekræfter dit, så snart den er live, uanset om du vender tilbage eller ej: hvert 15. minut den første time efter, at domænet er tilføjet, hver time det første døgn, dagligt de første 30 dage og ugentligt derefter. Hvis du redigerer domænet, eller et **Tjek nu** ikke finder nogen post, begynder det forfra. Indtil et domæne er bekræftet, og dets certifikat er på plads, har dets række handlingen **DNS-opsætning**, der åbner den samme dialog. På et bekræftet domæne, hvis certifikatbestilling bliver ved med at mislykkes, eller hvis certifikat er udløbet, bestiller **Tjek nu** der igen og viser, hvorfor den sidste bestilling mislykkedes. Den bestiller højst én gang pr. domæne hvert 15. minut; ind imellem bliver OneUptime selv ved med at prøve igen.
 
 ### SSL-certifikater
 
 Hvert brugerdefineret domæne får et gratis certifikat fra Let's Encrypt, der udstedes og fornyes automatisk. Der er intet at klikke på:
 
 - **Tjek nu** bestiller certifikatet i det øjeblik, posten findes. Dialogen siger derefter, at certifikatet normalt er live inden for 15 minutter.
-- Når tjekket hvert 15. minut bekræfter et domæne, bestiller det domænets certifikat i samme tjek.
+- Når et planlagt tjek bekræfter et domæne, bestiller det domænets certifikat i samme tjek.
 - Fornyelse sker automatisk, i god tid før certifikatet udløber. Hvis din DNS ikke svarer et øjeblik, mens et certifikat fornyes, bliver certifikatet ved med at blive serveret og fornyes ved et senere forsøg. Et mislykket DNS-tjek fjerner aldrig et certifikat, der stadig er gyldigt.
 
 Et nyt certifikat serveres inden for 15 minutter efter udstedelsen, fordi certifikaterne så ofte skrives ud til de servere, der svarer for dit domæne. Kolonnen Status siger _normalt_ inden for 15 minutter: når mange domæner venter på én gang, behandles de nogle få ad gangen.
@@ -294,7 +294,7 @@ Kolonnen **Status** siger, hvor langt hvert domæne er på vej mod HTTPS, i en a
 
 | Hvad kolonnen Status siger | Hvad det betyder |
 | --------------------------- | ------------- |
-| Venter på DNS: tilføj CNAME-posten. | CNAME-posten er ikke fundet endnu. Åbn **DNS-opsætning** for at se posten, tilføj den hos din DNS-udbyder, og klik derefter på **Tjek nu**, eller vent på tjekket hvert 15. minut. |
+| Venter på DNS: tilføj CNAME-posten. | CNAME-posten er ikke fundet endnu. Åbn **DNS-opsætning** for at se posten, tilføj den hos din DNS-udbyder, og klik derefter på **Tjek nu**, eller vent på det næste planlagte tjek. |
 | Udsteder et gratis certifikat, normalt inden for 15 minutter. | Posten er bekræftet, og certifikatet bliver bestilt eller skrevet ud. Du skal ikke gøre noget. |
 | Kunne endnu ikke udstede et gratis certifikat. Vi bliver ved med at prøve. | Posten er bekræftet, men bestillingen af dens certifikat mislykkedes af årsagen på linjen under. Ret årsagen, åbn derefter **DNS-opsætning**, og klik på **Tjek nu** for at bestille igen med det samme. |
 | Certifikatet er udløbet. Vi bliver ved med at prøve at forny det. | Domænets certifikat er udløbet, fordi fornyelserne mislykkedes. Åbn **DNS-opsætning**, og klik på **Tjek nu** for at forny det med det samme og se hvorfor. |

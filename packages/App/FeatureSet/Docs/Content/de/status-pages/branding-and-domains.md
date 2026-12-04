@@ -255,14 +255,14 @@ OneUptime folgt der ganzen CNAME-Kette, daher zählt auch ein Eintrag, der auf e
 
 Sobald der CNAME-Eintrag gefunden ist, sagt der Dialog „Ihr CNAME-Eintrag ist verifiziert.“ und was als Nächstes mit dem Zertifikat geschieht. Das kostenlose Zertifikat wird in diesem Moment bestellt. Erreichen Anfragen an die Adresse OneUptime trotzdem nicht, etwa weil ein Proxy vor einem selbst gehosteten Server die Adresse nicht weitergibt, sagt der Dialog das: Das Zertifikat kann erst ausgestellt werden, wenn sie es tun.
 
-OneUptime prüft den CNAME-Eintrag jeder nicht verifizierten Domain alle 15 Minuten und verifiziert Ihre, sobald er aktiv ist, ob Sie zurückkommen oder nicht. Bis eine Domain verifiziert ist und ihr Zertifikat bereitsteht, hat ihre Zeile eine Aktion **DNS-Einrichtung**, die denselben Dialog öffnet. Bei einer verifizierten Domain, deren Zertifikatsbestellung immer wieder fehlschlägt oder deren Zertifikat abgelaufen ist, bestellt **Jetzt prüfen** dort erneut und zeigt, warum die letzte Bestellung fehlgeschlagen ist. Es bestellt höchstens einmal pro Domain alle 15 Minuten; dazwischen versucht OneUptime es von selbst weiter.
+OneUptime prüft den CNAME-Eintrag jeder nicht verifizierten Domain und verifiziert Ihre, sobald er aktiv ist, ob Sie zurückkommen oder nicht: in der ersten Stunde nach dem Hinzufügen der Domain alle 15 Minuten, am ersten Tag stündlich, in den ersten 30 Tagen täglich und danach wöchentlich. Wenn Sie die Domain bearbeiten oder **Jetzt prüfen** keinen Eintrag findet, beginnt das von vorn. Bis eine Domain verifiziert ist und ihr Zertifikat bereitsteht, hat ihre Zeile eine Aktion **DNS-Einrichtung**, die denselben Dialog öffnet. Bei einer verifizierten Domain, deren Zertifikatsbestellung immer wieder fehlschlägt oder deren Zertifikat abgelaufen ist, bestellt **Jetzt prüfen** dort erneut und zeigt, warum die letzte Bestellung fehlgeschlagen ist. Es bestellt höchstens einmal pro Domain alle 15 Minuten; dazwischen versucht OneUptime es von selbst weiter.
 
 ### SSL-Zertifikate
 
 Jede eigene Domain erhält ein kostenloses Zertifikat von Let's Encrypt, automatisch ausgestellt und erneuert. Es gibt nichts zu klicken:
 
 - **Jetzt prüfen** bestellt das Zertifikat in dem Moment, in dem der Eintrag gefunden wird. Der Dialog sagt dann, dass das Zertifikat meist innerhalb von 15 Minuten aktiv ist.
-- Verifiziert die Prüfung alle 15 Minuten eine Domain, bestellt sie das Zertifikat der Domain in derselben Prüfung.
+- Verifiziert eine planmäßige Prüfung eine Domain, bestellt sie das Zertifikat der Domain in derselben Prüfung.
 - Die Erneuerung erfolgt automatisch, lange bevor das Zertifikat abläuft. Antwortet Ihr DNS für einen Moment nicht, während ein Zertifikat erneuert wird, bleibt das Zertifikat in Gebrauch und wird bei einem späteren Versuch erneuert. Eine fehlgeschlagene DNS-Prüfung entfernt nie ein Zertifikat, das noch gültig ist.
 
 Ein neues Zertifikat wird innerhalb von 15 Minuten nach seiner Ausstellung ausgeliefert, weil Zertifikate in diesem Takt auf die Server geschrieben werden, die für Ihre Domain antworten. Die Spalte Status sagt _meist_ innerhalb von 15 Minuten: Warten viele Domains zugleich, werden sie nach und nach abgearbeitet.
@@ -294,7 +294,7 @@ Die Spalte **Status** sagt, wo jede Domain auf ihrem Weg zu HTTPS steht, in eine
 
 | Was die Spalte Status sagt | Was es bedeutet |
 | --------------------------- | ------------- |
-| Warten auf DNS: Fügen Sie den CNAME-Eintrag hinzu. | Der CNAME-Eintrag ist noch nicht gefunden. Öffnen Sie **DNS-Einrichtung** für den Eintrag, fügen Sie ihn bei Ihrem DNS-Anbieter hinzu und klicken Sie dann auf **Jetzt prüfen** oder warten Sie auf die Prüfung alle 15 Minuten. |
+| Warten auf DNS: Fügen Sie den CNAME-Eintrag hinzu. | Der CNAME-Eintrag ist noch nicht gefunden. Öffnen Sie **DNS-Einrichtung** für den Eintrag, fügen Sie ihn bei Ihrem DNS-Anbieter hinzu und klicken Sie dann auf **Jetzt prüfen** oder warten Sie auf die nächste planmäßige Prüfung. |
 | Kostenloses Zertifikat wird ausgestellt, meist innerhalb von 15 Minuten. | Der Eintrag ist verifiziert, und das Zertifikat wird bestellt oder geschrieben. Nichts zu tun. |
 | Kostenloses Zertifikat konnte noch nicht ausgestellt werden. Wir versuchen es weiter. | Der Eintrag ist verifiziert, aber die Bestellung seines Zertifikats ist fehlgeschlagen, aus dem Grund in der Zeile darunter. Beheben Sie die Ursache, öffnen Sie dann **DNS-Einrichtung** und klicken Sie auf **Jetzt prüfen**, um sofort erneut zu bestellen. |
 | Zertifikat abgelaufen. Wir versuchen weiter, es zu erneuern. | Das Zertifikat der Domain ist abgelaufen, weil seine Erneuerungen fehlgeschlagen sind. Öffnen Sie **DNS-Einrichtung** und klicken Sie auf **Jetzt prüfen**, um es sofort zu erneuern und den Grund zu sehen. |

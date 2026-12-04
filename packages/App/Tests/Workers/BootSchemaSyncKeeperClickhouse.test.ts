@@ -31,7 +31,12 @@ import {
  *     the boot after that sends nothing;
  *   - a replica without the local table, as a host new to the cluster is,
  *     gets it from the next boot's CREATE TABLE IF NOT EXISTS ... ON
- *     CLUSTER, and nothing else is sent.
+ *     CLUSTER, and nothing else is sent;
+ *   - a replica without a Distributed table and a materialized view that
+ *     the replica boot reads has (#12657) - where a read by the table's
+ *     name fails and a row inserted never reaches the table the view
+ *     fills - gets both from the next boot's CREATE ... IF NOT EXISTS ...
+ *     ON CLUSTER, and the replica that had them keeps them as they were.
  *
  * Each of the App's three pools connected with CREATE DATABASE IF NOT
  * EXISTS ... ON CLUSTER on every start, as well. connect() now sends it
@@ -80,6 +85,7 @@ import ClickhouseDatabase, {
 import AnalyticsDatabaseService from "Common/Server/Services/AnalyticsDatabaseService";
 import * as ClusterConfig from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
+import logger from "Common/Server/Utils/Logger";
 import Route from "Common/Types/API/Route";
 import AnalyticsTableEngine from "Common/Types/AnalyticsDatabase/AnalyticsTableEngine";
 import Projection from "Common/Types/AnalyticsDatabase/Projection";
@@ -107,6 +113,12 @@ const connectDatabase: string = `${database}_connect`;
 
 const TABLE: string = "BootSchemaSyncTest";
 const LOCAL_TABLE: string = `${TABLE}Local`;
+
+// A table a materialized view fills from the suite's table, as the metric rollups are filled from the metrics.
+const ROLLUP: string = "BootSchemaSyncRollup";
+const LOCAL_ROLLUP: string = `${ROLLUP}Local`;
+const ROLLUP_VIEW: string = `${ROLLUP}_mv`;
+const ROLLUP_VIEW_QUERY: string = `CREATE MATERIALIZED VIEW IF NOT EXISTS ${ROLLUP_VIEW} TO ${ROLLUP} AS SELECT projectId, traceId, createdAt FROM ${TABLE}`;
 
 function columns(withService: boolean): Array<AnalyticsTableColumn> {
   const declared: Array<AnalyticsTableColumn> = [
@@ -203,11 +215,44 @@ class GrownBootSchemaSyncTestModel extends AnalyticsBaseModel {
   }
 }
 
+class BootSchemaSyncRollupModel extends AnalyticsBaseModel {
+  public constructor() {
+    super({
+      tableName: ROLLUP,
+      singularName: ROLLUP,
+      pluralName: `${ROLLUP}s`,
+      tableColumns: [
+        new AnalyticsTableColumn({
+          key: "projectId",
+          title: "Project",
+          description: "Project",
+          required: true,
+          type: TableColumnType.ObjectID,
+        }),
+        new AnalyticsTableColumn({
+          key: "traceId",
+          title: "Trace",
+          description: "Trace",
+          required: true,
+          type: TableColumnType.Text,
+        }),
+      ],
+      crudApiPath: new Route("boot-schema-sync-rollup"),
+      primaryKeys: ["projectId"],
+      sortKeys: ["projectId"],
+      partitionKey: "toYYYYMMDD(createdAt)",
+      tableEngine: AnalyticsTableEngine.MergeTree,
+      materializedViews: [{ name: ROLLUP_VIEW, query: ROLLUP_VIEW_QUERY }],
+    });
+  }
+}
+
 integration("boot's schema sync on a cluster of two replicas (#12138)", () => {
   let clickhouse: ClickhouseDatabase;
   let client: ClickhouseClient;
   let released: AnalyticsDatabaseService<AnalyticsBaseModel>;
   let grown: AnalyticsDatabaseService<AnalyticsBaseModel>;
+  let rollup: AnalyticsDatabaseService<AnalyticsBaseModel>;
   const savedEnvironment: Record<string, string | undefined> = {};
 
   async function rows(query: string): Promise<Array<JSONObject>> {
@@ -239,33 +284,60 @@ integration("boot's schema sync on a cluster of two replicas (#12138)", () => {
   }
 
   /*
-   * Boots the sync with a service, and gives back the ON CLUSTER statements
+   * The rows of a read of the query log, once a flush brings no more. An ON
+   * CLUSTER statement's QueryFinish row can reach the log a moment after its
+   * client has read the last byte, so the flush right after it can come too
+   * soon, more so on a busy machine.
+   */
+  async function loggedRows(query: string): Promise<Array<JSONObject>> {
+    let read: string | undefined = undefined;
+
+    for (let attempt: number = 0; attempt < 20; attempt++) {
+      await client.command({ query: "SYSTEM FLUSH LOGS" });
+      const logged: Array<JSONObject> = await rows(query);
+
+      if (JSON.stringify(logged) === read) {
+        return logged;
+      }
+
+      read = JSON.stringify(logged);
+      await new Promise<void>((resolve: () => void): void => {
+        setTimeout(resolve, 500);
+      });
+    }
+
+    throw new Error(`The query log kept changing: ${query}`);
+  }
+
+  /*
+   * Boots the sync with services, and gives back the ON CLUSTER statements
    * it sent, from the query log of the replica it is connected to - each as
    * what it does and to what.
    */
   async function bootWith(
-    service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+    ...services: Array<AnalyticsDatabaseService<AnalyticsBaseModel>>
   ): Promise<Array<string>> {
     const since: string = String(
       (await rows("SELECT toString(now64(6)) AS now"))[0]!["now"],
     );
 
-    await AnalyticsTableManagement.createTables([service]);
-    await AnalyticsTableManagement.createMaterializedViews([service]);
+    await AnalyticsTableManagement.createTables(services);
+    await AnalyticsTableManagement.createMaterializedViews(services);
 
-    await client.command({ query: "SYSTEM FLUSH LOGS" });
-
-    const sent: Array<JSONObject> = await rows(
-      `SELECT query FROM system.query_log WHERE event_time_microseconds >= toDateTime64('${since}', 6) AND type = 'QueryFinish' AND is_initial_query AND current_database = '${database}' AND query ILIKE '%ON CLUSTER%' ORDER BY event_time_microseconds`,
+    // Not a read: this one names ON CLUSTER too.
+    const sent: Array<JSONObject> = await loggedRows(
+      `SELECT query FROM system.query_log WHERE event_time_microseconds >= toDateTime64('${since}', 6) AND type = 'QueryFinish' AND is_initial_query AND current_database = '${database}' AND query_kind != 'Select' AND query ILIKE '%ON CLUSTER%' ORDER BY event_time_microseconds`,
     );
 
     return sent.map((row: JSONObject): string => {
       const text: string = String(row["query"]).replace(/\s+/g, " ").trim();
       const what: RegExpMatchArray | null = text.match(
-        /(CREATE TABLE IF NOT EXISTS|CREATE OR REPLACE TABLE|ADD (?:COLUMN|INDEX|PROJECTION) IF NOT EXISTS `?\w+|MATERIALIZE PROJECTION `?\w+)/,
+        /(CREATE TABLE IF NOT EXISTS \S+|CREATE OR REPLACE TABLE \S+|CREATE MATERIALIZED VIEW IF NOT EXISTS \S+|ADD (?:COLUMN|INDEX|PROJECTION) IF NOT EXISTS `?\w+|MATERIALIZE PROJECTION `?\w+)/,
       );
 
-      return what ? what[1]!.replace(/`/g, "") : text;
+      return what
+        ? what[1]!.replace(/`/g, "").replace(`${database}.`, "")
+        : text;
     });
   }
 
@@ -342,6 +414,10 @@ integration("boot's schema sync on a cluster of two replicas (#12138)", () => {
       modelType: GrownBootSchemaSyncTestModel,
       database: clickhouse,
     }) as unknown as AnalyticsDatabaseService<AnalyticsBaseModel>;
+    rollup = new AnalyticsDatabaseService<BootSchemaSyncRollupModel>({
+      modelType: BootSchemaSyncRollupModel,
+      database: clickhouse,
+    }) as unknown as AnalyticsDatabaseService<AnalyticsBaseModel>;
   });
 
   afterAll(async (): Promise<void> => {
@@ -369,8 +445,8 @@ integration("boot's schema sync on a cluster of two replicas (#12138)", () => {
 
   test("the first boot creates the local table and the Distributed table in front of it, ON CLUSTER, on both replicas", async () => {
     expect(await bootWith(released)).toEqual([
-      "CREATE TABLE IF NOT EXISTS",
-      "CREATE OR REPLACE TABLE",
+      `CREATE TABLE IF NOT EXISTS ${LOCAL_TABLE}`,
+      `CREATE OR REPLACE TABLE ${TABLE}`,
     ]);
 
     await waitUntil("both replicas hold both tables", bothTablesOnEveryReplica);
@@ -389,7 +465,7 @@ integration("boot's schema sync on a cluster of two replicas (#12138)", () => {
       "ADD INDEX IF NOT EXISTS idx_service_id",
       "ADD PROJECTION IF NOT EXISTS prj_by_service_id",
       "MATERIALIZE PROJECTION prj_by_service_id",
-      "CREATE OR REPLACE TABLE",
+      `CREATE OR REPLACE TABLE ${TABLE}`,
     ]);
 
     await waitUntil("both replicas hold what the model added", async () => {
@@ -465,9 +541,195 @@ integration("boot's schema sync on a cluster of two replicas (#12138)", () => {
         }),
     ).toEqual(["replica-1"]);
 
-    expect(await bootWith(grown)).toEqual(["CREATE TABLE IF NOT EXISTS"]);
+    expect(await bootWith(grown)).toEqual([
+      `CREATE TABLE IF NOT EXISTS ${LOCAL_TABLE}`,
+    ]);
 
     await waitUntil("both replicas hold both tables", bothTablesOnEveryReplica);
+  });
+
+  test("a replica without a Distributed table and a materialized view that the replica boot reads has, as a host new to the cluster is, gets both from the next boot's CREATE ... IF NOT EXISTS ... ON CLUSTER; the replica that had them keeps them as they were, and the boot after sends nothing (#12657)", async () => {
+    const everyRollupObject: Array<string> = [
+      `replica-1 ${ROLLUP}`,
+      `replica-1 ${LOCAL_ROLLUP}`,
+      `replica-1 ${ROLLUP_VIEW}`,
+      `replica-2 ${ROLLUP}`,
+      `replica-2 ${LOCAL_ROLLUP}`,
+      `replica-2 ${ROLLUP_VIEW}`,
+    ];
+
+    async function rollupOnEachReplica(): Promise<Array<string>> {
+      return (
+        await rows(
+          `SELECT concat(hostName(), ' ', name) AS held FROM clusterAllReplicas('${CLUSTER}', system.tables) WHERE database = '${database}' AND startsWith(name, '${ROLLUP}') ORDER BY held`,
+        )
+      ).map((row: JSONObject): string => {
+        return String(row["held"]);
+      });
+    }
+
+    async function onEveryReplica(): Promise<boolean> {
+      return (
+        JSON.stringify(await rollupOnEachReplica()) ===
+        JSON.stringify(everyRollupObject)
+      );
+    }
+
+    // The Distributed table and the view, as the replica the suite is connected to has them.
+    async function heldHere(): Promise<Array<JSONObject>> {
+      return rows(
+        `SELECT name, toString(uuid) AS uuid FROM system.tables WHERE database = '${database}' AND name IN ('${ROLLUP}', '${ROLLUP_VIEW}') ORDER BY name`,
+      );
+    }
+
+    // A table of the other replica, through remote(), which reads and writes there.
+    async function onReplica2(table: string): Promise<string> {
+      const url: URL = new URL(endpoint!);
+      const address: JSONObject = (
+        await rows(
+          `SELECT host_name, port FROM system.clusters WHERE cluster = '${CLUSTER}' AND NOT is_local`,
+        )
+      )[0]!;
+
+      return `remote(${[
+        `${String(address["host_name"])}:${String(address["port"])}`,
+        database,
+        table,
+        decodeURIComponent(url.username) || "default",
+        decodeURIComponent(url.password),
+      ]
+        .map(ClusterConfig.toStringLiteral)
+        .join(", ")})`;
+    }
+
+    // Inserts a row on replica 2, and gives back how many rows of it reached the rollup there.
+    async function insertedOnReplica2(traceId: string): Promise<number> {
+      await client.command({
+        query: `INSERT INTO FUNCTION ${await onReplica2(LOCAL_TABLE)} (projectId, traceId, serviceId) VALUES ('project', '${traceId}', 'service')`,
+      });
+
+      return Number(
+        (
+          await rows(
+            `SELECT count() AS count FROM ${await onReplica2(LOCAL_ROLLUP)} WHERE traceId = '${traceId}'`,
+          )
+        )[0]!["count"],
+      );
+    }
+
+    jest.mocked(logger.error).mockClear();
+    jest.mocked(logger.info).mockClear();
+
+    expect(await bootWith(grown, rollup)).toEqual([
+      `CREATE TABLE IF NOT EXISTS ${LOCAL_ROLLUP}`,
+      `CREATE OR REPLACE TABLE ${ROLLUP}`,
+      `CREATE MATERIALIZED VIEW IF NOT EXISTS ${ROLLUP_VIEW}`,
+    ]);
+    await waitUntil(
+      "both replicas hold the rollup, its Distributed table and its view",
+      onEveryReplica,
+    );
+
+    // Dropped from both replicas, and made again on the replica the suite is connected to, and only there.
+    await client.command({
+      query: `DROP VIEW ${database}.${ROLLUP_VIEW} ON CLUSTER '${CLUSTER}' SYNC`,
+    });
+    await client.command({
+      query: `DROP TABLE ${database}.${ROLLUP} ON CLUSTER '${CLUSTER}' SYNC`,
+    });
+
+    const onCluster: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(ClusterConfig, "onClusterClause")
+      .mockReturnValue("");
+    const distributed: string =
+      rollup.statementGenerator.toDistributedTableCreateStatement().query;
+    onCluster.mockRestore();
+    const view: string = ClusterConfig.applyClusterToMaterializedViewQuery(
+      ROLLUP_VIEW_QUERY,
+    ).replace(` ON CLUSTER '${CLUSTER}'`, "");
+
+    expect(`${distributed}\n${view}`).not.toContain("ON CLUSTER");
+    await client.command({ query: distributed });
+    await client.command({ query: view });
+
+    expect(await rollupOnEachReplica()).toEqual([
+      `replica-1 ${ROLLUP}`,
+      `replica-1 ${LOCAL_ROLLUP}`,
+      `replica-1 ${ROLLUP_VIEW}`,
+      `replica-2 ${LOCAL_ROLLUP}`,
+    ]);
+
+    // What replica 2 lacks: a row inserted there never reaches the rollup, and a read by the table's name fails.
+    expect(
+      await insertedOnReplica2("inserted-while-replica-2-lacks-the-view"),
+    ).toBe(0);
+    await expect(
+      rows(`SELECT count() AS count FROM ${await onReplica2(ROLLUP)}`),
+    ).rejects.toThrow(`There is no table \`${database}\`.\`${ROLLUP}\``);
+
+    const before: Array<JSONObject> = await heldHere();
+    expect(
+      before.map((held: JSONObject): unknown => {
+        return held["name"];
+      }),
+    ).toEqual([ROLLUP, ROLLUP_VIEW]);
+
+    expect(await bootWith(grown, rollup)).toEqual([
+      `CREATE TABLE IF NOT EXISTS ${ROLLUP}`,
+      `CREATE MATERIALIZED VIEW IF NOT EXISTS ${ROLLUP_VIEW}`,
+    ]);
+    await waitUntil(
+      "replica 2 holds the rollup's Distributed table and its view again",
+      onEveryReplica,
+    );
+
+    // The replica that had them keeps them: neither was made again.
+    expect(await heldHere()).toEqual(before);
+
+    expect(
+      await insertedOnReplica2("inserted-once-replica-2-has-the-view"),
+    ).toBe(1);
+    await waitUntil("replica 2 reads the rollup by its name", async () => {
+      return (
+        Number(
+          (
+            await rows(
+              `SELECT count() AS count FROM ${await onReplica2(ROLLUP)} WHERE traceId = 'inserted-once-replica-2-has-the-view'`,
+            )
+          )[0]!["count"],
+        ) === 1
+      );
+    });
+
+    expect(await bootWith(grown, rollup)).toEqual([]);
+
+    expect(
+      jest
+        .mocked(logger.info)
+        .mock.calls.map((call: Array<unknown>): unknown => {
+          return call[0];
+        }),
+    ).toEqual(
+      expect.arrayContaining([
+        `Distributed table ${ROLLUP} is missing on some host of the cluster - creating it there.`,
+        `Materialized view ${ROLLUP_VIEW} is missing on some host of the cluster - creating it there.`,
+      ]),
+    );
+
+    /*
+     * Nothing went wrong. On 24.8, which has no system.projections, boot
+     * also says for each table that it skips projection reconciliation
+     * (#12666): not this test's to hold.
+     */
+    expect(
+      jest
+        .mocked(logger.error)
+        .mock.calls.filter((call: Array<unknown>): boolean => {
+          return !String(
+            (call[0] as JSONObject | undefined)?.["message"],
+          ).startsWith("Failed to read the projections of ");
+        }),
+    ).toEqual([]);
   });
 
   test("connect() creates its database ON CLUSTER while some replica lacks it, and sends nothing once every replica has it", async () => {
@@ -484,10 +746,9 @@ integration("boot's schema sync on a cluster of two replicas (#12138)", () => {
 
       await pool.connect(optionsFor(connectDatabase));
       await pool.disconnect();
-      await client.command({ query: "SYSTEM FLUSH LOGS" });
 
       return (
-        await rows(
+        await loggedRows(
           `SELECT query FROM system.query_log WHERE event_time_microseconds >= toDateTime64('${since}', 6) AND type = 'QueryFinish' AND is_initial_query AND query ILIKE 'CREATE DATABASE%' AND position(query, '${connectDatabase}') > 0 ORDER BY event_time_microseconds`,
         )
       ).map((row: JSONObject): string => {

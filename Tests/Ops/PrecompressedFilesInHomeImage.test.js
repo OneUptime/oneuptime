@@ -41,8 +41,15 @@ const stages = parseStages(
   }),
 );
 
-// The production image: the last stage, which the release ships.
-const lines = instructions(stages[stages.length - 1].body);
+/*
+ * Where the production image's files are made: the build stage, which the
+ * image (the last stage, which the release ships) copies /usr/src out of.
+ */
+const build = stages.find((stage) => {
+  return stage.name === "build";
+});
+const lines = build ? instructions(build.body) : [];
+const image = instructions(stages[stages.length - 1].body);
 
 // The folders a --write line names, sorted.
 function writtenFolders(line) {
@@ -64,10 +71,11 @@ describe("the marketing site's image", () => {
     ]);
   });
 
-  test("compresses the site's own files and its stylesheet right after the stylesheet is built, as the user that owns them", () => {
-    const built = lines.indexOf("RUN npm run build:css -- --require-blog");
+  test("compresses the site's own files and its stylesheet right after the stylesheet is built, in the site's folder", () => {
+    const built = lines.findIndex((line) => {
+      return line.endsWith(" npm run build:css -- --require-blog");
+    });
     const workdir = lines.lastIndexOf("WORKDIR /usr/src/app", built);
-    const user = lines.lastIndexOf("USER node", built);
 
     expect(built).toBeGreaterThan(-1);
     expect(lines[built + 1].startsWith(WRITE)).toBe(true);
@@ -75,9 +83,31 @@ describe("the marketing site's image", () => {
       "Static",
       "build/tailwind",
     ]);
-    // From the site's folder, as node, which owns Static/ and build/.
+    // Static/ and build/ are the site's: /usr/src/app's.
     expect(workdir).toBeGreaterThan(-1);
-    expect(user).toBeGreaterThan(workdir);
+  });
+
+  test("ships what it wrote: the image copies /usr/src out of the build stage, and the prune after the compression removes none of it", () => {
+    const lastWrite = lines.reduce((last, line, index) => {
+      return line.startsWith(WRITE) ? index : last;
+    }, -1);
+    const removals = lines
+      .slice(lastWrite + 1)
+      .flatMap((line) => {
+        return line.split("&&").map((command) => {
+          return command.trim();
+        });
+      })
+      .filter((command) => {
+        return command.startsWith("rm ");
+      });
+
+    expect(build).toBeDefined();
+    expect(image).toContain("COPY --from=build /usr/src /usr/src");
+    expect(lastWrite).toBeGreaterThan(-1);
+    expect(removals).toEqual([
+      "rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build/dist",
+    ]);
   });
 
   test("names the folders Home serves its files from", () => {

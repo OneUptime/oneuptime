@@ -24,7 +24,10 @@ import {
   PROMQL_DEFAULT_MAX_ROWS,
   PROMQL_QUERY_TIMEOUT_SECONDS,
 } from "Common/Server/Utils/PromQL/PromQLMetricSeriesSource";
-import { COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE } from "Common/Server/Middleware/CompatibleQueryRateLimit";
+import {
+  COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE,
+  COMPATIBLE_QUERY_DEFAULT_REQUEST_LIMIT_PER_MINUTE,
+} from "Common/Server/Middleware/CompatibleQueryRateLimit";
 import CompatibleQueryAnswerCache, {
   CompatibleQueryAnswerApi,
   CompatibleQueryAnswerRoute,
@@ -135,7 +138,11 @@ describe("PromQL docs: the limits are the engine's", () => {
       `${PROMQL_DEFAULT_SUBQUERY_STEP_MS / 60000} minute`,
     ],
     [
-      "Queries a project may send each minute",
+      "Requests a project may send each minute",
+      formatCount(COMPATIBLE_QUERY_DEFAULT_REQUEST_LIMIT_PER_MINUTE),
+    ],
+    [
+      "Requests each minute not answered from what was kept",
       formatCount(COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE),
     ],
   ])("%s: %s", (name: string, value: string) => {
@@ -247,7 +254,7 @@ describe("PromQL docs: how long an answer is kept is how long the API keeps it",
       `A query whose time, or whose range's end, is now is worked out at most once every ${keptSeconds(HOUR_MS)} seconds and shared by everyone who asks it and may read the same services; a range of more than an hour is worked out at most every ${keptSeconds(HOUR_MS + 1)} seconds, of more than a day every ${keptSeconds(DAY_MS + 1)}, and of a week or more every ${keptSeconds(7 * DAY_MS)}.`,
     );
     expect(keptParagraph(ENGLISH)).toContain(
-      `Every query counts toward the ${formatCount(COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE)} a minute.`,
+      `A query answered from what was kept counts toward the ${formatCount(COMPATIBLE_QUERY_DEFAULT_REQUEST_LIMIT_PER_MINUTE)} requests a minute, not toward the ${formatCount(COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE)}.`,
     );
   });
 
@@ -294,6 +301,59 @@ describe("PromQL docs: how long an answer is kept is how long the API keeps it",
       }
 
       expect(paragraph).toMatch(lang === "fa" ? /۱٬۲۰۰/ : /1[.,\s]?200/);
+      expect(paragraph).toMatch(lang === "fa" ? /۱۲٬۰۰۰/ : /12[.,\s]?000/);
+    },
+  );
+});
+
+/*
+ * WHAT THE RATE COUNTS (#12690): every request is one of the project's
+ * 12,000 a minute, and only a request not answered from what was kept is
+ * one of its 1,200, as the Limits table and the troubleshooting entry say.
+ */
+describe("PromQL docs: an answer kept is a request, not a query worked out", () => {
+  test("query and query_range count a query only when they work one out", () => {
+    expect(API_SOURCE).toContain("countsQueryInRoute: true,");
+    expect(API_SOURCE).toContain("await CompatibleQueryRateLimit.countQuery({");
+
+    for (const route of ["query", "query_range"]) {
+      for (const method of ["get", "post"]) {
+        expect(API_SOURCE).toMatch(
+          new RegExp(
+            `router\\.${method}\\(\\s*\`\\$\\{PROMETHEUS_API_PATH\\}/${route}\`,\\s*\\.\\.\\.requireMetricQueryAccess,`,
+          ),
+        );
+      }
+    }
+
+    // Every other route is a query each time.
+    expect(API_SOURCE).toMatch(
+      /router\.get\(`\$\{PROMETHEUS_API_PATH\}\/series`, \.\.\.requireMetricReadAccess, series\);/,
+    );
+  });
+
+  test("the troubleshooting entry gives both limits", () => {
+    expect(ENGLISH).toContain(
+      `sent more than ${formatCount(COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE)} requests this minute that were not answered from what was kept, or more than ${formatCount(COMPATIBLE_QUERY_DEFAULT_REQUEST_LIMIT_PER_MINUTE)} in all.`,
+    );
+  });
+
+  test.each(["en", ...TRANSLATED_LANGUAGES])(
+    "%s gives both limits in its troubleshooting entry",
+    (lang: string) => {
+      const page: string = readPage(lang, PAGE);
+      const lines: Array<string> = page.split("\n");
+      const entry: number = lines.findIndex((line: string): boolean => {
+        return line.includes(
+          '"This project sent more queries this minute than OneUptime answers."',
+        );
+      });
+
+      expect(entry).toBeGreaterThan(-1);
+      expect(lines[entry + 1]).toMatch(lang === "fa" ? /۱٬۲۰۰/ : /1[.,\s]?200/);
+      expect(lines[entry + 1]).toMatch(
+        lang === "fa" ? /۱۲٬۰۰۰/ : /12[.,\s]?000/,
+      );
     },
   );
 });

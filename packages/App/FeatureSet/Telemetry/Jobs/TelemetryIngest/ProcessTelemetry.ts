@@ -1,5 +1,6 @@
 import {
   KubernetesCostIngestJobData,
+  ProbeIngestJobData,
   TelemetryIngestJobData,
   TelemetryType,
   getTelemetryIngestionBudgetSignalForTelemetryType,
@@ -77,6 +78,7 @@ import defaultDecodeByteBudget, {
 } from "../../Utils/TelemetryDecodeByteBudget";
 import TelemetryIngestionBudget from "Common/Server/Utils/Telemetry/TelemetryIngestionBudget";
 import TelemetryBodyStore from "../../Utils/TelemetryBodyStore";
+import ProbeIngestScreenshots from "../../Utils/ProbeIngestScreenshots";
 import SessionReplayChunkStore from "../../Utils/SessionReplayChunkStore";
 import SessionReplayIngestService from "../../Services/SessionReplayIngestService";
 import ProductAnalyticsEventIngestService from "../../Services/ProductAnalyticsEventIngestService";
@@ -1359,36 +1361,39 @@ export function createTelemetryJobHandler(
 
           case TelemetryType.ProbeIngest:
             if (jobData.probeIngest) {
-              if (jobData.probeIngest.jobType === "incoming-email") {
-                await processIncomingEmailFromQueue(jobData.probeIngest);
-              } else if (jobData.probeIngest.jobType === "snmp-trap") {
-                await processSnmpTrapFromQueue(jobData.probeIngest);
-              } else if (
-                jobData.probeIngest.jobType === "network-device-walk"
-              ) {
-                await processNetworkDeviceWalkFromQueue(jobData.probeIngest);
-              } else if (
-                jobData.probeIngest.jobType === "network-device-poll"
-              ) {
+              /*
+               * A check's screenshots wait in the job-body store, not in its
+               * job: they are put back before anything reads the check
+               * (ProbeIngestScreenshots, #12681).
+               */
+              const probeIngest: ProbeIngestJobData =
+                await ProbeIngestScreenshots.putBackInJob({
+                  probeIngest: jobData.probeIngest,
+                  bodyKey: jobData.bodyKey,
+                });
+
+              if (probeIngest.jobType === "incoming-email") {
+                await processIncomingEmailFromQueue(probeIngest);
+              } else if (probeIngest.jobType === "snmp-trap") {
+                await processSnmpTrapFromQueue(probeIngest);
+              } else if (probeIngest.jobType === "network-device-walk") {
+                await processNetworkDeviceWalkFromQueue(probeIngest);
+              } else if (probeIngest.jobType === "network-device-poll") {
                 // A device's newest poll (NetworkDevicePollLatestStore).
-                await processNetworkDevicePollFromQueue(jobData.probeIngest);
-              } else if (jobData.probeIngest.jobType === "snmp-trap-batch") {
+                await processNetworkDevicePollFromQueue(probeIngest);
+              } else if (probeIngest.jobType === "snmp-trap-batch") {
                 // A sender's waiting traps (SnmpTrapPendingStore).
-                await processSnmpTrapBatchFromQueue(jobData.probeIngest);
-              } else if (
-                jobData.probeIngest.jobType === "probe-response-batch"
-              ) {
-                await processProbeBatchFromQueue(jobData.probeIngest);
-              } else if (
-                jobData.probeIngest.jobType === "monitor-sweep-evaluation"
-              ) {
-                if (jobData.probeIngest.monitorSweepEvaluation) {
+                await processSnmpTrapBatchFromQueue(probeIngest);
+              } else if (probeIngest.jobType === "probe-response-batch") {
+                await processProbeBatchFromQueue(probeIngest);
+              } else if (probeIngest.jobType === "monitor-sweep-evaluation") {
+                if (probeIngest.monitorSweepEvaluation) {
                   await processMonitorSweepEvaluationFromQueue(
-                    jobData.probeIngest.monitorSweepEvaluation,
+                    probeIngest.monitorSweepEvaluation,
                   );
                 }
               } else {
-                await processProbeFromQueue(jobData.probeIngest);
+                await processProbeFromQueue(probeIngest);
               }
             }
             logger.debug(`Successfully processed probe ingest job`);
@@ -1550,8 +1555,9 @@ export function createTelemetryJobHandler(
      * deliberately NOT deleted at read time (see TelemetryBodyStore.readBody)
      * so a transient-failure retry can re-read it. Best-effort; the TTL
      * backstops a missed delete. Only OTel-type jobs, the syslog, Fluent,
-     * security events and Kubernetes cost jobs staged as they are (#12279)
-     * and session-replay jobs carry a bodyKey — and session replay stages
+     * security events and Kubernetes cost jobs staged as they are (#12279),
+     * probe ingest jobs whose checks' screenshots are staged (#12681) and
+     * session-replay jobs carry a bodyKey — and session replay stages
      * into its own keyspace with its own TTL, so it must be reclaimed
      * through its own store.
      */

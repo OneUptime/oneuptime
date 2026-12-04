@@ -122,9 +122,9 @@ Click **Continue**. If the project has verified the domain the address is on, un
 
 The **DNS Setup** dialog shows each record to add at your DNS provider, one field per row, each with a copy button: **Type** `CNAME`, **Name** the full domain you added, and **Value** your installation's dashboard CNAME record, after the domain's TXT record while the project has not verified it. For a root domain, one without a subdomain, the dialog adds a note: many DNS providers do not allow a CNAME record there, so use your provider's ALIAS, ANAME or CNAME flattening record with the same value instead.
 
-OneUptime checks every unverified domain every 15 minutes, and when the check finds the record it orders the domain's free Let's Encrypt certificate in the same check, whether or not you come back. To check right away, click **Check now**:
+OneUptime checks every unverified domain, and when the check finds the record it orders the domain's free Let's Encrypt certificate in the same check, whether or not you come back. It checks every 15 minutes for the first hour after the domain is added, hourly for the first day, daily for the first 30 days and weekly after that. Editing the domain, or a **Check now** that finds no record, starts this over. To check right away, click **Check now**:
 
-- **The record is not found yet.** The dialog stays open, and under each record says what OneUptime looked up and what came back: nothing, another value, or an address where a CNAME record was expected. A new DNS record can take a while to show up. Click **Check now** again later, or leave it to the 15-minute check.
+- **The record is not found yet.** The dialog stays open, and under each record says what OneUptime looked up and what came back: nothing, another value, or an address where a CNAME record was expected. A new DNS record can take a while to show up. Click **Check now** again later, or leave it to the scheduled checks.
 - **The record is found.** The dialog says "Your CNAME record is verified." and what happens to the certificate next. The free certificate is ordered at that moment, and is usually live within 15 minutes.
 
 Until a domain is verified and its certificate is in place, its row has a **DNS Setup** action that opens the same dialog. On a verified domain whose certificate order keeps failing, or whose certificate has expired, **Check now** there orders again and shows why the last order failed. It orders at most once per domain every 15 minutes; between those, OneUptime keeps retrying on its own, waiting a little longer after each failure in a row. Renewal is automatic, well before the certificate expires, and a failed DNS check never removes a certificate that is still valid.
@@ -135,7 +135,7 @@ The **Status** column says where each domain is on its way to HTTPS, in one of e
 
 | What the Status column says | What it means |
 | --- | --- |
-| Waiting for DNS: add the CNAME record. | The CNAME record is not found yet. Open **DNS Setup** for the record, add it at your DNS provider, then click **Check now** or wait for the 15-minute check. |
+| Waiting for DNS: add the CNAME record. | The CNAME record is not found yet. Open **DNS Setup** for the record, add it at your DNS provider, then click **Check now** or wait for the next scheduled check. |
 | Issuing a free certificate, usually within 15 minutes. | The record is verified, and the certificate is being ordered or written out. Nothing to do. |
 | Could not issue a free certificate yet. We keep trying. | The record is verified, but ordering its certificate failed, for the reason on the line below. Fix the cause, then open **DNS Setup** and click **Check now** to order again now. |
 | Certificate expired. We keep trying to renew it. | The domain's certificate has expired because its renewals failed. Open **DNS Setup** and click **Check now** to renew it now and see why. |

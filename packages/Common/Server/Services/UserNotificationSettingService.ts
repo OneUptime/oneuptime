@@ -2234,6 +2234,23 @@ export class Service extends DatabaseService<UserNotificationSetting> {
     );
   }
 
+  /*
+   * Whether a person has a setting for an event in a project at all, member
+   * or not: what a job that tells several people checks before it hands each
+   * of them to sendUserNotification, which sends nothing without one
+   * (OnCallShiftReminderRunner). Inside a pass that names them, read once
+   * for everybody it names, and a setting made since that read is still
+   * found (hasSettingFor, #12689). Elsewhere, read on its own.
+   */
+  @CaptureSpan()
+  public async hasNotificationSetting(data: {
+    userId: ObjectID;
+    projectId: ObjectID;
+    eventType: NotificationSettingEventType;
+  }): Promise<boolean> {
+    return await this.hasSettingFor(data);
+  }
+
   private async addNotificationSettingIfNotExists(
     userId: ObjectID,
     projectId: ObjectID,

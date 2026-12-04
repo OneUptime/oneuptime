@@ -5,6 +5,7 @@ import {
   IsBillingEnabled,
   IsDevelopment,
 } from "Common/Server/EnvironmentConfig";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import MarketplaceConfig from "../MarketplaceConfig";
 import VercelMarketplaceBilling from "../Vercel/VercelMarketplaceBilling";
@@ -24,7 +25,7 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(40),
   },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     if (!IsBillingEnabled || !MarketplaceConfig.isVercelConfigured()) {
       logger.debug(
         "Marketplace:VercelBilling Vercel Marketplace is not set up. Skipping job.",
@@ -32,6 +33,10 @@ RunCron(
       return;
     }
 
-    await VercelMarketplaceBilling.runAll();
+    // Starts no installation past its time limit; the next run carries on (#12556).
+    await VercelMarketplaceBilling.runAll({
+      jobName: "Marketplace:VercelBilling",
+      deadline: deadline,
+    });
   },
 );

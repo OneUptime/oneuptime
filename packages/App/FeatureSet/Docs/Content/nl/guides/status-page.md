@@ -75,7 +75,7 @@ Laat **DNS-instelling** open en klik op **Nu controleren**. Onder elk record sta
 - Op **Aangepaste domeinen** zegt de **Status** van het domein **Certificaat uitgegeven, wordt automatisch verlengd.** Ook als de pagina al opent, kan er nog even **Gratis certificaat wordt uitgegeven, meestal binnen 15 minuten.** staan.
 - Op **Start** markeert de checklist **Publiceer een statuspagina** als klaar: de stap is klaar zodra een statuspagina een monitor toont. Was het de laatste stap, dan is de checklist verdwenen.
 
-Meer is niet nodig: OneUptime verlengt het certificaat zelf. Zodra het domein in de lijst staat, controleert OneUptime het CNAME-record ervan elke 15 minuten en verifieert het domein wanneer het record live is, ook als u **DNS-instelling** sluit.
+Meer is niet nodig: OneUptime verlengt het certificaat zelf. Zodra het domein in de lijst staat, controleert OneUptime het CNAME-record ervan elke 15 minuten, daarna minder vaak, en verifieert het domein wanneer het record live is, ook als u **DNS-instelling** sluit.
 
 ## Wat er mis kan gaan
 

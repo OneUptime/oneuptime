@@ -20,13 +20,14 @@ import logger from "../Logger";
  *     for: the owners handed over with it (an incident form's template's;
  *     those a monitor's criteria names with those of the network device it
  *     watches, MonitorIncident and MonitorAlert, #12533; an SLO rule's,
- *     EvaluateSlos, and a network site's, NetworkSiteService, #12642), and
- *     the project's owner rules - Chain;
+ *     EvaluateSlos, and a network site's, NetworkSiteService, #12642; a
+ *     grouping rule's for the episode it opens, #12693), and the project's
+ *     owner rules - Chain;
  *   - the code that made it, once the create has returned - Caller. A
  *     server that stops in between loses these, so OneUptime's own
- *     incidents and alerts no longer get owners this way (#12642). Other
- *     records still do: the episode a grouping rule opens, a recurring
- *     maintenance event, an imported on-call policy.
+ *     incidents, alerts and episodes no longer get owners this way (#12642,
+ *     #12693). Other records still do: a recurring maintenance event, an
+ *     imported on-call policy.
  *
  * A run of the job in between found no owners and told the project's
  * owners, and the incident's owners - the people it is for - never heard

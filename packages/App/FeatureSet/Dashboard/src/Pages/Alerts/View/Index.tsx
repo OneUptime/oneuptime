@@ -27,6 +27,8 @@ import Alert from "Common/Models/DatabaseModels/Alert";
 import AlertEpisode from "Common/Models/DatabaseModels/AlertEpisode";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
+import ProjectUtil from "Common/UI/Utils/Project";
+import AlertStateUtil from "../../../Utils/AlertState";
 import AlertStateTimeline from "Common/Models/DatabaseModels/AlertStateTimeline";
 import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -667,7 +669,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       // Independent reads: fetch them together instead of one after another.
       const [alertTimelines, alertStates, alert]: [
         ListResult<AlertStateTimeline>,
-        ListResult<AlertState>,
+        Array<AlertState> | null,
         Alert | null,
       ] = await Promise.all([
         ModelAPI.getList<AlertStateTimeline>({
@@ -691,22 +693,16 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             startsAt: SortOrder.Ascending,
           },
         }),
-        ModelAPI.getList<AlertState>({
-          modelType: AlertState,
-          query: {},
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            name: true,
-            isAcknowledgedState: true,
-            isResolvedState: true,
-            order: true,
-          },
-          sort: {
-            order: SortOrder.Ascending,
-          },
-        }),
+        /*
+         * The project's states: on a first load, through the cache, and
+         * handed to the header too (#12443). Nothing this page does changes
+         * them, so a refresh after an action keeps the ones it holds.
+         */
+        options.isBackgroundRefresh
+          ? Promise.resolve(null)
+          : AlertStateUtil.getAlertStatesToDraw(
+              ProjectUtil.getCurrentProjectId(),
+            ),
         ModelAPI.getItem<Alert>({
           id: modelId,
           modelType: Alert,
@@ -831,7 +827,9 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       );
 
       setTelemetryQuery(telemetryQuery);
-      setAlertStates(alertStates.data as AlertState[]);
+      if (alertStates) {
+        setAlertStates(alertStates);
+      }
       setAlertStateTimeline(alertTimelines.data as AlertStateTimeline[]);
       setError("");
       setRefreshError("");
@@ -855,9 +853,13 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
    * background: the cards stay mounted, so an open disclosure, the selected
    * telemetry tab, the AI panel's polling and the scroll position all survive
    * an acknowledge or an edit.
+   *
+   * It returns the refresh, for whoever waits for it: the header, after its
+   * own state action, holds its buttons until the timeline it is handed has
+   * been read again (#12443). It never fails: a failure is the refresh error.
    */
-  const refreshData: () => void = (): void => {
-    fetchData({ isBackgroundRefresh: true }).catch((err: Error) => {
+  const refreshData: () => Promise<void> = (): Promise<void> => {
+    return fetchData({ isBackgroundRefresh: true }).catch((err: Error) => {
       setRefreshError(BaseAPI.getFriendlyMessage(err));
     });
   };
@@ -1168,8 +1170,11 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
               : undefined
           }
           onViewAIInvestigation={handleViewAIInvestigation}
-          onActionComplete={() => {
-            refreshData();
+          // What this page read, so the header reads neither again (#12443).
+          states={alertStates}
+          stateTimeline={alertStateTimeline}
+          onActionComplete={(): Promise<void> => {
+            const refreshed: Promise<void> = refreshData();
             setDetailsRefresher((current: boolean): boolean => {
               return !current;
             });
@@ -1177,6 +1182,8 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             refreshFeed();
             // Acknowledging it ends the reader's own page, if they had one.
             passOn.refresh();
+            // The header waits for the timeline it is handed to be read again.
+            return refreshed;
           }}
         />
         {passOn.dialog}

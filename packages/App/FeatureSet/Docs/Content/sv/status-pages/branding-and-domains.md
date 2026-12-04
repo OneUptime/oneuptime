@@ -255,14 +255,14 @@ OneUptime följer hela CNAME-kedjan, så en post som pekar på ett av dina egna 
 
 Så snart CNAME-posten har hittats säger dialogrutan "Din CNAME-post är verifierad." och vad som händer med certifikatet sedan. Det kostnadsfria certifikatet beställs i det ögonblicket. Om förfrågningar till adressen fortfarande inte når OneUptime, till exempel för att en proxy framför en egenhostad server inte skickar vidare adressen, säger dialogrutan det: certifikatet kan inte utfärdas förrän de gör det.
 
-OneUptime kontrollerar CNAME-posten för varje overifierad domän var 15:e minut och verifierar din så snart den är aktiv, oavsett om du kommer tillbaka eller inte. Tills en domän är verifierad och dess certifikat är på plats har dess rad åtgärden **DNS-inställning**, som öppnar samma dialogruta. På en verifierad domän vars certifikatbeställning fortsätter att misslyckas, eller vars certifikat har gått ut, beställer **Kontrollera nu** där på nytt och visar varför den senaste beställningen misslyckades. Den beställer högst en gång per domän var 15:e minut; däremellan fortsätter OneUptime att försöka på egen hand.
+OneUptime kontrollerar CNAME-posten för varje overifierad domän och verifierar din så snart den är aktiv, oavsett om du kommer tillbaka eller inte: var 15:e minut den första timmen efter att domänen har lagts till, varje timme det första dygnet, dagligen de första 30 dagarna och varje vecka därefter. Om du redigerar domänen, eller om **Kontrollera nu** inte hittar någon post, börjar det om. Tills en domän är verifierad och dess certifikat är på plats har dess rad åtgärden **DNS-inställning**, som öppnar samma dialogruta. På en verifierad domän vars certifikatbeställning fortsätter att misslyckas, eller vars certifikat har gått ut, beställer **Kontrollera nu** där på nytt och visar varför den senaste beställningen misslyckades. Den beställer högst en gång per domän var 15:e minut; däremellan fortsätter OneUptime att försöka på egen hand.
 
 ### SSL-certifikat
 
 Varje anpassad domän får ett kostnadsfritt certifikat från Let's Encrypt, som utfärdas och förnyas automatiskt. Det finns ingenting att klicka på:
 
 - **Kontrollera nu** beställer certifikatet i samma ögonblick som posten hittas. Dialogrutan säger sedan att certifikatet vanligtvis är aktivt inom 15 minuter.
-- När kontrollen var 15:e minut verifierar en domän beställer den domänens certifikat i samma kontroll.
+- När en schemalagd kontroll verifierar en domän beställer den domänens certifikat i samma kontroll.
 - Förnyelse sker automatiskt, i god tid innan certifikatet går ut. Om din DNS inte svarar en stund medan ett certifikat förnyas fortsätter certifikatet att serveras och förnyas vid ett senare försök. En misslyckad DNS-kontroll tar aldrig bort ett certifikat som fortfarande är giltigt.
 
 Ett nytt certifikat serveras inom 15 minuter efter att det har utfärdats, eftersom certifikaten så ofta skrivs ut till de servrar som svarar för din domän. Kolumnen Status säger _vanligtvis_ inom 15 minuter: när många domäner väntar samtidigt behandlas de några i taget.
@@ -294,7 +294,7 @@ Kolumnen **Status** säger hur långt varje domän har kommit på vägen mot HTT
 
 | Vad kolumnen Status säger | Vad det betyder |
 | --------------------------- | ------------- |
-| Väntar på DNS: lägg till CNAME-posten. | CNAME-posten har inte hittats än. Öppna **DNS-inställning** för att se posten, lägg till den hos din DNS-leverantör och klicka sedan på **Kontrollera nu** eller vänta på kontrollen var 15:e minut. |
+| Väntar på DNS: lägg till CNAME-posten. | CNAME-posten har inte hittats än. Öppna **DNS-inställning** för att se posten, lägg till den hos din DNS-leverantör och klicka sedan på **Kontrollera nu** eller vänta på nästa schemalagda kontroll. |
 | Utfärdar ett gratis certifikat, vanligtvis inom 15 minuter. | Posten är verifierad, och certifikatet beställs eller skrivs ut. Du behöver inte göra något. |
 | Kunde inte utfärda ett gratis certifikat ännu. Vi fortsätter att försöka. | Posten är verifierad, men beställningen av dess certifikat misslyckades, av orsaken på raden under. Åtgärda orsaken, öppna sedan **DNS-inställning** och klicka på **Kontrollera nu** för att beställa på nytt direkt. |
 | Certifikatet har gått ut. Vi fortsätter att försöka förnya det. | Domänens certifikat har gått ut eftersom förnyelserna misslyckades. Öppna **DNS-inställning** och klicka på **Kontrollera nu** för att förnya det direkt och se varför. |

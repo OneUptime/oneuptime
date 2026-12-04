@@ -7,9 +7,10 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
  * The report visited every project with a plan every day, and most had
  * nothing to report. MeteredReportVisits asks of each page of projects
  * which have something: Postgres first (usage staged in the window, active
- * monitors, a monitor count the payment provider still holds, unreported
- * usage, a billing start not kept yet), then ClickHouse, for the others
- * only (telemetry in the window). These tests answer both here and pin:
+ * monitors of a project that may be billed for them, a monitor count the
+ * payment provider still holds, unreported usage, a billing start not kept
+ * yet), then ClickHouse, for the others only (telemetry in the window).
+ * These tests answer both here and pin:
  *
  *   - the statement and what it is handed;
  *   - ClickHouse is asked only about the projects Postgres found nothing
@@ -114,6 +115,7 @@ import MeteredReportPass, {
 import PayAsYouGoBillingService from "Common/Server/Services/PayAsYouGoBillingService";
 import ServerMeteredPlan from "Common/Server/Types/Billing/MeteredPlan/ServerMeteredPlan";
 import type { MeteredReportAuthorization } from "Common/Server/Types/Billing/MeteredReportAuthorization";
+import OneUptimeDate from "Common/Types/Date";
 import DatabaseNotConnectedException from "Common/Types/Exception/DatabaseNotConnectedException";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import { getJestSpyOn } from "Common/Tests/Spy";
@@ -268,6 +270,21 @@ describe("MeteredReportVisits", () => {
       );
     });
 
+    test("counts the monitors only of a project that may be billed for them: a paid plan, a marketplace, a reseller agreement, or a payment method on file, not read yet, or last read as none over a week ago (#12607)", () => {
+      expect(statement).toContain(
+        'OR ((p."paymentProviderPlanId" = ANY($5::text[]) OR p."billingMarketplace" IS NOT NULL OR (p."resellerId" IS NOT NULL AND p."resellerPlanId" IS NOT NULL) OR (p."paymentProviderCustomerId" IS NOT NULL AND (p."paymentProviderHasPaymentMethod" IS DISTINCT FROM false OR p."paymentProviderPaymentMethodReadAt" IS NULL OR p."paymentProviderPaymentMethodReadAt" < $6))) AND (p."currentActiveMonitorsCount" > 0 OR EXISTS (SELECT 1 FROM "Monitor" m WHERE m."projectId" = p."_id" AND m."monitorType" <> $4 AND m."deletedAt" IS NULL))) ',
+      );
+      // Nowhere else: no monitor leads to a visit without that.
+      expect(statement.split('"currentActiveMonitorsCount"')).toHaveLength(2);
+      expect(statement.split('FROM "Monitor"')).toHaveLength(2);
+    });
+
+    test("finds a project whose payment provider still holds a monitor count, whatever its plan", () => {
+      expect(statement).toContain(
+        'AND (p."paymentProviderActiveMonitorsCount" > 0 OR ',
+      );
+    });
+
     test("finds usage never reported that costs something, as the index of those rows holds them", () => {
       expect(statement).toContain(
         'EXISTS (SELECT 1 FROM "TelemetryUsageBilling" u WHERE u."projectId" = p."_id" AND u."isReportedToBillingProvider" = false AND u."totalCostInUSD" > 0 AND u."deletedAt" IS NULL)',
@@ -280,8 +297,11 @@ describe("MeteredReportVisits", () => {
       );
     });
 
-    test("is handed the page's ids once each in lower case, the window, Manual's type and the paid plans' prices", async () => {
+    test("is handed the page's ids once each in lower case, the window, Manual's type, the paid plans' prices and a week ago", async () => {
       answer({ found: [], withTelemetry: [] });
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        new Date("2026-12-03T06:00:00.000Z"),
+      );
 
       await MeteredReportVisits.readProjectsWithSomethingToReport({
         projectIds: [
@@ -305,6 +325,7 @@ describe("MeteredReportVisits", () => {
           "price_scale_month",
           "price_scale_year",
         ],
+        new Date("2026-11-26T06:00:00.000Z"),
       ]);
     });
 

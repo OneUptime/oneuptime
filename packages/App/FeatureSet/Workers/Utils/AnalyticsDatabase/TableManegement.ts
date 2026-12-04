@@ -77,8 +77,10 @@ export default class AnalyticsTableManagement {
       const storageTableName: string = getStorageTableName(
         service.model.tableName,
       );
+      const onEveryHost: Set<string> | null =
+        tablesOnEveryHost.get(databaseName) ?? null;
 
-      if (tablesOnEveryHost.get(databaseName)?.has(storageTableName)) {
+      if (onEveryHost?.has(storageTableName)) {
         /*
          * Every host has it, so CREATE TABLE IF NOT EXISTS would do nothing
          * on any of them: leave it out (see getTablesOnEveryHost). What the
@@ -135,7 +137,7 @@ export default class AnalyticsTableManagement {
        * table's columns / indexes / projections so the Distributed layout
        * matches.
        */
-      await this.reconcileDistributedTable(service);
+      await this.reconcileDistributedTable(service, onEveryHost);
     }
   }
 
@@ -154,15 +156,21 @@ export default class AnalyticsTableManagement {
    * HelmChart/Docs/IncreaseClickhouseShards.md relies on. The rest of the
    * sync only reads, and issues DDL only for what it finds missing.
    *
+   * The same set tells reconcileDistributedTable(), and a second read tells
+   * createMaterializedViews(), which Distributed tables and views some host
+   * lacks while this one has them (#12657): system.tables lists those too.
+   *
    * A cluster of one host, this server: its own system.tables. More hosts:
    * every host's, through clusterAllReplicas, a table counting once for each
    * host that has it (ClusterConfig.getNamesOnEveryHostQuery). null, and so
    * every CREATE goes out as before, when the cluster is not defined on this
    * server, or the read fails (a host that cannot be reached, a user without
-   * the REMOTE grant).
+   * the REMOTE grant). The warning then says what the caller does instead:
+   * ifUnknown.
    */
   public static async getTablesOnEveryHost(
     service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+    ifUnknown: string = "issuing CREATE TABLE IF NOT EXISTS ... ON CLUSTER for every analytics table, as on a first start",
   ): Promise<Set<string> | null> {
     const databaseName: string | undefined =
       service.database.getDatasourceOptions().database;
@@ -200,7 +208,7 @@ export default class AnalyticsTableManagement {
       );
     } catch (error) {
       logger.warn({
-        message: `Could not read which tables every host of ClickHouse cluster ${getClickhouseClusterName()} has - issuing CREATE TABLE IF NOT EXISTS ... ON CLUSTER for every analytics table, as on a first start.`,
+        message: `Could not read which tables every host of ClickHouse cluster ${getClickhouseClusterName()} has - ${ifUnknown}.`,
         error: (error as Error).message,
       });
       return null;
@@ -301,9 +309,15 @@ export default class AnalyticsTableManagement {
    *
    * The `_preclustered` suffix MUST match ConvertAnalyticsTablesToCluster's
    * PRECLUSTER_SUFFIX.
+   *
+   * tablesOnEveryHost: the tables every host of the cluster has, as
+   * getTablesOnEveryHost() read them, or null when that is not known. It is
+   * how a host that lacks the Distributed table gets it while this host has
+   * it (#12657).
    */
   private static async reconcileDistributedTable(
     service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+    tablesOnEveryHost: Set<string> | null = null,
   ): Promise<void> {
     const tableName: string = service.model.tableName;
     const preclustered: string = `${tableName}_preclustered`;
@@ -373,6 +387,26 @@ export default class AnalyticsTableManagement {
      */
     if (existingEngine && existingEngine.startsWith("Distributed")) {
       if (await this.isDistributedTableUpToDate(service)) {
+        if (tablesOnEveryHost && !tablesOnEveryHost.has(tableName)) {
+          /*
+           * Right on this host, but some host of the cluster lacks it: a
+           * host new to the cluster, or one that lost it (#12657). A read or
+           * insert sent to that host by this name fails with UNKNOWN_TABLE.
+           * CREATE TABLE IF NOT EXISTS ... ON CLUSTER makes it there (each
+           * host runs the cluster's DDL in order, so after any CREATE of the
+           * local table above), and leaves the other hosts' copies, and
+           * their UUIDs, as they are.
+           */
+          logger.info(
+            `Distributed table ${tableName} is missing on some host of the cluster - creating it there.`,
+          );
+          await service.execute(
+            service.statementGenerator.toDistributedTableCreateStatement({
+              ifNotExists: true,
+            }),
+            MigrationExecuteOptions,
+          );
+        }
         return;
       }
       logger.info(
@@ -996,12 +1030,27 @@ export default class AnalyticsTableManagement {
    * A single failing view is logged and skipped rather than aborting
    * startup — the read path falls back to the base table, so a missing
    * MV degrades dashboard performance but does not take the worker down.
+   *
+   * Whether a view exists, and whether it has drifted, is read on this
+   * host. A view this host has as the model defines it is then looked for
+   * on every host of the cluster (#12657): a host that lacks it - a host
+   * new to the cluster, or one that lost it - gets the model's CREATE
+   * MATERIALIZED VIEW IF NOT EXISTS ... ON CLUSTER, which does nothing on
+   * the hosts that have it. Without the view, rows inserted on that host
+   * never reach the table it fills. Which tables every host has is read
+   * once per database, the first time such a view needs it; when that
+   * cannot be read, the view is left as it is.
    */
   public static async createMaterializedViews(
     services: Array<
       AnalyticsDatabaseService<AnalyticsBaseModel>
     > = AnalyticsServices,
   ): Promise<void> {
+    const tablesOnEveryHost: Map<string, Set<string> | null> = new Map<
+      string,
+      Set<string> | null
+    >();
+
     for (const service of services) {
       const materializedViews: Array<MaterializedView> =
         service.model.materializedViews || [];
@@ -1020,9 +1069,33 @@ export default class AnalyticsTableManagement {
             );
 
             if (!drifted) {
-              logger.debug(
-                `Materialized view ${materializedView.name} already exists and matches the model - skipping create.`,
+              const databaseName: string =
+                service.database.getDatasourceOptions().database || "";
+
+              if (!tablesOnEveryHost.has(databaseName)) {
+                tablesOnEveryHost.set(
+                  databaseName,
+                  await this.getTablesOnEveryHost(
+                    service,
+                    "creating only the materialized views this host lacks",
+                  ),
+                );
+              }
+
+              const onEveryHost: Set<string> | null =
+                tablesOnEveryHost.get(databaseName) ?? null;
+
+              if (!onEveryHost || onEveryHost.has(materializedView.name)) {
+                logger.debug(
+                  `Materialized view ${materializedView.name} already exists and matches the model - skipping create.`,
+                );
+                continue;
+              }
+
+              logger.info(
+                `Materialized view ${materializedView.name} is missing on some host of the cluster - creating it there.`,
               );
+              await this.createMaterializedView(service, materializedView);
               continue;
             }
 

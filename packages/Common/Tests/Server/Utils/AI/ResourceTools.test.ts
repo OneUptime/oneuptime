@@ -33,6 +33,7 @@ import ModelPermission from "../../../../Server/Types/AnalyticsDatabase/ModelPer
 import AggregateBy from "../../../../Server/Types/AnalyticsDatabase/AggregateBy";
 import DatabaseRequestType from "../../../../Server/Types/BaseDatabase/DatabaseRequestType";
 import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
+import { getAnalyticsDimensionAlias } from "../../../../Server/Utils/Telemetry/AnalyticsDimensionAlias";
 import AIToolbox, {
   ToolCallOutcome,
 } from "../../../../Server/Utils/AI/Toolbox/Index";
@@ -1583,6 +1584,11 @@ describe("resource query integration with real analytics SQL builders", () => {
   test("real trace analytics preserves membership and owned scope together and returns operation errors", async () => {
     traces.mockRestore();
     accessible.mockResolvedValue(readScopeOf([otherId]));
+    /*
+     * ClickHouse answers the operation under the alias the statement selects
+     * it as, dim_0_name since #12569, not as a column named name.
+     */
+    const operationAlias: string = getAnalyticsDimensionAlias("name", 0);
     const execute: jest.SpyInstance = jest
       .spyOn(SpanService, "executeQuery")
       .mockResolvedValue({
@@ -1590,7 +1596,7 @@ describe("resource query integration with real analytics SQL builders", () => {
           return {
             data: [
               {
-                name: "work",
+                [operationAlias]: "work",
                 cnt: "7",
                 err_cnt: "2",
                 avg_ms: "3",
@@ -1609,6 +1615,7 @@ describe("resource query integration with real analytics SQL builders", () => {
       );
     const statement: Statement = execute.mock.calls[0]![0];
     expect(statement.query).toMatch(/hasAny/);
+    expect(statement.query).toContain(`AS ${operationAlias}`);
     const values: Array<unknown> = Object.values(statement.query_params);
     expect(values).toContain(projectId.toString());
     expect(values).toContainEqual([otherId.toString()]);

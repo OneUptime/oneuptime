@@ -244,8 +244,10 @@ services:
         target: /etc/clickhouse-server/config.d/memory-and-concurrency.xml
       - source: clickhouse_distributed_insert_tuning
         target: /etc/clickhouse-server/users.d/distributed-insert-tuning.xml
+    # The server's own /ping over HTTP, which needs no password: no
+    # clickhouse-client start, login or query every 10 s (#12143).
     healthcheck:
-      test: ["CMD-SHELL", "CLICKHOUSE_PASSWORD=\"$$(cat /run/oneuptime-secrets/CLICKHOUSE_PASSWORD)\" clickhouse-client --query 'SELECT 1'"]
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8123/ping"]
       interval: 10s
       timeout: 5s
       retries: 5

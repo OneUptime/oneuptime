@@ -29,6 +29,7 @@ import TelemetryUsageBillingService, {
 } from "Common/Server/Services/TelemetryUsageBillingService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import ActiveMonitorLimit from "Common/Server/Utils/Billing/ActiveMonitorLimit";
+import JobRotation, { JobRun } from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
@@ -118,8 +119,20 @@ export default class MarketplaceUsageReporter {
    * The hourly job: every purchase that bills a project now, and every
    * purchase - whatever has happened to it since - with a report still
    * waiting to be confirmed.
+   *
+   * The job's run (Marketplace:ReportUsage) starts no purchase once its
+   * deadline has passed, and its next run starts with the purchases this one
+   * did not reach (JobRotation, #12556). A purchase passed over loses
+   * nothing: its next report sends the reports still waiting first, then
+   * bills all the time since its last one (usageReportedUntil), with the
+   * telemetry and top-ups no report has claimed. So the hour it missed is
+   * billed an hour late, in the next hour's report, well inside the day AWS
+   * and Microsoft take usage for. Google Cloud counts a report by its
+   * operation ID, whatever its hour. Called without a job's run (by a test,
+   * say), it goes through every purchase in the order read, and keeps no
+   * place.
    */
-  public static async reportAll(): Promise<void> {
+  public static async reportAll(jobRun?: JobRun | undefined): Promise<void> {
     const purchases: Array<MarketplaceSubscription> =
       await MarketplaceSubscriptionService.findBy({
         query: {
@@ -167,16 +180,24 @@ export default class MarketplaceUsageReporter {
       }
     }
 
-    for (const purchase of purchases) {
-      try {
+    await JobRotation.forEach({
+      jobName: jobRun?.jobName || "MarketplaceUsageReporter",
+      keepPlace: Boolean(jobRun),
+      deadline: jobRun?.deadline,
+      items: purchases,
+      getKey: (purchase: MarketplaceSubscription): string | undefined => {
+        return purchase.id?.toString();
+      },
+      work: async (purchase: MarketplaceSubscription): Promise<void> => {
         await MarketplaceUsageReporter.reportForPurchase(purchase);
-      } catch (err) {
+      },
+      onError: (purchase: MarketplaceSubscription, err: unknown): void => {
         logger.error(
           `Marketplace usage report failed for purchase ${purchase.id?.toString()} (${purchase.marketplace}).`,
         );
         logger.error(err);
-      }
-    }
+      },
+    });
   }
 
   /*

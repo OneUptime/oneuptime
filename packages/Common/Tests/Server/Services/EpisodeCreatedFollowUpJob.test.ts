@@ -36,6 +36,10 @@ import RecordCreatedFollowUp, {
   RecordCreatedFollowUpHandle,
 } from "../../../Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 import OwnerRuleAssignment from "../../../Server/Utils/Rules/OwnerRuleAssignment";
+import HandedOverOwners from "../../../Server/Utils/RecordCreatedFollowUp/HandedOverOwners";
+import GroupingRuleEpisodeAdditionsUtil, {
+  GroupingRuleEpisodeAdditions,
+} from "../../../Server/Utils/Episode/GroupingRuleEpisodeAdditions";
 import ChannelMembersNotAddedNotice from "../../../Server/Utils/Workspace/LiveMessages/ChannelMembersNotAddedNotice";
 import WorkspaceCreatedMessageFirst from "../../../Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
 import { WorkspaceRecord } from "../../../Server/Utils/Workspace/WorkspaceRecordPeople";
@@ -120,6 +124,10 @@ interface EpisodeKind {
   timeline: unknown;
   ownersEventType: NotificationRuleEventType;
   runJob: (run: JobRun) => Promise<void>;
+  // What adds a grouping rule's additions to it (GroupingRuleEpisodeAdditions).
+  appliesRuleAdditions: string;
+  // An incident rule gives member roles; an alert rule has none.
+  givesMemberRoles: boolean;
 }
 
 const KINDS: Array<EpisodeKind> = [
@@ -169,6 +177,8 @@ const KINDS: Array<EpisodeKind> = [
         steps: run.steps,
       });
     },
+    appliesRuleAdditions: "applyToIncidentEpisode",
+    givesMemberRoles: true,
   },
   {
     name: "alert episode",
@@ -216,6 +226,8 @@ const KINDS: Array<EpisodeKind> = [
         steps: run.steps,
       });
     },
+    appliesRuleAdditions: "applyToAlertEpisode",
+    givesMemberRoles: false,
   },
 ];
 
@@ -377,6 +389,7 @@ afterEach(async () => {
 describe.each(KINDS)("a new $name's steps", (kind: EpisodeKind) => {
   let paging: Spy;
   let ownersPicked: Spy;
+  let ruleAdditionsApplied: Spy;
   let membersNamed: Spy;
   let episodeCreated: Spy;
   let firstStates: number = 0;
@@ -394,6 +407,11 @@ describe.each(KINDS)("a new $name's steps", (kind: EpisodeKind) => {
       OwnerRuleAssignment,
       "addOwnersPickedOnCreate",
       "owners picked",
+    );
+    ruleAdditionsApplied = step(
+      GroupingRuleEpisodeAdditionsUtil,
+      kind.appliesRuleAdditions,
+      "rule additions",
     );
     step(kind.ownerRules, "applyRulesToEpisode", "owner rules");
     step(kind.labelRules, "applyRulesToEpisode", "label rules");
@@ -1065,6 +1083,221 @@ describe.each(KINDS)("a new $name's steps", (kind: EpisodeKind) => {
       expect(steps).toContain("paging");
       expect(steps).toContain("Episode Created");
       expect(paging.mock.calls[0]![1]).toBe(StartingStage.Resolved);
+    });
+  });
+
+  /*
+   * An episode a grouping rule opens: the engine hands the rule's Episode
+   * Owners over with the create, to be told they were added
+   * (HandedOverOwners), and what else the rule gives it - an incident
+   * rule's member roles, the "Episode Created by grouping rule" entry
+   * (GroupingRuleEpisodeAdditions). Added by the engine once the create had
+   * returned, a server that stopped right then lost them (#12693).
+   */
+  describe("opened by a grouping rule (#12693)", () => {
+    const RULE_USER: ObjectID = new ObjectID(
+      "12693000-0000-4000-8000-000000000001",
+    );
+    const RULE_TEAM: ObjectID = new ObjectID(
+      "12693000-0000-4000-8000-000000000002",
+    );
+    const ROLE_USER: string = "12693000-0000-4000-8000-000000000003";
+    const ROLE: string = "12693000-0000-4000-8000-000000000004";
+
+    function ruleAdditions(): GroupingRuleEpisodeAdditions {
+      return {
+        ...(kind.givesMemberRoles
+          ? { memberRoles: [{ userId: ROLE_USER, roleId: ROLE }] }
+          : {}),
+        createdEntry: {
+          feedInfoInMarkdown:
+            "**Episode Created** by grouping rule **Payments storms**",
+          moreInformationInMarkdown: "**Rule:** Payments storms",
+        },
+      };
+    }
+
+    // The create a grouping engine hands the episode's service.
+    function ruleCreate(): OnCreate<Episode> {
+      return {
+        createBy: {
+          data: kind.episode(),
+          props: { isRoot: true },
+          miscDataProps: {
+            ...HandedOverOwners.toMiscDataProps({
+              userIds: [RULE_USER],
+              teamIds: [RULE_TEAM],
+            }),
+            ...GroupingRuleEpisodeAdditionsUtil.toMiscDataProps(
+              ruleAdditions(),
+            ),
+          },
+        },
+        carryForward: kind.carryForward(StartingStage.Open),
+      };
+    }
+
+    interface OwnersAdded {
+      miscDataProps: {
+        ownerUsers: Array<ObjectID>;
+        ownerTeams: Array<ObjectID>;
+      };
+      props: unknown;
+      notifyOwners?: boolean | undefined;
+    }
+
+    interface AdditionsApplied {
+      projectId: ObjectID;
+      incidentEpisodeId?: ObjectID | undefined;
+      alertEpisodeId?: ObjectID | undefined;
+      additions: GroupingRuleEpisodeAdditions;
+    }
+
+    test("its owners are told they were added, and what the rule adds is a first step right after them, told to its job", async () => {
+      standInFirstSteps();
+      standInRest();
+      const job: Queued = queued(HandOverResult.Job);
+
+      await create(ruleCreate());
+      await until("held messages handed over");
+
+      expect(
+        steps.slice(
+          steps.indexOf("owners picked"),
+          steps.indexOf("owner rules") + 1,
+        ),
+      ).toEqual(["owners picked", "rule additions", "owner rules"]);
+
+      const owners: OwnersAdded = ownersPicked.mock.calls[0]![0] as never;
+      expect(owners.notifyOwners).toBe(true);
+      expect(owners.miscDataProps.ownerUsers.map(String)).toEqual([
+        RULE_USER.toString(),
+      ]);
+      expect(owners.miscDataProps.ownerTeams.map(String)).toEqual([
+        RULE_TEAM.toString(),
+      ]);
+
+      const applied: AdditionsApplied = ruleAdditionsApplied.mock
+        .calls[0]![0] as never;
+      expect(applied.projectId.toString()).toBe(PROJECT_ID.toString());
+      expect(String(applied.incidentEpisodeId || applied.alertEpisodeId)).toBe(
+        EPISODE_ID.toString(),
+      );
+      expect(applied.additions).toEqual(ruleAdditions());
+
+      // Told to its job, right after its owners.
+      const done: Array<string> = job.told[job.told.length - 1]!.done;
+      expect(
+        done.slice(done.indexOf("owners"), done.indexOf("owners") + 2),
+      ).toEqual(["owners", "grouping rule additions"]);
+
+      // And kept for it, should this server stop first.
+      expect(job.context()).toMatchObject({
+        ownerUserIds: [RULE_USER.toString()],
+        ownerTeamIds: [RULE_TEAM.toString()],
+        notifyOwners: true,
+        groupingRuleAdditions: JSON.parse(JSON.stringify(ruleAdditions())),
+      });
+    });
+
+    test("REGRESSION: its server stopped right after the create - its job still makes the rule's people owners, told, and adds its member roles and entry, before its rules and pages", async () => {
+      standInFirstSteps();
+      standInRest();
+      const job: Queued = queued(HandOverResult.Job);
+
+      await create(ruleCreate());
+      await until("held messages handed over");
+
+      // The server stopped before any first step was told to the job.
+      const context: JSONObject = job.context();
+      jest.restoreAllMocks();
+      standInAlways();
+      standInFirstSteps();
+      standInRest();
+      standInJobReads();
+      steps = [];
+
+      await kind.runJob({
+        episodeId: EPISODE_ID,
+        context: context,
+        isTakeOver: true,
+        steps: jobSteps().steps,
+      });
+
+      expect(
+        steps.slice(
+          steps.indexOf("owners picked"),
+          steps.indexOf("paging") + 1,
+        ),
+      ).toEqual([
+        "owners picked",
+        "rule additions",
+        "owner rules",
+        "label rules",
+        "on-call rules",
+        "paging",
+      ]);
+
+      const owners: OwnersAdded = ownersPicked.mock.calls[0]![0] as never;
+      expect(owners.notifyOwners).toBe(true);
+      expect(owners.miscDataProps.ownerUsers.map(String)).toEqual([
+        RULE_USER.toString(),
+      ]);
+      expect(owners.miscDataProps.ownerTeams.map(String)).toEqual([
+        RULE_TEAM.toString(),
+      ]);
+      expect(owners.props).toEqual({ isRoot: true });
+
+      const applied: AdditionsApplied = ruleAdditionsApplied.mock
+        .calls[0]![0] as never;
+      expect(String(applied.incidentEpisodeId || applied.alertEpisodeId)).toBe(
+        EPISODE_ID.toString(),
+      );
+      expect(applied.additions).toEqual(ruleAdditions());
+    });
+
+    test("a job that takes over once they were done here does not add them again", async () => {
+      standInFirstSteps();
+      standInRest();
+      const job: Queued = queued(HandOverResult.Job);
+
+      await create(ruleCreate());
+      await until("held messages handed over");
+
+      standInJobReads();
+      steps = [];
+
+      await kind.runJob({
+        episodeId: EPISODE_ID,
+        context: job.context(),
+        isTakeOver: true,
+        steps: jobSteps(job.told[job.told.length - 1]).steps,
+      });
+
+      expect(steps).toEqual([
+        "channels",
+        "Episode Created",
+        "note",
+        "held messages",
+      ]);
+    });
+
+    test("a person's create whose body names the same keys gets neither: its owners are added quietly, and no rule's additions", async () => {
+      standInFirstSteps();
+      standInRest();
+      const job: Queued = queued(HandOverResult.Job);
+      const asAPerson: OnCreate<Episode> = ruleCreate();
+      asAPerson.createBy.props = { userId: CREATOR };
+
+      await create(asAPerson);
+      await until("held messages handed over");
+
+      expect(steps).not.toContain("rule additions");
+      expect((ownersPicked.mock.calls[0]![0] as OwnersAdded).notifyOwners).toBe(
+        false,
+      );
+      expect(job.context()["notifyOwners"]).toBeUndefined();
+      expect(job.context()["groupingRuleAdditions"]).toBeUndefined();
     });
   });
 });

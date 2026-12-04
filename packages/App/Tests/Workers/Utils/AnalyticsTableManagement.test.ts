@@ -13,17 +13,23 @@ import ClickhouseDatabase, {
 import AnalyticsDatabaseService, {
   MigrationExecuteOptions,
 } from "Common/Server/Services/AnalyticsDatabaseService";
+import { AnalyticsServices } from "Common/Server/Services/Index";
 import * as ClusterConfig from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
 import StatementGenerator from "Common/Server/Utils/AnalyticsDatabase/StatementGenerator";
 import logger from "Common/Server/Utils/Logger";
 import Route from "Common/Types/API/Route";
 import AnalyticsTableEngine from "Common/Types/AnalyticsDatabase/AnalyticsTableEngine";
+import MaterializedView from "Common/Types/AnalyticsDatabase/MaterializedView";
 import AnalyticsTableColumn, {
   SkipIndexType,
 } from "Common/Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "Common/Types/AnalyticsDatabase/TableColumnType";
 import { JSONObject } from "Common/Types/JSON";
 import AnalyticsTableManagement from "../../../FeatureSet/Workers/Utils/AnalyticsDatabase/TableManegement";
+
+// A view's CREATE as boot sends it, and the name it creates.
+const CREATED_IF_NOT_EXISTS_ON_CLUSTER: RegExp =
+  /^\s*CREATE MATERIALIZED VIEW IF NOT EXISTS (\w+) ON CLUSTER 'oneuptime'\s/;
 
 class ProjectionTestModel extends AnalyticsBaseModel {
   public constructor() {
@@ -133,7 +139,7 @@ class GrownProjectionTestModel extends AnalyticsBaseModel {
         {
           name: "SpanProjectionTestFromSource_mv",
           query:
-            "CREATE MATERIALIZED VIEW SpanProjectionTestFromSource_mv TO SpanProjectionTest AS SELECT projectId, traceId, serviceId FROM SpanProjectionTestSource",
+            "CREATE MATERIALIZED VIEW IF NOT EXISTS SpanProjectionTestFromSource_mv TO SpanProjectionTest AS SELECT projectId, traceId, serviceId FROM SpanProjectionTestSource",
         },
       ],
     });
@@ -145,14 +151,16 @@ class GrownProjectionTestModel extends AnalyticsBaseModel {
  * system.clusters, system.tables, system.columns, system.data_skipping_indices
  * and system.projections - changed by the statements boot sends, which
  * reach every host (they are all ON CLUSTER). The columns have the types
- * GrownProjectionTestModel gives them, the widest model here.
+ * GrownProjectionTestModel gives them, the widest model here. The rest of
+ * the reads are of the host boot is connected to, which has every table,
+ * Distributed table and view that every host has, and maybe more.
  */
 class FakeClusterSchema {
   public hosts: number = 1;
   public isLocal: boolean = true;
   // A host that cannot be reached: reading every host's tables fails.
   public unreachableHost: boolean = false;
-  // The tables every host has.
+  // The tables, Distributed tables and views every host has.
   public readonly tablesOnEveryHost: Set<string> = new Set<string>();
   private localColumns: Array<JSONObject> = [];
   private distributedColumns: Array<JSONObject> = [];
@@ -180,6 +188,7 @@ class FakeClusterSchema {
         view.name,
         ClusterConfig.applyClusterToMaterializedViewQuery(view.query),
       );
+      schema.tablesOnEveryHost.add(view.name);
     }
 
     return schema;
@@ -259,16 +268,27 @@ class FakeClusterSchema {
     return [];
   }
 
-  // A CREATE TABLE makes the local table GrownProjectionTestModel declares.
+  /*
+   * A CREATE TABLE makes the local table GrownProjectionTestModel declares,
+   * or the Distributed table in front of it, on every host that lacks it.
+   */
   public apply(command: string): void {
     const added: RegExpMatchArray | null = command.match(
       /ADD (COLUMN|INDEX|PROJECTION) IF NOT EXISTS `?(\w+)`?/,
     );
     const view: RegExpMatchArray | null = command.match(
-      /CREATE MATERIALIZED VIEW (\w+)/,
+      /CREATE MATERIALIZED VIEW (?:IF NOT EXISTS )?(\w+)/,
     );
 
-    if (command.includes("CREATE TABLE IF NOT EXISTS")) {
+    if (
+      command.includes("CREATE TABLE IF NOT EXISTS") &&
+      command.includes("ENGINE = Distributed")
+    ) {
+      if (this.distributedColumns.length === 0) {
+        this.distributedColumns = [...this.localColumns];
+      }
+      this.tablesOnEveryHost.add("SpanProjectionTest");
+    } else if (command.includes("CREATE TABLE IF NOT EXISTS")) {
       if (this.localColumns.length === 0) {
         this.makeLocalTable(this.widest);
       }
@@ -283,7 +303,10 @@ class FakeClusterSchema {
       this.distributedColumns = [...this.localColumns];
       this.tablesOnEveryHost.add("SpanProjectionTest");
     } else if (view) {
-      this.views.set(view[1]!, command);
+      if (!this.views.has(view[1]!)) {
+        this.views.set(view[1]!, command);
+      }
+      this.tablesOnEveryHost.add(view[1]!);
     }
   }
 
@@ -949,14 +972,14 @@ describe("AnalyticsTableManagement", () => {
       return commands.map((command: string): string => {
         const text: string = command.replace(/\s+/g, " ").trim();
         const what: RegExpMatchArray | null = text.match(
-          /(CREATE TABLE IF NOT EXISTS \S+|CREATE OR REPLACE TABLE \S+|CREATE MATERIALIZED VIEW \S+|ADD (?:COLUMN|INDEX|PROJECTION) IF NOT EXISTS `?\w+|MATERIALIZE PROJECTION `?\w+)/,
+          /(CREATE TABLE IF NOT EXISTS \S+|CREATE OR REPLACE TABLE \S+|CREATE MATERIALIZED VIEW (?:IF NOT EXISTS )?\S+|ADD (?:COLUMN|INDEX|PROJECTION) IF NOT EXISTS `?\w+|MATERIALIZE PROJECTION `?\w+)/,
         );
 
         return what ? what[1]!.replace(/`/g, "") : text;
       });
     }
 
-    function logged(level: "warn" | "error"): Array<string> {
+    function logged(level: "info" | "warn" | "error"): Array<string> {
       return jest
         .mocked(logger[level])
         .mock.calls.map((call: Array<unknown>): string => {
@@ -968,7 +991,7 @@ describe("AnalyticsTableManagement", () => {
         });
     }
 
-    test("an unchanged schema on a cluster of one host: no DDL at all, its tables read once from this host, and nothing to report", async () => {
+    test("an unchanged schema on a cluster of one host: no DDL at all, its tables read from this host once for the tables and once for the views, and nothing to report", async () => {
       const schema: FakeClusterSchema = FakeClusterSchema.madeFrom(
         new GrownProjectionTestModel(),
       );
@@ -985,7 +1008,12 @@ describe("AnalyticsTableManagement", () => {
         primaryQueries.filter((query: string): boolean => {
           return query === HOSTS_QUERY || query === TABLES_OF_THIS_HOST_QUERY;
         }),
-      ).toHaveLength(2);
+      ).toEqual([
+        HOSTS_QUERY,
+        TABLES_OF_THIS_HOST_QUERY,
+        HOSTS_QUERY,
+        TABLES_OF_THIS_HOST_QUERY,
+      ]);
       expect(logged("warn")).toEqual([]);
       expect(logged("error")).toEqual([]);
     });
@@ -1022,7 +1050,7 @@ describe("AnalyticsTableManagement", () => {
         "ADD PROJECTION IF NOT EXISTS prj_by_service_id",
         "MATERIALIZE PROJECTION prj_by_service_id",
         "CREATE OR REPLACE TABLE oneuptime.SpanProjectionTest",
-        "CREATE MATERIALIZED VIEW SpanProjectionTestFromSource_mv",
+        "CREATE MATERIALIZED VIEW IF NOT EXISTS SpanProjectionTestFromSource_mv",
       ]);
       for (const command of primaryCommands) {
         expect(command).toContain(" ON CLUSTER 'oneuptime'");
@@ -1048,6 +1076,140 @@ describe("AnalyticsTableManagement", () => {
       expect(primaryCommands[0]).toContain(" ON CLUSTER 'oneuptime'");
     });
 
+    /*
+     * Until #12657 boot looked for the Distributed table and the views on
+     * this host only: a host that lacked them while this one had them -
+     * a host new to the cluster, or one that lost them - never got them.
+     */
+    test("a Distributed table some host lacks while this host has it as the model wants, as a host new to the cluster does: CREATE TABLE IF NOT EXISTS ... ON CLUSTER makes it there and replaces no host's copy, and the boot after sends nothing (#12657)", async () => {
+      const schema: FakeClusterSchema = FakeClusterSchema.madeFrom(
+        new GrownProjectionTestModel(),
+      );
+      schema.hosts = 2;
+      schema.tablesOnEveryHost.delete("SpanProjectionTest");
+      const { service, primaryCommands } = serviceOn(schema);
+
+      await boot([service]);
+
+      expect(primaryCommands).toEqual([
+        "CREATE TABLE IF NOT EXISTS oneuptime.SpanProjectionTest ON CLUSTER 'oneuptime' AS oneuptime.SpanProjectionTestLocal ENGINE = Distributed('oneuptime', oneuptime, SpanProjectionTestLocal, cityHash64(projectId))",
+      ]);
+      expect(logged("info")).toContain(
+        "Distributed table SpanProjectionTest is missing on some host of the cluster - creating it there.",
+      );
+
+      primaryCommands.length = 0;
+      await boot([service]);
+
+      expect(primaryCommands).toEqual([]);
+    });
+
+    test("a view some host lacks while this host has it as the model defines it: the model's CREATE MATERIALIZED VIEW IF NOT EXISTS ... ON CLUSTER makes it there, which does nothing on the hosts that have it, and the boot after sends nothing (#12657)", async () => {
+      const schema: FakeClusterSchema = FakeClusterSchema.madeFrom(
+        new GrownProjectionTestModel(),
+      );
+      schema.hosts = 2;
+      schema.tablesOnEveryHost.delete("SpanProjectionTestFromSource_mv");
+      const { service, primaryQueries, primaryCommands } = serviceOn(schema);
+
+      await boot([service]);
+
+      expect(primaryCommands).toEqual([
+        "CREATE MATERIALIZED VIEW IF NOT EXISTS SpanProjectionTestFromSource_mv ON CLUSTER 'oneuptime' TO SpanProjectionTestLocal AS SELECT projectId, traceId, serviceId FROM SpanProjectionTestSourceLocal",
+      ]);
+      expect(logged("info")).toContain(
+        "Materialized view SpanProjectionTestFromSource_mv is missing on some host of the cluster - creating it there.",
+      );
+      // Read for the tables, then again for the views.
+      expect(
+        primaryQueries.filter((query: string): boolean => {
+          return (
+            query === HOSTS_QUERY ||
+            query === TABLES_ON_EVERY_ONE_OF_TWO_HOSTS_QUERY
+          );
+        }),
+      ).toEqual([
+        HOSTS_QUERY,
+        TABLES_ON_EVERY_ONE_OF_TWO_HOSTS_QUERY,
+        HOSTS_QUERY,
+        TABLES_ON_EVERY_ONE_OF_TWO_HOSTS_QUERY,
+      ]);
+
+      primaryCommands.length = 0;
+      await boot([service]);
+
+      expect(primaryCommands).toEqual([]);
+    });
+
+    test("a host that lacks the local table, the Distributed table in front of it and the view, as a host new to the cluster does: each goes out IF NOT EXISTS ... ON CLUSTER, in the order the host needs them, and nothing is replaced (#12657)", async () => {
+      const schema: FakeClusterSchema = FakeClusterSchema.madeFrom(
+        new GrownProjectionTestModel(),
+      );
+      schema.hosts = 2;
+      for (const name of [
+        "SpanProjectionTestLocal",
+        "SpanProjectionTest",
+        "SpanProjectionTestFromSource_mv",
+      ]) {
+        schema.tablesOnEveryHost.delete(name);
+      }
+      const { service, primaryCommands } = serviceOn(schema);
+
+      await boot([service]);
+
+      expect(statements(primaryCommands)).toEqual([
+        CREATE_LOCAL_TABLE,
+        "CREATE TABLE IF NOT EXISTS oneuptime.SpanProjectionTest",
+        "CREATE MATERIALIZED VIEW IF NOT EXISTS SpanProjectionTestFromSource_mv",
+      ]);
+      for (const command of primaryCommands) {
+        expect(command).toContain(" ON CLUSTER 'oneuptime'");
+        expect(command).not.toContain("CREATE OR REPLACE");
+      }
+    });
+
+    test("which tables every host has is read for the views once a boot, whatever the number of views, and only for a view this host has (#12657)", async () => {
+      const schema: FakeClusterSchema = FakeClusterSchema.madeFrom(
+        new GrownProjectionTestModel(),
+      );
+      const first: ReturnType<typeof serviceOn> = serviceOn(schema);
+      const second: ReturnType<typeof serviceOn> = serviceOn(schema);
+
+      await AnalyticsTableManagement.createMaterializedViews([
+        first.service,
+        second.service,
+      ]);
+
+      const reads: Array<string> = [
+        ...first.primaryQueries,
+        ...second.primaryQueries,
+      ];
+      expect(
+        reads.filter((query: string): boolean => {
+          return query === HOSTS_QUERY || query === TABLES_OF_THIS_HOST_QUERY;
+        }),
+      ).toEqual([HOSTS_QUERY, TABLES_OF_THIS_HOST_QUERY]);
+      expect([...first.primaryCommands, ...second.primaryCommands]).toEqual([]);
+
+      // A model without a view, and a view this host lacks: nothing to read.
+      const withoutView: ReturnType<typeof createSplitReplicaService> =
+        createSplitReplicaService({ migrationConnected: true });
+      const fresh: ReturnType<typeof serviceOn> = serviceOn(
+        new FakeClusterSchema(),
+      );
+
+      await AnalyticsTableManagement.createMaterializedViews([
+        withoutView.service as unknown as AnalyticsDatabaseService<AnalyticsBaseModel>,
+        fresh.service,
+      ]);
+
+      expect(withoutView.primaryQueries).toEqual([]);
+      expect(fresh.primaryQueries).not.toContain(HOSTS_QUERY);
+      expect(statements(fresh.primaryCommands)).toEqual([
+        "CREATE MATERIALIZED VIEW IF NOT EXISTS SpanProjectionTestFromSource_mv",
+      ]);
+    });
+
     test("a fresh install creates the table, the Distributed table in front of it and the view, as before", async () => {
       const { service, primaryQueries, primaryCommands } = serviceOn(
         new FakeClusterSchema(),
@@ -1062,11 +1224,11 @@ describe("AnalyticsTableManagement", () => {
       expect(statements(primaryCommands)).toEqual([
         CREATE_LOCAL_TABLE,
         "CREATE OR REPLACE TABLE oneuptime.SpanProjectionTest",
-        "CREATE MATERIALIZED VIEW SpanProjectionTestFromSource_mv",
+        "CREATE MATERIALIZED VIEW IF NOT EXISTS SpanProjectionTestFromSource_mv",
       ]);
     });
 
-    test("when every host's tables cannot be read - a host that cannot be reached - the CREATE goes out for every table, as before, and a warning says why", async () => {
+    test("when every host's tables cannot be read - a host that cannot be reached - the CREATE goes out for every table, as before; the Distributed table and the view this host has are left as they are; and a warning for each read says what is done instead", async () => {
       const schema: FakeClusterSchema = FakeClusterSchema.madeFrom(
         new GrownProjectionTestModel(),
       );
@@ -1079,6 +1241,7 @@ describe("AnalyticsTableManagement", () => {
       expect(statements(primaryCommands)).toEqual([CREATE_LOCAL_TABLE]);
       expect(logged("warn")).toEqual([
         "Could not read which tables every host of ClickHouse cluster oneuptime has - issuing CREATE TABLE IF NOT EXISTS ... ON CLUSTER for every analytics table, as on a first start.",
+        "Could not read which tables every host of ClickHouse cluster oneuptime has - creating only the materialized views this host lacks.",
       ]);
     });
 
@@ -1163,5 +1326,44 @@ describe("AnalyticsTableManagement", () => {
         "SELECT name FROM clusterAllReplicas('it''s', system.tables) WHERE database = 'oneuptime' GROUP BY name HAVING count() >= 3",
       ]);
     });
+  });
+
+  /*
+   * Boot sends a view's own CREATE, ON CLUSTER, to a host that lacks it
+   * while this one has it (#12657), and looks for it on every host by the
+   * name its model gives it. So the CREATE has to do nothing on the hosts
+   * that have the view, and has to name it as the model does.
+   */
+  test("every view boot creates is created IF NOT EXISTS, ON CLUSTER, under the name its model gives it (#12657)", () => {
+    const views: Array<{ table: string; view: MaterializedView }> =
+      AnalyticsServices.flatMap(
+        (
+          service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+        ): Array<{ table: string; view: MaterializedView }> => {
+          return (service.model.materializedViews || []).map(
+            (
+              view: MaterializedView,
+            ): { table: string; view: MaterializedView } => {
+              return { table: service.model.tableName, view };
+            },
+          );
+        },
+      );
+
+    expect(views.length).toBeGreaterThan(0);
+    expect(
+      views
+        .filter(({ view }: { view: MaterializedView }): boolean => {
+          const created: RegExpMatchArray | null =
+            ClusterConfig.applyClusterToMaterializedViewQuery(view.query).match(
+              CREATED_IF_NOT_EXISTS_ON_CLUSTER,
+            );
+
+          return created?.[1] !== view.name;
+        })
+        .map(({ table, view }: { table: string; view: MaterializedView }) => {
+          return `${table}: ${view.name}`;
+        }),
+    ).toEqual([]);
   });
 });

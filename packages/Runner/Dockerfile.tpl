@@ -246,14 +246,15 @@ RUN mkdir -p /usr/lib/oneuptime-runner \
 RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common
 
 # Leave in /usr/src only what the Runner runs: Common pruned to the packages
-# its imports and the stack-trace support its start command requires reach
-# (see the script's header), the Runner without its own development packages
-# (ts-node and TypeScript go with them: it runs the JavaScript compiled above,
-# and the check after the prune holds it to that), and neither package's tests
-# nor the type-check's output. npm's download cache stays behind in this
-# stage.
+# its imports and the stack-trace support its start command requires reach,
+# and to the modules they load (--source: the TypeScript, JavaScript and maps
+# of every other module of Common's; see the script's header), the Runner
+# without its own development packages (ts-node and TypeScript go with them:
+# it runs the JavaScript compiled above, and the check after the prune holds
+# it to that), and neither package's tests nor the type-check's output. npm's
+# download cache stays behind in this stage.
 COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
-RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --package /usr/src/Common \
+RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --package /usr/src/Common --source /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
     && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
     && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests

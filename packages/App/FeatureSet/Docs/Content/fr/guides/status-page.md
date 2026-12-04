@@ -75,7 +75,7 @@ Gardez **Configuration DNS** ouverte et cliquez sur **Vérifier maintenant**. So
 - Dans **Domaines personnalisés**, le **Statut** du domaine indique **Certificat émis, renouvelé automatiquement.** Il peut afficher **Émission d'un certificat gratuit, généralement en moins de 15 minutes.** pendant un moment, alors que la page s'ouvre déjà.
 - Sur la page **Accueil**, la liste de vérification marque l'étape **Publiez une page de statut** comme terminée : elle l'est dès qu'une page de statut affiche un moniteur. Si c'était la dernière étape, la liste de vérification disparaît.
 
-Rien d'autre n'est nécessaire : OneUptime renouvelle le certificat de lui-même. Une fois le domaine listé, OneUptime contrôle son enregistrement CNAME toutes les 15 minutes, et vérifie le domaine dès que l'enregistrement est actif, même si vous fermez **Configuration DNS**.
+Rien d'autre n'est nécessaire : OneUptime renouvelle le certificat de lui-même. Une fois le domaine listé, OneUptime contrôle son enregistrement CNAME toutes les 15 minutes, puis moins souvent, et vérifie le domaine dès que l'enregistrement est actif, même si vous fermez **Configuration DNS**.
 
 ## Ce qui peut mal tourner
 
