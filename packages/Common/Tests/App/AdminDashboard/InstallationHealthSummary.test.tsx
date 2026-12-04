@@ -83,6 +83,7 @@ import InstallationHealthUtil, {
   InstallationHealthFacts,
   InstallationHealthFindingId,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import { INSTALLATION_HEALTH_SETUP_REASON_WORDS } from "../../../Types/InstallationHealth/InstallationHealthSetupReason";
 import { JSONObject } from "../../../Types/JSON";
 import {
   ServerSendingChannel,
@@ -626,6 +627,8 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
+  // A failing channel's words with why (#12942).
+  ...Object.values(INSTALLATION_HEALTH_SETUP_REASON_WORDS),
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];

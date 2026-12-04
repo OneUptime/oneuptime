@@ -35,6 +35,10 @@ import InstallationHealthUtil, {
   VALKEY_MEMORY_WARN_PERCENT,
   VALKEY_REJECTED_CONNECTIONS_FIX_COUNT,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import InstallationHealthSetupReason, {
+  INSTALLATION_HEALTH_SETUP_REASON_WORDS,
+  MAX_INSTALLATION_HEALTH_SETUP_REASON_LENGTH,
+} from "../../../Types/InstallationHealth/InstallationHealthSetupReason";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
 import {
   ProbeFleetDiagnosticsSummary,
@@ -64,6 +68,7 @@ import ServerSetupChecklistUtil, {
   ServerSetupChecklistAnswer,
   ServerSetupChoiceKind,
   ServerSetupFacts,
+  ServerSetupStatus,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import path from "path";
@@ -1003,7 +1008,7 @@ describe("the server setup checklist, in its own words", () => {
     );
   });
 
-  test("a failing channel says since when", () => {
+  test("a failing channel says since when, and what its provider said (#12942)", () => {
     const finding: InstallationHealthFinding = only(
       healthyFacts({
         serverSetup: checklist({
@@ -1016,9 +1021,36 @@ describe("the server setup checklist, in its own words", () => {
     );
 
     expect(finding.id).toBe("setup-email");
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
     expect(finding.sentence).toBe(
-      "Failing: emails have not gone out since 2026-11-10 09:30 UTC.",
+      "Failing: emails have not gone out since 2026-11-10 09:30 UTC. smtp.example.com said: 535 Authentication failed",
     );
+  });
+
+  test("a failing channel that says no why, or not whom it was sent through, says since when alone", () => {
+    for (const facts of [
+      { lastFailure: null, sentThrough: "smtp.example.com" },
+      { lastFailure: "535 Authentication failed", sentThrough: null },
+    ]) {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          serverSetup: checklist({
+            email: {
+              ...channel(
+                ServerSendingChannel.Email,
+                ServerSendingState.Failing,
+              ),
+              lastFailure: facts.lastFailure,
+            },
+            emailSentThrough: facts.sentThrough,
+          }),
+        }),
+      );
+
+      expect(finding.sentence).toBe(
+        "Failing: emails have not gone out since 2026-11-10 09:30 UTC.",
+      );
+    }
   });
 
   test("a step an admin chose to do without is finished: nothing to say", () => {
@@ -1045,6 +1077,208 @@ describe("the server setup checklist, in its own words", () => {
         }),
       ),
     ).toEqual([]);
+  });
+});
+
+/*
+ * #12942: a failing channel says why - what its provider said - in Admin
+ * Health, `npm run doctor` and the support bundle, as the Setup page says
+ * it; and SMS, calls or push that was set up and now fails is something to
+ * fix, so `npm run doctor` exits 1 for it.
+ */
+describe("a failing channel says why, and one that pages people is to fix", () => {
+  const TWILIO_SAID: string = "Authenticate";
+
+  function failing(
+    name: ServerSendingChannel,
+    lastFailure: string,
+    more: Partial<ServerChannelStatus> = {},
+  ): ServerChannelStatus {
+    return {
+      ...channel(name, ServerSendingState.Failing),
+      lastFailure: lastFailure,
+      ...more,
+    };
+  }
+
+  test("SMS that Twilio refuses: to fix, with what Twilio said", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          sms: failing(ServerSendingChannel.SMS, TWILIO_SAID),
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-sms-and-calls");
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
+    expect(finding.words).toBe(
+      INSTALLATION_HEALTH_SETUP_REASON_WORDS.smsAndCalls,
+    );
+    expect(finding.sentence).toBe(
+      "Failing: SMS or calls have not gone out since 2026-11-10 09:30 UTC. Twilio said: Authenticate",
+    );
+    expect(finding.values).toEqual({
+      time: "2026-11-10 09:30 UTC",
+      reason: TWILIO_SAID,
+      sentThrough: "Twilio",
+    });
+  });
+
+  test("SMS the carriers did not deliver: says they were not delivered, and why", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          sms: failing(
+            ServerSendingChannel.SMS,
+            "Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
+            { isUndelivered: true },
+          ),
+        }),
+      }),
+    );
+
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
+    expect(finding.words).toBe(
+      INSTALLATION_HEALTH_SETUP_REASON_WORDS.smsAndCallsUndelivered,
+    );
+    expect(finding.sentence).toBe(
+      "Failing: SMS or calls sent since 2026-11-10 09:30 UTC were not delivered. Twilio said: Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
+    );
+  });
+
+  test("push that fails: to fix, with what was answered", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          push: failing(
+            ServerSendingChannel.Push,
+            "Request failed to https://oneuptime.com/api/notification/push-relay/send. Connection refused",
+          ),
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-browser-push");
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
+    expect(finding.sentence).toBe(
+      "Failing: push notifications have not gone out since 2026-11-10 09:30 UTC. The push service said: Request failed to https://oneuptime.com/api/notification/push-relay/send. Connection refused",
+    );
+  });
+
+  test("SMS not set up, or set up and not tried yet: worth a look, as before", () => {
+    for (const state of [
+      ServerSendingState.NotSetUp,
+      ServerSendingState.Untested,
+    ]) {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          serverSetup: checklist({
+            sms: channel(ServerSendingChannel.SMS, state),
+            call: channel(
+              ServerSendingChannel.Call,
+              ServerSendingState.NotSetUp,
+            ),
+          }),
+        }),
+      );
+
+      expect({ state, level: finding.level }).toEqual({
+        state,
+        level: InstallationHealthLevel.Warn,
+      });
+      expect(finding.values["reason"]).toBeUndefined();
+    }
+  });
+
+  test("a reason as long as a page is cut to what a line shows, on one line", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          sms: failing(
+            ServerSendingChannel.SMS,
+            `Refused:\n${"x".repeat(1000)}`,
+          ),
+        }),
+      }),
+    );
+
+    expect(finding.values["reason"]!.length).toBe(
+      MAX_INSTALLATION_HEALTH_SETUP_REASON_LENGTH,
+    );
+    expect(finding.values["reason"]!.startsWith("Refused: x")).toBe(true);
+    expect(finding.values["reason"]!.endsWith("…")).toBe(true);
+  });
+
+  test("npm run doctor prints the SMS finding with Twilio's words, as something to fix", () => {
+    const doctor: {
+      serverFindings: (
+        response: unknown,
+        publicUrl: string,
+      ) => Array<{ level: string; message: string; fix: string | null }>;
+    } = requireScript("Scripts/Install/Doctor.js");
+
+    const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer({
+      facts: healthyFacts({
+        serverSetup: checklist({
+          sms: failing(ServerSendingChannel.SMS, TWILIO_SAID),
+        }),
+      }),
+      addressProof: null,
+      checkedAt: EARLIER,
+    });
+
+    const printed: Array<{
+      level: string;
+      message: string;
+      fix: string | null;
+    }> = doctor.serverFindings(
+      { status: 200, json: JSON.parse(JSON.stringify(answer)) },
+      "https://oneuptime.example.com",
+    );
+
+    // Worst first, and the only one to fix: the doctor exits 1 for it.
+    expect(printed[0]).toEqual(
+      expect.objectContaining({
+        level: "fix",
+        message:
+          "SMS and calls: Failing: SMS or calls have not gone out since 2026-11-10 09:30 UTC. Twilio said: Authenticate",
+      }),
+    );
+    expect(
+      printed.filter((line: { level: string }): boolean => {
+        return line.level === "fix";
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("what each provider said is scrubbed where the facts are read, the checks' and their channels'", () => {
+    const answer: ServerSetupChecklistAnswer = checklist({
+      sms: failing(ServerSendingChannel.SMS, "Refused: Bearer abc.def.ghi"),
+    });
+
+    const scrubbed: ServerSetupChecklistAnswer =
+      InstallationHealthSetupReason.withScrubbedReasons(
+        answer,
+        (text: string): string => {
+          return text.replace(/Bearer \S+/g, "Bearer ***REDACTED***");
+        },
+      );
+
+    expect(JSON.stringify(scrubbed)).not.toContain("abc.def.ghi");
+    expect(
+      ServerSetupChecklistUtil.getCheck(
+        scrubbed,
+        ServerSetupCheckId.SmsAndCalls,
+      )!.reason,
+    ).toBe("Refused: Bearer ***REDACTED***");
+    // Nothing else changes.
+    expect(
+      ServerSetupChecklistUtil.getCheck(
+        scrubbed,
+        ServerSetupCheckId.SmsAndCalls,
+      )!.status,
+    ).toBe(ServerSetupStatus.Failing);
   });
 });
 

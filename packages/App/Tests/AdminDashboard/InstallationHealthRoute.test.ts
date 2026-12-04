@@ -12,6 +12,7 @@ import { SpyInstance } from "jest-mock";
 import { createServer, Server } from "http";
 import { AddressInfo } from "net";
 import AdminHealthRouter, {
+  DEFAULT_INSTALLATION_HEALTH_READERS,
   getInstallationHealthFacts,
   getPendingMigrationFailure,
   getRedactedConfigWarnings,
@@ -73,7 +74,17 @@ import {
   ServerProductsAnswer,
   ServerProductsSource,
 } from "Common/Types/Product/ServerProductsAnswer";
-import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import {
+  ServerSetupCheckId,
+  ServerSetupChecklistAnswer,
+  ServerSetupCheckTier,
+  ServerSetupStatus,
+} from "Common/Types/ServerSetup/ServerSetupChecklist";
+import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
+import {
+  ServerSendingChannel,
+  ServerSendingState,
+} from "Common/Types/ServerSending/ServerSendingStatus";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -1263,5 +1274,64 @@ describe("Day 2 readers & secret scrubbing (#12025)", () => {
     expect(second["envVar"]).toBe("DATABASE_PORT");
     expect(String(second["rawValue"])).not.toContain("leaked-pass");
     expect(String(second["message"])).not.toContain("leaked-pass");
+  });
+});
+
+/*
+ * What each provider said, as Admin Health, `npm run doctor` and the
+ * support bundle read it (#12942): scrubbed of what looks like a secret
+ * where the server reads it.
+ */
+describe("what each provider said, where the doctor reads it (#12942)", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("the setup checklist's reasons come scrubbed: a check's and its channels'", async () => {
+    const leaked: string =
+      "Connection refused by smtps://ops:hunter2@smtp.example.com:465";
+
+    jest.spyOn(ServerSetupChecklist, "getAnswer").mockResolvedValue({
+      checks: [
+        {
+          id: ServerSetupCheckId.Email,
+          tier: ServerSetupCheckTier.Required,
+          status: ServerSetupStatus.Failing,
+          isFinished: false,
+          time: "2026-11-10T09:30:00.000Z",
+          sentThrough: "smtp.example.com",
+          reason: leaked,
+          channels: [
+            {
+              channel: ServerSendingChannel.Email,
+              state: ServerSendingState.Failing,
+              hasWorked: true,
+              lastWorkedAt: null,
+              failingSince: "2026-11-10T09:30:00.000Z",
+              lastFailure: leaked,
+              setUpProblem: null,
+              sentThrough: "smtp.example.com",
+            },
+          ],
+          choice: null,
+          canChoose: null,
+          tests: [ServerSendingChannel.Email],
+        },
+      ],
+      openRequired: [ServerSetupCheckId.Email],
+      isHiddenForReader: false,
+    });
+
+    const answer: ServerSetupChecklistAnswer =
+      await DEFAULT_INSTALLATION_HEALTH_READERS.serverSetup();
+
+    expect(JSON.stringify(answer)).not.toContain("hunter2");
+    expect(answer.checks[0]!.reason).toContain("Connection refused by");
+    expect(answer.checks[0]!.channels[0]!.lastFailure).toContain(
+      "Connection refused by",
+    );
+    // Nothing else changes.
+    expect(answer.checks[0]!.status).toBe(ServerSetupStatus.Failing);
+    expect(answer.openRequired).toEqual([ServerSetupCheckId.Email]);
   });
 });

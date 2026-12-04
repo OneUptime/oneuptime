@@ -97,6 +97,7 @@ import InstallationHealthUtil, {
   InstallationHealthTlsCertificateIssue,
   InstallationHealthValkeySnapshot,
 } from "Common/Types/InstallationHealth/InstallationHealth";
+import InstallationHealthSetupReason from "Common/Types/InstallationHealth/InstallationHealthSetupReason";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
 import { ProbeFleetDiagnosticsSummary } from "Common/Types/Probe/ProbeReplicaDiagnostics";
@@ -1519,8 +1520,15 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
 
     return config?.latestReleaseVersion || null;
   },
-  serverSetup: (): Promise<ServerSetupChecklistAnswer> => {
-    return ServerSetupChecklist.getAnswer();
+  serverSetup: async (): Promise<ServerSetupChecklistAnswer> => {
+    /*
+     * What each provider said reaches Admin Health, `npm run doctor` and
+     * the support bundle scrubbed, as everything in the bundle is (#12942).
+     */
+    return InstallationHealthSetupReason.withScrubbedReasons(
+      await ServerSetupChecklist.getAnswer(),
+      scrubSecretsFromText,
+    );
   },
   serverProducts: (): Promise<ServerProductsAnswer> => {
     return ServerProducts.getAnswer();

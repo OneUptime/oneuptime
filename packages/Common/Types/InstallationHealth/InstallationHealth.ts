@@ -41,6 +41,7 @@ import ServerSetupChecklistUtil, {
   ServerSetupStatus,
   SERVER_SETUP_ADMIN_PATHS,
 } from "../ServerSetup/ServerSetupChecklist";
+import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -2529,7 +2530,15 @@ export default class InstallationHealthUtil {
         level = InstallationHealthLevel.Warn;
       }
 
-      const words: string = ServerSetupChecklistUtil.getStatusWords(check);
+      // A channel that pages people, set up and now failing (#12942).
+      if (InstallationHealthSetupReason.isPagingChannelFailing(check)) {
+        level = InstallationHealthLevel.Fix;
+      }
+
+      // With what the provider said, when the check says it (#12942).
+      const words: string =
+        InstallationHealthSetupReason.getWords(check) ||
+        ServerSetupChecklistUtil.getStatusWords(check);
 
       if (!level || !words) {
         continue;
@@ -2558,9 +2567,13 @@ export default class InstallationHealthUtil {
   private static setupValues(
     check: ServerSetupCheckResult,
   ): Record<string, string> {
-    return check.time
-      ? { time: InstallationHealthUtil.formatTime(check.time) }
-      : {};
+    return {
+      ...(check.time
+        ? { time: InstallationHealthUtil.formatTime(check.time) }
+        : {}),
+      // What the provider said, and whom it was sent through (#12942).
+      ...InstallationHealthSetupReason.getValues(check),
+    };
   }
 
   // Every finding, worst first: what to fix, then what is worth a look.
