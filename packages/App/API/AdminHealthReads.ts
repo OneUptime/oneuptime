@@ -1,6 +1,7 @@
 import logger from "Common/Server/Utils/Logger";
 import {
   InstallationHealthCheck,
+  InstallationHealthSlowPing,
   InstallationHealthUncheckedFact,
   InstallationHealthUncheckedReason,
 } from "Common/Types/InstallationHealth/InstallationHealth";
@@ -21,6 +22,72 @@ import { scrubSecretsFromText } from "./AdminHealthProbes";
 
 // At most this much of why is said: the log has the rest.
 const MAX_REASON_LENGTH: number = 300;
+
+/*
+ * HOW LONG EACH READ MAY TAKE (#12760).
+ *
+ * `npm run doctor` waits 10 seconds for the answer, and the Admin
+ * Dashboard's card as long as the proxy in front lets it. A datastore that
+ * takes connections but does not answer holds a read for as long as its
+ * client lets it - ClickHouse's, 58 seconds a query - and the answer came
+ * only once every read was done: minutes later, after the doctor had given
+ * up and said nothing was wrong. So the datastores' pings come first, each
+ * within the ping deadline, then every other read at once, each within the
+ * read deadline: the answer comes within the two, well inside those 10
+ * seconds. A read past its deadline answers its fallback, and its check is
+ * kept as one that could not run; a datastore past its ping's does not
+ * answer, and its finding says it was too slow.
+ */
+export const INSTALLATION_HEALTH_PING_DEADLINE_IN_MS: number = 3 * 1000;
+export const INSTALLATION_HEALTH_READ_DEADLINE_IN_MS: number = 6 * 1000;
+
+// A read that did not answer within its deadline: which one, and the seconds it had.
+export class InstallationHealthDeadlineError extends Error {
+  public readonly seconds: number;
+
+  public constructor(what: string, deadlineInMs: number) {
+    const seconds: number = Math.max(1, Math.round(deadlineInMs / 1000));
+
+    super(`${what} did not answer within ${seconds} seconds.`);
+    this.name = "InstallationHealthDeadlineError";
+    this.seconds = seconds;
+  }
+}
+
+/*
+ * A read, raced against its deadline. The race alone leaves the read
+ * running, so the read is handed a signal that aborts at the deadline, for
+ * a client that takes one: each ClickHouse query left running holds one of
+ * its client's sockets for up to 58 seconds. ClickHouse's ping takes none.
+ */
+export async function withDeadline<T>(data: {
+  what: string;
+  deadlineInMs: number;
+  read: (signal: AbortSignal) => Promise<T>;
+}): Promise<T> {
+  const controller: AbortController = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+
+  try {
+    return await Promise.race([
+      data.read(controller.signal),
+      new Promise<T>(
+        (_resolve: (value: T) => void, reject: (error: Error) => void) => {
+          timer = setTimeout(() => {
+            const error: InstallationHealthDeadlineError =
+              new InstallationHealthDeadlineError(data.what, data.deadlineInMs);
+
+            // The race is lost first, so it answers this, not the abort's own error.
+            reject(error);
+            controller.abort(error);
+          }, data.deadlineInMs);
+        },
+      ),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // A datastore a reader needs, and whether it answered.
 export interface InstallationHealthDatastore {
@@ -63,21 +130,57 @@ export const reasonOf: (error: unknown) => string = (
 
 export default class InstallationHealthReads {
   private readonly entries: Array<InstallationHealthUncheckedFact> = [];
+  private readonly slowPings: Array<InstallationHealthSlowPing> = [];
 
   // The checks that could not run, each once, the first said of it.
   public getUnchecked(): Array<InstallationHealthUncheckedFact> {
     return [...this.entries];
   }
 
+  // The datastores that did not answer their ping in time (#12760).
+  public getSlowPings(): Array<InstallationHealthSlowPing> {
+    return [...this.slowPings];
+  }
+
+  /*
+   * Whether a datastore answers its ping within the ping deadline (#12760).
+   * One that fails does not, and one past the deadline does not either: it
+   * is kept as slow, so its finding says it took too long, not that it is
+   * down.
+   */
+  public async ping(data: {
+    check: InstallationHealthCheck;
+    what: string;
+    read: () => Promise<boolean>;
+  }): Promise<boolean> {
+    try {
+      return await withDeadline({
+        what: data.what,
+        deadlineInMs: INSTALLATION_HEALTH_PING_DEADLINE_IN_MS,
+        read: data.read,
+      });
+    } catch (err) {
+      logger.error(`AdminHealth: could not read ${data.what} for the doctor`);
+      logger.error(err);
+
+      if (err instanceof InstallationHealthDeadlineError) {
+        this.slowPings.push({ check: data.check, seconds: err.seconds });
+      }
+
+      return false;
+    }
+  }
+
   /*
    * A reader's answer, or its fallback: when a datastore it needs does not
-   * answer, without asking it; when it fails, with why. A reader that is
-   * not there - a test leaves it out - is not asked, and nothing is kept.
+   * answer, without asking it; when it fails or is past the read deadline
+   * (#12760), with why. A reader that is not there - a test leaves it
+   * out - is not asked, and nothing is kept.
    */
   public async ask<T>(data: {
     check: InstallationHealthCheck;
     what: string;
-    read: (() => Promise<T>) | undefined;
+    read: ((signal: AbortSignal) => Promise<T>) | undefined;
     fallback: T;
     needs?: Array<InstallationHealthDatastore> | undefined;
   }): Promise<T> {
@@ -97,11 +200,48 @@ export default class InstallationHealthReads {
     }
 
     try {
-      return await data.read();
+      return await withDeadline({
+        what: data.what,
+        deadlineInMs: INSTALLATION_HEALTH_READ_DEADLINE_IN_MS,
+        read: data.read,
+      });
     } catch (err) {
       logger.error(`AdminHealth: could not read ${data.what} for the doctor`);
       logger.error(err);
-      this.couldNotRead(data.check, err);
+
+      if (err instanceof InstallationHealthDeadlineError) {
+        this.timedOut(data.check, err.seconds);
+      } else {
+        this.couldNotRead(data.check, err);
+      }
+
+      return data.fallback;
+    }
+  }
+
+  /*
+   * A read that is no check of its own - a fact for a terminal, such as
+   * the products switched off - within the read deadline too (#12760): its
+   * fallback when it fails or runs out of time, and nothing is kept.
+   */
+  public async fact<T>(data: {
+    what: string;
+    read: ((signal: AbortSignal) => Promise<T>) | undefined;
+    fallback: T;
+  }): Promise<T> {
+    if (!data.read) {
+      return data.fallback;
+    }
+
+    try {
+      return await withDeadline({
+        what: data.what,
+        deadlineInMs: INSTALLATION_HEALTH_READ_DEADLINE_IN_MS,
+        read: data.read,
+      });
+    } catch (err) {
+      logger.error(`AdminHealth: could not read ${data.what} for the doctor`);
+      logger.error(err);
       return data.fallback;
     }
   }
@@ -127,6 +267,15 @@ export default class InstallationHealthReads {
       check: check,
       reason: InstallationHealthUncheckedReason.Failed,
       error: reasonOf(error),
+    });
+  }
+
+  // A check whose read did not answer within its deadline (#12760).
+  public timedOut(check: InstallationHealthCheck, seconds: number): void {
+    this.keep({
+      check: check,
+      reason: InstallationHealthUncheckedReason.TimedOut,
+      seconds: seconds,
     });
   }
 

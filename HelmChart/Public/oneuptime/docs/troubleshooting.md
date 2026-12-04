@@ -13,6 +13,11 @@ and the Admin Dashboard shows at the top of **OneUptime Health**. A check
 OneUptime could not run, such as a query that ran out of time or a ClickHouse
 replica that did not answer, is named with why and never counted as passing:
 the line that says the datastores answer is printed only when every check ran.
+Each check gets a few seconds, so OneUptime answers within about 10: a
+datastore that takes connections but does not answer in time is named as too
+slow. When the app does not answer within 20 seconds, as when a datastore
+hangs, the script says so and goes on, and it stops its `kubectl exec` into the
+app pod after 30.
 
 Then it checks the address people open, the `host` in your values, as the
 doctor does on Docker Compose:

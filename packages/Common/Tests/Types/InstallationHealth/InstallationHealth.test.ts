@@ -8,6 +8,7 @@ import InstallationHealthUtil, {
   ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS,
   INSTALLATION_HEALTH_ADMIN_PATHS,
   INSTALLATION_HEALTH_CHECK_TITLES,
+  INSTALLATION_HEALTH_DEADLINE_SECONDS,
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
@@ -574,6 +575,90 @@ describe("the datastores", () => {
       );
     },
   );
+
+  /*
+   * #12760: a datastore that takes connections and hangs held every read
+   * of it for as long as its client lets it. Its ping now has a deadline,
+   * and one past it is something to fix, said as too slow: starting it is
+   * no fix.
+   */
+  test.each([
+    [
+      "PostgreSQL",
+      { isPostgresConnected: false },
+      InstallationHealthCheck.Postgres,
+      InstallationHealthFindingId.Postgres,
+    ],
+    [
+      "ClickHouse",
+      { isClickhouseConnected: false },
+      InstallationHealthCheck.Clickhouse,
+      InstallationHealthFindingId.Clickhouse,
+    ],
+    [
+      "Valkey",
+      { isValkeyConnected: false },
+      InstallationHealthCheck.Valkey,
+      InstallationHealthFindingId.Valkey,
+    ],
+    [
+      "Queue Valkey",
+      { isQueueValkeySeparate: true, isQueueValkeyConnected: false },
+      InstallationHealthCheck.QueueValkey,
+      InstallationHealthFindingId.QueueValkey,
+    ],
+  ])(
+    "%s that did not answer its ping in time is something to fix, said as too slow",
+    (
+      title: string,
+      overrides: Partial<InstallationHealthFacts>,
+      check: InstallationHealthCheck,
+      id: InstallationHealthFindingId,
+    ) => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          ...overrides,
+          slowPings: [{ check: check, seconds: 3 }],
+        }),
+      );
+
+      expect(finding.id).toBe(id);
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.title).toBe(title);
+      expect(finding.sentence).toBe(
+        `${title} took more than 3 seconds to answer a ping.`,
+      );
+      expect(finding.fixSentence).toBe(
+        `Check that ${title} is not overloaded or stuck, and read its log for the reason.`,
+      );
+      // The seconds, in the reader's plural on the card.
+      expect(finding.plurals).toEqual({
+        seconds: { count: 3, ...INSTALLATION_HEALTH_DEADLINE_SECONDS },
+      });
+    },
+  );
+
+  test("a datastore down for another reason is still said as down, while another was too slow", () => {
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(
+        healthyFacts({
+          isClickhouseConnected: false,
+          isValkeyConnected: false,
+          slowPings: [
+            { check: InstallationHealthCheck.Clickhouse, seconds: 3 },
+          ],
+        }),
+      );
+
+    expect(
+      findings.map((finding: InstallationHealthFinding): string => {
+        return finding.sentence;
+      }),
+    ).toEqual([
+      "ClickHouse took more than 3 seconds to answer a ping.",
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.Valkey].words,
+    ]);
+  });
 
   test("PostgreSQL down: the checklist could not be read, and nothing is said about it", () => {
     expect(
@@ -1553,6 +1638,109 @@ describe("the checks that could not run", () => {
     expect(
       InstallationHealthUtil.parseAnswer({ findings: [], checked: [] }),
     ).not.toHaveProperty("unchecked");
+  });
+
+  /*
+   * #12760: a read that does not answer within its deadline answers its
+   * fallback, and its check could not run: worth a look, with the seconds
+   * it had, in the reader's plural.
+   */
+  test("a read that ran out of time is worth a look, with the seconds it had, and is not counted as looked at", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      clickhouseDisks: [],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.ClickhouseDisk,
+          reason: InstallationHealthUncheckedReason.TimedOut,
+          seconds: 6,
+        },
+      ],
+    });
+    const finding: InstallationHealthFinding = only(facts);
+
+    expect(finding.id).toBe("unchecked-clickhouse-disk");
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.title).toBe("ClickHouse disk");
+    expect(finding.sentence).toBe(
+      "Could not be checked: no answer within 6 seconds.",
+    );
+    expect(finding.fixSentence).toBe(
+      INSTALLATION_HEALTH_UNCHECKED_FIX.timedOut,
+    );
+    expect(finding.plurals).toEqual({
+      seconds: { count: 6, ...INSTALLATION_HEALTH_DEADLINE_SECONDS },
+    });
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(answer.checked).not.toContain(
+      InstallationHealthCheck.ClickhouseDisk,
+    );
+    expect(answer.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.ClickhouseDisk,
+        title: "ClickHouse disk",
+        words:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.TimedOut
+          ],
+        values: { seconds: "6 seconds" },
+        plurals: {
+          seconds: { count: 6, ...INSTALLATION_HEALTH_DEADLINE_SECONDS },
+        },
+        sentence: "Could not be checked: no answer within 6 seconds.",
+      },
+    ]);
+    // Read back in a browser with its count, and one second is one.
+    expect(
+      InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer)))!
+        .unchecked,
+    ).toEqual(answer.unchecked);
+    expect(
+      answerOf(
+        healthyFacts({
+          clickhouseDisks: [],
+          unchecked: [
+            {
+              check: InstallationHealthCheck.ClickhouseDisk,
+              reason: InstallationHealthUncheckedReason.TimedOut,
+              seconds: 1,
+            },
+          ],
+        }),
+      ).unchecked![0]!.sentence,
+    ).toBe("Could not be checked: no answer within 1 second.");
+  });
+
+  test("who works the queues could not be told while the queues ran out of time, said the same way, with no finding of its own", () => {
+    const answer: InstallationHealthAnswer = answerOf(
+      healthyFacts({
+        queues: [],
+        unchecked: [
+          {
+            check: InstallationHealthCheck.Queues,
+            reason: InstallationHealthUncheckedReason.TimedOut,
+            seconds: 6,
+          },
+        ],
+      }),
+    );
+
+    expect(
+      answer.findings.map((finding: InstallationHealthFinding): string => {
+        return finding.id;
+      }),
+    ).toEqual(["unchecked-queues"]);
+    expect(checksOf(answer.unchecked)).toEqual([
+      InstallationHealthCheck.Queues,
+      InstallationHealthCheck.QueueWorkers,
+    ]);
+    expect(answer.unchecked![1]!.sentence).toBe(
+      "Could not be checked: no answer within 6 seconds.",
+    );
+    expect(answer.unchecked![1]!.plurals).toEqual({
+      seconds: { count: 6, ...INSTALLATION_HEALTH_DEADLINE_SECONDS },
+    });
   });
 });
 

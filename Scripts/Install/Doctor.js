@@ -1100,8 +1100,20 @@ const serverFixOf = (entry, publicUrl) => {
  */
 const serverFindings = (response, publicUrl) => {
   if (!response || response.error) {
-    // The ingress check says OneUptime does not answer.
-    return [];
+    /*
+     * Asked only once /status/ready answered 200 (#12760): OneUptime is up,
+     * but did not say how it is, as when a datastore hangs. Nothing found
+     * here is no all-clear: it would end in "Everything looks right."
+     */
+    return [
+      finding(
+        "fix",
+        response && response.error === "ETIMEDOUT"
+          ? `OneUptime did not answer its own health check within ${REQUEST_TIMEOUT_MS / 1000} seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.`
+          : `OneUptime did not answer its own health check (${answerOf(response)}), so the doctor could not tell how its databases, migrations, queues and setup are.`,
+        "Read the app's log with npm run logs --services=app, then run npm run doctor again.",
+      ),
+    ];
   }
 
   if (response.status === 404) {
@@ -2052,9 +2064,7 @@ const run = async (options) => {
   };
   const problems = ofLevel("fix").concat(ofLevel("warn"));
   const notes = ofLevel("note").filter((entry) => {
-    return (
-      !afterStart || entry.isReminder === true || entry.uncheckedCount > 0
-    );
+    return !afterStart || entry.isReminder === true || entry.uncheckedCount > 0;
   });
   const shown = problems.concat(notes).concat(showAll ? ofLevel("ok") : []);
   const summary = summaryOf(findings);

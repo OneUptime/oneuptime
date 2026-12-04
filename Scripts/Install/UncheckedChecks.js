@@ -92,7 +92,9 @@ const uncheckedNotesOf = (answer) => {
 // Pure: how many checks the notes among `findings` say could not run.
 const uncheckedCountOf = (findings) => {
   return findings.reduce((count, entry) => {
-    return count + (entry && entry.uncheckedCount > 0 ? entry.uncheckedCount : 0);
+    return (
+      count + (entry && entry.uncheckedCount > 0 ? entry.uncheckedCount : 0)
+    );
   }, 0);
 };
 

@@ -20,6 +20,10 @@ import AdminHealthRouter, {
   InstallationHealthReaders,
   readGlobalProbesBehind,
 } from "../../API/AdminHealth";
+import {
+  INSTALLATION_HEALTH_PING_DEADLINE_IN_MS,
+  INSTALLATION_HEALTH_READ_DEADLINE_IN_MS,
+} from "../../API/AdminHealthReads";
 import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import Queue from "Common/Server/Infrastructure/Queue";
@@ -1279,6 +1283,244 @@ describe("the checks that could not run", () => {
   });
 });
 
+/*
+ * #12760: every read within its deadline. A datastore that takes
+ * connections but does not answer held its reads - ClickHouse's for 58
+ * seconds a query - and the answer came minutes later, after
+ * `npm run doctor` had given up at 10 and said nothing was wrong.
+ */
+describe("every read within its deadline", () => {
+  // Promises go on, timers wait for the clock: setImmediate runs once every promise has.
+  const settle: () => Promise<void> = (): Promise<void> => {
+    return new Promise<void>((resolve: () => void) => {
+      setImmediate(resolve);
+    });
+  };
+
+  // A read that never answers, as one of a datastore that takes connections and hangs.
+  const never: <T>() => Promise<T> = <T>(): Promise<T> => {
+    return new Promise<T>(() => {
+      // Never settles.
+    });
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers({
+      doNotFake: [
+        "performance",
+        "hrtime",
+        "nextTick",
+        "queueMicrotask",
+        "setImmediate",
+        "clearImmediate",
+      ],
+    });
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  test("a reader that never answers is named as not checked, no answer within 6 seconds, and the answer comes all the same", async () => {
+    const read: { facts?: InstallationHealthFacts } = {};
+    const asked: Promise<void> = getInstallationHealthFacts(
+      readers({ queues: never }),
+    ).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    await settle();
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_READ_DEADLINE_IN_MS - 1);
+    await settle();
+    expect(read.facts).toBeUndefined();
+
+    jest.advanceTimersByTime(1);
+    await asked;
+
+    expect(read.facts!.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.Queues,
+        reason: InstallationHealthUncheckedReason.TimedOut,
+        seconds: 6,
+      },
+    ]);
+    expect(findingIdsOf(read.facts!)).toEqual(["unchecked-queues"]);
+
+    const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer({
+      facts: read.facts!,
+      addressProof: null,
+      checkedAt: "2026-12-04T10:00:00.000Z",
+    });
+
+    expect(answer.findings[0]!.sentence).toBe(
+      "Could not be checked: no answer within 6 seconds.",
+    );
+    expect(answer.checked).not.toContain(InstallationHealthCheck.Queues);
+    // The rest was read.
+    expect(answer.checked).toContain(InstallationHealthCheck.ClickhouseDisk);
+  });
+
+  test("the products switched off, a fact and no check, are read within the deadline too: none, and no check is named", async () => {
+    const read: { facts?: InstallationHealthFacts } = {};
+    const asked: Promise<void> = getInstallationHealthFacts(
+      readers({ serverProducts: never }),
+    ).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    await settle();
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_READ_DEADLINE_IN_MS);
+    await asked;
+
+    expect(read.facts!.serverProducts).toBe(null);
+    expect(read.facts!.unchecked).toEqual([]);
+  });
+
+  test("a datastore that does not answer its ping in time does not answer: said as too slow, and what needs it is not asked", async () => {
+    const read: { facts?: InstallationHealthFacts; disksAsked?: boolean } = {};
+    const asked: Promise<void> = getInstallationHealthFacts(
+      readers({
+        isClickhouseConnected: never,
+        clickhouseDisks: async (): Promise<
+          InstallationHealthFacts["clickhouseDisks"]
+        > => {
+          read.disksAsked = true;
+          return [];
+        },
+      }),
+    ).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_PING_DEADLINE_IN_MS);
+    await asked;
+
+    expect(read.facts!.isClickhouseConnected).toBe(false);
+    expect(read.facts!.slowPings).toEqual([
+      { check: InstallationHealthCheck.Clickhouse, seconds: 3 },
+    ]);
+    expect(read.disksAsked).toBeUndefined();
+    expect(read.facts!.unchecked).toContainEqual({
+      check: InstallationHealthCheck.ClickhouseDisk,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Clickhouse,
+    });
+
+    const clickhouse: InstallationHealthFinding | undefined =
+      InstallationHealthUtil.evaluate(read.facts!).find(
+        (finding: InstallationHealthFinding): boolean => {
+          return finding.id === InstallationHealthFindingId.Clickhouse;
+        },
+      );
+
+    expect(clickhouse?.level).toBe(InstallationHealthLevel.Fix);
+    expect(clickhouse?.sentence).toBe(
+      "ClickHouse took more than 3 seconds to answer a ping.",
+    );
+  });
+
+  test("ClickHouse's readers are handed a signal that aborts at the read deadline", async () => {
+    const seen: {
+      disks?: AbortSignal | undefined;
+      health?: AbortSignal | undefined;
+    } = {};
+    const asked: Promise<InstallationHealthFacts> = getInstallationHealthFacts(
+      readers({
+        clickhouseDisks: (
+          signal?: AbortSignal,
+        ): Promise<InstallationHealthFacts["clickhouseDisks"]> => {
+          seen.disks = signal;
+          return never<InstallationHealthFacts["clickhouseDisks"]>();
+        },
+        clickhouseHealth: (
+          _answering?: InstallationHealthClickhouseHealthAnswering,
+          signal?: AbortSignal,
+        ): Promise<null> => {
+          seen.health = signal;
+          return never<null>();
+        },
+      }),
+    );
+
+    await settle();
+    expect(seen.disks?.aborted).toBe(false);
+    expect(seen.health?.aborted).toBe(false);
+
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_READ_DEADLINE_IN_MS);
+    const facts: InstallationHealthFacts = await asked;
+
+    expect(seen.disks?.aborted).toBe(true);
+    expect(seen.health?.aborted).toBe(true);
+    expect(facts.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.ClickhouseDisk,
+        reason: InstallationHealthUncheckedReason.TimedOut,
+        seconds: 6,
+      },
+      {
+        check: InstallationHealthCheck.ClickhouseHealth,
+        reason: InstallationHealthUncheckedReason.TimedOut,
+        seconds: 6,
+      },
+    ]);
+  });
+
+  test("the default ClickHouse readers hand that signal to their queries, and ask nothing more once it aborts", async () => {
+    type Asked = { query: string; abort_signal?: AbortSignal };
+    const asked: Array<Asked> = [];
+    const controller: AbortController = new AbortController();
+
+    jest.spyOn(ClickhouseAppInstance, "getDataSource").mockReturnValue({
+      query: async (args: Asked): Promise<{ json: () => Promise<unknown> }> => {
+        asked.push(args);
+
+        return {
+          json: async (): Promise<unknown> => {
+            return { data: [] };
+          },
+        };
+      },
+    } as unknown as ReturnType<typeof ClickhouseAppInstance.getDataSource>);
+
+    await DEFAULT_INSTALLATION_HEALTH_READERS.clickhouseDisks(
+      controller.signal,
+    );
+    await DEFAULT_INSTALLATION_HEALTH_READERS.clickhouseHealth!(
+      { isClickhouseConnected: true, isValkeyConnected: false },
+      controller.signal,
+    );
+
+    // Two of the disks, two of ClickHouse's health.
+    expect(asked).toHaveLength(4);
+    expect(
+      asked.every((args: Asked): boolean => {
+        return args.abort_signal === controller.signal;
+      }),
+    ).toBe(true);
+
+    // Aborted while its first query ran: the second is not sent.
+    asked.length = 0;
+    jest.spyOn(ClickhouseAppInstance, "getDataSource").mockReturnValue({
+      query: async (args: Asked): Promise<never> => {
+        asked.push(args);
+        controller.abort();
+        throw new Error("The user aborted a request.");
+      },
+    } as unknown as ReturnType<typeof ClickhouseAppInstance.getDataSource>);
+
+    await DEFAULT_INSTALLATION_HEALTH_READERS.clickhouseHealth!(
+      { isClickhouseConnected: true, isValkeyConnected: false },
+      controller.signal,
+    );
+
+    expect(asked).toHaveLength(1);
+  });
+});
+
 // The router's layers for /doctor, in the order they were registered.
 const doctorLayers: () => Array<RouteLayer> = (): Array<RouteLayer> => {
   return (
@@ -1472,6 +1714,42 @@ describe("over HTTP", () => {
     expect(result.answer!.addressProof).toBe(null);
     expect(result.answer!.checkedAt).not.toBe("");
     expect(createProof).not.toHaveBeenCalled();
+  });
+
+  /*
+   * #12760: a reader that never answers no longer holds the answer: it
+   * comes within the 10 seconds `npm run doctor` waits, that check named
+   * as not checked.
+   */
+  test("GET, with a reader that never answers: answered within 10 seconds, that check named as not checked", async () => {
+    signInAs(session(true));
+    jest
+      .spyOn(
+        DEFAULT_INSTALLATION_HEALTH_READERS as Required<InstallationHealthReaders>,
+        "runtimeConfig",
+      )
+      .mockImplementation((): Promise<never> => {
+        return new Promise<never>(() => {
+          // Never settles.
+        });
+      });
+
+    const startedAt: number = Date.now();
+    const result: Asked = await ask("GET", {});
+
+    expect(Date.now() - startedAt).toBeLessThan(10 * 1000);
+    expect(result.status).toBe(200);
+    expect(findingIds(result.answer)).toEqual([
+      ...EVERY_DATASTORE_DOWN,
+      "unchecked-runtime-config",
+    ]);
+    expect(
+      result.answer!.unchecked!.find(
+        (entry: InstallationHealthUnchecked): boolean => {
+          return entry.check === InstallationHealthCheck.RuntimeConfig;
+        },
+      )?.sentence,
+    ).toBe("Could not be checked: no answer within 6 seconds.");
   });
 
   test("GET, with the master API key: the same findings, and no proof", async () => {

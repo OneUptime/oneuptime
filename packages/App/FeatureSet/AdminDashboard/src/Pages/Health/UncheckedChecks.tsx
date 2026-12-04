@@ -3,11 +3,14 @@ import {
   InstallationHealthAnswer,
   InstallationHealthFinding,
   InstallationHealthFindingId,
+  InstallationHealthPlural,
   InstallationHealthUnchecked,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import {
+  composedValue,
   formatList,
   PluralTemplate,
+  TemplateValues,
   translationKey,
 } from "Common/Types/Translator";
 import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
@@ -112,6 +115,30 @@ export const UncheckedSummary: FunctionComponent<{
   );
 };
 
+/*
+ * Why, as its reader reads it: a count in their language's plural - "no
+ * answer within 6 seconds" (#12760) - and every other value as the server
+ * wrote it.
+ */
+export const getUncheckedReaderValues: (
+  entry: InstallationHealthUnchecked,
+) => TemplateValues = (entry: InstallationHealthUnchecked): TemplateValues => {
+  const values: TemplateValues = { ...entry.values };
+
+  for (const [key, plural] of Object.entries(entry.plurals || {})) {
+    const count: InstallationHealthPlural = plural;
+
+    values[key] = composedValue((sentence: Translator): string => {
+      return sentence.translatePlural(
+        { one: count.one, other: count.other },
+        count.count,
+      );
+    });
+  }
+
+  return values;
+};
+
 // A row of checks that could not run for one reason: their names, then why.
 export const UncheckedRow: FunctionComponent<{
   entries: Array<InstallationHealthUnchecked>;
@@ -145,7 +172,10 @@ export const UncheckedRow: FunctionComponent<{
           className="text-gray-700"
           data-testid="installation-health-unchecked-words"
         >
-          {translator.translateTemplate(first.words, first.values)}
+          {translator.translateTemplate(
+            first.words,
+            getUncheckedReaderValues(first),
+          )}
         </p>
       </div>
     </li>

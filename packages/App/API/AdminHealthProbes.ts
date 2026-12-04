@@ -1961,8 +1961,12 @@ export interface ClickhouseDoctorHealthSnapshot {
 /*
  * Lightweight, bounded ClickHouse health snapshot for /api/admin/health/doctor:
  * failed mutations and the highest active part count in any single partition.
+ * The doctor's signal aborts its queries at the read's deadline (#12760):
+ * one left running would hold a socket for up to 58 s.
  */
-export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealthSnapshot | null> {
+export async function getClickhouseDoctorHealth(options?: {
+  abortSignal?: AbortSignal | undefined;
+}): Promise<ClickhouseDoctorHealthSnapshot | null> {
   const client: ReturnType<typeof ClickhouseAppInstance.getDataSource> =
     ClickhouseAppInstance.getDataSource();
 
@@ -1983,6 +1987,7 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
           "SELECT countIf(latest_fail_reason != '') AS failed FROM system.mutations" +
           CH_DIAG_QUERY_SETTINGS,
         format: "JSON",
+        ...(options?.abortSignal ? { abort_signal: options.abortSignal } : {}),
       })
     ).json()) as ClickhouseJsonResult;
 
@@ -1997,6 +2002,11 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
     );
   }
 
+  // The doctor gave up: a query sent now would not be aborted, and is not sent.
+  if (options?.abortSignal?.aborted) {
+    return snapshot;
+  }
+
   try {
     const databaseNameLiteral: string = ClickhouseDatabaseName.replace(
       /'/g,
@@ -2008,6 +2018,7 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
           `SELECT table, partition, count() AS parts FROM system.parts WHERE active AND database = '${databaseNameLiteral}' GROUP BY table, partition ORDER BY parts DESC LIMIT 1` +
           CH_DIAG_QUERY_SETTINGS,
         format: "JSON",
+        ...(options?.abortSignal ? { abort_signal: options.abortSignal } : {}),
       })
     ).json()) as ClickhouseJsonResult;
 

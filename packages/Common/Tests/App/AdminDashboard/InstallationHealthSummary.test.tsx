@@ -74,10 +74,12 @@ import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
 import InstallationHealthUtil, {
   INSTALLATION_HEALTH_CHECK_TITLES,
+  INSTALLATION_HEALTH_DEADLINE_SECONDS,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_SETUP_FIX,
+  INSTALLATION_HEALTH_SLOW_PING_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
   INSTALLATION_HEALTH_UNCHECKED_FIX,
@@ -429,6 +431,44 @@ describe("the card", () => {
     expect(
       screen.queryByTestId("installation-health-unchecked-summary"),
     ).toBeNull();
+  });
+
+  /*
+   * #12760: a check whose read ran out of time says the seconds it had in
+   * the reader's plural, as a finding's counts are, not as the server wrote
+   * them in English.
+   */
+  test("a check that ran out of time says its seconds in the reader's plural", async () => {
+    respond({
+      findings: [],
+      checked: [InstallationHealthCheck.Clickhouse],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.QueueWorkers,
+          title: "Queue workers",
+          words:
+            INSTALLATION_HEALTH_UNCHECKED_WORDS[
+              InstallationHealthUncheckedReason.TimedOut
+            ],
+          // Not what the card says: it says the count.
+          values: { seconds: "1 seconds" },
+          plurals: {
+            seconds: { count: 1, ...INSTALLATION_HEALTH_DEADLINE_SECONDS },
+          },
+          sentence: "Could not be checked: no answer within 1 seconds.",
+        },
+      ],
+      version: {},
+      checkedAt: EARLIER,
+    });
+
+    await renderIn("en");
+
+    expect(
+      screen.getByTestId(
+        `installation-health-unchecked-${InstallationHealthCheck.QueueWorkers}`,
+      ),
+    ).toHaveTextContent("Could not be checked: no answer within 1 second.");
   });
 
   test("checks that could not run for one reason share a row, after the findings, naming each", async () => {
@@ -893,6 +933,9 @@ const CARD_WORDS: Array<string> = [
   ...Object.values(INSTALLATION_HEALTH_CHECK_TITLES),
   ...Object.values(INSTALLATION_HEALTH_UNCHECKED_WORDS),
   ...Object.values(INSTALLATION_HEALTH_UNCHECKED_FIX),
+  // A read or a ping that ran out of time, and its seconds (#12760).
+  INSTALLATION_HEALTH_DEADLINE_SECONDS.other,
+  ...Object.values(INSTALLATION_HEALTH_SLOW_PING_WORDS),
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];

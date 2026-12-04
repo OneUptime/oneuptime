@@ -289,6 +289,8 @@ export enum InstallationHealthUncheckedReason {
   ConnectionsUnlisted = "connections-unlisted",
   // Some ClickHouse replicas did not answer: `replicas` names them.
   ReplicasUnanswered = "replicas-unanswered",
+  // Its read did not answer within its deadline (#12760): `seconds` says how long it had.
+  TimedOut = "timed-out",
 }
 
 // Why a check could not run, in English with {{placeholders}}.
@@ -307,12 +309,16 @@ export const INSTALLATION_HEALTH_UNCHECKED_WORDS: Readonly<
   [InstallationHealthUncheckedReason.ReplicasUnanswered]: translationKey(
     "Could not be checked on {{replicas}}, which did not answer.",
   ),
+  [InstallationHealthUncheckedReason.TimedOut]: translationKey(
+    "Could not be checked: no answer within {{seconds}}.",
+  ),
 };
 
-// The fix of a check whose own read failed, and of one that some ClickHouse replicas did not answer.
+// The fix of a check whose own read failed, of one that some ClickHouse replicas did not answer, and of one that ran out of time.
 export const INSTALLATION_HEALTH_UNCHECKED_FIX: Readonly<{
   failed: string;
   replicasUnanswered: string;
+  timedOut: string;
 }> = {
   failed: translationKey(
     "Read the app's log for the reason, then check again.",
@@ -320,7 +326,17 @@ export const INSTALLATION_HEALTH_UNCHECKED_FIX: Readonly<{
   replicasUnanswered: translationKey(
     "Check that every ClickHouse replica is running, and read its log for the reason.",
   ),
+  timedOut: translationKey(
+    "Check that the datastores it reads are not overloaded, then check again.",
+  ),
 };
+
+// The seconds a read or a ping had (#12760): "6 seconds", in the reader's plural.
+export const INSTALLATION_HEALTH_DEADLINE_SECONDS: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} second"),
+    other: translationKey("{{count}} seconds"),
+  };
 
 // A check that could not run, and why, as the server read it.
 export interface InstallationHealthUncheckedFact {
@@ -332,6 +348,18 @@ export interface InstallationHealthUncheckedFact {
   datastore?: InstallationHealthCheck | undefined;
   // ReplicasUnanswered: the replicas, by host, or how many of how many.
   replicas?: Array<string> | undefined;
+  // TimedOut: the seconds its read had.
+  seconds?: number | undefined;
+}
+
+/*
+ * A datastore that did not answer its ping within its deadline, and the
+ * seconds it had (#12760): it does not answer, and its finding says it was
+ * too slow, as one that takes connections and hangs is.
+ */
+export interface InstallationHealthSlowPing {
+  check: InstallationHealthCheck;
+  seconds: number;
 }
 
 /*
@@ -344,6 +372,11 @@ export interface InstallationHealthUnchecked {
   title: string;
   words: string;
   values: Record<string, string>;
+  /*
+   * A count the Admin Dashboard writes in its reader's plural, as a
+   * finding's (#12760): `values` has it in English. Left out without one.
+   */
+  plurals?: Record<string, InstallationHealthPlural> | undefined;
   sentence: string;
 }
 
@@ -864,6 +897,23 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   },
 };
 
+/*
+ * A datastore's finding when its ping did not answer in time (#12760): one
+ * that takes connections and hangs does not answer either, and its fix is
+ * not to start it.
+ */
+export const INSTALLATION_HEALTH_SLOW_PING_WORDS: Readonly<{
+  words: string;
+  fix: string;
+}> = {
+  words: translationKey(
+    "{{datastore}} took more than {{seconds}} to answer a ping.",
+  ),
+  fix: translationKey(
+    "Check that {{datastore}} is not overloaded or stuck, and read its log for the reason.",
+  ),
+};
+
 // The fix of a step of the server setup checklist: its own page.
 export const INSTALLATION_HEALTH_SETUP_FIX: string = translationKey(
   "Finish it on the Server Setup page.",
@@ -1305,6 +1355,12 @@ export interface InstallationHealthFacts {
    * that does not say.
    */
   unchecked?: Array<InstallationHealthUncheckedFact> | undefined;
+  /*
+   * The datastores whose ping did not answer within its deadline (#12760):
+   * each is not connected above, and is said as too slow. Left out while
+   * none was.
+   */
+  slowPings?: Array<InstallationHealthSlowPing> | undefined;
 }
 
 // A product, by its key and its English name, for a terminal.
@@ -1534,21 +1590,25 @@ export default class InstallationHealthUtil {
     const findings: Array<InstallationHealthFinding> = [];
     const datastores: Array<{
       id: InstallationHealthFindingId;
+      check: InstallationHealthCheck;
       isConnected: boolean;
       adminPath: string;
     }> = [
       {
         id: InstallationHealthFindingId.Postgres,
+        check: InstallationHealthCheck.Postgres,
         isConnected: facts.isPostgresConnected,
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
       },
       {
         id: InstallationHealthFindingId.Clickhouse,
+        check: InstallationHealthCheck.Clickhouse,
         isConnected: facts.isClickhouseConnected,
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
       },
       {
         id: InstallationHealthFindingId.Valkey,
+        check: InstallationHealthCheck.Valkey,
         isConnected: facts.isValkeyConnected,
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
       },
@@ -1557,6 +1617,7 @@ export default class InstallationHealthUtil {
     if (facts.isQueueValkeySeparate && facts.isQueueValkeyConnected === false) {
       datastores.push({
         id: InstallationHealthFindingId.QueueValkey,
+        check: InstallationHealthCheck.QueueValkey,
         isConnected: false,
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
       });
@@ -1564,12 +1625,37 @@ export default class InstallationHealthUtil {
 
     for (const datastore of datastores) {
       if (!datastore.isConnected) {
+        // One that took too long to answer its ping is said so (#12760).
+        const slowPing: InstallationHealthSlowPing | undefined = (
+          facts.slowPings || []
+        ).find((ping: InstallationHealthSlowPing): boolean => {
+          return ping.check === datastore.check;
+        });
+
         findings.push(
-          InstallationHealthUtil.ofCatalogue({
-            id: datastore.id,
-            level: InstallationHealthLevel.Fix,
-            adminPath: datastore.adminPath,
-          }),
+          slowPing
+            ? InstallationHealthUtil.finding({
+                id: datastore.id,
+                level: InstallationHealthLevel.Fix,
+                title: INSTALLATION_HEALTH_WORDS[datastore.id].title,
+                words: INSTALLATION_HEALTH_SLOW_PING_WORDS.words,
+                fix: INSTALLATION_HEALTH_SLOW_PING_WORDS.fix,
+                values: {
+                  datastore: INSTALLATION_HEALTH_WORDS[datastore.id].title,
+                },
+                plurals: {
+                  seconds: {
+                    count: slowPing.seconds,
+                    ...INSTALLATION_HEALTH_DEADLINE_SECONDS,
+                  },
+                },
+                adminPath: datastore.adminPath,
+              })
+            : InstallationHealthUtil.ofCatalogue({
+                id: datastore.id,
+                level: InstallationHealthLevel.Fix,
+                adminPath: datastore.adminPath,
+              }),
         );
       }
     }
@@ -1590,7 +1676,9 @@ export default class InstallationHealthUtil {
       .filter((entry: InstallationHealthUncheckedFact): boolean => {
         return (
           entry.reason === InstallationHealthUncheckedReason.Failed ||
-          entry.reason === InstallationHealthUncheckedReason.ReplicasUnanswered
+          entry.reason ===
+            InstallationHealthUncheckedReason.ReplicasUnanswered ||
+          entry.reason === InstallationHealthUncheckedReason.TimedOut
         );
       })
       .map(
@@ -1607,8 +1695,11 @@ export default class InstallationHealthUtil {
               entry.reason ===
               InstallationHealthUncheckedReason.ReplicasUnanswered
                 ? INSTALLATION_HEALTH_UNCHECKED_FIX.replicasUnanswered
-                : INSTALLATION_HEALTH_UNCHECKED_FIX.failed,
+                : entry.reason === InstallationHealthUncheckedReason.TimedOut
+                  ? INSTALLATION_HEALTH_UNCHECKED_FIX.timedOut
+                  : INSTALLATION_HEALTH_UNCHECKED_FIX.failed,
             values: unchecked.values,
+            plurals: unchecked.plurals,
             adminPath:
               INSTALLATION_HEALTH_CHECK_ADMIN_PATHS[entry.check] || null,
           });
@@ -3266,11 +3357,21 @@ export default class InstallationHealthUtil {
       values["replicas"] = (entry.replicas || []).join(", ") || "a replica";
     }
 
+    const plurals: Record<string, InstallationHealthPlural> = {};
+
+    if (entry.reason === InstallationHealthUncheckedReason.TimedOut) {
+      plurals["seconds"] = {
+        count: Math.max(0, Math.round(entry.seconds || 0)),
+        ...INSTALLATION_HEALTH_DEADLINE_SECONDS,
+      };
+    }
+
     return InstallationHealthUtil.unchecked({
       check: entry.check,
       title: INSTALLATION_HEALTH_CHECK_TITLES[entry.check],
       words: INSTALLATION_HEALTH_UNCHECKED_WORDS[entry.reason],
       values: values,
+      plurals: Object.keys(plurals).length > 0 ? plurals : undefined,
     });
   }
 
@@ -3280,13 +3381,21 @@ export default class InstallationHealthUtil {
     title: string;
     words: string;
     values: Record<string, string>;
+    plurals?: Record<string, InstallationHealthPlural> | undefined;
   }): InstallationHealthUnchecked {
+    const values: Record<string, string> = { ...data.values };
+
+    for (const [key, plural] of Object.entries(data.plurals || {})) {
+      values[key] = englishPlural(plural);
+    }
+
     return {
       check: data.check,
       title: data.title,
       words: data.words,
-      values: data.values,
-      sentence: fillTemplate(data.words, data.values),
+      values: values,
+      ...(data.plurals ? { plurals: data.plurals } : {}),
+      sentence: fillTemplate(data.words, values),
     };
   }
 
@@ -3583,6 +3692,7 @@ export default class InstallationHealthUtil {
           title: title,
           words: words,
           values: values,
+          plurals: InstallationHealthUtil.readPlurals(row["plurals"]),
         }),
       );
     }

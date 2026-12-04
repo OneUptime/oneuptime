@@ -300,6 +300,7 @@ describe("ClickHouse's disks for OneUptime Health", () => {
   type QueryArguments = {
     query: string;
     clickhouse_settings?: Record<string, unknown>;
+    abort_signal?: AbortSignal;
   };
 
   const asked: Array<QueryArguments> = [];
@@ -428,5 +429,33 @@ describe("ClickHouse's disks for OneUptime Health", () => {
     expect(asked).toHaveLength(1);
     expect(asked[0]!.clickhouse_settings).toEqual({ max_execution_time: 10 });
     expect(asked[0]!.query).toContain("is_remote = 0");
+  });
+
+  // #12760: the doctor's signal aborts both queries at its read's deadline.
+  test("the doctor's signal is handed to both queries, and none is without one", async () => {
+    const controller: AbortController = new AbortController();
+
+    answering({ disks: [row("oneuptime-clickhouse-shard0-0")], replicas: [] });
+    await getClickhouseDiskSnapshotsOfAnsweringReplicas({
+      abortSignal: controller.signal,
+    });
+
+    expect(asked).toHaveLength(2);
+    expect(
+      asked.map((args: QueryArguments): AbortSignal | undefined => {
+        return args.abort_signal;
+      }),
+    ).toEqual([controller.signal, controller.signal]);
+
+    // The Admin Health disk view hands none.
+    asked.length = 0;
+    await getClickhouseDiskSnapshotsOfAnsweringReplicas();
+
+    expect(asked).toHaveLength(2);
+    expect(
+      asked.some((args: QueryArguments): boolean => {
+        return "abort_signal" in args;
+      }),
+    ).toBe(false);
   });
 });

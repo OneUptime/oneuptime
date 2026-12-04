@@ -1295,7 +1295,9 @@ check_ingress() {
 # UNCHECKED_COUNT|<could not run>|<ran> (#12759), VERSION|<version> and
 # PROOF|<a proof only this installation answers, for the address check
 # after it>; SKIP|WHY|FIX when the pod's key is one the app refuses, so
-# nothing is asked; ERROR|<why> when the app does not answer.
+# nothing is asked; ERROR|<why> when the app does not answer, or not within
+# 20 seconds (#12760): it answers within about 10, every read it makes
+# under a deadline, so one that takes longer is stuck.
 SERVER_FINDINGS_SCRIPT='
 const port = process.env.PORT || "3002";
 const clean = (text) => String(text || "").replace(/[|\s]+/g, " ").trim();
@@ -1315,6 +1317,7 @@ if (!isShippedSecretValue(secret)) {
     method: "POST",
     redirect: "manual",
     headers: { clusterkey: encodeURIComponent(secret) },
+    signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(20000) : undefined,
   })
     .then(async (response) => {
       if (response.status !== 200) {
@@ -1382,6 +1385,10 @@ if (!isShippedSecretValue(secret)) {
       }
     })
     .catch((error) => {
+      if (error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+        console.log("ERROR|the app did not answer within 20 seconds; a datastore may be hanging");
+        return;
+      }
       console.log("ERROR|" + clean(error && error.message));
     });
 } else {
@@ -1491,6 +1498,34 @@ EOF
   fi
 }
 
+# Seconds the app pod's own checks may take in all (#12760): the script
+# above gives up on the app at 20, so this stops only a kubectl exec that
+# hangs.
+SERVER_FINDINGS_TIMEOUT=30
+
+# Runs a command and stops it after <seconds>, answering 124 then, as
+# timeout(1) does, which macOS does not have. The command runs in a process
+# group of its own, so what it started stops with it. Its stderr is not
+# shown.
+run_within() {
+  local seconds="$1"; shift
+  (
+    set -m
+    started=$SECONDS
+    "$@" </dev/null &
+    job=$!
+    ( sleep "$seconds"; kill -TERM -- "-$job" ) </dev/null >/dev/null 2>&1 &
+    watcher=$!
+    wait "$job"
+    status=$?
+    kill -TERM -- "-$watcher" 2>/dev/null
+    if [ "$status" -gt 128 ] && [ $((SECONDS - started)) -ge "$seconds" ]; then
+      exit 124
+    fi
+    exit "$status"
+  ) 2>/dev/null
+}
+
 check_server_findings() {
   section "OneUptime's own checks"
   local pod
@@ -1503,8 +1538,13 @@ check_server_findings() {
   fi
   step "pod: $pod"
 
-  local output
-  output=$(kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT")
+  local output status=0
+  output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT") || status=$?
+  if [ "$status" -eq 124 ]; then
+    # Stopped: said as the app not answering, never as no node to run.
+    output="${output:+$output
+}ERROR|the app pod did not answer within $SERVER_FINDINGS_TIMEOUT seconds"
+  fi
   if [ -z "$output" ]; then
     info "Could not run node in $pod; skipping OneUptime's own checks."
     return

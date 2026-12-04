@@ -1165,10 +1165,17 @@ export interface InstallationHealthReaders {
    */
   clickhouseHealth?: (
     answering?: InstallationHealthClickhouseHealthAnswering,
+    // Aborts at the read's deadline, for its queries (#12760).
+    signal?: AbortSignal,
   ) => Promise<InstallationHealthClickhouseSnapshot | null>;
   migrations: () => Promise<JSONObject>;
-  // With the replicas that did not answer, where the reader says (#12759).
-  clickhouseDisks: () => Promise<
+  /*
+   * With the replicas that did not answer, where the reader says (#12759).
+   * The signal aborts at the read's deadline, for its queries (#12760).
+   */
+  clickhouseDisks: (
+    signal?: AbortSignal,
+  ) => Promise<
     | InstallationHealthFacts["clickhouseDisks"]
     | InstallationHealthClickhouseDisks
   >;
@@ -1531,6 +1538,7 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     },
   clickhouseHealth: async (
     answering?: InstallationHealthClickhouseHealthAnswering,
+    signal?: AbortSignal,
   ): Promise<InstallationHealthClickhouseSnapshot | null> => {
     const [doctorStats, isBackpressureActive]: [
       ClickhouseDoctorHealthSnapshot | null,
@@ -1538,7 +1546,7 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     ] = await Promise.all([
       answering?.isClickhouseConnected !== false &&
       ClickhouseAppInstance.getDataSource()
-        ? getClickhouseDoctorHealth()
+        ? getClickhouseDoctorHealth({ abortSignal: signal })
         : Promise.resolve(null),
       answering?.isValkeyConnected !== false && Redis.isConnected()
         ? TelemetryInsertBackpressure.isActive()
@@ -1558,10 +1566,14 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   migrations: (): Promise<JSONObject> => {
     return getMigrationStatus();
   },
-  clickhouseDisks: async (): Promise<InstallationHealthClickhouseDisks> => {
+  clickhouseDisks: async (
+    signal?: AbortSignal,
+  ): Promise<InstallationHealthClickhouseDisks> => {
     // Every replica that answers: one that does not is named, not a hidden disk (#12759).
     const read: ClickhouseAnsweringDiskSnapshots =
-      await getClickhouseDiskSnapshotsOfAnsweringReplicas();
+      await getClickhouseDiskSnapshotsOfAnsweringReplicas({
+        abortSignal: signal,
+      });
 
     return {
       disks: read.disks.map(
@@ -1818,21 +1830,34 @@ export async function getInstallationHealthFacts(
     }
   }
 
+  // Each within the ping deadline: one past it does not answer, said as too slow (#12760).
   const [
     isPostgresConnected,
     isClickhouseConnected,
     isValkeyConnected,
     isQueueValkeyConnected,
   ] = await Promise.all([
-    readOr(readers.isPostgresConnected, false, "PostgreSQL"),
-    readOr(readers.isClickhouseConnected, false, "ClickHouse"),
-    readOr(readers.isValkeyConnected, false, "Valkey"),
+    reads.ping({
+      check: InstallationHealthCheck.Postgres,
+      what: "PostgreSQL",
+      read: readers.isPostgresConnected,
+    }),
+    reads.ping({
+      check: InstallationHealthCheck.Clickhouse,
+      what: "ClickHouse",
+      read: readers.isClickhouseConnected,
+    }),
+    reads.ping({
+      check: InstallationHealthCheck.Valkey,
+      what: "Valkey",
+      read: readers.isValkeyConnected,
+    }),
     isQueueValkeySeparate && readers.isQueueValkeyConnected
-      ? readOr<boolean | null>(
-          readers.isQueueValkeyConnected,
-          false,
-          "Queue Valkey",
-        )
+      ? reads.ping({
+          check: InstallationHealthCheck.QueueValkey,
+          what: "Queue Valkey",
+          read: readers.isQueueValkeyConnected,
+        })
       : Promise.resolve(null),
   ]);
 
@@ -1920,11 +1945,12 @@ export async function getInstallationHealthFacts(
     }),
     // What an admin saved is in PostgreSQL. Facts for a terminal, not a check.
     isPostgresConnected
-      ? readOr<ServerProductsAnswer | null>(
-          readers.serverProducts,
-          null,
-          "the products switched off on this server",
-        )
+      ? // Within the read deadline, as every other read (#12760).
+        reads.fact<ServerProductsAnswer | null>({
+          what: "the products switched off on this server",
+          read: readers.serverProducts,
+          fallback: null,
+        })
       : Promise.resolve(null),
     reads.ask<Array<InstallationHealthProbeBehind> | null>({
       check: InstallationHealthCheck.GlobalProbes,
@@ -1969,11 +1995,16 @@ export async function getInstallationHealthFacts(
       check: InstallationHealthCheck.ClickhouseHealth,
       what: "ClickHouse health",
       read: readers.clickhouseHealth
-        ? (): Promise<InstallationHealthClickhouseSnapshot | null> => {
-            return readers.clickhouseHealth!({
-              isClickhouseConnected: isClickhouseConnected,
-              isValkeyConnected: isValkeyConnected,
-            });
+        ? (
+            signal: AbortSignal,
+          ): Promise<InstallationHealthClickhouseSnapshot | null> => {
+            return readers.clickhouseHealth!(
+              {
+                isClickhouseConnected: isClickhouseConnected,
+                isValkeyConnected: isValkeyConnected,
+              },
+              signal,
+            );
           }
         : undefined,
       fallback: null,
@@ -2209,6 +2240,10 @@ export async function getInstallationHealthFacts(
     serverProducts: serverProducts,
     // The checks that could not run, and why (#12759).
     unchecked: reads.getUnchecked(),
+    // The datastores that took too long to answer their ping (#12760).
+    ...(reads.getSlowPings().length > 0
+      ? { slowPings: reads.getSlowPings() }
+      : {}),
   };
 }
 

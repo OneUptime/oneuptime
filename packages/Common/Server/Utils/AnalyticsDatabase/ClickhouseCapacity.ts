@@ -136,7 +136,10 @@ function getWriteClient(): ClickhouseClient {
 
 async function queryJson(
   query: string,
-  options?: { skipUnavailableShards?: boolean | undefined },
+  options?: {
+    skipUnavailableShards?: boolean | undefined;
+    abortSignal?: AbortSignal | undefined;
+  },
 ): Promise<Array<JSONObject>> {
   const result: ClickhouseJsonResult = (await (
     await getClient().query({
@@ -148,6 +151,7 @@ async function queryJson(
           ? { skip_unavailable_shards: 1 as const }
           : {}),
       },
+      ...(options?.abortSignal ? { abort_signal: options.abortSignal } : {}),
     })
   ).json()) as ClickhouseJsonResult;
 
@@ -222,19 +226,23 @@ function hostLabelOf(host: string): string {
  * not answer, rather than drop data on a part of the cluster's view.
  *
  * A replica answered when any of its disks is listed, so every disk is
- * read and the same ones as getClickhouseDiskSnapshots's kept after.
+ * read and the same ones as getClickhouseDiskSnapshots's kept after. The
+ * doctor's signal aborts both queries at its read's deadline (#12760).
  */
-export async function getClickhouseDiskSnapshotsOfAnsweringReplicas(): Promise<ClickhouseAnsweringDiskSnapshots> {
+export async function getClickhouseDiskSnapshotsOfAnsweringReplicas(options?: {
+  abortSignal?: AbortSignal | undefined;
+}): Promise<ClickhouseAnsweringDiskSnapshots> {
   const cluster: string = escapeStringLiteral(getClickhouseClusterName());
 
   const [rows, replicas]: [Array<JSONObject>, Array<JSONObject>] =
     await Promise.all([
       queryJson(
         `SELECT _shard_num AS shard_num, hostName() AS host, name AS disk_name, path, free_space, unreserved_space, total_space, (total_space > 0 AND is_remote = 0 AND is_read_only = 0 AND is_broken = 0) AS is_local_writable FROM clusterAllReplicas('${cluster}', system.disks) ORDER BY shard_num ASC, host ASC, disk_name ASC`,
-        { skipUnavailableShards: true },
+        { skipUnavailableShards: true, abortSignal: options?.abortSignal },
       ),
       queryJson(
         `SELECT host_name FROM system.clusters WHERE cluster = '${cluster}' ORDER BY shard_num ASC, replica_num ASC`,
+        { abortSignal: options?.abortSignal },
       ),
     ]);
 

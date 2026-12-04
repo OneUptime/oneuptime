@@ -266,6 +266,61 @@ describe("the script the app pod runs", () => {
   });
 
   /*
+   * #12760: an app that takes the question and does not answer - a
+   * datastore that hangs, an app older than its own deadlines - is given up
+   * on after 20 seconds, said as the ERROR line. Here a module node loads
+   * first makes those 20 seconds 50 ms, and notes what the script asked for.
+   */
+  test("an app that takes the question but does not answer within 20 seconds is said so", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-hang-"));
+    const preload = path.join(directory, "short-timeout.js");
+    const asked = path.join(directory, "asked.txt");
+    const sockets = [];
+    const hanging = http.createServer(() => {
+      // Takes the question, and never answers.
+    });
+
+    fs.writeFileSync(
+      preload,
+      [
+        "const timeout = AbortSignal.timeout.bind(AbortSignal);",
+        "AbortSignal.timeout = (ms) => {",
+        `  require("fs").appendFileSync(${JSON.stringify(asked)}, ms + "\\n");`,
+        "  return timeout(50);",
+        "};",
+      ].join("\n"),
+    );
+    hanging.on("connection", (socket) => {
+      sockets.push(socket);
+    });
+    await new Promise((resolve) => {
+      hanging.listen(0, "127.0.0.1", resolve);
+    });
+
+    try {
+      const output = await runNode(podScript(), {
+        PORT: String(hanging.address().port),
+        ONEUPTIME_SECRET: SECRET,
+        NODE_OPTIONS: `--require "${preload}"`,
+      });
+
+      expect(output.trim()).toBe(
+        "ERROR|the app did not answer within 20 seconds; a datastore may be hanging",
+      );
+      expect(fs.readFileSync(asked, "utf8").trim()).toBe("20000");
+    } finally {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+
+      await new Promise((resolve) => {
+        hanging.close(resolve);
+      });
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  /*
    * #7588: a key the app refuses from every caller - unset, blank, "secret"
    * or a placeholder config.example.env ships - is never presented: the app
    * would answer HTTP 401, which said nothing of why. The script says why
@@ -408,7 +463,8 @@ describe("the script the app pod runs", () => {
         {
           check: "queue-workers",
           title: "Queue | workers",
-          sentence: "Could not be checked:\nValkey did not list its connections.",
+          sentence:
+            "Could not be checked:\nValkey did not list its connections.",
         },
         null,
       ];
@@ -748,6 +804,84 @@ describeWithBash("diagnose.sh reads them", () => {
     expect(findingsOf(result.stdout)).toEqual([
       "WARN|app|OneUptime could not say how its databases, migrations and setup are (the app answered HTTP 400)|Read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
     ]);
+  });
+
+  /*
+   * #12760: the pod's script gives up on the app after 20 seconds, and the
+   * kubectl exec that runs it is stopped after SERVER_FINDINGS_TIMEOUT
+   * (30), in bash alone, as macOS has no timeout(1): diagnose.sh goes on,
+   * and says the app did not answer rather than that node could not run.
+   */
+  const runInShell = (directory, lines) => {
+    return spawnSync(
+      "bash",
+      [
+        "--norc",
+        "-c",
+        [
+          `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
+          "NAMESPACE=oneuptime",
+          "RELEASE=oneuptime",
+          ...lines,
+        ].join("\n"),
+      ],
+      {
+        cwd: directory,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, HOME: directory },
+      },
+    );
+  };
+
+  test("run_within stops a command that takes longer, answering 124 as timeout(1) does, with what it printed", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-rw-"));
+
+    try {
+      const startedAt = Date.now();
+      const result = runInShell(directory, [
+        "slow() { echo started; sleep 20; echo never; }",
+        "fast() { echo done; return 3; }",
+        'output=$(run_within 1 slow); echo "slow: $? $output"',
+        'output=$(run_within 5 fast); echo "fast: $? $output"',
+      ]);
+
+      expect(result.stdout).toContain("slow: 124 started\n");
+      expect(result.stdout).toContain("fast: 3 done\n");
+      expect(Date.now() - startedAt).toBeLessThan(10000);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("an app pod whose script does not end in time is a warning that it did not answer, and nothing passes", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-slow-"));
+
+    try {
+      const startedAt = Date.now();
+      const result = runInShell(directory, [
+        "SERVER_FINDINGS_TIMEOUT=2",
+        `first_ready_pod() { printf '%s' "oneuptime-app-abc"; }`,
+        "kc_exec() { sleep 20; echo 'VERSION|14.0.108'; }",
+        "check_server_findings",
+        'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
+      ]);
+
+      expect(Date.now() - startedAt).toBeLessThan(10000);
+      expect(findingsOf(result.stdout)).toEqual([
+        "WARN|app|OneUptime could not say how its databases, migrations and setup are (the app pod did not answer within 2 seconds)|Read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+      ]);
+      expect(result.stdout).not.toContain("Could not run node");
+      expect(result.stdout).not.toContain("OK    PostgreSQL");
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("the app pod's script is run under SERVER_FINDINGS_TIMEOUT, 30 seconds", () => {
+    expect(SOURCE).toContain("\nSERVER_FINDINGS_TIMEOUT=30\n");
+    expect(SOURCE).toContain(
+      'output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT")',
+    );
   });
 
   test("a key the app refuses is one warning in the script's own words, naming the Helm value and the fix, never an HTTP 401 and the log", () => {

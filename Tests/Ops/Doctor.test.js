@@ -1038,7 +1038,10 @@ describe("what the server says of itself", () => {
 
   test("every check ran: the passing line, as from a server older than the list", () => {
     expect(
-      serverFindings(ok([], { unchecked: [] }), "https://oneuptime.example.com"),
+      serverFindings(
+        ok([], { unchecked: [] }),
+        "https://oneuptime.example.com",
+      ),
     ).toEqual(serverFindings(ok([]), "https://oneuptime.example.com"));
   });
 
@@ -1159,8 +1162,46 @@ describe("what the server says of itself", () => {
     expect(findings[0].fix).toContain("npm run logs --services=app");
   });
 
-  test("no answer at all says nothing: the ingress check already does", () => {
-    expect(serverFindings({ error: "ECONNREFUSED" }, null)).toEqual([]);
+  /*
+   * #12760: the doctor asks the server only once /status/ready answered
+   * 200, so a question that fails or gets no answer in time is OneUptime
+   * up but not saying how it is, as when a datastore hangs: something to
+   * fix, never nothing found, which ended in "Everything looks right."
+   */
+  test("no answer in time, once the ready check passed, is something to fix: a datastore may be hanging", () => {
+    const findings = serverFindings({ error: "ETIMEDOUT" }, null);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0].level).toBe("fix");
+    expect(findings[0].message).toBe(
+      "OneUptime did not answer its own health check within 10 seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.",
+    );
+    expect(findings[0].fix).toBe(
+      "Read the app's log with npm run logs --services=app, then run npm run doctor again.",
+    );
+  });
+
+  test("any other failed question is something to fix too, saying what came back", () => {
+    const findings = serverFindings({ error: "ECONNRESET" }, null);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0].level).toBe("fix");
+    expect(findings[0].message).toBe(
+      "OneUptime did not answer its own health check (the connection was closed), so the doctor could not tell how its databases, migrations, queues and setup are.",
+    );
+    expect(serverFindings(null, null)[0].level).toBe("fix");
+  });
+
+  test("npm run doctor whose health check gets no answer in time exits 1, and never says everything looks right", async () => {
+    const result = await runDoctor({
+      network: { doctor: { error: "ETIMEDOUT" } },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "OneUptime did not answer its own health check within 10 seconds",
+    );
+    expect(result.output).not.toContain("Everything looks right.");
   });
 });
 
