@@ -1575,7 +1575,7 @@ describe("turning them on", () => {
 
     for (const signal of ["Traces", "Metrics", "Logs"]) {
       expect(telemetry).toContain(
-        `if (this.getOltp${signal}Endpoint() && hasHeadersFor(OtlpSignal.${signal})) {`,
+        `if (this.getOltp${signal}Endpoint() && exportsSignal(OtlpSignal.${signal})) {`,
       );
     }
 
@@ -1622,7 +1622,12 @@ describe("turning them on", () => {
       METRICS: false,
       LOGS: false,
     });
-    expect(telemetry).toContain("return hasOtlpHeadersFor({");
+    expect(telemetry).toContain("return exportsOtlpSignal({");
+    expect(
+      readCommonSource("Server/Utils/Telemetry/OtlpExporterHeaders.ts"),
+    ).toContain(
+      "data.read.withoutHeaders === true ||\n    hasOtlpHeadersFor({",
+    );
   });
 
   it("writes each header as name=value, several separated by ';' or ',', a value holding '=' as the exporter reads them", () => {
@@ -2417,7 +2422,7 @@ describe("the page's words", () => {
     // ...and says so when an endpoint is set but nothing is sent.
     expect(init).toContain("if (this.getOtlpEndpoint()) {");
     expect(init).toContain("describeSignalsExportedWithoutAHeader(");
-    expect(init).toContain("return !hasHeadersFor(signal);");
+    expect(init).toContain("return !exportsSignal(signal);");
     expect(init).toContain("logger.error(notExported, EXTERNAL_FAULT);");
     expect(describeSignalsExportedWithoutAHeader(OTLP_SIGNALS)).toBe(
       NOTHING_EXPORTED_WITHOUT_A_HEADER,

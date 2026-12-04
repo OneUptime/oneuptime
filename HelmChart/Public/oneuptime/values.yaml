@@ -2934,6 +2934,9 @@ openTelemetryExporter:
   # Nothing is exported without a header; one OneUptime cannot read is logged
   # as a warning at startup. Headers set in OTEL_EXPORTER_OTLP_HEADERS (with
   # extraEnv) count too: the exporters send them as well, under these.
+  # For a collector that asks for no header - an OpenTelemetry Collector, the
+  # Datadog Agent's or Prometheus's OTLP receiver - set it to none to send
+  # without one.
   # The chart hands the value to every pod exactly as set. In a values file,
   # put a value that holds ': ' or ' #' in quotes: YAML reads those itself
   # before the chart sees the value.

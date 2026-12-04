@@ -62,7 +62,7 @@ import { getKubernetesResourceAttributes } from "./Telemetry/KubernetesResourceA
 import {
   describeSignalsExportedWithoutAHeader,
   describeUnreadableOtlpHeaders,
-  hasOtlpHeadersFor,
+  exportsOtlpSignal,
   OTLP_EXPORTER_HEADERS_SETTING,
   OTLP_SIGNALS,
   OtlpSignal,
@@ -314,13 +314,15 @@ export default class Telemetry {
        * A signal is exported only with a header: one of OneUptime's own, or
        * one its exporter reads from OTEL_EXPORTER_OTLP_HEADERS or the
        * signal's own OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS, which every OTLP
-       * exporter sends under OneUptime's own headers (#8884).
+       * exporter sends under OneUptime's own headers (#8884). Or without
+       * one, when OPENTELEMETRY_EXPORTER_OTLP_HEADERS is none: for a
+       * collector that asks for no header (#12834).
        */
-      const hasHeadersFor: (signal: OtlpSignal) => boolean = (
+      const exportsSignal: (signal: OtlpSignal) => boolean = (
         signal: OtlpSignal,
       ): boolean => {
-        return hasOtlpHeadersFor({
-          ownHeaders: headers,
+        return exportsOtlpSignal({
+          read: headersRead,
           environment: process.env,
           signal: signal,
         });
@@ -328,7 +330,7 @@ export default class Telemetry {
 
       let traceExporter: SpanExporter | undefined = undefined;
 
-      if (this.getOltpTracesEndpoint() && hasHeadersFor(OtlpSignal.Traces)) {
+      if (this.getOltpTracesEndpoint() && exportsSignal(OtlpSignal.Traces)) {
         traceExporter = new OTLPTraceExporter({
           url: this.getOltpTracesEndpoint()!.toString(),
           headers: headers,
@@ -337,7 +339,7 @@ export default class Telemetry {
         this.spanExportEnabled = true;
       }
 
-      if (this.getOltpMetricsEndpoint() && hasHeadersFor(OtlpSignal.Metrics)) {
+      if (this.getOltpMetricsEndpoint() && exportsSignal(OtlpSignal.Metrics)) {
         const metricExporter: PushMetricExporter = new OTLPMetricExporter({
           url: this.getOltpMetricsEndpoint()!.toString(),
           headers: headers,
@@ -409,7 +411,7 @@ export default class Telemetry {
         };
       }
 
-      if (this.getOltpLogsEndpoint() && hasHeadersFor(OtlpSignal.Logs)) {
+      if (this.getOltpLogsEndpoint() && exportsSignal(OtlpSignal.Logs)) {
         const logExporter: OTLPLogExporter = new OTLPLogExporter({
           url: this.getOltpLogsEndpoint()!.toString(),
           headers: headers,
@@ -448,18 +450,19 @@ export default class Telemetry {
       this.warnAboutUnreadableHeaders(headersRead);
 
       /*
-       * Every signal is exported only with a header. An endpoint set without
-       * one used to send nothing and say nothing, so the operator found an
-       * empty backend and no reason for it. With no header for any signal
-       * the line is NOTHING_EXPORTED_WITHOUT_A_HEADER; with headers for some
-       * signals only, in their own OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS, it
-       * names the others.
+       * Every signal is exported only with a header, or with headers set to
+       * none. An endpoint set without one used to send nothing and say
+       * nothing, so the operator found an empty backend and no reason for
+       * it. With no header for any signal the line is
+       * NOTHING_EXPORTED_WITHOUT_A_HEADER; with headers for some signals
+       * only, in their own OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS, it names
+       * the others.
        */
       if (this.getOtlpEndpoint()) {
         const notExported: string | null =
           describeSignalsExportedWithoutAHeader(
             OTLP_SIGNALS.filter((signal: OtlpSignal): boolean => {
-              return !hasHeadersFor(signal);
+              return !exportsSignal(signal);
             }),
           );
 

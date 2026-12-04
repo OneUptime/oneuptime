@@ -14,8 +14,9 @@
 # Only while the pod really exports its logs: the endpoint set and a header to
 # send - openTelemetryExporter.headers, or OTEL_EXPORTER_OTLP_HEADERS or
 # OTEL_EXPORTER_OTLP_LOGS_HEADERS in its extraEnv, as Telemetry.init reads them
-# (with none, it exports nothing) - the service's disableTelemetryCollection
-# not true, and skipAgentPodLogs not false.
+# (without one, it exports nothing; headers set to none export without one,
+# #12834) - the service's disableTelemetryCollection not true, and
+# skipAgentPodLogs not false.
 # Otherwise the annotation would hide logs that go nowhere else. The ingress
 # (nginx) never exports, so it never carries it.
 suite: OneUptime's own pods skip the agent's pod logs while they export
@@ -176,6 +177,28 @@ tests:
     asserts:
       - notExists:
           path: spec.template.metadata.annotations
+
+  # Issue #12834: none sends the pods' telemetry, logs included, to a
+  # collector that asks for no header, and the pods read it as written.
+  - it: annotates the app's pods with headers set to none, which exports without a header
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter:
+        endpoint: http://otel-collector.observability:4318
+        headers: none
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+            value: none
 
   - it: annotates nothing with headers but no endpoint, which exports nothing
     templates:
