@@ -1117,12 +1117,22 @@ describe("how npm runs it", () => {
 });
 
 describe("what it says once OneUptime is up", () => {
-  test("it says OneUptime is up only after the backend held ready, then where to open it and sign up", () => {
+  /*
+   * #12837: a new install's first account becomes its admin, and only a
+   * sign-up link that holds the server's setup token creates it. npm start
+   * gives config.env its own ONEUPTIME_SETUP_TOKEN
+   * (Scripts/Install/ReplacePlaceholderSecrets.js), and this prints the
+   * link that holds it.
+   */
+  const SETUP_TOKEN = "9b1d4c7e2f6a8053d1e4b7c9a2f5e8d1";
+
+  test("it says OneUptime is up only after the backend held ready, then where to open it and the link that creates its admin", () => {
     const result = statusCheck({
       config: configWith([
         "HOST=oneuptime.example.com",
         "HTTP_PROTOCOL=http",
         "ONEUPTIME_HTTP_PORT=80",
+        `ONEUPTIME_SETUP_TOKEN=${SETUP_TOKEN}`,
       ]),
     });
     const held = result.output.indexOf("Backend held ready across 5");
@@ -1132,21 +1142,103 @@ describe("what it says once OneUptime is up", () => {
     expect(held).toBeGreaterThan(0);
     expect(up).toBeGreaterThan(held);
     expect(result.output).toContain(
-      "Open http://oneuptime.example.com in your browser. On a new install, sign up at http://oneuptime.example.com/accounts/register: the first account becomes the admin of this OneUptime.",
+      `Open http://oneuptime.example.com in your browser. On a new install, create its admin account at http://oneuptime.example.com/accounts/register?setup=${SETUP_TOKEN} - only this link, which holds the server's setup token, can create the first account.`,
     );
     expect(result.output).not.toContain("Only this computer can open");
   });
 
+  test("the link is the register page's, with the token the server reads from ?setup=", () => {
+    const result = statusCheck({
+      config: configWith([
+        "HOST=oneuptime.example.com:8080",
+        "HTTP_PROTOCOL=http",
+        `ONEUPTIME_SETUP_TOKEN="${SETUP_TOKEN}"`,
+      ]),
+    });
+    const link = result.output.match(/(http:\/\/\S+\?setup=\S+)/)[1];
+    const parsed = new URL(link);
+    const accounts = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../packages/Common/Types/Accounts/FirstAdminSetup.ts",
+      ),
+      "utf8",
+    );
+
+    expect(parsed.host).toBe("oneuptime.example.com:8080");
+    expect(parsed.pathname).toBe("/accounts/register");
+    expect(parsed.searchParams.get("setup")).toBe(SETUP_TOKEN);
+    expect(accounts).toContain(
+      'export const SETUP_TOKEN_QUERY_PARAM: string = "setup";',
+    );
+  });
+
+  test("a token the operator chose is written so the link still opens", () => {
+    const result = statusCheck({
+      config: configWith([
+        "HOST=oneuptime.example.com",
+        "ONEUPTIME_SETUP_TOKEN='a token&with=symbols'",
+      ]),
+    });
+    const link = result.output.match(/(http:\/\/\S+\?setup=\S+)/)[1];
+
+    expect(link).toBe(
+      "http://oneuptime.example.com/accounts/register?setup=a%20token%26with%3Dsymbols",
+    );
+    expect(new URL(link).searchParams.get("setup")).toBe(
+      "a token&with=symbols",
+    );
+  });
+
+  test.each([
+    ["no setup token", []],
+    ["an empty one", ["ONEUPTIME_SETUP_TOKEN="]],
+    [
+      "config.example.env's placeholder",
+      ["ONEUPTIME_SETUP_TOKEN=please-change-this-to-random-value"],
+    ],
+    ["the old fallback", ["ONEUPTIME_SETUP_TOKEN=secret"]],
+  ])(
+    "with %s in config.env, it says where the app wrote its own link, and prints no link the server would refuse",
+    (_name, lines) => {
+      const result = statusCheck({
+        config: configWith(["HOST=oneuptime.example.com", ...lines]),
+      });
+
+      expect(result.output).toContain(
+        'Open http://oneuptime.example.com in your browser. On a new install, create its admin account with the sign-up link the app wrote to its log: sh Scripts/Install/WithConfig.sh docker compose logs app | grep "Create the admin account at"',
+      );
+      expect(result.output).not.toContain("?setup=");
+      expect(result.output).not.toContain("please-change-this");
+    },
+  );
+
+  test("the line it says to find is the one the app writes", () => {
+    const logged = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../packages/Common/Server/Utils/FirstAdmin/FirstAdminFromConfiguration.ts",
+      ),
+      "utf8",
+    );
+
+    expect(logged).toContain("`Create the admin account at ${");
+  });
+
   test("an https install is opened over https", () => {
     const result = statusCheck({
-      config: configWith(["HOST=oneuptime.example.com", "HTTP_PROTOCOL=https"]),
+      config: configWith([
+        "HOST=oneuptime.example.com",
+        "HTTP_PROTOCOL=https",
+        `ONEUPTIME_SETUP_TOKEN=${SETUP_TOKEN}`,
+      ]),
     });
 
     expect(result.output).toContain(
       "Open https://oneuptime.example.com in your browser.",
     );
     expect(result.output).toContain(
-      "https://oneuptime.example.com/accounts/register",
+      `https://oneuptime.example.com/accounts/register?setup=${SETUP_TOKEN}`,
     );
   });
 
@@ -1200,26 +1292,33 @@ describe("what it says once OneUptime is up", () => {
     },
   );
 
-  test("right after where to sign up, it says where to finish setting up the server (#6824)", () => {
-    const result = statusCheck({
-      config: configWith([
-        "HOST=oneuptime.example.com",
-        "HTTP_PROTOCOL=http",
-        "ONEUPTIME_HTTP_PORT=80",
-      ]),
-    });
-    const lines = result.output.split("\n");
-    const signUp = lines.findIndex((line) => {
-      return line.startsWith(
-        "Open http://oneuptime.example.com in your browser.",
-      );
-    });
+  test.each([
+    ["the link", [`ONEUPTIME_SETUP_TOKEN=${SETUP_TOKEN}`]],
+    ["where the app wrote it", []],
+  ])(
+    "right after %s, it says where to finish setting up the server (#6824)",
+    (_name, lines) => {
+      const result = statusCheck({
+        config: configWith([
+          "HOST=oneuptime.example.com",
+          "HTTP_PROTOCOL=http",
+          "ONEUPTIME_HTTP_PORT=80",
+          ...lines,
+        ]),
+      });
+      const output = result.output.split("\n");
+      const signUp = output.findIndex((line) => {
+        return line.startsWith(
+          "Open http://oneuptime.example.com in your browser.",
+        );
+      });
 
-    expect(signUp).toBeGreaterThan(0);
-    expect(lines[signUp + 1]).toBe(
-      "Then finish setting up this server: http://oneuptime.example.com/admin/setup",
-    );
-  });
+      expect(signUp).toBeGreaterThan(0);
+      expect(output[signUp + 1]).toBe(
+        "Then finish setting up this server: http://oneuptime.example.com/admin/setup",
+      );
+    },
+  );
 
   test("the setup address follows HTTP_PROTOCOL and HOST, port included", () => {
     const https = statusCheck({

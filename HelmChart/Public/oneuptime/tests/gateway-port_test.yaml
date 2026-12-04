@@ -77,7 +77,9 @@ tests:
       nginx.ports.http: 8080
     asserts:
       - matchRegexRaw:
-          pattern: 'Then open http://oneuptime\.example\.com:8080 and sign up\.'
+          pattern: 'Then open http://oneuptime\.example\.com:8080\. On a new install, create its admin account'
+      - matchRegexRaw:
+          pattern: 'echo "http://oneuptime\.example\.com:8080/accounts/register\?setup='
 
   - it: forwards an Ingress to the gateway on nginx.ports.http, under the name ingress.hosts gives without the port
     templates:

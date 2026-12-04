@@ -25,6 +25,29 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 
 **제대로 되었다면** `kubectl get pods`가 모든 파드를 `Running`으로 보여 주고, 그 주소에서 OneUptime이 열립니다. 그다음은 [자체 호스팅 가이드](/docs/installation/self-hosting-guide)에서 이어집니다: HTTPS, 관리자 계정, 그리고 이메일, SMS, 전화.
 
+### Create the admin account
+
+The first account on a new server becomes its master admin, and only the sign-up link that holds the server's setup token can create it. The chart keeps the token in the `my-oneuptime-secrets` Secret, and `helm install` prints the command that prints the link:
+
+```bash
+echo "http://oneuptime.example.com/accounts/register?setup=$(kubectl get secret my-oneuptime-secrets -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+To have OneUptime create the account as it starts, with no browser, put its password in a Secret and name it in `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-first-admin --from-literal=password='<15 to 100 characters>'
+```
+
+```yaml title="values.yaml"
+firstAdmin:
+  email: you@example.com
+  existingSecret:
+    name: oneuptime-first-admin
+```
+
+Once the server has an account, neither is used, and you can delete that Secret. To have sign-up off from the first start, so that only people invited to a project can create an account, also set `disableSignup: true`. OneUptime reads it once, while the server is new: from then on, **Let people sign up** under **Settings > Authentication** in the Admin Dashboard decides.
+
 ## 데이터 백업하기
 
 OneUptime은 클러스터의 영구 볼륨에 데이터를 보관합니다. PostgreSQL에는 프로젝트, 모니터, 인시던트, 상태 페이지, 사용자가, ClickHouse에는 로그, 트레이스, 메트릭이 들어 있습니다. 다음 방법 중 하나로 두 가지 모두를 클러스터 밖의 스토리지에 백업하세요:

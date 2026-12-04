@@ -66,7 +66,7 @@ Het vraagt om uw sudo-wachtwoord, bouwt dan de images en start de containers op 
 
 ### OneUptime openen
 
-Open `http://localhost` en registreer u. Het eerste account wordt de master-admin, die het Admin Dashboard op `http://localhost/admin` kan openen.
+Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up. Only a link that holds the setup token in `config.env` can create the first account. Het eerste account wordt de master-admin, die het Admin Dashboard op `http://localhost/admin` kan openen.
 :::
 
 ## Aan de code werken

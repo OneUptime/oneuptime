@@ -66,7 +66,7 @@ sudo 비밀번호를 물은 뒤 이미지를 빌드하고 컨테이너를 백그
 
 ### OneUptime 열기
 
-`http://localhost`를 열고 가입합니다. 첫 번째 계정이 마스터 관리자가 되며, `http://localhost/admin`에서 Admin Dashboard를 열 수 있습니다.
+Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up. Only a link that holds the setup token in `config.env` can create the first account. 첫 번째 계정이 마스터 관리자가 되며, `http://localhost/admin`에서 Admin Dashboard를 열 수 있습니다.
 :::
 
 ## 코드 작업하기

@@ -21,10 +21,12 @@
  *     right after the template merge.
  *
  * The shared keys are ONEUPTIME_SECRET (the cluster key), REGISTER_PROBE_KEY,
- * GLOBAL_PROBE_1_KEY, GLOBAL_PROBE_2_KEY and GLOBAL_RUNNER_KEY: nothing stored
- * depends on them in a way a fresh value breaks (a probe re-registers under
- * its new key, and the app keeps the global Runner's row from its key on every
- * boot), and every container that needs one reads the same file. So are the passwords of the ClickHouse and the Valkey that
+ * GLOBAL_PROBE_1_KEY, GLOBAL_PROBE_2_KEY, GLOBAL_RUNNER_KEY and
+ * ONEUPTIME_SETUP_TOKEN (what the sign-up that creates a new server's admin
+ * must hold, #12837): nothing stored depends on them in a way a fresh value
+ * breaks (a probe re-registers under its new key, the app keeps the global
+ * Runner's row from its key on every boot, and nothing is stored from the
+ * setup token), and every container that needs one reads the same file. So are the passwords of the ClickHouse and the Valkey that
  * Docker Compose runs (CLICKHOUSE_PASSWORD, VALKEY_PASSWORD or the
  * REDIS_PASSWORD it was called before): both take their password from
  * config.env every time their container starts, so a new value reaches them
@@ -149,13 +151,14 @@ function fakeSecret() {
 }
 
 describe("the secrets it may set", () => {
-  test("is the cluster key, the probe keys and the global Runner's key", () => {
+  test("is the cluster key, the probe keys, the global Runner's key and the setup token", () => {
     expect(GENERATED_SECRETS).toEqual([
       "ONEUPTIME_SECRET",
       "REGISTER_PROBE_KEY",
       "GLOBAL_PROBE_1_KEY",
       "GLOBAL_PROBE_2_KEY",
       "GLOBAL_RUNNER_KEY",
+      "ONEUPTIME_SETUP_TOKEN",
     ]);
   });
 
@@ -242,6 +245,7 @@ describe("replacePlaceholderSecrets", () => {
       "VALKEY_PASSWORD",
       "GLOBAL_PROBE_1_KEY",
       "GLOBAL_PROBE_2_KEY",
+      "ONEUPTIME_SETUP_TOKEN",
       "GLOBAL_RUNNER_KEY",
     ]);
 
@@ -267,7 +271,7 @@ describe("replacePlaceholderSecrets", () => {
         return was.slice(0, was.indexOf("="));
       });
 
-    // Only the five shared keys and the two bundled datastores' passwords changed, each once.
+    // Only the six shared keys and the two bundled datastores' passwords changed, each once.
     expect(changedKeys).toEqual([
       "ONEUPTIME_SECRET",
       "REGISTER_PROBE_KEY",
@@ -275,8 +279,32 @@ describe("replacePlaceholderSecrets", () => {
       "VALKEY_PASSWORD",
       "GLOBAL_PROBE_1_KEY",
       "GLOBAL_PROBE_2_KEY",
+      "ONEUPTIME_SETUP_TOKEN",
       "GLOBAL_RUNNER_KEY",
     ]);
+  });
+
+  /*
+   * #12837: only a sign-up that holds the setup token creates a new server's
+   * first account, its admin, and npm start prints the link that holds it.
+   * The placeholder is public, and the server never takes it as its token.
+   */
+  test("gives a placeholder ONEUPTIME_SETUP_TOKEN a value of its own, and leaves one the operator chose", () => {
+    const result = replacePlaceholderSecrets(TEMPLATE, () => {
+      return "the-new-setup-token";
+    });
+
+    expect(valueOf(TEMPLATE, "ONEUPTIME_SETUP_TOKEN")).toBe(PLACEHOLDER);
+    expect(result.replaced).toContain("ONEUPTIME_SETUP_TOKEN");
+    expect(valueOf(result.contents, "ONEUPTIME_SETUP_TOKEN")).toBe(
+      "the-new-setup-token",
+    );
+
+    const chosen = "ONEUPTIME_SETUP_TOKEN=an-operators-own-token\n";
+    const kept = replacePlaceholderSecrets(chosen, fakeSecret);
+
+    expect(kept.contents).toBe(chosen);
+    expect(kept.replaced).toEqual([]);
   });
 
   test("gives a placeholder ONEUPTIME_SECRET a new value", () => {
@@ -464,7 +492,7 @@ describe("replacePlaceholderSecrets", () => {
     const message = describeReplacedSecrets(replaced);
 
     expect(message).toContain(
-      "ONEUPTIME_SECRET, REGISTER_PROBE_KEY, CLICKHOUSE_PASSWORD, VALKEY_PASSWORD, GLOBAL_PROBE_1_KEY, GLOBAL_PROBE_2_KEY and GLOBAL_RUNNER_KEY their own random values",
+      "ONEUPTIME_SECRET, REGISTER_PROBE_KEY, CLICKHOUSE_PASSWORD, VALKEY_PASSWORD, GLOBAL_PROBE_1_KEY, GLOBAL_PROBE_2_KEY, ONEUPTIME_SETUP_TOKEN and GLOBAL_RUNNER_KEY their own random values",
     );
     expect(message).toContain(
       "The bundled ClickHouse and Valkey take their new passwords",
@@ -754,7 +782,7 @@ describe("the passwords of the datastores Docker Compose runs", () => {
 });
 
 const GENERATED_KEY_LINE =
-  /^(ONEUPTIME_SECRET|REGISTER_PROBE_KEY|GLOBAL_PROBE_1_KEY|GLOBAL_PROBE_2_KEY|GLOBAL_RUNNER_KEY|CLICKHOUSE_PASSWORD|VALKEY_PASSWORD)=.*$/gm;
+  /^(ONEUPTIME_SECRET|REGISTER_PROBE_KEY|GLOBAL_PROBE_1_KEY|GLOBAL_PROBE_2_KEY|GLOBAL_RUNNER_KEY|ONEUPTIME_SETUP_TOKEN|CLICKHOUSE_PASSWORD|VALKEY_PASSWORD)=.*$/gm;
 
 describe("the script, run the way npm start and configure.sh run it", () => {
   test("a config.env copied from config.example.env gets random shared keys and datastore passwords, and nothing else changes", () => {

@@ -3555,6 +3555,45 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- end }}
   {{- end }}
 
+{{- /*
+  A new server's first account, its admin (#1358, #12837): only a sign-up
+  that holds the setup token (setup-token in <release>-secrets, or the
+  operator's Secret, externalSecrets.setupToken) creates it, or OneUptime as
+  it starts, from firstAdmin. Every pod that checks the token or writes the
+  link to its log takes the same one. Both refs are optional: a pod still
+  starts without the key (it then uses a token of its own, and writes the
+  link to its log), and once the admin exists, its password's Secret can go.
+*/}}
+- name: ONEUPTIME_SETUP_TOKEN
+  valueFrom:
+    secretKeyRef:
+      {{- if ((($.Values.externalSecrets).setupToken).existingSecret).name }}
+      name: {{ ((($.Values.externalSecrets).setupToken).existingSecret).name }}
+      key: {{ ((($.Values.externalSecrets).setupToken).existingSecret).passwordKey }}
+      {{- else }}
+      name: {{ printf "%s-%s" $.Release.Name "secrets" }}
+      key: setup-token
+      {{- end }}
+      optional: true
+{{- $firstAdmin := $.Values.firstAdmin | default dict }}
+{{- if $firstAdmin.email }}
+{{- if not (($firstAdmin.existingSecret).name) }}
+{{- fail "firstAdmin.email is set, but firstAdmin.existingSecret.name is not, so OneUptime cannot create the admin account: its password comes from a Secret. Create one (kubectl create secret generic oneuptime-first-admin --from-literal=password='<15 to 100 characters>') and set firstAdmin.existingSecret.name to its name, or take firstAdmin.email out to create the account with the setup link." }}
+{{- end }}
+- name: ONEUPTIME_FIRST_ADMIN_EMAIL
+  value: {{ include "oneuptime.envValue" $firstAdmin.email }}
+- name: ONEUPTIME_FIRST_ADMIN_NAME
+  value: {{ include "oneuptime.envValue" ($firstAdmin.name | default "") }}
+- name: ONEUPTIME_FIRST_ADMIN_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $firstAdmin.existingSecret.name }}
+      key: {{ $firstAdmin.existingSecret.passwordKey | default "password" }}
+      optional: true
+{{- end }}
+- name: DISABLE_SIGNUP
+  value: {{ toString (default false $.Values.disableSignup) | quote }}
+
 {{- $chAltinity := $.Values.clickhouseOperator.altinity }}
 - name: CLICKHOUSE_USER
   {{- if $chAltinity.enabled }}

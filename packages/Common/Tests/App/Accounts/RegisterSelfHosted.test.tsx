@@ -7,15 +7,29 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import React from "react";
 import { MemoryRouter } from "react-router-dom";
+import User from "../../../Models/DatabaseModels/User";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
 import * as UIConfig from "../../../UI/Config";
 import API from "../../../UI/Utils/API/API";
+import ModelAPI, {
+  ModelAPIHttpResponse,
+} from "../../../UI/Utils/ModelAPI/ModelAPI";
+import LoginUtil from "../../../UI/Utils/Login";
 import Navigation from "../../../UI/Utils/Navigation";
+import UiAnalytics from "../../../UI/Utils/Analytics";
 import UserUtil from "../../../UI/Utils/User";
 import i18n from "../../../../App/FeatureSet/Accounts/src/Utils/i18n";
 import RegisterPage from "../../../../App/FeatureSet/Accounts/src/Pages/Register";
@@ -28,6 +42,11 @@ import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
 import { IDENTITY_URL } from "../../../UI/Config";
 import en from "../../../../App/FeatureSet/Accounts/src/Locales/en.json";
+import { FIRST_ADMIN_SETUP_LINK_TEST_ID } from "../../../../App/FeatureSet/Accounts/src/Components/FirstAdminSetupLink/FirstAdminSetupLink";
+import {
+  SETUP_TOKEN_MISC_DATA_KEY,
+  SETUP_TOKEN_QUERY_PARAM,
+} from "../../../Types/Accounts/FirstAdminSetup";
 
 jest.mock("../../../UI/Config", () => {
   return {
@@ -37,6 +56,8 @@ jest.mock("../../../UI/Config", () => {
     __esModule: true,
     BILLING_ENABLED: false,
     CAPTCHA_ENABLED: false,
+    // Google sign-up is offered wherever the server has an account.
+    GoogleSignInClientId: "register-self-hosted",
   };
 });
 
@@ -52,7 +73,12 @@ jest.mock("../../../UI/Config", () => {
  *     title again), and no card line.
  *   - A self-hosted server with no account yet (POST /identity/first-account
  *     says so): the account made here becomes its admin, and there is
- *     nobody to sign in as, so the way to sign in is not offered.
+ *     nobody to sign in as, so the way to sign in is not offered. Only the
+ *     setup link the install printed (?setup= and the server's setup token,
+ *     #12837) creates it: opened without one, the page says where the link
+ *     is, and draws no form the server would refuse. With one, the sign-up
+ *     carries the token, and offers no Google or Microsoft sign-up, which
+ *     would carry none.
  *   - Until the server answers, the page draws nothing of its own: never a
  *     line or a "Sign in." link that the answer then takes away.
  */
@@ -68,6 +94,11 @@ type FirstAccountAnswer =
 let answer: FirstAccountAnswer = "no";
 let asked: Array<string> = [];
 
+// The setup token in the link the page was opened with: ?setup=...
+let setupQuery: string | null = null;
+
+const SETUP_TOKEN: string = "the-servers-setup-token";
+
 // For "held": the first-account answer waits until a test gives it.
 let giveHeldAnswer: ((awaiting: boolean) => void) | null = null;
 
@@ -77,10 +108,43 @@ beforeEach(() => {
   answer = "no";
   asked = [];
   giveHeldAnswer = null;
+  setupQuery = null;
   Object.defineProperty(UIConfig, "BILLING_ENABLED", { value: false });
   jest.spyOn(UserUtil, "isLoggedIn").mockReturnValue(false);
+  jest.spyOn(UserUtil, "getUtmParams").mockReturnValue({});
+  jest.spyOn(UserUtil, "getAttributionClickIds").mockReturnValue(null);
+  jest.spyOn(UserUtil, "getFirstTouchAttribution").mockReturnValue(null);
   jest.spyOn(Navigation, "navigate").mockImplementation(() => {});
-  jest.spyOn(Navigation, "getQueryStringByName").mockReturnValue(null);
+  jest
+    .spyOn(Navigation, "getQueryStringByName")
+    .mockImplementation((key: string): string | null => {
+      if (key === SETUP_TOKEN_QUERY_PARAM) {
+        return setupQuery;
+      }
+
+      // The email-link prefill: jsdom loses a paste into the Email input.
+      return key === "email" ? "ada@example.com" : null;
+    });
+  jest.spyOn(UiAnalytics, "userAuth").mockImplementation(() => {});
+  jest.spyOn(UiAnalytics, "capture").mockImplementation(() => {});
+  jest.spyOn(UiAnalytics, "captureRevenueEvent").mockImplementation(() => {});
+  jest.spyOn(LoginUtil, "login").mockImplementation(() => {});
+  jest
+    .spyOn(ModelAPI, "createOrUpdate")
+    .mockImplementation(async (): Promise<ModelAPIHttpResponse<User>> => {
+      const response: ModelAPIHttpResponse<User> =
+        new ModelAPIHttpResponse<User>(
+          200,
+          {
+            _id: "33333333-3333-4333-8333-333333333333",
+            email: "ada@example.com",
+            name: "Ada Lovelace",
+          },
+          {},
+        );
+      response.miscData = { token: "signup-session" };
+      return response;
+    });
   /*
    * The server does not require single sign-on, and says so at once: the
    * page waits only for the first-account answer, which each test gives.
@@ -179,6 +243,34 @@ const firstAccountRequests: () => Array<string> = (): Array<string> => {
   });
 };
 
+// Signs up with the form as drawn: what the sign-up sent, beside the account.
+async function signUp(): Promise<JSONObject> {
+  const user: ReturnType<typeof userEvent.setup> = userEvent.setup({
+    delay: null,
+  });
+
+  await waitFor(() => {
+    expect(screen.getByTestId("email")).toHaveValue("ada@example.com");
+  });
+  await user.clear(screen.getByTestId("name"));
+  await user.paste("Ada Lovelace");
+  await user.click(screen.getByTestId("password"));
+  await user.paste("lantern river meadow");
+
+  await act(async () => {
+    fireEvent.click(
+      screen.getByRole("button", { name: english.register.submitButton }),
+    );
+  });
+
+  await waitFor(() => {
+    expect(ModelAPI.createOrUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  return (jest.mocked(ModelAPI.createOrUpdate).mock.calls[0]![0]
+    .miscDataProps || {}) as JSONObject;
+}
+
 describe("a self-hosted server's register page", () => {
   test("has no line under its title, and asks for no card", async () => {
     await renderPage();
@@ -200,10 +292,72 @@ describe("a self-hosted server's register page", () => {
     expect(screen.getByTestId("register-have-account")).toHaveTextContent(
       english.register.haveAccountPrompt,
     );
+    expect(screen.getByTestId("google-sign-in")).toBeInTheDocument();
   });
 
-  test("with no account yet: the account made here becomes its admin, and there is no one to sign in as", async () => {
+  test("with no account yet, opened without the setup link: where the link is, and no form", async () => {
     answer = "yes";
+    render(
+      <MemoryRouter>
+        <RegisterPage />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByTestId(FIRST_ADMIN_SETUP_LINK_TEST_ID),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", {
+        level: 1,
+        name: english.register.setupLinkTitle,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("register-subtitle")).toHaveTextContent(
+      english.register.setupLinkSubtitle,
+    );
+    expect(
+      screen.getByTestId(FIRST_ADMIN_SETUP_LINK_TEST_ID),
+    ).toHaveTextContent(english.register.setupLinkOpen);
+    // Where the person who installed the server prints the link again.
+    for (const place of [
+      english.register.setupLinkDockerCompose,
+      english.register.setupLinkKubernetes,
+      english.register.setupLinkLog,
+    ]) {
+      expect(screen.getByText(place)).toBeInTheDocument();
+    }
+    expect(english.register.setupLinkDockerCompose).toContain(
+      "npm run status-check",
+    );
+    expect(english.register.setupLinkKubernetes).toContain("helm status");
+    expect(english.register.setupLinkLog).toContain(
+      "Create the admin account at",
+    );
+    // No form the server would refuse, no way to sign in, no Google.
+    expect(screen.queryByTestId("password")).toBeNull();
+    expect(screen.queryByTestId("email")).toBeNull();
+    expect(screen.queryByTestId("register-have-account")).toBeNull();
+    expect(screen.queryByTestId("google-sign-in")).toBeNull();
+  });
+
+  test("a setup link that holds only whitespace is no setup link", async () => {
+    answer = "yes";
+    setupQuery = "   ";
+    render(
+      <MemoryRouter>
+        <RegisterPage />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByTestId(FIRST_ADMIN_SETUP_LINK_TEST_ID),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("password")).toBeNull();
+  });
+
+  test("with no account yet, opened with the setup link: the account made here becomes its admin, and there is no one to sign in as", async () => {
+    answer = "yes";
+    setupQuery = SETUP_TOKEN;
     await renderPage();
 
     await waitFor(() => {
@@ -217,6 +371,40 @@ describe("a self-hosted server's register page", () => {
     expect(screen.queryByTestId("register-have-account")).toBeNull();
     expect(screen.queryByText(english.register.loginLink)).toBeNull();
     expect(screen.queryByTestId("register-no-credit-card")).toBeNull();
+    // Google's sign-up carries no setup token: the server would refuse it.
+    expect(screen.queryByTestId("google-sign-in")).toBeNull();
+    expect(screen.queryByTestId(FIRST_ADMIN_SETUP_LINK_TEST_ID)).toBeNull();
+  });
+
+  test("the sign-up from the setup link carries its token, without the whitespace around it", async () => {
+    answer = "yes";
+    setupQuery = ` ${SETUP_TOKEN} `;
+    await renderPage();
+
+    const sent: JSONObject = await signUp();
+
+    expect(sent[SETUP_TOKEN_MISC_DATA_KEY]).toBe(SETUP_TOKEN);
+  });
+
+  test("a server that has accounts draws its form, setup link or not, and is sent the token, which it ignores", async () => {
+    answer = "no";
+    setupQuery = SETUP_TOKEN;
+    await renderPage();
+
+    expect(screen.queryByTestId(FIRST_ADMIN_SETUP_LINK_TEST_ID)).toBeNull();
+    expect(screen.getByTestId("register-have-account")).toBeInTheDocument();
+
+    const sent: JSONObject = await signUp();
+
+    expect(sent[SETUP_TOKEN_MISC_DATA_KEY]).toBe(SETUP_TOKEN);
+  });
+
+  test("a sign-up without the setup link sends no token", async () => {
+    await renderPage();
+
+    const sent: JSONObject = await signUp();
+
+    expect(sent[SETUP_TOKEN_MISC_DATA_KEY]).toBeUndefined();
   });
 
   test.each(["error", "throws", "other-shape"] as Array<FirstAccountAnswer>)(
@@ -235,6 +423,7 @@ describe("a self-hosted server's register page", () => {
 
   test("draws nothing of its own until the server answers: never a line or a sign-in link it then takes away", async () => {
     answer = "held";
+    setupQuery = SETUP_TOKEN;
     render(
       <MemoryRouter>
         <RegisterPage />
@@ -292,6 +481,7 @@ describe("a self-hosted server's register page", () => {
 
   test("in German too", async () => {
     answer = "yes";
+    setupQuery = SETUP_TOKEN;
     await i18n.changeLanguage("de");
     await renderPage();
 

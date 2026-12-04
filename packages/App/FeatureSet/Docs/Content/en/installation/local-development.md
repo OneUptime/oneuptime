@@ -66,7 +66,7 @@ It asks for your sudo password, then builds the images and starts the containers
 
 ### Open OneUptime
 
-Open `http://localhost` and sign up. The first account becomes the master admin, who can open the Admin Dashboard at `http://localhost/admin`.
+Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up. Only a link that holds the setup token in `config.env` can create the first account. The first account becomes the master admin, who can open the Admin Dashboard at `http://localhost/admin`.
 :::
 
 ## Work on the code

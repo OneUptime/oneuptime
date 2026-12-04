@@ -157,6 +157,42 @@ globalRunner:
     passwordKey: global-runner-key
 ```
 
+## The admin account
+
+A new server's first account becomes its admin, and only a sign-up link that
+holds the server's setup token can create it: a sign-up without it is refused,
+so nobody who reaches the server first can make themselves its admin. The chart
+keeps the token in `<release>-secrets` (key `setup-token`) and keeps it across
+upgrades, and `helm install` prints the command that prints the link. Once the
+server has an account, the token is not used.
+
+To have OneUptime create the account as it starts, with no browser, set
+`firstAdmin`, with the password in a Secret of yours:
+
+```console
+kubectl create secret generic oneuptime-first-admin --from-literal=password='<15 to 100 characters>'
+```
+
+```yaml
+firstAdmin:
+  email: you@example.com
+  existingSecret:
+    name: oneuptime-first-admin
+```
+
+Once the server has an account, neither is used, and you can delete that
+Secret. The pods start without it.
+
+| Parameter                                          | Description                                                                                       | Default    |
+|----------------------------------------------------|---------------------------------------------------------------------------------------------------|------------|
+| `firstAdmin.email`                                 | The admin's email address. Needs `firstAdmin.existingSecret.name` too: the chart refuses one without it. | `""`       |
+| `firstAdmin.name`                                  | The admin's name. `Admin` when empty.                                                             | `""`       |
+| `firstAdmin.existingSecret.name`                   | The Secret that holds the admin's password, of 15 to 100 characters.                             | `""`       |
+| `firstAdmin.existingSecret.passwordKey`            | The key of that Secret that holds the password.                                                   | `password` |
+| `disableSignup`                                    | `true` turns the sign-up page off from a new server's first start: only people invited to a project can create an account. Read once, while the server is new; from then on **Let people sign up** under **Settings > Authentication** in the Admin Dashboard decides. The admin account is created either way. | `false`    |
+| `externalSecrets.setupToken.existingSecret.name`   | A Secret of yours that holds the setup token. The chart then keeps none in `<release>-secrets`, and the notes read it from yours. | `nil`      |
+| `externalSecrets.setupToken.existingSecret.passwordKey` | Key inside that Secret.                                                                      | `nil`      |
+
 ## Networking & ingress
 
 | Parameter                    | Description                                                          | Default        |

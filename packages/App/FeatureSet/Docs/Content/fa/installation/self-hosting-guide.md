@@ -98,7 +98,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 ## حساب مدیر را بسازید
 
-نشانی خود را باز کنید، مانند `https://oneuptime.example.com`، و ثبت‌نام کنید. نخستین حساب روی یک سرور تازه مدیر اصلی آن می‌شود و می‌تواند Admin Dashboard را در `/admin` باز کند.
+Open the sign-up link that holds your server's setup token, and sign up. نخستین حساب روی یک سرور تازه مدیر اصلی آن می‌شود و می‌تواند Admin Dashboard را در `/admin` باز کند. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **درست کار کرده وقتی** `/admin` صفحهٔ Admin Dashboard را باز کند. تا وقتی ایمیل، HTTPS یا تصمیم دربارهٔ ثبت‌نام باز مانده است، روی **راه‌اندازی این سرور را تمام کنید** باز می‌شود.
 

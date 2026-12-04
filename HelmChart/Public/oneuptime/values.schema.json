@@ -69,6 +69,51 @@
                 "null"
             ]
         },
+        "firstAdmin": {
+            "type": "object",
+            "description": "The admin account OneUptime creates as it starts, while it has no account (#1358, #12837). Without it, the notes helm install prints say how to read the sign-up link that creates it.",
+            "properties": {
+                "email": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "description": "The admin's email address. Needs existingSecret.name too."
+                },
+                "name": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "description": "The admin's name. Admin when empty."
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The Secret that holds the admin's password, of 15 to 100 characters."
+                        },
+                        "passwordKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key of that Secret that holds the password. password when empty."
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+        "disableSignup": {
+            "type": "boolean",
+            "description": "true turns the sign-up page off from a new server's first start: only people invited to a project can create an account. Read once, while the server is new; from then on Admin Dashboard > Settings > Authentication decides. The admin account is created either way."
+        },
         "ipWhitelist": {
             "type": [
                 "string",
@@ -129,6 +174,31 @@
                 },
                 "registerProbeKey": {
                     "type": "object",
+                    "properties": {
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "passwordKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "setupToken": {
+                    "type": "object",
+                    "description": "The Secret that holds the setup token, what the sign-up that creates a new server's admin holds (#12837). Without it, the chart keeps one in <release>-secrets.",
                     "properties": {
                         "existingSecret": {
                             "type": "object",

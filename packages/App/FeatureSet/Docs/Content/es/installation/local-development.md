@@ -66,7 +66,7 @@ Pide tu contraseña de sudo, luego construye las imágenes e inicia los contened
 
 ### Abrir OneUptime
 
-Abre `http://localhost` y regístrate. La primera cuenta se convierte en el administrador maestro, que puede abrir el Admin Dashboard en `http://localhost/admin`.
+Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up. Only a link that holds the setup token in `config.env` can create the first account. La primera cuenta se convierte en el administrador maestro, que puede abrir el Admin Dashboard en `http://localhost/admin`.
 :::
 
 ## Trabajar en el código

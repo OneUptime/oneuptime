@@ -742,3 +742,163 @@ describe("interactive HTTPS and product profile wizard (#11687)", () => {
     expect(result.config).toContain("SERVER_PRODUCTS=incident-response\n");
   });
 });
+
+/*
+ * #1358, #12837: the admin account, created as OneUptime starts
+ * (ONEUPTIME_FIRST_ADMIN_EMAIL and ONEUPTIME_FIRST_ADMIN_PASSWORD in
+ * config.env), so nobody else can sign up first. Asked after the product
+ * profile, or taken from the environment; without them, npm start prints
+ * the sign-up link that creates it.
+ */
+describe("the admin account (#12837)", () => {
+  const PASSWORD = "violet river lantern $&#\\ 'quoted' word";
+
+  function settingOf(config, key) {
+    return config
+      .split("\n")
+      .filter((line) => {
+        return line.startsWith(`${key}=`);
+      })
+      .pop();
+  }
+
+  test("an email and a password typed are written to config.env exactly as typed, in the template's place", () => {
+    const result = run({
+      answers: ["203.0.113.5", "", "", "Ada@Example.com", PASSWORD, ""].join(
+        "\n",
+      ),
+    });
+    const template = fs.readFileSync(TEMPLATE, "utf8");
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("Create the admin account now?");
+    expect(result.config).toBe(
+      template
+        .replace("HOST=localhost", "HOST=203.0.113.5")
+        .replace("ONEUPTIME_FIRST_ADMIN_EMAIL=\n", () => {
+          return "ONEUPTIME_FIRST_ADMIN_EMAIL=Ada@Example.com\n";
+        })
+        .replace("ONEUPTIME_FIRST_ADMIN_PASSWORD=\n", () => {
+          return `ONEUPTIME_FIRST_ADMIN_PASSWORD=${PASSWORD}\n`;
+        }),
+    );
+    expect(result.output).toContain(
+      "OneUptime creates the admin account Ada@Example.com as it starts",
+    );
+    // The password is never shown.
+    expect(result.output).not.toContain(PASSWORD);
+    expect(callsOf(result, "npm")).toEqual(["npm start"]);
+  });
+
+  test("pressing Enter leaves it to the sign-up link npm start prints", () => {
+    const result = run({ answers: ["203.0.113.5", "", "", "", ""].join("\n") });
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(
+      "press Enter to create it in your browser with the sign-up link npm start prints",
+    );
+    expect(settingOf(result.config, "ONEUPTIME_FIRST_ADMIN_EMAIL")).toBe(
+      "ONEUPTIME_FIRST_ADMIN_EMAIL=",
+    );
+    expect(settingOf(result.config, "ONEUPTIME_FIRST_ADMIN_PASSWORD")).toBe(
+      "ONEUPTIME_FIRST_ADMIN_PASSWORD=",
+    );
+  });
+
+  test.each([
+    [
+      "an email that is not one",
+      "ada",
+      "violet river lantern",
+      '"ada" is not an email address',
+    ],
+    [
+      "no password",
+      "ada@example.com",
+      "",
+      "No password was given for the admin account ada@example.com",
+    ],
+    [
+      "a short password",
+      "ada@example.com",
+      "short",
+      "needs 15 to 100 characters",
+    ],
+    [
+      "a password with a space at its end",
+      "ada@example.com",
+      "violet river lantern ",
+      "starts or ends with a space",
+    ],
+  ])(
+    "%s sets nothing up, says why, and OneUptime still starts",
+    (_name, email, password, why) => {
+      const result = run({
+        answers: ["203.0.113.5", "", "", email, password, ""].join("\n"),
+      });
+
+      expect(result.status).toBe(0);
+      expect(result.output).toContain(why);
+      expect(result.output).toContain(
+        "Create it with the sign-up link npm start prints.",
+      );
+      expect(settingOf(result.config, "ONEUPTIME_FIRST_ADMIN_EMAIL")).toBe(
+        "ONEUPTIME_FIRST_ADMIN_EMAIL=",
+      );
+      expect(settingOf(result.config, "ONEUPTIME_FIRST_ADMIN_PASSWORD")).toBe(
+        "ONEUPTIME_FIRST_ADMIN_PASSWORD=",
+      );
+      expect(callsOf(result, "npm")).toEqual(["npm start"]);
+    },
+  );
+
+  test("without questions, the environment's email and password are written", () => {
+    const result = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "oneuptime.example.com",
+        ONEUPTIME_FIRST_ADMIN_EMAIL: "ops@example.com",
+        ONEUPTIME_FIRST_ADMIN_PASSWORD: "violet river lantern",
+      },
+    );
+
+    expect(result.status).toBe(0);
+    expect(settingOf(result.config, "ONEUPTIME_FIRST_ADMIN_EMAIL")).toBe(
+      "ONEUPTIME_FIRST_ADMIN_EMAIL=ops@example.com",
+    );
+    expect(settingOf(result.config, "ONEUPTIME_FIRST_ADMIN_PASSWORD")).toBe(
+      "ONEUPTIME_FIRST_ADMIN_PASSWORD=violet river lantern",
+    );
+  });
+
+  test("run again on an earlier install, the environment's email and password are written once each", () => {
+    const result = run(
+      { existing: "clone", answers: null },
+      {
+        ONEUPTIME_FIRST_ADMIN_EMAIL: "ops@example.com",
+        ONEUPTIME_FIRST_ADMIN_PASSWORD: "violet river lantern",
+      },
+    );
+    const emails = result.config.split("\n").filter((line) => {
+      return line.startsWith("ONEUPTIME_FIRST_ADMIN_EMAIL=");
+    });
+
+    expect(result.status).toBe(0);
+    expect(emails).toEqual(["ONEUPTIME_FIRST_ADMIN_EMAIL=ops@example.com"]);
+  });
+
+  test("the settings it writes are the ones the server reads", () => {
+    const server = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "packages/Common/Server/Utils/FirstAdmin/FirstAdminFromConfiguration.ts",
+      ),
+      "utf8",
+    );
+
+    expect(server).toContain(
+      'export const FIRST_ADMIN_EMAIL_SETTING: string = "ONEUPTIME_FIRST_ADMIN_EMAIL";',
+    );
+    expect(server).toContain('"ONEUPTIME_FIRST_ADMIN_PASSWORD"');
+  });
+});

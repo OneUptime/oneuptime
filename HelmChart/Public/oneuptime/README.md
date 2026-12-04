@@ -37,9 +37,12 @@ on a status page. This Helm chart runs all of OneUptime on Kubernetes.
    helm install my-oneuptime oneuptime/oneuptime -f values.yaml
    ```
 
-3. **Open OneUptime** at the address `helm install` prints, once the pods are
-   running, and sign up. The first account becomes the admin of this
-   OneUptime.
+3. **Open OneUptime** with the sign-up link that creates its admin account,
+   once the pods are running: `helm install` prints the command that reads
+   it. Only that link, which holds the server's setup token, can create the
+   first account, which becomes the admin of this OneUptime. Or set
+   `firstAdmin`, and OneUptime creates the account as it starts (see
+   [The admin account](docs/configuration.md#the-admin-account)).
 
 4. **Finish setting up the server** at `/admin/setup`: email, then SMS and
    calls, each with a test. Until then OneUptime cannot email or page anyone.
