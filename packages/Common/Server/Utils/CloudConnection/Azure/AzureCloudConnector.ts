@@ -130,12 +130,16 @@ import {
 import {
   describeAzureMetricNotRead,
   describeAzureMetricReadFailure,
+  describeAzureUnresolvedResources,
   getNextAzureMetricStatus,
   isAzureMetricBatchOff,
   isAzureMetricUnsupportedNow,
+  keepAzureResourcesWithoutMetrics,
+  nameAzureResources,
   pruneAzureMetricStatuses,
   readAzureMetricBatchesOff,
   readAzureMetricStatuses,
+  readAzureResourcesWithoutMetrics,
   rememberAzureMetricBatchRefusals,
 } from "./AzureMetricMemory";
 import {
@@ -146,6 +150,7 @@ import {
   buildAzureSubnetQuery,
   describeAzureNetworksPastExpandedRows,
   getAzureNetworksPastExpandedRows,
+  getAzureResourcesWithoutMetrics,
 } from "./AzureInventory";
 import { readAzureActivityEvent } from "./AzureChanges";
 import {
@@ -161,8 +166,8 @@ import {
  *   1. Every hour, lists each subscription's resources (Resource Manager,
  *      a page of a thousand a call) and keeps the types OneUptime knows
  *      (CloudResourceCatalog) - virtual machines, App Service, SQL, storage,
- *      Key Vault, Service Bus and the rest, not network interfaces or
- *      alert rules. A subscription listed to its last page is complete: a
+ *      Key Vault, Service Bus, network interfaces and the rest, not alert
+ *      rules. A subscription listed to its last page is complete: a
  *      resource it no longer lists is gone, and is archived.
  *   2. Every read, reads the key metrics (CloudKeyMetrics) of each
  *      resource that has them since the last read, each metric with the
@@ -184,8 +189,12 @@ import {
  *      resource that publishes fewer than its type's (a vCore database, a
  *      Basic load balancer) is read again with its own definitions, kept a
  *      day. A metric Azure says it does not serve for a resource is not
- *      asked for again for a day; what a read could not read of a resource
- *      is kept for its pages to say (azureMetricStatus). A Service Bus or
+ *      asked for again for a day, nor is any of a resource it says it
+ *      could not resolve - which never costs the rest of its batch theirs
+ *      (#12990); what a read could not read of a resource is kept for its
+ *      pages to say (azureMetricStatus). The network interface of a
+ *      private endpoint, which Azure Monitor keeps no metrics of, is not
+ *      asked about at all (azureResourcesWithoutMetrics). A Service Bus or
  *      Event Hubs namespace's metrics are split by EntityName in that same
  *      one call: a series per queue, topic and event hub (up to
  *      AZURE_MAX_SPLIT_SERIES_PER_METRIC of each metric), never a call per
@@ -2402,6 +2411,17 @@ export default class AzureCloudConnector implements CloudConnector {
       ...subnets.rows,
     ]);
 
+    /*
+     * The network interfaces of private endpoints, which Azure Monitor
+     * keeps no metrics of (#12990): the reads leave them out from now on.
+     */
+    options.state.azureResourcesWithoutMetrics =
+      keepAzureResourcesWithoutMetrics({
+        kept: options.state.azureResourcesWithoutMetrics,
+        found: getAzureResourcesWithoutMetrics(listing.rows),
+        isComplete: listing.complete,
+      });
+
     const knownTypes: Array<string> = [
       ...AZURE_RESOURCE_TYPES.map(
         (descriptor: CloudResourceTypeDescriptor): string => {
@@ -2577,11 +2597,20 @@ export default class AzureCloudConnector implements CloudConnector {
 
     state.accounts = accounts;
 
-    // 2. Their key metrics since the last read.
+    /*
+     * 2. Their key metrics since the last read - but of the resources the
+     * inventory found Azure Monitor keeps none of (#12990).
+     */
+    const withoutMetrics: Set<string> = readAzureResourcesWithoutMetrics(
+      state.azureResourcesWithoutMetrics,
+    );
     const withMetrics: Array<AzureResourceToRead> = Array.from(
       toRead.values(),
     ).filter((entry: AzureResourceToRead): boolean => {
-      return Boolean(getAzureKeyMetrics(entry.type));
+      return (
+        Boolean(getAzureKeyMetrics(entry.type)) &&
+        !withoutMetrics.has(entry.armId.toLowerCase())
+      );
     });
 
     if (withMetrics.length > AZURE_MAX_RESOURCES_WITH_METRICS) {
@@ -2657,6 +2686,12 @@ export default class AzureCloudConnector implements CloudConnector {
     // What earlier reads could not read of each resource, and the batches Azure refused.
     const statuses: Record<string, CloudResourceMetricStatus> =
       readAzureMetricStatuses(state.azureMetricStatus);
+
+    // What earlier reads kept of a resource now left out says nothing more.
+    for (const id of withoutMetrics) {
+      delete statuses[id];
+    }
+
     const batchesOff: Record<string, string> = readAzureMetricBatchesOff({
       kept: state.azureMetricBatchesOff,
       now,
@@ -2870,6 +2905,11 @@ export default class AzureCloudConnector implements CloudConnector {
       string,
       { notRead: AzureMetricNotRead<SelectedMetric>; resources: number }
     > = new Map();
+    // Resources Azure Monitor could not resolve, and what it said of each.
+    const unresolvedResources: Array<{
+      name: string;
+      notRead: AzureMetricNotRead<SelectedMetric>;
+    }> = [];
     // Resources with more queues and topics than a read reads.
     const cappedResources: Array<string> = [];
 
@@ -2898,7 +2938,23 @@ export default class AzureCloudConnector implements CloudConnector {
         return;
       }
 
+      // Said once for the resource, not once for each of its metrics.
+      const unresolved: AzureMetricNotRead<SelectedMetric> | undefined =
+        read.notRead.find(
+          (notRead: AzureMetricNotRead<SelectedMetric>): boolean => {
+            return Boolean(notRead.isUnresolved);
+          },
+        );
+
+      if (unresolved) {
+        unresolvedResources.push({ name: entry.name, notRead: unresolved });
+      }
+
       for (const notRead of read.notRead) {
+        if (notRead.isUnresolved) {
+          continue;
+        }
+
         const key: string = [
           notRead.metric.name.toLowerCase(),
           notRead.kind,
@@ -2990,6 +3046,23 @@ export default class AzureCloudConnector implements CloudConnector {
       );
     }
 
+    const firstUnresolved: AzureMetricNotRead<SelectedMetric> | undefined =
+      unresolvedResources[0]?.notRead;
+
+    if (firstUnresolved) {
+      warnings.push(
+        describeAzureUnresolvedResources({
+          names: unresolvedResources.map(
+            (resource: { name: string }): string => {
+              return resource.name;
+            },
+          ),
+          said: firstUnresolved.message || firstUnresolved.code,
+          now,
+        }),
+      );
+    }
+
     for (const { notRead, resources } of metricFailures.values()) {
       warnings.push(describeAzureMetricNotRead({ notRead, resources, now }));
     }
@@ -3012,15 +3085,7 @@ export default class AzureCloudConnector implements CloudConnector {
     if (cappedResources.length > 0) {
       const max: string =
         AZURE_MAX_SPLIT_SERIES_PER_METRIC.toLocaleString("en-US");
-      // "a", "a and b", "a, b and c", "a, b, c and 2 more".
-      const named: Array<string> = cappedResources.slice(0, 3);
-      const more: number = cappedResources.length - named.length;
-      const names: string =
-        more > 0
-          ? `${named.join(", ")} and ${more} more`
-          : named.length > 1
-            ? `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`
-            : named[0]!;
+      const names: string = nameAzureResources(cappedResources);
 
       warnings.push(
         cappedResources.length === 1

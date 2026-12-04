@@ -499,14 +499,16 @@ describe("what npm start records", () => {
     const steps = ROOT_PACKAGE.scripts.start.split(" && ");
     const up = steps.findIndex((step) => {
       return step.startsWith(
-        "sh ./Scripts/Install/WithConfig.sh docker compose up ",
+        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
       );
     });
 
     expect(steps[up + 1]).toBe(
       "node ./Scripts/Install/RunningVersion.js --record",
     );
-    expect(steps[up + 2]).toBe("npm run status-check");
+    expect(steps[up + 2]).toBe(
+      "sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check",
+    );
     expect(
       fs.readFileSync(path.join(REPO_ROOT, ".gitignore"), "utf8").split("\n"),
     ).toContain("/.oneuptime/");

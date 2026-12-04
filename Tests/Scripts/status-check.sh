@@ -308,6 +308,7 @@ while [ "$consecutive_ok" -lt "$REQUIRED_CONSECUTIVE_OK" ]; do
     if [ "$attempts" -ge "$MAX_STABILITY_ATTEMPTS" ]; then
         echo "❌ Error: backend never stayed ready for ${REQUIRED_CONSECUTIVE_OK} checks in a row."
         echo "   It answered at least once, so this is a backend that is flapping rather than one that is down."
+        echo "   Run npm run doctor to see why, and how to fix it."
         exit 1
     fi
 

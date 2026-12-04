@@ -492,16 +492,30 @@ describe("background jobs", () => {
     },
   );
 
-  test("names the queue whose oldest job waited longest", () => {
+  test("names the queue furthest past its own limit (#12931)", () => {
     const result: InstanceCapacityResult = queueWaiting(MINUTE, false, [
       { queue: "Telemetry", oldestWaitingMs: 12 * MINUTE },
       { queue: "MonitorIngest", oldestWaitingMs: 5 * MINUTE },
     ]);
 
+    // MonitorIngest's limit is two minutes, Telemetry's ten.
     expect(result.state).toBe(InstanceCapacityState.NearLimit);
     expect(result.queue).toEqual({
+      queue: "MonitorIngest",
+      oldestWaitingMs: 5 * MINUTE,
+    });
+  });
+
+  test("names the queue whose oldest job waited longest while none is past its limit", () => {
+    const result: InstanceCapacityResult = queueWaiting(MINUTE, false, [
+      { queue: "Telemetry", oldestWaitingMs: 8 * MINUTE },
+      { queue: "MonitorIngest", oldestWaitingMs: MINUTE },
+    ]);
+
+    expect(result.state).toBe(InstanceCapacityState.Healthy);
+    expect(result.queue).toEqual({
       queue: "Telemetry",
-      oldestWaitingMs: 12 * MINUTE,
+      oldestWaitingMs: 8 * MINUTE,
     });
   });
 
@@ -785,6 +799,38 @@ describe("what a check says, in English", () => {
     expect(words(queueWaiting(0, false)).limits).toEqual([
       "Near the limit from 10 minutes, healthy again below 2 minutes.",
     ]);
+  });
+
+  test("background jobs: the limits of the queue named, which can be under a minute (#12931)", () => {
+    const critical: InstanceCapacityResult =
+      InstanceCapacityUtil.evaluateQueues({
+        readings: [
+          { queue: "Worker", oldestWaitingMs: 0 },
+          { queue: "WorkerCritical", oldestWaitingMs: 40 * 1000 },
+        ],
+        isTelemetryWriterShedding: false,
+        wasNearLimit: true,
+      });
+
+    expect(critical.state).toBe(InstanceCapacityState.NearLimit);
+    expect(words(critical).measure).toBe(
+      "The oldest job in the WorkerCritical queue has waited 40 seconds.",
+    );
+    expect(words(critical).limits).toEqual([
+      "Near the limit from 2 minutes, healthy again below 30 seconds.",
+    ]);
+    expect(
+      words(
+        InstanceCapacityUtil.evaluateQueues({
+          readings: [
+            { queue: "WorkerNotifications", oldestWaitingMs: 6 * MINUTE },
+          ],
+          isTelemetryWriterShedding: false,
+          wasNearLimit: false,
+        }),
+      ).limits,
+    ).toEqual(["Near the limit from 5 minutes, healthy again below 1 minute."]);
+    expect(InstanceCapacityUtil.formatDuration(1000, ENGLISH)).toBe("1 second");
   });
 
   test("the setting for the workers and for the telemetry writers", () => {

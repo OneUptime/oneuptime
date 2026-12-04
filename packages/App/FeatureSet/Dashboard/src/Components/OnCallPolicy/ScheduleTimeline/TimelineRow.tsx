@@ -176,6 +176,26 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
         );
       }
 
+      /*
+       * Nobody is meant to be on call now: the schedule covers only its
+       * layers' active hours, and now is outside them (#12654). Said
+       * calmly - a page now waits for the hours to begin.
+       */
+      if (TimelineModel.isOffHoursNow(schedule, props.now)) {
+        return (
+          <span
+            className="flex items-center gap-1 text-gray-500"
+            data-testid="timeline-off-hours-now"
+            title={translator.translateText(
+              "Nobody is meant to be on call now. A page that finds nobody waits until the on-call hours begin.",
+            )}
+          >
+            <Icon icon={IconProp.Moon} className="h-3.5 w-3.5 shrink-0" />
+            {translator.translateText("Off hours")}
+          </span>
+        );
+      }
+
       return (
         <span
           className="flex items-center gap-1 font-medium text-amber-700"

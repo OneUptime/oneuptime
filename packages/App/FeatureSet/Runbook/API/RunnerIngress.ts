@@ -22,6 +22,8 @@ import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurfac
 import BadDataException from "Common/Types/Exception/BadDataException";
 import NotFoundException from "Common/Types/Exception/NotFoundException";
 import ObjectID from "Common/Types/ObjectID";
+import RaisedLogLevelStore from "Common/Server/Utils/RaisedLogLevelStore";
+import { RaisedLogLevelService } from "Common/Types/AdminDashboard/RaisedLogLevel";
 import RunnerJobOrigin, {
   AI_COMMAND_JOB_ORIGINS,
 } from "Common/Types/Runbook/RunnerJobOrigin";
@@ -425,6 +427,12 @@ export default class RunnerIngressAPI {
           canRunCodeFixTasks: !isCodeFixesTurnedOffInOneUptime(agent),
           canRunAiCommands: false,
         },
+        /*
+         * Its log level, while a master admin has raised it in OneUptime
+         * Health > Diagnostic Logs (#12835). A project's own Runner is never
+         * told: its project runs it.
+         */
+        ...RaisedLogLevelStore.answerFor(RaisedLogLevelService.Runner),
       };
     }
 

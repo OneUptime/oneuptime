@@ -25,7 +25,7 @@ import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import useLiveRefresh, {
   LiveRefreshChange,
 } from "Common/UI/Utils/UseLiveRefresh";
-import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import PermissionGate from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import TableFilterUrlState from "Common/UI/Utils/TableFilterUrlState";
 import React, {
@@ -61,6 +61,7 @@ import {
   isTypedValueFacetKind,
 } from "./FilterChipDropdownTypes";
 import { ResourceOwnerEntry } from "./OwnerEntry";
+import { isOwnerFilterRefused as isOwnerTablesFilterRefused } from "./OwnerFilterPermission";
 import FacetFilterBar from "./FacetFilterBar";
 import {
   FacetConflictMap,
@@ -373,28 +374,12 @@ const useResourceOwners: <TResource extends BaseModel>(
       return false;
     }
 
-    const ownerTables: Array<{
-      modelType: { new (): OwnerJunctionModel };
-      ownerColumn: string;
-    }> = [
-      { modelType: ownerUserModelType, ownerColumn: "userId" },
-      { modelType: ownerTeamModelType, ownerColumn: "teamId" },
-    ];
-
-    return ownerTables.some(
-      (table: {
-        modelType: { new (): OwnerJunctionModel };
-        ownerColumn: string;
-      }): boolean => {
-        const ownerTable: OwnerJunctionModel = new table.modelType();
-
-        return (
-          !PermissionGate.check(ownerTable, ModelAction.Read).isAllowed ||
-          !PermissionGate.canReadColumn(ownerTable, resourceIdField) ||
-          !PermissionGate.canReadColumn(ownerTable, table.ownerColumn)
-        );
-      },
-    );
+    // The same rule every page that offers the chip asks (OwnerFilterPermission).
+    return isOwnerTablesFilterRefused({
+      ownerUserModelType: ownerUserModelType,
+      ownerTeamModelType: ownerTeamModelType,
+      resourceIdField: resourceIdField,
+    });
   }, [
     hasPermissionSnapshot,
     ownerUserModelType,

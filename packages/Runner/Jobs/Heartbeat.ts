@@ -13,6 +13,7 @@ import JavaScriptSandbox from "../Utils/JavaScriptSandbox/SandboxProcess";
 import { JSONObject } from "Common/Types/JSON";
 import { KubernetesRunnerPosture } from "Common/Types/Kubernetes/KubernetesClusterAiAccess";
 import logger from "Common/Server/Utils/Logger";
+import { applyRaisedLogLevel } from "Common/Server/Utils/RaisedLogLevel";
 
 /*
  * Consecutive credential rejections before a kubernetes-agent Runner
@@ -294,6 +295,12 @@ export class HeartbeatLoop {
 
       // Whether this is a global Runner, as the server says now.
       GlobalRunnerMode.setFromServer(result.isGlobalRunner);
+
+      /*
+       * The level to log at, as the server says now (#12835): one a master
+       * admin raised for the global Runner, or LOG_LEVEL.
+       */
+      applyRaisedLogLevel(result.raisedLogLevel || null);
 
       if (!result.capabilities) {
         return;

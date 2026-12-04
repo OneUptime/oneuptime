@@ -3,7 +3,7 @@
 {{- $byoNodes := $altinity.zookeeper.nodes | default list }}
 {{- /* Render the bundled Keeper only when the operator is on, keeper is enabled, and
        the user has NOT supplied their own (bring-your-own) ZooKeeper/Keeper nodes. */ -}}
-{{- if and $altinity.enabled $keeper.enabled (not $byoNodes) }}
+{{- if and (include "oneuptime.altinity.on" .) $keeper.enabled (not $byoNodes) }}
 {{- $replicas := int ($keeper.replicas | default 3) }}
 {{- $fullname := printf "%s-clickhouse-keeper" .Release.Name }}
 {{- $headless := printf "%s-headless" $fullname }}

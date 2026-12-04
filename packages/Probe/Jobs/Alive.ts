@@ -14,6 +14,8 @@ import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import LocalCache from "Common/Server/Infrastructure/LocalCache";
 import BasicCron from "Common/Server/Utils/BasicCron";
 import logger from "Common/Server/Utils/Logger";
+import { applyRaisedLogLevel } from "Common/Server/Utils/RaisedLogLevel";
+import { readRaisedLogLevelFromAnswer } from "Common/Types/AdminDashboard/RaisedLogLevel";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONObject } from "Common/Types/JSON";
 import ProbeInterfaceAddressesUtil, {
@@ -129,6 +131,11 @@ export async function checkAliveAndReport(): Promise<void> {
 
     if (result.isSuccess()) {
       ProbePendingWorkGate.updateFromAliveResponse(result.data);
+      /*
+       * The level to log at, as the server says now (#12835): one a master
+       * admin raised for the global probes, or LOG_LEVEL.
+       */
+      applyRaisedLogLevel(readRaisedLogLevelFromAnswer(result.data));
       ProbeReadiness.markAliveSuccess();
       logger.debug("Probe update sent to server successfully.");
     } else {
