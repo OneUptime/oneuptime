@@ -98,13 +98,13 @@ Your `config.env` began as a copy of `config.example.env`, so it holds the defau
 | Setting | Old default | New default | Why | What `npm run update` does |
 | --- | --- | --- | --- | --- |
 | `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | `false`, up to 18.0.0 | `true` | ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost. | Sets the new default |
-| `LOG_LEVEL` | `ERROR`, up to 18.3.0 | `WARN` | OneUptime's warnings reach its log too, such as telemetry it could not store. | Sets the new default |
+| `LOG_LEVEL` | `ERROR`, up to 18.4.0 | `WARN` | OneUptime's warnings reach its log too, such as telemetry it could not store. | Sets the new default |
 | `DATABASE_BACKUP_PASSWORD`, `DATABASE_RESTORE_PASSWORD` | `${DATABASE_PASSWORD}`, up to 18.0.0 | empty | Empty, `backup.sh` and `restore.sh` use `DATABASE_PASSWORD`. | Sets the new default |
 | `SESSION_REPLAY_ENABLED_BY_DEFAULT` | `true`, up to 18.0.0 | `false` | Session replay is off for every project until you turn it on, so recordings cannot fill ClickHouse's disk first. | Says so, and leaves it |
 | `DATABASE_BACKUP_DIRECTORY`, `DATABASE_RESTORE_DIRECTORY` | `/Backups`, up to 18.0.0 | `./Backups` | `./Backups` is the `Backups` folder beside `config.env`, which `/Backups` also means unless a folder `/Backups` exists at the server's root. | Says so, and leaves them |
-| `DATABASE_RESTORE_FILENAME` | `db-31.backup`, up to 18.3.0 | empty | Empty, `npm run restore` restores the newest backup, and shows when it was made before it asks. | Sets the new default |
-| `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` and `1610612736`, up to 18.3.0 | empty | `probe-1` fits its synthetic checks to its memory limit, which `npm start` gives it on a server with less than 16 GB while both are empty. | Says so, and leaves them |
-| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` and `1610612736`, up to 18.3.0 | empty | `probe-2` fits its synthetic checks to a memory limit you give it, and without one runs as before. | Sets the new default |
+| `DATABASE_RESTORE_FILENAME` | `db-31.backup`, up to 18.4.0 | empty | Empty, `npm run restore` restores the newest backup, and shows when it was made before it asks. | Sets the new default |
+| `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` and `1610612736`, up to 18.4.0 | empty | `probe-1` fits its synthetic checks to its memory limit, which `npm start` gives it on a server with less than 16 GB while both are empty. | Says so, and leaves them |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` and `1610612736`, up to 18.4.0 | empty | `probe-2` fits its synthetic checks to a memory limit you give it, and without one runs as before. | Sets the new default |
 
 To keep an old default, name its setting in `ONEUPTIME_KEEP_OLD_DEFAULTS` in `config.env`, with a comma between two, as in `ONEUPTIME_KEEP_OLD_DEFAULTS=SESSION_REPLAY_ENABLED_BY_DEFAULT,LOG_LEVEL`, or set it to `true` to keep every one. `npm run update` then leaves those settings, and `npm run doctor` no longer lists them. To keep every one for a single update, run `ONEUPTIME_KEEP_OLD_DEFAULTS=true npm run update`.
 

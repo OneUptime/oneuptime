@@ -213,7 +213,7 @@ describe("npm run update", () => {
       }),
     ).toEqual([
       "Changed DATABASE_BACKUP_PASSWORD and DATABASE_RESTORE_PASSWORD in config.env from ${DATABASE_PASSWORD}, the defaults up to OneUptime 18.0.0, to empty",
-      "Changed GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY and GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES in config.env from 4 and 1610612736, the defaults up to OneUptime 18.3.0, to empty",
+      "Changed GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY and GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES in config.env from 4 and 1610612736, the defaults up to OneUptime 18.4.0, to empty",
     ]);
   });
 
