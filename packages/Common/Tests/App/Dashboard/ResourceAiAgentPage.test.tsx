@@ -101,6 +101,12 @@ import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import User from "../../../UI/Utils/User";
 import { goTo, PROJECT_ID } from "./SideMenuHarness";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 import { getConfiguredOneUptimeUrl } from "../../../../App/FeatureSet/Dashboard/src/Components/SetupGuide/ConfiguredOneUptimeUrl";
 import { withPlainSpaces } from "../../../Types/NoBreakSpaces";
 
@@ -637,6 +643,7 @@ afterEach(() => {
   cleanup();
   jest.useRealTimers();
   jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 describe("the agent card", () => {
@@ -1015,6 +1022,7 @@ describe("status polling", () => {
 
   test("keeps the last good status and warns inline when a background poll fails", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
     postSpy
       .mockResolvedValueOnce(statusResponse(makeStatus()))
       .mockImplementationOnce(failStatusRequest)
@@ -1050,6 +1058,7 @@ describe("status polling", () => {
 
   test("picks up an agent that connects while the page is open", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
     postSpy
       .mockResolvedValueOnce(statusResponse(notInstalledStatus()))
       .mockResolvedValue(statusResponse(makeStatus()));
@@ -1076,6 +1085,7 @@ describe("status polling", () => {
 
   test("keeps the page when a poll returns a status it cannot read", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
     postSpy
       .mockResolvedValueOnce(statusResponse(makeStatus()))
       .mockResolvedValue(
@@ -1093,6 +1103,79 @@ describe("status polling", () => {
       "cannot read",
     );
     expect(screen.getByText("Docker AI agent")).toBeInTheDocument();
+  });
+
+  /*
+   * #12441: the poll ran on a setInterval of its own - every 30 seconds, on
+   * and on in a tab left hidden, 120 status reads an hour. It now asks only
+   * while the tab is shown, and not while the last read is still running.
+   */
+  test("asks only while the tab is shown: hidden for an hour, not once; shown again, once at once and on the interval after", async () => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+    openAgentPage();
+    expect(await findText("Docker AI agent")).toBeInTheDocument();
+    expect(postsTo(STATUS_ROUTE)).toHaveLength(1);
+
+    await setTabVisibility("hidden");
+    await advance(60 * 60_000);
+    expect(postsTo(STATUS_ROUTE)).toHaveLength(1);
+
+    await setTabVisibility("visible");
+    expect(postsTo(STATUS_ROUTE)).toHaveLength(2);
+
+    await advance(RESOURCE_AI_AGENT_STATUS_POLL_INTERVAL_MS - 1_000);
+    expect(postsTo(STATUS_ROUTE)).toHaveLength(2);
+    await advance(1_000);
+    expect(postsTo(STATUS_ROUTE)).toHaveLength(3);
+  });
+
+  test("a status read that outlasts the interval is left to land: no read starts on top of it", async () => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+    postSpy
+      .mockResolvedValueOnce(statusResponse(notInstalledStatus()))
+      .mockResolvedValue(statusResponse(makeStatus()));
+    openAgentPage();
+    expect(await findTestId("ai-agent-status")).toHaveTextContent(
+      "Not installed",
+    );
+
+    const held: Array<() => void> = [];
+    postSpy.mockImplementation((): Promise<HTTPResponse<JSONObject>> => {
+      return new Promise(
+        (resolve: (value: HTTPResponse<JSONObject>) => void) => {
+          held.push(() => {
+            resolve(statusResponse(makeStatus()));
+          });
+        },
+      );
+    });
+    await advance(RESOURCE_AI_AGENT_STATUS_POLL_INTERVAL_MS);
+    expect(postsTo(STATUS_ROUTE)).toHaveLength(2);
+
+    // Five intervals go by while it runs: not a read among them.
+    await advance(5 * RESOURCE_AI_AGENT_STATUS_POLL_INTERVAL_MS);
+    expect(postsTo(STATUS_ROUTE)).toHaveLength(2);
+
+    await act(async () => {
+      for (const release of held.splice(0)) {
+        release();
+      }
+    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("ai-agent-status")).toHaveTextContent(
+          "Connected",
+        );
+      },
+      { timeout: WAIT_TIMEOUT },
+    );
+
+    // The next interval reads once more, not the five it skipped.
+    serve(makeStatus());
+    await advance(RESOURCE_AI_AGENT_STATUS_POLL_INTERVAL_MS);
+    expect(postsTo(STATUS_ROUTE)).toHaveLength(3);
   });
 });
 
@@ -3517,6 +3600,7 @@ describe("the agent card's ⋯", () => {
 
   test("appears once an agent registers while the page is open", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
     grant(ADMIN_PERMISSIONS);
     postSpy
       .mockResolvedValueOnce(statusResponse(notInstalledStatus()))

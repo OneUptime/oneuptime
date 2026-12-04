@@ -202,6 +202,7 @@ import React, {
 } from "react";
 import { Navigate, useParams } from "react-router-dom";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import {
   composedValue,
   translationKey,
@@ -811,17 +812,16 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
     });
   }, [fetchStatus, refresher]);
 
-  // The agent heartbeats every 30 seconds; keep the page honest.
-  useEffect(() => {
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      fetchStatus().catch(() => {
-        // handled inside fetchStatus
-      });
-    }, AI_AGENT_STATUS_POLL_INTERVAL_MS);
-    return () => {
-      clearInterval(interval);
-    };
-  }, [fetchStatus]);
+  /*
+   * The agent heartbeats every 30 seconds; keep the page honest while the
+   * tab is shown (#12441): no read while it is hidden, one on coming back,
+   * and none while the last one is still running.
+   */
+  useVisibilityAwareInterval((): Promise<void> => {
+    return fetchStatus().catch(() => {
+      // handled inside fetchStatus
+    });
+  }, AI_AGENT_STATUS_POLL_INTERVAL_MS);
 
   const refresh: () => void = (): void => {
     setRefresher((value: boolean) => {

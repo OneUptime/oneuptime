@@ -31,6 +31,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import NetworkLinkDetailPanel from "./NetworkLinkDetailPanel";
 import { edgeKeyForEdge } from "./NetworkTopologyMeta";
@@ -118,10 +119,10 @@ import ErrorSentence, {
  * + graph + node/link detail panels. Rendered from two entry points — the
  * Network Devices section (the network engineer's home) and the Topology
  * page's Network tab (the unified maps hub) — so the fetch/render logic
- * lives here once. The topology endpoint is polled every 60 seconds;
- * background refreshes swap data in place without a loader, and the
- * graph's internal pan/zoom state keeps the viewport where the user left
- * it.
+ * lives here once. The topology endpoint is polled every 60 seconds while
+ * the tab is shown; background refreshes swap data in place without a
+ * loader, and the graph's internal pan/zoom state keeps the viewport where
+ * the user left it.
  */
 
 export interface ComponentProps {
@@ -455,18 +456,19 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
     fetchTopology(false).catch((err: Error) => {
       setError(API.getFriendlyMessage(err));
     });
-
-    // Auto-refresh: the graph preserves its viewport across data swaps.
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      fetchTopology(true).catch(() => {
-        // Background refresh failures are non-fatal; keep the last graph.
-      });
-    }, REFRESH_INTERVAL_MS);
-
-    return () => {
-      clearInterval(interval);
-    };
   }, [fetchTopology]);
+
+  /*
+   * Auto-refresh: the graph preserves its viewport across data swaps. Each
+   * read builds the site's whole graph on the server, so it runs only while
+   * the tab is shown (#12441): none while it is hidden, one on coming back,
+   * and never on top of a read still running.
+   */
+  useVisibilityAwareInterval((): Promise<void> => {
+    return fetchTopology(true).catch(() => {
+      // Background refresh failures are non-fatal; keep the last graph.
+    });
+  }, REFRESH_INTERVAL_MS);
 
   /*
    * Hiding and restoring nodes. Both refetch rather than mutating local

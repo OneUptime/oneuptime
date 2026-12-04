@@ -1777,29 +1777,93 @@ describe("restoring from the table", () => {
   });
 });
 
+/*
+ * The page follows a run on useVisibilityAwareInterval (#12441): a chain of
+ * timeouts - every 3 seconds while it follows a run, every 20 while it looks
+ * for one that started - that runs only while the tab is shown, catches up
+ * once when it is shown again, and never starts a read on top of the last.
+ * Each tick is spread by up to 10% either way; pinned at the middle here, it
+ * comes exactly on its interval.
+ */
 describe("following a run live", () => {
-  function intervalOf(ms: number): () => void {
-    const call: Array<unknown> | undefined = jest
-      .mocked(window.setInterval)
-      .mock.calls.filter((candidate: Array<unknown>): boolean => {
-        return candidate[1] === ms;
-      })
-      .pop();
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.spyOn(Math, "random").mockReturnValue(0.5);
+  });
 
-    if (!call) {
-      throw new Error(`No timer every ${ms} ms`);
-    }
+  afterEach(() => {
+    cleanup();
+    jest.useRealTimers();
+    delete (document as unknown as { visibilityState?: unknown })
+      .visibilityState;
+  });
 
-    return call[0] as () => void;
+  async function advance(ms: number): Promise<void> {
+    await act(async () => {
+      jest.advanceTimersByTime(ms);
+    });
+  }
+
+  // Hides or shows the tab, as the browser says it, with the event it sends.
+  async function setTabVisibility(
+    state: DocumentVisibilityState,
+  ): Promise<void> {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: (): DocumentVisibilityState => {
+        return state;
+      },
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  }
+
+  // The page's looks for a run that started: each reads the running backup first.
+  function looksForARun(): number {
+    return jest
+      .mocked(AdminModelAPI.getList)
+      .mock.calls.filter((call: Array<unknown>): boolean => {
+        const request: { modelType: unknown; query: Record<string, unknown> } =
+          call[0] as { modelType: unknown; query: Record<string, unknown> };
+        return (
+          request.modelType === BackupRun &&
+          request.query["status"] === BackupRunStatus.Running
+        );
+      }).length;
+  }
+
+  // Its reads of the run it follows.
+  function readsOf(runId: string): number {
+    return jest
+      .mocked(AdminModelAPI.getItem)
+      .mock.calls.filter((call: Array<unknown>): boolean => {
+        return (call[0] as { id: ObjectID }).id.toString() === runId;
+      }).length;
+  }
+
+  function runningBackup(): BackupRun {
+    return backupRun(RUNNING_ID, {
+      status: BackupRunStatus.Running,
+      startedAt: minutesAgo(1),
+      finishedAt: undefined,
+      steps: [
+        step(BackupStepKey.CheckDestination, BackupStepStatus.Succeeded),
+        step(BackupStepKey.BackUpPostgres, BackupStepStatus.Running),
+      ] as unknown as JSONArray,
+    });
   }
 
   test("idle, it looks for a new backup every 20 seconds, and shows one that started", async () => {
     setUpInstance();
-    jest.spyOn(window, "setInterval");
 
     await renderPage();
+    const looksOnLoad: number = looksForARun();
 
-    const poll: () => void = intervalOf(IDLE_POLL_INTERVAL_IN_MS);
+    await advance(IDLE_POLL_INTERVAL_IN_MS - 1_000);
+    expect(looksForARun()).toBe(looksOnLoad);
+    await advance(1_000);
+    expect(looksForARun()).toBe(looksOnLoad + 1);
 
     // A scheduled backup starts on the server.
     runs.push(
@@ -1813,9 +1877,7 @@ describe("following a run live", () => {
       }),
     );
 
-    await act(async () => {
-      poll();
-    });
+    await advance(IDLE_POLL_INTERVAL_IN_MS);
 
     await waitFor(() => {
       expect(screen.getByTestId("backups-status-running")).toBeInTheDocument();
@@ -1824,23 +1886,12 @@ describe("following a run live", () => {
 
   test("while one runs, it reads that run every 3 seconds, and the tables again once it ends", async () => {
     setUpInstance();
-    runs.push(
-      backupRun(RUNNING_ID, {
-        status: BackupRunStatus.Running,
-        startedAt: minutesAgo(1),
-        finishedAt: undefined,
-        steps: [
-          step(BackupStepKey.CheckDestination, BackupStepStatus.Succeeded),
-          step(BackupStepKey.BackUpPostgres, BackupStepStatus.Running),
-        ] as unknown as JSONArray,
-      }),
-    );
-    jest.spyOn(window, "setInterval");
+    runs.push(runningBackup());
 
     await renderPage();
 
     const toggleBefore: unknown = table()["refreshToggle"];
-    const poll: () => void = intervalOf(ACTIVE_RUN_POLL_INTERVAL_IN_MS);
+    const readsOnLoad: number = readsOf(RUNNING_ID);
 
     // The next step starts.
     runs[2]!.steps = [
@@ -1849,16 +1900,14 @@ describe("following a run live", () => {
       step(BackupStepKey.BackUpClickhouse, BackupStepStatus.Running),
     ] as unknown as JSONArray;
 
-    await act(async () => {
-      poll();
-    });
+    await advance(ACTIVE_RUN_POLL_INTERVAL_IN_MS);
+    expect(readsOf(RUNNING_ID)).toBe(readsOnLoad + 1);
 
     await waitFor(() => {
       expect(screen.getByTestId("backups-status-step")).toHaveTextContent(
         "Step 3 of 3: Back up ClickHouse",
       );
     });
-    expect(AdminModelAPI.getItem).toHaveBeenCalled();
     // The tables wait for the run to end.
     expect(table()["refreshToggle"]).toBe(toggleBefore);
 
@@ -1866,14 +1915,93 @@ describe("following a run live", () => {
     runs[2]!.status = BackupRunStatus.Succeeded;
     runs[2]!.finishedAt = new Date();
 
-    await act(async () => {
-      poll();
-    });
+    await advance(ACTIVE_RUN_POLL_INTERVAL_IN_MS);
 
     await waitFor(() => {
       expect(screen.getByTestId("backups-status-idle")).toBeInTheDocument();
     });
     expect(table()["refreshToggle"]).not.toBe(toggleBefore);
+  });
+
+  test("in a hidden tab it looks for nothing - an hour away is not 180 looks; shown again, it looks once at once, and every 20 seconds after", async () => {
+    setUpInstance();
+
+    await renderPage();
+    const looksOnLoad: number = looksForARun();
+
+    /*
+     * An hour, a tick at a time, as a browser lets each look finish before
+     * the next: in one jump the old timer's 180 ticks found one look still
+     * running and skipped the rest.
+     */
+    await setTabVisibility("hidden");
+    for (let tick: number = 0; tick < 180; tick++) {
+      await advance(IDLE_POLL_INTERVAL_IN_MS);
+    }
+    expect(looksForARun()).toBe(looksOnLoad);
+
+    await setTabVisibility("visible");
+    expect(looksForARun()).toBe(looksOnLoad + 1);
+
+    await advance(IDLE_POLL_INTERVAL_IN_MS - 1_000);
+    expect(looksForARun()).toBe(looksOnLoad + 1);
+    await advance(1_000);
+    expect(looksForARun()).toBe(looksOnLoad + 2);
+  });
+
+  test("a run followed in a hidden tab is not read every 3 seconds; shown again, it is read at once, and every 3 seconds after", async () => {
+    setUpInstance();
+    runs.push(runningBackup());
+
+    await renderPage();
+    const readsOnLoad: number = readsOf(RUNNING_ID);
+
+    // Twenty minutes, a tick at a time.
+    await setTabVisibility("hidden");
+    for (let tick: number = 0; tick < 400; tick++) {
+      await advance(ACTIVE_RUN_POLL_INTERVAL_IN_MS);
+    }
+    expect(readsOf(RUNNING_ID)).toBe(readsOnLoad);
+
+    await setTabVisibility("visible");
+    expect(readsOf(RUNNING_ID)).toBe(readsOnLoad + 1);
+
+    await advance(ACTIVE_RUN_POLL_INTERVAL_IN_MS);
+    expect(readsOf(RUNNING_ID)).toBe(readsOnLoad + 2);
+  });
+
+  test("a read of the run that outlasts 3 seconds is left to land: no read starts on top of it", async () => {
+    setUpInstance();
+    runs.push(runningBackup());
+
+    await renderPage();
+    const readsOnLoad: number = readsOf(RUNNING_ID);
+
+    const held: Array<() => void> = [];
+    jest.mocked(AdminModelAPI.getItem).mockImplementation((() => {
+      return new Promise((resolve: (value: unknown) => void) => {
+        held.push(() => {
+          resolve(runs[2]!);
+        });
+      });
+    }) as never);
+
+    await advance(ACTIVE_RUN_POLL_INTERVAL_IN_MS);
+    expect(readsOf(RUNNING_ID)).toBe(readsOnLoad + 1);
+
+    // Half a minute goes by while it runs: not a read among it.
+    await advance(30_000);
+    expect(readsOf(RUNNING_ID)).toBe(readsOnLoad + 1);
+
+    await act(async () => {
+      for (const release of held.splice(0)) {
+        release();
+      }
+    });
+
+    // The next tick reads once more, not the ten it skipped.
+    await advance(ACTIVE_RUN_POLL_INTERVAL_IN_MS);
+    expect(readsOf(RUNNING_ID)).toBe(readsOnLoad + 2);
   });
 });
 

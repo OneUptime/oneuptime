@@ -36,6 +36,7 @@ import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import API from "Common/UI/Utils/API/API";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -53,9 +54,9 @@ import React, {
  *
  * The page follows a running backup or restore by reading its row every few
  * seconds, and looks for a new one (a scheduled backup starting) every
- * twenty; the tables are read again only when a run starts or finishes. A
- * read that fails in between - a restore's switch-over drops connections
- * for a moment - keeps what the page shows.
+ * twenty, while its tab is shown; the tables are read again only when a run
+ * starts or finishes. A read that fails in between - a restore's
+ * switch-over drops connections for a moment - keeps what the page shows.
  */
 
 export const ACTIVE_RUN_POLL_INTERVAL_IN_MS: number = 3000;
@@ -281,80 +282,97 @@ const BackupsView: FunctionComponent<ComponentProps> = (
   const activeRunId: string | null = data?.activeRun?.id?.toString() || null;
   const activeRunKind: BackupRunKind | undefined = data?.activeRun?.kind;
 
+  /*
+   * Which run the poll follows, counted up when that changes - a run starts
+   * or ends - and when the page goes away. A poll whose answer comes after
+   * leaves the page alone: it has moved on.
+   */
+  const pollGeneration: React.MutableRefObject<number> = useRef<number>(0);
+
   useEffect(() => {
-    if (!data) {
+    pollGeneration.current += 1;
+    missingPolls.current = 0;
+  }, [Boolean(data), activeRunId, activeRunKind]);
+
+  useEffect(() => {
+    return () => {
+      pollGeneration.current += 1;
+    };
+  }, []);
+
+  const poll: () => Promise<void> = async (): Promise<void> => {
+    if (isPolling.current) {
       return;
     }
 
-    let isStopped: boolean = false;
-    missingPolls.current = 0;
+    const generation: number = pollGeneration.current;
+    const isStopped: () => boolean = (): boolean => {
+      return generation !== pollGeneration.current;
+    };
 
-    const poll: () => Promise<void> = async (): Promise<void> => {
-      if (isPolling.current) {
+    isPolling.current = true;
+
+    try {
+      setNow(new Date());
+
+      if (!activeRunId) {
+        const active: BackupRun | null = await findActiveBackupRun();
+
+        if (!isStopped() && active) {
+          await reload({ refreshTables: true });
+        }
+
         return;
       }
 
-      isPolling.current = true;
+      const run: BackupRun | null = await AdminModelAPI.getItem<BackupRun>({
+        modelType: BackupRun,
+        id: new ObjectID(activeRunId),
+        select: BACKUP_RUN_SELECT as never,
+      });
 
-      try {
-        setNow(new Date());
-
-        if (!activeRunId) {
-          const active: BackupRun | null = await findActiveBackupRun();
-
-          if (!isStopped && active) {
-            await reload({ refreshTables: true });
-          }
-
-          return;
-        }
-
-        const run: BackupRun | null = await AdminModelAPI.getItem<BackupRun>({
-          modelType: BackupRun,
-          id: new ObjectID(activeRunId),
-          select: BACKUP_RUN_SELECT as never,
-        });
-
-        if (isStopped) {
-          return;
-        }
-
-        if (
-          !run &&
-          activeRunKind === BackupRunKind.Restore &&
-          ++missingPolls.current < MISSING_RESTORE_POLLS_BEFORE_RELOAD
-        ) {
-          return;
-        }
-
-        if (!run || !isBackupRunActive(run.status)) {
-          await reload({ refreshTables: true });
-          return;
-        }
-
-        missingPolls.current = 0;
-        setData((current: BackupsPageData | null) => {
-          return current ? { ...current, activeRun: run } : current;
-        });
-      } catch {
-        // Read again on the next tick.
-      } finally {
-        isPolling.current = false;
+      if (isStopped()) {
+        return;
       }
-    };
 
-    const timer: ReturnType<typeof setInterval> = setInterval(
-      () => {
-        void poll();
-      },
-      activeRunId ? ACTIVE_RUN_POLL_INTERVAL_IN_MS : IDLE_POLL_INTERVAL_IN_MS,
-    );
+      if (
+        !run &&
+        activeRunKind === BackupRunKind.Restore &&
+        ++missingPolls.current < MISSING_RESTORE_POLLS_BEFORE_RELOAD
+      ) {
+        return;
+      }
 
-    return () => {
-      isStopped = true;
-      clearInterval(timer);
-    };
-  }, [Boolean(data), activeRunId, activeRunKind]);
+      if (!run || !isBackupRunActive(run.status)) {
+        await reload({ refreshTables: true });
+        return;
+      }
+
+      missingPolls.current = 0;
+      setData((current: BackupsPageData | null) => {
+        return current ? { ...current, activeRun: run } : current;
+      });
+    } catch {
+      // Read again on the next tick.
+    } finally {
+      isPolling.current = false;
+    }
+  };
+
+  /*
+   * Once the page has loaded: every few seconds while a run is followed,
+   * every twenty otherwise - and only while the tab is shown (#12441): none
+   * while it is hidden, one on coming back.
+   */
+  let pollIntervalInMs: number | null = null;
+
+  if (data) {
+    pollIntervalInMs = activeRunId
+      ? ACTIVE_RUN_POLL_INTERVAL_IN_MS
+      : IDLE_POLL_INTERVAL_IN_MS;
+  }
+
+  useVisibilityAwareInterval(poll, pollIntervalInMs);
 
   if (!data) {
     return loadError ? (
