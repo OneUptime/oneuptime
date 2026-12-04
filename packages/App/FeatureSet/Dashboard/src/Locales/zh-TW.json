@@ -69003,5 +69003,11 @@
   "Me": "我",
   "Whose holidays these are, for whoever reads it later.": "這些是誰的假日，供日後閱讀的人參考。",
   "Final day": "最後一天",
-  "You are not in any team": "您不在任何團隊中"
+  "You are not in any team": "您不在任何團隊中",
+  "Anything the filter leaves out is not listed here.": "被篩選器排除的內容不會在此列出。",
+  "Clear the filter to see the whole project.": "清除篩選器即可檢視整個專案。",
+  "Counting only what matches the owner filter.": "僅計算符合擁有者篩選器的內容。",
+  "Nothing open matches the owner filter": "沒有符合擁有者篩選器的未解決事項",
+  "The next scheduled maintenance windows that match the owner filter, soonest first.": "符合擁有者篩選器的接下來的排定維護時段，最早開始的在前。",
+  "What is open right now that matches the owner filter, most urgent first. Open a row to respond.": "目前符合擁有者篩選器的所有未解決問題，最緊急的在前。開啟任一列即可處理。"
 }

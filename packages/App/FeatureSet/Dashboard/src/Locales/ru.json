@@ -69003,5 +69003,11 @@
   "Me": "Я",
   "Whose holidays these are, for whoever reads it later.": "Чьи это праздники — для тех, кто прочитает это позже.",
   "Final day": "Последний день",
-  "You are not in any team": "Вы не состоите ни в одной команде"
+  "You are not in any team": "Вы не состоите ни в одной команде",
+  "Anything the filter leaves out is not listed here.": "То, что фильтр исключает, здесь не показано.",
+  "Clear the filter to see the whole project.": "Сбросьте фильтр, чтобы увидеть весь проект.",
+  "Counting only what matches the owner filter.": "Учитывается только то, что соответствует фильтру по владельцу.",
+  "Nothing open matches the owner filter": "Нет открытых элементов, соответствующих фильтру по владельцу",
+  "The next scheduled maintenance windows that match the owner filter, soonest first.": "Ближайшие окна планового обслуживания, соответствующие фильтру по владельцу, начиная с самого раннего.",
+  "What is open right now that matches the owner filter, most urgent first. Open a row to respond.": "Всё, что сейчас открыто и соответствует фильтру по владельцу, начиная с самого срочного. Откройте строку, чтобы отреагировать."
 }

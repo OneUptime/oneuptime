@@ -69003,5 +69003,11 @@
   "Me": "Yo",
   "Whose holidays these are, for whoever reads it later.": "De quién son estos festivos, para quien lo lea más adelante.",
   "Final day": "Último día",
-  "You are not in any team": "No estás en ningún equipo"
+  "You are not in any team": "No estás en ningún equipo",
+  "Anything the filter leaves out is not listed here.": "Lo que el filtro deja fuera no aparece aquí.",
+  "Clear the filter to see the whole project.": "Borra el filtro para ver todo el proyecto.",
+  "Counting only what matches the owner filter.": "Solo se cuenta lo que coincide con el filtro de propietario.",
+  "Nothing open matches the owner filter": "Nada abierto coincide con el filtro de propietario",
+  "The next scheduled maintenance windows that match the owner filter, soonest first.": "Las próximas ventanas de mantenimiento programadas que coinciden con el filtro de propietario, primero las más cercanas.",
+  "What is open right now that matches the owner filter, most urgent first. Open a row to respond.": "Lo que está abierto ahora mismo y coincide con el filtro de propietario, primero lo más urgente. Abre una fila para responder."
 }

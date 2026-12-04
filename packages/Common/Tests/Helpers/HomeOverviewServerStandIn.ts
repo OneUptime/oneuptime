@@ -120,6 +120,11 @@ export interface HomeOverviewRequestSeen {
   tenantId: string;
   // When it was sent (Date.now(), fake timers included).
   at: number;
+  /*
+   * The owner filter it sent (#12701), as the server read it back to JSON;
+   * left out when it sent none.
+   */
+  owners?: JSONObject | undefined;
 }
 
 export interface HomeOverviewServerStandIn {
@@ -312,8 +317,18 @@ export function standInForHomeOverviewServer(
       }
 
       const tenantId: string = requestOptions.headers?.["tenantid"] || "";
-      const read: DashboardHomeOverviewRequestRead =
-        readDashboardHomeOverviewRequest(requestOptions.data);
+      let read: DashboardHomeOverviewRequestRead;
+
+      try {
+        read = readDashboardHomeOverviewRequest(requestOptions.data);
+      } catch (err) {
+        // An owner filter that does not read is refused, as the server does.
+        return new HTTPErrorResponse(
+          400,
+          { message: err instanceof Error ? err.message : String(err) },
+          {},
+        );
+      }
 
       requests.push({
         parts: [...read.request.parts],
@@ -323,6 +338,9 @@ export function standInForHomeOverviewServer(
           : {}),
         tenantId: tenantId,
         at: Date.now(),
+        ...(read.request.owners
+          ? { owners: read.request.owners.toJSON() }
+          : {}),
       });
 
       if (read.unknownNames.length > 0) {

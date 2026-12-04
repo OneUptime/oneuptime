@@ -69003,5 +69003,11 @@
   "Me": "Jag",
   "Whose holidays these are, for whoever reads it later.": "Vems helgdagar det här är, för den som läser det senare.",
   "Final day": "Sista dagen",
-  "You are not in any team": "Du är inte med i något team"
+  "You are not in any team": "Du är inte med i något team",
+  "Anything the filter leaves out is not listed here.": "Det som filtret utesluter visas inte här.",
+  "Clear the filter to see the whole project.": "Rensa filtret för att se hela projektet.",
+  "Counting only what matches the owner filter.": "Bara det som matchar ägarfiltret räknas.",
+  "Nothing open matches the owner filter": "Inget öppet matchar ägarfiltret",
+  "The next scheduled maintenance windows that match the owner filter, soonest first.": "Nästa schemalagda underhållsfönster som matchar ägarfiltret, det närmaste först.",
+  "What is open right now that matches the owner filter, most urgent first. Open a row to respond.": "Det som är öppet just nu och matchar ägarfiltret, det mest brådskande först. Öppna en rad för att agera."
 }

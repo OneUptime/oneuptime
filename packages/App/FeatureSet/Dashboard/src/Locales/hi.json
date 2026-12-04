@@ -69003,5 +69003,11 @@
   "Me": "मैं",
   "Whose holidays these are, for whoever reads it later.": "ये किसकी छुट्टियाँ हैं, बाद में इसे पढ़ने वाले के लिए।",
   "Final day": "आखिरी दिन",
-  "You are not in any team": "आप किसी भी टीम में नहीं हैं"
+  "You are not in any team": "आप किसी भी टीम में नहीं हैं",
+  "Anything the filter leaves out is not listed here.": "फ़िल्टर जिसे बाहर छोड़ता है, वह यहाँ सूचीबद्ध नहीं है।",
+  "Clear the filter to see the whole project.": "पूरा प्रोजेक्ट देखने के लिए फ़िल्टर साफ़ करें।",
+  "Counting only what matches the owner filter.": "केवल वही गिना जा रहा है जो स्वामी फ़िल्टर से मेल खाता है।",
+  "Nothing open matches the owner filter": "स्वामी फ़िल्टर से मेल खाता कुछ भी खुला नहीं है",
+  "The next scheduled maintenance windows that match the owner filter, soonest first.": "अगली अनुसूचित रखरखाव विंडो जो स्वामी फ़िल्टर से मेल खाती हैं, सबसे नज़दीकी पहले।",
+  "What is open right now that matches the owner filter, most urgent first. Open a row to respond.": "अभी जो कुछ खुला है और स्वामी फ़िल्टर से मेल खाता है, सबसे ज़रूरी पहले। प्रतिक्रिया देने के लिए कोई पंक्ति खोलें।"
 }

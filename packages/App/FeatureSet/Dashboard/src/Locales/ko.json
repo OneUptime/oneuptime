@@ -69003,5 +69003,11 @@
   "Me": "나",
   "Whose holidays these are, for whoever reads it later.": "누구의 휴일인지, 나중에 읽는 사람을 위해 적어 둡니다.",
   "Final day": "마지막 날",
-  "You are not in any team": "속한 팀이 없습니다"
+  "You are not in any team": "속한 팀이 없습니다",
+  "Anything the filter leaves out is not listed here.": "필터에서 제외된 항목은 여기에 표시되지 않습니다.",
+  "Clear the filter to see the whole project.": "필터를 지우면 프로젝트 전체를 볼 수 있습니다.",
+  "Counting only what matches the owner filter.": "소유자 필터와 일치하는 항목만 집계합니다.",
+  "Nothing open matches the owner filter": "소유자 필터와 일치하는 미해결 항목이 없습니다",
+  "The next scheduled maintenance windows that match the owner filter, soonest first.": "소유자 필터와 일치하는 다음 예정된 유지 관리 기간을 가까운 순서대로 보여 줍니다.",
+  "What is open right now that matches the owner filter, most urgent first. Open a row to respond.": "지금 소유자 필터와 일치하는 미해결 항목을 가장 긴급한 것부터 보여 줍니다. 행을 열어 대응하세요."
 }

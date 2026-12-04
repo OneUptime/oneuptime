@@ -69003,5 +69003,11 @@
   "Me": "Meg",
   "Whose holidays these are, for whoever reads it later.": "Hvem helligdagene gjelder, for den som leser det senere.",
   "Final day": "Siste dag",
-  "You are not in any team": "Du er ikke med i noe team"
+  "You are not in any team": "Du er ikke med i noe team",
+  "Anything the filter leaves out is not listed here.": "Det filteret utelater, vises ikke her.",
+  "Clear the filter to see the whole project.": "Fjern filteret for å se hele prosjektet.",
+  "Counting only what matches the owner filter.": "Bare det som samsvarer med eierfilteret, telles med.",
+  "Nothing open matches the owner filter": "Ingenting åpent samsvarer med eierfilteret",
+  "The next scheduled maintenance windows that match the owner filter, soonest first.": "De kommende planlagte vedlikeholdsvinduene som samsvarer med eierfilteret, med det nærmeste først.",
+  "What is open right now that matches the owner filter, most urgent first. Open a row to respond.": "Det som er åpent akkurat nå og samsvarer med eierfilteret, med det mest presserende først. Åpne en rad for å reagere."
 }

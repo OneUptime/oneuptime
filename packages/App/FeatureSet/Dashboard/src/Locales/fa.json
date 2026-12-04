@@ -69003,5 +69003,11 @@
   "Me": "من",
   "Whose holidays these are, for whoever reads it later.": "اینکه این تعطیلات مال کیست، برای کسی که بعداً آن را می‌خواند.",
   "Final day": "روز آخر",
-  "You are not in any team": "در هیچ تیمی نیستید"
+  "You are not in any team": "در هیچ تیمی نیستید",
+  "Anything the filter leaves out is not listed here.": "آنچه فیلتر کنار می‌گذارد، اینجا فهرست نمی‌شود.",
+  "Clear the filter to see the whole project.": "برای دیدن کل پروژه، فیلتر را پاک کنید.",
+  "Counting only what matches the owner filter.": "فقط آنچه با فیلتر مالک مطابقت دارد شمرده می‌شود.",
+  "Nothing open matches the owner filter": "هیچ مورد بازی با فیلتر مالک مطابقت ندارد",
+  "The next scheduled maintenance windows that match the owner filter, soonest first.": "بازه‌های بعدی تعمیر و نگهداری زمان‌بندی‌شده که با فیلتر مالک مطابقت دارند، نزدیک‌ترین اول.",
+  "What is open right now that matches the owner filter, most urgent first. Open a row to respond.": "آنچه همین حالا باز است و با فیلتر مالک مطابقت دارد، فوری‌ترین اول. برای رسیدگی، یک سطر را باز کنید."
 }

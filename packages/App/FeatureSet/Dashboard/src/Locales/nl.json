@@ -69003,5 +69003,11 @@
   "Me": "Ik",
   "Whose holidays these are, for whoever reads it later.": "Van wie deze feestdagen zijn, voor wie het later leest.",
   "Final day": "Laatste dag",
-  "You are not in any team": "Je zit in geen enkel team"
+  "You are not in any team": "Je zit in geen enkel team",
+  "Anything the filter leaves out is not listed here.": "Wat het filter weglaat, wordt hier niet getoond.",
+  "Clear the filter to see the whole project.": "Wis het filter om het hele project te zien.",
+  "Counting only what matches the owner filter.": "Alleen wat overeenkomt met het eigenaarsfilter wordt geteld.",
+  "Nothing open matches the owner filter": "Niets wat openstaat komt overeen met het eigenaarsfilter",
+  "The next scheduled maintenance windows that match the owner filter, soonest first.": "De komende geplande onderhoudsvensters die overeenkomen met het eigenaarsfilter, de vroegste eerst.",
+  "What is open right now that matches the owner filter, most urgent first. Open a row to respond.": "Wat er nu openstaat en overeenkomt met het eigenaarsfilter, het dringendste eerst. Open een rij om te reageren."
 }
