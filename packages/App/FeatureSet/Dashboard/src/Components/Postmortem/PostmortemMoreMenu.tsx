@@ -16,6 +16,8 @@ export const DOWNLOAD_MARKDOWN: string = translationKey("Download Markdown");
 export const POSTMORTEM_MORE_OPTIONS: string = translationKey(
   "More postmortem options",
 );
+export const FULL_SCREEN: string = translationKey("Full Screen");
+export const EXIT_FULL_SCREEN: string = translationKey("Exit Full Screen");
 
 export interface ComponentProps {
   // The gate of writing the postmortem: what changing its words takes.
@@ -34,6 +36,13 @@ export interface ComponentProps {
   onOpenHistory?: (() => void) | undefined;
   onCopyMarkdown?: (() => void) | undefined;
   onDownloadMarkdown?: (() => void) | undefined;
+  /*
+   * An incident's postmortem written full screen (#12705): Full Screen, or
+   * Exit Full Screen while it is, in words - beside the card's square Full
+   * Screen, and the bar's Exit Full Screen that a phone draws as its icon.
+   */
+  isFullScreen?: boolean | undefined;
+  onToggleFullScreen?: (() => void) | undefined;
 }
 
 /*
@@ -68,15 +77,19 @@ export const hasPostmortemMoreMenuItems: (data: {
  * a template and Generate with AI while AI is on - the two replace what it
  * says, after asking, which a written postmortem rarely needs, so they are
  * folded away - and Copy and Download as Markdown, for anyone who reads
- * it. On an episode's, beside Edit Postmortem: Apply Template and Generate
- * with AI, which open its editor. Locked, with the reason, for someone who
- * may not write the postmortem.
+ * it - then Full Screen, or Exit Full Screen (#12705). On an episode's,
+ * beside Edit Postmortem: Apply Template and Generate with AI, which open
+ * its editor. Locked, with the reason, for someone who may not write the
+ * postmortem.
  */
 const PostmortemMoreMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const hasExport: boolean = Boolean(
-    props.onCopyMarkdown || props.onDownloadMarkdown || props.onOpenHistory,
+    props.onCopyMarkdown ||
+      props.onDownloadMarkdown ||
+      props.onOpenHistory ||
+      props.onToggleFullScreen,
   );
 
   if (!hasPostmortemMoreMenuItems({ ...props, hasExport: hasExport })) {
@@ -161,6 +174,22 @@ const PostmortemMoreMenu: FunctionComponent<ComponentProps> = (
         icon={IconProp.Download}
         dataTestId="postmortem-download-markdown"
         onClick={props.onDownloadMarkdown}
+      />,
+    );
+  }
+
+  if (props.onToggleFullScreen) {
+    items.push(
+      <MoreMenuItem
+        key="full-screen"
+        text={props.isFullScreen ? EXIT_FULL_SCREEN : FULL_SCREEN}
+        icon={props.isFullScreen ? IconProp.Collapse : IconProp.Expand}
+        dataTestId={
+          props.isFullScreen
+            ? "postmortem-menu-exit-full-screen"
+            : "postmortem-menu-full-screen"
+        }
+        onClick={props.onToggleFullScreen}
       />,
     );
   }
