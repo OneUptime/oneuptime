@@ -446,6 +446,19 @@ ingress-nginx behind a load balancer that passes the visitor's address through,
 [Visitor addresses](#visitor-addresses)), or the PROXY protocol where the load
 balancer sends it.
 
+**One id for each request.** ingress-nginx gives each request an id (32 hex
+digits, unless the request came with an `X-Request-ID` of its own), writes it
+at the end of its access line and sends it on in `X-Request-ID`. The gateway,
+`<release>-nginx`, keeps it and writes it at the end of its own access line as
+`req=`, and the app, `<release>-app`, answers with it in `X-Request-Id` and
+writes its first 8 hex digits on each line of the request as
+`[ref 1a2b3c4d]`: the reference an error message shows. One search of the
+`kubectl logs` of all three for the reference finds the request. With a
+controller that sends no id, the gateway makes one. The gateway replaces an id
+that does not start with 8 hex digits, is longer than 128 characters or holds
+anything but letters, digits, dots, dashes, underscores and colons, so the
+controller's line then names another id.
+
 **What else each controller needs:**
 
 - **Traefik** has no limit on request bodies. Traefik 3 gives a request 60

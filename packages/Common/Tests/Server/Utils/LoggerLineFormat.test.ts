@@ -1,6 +1,7 @@
 import ConfigLogFormat from "../../../Server/Types/ConfigLogFormat";
 import ConfigLogLevel from "../../../Server/Types/ConfigLogLevel";
 import { REDACTED } from "../../../Server/Utils/LogRedaction";
+import ServiceUnavailableException from "../../../Types/Exception/ServiceUnavailableException";
 import { SeverityNumber } from "@opentelemetry/api-logs";
 import {
   afterEach,
@@ -182,6 +183,41 @@ describe("LOG_FORMAT=text, the default", () => {
     expect(printed[0]!.line).toBe(`${TIME} ERROR ${inspect(error)}`);
     expect(printed[0]!.line).toContain("\n    at ");
     expect(printed[1]!.line).toBe(`${TIME} INFO ${inspect(object)}`);
+  });
+
+  test("an Exception, which carries a field, prints its stack first, then the field: a search for the reference finds what failed (#12828)", () => {
+    const exception: ServiceUnavailableException =
+      new ServiceUnavailableException("The mail provider did not answer.");
+
+    inRequest((): void => {
+      logger.error(exception);
+    });
+
+    const [first, second] = printed[0]!.line.split("\n");
+
+    expect(first).toBe(
+      `${TIME} ERROR [ref 1a2b3c4d] ${exception.stack!.split("\n")[0]}`,
+    );
+    expect(first).toContain("The mail provider did not answer.");
+    expect(second).toMatch(/^\s+at /);
+    expect(printed[0]!.line).toContain("_code: 503");
+  });
+
+  test("an Exception's JSON line and its OpenTelemetry record are as they were", () => {
+    const exception: ServiceUnavailableException =
+      new ServiceUnavailableException("The mail provider did not answer.");
+
+    useFormat(ConfigLogFormat.JSON);
+    logger.error(exception);
+
+    const line: Record<string, unknown> = JSON.parse(printed[0]!.line);
+    const message: Record<string, unknown> = JSON.parse(
+      String(line["message"]),
+    );
+
+    expect(Object.keys(message)).toEqual(["name", "message", "stack", "_code"]);
+    expect(message["message"]).toBe("The mail provider did not answer.");
+    expect(mockEmitted[0]!.body).toBe(line["message"]);
   });
 
   test("a line said at every level is shaped the same", () => {

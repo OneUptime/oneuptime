@@ -6,12 +6,14 @@ import {
   ERROR_REFERENCE_FIELD,
   ERROR_REFERENCE_LENGTH,
   getExplanationWords,
+  getServerMessageWithReference,
   getUnexplainedServerErrorMessage,
   isErrorReference,
   readUnexplainedError,
   SERVER_DOWN_MESSAGE,
   toErrorReference,
   UNEXPLAINED_ERROR_MESSAGES,
+  UnexplainedError,
   UnexplainedErrorKind,
   UnexplainedErrorReader,
   UnexplainedErrorWords,
@@ -344,5 +346,118 @@ describe("what was sent was too large", () => {
         expect(translated as string).toMatch(/(50|۵۰)/);
       }
     }
+  });
+});
+
+/*
+ * A FAILURE THE SERVER EXPLAINED, WITH ITS REFERENCE (#12828). Every 5xx
+ * the server answers names the reference now, beside its words: a read that
+ * took too long, a provider that did not answer. The words are kept, and
+ * what to do next and the reference travel after them, in sentences every
+ * locale has already.
+ */
+describe("a failure the server explained, with its reference", () => {
+  const MESSAGE: string = "This search took too long. Narrow the time range.";
+
+  const transported: (isCloud: boolean) => string = (
+    isCloud: boolean,
+  ): string => {
+    return getServerMessageWithReference({
+      message: MESSAGE,
+      reference: "1f0c9a2b",
+      isCloud: isCloud,
+    });
+  };
+
+  test("travels as its words, what to do next and the reference, and is read back whole", () => {
+    expect(transported(false)).toBe(
+      `${MESSAGE} ${UnexplainedErrorWords.serverNextWithReferenceSelfHosted} 1f0c9a2b.`,
+    );
+    expect(transported(true)).toBe(
+      `${MESSAGE} ${UnexplainedErrorWords.serverNextWithReferenceCloud} 1f0c9a2b.`,
+    );
+
+    for (const isCloud of [false, true]) {
+      expect(readUnexplainedError(transported(isCloud))).toEqual({
+        kind: UnexplainedErrorKind.ServerMessageWithReference,
+        reference: "1f0c9a2b",
+        message: MESSAGE,
+      });
+    }
+  });
+
+  test("its words are why it failed; what to do next, and where to look, are a server failure's", () => {
+    const error: UnexplainedError = readUnexplainedError(transported(false))!;
+
+    expect(
+      getExplanationWords({ error, isCloud: false, isMasterAdmin: true }),
+    ).toEqual({
+      why: MESSAGE,
+      next: UnexplainedErrorWords.serverNextWithReferenceSelfHosted,
+      whereToLook: UnexplainedErrorWords.adminWhereToLookWithReference,
+    });
+    expect(
+      getExplanationWords({ error, isCloud: true, isMasterAdmin: true }),
+    ).toEqual({
+      why: MESSAGE,
+      next: UnexplainedErrorWords.serverNextWithReferenceCloud,
+      whereToLook: null,
+    });
+    // A visitor is told to try again, and nothing of the server's logs.
+    expect(
+      getExplanationWords({
+        error,
+        isCloud: false,
+        isMasterAdmin: true,
+        isVisitor: true,
+      }),
+    ).toEqual({
+      why: MESSAGE,
+      next: UnexplainedErrorWords.serverNext,
+      whereToLook: null,
+    });
+  });
+
+  test("without its words, it is said as a failure the server could not explain", () => {
+    expect(
+      getExplanationWords({
+        error: {
+          kind: UnexplainedErrorKind.ServerMessageWithReference,
+          reference: "1f0c9a2b",
+        },
+        isCloud: false,
+        isMasterAdmin: false,
+      }).why,
+    ).toBe(UnexplainedErrorWords.serverWhy);
+  });
+
+  test("does not read a near miss as one", () => {
+    const message: string = transported(false);
+
+    // No words before what to do next.
+    expect(
+      readUnexplainedError(
+        `${UnexplainedErrorWords.serverNextWithReferenceSelfHosted} 1f0c9a2b.`,
+      ),
+    ).toBeNull();
+    // A reference that is not one.
+    expect(
+      readUnexplainedError(message.replace("1f0c9a2b", "1F0C9A2B")),
+    ).toBeNull();
+    expect(
+      readUnexplainedError(message.replace("1f0c9a2b.", "1f0c9a2bff.")),
+    ).toBeNull();
+    // Without its full stop, or with words after it.
+    expect(readUnexplainedError(message.slice(0, -1))).toBeNull();
+    expect(readUnexplainedError(`${message} Then reload.`)).toBeNull();
+  });
+
+  test("the server's own sentence for a failure nobody explained is still read as that", () => {
+    expect(
+      readUnexplainedError(getUnexplainedServerErrorMessage("1f0c9a2b")),
+    ).toEqual({
+      kind: UnexplainedErrorKind.ServerWithReference,
+      reference: "1f0c9a2b",
+    });
   });
 });

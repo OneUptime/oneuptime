@@ -12,6 +12,7 @@ import JsonToCsv from "./JsonToCsv";
 import logger, { getLogAttributesFromRequest } from "./Logger";
 import PublicCacheHeaders from "./PublicCacheHeaders";
 import { sendUnexplainedError } from "./UnexplainedServerError";
+import { withServerErrorReference } from "./ServerErrorReference";
 import AnalyticsDataModel, {
   AnalyticsBaseModelType,
 } from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
@@ -669,12 +670,22 @@ export default class Response {
       return;
     }
 
-    // Anything the exception adds goes beside its message, never over it.
+    /*
+     * Anything the exception adds goes beside its message, never over it.
+     * A failure's answer names the request's reference beside them, which
+     * the error line above carries with its stack (#12828).
+     */
     const details: JSONObject = getErrorDetails(error);
 
-    oneUptimeResponse
-      .status(status)
-      .send({ ...details, message: error.message });
+    oneUptimeResponse.status(status).send(
+      withServerErrorReference(
+        { ...details, message: error.message },
+        {
+          status: status,
+          requestId: (_req as OneUptimeRequest | undefined)?.requestId,
+        },
+      ),
+    );
   }
 
   @CaptureSpan()
