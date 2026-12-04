@@ -28,7 +28,7 @@ groups:
             SLA checks, failed or timed out {{ $value | humanize }} times in 15
             minutes. Pages and incidents it handles may not go out. Its errors
             are in the worker's logs.
-          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime
+          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimecriticaljobfailing
       - alert: OneUptimeCronFailing
         expr: |
           sum by (namespace, job, cron_job) (
@@ -44,7 +44,7 @@ groups:
             {{ $value | humanize }} times in 15 minutes. In a probe, these jobs
             fetch the monitors it checks and report that it is alive. Its
             errors are in that workload's logs.
-          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime
+          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimecronfailing
       - alert: OneUptimeQueueBacklogGrowing
         expr: |
           max by (namespace, messaging_destination_name) (
@@ -70,7 +70,7 @@ groups:
             {{ $value | humanize }} waiting jobs, more than 30 minutes ago: the
             workers take them more slowly than they come. Add worker replicas,
             or look for a slow job in the worker's traces.
-          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime
+          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimequeuebackloggrowing
       - alert: OneUptimeEventLoopLagHigh
         expr: |
           max by (namespace, job, pod) (
@@ -86,7 +86,7 @@ groups:
             ms (p99): every request, job and timer in that process waits as
             long. A CPU limit that throttles the pod, or one long synchronous
             task, does this.
-          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime
+          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimeeventlooplaghigh
       - alert: OneUptimeDatabaseConnectionsWaiting
         expr: |
           max by (namespace, job, pod, db_pool_role) (
@@ -102,7 +102,7 @@ groups:
             Postgres connection ({{ $labels.db_pool_role }} pool), and have
             for 10 minutes: its pool is full. Look for slow queries, or raise
             the pool's size within what Postgres allows.
-          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime
+          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimedatabaseconnectionswaiting
       - alert: OneUptimeServerErrors
         expr: |
           (
@@ -127,7 +127,7 @@ groups:
             {{ $value | humanizePercentage }} of the requests {{ $labels.job }}
             answered in the last 5 minutes were 5xx errors. Their causes are
             in its logs and traces.
-          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime
+          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimeservererrors
       - alert: OneUptimeMetricsDown
         expr: |
           up{ONEUPTIME_METRICS_SELECTOR} == 0
@@ -140,4 +140,4 @@ groups:
             {{ $labels.pod }} ({{ $labels.job }}) has not answered Prometheus
             for 5 minutes: it is down, restarting, or not serving its metrics.
             The other OneUptime alerts cannot see it meanwhile.
-          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime
+          runbook_url: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimemetricsdown

@@ -3342,6 +3342,8 @@
   "Download a diagnostic bundle to share with support.": "یک بسته عیب‌یابی بارگیری کنید تا با پشتیبانی به اشتراک بگذارید.",
   "Available on every edition": "در همه ویرایش‌ها در دسترس است",
   "Capacity, maintenance and support tools for this OneUptime instance.": "ابزارهای ظرفیت، تعمیر و نگهداری و پشتیبانی برای این نمونه OneUptime.",
+  "Monitor OneUptime": "Monitor OneUptime",
+  "Send OneUptime's own metrics, traces and logs to another OneUptime project, an OpenTelemetry Collector, Datadog or Prometheus, and alert on them there.": "Send OneUptime's own metrics, traces and logs to another OneUptime project, an OpenTelemetry Collector, Datadog or Prometheus, and alert on them there.",
   "Datastore health alerts": "هشدارهای سلامت Datastore",
   "PostgreSQL and Valkey storage, connection and memory alerts before you run out.": "هشدارهای فضای ذخیره‌سازی، اتصال‌ها و حافظه PostgreSQL و Valkey پیش از آنکه تمام شوند.",
   "Query console": "کنسول پرس‌وجو",

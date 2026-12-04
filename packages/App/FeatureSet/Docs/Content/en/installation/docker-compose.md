@@ -407,6 +407,7 @@ Docker Compose runs one copy of every service on one server, which suits small t
 | **Disk** | Free space is watched. ClickHouse grows with the telemetry you keep (see [Sizing & Capacity Planning](/docs/installation/sizing)); each container's log is capped at 50 MB (3 rotated files). |
 | **Updates** | OneUptime is updated at least once a week. Releases ship often. See [Update OneUptime](#update-oneuptime). |
 | **Outside watch** | Someone outside OneUptime hears when it stops. See [Watch OneUptime from outside](#watch-oneuptime-from-outside). |
+| **Own metrics** | OneUptime sends its own metrics, traces and logs to something outside it that alerts on them. See [Monitor OneUptime](/docs/self-hosted/monitor-oneuptime). |
 | **High availability** | If you need it, move to the [Helm chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) on Kubernetes. |
 
 ### Change the database password

@@ -206,7 +206,14 @@ describe("the chart's alert rules on OneUptime's own metrics", () => {
       expect(rule.for).toMatch(/^[0-9]+[smh]$/);
       expect(rule.annotations.summary.length).toBeGreaterThan(10);
       expect(rule.annotations.description.length).toBeGreaterThan(40);
-      expect(rule.annotations.runbook_url).toBe(DOCS_PAGE);
+      /*
+       * The docs page's section on this alert, a heading named after it
+       * (#12832); the App's MonitorOneUptimeDocsFacts holds that the page
+       * has it.
+       */
+      expect(rule.annotations.runbook_url).toBe(
+        `${DOCS_PAGE}#${rule.alert.toLowerCase()}`,
+      );
     }
   });
 

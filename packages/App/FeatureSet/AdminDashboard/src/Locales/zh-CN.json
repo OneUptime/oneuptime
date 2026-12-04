@@ -3342,6 +3342,8 @@
   "Download a diagnostic bundle to share with support.": "下载诊断包，与支持团队共享。",
   "Available on every edition": "所有版本均可用",
   "Capacity, maintenance and support tools for this OneUptime instance.": "此 OneUptime 实例的容量、维护和支持工具。",
+  "Monitor OneUptime": "Monitor OneUptime",
+  "Send OneUptime's own metrics, traces and logs to another OneUptime project, an OpenTelemetry Collector, Datadog or Prometheus, and alert on them there.": "Send OneUptime's own metrics, traces and logs to another OneUptime project, an OpenTelemetry Collector, Datadog or Prometheus, and alert on them there.",
   "Datastore health alerts": "数据存储健康警报",
   "PostgreSQL and Valkey storage, connection and memory alerts before you run out.": "在 PostgreSQL 和 Valkey 的存储、连接和内存耗尽之前发出警报。",
   "Query console": "查询控制台",

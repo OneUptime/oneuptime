@@ -3342,6 +3342,8 @@
   "Download a diagnostic bundle to share with support.": "Ladda ned ett diagnostikpaket att dela med supporten.",
   "Available on every edition": "Tillgänglig i alla utgåvor",
   "Capacity, maintenance and support tools for this OneUptime instance.": "Verktyg för kapacitet, underhåll och support för den här OneUptime-instansen.",
+  "Monitor OneUptime": "Monitor OneUptime",
+  "Send OneUptime's own metrics, traces and logs to another OneUptime project, an OpenTelemetry Collector, Datadog or Prometheus, and alert on them there.": "Send OneUptime's own metrics, traces and logs to another OneUptime project, an OpenTelemetry Collector, Datadog or Prometheus, and alert on them there.",
   "Datastore health alerts": "Hälsovarningar för datalager",
   "PostgreSQL and Valkey storage, connection and memory alerts before you run out.": "Varningar om lagring, anslutningar och minne i PostgreSQL och Valkey innan de tar slut.",
   "Query console": "Frågekonsol",

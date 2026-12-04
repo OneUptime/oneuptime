@@ -1749,7 +1749,10 @@ helpAndSupport:
 OneUptime can send its own traces, metrics and logs to a OneUptime project, or
 to any backend that takes OTLP over HTTP. Every workload that sends them (the
 app, the worker, the probes, the global Runner and the rest) gets these
-settings. See
+settings.
+[Monitor OneUptime](https://oneuptime.com/docs/self-hosted/monitor-oneuptime)
+says where to send them, lists every metric, and gives the alerts to start
+from; the notification metrics are described in
 [Notification Delivery Metrics](https://oneuptime.com/docs/self-hosted/notification-delivery-metrics).
 
 | Parameter | Description | Default |
