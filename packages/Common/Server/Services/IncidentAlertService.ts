@@ -415,7 +415,8 @@ export interface IncidentStateChangePosting {
    * incident are told of the alerts it moved (#12717): yes unless false.
    * Not for an incident its episode moved with others (IncidentStatesChange):
    * each incident's alerts would be told apart - one message an incident,
-   * the flood again.
+   * the flood again. Those are told once for every incident the episode
+   * moved, from what the cascade returns (#12738).
    */
   tellAlertsSharedChannels?: boolean | undefined;
 }
@@ -2125,6 +2126,11 @@ export class Service extends ProjectReferencesService<Model> {
    * (AlertStatesChange), and a channel the alerts' rules name that does not
    * hear the incident is told of them in one message (#12717). Without
    * stateChangePosting the entry is only filed, and no channel is left out.
+   *
+   * What moved, into each state, is what it returns: for the incidents an
+   * episode moved together, whose alerts are told once for them all, not
+   * here (stateChangePosting.tellAlertsSharedChannels, #12738). None when
+   * nothing moved, or nothing could be read.
    */
   @CaptureSpan()
   public async cascadeIncidentStateToLinkedAlerts(data: {
@@ -2132,13 +2138,13 @@ export class Service extends ProjectReferencesService<Model> {
     incidentId: ObjectID;
     incidentStateId: ObjectID;
     stateChangePosting?: IncidentStateChangePosting | undefined;
-  }): Promise<void> {
+  }): Promise<Array<LinkedAlertsMoved>> {
     try {
       const switches: LinkedAlertSwitches | null =
         await this.getLinkedAlertSwitches(data.projectId);
 
       if (!switches) {
-        return;
+        return [];
       }
 
       const plan: LinkedAlertStatePlan | null =
@@ -2149,7 +2155,7 @@ export class Service extends ProjectReferencesService<Model> {
         });
 
       if (!plan) {
-        return;
+        return [];
       }
 
       const linkedAlertPlan: LinkedAlertStatePlan = plan;
@@ -2260,6 +2266,8 @@ export class Service extends ProjectReferencesService<Model> {
           stateChangePosting: data.stateChangePosting,
         });
       }
+
+      return Array.from(movedByState.values());
     } catch (error) {
       logger.error(
         `IncidentAlertService could not carry an incident state change over to its linked alerts: ${error}`,
@@ -2268,6 +2276,8 @@ export class Service extends ProjectReferencesService<Model> {
           incidentId: data.incidentId.toString(),
         } as LogAttributes,
       );
+
+      return [];
     }
   }
 

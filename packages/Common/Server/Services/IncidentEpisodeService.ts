@@ -150,6 +150,7 @@ import IncidentStatesChange, {
   IncidentMovedTogether,
   IncidentStatesChangeResult,
 } from "../Utils/Incident/IncidentStatesChange";
+import { LinkedAlertsMoved } from "./IncidentAlertService";
 
 /*
  * The incidents an episode's state change moved
@@ -159,6 +160,11 @@ import IncidentStatesChange, {
 export interface MemberIncidentsMoved {
   count: number;
   together: Array<IncidentMovedTogether>;
+  /*
+   * The alerts linked to those moved together, as their moves took them,
+   * every page's: once they have all moved. Never failing (#12738).
+   */
+  linkedAlertsMoved: Promise<Array<LinkedAlertsMoved>>;
 }
 
 /*
@@ -2233,7 +2239,14 @@ export class Service extends ProjectReferencesService<Model> {
     // The project's list the incidents walk down, read once.
     let incidentStates: Array<IncidentState> | null = null;
 
-    const moved: MemberIncidentsMoved = { count: 0, together: [] };
+    const moved: MemberIncidentsMoved = {
+      count: 0,
+      together: [],
+      linkedAlertsMoved: Promise.resolve([]),
+    };
+
+    // Each page's linked alerts, moved once its follow-up has moved them.
+    const linkedAlertsOfPages: Array<Promise<Array<LinkedAlertsMoved>>> = [];
 
     await IncidentEpisodeMemberService.forEachBatchByKeyset({
       query: {
@@ -2276,8 +2289,15 @@ export class Service extends ProjectReferencesService<Model> {
 
         moved.count += page.count;
         moved.together.push(...page.together);
+        linkedAlertsOfPages.push(page.linkedAlertsMoved);
       },
     });
+
+    moved.linkedAlertsMoved = Promise.all(linkedAlertsOfPages).then(
+      (pages: Array<Array<LinkedAlertsMoved>>): Array<LinkedAlertsMoved> => {
+        return pages.flat();
+      },
+    );
 
     return moved;
   }
@@ -2345,7 +2365,11 @@ export class Service extends ProjectReferencesService<Model> {
       }
 
       if (toMove.length === 0) {
-        return { count: 0, together: [] };
+        return {
+          count: 0,
+          together: [],
+          linkedAlertsMoved: Promise.resolve([]),
+        };
       }
 
       /*
@@ -2365,6 +2389,7 @@ export class Service extends ProjectReferencesService<Model> {
         count:
           result.movedIncidentIds.length + result.movedAloneIncidentIds.length,
         together: result.movedIncidents,
+        linkedAlertsMoved: result.linkedAlertsMoved,
       };
     } catch (error) {
       logger.error(
@@ -2375,7 +2400,11 @@ export class Service extends ProjectReferencesService<Model> {
         } as LogAttributes,
       );
 
-      return { count: 0, together: [] };
+      return {
+        count: 0,
+        together: [],
+        linkedAlertsMoved: Promise.resolve([]),
+      };
     }
   }
 

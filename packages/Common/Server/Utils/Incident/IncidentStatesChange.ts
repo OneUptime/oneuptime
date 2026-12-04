@@ -32,7 +32,9 @@ import StateMoveUtil, { StateMoveRecord } from "../../../Utils/StateMove";
 import { StateListType } from "../../../Utils/StateOrder";
 import { SemaphoreMutex } from "../../Infrastructure/Semaphore";
 import AIRunService from "../../Services/AIRunService";
-import IncidentAlertService from "../../Services/IncidentAlertService";
+import IncidentAlertService, {
+  LinkedAlertsMoved,
+} from "../../Services/IncidentAlertService";
 import IncidentFeedService, {
   IncidentStateChangeFeedItem,
 } from "../../Services/IncidentFeedService";
@@ -52,6 +54,10 @@ import WorkspaceNotificationRuleService, {
 } from "../../Services/WorkspaceNotificationRuleService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import AIIncidentPostmortemRunner from "../AI/SRE/IncidentPostmortemRunner";
+import AlertStatesChange, {
+  AlertMovedTogether,
+  AlertsMovedWith,
+} from "../Alert/AlertStatesChange";
 import InvestigationGrader from "../AI/SRE/InvestigationGrader";
 import FormFollowUp from "../Form/FormFollowUp";
 import logger, { LogAttributes } from "../Logger";
@@ -121,7 +127,10 @@ import WorkspaceRecordAnnouncementCard from "../Workspace/LiveMessages/Workspace
  *   - the alerts linked to it moved with it, as the project's linked alert
  *     switches say (IncidentAlertService.cascadeIncidentStateToLinkedAlerts),
  *     the entry counting them filed in its feed, and posted to no channel:
- *     the incident's own move is not posted to its shared channels either;
+ *     the incident's own move is not posted to its shared channels either.
+ *     The channels the alerts' rules name are told once of every incident's
+ *     alerts, once they have all moved (linkedAlertsMoved,
+ *     tellLinkedAlertsSharedChannels, #12738);
  *   - its SLA: responded, resolved, or a new one for a reopen
  *     (IncidentStateTimelineService.trackSlaStateChange);
  *   - when the move resolves it, OneUptime AI's postmortem draft and the
@@ -193,6 +202,12 @@ export interface IncidentStatesChangeResult {
    * on its own: done when it settles, and never failing.
    */
   followUp: Promise<void>;
+  /*
+   * The alerts linked to the incidents moved together, as their moves took
+   * them, into each state: once they have all moved, as part of followUp.
+   * Never failing - none when they could not be moved (#12738).
+   */
+  linkedAlertsMoved: Promise<Array<LinkedAlertsMoved>>;
 }
 
 // What the moves need of the state the incidents move into.
@@ -269,6 +284,7 @@ export default class IncidentStatesChange {
       movedAloneIncidentIds: [],
       failedIncidentIds: [],
       followUp: Promise.resolve(),
+      linkedAlertsMoved: Promise.resolve([]),
     };
 
     const incidentIds: Array<ObjectID> = this.withoutRepeats(data.incidentIds);
@@ -317,16 +333,35 @@ export default class IncidentStatesChange {
     );
 
     if (moved.length > 0) {
+      // Settled once the linked alerts have moved, or the follow-up is over.
+      let alertsMoved: (
+        linked: Array<LinkedAlertsMoved>,
+      ) => void = (): void => {
+        // set below
+      };
+
+      result.linkedAlertsMoved = new Promise<Array<LinkedAlertsMoved>>(
+        (resolve: (linked: Array<LinkedAlertsMoved>) => void) => {
+          alertsMoved = resolve;
+        },
+      );
+
       result.followUp = this.followUp({
         projectId: data.projectId,
         target: target,
         moved: moved,
-      }).catch((error: unknown) => {
-        logger.error(
-          `Could not finish what follows ${moved.length} incidents moved together into a new state: ${error}`,
-          { projectId: data.projectId.toString() } as LogAttributes,
-        );
-      });
+        linkedAlertsMoved: alertsMoved,
+      })
+        .catch((error: unknown) => {
+          logger.error(
+            `Could not finish what follows ${moved.length} incidents moved together into a new state: ${error}`,
+            { projectId: data.projectId.toString() } as LogAttributes,
+          );
+        })
+        .finally(() => {
+          // A follow-up that stopped before its linked alerts moved none.
+          alertsMoved([]);
+        });
     }
 
     return result;
@@ -436,6 +471,81 @@ export default class IncidentStatesChange {
         `Could not tell the channels that hear of ${data.incidents.length} incidents moved together into a new state: ${error}`,
         { projectId: data.projectId.toString() } as LogAttributes,
       );
+    }
+  }
+
+  /*
+   * THE CHANNELS THAT HEAR OF THE ALERTS LINKED TO THE INCIDENTS AN EPISODE
+   * MOVED (#12738).
+   *
+   * Each incident the episode moved moves the alerts linked to it, on its
+   * own (moveLinkedAlerts), and tells none of the channels the alerts'
+   * rules name: told there, one message an incident would be the flood
+   * again. Here, once every incident's alerts have moved, each such channel
+   * is told once of all of them - one message for each state they went to:
+   * resolved, or acknowledged for an alert another open incident holds -
+   * naming the first of them and counting the rest, as an alert episode's
+   * alerts are told (AlertStatesChange.tellSharedChannels). An alert linked
+   * to two of the incidents is named once.
+   *
+   * No channel is left out for the episode's own post: it counts the
+   * incidents, not the alerts linked to them. Without an alert rule that
+   * posts to an existing channel or chat, nothing is read. Never throws.
+   */
+  @CaptureSpan()
+  public static async tellLinkedAlertsSharedChannels(data: {
+    projectId: ObjectID;
+    linkedAlertsMoved: Array<LinkedAlertsMoved>;
+    movedWith: AlertsMovedWith;
+  }): Promise<void> {
+    // The alerts each state took, every incident's, each alert once.
+    const byState: Map<
+      string,
+      { alertStateId: ObjectID; alerts: Array<AlertMovedTogether> }
+    > = new Map<
+      string,
+      { alertStateId: ObjectID; alerts: Array<AlertMovedTogether> }
+    >();
+    const named: Set<string> = new Set<string>();
+
+    for (const entry of data.linkedAlertsMoved) {
+      if (!entry.alertState._id) {
+        continue;
+      }
+
+      const stateKey: string = entry.alertState._id.toString().toLowerCase();
+      const forState: {
+        alertStateId: ObjectID;
+        alerts: Array<AlertMovedTogether>;
+      } = byState.get(stateKey) || {
+        alertStateId: new ObjectID(entry.alertState._id.toString()),
+        alerts: [],
+      };
+
+      for (const alert of entry.together) {
+        const alertKey: string = this.keyOf(alert.alertId);
+
+        if (named.has(alertKey)) {
+          continue;
+        }
+
+        named.add(alertKey);
+        forState.alerts.push(alert);
+      }
+
+      if (forState.alerts.length > 0) {
+        byState.set(stateKey, forState);
+      }
+    }
+
+    // Never throws.
+    for (const forState of byState.values()) {
+      await AlertStatesChange.tellSharedChannels({
+        projectId: data.projectId,
+        alertStateId: forState.alertStateId,
+        alerts: forState.alerts,
+        movedWith: data.movedWith,
+      });
     }
   }
 
@@ -1032,6 +1142,8 @@ export default class IncidentStatesChange {
     projectId: ObjectID;
     target: TargetState;
     moved: Array<MovedIncident>;
+    // Told the alerts linked to them that moved, once they all have.
+    linkedAlertsMoved: (linked: Array<LinkedAlertsMoved>) => void;
   }): Promise<void> {
     const incidentIds: Array<ObjectID> = data.moved.map(
       (incident: MovedIncident): ObjectID => {
@@ -1077,6 +1189,9 @@ export default class IncidentStatesChange {
     let withLinkedAlerts: Set<string> | null = null;
     let withOpenSla: Set<string> | null = null;
 
+    // The linked alerts each incident's move took with it, into each state.
+    const alertsMoved: Array<LinkedAlertsMoved> = [];
+
     await this.quietly(data.projectId, null, async () => {
       withLinkedAlerts = await this.findIncidentsWithLinkedAlerts({
         projectId: data.projectId,
@@ -1100,7 +1215,13 @@ export default class IncidentStatesChange {
         const openSla: Set<string> | null = withOpenSla;
 
         if (!linked || linked.has(key)) {
-          await this.moveLinkedAlerts(data.projectId, data.target, incident);
+          alertsMoved.push(
+            ...(await this.moveLinkedAlerts(
+              data.projectId,
+              data.target,
+              incident,
+            )),
+          );
         }
 
         // A reopen starts a new SLA, whether or not one is open.
@@ -1115,6 +1236,9 @@ export default class IncidentStatesChange {
         }
       },
     );
+
+    // Every incident's linked alerts have moved: told once for them all (#12738).
+    data.linkedAlertsMoved(alertsMoved);
 
     /*
      * Its metrics and measurements: a new row moves every anchor that
@@ -1300,19 +1424,22 @@ export default class IncidentStatesChange {
 
   /*
    * The alerts linked to the incident, moved with it as the project's
-   * switches say (IncidentAlertService.cascadeIncidentStateToLinkedAlerts).
-   * The entry counting them is filed in the incident's feed, and posted to
-   * no channel: the incident's own move is not posted to the channels it
-   * shares either, and one entry an incident would tell a channel that
-   * hears of every incident once an incident.
+   * switches say (IncidentAlertService.cascadeIncidentStateToLinkedAlerts):
+   * those it moved, into each state. The entry counting them is filed in
+   * the incident's feed, and posted to no channel: the incident's own move
+   * is not posted to the channels it shares either, and one entry an
+   * incident would tell a channel that hears of every incident once an
+   * incident.
    */
   private static async moveLinkedAlerts(
     projectId: ObjectID,
     target: TargetState,
     incident: MovedIncident,
-  ): Promise<void> {
-    await this.quietly(projectId, incident.incidentId, () => {
-      return IncidentAlertService.cascadeIncidentStateToLinkedAlerts({
+  ): Promise<Array<LinkedAlertsMoved>> {
+    let moved: Array<LinkedAlertsMoved> = [];
+
+    await this.quietly(projectId, incident.incidentId, async () => {
+      moved = await IncidentAlertService.cascadeIncidentStateToLinkedAlerts({
         projectId: projectId,
         incidentId: incident.incidentId,
         incidentStateId: target.id,
@@ -1322,12 +1449,16 @@ export default class IncidentStatesChange {
           /*
            * Nor are the channels the alerts' rules name told of them here:
            * each incident's alerts would be told apart, one message an
-           * incident (#12717).
+           * incident. They are told once for every incident the change
+           * moved, from what this hands back (tellLinkedAlertsSharedChannels,
+           * #12738).
            */
           tellAlertsSharedChannels: false,
         },
       });
     });
+
+    return moved;
   }
 
   // The incident's SLA as its move leaves it (IncidentStateTimelineService.trackSlaStateChange).

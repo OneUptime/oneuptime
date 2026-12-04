@@ -385,7 +385,11 @@ const INCIDENT_EPISODE_CASE: TimelineCase = {
     getJestSpyOn(
       IncidentEpisodeService,
       "cascadeStateToMemberIncidents",
-    ).mockResolvedValue({ count: 0, together: [] });
+    ).mockResolvedValue({
+      count: 0,
+      together: [],
+      linkedAlertsMoved: Promise.resolve([]),
+    });
     getJestSpyOn(IncidentEpisodeService, "findOneById").mockResolvedValue(null);
     getJestSpyOn(IncidentEpisodeService, "getEpisodeNumber").mockResolvedValue({
       number: 5,

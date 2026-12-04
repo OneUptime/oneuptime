@@ -262,7 +262,11 @@ describe("an episode's channels are archived when it is resolved", () => {
       .mockResolvedValue(1 as never);
     jest
       .spyOn(IncidentEpisodeService, "cascadeStateToMemberIncidents")
-      .mockResolvedValue({ count: 0, together: [] } as never);
+      .mockResolvedValue({
+        count: 0,
+        together: [],
+        linkedAlertsMoved: Promise.resolve([]),
+      } as never);
     jest
       .spyOn(IncidentEpisodeService, "getEpisodeLinkInDashboard")
       .mockResolvedValue(
