@@ -92,6 +92,13 @@ import ServerSetupChecklistUtil, {
   SERVER_SETUP_CHECKS,
   SERVER_SETUP_STATUS_WORDS,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import {
+  INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
+  INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
+  INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
+  INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX,
+  INSTALLATION_HEALTH_SCHEDULED_JOBS,
+} from "../../../Types/InstallationHealth/QueueWorkersHealth";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import {
   getUnexplainedServerErrorMessage,
@@ -626,6 +633,12 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
+  // Whether a server works the queues, and its fix for the install (#12927).
+  ...Object.values(INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS),
+  ...Object.values(INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX),
+  ...Object.values(INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX),
+  INSTALLATION_HEALTH_SCHEDULED_JOBS.other,
+  INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];

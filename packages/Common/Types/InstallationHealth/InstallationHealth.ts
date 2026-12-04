@@ -33,6 +33,16 @@ import {
   readProbeConfigEnvPrefix,
 } from "../Probe/ProbeReplicaDiagnostics";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
+import QueueWorkersHealthUtil, {
+  INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
+  INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
+  INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
+  INSTALLATION_HEALTH_SCHEDULED_JOBS,
+  InstallationHealthOwnChecks,
+  InstallationHealthQueue,
+  InstallationHealthQueueWorkers,
+  QueueWorkersVerdict,
+} from "./QueueWorkersHealth";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
   ServerSetupCheckResult,
@@ -52,7 +62,10 @@ import ServerSetupChecklistUtil, {
  *   - PostgreSQL, ClickHouse and Valkey answer;
  *   - the database migrations have all run, and none failed;
  *   - ClickHouse's disks have room;
- *   - the background queues are moving;
+ *   - the background queues are moving: a server takes jobs from each, its
+ *     scheduled jobs are on time, and OneUptime's own checks - master
+ *     admins' alerts, the capacity emails - ran lately (#12927,
+ *     QueueWorkersHealth);
  *   - the global probes keep up: none is behind, its monitors checked or
  *     its network devices polled later than their interval (#9488, #9499,
  *     Types/Probe/ProbeBehind), with how far behind (#11543) - and, for one
@@ -123,6 +136,15 @@ export enum InstallationHealthFindingId {
   ClickhouseDisk = "clickhouse-disk",
   QueueBacklog = "queue-backlog",
   /*
+   * Queues no server takes jobs from (#12927): one finding naming them,
+   * something to fix when paging or notifications stop.
+   */
+  NoQueueWorkers = "no-queue-workers",
+  // Scheduled jobs overdue in a queue a server may still be connected to (#12927).
+  ScheduledJobsOverdue = "scheduled-jobs-overdue",
+  // OneUptime's own checks - master admins' alerts, capacity emails - have not run lately (#12927).
+  OwnChecksNotRunning = "own-checks-not-running",
+  /*
    * A global probe that is behind: its finding's id is this and the
    * probe's id ("global-probe-behind-<id>"), one finding a probe.
    */
@@ -163,6 +185,14 @@ export enum InstallationHealthCheck {
   Migrations = "migrations",
   ClickhouseDisk = "clickhouse-disk",
   Queues = "queues",
+  /*
+   * Whether a server takes jobs from every queue and its scheduled jobs are
+   * on time (#12927): listed only when both were read for every queue, as
+   * they are not where Valkey refuses CLIENT LIST.
+   */
+  QueueWorkers = "queue-workers",
+  // Whether OneUptime's own checks ran lately (#12927): listed only when read.
+  OwnChecks = "own-checks",
   GlobalProbes = "global-probes",
   ProbeFleet = "probe-fleet",
   RuntimeConfig = "runtime-config",
@@ -203,9 +233,13 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
 export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
   upgrading: string;
+  queueWorkers: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   upgrading: "/docs/installation/upgrading",
+  // Who works the queues on each install, and what to do when none does (#12927).
+  queueWorkers:
+    "/docs/self-hosted/architecture#when-no-server-works-the-queues",
 };
 
 /*
@@ -438,6 +472,40 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Give the workers more memory and CPU, and read the app's log for jobs that keep failing.",
+    ),
+  },
+  /*
+   * Queues no server works (#12927). The finding's words name what stops
+   * with them, and its fix is the install's (QueueWorkersHealth): these are
+   * the words for queues that carry neither paging nor notifications, and
+   * the fix while the server cannot tell how it was installed.
+   */
+  [InstallationHealthFindingId.NoQueueWorkers]: {
+    title: translationKey("Queue workers"),
+    words: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS.other,
+    fix: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.unknown,
+  },
+  [InstallationHealthFindingId.ScheduledJobsOverdue]: {
+    title: translationKey("Scheduled jobs"),
+    words: translationKey(
+      "The {{queue}} queue has {{jobs}} due more than five minutes ago, so no server is taking its jobs.",
+    ),
+    fix: translationKey(
+      'Restart the servers that work the queues, the app or the worker containers or pods, and read their log for "Queue worker error".',
+    ),
+  },
+  /*
+   * OneUptime's own checks that have not run lately (#12927): master
+   * admins' alerts, and the capacity emails. Only the capacity check late
+   * is worded on its own (INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS).
+   */
+  [InstallationHealthFindingId.OwnChecksNotRunning]: {
+    title: translationKey("OneUptime's own checks"),
+    words: translationKey(
+      "OneUptime's own background checks have not run since {{time}}, so no alert or capacity email can be sent.",
+    ),
+    fix: translationKey(
+      'They run as background jobs. Fix the queue workers first when they are listed here; otherwise restart the servers that work the queues, and read their log for "Queue job failed".',
     ),
   },
   /*
@@ -947,7 +1015,18 @@ export interface InstallationHealthFacts {
     freeInBytes: number;
     totalInBytes: number;
   }>;
-  queues: Array<{ name: string; waiting: number }>;
+  // Each queue's waiting jobs, and whether a server works it (#12927).
+  queues: Array<InstallationHealthQueue>;
+  /*
+   * Who works the queues on this install, for the fixes (#12927). Left out
+   * by a reader that does not ask: the catalogue's fixes then.
+   */
+  queueWorkers?: InstallationHealthQueueWorkers | null | undefined;
+  /*
+   * OneUptime's own checks that are late (#12927). Null when they could not
+   * be read; left out by a reader that does not ask.
+   */
+  ownChecks?: InstallationHealthOwnChecks | null | undefined;
   /*
    * The global probes that are behind - their monitors checked, or their
    * network devices polled, later than their interval (#9488, #9499) - each
@@ -2204,7 +2283,11 @@ export default class InstallationHealthUtil {
     ];
   }
 
-  // The queue furthest behind, when one is.
+  /*
+   * The queue furthest behind, when one is. A queue no server works is not
+   * behind: queueWorkerFindings names it. Its fix names who works the queue
+   * on this install (#12927), and its guide is one every edition can open.
+   */
   public static queueFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
@@ -2213,6 +2296,7 @@ export default class InstallationHealthUtil {
     for (const queue of facts.queues) {
       if (
         queue.waiting > QUEUE_BACKLOG_LIMIT &&
+        queue.workers !== 0 &&
         (!behind || queue.waiting > behind.waiting)
       ) {
         behind = queue;
@@ -2223,12 +2307,129 @@ export default class InstallationHealthUtil {
       return [];
     }
 
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.QueueBacklog];
+
     return [
-      InstallationHealthUtil.ofCatalogue({
+      InstallationHealthUtil.finding({
         id: InstallationHealthFindingId.QueueBacklog,
         level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: catalogue.words,
+        fix:
+          QueueWorkersHealthUtil.getBacklogFix(
+            facts.queueWorkers,
+            behind.name,
+          ) || catalogue.fix,
         values: { count: String(behind.waiting), queue: behind.name },
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+        guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
+      }),
+    ];
+  }
+
+  /*
+   * The queues no server takes jobs from, in one finding (#12927): read on
+   * workers === 0 alone, never on what waits - with no worker, BullMQ never
+   * moves a scheduled job's run to the wait list, so WorkerCritical and
+   * Worker show nothing waiting. Something to fix when paging or
+   * notifications stop, worth a look for the other queues; the fix is the
+   * install's. A queue whose workers could not be counted - a Valkey that
+   * refuses CLIENT LIST - is never said to have none. Then the queue with
+   * the most scheduled jobs overdue though a server may be connected to it:
+   * one that stopped taking jobs.
+   */
+  public static queueWorkerFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const verdict: QueueWorkersVerdict = QueueWorkersHealthUtil.judge(
+      facts.queues,
+    );
+    const findings: Array<InstallationHealthFinding> = [];
+
+    if (verdict.withoutWorkers.length > 0) {
+      const catalogue: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.NoQueueWorkers];
+      const words: { words: string; isFix: boolean } =
+        QueueWorkersHealthUtil.getNoWorkersWords(verdict.withoutWorkers);
+      const fix: { fix: string; values: Record<string, string> } | null =
+        QueueWorkersHealthUtil.getNoWorkersFix(
+          facts.queueWorkers,
+          verdict.withoutWorkers,
+        );
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.NoQueueWorkers,
+          level: words.isFix
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: words.words,
+          fix: fix ? fix.fix : catalogue.fix,
+          values: {
+            queues: verdict.withoutWorkers.join(", "),
+            ...(fix ? fix.values : {}),
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+          guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
+        }),
+      );
+    }
+
+    if (verdict.overdue) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ScheduledJobsOverdue,
+          level: InstallationHealthLevel.Warn,
+          values: { queue: verdict.overdue.name },
+          plurals: {
+            jobs: {
+              count: verdict.overdue.count,
+              ...INSTALLATION_HEALTH_SCHEDULED_JOBS,
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+          guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
+   * OneUptime's own checks - master admins' alerts, and the capacity emails
+   * - that have not run for 15 minutes (#12927): something to fix, since
+   * nothing else would say so. Since when is the earlier of the late ones.
+   */
+  public static ownCheckFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const late: { since: string; isAlertsLate: boolean } | null =
+      QueueWorkersHealthUtil.getOwnChecksLate(facts.ownChecks);
+
+    if (!late) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.OwnChecksNotRunning
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.OwnChecksNotRunning,
+        level: InstallationHealthLevel.Fix,
+        title: catalogue.title,
+        words: late.isAlertsLate
+          ? catalogue.words
+          : INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
+        fix: catalogue.fix,
+        times: { time: late.since },
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+        guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
       }),
     ];
   }
@@ -2573,6 +2774,8 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.postgresHealthFindings(facts),
       ...InstallationHealthUtil.clickhouseHealthFindings(facts),
       ...InstallationHealthUtil.migrationFindings(facts),
+      ...InstallationHealthUtil.queueWorkerFindings(facts),
+      ...InstallationHealthUtil.ownCheckFindings(facts),
       ...InstallationHealthUtil.diskFindings(facts),
       ...InstallationHealthUtil.tlsCertificateFindings(facts),
       ...InstallationHealthUtil.enterpriseLicenseFindings(facts),
@@ -2603,6 +2806,30 @@ export default class InstallationHealthUtil {
     ];
   }
 
+  /*
+   * What was looked at. A check that could not run is left out rather than
+   * read as all right (#12927): whether a server works the queues, where
+   * Valkey would not say, and OneUptime's own checks, where their runs could
+   * not be read. `npm run doctor` says the queues are moving only when the
+   * first is listed.
+   */
+  public static getChecked(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthCheck> {
+    return Object.values(InstallationHealthCheck).filter(
+      (check: InstallationHealthCheck): boolean => {
+        switch (check) {
+          case InstallationHealthCheck.QueueWorkers:
+            return QueueWorkersHealthUtil.isChecked(facts.queues);
+          case InstallationHealthCheck.OwnChecks:
+            return Boolean(facts.ownChecks);
+          default:
+            return true;
+        }
+      },
+    );
+  }
+
   public static getAnswer(data: {
     facts: InstallationHealthFacts;
     addressProof: string | null;
@@ -2610,7 +2837,7 @@ export default class InstallationHealthUtil {
   }): InstallationHealthAnswer {
     return {
       findings: InstallationHealthUtil.evaluate(data.facts),
-      checked: Object.values(InstallationHealthCheck),
+      checked: InstallationHealthUtil.getChecked(data.facts),
       version: data.facts.version,
       products: InstallationHealthUtil.getProducts(data.facts.serverProducts),
       addressProof: data.addressProof,

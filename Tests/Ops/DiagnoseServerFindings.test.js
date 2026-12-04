@@ -61,6 +61,7 @@ const ANSWER = {
       fixSentence: null,
     },
   ],
+  checked: ["postgres", "clickhouse", "valkey", "queue-workers"],
   version: { current: "14.0.100" },
 };
 
@@ -70,6 +71,8 @@ const ANSWER_LINES = [
   // A bar or a line break in the words cannot break a line apart.
   "fix|Email|Not set up yet: OneUptime cannot send invitations.|Finish it on the Server setup page.",
   "warn|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.|",
+  // What the app checked: the queues' workers among them (#12927).
+  "CHECKED|postgres,clickhouse,valkey,queue-workers",
   "VERSION|14.0.100",
 ];
 
@@ -541,6 +544,60 @@ describeWithBash("diagnose.sh reads them", () => {
     expect(result.stdout).toContain(
       "OK    PostgreSQL, ClickHouse and Valkey answer",
     );
+  });
+
+  /*
+   * #12927: with no consumer, a scheduled-job queue shows nothing waiting
+   * while nothing runs. The queues are moving only where the app read that
+   * a server takes jobs from each, their scheduled jobs on time.
+   */
+  test("nothing wrong says the queues are moving only where the app read who works them", () => {
+    const checked = runCheck(
+      "oneuptime-app-abc",
+      "CHECKED|postgres,clickhouse,valkey,queue-workers\nVERSION|14.0.108\n",
+    );
+
+    expect(findingsOf(checked.stdout)).toEqual([]);
+    expect(checked.stdout).toContain(
+      "OK    PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up",
+    );
+    expect(checked.stdout).not.toContain("could not be read");
+
+    // Valkey refused CLIENT LIST, or the app is older than the check.
+    for (const lines of [
+      "CHECKED|postgres,clickhouse,valkey\nVERSION|14.0.108\n",
+      "VERSION|14.0.108\n",
+    ]) {
+      const unread = runCheck("oneuptime-app-abc", lines);
+
+      expect(findingsOf(unread.stdout)).toEqual([]);
+      expect(unread.stdout).not.toContain("the queues are moving");
+      expect(unread.stdout).toContain(
+        "OK    PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up",
+      );
+      expect(unread.stdout).toContain(
+        "info  Whether a server takes jobs from the background queues could not be read",
+      );
+    }
+  });
+
+  test("a queue no server works is critical, naming the queues and the worker deployment", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "fix|Queue workers|No server takes jobs from these queues: WorkerCritical. On-call paging, escalations and heartbeat checks are not running.|The worker pods work the queues here (worker.enabled), and none of them takes jobs. See why with kubectl get pods -l app=oneuptime-worker and kubectl logs deploy/oneuptime-worker.",
+        "CHECKED|postgres,clickhouse,valkey,queue-workers",
+        "VERSION|14.0.108",
+      ].join("\n"),
+    );
+
+    expect(findingsOf(result.stdout)).toEqual([
+      "CRIT|Queue workers|No server takes jobs from these queues: WorkerCritical. On-call paging, escalations and heartbeat checks are not running.|The worker pods work the queues here (worker.enabled), and none of them takes jobs. See why with kubectl get pods -l app=oneuptime-worker and kubectl logs deploy/oneuptime-worker.",
+    ]);
+    expect(result.stdout).toContain(
+      "CRIT  Queue workers: No server takes jobs from these queues: WorkerCritical.",
+    );
+    expect(result.stdout).not.toContain("the queues are moving");
   });
 
   test("an app that could not say is a warning with the command that shows its log", () => {

@@ -58,6 +58,9 @@ import {
 } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 import { InstanceHealthCheckResult } from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthNotification";
 import * as InstanceHealthLock from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthLock";
+import OwnCheckRuns, {
+  OwnCheck,
+} from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import { ENTERPRISE_OWNED_JOB_NAMES } from "../../../../Utils/EnterpriseLoader";
 
 /*
@@ -740,8 +743,43 @@ describe("the job's schedule", () => {
       lockLabel: "oneuptime:instance-health:instance-capacity",
       leaseTtlInSeconds:
         InstanceHealthLock.INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS,
-      run: evaluateInstanceCapacity,
+      run: expect.any(Function),
     });
+  });
+
+  /*
+   * #12927: OneUptime Health says when the capacity check has not run for
+   * 15 minutes, from the run each evaluation records once it is done.
+   */
+  test("records each evaluation once it is done, and never one that failed", async () => {
+    const leaseSpy: jest.SpyInstance = jest
+      .spyOn(InstanceHealthLock, "runWithInstanceHealthLease")
+      .mockResolvedValue(undefined as never);
+    const recordSpy: jest.SpyInstance = jest
+      .spyOn(OwnCheckRuns, "record")
+      .mockResolvedValue(undefined);
+
+    await runEvaluateInstanceCapacityWithLock();
+
+    const run: () => Promise<void> = (
+      leaseSpy.mock.calls[0][0] as { run: () => Promise<void> }
+    ).run;
+
+    readFactsMock.mockResolvedValue(healthyFacts());
+    useLatestLogs();
+
+    await run();
+
+    expect(recordSpy).toHaveBeenCalledTimes(1);
+    expect(recordSpy).toHaveBeenCalledWith(OwnCheck.InstanceCapacity);
+
+    recordSpy.mockClear();
+    readFactsMock.mockRejectedValue(new Error("ClickHouse did not answer"));
+
+    await expect(run()).rejects.toThrow("ClickHouse did not answer");
+    expect(recordSpy).not.toHaveBeenCalled();
+
+    readFactsMock.mockReset();
   });
 
   test("is a core job on every edition, with nothing to turn on", () => {

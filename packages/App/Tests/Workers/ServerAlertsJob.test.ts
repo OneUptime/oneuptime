@@ -6,6 +6,9 @@ import {
 } from "../../FeatureSet/Workers/Jobs/ServerAlerts/TellMasterAdmins";
 import { runWithInstanceHealthLease } from "../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthLock";
 import RunCron from "../../FeatureSet/Workers/Utils/Cron";
+import OwnCheckRuns, {
+  OwnCheck,
+} from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import PushNotificationService from "Common/Server/Services/PushNotificationService";
 import UserPushService from "Common/Server/Services/UserPushService";
@@ -49,6 +52,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { SpyInstance } from "jest-mock";
 
 /*
  * TELLING MASTER ADMINS WHEN THE SERVER'S EMAIL OR GLOBAL PROBES STOP, AS A
@@ -312,12 +316,18 @@ describe("the job", () => {
     expect(registrations[0]![0]).toBe(SERVER_ALERTS_JOB_NAME);
     expect(registrations[0]![1]).toMatchObject({ schedule: EVERY_FIVE_MINUTE });
 
+    const recordSpy: SpyInstance<typeof OwnCheckRuns.record> = jest
+      .spyOn(OwnCheckRuns, "record")
+      .mockResolvedValue(undefined);
+
     getAnswer.mockResolvedValue(standing() as never);
     await (registrations[0]![2] as () => Promise<void>)();
 
     expect(runWithInstanceHealthLease).toHaveBeenCalledWith(
       expect.objectContaining({ jobName: SERVER_ALERTS_JOB_NAME }),
     );
+    // Each look is recorded, so OneUptime Health says when none has been for 15 minutes (#12927).
+    expect(recordSpy).toHaveBeenCalledWith(OwnCheck.ServerAlerts);
   });
 });
 

@@ -22,6 +22,9 @@ import {
   getRedisInfoSnapshot,
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
+import OwnCheckRuns, {
+  OwnCheck,
+} from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import logger from "Common/Server/Utils/Logger";
 import PushNotificationUtil from "Common/Server/Utils/PushNotificationUtil";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
@@ -593,6 +596,24 @@ export const tellMasterAdmins: (options?: {
   });
 };
 
+/*
+ * One look, under the instance-health lease so two servers never tell
+ * twice, recorded once it is done (OwnCheckRuns, #12927): OneUptime Health
+ * says so when none has been for 15 minutes.
+ */
+export const runTellMasterAdminsWithLock: () => Promise<void> =
+  async (): Promise<void> => {
+    await runWithInstanceHealthLease({
+      jobName: SERVER_ALERTS_JOB_NAME,
+      lockLabel: "server alerts",
+      leaseTtlInSeconds: INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS,
+      run: async (): Promise<void> => {
+        await tellMasterAdmins();
+        await OwnCheckRuns.record(OwnCheck.ServerAlerts);
+      },
+    });
+  };
+
 RunCron(
   SERVER_ALERTS_JOB_NAME,
   {
@@ -601,13 +622,6 @@ RunCron(
     timeoutInMS: INSTANCE_HEALTH_JOB_TIMEOUT_IN_MINUTES * 60 * 1000,
   },
   async () => {
-    await runWithInstanceHealthLease({
-      jobName: SERVER_ALERTS_JOB_NAME,
-      lockLabel: "server alerts",
-      leaseTtlInSeconds: INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS,
-      run: async (): Promise<void> => {
-        await tellMasterAdmins();
-      },
-    });
+    await runTellMasterAdminsWithLock();
   },
 );
