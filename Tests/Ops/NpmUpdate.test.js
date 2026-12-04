@@ -1677,7 +1677,7 @@ describe("npm run update", () => {
       .slice(start, section.indexOf("\n```", start))
       .split("\n");
     const kept =
-      "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml COMPOSE_PROFILES=worker,telemetry-writer,pgbouncer";
+      "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer";
 
     try {
       scratchInstall(directory, {
@@ -1690,7 +1690,7 @@ describe("npm run update", () => {
         path.join(directory, "config.env"),
         `${TEMPLATE}\n${guideLines.join("\n")}\n`,
       );
-      // The project Compose renders with them: the stock services and the three tiers.
+      // The project Compose renders with them: the stock services and the four tiers.
       fs.writeFileSync(
         path.join(directory, "rendered.json"),
         JSON.stringify({
@@ -1700,6 +1700,7 @@ describe("npm run update", () => {
             valkey: {},
             clickhouse: {},
             worker: { deploy: { replicas: 2 } },
+            "critical-worker": { deploy: { replicas: 2 } },
             "telemetry-writer": { deploy: { replicas: 2 } },
             pgbouncer: {},
           },
@@ -1768,7 +1769,7 @@ describe("npm run update", () => {
         `docker compose up --remove-orphans -d | ${kept}`,
       ]);
       expect(output).toContain(
-        "  ✓ The worker, telemetry-writer and pgbouncer services that config.env hands work to start with OneUptime.",
+        "  ✓ The worker, critical-worker, telemetry-writer and pgbouncer services that config.env hands work to start with OneUptime.",
       );
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });

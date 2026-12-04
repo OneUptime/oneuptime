@@ -148,6 +148,12 @@ const SCALE_UNSET_VALKEY_MB = 4096;
 const SCALE_UNSET_POSTGRES_SHARED_BUFFERS_MB = 1024;
 // The Compose profiles that run the overlay's tiers.
 const PROFILES_SETTING = "COMPOSE_PROFILES";
+// What a warning calls the containers of each tier's profile.
+const TIER_WORDS = {
+  worker: "workers",
+  "critical-worker": "critical workers",
+  "telemetry-writer": "telemetry writers",
+};
 
 // The heap the images give Node.js with no NODE_MAX_HEAP_MB and no container limit.
 const UNSET_HEAP_MB = 8096;
@@ -272,10 +278,12 @@ const BUDGETS = [
  * limit grows with the memory, so a bigger server runs more synthetic
  * checks at once: one on a 16 GB server, two on 32 GB, four on 64 GB.
  *
- * On a 16 GB server, with both tiers: the app's heap 1856 MB, each
- * worker's 512 MB, each telemetry writer's 384 MB, the probe's 448 MB, the
- * ingress sidecar's and the Runner's 384 MB each, ClickHouse 2944 MiB -
- * with Valkey's 4 GB and PostgreSQL's 1 GB, 85% of the memory.
+ * On a 16 GB server, with the three tiers: the app's heap 1856 MB, each
+ * worker's and each critical worker's 512 MB, each telemetry writer's 384
+ * MB, the probe's 448 MB, the ingress sidecar's and the Runner's 384 MB
+ * each, ClickHouse 1920 MiB - with Valkey's 4 GB and PostgreSQL's 1 GB, 85%
+ * of the memory. ClickHouse is given what is left with every tier running,
+ * so a tier turned on later takes nothing it needs.
  */
 const SCALE_BUDGETS = [
   {
@@ -295,6 +303,20 @@ const SCALE_BUDGETS = [
     unsetMb: UNSET_HEAP_MB,
     replicas: { setting: "WORKER_REPLICAS", unset: 2 },
     profile: "worker",
+  },
+  /*
+   * The critical worker runs the worker's code on the queues paging needs
+   * (#12914), with the worker's share and floor.
+   */
+  {
+    setting: "CRITICAL_WORKER_NODE_MAX_HEAP_MB",
+    divisor: 28,
+    minimumMb: 512,
+    maximumMb: UNSET_HEAP_MB,
+    unit: "megabytes",
+    unsetMb: UNSET_HEAP_MB,
+    replicas: { setting: "CRITICAL_WORKER_REPLICAS", unset: 2 },
+    profile: "critical-worker",
   },
   {
     setting: "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
@@ -352,13 +374,14 @@ const SCALE_BUDGETS = [
 /*
  * The setting that holds each Node.js service's heap, by its Compose
  * service, for what the doctor says when one runs out of it. npm start
- * sizes docker-compose.scale.yml's worker and telemetry-writer with that
- * overlay (SCALE_BUDGETS), and probe-2's never: docker-compose.yml does not
- * run it.
+ * sizes docker-compose.scale.yml's worker, critical-worker and
+ * telemetry-writer with that overlay (SCALE_BUDGETS), and probe-2's never:
+ * docker-compose.yml does not run it.
  */
 const NODE_HEAP_SETTINGS = {
   app: "APP_NODE_MAX_HEAP_MB",
   worker: "WORKER_NODE_MAX_HEAP_MB",
+  "critical-worker": "CRITICAL_WORKER_NODE_MAX_HEAP_MB",
   "telemetry-writer": "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
   "probe-1": "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB",
   "probe-2": "GLOBAL_PROBE_2_NODE_MAX_HEAP_MB",
@@ -1114,7 +1137,7 @@ const budgetFindings = (options) => {
         }),
       )} ${few ? "runs" : "run"} more ${listed(
         crowded.map((budget) => {
-          return budget.profile === "worker" ? "workers" : "telemetry writers";
+          return TIER_WORDS[budget.profile];
         }),
       )} than the scale overlay's ${listed(
         crowded.map((budget) => {

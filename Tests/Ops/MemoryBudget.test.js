@@ -1450,13 +1450,15 @@ describe("config.env on disk (applyMemoryBudget)", () => {
 describe("the scale overlay (#12918)", () => {
   const SIXTEEN_GB_SERVER = 16 * GB;
   const SCALE_COMPOSE_FILE = "docker-compose.yml:docker-compose.scale.yml";
-  const TIERS = "worker,telemetry-writer,pgbouncer";
+  const TIERS = "worker,critical-worker,telemetry-writer,pgbouncer";
   // The limits a 16 GB server gets with the overlay, as config.env holds them.
   const SIXTEEN_GB_SCALE_LIMITS = {
     APP_NODE_MAX_HEAP_MB: "1856",
     WORKER_NODE_MAX_HEAP_MB: "512",
+    // The critical worker's tier (#12914), as the worker's.
+    CRITICAL_WORKER_NODE_MAX_HEAP_MB: "512",
     TELEMETRY_WRITER_NODE_MAX_HEAP_MB: "384",
-    CLICKHOUSE_MAX_SERVER_MEMORY_USAGE: String(2944 * MEBIBYTE),
+    CLICKHOUSE_MAX_SERVER_MEMORY_USAGE: String(1920 * MEBIBYTE),
     GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: "448",
     GLOBAL_PROBE_1_MEMORY_LIMIT: "2048m",
     INGRESS_NODE_MAX_HEAP_MB: "384",
@@ -1532,13 +1534,14 @@ describe("the scale overlay (#12918)", () => {
   test("a tier whose profile is off is not counted; one COMPOSE_PROFILES=* runs is", () => {
     const sized = scaled(TEMPLATE, SIXTEEN_GB_SERVER).contents;
     const workerHeaps = 2 * 512 * MEBIBYTE;
+    const criticalWorkerHeaps = 2 * 512 * MEBIBYTE;
     const writerHeaps = 2 * 384 * MEBIBYTE;
 
     expect(
       (shareOf(sized, SIXTEEN_GB_SERVER, TIERS) -
         shareOf(sized, SIXTEEN_GB_SERVER, "")) *
         SIXTEEN_GB_SERVER,
-    ).toBeCloseTo(workerHeaps + writerHeaps, -3);
+    ).toBeCloseTo(workerHeaps + criticalWorkerHeaps + writerHeaps, -3);
     expect(shareOf(sized, SIXTEEN_GB_SERVER, "*")).toBe(
       shareOf(sized, SIXTEEN_GB_SERVER, TIERS),
     );
@@ -1665,6 +1668,7 @@ describe("the scale overlay (#12918)", () => {
     ]);
     expect(valuesOf(on.sized)).toEqual({
       WORKER_NODE_MAX_HEAP_MB: "512",
+      CRITICAL_WORKER_NODE_MAX_HEAP_MB: "512",
       TELEMETRY_WRITER_NODE_MAX_HEAP_MB: "384",
     });
     expect(on.emptied).toEqual([
@@ -1689,7 +1693,7 @@ describe("the scale overlay (#12918)", () => {
       {
         level: "ok",
         message:
-          "Docker has 32 GB, where npm start sizes no memory limit without the scale overlay, so it emptied the ones it had sized in config.env: APP_NODE_MAX_HEAP_MB=3776, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=11676942336, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=896, GLOBAL_PROBE_1_MEMORY_LIMIT=3776m, INGRESS_NODE_MAX_HEAP_MB=704, GLOBAL_RUNNER_NODE_MAX_HEAP_MB=704, WORKER_NODE_MAX_HEAP_MB=1088 and TELEMETRY_WRITER_NODE_MAX_HEAP_MB=704. Each service takes its own default again, as on any server of 16 GB or more.",
+          "Docker has 32 GB, where npm start sizes no memory limit without the scale overlay, so it emptied the ones it had sized in config.env: APP_NODE_MAX_HEAP_MB=3776, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=9395240960, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=896, GLOBAL_PROBE_1_MEMORY_LIMIT=3776m, INGRESS_NODE_MAX_HEAP_MB=704, GLOBAL_RUNNER_NODE_MAX_HEAP_MB=704, WORKER_NODE_MAX_HEAP_MB=1088, CRITICAL_WORKER_NODE_MAX_HEAP_MB=1088 and TELEMETRY_WRITER_NODE_MAX_HEAP_MB=704. Each service takes its own default again, as on any server of 16 GB or more.",
       },
     ]);
   });
@@ -1713,7 +1717,7 @@ describe("the scale overlay (#12918)", () => {
       {
         level: "ok",
         message:
-          "Sized each service's memory limit to the 16 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1856, WORKER_NODE_MAX_HEAP_MB=512, TELEMETRY_WRITER_NODE_MAX_HEAP_MB=384, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=3087007744, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With Valkey's memory and PostgreSQL's shared buffers, the limits come to 14 GB, 85% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
+          "Sized each service's memory limit to the 16 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1856, WORKER_NODE_MAX_HEAP_MB=512, CRITICAL_WORKER_NODE_MAX_HEAP_MB=512, TELEMETRY_WRITER_NODE_MAX_HEAP_MB=384, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2013265920, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With Valkey's memory and PostgreSQL's shared buffers, the limits come to 14 GB, 85% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
       },
     ]);
   });

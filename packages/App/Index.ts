@@ -71,6 +71,7 @@ import Profiling from "Common/Server/Utils/Profiling";
 import StartupGate from "Common/Server/Utils/StartupGate";
 import InstanceChangeRecorder from "Common/Server/Utils/InstanceHealth/InstanceChangeRecorder";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
+import WorkerQueues from "Common/Server/Infrastructure/WorkerQueues";
 import InstanceReceivingHeartbeat from "Common/Server/Utils/Telemetry/InstanceReceivingHeartbeat";
 import WorkspaceCreatedMessageFirst from "Common/Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
 import WorkspaceNotificationRuleService from "Common/Server/Services/WorkspaceNotificationRuleService";
@@ -115,8 +116,8 @@ if (isTelemetryWriterForwardingEnabled()) {
 
 /*
  * Which feature sets this process starts: its APP_ROLE (all, ingest,
- * telemetry-writer, status-page or worker), or the ones ENABLED_FEATURES
- * names. Utils/AppRole.ts says what each role starts.
+ * telemetry-writer, status-page, worker or critical-worker), or the ones
+ * ENABLED_FEATURES names. Utils/AppRole.ts says what each role starts.
  */
 const APP_ROLE_SETTINGS: AppRoleSettings = AppRole.read(process.env);
 const APP_ROLE: string = APP_ROLE_SETTINGS.role;
@@ -402,6 +403,25 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       QueueHandover.start({
         jobDataKeyPrefixes: QUEUE_JOB_DATA_KEY_PREFIXES,
       });
+
+      /*
+       * The queues this process takes jobs from, when WORKER_QUEUES or its
+       * role leaves some to other processes - the critical workers, or the
+       * workers beside them (#12914) - and what WORKER_QUEUES names that is
+       * no queue.
+       */
+      const workerQueuesWords: {
+        info: string | null;
+        warning: string | null;
+      } = WorkerQueues.getStartupWords();
+
+      if (workerQueuesWords.info) {
+        logger.info(workerQueuesWords.info);
+      }
+
+      if (workerQueuesWords.warning) {
+        logger.warn(workerQueuesWords.warning);
+      }
     }
 
     /*
@@ -686,6 +706,18 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
         "./FeatureSet/Runbook/Index"
       );
       await RunbookRoutes.init();
+    } else if (AppRole.needsRunbookHooks(APP_ROLE_SETTINGS)) {
+      /*
+       * A critical worker, without the Runbook feature set (#12914): its
+       * jobs create incidents and alerts, which start the runbooks their
+       * rules name, and those runs are queued only through these hooks,
+       * which that feature set's init would install
+       * (Runbook/ProcessHooks.ts).
+       */
+      const { default: RunbookProcessHooks } = await import(
+        "./FeatureSet/Runbook/ProcessHooks"
+      );
+      RunbookProcessHooks.start();
     }
 
     // Add default routes to the app

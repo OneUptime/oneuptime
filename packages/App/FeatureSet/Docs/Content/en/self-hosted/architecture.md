@@ -52,6 +52,7 @@ flowchart TB
 | Ingress | `ingress` | `nginx` | Terminates TLS, serves your hostname and status page domains, and routes every request to the app. |
 | App | `app` | `app` | The Dashboard, status pages, API and ingest endpoints, and, unless you split them off, the background jobs. |
 | Worker | Part of `app` | `worker` (off by default) | The background jobs, in pods of their own, so heavy queue processing never competes with API requests. |
+| Critical worker | Part of `app` | `criticalWorker` (on from the medium scale profile up) | On-call paging and escalations, the probes' results, the telemetry monitors' evaluations and new incidents' follow-ups, in pods of their own, so a flood of telemetry cannot slow them. |
 | Telemetry writer | Part of `app` | `telemetryWriter` (off by default) | A fixed-size tier that makes every ClickHouse insert, so inserts stay bounded however far the workers scale. |
 | Probe | `probe-1` | `probes` | Runs monitor checks and sends the results back. Every bundled probe is a global probe all projects can use. |
 | Global Runner | `global-runner` | `globalRunner` | A [global Runner](/docs/runbooks/agents#global-runners): it runs the JavaScript steps of every project that picks no Runner of its own, each in a sandbox that reaches the internet only, and OneUptime AI's code fixes in every code repository that picks none. It holds its own key and nothing else of the server's. Bash, SSH and kubectl steps run on [Runners](/docs/runbooks/agents) you install where they should run. |
@@ -71,6 +72,8 @@ A server works the queues unless it runs with `DISABLE_QUEUE_WORKERS=true`:
 - **Docker Compose:** the `app` container works them. With the `worker` profile of `docker-compose.scale.yml`, set `DISABLE_QUEUE_WORKERS=true`, and the `worker` containers work them instead.
 - **Kubernetes:** the `app` pods work them. With `worker.enabled`, the chart sets `DISABLE_QUEUE_WORKERS=true` on the `app` pods, and the `<release>-worker` pods work them instead.
 
+`WORKER_QUEUES` names the queues a server takes jobs from, so that the jobs that page people run apart from the bulk telemetry. From the medium scale profile up, the chart runs `<release>-critical-worker` pods, which take on-call paging and escalations, the probes' results, the telemetry monitors' evaluations and new incidents' follow-ups alone (`WORKER_QUEUES=critical`), and the `app` and `worker` pods leave those queues to them (`WORKER_QUEUES=-critical`): a flood of telemetry then cannot slow paging. On Docker Compose, the `critical-worker` profile of `docker-compose.scale.yml` does the same.
+
 On the Enterprise Edition, **Admin Dashboard > OneUptime Health > Background Queues** shows how many workers take each queue's jobs, and the release each runs.
 
 ### When no server works the queues
@@ -88,6 +91,8 @@ To have a server work the queues again:
   ```
 
   Pods that keep restarting are often short of memory: raise `worker.resources`, then run `helm upgrade`.
+
+When the queues are the ones `WORKER_QUEUES=-critical` leaves to the critical workers (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` and `RecordCreatedFollowUp`), the fix names the critical workers instead. On Docker Compose, check that `COMPOSE_PROFILES` names `critical-worker`, run `npm start`, and read their log with `npm run logs --services=critical-worker`: the jobs of those queues say there why they fail. On Kubernetes, see why the `<release>-critical-worker` pods take no jobs the same way, and in their log why the jobs of those queues fail; raise `criticalWorker.resources` for pods that keep restarting. When the critical workers fall behind, OneUptime Health names `CRITICAL_WORKER_REPLICAS` on Docker Compose, and `criticalWorker.keda.maxReplicas` or `criticalWorker.replicaCount` on Kubernetes.
 
 Some managed Valkey and Redis services do not answer `CLIENT LIST`. There OneUptime cannot count the workers, and says so rather than call the queues healthy: the top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` name **Queue workers** as a check that could not run, and the Background Queues page shows their workers as unknown. A queue whose scheduled jobs are late is still named.
 

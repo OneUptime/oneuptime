@@ -136,9 +136,9 @@ The script is **read-only** — it only runs `SELECT` queries and
 
 ## Pods that wait for PostgreSQL, Valkey or ClickHouse
 
-As it starts, each app, worker, telemetry-writer and ingest pod connects to
-PostgreSQL, Valkey and ClickHouse. It waits for each one until it answers, so
-Kubernetes does not restart it: `/status/live` answers, and `/status/ready`
+As it starts, each app, worker, critical-worker, telemetry-writer and ingest
+pod connects to PostgreSQL, Valkey and ClickHouse. It waits for each one until
+it answers, so Kubernetes does not restart it: `/status/live` answers, and `/status/ready`
 answers 503 with the one it waits for and why. Its log says the same each time
 it tries again, after 5, 10 and 20 seconds, then every 30 seconds:
 

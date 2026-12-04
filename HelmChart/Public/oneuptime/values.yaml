@@ -3244,7 +3244,7 @@ openTelemetryExporter:
 metrics:
   prometheus:
     # Serve them in Prometheus's text format at /metrics on port, in the app,
-    # worker, telemetry-writer, ingest and probe pods
+    # worker, critical-worker, telemetry-writer, ingest and probe pods
     # (OPENTELEMETRY_PROMETHEUS_PORT), each through a ClusterIP Service of its
     # own, <release>-<workload>-metrics. No ingress, Gateway route or
     # LoadBalancer serves it. A workload whose disableTelemetryCollection is
@@ -3742,7 +3742,8 @@ app:
   # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
   logLevel:
   # Optional App role for feature-set splitting: "all" (default, mounts every
-  # feature set), "ingest", "telemetry-writer", "status-page", or "worker".
+  # feature set), "ingest", "telemetry-writer", "status-page", "worker", or
+  # "critical-worker".
   role: "all"
   # Optional comma-separated list of FeatureSet names to mount (overrides role).
   enabledFeatures: ""
@@ -4019,8 +4020,9 @@ worker:
     # (docs/production-checklist.md), or set telemetryWriter.enabled to make it
     # a constant.
     maxReplicas: 100
-    # /metrics/queue-size reports the GLOBAL queue backlog (waiting + delayed
-    # jobs across worker + workflow + telemetry + runbook) and KEDA reads it as
+    # /metrics/queue-size reports the GLOBAL backlog (waiting + delayed jobs)
+    # of every queue these pods take jobs from - every queue, or every queue
+    # but the critical workers' while criticalWorker runs - and KEDA reads it as
     # an AverageValue, so desired replicas = backlog / this value — it is a
     # divisor over the fleet-wide total, not a per-pod trip point. ACTIVE jobs
     # are deliberately not counted: they are already being served, and telemetry
@@ -4058,6 +4060,96 @@ worker:
     # (e.g. all worker pods are down). Prevents HPA from flapping between
     # min/max when the queue-size metric goes <unknown>. Set replicas to 0 to disable.
     # Note: only applies to the metrics-api trigger, not cpu/memory.
+    fallback:
+      failureThreshold: 3
+      replicas: 2
+
+# Critical workers (#12914): worker pods of their own for the queues that page
+# the on-call and open incidents - on-call paging and escalations
+# (WorkerCritical), the probes' results (MonitorIngest), the telemetry
+# monitors' evaluations (TelemetryMonitorEvaluation) and new incidents' and
+# alerts' follow-ups (RecordCreatedFollowUp). While they run, the app and
+# worker pods are given WORKER_QUEUES=-critical and leave those queues to
+# them, so a flood of telemetry, which the workers take, cannot slow paging.
+# Subscriber notifications stay with the workers. The same image as `app`, in
+# the critical-worker role: no ingress, an HTTP port for its health probes and
+# KEDA's /metrics/queue-size alone. They take the worker's telemetry and
+# ClickHouse settings (worker.telemetryConcurrency, worker.telemetryFanIn...,
+# worker.clickhouse...).
+criticalWorker:
+  # Unset: on from scale: medium up, off otherwise. true or false decides it.
+  enabled:
+  # Pods while neither KEDA nor an HPA scales them: two, so that one pod's
+  # restart never stops paging.
+  replicaCount: 2
+  # LOG_LEVEL of these pods alone, as worker.logLevel. Empty follows logLevel.
+  logLevel:
+  # Override the per-pod Postgres pool ceiling (DATABASE_MAX_OPEN_CONNECTIONS)
+  # for these pods. Empty = inherit deployment.databaseMaxOpenConnections.
+  databaseMaxOpenConnections:
+  # A PriorityClass of your cluster for these pods, so that they are scheduled,
+  # and kept, ahead of the others when the nodes run short. Empty: none.
+  priorityClassName: ""
+  disableTelemetryCollection: false
+  enableProfiling: false
+  disableAutoscaler: false
+  # Per-service autoscaling (HorizontalPodAutoscaler) override, as
+  # worker.autoscaling, while KEDA does not scale these pods.
+  # autoscaling:
+  #   enabled: true
+  #   minReplicas: 2
+  #   maxReplicas: 10
+  ports:
+    http: 3002
+  # Empty: requests 250m CPU and 512Mi memory, and a 3Gi memory limit, or the
+  # scale profile's (see app.resources).
+  resources:
+  # Graceful shutdown window (seconds) so in-flight jobs complete before
+  # SIGKILL.
+  terminationGracePeriodSeconds: 90
+  preStopSleepSeconds: 0
+  # Override the automatic Node.js heap ceiling (MB).
+  nodeMaxHeapMb:
+  nodeSelector: {}
+  podSecurityContext: {}
+  hostAliases: []
+  affinity: {}
+  topologySpreadConstraints: []
+  containerSecurityContext: {}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  # On by default, with the podDisruptionBudget block's minAvailable or
+  # maxUnavailable: a node drain never takes every pod that pages the on-call
+  # at once.
+  podDisruptionBudget:
+    enabled: true
+  # KEDA autoscaling on the critical queues' own backlog (waiting + delayed),
+  # read from these pods' /metrics/queue-size: never the telemetry the
+  # workers take, so a telemetry flood adds no critical worker.
+  keda:
+    # Unset: on under a scale profile once keda.enabled is on; true or false
+    # decides it.
+    enabled:
+    minReplicas: 2
+    maxReplicas: 20
+    # desired replicas = the critical queues' backlog / this value, as
+    # worker.keda.queueSizeThreshold. Low: a page or a probe's result that
+    # waits is late.
+    queueSizeThreshold: 10
+    # Scale up when average CPU utilization exceeds this percentage (0 to
+    # disable). If enabled, criticalWorker.resources.requests.cpu must also be
+    # set. Keep it at or under 100 / requests.cpu (in cores).
+    targetCPUUtilizationPercentage: 0
+    # Scale up when average memory utilization exceeds this percentage (0 to
+    # disable). If enabled, criticalWorker.resources.requests.memory must also
+    # be set.
+    targetMemoryUtilizationPercentage: 0
+    # Used only when minReplicas is 0, as worker.keda's.
+    pollingInterval: 30
+    cooldownPeriod: 300
+    # The replicas to keep when KEDA cannot read the metric (every critical
+    # worker pod down, say). Set replicas to 0 to disable.
     fallback:
       failureThreshold: 3
       replicas: 2

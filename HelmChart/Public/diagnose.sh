@@ -2147,18 +2147,47 @@ queue_jobs_run_by() {
   fi
 }
 
+# Whether the critical worker pods take this queue's jobs (#12914): it is
+# one of the critical queues, and the pod's WORKER_QUEUES leaves it to them
+# ("-critical", or a "-" before the queue's name), as the chart sets it on
+# the app and worker pods while criticalWorker runs (QueueWait's
+# getQueueJobsRunByOf).
+critical_workers_take() {
+  local pod="$1" queue="$2" setting="" name=""
+  if [ -z "$pod" ]; then
+    return 1
+  fi
+  case "$queue" in
+    WorkerCritical|MonitorIngest|TelemetryMonitorEvaluation|RecordCreatedFollowUp) ;;
+    *) return 1 ;;
+  esac
+  name=$(printf '%s' "$queue" | tr '[:upper:]' '[:lower:]')
+  setting=$(kc_exec "$pod" printenv WORKER_QUEUES 2>/dev/null | tr -d ' \r' | tr '[:upper:]' '[:lower:]')
+  case ",$setting," in
+    *,-critical,*|*,-"$name",*) return 0 ;;
+  esac
+  return 1
+}
+
 # A queue with 1000 jobs or more waiting. OneUptime's own checks, above,
 # judge every queue by how long its oldest job has waited, with the fix for
 # this install (QueueBacklog, #12931): when they answered, the depth is
 # only listed, so both name the same queues in the same words. When they
 # could not be asked, the count is all there is, with their fix: never
-# worker.replicaCount while the app pods run the jobs.
+# worker.replicaCount while the app pods run the jobs, and the critical
+# workers' values for a queue left to them (#12914).
 report_queue_depth() {
   local key="$1" depth="$2" pod="${3:-}" fix=""
   if [ "$SERVER_FINDINGS_ANSWERED" = "true" ]; then
     return
   fi
   if [ -n "$depth" ] && [ "$depth" -ge 1000 ] 2>/dev/null; then
+    local queue="${key#bull:}"
+    queue="${queue%:wait}"
+    if critical_workers_take "$pod" "$queue"; then
+      add_finding "WARN" "worker" "Queue $key has $depth jobs waiting" "Let more critical workers run: raise criticalWorker.keda.maxReplicas with KEDA, or criticalWorker.replicaCount."
+      return
+    fi
     case "$(queue_jobs_run_by "$pod")" in
       workers)
         fix="Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount."
@@ -2359,7 +2388,7 @@ check_logs() {
     not_allowed "read pod logs"
     return
   fi
-  local components="app worker telemetry-writer ingest probe global-runner home"
+  local components="app worker critical-worker telemetry-writer ingest probe global-runner home"
   for comp in $components; do
     local pod
     pod=$(first_ready_pod "app=${RELEASE}-${comp}")

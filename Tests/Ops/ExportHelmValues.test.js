@@ -655,6 +655,7 @@ const OWN_VALUES = {
   GLOBAL_PROBE_1_LOG_LEVEL: "ERROR",
   GLOBAL_RUNNER_LOG_LEVEL: "DEBUG",
   WORKER_LOG_LEVEL: "ERROR",
+  CRITICAL_WORKER_LOG_LEVEL: "ERROR",
   TELEMETRY_WRITER_LOG_LEVEL: "ERROR",
   LOG_FORMAT: "json",
   GLOBAL_EMAIL_SERVER_TYPE: "mailgun",
@@ -802,6 +803,10 @@ const WHERE = {
     workload: "global-runner",
   },
   WORKER_NODE_MAX_HEAP_MB: { env: "NODE_MAX_HEAP_MB", workload: "worker" },
+  CRITICAL_WORKER_NODE_MAX_HEAP_MB: {
+    env: "NODE_MAX_HEAP_MB",
+    workload: "critical-worker",
+  },
   TELEMETRY_WRITER_NODE_MAX_HEAP_MB: {
     env: "NODE_MAX_HEAP_MB",
     workload: "telemetry-writer",
@@ -885,6 +890,7 @@ const WHERE = {
   GLOBAL_PROBE_1_LOG_LEVEL: { env: "LOG_LEVEL", workload: "probe-one" },
   GLOBAL_RUNNER_LOG_LEVEL: { env: "LOG_LEVEL", workload: "global-runner" },
   WORKER_LOG_LEVEL: { env: "LOG_LEVEL", workload: "worker" },
+  CRITICAL_WORKER_LOG_LEVEL: { env: "LOG_LEVEL", workload: "critical-worker" },
   TELEMETRY_WRITER_LOG_LEVEL: {
     env: "LOG_LEVEL",
     workload: "telemetry-writer",
@@ -916,6 +922,7 @@ const RENDER_EVERY_SERVICE = {
   pgbouncer: { enabled: true },
   testServer: { enabled: true },
   worker: { enabled: true },
+  criticalWorker: { enabled: true },
   telemetryWriter: { enabled: true },
 };
 

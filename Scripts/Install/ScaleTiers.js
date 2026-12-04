@@ -8,10 +8,13 @@ const { listed } = require("./StartOutput");
 /*
  * WHY
  *
- * docker-compose.scale.yml adds three tiers under Compose profiles, and the
+ * docker-compose.scale.yml adds four tiers under Compose profiles, and the
  * app hands each its work once config.env says so:
  *
  *   worker            DISABLE_QUEUE_WORKERS=true: the app works no queue
+ *   critical-worker   WORKER_QUEUES=-critical: the app and the workers
+ *                     leave on-call paging and the probes' results to
+ *                     it (#12914)
  *   telemetry-writer  TELEMETRY_WRITER_URL=http://telemetry-writer:3002: the
  *                     app sends telemetry's ClickHouse inserts there
  *   pgbouncer         DATABASE_HOST=pgbouncer: OneUptime reaches PostgreSQL
@@ -43,6 +46,94 @@ const ELSEWHERE_SETTING = "ONEUPTIME_TIERS_ON_OTHER_HOSTS";
 const SCALE_OVERLAY = "docker-compose.scale.yml";
 const BASE_COMPOSE_FILE = "docker-compose.yml";
 
+/*
+ * The server's queues (QueueName, packages/Common/Server/Infrastructure/
+ * Queue.ts), and those the critical workers take (CRITICAL_WORKER_QUEUES,
+ * packages/Common/Types/Queue/WorkerQueues.ts, #12914). Preflight.test.js
+ * holds both to the server's.
+ */
+const QUEUE_NAMES = [
+  "Workflow",
+  "Worker",
+  "WorkerCritical",
+  "WorkerNotifications",
+  "Telemetry",
+  "MonitorIngest",
+  "TelemetryMonitorEvaluation",
+  "SessionReplay",
+  "Runbook",
+  "MarketingEvent",
+  "AIInvestigation",
+  "RecordCreatedFollowUp",
+  "AuditLogWrite",
+];
+const CRITICAL_QUEUE_NAMES = [
+  "WorkerCritical",
+  "MonitorIngest",
+  "TelemetryMonitorEvaluation",
+  "RecordCreatedFollowUp",
+];
+
+// The queues a WORKER_QUEUES entry names ("all", "critical" or a queue's name, in any case), or null.
+const queuesOfEntry = (entry) => {
+  const name = entry.toLowerCase();
+
+  if (name === "all") {
+    return QUEUE_NAMES.slice();
+  }
+
+  if (name === "critical") {
+    return CRITICAL_QUEUE_NAMES.slice();
+  }
+
+  const queue = QUEUE_NAMES.find((candidate) => {
+    return candidate.toLowerCase() === name;
+  });
+
+  return queue ? [queue] : null;
+};
+
+/*
+ * The critical queues the app and the worker containers take no job from
+ * with this WORKER_QUEUES, read as the server reads it (readWorkerQueues in
+ * Types/Queue/WorkerQueues.ts): entries separated by commas, a "-" before
+ * one leaves it out, a list of only those starts from every queue, and an
+ * entry that names no queue counts for nothing.
+ */
+const criticalQueuesLeftOut = (value) => {
+  const named = [];
+  const excluded = [];
+  let isIncluding = false;
+
+  String(value || "")
+    .split(",")
+    .map((entry) => {
+      return entry.trim();
+    })
+    .filter(Boolean)
+    .forEach((entry) => {
+      const isExclusion = entry.charAt(0) === "-";
+      const queues = queuesOfEntry(isExclusion ? entry.slice(1).trim() : entry);
+
+      if (!queues) {
+        return;
+      }
+
+      if (!isExclusion) {
+        isIncluding = true;
+      }
+
+      Array.prototype.push.apply(isExclusion ? excluded : named, queues);
+    });
+
+  return CRITICAL_QUEUE_NAMES.filter((queue) => {
+    return (
+      excluded.indexOf(queue) !== -1 ||
+      (isIncluding && named.indexOf(queue) === -1)
+    );
+  });
+};
+
 // The host name of a URL, in lower case, or "" for no URL.
 const hostnameOf = (address) => {
   try {
@@ -72,6 +163,23 @@ const TIERS = [
     instead: "set DISABLE_QUEUE_WORKERS=false, so the app works the queues",
     elsewhere:
       "If the workers run on another server and share this one's Valkey",
+  },
+  {
+    service: "critical-worker",
+    setting: "WORKER_QUEUES",
+    // The app and the workers take no job from a critical queue (#12914).
+    handsWork: (value) => {
+      return criticalQueuesLeftOut(value).length > 0;
+    },
+    replicas: "CRITICAL_WORKER_REPLICAS",
+    hands:
+      "leaves on-call paging and the probes' results to critical-worker containers",
+    would:
+      "nothing would page the on-call, open incidents from the probes' results or evaluate telemetry monitors",
+    does: "nothing pages the on-call, opens incidents from the probes' results or evaluates telemetry monitors",
+    instead: "empty WORKER_QUEUES, so the app and the workers work every queue",
+    elsewhere:
+      "If the critical workers run on another server and share this one's Valkey",
   },
   {
     service: "telemetry-writer",
@@ -231,7 +339,7 @@ const unknownFindings = (values, level) => {
   return [
     {
       level: level,
-      message: `${ELSEWHERE_SETTING} in config.env names ${listed(unknown)}, which ${unknown.length === 1 ? "is no tier" : "are no tiers"} of the scale overlay: name worker, telemetry-writer or pgbouncer.`,
+      message: `${ELSEWHERE_SETTING} in config.env names ${listed(unknown)}, which ${unknown.length === 1 ? "is no tier" : "are no tiers"} of the scale overlay: name worker, critical-worker, telemetry-writer or pgbouncer.`,
     },
   ];
 };
@@ -391,6 +499,9 @@ const runningFindings = (options) => {
 
 module.exports = {
   ELSEWHERE_SETTING,
+  QUEUE_NAMES,
+  CRITICAL_QUEUE_NAMES,
+  criticalQueuesLeftOut,
   SCALE_OVERLAY,
   TIERS,
   hostnameOf,

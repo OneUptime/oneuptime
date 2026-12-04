@@ -1129,6 +1129,11 @@ services:
       # docker-compose.scale.yml (--profile worker) so the API container does
       # not compete with background queue processing.
       DISABLE_QUEUE_WORKERS: ${DISABLE_QUEUE_WORKERS:-false}
+      # The queues this container takes jobs from (#12914): empty, every one.
+      # -critical leaves paging and the probes' results to the critical
+      # workers of docker-compose.scale.yml (--profile critical-worker), which
+      # set their own - see config.example.env.
+      WORKER_QUEUES: ${WORKER_QUEUES:-}
       SMS_DEFAULT_COST_IN_CENTS: ${SMS_DEFAULT_COST_IN_CENTS}
       WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS: ${WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS}
       CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE: ${CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE}
