@@ -223,6 +223,7 @@ export default class MattermostAPI {
             }),
             workspaceProjectId: team.id,
             miscData: miscData,
+            isConnecting: true,
           });
 
           return Response.sendJsonObjectResponse(req, res, {

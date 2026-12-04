@@ -25,7 +25,7 @@ ARG BASE_TAG=1.30.3
 
 # The release, a resource of hardening_manifest.yaml: Iron Bank's pipeline
 # pulls it by digest and gives it this name before it builds.
-FROM oneuptime/nginx:16.0.0 AS release
+FROM oneuptime/nginx:18.3.0 AS release
 
 # The release without its tests, which no image runs: one of Common's test
 # fixtures (an SVG data URI with a script in it) is what ClamAV calls
@@ -43,8 +43,9 @@ FROM ${BASE_REGISTRY}/${BASE_IMAGE}:${BASE_TAG}
 # drop to the nginx user. IronBank/README.md gives the justification.
 USER root
 
-# Node.js and npm for the certificate sidecar (run.sh starts it with
-# `npm start`), as the release's base stage copies them out of Node's image.
+# Node.js for the certificate sidecar, and npm, as the release's base stage
+# copies them out of Node's image. Since 18.1.0 run.sh runs the sidecar's start
+# script itself, which execs node, so npm is carried and never run.
 COPY --from=release /usr/local/bin/node /usr/local/bin/node
 COPY --from=release /usr/local/lib/node_modules /usr/local/lib/node_modules
 
@@ -72,12 +73,12 @@ COPY --from=shipped /usr/src /usr/src
 # hardening_manifest.yaml carry.
 LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
 LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs"
-LABEL org.opencontainers.image.revision="dec5b8392bb8cb875251584a5d1b27774c3bf5a4"
+LABEL org.opencontainers.image.revision="cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c"
 
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 ENV PRODUCTION=true
-ENV APP_VERSION=16.0.0
-ENV GIT_SHA=dec5b8392bb8cb875251584a5d1b27774c3bf5a4
+ENV APP_VERSION=18.3.0
+ENV GIT_SHA=cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c
 ENV IS_ENTERPRISE_EDITION=false
 
 WORKDIR /usr/src/app

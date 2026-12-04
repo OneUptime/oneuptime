@@ -357,8 +357,10 @@ PersistentVolumeClaim at `/data`, and its cap is derived at 60% of the limit to
 leave room for the fork that rewrites that file. Switching persistence on or off
 on an installed release changes the StatefulSet's volume claims, which
 Kubernetes does not allow: run
-`kubectl delete statefulset <release>-valkey --cascade=orphan` first. Growing
-an existing volume needs no such step: see
+`kubectl delete statefulset <release>-valkey --cascade=orphan` first (with
+`gitops: argocd`, the sync does it for you, see
+[Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template)).
+Growing an existing volume needs no such step: see
 [Growing a data volume](#growing-a-data-volume).
 
 **Health checks.** The liveness probe is a TCP connect to the Valkey port, so a
@@ -613,6 +615,12 @@ the existing claims in place, from a hook that runs before the upgrade applies
 anything (`templates/storage-grow.yaml`). The storage driver then grows the
 disk, online with most drivers. `kubectl get pvc` shows the new capacity once
 it is done.
+
+With Argo CD (`gitops: argocd`), raise the size in the application's values
+and sync. A hook that runs before the sync applies anything grows the claims
+the same way, then has the sync make the StatefulSet again with the new size
+in its template (`templates/storage-sync-job.yaml`, see
+[Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template)).
 
 - A claim grows only when its storage class allows it
   (`kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion`).

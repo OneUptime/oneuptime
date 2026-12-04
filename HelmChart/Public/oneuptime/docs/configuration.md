@@ -145,6 +145,46 @@ ends with a space keeps it. Older charts stored it with that line ending, which
 the database refused. The passwords of the built-in databases are stored as
 written: their server and the pods read the same Secret.
 
+### Secrets mounted as files
+
+A pod can also read a secret from a file, such as one the Secrets Store CSI
+Driver mounts from HashiCorp Vault, AWS Secrets Manager, Azure Key Vault or
+Google Secret Manager. Set `NAME_FILE` to the file's path, and OneUptime reads
+`NAME` from it, without the spaces and line breaks around it. That works for
+`ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`,
+`CLICKHOUSE_PASSWORD`, Valkey's passwords, the server's `GLOBAL_EMAIL_` and
+`GLOBAL_TWILIO_AUTH_TOKEN` secrets, `VAPID_PRIVATE_KEY` and
+`LETS_ENCRYPT_ACCOUNT_KEY`, as it did for `DATABASE_PASSWORD`.
+
+Mount the files and set `NAME_FILE` with the top-level `extraVolumes`,
+`extraVolumeMounts` and `extraEnv`, which reach every service that reads
+these secrets:
+
+```yaml
+extraVolumes:
+  - name: oneuptime-secrets
+    csi:
+      driver: secrets-store.csi.k8s.io
+      readOnly: true
+      volumeAttributes:
+        secretProviderClass: oneuptime-secrets
+extraVolumeMounts:
+  - name: oneuptime-secrets
+    mountPath: /mnt/secrets
+    readOnly: true
+extraEnv:
+  - name: ENCRYPTION_SECRET_FILE
+    value: /mnt/secrets/encryption-secret
+```
+
+The chart still sets `ENCRYPTION_SECRET` from its Secret. The file wins, and
+each pod's log names the file as it starts. Put the key the install runs with in
+the file: a new key cannot read what OneUptime has encrypted. A file a pod
+cannot read, or an empty one, stops the pod, and its log names the setting and
+the file. The passwords of the built-in databases stay in the chart's Secrets,
+which the databases read. See the
+[Hardening Guide](https://oneuptime.com/docs/self-hosted/hardening#kubernetes).
+
 ### Probe and Runner identity keys
 
 `PROBE_KEY` and the bundled global Runner's key (`GLOBAL_RUNNER_KEY`) are not
@@ -175,12 +215,17 @@ second one behind.
 chart with, cannot read back the key the cluster keeps, so without
 `gitops: argocd` a chart-generated key is a new random value on every render.
 For an identity key that means a new probe is registered each time and the
-previous one is orphaned. Because a monitor's probe list is fixed when the
-monitor is created and never back-filled, the monitor keeps pointing at a probe
-that no longer runs and **monitoring stops with no error anywhere**. Set
-`gitops: argocd` (see [Argo CD and `helm template`](#argo-cd-and-helm-template)),
-or point these at Secrets you own to pin the identities. Flux installs through
-Helm, which reads the kept keys back, so it keeps them as `helm upgrade` does.
+previous one is orphaned. A monitor's probe list is fixed when the monitor is
+created, so the monitor keeps pointing at a probe that no longer runs, and is
+no longer checked from there. OneUptime never hands the old probe's monitors to
+the new one by its name, which anyone with `REGISTER_PROBE_KEY` can send: the
+server's log names the new probe, and in the Admin Dashboard, **Settings >
+Global Probes > Move Monitors** on the old probe moves every monitor of it to
+the new one in one step. New monitors are no longer given a global probe that
+has been Disconnected for more than a day. Set `gitops: argocd` (see
+[Argo CD and `helm template`](#argo-cd-and-helm-template)), or point these at
+Secrets you own to pin the identities. Flux installs through Helm, which reads
+the kept keys back, so it keeps them as `helm upgrade` does.
 
 ```yaml
 probes:
@@ -223,12 +268,39 @@ gitops: argocd
 - **The migrate Job is an Argo CD `Sync` hook,** which Argo CD deletes and
   creates again on each sync, so a new version syncs without annotations of
   your own (see [Migration Job annotations](#migration-job-annotations)).
+- **Disks grow, and the database-layout check runs, in the cluster.**
+  `helm upgrade` reads the live StatefulSets: it keeps each data volume's
+  template as it is, grows the claims when you raise a size, and refuses to
+  move OneUptime to an operator's empty database while the data is in the
+  built-in one. Under `helm template` it could do none of that: raising
+  `clickhouse.persistence.size` or changing `global.storageClass` failed the
+  sync with "updates to statefulset spec ... are forbidden". A second
+  `PreSync` hook Job, `<release>-storage-sync`, now does it before the sync
+  applies anything:
+  - it fails the sync with the message `helm upgrade` gives when
+    `postgresOperator.cnpg` or `clickhouseOperator.altinity` would be turned
+    on or off while the data is on the other side
+    (`allowDatabaseLayoutChange` lets one sync through);
+  - it grows each claim to the size you set, as
+    [Growing a data volume](databases.md#growing-a-data-volume) describes.
+    When a claim cannot grow, the sync stops before anything changes, and the
+    Job's log says what to do;
+  - when the data volume template of the built-in PostgreSQL, ClickHouse or
+    Valkey StatefulSet changes (its size, its storage class, or Valkey's
+    `persistence.enabled`), it deletes that StatefulSet with
+    `--cascade=orphan`, and the sync creates it again with the new template.
+    Its pod keeps running and its claim keeps its data; a claim that exists
+    keeps its size and storage class, and the new template applies to claims
+    made from then on. It deletes no pod and no claim, and no StatefulSet
+    whose template stays the same.
 
-The Job runs the chart's `kubectl` image (`image.overrides.kubectl` replaces
-it), as a ServiceAccount whose Role reads and patches only these Secrets, by
-name. Kubernetes cannot limit creating to names, so it may also create Secrets
-in their namespace. Argo CD and Helm delete the Job, its ServiceAccount and its
-Role once it succeeds.
+The Jobs run the chart's `kubectl` image (`image.overrides.kubectl` replaces
+it). The keys Job runs as a ServiceAccount whose Role reads and patches only
+these Secrets, by name. Kubernetes cannot limit creating to names, so it may
+also create Secrets in their namespace. The storage Job's Role reads only the
+release's database StatefulSets, their claims and the operators' databases,
+by name, and deletes and patches only those StatefulSets and claims. Argo CD
+and Helm delete each Job, its ServiceAccount and its Role once it succeeds.
 
 **An application that already runs** keeps its keys when you set
 `gitops: argocd`. The chart's Secrets then leave the manifest, and Argo CD
@@ -378,6 +450,19 @@ ingress-nginx behind a load balancer that passes the visitor's address through,
 `externalTrafficPolicy: Local` on the controller's Service (see
 [Visitor addresses](#visitor-addresses)), or the PROXY protocol where the load
 balancer sends it.
+
+**One id for each request.** ingress-nginx gives each request an id (32 hex
+digits, unless the request came with an `X-Request-ID` of its own), writes it
+at the end of its access line and sends it on in `X-Request-ID`. The gateway,
+`<release>-nginx`, keeps it and writes it at the end of its own access line as
+`req=`, and the app, `<release>-app`, answers with it in `X-Request-Id` and
+writes its first 8 hex digits on each line of the request as
+`[ref 1a2b3c4d]`: the reference an error message shows. One search of the
+`kubectl logs` of all three for the reference finds the request. With a
+controller that sends no id, the gateway makes one. The gateway replaces an id
+that does not start with 8 hex digits, is longer than 128 characters or holds
+anything but letters, digits, dots, dashes, underscores and colons, so the
+controller's line then names another id.
 
 **What else each controller needs:**
 
@@ -742,6 +827,8 @@ visits load them from the gateway, also while the app restarts. They have a
 | `podDisruptionBudget.maxUnavailable`            | Maximum pods that may be unavailable during a voluntary disruption. Integer or percentage.    | `1`     |
 | `<service>.podDisruptionBudget`                 | Per-service override of the global block. Omitted keys inherit the global value. `<service>` = app/worker/nginx/home/probes.&lt;key&gt;/pgbouncer. | `{}` (inherit) |
 | `deployment.spreadReplicasAcrossNodes`          | Give each stateless service a soft rule that puts its replicas on different nodes, so one node drain or node failure cannot take every replica down. Never blocks scheduling. Any `topologySpreadConstraints` you set replace it. See [Spreading replicas across nodes](#spreading-replicas-across-nodes). | `true` |
+| `deployment.terminationGracePeriodSeconds`      | Seconds Kubernetes gives a stateless pod to stop. Each pod that runs OneUptime's code is told this time, less its preStop sleep and 5 seconds, in `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`: its queue workers use it to finish their jobs, and it stops before Kubernetes kills it. If it gives up on a job, its last log line, `GracefulShutdown: shutdown in ...`, names the job. Set it per service with `<service>.terminationGracePeriodSeconds`; the worker, telemetry writer, probes and global runner use `90`. An `extraEnv` entry named `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` wins. | `60` |
+| `deployment.preStopSleepSeconds`                | Seconds a pod waits before it stops, so load balancers stop sending it requests first. Set it per service with `<service>.preStopSleepSeconds`; `0` turns the wait off. The worker and the probes do not wait. | `10` |
 
 ## Resources
 
@@ -804,9 +891,8 @@ app:
       memory: 6Gi
 ```
 
-`requests: {}` renders no resources at all, as the chart did before. The init
-containers that wait for PostgreSQL, in the migration Job and in the app,
-nginx, worker, telemetry writer and ingest pods, take
+`requests: {}` renders no resources at all, as the chart did before. The
+migration Job's init container that waits for PostgreSQL takes
 `migrate.waitForPostgres.resources` (50m and 64Mi requested, a 128Mi limit),
 and ClickHouse's config init container `clickhouse.configInit.resources` (the
 same, with no CPU limit). After install and upgrade, the chart warns about
@@ -1391,6 +1477,36 @@ Also:
   ClickHouse crash before it, loses that buffer. The chart shipped `false`
   before OneUptime 18.1.0, so a values file copied from it then may still hold
   it; OneUptime Health warns while it does.
+
+## Session replay
+
+Session replay records what end users do on the pages and apps a project sets
+it up on. It is off until you turn it on, as on Docker Compose: recordings are
+the largest table OneUptime writes, so size ClickHouse's disk and
+`sessionReplay.maxBytesPerProjectPerDay` first. Then set:
+
+```yaml
+sessionReplay:
+  enabledByDefault: true
+```
+
+Every pod of OneUptime's server gets the same values: the `app` pods that
+answer the recorders, the `ingest` pods that take their uploads, and the
+`worker` and `telemetryWriter` pods that store them. An `extraEnv` entry of the
+same name still wins, as [Extra environment variables and volumes](#extra-environment-variables-and-volumes)
+says. See [Session Replay](https://oneuptime.com/docs/telemetry/session-replay#self-hosted-notes)
+for what each setting does.
+
+| Parameter                                    | Description                                                                                          | Default |
+|----------------------------------------------|------------------------------------------------------------------------------------------------------|---------|
+| `sessionReplay.enabledByDefault`             | Offer session replay on this server. Off, every recorder is told to stop, whatever a project's own settings say (`SESSION_REPLAY_ENABLED_BY_DEFAULT`). | `false` |
+| `sessionReplay.ingestEnabled`                | `false` refuses every recording from every project at once, without changing a project's settings (`SESSION_REPLAY_INGEST_ENABLED`). | `true` |
+| `sessionReplay.maxBytesPerProjectPerDay`     | Bytes of recordings one project may upload in a day. Past it, its recorders are told to stop until the next day. | `1073741824` (1 GiB) |
+| `sessionReplay.maxChunksPerProjectPerMinute` | Chunks one project may upload in a minute. Past it, uploads are answered `429` with a `Retry-After`. | `20000` |
+| `sessionReplay.debug`                        | Make every recorder this server serves print its decisions to the browser console. Turn it on, collect one reload, and turn it off. | `false` |
+| `sessionReplay.trustedGeoHeader`             | The one request header, lowercased, whose country is recorded with a session, such as `cf-ipcountry` behind Cloudflare. Name it only when your edge always writes it itself. | `""` (no country) |
+| `sessionReplay.inlineStagingMaxBytes`        | Chunks up to this many bytes ride in the queue job; a larger one waits in Valkey until a worker stores it. | `65536` |
+| `sessionReplay.workerConcurrency`            | Chunks one pod decodes and stores at once.                                                           | `20` |
 
 ## Private network access
 

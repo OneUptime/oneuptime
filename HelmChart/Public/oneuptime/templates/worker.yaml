@@ -91,11 +91,8 @@ spec:
         {{- . | nindent 8 }}
         {{- end }}
       {{- end }}
-      initContainers:
-        # The worker connects to PostgreSQL as it starts: wait for it here
-        # rather than exit and restart while it starts
-        # (oneuptime.postgres.runtimeWaitInitContainer).
-        {{- include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Values" $.Values "Release" $.Release "ServiceName" "worker" "ImageName" "app" "SecurityContext" ($.Values.worker.containerSecurityContext | default $.Values.containerSecurityContext)) | nindent 8 }}
+      # No init container waits for PostgreSQL: the worker waits for its
+      # datastores itself, live and not ready, and says which and why (#12920).
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "worker" "ImageName" "app") }}
           name: {{ printf "%s-%s" $.Release.Name "worker"  }}
@@ -218,6 +215,7 @@ spec:
             {{- include "oneuptime.env.telemetryWriterUrl" . | nindent 12 }}
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.worker.nodeMaxHeapMb "Resources" $workerEffResources) | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.worker.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "PreStopSleepSeconds" $.Values.worker.preStopSleepSeconds "DefaultPreStopSleepSeconds" 0 "ExtraEnv" $workerExtraEnv) | nindent 12 }}
             {{- if $workerExtraEnv }}
             {{- $workerExtraEnv | nindent 12 }}
             {{- end }}

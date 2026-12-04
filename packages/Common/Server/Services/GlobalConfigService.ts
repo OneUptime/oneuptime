@@ -121,6 +121,8 @@ import { ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE } from "../../Types/UserNot
 import NotificationGlobalConfigCacheGeneration, {
   isNotificationGlobalConfigTouched,
 } from "../Utils/Notification/NotificationGlobalConfigCacheGeneration";
+import InstanceChangeRecorder from "../Utils/InstanceHealth/InstanceChangeRecorder";
+import Select from "../Types/Database/Select";
 
 // The server's two limits for each kind of resolved record (issue #6941).
 export interface ResolvedRecordRetentionLimitColumns {
@@ -284,6 +286,16 @@ export const ROOT_ONLY_UPDATE_CHECK_COLUMNS: ReadonlyArray<keyof Model> = [
 ];
 
 /*
+ * The version the database is migrated to (Utils/Database/
+ * MigratedVersion), written as the data migrations finish. The migrate Job
+ * compares the next upgrade with it: through the CRUD API a master admin
+ * could let an upgrade skip major versions, or refuse one that skips none.
+ */
+export const ROOT_ONLY_MIGRATED_VERSION_COLUMNS: ReadonlyArray<keyof Model> = [
+  "lastMigratedVersion",
+];
+
+/*
  * What the server remembers of its own last sends (Types/ServerSending/
  * ServerSendingStatus): written by the senders and by this service when a
  * channel's settings are saved, all as OneUptime itself (isRoot). Master
@@ -326,6 +338,18 @@ export const ROOT_ONLY_BACKUP_SCRIPT_COLUMNS: ReadonlyArray<keyof Model> = [
 export const ROOT_ONLY_SERVER_ALERT_COLUMNS: ReadonlyArray<keyof Model> = [
   "serverAlertState",
 ];
+
+/*
+ * What the server remembers of its Slack and Microsoft Teams apps (#12944,
+ * Types/Workspace/WorkspaceAppHealth): written as Slack's requests are
+ * verified, as the Teams bot signs in and by the daily check, all as
+ * OneUptime itself (WorkspaceAppHealthStatus). Through the CRUD API a master
+ * admin could say an expired client secret works, and take away the finding
+ * that says it does not.
+ */
+export const ROOT_ONLY_WORKSPACE_APP_HEALTH_COLUMNS: ReadonlyArray<
+  keyof Model
+> = ["slackAppHealth", "microsoftTeamsAppHealth"];
 
 /*
  * The products switched off for every project (Types/Product/
@@ -1610,6 +1634,37 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Refuses any write to ROOT_ONLY_MIGRATED_VERSION_COLUMNS that does not
+   * come from OneUptime itself. An explicit null counts as a write: it lets
+   * the next upgrade through unchecked.
+   */
+  public assertMigratedVersionWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_MIGRATED_VERSION_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "The version this database is migrated to (lastMigratedVersion) is written by OneUptime as its migrations complete, and cannot be changed.",
+    );
+  }
+
+  /*
    * Refuses any write to ROOT_ONLY_SENDING_HEALTH_COLUMNS that does not come
    * from OneUptime itself. An explicit null counts as a write.
    */
@@ -1729,6 +1784,38 @@ export class Service extends DatabaseService<Model> {
 
     throw new NotAuthorizedException(
       "OneUptime writes serverAlertState as it tells master admins, so it cannot be changed.",
+    );
+  }
+
+  /*
+   * Refuses a write of what the server remembers of its Slack and Microsoft
+   * Teams apps by anyone but OneUptime itself
+   * (ROOT_ONLY_WORKSPACE_APP_HEALTH_COLUMNS). An explicit null counts as a
+   * write.
+   */
+  public assertWorkspaceAppHealthWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_WORKSPACE_APP_HEALTH_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "OneUptime writes slackAppHealth and microsoftTeamsAppHealth as Slack and Microsoft Teams are used, so they cannot be changed.",
     );
   }
 
@@ -2478,6 +2565,7 @@ export class Service extends DatabaseService<Model> {
       createBy.data,
       createBy.props,
     );
+    this.assertMigratedVersionWrittenByRootOnly(createBy.data, createBy.props);
     this.assertSendingHealthWrittenByRootOnly(createBy.data, createBy.props);
     this.assertServerSetupChoicesWrittenByRootOnly(
       createBy.data,
@@ -2485,6 +2573,10 @@ export class Service extends DatabaseService<Model> {
     );
     this.assertBackupScriptRunWrittenByRootOnly(createBy.data, createBy.props);
     this.assertServerAlertStateWrittenByRootOnly(createBy.data, createBy.props);
+    this.assertWorkspaceAppHealthWrittenByRootOnly(
+      createBy.data,
+      createBy.props,
+    );
     this.assertServerProductsWrittenByRootOnly(createBy.data, createBy.props);
     this.assertHelpAndSupportWrittenByRootOnly(createBy.data, createBy.props);
     this.assertMasterApiKeyWrittenByRootOnly(createBy.data, createBy.props);
@@ -2540,6 +2632,7 @@ export class Service extends DatabaseService<Model> {
       updateBy.data,
       updateBy.props,
     );
+    this.assertMigratedVersionWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertSendingHealthWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertServerSetupChoicesWrittenByRootOnly(
       updateBy.data,
@@ -2547,6 +2640,10 @@ export class Service extends DatabaseService<Model> {
     );
     this.assertBackupScriptRunWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertServerAlertStateWrittenByRootOnly(updateBy.data, updateBy.props);
+    this.assertWorkspaceAppHealthWrittenByRootOnly(
+      updateBy.data,
+      updateBy.props,
+    );
     this.assertServerProductsWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertHelpAndSupportWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertMasterApiKeyWrittenByRootOnly(updateBy.data, updateBy.props);
@@ -2766,6 +2863,20 @@ export class Service extends DatabaseService<Model> {
   protected override async onUpdatePermitted(
     updateBy: UpdateBy<Model>,
   ): Promise<void> {
+    /*
+     * The settings a master admin saves, as they are before the save, so
+     * OneUptime Health records the names of those it changes and who
+     * changed them, never their values (#12800).
+     */
+    await InstanceChangeRecorder.rememberSettingsBefore({
+      save: updateBy,
+      read: async (select: Select<Model>): Promise<Model | null> => {
+        return (
+          (await this.findRowsAndHoldUpdateToThem(updateBy, select))[0] || null
+        );
+      },
+    });
+
     await SsoRequirementChanges.beforeServerUpdate({ updateBy });
 
     // What the rule is now, so turning it off is told only when it was on.
@@ -2799,7 +2910,7 @@ export class Service extends DatabaseService<Model> {
   @CaptureSpan()
   protected override async onUpdateSuccess(
     onUpdate: OnUpdate<Model>,
-    _updatedItemIds: Array<ObjectID>,
+    updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
     await SsoRequirementChanges.afterUpdate(onUpdate.updateBy);
 
@@ -2959,6 +3070,23 @@ export class Service extends DatabaseService<Model> {
         logger.warn(err);
       }
     }
+
+    // The settings a master admin changed, by name, for OneUptime Health (#12800).
+    await InstanceChangeRecorder.recordSettingsSaved({
+      save: onUpdate.updateBy,
+      writtenRowIds: updatedItemIds,
+      read: async (
+        rowId: ObjectID,
+        select: Select<Model>,
+      ): Promise<Model | null> => {
+        return await this.findOneById({
+          id: rowId,
+          select: select,
+          props: { isRoot: true },
+          useReadReplica: false,
+        });
+      },
+    });
 
     return onUpdate;
   }

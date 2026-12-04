@@ -110,7 +110,8 @@ export const QUEUE_HANDOVER_OLD_WORKERS_LOG_EVERY_MS: number = 5 * 60 * 1000;
  * What BullMQ's getWorkers answers where CLIENT LIST is not a command at all
  * (QueueGetters.baseGetClients): one made-up client by this name.
  */
-const CLIENT_LIST_UNSUPPORTED_NAME: string = "GCP does not support client list";
+export const CLIENT_LIST_UNSUPPORTED_NAME: string =
+  "GCP does not support client list";
 
 /*
  * A queue state holding at most this many jobs has its ids read in the cheap

@@ -53,6 +53,16 @@ host is {{ $.Values.host }}, so only this computer can open OneUptime. To open i
 {{- end }}
 {{- end }}
 {{- /*
+  helm test (templates/tests/test.yaml, #12858) asks OneUptime what is wrong
+  with itself, from inside the cluster (tests/helm-test-hook_test.yaml).
+*/}}
+{{- if and (ne (($.Values.testHook).enabled) false) $.Values.app.enabled (not $.Values.deployment.disableDeployments) }}
+
+Once the pods are running, this checks OneUptime from inside the cluster, and prints anything wrong with its fix:
+
+  helm test {{ $.Release.Name }} --namespace {{ $.Release.Namespace }} --logs
+{{- end }}
+{{- /*
   `helm uninstall` keeps the Secrets of the keys and database passwords, and
   the databases' volumes. An install under the same name in the same
   namespace takes its keys and passwords from those Secrets, so it reads the
@@ -533,6 +543,33 @@ Status pages and dashboards on custom domains reach OneUptime through your Gatew
 {{- end }}
 {{- end }}
 {{- /*
+  An upgrade that kept an older chart's defaults, as `helm upgrade
+  --reuse-values` does: that chart's image.tag comes along, so OneUptime stays
+  on the version it ran under this chart's templates (#12863,
+  templates/_stale-defaults.tpl, tests/stale-defaults_test.yaml).
+*/}}
+{{- $defaults := include "oneuptime.staleDefaults" . | fromJson }}
+{{- if $defaults.stale }}
+{{- $helmUpgrade := printf "helm upgrade %s oneuptime/oneuptime --namespace %s --version %s" .Release.Name .Release.Namespace .Chart.Version }}
+
+WARNING: this release did not get the defaults of this chart, {{ .Chart.Version }}.
+{{- if $defaults.from }} It renders with those of chart {{ $defaults.from }} (chartDefaultsVersion).
+{{- else }} It renders with an older chart's (its values have no chartDefaultsVersion).
+{{- end }} `helm upgrade --reuse-values` does that: it keeps the previous release's values, that chart's defaults included, so a default this chart added or changed never applies.
+{{- if $defaults.imageTagStale }}
+image.tag is still {{ $defaults.imageTag | quote }}, so OneUptime still runs that version, not {{ $defaults.defaultImageTag | quote }}, the version of this chart. If you set image.tag yourself, the upgrade below keeps it.
+{{- end }}
+To apply this chart's defaults and keep the values you set (Helm 3.14+):
+
+  helm repo update
+  {{ $helmUpgrade }} --reset-then-reuse-values
+
+Helm before 3.14:
+
+  helm get values {{ .Release.Name }} --namespace {{ .Release.Namespace }} -o yaml > values.yaml
+  {{ $helmUpgrade }} -f values.yaml
+{{- end }}
+{{- /*
   The gateway's Service is one visitors reach from outside the cluster, and
   nothing says whether kube-proxy hands them to the gateway from their own
   address (externalTrafficPolicy Local) or from a node's (Cluster, Kubernetes'
@@ -633,9 +670,21 @@ To use it with OneUptime AI features, go to AI Agents > LLM Providers > Create L
 {{- end }}
 {{- end }}
 {{- end }}
+{{- /*
+  A probe's key is its identity (#12952): a probe given a new key registers as
+  a new probe, and the monitors stay on the old one. Each probe whose key the
+  render generates is named with the two values that pin it.
+*/ -}}
+{{- $probeKeyPins := list }}
+{{- range $setting := $renderedKeys }}
+{{- if and (hasPrefix "probes." $setting) (hasSuffix ".key" $setting) }}
+{{- $probeKeyPins = append $probeKeyPins (printf "%s or %s.existingSecret" $setting (trimSuffix ".key" $setting)) }}
+{{- end }}
+{{- end }}
 {{- if $renderedKeys }}
 
 Note for GitOps (Argo CD / helm template): the chart generates {{ join ", " $renderedKeys }}, as neither your values nor a Secret of yours sets them. helm install and helm upgrade keep them, and so does Flux, which installs through Helm. `helm template`, which Argo CD renders the chart with, cannot read them back and makes new ones on every render: a new encryption key, which cannot read your data, database passwords the databases refuse, new probes. With Argo CD, set gitops: argocd; with anything else built on `helm template`, set secrets.generateInCluster: true. A hook Job then makes them in the cluster, and keeps them.
+{{- if $probeKeyPins }} A probe is known by its key alone: given a new one, it registers as a new probe, and its monitors stay on the old one until Admin Dashboard > Settings > Global Probes > Move Monitors moves them. To pin a probe's key yourself, set {{ join "; " $probeKeyPins }}.{{ end }}
 {{- end }}
 
 🚀 OneUptime is deployed! 🚀

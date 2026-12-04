@@ -314,6 +314,12 @@ OneUptime AI が承認を求めて提案する修正は、その変更と 3 つ�
 ボットがそのチームにいないため、Microsoft が投稿を拒否しました。チームにアプリを追加します ([Microsoft Teams を接続する](#microsoft-teams-を接続する) を参照)。プライベートチャネルの場合は、チャネル自体に追加します。1 つのチームに追加しても、ほかのチームには何の効果もありません。
 :::
 
+:::details The Microsoft Teams card or a rule says Not working
+The project's Microsoft Teams card says **異常**, since when and what Microsoft Teams said, when it refuses every post OneUptime makes for the project: a Teams admin blocked the app (`403 BotDisabledByAdmin`), or the connection lost its access (`401`, `403`). OneUptime finds out at the first post Microsoft refuses. The プロジェクト所有者 and プロジェクト管理者 are emailed once each time it happens, and **セットアップのヘルス** lists it. Unblock the app in the Teams admin center if it was blocked, then press **Connect Again** on the card, which asks a Microsoft 365 administrator for consent again: the notification rules are kept.
+
+A rule whose team or channel refuses its posts, because the app is not in the team or the channel was deleted, says **異常** on its card and in **通知ルール**, with what Microsoft said. Add the app to the team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Microsoft being busy (`429`, `503`) marks nothing.
+:::
+
 :::details Microsoft Teams が接続されなかった
 Microsoft から接続されないまま戻ってくると、開始したページに **Microsoft Teams は接続されませんでした** と表示され、1 つの文で理由が説明されます。権限がない、リンクがすでに使われたか期限切れ、別の Microsoft 365 の組織にサインインした、または組織にまだチームがない、のいずれかです。それぞれの文と対処法は [接続が完了しなかった](/docs/self-hosted/microsoft-teams-integration#接続が完了しなかった) を参照してください。
 :::

@@ -22,7 +22,8 @@
  * organization's concurrent-job limit, so a push to `release` mid-run would
  * have one release publish images of two commits, all tagged with its
  * version and labelled with its github.sha. A job stays on the branch tip
- * only from BRANCH_TIP_CHECKOUTS, which says why.
+ * only from BRANCH_TIP_CHECKOUTS, which says why, and checks out an earlier
+ * release, beside the run's commit, only from EARLIER_RELEASE_CHECKOUTS.
  *
  * The e2e jobs wait for the images of the stack they boot and nothing else:
  * they used to wait for the Helm chart test and, through it, a 35-minute
@@ -99,6 +100,52 @@ const BRANCH_TIP_CHECKOUTS = {
   [TEST_RELEASE]: {},
   [RELEASE]: {},
 };
+
+/**
+ * The jobs that also check out an earlier release of OneUptime, by workflow,
+ * as { job: "why it must" }. That is no branch tip: the ref is the version a
+ * step of the same job reads with Scripts/Release/PreviousRelease.js, which
+ * prints only a release's tag, and the checkout goes into a folder of its
+ * own, beside the run's own commit, which the job runs from
+ * (checksOutAnEarlierRelease).
+ */
+const EARLIER_RELEASE_CHECKOUTS = {
+  [TEST_RELEASE]: {},
+  [RELEASE]: {
+    "test-previous-release-on-new-schema":
+      "It runs the release before on the database this release migrated (#12888), with that release's compose files, config template and smoke specs.",
+  },
+};
+
+// `${{ steps.<id>.outputs.<name> }}`: an output of a step of the job.
+const STEP_OUTPUT_REF = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.[\w-]+\s*\}\}$/;
+
+/**
+ * Whether a checkout step of `job` gets an earlier release, as
+ * EARLIER_RELEASE_CHECKOUTS allows: its ref is an output of a step before it
+ * that runs Scripts/Release/PreviousRelease.js, and its `path` is a folder of
+ * its own.
+ * @param {Object} job
+ * @param {Object} step
+ * @returns {boolean}
+ */
+function checksOutAnEarlierRelease(job, step) {
+  const inputs = step.with || {};
+  const ref = STEP_OUTPUT_REF.exec(String(inputs.ref || ""));
+  const folder = String(inputs.path || "").replace(/^\.\/|\/+$/g, "");
+  const steps = job.steps || [];
+
+  if (!ref || folder === "" || folder === ".") {
+    return false;
+  }
+
+  return steps.slice(0, steps.indexOf(step)).some((candidate) => {
+    return (
+      candidate.id === ref[1] &&
+      /\bScripts\/Release\/PreviousRelease\.js\b/.test(commandOf(candidate))
+    );
+  });
+}
 
 /**
  * Whether a step checks out this repository: any actions/checkout, unless its
@@ -322,6 +369,51 @@ describe("the helpers this suite reads the workflows with", () => {
     );
   });
 
+  test("tell a checkout of an earlier release from one of the branch tip", () => {
+    const find = {
+      id: "previous",
+      run: 'node ./Scripts/Release/PreviousRelease.js "9.9.9"',
+    };
+    const checkout = (inputs) => {
+      return { uses: "actions/checkout@v4", with: inputs };
+    };
+    const earlier = checkout({
+      ref: "${{ steps.previous.outputs.version }}",
+      path: "previous-release",
+    });
+
+    expect(checksOutAnEarlierRelease({ steps: [find, earlier] }, earlier)).toBe(
+      true,
+    );
+
+    // Into the workspace, where the job's own code is.
+    const inWorkspace = checkout({
+      ref: "${{ steps.previous.outputs.version }}",
+    });
+    expect(
+      checksOutAnEarlierRelease({ steps: [find, inWorkspace] }, inWorkspace),
+    ).toBe(false);
+
+    // A ref another kind of step writes, or one written after the checkout.
+    const other = {
+      id: "previous",
+      run: 'echo "version=main" >> "$GITHUB_OUTPUT"',
+    };
+    expect(
+      checksOutAnEarlierRelease({ steps: [other, earlier] }, earlier),
+    ).toBe(false);
+    expect(checksOutAnEarlierRelease({ steps: [earlier, find] }, earlier)).toBe(
+      false,
+    );
+
+    // The branch tip, into a folder of its own.
+    const tip = checkout({
+      ref: "${{ github.ref }}",
+      path: "previous-release",
+    });
+    expect(checksOutAnEarlierRelease({ steps: [find, tip] }, tip)).toBe(false);
+  });
+
   test("read a run's jobs with those of the workflows it calls", () => {
     const labels = jobsOfRun(RELEASE).map(([label]) => {
       return label;
@@ -384,6 +476,10 @@ describe.each([TEST_RELEASE, RELEASE])(
     const mayCheckOutBranchTip = (label) => {
       return Object.prototype.hasOwnProperty.call(branchTip, label);
     };
+    const earlierRelease = EARLIER_RELEASE_CHECKOUTS[workflow];
+    const mayCheckOutAnEarlierRelease = (label) => {
+      return Object.prototype.hasOwnProperty.call(earlierRelease, label);
+    };
 
     test("checks out code in its jobs (the check below is not vacuous)", () => {
       const checkouts = jobs.flatMap(([, job]) => {
@@ -399,12 +495,53 @@ describe.each([TEST_RELEASE, RELEASE])(
       }),
     )(
       "%s checks out the commit that triggered the run, never the branch tip",
-      (_label, job) => {
+      (label, job) => {
         for (const step of (job.steps || []).filter(checksOutThisRepository)) {
+          if (
+            mayCheckOutAnEarlierRelease(label) &&
+            checksOutAnEarlierRelease(job, step)
+          ) {
+            continue;
+          }
           expect(RUN_COMMIT_REFS).toContain((step.with || {}).ref);
         }
       },
     );
+
+    test("lets a job check out an earlier release only if it says why, and still does, beside the run's own commit", () => {
+      const byLabel = new Map(jobs);
+      const problems = Object.entries(earlierRelease).flatMap(
+        ([label, reason]) => {
+          const job = byLabel.get(label);
+          if (!job) {
+            return [`${label} is not a job of this run`];
+          }
+          if (typeof reason !== "string" || reason.trim() === "") {
+            return [
+              `${label} does not say why it checks out an earlier release`,
+            ];
+          }
+          const checkouts = (job.steps || []).filter(checksOutThisRepository);
+          if (
+            !checkouts.some((step) => {
+              return checksOutAnEarlierRelease(job, step);
+            })
+          ) {
+            return [
+              `${label} checks out no earlier release; take it off the list`,
+            ];
+          }
+          const first = checkouts[0].with || {};
+          return RUN_COMMIT_REFS.includes(first.ref) && !first.path
+            ? []
+            : [
+                `${label} does not check out the run's own commit into the workspace first`,
+              ];
+        },
+      );
+
+      expect(problems).toEqual([]);
+    });
 
     test("lets a job check out the branch tip only if it says why, and still does", () => {
       const byLabel = new Map(jobs);

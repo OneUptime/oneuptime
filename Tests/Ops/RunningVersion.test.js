@@ -13,12 +13,14 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const {
   STATE_FILE,
+  PREVIOUS_FILE,
   parseVersion,
   compareVersions,
   versionOfContainer,
   containerVersion,
   readRunningVersion,
   recordRunningVersion,
+  previousVersion,
 } = require("../../Scripts/Install/RunningVersion");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -415,6 +417,81 @@ describe("what npm start records", () => {
       expect(fs.readFileSync(path.join(directory, STATE_FILE), "utf8")).toBe(
         "16.0.0\n",
       );
+    });
+  });
+
+  test("a start of another release records the one before it in .oneuptime/previous-version, which npm run rollback goes back to (#12887)", () => {
+    return inScratch("", (directory) => {
+      const runs = (version) => {
+        return fakeDocker({
+          ids: ["0123456789ab"],
+          containers: [container(version)],
+        }).runCommand;
+      };
+
+      fs.mkdirSync(path.join(directory, ".oneuptime"));
+      fs.writeFileSync(path.join(directory, STATE_FILE), "17.3.0\n");
+
+      recordRunningVersion({
+        cwd: directory,
+        env: {},
+        runCommand: runs("18.3.0"),
+      });
+
+      expect(fs.readFileSync(path.join(directory, PREVIOUS_FILE), "utf8")).toBe(
+        "17.3.0\n",
+      );
+      expect(previousVersion(directory)).toBe("17.3.0");
+
+      // Started again on the same release: the one before stays.
+      recordRunningVersion({
+        cwd: directory,
+        env: {},
+        runCommand: runs("18.3.0"),
+      });
+
+      expect(previousVersion(directory)).toBe("17.3.0");
+
+      // Gone back: the one before is the newer release.
+      recordRunningVersion({
+        cwd: directory,
+        env: {},
+        runCommand: runs("17.3.0"),
+      });
+
+      expect(previousVersion(directory)).toBe("18.3.0");
+      expect(fs.readFileSync(path.join(directory, STATE_FILE), "utf8")).toBe(
+        "17.3.0\n",
+      );
+    });
+  });
+
+  test("the first record names no release before it, and a build without a version leaves the one before as it was", () => {
+    return inScratch("", (directory) => {
+      recordRunningVersion({
+        cwd: directory,
+        env: {},
+        runCommand: fakeDocker({
+          ids: ["0123456789ab"],
+          containers: [container("18.3.0")],
+        }).runCommand,
+      });
+
+      expect(fs.existsSync(path.join(directory, PREVIOUS_FILE))).toBe(false);
+      expect(previousVersion(directory)).toBe(null);
+
+      fs.writeFileSync(path.join(directory, PREVIOUS_FILE), "17.3.0\n");
+      recordRunningVersion({
+        cwd: directory,
+        env: {},
+        runCommand: fakeDocker({
+          ids: ["0123456789ab"],
+          containers: [container(null, { env: ["APP_VERSION="] })],
+        }).runCommand,
+      });
+
+      expect(fs.existsSync(path.join(directory, STATE_FILE))).toBe(false);
+      expect(previousVersion(directory)).toBe("17.3.0");
     });
   });
 

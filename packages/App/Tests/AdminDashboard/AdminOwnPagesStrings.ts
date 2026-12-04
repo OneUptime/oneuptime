@@ -180,6 +180,12 @@ export const ADMIN_DASHBOARD_CATALOGS: ReadonlyArray<string> = [
    * room, which the page looks up as the check's result says.
    */
   "packages/Common/Types/InstanceCapacity/InstanceCapacity.ts",
+  /*
+   * What the Slack and Microsoft Teams apps the server runs with say when
+   * they fail, and their apps' names (#12944): OneUptime Health's findings
+   * and the Server Setup page's row, which look them up by the problem.
+   */
+  "packages/Common/Types/Workspace/WorkspaceAppHealth.ts",
 ];
 
 export function readAdminCatalogStrings(): OwnStrings {

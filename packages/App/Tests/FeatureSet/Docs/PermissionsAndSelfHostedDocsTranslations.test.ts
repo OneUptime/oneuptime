@@ -281,6 +281,12 @@ const ADMIN_PATHS: Record<string, Record<string, Array<string | null>>> = {
       "OneUptime Health",
       "Background Queues",
     ],
+    // Each scheduled job's last run, on every edition (#12929).
+    "Admin Dashboard > OneUptime Health > Scheduled Jobs": [
+      null,
+      "OneUptime Health",
+      "Scheduled Jobs",
+    ],
   },
 };
 

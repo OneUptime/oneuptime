@@ -1,5 +1,7 @@
 import { EVERY_HOUR } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import MoveChartsAndSlosOffRetiredCloudMetrics from "../../DataMigrations/MoveChartsAndSlosOffRetiredCloudMetrics";
 import MoveMonitorsOffRetiredCloudMetrics from "../../DataMigrations/MoveMonitorsOffRetiredCloudMetrics";
@@ -31,13 +33,21 @@ export const MOVE_OFF_RETIRED_CLOUD_METRICS_JOB_NAME: string =
  */
 export const MOVE_OFF_RETIRED_CLOUD_METRICS_TIMEOUT_MS: number = 30 * 60 * 1000;
 
-export async function moveOffRetiredCloudMetrics(): Promise<void> {
+/*
+ * The monitors, then the dashboards and SLOs: a failure in one does not
+ * keep the other from moving, and the run ends as failed (#12930).
+ */
+export async function moveOffRetiredCloudMetrics(
+  _deadline: JobDeadline = JobDeadline.none(),
+  report: CronRunReport = new CronRunReport(),
+): Promise<void> {
   try {
     await MoveMonitorsOffRetiredCloudMetrics.moveAll({ tellKept: false });
   } catch (err) {
     logger.error(
       `${MOVE_OFF_RETIRED_CLOUD_METRICS_JOB_NAME}: monitors: ${err instanceof Error ? err.message : String(err)}`,
     );
+    report.failed(err);
   }
 
   try {
@@ -46,6 +56,7 @@ export async function moveOffRetiredCloudMetrics(): Promise<void> {
     logger.error(
       `${MOVE_OFF_RETIRED_CLOUD_METRICS_JOB_NAME}: dashboards and SLOs: ${err instanceof Error ? err.message : String(err)}`,
     );
+    report.failed(err);
   }
 }
 

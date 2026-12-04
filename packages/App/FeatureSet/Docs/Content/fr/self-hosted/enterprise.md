@@ -47,14 +47,14 @@ Cette page décrit ce que comprend chaque édition, comment exécuter l'Enterpri
 | Listes d'autorisation IP pour les pages de statut, les tableaux de bord publics et les formulaires | Non | Oui | Plan Scale et supérieurs |
 | Contrôles d'accès des pages de statut : combien de temps les lecteurs d'une page de statut privée restent connectés, et qui peut s'abonner | Non | Oui | Plan Scale et supérieurs |
 | Masquer « Powered by OneUptime » sur les pages de statut | Non | Oui | Plan Scale et supérieurs |
-| Tableaux de bord **Health** de l'administration : vue d'ensemble de l'instance, files d'attente en arrière-plan, journaux de l'instance, PostgreSQL, Valkey, cluster ClickHouse, journaux de diagnostic et ingestion de télémétrie | Non | Oui | Sans objet |
+| Tableaux de bord **Health** de l'administration : vue d'ensemble de l'instance, files d'attente en arrière-plan, PostgreSQL, Valkey, cluster ClickHouse, journaux de diagnostic et ingestion de télémétrie | Non | Oui | Sans objet |
 | **Query Console** de l'administration | Non | Oui | Non disponible |
 | Alertes de santé PostgreSQL et Valkey (Redis) | Non | Oui | Sans objet |
 | [Sauvegardes](/docs/installation/backups) de PostgreSQL et ClickHouse vers un stockage qui vous appartient, selon un planning, avec restauration | Non | Oui | Sans objet |
 | [Canaux de notification personnalisés](/docs/self-hosted/custom-notification-channels) : alerter les personnes via votre propre service, comme l'application de votre entreprise | Non | Oui | Sans objet |
 | [Durée de session](/docs/self-hosted/session-length) : combien de temps les personnes restent connectées, et combien de temps sans utiliser OneUptime | Non | Oui | Sans objet |
 | Vue de la capacité ClickHouse, alertes de capacité et purge automatique du disque | Oui | Oui | Sans objet |
-| État des migrations, bundle de support et sondes globales dans le tableau de bord admin | Oui | Oui | Sans objet |
+| Migration status, support bundle, global probes, what needed attention and when, and what changed on the server, in the Admin Dashboard | Oui | Oui | Sans objet |
 | Gestion de la licence Enterprise, des sièges et des instances | Non | Oui | Sans objet |
 
 L'authentification unique comprend « Require SSO to sign in » pour les projets, les pages de statut privées et toute l'instance, dans les deux éditions.

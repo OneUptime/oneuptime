@@ -270,6 +270,9 @@ describe("what it reads", () => {
       "latestReleaseCheckedAt",
       "updateCheckLastFailure",
       "serverSetupChoices",
+      // The Slack and Microsoft Teams apps the server runs with (#12944).
+      "slackAppHealth",
+      "microsoftTeamsAppHealth",
     ]) {
       expect(call.select[column]).toBe(true);
     }
@@ -341,6 +344,8 @@ describe("what it reads", () => {
       [ServerSetupCheckId.Backups, ServerSetupStatus.Done],
       [ServerSetupCheckId.UpdateChecks, ServerSetupStatus.Done],
       [ServerSetupCheckId.BrowserPush, ServerSetupStatus.Done],
+      // Optional, and this server runs with neither app (#12944).
+      [ServerSetupCheckId.SlackAndMicrosoftTeams, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.AiProvider, ServerSetupStatus.Done],
       [ServerSetupCheckId.SingleSignOn, ServerSetupStatus.Done],
     ]);
@@ -531,7 +536,7 @@ describe("what it reads", () => {
     const answer: ServerSetupChecklistAnswer =
       await ServerSetupChecklist.getAnswer();
 
-    expect(answer.checks).toHaveLength(10);
+    expect(answer.checks).toHaveLength(11);
     expect(find(answer, ServerSetupCheckId.Email).status).toBe(
       ServerSetupStatus.Untested,
     );
@@ -540,6 +545,21 @@ describe("what it reads", () => {
     );
     expect(find(answer, ServerSetupCheckId.AiProvider).status).toBe(
       ServerSetupStatus.NotSetUp,
+    );
+    // Named, so OneUptime Health says the checklist was not all read (#12759).
+    expect(answer.unreadable).toEqual([
+      "the global probes",
+      "the last backup",
+      "the global LLM providers",
+      "single sign-on",
+    ]);
+  });
+
+  test("every fact read: nothing named as unread", async () => {
+    storedConfig = { ...SMTP };
+
+    expect(await ServerSetupChecklist.getAnswer()).not.toHaveProperty(
+      "unreadable",
     );
   });
 });

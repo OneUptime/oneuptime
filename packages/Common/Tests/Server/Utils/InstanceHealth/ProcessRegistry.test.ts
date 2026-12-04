@@ -297,6 +297,79 @@ describe("a process that starts", () => {
       }),
     ).toHaveLength(1);
   });
+
+  /*
+   * #12922: after an uncaught exception, ProcessFaults sets the exit code
+   * to 1 and starts the shutdown itself. That boot crashed: a loop of them
+   * is a process that keeps restarting, never a run of stops.
+   */
+  describe("after an uncaught exception", () => {
+    const exitCodeBefore: typeof process.exitCode = process.exitCode;
+
+    afterEach(() => {
+      process.exitCode = exitCodeBefore;
+    });
+
+    const throwUncaught: (error: Error) => void = (error: Error): void => {
+      // What Node emits before ProcessFaults' own listener runs.
+      process.emit("uncaughtExceptionMonitor", error, "uncaughtException");
+    };
+
+    test("the shutdown it starts with exit code 1 says it crashed, with the exception's first line, redacted", async () => {
+      ProcessRegistry.start({ role: "worker", client: valkey });
+      await settle();
+
+      throwUncaught(
+        new Error(
+          "read postgres://oneuptime:s3cret-pass@db:5432/oneuptime\n    at Job.run",
+        ),
+      );
+      process.exitCode = 1;
+      shutdownBegins();
+      await settle();
+
+      const boot: ProcessBootRecord = valkey.boots()[0]!;
+
+      expect(boot.event).toBe(ProcessEnd.Crashed);
+      expect(boot.error).toContain("read postgres://oneuptime:");
+      expect(boot.error).not.toContain("s3cret-pass");
+      expect(boot.error).not.toContain("Job.run");
+      expect(valkey.views()).toEqual({});
+    });
+
+    test("one it lived through is not its crash: a stop after it is a stop", async () => {
+      ProcessRegistry.start({ role: "worker", client: valkey });
+      await settle();
+
+      throwUncaught(new Error("read ECONNRESET"));
+      shutdownBegins();
+      await settle();
+
+      expect(valkey.boots()[0]).toMatchObject({
+        event: ProcessEnd.Stopped,
+        error: null,
+      });
+    });
+
+    test("a failing exit long after it, as for an unhandled rejection, is a crash with no line of its", async () => {
+      ProcessRegistry.start({ role: "worker", client: valkey });
+      await settle();
+
+      throwUncaught(new Error("read ECONNRESET"));
+
+      const thrownAt: number = Date.now();
+
+      jest.spyOn(Date, "now").mockReturnValue(thrownAt + 60 * 1000);
+      process.exitCode = 1;
+      shutdownBegins();
+      await settle();
+
+      expect(valkey.boots()[0]).toMatchObject({
+        event: ProcessEnd.Crashed,
+        error: null,
+      });
+    });
+  });
 });
 
 describe("a boot that fails", () => {

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import {
   HOSTNAME,
   PROBE_CONFIG_ENV_PREFIX,
+  PROBE_HELM_DEPLOYMENT,
   PROBE_MONITORING_WORKERS,
   PROBE_MONITOR_FETCH_LIMIT,
   isInvertedMonitorBatching,
@@ -76,6 +77,8 @@ export function collectProbeReplicaDiagnostics(
     ...(PROBE_CONFIG_ENV_PREFIX
       ? { configEnvPrefix: PROBE_CONFIG_ENV_PREFIX }
       : {}),
+    // How the Helm chart runs it, when it does (#12962).
+    ...(PROBE_HELM_DEPLOYMENT ? { helmDeployment: PROBE_HELM_DEPLOYMENT } : {}),
     monitorSlotsUsed: monitorSlots.getInUse(),
     monitorSlotsTotal: monitorSlots.getCapacity(),
     syntheticSlotsUsed: syntheticSlots.getInUse(),

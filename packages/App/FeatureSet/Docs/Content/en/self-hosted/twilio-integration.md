@@ -276,6 +276,10 @@ For development, Twilio's [webhook testing guide](https://www.twilio.com/docs/us
 4. Confirm SMS delivery status in OneUptime's [Notification Logs](/docs/notifications/notification-logs) and Twilio's message logs. An accepted send is not proof of delivery; [Twilio reports later status changes through callbacks](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status).
 :::
 
+For the installation-wide account, the test SMS on the Admin Dashboard's Server setup page waits up to 20 seconds for Twilio to say how the SMS ended. It says the SMS was delivered, or that it was not and why: for example, Twilio error 30034 when the sending number is not registered for A2P 10DLC, which US carriers require. When Twilio says nothing in that time, it says Twilio accepted the SMS, as before.
+
+The Admin Dashboard also follows what Twilio's callbacks say of the installation-wide account's SMS and calls after Twilio accepted them. It says SMS is failing when five of them end undelivered within an hour for a reason of the sending number or the account, such as 30034, or when they end undelivered for no clear reason to three or more numbers. The reason gives Twilio's error code and what it means: for 30034, register the sending number for A2P 10DLC in the Twilio Console. One phone that is off or cannot receive SMS doesn't count. SMS reads as working again once an SMS from that number is delivered: SMS that Twilio keeps accepting don't end it. SMS and calls through a project's own Twilio configuration never change what the Admin Dashboard says.
+
 | Symptom | Where to look |
 | --- | --- |
 | Nothing is sent | Credentials, the number's capabilities, account restrictions and outbound connectivity. |
@@ -284,6 +288,17 @@ For development, Twilio's [webhook testing guide](https://www.twilio.com/docs/us
 | The SMS or call arrives, but its status or the acknowledgement does not update | The callback URL and the public ingress logs. Twilio's [HTTP retrieval failure guidance](https://www.twilio.com/docs/api/errors/11200) helps diagnose unreachable callbacks, TLS problems, and HTTP errors. A 403 means OneUptime refused the callback: the server's log says why, in a line whose message starts with `Twilio callback refused`, at most once a minute for each kind of callback. |
 
 A successful test call alone does not verify callback access.
+
+### When a project's configuration stops sending
+
+SMS and calls to a project's members go through its default configuration and never fall back to the installation-wide account, so a configuration whose Twilio account refuses them, for example after its **Auth Token** was rotated or the account was suspended, stops them. OneUptime keeps how the messages sent through each project configuration went, and says when it stops working:
+
+- The **Status** column of the **Twilio Config** table says **Failing**, since when, and what stopped: SMS, calls or both. For a Twilio error OneUptime knows, it says what the error means and what to do, and Twilio's own words and error code are under **Details**. Only a **Project Owner**, a **Project Admin**, or someone with **Read Call and SMS** in a custom role sees the column.
+- **Setup Health** lists the configuration under **Pages Will Not Arrive**, and **Open Twilio Config** opens its table.
+- The Project Owners get one email each time it starts failing.
+- The panels that say whether pages can reach the project's members by SMS or call, such as the on-call guided setup, say they cannot, on OneUptime Cloud too.
+
+A refusal of one recipient, such as a number that does not exist (Twilio error 21211), says nothing about the configuration and leaves it as it is. Twilio asking to slow down, an error on Twilio's side, or no answer from Twilio at all marks it failing only once that has lasted 15 minutes. The next SMS or call that goes out through it, a test included, clears all of this, and so does saving its account, Auth Token, numbers or what it is used for.
 
 ## 5. Verify team members' phone numbers
 

@@ -346,6 +346,7 @@ Når prosjektets offentlige notater må godkjennes og du slår på Slack for **G
 
 - **Koble fra** kobler bare fra din egen Slack-konto, og fjerner samtidig Slack-varslingsmetoden din.
 - **Avinstaller OneUptime fra Slack**, på **Prosjektinnstillinger** > **Arbeidsområde** > **Slack**, kobler fra prosjektet. OneUptime slutter å publisere i Slack, og menyene **Arbeidsområde** slutter å vise det. Varslingsreglene og sammendragene beholdes til du kobler til igjen.
+- When a Slack admin uninstalls OneUptime from the workspace or revokes its access, nothing is disconnected in OneUptime. The project's Slack card says **Fungerer ikke** at once, and the Prosjekteier and Prosjektadministrator are emailed. Press **Connect Again** on the card to install it again: the notification rules and summaries are kept.
 
 > [!WARNING]
 > Å avinstallere kobler også fra hvert medlems egen Slack-konto i prosjektet, og fjerner Slack-varslingsmetodene og vaktreglene som brukte dem. De som ble tilkalt i Slack, tilkalles via de andre varslingsmetodene sine til de legger til Slack igjen.
@@ -366,6 +367,12 @@ Det OneUptime tar vare på av dette — navnet på arbeidsområdet, kanalene, Sl
 
 :::details En regel publiserer ingenting
 Sjekk regelens betingelser med **Test regel**: hvis testen kommer frem, passet ikke regelens betingelser på hendelsen. Hvis den ikke gjør det, sier **Testen mislyktes** hvorfor. For en privat kanal må du først invitere OneUptime-appen inn i den i Slack. Hver melding OneUptime publiserer, og hver melding Slack avviste, vises i **Prosjektinnstillinger** > **Varslinger** > **Varslingslogger**, på fanen **Arbeidsområde**. For en melding Slack avviste, sier **Årsak** hvorfor og hva du kan gjøre.
+:::
+
+:::details The Slack card or a rule says Not working
+The project's Slack card says **Fungerer ikke**, since when and what Slack said, when Slack refuses every post OneUptime makes for the project: the app was uninstalled (`app_uninstalled`), its token was revoked (`token_revoked`), or the workspace was deactivated (`account_inactive`). The Prosjekteier and Prosjektadministrator are emailed once each time it happens, and **Oppsettets helse** lists it. Press **Connect Again** on the card: the notification rules are kept, and post again once Slack is connected.
+
+A rule whose channel refuses its posts says **Fungerer ikke** on its card and in **Varsling Regler**, with the channel and what Slack said: `is_archived`, `channel_not_found` or `not_in_channel`, or `team_access_not_granted` for a workspace of your organization OneUptime was removed from. Unarchive the channel, invite the OneUptime app to it again, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Slack being busy (`ratelimited`, `service_unavailable`) marks nothing.
 :::
 
 :::details Noen mangler i en regels kanal

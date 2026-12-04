@@ -966,6 +966,7 @@ describe("optional administrator actions do not become dead controls", () => {
     ["PostgresHealthWarning", "healthPageLink"],
     ["RedisHealthWarning", "healthPageLink"],
     ["SecurityAdvisoryAffectsInstallation", "upgradeGuideLink"],
+    ["ServedCertificateWarning", "healthPageLink"],
   ] as Array<[string, DestinationKey]>)(
     "%s omits its action when the destination is absent",
     (template: string, key: DestinationKey) => {

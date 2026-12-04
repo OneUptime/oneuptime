@@ -111,6 +111,7 @@ RunCron(
       await runEvaluateInstanceCapacityWithLock();
     } catch (error) {
       logger.error(`${INSTANCE_CAPACITY_JOB_NAME}: ${getErrorMessage(error)}`);
+      throw error;
     }
   },
 );

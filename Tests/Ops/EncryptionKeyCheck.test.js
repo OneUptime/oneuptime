@@ -37,6 +37,7 @@ const {
   decryptStrict,
   readDump,
   judge,
+  keyFileAnswer,
 } = require(SCRIPT);
 
 /*
@@ -341,5 +342,37 @@ describe("restore.sh runs it with config.env's ENCRYPTION_SECRET", () => {
 
     expect(result.status).toBe(EXIT_CANNOT_TELL);
     expect(result.stdout).toContain("cannot say whether ENCRYPTION_SECRET");
+  });
+
+  /*
+   * With ENCRYPTION_SECRET_FILE in config.env (#12881), the app reads the
+   * key from a file inside its container, such as a Docker secret, and
+   * config.env holds none: a check with config.env's empty key would stop
+   * every restore. It cannot tell instead, and says why: restore.sh then
+   * reminds, and goes on.
+   */
+  test("with the key in the file ENCRYPTION_SECRET_FILE names: exit 2, naming the file", () => {
+    const result = spawnSync(process.execPath, [SCRIPT], {
+      input: dump,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        ENCRYPTION_SECRET: "",
+        ENCRYPTION_SECRET_FILE: "/run/secrets/encryption_secret",
+      },
+    });
+
+    expect(result.status).toBe(EXIT_CANNOT_TELL);
+    expect(result.stdout).toBe(
+      "ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE in config.env names, inside OneUptime's containers, so this backup's key was not checked: make sure that file holds the key of the installation that made this backup.\n",
+    );
+  });
+
+  test("keyFileAnswer is null without ENCRYPTION_SECRET_FILE, or with it empty", () => {
+    expect(keyFileAnswer({ ENCRYPTION_SECRET: "right-key" })).toBeNull();
+    expect(keyFileAnswer({ ENCRYPTION_SECRET_FILE: "  " })).toBeNull();
+    expect(
+      keyFileAnswer({ ENCRYPTION_SECRET_FILE: " /run/secrets/key " }).exitCode,
+    ).toBe(EXIT_CANNOT_TELL);
   });
 });

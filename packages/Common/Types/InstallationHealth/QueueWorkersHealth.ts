@@ -1,5 +1,6 @@
 import { translationKey } from "../Translator";
 import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
+import { InstallationHealthQueueFailures } from "./QueueJobFailuresHealth";
 
 /*
  * WHETHER ANYTHING WORKS THE QUEUES, AS RULES (#12927).
@@ -70,6 +71,12 @@ export interface InstallationHealthQueue {
    * they could not be counted, left out by a reader that does not count them.
    */
   overdue?: number | null | undefined;
+  /*
+   * Its jobs that failed in the last hour, counted by name (#12932,
+   * QueueJobFailuresHealth); null when they could not be read, left out
+   * by a reader that does not count them.
+   */
+  failures?: InstallationHealthQueueFailures | null | undefined;
 }
 
 // Who works the queues on this install, for the fixes: read from the answering server.

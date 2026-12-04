@@ -17,7 +17,8 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  *      delete, then the archive (a row must be deleted before it can be
  *      archived, or it keeps its endpoints and comes back);
  *   3. each sweep sits in its own try: one failing is logged and the others
- *      still run, and the handler never throws;
+ *      still run, and the run then ends as failed through its report
+ *      (#12930);
  *   4. it reports what changed once, and stays quiet when nothing did.
  *
  * The thresholds, the "untouched" definition and the SQL are the service's
@@ -26,7 +27,7 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  * loaded.
  */
 
-type CronHandler = () => Promise<void>;
+type CronHandler = (deadline?: unknown, report?: unknown) => Promise<void>;
 
 interface CronOptions {
   schedule: string;
@@ -80,6 +81,7 @@ import logger from "Common/Server/Utils/Logger";
 
 // Imported for its side effect: RunCron (mocked above) records the handler.
 import "../../../../FeatureSet/Workers/Jobs/DatabaseServer/CleanupStaleResources";
+import CronRunReport from "../../../../FeatureSet/Workers/Utils/CronRunReport";
 
 const JOB_NAME: string = "DatabaseServer:CleanupStaleResources";
 
@@ -99,14 +101,14 @@ interface LoggerMock {
 const service: ServiceMock = DatabaseServerService as unknown as ServiceMock;
 const mockedLogger: LoggerMock = logger as unknown as LoggerMock;
 
-async function runTick(): Promise<void> {
+async function runTick(report?: CronRunReport): Promise<void> {
   const handler: CronHandler | undefined = mockCapturedJobs[JOB_NAME];
   if (!handler) {
     throw new Error(
       `Cron handler ${JOB_NAME} was not registered - the RunCron mock never saw it.`,
     );
   }
-  await handler();
+  await handler(undefined, report);
 }
 
 beforeEach(() => {
@@ -249,7 +251,7 @@ describe("each sweep is isolated", () => {
     );
   });
 
-  test("all failing still never throws, and each failure is logged once", async () => {
+  test("all failing still runs every sweep, logs each failure once, and fails the run", async () => {
     service.markDisconnectedDatabaseServers.mockRejectedValue(
       new Error("redis exploded"),
     );
@@ -258,12 +260,26 @@ describe("each sweep is isolated", () => {
     );
     service.autoArchiveStaleDatabaseServers.mockRejectedValue("not an Error");
 
-    await expect(runTick()).resolves.toBeUndefined();
+    const report: CronRunReport = new CronRunReport();
+
+    await expect(runTick(report)).resolves.toBeUndefined();
 
     expect(mockedLogger.error).toHaveBeenCalledTimes(3);
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("not an Error"),
     );
+    // RunCron fails the run with this once it returns (#12930).
+    expect(report.getFailure()?.message).toBe(
+      "3 parts of the run failed, the first: redis exploded",
+    );
+  });
+
+  test("a run in which every sweep worked reports nothing", async () => {
+    const report: CronRunReport = new CronRunReport();
+
+    await runTick(report);
+
+    expect(report.hasFailed()).toBe(false);
   });
 
   test("a sweep that throws synchronously is contained too", async () => {

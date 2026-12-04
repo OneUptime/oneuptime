@@ -145,7 +145,7 @@ describe("the AuditLogExport area", () => {
     expect(addJobSpy.mock.calls.length).toBe(before);
   });
 
-  test("a run exports every export, and a failed run is logged rather than thrown", async () => {
+  test("a run exports every export, and a failed run is logged and fails its job", async () => {
     const exportAll: jest.SpyInstance = jest
       .spyOn(AuditLogExporter.prototype, "exportAll")
       .mockResolvedValueOnce({ exports: [] } as never)
@@ -161,8 +161,8 @@ describe("the AuditLogExport area", () => {
     expect(exportAll).toHaveBeenCalledTimes(1);
     expect(logged).not.toHaveBeenCalled();
 
-    await expect(JobDictionary.getJobFunction(JOB_NAME)()).resolves.toBe(
-      undefined,
+    await expect(JobDictionary.getJobFunction(JOB_NAME)()).rejects.toThrow(
+      "Postgres is down",
     );
 
     expect(exportAll).toHaveBeenCalledTimes(2);

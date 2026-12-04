@@ -18,6 +18,18 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * own linking it, a guide opening in a new tab. A healthy server says so in
  * one line, and a read that fails says so rather than drawing nothing. In
  * every language the Admin Dashboard speaks.
+ *
+ * With the Workers' record (#12786): each finding says since when it has
+ * been there and how often it was there in the last 7 days, what cleared in
+ * the last 24 hours is listed under the findings, and a record the Workers
+ * stopped writing says since when. Re-check asks for a live answer.
+ *
+ * Its first line is the verdict (#12795): how many need fixing and how many
+ * to watch, and since when. A shared visitor address's row says what the
+ * card the landing page leaves out would have.
+ *
+ * A finding that began within 2 hours after an upgrade, a settings save or
+ * a migration run says what changed (#12800).
  */
 
 const mockGet: MockFunction = getJestMockFunction();
@@ -66,24 +78,74 @@ jest.mock("../../../UI/Config", () => {
 import InstallationHealthSummary, {
   INSTALLATION_HEALTH_API_ROUTE,
   INSTALLATION_HEALTH_COPY,
+  INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstallationHealthSummary";
+import { UNCHECKED_COPY } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/UncheckedChecks";
+import {
+  FINDINGS_HISTORY_API_ROUTE,
+  FINDINGS_HISTORY_COPY,
+  formatHistoryDuration,
+  formatHistoryMoment,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/FindingsHistoryData";
 import HealthIndex from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Index";
+import {
+  CHANGES_SHOWN_WITH_A_FINDING,
+  INSTANCE_CHANGE_COPY,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstanceChangeWords";
+import {
+  VISITOR_ADDRESSES_API_ROUTE,
+  VISITOR_ADDRESSES_COMPOSE_GUIDE,
+  VISITOR_ADDRESSES_COPY,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/VisitorAddressesSummary";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
 import InstallationHealthUtil, {
+  INSTALLATION_HEALTH_CHECK_TITLES,
+  INSTALLATION_HEALTH_SECONDS,
+  INSTALLATION_HEALTH_CUSTOM_DOMAINS,
+  INSTALLATION_HEALTH_UPLOADED_CERTIFICATES,
+  INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS,
+  INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS,
+  INSTALLATION_HEALTH_TLS_NOT_ISSUED_WORDS,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_SETUP_FIX,
+  INSTALLATION_HEALTH_SLOW_PING_WORDS,
+  INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS,
+  INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE,
+  INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_REASON_WORDS,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
+  INSTALLATION_HEALTH_UNCHECKED_FIX,
+  INSTALLATION_HEALTH_UNCHECKED_WORDS,
   INSTALLATION_HEALTH_WORDS,
   InstallationHealthAnswer,
+  InstallationHealthCheck,
   InstallationHealthFacts,
   InstallationHealthFindingId,
   InstallationHealthLevel,
+  InstallationHealthUncheckedReason,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import {
+  NOT_RECEIVING_TIMES,
+  NOT_RECEIVING_WORDS,
+  TELEMETRY_LOST_WORDS,
+} from "../../../Types/InstallationHealth/ReceivingHistory";
+import {
+  TELEMETRY_REFUSED_BATCHES,
+  TELEMETRY_REFUSED_LIMIT,
+  TELEMETRY_REFUSED_MORE_PROJECTS,
+  VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
+} from "../../../Types/InstallationHealth/TelemetryRefusals";
+import {
+  CLOCK_SKEW_BEHIND_WORDS,
+  CLOCK_SKEW_SECONDS,
+} from "../../../Types/InstallationHealth/ClockSkew";
+import { INSTALLATION_HEALTH_SETUP_REASON_WORDS } from "../../../Types/InstallationHealth/InstallationHealthSetupReason";
 import { JSONObject } from "../../../Types/JSON";
 import {
   ServerSendingChannel,
@@ -92,6 +154,7 @@ import {
 import ServerSetupChecklistUtil, {
   SERVER_SETUP_CHECKS,
   SERVER_SETUP_STATUS_WORDS,
+  ServerInstallKind,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
@@ -110,7 +173,13 @@ import {
   PROCESS_RESTARTING_WORDS,
   PROCESS_RESTART_TIMES,
 } from "../../../Types/InstallationHealth/ProcessHealth";
+import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../Types/InstallationHealth/InstallKindWords";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import { withPlainSpaces } from "../../../Types/NoBreakSpaces";
+import {
+  WORKSPACE_APP_PROBLEM_WORDS,
+  WORKSPACE_APP_TITLES,
+} from "../../../Types/Workspace/WorkspaceAppHealth";
 import {
   getUnexplainedServerErrorMessage,
   ERROR_REFERENCE_FIELD,
@@ -184,6 +253,41 @@ function channel(
 }
 
 // A server with a lot wrong: Valkey down, a disk filling, no email, an update.
+/*
+ * The server setup checklist's answer: a server set up but for email, or
+ * with email working too.
+ */
+function serverSetupOf(
+  email: ServerSendingState,
+): InstallationHealthFacts["serverSetup"] {
+  return ServerSetupChecklistUtil.getAnswer({
+    facts: {
+      isHttpsSetUp: true,
+      areSignupsClosed: true,
+      email: channel(ServerSendingChannel.Email, email),
+      sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+      call: channel(ServerSendingChannel.Call, ServerSendingState.Working),
+      emailSentThrough:
+        email === ServerSendingState.Working ? "smtp.example.com" : null,
+      smsSentThrough: "Twilio",
+      callSentThrough: "Twilio",
+      globalProbes: { total: 1, reporting: 1 },
+      updateChecks: {
+        isDisabled: false,
+        lastCheckedAt: EARLIER,
+        lastFailure: null,
+      },
+      lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
+      hasScheduledBackups: true,
+      isBrowserPushSetUp: true,
+      hasAiProvider: true,
+      hasSingleSignOn: true,
+      choices: { choices: {}, hiddenBy: {} },
+    },
+    readerUserId: null,
+  });
+}
+
 function busyFacts(): InstallationHealthFacts {
   return {
     isPostgresConnected: true,
@@ -241,6 +345,146 @@ function answerOf(facts: InstallationHealthFacts): JSONObject {
 const respond: (data: JSONObject) => void = (data: JSONObject): void => {
   mockGet.mockResolvedValue(new HTTPResponse<JSONObject>(200, data, {}));
 };
+
+// The route a call to the API asked, from /admin/health/ on.
+function routeOf(call: Array<unknown>): string {
+  const pathname: string = new globalThis.URL(
+    String((call[0] as { url: URL }).url),
+  ).pathname;
+
+  return pathname.slice(pathname.indexOf("/admin/health/"));
+}
+
+// The calls that asked the doctor, and not the Workers' record.
+function doctorCalls(): Array<Array<unknown>> {
+  return mockGet.mock.calls.filter((call: Array<unknown>): boolean => {
+    return routeOf(call) === INSTALLATION_HEALTH_API_ROUTE;
+  });
+}
+
+const HOUR: number = 60 * 60 * 1000;
+
+/*
+ * A text as a reader reads it: without the isolates a sentence sets its
+ * values in, and with the no-break space that holds a figure to its unit as
+ * a space.
+ */
+function asRead(text: string): string {
+  return withoutIsolateMarks(text).replace(/\u00a0/g, " ");
+}
+
+function readText(element: HTMLElement): string {
+  return asRead(element.textContent || "");
+}
+
+function hoursAgo(hours: number): string {
+  return new Date(Date.now() - hours * HOUR).toISOString();
+}
+
+// A period of the Workers' record, as GET /findings-history answers it.
+function periodOf(data: {
+  findingKey: string;
+  level?: "fix" | "warn";
+  openedAt: string;
+  closedAt?: string | null;
+  title?: string;
+  words?: string;
+}): JSONObject {
+  const finding: JSONObject = {
+    id: data.findingKey,
+    level: data.level || "fix",
+    title: data.title || "Background jobs",
+    words: data.words || "Jobs are waiting.",
+    fix: null,
+    values: {},
+    adminPath: null,
+    guidePath: null,
+    sentence: data.words || "Jobs are waiting.",
+    fixSentence: null,
+  };
+
+  return {
+    findingKey: data.findingKey,
+    kind: data.findingKey,
+    level: data.level || "fix",
+    lastLevel: data.level || "fix",
+    openedAt: data.openedAt,
+    lastSeenAt: data.closedAt || hoursAgo(0),
+    clearedAt: data.closedAt || null,
+    closedAt: data.closedAt || null,
+    checkCount: 4,
+    finding: finding,
+    worstFinding: finding,
+  };
+}
+
+// A change to the server, as GET /findings-history answers it (#12800).
+function changeOf(data: {
+  id: string;
+  kind: string;
+  at: string;
+  appVersion?: string;
+  fromVersion?: string;
+  fields?: Array<{ name: string; title: string }>;
+  actorName?: string;
+  credential?: string;
+  migrations?: Array<string>;
+}): JSONObject {
+  return {
+    id: data.id,
+    kind: data.kind,
+    at: data.at,
+    appVersion: data.appVersion || "18.2.0",
+    role: null,
+    hostname: null,
+    fromVersion: data.fromVersion || null,
+    fields: data.fields || [],
+    actorUserId: data.actorName ? "admin-1" : null,
+    actorName: data.actorName || null,
+    credential: data.credential || null,
+    migrations: data.migrations || [],
+    migrationCount: (data.migrations || []).length,
+    summary: "",
+  };
+}
+
+function historyOf(
+  periods: Array<JSONObject>,
+  data: {
+    isRecording?: boolean;
+    lastCheckAt?: string;
+    changes?: Array<JSONObject>;
+  } = {},
+): JSONObject {
+  return {
+    from: hoursAgo(8 * 24),
+    to: hoursAgo(0),
+    timezone: "UTC",
+    firstCheckAt: hoursAgo(40 * 24),
+    lastCheckAt: data.lastCheckAt || hoursAgo(0),
+    isRecording: data.isRecording ?? true,
+    periods: periods,
+    days: [],
+    gaps: [],
+    changes: data.changes || [],
+  };
+}
+
+// The doctor answers `doctor`; the Workers' record answers `history`.
+function respondWith(data: {
+  doctor: JSONObject;
+  history: JSONObject | HTTPErrorResponse;
+}): void {
+  mockGet.mockImplementation(async (call: unknown): Promise<unknown> => {
+    if (routeOf([call]) === FINDINGS_HISTORY_API_ROUTE) {
+      return data.history instanceof HTTPErrorResponse
+        ? data.history
+        : new HTTPResponse<JSONObject>(200, data.history, {});
+    }
+
+    return new HTTPResponse<JSONObject>(200, data.doctor, {});
+  });
+}
 
 async function renderIn(
   locale: string,
@@ -328,6 +572,217 @@ describe("the card", () => {
     expect(rows[0]).toHaveTextContent(
       "Check that Valkey is running, and read its log for the reason.",
     );
+  });
+
+  /*
+   * #12759: a check that could not run is never read as all right. With
+   * nothing found, the card says how many checks ran and how many could
+   * not, and names them, a row for each reason.
+   */
+  test("nothing found while a check could not run: how many ran of how many, never everything looks right, and the check named with why", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        isValkeyConnected: true,
+        clickhouseDisks: [],
+        // The server's processes were read (#12763), so their check ran.
+        processes: {
+          checkedAt: EARLIER,
+          installKind: ServerInstallKind.DockerCompose,
+          running: [],
+          ended: [],
+          missingRoles: [],
+        },
+        version: {
+          current: "14.0.108",
+          latest: "14.0.108",
+          isUpdateAvailable: false,
+          isUpdateCheckDisabled: false,
+        },
+        serverSetup: null,
+        // Valkey did not list its connections: who works the queues is not known.
+        queues: [{ name: "Worker", waiting: 0, workers: null, overdue: null }],
+        ownChecks: { alertsLateSince: null, capacityLateSince: null },
+      }),
+    );
+
+    await renderIn("en");
+
+    const total: number = Object.values(InstallationHealthCheck).length;
+
+    expect(screen.queryByTestId("installation-health-all-right")).toBeNull();
+    expect(
+      screen.getByTestId("installation-health-unchecked-summary"),
+    ).toHaveTextContent(
+      `Nothing wrong found in ${total - 1} of ${total} checks; 1 could not run.`,
+    );
+
+    const rows: Array<HTMLElement> = screen.getAllByRole("listitem");
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveAttribute(
+      "data-testid",
+      `installation-health-unchecked-${InstallationHealthCheck.QueueWorkers}`,
+    );
+    expect(
+      within(rows[0]!).getByTestId("installation-health-unchecked-title"),
+    ).toHaveTextContent("Queue workers");
+    expect(
+      within(rows[0]!).getByTestId("installation-health-unchecked-words"),
+    ).toHaveTextContent(
+      INSTALLATION_HEALTH_UNCHECKED_WORDS[
+        InstallationHealthUncheckedReason.ConnectionsUnlisted
+      ],
+    );
+  });
+
+  test("a check whose own read failed is a finding worth a look, said once, not again in a row of its own", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        isValkeyConnected: true,
+        clickhouseDisks: [],
+        version: {
+          current: "14.0.108",
+          latest: "14.0.108",
+          isUpdateAvailable: false,
+          isUpdateCheckDisabled: false,
+        },
+        serverSetup: null,
+        queues: [{ name: "Worker", waiting: 0, workers: 1, overdue: 0 }],
+        ownChecks: { alertsLateSince: null, capacityLateSince: null },
+        unchecked: [
+          {
+            check: InstallationHealthCheck.ClickhouseDisk,
+            reason: InstallationHealthUncheckedReason.Failed,
+            error: "Timeout error.",
+          },
+        ],
+      }),
+    );
+
+    await renderIn("en");
+
+    const rows: Array<HTMLElement> = screen.getAllByRole("listitem");
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveAttribute("data-level", "warn");
+    expect(
+      within(rows[0]!).getByTestId("installation-health-finding-title"),
+    ).toHaveTextContent("ClickHouse disk");
+    expect(
+      within(rows[0]!).getByTestId("installation-health-finding-words"),
+    ).toHaveTextContent("Could not be checked: Timeout error.");
+    expect(rows[0]).toHaveTextContent(INSTALLATION_HEALTH_UNCHECKED_FIX.failed);
+    // Counted with the findings, in the verdict's words since #12795.
+    expect(
+      screen.getByTestId("installation-health-warn-count"),
+    ).toHaveTextContent("1 to watch");
+    expect(screen.queryByTestId("installation-health-all-right")).toBeNull();
+    expect(
+      screen.queryByTestId("installation-health-unchecked-summary"),
+    ).toBeNull();
+  });
+
+  /*
+   * #12760: a check whose read ran out of time says the seconds it had in
+   * the reader's plural, as a finding's counts are, not as the server wrote
+   * them in English.
+   */
+  test("a check that ran out of time says its seconds in the reader's plural", async () => {
+    respond({
+      findings: [],
+      checked: [InstallationHealthCheck.Clickhouse],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.QueueWorkers,
+          title: "Queue workers",
+          words:
+            INSTALLATION_HEALTH_UNCHECKED_WORDS[
+              InstallationHealthUncheckedReason.TimedOut
+            ],
+          // Not what the card says: it says the count.
+          values: { seconds: "1 seconds" },
+          plurals: {
+            seconds: { count: 1, ...INSTALLATION_HEALTH_SECONDS },
+          },
+          sentence: "Could not be checked: no answer within 1 seconds.",
+        },
+      ],
+      version: {},
+      checkedAt: EARLIER,
+    });
+
+    await renderIn("en");
+
+    expect(
+      screen.getByTestId(
+        `installation-health-unchecked-${InstallationHealthCheck.QueueWorkers}`,
+      ),
+    ).toHaveTextContent("Could not be checked: no answer within 1 second.");
+  });
+
+  test("checks that could not run for one reason share a row, after the findings, naming each", async () => {
+    const words: string =
+      INSTALLATION_HEALTH_UNCHECKED_WORDS[
+        InstallationHealthUncheckedReason.DatastoreDown
+      ];
+    const sentence: string =
+      "Could not be checked, as PostgreSQL does not answer.";
+
+    respond({
+      findings: [
+        {
+          id: InstallationHealthFindingId.Postgres,
+          level: "fix",
+          title: "PostgreSQL",
+          words:
+            "PostgreSQL does not answer, so OneUptime cannot read or save anything.",
+        },
+      ],
+      checked: [InstallationHealthCheck.Clickhouse],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.Migrations,
+          title: "Database migrations",
+          words: words,
+          values: { datastore: "PostgreSQL" },
+          sentence: sentence,
+        },
+        {
+          check: InstallationHealthCheck.Version,
+          title: "Version",
+          words: words,
+          values: { datastore: "PostgreSQL" },
+          sentence: sentence,
+        },
+      ],
+      version: {},
+      checkedAt: EARLIER,
+    });
+
+    await renderIn("en");
+
+    const rows: Array<HTMLElement> = screen.getAllByRole("listitem");
+
+    expect(
+      rows.map((row: HTMLElement): string | null => {
+        return row.getAttribute("data-testid");
+      }),
+    ).toEqual([
+      `installation-health-${InstallationHealthFindingId.Postgres}`,
+      `installation-health-unchecked-${InstallationHealthCheck.Migrations}`,
+    ]);
+    expect(
+      within(rows[1]!).getByTestId("installation-health-unchecked-title"),
+    ).toHaveTextContent("Database migrations, Version");
+    expect(
+      within(rows[1]!).getByTestId("installation-health-unchecked-words"),
+    ).toHaveTextContent(sentence);
+    // Something to fix: no count of checks in its place.
+    expect(
+      screen.queryByTestId("installation-health-unchecked-summary"),
+    ).toBeNull();
   });
 
   /*
@@ -431,7 +886,82 @@ describe("the card", () => {
     expect(command.querySelector("code")).toHaveTextContent("npm run doctor");
     expect(command.querySelector("code")).toHaveAttribute("dir", "ltr");
     expect(within(command).getByRole("button")).toHaveAccessibleName("Copy");
-    expect(description.textContent).toBe(INSTALLATION_HEALTH_COPY.description);
+    // "5 minutes" is held on one line, as a page holds a figure to its unit.
+    expect(readText(description)).toBe(INSTALLATION_HEALTH_COPY.description);
+  });
+
+  /*
+   * #12793: a Kubernetes install has no npm run doctor; its check is
+   * diagnose.sh. A server that cannot tell names both, each with its install.
+   */
+  test.each([
+    {
+      installKind: ServerInstallKind.Kubernetes as const,
+      commands: ["./diagnose.sh"],
+    },
+    {
+      installKind: ServerInstallKind.Unknown as const,
+      commands: ["npm run doctor", "./diagnose.sh"],
+    },
+  ])(
+    "on $installKind, its description names the check of that install",
+    async ({
+      installKind,
+      commands,
+    }: {
+      installKind: ServerInstallKind.Kubernetes | ServerInstallKind.Unknown;
+      commands: Array<string>;
+    }) => {
+      process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] = installKind;
+
+      try {
+        respond(answerOf(busyFacts()));
+
+        await renderIn("en");
+
+        const description: HTMLElement = screen.getByTestId(
+          "installation-health-description",
+        );
+
+        expect(
+          within(description)
+            .getAllByTestId("error-where-to-look-command")
+            .map((command: HTMLElement): string => {
+              return command.querySelector("code")?.textContent || "";
+            }),
+        ).toEqual(commands);
+        /*
+         * Drawn with "5 minutes" held on one line (NoBreakSpaces): the card
+         * is served the answer the Workers check every 5 minutes (#12786).
+         */
+        expect(withPlainSpaces(description.textContent || "")).toBe(
+          INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL[installKind],
+        );
+      } finally {
+        delete process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY];
+      }
+    },
+  );
+
+  test("on Docker Compose, its description is as it was", async () => {
+    process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] =
+      ServerInstallKind.DockerCompose;
+
+    try {
+      respond(answerOf(busyFacts()));
+
+      await renderIn("en");
+
+      // "5 minutes" held on one line, as above.
+      expect(
+        withPlainSpaces(
+          screen.getByTestId("installation-health-description").textContent ||
+            "",
+        ),
+      ).toBe(INSTALLATION_HEALTH_COPY.description);
+    } finally {
+      delete process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY];
+    }
   });
 
   test("a step of the server setup checklist, in its own words, sends the admin to Server setup", async () => {
@@ -472,6 +1002,42 @@ describe("the card", () => {
 
     expect(guide).toHaveAttribute("href", "/docs/installation/upgrading");
     expect(guide).toHaveAttribute("target", "_blank");
+  });
+
+  test("the custom domains a TLS finding groups each link their project (#12969)", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        tlsCertificateIssues: [1, 2].map((index: number) => {
+          return {
+            domain: `status${index}.acme.com`,
+            status: "expiring_soon" as const,
+            daysUntilExpiry: 10,
+            recentOrderFailures: 3,
+            lastOrderError: `We could not renew the certificate of status${index}.acme.com because its CNAME record could not be verified.`,
+            isPrimaryHost: false,
+            lastOrderCause: "cname-removed",
+            projectIds: [`project-${index}`],
+          };
+        }),
+      }),
+    );
+
+    await renderIn("en");
+
+    const row: HTMLElement = screen.getByTestId(
+      `installation-health-${InstallationHealthFindingId.TlsCustomDomainCertificates}`,
+    );
+
+    expect(row).toHaveTextContent(
+      "Certificates of 2 custom domains are failing to renew",
+    );
+    expect(
+      within(row).getByRole("link", { name: "status2.acme.com" }),
+    ).toHaveAttribute("href", "/admin/projects/project-2");
+    expect(
+      within(row).getByRole("link", { name: "status1.acme.com" }),
+    ).toHaveAttribute("href", "/admin/projects/project-1");
   });
 
   /*
@@ -542,7 +1108,7 @@ describe("the card", () => {
       await flush();
 
       expect(screen.getAllByRole("listitem").length).toBe(4);
-      expect(mockGet).toHaveBeenCalledTimes(3);
+      expect(doctorCalls()).toHaveLength(3);
     } finally {
       window.history.pushState({}, "", "/");
     }
@@ -635,18 +1201,30 @@ describe("the card", () => {
     expect(recheckBtn).not.toBeDisabled();
   });
 
-  test("shows Fix and Warn summary pills, checkedAt timestamp, and Re-check reloads in place", async () => {
+  test("its first line is the verdict, with when it was checked, and Re-check reloads in place", async () => {
     respond(answerOf(busyFacts()));
 
     await renderIn("en");
 
     // busyFacts produces 2 Fix (Valkey, setup-email) and 2 Warn (ClickHouse disk, UpdateAvailable).
+    const verdict: HTMLElement = screen.getByTestId(
+      "installation-health-verdict",
+    );
+
+    expect(verdict).toHaveAttribute("data-level", "fix");
     expect(
-      screen.getByTestId("installation-health-fix-count"),
-    ).toHaveTextContent("2 fixes");
+      within(verdict).getByTestId("installation-health-fix-count"),
+    ).toHaveTextContent("2 need fixing");
     expect(
-      screen.getByTestId("installation-health-warn-count"),
-    ).toHaveTextContent("2 warnings");
+      within(verdict).getByTestId("installation-health-fix-count"),
+    ).toHaveClass("text-red-700");
+    expect(
+      within(verdict).getByTestId("installation-health-warn-count"),
+    ).toHaveTextContent("2 to watch");
+    // Nothing comes before it in the card.
+    expect(
+      screen.getByTestId("installation-health").querySelector("[data-testid]"),
+    ).toBe(verdict);
     expect(
       screen.getByTestId("installation-health-checked-at"),
     ).toHaveTextContent(/Checked /);
@@ -661,9 +1239,59 @@ describe("the card", () => {
     });
     await flush();
 
-    expect(mockGet).toHaveBeenCalledTimes(2);
+    expect(doctorCalls()).toHaveLength(2);
     expect(screen.getByTestId("installation-health-all-right")).toBeVisible();
+    expect(screen.queryByTestId("installation-health-verdict")).toBeNull();
     expect(screen.queryByTestId("installation-health-fix-count")).toBeNull();
+    expect(screen.queryByTestId("installation-health-warn-count")).toBeNull();
+  });
+
+  test("with only warnings, the verdict says how many to watch, in amber", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        isValkeyConnected: true,
+        serverSetup: serverSetupOf(ServerSendingState.Working),
+      }),
+    );
+
+    await renderIn("en");
+
+    const verdict: HTMLElement = screen.getByTestId(
+      "installation-health-verdict",
+    );
+
+    expect(verdict).toHaveAttribute("data-level", "warn");
+    expect(
+      within(verdict).queryByTestId("installation-health-fix-count"),
+    ).toBeNull();
+    expect(
+      within(verdict).getByTestId("installation-health-warn-count"),
+    ).toHaveTextContent("2 to watch");
+  });
+
+  test("one to fix reads in the singular", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        clickhouseDisks: [
+          { name: "clickhouse default", freeInBytes: 60, totalInBytes: 100 },
+        ],
+        version: {
+          current: "14.0.108",
+          latest: "14.0.108",
+          isUpdateAvailable: false,
+          isUpdateCheckDisabled: false,
+        },
+        serverSetup: serverSetupOf(ServerSendingState.Working),
+      }),
+    );
+
+    await renderIn("en");
+
+    expect(
+      screen.getByTestId("installation-health-fix-count"),
+    ).toHaveTextContent("1 needs fixing");
     expect(screen.queryByTestId("installation-health-warn-count")).toBeNull();
   });
 
@@ -681,16 +1309,412 @@ describe("the card", () => {
     await renderIn("en", <HealthIndex />);
 
     const card: HTMLElement = screen.getByTestId("installation-health");
-    const later: Array<HTMLElement> = screen.queryAllByText(
-      "Available on every edition",
-    );
+    // On the Community Edition, the page's last line.
+    const note: HTMLElement = screen.getByTestId("enterprise-health-note");
 
     expect(card).toBeVisible();
-    expect(later.length).toBeGreaterThan(0);
     expect(
-      card.compareDocumentPosition(later[0]!) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      card.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    // The side menu is the way to the other pages: no grid of them here.
+    expect(screen.queryByText("Available on every edition")).toBeNull();
+  });
+
+  test("a shared visitor address's row says what its card would, and the card stays out", async () => {
+    const answer: JSONObject = answerOf({
+      ...busyFacts(),
+      sharedVisitorAddresses: [{ address: "10.0.0.5", people: 4 }],
+    });
+
+    mockGet.mockImplementation(async (data: unknown): Promise<unknown> => {
+      const route: string = routeOf([data]);
+
+      if (route === INSTALLATION_HEALTH_API_ROUTE) {
+        return new HTTPResponse<JSONObject>(200, answer, {});
+      }
+
+      if (route === VISITOR_ADDRESSES_API_ROUTE) {
+        return new HTTPResponse<JSONObject>(
+          200,
+          {
+            checked: true,
+            addresses: [{ address: "10.0.0.5", people: 4 }],
+            addressCount: 1,
+          },
+          {},
+        );
+      }
+
+      return new HTTPErrorResponse(404, {}, {});
+    });
+
+    await renderIn("en", <HealthIndex />);
+    await flush();
+
+    const row: HTMLElement = screen.getByTestId(
+      `installation-health-${InstallationHealthFindingId.SharedVisitorAddresses}`,
+    );
+    // Read once the row is there.
+    const inRow: HTMLElement = await within(row).findByTestId(
+      "visitor-addresses-in-finding",
+    );
+
+    expect(
+      within(inRow).getByTestId("visitor-addresses-list"),
+    ).toHaveTextContent("10.0.0.5");
+    expect(
+      within(inRow).getByRole("link", {
+        name: VISITOR_ADDRESSES_COPY.composeGuide,
+      }),
+    ).toHaveAttribute("href", VISITOR_ADDRESSES_COMPOSE_GUIDE);
+    // Said once: the card that says the same is not on the page.
+    expect(screen.getAllByTestId("visitor-addresses")).toHaveLength(1);
+    expect(screen.queryByText(VISITOR_ADDRESSES_COPY.title)).toBeNull();
+  });
+});
+
+describe("the card, with the Workers' record (#12786)", () => {
+  test("loading it serves the answer the Workers kept; Re-check asks for a live one", async () => {
+    respond(answerOf(busyFacts()));
+
+    await renderIn("en");
+
+    expect(String((doctorCalls()[0]![0] as { url: URL }).url)).not.toContain(
+      "live=",
+    );
+
+    await act(async () => {
+      screen
+        .getByRole("button", { name: INSTALLATION_HEALTH_COPY.recheck })
+        .click();
+    });
+    await flush();
+
+    expect(String((doctorCalls()[1]![0] as { url: URL }).url)).toContain(
+      "live=true",
+    );
+  });
+
+  test("asks the record for today and the 7 days before it, in the reader's zone", async () => {
+    respond(answerOf(busyFacts()));
+
+    await renderIn("en");
+
+    const call: Array<unknown> | undefined = mockGet.mock.calls.find(
+      (candidate: Array<unknown>): boolean => {
+        return routeOf(candidate) === FINDINGS_HISTORY_API_ROUTE;
+      },
+    );
+    const url: globalThis.URL = new globalThis.URL(
+      String((call![0] as { url: URL }).url),
+    );
+
+    expect(url.searchParams.get("days")).toBe("8");
+    expect(url.searchParams.get("timezone")).toBeTruthy();
+  });
+
+  test("each finding says since when it has been there, and how often it was there before", async () => {
+    const openedAt: string = hoursAgo(2 + 40 / 60);
+
+    respondWith({
+      doctor: answerOf(busyFacts()),
+      history: historyOf([
+        periodOf({ findingKey: InstallationHealthFindingId.Valkey, openedAt }),
+        ...[1, 2, 3, 4].map((day: number): JSONObject => {
+          return periodOf({
+            findingKey: InstallationHealthFindingId.Valkey,
+            openedAt: hoursAgo(day * 24 + 1),
+            closedAt: hoursAgo(day * 24),
+          });
+        }),
+        // Longer ago than 7 days: not counted.
+        periodOf({
+          findingKey: InstallationHealthFindingId.Valkey,
+          openedAt: hoursAgo(8 * 24 + 1),
+          closedAt: hoursAgo(7 * 24 + 23),
+        }),
+      ]),
+    });
+
+    await renderIn("en");
+
+    const valkey: HTMLElement = screen.getByTestId(
+      `installation-health-${InstallationHealthFindingId.Valkey}`,
+    );
+    const since: HTMLElement = within(valkey).getByTestId(
+      "installation-health-finding-since",
+    );
+
+    expect(readText(since)).toContain(
+      asRead(
+        `Since ${formatHistoryMoment(openedAt)} (${formatHistoryDuration(
+          (2 * 60 + 40) * 60,
+        )})`,
+      ),
+    );
+    expect(
+      within(valkey).getByTestId("installation-health-finding-also-seen"),
+    ).toHaveTextContent("Also seen 4 times in the last 7 days");
+
+    // A finding the record has no open period for says nothing of when.
+    expect(
+      within(
+        screen.getByTestId(
+          `installation-health-${InstallationHealthFindingId.ClickhouseDisk}`,
+        ),
+      ).queryByTestId("installation-health-finding-since"),
+    ).toBeNull();
+  });
+
+  test("a Fix that came and went overnight is listed in the morning, with its start and its end", async () => {
+    const openedAt: string = hoursAgo(7);
+    const closedAt: string = hoursAgo(7 - 20 / 60);
+
+    respondWith({
+      doctor: { findings: [], checked: [], version: {}, checkedAt: EARLIER },
+      history: historyOf([
+        periodOf({
+          findingKey: InstallationHealthFindingId.QueueBacklog,
+          openedAt,
+          closedAt,
+        }),
+        // Cleared longer ago than a day: not listed.
+        periodOf({
+          findingKey: InstallationHealthFindingId.ClickhouseDisk,
+          openedAt: hoursAgo(30),
+          closedAt: hoursAgo(29),
+          title: "ClickHouse disk",
+        }),
+      ]),
+    });
+
+    await renderIn("en");
+
+    // Nothing needs attention now...
+    expect(screen.getByTestId("installation-health-all-right")).toBeVisible();
+
+    // ...and what did overnight is listed, with when.
+    const cleared: HTMLElement = screen.getByTestId(
+      "installation-health-cleared",
+    );
+
+    expect(cleared).toHaveTextContent(FINDINGS_HISTORY_COPY.clearedRecently);
+
+    const rows: Array<HTMLElement> = within(cleared).getAllByTestId(
+      "installation-health-cleared-period",
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("Background jobs");
+    expect(readText(within(rows[0]!).getByTestId("history-period-when"))).toBe(
+      asRead(
+        `Needed fixing from ${formatHistoryMoment(openedAt)} to ${formatHistoryMoment(
+          closedAt,
+        )} (${formatHistoryDuration(20 * 60)}).`,
+      ),
+    );
+  });
+
+  test(`a finding that began within 2 hours after a change to the server says what changed, newest first, ${CHANGES_SHOWN_WITH_A_FINDING} at most (#12800)`, async () => {
+    const openedAt: number = Date.now() - 2 * HOUR;
+    const before: (minutes: number) => string = (minutes: number): string => {
+      return new Date(openedAt - minutes * 60 * 1000).toISOString();
+    };
+
+    respondWith({
+      doctor: answerOf(busyFacts()),
+      history: historyOf(
+        [
+          periodOf({
+            findingKey: InstallationHealthFindingId.Valkey,
+            openedAt: new Date(openedAt).toISOString(),
+          }),
+        ],
+        {
+          changes: [
+            // After it began, and a process that started: not said.
+            changeOf({
+              id: "later",
+              kind: "version-changed",
+              at: new Date(openedAt + 10 * 60 * 1000).toISOString(),
+              fromVersion: "18.2.0",
+              appVersion: "18.2.1",
+            }),
+            changeOf({ id: "started", kind: "process-started", at: before(5) }),
+            changeOf({
+              id: "upgraded",
+              kind: "version-changed",
+              at: before(30),
+              fromVersion: "18.1.0",
+            }),
+            changeOf({
+              id: "migrated",
+              kind: "migrations-ran",
+              at: before(35),
+              migrations: [
+                "AddA1809210010000",
+                "AddB1809210020000",
+                "AddC1809210030000",
+                "AddD1809210040000",
+              ],
+            }),
+            changeOf({
+              id: "saved-with-key",
+              kind: "settings-changed",
+              at: before(40),
+              fields: [
+                { name: "smtpHost", title: "SMTP Host" },
+                { name: "smtpPort", title: "SMTP Port" },
+              ],
+              actorName: "Ada Admin",
+              credential: "Master API Key",
+            }),
+            changeOf({
+              id: "saved",
+              kind: "settings-changed",
+              at: before(90),
+              fields: [{ name: "disableSignup", title: "Disable Signup" }],
+            }),
+          ],
+        },
+      ),
+    });
+
+    await renderIn("en");
+
+    const valkey: HTMLElement = screen.getByTestId(
+      `installation-health-${InstallationHealthFindingId.Valkey}`,
+    );
+    const changed: HTMLElement = within(valkey).getByTestId(
+      "changed-shortly-before",
+    );
+
+    expect(readText(changed)).toContain(
+      INSTANCE_CHANGE_COPY.changedShortlyBefore,
+    );
+    expect(
+      within(changed)
+        .getAllByTestId("changed-shortly-before-change")
+        .map((item: HTMLElement): string => {
+          return readText(item);
+        }),
+    ).toEqual([
+      asRead(
+        `${formatHistoryMoment(before(30))}: Version changed from 18.1.0 to 18.2.0.`,
+      ),
+      asRead(
+        `${formatHistoryMoment(before(35))}: 4 schema migrations ran: AddA1809210010000, AddB1809210020000, AddC1809210030000, \u2026.`,
+      ),
+      asRead(
+        `${formatHistoryMoment(before(40))}: Ada Admin changed server settings through the Master API Key: SMTP Host, SMTP Port.`,
+      ),
+    ]);
+    expect(readText(changed)).toContain("And 1 more change.");
+
+    // A finding that began with nothing changed before it says nothing of it.
+    expect(
+      within(
+        screen.getByTestId(
+          `installation-health-${InstallationHealthFindingId.ClickhouseDisk}`,
+        ),
+      ).queryByTestId("changed-shortly-before"),
+    ).toBeNull();
+  });
+
+  test("so does one that came and went overnight (#12800)", async () => {
+    const upgradedAt: string = hoursAgo(7.5);
+
+    respondWith({
+      doctor: { findings: [], checked: [], version: {}, checkedAt: EARLIER },
+      history: historyOf(
+        [
+          periodOf({
+            findingKey: InstallationHealthFindingId.QueueBacklog,
+            openedAt: hoursAgo(7),
+            closedAt: hoursAgo(6.5),
+          }),
+        ],
+        {
+          changes: [
+            changeOf({
+              id: "upgraded",
+              kind: "version-changed",
+              at: upgradedAt,
+              fromVersion: "18.1.0",
+            }),
+          ],
+        },
+      ),
+    });
+
+    await renderIn("en");
+
+    const row: HTMLElement = within(
+      screen.getByTestId("installation-health-cleared"),
+    ).getByTestId("installation-health-cleared-period");
+
+    expect(
+      readText(within(row).getByTestId("changed-shortly-before-change")),
+    ).toBe(
+      asRead(
+        `${formatHistoryMoment(upgradedAt)}: Version changed from 18.1.0 to 18.2.0.`,
+      ),
+    );
+  });
+
+  test("a record the Workers stopped writing says since when, and the answer is still today's", async () => {
+    const lastCheckAt: string = hoursAgo(3);
+
+    respondWith({
+      doctor: answerOf(busyFacts()),
+      history: historyOf([], { isRecording: false, lastCheckAt }),
+    });
+
+    await renderIn("en");
+
+    expect(
+      readText(screen.getByTestId("installation-health-not-recorded")),
+    ).toBe(
+      asRead(
+        `No check has been recorded since ${formatHistoryMoment(
+          lastCheckAt,
+        )}. The Workers may have stopped.`,
+      ),
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+  });
+
+  test("a record that cannot be read never hides what needs attention", async () => {
+    respondWith({
+      doctor: answerOf(busyFacts()),
+      history: new HTTPErrorResponse(500, { message: "No record." }, {}),
+    });
+
+    await renderIn("en");
+
+    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.queryByTestId("installation-health-cleared")).toBeNull();
+    expect(screen.queryByTestId("installation-health-not-recorded")).toBeNull();
+    expect(
+      screen.queryByTestId("installation-health-finding-since"),
+    ).toBeNull();
+    expect(screen.getByTestId("installation-health")).not.toHaveTextContent(
+      "No record.",
+    );
+  });
+
+  test("links the last 30 days, on OneUptime Health's History page", async () => {
+    respond(answerOf(busyFacts()));
+
+    await renderIn("en");
+
+    const link: HTMLElement = screen.getByTestId(
+      "installation-health-see-history",
+    );
+
+    expect(link.tagName).toBe("A");
+    expect(readText(link)).toBe(FINDINGS_HISTORY_COPY.seeHistory);
+    expect(link).toHaveAttribute("href", "/admin/health/history");
   });
 });
 
@@ -707,12 +1731,45 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_COPY.readTheGuide,
   INSTALLATION_HEALTH_COPY.recheck,
   INSTALLATION_HEALTH_COPY.checkedAt,
-  INSTALLATION_HEALTH_COPY.fixCount.other,
-  INSTALLATION_HEALTH_COPY.warnCount.other,
+  INSTALLATION_HEALTH_COPY.needFixing.other,
+  INSTALLATION_HEALTH_COPY.toWatch.other,
+  // What the Workers' record says on the card (#12786).
+  FINDINGS_HISTORY_COPY.since,
+  FINDINGS_HISTORY_COPY.alsoSeen.other,
+  FINDINGS_HISTORY_COPY.clearedRecently,
+  FINDINGS_HISTORY_COPY.neededFixing,
+  FINDINGS_HISTORY_COPY.wasWarning,
+  FINDINGS_HISTORY_COPY.needsFixing,
+  FINDINGS_HISTORY_COPY.isWarning,
+  FINDINGS_HISTORY_COPY.notRecordedSince,
+  FINDINGS_HISTORY_COPY.seeHistory,
+  // What changed on the server shortly before a finding began (#12800).
+  INSTANCE_CHANGE_COPY.changedShortlyBefore,
+  INSTANCE_CHANGE_COPY.changeAt,
+  INSTANCE_CHANGE_COPY.versionChanged,
+  INSTANCE_CHANGE_COPY.unknownVersion,
+  INSTANCE_CHANGE_COPY.settingsChanged,
+  INSTANCE_CHANGE_COPY.settingsChangedBy,
+  INSTANCE_CHANGE_COPY.settingsChangedThrough,
+  INSTANCE_CHANGE_COPY.migrationsRan.other,
+  INSTANCE_CHANGE_COPY.moreChanges.other,
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS,
+  INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_REASON_WORDS,
+  INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS,
+  INSTALLATION_HEALTH_CUSTOM_DOMAINS.other,
+  INSTALLATION_HEALTH_UPLOADED_CERTIFICATES.other,
+  INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS,
+  INSTALLATION_HEALTH_TLS_NOT_ISSUED_WORDS,
+  ...Object.values(INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS).flatMap(
+    (variant: { words: string; fix: string } | null): Array<string> => {
+      return variant ? [variant.words, variant.fix] : [];
+    },
+  ),
+  ...Object.values(INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE),
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   // Whether a server works the queues, and its fix for the install (#12927).
@@ -729,14 +1786,52 @@ const CARD_WORDS: Array<string> = [
   PROCESS_RESTART_TIMES.other,
   ...Object.values(PROCESS_LOG_FIXES),
   ...Object.values(PROCESS_MEMORY_FIXES),
+  // The checks that could not run, by name, and why (#12759).
+  UNCHECKED_COPY.summary.other,
+  ...Object.values(INSTALLATION_HEALTH_CHECK_TITLES),
+  ...Object.values(INSTALLATION_HEALTH_UNCHECKED_WORDS),
+  ...Object.values(INSTALLATION_HEALTH_UNCHECKED_FIX),
+  // A read or a ping that ran out of time, and its seconds (#12760).
+  INSTALLATION_HEALTH_SECONDS.other,
+  ...Object.values(INSTALLATION_HEALTH_SLOW_PING_WORDS),
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
+  // A failing channel's words with why (#12942).
+  ...Object.values(INSTALLATION_HEALTH_SETUP_REASON_WORDS),
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];
     },
   ),
+  // Lost telemetry, by why, and the times OneUptime was not receiving (#12761).
+  ...Object.values(TELEMETRY_LOST_WORDS).flatMap(
+    (words: { words: string; fix: string }): Array<string> => {
+      return [words.words, words.fix];
+    },
+  ),
+  ...Object.values(NOT_RECEIVING_WORDS),
+  NOT_RECEIVING_TIMES.other,
+  // The telemetry OneUptime refuses now, and why (#12764).
+  VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
+  ...Object.values(TELEMETRY_REFUSED_BATCHES).map(
+    (words: { one: string; other: string }): string => {
+      return words.other;
+    },
+  ),
+  TELEMETRY_REFUSED_LIMIT.other,
+  TELEMETRY_REFUSED_MORE_PROJECTS.other,
+  // Whether the clocks OneUptime compares agree (#12781).
+  CLOCK_SKEW_BEHIND_WORDS,
+  CLOCK_SKEW_SECONDS.other,
   ...SERVER_SETUP_CHECKS.map((check: { title: string }): string => {
     return check.title;
   }),
+  // The Slack and Microsoft Teams apps' findings, a problem each (#12944).
+  ...Object.values(WORKSPACE_APP_TITLES),
+  ...Object.values(WORKSPACE_APP_PROBLEM_WORDS).flatMap(
+    (words: { words: string; fix: string }): Array<string> => {
+      return [words.words, words.fix];
+    },
+  ),
   ...Object.values(SERVER_SETUP_STATUS_WORDS).flatMap(
     (byStatus: Record<string, string | undefined>): Array<string> => {
       return Object.values(byStatus).filter(

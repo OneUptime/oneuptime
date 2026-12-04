@@ -1,0 +1,209 @@
+# Session replay's settings (#12877): sessionReplay, read by the server as
+# SESSION_REPLAY_ENABLED_BY_DEFAULT, SESSION_REPLAY_INGEST_ENABLED and the
+# limits (Telemetry/Config). The app answers the recorders, the ingest pods
+# take their uploads and the worker stores them, so every one of those pods
+# carries the same values. The chart had no values for them, so a Helm
+# install ran the code's default, replay on, while Docker Compose's
+# config.env shipped it off; both now ship it off.
+suite: Session replay settings
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: keeps session replay off in the app pods when unset, as Docker Compose's config.env does
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_ENABLED_BY_DEFAULT
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_INGEST_ENABLED
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY
+            value: "1073741824"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE
+            value: "20000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_DEBUG
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_TRUSTED_GEO_HEADER
+            value: ""
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_INLINE_STAGING_MAX_BYTES
+            value: "65536"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_WORKER_CONCURRENCY
+            value: "20"
+
+  - it: renders sessionReplay.enabledByDefault false into the app and the worker pods
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+    set:
+      worker.enabled: true
+      sessionReplay.enabledByDefault: false
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_ENABLED_BY_DEFAULT
+            value: "false"
+
+  - it: turns it on in every pod that answers, takes or stores recordings
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/ingest.yaml
+      - templates/telemetry-writer.yaml
+    set:
+      worker.enabled: true
+      ingest.enabled: true
+      telemetryWriter.enabled: true
+      sessionReplay.enabledByDefault: true
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_ENABLED_BY_DEFAULT
+            value: "true"
+
+  - it: passes every value set through, a large byte budget as a whole number
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+    set:
+      worker.enabled: true
+      sessionReplay.ingestEnabled: false
+      sessionReplay.maxBytesPerProjectPerDay: 5368709120
+      sessionReplay.maxChunksPerProjectPerMinute: 5000
+      sessionReplay.debug: true
+      sessionReplay.trustedGeoHeader: cf-ipcountry
+      sessionReplay.inlineStagingMaxBytes: 32768
+      sessionReplay.workerConcurrency: 8
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_INGEST_ENABLED
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY
+            value: "5368709120"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE
+            value: "5000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_DEBUG
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_TRUSTED_GEO_HEADER
+            value: cf-ipcountry
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_INLINE_STAGING_MAX_BYTES
+            value: "32768"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_WORKER_CONCURRENCY
+            value: "8"
+
+  - it: still renders a values file written before the block existed
+    templates:
+      - templates/app.yaml
+    set:
+      sessionReplay: null
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_ENABLED_BY_DEFAULT
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY
+            value: "1073741824"
+
+  - it: refuses a switch that is not true or false
+    templates:
+      - templates/app.yaml
+    set:
+      sessionReplay.enabledByDefault: "yes"
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/sessionReplay/enabledByDefault': got string, want boolean
+
+  - it: refuses a limit below one
+    templates:
+      - templates/app.yaml
+    set:
+      sessionReplay.maxBytesPerProjectPerDay: 0
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/sessionReplay/maxBytesPerProjectPerDay': minimum: got 0, want 1
+
+  - it: refuses a setting it does not know
+    templates:
+      - templates/app.yaml
+    set:
+      sessionReplay.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/sessionReplay': additional properties 'enabled' not allowed

@@ -7,7 +7,13 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import React, { FunctionComponent, ReactElement } from "react";
 
 /*
@@ -20,10 +26,14 @@ import React, { FunctionComponent, ReactElement } from "react";
  *     overview) comes from the enterprise plugin, or an upsell on the
  *     Community Edition - decided from the edition the server runs (env.js),
  *     never from a per-page flag;
- *   - ClickHouse capacity and its settings, the instance log, migrations and
+ *   - ClickHouse capacity and its settings, the Health log, migrations and
  *     the support bundle render on every edition;
- *   - the landing page is useful on the Community Edition (capacity and the
- *     every-edition tools), not a full-page upsell.
+ *   - the landing page is useful on the Community Edition (what needs
+ *     attention, capacity), with a quiet line about the Enterprise Edition at
+ *     its end, not an upsell; it repeats none of the side menu (#12795);
+ *   - what needs attention is handed to the cards under it: the Enterprise
+ *     overview's tiles take their colour from it, and the visitor-address
+ *     card steps aside while its finding is listed.
  *
  * Billing and the edition are pinned in every test.
  */
@@ -160,7 +170,20 @@ import {
   ENTERPRISE_HEALTH_NOTE_DESCRIPTION,
   EVERY_EDITION_HEALTH_NOTE,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/EnterpriseHealthUpgrade";
-import { EVERY_EDITION_HEALTH_TOOLS } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
+import { isVisitorAddressesCardShown } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
+import {
+  InstallationHealthFindingsState,
+  useInstallationHealthFindings,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Utils/InstallationHealthFindings";
+import {
+  VISITOR_ADDRESSES_API_ROUTE,
+  VISITOR_ADDRESSES_COPY,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/VisitorAddressesSummary";
+import { INSTALLATION_HEALTH_API_ROUTE } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstallationHealthSummary";
+import InstallationHealthUtil, {
+  InstallationHealthFindingId,
+} from "../../../Types/InstallationHealth/InstallationHealth";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import {
   formatBytes,
   summarizeClickhouseCapacity,
@@ -289,6 +312,21 @@ const CAPACITY: JSONObject = {
   ],
 };
 
+// What GET /admin/health/job-failures answers when no job failed (#12932).
+const NO_FAILED_JOBS: JSONObject = {
+  isChecked: true,
+  checkedAt: "2026-12-04T12:40:30.000Z",
+  jobs: [],
+};
+
+const isJobFailuresRequest: (request: {
+  url: { toString: () => string };
+}) => boolean = (request: { url: { toString: () => string } }): boolean => {
+  return new URL(String(request.url)).pathname.endsWith(
+    "/admin/health/job-failures",
+  );
+};
+
 beforeEach(() => {
   billingEnabledForTest = false;
   enterpriseEditionForTest = false;
@@ -298,9 +336,18 @@ beforeEach(() => {
   }
 
   apiGet.mockReset();
-  apiGet.mockImplementation(async (): Promise<{ data: JSONObject }> => {
-    return { data: CAPACITY };
-  });
+  apiGet.mockImplementation(
+    async (request: {
+      url: { toString: () => string };
+    }): Promise<{ data: JSONObject }> => {
+      // No background job failed in the last hour (#12932).
+      if (isJobFailuresRequest(request)) {
+        return { data: NO_FAILED_JOBS };
+      }
+
+      return { data: CAPACITY };
+    },
+  );
 });
 
 afterEach(() => {
@@ -452,7 +499,7 @@ describe("Health > ClickHouse", () => {
   });
 });
 
-describe("Health > Instance Logs", () => {
+describe("Health > Health log", () => {
   test.each([false, true])(
     "renders the instance log on either edition (Enterprise=%s)",
     (isEnterprise: boolean) => {
@@ -460,6 +507,11 @@ describe("Health > Instance Logs", () => {
 
       render(<HealthInstanceLogs />);
 
+      // Named as its card is: not the server's own logs (#12795).
+      expect(screen.getByTestId("page")).toHaveAttribute(
+        "data-title",
+        "Health log",
+      );
       expect(screen.getByTestId("instance-health-logs")).toBeInTheDocument();
       expect(
         screen.queryByText("Learn about Enterprise Edition"),
@@ -476,47 +528,61 @@ describe("Health > Overview (the landing page)", () => {
           "Fullest of 2 disks · Shard 2 · ch-2 · default",
         ),
       ).toBeInTheDocument();
-      expect(
-        screen.getByText("Available on every edition"),
-      ).toBeInTheDocument();
 
-      for (const tool of EVERY_EDITION_HEALTH_TOOLS) {
-        expect(screen.getByText(tool.title).closest("a")).toHaveAttribute(
-          "href",
-          (RouteMap[tool.page] as Route).toString(),
-        );
+      // The side menu is the way to every other page: no grid of them here.
+      expect(
+        screen.queryByText("Available on every edition"),
+      ).not.toBeInTheDocument();
+
+      for (const page of [
+        PageMap.HEALTH_CAPACITY,
+        // The processes (#12763) and the versions (#12772): the side menu's too.
+        PageMap.HEALTH_PROCESSES,
+        PageMap.HEALTH_VERSIONS,
+        // Each scheduled job's last run (#12929): the side menu's too.
+        PageMap.HEALTH_SCHEDULED_JOBS,
+        PageMap.HEALTH_INSTANCE_LOGS,
+        PageMap.HEALTH_PROBES,
+        PageMap.HEALTH_MIGRATIONS,
+        PageMap.HEALTH_SUPPORT_BUNDLE,
+      ]) {
+        const href: string = (RouteMap[page] as Route).toString();
+
+        expect({
+          href,
+          linked: document.querySelector(`a[href="${href}"]`) !== null,
+        }).toEqual({ href, linked: false });
       }
     };
 
-  test("the Community Edition shows ClickHouse capacity and the every-edition tools under a short note", async () => {
+  test("the Community Edition shows ClickHouse capacity, then one quiet line about the Enterprise Edition", async () => {
     enterpriseEditionForTest = false;
     const testId: string = installPlugin("HealthOverview");
 
     render(<HealthLanding />);
 
+    const note: HTMLElement = screen.getByTestId("enterprise-health-note");
+
+    expect(note).toHaveTextContent(ENTERPRISE_HEALTH_NOTE_DESCRIPTION);
+    // A line with a link, not a card with a button.
+    expect(within(note).queryByRole("button")).not.toBeInTheDocument();
     expect(
-      screen.getByText(ENTERPRISE_HEALTH_NOTE_DESCRIPTION),
-    ).toBeInTheDocument();
-    // A note, not the full-page upsell.
+      within(note).getByRole("link", {
+        name: "Learn about Enterprise Edition",
+      }),
+    ).toHaveAttribute("target", "_blank");
+    expect(screen.queryByText("Live instance health")).not.toBeInTheDocument();
     expect(screen.queryByText("Live component health")).not.toBeInTheDocument();
     expect(screen.queryByTestId(testId)).not.toBeInTheDocument();
 
     await expectCommunitySections();
-  });
 
-  test("links to Migrations and the Support Bundle on the Community Edition", async () => {
-    render(<HealthLanding />);
-
-    await screen.findByText("Available on every edition");
-
-    expect(screen.getByText("Migrations").closest("a")).toHaveAttribute(
-      "href",
-      "/admin/health/migrations",
-    );
-    expect(screen.getByText("Support Bundle").closest("a")).toHaveAttribute(
-      "href",
-      "/admin/health/support-bundle",
-    );
+    // At the end of the page, under ClickHouse capacity.
+    expect(
+      screen
+        .getByText("Fullest of 2 disks · Shard 2 · ch-2 · default")
+        .compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   test("the Enterprise Edition shows its live overview above the same Community sections", async () => {
@@ -530,23 +596,29 @@ describe("Health > Overview (the landing page)", () => {
 
     expect(
       overview.compareDocumentPosition(
-        screen.getByText("Available on every edition"),
+        screen.getByText("Fullest of 2 disks · Shard 2 · ch-2 · default"),
       ) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      screen.queryByText(ENTERPRISE_HEALTH_NOTE_DESCRIPTION),
+      screen.queryByTestId("enterprise-health-note"),
     ).not.toBeInTheDocument();
   });
 
   test("asks only the every-edition endpoints on the Community Edition", async () => {
     render(<HealthLanding />);
 
-    await screen.findByText("Available on every edition");
+    await screen.findByTestId("enterprise-health-note");
     await waitFor(() => {
-      expect(apiGet).toHaveBeenCalledTimes(3);
+      expect(apiGet).toHaveBeenCalledTimes(7);
     });
 
-    // What needs attention (#6826), ClickHouse capacity, and where people sign in from.
+    /*
+     * What needs attention (#6826) and the Workers' record of it (#12786),
+     * ClickHouse capacity, downtime and lost telemetry (#12761), where people
+     * sign in from, what the last Network check found (#12778) - never
+     * a new one: only its button runs one - and the background jobs that
+     * failed (#12932).
+     */
     const routes: Array<string> = apiGet.mock.calls
       .map((call: Array<unknown>): string => {
         const pathname: string = new URL(
@@ -560,20 +632,37 @@ describe("Health > Overview (the landing page)", () => {
     expect(routes).toEqual([
       "/admin/health/clickhouse-capacity",
       "/admin/health/doctor",
+      "/admin/health/findings-history",
+      "/admin/health/job-failures",
+      "/admin/health/network",
+      "/admin/health/receiving",
       "/admin/health/visitor-addresses",
     ]);
   });
 
   test("shows the capacity endpoint's error instead of numbers", async () => {
-    apiGet.mockImplementation(async (): Promise<never> => {
-      throw new Error("ClickHouse capacity is unavailable");
-    });
+    apiGet.mockImplementation(
+      async (request: {
+        url: { toString: () => string };
+      }): Promise<{ data: JSONObject }> => {
+        /*
+         * The background jobs that failed (#12932) are read: a card that
+         * failed its read would say the same error, below the capacity's.
+         */
+        if (isJobFailuresRequest(request)) {
+          return { data: NO_FAILED_JOBS };
+        }
+
+        throw new Error("ClickHouse capacity is unavailable");
+      },
+    );
 
     render(<HealthLanding />);
 
     /*
-     * The capacity card says it - and so does What needs attention above
-     * it, whose read failed the same way and says the server's answer too.
+     * The capacity card says it - and so do What needs attention above it
+     * and Downtime and lost telemetry below it, whose reads failed the same
+     * way and say the server's answer too.
      */
     const shown: Array<HTMLElement> = await screen.findAllByText(
       "ClickHouse capacity is unavailable",
@@ -581,10 +670,14 @@ describe("Health > Overview (the landing page)", () => {
     const whatNeedsAttention: HTMLElement = await screen.findByTestId(
       "installation-health",
     );
+    const downtime: HTMLElement =
+      await screen.findByTestId("receiving-history");
 
     expect(
       shown.filter((element: HTMLElement): boolean => {
-        return !whatNeedsAttention.contains(element);
+        return (
+          !whatNeedsAttention.contains(element) && !downtime.contains(element)
+        );
       }),
     ).toHaveLength(1);
   });
@@ -670,25 +763,139 @@ describe("summarizeClickhouseCapacity", () => {
   });
 });
 
-describe("the every-edition tools", () => {
-  test("are the Community Health pages, each with a route", () => {
-    expect(
-      EVERY_EDITION_HEALTH_TOOLS.map((tool: { page: PageMap }): PageMap => {
-        return tool.page;
-      }),
-    ).toEqual([
-      PageMap.HEALTH_CAPACITY,
-      PageMap.HEALTH_PROCESSES,
-      PageMap.HEALTH_VERSIONS,
-      PageMap.HEALTH_CLICKHOUSE,
-      PageMap.HEALTH_INSTANCE_LOGS,
-      PageMap.HEALTH_PROBES,
-      PageMap.HEALTH_MIGRATIONS,
-      PageMap.HEALTH_SUPPORT_BUNDLE,
-    ]);
+/*
+ * What needs attention, handed to the cards under it on the landing page
+ * (#12795), so the page says one thing.
+ */
+describe("the landing page's findings", () => {
+  // A doctor's answer that lists a shared visitor address.
+  const sharedAddressAnswer: () => JSONObject = (): JSONObject => {
+    return JSON.parse(
+      JSON.stringify(
+        InstallationHealthUtil.getAnswer({
+          facts: {
+            isPostgresConnected: true,
+            isClickhouseConnected: true,
+            isValkeyConnected: true,
+            migrations: { pending: 0, failure: null },
+            clickhouseDisks: [],
+            queues: [],
+            version: {
+              current: "16.0.0",
+              latest: "16.0.0",
+              isUpdateAvailable: false,
+              isUpdateCheckDisabled: false,
+            },
+            serverSetup: null,
+            sharedVisitorAddresses: [{ address: "10.0.0.5", people: 4 }],
+          },
+          addressProof: null,
+          checkedAt: "2026-11-10T09:30:00.000Z",
+        }),
+      ),
+    ) as JSONObject;
+  };
 
-    for (const tool of EVERY_EDITION_HEALTH_TOOLS) {
-      expect(RouteMap[tool.page]).toBeDefined();
-    }
+  const answerRoutes: (doctor: JSONObject | null) => void = (
+    doctor: JSONObject | null,
+  ): void => {
+    apiGet.mockImplementation(async (data: unknown): Promise<unknown> => {
+      const url: string = String(
+        (data as { url: { toString: () => string } }).url,
+      );
+
+      if (doctor && url.includes(INSTALLATION_HEALTH_API_ROUTE)) {
+        return new HTTPResponse<JSONObject>(200, doctor, {});
+      }
+
+      /*
+       * The landing page reads the background jobs that failed too
+       * (#12932): none did, so its card stays out of what is read here.
+       */
+      if (isJobFailuresRequest(data as { url: { toString: () => string } })) {
+        return { data: NO_FAILED_JOBS };
+      }
+
+      if (url.includes(VISITOR_ADDRESSES_API_ROUTE)) {
+        return new HTTPResponse<JSONObject>(
+          200,
+          {
+            checked: true,
+            addresses: [{ address: "10.0.0.5", people: 4 }],
+            addressCount: 1,
+          },
+          {},
+        );
+      }
+
+      return { data: CAPACITY };
+    });
+  };
+
+  test("the visitor-address card steps aside while What needs attention lists the same, whose row says it", async () => {
+    answerRoutes(sharedAddressAnswer());
+
+    render(<HealthLanding />);
+
+    const row: HTMLElement = await screen.findByTestId(
+      `installation-health-${InstallationHealthFindingId.SharedVisitorAddresses}`,
+    );
+
+    expect(
+      await within(row).findByTestId("visitor-addresses-in-finding"),
+    ).toHaveTextContent("10.0.0.5");
+    expect(screen.getAllByTestId("visitor-addresses")).toHaveLength(1);
+    expect(screen.queryByText(VISITOR_ADDRESSES_COPY.title)).toBeNull();
+  });
+
+  test("when What needs attention could not be read, the card says it", async () => {
+    answerRoutes(null);
+
+    render(<HealthLanding />);
+
+    expect(
+      await screen.findByText(VISITOR_ADDRESSES_COPY.title),
+    ).toBeInTheDocument();
+  });
+
+  test("the card waits for the findings, and shows outside the landing page", () => {
+    expect(isVisitorAddressesCardShown({ kind: "loading" })).toBe(false);
+    expect(isVisitorAddressesCardShown({ kind: "failed" })).toBe(true);
+    expect(isVisitorAddressesCardShown({ kind: "answer", findings: [] })).toBe(
+      true,
+    );
+    expect(isVisitorAddressesCardShown(null)).toBe(true);
+  });
+
+  test("the Enterprise overview is handed what was found", async () => {
+    enterpriseEditionForTest = true;
+
+    const Plugin: FunctionComponent = (): ReactElement => {
+      const state: InstallationHealthFindingsState | null =
+        useInstallationHealthFindings();
+
+      return (
+        <div data-testid="handed">
+          {state && state.kind === "answer"
+            ? state.findings
+                .map((finding: { id: string }): string => {
+                  return finding.id;
+                })
+                .join(",")
+            : state?.kind || "nothing"}
+        </div>
+      );
+    };
+
+    plugins.HealthOverview = Plugin;
+    answerRoutes(sharedAddressAnswer());
+
+    render(<HealthLanding />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("handed")).toHaveTextContent(
+        InstallationHealthFindingId.SharedVisitorAddresses,
+      );
+    });
   });
 });

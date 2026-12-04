@@ -11,6 +11,7 @@ const {
   GENERATED_SECRETS,
   assignedKeyOf,
   datastorePasswordDecisions,
+  isConfigValueUnused,
   isPlaceholderValue,
   isValidLetsEncryptAccountKey,
   readSettings,
@@ -64,12 +65,22 @@ const {
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
+const {
+  datastoreWaitFindingOf,
+  linesSinceDatastoreWait,
+} = require("./DatastoreWaitLine");
 const { runningFindings, hasOverrideFileIn } = require("./ScaleTiers");
 const {
   changedDefaultFindings,
   readTemplateSettings,
   withoutFindingsSaid,
 } = require("./ChangedDefaults");
+const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
+const {
+  makePrivate,
+  sharedFindingOf,
+  unreadableFindingOf,
+} = require("./ConfigFileAccess");
 const { logLevelFindings } = require("./LogLevel");
 const { readableLogLine } = require("./LogLineText");
 const {
@@ -77,6 +88,13 @@ const {
   migrationInProgressFinding,
 } = require("./MigrationProgress");
 const { containerRunFindings } = require("./ContainerRuns");
+const {
+  uncheckedCountOf,
+  uncheckedNotesOf,
+  uncheckedSummaryOf,
+} = require("./UncheckedChecks");
+const { scheduleBackups } = require("./BackupSchedule");
+const { checkOffsite } = require("./BackupOffsiteCheck");
 
 /*
  * WHY
@@ -392,8 +410,15 @@ const ENCRYPTION_SECRET_MISMATCH_LINE =
  * Pure: one finding when a service that is not running says, in its last
  * lines, that ENCRYPTION_SECRET is not the key the database was encrypted
  * with - the app and every service of its image stop at start - or none.
+ * keyFile: the file config.env names for the key (ENCRYPTION_SECRET_FILE,
+ * #12881), whose contents the app read instead; empty when none.
  */
-const encryptionSecretMismatchFindings = (services, containers, logsOf) => {
+const encryptionSecretMismatchFindings = (
+  services,
+  containers,
+  logsOf,
+  keyFile,
+) => {
   const stopped = services.filter((service) => {
     const container = containers.find((entry) => {
       return entry.Service === service;
@@ -411,6 +436,16 @@ const encryptionSecretMismatchFindings = (services, containers, logsOf) => {
 
   if (stopped.length === 0) {
     return [];
+  }
+
+  if (keyFile) {
+    return [
+      finding(
+        "fix",
+        `ENCRYPTION_SECRET, read from ${keyFile} (ENCRYPTION_SECRET_FILE in ${CONFIG_FILE}), is not the key this database was encrypted with, so ${stopped.join(", ")} stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.`,
+        `Put the value ENCRYPTION_SECRET had when the data was written (your config.env backup or your secret store) back in that file, then run npm start. ${GUIDES_ORIGIN}/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database`,
+      ),
+    ];
   }
 
   return [
@@ -592,8 +627,13 @@ const sslConfigFindings = (settings) => {
   const email = String(
     settings.get("LETS_ENCRYPT_NOTIFICATION_EMAIL") || "",
   ).trim();
+  // A key read from a file (LETS_ENCRYPT_ACCOUNT_KEY_FILE) is not in config.env.
+  const keyInConfig = !isConfigValueUnused(
+    settings,
+    "LETS_ENCRYPT_ACCOUNT_KEY",
+  );
 
-  if (!accountKey) {
+  if (keyInConfig && !accountKey) {
     findings.push(
       finding(
         "fix",
@@ -601,7 +641,7 @@ const sslConfigFindings = (settings) => {
         "Run npm run doctor -- --fix (or npm start) to generate and save a valid ACME account key in config.env.",
       ),
     );
-  } else if (!isValidLetsEncryptAccountKey(accountKey)) {
+  } else if (keyInConfig && !isValidLetsEncryptAccountKey(accountKey)) {
     findings.push(
       finding(
         "fix",
@@ -644,9 +684,14 @@ const configFindings = (settings, interfaces) => {
     pickedPortFindings(settings).concat(hostFindings(settings, interfaces)),
   ).concat(sslConfigFindings(settings));
 
+  // One OneUptime reads from a file instead (NAME_FILE) is the file's, whatever config.env holds.
   const isPlaceholder = (name) => {
     const value = settings.get(name);
-    return typeof value === "string" && isPlaceholderValue(value.trim());
+    return (
+      typeof value === "string" &&
+      isPlaceholderValue(value.trim()) &&
+      !isConfigValueUnused(settings, name)
+    );
   };
 
   // What npm start gives a value of its own on any start.
@@ -1046,6 +1091,30 @@ const coreSslLogLinesOf = (output, limit) => {
 };
 
 /*
+ * Pure: the reason on the app's last CoreSSL failure line, or null. The
+ * app writes Let's Encrypt's own reason and its next step there (#12969):
+ * "CoreSSL:EnsurePrimaryHostCertificate: failed to provision SSL for
+ * <host>: <reason>".
+ */
+const coreSslReasonOf = (sslLog) => {
+  const lines = sslLog || [];
+
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = String(lines[index]);
+    const match =
+      line.indexOf("CoreSSL") !== -1
+        ? /failed to provision SSL for \S+?: (.+)$/.exec(line)
+        : null;
+
+    if (match && match[1].trim()) {
+      return match[1].trim();
+    }
+  }
+
+  return null;
+};
+
+/*
  * Pure: every service of the install (`docker compose config --services`)
  * against its container, and the last lines of the log of each that is not
  * running well (from `logsOf(service)`). `settings` are config.env's.
@@ -1097,6 +1166,21 @@ const serviceFindings = (services, containers, logsOf, settings) => {
       return " Another process on the host already holds probe-1's passive listener port (5140 for Syslog, or 2055/4739/6343 for NetFlow/IPFIX/sFlow): set PROBE_SYSLOG_RECEIVER_ENABLED=false and/or PROBE_NETFLOW_RECEIVER_ENABLED=false in config.env and run npm start.";
     };
 
+    /*
+     * A service that is up but not healthy yet, whose log says it waits for
+     * PostgreSQL, Valkey or ClickHouse: which one, why, and what to check
+     * (#12920).
+     */
+    const waitingFinding =
+      state === "running" && (health === "unhealthy" || health === "starting")
+        ? datastoreWaitFindingOf(
+            service,
+            logsOf(service),
+            health === "unhealthy" ? "fix" : "warn",
+            finding,
+          )
+        : null;
+
     if (oomKilled && (state === "restarting" || state !== "running")) {
       const serviceLogs = logsOf(service);
       findings.push(
@@ -1137,12 +1221,18 @@ const serviceFindings = (services, containers, logsOf, settings) => {
       );
     } else if (
       (health === "starting" || health === "unhealthy") &&
-      migrationInProgressOf(logsOf(service))
+      migrationInProgressOf(linesSinceDatastoreWait(logsOf(service)))
     ) {
-      // Busy with a migration, not hung: restarting it would start it over.
+      /*
+       * Busy with a migration, not hung: restarting it would start it over.
+       * Only one said since its last wait for a datastore, if any: one said
+       * before it was cut short, and the wait is what it does now (#12920).
+       */
       findings.push(
         migrationInProgressFinding(service, logsOf(service), finding),
       );
+    } else if (waitingFinding) {
+      findings.push(waitingFinding);
     } else if (health === "unhealthy") {
       const serviceLogs = logsOf(service);
       findings.push(
@@ -1618,8 +1708,20 @@ const serverFixOf = (entry, publicUrl) => {
  */
 const serverFindings = (response, publicUrl) => {
   if (!response || response.error) {
-    // The ingress check says OneUptime does not answer.
-    return [];
+    /*
+     * Asked only once /status/ready answered 200 (#12760): OneUptime is up,
+     * but did not say how it is, as when a datastore hangs. Nothing found
+     * here is no all-clear: it would end in "Everything looks right."
+     */
+    return [
+      finding(
+        "fix",
+        response && response.error === "ETIMEDOUT"
+          ? `OneUptime did not answer its own health check within ${REQUEST_TIMEOUT_MS / 1000} seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.`
+          : `OneUptime did not answer its own health check (${answerOf(response)}), so the doctor could not tell how its databases, migrations, queues and setup are.`,
+        "Read the app's log with npm run logs --services=app, then run npm run doctor again.",
+      ),
+    ];
   }
 
   if (response.status === 404) {
@@ -1670,6 +1772,20 @@ const serverFindings = (response, publicUrl) => {
         `${entry.title ? `${entry.title}: ` : ""}${entry.sentence}`,
         serverFixOf(entry, publicUrl),
       ),
+    );
+  }
+
+  /*
+   * The checks that could not run and are no finding of their own, a note
+   * for each reason (#12759, UncheckedChecks): while one is, nothing says
+   * the server is all right.
+   */
+  for (const note of uncheckedNotesOf(answer)) {
+    findings.push(
+      Object.assign(finding("note", note.message), {
+        uncheckedCount: note.count,
+        serverCheckedCount: note.checkedCount,
+      }),
     );
   }
 
@@ -1956,8 +2072,10 @@ const proxyFindings = (publicUrl, host, response) => {
  * validTo, altNames } or { error }; `sslLog` the app's last CoreSSL lines.
  */
 const certificateFindings = (hostname, certificate, now, sslLog) => {
-  const logFix =
-    "Check that HOST's DNS record points at this server and port 80 is open to the internet, so Let's Encrypt can check the domain.";
+  // The app's last CoreSSL line says why, and what to do (#12969).
+  const logFix = coreSslReasonOf(sslLog)
+    ? "Do what the app's last CoreSSL line above says: it gives Let's Encrypt's own reason, and the next step."
+    : "Check that HOST's DNS record points at this server and port 80 is open to the internet, so Let's Encrypt can check the domain.";
 
   if (!certificate || certificate.error) {
     return [
@@ -2061,6 +2179,13 @@ const summaryOf = (findings) => {
 
   if (toWarn > 0) {
     return `Nothing to fix. ${things(toWarn)} worth a look.`;
+  }
+
+  // Never while a check of the server's could not run (#12759).
+  const unchecked = uncheckedSummaryOf(findings);
+
+  if (unchecked) {
+    return unchecked;
   }
 
   return "Everything looks right.";
@@ -2246,8 +2371,10 @@ const succeeded = (result) => {
  * input), streamCommand(command, args, options, onLine) for the logs
  * (runCommand's output, a line at a time, when not given),
  * request(url, { method, headers }), certificate(hostname, port),
- * interfaces, now, and for --fix: ask(question) (resolves the answer, or
- * null when no one can answer), fileSystem (config.env's writes).
+ * interfaces, now, backupSchedule (BackupSchedule.js's scheduleBackups'
+ * signature), offsiteCheck (BackupOffsiteCheck.js's checkOffsite's), and
+ * for --fix: ask(question) (resolves the answer, or null when no one can
+ * answer), fileSystem (config.env's writes).
  */
 const run = async (options) => {
   const given = options || {};
@@ -2341,6 +2468,14 @@ const run = async (options) => {
     return afterStart ? 0 : 1;
   }
 
+  // A config.env this user cannot read: whose it is (ConfigFileAccess.js).
+  const unreadable = unreadableFindingOf(configPath, "npm run doctor");
+
+  if (unreadable) {
+    log(linesOf(finding("fix", unreadable.message, unreadable.fix)).join("\n"));
+    return afterStart ? 0 : 1;
+  }
+
   let rawConfig = fs.readFileSync(configPath, "utf8");
   // What --fix changed in config.env, for the services that use it (DoctorFixes.js).
   let configChanges = [];
@@ -2350,6 +2485,16 @@ const run = async (options) => {
       makeSecret: given.makeSecret,
       makeLetsEncryptKey: given.makeLetsEncryptKey,
     });
+    // config.env made its owner's alone, when others can read it.
+    const madePrivate = makePrivate(configPath);
+
+    if (madePrivate) {
+      log(
+        madePrivate.changed
+          ? `  ${MARKS.ok} Fixed: ${madePrivate.line}`
+          : `  ${MARKS.warn} ${madePrivate.line}`,
+      );
+    }
 
     if (fixed.fixes.length > 0) {
       /*
@@ -2380,7 +2525,7 @@ const run = async (options) => {
           `  ${NOTE_MARK} Run npm start so running containers pick up the updated ${CONFIG_FILE}.`,
         );
       }
-    } else {
+    } else if (!madePrivate) {
       log(
         `  ${MARKS.ok} No safe automatic fixes were needed in ${CONFIG_FILE}.`,
       );
@@ -2424,6 +2569,22 @@ const run = async (options) => {
   };
 
   add(configFindings(settings, interfaces));
+
+  // A config.env other users of this server can read (ConfigFileAccess.js).
+  const shared = sharedFindingOf(configPath);
+
+  if (shared) {
+    add([finding("warn", shared.message, shared.fix)]);
+  }
+
+  // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
+  add(
+    settingNameFindings(settings, knownSettingNames(cwd, settings)).map(
+      (entry) => {
+        return finding(entry.level, entry.message, entry.fix);
+      },
+    ),
+  );
 
   // Settings still at a default a release changed on purpose (ChangedDefaults.js).
   if (!afterStart) {
@@ -2623,6 +2784,7 @@ const run = async (options) => {
             .filter(notWaiting),
           parsedContainers,
           logsOnce,
+          String(settings.get("ENCRYPTION_SECRET_FILE") || "").trim(),
         ),
       );
 
@@ -2681,6 +2843,8 @@ const run = async (options) => {
   const publicUrl = hostIsAnAddress ? publicUrlOf(settings) : null;
   const secret = String(settings.get("ONEUPTIME_SECRET") || "").trim();
   let addressProof = null;
+  // Whether the Enterprise Edition's scheduled backups are on (#12897); undefined when not asked.
+  let areScheduledBackupsOn;
 
   if (ready && ready.status === 200 && secret && !isPlaceholderValue(secret)) {
     /*
@@ -2698,6 +2862,7 @@ const run = async (options) => {
 
     if (answer && answer.status === 200 && answer.json) {
       addressProof = answer.json.addressProof || null;
+      areScheduledBackupsOn = answer.json.areScheduledBackupsOn;
       // Which products the server switches off (#7481).
       add(productsFindings(answer.json.products, publicUrl));
     }
@@ -2736,6 +2901,42 @@ const run = async (options) => {
         ),
       );
     }
+  }
+
+  /*
+   * The nightly `npm run backup` (#12897, BackupSchedule.js): npm start and
+   * --fix put it in place as BACKUP_SCHEDULE and BACKUP_AT say, unless the
+   * Enterprise Edition's scheduled backups are on; the doctor says what is
+   * missing. What it changed is said at once.
+   */
+  const backups = (given.backupSchedule || scheduleBackups)({
+    folder: cwd,
+    settings: settings,
+    env: composeEnv,
+    apply: afterStart || shouldFix,
+    areScheduledBackupsOn: areScheduledBackupsOn,
+  });
+
+  for (const line of backups.lines) {
+    log(line);
+  }
+
+  add(backups.findings);
+
+  /*
+   * The copy of each backup off this server (#12899, BackupOffsiteCheck.js):
+   * a test file written, read, listed and deleted at
+   * BACKUP_OFFSITE_DESTINATION. Only while Docker works, and not after
+   * `npm start`, which does not wait on the destination.
+   */
+  if (!afterStart && dockerWorks) {
+    add(
+      (given.offsiteCheck || checkOffsite)({
+        folder: cwd,
+        settings: settings,
+        env: composeEnv,
+      }).findings,
+    );
   }
 
   // HOST, from outside the containers, and its certificate.
@@ -2804,14 +3005,20 @@ const run = async (options) => {
   };
   const problems = ofLevel("fix").concat(ofLevel("warn"));
   const notes = ofLevel("note").filter((entry) => {
-    return !afterFailure && (!afterStart || entry.isReminder === true);
+    return (
+      !afterFailure &&
+      (!afterStart || entry.isReminder === true || entry.uncheckedCount > 0)
+    );
   });
   const shown = problems.concat(notes).concat(showAll ? ofLevel("ok") : []);
   const summary = summaryOf(findings);
 
   if (afterStart) {
     if (problems.length === 0) {
-      log(`${MARKS.ok} ${summary}`);
+      // No pass while a check of the server's could not run (#12759).
+      log(
+        `${uncheckedCountOf(findings) > 0 ? NOTE_MARK : MARKS.ok} ${summary}`,
+      );
 
       for (const entry of notes) {
         log(linesOf(entry).join("\n"));
@@ -2930,6 +3137,7 @@ module.exports = {
   withFewerFramesOf,
   logDetailsOf,
   coreSslLogLinesOf,
+  coreSslReasonOf,
   serviceFindings,
   dependsOnOf,
   waitingServicesOf,

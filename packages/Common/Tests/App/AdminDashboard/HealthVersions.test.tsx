@@ -63,7 +63,6 @@ import HealthVersions, {
   VersionsCard,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Versions";
 import HealthSideMenu from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/SideMenu";
-import { EVERY_EDITION_HEALTH_TOOLS } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
@@ -418,18 +417,31 @@ describe("the page", () => {
     );
   });
 
-  test("is one of the tools every edition gets, after Processes", () => {
-    expect(EVERY_EDITION_HEALTH_TOOLS[2]).toMatchObject({
-      title: "Versions",
-      page: PageMap.HEALTH_VERSIONS,
-    });
+  /*
+   * Every edition gets it from the Health menu, OneUptime Health's only menu
+   * since the landing page's grid of tools, where it came after Processes,
+   * went (#12795).
+   */
+  test("is in the Health menu of every edition, after Processes", async () => {
+    await renderIn("en", <HealthSideMenu />);
+
+    const processes: HTMLElement = screen
+      .getByText("Processes")
+      .closest("a") as HTMLElement;
+    const versions: HTMLElement = screen
+      .getByText("Versions")
+      .closest("a") as HTMLElement;
+
+    expect(
+      processes.compareDocumentPosition(versions) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 });
 
-// Every word the page can show.
+// Every word the page can show: its description went with the grid (#12795).
 const PAGE_WORDS: Array<string> = [
   "Versions",
-  EVERY_EDITION_HEALTH_TOOLS[2]!.description,
   ...Object.values(VERSIONS_COPY),
   ...Object.values(RELEASE_WORDS),
   ...Object.values(PROCESS_MIXED_VERSIONS_FIXES),

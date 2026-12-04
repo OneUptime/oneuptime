@@ -60,7 +60,10 @@ import ProcessHealthUtil, {
  *     as a crash. A failed boot (App/Index.ts's init().catch) pushes "failed
  *     to start" with the error's first line, redacted as a log line is, and
  *     a process about to end on an error it threw pushes "crashed"
- *     (recordCrash) the same way.
+ *     (recordCrash) the same way. So does the shutdown a process starts
+ *     itself after an uncaught exception (ProcessFaults, #12922), which
+ *     sets the exit code first: a crash, with the exception's first line,
+ *     never read as a stop.
  *
  * Its view also says its build and what it reads of its own settings
  * (getConfig, #12772): the runtime checks OneUptime Health once made of the
@@ -77,7 +80,8 @@ import ProcessHealthUtil, {
  * None of it may hold a process up: every write is bounded, never throws
  * and is dropped when Valkey does not answer; boot and shutdown never wait
  * on it for longer than a moment; with Valkey away a read answers null, and
- * OneUptime Health says nothing of the processes.
+ * OneUptime Health says nothing of the processes but that it could not
+ * check them (#12759).
  */
 
 export const PROCESS_VIEWS_KEY: string = "process-registry:views";
@@ -96,6 +100,13 @@ const COMMAND_TIMEOUT_MS: number = 1500;
 
 // A fatal end is recorded within this, or not at all.
 export const FATAL_END_TIMEOUT_MS: number = 2000;
+
+/*
+ * An uncaught exception thrown at most this long before a shutdown with a
+ * failing exit code began is what ended the process (#12922): one longer
+ * ago, which the process lived through, is not said as its crash.
+ */
+const FAULT_ERROR_FRESH_MS: number = 1000;
 
 // The slice of the Valkey client the registry uses; injectable for tests.
 export interface ProcessRegistryClient {
@@ -247,6 +258,18 @@ export default class ProcessRegistry {
   private static isWriting: boolean = false;
   // Set once this process is asked to stop: its view is no longer written.
   private static stopping: Promise<void> | null = null;
+  // The last uncaught exception, and when, for a shutdown it starts (#12922).
+  private static lastUncaught: { error: unknown; atMs: number } | null = null;
+
+  /*
+   * Only watches: a monitor changes nothing of what Node or ProcessFaults
+   * does with the exception.
+   */
+  private static readonly onUncaughtException: (error: unknown) => void = (
+    error: unknown,
+  ): void => {
+    ProcessRegistry.lastUncaught = { error: error, atMs: Date.now() };
+  };
 
   // Who this process is, made once: a new boot id each time the process starts.
   public static getIdentity(role: string): ProcessIdentity {
@@ -289,6 +312,7 @@ export default class ProcessRegistry {
     EventLoopStalls.start();
     ProcessRegistry.lastSampleAtMs = Date.now();
     ProcessRegistry.startGcObserver();
+    process.on("uncaughtExceptionMonitor", ProcessRegistry.onUncaughtException);
 
     ProcessRegistry.timer = setInterval(() => {
       void ProcessRegistry.report();
@@ -334,8 +358,14 @@ export default class ProcessRegistry {
       }
     }
 
+    process.off(
+      "uncaughtExceptionMonitor",
+      ProcessRegistry.onUncaughtException,
+    );
+
     ProcessRegistry.timer = null;
     ProcessRegistry.gcObserver = null;
+    ProcessRegistry.lastUncaught = null;
     ProcessRegistry.identity = null;
     ProcessRegistry.client = null;
     ProcessRegistry.samples = [];
@@ -586,7 +616,10 @@ export default class ProcessRegistry {
 
   /*
    * Asked to stop: "stopped", and the view taken away, once - a second call
-   * waits for the first. Never throws.
+   * waits for the first. Never throws. A shutdown that will exit with a
+   * failing code - ProcessFaults sets it before the shutdown begins, after
+   * an uncaught exception (#12922) - is "crashed" instead, with that
+   * exception's first line when it was one.
    */
   public static recordStopped(): Promise<void> {
     if (!ProcessRegistry.stopping) {
@@ -604,14 +637,22 @@ export default class ProcessRegistry {
       return;
     }
 
+    const isFault: boolean = Number(process.exitCode || 0) !== 0;
+    const uncaught: { error: unknown; atMs: number } | null =
+      ProcessRegistry.lastUncaught;
+    const firstLine: string | null =
+      isFault && uncaught && Date.now() - uncaught.atMs <= FAULT_ERROR_FRESH_MS
+        ? ProcessHealthUtil.getFirstLine(uncaught.error)
+        : null;
+
     try {
       await within(
         (async (): Promise<void> => {
           await ProcessRegistry.pushRecord(client, {
             ...identity,
             at: new Date().toISOString(),
-            event: ProcessEnd.Stopped,
-            error: null,
+            event: isFault ? ProcessEnd.Crashed : ProcessEnd.Stopped,
+            error: firstLine ? redactLogString(firstLine) : null,
             previous: null,
           });
           await client.hdel(

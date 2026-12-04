@@ -38,6 +38,8 @@ const TOOLS = [
   "mktemp",
   "rm",
   "sed",
+  // run_within's deadline on the app pod's exec (#12760).
+  "sleep",
   "sort",
   "tail",
   "tee",

@@ -207,6 +207,8 @@ import "./Jobs/CoreSsl/ProvisionPrimaryDomain";
  * renewal runs above leave alone.
  */
 import "./Jobs/Certificates/RemoveExpiredUnownedCertificates";
+// Tells each project's owners of its custom domains' certificates (#12983).
+import "./Jobs/Certificates/NotifyCustomDomainOwners";
 
 // Status Page Announcements
 import "./Jobs/StatusPageOwners/SendAnnouncementCreatedNotification";
@@ -223,6 +225,8 @@ import "./Jobs/WorkspaceNotificationSummary/SendSummary";
 
 // Microsoft Teams: save pinned / megaphoned channel messages as notes
 import "./Jobs/MicrosoftTeams/SyncReactionNotes";
+// Microsoft Teams: check once a day that the server's Teams app can still sign in
+import "./Jobs/MicrosoftTeams/CheckApp";
 import "./Jobs/WorkspaceUserGroup/SyncUserGroups";
 
 // Video calls: keep the sign-ins of connections made by signing in from expiring
@@ -381,6 +385,15 @@ import "./Jobs/SecurityAutomaticResponse/AutomaticResponseSweeps";
  */
 import "./Jobs/InstanceHealth/EvaluateClickhouseCapacity";
 import "./Jobs/InstanceHealth/EvaluateInstanceCapacity";
+// The certificate people get at HOST, whoever ends TLS (#12970).
+import "./Jobs/InstanceHealth/EvaluateServedCertificate";
+
+/*
+ * What needs attention, checked every five minutes on every edition and
+ * kept: the answer OneUptime Health serves, and the history of each
+ * finding (#12786).
+ */
+import "./Jobs/InstanceHealth/RecordFindings";
 
 /*
  * The heartbeat someone outside OneUptime watches (#12784): every minute,
@@ -701,9 +714,10 @@ const WorkersFeatureSet: FeatureSet = {
        * Postgres/ClickHouse data migrations are all owned by the dedicated
        * migrate Job whenever one is deployed. Helm sets
        * RUN_DATABASE_MIGRATIONS_ON_BOOT=false on runtime (app/worker) pods so the
-       * Job — not every replica — runs them. That gate is also what serializes
-       * data migrations now that the runner takes no advisory lock of its own
-       * (see Utils/DataMigration.ts). So gate ALL of it behind the same flag.
+       * Job — not every replica — runs them; where every replica does
+       * (migrate.enabled: false, docker compose), the replicas take turns at
+       * the data migrations through the runner's advisory lock (see
+       * Utils/DataMigration.ts). So gate ALL of it behind the same flag.
        *
        * Why schema sync is gated too (not just data migrations): every analytics
        * DDL statement is `ON CLUSTER`. If each booting replica re-issues it, a

@@ -14,6 +14,9 @@
 
   Only against a real cluster: under `helm template` lookup returns nothing,
   and an operator's API that the cluster does not serve yet holds nothing.
+  Under gitops: argocd, which renders with `helm template`, the storage-sync
+  hook (templates/storage-sync-job.yaml) runs the on and off checks in the
+  cluster, with the same words (oneuptime.databaseLayout.messages, #12861).
   allowDatabaseLayoutChange: true lets one upgrade through on purpose. The
   move's values themselves are checked always (oneuptime.databaseMove.validate).
   Tested in tests/database-layout-guard_test.yaml and
@@ -35,6 +38,7 @@
 
 {{- if not .Values.allowDatabaseLayoutChange }}
 {{- $override := "Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade." }}
+{{- $messages := include "oneuptime.databaseLayout.messages" . | fromYaml }}
 
 {{- $standalonePostgres := lookup "apps/v1" "StatefulSet" $namespace (printf "%s-postgresql" $release) }}
 {{- if include "oneuptime.cnpg.moving" . }}
@@ -43,7 +47,7 @@
 {{- end }}
 {{- else }}
 {{- if and (include "oneuptime.cnpg.on" .) $standalonePostgres (not $cnpgCluster) }}
-{{- fail (printf "postgresOperator.cnpg.enabled is true, but this install's Postgres data is in the built-in StatefulSet %s-postgresql, and no CloudNativePG cluster holds it yet. This upgrade would start an empty database and point OneUptime at it. To move the data, set postgresOperator.cnpg.migrateFrom: standalone as well: HelmChart/Docs/MigratePostgresStandaloneToOperator.md. %s" $release $override) }}
+{{- fail (get $messages "cnpgOn") }}
 {{- end }}
 {{- if and (include "oneuptime.cnpg.on" .) (eq $cnpgState "copying") }}
 {{- fail (printf "postgresOperator.cnpg.migrateFrom is empty, but the copy of this install's Postgres data into the CloudNativePG cluster %s-postgresql-cnpg did not finish, so it may miss some of it. Set postgresOperator.cnpg.migrateFrom: standalone and migrateStep: cutover again to finish the copy, then remove them. %s" $release $override) }}
@@ -52,7 +56,7 @@
 {{- fail (printf "postgresOperator.cnpg.migrateFrom is empty, but OneUptime went back to the built-in PostgreSQL after its data was copied into the CloudNativePG cluster %s-postgresql-cnpg, so that cluster misses what OneUptime wrote since. Move the data again: delete that cluster once nothing in it is needed (kubectl delete cluster %s-postgresql-cnpg -n %s), then set postgresOperator.cnpg.migrateFrom: standalone. %s" $release $release $namespace $override) }}
 {{- end }}
 {{- if and (not (include "oneuptime.cnpg.on" .)) .Values.postgresql.enabled $cnpgCluster }}
-{{- fail (printf "%s, but this install's Postgres data is in the CloudNativePG cluster %s-postgresql-cnpg. This upgrade would point OneUptime at the built-in Postgres StatefulSet instead, which does not have it. Set postgresOperator.cnpg.enabled: true again, or copy the data to the built-in Postgres first. %s" (include "oneuptime.databaseLayoutGuard.off" (dict "Values" .Values "Key" "postgresOperator.cnpg.enabled" "Enabled" .Values.postgresOperator.cnpg.enabled)) $release $override) }}
+{{- fail (get $messages "cnpgOff") }}
 {{- end }}
 {{- end }}
 
@@ -65,10 +69,10 @@
 {{- end }}
 {{- else }}
 {{- if and (include "oneuptime.altinity.on" .) $standaloneClickhouse (not $altinityInstallation) }}
-{{- fail (printf "clickhouseOperator.altinity.enabled is true, but this install's telemetry is in the built-in ClickHouse StatefulSet %s-clickhouse-shard0, and no ClickHouseInstallation holds it yet. This upgrade would start an empty ClickHouse and point OneUptime at it: logs, traces and metrics would be gone from view. To switch with the telemetry kept, set clickhouseOperator.altinity.migrateFrom: standalone as well: HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md. %s" $release $override) }}
+{{- fail (get $messages "altinityOn") }}
 {{- end }}
 {{- if and (not (include "oneuptime.altinity.on" .)) .Values.clickhouse.enabled $altinityInstallation }}
-{{- fail (printf "%s, but this install's telemetry is in the ClickHouseInstallation %s-clickhouse-altinity. This upgrade would point OneUptime at the built-in ClickHouse StatefulSet instead, which does not have it. Set clickhouseOperator.altinity.enabled: true again, or copy the data to the built-in ClickHouse first. %s" (include "oneuptime.databaseLayoutGuard.off" (dict "Values" .Values "Key" "clickhouseOperator.altinity.enabled" "Enabled" .Values.clickhouseOperator.altinity.enabled)) $release $override) }}
+{{- fail (get $messages "altinityOff") }}
 {{- end }}
 {{- end }}
 {{- end }}

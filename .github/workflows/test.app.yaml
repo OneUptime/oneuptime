@@ -68,8 +68,16 @@ jobs:
       # ClickHouse suites still to run. No one file the cause: the slowest,
       # Tests/Telemetry/IngestKeyBeforeBodyOverHttp.test.ts, took five
       # minutes in each run.
+      #
+      # Ten since 2026-12-04. The eight had taken 11 to 23 minutes on the
+      # branches of 2026-12-03 (129 to 160 minutes in all), and shard 4 of 8
+      # reached the cap after 27 or 28 minutes of tests in two runs that day
+      # and on the 18.4.0 release branch, there with 465 of its 472 files
+      # done (3,773 in all). No one file the cause: its slowest,
+      # Tests/PrecompiledServer.test.ts, took three minutes, as it runs the
+      # image's OpenAPI spec prebuild too (#12497).
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     env:
       CI_PIPELINE_ID: ${{github.run_number}}
       BILLING_PRIVATE_KEY: ${{secrets.TEST_BILLING_PRIVATE_KEY}}

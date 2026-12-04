@@ -88,6 +88,12 @@ describe("Cron queue isolation, deterministic staggering, and DisableQueueWorker
     );
   });
 
+  test("runs OneUptime Health's capacity check on WorkerCritical, so its warning never waits in the backlog it is about (#12931)", () => {
+    expect(
+      resolveCronQueueName("InstanceHealth:EvaluateInstanceCapacity"),
+    ).toBe(QueueName.WorkerCritical);
+  });
+
   test("staggerCronSchedule deterministically spreads :00 5-field schedules across seconds and minutes", () => {
     const everyMinuteA: string = staggerCronSchedule("Job:Alpha", "* * * * *");
     const everyMinuteA2: string = staggerCronSchedule("Job:Alpha", "* * * * *");

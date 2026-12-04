@@ -9,6 +9,7 @@ import SchemaMigrationWait, {
   SchemaMigrationWaitPolicy,
   SchemaMigrationWaitTimeoutError,
 } from "../../../Server/Infrastructure/Postgres/SchemaMigrationWait";
+import { SchemaMigrationRunnerLockTimeoutError } from "../../../Server/Infrastructure/Postgres/SchemaMigrationRunnerLock";
 import * as MigrationFailureLog from "../../../Server/Utils/Database/MigrationFailureLog";
 import GracefulShutdown from "../../../Server/Utils/GracefulShutdown";
 import logger from "../../../Server/Utils/Logger";
@@ -57,7 +58,10 @@ import {
  *  - a migration that could not get its locks fails the boot at once - the
  *    runner has already spent its retry window, and three more rounds of it
  *    would only hold the deploy longer - and is recorded for the admin page;
- *  - any other failure keeps the reconnect retries it always had.
+ *  - any other failure keeps the reconnect retries it always had;
+ *  - the migrations that ran are recorded on the pool, as one change for
+ *    OneUptime Health's History (#12800), and a record that cannot be
+ *    written never fails the boot.
  */
 
 const OPTIONS: DataSourceOptions = {
@@ -320,6 +324,28 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
     expect(Database.getDataSource()).toBeNull();
   });
 
+  test("a process that waited its whole turn while another applied them fails the boot at once (#12890)", async () => {
+    const options: DataSourceOptions = useOptions(true);
+    const failure: SchemaMigrationRunnerLockTimeoutError =
+      new SchemaMigrationRunnerLockTimeoutError({
+        waitedInMs: 900_000,
+        holder: "Postgres session 4711 from 10.0.3.7",
+      });
+    runner.mockImplementation(async () => {
+      events.push("migrate");
+      throw failure;
+    });
+
+    await expect(Database.connect()).rejects.toBe(failure);
+
+    // Not retried: that would wait 4 x 15 min for the same process.
+    expect(events).toEqual(["initialize", "migrate", "destroy"]);
+    expect(sleep).not.toHaveBeenCalled();
+    // The failure log records nothing for it (MigrationFailureLog.test.ts).
+    expect(record).toHaveBeenCalledWith(options, failure);
+    expect(Database.getDataSource()).toBeNull();
+  });
+
   test("any other failure keeps the three reconnect attempts it always had", async () => {
     useOptions(true);
     const failure: Error = new Error("Connection terminated unexpectedly");
@@ -366,5 +392,71 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
     destroy.mockRejectedValue(new Error("pool already ended"));
 
     await expect(Database.connect()).rejects.toBe(failure);
+  });
+
+  describe("what changed on the server (#12800)", () => {
+    let queries: Array<{ sql: string; parameters: Array<unknown> }>;
+
+    beforeEach(() => {
+      queries = [];
+      jest
+        .spyOn(DataSource.prototype, "query")
+        .mockImplementation(
+          async (sql: string, parameters?: Array<unknown>) => {
+            // The session check after connect is another test's.
+            if (!sql.includes(`"InstanceChangeEvent"`)) {
+              return [];
+            }
+
+            queries.push({ sql, parameters: parameters || [] });
+            events.push("record");
+            return [{ _id: "x" }];
+          },
+        );
+    });
+
+    test("the migrations that ran are recorded on the pool once they are applied, as one change", async () => {
+      useOptions(true);
+      runner.mockImplementation(async () => {
+        events.push("migrate");
+        return ["AddA1809210010000", "AddB1809210020000"];
+      });
+
+      await Database.connect();
+
+      expect(events).toEqual(["initialize", "migrate", "record"]);
+      expect(queries).toHaveLength(1);
+      expect(queries[0]!.sql).toContain(`INSERT INTO "InstanceChangeEvent"`);
+      expect(queries[0]!.parameters[1]).toBe("migrations-ran");
+      expect(queries[0]!.parameters[5]).toBe(
+        "2 schema migrations ran: AddA1809210010000, AddB1809210020000.",
+      );
+    });
+
+    test("none ran, or a pod that waits for them: nothing is recorded", async () => {
+      useOptions(true);
+      await Database.connect();
+
+      (Database as unknown as { dataSource: DataSource | null }).dataSource =
+        null;
+      useOptions(false);
+      await Database.connect();
+
+      expect(queries).toEqual([]);
+    });
+
+    test("a record that cannot be written never fails the boot", async () => {
+      useOptions(true);
+      runner.mockResolvedValue(["AddA1809210010000"]);
+      jest
+        .spyOn(DataSource.prototype, "query")
+        .mockRejectedValue(new Error("relation does not exist"));
+
+      const dataSource: DataSource = await Database.connect();
+
+      expect(Database.getDataSource()).toBe(dataSource);
+      expect(destroy).not.toHaveBeenCalled();
+      expect(sleep).not.toHaveBeenCalled();
+    });
   });
 });

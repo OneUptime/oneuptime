@@ -272,13 +272,15 @@ describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () =
   const base = readCompose("docker-compose.base.yml");
   const prod = readCompose("docker-compose.yml");
 
-  test("datastores set stop_grace_period: 60s and app/runtime services set 30s", () => {
+  test("datastores and the app set stop_grace_period: 60s and the other runtime services 30s", () => {
     for (const datastore of ["postgres", "clickhouse", "valkey"]) {
       expect(base.services[datastore].stop_grace_period).toBe("60s");
     }
 
+    // The app runs every queue worker: a minute to finish their jobs (#12921).
+    expect(base.services.app.stop_grace_period).toBe("60s");
+
     for (const service of [
-      "app",
       "ingress",
       "probe-1",
       "probe-2",
@@ -289,6 +291,55 @@ describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () =
     ]) {
       expect(base.services[service].stop_grace_period).toBe("30s");
     }
+  });
+
+  /*
+   * #12921: the app's shutdown gave itself 45 seconds whatever Docker gave
+   * it, and Docker killed it at 30, before its later tiers - the buffers,
+   * the pools, the last telemetry - had run. Each service that runs
+   * OneUptime's code now ends its shutdown 5 seconds before Docker's kill.
+   */
+  test("each OneUptime service's shutdown deadline is its stop_grace_period less 5 seconds", () => {
+    const scale = readCompose("docker-compose.scale.yml");
+    const quickstart = readCompose("compose.quickstart.yml");
+
+    const deadlineOf = (service) => {
+      const graceSeconds = Number(
+        String(service.stop_grace_period).replace(/s$/, ""),
+      );
+      return String((graceSeconds - 5) * 1000);
+    };
+
+    const services = [
+      ...[
+        "app",
+        "ingress",
+        "probe-1",
+        "probe-2",
+        "global-runner",
+        "home",
+        "test-server",
+      ].map((name) => {
+        return [`docker-compose.base.yml ${name}`, base.services[name]];
+      }),
+      ...["worker", "telemetry-writer"].map((name) => {
+        return [`docker-compose.scale.yml ${name}`, scale.services[name]];
+      }),
+      ...["app", "ingress", "probe-1", "global-runner"].map((name) => {
+        return [`compose.quickstart.yml ${name}`, quickstart.services[name]];
+      }),
+    ];
+
+    for (const [label, service] of services) {
+      expect([
+        label,
+        service.environment.GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS,
+      ]).toEqual([label, deadlineOf(service)]);
+    }
+
+    expect(
+      base.services.app.environment.GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS,
+    ).toBe("55000");
   });
 
   test("app, ingress, probe-1, probe-2, and global-runner define healthchecks", () => {
@@ -333,7 +384,7 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
 
   test("docker-compose.scale.yml defines worker, telemetry-writer, and pgbouncer profiles cleanly", () => {
     expect(scale.services.worker.profiles).toEqual(["worker"]);
-    expect(scale.services.worker.stop_grace_period).toBe("30s");
+    expect(scale.services.worker.stop_grace_period).toBe("60s");
     expect(scale.services.worker.environment.DISABLE_QUEUE_WORKERS).toBe(
       "false",
     );
@@ -347,7 +398,7 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
     expect(scale.services["telemetry-writer"].profiles).toEqual([
       "telemetry-writer",
     ]);
-    expect(scale.services["telemetry-writer"].stop_grace_period).toBe("30s");
+    expect(scale.services["telemetry-writer"].stop_grace_period).toBe("60s");
     expect(
       scale.services["telemetry-writer"].environment.DISABLE_QUEUE_WORKERS,
     ).toBe("true");
@@ -416,7 +467,9 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
       expect(quickstart.services[ds].healthcheck).toBeDefined();
     }
     for (const svc of ["app", "ingress", "probe-1", "global-runner"]) {
-      expect(quickstart.services[svc].stop_grace_period).toBe("30s");
+      expect(quickstart.services[svc].stop_grace_period).toBe(
+        svc === "app" ? "60s" : "30s",
+      );
       expect(quickstart.services[svc].healthcheck).toBeDefined();
     }
     expect(quickstart.services.valkey.healthcheck.test.join(" ")).toContain(

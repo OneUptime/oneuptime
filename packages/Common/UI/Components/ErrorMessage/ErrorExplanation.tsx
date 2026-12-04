@@ -1,3 +1,4 @@
+import IsolatedText from "../IsolatedText/IsolatedText";
 import Link from "../Link/Link";
 import ErrorReference from "./ErrorReference";
 import WhereToLookWords from "./WhereToLookWords";
@@ -11,8 +12,12 @@ import {
 } from "../../Utils/OneUptimeHealthLink";
 import { Translator } from "../../Utils/TranslateTemplate";
 import User from "../../Utils/User";
+import { getPageServerInstallKind } from "../../Utils/ServerInstallKind";
 import useTranslator from "../../Utils/UseTranslator";
-import { joinSentences } from "../../Utils/SentenceSeparator";
+import {
+  getSentenceSeparator,
+  joinSentences,
+} from "../../Utils/SentenceSeparator";
 import {
   getExplanationWords,
   readUnexplainedError,
@@ -29,7 +34,9 @@ import React, { FunctionComponent, ReactElement } from "react";
  * failed - the reference to give to whoever can look into it, with a copy
  * button. A master admin of a self-hosted server also reads where to look;
  * on a gateway's error, so does anyone on a self-hosted server, since who
- * installed it may not be signed in yet (#1741).
+ * installed it may not be signed in yet (#1741). A failure the server did
+ * explain, in words of its own, is drawn the same way with its reference
+ * (#12828): its words are why it failed.
  *
  * The shared places an error is drawn - a form's alert, a list that did not
  * load, the Error dialogs, the page that did not load - draw a message with
@@ -95,6 +102,7 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
     isCloud: BILLING_ENABLED,
     isMasterAdmin: isMasterAdmin,
     isVisitor: isVisitor,
+    installKind: getPageServerInstallKind(),
   });
 
   /*
@@ -106,6 +114,7 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
     !isVisitor &&
     isMasterAdmin &&
     (error.kind === UnexplainedErrorKind.ServerWithReference ||
+      error.kind === UnexplainedErrorKind.ServerMessageWithReference ||
       error.kind === UnexplainedErrorKind.Server) &&
     !isOnOneUptimeHealth();
 
@@ -124,7 +133,20 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
          * Run together as the reader's script writes two sentences: no
          * space after Japanese's or Chinese's full stop.
          */}
-        {joinSentences([say(words.why), say(words.next)])}
+        {error.kind === UnexplainedErrorKind.ServerMessageWithReference ? (
+          /*
+           * The server's own words (#12828), set apart and read the way
+           * they are written, as ErrorMessageText draws a message: its
+           * English on a Persian page keeps its full stop at its end.
+           */
+          <>
+            <IsolatedText text={say(words.why)} />
+            {getSentenceSeparator(say(words.why))}
+            {say(words.next)}
+          </>
+        ) : (
+          joinSentences([say(words.why), say(words.next)])
+        )}
       </span>
       {/*
        * On a line of its own, placed as the lines above it are: centred

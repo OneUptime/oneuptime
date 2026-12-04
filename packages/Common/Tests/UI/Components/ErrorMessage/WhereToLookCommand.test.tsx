@@ -8,7 +8,9 @@ import {
   UNEXPLAINED_ERROR_MESSAGES,
   UnexplainedErrorWords,
   WHERE_TO_LOOK_COMMANDS,
+  WHERE_TO_LOOK_ON_INSTALL,
 } from "../../../../Types/Exception/UnexplainedError";
+import { ServerInstallKind } from "../../../../Types/ServerSetup/ServerSetupChecklist";
 import { withoutIsolateMarks } from "../../../Helpers/IsolateMarks";
 import {
   logsCommandWithReference,
@@ -78,6 +80,10 @@ jest.mock("../../../../UI/Config", () => {
 });
 
 type App = "Accounts" | "AdminDashboard" | "Dashboard";
+
+// Where a Kubernetes install's logs name a reference (#12793).
+const KUBECTL_LOGS: string =
+  "kubectl logs -n <namespace> -l appname=oneuptime --prefix --since=1h --tail=-1 | grep <reference>";
 type Words = Record<string, unknown>;
 
 // The apps whose locales carry where-to-look's words.
@@ -133,6 +139,41 @@ const WHERE_TO_LOOK: Array<{ key: string; command: string }> = [
   },
   {
     key: UnexplainedErrorWords.serverDownWhereToLook,
+    command: "npm run doctor",
+  },
+  // On Kubernetes, and on a server that cannot tell (#12793): the first it names.
+  {
+    key: WHERE_TO_LOOK_ON_INSTALL.adminWhereToLookWithReference[
+      ServerInstallKind.Kubernetes
+    ],
+    command: KUBECTL_LOGS,
+  },
+  {
+    key: WHERE_TO_LOOK_ON_INSTALL.adminWhereToLook[
+      ServerInstallKind.Kubernetes
+    ],
+    command: "./diagnose.sh",
+  },
+  {
+    key: WHERE_TO_LOOK_ON_INSTALL.serverDownWhereToLook[
+      ServerInstallKind.Kubernetes
+    ],
+    command: "./diagnose.sh",
+  },
+  {
+    key: WHERE_TO_LOOK_ON_INSTALL.adminWhereToLookWithReference[
+      ServerInstallKind.Unknown
+    ],
+    command: "npm run doctor -- --logs",
+  },
+  {
+    key: WHERE_TO_LOOK_ON_INSTALL.adminWhereToLook[ServerInstallKind.Unknown],
+    command: "npm run doctor -- --logs",
+  },
+  {
+    key: WHERE_TO_LOOK_ON_INSTALL.serverDownWhereToLook[
+      ServerInstallKind.Unknown
+    ],
     command: "npm run doctor",
   },
 ];
@@ -227,6 +268,8 @@ describe("the command in a where-to-look sentence", () => {
     expect(WHERE_TO_LOOK_COMMANDS).toEqual([
       "npm run doctor -- --logs",
       "npm run doctor",
+      KUBECTL_LOGS,
+      "./diagnose.sh",
     ]);
     expect(
       splitAtWhereToLookCommand(UnexplainedErrorWords.tooLargeWhereToLook),
