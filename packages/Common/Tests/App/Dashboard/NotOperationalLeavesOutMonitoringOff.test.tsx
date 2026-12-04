@@ -283,6 +283,8 @@ describe("Home's attention strip", () => {
     await HOME_OVERVIEW_PART_READS[HomeOverviewPart.NotOperationalMonitors]({
       projectId: projectId,
       props: { tenantId: projectId, userId: ObjectID.generate() },
+      // Home not filtered by its Owner chip (#12729).
+      ownedBy: null,
     });
 
     expect(findBy).toHaveBeenCalledTimes(1);
