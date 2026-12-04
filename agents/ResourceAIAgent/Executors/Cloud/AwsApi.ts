@@ -195,6 +195,7 @@ export class AwsClient {
       path: "/",
       query: {},
       headers: {
+        Accept: "application/xml",
         "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
       },
       body,
@@ -343,8 +344,8 @@ export class AwsClient {
         method: data.method,
         url,
         headers: {
-          ...signed.headers,
           Accept: "application/json",
+          ...signed.headers,
           "User-Agent": this.options.userAgent,
         },
         body:
