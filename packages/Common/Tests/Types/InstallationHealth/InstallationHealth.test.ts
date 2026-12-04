@@ -3844,7 +3844,7 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
             channel: "telegram",
             state: ServerSendingState.Failing,
             lastFailure:
-              "Telegram did not accept the bot token (HTTP 401: Unauthorized).",
+              "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
             failingSince: EARLIER,
             isCredentialsRefused: true,
             credentialsCheckedAt: CHECKED,
@@ -3858,7 +3858,7 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       );
       expect(finding.times).toEqual({ checkedAt: CHECKED });
       expect(finding.sentence).toBe(
-        "Telegram refused this server's credentials when they were checked on 2026-11-11 07:00 UTC: Telegram did not accept the bot token (HTTP 401: Unauthorized).",
+        "Telegram refused this server's credentials when they were checked on 2026-11-11 07:00 UTC: Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
       );
       expect(finding.level).toBe(InstallationHealthLevel.Warn);
 

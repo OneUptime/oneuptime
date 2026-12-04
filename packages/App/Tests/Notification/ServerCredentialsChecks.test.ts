@@ -41,6 +41,7 @@ import ServerCredentialsChecks, {
 import TwilioHttpClient from "../../FeatureSet/Notification/Utils/TwilioHttpClient";
 import { TransporterPool } from "../../FeatureSet/Notification/Services/MailService";
 import SMTPOAuthService from "../../FeatureSet/Notification/Services/SMTPOAuthService";
+import { scrubSecretsFromText } from "../../API/AdminHealthProbes";
 import AwsDefaultCredentialChain, {
   AwsCredentialChainError,
 } from "Common/Server/Utils/Aws/AwsDefaultCredentialChain";
@@ -292,7 +293,7 @@ describe("Telegram: getMe", () => {
       await ServerCredentialsChecks.checkTelegram({ botToken: BOT_TOKEN }),
     ).toEqual({
       result: ServerCredentialsCheckResult.Refused,
-      reason: "Telegram did not accept the bot token (HTTP 401: Unauthorized).",
+      reason: "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
     });
   });
 
@@ -798,5 +799,78 @@ describe("Microsoft Graph: a token, as the emails are sent with", () => {
     expect(
       (await ServerCredentialsChecks.checkMicrosoftGraph(server)).result,
     ).toBe(ServerCredentialsCheckResult.Unchecked);
+  });
+});
+
+/*
+ * OneUptime Health and the doctor scrub secrets from what they show
+ * (scrubSecretsFromText), and read a value after "token", "secret" or
+ * "password" and a space as one: a refusal worded "the bot token (HTTP
+ * 401..." read "the bot token '***REDACTED***' 401...". Each refusal is
+ * worded so the scrub leaves it as it is.
+ */
+describe("the words of a refusal, where OneUptime Health shows them", () => {
+  test("Telegram's, Postmark's and an OAuth provider's refusals read the same once scrubbed of secrets", async () => {
+    const reasons: Array<string> = [];
+
+    answerEveryRequest((request: CaughtRequest) => {
+      return request.url.includes("postmarkapp.com")
+        ? json(401, {
+            ErrorCode: 10,
+            Message: "Bad or missing Server API token.",
+          })
+        : json(401, {
+            ok: false,
+            error_code: 401,
+            description: "Unauthorized",
+          });
+    });
+
+    reasons.push(
+      (
+        await ServerCredentialsChecks.checkTelegram({
+          botToken: "1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi",
+        })
+      ).reason || "",
+      (await ServerCredentialsChecks.checkPostmark("postmark-token")).reason ||
+        "",
+    );
+
+    jest
+      .spyOn(SMTPOAuthService, "getAccessToken")
+      .mockRejectedValue(
+        new Error(
+          'Failed to authenticate with OAuth provider: 401 Unauthorized - {"error":"invalid_client"}',
+        ),
+      );
+
+    reasons.push(
+      (
+        await ServerCredentialsChecks.checkMicrosoftGraph({
+          transportType: MailTransportType.MicrosoftGraph,
+          username: "alerts@example.com",
+          password: "",
+          fromEmail: new Email("alerts@example.com"),
+          fromName: "OneUptime",
+          clientId: "client-id",
+          clientSecret: "client-secret",
+          tokenUrl: URL.fromString(
+            "https://login.microsoftonline.com/tenant/oauth2/v2.0/token",
+          ),
+          scope: "https://graph.microsoft.com/.default",
+          oauthProviderType: OAuthProviderType.ClientCredentials,
+        } as unknown as EmailServer)
+      ).reason || "",
+    );
+
+    expect(reasons).toEqual([
+      "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+      "Postmark did not accept the Server API Token: HTTP 401, Postmark error 10: Bad or missing Server API token.",
+      'The OAuth provider did not accept the credentials: Failed to authenticate with OAuth provider: 401 Unauthorized - {"error":"invalid_client"}',
+    ]);
+
+    for (const reason of reasons) {
+      expect(scrubSecretsFromText(reason)).toBe(reason);
+    }
   });
 });

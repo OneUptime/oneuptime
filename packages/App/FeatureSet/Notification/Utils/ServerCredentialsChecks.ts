@@ -368,10 +368,14 @@ export default class ServerCredentialsChecks {
           return accepted();
         }
 
-        // 401 for a token Telegram does not take, 404 for one it does not know.
+        /*
+         * 401 for a token Telegram does not take, 404 for one it does not
+         * know. Worded so that what scrubs secrets from text reads no
+         * secret in it: "token" is never followed by a space.
+         */
         if (answer.status === 401 || answer.status === 404) {
           return refused(
-            `Telegram did not accept the bot token (HTTP ${answer.status}${description ? `: ${description}` : ""}).`,
+            `Telegram did not accept the bot token: HTTP ${answer.status}${description ? ` (${description})` : ""}.`,
           );
         }
 
@@ -512,7 +516,7 @@ export default class ServerCredentialsChecks {
           !server.scope
         ) {
           return unchecked(
-            "The Microsoft Graph settings have no Client ID, Client Secret, Token URL or Scope to check.",
+            "The Microsoft Graph settings are not all set, so they could not be checked.",
           );
         }
 
@@ -530,7 +534,8 @@ export default class ServerCredentialsChecks {
           return accepted();
         } catch (error) {
           const message: string =
-            readWords((error as Error)?.message) || "no token was given";
+            readWords((error as Error)?.message) ||
+            "the OAuth provider gave no access token.";
 
           return (
             ServerCredentialsChecks.readOAuthRefusal(message) ||
@@ -554,7 +559,7 @@ export default class ServerCredentialsChecks {
       OAUTH_REFUSAL_WORDS.test(message)
     ) {
       return refused(
-        `The OAuth token URL did not accept the credentials: ${message}`,
+        `The OAuth provider did not accept the credentials: ${message}`,
       );
     }
 
@@ -630,7 +635,7 @@ export default class ServerCredentialsChecks {
           error.errorCode === PostmarkErrorCode.BadOrMissingServerToken
         ) {
           return refused(
-            `Postmark did not accept the Server API Token (${status})${error.message ? `: ${error.message}` : "."}`,
+            `Postmark did not accept the Server API Token: ${status}${error.message ? `: ${error.message}` : "."}`,
           );
         }
 

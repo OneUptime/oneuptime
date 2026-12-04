@@ -3320,6 +3320,7 @@ describe("a messaging channel's since when, where the doctor reads it (#12951)",
         },
       ]);
 
+    // Neither's credentials checked yet (#12949): not refused, and no time.
     expect(
       await DEFAULT_INSTALLATION_HEALTH_READERS.extendedSendingChannels!(),
     ).toEqual([
@@ -3328,12 +3329,51 @@ describe("a messaging channel's since when, where the doctor reads it (#12951)",
         state: ServerSendingState.Failing,
         lastFailure: "Unauthorized",
         failingSince: "2026-11-10T09:30:00.000Z",
+        isCredentialsRefused: false,
+        credentialsCheckedAt: null,
       },
       {
         channel: ServerExtendedSendingChannel.WhatsApp,
         state: ServerSendingState.NotSetUp,
         lastFailure: null,
         failingSince: null,
+        isCredentialsRefused: false,
+        credentialsCheckedAt: null,
+      },
+    ]);
+  });
+
+  // A bot token Telegram refused when it was checked, without sending (#12949).
+  test("a refusal when its credentials were checked: refused, and when", async () => {
+    jest
+      .spyOn(ServerSendingStatus, "getExtendedChannelStatuses")
+      .mockResolvedValue([
+        {
+          channel: ServerExtendedSendingChannel.Telegram,
+          state: ServerSendingState.Failing,
+          hasWorked: false,
+          lastWorkedAt: null,
+          failingSince: "2026-12-04T08:00:00.000Z",
+          lastFailure:
+            "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+          setUpProblem: null,
+          credentialsCheckedAt: "2026-12-04T08:00:00.000Z",
+          credentialsUnchecked: null,
+          isCredentialsRefused: true,
+        },
+      ]);
+
+    expect(
+      await DEFAULT_INSTALLATION_HEALTH_READERS.extendedSendingChannels!(),
+    ).toEqual([
+      {
+        channel: ServerExtendedSendingChannel.Telegram,
+        state: ServerSendingState.Failing,
+        lastFailure:
+          "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+        failingSince: "2026-12-04T08:00:00.000Z",
+        isCredentialsRefused: true,
+        credentialsCheckedAt: "2026-12-04T08:00:00.000Z",
       },
     ]);
   });

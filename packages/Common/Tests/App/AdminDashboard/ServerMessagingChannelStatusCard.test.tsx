@@ -348,7 +348,7 @@ describe("what the card says, by where the channel stands", () => {
    */
   test("refused when the credentials were checked: failing, when they were checked, and what Telegram said", () => {
     const refusal: string =
-      "Telegram did not accept the bot token (HTTP 401: Unauthorized).";
+      "Telegram did not accept the bot token: HTTP 401 (Unauthorized).";
 
     expect(
       getServerMessagingChannelStatusLines(

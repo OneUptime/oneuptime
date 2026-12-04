@@ -949,7 +949,7 @@ describe("a check of the credentials, without sending", () => {
       outcome: {
         result: ServerCredentialsCheckResult.Refused,
         reason:
-          "Telegram did not accept the bot token (HTTP 401: Unauthorized).",
+          "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
       },
       now: NOW,
     });
@@ -963,7 +963,7 @@ describe("a check of the credentials, without sending", () => {
       state: ServerSendingState.Failing,
       failingSince: NOW.toISOString(),
       lastFailure:
-        "Telegram did not accept the bot token (HTTP 401: Unauthorized).",
+        "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
       credentialsCheckedAt: NOW.toISOString(),
       credentialsUnchecked: null,
       isCredentialsRefused: true,
