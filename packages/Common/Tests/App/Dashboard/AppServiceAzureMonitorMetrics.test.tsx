@@ -127,7 +127,7 @@ import {
 
 const TENANT: string = "b3c1b5fc-828c-45fa-a1e1-10d74f6d6e9c";
 const CLIENT: string = "00001111-aaaa-2222-bbbb-3333cccc4444";
-const SUBSCRIPTION: string = "d6252cc9-f01c-428b-924d-9896199f9a13";
+const SUBSCRIPTION: string = "8c5e2b7a-3f91-4d06-b4a8-6e1f0c9d2b57";
 const SITE_NAME: string = "azure-monitor-collector-northcentralus";
 const SITE_ID: string = `/subscriptions/${SUBSCRIPTION}/resourceGroups/rg-monitoring/providers/Microsoft.Web/sites/${SITE_NAME}`;
 const NOW: Date = new Date("2026-11-20T12:07:00Z");

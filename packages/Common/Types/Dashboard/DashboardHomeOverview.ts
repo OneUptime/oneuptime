@@ -1,4 +1,6 @@
-import { JSONArray } from "../JSON";
+import OwnedBy, { OWNED_BY_QUERY_KEY } from "../BaseDatabase/OwnedBy";
+import BadDataException from "../Exception/BadDataException";
+import { JSONArray, JSONObject, ObjectType } from "../JSON";
 import ProductKey from "../Product/ProductKey";
 
 /*
@@ -24,6 +26,12 @@ import ProductKey from "../Product/ProductKey";
  * they were worked out from every table a project watches - half a second
  * and more for twenty thousand tables - and were read beside this request;
  * its late tables are read by an index now, in tens of milliseconds.
+ *
+ * Filtered by owner (#12701), it sends the Owner chip's filter too, under
+ * "owners" as every list's query does, and each part it asks for is narrowed
+ * to it. The totals never are: they say whether the project has monitors and
+ * SLOs at all. Nor are the signals: a product's open work has no owners, so
+ * a filtered Home asks for none.
  */
 export const DASHBOARD_HOME_OVERVIEW_ROUTE: string = "/dashboard/home-overview";
 
@@ -131,6 +139,11 @@ export interface DashboardHomeOverviewRequest {
   totals: Array<HomeOverviewTotal>;
   // None, when not given.
   signals?: Array<HomeOverviewSignal> | undefined;
+  /*
+   * What the Owner chip matches (#12701), which the parts are narrowed to;
+   * null or left out for the whole project.
+   */
+  owners?: OwnedBy | null | undefined;
 }
 
 // A part as it travels: its first rows, as JSON, and how many match.
@@ -170,19 +183,60 @@ export interface DashboardHomeOverviewRequestRead {
 }
 
 /*
+ * The owner filter a request sends under "owners", as a list's query sends
+ * it (OwnedBy.toJSON: {"_type": "OwnedBy", ...}), or null when it sends
+ * none. One that does not read as a filter is refused (BadDataException),
+ * never left out: left out, it would show the whole project's open work as
+ * what the filter matches.
+ */
+export const readDashboardHomeOverviewOwners: (
+  value: unknown,
+) => OwnedBy | null = (value: unknown): OwnedBy | null => {
+  if (value === undefined || value === null) {
+    return null;
+  }
+
+  if (value instanceof OwnedBy) {
+    return value;
+  }
+
+  if (
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    (value as JSONObject)["_type"] !== ObjectType.OwnedBy
+  ) {
+    throw new BadDataException(
+      `"${OWNED_BY_QUERY_KEY}" is the Owner filter, sent as a list's query sends it: {"_type": "OwnedBy", "match": "AnyOf", "userIds": [...], "teamIds": [...]}.`,
+    );
+  }
+
+  // Its people, teams and match are held to every rule a list's filter is.
+  return OwnedBy.fromJSON(value as JSONObject);
+};
+
+// A request's body as it arrives, before it is read.
+interface DashboardHomeOverviewRequestBody {
+  parts?: unknown;
+  totals?: unknown;
+  signals?: unknown;
+  owners?: unknown;
+}
+
+/*
  * The parts, totals and signals a request names, each once, in their own
  * order. A name the server does not know is refused rather than skipped, so
  * a Dashboard and a server of different versions never show an empty part
- * as "nothing open".
+ * as "nothing open". Its owner filter, if any, is read as
+ * readDashboardHomeOverviewOwners reads it: one that will not read throws.
  */
 export const readDashboardHomeOverviewRequest: (
   body: unknown,
 ) => DashboardHomeOverviewRequestRead = (
   body: unknown,
 ): DashboardHomeOverviewRequestRead => {
-  const asked: { parts?: unknown; totals?: unknown; signals?: unknown } =
+  const asked: DashboardHomeOverviewRequestBody =
     body && typeof body === "object"
-      ? (body as { parts?: unknown; totals?: unknown; signals?: unknown })
+      ? (body as DashboardHomeOverviewRequestBody)
       : {};
   const unknownNames: Array<string> = [];
 
@@ -206,6 +260,7 @@ export const readDashboardHomeOverviewRequest: (
   const partNames: Array<string> = namesIn(asked.parts);
   const totalNames: Array<string> = namesIn(asked.totals);
   const signalNames: Array<string> = namesIn(asked.signals);
+  const owners: OwnedBy | null = readDashboardHomeOverviewOwners(asked.owners);
 
   for (const name of partNames) {
     if (!(HOME_OVERVIEW_PARTS as ReadonlyArray<string>).includes(name)) {
@@ -240,6 +295,8 @@ export const readDashboardHomeOverviewRequest: (
           return signalNames.includes(signal);
         },
       ),
+      // Only when it sends one: unfiltered, a request reads as it always has.
+      ...(owners ? { owners: owners } : {}),
     },
     unknownNames: unknownNames,
   };

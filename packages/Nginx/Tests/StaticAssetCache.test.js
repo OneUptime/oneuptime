@@ -31,7 +31,12 @@ const path = require("node:path");
 const test = require("node:test");
 const zlib = require("node:zlib");
 
-const { nginxSkipReason, startNginx: startRealNginx } = require("./RealNginx");
+const {
+  defaultConfInPrefix,
+  nginxSkipReason,
+  startNginx: startRealNginx,
+} = require("./RealNginx");
+const { readTemplate } = require("./NginxConfigParser");
 
 const ONEUPTIME_HOST = "oneuptime.example.com";
 const CUSTOM_DOMAIN = "status.acme.example";
@@ -619,3 +624,47 @@ test(
     }
   },
 );
+
+/*
+ * Every test that starts nginx, or runs nginx -t, on the rendered template
+ * writes it through defaultConfInPrefix (RealNginx.js). nginx makes a cache's
+ * folder when it starts, but not the folders above it, and a runner's nginx
+ * has no /var/cache/nginx: when this cache came in, every such test that did
+ * not move it failed on the runner ("mkdir() /var/cache/nginx/static
+ * failed", the 18.4.0 release branch).
+ */
+test("the template's caches and logs all move into a test's prefix", () => {
+  const prefix = path.join(os.tmpdir(), "oneuptime-prefix-check");
+  const moved = defaultConfInPrefix(readTemplate(), prefix);
+
+  assert.ok(
+    moved.includes(`proxy_cache_path ${prefix}/static-asset-cache `),
+    "the static asset cache moves to the folder its suite looks for",
+  );
+  assert.ok(
+    moved.includes(`proxy_cache_path ${prefix}/status-page-cache `),
+    "the status page micro-cache moves to the folder its suite looks for",
+  );
+  assert.doesNotMatch(moved, /\/var\/cache\/nginx\//);
+  assert.doesNotMatch(moved, /\/var\/log\/nginx\//);
+});
+
+test("a cache the template adds later moves into the prefix too, under its own folder's name", () => {
+  const prefix = "/tmp/oneuptime-nginx-check";
+
+  assert.equal(
+    defaultConfInPrefix(
+      [
+        "proxy_cache_path /var/cache/nginx/static levels=1:2 keys_zone=a:1m;",
+        "proxy_cache_path /var/cache/nginx/new-one levels=1:2 keys_zone=b:1m;",
+        "access_log /var/log/nginx/access.log main;",
+      ].join("\n"),
+      prefix,
+    ),
+    [
+      `proxy_cache_path ${prefix}/static-asset-cache levels=1:2 keys_zone=a:1m;`,
+      `proxy_cache_path ${prefix}/new-one-cache levels=1:2 keys_zone=b:1m;`,
+      `access_log ${prefix}/logs/access.log main;`,
+    ].join("\n"),
+  );
+});
