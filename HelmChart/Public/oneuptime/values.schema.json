@@ -11,6 +11,10 @@
                         "null"
                     ]
                 },
+                "storageClassCheck": {
+                    "type": "boolean",
+                    "description": "Whether helm install reads the cluster's StorageClasses, when no class is named for the databases' volumes, to say when none is the default. A role limited to one namespace may not read them: set false, or name a class."
+                },
                 "clusterDomain": {
                     "type": [
                         "string",

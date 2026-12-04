@@ -3,6 +3,15 @@
 
 global:
   storageClass:
+  # When no class is named for the databases' volumes (storageClass above, or
+  # their own), helm install reads the cluster's StorageClasses, and when none
+  # is the default it says so after installing, with the command that makes
+  # one the default or names it: those volumes would wait for one, Pending.
+  # StorageClasses are the cluster's: with a role limited to one namespace,
+  # Kubernetes refuses the read and helm install fails with
+  # "storageclasses.storage.k8s.io is forbidden". Then name a class above, or
+  # set this to false.
+  storageClassCheck: true
   clusterDomain: &global-cluster-domain cluster.local
   # One registry for every image the chart runs, in place of Docker Hub: set
   # it to the registry you mirror the images into, as an air-gapped install
