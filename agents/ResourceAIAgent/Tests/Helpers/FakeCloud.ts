@@ -3,6 +3,7 @@ import {
   CloudHttpResponse,
 } from "../../Executors/Cloud/CloudHttp";
 import { signAwsRequest } from "../../Executors/Cloud/AwsSigV4";
+import { XmlElement, parseXml } from "../../Executors/Cloud/CloudXml";
 
 /*
  * Fake clouds for the Cloud AI agent's tests. Every request the executor
@@ -15,8 +16,12 @@ import { signAwsRequest } from "../../Executors/Cloud/AwsSigV4";
  *              clock), reads the IAM action from the protocol (Query
  *              Action, X-Amz-Target, Lambda's REST paths), enforces the
  *              session policy of an assumed-role session (an action no
- *              statement allows is AccessDenied and recorded), answers STS
- *              itself, and hands everything else to per-action handlers.
+ *              statement allows is AccessDenied, written as the protocol
+ *              writes errors, and recorded), answers STS itself, and hands
+ *              everything else to per-action handlers. It answers in the
+ *              format the call asks for, as AWS does: a Query call whose
+ *              Accept asks for JSON gets JSON from every Query service but
+ *              EC2 (awsQueryAnswerInJson), which the agent cannot read.
  *              The ECS container credentials endpoint answers too.
  *   FakeArm    Azure Resource Manager and the two token endpoints.
  *   FakeGcp    the metadata server and Google's APIs.
@@ -167,6 +172,9 @@ export const AWS_TASK_SECRET: string =
 export const AWS_TASK_TOKEN: string = "task-role-session-token";
 export const AWS_CREDENTIALS_PATH: string = "/v2/credentials/0f1e2d3c";
 
+// How a call names its operation: a form's Action, X-Amz-Target, or a REST path.
+export type AwsProtocol = "query" | "json" | "rest";
+
 export interface AwsCall {
   // The IAM action: "ecs:UpdateService".
   action: string;
@@ -175,6 +183,9 @@ export interface AwsCall {
   accessKeyId: string;
   method: string;
   url: URL;
+  protocol: AwsProtocol;
+  // The format it asked to be answered in (its Accept), or null.
+  accept: string | null;
   // Query protocol parameters (decoded).
   form: Record<string, string>;
   // A JSON body.
@@ -232,6 +243,78 @@ export function awsJsonError(
   status: number = 400,
 ): CloudHttpResponse {
   return jsonReply({ __type: type, message }, status);
+}
+
+// An element's children as JSON members (a repeated one a list), a leaf as its text.
+function xmlAsJson(element: XmlElement): unknown {
+  if (element.children.length === 0) {
+    return element.text.trim();
+  }
+
+  const members: Record<string, unknown> = {};
+
+  for (const child of element.children) {
+    const value: unknown = xmlAsJson(child);
+
+    if (!Object.prototype.hasOwnProperty.call(members, child.name)) {
+      members[child.name] = value;
+      continue;
+    }
+
+    const earlier: unknown = members[child.name];
+
+    members[child.name] = Array.isArray(earlier)
+      ? [...earlier, value]
+      : [earlier, value];
+  }
+
+  return members;
+}
+
+/*
+ * A Query service's XML answer as the service writes it when a call asks
+ * for JSON (Accept: application/json): STS's caller identity is
+ * {"GetCallerIdentityResponse": {"GetCallerIdentityResult": {"Arn",
+ * "UserId", "Account"}, "ResponseMetadata": {...}}} (what
+ * aws-iam-authenticator reads), an error {"Error": {"Type", "Code",
+ * "Message"}, "RequestId"}. The status stays; anything but XML is
+ * returned as it is.
+ */
+export function awsQueryAnswerInJson(
+  answer: CloudHttpResponse,
+): CloudHttpResponse {
+  const root: XmlElement | null = answer.truncated
+    ? null
+    : parseXml(answer.body);
+
+  if (!root) {
+    return answer;
+  }
+
+  const members: unknown = xmlAsJson(root);
+
+  return jsonReply(
+    root.name === "ErrorResponse" ? members : { [root.name]: members },
+    answer.status,
+  );
+}
+
+// The protocol of a call: a form is Query, an X-Amz-Target JSON, anything else REST.
+export function awsProtocolOf(request: CloudHttpRequest): AwsProtocol {
+  if (
+    (header(request, "Content-Type") || "").startsWith(
+      "application/x-www-form-urlencoded",
+    )
+  ) {
+    return "query";
+  }
+
+  return header(request, "X-Amz-Target") ? "json" : "rest";
+}
+
+// What a call's Accept should ask for: XML for Query, JSON for JSON and REST.
+export function awsFormatOf(protocol: AwsProtocol): string {
+  return protocol === "query" ? "application/xml" : "application/json";
 }
 
 // The IAM action a Lambda REST call is.
@@ -345,9 +428,42 @@ export class FakeAws {
         );
       },
       (request: CloudHttpRequest, url: URL): FakeAnswer => {
-        return this.dispatch(request, url);
+        return this.inFormatAsked(request, url, this.dispatch(request, url));
       },
     );
+  }
+
+  /*
+   * The answer in the format the call asked for, as AWS answers: a Query
+   * service answers a call whose Accept names JSON in JSON (STS does), EC2
+   * in XML whatever is asked, a JSON protocol in JSON.
+   */
+  private inFormatAsked(
+    request: CloudHttpRequest,
+    url: URL,
+    answer: FakeAnswer,
+  ): FakeAnswer {
+    if (
+      answer instanceof Error ||
+      awsProtocolOf(request) !== "query" ||
+      url.hostname.split(".")[0] === "ec2" ||
+      !/json/i.test(header(request, "Accept") || "")
+    ) {
+      return answer;
+    }
+
+    return awsQueryAnswerInJson(answer);
+  }
+
+  // Calls that asked for another format than their protocol's (awsFormatOf).
+  public formatMismatches(): Array<string> {
+    return this.calls
+      .filter((call: AwsCall): boolean => {
+        return call.accept !== awsFormatOf(call.protocol);
+      })
+      .map((call: AwsCall): string => {
+        return `${call.action} (${call.protocol}) asked for ${call.accept ?? "no format"}, not ${awsFormatOf(call.protocol)}`;
+      });
   }
 
   // Credentials the fake accepts (env keys a test configures).
@@ -512,6 +628,8 @@ export class FakeAws {
       accessKeyId: verified.accessKeyId,
       method: request.method,
       url,
+      protocol: awsProtocolOf(request),
+      accept: header(request, "Accept"),
       form,
       json,
       request,
@@ -524,12 +642,22 @@ export class FakeAws {
     );
 
     if (policy && !policyAllows(policy, action)) {
+      const denied: string = `User: session is not authorized to perform: ${action} because no session policy allows the ${action} action`;
+
       this.policyDenials.push(action);
-      return awsJsonError(
-        "AccessDeniedException",
-        `User: session is not authorized to perform: ${action} because no session policy allows the ${action} action`,
-        400,
-      );
+
+      // As each protocol writes the denial: EC2's and Query's in XML, JSON's as __type.
+      if (call.protocol === "query") {
+        return verified.service === "ec2"
+          ? ec2Error(
+              "UnauthorizedOperation",
+              `You are not authorized to perform this operation. ${denied}`,
+              403,
+            )
+          : awsQueryError("AccessDenied", denied, 403);
+      }
+
+      return awsJsonError("AccessDeniedException", denied, 400);
     }
 
     const handler: ((call: AwsCall) => FakeAnswer) | undefined =
