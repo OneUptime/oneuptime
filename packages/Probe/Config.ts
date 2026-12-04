@@ -50,6 +50,10 @@ import {
   isInvertedMonitorBatching,
   readProbeConfigEnvPrefix,
 } from "Common/Types/Probe/ProbeReplicaDiagnostics";
+import {
+  ProbeHelmDeployment,
+  readProbeHelmDeploymentFromEnvironment,
+} from "Common/Types/Probe/ProbeDeployment";
 
 if (!process.env["PROBE_INGEST_URL"] && !process.env["ONEUPTIME_URL"]) {
   logger.error(ProbeStartupMessages.noServerAddress);
@@ -91,6 +95,16 @@ export const PROBE_DESCRIPTION: string | null =
 export const PROBE_CONFIG_ENV_PREFIX: string | null = readProbeConfigEnvPrefix(
   process.env["PROBE_CONFIG_ENV_PREFIX"],
 );
+
+/*
+ * How the Helm chart runs this probe (templates/probe.yaml): its values,
+ * probes.<name>, and the autoscaler that runs its replicas, with its
+ * maximum. It says so on /alive, so OneUptime Health's advice names this
+ * probe's own values, and the autoscaler's maximum rather than replicaCount
+ * (#12962). Null on a probe the chart does not run.
+ */
+export const PROBE_HELM_DEPLOYMENT: ProbeHelmDeployment | null =
+  readProbeHelmDeploymentFromEnvironment(process.env);
 
 export const PROBE_ID: ObjectID | null = process.env["PROBE_ID"]
   ? new ObjectID(process.env["PROBE_ID"])

@@ -7,13 +7,18 @@ import InstallationHealthUtil, {
   CLICKHOUSE_PARTITION_PARTS_WARN_LIMIT,
   ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS,
   INSTALLATION_HEALTH_ADMIN_PATHS,
+  INSTALLATION_HEALTH_CHECK_TITLES,
+  INSTALLATION_HEALTH_SECONDS,
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
+  INSTALLATION_HEALTH_UNCHECKED_FIX,
+  INSTALLATION_HEALTH_UNCHECKED_WORDS,
   INSTALLATION_HEALTH_WORDS,
   InstallationHealthAnswer,
   InstallationHealthCheck,
@@ -23,6 +28,8 @@ import InstallationHealthUtil, {
   InstallationHealthLevel,
   InstallationHealthProduct,
   InstallationHealthProducts,
+  InstallationHealthUnchecked,
+  InstallationHealthUncheckedReason,
   POSTGRES_BLOCKED_QUERIES_FIX_COUNT,
   POSTGRES_CONNECTIONS_FIX_PERCENT,
   POSTGRES_CONNECTIONS_WARN_PERCENT,
@@ -35,6 +42,10 @@ import InstallationHealthUtil, {
   VALKEY_MEMORY_WARN_PERCENT,
   VALKEY_REJECTED_CONNECTIONS_FIX_COUNT,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import InstallationHealthSetupReason, {
+  INSTALLATION_HEALTH_SETUP_REASON_WORDS,
+  MAX_INSTALLATION_HEALTH_SETUP_REASON_LENGTH,
+} from "../../../Types/InstallationHealth/InstallationHealthSetupReason";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
 import {
   ProbeFleetDiagnosticsSummary,
@@ -60,12 +71,18 @@ import {
 } from "../../../Types/ServerSending/ServerSendingStatus";
 import ServerSetupChecklistUtil, {
   SERVER_SETUP_STATUS_WORDS,
+  ServerInstallKind,
   ServerSetupCheckId,
   ServerSetupChecklistAnswer,
   ServerSetupChoiceKind,
   ServerSetupFacts,
+  ServerSetupStatus,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import {
+  BackupScriptOffsiteOutcome,
+  BackupScriptRefusal,
+} from "../../../Types/Backup/BackupScriptRun";
 import path from "path";
 
 /*
@@ -169,9 +186,28 @@ function healthyFacts(
         totalInBytes: 100 * GB,
       },
     ],
-    // A server works it, and its scheduled jobs are on time (#12927).
-    queues: [{ name: "Worker", waiting: 3, workers: 2, overdue: 0 }],
+    /*
+     * A server works it, and its scheduled jobs are on time (#12927); none
+     * of its jobs failed in the last hour (#12932).
+     */
+    queues: [
+      {
+        name: "Worker",
+        waiting: 3,
+        workers: 2,
+        overdue: 0,
+        failures: {
+          lastFifteenMinutes: 0,
+          lastHour: 0,
+          lastAt: null,
+          job: null,
+          reason: null,
+        },
+      },
+    ],
     ownChecks: { alertsLateSince: null, capacityLateSince: null },
+    // Each scheduled job runs, and none keeps failing (#12929).
+    scheduledJobs: { notRunning: [], failing: [], skipped: [] },
     version: {
       current: "14.0.108",
       latest: "14.0.108",
@@ -213,12 +249,42 @@ describe("a healthy server", () => {
     expect(answer).toEqual({
       findings: [],
       checked: Object.values(InstallationHealthCheck),
+      // Every check ran (#12759).
+      unchecked: [],
       version: healthyFacts().version,
       // A reader that did not ask for the products says nothing of them.
       products: null,
       addressProof: "nonce.signature",
       checkedAt: EARLIER,
+      // A reader that did not say how the server was installed (#12793).
+      installKind: ServerInstallKind.Unknown,
     });
+  });
+
+  // #12897: for npm start, which schedules npm run backup unless they are on.
+  test("its answer says whether the Enterprise Edition's scheduled backups are on, when it was asked", () => {
+    for (const isOn of [true, false, null]) {
+      expect(
+        InstallationHealthUtil.getAnswer({
+          facts: healthyFacts({ areScheduledBackupsOn: isOn }),
+          addressProof: null,
+          checkedAt: EARLIER,
+        }).areScheduledBackupsOn,
+      ).toBe(isOn);
+    }
+
+    expect(
+      "areScheduledBackupsOn" in
+        JSON.parse(
+          JSON.stringify(
+            InstallationHealthUtil.getAnswer({
+              facts: healthyFacts(),
+              addressProof: null,
+              checkedAt: EARLIER,
+            }),
+          ),
+        ),
+    ).toBe(false);
   });
 });
 
@@ -567,6 +633,90 @@ describe("the datastores", () => {
       );
     },
   );
+
+  /*
+   * #12760: a datastore that takes connections and hangs held every read
+   * of it for as long as its client lets it. Its ping now has a deadline,
+   * and one past it is something to fix, said as too slow: starting it is
+   * no fix.
+   */
+  test.each([
+    [
+      "PostgreSQL",
+      { isPostgresConnected: false },
+      InstallationHealthCheck.Postgres,
+      InstallationHealthFindingId.Postgres,
+    ],
+    [
+      "ClickHouse",
+      { isClickhouseConnected: false },
+      InstallationHealthCheck.Clickhouse,
+      InstallationHealthFindingId.Clickhouse,
+    ],
+    [
+      "Valkey",
+      { isValkeyConnected: false },
+      InstallationHealthCheck.Valkey,
+      InstallationHealthFindingId.Valkey,
+    ],
+    [
+      "Queue Valkey",
+      { isQueueValkeySeparate: true, isQueueValkeyConnected: false },
+      InstallationHealthCheck.QueueValkey,
+      InstallationHealthFindingId.QueueValkey,
+    ],
+  ])(
+    "%s that did not answer its ping in time is something to fix, said as too slow",
+    (
+      title: string,
+      overrides: Partial<InstallationHealthFacts>,
+      check: InstallationHealthCheck,
+      id: InstallationHealthFindingId,
+    ) => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          ...overrides,
+          slowPings: [{ check: check, seconds: 3 }],
+        }),
+      );
+
+      expect(finding.id).toBe(id);
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.title).toBe(title);
+      expect(finding.sentence).toBe(
+        `${title} took more than 3 seconds to answer a ping.`,
+      );
+      expect(finding.fixSentence).toBe(
+        `Check that ${title} is not overloaded or stuck, and read its log for the reason.`,
+      );
+      // The seconds, in the reader's plural on the card.
+      expect(finding.plurals).toEqual({
+        seconds: { count: 3, ...INSTALLATION_HEALTH_SECONDS },
+      });
+    },
+  );
+
+  test("a datastore down for another reason is still said as down, while another was too slow", () => {
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(
+        healthyFacts({
+          isClickhouseConnected: false,
+          isValkeyConnected: false,
+          slowPings: [
+            { check: InstallationHealthCheck.Clickhouse, seconds: 3 },
+          ],
+        }),
+      );
+
+    expect(
+      findings.map((finding: InstallationHealthFinding): string => {
+        return finding.sentence;
+      }),
+    ).toEqual([
+      "ClickHouse took more than 3 seconds to answer a ping.",
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.Valkey].words,
+    ]);
+  });
 
   test("PostgreSQL down: the checklist could not be read, and nothing is said about it", () => {
     expect(
@@ -1005,7 +1155,7 @@ describe("the server setup checklist, in its own words", () => {
     );
   });
 
-  test("a failing channel says since when", () => {
+  test("a failing channel says since when, and what its provider said (#12942)", () => {
     const finding: InstallationHealthFinding = only(
       healthyFacts({
         serverSetup: checklist({
@@ -1018,9 +1168,108 @@ describe("the server setup checklist, in its own words", () => {
     );
 
     expect(finding.id).toBe("setup-email");
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
     expect(finding.sentence).toBe(
-      "Failing: emails have not gone out since 2026-11-10 09:30 UTC.",
+      "Failing: emails have not gone out since 2026-11-10 09:30 UTC. smtp.example.com said: 535 Authentication failed",
     );
+  });
+
+  // #12897: a run backup.sh refused for want of room says so, as Server Setup does.
+  test("a backup refused for lack of disk space says so, and since when", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          lastBackup: null,
+          lastScriptBackup: {
+            at: EARLIER,
+            succeeded: false,
+            sizeInBytes: null,
+            refused: BackupScriptRefusal.NoRoom,
+          },
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-backups");
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.sentence).toBe(
+      "Failing: the last backup failed on 2026-11-10 09:30 UTC for lack of disk space.",
+    );
+  });
+
+  // #12899: a backup whose copy off the server failed says that, not that the backup failed.
+  test("a backup that was not copied off the server says so, and since when; one that was says nothing", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          lastBackup: null,
+          lastScriptBackup: {
+            at: EARLIER,
+            succeeded: true,
+            sizeInBytes: 2048,
+            offsite: BackupScriptOffsiteOutcome.Failed,
+          },
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-backups");
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.sentence).toBe(
+      "Failing: the last backup, on 2026-11-10 09:30 UTC, was not copied off the server.",
+    );
+
+    // A run that just finished, so that it is not out of date either.
+    const justNow: string = new Date().toISOString();
+
+    for (const offsite of [
+      BackupScriptOffsiteOutcome.Ok,
+      BackupScriptOffsiteOutcome.Skipped,
+    ]) {
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            serverSetup: checklist({
+              lastBackup: null,
+              lastScriptBackup: {
+                at: justNow,
+                succeeded: true,
+                sizeInBytes: 2048,
+                offsite: offsite,
+              },
+            }),
+          }),
+        ).filter((entry: InstallationHealthFinding) => {
+          return entry.id === "setup-backups";
+        }),
+      ).toEqual([]);
+    }
+  });
+
+  test("a failing channel that says no why, or not whom it was sent through, says since when alone", () => {
+    for (const facts of [
+      { lastFailure: null, sentThrough: "smtp.example.com" },
+      { lastFailure: "535 Authentication failed", sentThrough: null },
+    ]) {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          serverSetup: checklist({
+            email: {
+              ...channel(
+                ServerSendingChannel.Email,
+                ServerSendingState.Failing,
+              ),
+              lastFailure: facts.lastFailure,
+            },
+            emailSentThrough: facts.sentThrough,
+          }),
+        }),
+      );
+
+      expect(finding.sentence).toBe(
+        "Failing: emails have not gone out since 2026-11-10 09:30 UTC.",
+      );
+    }
   });
 
   test("a step an admin chose to do without is finished: nothing to say", () => {
@@ -1047,6 +1296,208 @@ describe("the server setup checklist, in its own words", () => {
         }),
       ),
     ).toEqual([]);
+  });
+});
+
+/*
+ * #12942: a failing channel says why - what its provider said - in Admin
+ * Health, `npm run doctor` and the support bundle, as the Setup page says
+ * it; and SMS, calls or push that was set up and now fails is something to
+ * fix, so `npm run doctor` exits 1 for it.
+ */
+describe("a failing channel says why, and one that pages people is to fix", () => {
+  const TWILIO_SAID: string = "Authenticate";
+
+  function failing(
+    name: ServerSendingChannel,
+    lastFailure: string,
+    more: Partial<ServerChannelStatus> = {},
+  ): ServerChannelStatus {
+    return {
+      ...channel(name, ServerSendingState.Failing),
+      lastFailure: lastFailure,
+      ...more,
+    };
+  }
+
+  test("SMS that Twilio refuses: to fix, with what Twilio said", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          sms: failing(ServerSendingChannel.SMS, TWILIO_SAID),
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-sms-and-calls");
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
+    expect(finding.words).toBe(
+      INSTALLATION_HEALTH_SETUP_REASON_WORDS.smsAndCalls,
+    );
+    expect(finding.sentence).toBe(
+      "Failing: SMS or calls have not gone out since 2026-11-10 09:30 UTC. Twilio said: Authenticate",
+    );
+    expect(finding.values).toEqual({
+      time: "2026-11-10 09:30 UTC",
+      reason: TWILIO_SAID,
+      sentThrough: "Twilio",
+    });
+  });
+
+  test("SMS the carriers did not deliver: says they were not delivered, and why", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          sms: failing(
+            ServerSendingChannel.SMS,
+            "Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
+            { isUndelivered: true },
+          ),
+        }),
+      }),
+    );
+
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
+    expect(finding.words).toBe(
+      INSTALLATION_HEALTH_SETUP_REASON_WORDS.smsAndCallsUndelivered,
+    );
+    expect(finding.sentence).toBe(
+      "Failing: SMS or calls sent since 2026-11-10 09:30 UTC were not delivered. Twilio said: Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
+    );
+  });
+
+  test("push that fails: to fix, with what was answered", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          push: failing(
+            ServerSendingChannel.Push,
+            "Request failed to https://oneuptime.com/api/notification/push-relay/send. Connection refused",
+          ),
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-browser-push");
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
+    expect(finding.sentence).toBe(
+      "Failing: push notifications have not gone out since 2026-11-10 09:30 UTC. The push service said: Request failed to https://oneuptime.com/api/notification/push-relay/send. Connection refused",
+    );
+  });
+
+  test("SMS not set up, or set up and not tried yet: worth a look, as before", () => {
+    for (const state of [
+      ServerSendingState.NotSetUp,
+      ServerSendingState.Untested,
+    ]) {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          serverSetup: checklist({
+            sms: channel(ServerSendingChannel.SMS, state),
+            call: channel(
+              ServerSendingChannel.Call,
+              ServerSendingState.NotSetUp,
+            ),
+          }),
+        }),
+      );
+
+      expect({ state, level: finding.level }).toEqual({
+        state,
+        level: InstallationHealthLevel.Warn,
+      });
+      expect(finding.values["reason"]).toBeUndefined();
+    }
+  });
+
+  test("a reason as long as a page is cut to what a line shows, on one line", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          sms: failing(
+            ServerSendingChannel.SMS,
+            `Refused:\n${"x".repeat(1000)}`,
+          ),
+        }),
+      }),
+    );
+
+    expect(finding.values["reason"]!.length).toBe(
+      MAX_INSTALLATION_HEALTH_SETUP_REASON_LENGTH,
+    );
+    expect(finding.values["reason"]!.startsWith("Refused: x")).toBe(true);
+    expect(finding.values["reason"]!.endsWith("…")).toBe(true);
+  });
+
+  test("npm run doctor prints the SMS finding with Twilio's words, as something to fix", () => {
+    const doctor: {
+      serverFindings: (
+        response: unknown,
+        publicUrl: string,
+      ) => Array<{ level: string; message: string; fix: string | null }>;
+    } = requireScript("Scripts/Install/Doctor.js");
+
+    const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer({
+      facts: healthyFacts({
+        serverSetup: checklist({
+          sms: failing(ServerSendingChannel.SMS, TWILIO_SAID),
+        }),
+      }),
+      addressProof: null,
+      checkedAt: EARLIER,
+    });
+
+    const printed: Array<{
+      level: string;
+      message: string;
+      fix: string | null;
+    }> = doctor.serverFindings(
+      { status: 200, json: JSON.parse(JSON.stringify(answer)) },
+      "https://oneuptime.example.com",
+    );
+
+    // Worst first, and the only one to fix: the doctor exits 1 for it.
+    expect(printed[0]).toEqual(
+      expect.objectContaining({
+        level: "fix",
+        message:
+          "SMS and calls: Failing: SMS or calls have not gone out since 2026-11-10 09:30 UTC. Twilio said: Authenticate",
+      }),
+    );
+    expect(
+      printed.filter((line: { level: string }): boolean => {
+        return line.level === "fix";
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("what each provider said is scrubbed where the facts are read, the checks' and their channels'", () => {
+    const answer: ServerSetupChecklistAnswer = checklist({
+      sms: failing(ServerSendingChannel.SMS, "Refused: Bearer abc.def.ghi"),
+    });
+
+    const scrubbed: ServerSetupChecklistAnswer =
+      InstallationHealthSetupReason.withScrubbedReasons(
+        answer,
+        (text: string): string => {
+          return text.replace(/Bearer \S+/g, "Bearer ***REDACTED***");
+        },
+      );
+
+    expect(JSON.stringify(scrubbed)).not.toContain("abc.def.ghi");
+    expect(
+      ServerSetupChecklistUtil.getCheck(
+        scrubbed,
+        ServerSetupCheckId.SmsAndCalls,
+      )!.reason,
+    ).toBe("Refused: Bearer ***REDACTED***");
+    // Nothing else changes.
+    expect(
+      ServerSetupChecklistUtil.getCheck(
+        scrubbed,
+        ServerSetupCheckId.SmsAndCalls,
+      )!.status,
+    ).toBe(ServerSetupStatus.Failing);
   });
 });
 
@@ -1200,6 +1651,455 @@ describe("the answer, read back in a browser", () => {
     expect(parsed!.findings[0]!.adminPath).toBe(null);
     expect(parsed!.findings[0]!.guidePath).toBe(null);
     expect(parsed!.findings[1]!.adminPath).toBe("/admin/setup");
+  });
+});
+
+/*
+ * #12759: a check that could not run is named, with why, and left out of
+ * what was looked at - never read as all right.
+ */
+describe("the checks that could not run", () => {
+  function answerOf(facts: InstallationHealthFacts): InstallationHealthAnswer {
+    return InstallationHealthUtil.getAnswer({
+      facts: facts,
+      addressProof: null,
+      checkedAt: EARLIER,
+    });
+  }
+
+  function checksOf(
+    unchecked: Array<InstallationHealthUnchecked> | undefined,
+  ): Array<InstallationHealthCheck> {
+    return (unchecked || []).map(
+      (entry: InstallationHealthUnchecked): InstallationHealthCheck => {
+        return entry.check;
+      },
+    );
+  }
+
+  test("a read that failed is worth a look: the check, the first line of why, and where it is looked into; it is not counted as looked at", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      clickhouseDisks: [],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.ClickhouseDisk,
+          reason: InstallationHealthUncheckedReason.Failed,
+          error: "Timeout error.",
+        },
+      ],
+    });
+    const finding: InstallationHealthFinding = only(facts);
+
+    expect(finding.id).toBe("unchecked-clickhouse-disk");
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.title).toBe("ClickHouse disk");
+    expect(finding.sentence).toBe("Could not be checked: Timeout error.");
+    expect(finding.fixSentence).toBe(INSTALLATION_HEALTH_UNCHECKED_FIX.failed);
+    expect(finding.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse);
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(answer.checked).toEqual(
+      Object.values(InstallationHealthCheck).filter(
+        (check: InstallationHealthCheck): boolean => {
+          return check !== InstallationHealthCheck.ClickhouseDisk;
+        },
+      ),
+    );
+    expect(answer.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.ClickhouseDisk,
+        title: "ClickHouse disk",
+        words:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.Failed
+          ],
+        values: { error: "Timeout error." },
+        sentence: "Could not be checked: Timeout error.",
+      },
+    ]);
+  });
+
+  test("ClickHouse replicas that did not answer are named, worth a look, and the disks that answered are still read", () => {
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(
+        healthyFacts({
+          clickhouseDisks: [
+            {
+              name: "clickhouse-1 default",
+              freeInBytes: 5 * GB,
+              totalInBytes: 100 * GB,
+            },
+          ],
+          unchecked: [
+            {
+              check: InstallationHealthCheck.ClickhouseDisk,
+              reason: InstallationHealthUncheckedReason.ReplicasUnanswered,
+              replicas: ["clickhouse-2", "clickhouse-3"],
+            },
+          ],
+        }),
+      );
+
+    expect(ids(findings)).toEqual([
+      InstallationHealthFindingId.ClickhouseDisk,
+      "unchecked-clickhouse-disk",
+    ]);
+    expect(findings[1]!.level).toBe(InstallationHealthLevel.Warn);
+    expect(findings[1]!.sentence).toBe(
+      "Could not be checked on clickhouse-2, clickhouse-3, which did not answer.",
+    );
+    expect(findings[1]!.fixSentence).toBe(
+      INSTALLATION_HEALTH_UNCHECKED_FIX.replicasUnanswered,
+    );
+  });
+
+  test("one not asked because a datastore it needs does not answer is no finding of its own - the datastore's is - but is named", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      isClickhouseConnected: false,
+      clickhouseDisks: [],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.ClickhouseDisk,
+          reason: InstallationHealthUncheckedReason.DatastoreDown,
+          datastore: InstallationHealthCheck.Clickhouse,
+        },
+      ],
+    });
+
+    expect(ids(InstallationHealthUtil.evaluate(facts))).toEqual([
+      InstallationHealthFindingId.Clickhouse,
+    ]);
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(answer.checked).not.toContain(
+      InstallationHealthCheck.ClickhouseDisk,
+    );
+    expect(answer.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.ClickhouseDisk,
+        title: "ClickHouse disk",
+        words:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.DatastoreDown
+          ],
+        values: { datastore: "ClickHouse" },
+        sentence: "Could not be checked, as ClickHouse does not answer.",
+      },
+    ]);
+  });
+
+  test("who works the queues, where Valkey did not list its connections, is named as not known, with no finding", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      queues: [{ name: "Worker", waiting: 3, workers: null, overdue: null }],
+    });
+
+    expect(InstallationHealthUtil.evaluate(facts)).toEqual([]);
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(answer.checked).not.toContain(InstallationHealthCheck.QueueWorkers);
+    expect(answer.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.QueueWorkers,
+        title: "Queue workers",
+        words:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.ConnectionsUnlisted
+          ],
+        values: {},
+        sentence:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.ConnectionsUnlisted
+          ],
+      },
+    ]);
+  });
+
+  test("queues that could not be read leave who works them unknown too, for the same reason, and are one finding", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      queues: [],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.Queues,
+          reason: InstallationHealthUncheckedReason.Failed,
+          error: "Connection is closed. (Worker)",
+        },
+      ],
+    });
+
+    expect(ids(InstallationHealthUtil.evaluate(facts))).toEqual([
+      "unchecked-queues",
+    ]);
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(checksOf(answer.unchecked)).toEqual([
+      InstallationHealthCheck.Queues,
+      InstallationHealthCheck.QueueWorkers,
+    ]);
+    expect(
+      answer.unchecked!.map((entry: InstallationHealthUnchecked): string => {
+        return entry.sentence;
+      }),
+    ).toEqual([
+      "Could not be checked: Connection is closed. (Worker)",
+      "Could not be checked: Connection is closed. (Worker)",
+    ]);
+    expect(answer.checked).not.toContain(InstallationHealthCheck.Queues);
+    expect(answer.checked).not.toContain(InstallationHealthCheck.QueueWorkers);
+  });
+
+  test("a check said twice is named once, as it was first said", () => {
+    const answer: InstallationHealthAnswer = answerOf(
+      healthyFacts({
+        unchecked: [
+          {
+            check: InstallationHealthCheck.ClickhouseHealth,
+            reason: InstallationHealthUncheckedReason.DatastoreDown,
+            datastore: InstallationHealthCheck.Clickhouse,
+          },
+          {
+            check: InstallationHealthCheck.ClickhouseHealth,
+            reason: InstallationHealthUncheckedReason.Failed,
+            error: "Timeout error.",
+          },
+        ],
+      }),
+    );
+
+    expect(answer.unchecked).toHaveLength(1);
+    expect(answer.unchecked![0]!.sentence).toBe(
+      "Could not be checked, as ClickHouse does not answer.",
+    );
+    expect(answer.findings).toEqual([]);
+  });
+
+  test("a reason without its detail still reads as a sentence", () => {
+    expect(
+      InstallationHealthUtil.uncheckedOf({
+        check: InstallationHealthCheck.Migrations,
+        reason: InstallationHealthUncheckedReason.Failed,
+      }).sentence,
+    ).toBe("Could not be checked: no reason was given");
+    expect(
+      InstallationHealthUtil.uncheckedOf({
+        check: InstallationHealthCheck.OwnChecks,
+        reason: InstallationHealthUncheckedReason.DatastoreDown,
+      }).sentence,
+    ).toBe("Could not be checked, as a datastore does not answer.");
+    expect(
+      InstallationHealthUtil.uncheckedOf({
+        check: InstallationHealthCheck.ClickhouseDisk,
+        reason: InstallationHealthUncheckedReason.ReplicasUnanswered,
+      }).sentence,
+    ).toBe("Could not be checked on a replica, which did not answer.");
+  });
+
+  test("every check has a name, and every reason its words, filled only from the values it gives", () => {
+    for (const check of Object.values(InstallationHealthCheck)) {
+      expect(INSTALLATION_HEALTH_CHECK_TITLES[check].length).toBeGreaterThan(0);
+    }
+
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_WORDS[
+          InstallationHealthUncheckedReason.Failed
+        ],
+      ),
+    ).toEqual(["error"]);
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_WORDS[
+          InstallationHealthUncheckedReason.DatastoreDown
+        ],
+      ),
+    ).toEqual(["datastore"]);
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_WORDS[
+          InstallationHealthUncheckedReason.ConnectionsUnlisted
+        ],
+      ),
+    ).toEqual([]);
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_WORDS[
+          InstallationHealthUncheckedReason.ReplicasUnanswered
+        ],
+      ),
+    ).toEqual(["replicas"]);
+    expect(
+      getTemplatePlaceholders(INSTALLATION_HEALTH_UNCHECKED_FIX.failed),
+    ).toEqual([]);
+    expect(
+      getTemplatePlaceholders(
+        INSTALLATION_HEALTH_UNCHECKED_FIX.replicasUnanswered,
+      ),
+    ).toEqual([]);
+  });
+
+  test("read back in a browser: round-trips, a row it does not know is left out, and an older server's answer has none", () => {
+    const answer: InstallationHealthAnswer = answerOf(
+      healthyFacts({
+        isClickhouseConnected: false,
+        clickhouseDisks: [],
+        unchecked: [
+          {
+            check: InstallationHealthCheck.PostgresHealth,
+            reason: InstallationHealthUncheckedReason.Failed,
+            error: "permission denied for table pg_stat_activity",
+          },
+          {
+            check: InstallationHealthCheck.ClickhouseDisk,
+            reason: InstallationHealthUncheckedReason.DatastoreDown,
+            datastore: InstallationHealthCheck.Clickhouse,
+          },
+        ],
+      }),
+    );
+
+    expect(ids(answer.findings)).toEqual([
+      InstallationHealthFindingId.Clickhouse,
+      "unchecked-postgres-health",
+    ]);
+    expect(
+      InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer))),
+    ).toEqual(answer);
+
+    const parsed: InstallationHealthAnswer | null =
+      InstallationHealthUtil.parseAnswer({
+        findings: [],
+        checked: [],
+        unchecked: [
+          "nonsense",
+          { check: "a-check-of-later", title: "Later", words: "Later." },
+          { check: "postgres-health", title: "PostgreSQL health" },
+          {
+            check: "clickhouse-disk",
+            title: "ClickHouse disk",
+            words: "Could not be checked: {{error}}",
+            values: { error: "Timeout error.", count: 3, nested: { a: 1 } },
+          },
+        ],
+      });
+
+    expect(parsed!.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.ClickhouseDisk,
+        title: "ClickHouse disk",
+        words: "Could not be checked: {{error}}",
+        values: { error: "Timeout error.", count: "3" },
+        sentence: "Could not be checked: Timeout error.",
+      },
+    ]);
+    expect(
+      InstallationHealthUtil.parseAnswer({ findings: [], checked: [] }),
+    ).not.toHaveProperty("unchecked");
+  });
+
+  /*
+   * #12760: a read that does not answer within its deadline answers its
+   * fallback, and its check could not run: worth a look, with the seconds
+   * it had, in the reader's plural.
+   */
+  test("a read that ran out of time is worth a look, with the seconds it had, and is not counted as looked at", () => {
+    const facts: InstallationHealthFacts = healthyFacts({
+      clickhouseDisks: [],
+      unchecked: [
+        {
+          check: InstallationHealthCheck.ClickhouseDisk,
+          reason: InstallationHealthUncheckedReason.TimedOut,
+          seconds: 6,
+        },
+      ],
+    });
+    const finding: InstallationHealthFinding = only(facts);
+
+    expect(finding.id).toBe("unchecked-clickhouse-disk");
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.title).toBe("ClickHouse disk");
+    expect(finding.sentence).toBe(
+      "Could not be checked: no answer within 6 seconds.",
+    );
+    expect(finding.fixSentence).toBe(
+      INSTALLATION_HEALTH_UNCHECKED_FIX.timedOut,
+    );
+    expect(finding.plurals).toEqual({
+      seconds: { count: 6, ...INSTALLATION_HEALTH_SECONDS },
+    });
+
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(answer.checked).not.toContain(
+      InstallationHealthCheck.ClickhouseDisk,
+    );
+    expect(answer.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.ClickhouseDisk,
+        title: "ClickHouse disk",
+        words:
+          INSTALLATION_HEALTH_UNCHECKED_WORDS[
+            InstallationHealthUncheckedReason.TimedOut
+          ],
+        values: { seconds: "6 seconds" },
+        plurals: {
+          seconds: { count: 6, ...INSTALLATION_HEALTH_SECONDS },
+        },
+        sentence: "Could not be checked: no answer within 6 seconds.",
+      },
+    ]);
+    // Read back in a browser with its count, and one second is one.
+    expect(
+      InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer)))!
+        .unchecked,
+    ).toEqual(answer.unchecked);
+    expect(
+      answerOf(
+        healthyFacts({
+          clickhouseDisks: [],
+          unchecked: [
+            {
+              check: InstallationHealthCheck.ClickhouseDisk,
+              reason: InstallationHealthUncheckedReason.TimedOut,
+              seconds: 1,
+            },
+          ],
+        }),
+      ).unchecked![0]!.sentence,
+    ).toBe("Could not be checked: no answer within 1 second.");
+  });
+
+  test("who works the queues could not be told while the queues ran out of time, said the same way, with no finding of its own", () => {
+    const answer: InstallationHealthAnswer = answerOf(
+      healthyFacts({
+        queues: [],
+        unchecked: [
+          {
+            check: InstallationHealthCheck.Queues,
+            reason: InstallationHealthUncheckedReason.TimedOut,
+            seconds: 6,
+          },
+        ],
+      }),
+    );
+
+    expect(
+      answer.findings.map((finding: InstallationHealthFinding): string => {
+        return finding.id;
+      }),
+    ).toEqual(["unchecked-queues"]);
+    expect(checksOf(answer.unchecked)).toEqual([
+      InstallationHealthCheck.Queues,
+      InstallationHealthCheck.QueueWorkers,
+    ]);
+    expect(answer.unchecked![1]!.sentence).toBe(
+      "Could not be checked: no answer within 6 seconds.",
+    );
+    expect(answer.unchecked![1]!.plurals).toEqual({
+      seconds: { count: 6, ...INSTALLATION_HEALTH_SECONDS },
+    });
   });
 });
 
@@ -2290,6 +3190,74 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(findings[1]!.adminPath).toBe(
         INSTALLATION_HEALTH_ADMIN_PATHS.telegram,
       );
+    });
+
+    test("a failing messaging channel says since when, in the reader's zone, when the server says (#12951)", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          extendedSendingChannels: [
+            {
+              channel: "telegram",
+              state: ServerSendingState.Failing,
+              lastFailure: "Unauthorized",
+              failingSince: EARLIER,
+            },
+          ],
+        }),
+      );
+
+      expect(finding.words).toBe(
+        INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
+      );
+      expect(finding.times).toEqual({ since: EARLIER });
+      expect(finding.sentence).toBe(
+        "Telegram notifications have been failing since 2026-11-10 09:30 UTC: Unauthorized",
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+
+      // An older server, or a time that is none: said as before, without it.
+      for (const failingSince of [undefined, null, "not a time"]) {
+        const older: InstallationHealthFinding = only(
+          healthyFacts({
+            extendedSendingChannels: [
+              {
+                channel: "telegram",
+                state: ServerSendingState.Failing,
+                lastFailure: "Unauthorized",
+                failingSince: failingSince,
+              },
+            ],
+          }),
+        );
+
+        expect(older.words).not.toBe(
+          INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
+        );
+        expect(older.times).toBeUndefined();
+        expect(older.sentence).toContain("Unauthorized");
+      }
+
+      // And it survives the trip to the doctor and back.
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: healthyFacts({
+            extendedSendingChannels: [
+              {
+                channel: "whatsapp",
+                state: ServerSendingState.Failing,
+                lastFailure: "Invalid token",
+                failingSince: EARLIER,
+              },
+            ],
+          }),
+          addressProof: null,
+          checkedAt: EARLIER,
+        },
+      );
+
+      expect(
+        InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer))),
+      ).toEqual(answer);
     });
 
     test("getAnswer records all new checks and parseAnswer round-trips every Day 2 finding", () => {

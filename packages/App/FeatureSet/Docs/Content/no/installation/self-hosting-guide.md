@@ -143,7 +143,7 @@ Den sjekker hver container, `config.env`, at `HOST` når denne serveren, sertifi
 Kjør chartets diagnoseskript mot klyngen din, slik [chartets feilsøkingsveiledning](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) viser. Det bare leser, og slutter med et sammendrag av det det fant, det verste først.
 :::
 
-**Det virket når** doctor slutter med **Everything looks right.** og avslutter med `0`. Den avslutter med `1` når noe må rettes, og med `2` når den ikke kunne kjøre sjekkene sine. På Kubernetes har sammendraget ingen funn `CRITICAL`.
+**Det virket når** doctor slutter med **Everything looks right.** og avslutter med `0`. Den avslutter med `1` når noe må rettes, og med `2` når den ikke kunne kjøre sjekkene sine. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Overvåk noe og bli varslet
 

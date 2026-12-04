@@ -301,6 +301,8 @@ OneUptime 會檢查每個未驗證網域的 CNAME 記錄，一旦記錄生效就
 | 憑證已核發，將自動續約。 | 完成。網域透過 HTTPS 提供其憑證，由 OneUptime 負責續約。 |
 | 憑證已核發，但續約失敗。我們會繼續嘗試。 | 網域仍在提供有效的憑證，但上一次續約失敗了，原因見下一行。OneUptime 會在憑證到期前很早再次嘗試。 |
 | 正在使用您上傳的憑證。 | 記錄已驗證，網域使用您上傳的憑證提供服務。 |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | 已驗證。正在使用您自己的 Proxy 提供的 HTTPS。 | 在沒有 Let's Encrypt 帳戶金鑰的自行託管安裝上，記錄已驗證，網域可以存取。除非您上傳憑證，否則其 HTTPS 由您自己的 Proxy 負責。 |
 
 :::details 新增記錄很久之後，網域仍停留在「等待 DNS」

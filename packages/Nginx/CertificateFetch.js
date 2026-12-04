@@ -126,7 +126,32 @@ const isShippedSecretValue = (value) => {
     trimmed.indexOf("please-change-this") !== -1
   );
 };
-const secret = process.env.ONEUPTIME_SECRET || "";
+
+/*
+ * The cluster key: the contents of the file ONEUPTIME_SECRET_FILE names, when
+ * it is set, without the spaces and line breaks around them, as everywhere
+ * OneUptime reads it (#12881, Common/Server/Utils/SecretFiles.ts); and
+ * ONEUPTIME_SECRET otherwise. A file this cannot read leaves the key unset, so
+ * the database sidecar starts, and its own read of the file stops it, saying
+ * why.
+ */
+const secretOf = (environment) => {
+  const file = String(environment.ONEUPTIME_SECRET_FILE || "").trim();
+
+  if (!file) {
+    return environment.ONEUPTIME_SECRET || "";
+  }
+
+  try {
+    return fs.readFileSync(file, "utf8").trim();
+  } catch (error) {
+    logError(
+      `Cannot read ONEUPTIME_SECRET_FILE, ${file}: ${messageOf(error)}.`,
+    );
+    return "";
+  }
+};
+const secret = secretOf(process.env);
 // The app, where nginx proxies to it.
 const appHost = process.env.SERVER_APP_HOSTNAME || "app";
 const appPort = process.env.APP_PORT || "3002";
@@ -975,6 +1000,7 @@ module.exports = {
   copySet,
   createState,
   isShippedSecretValue,
+  secretOf,
   keepCopying,
   readinessProblem,
   startStatusServer,

@@ -89,10 +89,15 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import ServerSendingStatusUtil, {
+  ServerExtendedSendingChannel,
   ServerSendingChannel,
   ServerSendingState,
   ServerSendingStatusAnswer,
 } from "../../../Types/ServerSending/ServerSendingStatus";
+import {
+  parseServerMessagingChannelStatusAnswer,
+  ServerMessagingChannelStatusAnswer,
+} from "../../../Types/ServerSending/ServerMessagingChannelStatus";
 import {
   afterAll,
   afterEach,
@@ -379,6 +384,78 @@ describe("GET /global-config/sending-status", () => {
 
     // What the server remembers, never its settings: no password, no username.
     expect(JSON.stringify(result.body)).not.toContain(`"${SECRET}"`);
+  });
+});
+
+/*
+ * GET /global-config/messaging-channel-status (#12951): where the server's
+ * WhatsApp and Telegram stand, for their own settings pages - master
+ * admins only, as /sending-status.
+ */
+describe("GET /global-config/messaging-channel-status", () => {
+  test("is refused to anybody but a master admin", async () => {
+    const read: jest.SpyInstance = jest.spyOn(
+      GlobalConfigService,
+      "findOneById",
+    );
+
+    const result: HttpResult = await send({
+      port: port,
+      method: "GET",
+      path: "/api/global-config/messaging-channel-status",
+    });
+
+    expect(result.status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(result.body)).not.toContain("channels");
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test("tells a master admin that Telegram fails, since when, and what it answered; WhatsApp that it is not set up", async () => {
+    answerWith({
+      telegramBotToken: SECRET,
+      serverSendingHealth: {
+        telegram: {
+          lastSucceededAt: "2026-11-10T10:00:00.000Z",
+          lastFailedAt: "2026-11-11T10:00:00.000Z",
+          failingSince: "2026-11-11T09:00:00.000Z",
+          lastFailure: "Unauthorized",
+        },
+      },
+    });
+
+    const result: HttpResult = await send({
+      port: port,
+      method: "GET",
+      path: "/api/global-config/messaging-channel-status",
+      isMasterAdmin: true,
+    });
+
+    expect(result.status).toBe(200);
+
+    const answer: ServerMessagingChannelStatusAnswer | null =
+      parseServerMessagingChannelStatusAnswer(result.body);
+
+    expect(answer).toEqual({
+      channels: [
+        {
+          channel: ServerExtendedSendingChannel.WhatsApp,
+          state: ServerSendingState.NotSetUp,
+          lastWorkedAt: null,
+          failingSince: null,
+          lastFailure: null,
+        },
+        {
+          channel: ServerExtendedSendingChannel.Telegram,
+          state: ServerSendingState.Failing,
+          lastWorkedAt: "2026-11-10T10:00:00.000Z",
+          failingSince: "2026-11-11T09:00:00.000Z",
+          lastFailure: "Unauthorized",
+        },
+      ],
+    });
+
+    // What the server remembers, never its settings: no bot token.
+    expect(JSON.stringify(result.body)).not.toContain(SECRET);
   });
 });
 

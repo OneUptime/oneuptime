@@ -143,7 +143,7 @@ npm run doctor
 [チャートのトラブルシューティングガイド](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)の手順に従って、チャートの診断スクリプトをクラスターに対して実行します。読み取りだけを行い、見つかったことを深刻な順にまとめて終わります。
 :::
 
-**うまくいったかどうか:** doctor が **Everything looks right.** で終わり、`0` で終了すれば完了です。直すべきものがあれば `1`、確認を実行できなかった場合は `2` で終了します。Kubernetes では、まとめに `CRITICAL` の指摘がなければ完了です。
+**うまくいったかどうか:** doctor が **Everything looks right.** で終わり、`0` で終了すれば完了です。直すべきものがあれば `1`、確認を実行できなかった場合は `2` で終了します。On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## 何かを監視して通知を受ける
 

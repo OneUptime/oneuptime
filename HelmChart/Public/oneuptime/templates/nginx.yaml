@@ -107,8 +107,8 @@ spec:
       {{- end }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" ($.Values.nginx.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
-      initContainers:
         {{- if and $.Values.nginx.sysctlTuning $.Values.nginx.sysctlTuning.enabled }}
+      initContainers:
         # Widen the ephemeral source-port range and enable TIME_WAIT reuse so
         # the ingress never runs out of local ports while proxying the ingest
         # and telemetry firehose to the backend Service. These net.* sysctls
@@ -143,10 +143,9 @@ spec:
               cpu: 50m
               memory: 32Mi
         {{- end }}
-        # The certificate sidecar connects to PostgreSQL as it starts, and the
-        # container exits when it cannot: wait for it here rather than restart
-        # while it starts (oneuptime.postgres.runtimeWaitInitContainer).
-        {{- include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Values" $.Values "Release" $.Release "ServiceName" "nginx" "SecurityContext" ($.Values.nginx.containerSecurityContext | default $.Values.containerSecurityContext)) | nindent 8 }}
+      # No init container waits for PostgreSQL: the certificate sidecar
+      # connects until it answers, with its status server up meanwhile
+      # (Nginx/Utils/PostgresConnection.ts).
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "nginx") }}
           name: {{ printf "%s-%s" $.Release.Name "nginx"  }}
@@ -215,8 +214,13 @@ spec:
           {{- end }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
-            {{- include "oneuptime.env.common" . | nindent 12 }}
+            {{- /* WithoutIntegrations: the gateway reads none of the integrations' credentials, nor the secrets of CAPTCHA, Google Analytics, web push, Expo or the queue dashboard (#12865). */ -}}
+            {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WithoutIntegrations" true) | nindent 12 }}
             {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "WithoutIntegrations" true "PostgresPasswordFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.nginx.databaseMaxOpenConnections))) | nindent 12 }}
+            {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
+            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             - name: NGINX_LISTEN_ADDRESS
               value: {{ $.Values.nginx.listenAddress | quote }}
             - name: NGINX_LISTEN_OPTIONS
@@ -274,6 +278,7 @@ spec:
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.nginx.disableTelemetryCollection | quote }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.nginx.nodeMaxHeapMb "Resources" $nginxEffResources) | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.nginx.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "PreStopSleepSeconds" $.Values.nginx.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $nginxExtraEnv) | nindent 12 }}
             {{- if $nginxExtraEnv }}
             {{- $nginxExtraEnv | nindent 12 }}
             {{- end }}

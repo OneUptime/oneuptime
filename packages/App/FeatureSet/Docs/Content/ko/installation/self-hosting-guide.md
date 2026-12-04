@@ -143,7 +143,7 @@ npm run doctor
 [차트 문제 해결 가이드](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)에 나온 대로 차트의 진단 스크립트를 클러스터에 대해 실행합니다. 읽기만 하며, 찾은 내용을 심각한 순서로 요약하며 끝납니다.
 :::
 
-**제대로 되었다면** doctor가 **Everything looks right.** 로 끝나고 `0`으로 종료합니다. 고칠 것이 있으면 `1`로, 확인을 실행하지 못하면 `2`로 종료합니다. Kubernetes에서는 요약에 `CRITICAL` 항목이 없습니다.
+**제대로 되었다면** doctor가 **Everything looks right.** 로 끝나고 `0`으로 종료합니다. 고칠 것이 있으면 `1`로, 확인을 실행하지 못하면 `2`로 종료합니다. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## 무언가를 모니터링하고 알림 받기
 

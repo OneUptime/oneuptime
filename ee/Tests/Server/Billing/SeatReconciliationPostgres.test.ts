@@ -18,7 +18,7 @@ import {
   expect,
   test,
 } from "@jest/globals";
-import { DataSource } from "typeorm";
+import { DataSource } from "Common/node_modules/typeorm";
 
 /*
  * THE PROJECTS WHOSE SEATS HAVE DRIFTED, FOUND ON A REAL, MIGRATED

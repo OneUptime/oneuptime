@@ -18,6 +18,8 @@ import {
   toHelpAndSupportEnvironmentValue,
 } from "../../Types/HelpAndSupport/HelpAndSupport";
 import { toInlineScriptJson } from "../../Utils/InlineScriptJson";
+import { getServerInstallKind } from "./ServerSetup/ServerInstallKind";
+import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../Types/InstallationHealth/InstallKindWords";
 
 export const FRONTEND_ENVIRONMENT_CACHE_CONTROL: string =
   "private, no-store, no-cache, must-revalidate";
@@ -124,6 +126,19 @@ export const getFrontendEnvironmentVariables: (
 
   if (helpAndSupportValue) {
     frontendEnv[HELP_AND_SUPPORT_ENVIRONMENT_KEY] = helpAndSupportValue;
+  }
+
+  /*
+   * How the server was installed (#12793), derived, never copied: under an
+   * error the server could not explain, a page tells the person who runs
+   * it where to look on this install - kubectl and diagnose.sh on
+   * Kubernetes, not npm run doctor. OneUptime Cloud, which never tells
+   * them, says nothing of it.
+   */
+  if (frontendEnv["BILLING_ENABLED"] !== "true") {
+    frontendEnv[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] = getServerInstallKind(
+      process.env,
+    );
   }
 
   return frontendEnv;

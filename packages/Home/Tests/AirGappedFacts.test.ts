@@ -418,13 +418,18 @@ describe("step 1: mirror the images", () => {
       "clamav:\n  # Run ClamAV in the cluster (a Deployment and a Service) and scan with it.\n  enabled: false\n",
     );
     expectFileToSay(CHART_VALUES, "keda:\n  enabled: false\n");
+    /*
+     * The database operators' enabled is left unset (#12872): off, unless
+     * highAvailability - false in a stock install - turns them on.
+     */
+    expectFileToSay(CHART_VALUES, "\nhighAvailability: false\n");
     expectFileToSay(
       CHART_VALUES,
-      "postgresOperator:\n  cnpg:\n    enabled: false\n",
+      "postgresOperator:\n  cnpg:\n    # true or false decides. Deliberately NOT set here: unset, it is off, unless\n    # highAvailability (above) turns it on for a new install.",
     );
     expectFileToSay(
       CHART_VALUES,
-      "clickhouseOperator:\n  altinity:\n    enabled: false\n",
+      "clickhouseOperator:\n  altinity:\n    # true or false decides. Deliberately NOT set here: unset, it is off, unless\n    # highAvailability (top of this file) turns it on for a new install.",
     );
     // Once one is on, its image is named like any other: image.overrides.
     expectFileToSay(
@@ -1368,6 +1373,12 @@ const ARCHITECTURE_ROWS: Record<string, DocsRowOnPage> = {
   "Let's Encrypt": "certificates",
   "ClamAV's signature updates, from `database.clamav.net`":
     "malware-signatures",
+  // #12784: off until a heartbeat URL is set, and sent only to it.
+  "The heartbeat URL you set, such as an Incoming Request monitor's on OneUptime Cloud":
+    {
+      leftOut:
+        "Sent only once you set a heartbeat URL, and only to that URL: inside a gap, a monitor inside your network.",
+    },
 };
 
 const GUIDE_ROWS: Record<string, DocsRowOnPage> = {

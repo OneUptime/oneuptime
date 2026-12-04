@@ -2,22 +2,138 @@
 
 ## Releases
 
-We release frequently, sometimes multiple times a day. It's usually safe to
-upgrade to the latest version. Any breaking changes are documented in the
-[release notes](https://github.com/OneUptime/oneuptime/releases) — please read
-them before upgrading.
+We release frequently, sometimes several times a day. Within a major version,
+upgrading to the latest release is usually safe: read the
+[release notes](https://github.com/OneUptime/oneuptime/releases) of the
+releases in between, where breaking changes are documented. **Take major
+versions one at a time** (16 → 17 → 18, never 16 → 18): each one's
+migrations are written against the state the one before it leaves, and
+`helm upgrade` and the migration Job refuse a skip. Before each one, do what
+[its notes](#major-versions) ask.
 
 See [Installation & Upgrades](installation.md#upgrading) for the upgrade command.
 
+## Major versions
+
+What each major version asks of a Helm install, newest first. Its section of
+the [upgrade guide](https://oneuptime.com/docs/installation/upgrading) has
+the rest: why, Docker Compose's steps, and what changes for everyone.
+
+- **[17 → 18](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-17-18)** —
+  If a synthetic monitor checks an app inside your network, set
+  `probes.<key>.allowPrivateNetworkMonitors: true` on the probe that runs it.
+  Change an OpenID Connect provider that says addresses are not verified.
+  Give the API keys, Terraform configurations and workflows that write
+  runbooks, code repositories, Runners or the project's secrets the
+  permissions these take now.
+- **[16 → 17](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-16-17)** —
+  Nothing in your values. API scripts move a row with its move request
+  instead of writing its `order`, and add one in the middle of a list by
+  creating it, then moving it.
+- **[15 → 16](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-15-16)** —
+  Upgrade the Terraform provider with the server, and update your Runners.
+  Replace every server of 15 soon, and roll back only within a day: the
+  guide says what a rollback after that, or from 16.0.0, costs.
+- **[14 → 15](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-14-15)** —
+  Copy the master API key first if you read it from the Admin Dashboard.
+  Upgrade the Terraform provider with the server. Behind a proxy, let it
+  reach your identity provider, calendars, MCP servers and backup storage.
+  Replace every server of 14 soon: rolled back, 14 cannot read the
+  credentials 15 encrypts.
+- **[13 → 14](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-13-14)** —
+  Pick an edition with `image.type`, and activate a license on the
+  Enterprise Edition. AI code fixes move to the global Runner: keep it on,
+  and move `runner.keda` to `globalRunner.keda`. Re-save IPv6 Ping, Port and
+  SSL monitors. See the 14.0.0 entry below.
+- **[12 → 13](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-12-13)** —
+  Usually nothing: Redis becomes Valkey, and your `redis:` and
+  `externalRedis:` values keep working until you rename them. Update
+  anything keyed on the `<release>-redis` names. Using a cache of your own?
+  Read
+  [If you run your own cache](https://oneuptime.com/docs/installation/upgrading#if-you-run-your-own-cache).
+  See the 13.0.0 entry below.
+- **[11 → 12](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-11-12)** —
+  Rename `aiAgent:` to `runner:` in your values: the chart refuses the old
+  block. Redeploy Runbook Agents as Runners, and re-grant Runner
+  permissions that API keys held directly. See the 12.0.0 entry below.
+- **[10 → 11](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-10-11)** —
+  SCIM and team compliance settings need the Enterprise Edition. To keep
+  your telemetry history, rename the old ClickHouse tables before you
+  upgrade.
+- **[9 → 10](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-9-10)** —
+  Nothing.
+- **[8 → 9](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-8-9)** —
+  Remove `oneuptimeIngress` overrides from your values. See the 9.0.0 entry
+  below.
+- **[7 → 8](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-7-8)** —
+  Move to the new values structure for Postgres, Redis and ClickHouse. Back
+  up first.
+
 ## Upgrade notes
 
-- **Unreleased (after 18.3.0)** — The GitHub App's and billing's credentials
-  set in your values move out of the pods' spec into the Secret
-  `<release>-integrations`, which the pods read: with them set, the pods that
-  run the server's code restart once on this upgrade. `gitHubApp`, `billing`
-  and `openTelemetryExporter` take an `existingSecret`. The nginx gateway no
-  longer gets the integrations' settings, so it restarts once in any case. See
+- **Unreleased (after 18.3.0)** — **Session replay is off unless you turn it
+  on.** The chart had no session replay values, so a Helm install ran with
+  replay on, while Docker Compose ships it off. Both are off now: recordings
+  are the largest table OneUptime writes, and could fill ClickHouse's disk
+  before anyone sized it. After this upgrade the recorders on your pages and
+  apps are told to stop. **If your projects record sessions**, set
+  `sessionReplay.enabledByDefault: true` in your values before you upgrade.
+  An `extraEnv` entry that sets `SESSION_REPLAY_ENABLED_BY_DEFAULT` to `true`
+  keeps working too.
+  The other session replay settings are values now as well, such as
+  `sessionReplay.maxBytesPerProjectPerDay`. See
+  [Session replay](configuration.md#session-replay).
+
+- **Unreleased (after 18.3.0)** — **An error that OneUptime's code does not
+  catch restarts the pod.** The pod used to log it and run on in a state no
+  one knew. Now it logs the error with its stack, takes up to 10 seconds to
+  finish its jobs and save its data, and exits with code 1. A pod whose queue
+  worker stopped taking jobs fails `/status/live`, so Kubernetes restarts it
+  too. Set `EXIT_ON_UNCAUGHT_EXCEPTION` to `"false"` in `extraEnv` to keep
+  pods running as before. See
+  [Pods that restart after an error in OneUptime's code](troubleshooting.md#pods-that-restart-after-an-error-in-oneuptimes-code).
+
+- **Unreleased (after 18.3.0)** — Each pod that runs OneUptime's code gets
+  `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`, its `terminationGracePeriodSeconds`
+  less its preStop sleep and 5 seconds, so these pods restart once on this
+  upgrade. A worker pod now finishes a queue job of up to about 75 seconds as
+  it stops, where it gave up after 15 and the job ran again minutes later.
+  See `deployment.terminationGracePeriodSeconds` in
+  [Autoscaling & availability](configuration.md#autoscaling--availability).
+
+- **Unreleased (after 18.3.0)** — **The credentials set in your values move
+  out of the pods' spec** into the Secret `<release>-integrations`, which the
+  pods read: the integrations' (the GitHub App, Slack, Microsoft Teams, Zoom,
+  Google Meet, the sign-in apps, Cloud Connect, the cloud marketplaces,
+  Twilio, email, billing), `openTelemetryExporter.headers`, and the secrets of
+  web push (`vapid.privateKey`), Let's Encrypt, CAPTCHA, Google Analytics,
+  the marketing and inbound email webhooks, Expo, the queue dashboard and the
+  e2e cron. With any of them set, the pods that read them restart once on
+  this upgrade, and after it whenever one of them changes. `gitHubApp`,
+  `billing`, `openTelemetryExporter`, `captcha`, `analytics.googleAnalytics`,
+  `marketing.webhook`, `inboundEmail`, `expo`, `queueDashboard` and
+  `cronJobs.e2e` take an `existingSecret`, as the others already did. The
+  nginx gateway no longer gets the integrations' settings, the CAPTCHA secret
+  key, the Google Analytics secret, the VAPID private key, the Expo token, the
+  marketing, inbound email and queue dashboard secrets or the Global LLM
+  Provider, none of which it reads, so it restarts once in any case. See
   [Integration credentials](configuration.md#integration-credentials).
+
+- **Unreleased (after 18.3.0)** — **The keys set in your values move out of
+  the pods' spec too**, into `<release>-secrets`, which the pods read them
+  from as they read a key the chart generates: `oneuptimeSecret`,
+  `encryptionSecret`, `registerProbeKey`, `globalRunner.key`, each probe's
+  `key`, and the secret of ClickHouse's cold tier (`s3.secretAccessKey`,
+  `gcs.secretAccessKey`, `azure.connectionString` or `azure.accountKey`). Each
+  keeps its value, trimmed as before, and wins over a Secret of yours as
+  before. **Where one of them is set, the pods that read it restart once on
+  this upgrade**, and after it whenever it changes. With `migrate.hook: true`,
+  the migrate Job of an upgrade reads `oneuptimeSecret`, `encryptionSecret` and
+  `globalRunner.key` from `<release>-migrate-keys`, a Secret Helm makes just
+  before it and deletes once the upgrade's hooks succeed. `helm uninstall`
+  leaves `<release>-secrets` in place, as it always did, now with
+  `globalRunner.key` and the cold tier's secret in it too. See
+  [Application secrets](configuration.md#application-secrets).
 
 - **Unreleased (after 18.3.0)** — **A database's `password` and
   `existingSecret` together are refused.** For `externalPostgres`,
@@ -29,7 +145,9 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
   built-in database turned off without the address of yours
   (`externalPostgres.host`, `externalClickhouse.host`, `externalValkey.host`),
   which left OneUptime looking for hosts named `postgres`, `clickhouse` and
-  `redis`. See [Databases](databases.md).
+  `redis`, and PgBouncer in front of your PostgreSQL without its `password`
+  or `existingSecret`, whose pods waited for ever for a password no Secret
+  held. See [Databases](databases.md).
 
 - **Unreleased (after 18.3.0)** — **With Argo CD, set `gitops: argocd`.**
   Argo CD renders the chart with `helm template`, which cannot read the keys
@@ -101,6 +219,39 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
     `kubernetes.io/ingress.class` annotation GKE reads, instead of
     `spec.ingressClassName`. Its default rule is for `host` without its port,
     or for every name when `host` is an IP address.
+
+- **Unreleased (after 18.3.0)** — With `gitops: argocd`, raising a built-in
+  database's disk size or changing its storage class syncs, where it failed
+  with "updates to statefulset spec ... are forbidden", and turning
+  `postgresOperator.cnpg` or `clickhouseOperator.altinity` on or off while the
+  data is on the other side fails the sync with the message `helm upgrade`
+  gives. A second `PreSync` hook Job, `<release>-storage-sync`, grows the
+  claims, and deletes a database StatefulSet whose volume template changes
+  with `--cascade=orphan`, so the sync creates it again: its pod keeps
+  running and its claim keeps its data. See
+  [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
+
+- **Unreleased (after 18.3.0)** — **`migrate.enabled: false` behind PgBouncer
+  in transaction mode is refused.** With `migrate.enabled: false` every pod
+  applies the migrations when it starts. Pods that start together now take
+  turns at the schema migrations, as they already did at the data and startup
+  migrations, through Postgres session-level advisory locks, which do not hold
+  through transaction pooling. The upgrade stops and says so: set
+  `pgbouncer.poolMode: session`, or `migrate.enabled: true` (the default). A
+  pod that finds another one applying the schema migrations logs "Waiting for
+  another OneUptime process to finish the schema migrations" every 30 seconds,
+  for at most 15 minutes. See
+  [Connection pooling with PgBouncer](../../../Docs/Postgres.md#connection-pooling-with-pgbouncer-optional).
+
+- **Unreleased (after 18.3.0)** — **An upgrade that skips a major version is
+  refused**, as `npm run update` refuses it under Docker Compose. `helm
+  upgrade` stops before it changes anything when the app Deployment runs 16.x
+  and the upgrade brings 18.x, and names the versions to take in turn; under
+  Argo CD, where the chart cannot read the cluster, the migration Job refuses
+  it before it migrates anything, from the version the database is migrated
+  to. That version is recorded from this release on, so the Job checks the
+  upgrades after it. Set `migrate.allowMajorSkip: true` for one upgrade to
+  skip on purpose. See [Upgrading](installation.md#upgrading).
 
 - **Unreleased (after 18.3.0)** — Without a `scale` profile,
   every pod requests CPU and memory, and each Node.js service gets a

@@ -242,7 +242,7 @@ Expo accepting a push does not mean it reached the device: Apple or Google can s
 - `DeviceNotRegistered`: the mobile app was removed from the device, or its push token is no longer valid. See the next section.
 - `MessageRateExceeded`: too many notifications were sent to the device in a short time. Later pushes to it are sent as usual.
 - `MessageTooBig`: the notification was larger than push services accept. OneUptime shortens notifications to fit, so this should not happen; please report it if it does.
-- `InvalidCredentials` or `MismatchSenderId`: the push credentials of the Expo project that sent the push are not valid. With `EXPO_ACCESS_TOKEN`, check your Expo project's push credentials; with the default relay, contact OneUptime support.
+- `InvalidCredentials` or `MismatchSenderId`: the push credentials of the Expo project that sent the push are not valid. With `EXPO_ACCESS_TOKEN`, check your Expo project's push credentials; with the default relay, contact OneUptime support. Every push to that kind of phone then fails, so the Admin Dashboard says push is failing too.
 
 When Expo refuses a push outright, the push log gives the reason straight away. Through the push relay this works too: the relay passes on Expo's error code instead of answering with a server error.
 
@@ -258,7 +258,7 @@ If none of this helps, contact us at [hello@oneuptime.com](mailto:hello@oneuptim
 
 ### The Admin Dashboard says push is failing
 
-The Admin Dashboard says push is failing when the server's own push notifications have stopped going out: the push relay, Expo Push or Web Push refused them, or could not be reached. It says since when, and what was answered. A push one device refused, such as one to an app that was uninstalled, doesn't count. Once a push goes out again, push reads as working. Send a test push to check.
+The Admin Dashboard says push is failing when the server's own push notifications have stopped going out: the push relay, Expo Push or Web Push refused them, or could not be reached. It also says so when a delivery receipt says Apple or Google refused the push credentials, although Expo keeps accepting the pushes. It says since when, and what was answered or what to do. A push one device refused, such as one to an app that was uninstalled, doesn't count. Once a push goes out again, push reads as working; after refused credentials, only once a receipt says a push to that kind of phone, iPhone or Android, was delivered, about 15 minutes after it was sent. Send a test push to check.
 
 ## Next steps
 

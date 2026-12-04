@@ -482,10 +482,25 @@ While it is behind on its devices, its page says how many it polls a minute, how
 
 :::details The probe stops right after it starts
 Its log names what is missing: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, or `PROBE_ID is not set`. When all three are set but the ID and key do not match a probe, the probe tries 10 times, 30 seconds apart, then stops with `Unable to register probe after 10 attempts`. Copy the ID and key again with **Show ID and Key**.
+
+When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
 :::
 
 :::details The probe was working until someone reset its key
 **Reset Probe Key**, on the probe's page, makes a new key and the old one stops working at once. Copy the new key with **Show ID and Key**, set it as `PROBE_KEY` and restart the probe.
+
+Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
+:::
+
+:::details A self-hosted global probe shows twice, and the old one stays Disconnected
+A global probe is known by its key alone. Started with a new key, it registers as a new global probe of the same name, and every monitor stays on the old one, which stays **Disconnected**. This happens when the key is generated again, for example by the Helm chart under Argo CD or `helm template` without `gitops: argocd`. The server's log then names the new probe and says what to do. OneUptime never moves the monitors on its own: anyone with `REGISTER_PROBE_KEY` can register a probe of any name, so a name proves nothing. New monitors are no longer given a global probe that has been **Disconnected** for more than a day.
+
+To get the monitors checked again, do one of these in the Admin Dashboard, under **Settings > Global Probes**:
+
+- Give the probe its old key back. Pick **Show ID and Key** on the old row, set that key as the probe's `PROBE_KEY` (the probe's `key` in the Helm chart's values, or `GLOBAL_PROBE_1_KEY` in `config.env`), restart the probe, then delete the new row.
+- Or pick **Move Monitors** on the old row and choose the new probe. Every monitor of the old probe, in every project, moves to it in one step. A monitor that already runs on both keeps both. Then delete the old row.
+
+Pin the key so it does not change again: with the Helm chart, set the probe's `key` or `existingSecret`, or `gitops: argocd` (see the chart's [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)).
 :::
 
 :::details A monitor says it cannot reach a private address

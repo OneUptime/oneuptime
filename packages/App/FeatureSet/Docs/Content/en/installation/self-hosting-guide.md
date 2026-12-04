@@ -94,7 +94,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
-**It worked when** `https://oneuptime.example.com` opens with no certificate warning. The first certificate usually arrives within a few minutes. Trying OneUptime on `localhost`? Skip this step: a certificate needs a domain name.
+**It worked when** `https://oneuptime.example.com` opens with no certificate warning. The first certificate usually arrives within a few minutes. Trying OneUptime on `localhost`? Skip this step: a certificate needs a domain name. From then on, OneUptime Health in the Admin Dashboard checks the certificate people get at this address, whoever serves it, and emails the master admins when browsers refuse it or it is about to expire. A server that cannot open its own address, behind hairpin NAT or split DNS, says it could not check: an SSL Certificate monitor on the address, in any project, watches the certificate from outside instead.
 
 ## Create the admin account
 
@@ -143,7 +143,7 @@ It checks every container, `config.env`, that `HOST` reaches this server, the ce
 Run the chart's diagnostics script against your cluster, as the [chart's troubleshooting guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) shows. It only reads, and it ends with a summary of what it found, worst first.
 :::
 
-**It worked when** the doctor ends with **Everything looks right.** and exits with `0`. It exits with `1` when something needs fixing, and with `2` when it could not run its checks. On Kubernetes, the summary has no `CRITICAL` finding.
+**It worked when** the doctor ends with **Everything looks right.** and exits with `0`. It exits with `1` when something needs fixing, and with `2` when it could not run its checks. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Monitor something and get paged
 

@@ -1005,6 +1005,8 @@ export default class MonitorUtil {
         result.totalAttempts = response.totalAttempts;
         result.portTimings = response.portTimings;
         result.requestFailedDetails = response.requestFailedDetails;
+        // Says it was a TCP connection to port 80, and why (#12955).
+        result.pingFallback = ProbeCapabilityCheck.getPingFallback();
       } else {
         const response: PingResponse | null = await PingMonitor.ping(
           monitorStep.data?.monitorDestination,

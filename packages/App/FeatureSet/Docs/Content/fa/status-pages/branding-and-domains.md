@@ -301,6 +301,8 @@ OneUptime رکورد CNAME همهٔ دامنه‌های تأییدنشده را 
 | گواهی صادر شد و به‌طور خودکار تمدید می‌شود. | تمام. دامنه گواهی خود را روی HTTPS ارائه می‌کند و OneUptime آن را تمدید می‌کند. |
 | گواهی صادر شده است، اما تمدید آن ناموفق بود. به تلاش ادامه می‌دهیم. | دامنه همچنان گواهی معتبری ارائه می‌کند، اما آخرین تمدید آن به دلیلی که در سطر زیر آمده شکست خورده است. OneUptime مدت‌ها پیش از انقضای گواهی دوباره تلاش می‌کند. |
 | از گواهی بارگذاری‌شده شما استفاده می‌کند. | رکورد تأیید شده و دامنه با گواهی‌ای که بارگذاری کرده‌اید ارائه می‌شود. |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | تأیید شد. از HTTPS پروکسی خودتان استفاده می‌کند. | در نصب خودمیزبانی بدون کلید حساب Let's Encrypt، رکورد تأیید شده و دامنه در دسترس است. HTTPS آن با پروکسی خودتان است، مگر اینکه گواهی‌ای بارگذاری کنید. |
 
 :::details دامنه مدت‌ها پس از افزودن رکورد روی «در انتظار DNS» می‌ماند

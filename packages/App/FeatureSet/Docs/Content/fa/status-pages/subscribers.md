@@ -467,6 +467,8 @@ flowchart TB
 - **SMTP سفارشی** — گزینه **پیکربندی SMTP سفارشی** ایمیل مشترکان را به‌جای پیش‌فرض از راه کارساز نامه خودتان می‌فرستد.
 - **پیکربندی Twilio** — گزینه **پیکربندی Twilio** حساب Twilioای است که برای مشترکان پیامک به کار می‌رود.
 
+When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **وضعیت** column of its table, under **تنظیمات بیشتر** in **تنظیمات پروژه > اعلان‌ها > کانال‌های اعلان**, then says **ناموفق** and since when, with what the mail server or Twilio said under **جزئیات**; **سلامت پیکربندی** lists it under **فراخوان‌ها نمی‌رسند**; and the مالک پروژه get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+
 اگر مشترک ایمیلی دارید، SMTP سفارشی زود انجام دادنش می‌ارزد: نامه‌ای که از دامنه خودتان می‌آید بسیار کمتر پالوده می‌شود، و مشتری‌ای که ساعت دو بامداد می‌خواندش بسیار بیشتر به آن اعتماد می‌کند.
 
 پیامک‌های پیش‌فرض با نویسه‌هایی نوشته می‌شوند که پیامک آن‌ها را از همه ارزان‌تر می‌برد: گیومه‌های خمیده، خط‌تیره‌ها و مانند آن‌ها به شکل همتای ساده‌شان فرستاده می‌شوند و ایموجی کنار گذاشته می‌شود، تا یک نویسه در عنوان هرگز هزینه یک پیامک را دو یا سه برابر نکند. پیامکی به خطی دیگر، مانند چینی یا فارسی، نشانه‌گذاری‌اش را همان‌گونه که نوشته شده نگه می‌دارد، چون هزینه‌اش در هر دو حالت یکی است. پیوندها درست همان‌گونه که نوشته شده‌اند فرستاده می‌شوند. قالب پیامک خودتان همان‌گونه که نوشته‌اید فرستاده می‌شود، با مقدارهایی که در آن می‌نشیند.

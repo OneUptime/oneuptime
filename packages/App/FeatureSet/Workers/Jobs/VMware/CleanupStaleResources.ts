@@ -1,5 +1,6 @@
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import logger from "Common/Server/Utils/Logger";
 import VMwareVCenterService from "Common/Server/Services/VMwareVCenterService";
 import VMwareResourceService from "Common/Server/Services/VMwareResourceService";
@@ -66,7 +67,11 @@ const JOB_NAME: string = "VMware:CleanupStaleResources";
 RunCron(
   JOB_NAME,
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
+    // A step that fails ends the run as failed once every step ran (#12930).
     try {
       try {
         await VMwareVCenterService.markDisconnectedVCenters();
@@ -74,6 +79,7 @@ RunCron(
         logger.error(
           `${JOB_NAME}: markDisconnectedVCenters failed: ${err instanceof Error ? err.message : String(err)}`,
         );
+        report.failed(err);
       }
 
       let totalDeleted: number = 0;
@@ -132,6 +138,7 @@ RunCron(
             logger.error(
               `${JOB_NAME}: deleteStaleForVCenter failed for vCenter ${vcenter._id.toString()} (project ${vcenter.projectId?.toString() || "unknown"}): ${err instanceof Error ? err.message : String(err)}`,
             );
+            report.failed(err);
           }
         }
 
@@ -154,6 +161,7 @@ RunCron(
       logger.error(
         `${JOB_NAME} cron failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

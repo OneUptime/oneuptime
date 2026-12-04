@@ -95,12 +95,17 @@ export function refuseEnvValue<T extends number | string | boolean | null>(
   return data.defaultValue;
 }
 
-// The value as set, or undefined when it is unset or blank.
+/*
+ * The value as set, or undefined when it is unset or blank. Read from
+ * envSource, as parseIntEnvVar reads, so Tests/Ops/Utils/
+ * ServerEnvironmentReads finds each setting read through these parsers.
+ */
 function readSet(
   name: string,
   options?: EnvParseOptions | undefined,
 ): string | undefined {
-  const rawValue: string | undefined = (options?.env || process.env)[name];
+  const envSource: NodeJS.ProcessEnv = options?.env || process.env;
+  const rawValue: string | undefined = envSource[name];
 
   return rawValue === undefined || rawValue.trim() === ""
     ? undefined

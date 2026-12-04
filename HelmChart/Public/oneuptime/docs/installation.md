@@ -194,10 +194,34 @@ helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-We release frequently — often several times a day — and upgrades are usually
-safe. Always read the [release notes](https://github.com/OneUptime/oneuptime/releases)
-and the [Upgrade notes](upgrade-notes.md) before upgrading, since breaking
-changes are documented there.
+Upgrade with your values file, or with `--reset-then-reuse-values` (Helm
+3.14+) if you set values with `--set`. Not with `--reuse-values`: it keeps the
+previous chart's defaults, its `image.tag` among them, so OneUptime stays on
+the version it ran. When that happens, the upgrade's notes warn, name the
+`image.tag` left behind and print the command that fixes it.
+
+Upgrade one major version at a time. `helm upgrade` refuses to take a release
+from 16.x straight to 18.x, and so does the migration Job, before it migrates
+anything: each major version's migrations are written against the state the
+one before it leaves. Take the latest chart of each major version in turn, and
+let its migration Job finish before the next:
+
+```console
+# The chart's versions are OneUptime's
+helm search repo oneuptime/oneuptime --versions
+
+helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml --version <latest 17.x>
+```
+
+To skip one anyway, with a backup you have checked, set
+`migrate.allowMajorSkip: true` for that upgrade, and back to `false` after it.
+
+We release frequently — often several times a day — and upgrades within a
+major version are usually safe. Always read the
+[release notes](https://github.com/OneUptime/oneuptime/releases) and the
+[Upgrade notes](upgrade-notes.md) before upgrading, since breaking changes are
+documented there, and before each major version
+[what it asks of you](upgrade-notes.md#major-versions).
 
 ## Uninstalling
 

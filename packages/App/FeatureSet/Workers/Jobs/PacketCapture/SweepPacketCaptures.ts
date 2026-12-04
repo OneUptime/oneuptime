@@ -29,7 +29,7 @@ RunCron(
       }
     } catch (error) {
       logger.error("PacketCapture: the stale capture sweep failed.");
-      logger.error(error);
+      throw error;
     }
   },
 );
@@ -49,7 +49,7 @@ RunCron(
       }
     } catch (error) {
       logger.error("PacketCapture: the retention sweep failed.");
-      logger.error(error);
+      throw error;
     }
   },
 );

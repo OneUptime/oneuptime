@@ -180,9 +180,9 @@ describe("the README quick start", () => {
     expect(read("Tests/Scripts/status-check.sh")).toContain(
       `echo "🚀 ${UP_LINE} 🚀"`,
     );
-    // Then only the doctor's quiet run, which says what needs attention (#6826).
+    // Then only the doctor's quiet run, which says what needs attention (#6826); its full run when the check fails (#12806).
     expect(startSteps().slice(-2)).toEqual([
-      "npm run status-check",
+      "sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check",
       "node ./Scripts/Install/Doctor.js --after-start",
     ]);
   });

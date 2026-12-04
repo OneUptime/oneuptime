@@ -175,6 +175,7 @@ import {
 } from "../../SecurityOperations/Fixture/IngestionBudgetFixture.js";
 import { answerCloudHostLinks } from "../../SuiteHelpers/CloudHostLinkAnswers";
 import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
+import { countByGroupOf } from "../../SuiteHelpers/CountByGroupAnswers";
 import ToastRegion from "Common/UI/Components/Toast/ToastRegion";
 import ChangeEvent from "Common/Models/AnalyticsModels/ChangeEvent";
 import KubernetesCostAllocation from "Common/Models/AnalyticsModels/KubernetesCostAllocation";
@@ -3047,6 +3048,30 @@ ModelAPI.count = async (options) => {
   return (known?.records || []).filter((item) => {
     return matches(item, options.query);
   }).length;
+};
+
+/*
+ * A grouped count (#12436), from the records the count reads: the Error
+ * Class facet's, one read of the classes since #12442.
+ */
+ModelAPI.countByGroup = async (options) => {
+  const modelName = tableName(options.modelType);
+  record({
+    kind: "countByGroup",
+    modelName,
+    query: serialize(options.query),
+    window: windowOf(options.query),
+    groupBy: options.groupBy,
+  });
+  const known = knownTable(options.modelType, "countByGroup", {
+    query: serialize(options.query),
+  });
+  return countByGroupOf({
+    records: (known?.records || []).filter((item) => {
+      return matches(item, options.query);
+    }),
+    groupBy: options.groupBy,
+  });
 };
 
 ModelAPI.updateById = async (options) => {

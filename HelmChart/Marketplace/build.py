@@ -529,6 +529,11 @@ def copy_chart(destination: Path, version: str) -> None:
 def common_values(editor: ValuesEditor, marketplace: str, version: str) -> None:
     editor.set(["image", "type"], "enterprise-edition")
     editor.set(["image", "tag"], version)
+    # The version the chart's notes compare their defaults with, stamped as
+    # the release workflow stamps the chart it publishes: copy_chart gives
+    # Chart.yaml this version, and a values.yaml that named another would
+    # warn every install that it kept an older chart's image.tag.
+    editor.set(["chartDefaultsVersion"], version)
     editor.set(["image", "pullPolicy"], "IfNotPresent")
     editor.set(["enterpriseMarketplace", "provider"], marketplace)
     # Upgrades come through the marketplace, a release a week: told of each GitHub release,

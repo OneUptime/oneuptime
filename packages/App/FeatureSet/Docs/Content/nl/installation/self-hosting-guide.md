@@ -143,7 +143,7 @@ Hij controleert elke container, `config.env`, of `HOST` deze server bereikt, het
 Voer het diagnosescript van de chart uit tegen uw cluster, zoals de [probleemoplossingsgids van de chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) laat zien. Het leest alleen, en eindigt met een samenvatting van wat het vond, het ergste eerst.
 :::
 
-**Het is gelukt als** de doctor eindigt met **Everything looks right.** en stopt met `0`. Hij stopt met `1` als er iets te verhelpen is, en met `2` als hij zijn controles niet kon uitvoeren. Op Kubernetes heeft de samenvatting geen enkele bevinding `CRITICAL`.
+**Het is gelukt als** de doctor eindigt met **Everything looks right.** en stopt met `0`. Hij stopt met `1` als er iets te verhelpen is, en met `2` als hij zijn controles niet kon uitvoeren. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Iets bewaken en gealarmeerd worden
 

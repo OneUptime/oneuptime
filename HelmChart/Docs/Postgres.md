@@ -136,11 +136,16 @@ postgresOperator:
     database: oneuptimedb
 ```
 
+On a new install, `highAvailability: true` does the same with `instances: 3`,
+and runs ClickHouse on its operator too
+([High availability](../Public/oneuptime/docs/databases.md#high-availability)).
+
 When `postgresOperator.cnpg.enabled` is `true`:
 
 - The built-in `StatefulSet`, its `Service`s and `ConfigMap`s are **not**
   rendered (regardless of `postgresql.enabled`; the operator path takes
-  precedence).
+  precedence), except while `postgresOperator.cnpg.migrateFrom` moves their
+  data ([below](#migrating-existing-statefulset-data-into-cloudnativepg)).
 - A CloudNativePG `Cluster` named `<release>-postgresql-cnpg` is created.
 - The app connects as the `postgres` superuser to the read-write service
   `<release>-postgresql-cnpg-rw` on port `5432`, using the password in the
@@ -240,7 +245,10 @@ by the operator:
 - **Synchronous replication** — set `postgresOperator.cnpg.synchronousReplicas: N`
   for quorum-based synchronous commits (zero data loss). Keep
   `instances >= synchronousReplicas + 2` so a single standby outage does not block
-  writes.
+  writes. The chart refuses `N` at or above `instances` (after the scale
+  profile), and `helm upgrade` warns at `instances = N + 1`. Set
+  `postgresOperator.cnpg.dataDurability: preferred` to keep taking writes while
+  standbys are missing, on fewer copies, instead of waiting for them.
 - **Read scaling** — send read-only/reporting traffic to the
   `<release>-postgresql-cnpg-ro` service (replicas only). The OneUptime app uses
   the `-rw` (primary) service.
@@ -304,10 +312,14 @@ continuous WAL archiving (full PITR).
 Turning on `postgresOperator.cnpg.enabled` bootstraps a **fresh, empty**
 cluster — it does **not** copy data from the existing standalone `StatefulSet`
 (different PVC ownership, a `pgdata` sub-directory layout, and a different runtime
-UID mean there's no supported in-place PV hand-off). The full step-by-step
-migration runbook — operator-native logical import, `pg_basebackup`, and manual
-`pg_dump`/`pg_restore`, plus quiescing, verification, rollback, and cleanup —
-lives in its own doc:
+UID mean there's no supported in-place PV hand-off). On an install whose data is
+there, set `postgresOperator.cnpg.migrateFrom: standalone` with it: the first
+upgrade installs the operator and keeps OneUptime on the `StatefulSet`, and the
+second (`migrateStep: cutover`) copies the data into the new cluster with
+`pg_dump`/`pg_restore`, checks the row counts, and switches OneUptime over. The
+guide to that, and to moving the data by hand (operator-native logical import,
+`pg_basebackup`, and manual `pg_dump`/`pg_restore`, plus quiescing,
+verification, rollback, and cleanup), lives in its own doc:
 
 ➡️ **[Migrating PostgreSQL: Standalone → CloudNativePG Operator](./MigratePostgresStandaloneToOperator.md)**
 
@@ -428,22 +440,18 @@ _ignores_ them (does not forward them to the backend), so the backend applies no
 `statement_timeout` to the app's statements unless one is set there (see
 [Statement timeout behind the pooler](#statement-timeout-behind-the-pooler)).
 
-**Pool mode and migrations are independent.** They did not used to be: the
-data-migration runner held a **session-level `pg_advisory_lock`** across its
-whole run, transaction pooling would have routed those statements to different
-backends, and the chart rejected `poolMode: transaction` unless
-`migrate.enabled: true`. That lock is gone, and so is that rejection — runtime
-traffic uses no session-level Postgres features either, so both pool modes are
-safe with either `migrate.enabled` setting.
-
-**What replaced it is an operational constraint, not a pooling one.** The
-migration runners are no longer serialized at all, so nothing stops two
-replicas running the same data migration concurrently except *not starting two
-of them*. That is exactly what the dedicated migration Job (`migrate.enabled`,
-on by default) does. Keep it enabled. With `migrate.enabled: false` — and under
-docker-compose, which has no Job — every replica of every deployment runs the
-migration loop on boot, unserialized, so data migrations must be written to
-tolerate being run twice at once.
+**Pool mode and migrations.** Runtime traffic uses no session-level Postgres
+features, so either pool mode is safe for it. The migrations do use one. With
+`migrate.enabled: true` (the default) that does not matter: the migrate Job
+connects to Postgres directly, and the runtime pods apply no migrations. With
+`migrate.enabled: false` every replica applies them when it starts, through
+the pooler, and replicas that start together take turns: the schema
+migrations, the startup migrations and the data migrations each hold a
+**session-level** Postgres advisory lock. Transaction pooling runs a client's
+statements on different backends, where such a lock does not hold, so the
+chart refuses `migrate.enabled: false` unless `pgbouncer.poolMode: session`.
+Data migrations are still written to be safe to run twice: one that fails
+partway runs again from the start.
 
 #### Statement timeout behind the pooler
 
@@ -577,14 +585,15 @@ Notes on the migration Job:
 - **Fresh installs with `migrate.hook: false`:** the pods likewise wait for the
   Job to create the schema, instead of crash-looping on an empty database.
   While the database itself is still starting, each app, worker,
-  telemetry-writer and nginx pod waits for it in an init container
-  (`wait-for-postgres`) instead of restarting: their processes give up on a
-  database that does not answer within about 15 seconds. That wait steps aside
-  after five minutes, and at once in a service mesh whose sidecar starts after
-  the init containers, where the process connects through the sidecar once it
-  runs. The Job's own init container waits for the database first, for as long
-  as it takes, so a slow first-time cluster bootstrap may need a longer
-  `helm upgrade --install --timeout`.
+  telemetry-writer and ingest pod waits for it, and for Valkey and ClickHouse,
+  in its own process, for as long as they take, instead of restarting. It is
+  live meanwhile and not ready, and its log says each round which one it waits
+  for, why, and what to check. The nginx pod's certificate sidecar connects
+  until the database answers, and nginx serves meanwhile. Set
+  `DATASTORE_BOOT_WAIT_TIMEOUT_MS` in `extraEnv` to make a pod exit after that
+  many milliseconds instead. The Job's own init container waits for the
+  database first, for as long as it takes, so a slow first-time cluster
+  bootstrap may need a longer `helm upgrade --install --timeout`.
 - Finished async Jobs auto-clean after `migrate.ttlSecondsAfterFinished` (default
   1 day).
 - Alternatively, run migrations as a **separate step** before the deploy (e.g.
@@ -593,10 +602,15 @@ Notes on the migration Job:
 - Set `migrate.enabled: false` to restore the legacy "every pod migrates on
   boot" model, the same path docker-compose uses. Replicas that boot together
   take turns: the schema step, the startup migrations and the data migrations
-  each hold a Postgres advisory lock (`Postgres/SchemaMigrationRunner.ts`,
-  `Workers/Utils/StartupMigration.ts`, `Workers/Utils/DataMigration.ts`). What
-  the Job adds is one runner per release, with its DDL off the pooled runtime
-  connections.
+  each hold a Postgres advisory lock (`Postgres/SchemaMigrationRunnerLock.ts`,
+  `Workers/Utils/StartupMigration.ts`, `Workers/Utils/DataMigration.ts`). A
+  replica that finds the schema step's lock held logs "Waiting for another
+  OneUptime process to finish the schema migrations" every 30 seconds, for at
+  most 15 minutes, then applies whatever is still pending, usually nothing.
+  The lock is a session's, so behind PgBouncer this needs
+  `pgbouncer.poolMode: session`: the chart refuses transaction mode with it.
+  What the Job adds is one runner per release, with its DDL off the pooled
+  runtime connections.
 - Through the pooler the server-side `statement_timeout` GUC is dropped (as in
   session mode); the app's client-side `query_timeout` still applies, and the
   app cancels a statement it stops waiting for - but a cancel cannot reach a
@@ -679,6 +693,32 @@ under `helm install --wait` or Argo CD, only once they are ready), pods that
 waited for it would wait for each other. So with `migrate.hook: true` the pods
 of an install do not wait (`DATABASE_MIGRATION_WAIT_TIMEOUT_MS=0`); the pods of
 a Helm upgrade keep the wait, which finds the `pre-upgrade` hook's work done.
+
+### Run the migrations again
+
+The migrate Job runs the migrations once for each `helm upgrade`, and the
+runtime pods skip them (`RUN_DATABASE_MIGRATIONS_ON_BOOT=false`), so
+restarting a pod does not run a failed or unfinished migration again. A data
+migration that fails does not stop the new pods, which wait for the schema
+migrations only: they serve, and the **OneUptime Health** page of the Admin
+Dashboard (and `./diagnose.sh`) names the migration, its error and these
+commands, with your release and namespace. Read the Job's log, fix what it
+names, then delete the Job and upgrade the release again with the values and
+the chart version it runs:
+
+```bash
+kubectl logs -n <namespace> -l app=<release>-migrate --prefix --tail=-1
+kubectl delete job -n <namespace> -l app=<release>-migrate
+helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reset-then-reuse-values
+```
+
+`helm list -n <namespace>` shows the release and its chart, such as
+`oneuptime-18.4.0` for version `18.4.0`. Deleting the Job first is what makes
+this work with `migrate.gitopsSafeNaming`, whose Job keeps its name until the
+image or the chart version changes: Helm creates the missing Job again. Under
+Argo CD, delete the Job and sync. With `migrate.enabled: false` the pods run
+the migrations as they start: restart them instead
+(`kubectl rollout restart deployment -n <namespace> <release>-app`).
 
 ### Schema migrations and busy tables
 

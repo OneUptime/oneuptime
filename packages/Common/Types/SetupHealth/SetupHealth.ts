@@ -3,6 +3,9 @@ import AgentVersionUtil, {
   AgentVersionStatus,
 } from "../../Utils/AgentVersionUtil";
 import VersionUtil from "../../Utils/VersionUtil";
+import UploadedCertificateStageUtil, {
+  UploadedCertificateStage,
+} from "../CustomDomain/UploadedCertificateStage";
 import { HOST_COLLECTOR_PINNED_VERSION } from "../HostCollector/HostCollector";
 import ProbeReportedVersionUtil, {
   ProbeReleaseComparison,
@@ -31,6 +34,9 @@ import {
   getOnCallPageChannelName,
 } from "../OnCallDutyPolicy/OnCallPageChannel";
 import { OnCallTestPageRecordKind } from "../OnCallDutyPolicy/OnCallTestPage";
+import ProjectSendingHealthUtil, {
+  ProjectTwilioFailing,
+} from "../ProjectSending/ProjectSendingHealth";
 
 /*
  * SETUP HEALTH (#6812): ONE LIST OF WHAT IS MISCONFIGURED IN A PROJECT, EACH
@@ -105,6 +111,12 @@ export enum SetupHealthCheck {
   ChannelOff = "channel_off",
   NoBalance = "no_balance",
   ServerCannotSend = "server_cannot_send",
+  /*
+   * A project's own Twilio config or mail server whose sends fail
+   * (#12937): what goes out through it doesn't arrive.
+   */
+  ProjectTwilioConfigFailing = "project_twilio_config_failing",
+  ProjectSmtpConfigFailing = "project_smtp_config_failing",
   // From the chains' owners no Created email reaches (#9371).
   OwnerNotEmailed = "owner_not_emailed",
   /*
@@ -121,8 +133,21 @@ export enum SetupHealthCheck {
   StatusPageShowsNoMonitor = "status_page_shows_no_monitor",
   StatusPageDomainNotVerified = "status_page_domain_not_verified",
   StatusPageDomainCertificateFailed = "status_page_domain_certificate_failed",
+  /*
+   * A custom domain whose certificate is about to stop working, for a cause
+   * only the project can fix (#12983): its owners are emailed of it too.
+   */
+  StatusPageDomainCertificateEnding = "status_page_domain_certificate_ending",
   OneOwner = "one_owner",
   WorkspaceNotUsed = "workspace_not_used",
+  /*
+   * A Slack or Microsoft Teams connection that refuses every post - the
+   * app uninstalled, its token revoked - and a notification rule whose
+   * channel refuses its posts - archived, deleted, the app removed from
+   * it (#12939).
+   */
+  WorkspaceConnectionBroken = "workspace_connection_broken",
+  WorkspaceRuleChannelBroken = "workspace_rule_channel_broken",
   TelemetryNotWatched = "telemetry_not_watched",
   IngestionKeyNeverUsed = "ingestion_key_never_used",
   // Fleet: disconnected or failing agents, probes, runners, and connections (#11670).
@@ -151,7 +176,13 @@ export enum SetupHealthCheck {
  * first, then what is checked and shown, then the project.
  */
 export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
+  // At the top of its level: a domain about to stop opening over HTTPS (#12983).
+  SetupHealthCheck.StatusPageDomainCertificateEnding,
   SetupHealthCheck.ServerCannotSend,
+  SetupHealthCheck.ProjectTwilioConfigFailing,
+  SetupHealthCheck.ProjectSmtpConfigFailing,
+  SetupHealthCheck.WorkspaceConnectionBroken,
+  SetupHealthCheck.WorkspaceRuleChannelBroken,
   SetupHealthCheck.NoBalance,
   SetupHealthCheck.ChannelOff,
   SetupHealthCheck.MonitorAlertsPageNobody,
@@ -206,6 +237,15 @@ export enum SetupHealthRecordKind {
   StatusPageDomain = "StatusPageDomain",
   TelemetryIngestionKey = "TelemetryIngestionKey",
   Project = "Project",
+  // A project's own Twilio config and mail server (#12937).
+  ProjectCallSMSConfig = "ProjectCallSMSConfig",
+  ProjectSmtpConfig = "ProjectSmtpConfig",
+  /*
+   * A project's Slack or Microsoft Teams connection, and a notification
+   * rule that posts there (#12939).
+   */
+  WorkspaceProjectAuthToken = "WorkspaceProjectAuthToken",
+  WorkspaceNotificationRule = "WorkspaceNotificationRule",
   // A team named as an owner that the Created email reaches nobody through (#9371).
   Team = "Team",
   // An owner rule that adds someone no Created email reaches (#9371).
@@ -242,6 +282,12 @@ export enum SetupHealthFix {
   OnCallSchedule = "OnCallSchedule",
   OnCallReadiness = "OnCallReadiness",
   ProjectNotificationSettings = "ProjectNotificationSettings",
+  /*
+   * A project's own Twilio configs and mail servers (#12937): their tables,
+   * under Notification Channels' More settings.
+   */
+  ProjectTwilioConfigs = "ProjectTwilioConfigs",
+  ProjectSmtpConfigs = "ProjectSmtpConfigs",
   ProjectBilling = "ProjectBilling",
   // Self-hosted: the Admin Dashboard's settings, for the server's admins.
   ServerSettings = "ServerSettings",
@@ -249,6 +295,14 @@ export enum SetupHealthFix {
   StatusPageDomains = "StatusPageDomains",
   ProjectOwners = "ProjectOwners",
   WorkspaceNotificationRules = "WorkspaceNotificationRules",
+  /*
+   * A Slack or Microsoft Teams connection that stopped taking posts
+   * (#12939): the workspace's page in Project Settings, where it is
+   * connected again (by the finding's subject, its WorkspaceType). A rule
+   * whose channel refuses its posts: the project's notification rules.
+   */
+  WorkspaceConnection = "WorkspaceConnection",
+  ProjectWorkspaceNotificationRules = "ProjectWorkspaceNotificationRules",
   // The ingestion key's own page: when it was last used, and Delete.
   TelemetryIngestionKey = "TelemetryIngestionKey",
   /*
@@ -320,6 +374,25 @@ export enum SetupHealthMonitorReason {
 export enum SetupHealthCertificateReason {
   NotIssued = "not_issued",
   Expired = "expired",
+  /*
+   * The certificate its owner uploaded expires within 30 days, or has
+   * expired (#12972, UploadedCertificateStage): only a renewed one,
+   * uploaded, fixes it.
+   */
+  UploadedExpiring = "uploaded_expiring",
+  UploadedExpired = "uploaded_expired",
+}
+
+/*
+ * Why a custom domain's free certificate is about to stop working
+ * (StatusPageDomainCertificateEnding's reasons, #12983): what the daily run
+ * found and emailed the project's owners of (CustomDomainCertificateNotice).
+ * Its renewal has failed for a day with under three weeks left, or its
+ * CNAME record no longer points here while the certificate still serves.
+ */
+export enum SetupHealthCertificateEndingReason {
+  RenewalFailing = "renewal_failing",
+  CnameRemoved = "cname_removed",
 }
 
 /*
@@ -399,6 +472,13 @@ export interface SetupHealthFinding {
    */
   startsAt?: string | undefined;
   balanceInUSDCents?: number | undefined;
+  /*
+   * What another system said of it, in its own words - Twilio's, a mail
+   * server's (#12937) - folded under Details, never translated. Only for
+   * the readers who may read those words (SetupHealthReadable.detailIds):
+   * left out for everyone else.
+   */
+  details?: string | undefined;
 }
 
 /*
@@ -420,6 +500,8 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   channelOff: string;
   noBalance: string;
   serverCannotSend: Readonly<Record<WhoIsToldServerChannel, string>>;
+  projectTwilioConfigFailing: Readonly<Record<ProjectTwilioFailing, string>>;
+  projectSmtpConfigFailing: string;
   ownerNotEmailed: Readonly<Record<SetupHealthOwnerSubject, string>>;
   policyNotRun: string;
   scheduleHasNobodyOnCall: Readonly<Record<SetupHealthScheduleReason, string>>;
@@ -431,8 +513,13 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   statusPageDomainCertificateFailed: Readonly<
     Record<SetupHealthCertificateReason, string>
   >;
+  statusPageDomainCertificateEnding: Readonly<
+    Record<SetupHealthCertificateEndingReason, string>
+  >;
   oneOwner: string;
   workspaceNotUsed: string;
+  workspaceConnectionBroken: string;
+  workspaceRuleChannelBroken: string;
   telemetryNotWatched: string;
   ingestionKeyNeverUsed: string;
   probeDisconnected: string;
@@ -514,6 +601,24 @@ export const SETUP_HEALTH_WORDS: Readonly<{
     ),
   },
   /*
+   * A project's own Twilio config or mail server whose sends fail
+   * (#12937), by what of it fails: what goes through it doesn't arrive.
+   */
+  projectTwilioConfigFailing: {
+    [ProjectTwilioFailing.SmsAndCalls]: translationKey(
+      "SMS and calls through Twilio config {{config}} have failed since {{time}}, so the pages sent through it don't arrive.",
+    ),
+    [ProjectTwilioFailing.Sms]: translationKey(
+      "SMS through Twilio config {{config}} have failed since {{time}}, so the SMS pages sent through it don't arrive.",
+    ),
+    [ProjectTwilioFailing.Calls]: translationKey(
+      "Calls through Twilio config {{config}} have failed since {{time}}, so the call pages made through it don't arrive.",
+    ),
+  },
+  projectSmtpConfigFailing: translationKey(
+    "Email through SMTP config {{config}} has failed since {{time}}, so the status page emails sent through it don't arrive.",
+  ),
+  /*
    * The card says the team's in these words, and the rest in two sentences
    * of its own (why, then where they are named): here each is one, with
    * the monitor or the owner rule that names them.
@@ -585,12 +690,36 @@ export const SETUP_HEALTH_WORDS: Readonly<{
     [SetupHealthCertificateReason.Expired]: translationKey(
       "{{domain}} doesn't open status page {{statusPage}} over HTTPS: its SSL certificate expired and couldn't be renewed.",
     ),
+    [SetupHealthCertificateReason.UploadedExpiring]: translationKey(
+      "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or status page {{statusPage}} stops opening over HTTPS on it.",
+    ),
+    [SetupHealthCertificateReason.UploadedExpired]: translationKey(
+      "{{domain}} doesn't open status page {{statusPage}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.",
+    ),
+  },
+  statusPageDomainCertificateEnding: {
+    [SetupHealthCertificateEndingReason.RenewalFailing]: translationKey(
+      "The SSL certificate of {{domain}} has failed to renew for more than a day: {{reason}} Status page {{statusPage}} stops opening over HTTPS on it on {{time}}.",
+    ),
+    [SetupHealthCertificateEndingReason.CnameRemoved]: translationKey(
+      "{{domain}} no longer points to OneUptime, so its SSL certificate can't be renewed. Point its CNAME record back to OneUptime before {{time}}, when status page {{statusPage}} stops opening over HTTPS on it.",
+    ),
   },
   oneOwner: translationKey(
     "This project has only one owner. Make a second person an owner, so somebody can always manage it.",
   ),
   workspaceNotUsed: translationKey(
     "{{workspace}} is connected, but no notification rule posts to it.",
+  ),
+  /*
+   * A Slack or Microsoft Teams connection, or a rule's channel, that
+   * refuses the posts (#12939): what the workspace said is under Details.
+   */
+  workspaceConnectionBroken: translationKey(
+    "{{workspace}} has refused OneUptime's posts since {{time}}, so the messages your notification rules post there don't arrive.",
+  ),
+  workspaceRuleChannelBroken: translationKey(
+    "Notification rule {{rule}} hasn't been able to post to a {{workspace}} channel since {{time}}, so its messages don't arrive there.",
   ),
   telemetryNotWatched: translationKey(
     "Telemetry arrives in this project, but no monitor alerts on it.",
@@ -712,6 +841,11 @@ export interface SetupHealthFacts {
   balance: SetupHealthBalanceFact | null;
   // Self-hosted: whether the server can send email; null when not known.
   serverCanSendEmail: boolean | null;
+  /*
+   * The project's own Twilio configs and mail servers whose sends fail
+   * (#12937): only those. Left out when not read.
+   */
+  projectSenders?: Array<SetupHealthProjectSenderFact> | undefined;
   // Every monitor of the project that is not archived.
   monitors: Array<SetupHealthMonitorFact>;
   statusPages: Array<SetupHealthStatusPageFact>;
@@ -719,6 +853,11 @@ export interface SetupHealthFacts {
   owners: SetupHealthOwnersFact | null;
   // The chat workspaces the project has connected.
   workspaces: Array<SetupHealthWorkspaceFact>;
+  /*
+   * The notification rules whose channel refused their posts (#12939):
+   * only those. Left out when not read.
+   */
+  brokenWorkspaceRules?: Array<SetupHealthWorkspaceRuleFact> | undefined;
   telemetry: SetupHealthTelemetryFact | null;
   // The project's telemetry ingestion keys.
   ingestionKeys: Array<SetupHealthIngestionKeyFact>;
@@ -822,6 +961,30 @@ export interface SetupHealthScheduleFact {
   gapStartsAt: string | null;
 }
 
+export type SetupHealthProjectSenderRecordKind =
+  | SetupHealthRecordKind.ProjectCallSMSConfig
+  | SetupHealthRecordKind.ProjectSmtpConfig;
+
+/*
+ * A project's own Twilio config or mail server whose sends fail, as its
+ * sending health says (Types/ProjectSending/ProjectSendingHealth, #12937).
+ */
+export interface SetupHealthProjectSenderFact {
+  id: string;
+  name: string;
+  kind: SetupHealthProjectSenderRecordKind;
+  /*
+   * What of a Twilio config fails: its SMS, its calls or both
+   * (ProjectTwilioFailing). Empty for a mail server.
+   */
+  failing: string;
+  // Since when, as an ISO date.
+  failingSince: string;
+  // The provider's words for the latest failure, and its code, as it gave them.
+  lastFailure: string | null;
+  errorCode: string | null;
+}
+
 export interface SetupHealthBalanceFact {
   balanceInUSDCents: number;
   isAutoRechargeOn: boolean;
@@ -868,12 +1031,31 @@ export interface SetupHealthDomainFact {
   // Served with a certificate its owner uploaded: there is none to issue.
   isCustomCertificate?: boolean | undefined;
   /*
+   * When that certificate expires, as an ISO date (#12972); null or left
+   * out when it could not be read, or by a server from before it was kept.
+   */
+  uploadedCertificateExpiresAt?: string | null | undefined;
+  /*
    * Where its free certificate stands, as the Custom Domains page's Status
    * column reads it (CertificateOrder.getCertificateStates): read only for
    * a verified domain with no uploaded certificate, on an installation that
    * issues free certificates. Undefined or null when not read.
    */
   certificate?: SetupHealthDomainCertificateFact | null | undefined;
+  /*
+   * What the daily run found about to stop its free certificate working,
+   * and emailed the project's owners of (#12983); null or left out when
+   * nothing, or by a server from before it was kept.
+   */
+  certificateNotice?: SetupHealthDomainCertificateNoticeFact | null | undefined;
+}
+
+export interface SetupHealthDomainCertificateNoticeFact {
+  reason: SetupHealthCertificateEndingReason;
+  // Why, in English: the words of its last failed order (#12969).
+  why: string;
+  // When its certificate expires, as an ISO date.
+  stopsWorkingAt: string;
 }
 
 export interface SetupHealthDomainCertificateFact {
@@ -909,6 +1091,26 @@ export interface SetupHealthWorkspaceFact {
   workspaceName: string;
   // How many notification rules post to it.
   ruleCount: number;
+  /*
+   * The project's connection to it, and when it stopped taking posts (an
+   * ISO date) with what the workspace said - "token_revoked" (#12939).
+   * Null or left out while it works.
+   */
+  connectionId?: string | undefined;
+  brokenSince?: string | null | undefined;
+  brokenReason?: string | null | undefined;
+}
+
+// A notification rule whose channel refused its posts (#12939).
+export interface SetupHealthWorkspaceRuleFact {
+  id: string;
+  name: string;
+  // Slack, MicrosoftTeams or Mattermost (WorkspaceType).
+  workspaceType: string;
+  // Since when, as an ISO date.
+  brokenSince: string;
+  // The channel, and what the workspace said: "#incidents: is_archived".
+  brokenReason: string | null;
 }
 
 export interface SetupHealthTelemetryFact {
@@ -948,6 +1150,7 @@ export function makeSetupHealthFinding(data: {
   fixRecordId?: string | undefined;
   startsAt?: string | undefined;
   balanceInUSDCents?: number | undefined;
+  details?: string | undefined;
 }): SetupHealthFinding {
   const values: Record<string, string> = data.values || {};
   const subject: string = data.subject || "";
@@ -977,6 +1180,10 @@ export function makeSetupHealthFinding(data: {
 
   if (data.balanceInUSDCents !== undefined) {
     finding.balanceInUSDCents = data.balanceInUSDCents;
+  }
+
+  if (data.details) {
+    finding.details = data.details;
   }
 
   return finding;
@@ -1796,6 +2003,78 @@ export function getServerFindings(
   return [serverFinding(facts, WhoIsToldServerChannel.Email, [])];
 }
 
+const TWILIO_FAILING_VALUES: ReadonlyArray<string> =
+  Object.values(ProjectTwilioFailing);
+
+/*
+ * A project's own Twilio config or mail server whose sends fail (#12937):
+ * on-call SMS and calls go through the project's default Twilio config
+ * and never fall back to the server's own account, and a status page's
+ * email through the mail server it names - so what goes through one that
+ * fails doesn't arrive. Named, with since when, and with what Twilio or
+ * the mail server said for those who may read it.
+ */
+export function getProjectSenderFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const sender of facts.projectSenders || []) {
+    if (!sender.id || !sender.failingSince) {
+      continue;
+    }
+
+    const record: SetupHealthRecord = {
+      kind: sender.kind,
+      id: sender.id,
+      name: sender.name,
+    };
+
+    const values: Record<string, string> = {
+      config: sender.name,
+      time: formatEnglishTime(sender.failingSince),
+    };
+
+    if (sender.kind === SetupHealthRecordKind.ProjectSmtpConfig) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.ProjectSmtpConfigFailing,
+          level: SetupHealthLevel.PagesWillNotArrive,
+          record: record,
+          fix: SetupHealthFix.ProjectSmtpConfigs,
+          words: SETUP_HEALTH_WORDS.projectSmtpConfigFailing,
+          values: values,
+          startsAt: sender.failingSince,
+          details: sender.lastFailure || undefined,
+        }),
+      );
+      continue;
+    }
+
+    const failing: ProjectTwilioFailing = TWILIO_FAILING_VALUES.includes(
+      sender.failing,
+    )
+      ? (sender.failing as ProjectTwilioFailing)
+      : ProjectTwilioFailing.SmsAndCalls;
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.ProjectTwilioConfigFailing,
+        level: SetupHealthLevel.PagesWillNotArrive,
+        record: record,
+        reason: failing,
+        fix: SetupHealthFix.ProjectTwilioConfigs,
+        words: SETUP_HEALTH_WORDS.projectTwilioConfigFailing[failing],
+        values: values,
+        startsAt: sender.failingSince,
+        details: ProjectSendingHealthUtil.getTwilioWords(sender) || undefined,
+      }),
+    );
+  }
+
+  return findings;
+}
+
 // A monitor's record, from what the server read of it.
 function monitorFactRecord(monitor: SetupHealthMonitorFact): SetupHealthRecord {
   return {
@@ -1975,6 +2254,10 @@ export function getDomainCertificateReason(
   const certificate: SetupHealthDomainCertificateFact | null | undefined =
     domain.certificate;
 
+  if (domain.isCnameVerified && domain.isCustomCertificate) {
+    return getUploadedCertificateReason(domain, now);
+  }
+
   if (!domain.isCnameVerified || domain.isCustomCertificate || !certificate) {
     return null;
   }
@@ -2002,10 +2285,39 @@ export function getDomainCertificateReason(
 }
 
 /*
+ * Why the certificate a verified domain's owner uploaded is about to stop
+ * serving it, or has (#12972): it expires within
+ * UPLOADED_CERTIFICATE_WARNING_DAYS (UploadedCertificateStage), or has
+ * expired. Null while it has
+ * longer, or when its expiry is not known - a certificate that cannot be
+ * read keeps serving as it did.
+ */
+export function getUploadedCertificateReason(
+  domain: SetupHealthDomainFact,
+  now: number,
+): SetupHealthCertificateReason | null {
+  const stage: UploadedCertificateStage | null =
+    UploadedCertificateStageUtil.stageOf(
+      domain.uploadedCertificateExpiresAt,
+      new Date(now),
+    );
+
+  if (stage === UploadedCertificateStage.Expired) {
+    return SetupHealthCertificateReason.UploadedExpired;
+  }
+
+  return stage === UploadedCertificateStage.ExpiresSoon ||
+    stage === UploadedCertificateStage.ExpiresThisWeek
+    ? SetupHealthCertificateReason.UploadedExpiring
+    : null;
+}
+
+/*
  * A status page's custom domain whose CNAME record is verified, but whose
  * free certificate does not serve it: the page does not open on it over
  * HTTPS. A domain served with a certificate its owner uploaded has none to
- * issue.
+ * issue - but is told when that certificate is about to expire, or has
+ * (#12972).
  */
 export function getStatusPageDomainCertificateFindings(
   facts: SetupHealthFacts,
@@ -2020,6 +2332,12 @@ export function getStatusPageDomainCertificateFindings(
     if (!reason) {
       continue;
     }
+
+    const uploadedExpiresAt: string | null =
+      reason === SetupHealthCertificateReason.UploadedExpiring ||
+      reason === SetupHealthCertificateReason.UploadedExpired
+        ? domain.uploadedCertificateExpiresAt || null
+        : null;
 
     findings.push(
       makeSetupHealthFinding({
@@ -2044,7 +2362,84 @@ export function getStatusPageDomainCertificateFindings(
         values: {
           domain: domain.fullDomain,
           statusPage: domain.statusPageName,
+          // When an uploaded certificate expires, the reader's way (#12972).
+          ...(uploadedExpiresAt
+            ? { time: formatEnglishTime(uploadedExpiresAt) }
+            : {}),
         },
+        startsAt: uploadedExpiresAt || undefined,
+      }),
+    );
+  }
+
+  return findings;
+}
+
+/*
+ * A status page's custom domain whose free certificate is about to stop
+ * working, for a cause only the project can fix (#12983), as the daily run
+ * found it and emailed the project's owners: at the top of the page, so
+ * whoever opens it sees it too, the email or not.
+ */
+export function getStatusPageDomainCertificateEndingFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const now: number = new Date(facts.now).getTime();
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const domain of facts.statusPageDomains) {
+    const notice: SetupHealthDomainCertificateNoticeFact | null | undefined =
+      domain.certificateNotice;
+
+    if (!notice || domain.isCustomCertificate) {
+      continue;
+    }
+
+    const stopsWorkingAt: number = new Date(notice.stopsWorkingAt).getTime();
+    const servedUntil: number = domain.certificate?.expiresAt
+      ? new Date(domain.certificate.expiresAt).getTime()
+      : Number.NaN;
+
+    /*
+     * Past its date, the Custom Domains Status column says it expired; a
+     * certificate renewed since the run found it has put it right.
+     */
+    if (
+      Number.isNaN(stopsWorkingAt) ||
+      stopsWorkingAt <= now ||
+      (!Number.isNaN(servedUntil) && servedUntil !== stopsWorkingAt)
+    ) {
+      continue;
+    }
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.StatusPageDomainCertificateEnding,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.StatusPageDomain,
+          id: domain.id,
+          name: domain.fullDomain,
+        },
+        reason: notice.reason,
+        related: [
+          {
+            kind: SetupHealthRecordKind.StatusPage,
+            id: domain.statusPageId,
+            name: domain.statusPageName,
+          },
+        ],
+        fix: SetupHealthFix.StatusPageDomains,
+        fixRecordId: domain.statusPageId,
+        words:
+          SETUP_HEALTH_WORDS.statusPageDomainCertificateEnding[notice.reason],
+        values: {
+          domain: domain.fullDomain,
+          statusPage: domain.statusPageName,
+          reason: notice.why,
+          time: formatEnglishTime(notice.stopsWorkingAt),
+        },
+        startsAt: notice.stopsWorkingAt,
       }),
     );
   }
@@ -2084,7 +2479,8 @@ export function getWorkspaceFindings(
 ): Array<SetupHealthFinding> {
   return facts.workspaces
     .filter((workspace: SetupHealthWorkspaceFact): boolean => {
-      return workspace.ruleCount === 0;
+      // One that refuses every post says so instead (getWorkspaceBrokenFindings).
+      return workspace.ruleCount === 0 && !workspace.brokenSince;
     })
     .map((workspace: SetupHealthWorkspaceFact): SetupHealthFinding => {
       return makeSetupHealthFinding({
@@ -2097,6 +2493,86 @@ export function getWorkspaceFindings(
         values: { workspace: workspace.workspaceName },
       });
     });
+}
+
+/*
+ * A Slack or Microsoft Teams connection that refuses OneUptime's posts,
+ * and a notification rule whose channel refuses its posts (#12939), as the
+ * posts wrote them (WorkspaceBrokenState): since when, and what the
+ * workspace said under Details. A rule's is said only while its
+ * workspace is connected and its connection works: a broken connection
+ * refuses for every rule, and is the one to fix first.
+ */
+export function getWorkspaceBrokenFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const workspace of facts.workspaces) {
+    if (!workspace.brokenSince || !workspace.connectionId) {
+      continue;
+    }
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.WorkspaceConnectionBroken,
+        level: SetupHealthLevel.PagesWillNotArrive,
+        record: {
+          kind: SetupHealthRecordKind.WorkspaceProjectAuthToken,
+          id: workspace.connectionId,
+          name: workspace.workspaceName,
+        },
+        subject: workspace.workspaceType,
+        fix: SetupHealthFix.WorkspaceConnection,
+        words: SETUP_HEALTH_WORDS.workspaceConnectionBroken,
+        values: {
+          workspace: workspace.workspaceName,
+          time: formatEnglishTime(workspace.brokenSince),
+        },
+        startsAt: workspace.brokenSince,
+        details: workspace.brokenReason || undefined,
+      }),
+    );
+  }
+
+  for (const rule of facts.brokenWorkspaceRules || []) {
+    if (!rule.id || !rule.brokenSince) {
+      continue;
+    }
+
+    const workspace: SetupHealthWorkspaceFact | undefined =
+      facts.workspaces.find((item: SetupHealthWorkspaceFact): boolean => {
+        return item.workspaceType === rule.workspaceType;
+      });
+
+    if (!workspace || workspace.brokenSince) {
+      continue;
+    }
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.WorkspaceRuleChannelBroken,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.WorkspaceNotificationRule,
+          id: rule.id,
+          name: rule.name,
+        },
+        subject: rule.workspaceType,
+        fix: SetupHealthFix.ProjectWorkspaceNotificationRules,
+        words: SETUP_HEALTH_WORDS.workspaceRuleChannelBroken,
+        values: {
+          rule: rule.name,
+          workspace: workspace.workspaceName,
+          time: formatEnglishTime(rule.brokenSince),
+        },
+        startsAt: rule.brokenSince,
+        details: rule.brokenReason || undefined,
+      }),
+    );
+  }
+
+  return findings;
 }
 
 // Telemetry arrives, and no monitor of logs, metrics, traces or exceptions watches it.
@@ -2647,6 +3123,7 @@ export const SETUP_HEALTH_RULES: ReadonlyArray<
   getResponderFindings,
   getResponderPhoneFindings,
   getServerFindings,
+  getProjectSenderFindings,
   getOwnerNotEmailedFindings,
   getPolicyNotRunFindings,
   getScheduleFindings,
@@ -2656,8 +3133,10 @@ export const SETUP_HEALTH_RULES: ReadonlyArray<
   getStatusPageFindings,
   getStatusPageDomainFindings,
   getStatusPageDomainCertificateFindings,
+  getStatusPageDomainCertificateEndingFindings,
   getOwnerFindings,
   getWorkspaceFindings,
+  getWorkspaceBrokenFindings,
   getTelemetryFindings,
   getIngestionKeyFindings,
   getFleetFindings,
@@ -2903,6 +3382,24 @@ export interface SetupHealthReadable {
   teamIds?: ReadonlySet<string> | undefined;
   incidentOwnerRuleIds?: ReadonlySet<string> | undefined;
   alertOwnerRuleIds?: ReadonlySet<string> | undefined;
+  // A project's own Twilio configs and mail servers (#12937): none when not said.
+  projectCallSmsConfigIds?: ReadonlySet<string> | undefined;
+  projectSmtpConfigIds?: ReadonlySet<string> | undefined;
+  /*
+   * The project's Slack and Microsoft Teams connections, and its
+   * notification rules (#12939): none when not said.
+   */
+  workspaceConnectionIds?: ReadonlySet<string> | undefined;
+  workspaceNotificationRuleIds?: ReadonlySet<string> | undefined;
+  /*
+   * The records whose findings' details - another system's own words - the
+   * caller may read (SetupHealthFinding.details): a project's own Twilio
+   * config's or mail server's, for its owners and admins (#12937), and
+   * what Slack or Microsoft Teams said of a connection or a rule's channel,
+   * for whoever may read it (#12939). None when not said: no finding keeps
+   * its details.
+   */
+  detailIds?: ReadonlySet<string> | undefined;
   // Fleet runtimes and connections (#11670): none when not said.
   probeIds?: ReadonlySet<string> | undefined;
   runnerIds?: ReadonlySet<string> | undefined;
@@ -2936,6 +3433,14 @@ function isRecordReadable(
       return false;
     case SetupHealthRecordKind.Project:
       return true;
+    case SetupHealthRecordKind.ProjectCallSMSConfig:
+      return Boolean(readable.projectCallSmsConfigIds?.has(record.id));
+    case SetupHealthRecordKind.ProjectSmtpConfig:
+      return Boolean(readable.projectSmtpConfigIds?.has(record.id));
+    case SetupHealthRecordKind.WorkspaceProjectAuthToken:
+      return Boolean(readable.workspaceConnectionIds?.has(record.id));
+    case SetupHealthRecordKind.WorkspaceNotificationRule:
+      return Boolean(readable.workspaceNotificationRuleIds?.has(record.id));
     case SetupHealthRecordKind.Team:
       return Boolean(readable.teamIds?.has(record.id));
     case SetupHealthRecordKind.IncidentOwnerRule:
@@ -2986,7 +3491,7 @@ export function redactSetupHealthFindings(
       return isSetupHealthFindingReadable(finding, readable);
     })
     .map((finding: SetupHealthFinding): SetupHealthFinding => {
-      return {
+      const redacted: SetupHealthFinding = {
         ...finding,
         related: finding.related.filter(
           (record: SetupHealthRecord): boolean => {
@@ -2994,6 +3499,16 @@ export function redactSetupHealthFindings(
           },
         ),
       };
+
+      // Another system's words, only for whoever may read them (#12937).
+      if (
+        redacted.details !== undefined &&
+        !readable.detailIds?.has(finding.record.id)
+      ) {
+        delete redacted.details;
+      }
+
+      return redacted;
     });
 }
 

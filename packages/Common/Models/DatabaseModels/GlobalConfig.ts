@@ -2088,6 +2088,30 @@ export default class GlobalConfig extends GlobalConfigModel {
   public latestReleaseCheckedAt?: Date = undefined;
 
   /*
+   * The newest version whose migrations completed here (#12864), written by
+   * OneUptime itself once the data migrations are done; an older version
+   * finishing them later leaves it. The migrate Job refuses an upgrade that
+   * skips a major version from it (Server/Utils/Database/MigratedVersion.ts).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Last Migrated Version",
+    description:
+      "The newest OneUptime version whose database migrations completed on this installation, for example 18.3.0. An upgrade that skips a major version from it is refused. Null until a version that records it has migrated.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public lastMigratedVersion?: string = undefined;
+
+  /*
    * The security advisories OneUptime published on GitHub, as of the last
    * update check that read them (Types/UpdateCheck/SecurityAdvisory.ts):
    * a cache, like the latestRelease* columns, written only by the worker
@@ -3259,6 +3283,55 @@ export default class GlobalConfig extends GlobalConfigModel {
     nullable: true,
   })
   public serverSendingHealth?: JSONObject = undefined;
+
+  /*
+   * What the server remembers of the Slack app it runs with (#12944, Types/
+   * Workspace/WorkspaceAppHealth): when Slack's last request was accepted,
+   * since when its requests are refused for their signature, and how the
+   * last token exchanges with the app's client ID and secret went. Written
+   * by OneUptime only (isRoot), as Slack is used: GlobalConfigService
+   * refuses a write through the CRUD API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Slack App Health",
+    description:
+      "What this server remembers of the Slack app it runs with: when Slack's last request was accepted, since when its requests are refused for their signature, and how its last token exchanges went.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public slackAppHealth?: JSONObject = undefined;
+
+  /*
+   * What the server remembers of the Microsoft Teams app it runs with
+   * (#12944): when Microsoft Entra ID last gave the bot a token, since when
+   * it refuses the app's sign-in and its error (an expired client secret:
+   * AADSTS7000222), and the server's own last check. Written by OneUptime
+   * only (isRoot), as the bot signs in.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Microsoft Teams App Health",
+    description:
+      "What this server remembers of the Microsoft Teams app it runs with: when Microsoft Entra ID last signed it in, since when it refuses the app's sign-in and why, and when the server last checked it.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public microsoftTeamsAppHealth?: JSONObject = undefined;
 
   /*
    * What the server's admins chose on its setup checklist (Types/ServerSetup/

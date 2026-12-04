@@ -1690,9 +1690,14 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
   ],
   "status-pages/caption": [
     fact(
-      "a self-hosted install without one issues no free certificates",
+      "with none of these, a self-hosted install issues no free certificates",
       BRANDING,
-      "(`letsEncrypt.accountKey` in the Helm chart), issues no free certificates",
+      "With none of these, it issues no free certificates.",
+    ),
+    fact(
+      "Leave ssl.provision and letsEncrypt.enabled off",
+      BRANDING,
+      "`CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` in the Helm chart)",
     ),
   ],
   "status-pages/faq/0": [

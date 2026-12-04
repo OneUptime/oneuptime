@@ -213,7 +213,7 @@ const renderAdminTable: (table: AdminKeyTable) => Promise<HTMLElement> = async (
 describe.each(ADMIN_KEY_TABLES)(
   "Admin $name: Show ID and Key is never the row's button",
   (table: AdminKeyTable) => {
-    test("the row shows Edit, with Show ID and Key and Delete in the menu", async () => {
+    test("the row shows Edit, with Show ID and Key, Move Monitors and Delete in the menu", async () => {
       const rowActions: HTMLElement = await renderAdminTable(table);
 
       expect(rowButtonLabels(rowActions)).toEqual(["Edit", "More actions"]);
@@ -222,6 +222,8 @@ describe.each(ADMIN_KEY_TABLES)(
       // Authored order, with the destructive Delete sunk to the bottom.
       expect(menuLabels(openMenuIn(rowActions))).toEqual([
         "Show ID and Key",
+        // Every monitor of the probe, to another global probe (#12952).
+        "Move Monitors",
         "Delete",
       ]);
     });

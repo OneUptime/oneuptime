@@ -138,11 +138,16 @@ tests:
           content:
             name: GLOBAL_EMAIL_SMTP_USERNAME
             value: mailer@example.com
+      # Set in the values, the password is kept in <release>-integrations
+      # (#12865): see "keeps a whole mail server's password ..." below.
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GLOBAL_EMAIL_SMTP_PASSWORD
-            value: "smtp pass: word #1"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: GLOBAL_EMAIL_SMTP_PASSWORD
       # Each once.
       - contains:
           path: spec.template.spec.containers[0].env
@@ -157,9 +162,19 @@ tests:
           any: true
           count: 1
 
+  - it: keeps a whole mail server's password in <release>-integrations, as set
+    templates:
+      - templates/integrations-secret.yaml
+    set: *fullSmtp
+    asserts:
+      - equal:
+          path: stringData.GLOBAL_EMAIL_SMTP_PASSWORD
+          value: "smtp pass: word #1"
+
   - it: app leaves the values it is not given empty, for the app to read as unset
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -174,31 +189,47 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: GLOBAL_EMAIL_SENDGRID_API_KEY
-            value: SG.sendgrid-key
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: GLOBAL_EMAIL_SENDGRID_API_KEY
+        template: templates/app.yaml
+      - equal:
+          path: stringData.GLOBAL_EMAIL_SENDGRID_API_KEY
+          value: SG.sendgrid-key
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GLOBAL_EMAIL_FROM_NAME
             value: null
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GLOBAL_EMAIL_SMTP_HOST
             value: null
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GLOBAL_EMAIL_SMTP_PASSWORD
             value: null
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GLOBAL_EMAIL_SMTP_REQUIRE_TLS
             value: null
+        template: templates/app.yaml
 
   - it: app drops the whitespace around a value, as a key read from a file with its final newline has it
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -214,11 +245,23 @@ tests:
           content:
             name: GLOBAL_EMAIL_FROM_EMAIL
             value: alerts@example.com
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GLOBAL_EMAIL_RESEND_API_KEY
-            value: re_resend-key
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: GLOBAL_EMAIL_RESEND_API_KEY
+        template: templates/app.yaml
+      - equal:
+          path: stringData.GLOBAL_EMAIL_RESEND_API_KEY
+          value: re_resend-key
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: app gets Amazon SES signed in as the server's IAM role, with no key and no Secret
     templates:
@@ -253,6 +296,7 @@ tests:
   - it: app gets Microsoft Graph's OAuth app from the values
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -274,26 +318,41 @@ tests:
           content:
             name: GLOBAL_EMAIL_SMTP_TRANSPORT
             value: microsoft-graph
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID
             value: graph-client-id
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET
-            value: graph-client-secret
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET
+        template: templates/app.yaml
+      - equal:
+          path: stringData.GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET
+          value: graph-client-secret
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL
             value: https://login.microsoftonline.com/tenant/oauth2/v2.0/token
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GLOBAL_EMAIL_SMTP_OAUTH_SCOPE
             value: https://graph.microsoft.com/.default
+        template: templates/app.yaml
 
   - it: app reads the SMTP password from the operator's Secret, and never as a plain value too
     templates:

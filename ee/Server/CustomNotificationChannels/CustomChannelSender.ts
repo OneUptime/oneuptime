@@ -19,7 +19,11 @@ import NotificationDeliveryMetrics, {
   NotificationDeliveryProvider,
   NotificationDispatch,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
+import CustomNotificationChannelHealth from "./CustomNotificationChannelHealth";
 import CustomNotificationChannel from "Common/Models/DatabaseModels/CustomNotificationChannel";
+import CustomChannelHealthUtil, {
+  CustomChannelFailure,
+} from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 
@@ -38,6 +42,12 @@ import ObjectID from "Common/Types/ObjectID";
  * row, a test's answer - names the channel and the HTTP status, never the
  * URL: the URL is the installation admin's, and the project's members read
  * those rows. The server's log has the rest, for the admin.
+ *
+ * How each page went is also written on the channel, for that admin
+ * (CustomNotificationChannelHealth, #12943): since when it fails and why -
+ * the HTTP status, or how its service did not answer - which its row on
+ * the Custom Channels page, OneUptime Health and the master admins' Outage
+ * Notifications say. A page that gets through clears it.
  */
 
 // The User-Agent of a custom channel's requests.
@@ -129,6 +139,8 @@ export default class CustomChannelSender {
           webhookUrl: true,
           secret: true,
           isEnabled: true,
+          // How its pages went, written again only when this one is news.
+          deliveryHealth: true,
         },
         props: {
           isRoot: true,
@@ -190,6 +202,24 @@ export default class CustomChannelSender {
       );
       logger.error(err, EXTERNAL_FAULT);
 
+      // A name that no longer resolves is said as such; any other refusal, as one.
+      const failure: CustomChannelFailure =
+        CustomChannelHealthUtil.getNoAnswerFailure(
+          err instanceof Error ? err.message : String(err),
+        ) === CustomChannelFailure.HostNotFound
+          ? CustomChannelFailure.HostNotFound
+          : CustomChannelFailure.UrlRefused;
+
+      await CustomNotificationChannelHealth.record({
+        channelId: input.customNotificationChannelId,
+        deliveryHealth: channel.deliveryHealth,
+        outcome: {
+          isDelivered: false,
+          failure: failure,
+          attempts: 0,
+        },
+      });
+
       return {
         ok: false,
         message: `Not delivered: the URL of ${name} is not allowed. Your administrator can see why in the server's log.`,
@@ -205,6 +235,26 @@ export default class CustomChannelSender {
     });
 
     const attempts: number = outcome.attempts;
+
+    /*
+     * Written on the channel, for its admin (CustomNotificationChannelHealth):
+     * a page that ran out of retries says since when the channel fails and
+     * why, and the next that gets through - a test's too - clears it.
+     */
+    await CustomNotificationChannelHealth.record({
+      channelId: input.customNotificationChannelId,
+      deliveryHealth: channel.deliveryHealth,
+      outcome: outcome.isDelivered
+        ? { isDelivered: true }
+        : {
+            isDelivered: false,
+            failure: outcome.statusCode
+              ? CustomChannelFailure.HttpStatus
+              : CustomChannelHealthUtil.getNoAnswerFailure(outcome.error),
+            statusCode: outcome.statusCode,
+            attempts: attempts,
+          },
+    });
 
     if (outcome.isDelivered) {
       return {
