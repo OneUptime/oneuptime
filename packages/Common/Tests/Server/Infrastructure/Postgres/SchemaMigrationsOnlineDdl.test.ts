@@ -73,6 +73,46 @@ import ts from "typescript";
  * flagged, as is one whose name a template fills in. Migrations registered
  * up to NEWEST_MIGRATION_BEFORE_THE_RULE are history, not checked; the cases
  * at the bottom show what the rule would have said about some of them.
+ *
+ * REWRITES AND SCANS UNDER THE TABLE'S LOCK (#12731)
+ *
+ * An index or a key is not the only thing that reads a whole table. These
+ * ALTER TABLE forms take ACCESS EXCLUSIVE on an existing table - no reads or
+ * writes - and then rewrite every row, or read every row to check it, before
+ * they let go:
+ *
+ *   ALTER COLUMN "c" TYPE <type>      rewrites the table, unless the new type
+ *                                     is binary-compatible with the old one -
+ *                                     a character varying made no shorter, or
+ *                                     turned into text - and a USING only
+ *                                     casts the column to it. The old type is
+ *                                     read off down(), which changes it back.
+ *                                     Made shorter, or text given a limit,
+ *                                     every value is checked against the new
+ *                                     length as the table is rewritten
+ *   ALTER COLUMN "c" SET NOT NULL     reads every row to check it
+ *   ADD CONSTRAINT ... CHECK (...)    reads every row to check it, unless
+ *                                     NOT VALID
+ *   ADD CONSTRAINT ... UNIQUE,        builds its index, unless USING INDEX one
+ *     PRIMARY KEY or EXCLUDE          already built (EXCLUDE cannot)
+ *   ADD "c" ... DEFAULT <volatile>    rewrites the table, filling each row's
+ *     (gen_random_uuid(), a serial,   value in turn; a constant or now() is
+ *     an identity, a stored           kept once, in the catalogue, and rewrites
+ *     generated column)               nothing
+ *
+ * A migration keeps that lock until it commits, so on a large table each is
+ * an outage for as long as the rewrite or the scan takes. findRewritesAndScans
+ * flags them in up() when their table is not created in the same file, in
+ * the migrations registered after NEWEST_MIGRATION_BEFORE_THE_REWRITE_RULE,
+ * and says what to do instead.
+ *
+ * A DELIBERATE EXCEPTION
+ *
+ * Some are fine: a table that holds a handful of rows on every install, a
+ * SET NOT NULL that a validated CHECK ("c" IS NOT NULL) lets Postgres skip.
+ * Name the statement in ALLOWED, with the migration, the reason by name
+ * (ALLOWED_REASONS) and a sentence of why. An entry that no longer matches a
+ * statement the rules flag fails, so none outlives its migration.
  */
 
 const MIGRATION_DIRECTORY: string = path.join(
@@ -88,16 +128,46 @@ const MIGRATION_DIRECTORY: string = path.join(
 const NEWEST_MIGRATION_BEFORE_THE_RULE: number = 1798700000000;
 
 /*
- * New migrations allowed to break the rule anyway - say a table that holds a
- * handful of rows on every install - each with the statement it may run and
- * why. Keep it short; an entry that no longer matches anything fails.
+ * The newest migration registered before the epic's (#12129) when the
+ * rewrite and scan rule was added (#12731). The 67 registered after it then,
+ * the epic's, are held to it, and pass; the ones up to it have shipped, as
+ * written.
  */
+const NEWEST_MIGRATION_BEFORE_THE_REWRITE_RULE: number = 1809188410000;
+
+/*
+ * Why a migration may run a statement the rules flag, by name: what makes
+ * it hold its lock no longer than an instant.
+ */
+type AllowedReason =
+  | "smallTable"
+  | "binaryCompatibleType"
+  | "validatedNotNullCheck";
+
+const ALLOWED_REASONS: Record<AllowedReason, string> = {
+  smallTable:
+    "the table holds a handful of rows on every install - settings, a catalogue - so the rewrite or scan is over before anything queues behind it",
+  binaryCompatibleType:
+    "the new type is binary-compatible with the old one in a way this check cannot read (a numeric given more precision, say), so Postgres neither rewrites nor scans the table",
+  validatedNotNullCheck:
+    'a validated CHECK ("c" IS NOT NULL) on the column, added NOT VALID and validated without a transaction, lets SET NOT NULL skip its scan (Postgres 12 and later)',
+};
+
 interface AllowedBlockingDdl {
   migration: string;
   statement: RegExp;
+  // The reason, by name.
+  because: AllowedReason;
+  // And in a sentence of its own: the table, the column, why.
   reason: string;
 }
 
+/*
+ * New migrations allowed to break the rules anyway - say a table that holds a
+ * handful of rows on every install - each with the statement it may run, the
+ * reason by name and why. Keep it short; an entry that no longer matches
+ * anything fails.
+ */
 const ALLOWED: ReadonlyArray<AllowedBlockingDdl> = [];
 
 interface BlockingDdl {
@@ -116,6 +186,8 @@ const ONLINE_DDL_CALLS: ReadonlyArray<string> = [
 interface MigrationSource {
   /* The SQL literals of up() and its helpers, minus OnlineDdl's own. */
   upLiterals: Array<string>;
+  /* The SQL literals of down(): what each change of up() is changed back to. */
+  downLiterals: Array<string>;
   /* Every SQL literal of the file: down() and OnlineDdl's arguments too. */
   everyLiteral: Array<string>;
   /* The OnlineDdl calls of up() and its helpers, as written. */
@@ -133,15 +205,16 @@ function readMigration(source: string): MigrationSource {
   );
   const migration: MigrationSource = {
     upLiterals: [],
+    downLiterals: [],
     everyLiteral: [],
     onlineDdlCalls: [],
     runsInTransaction: true,
   };
 
-  function visit(node: ts.Node, inUp: boolean): void {
+  function visit(node: ts.Node, inUp: boolean, inDown: boolean = false): void {
     if (ts.isMethodDeclaration(node) && node.name.getText(file) === "down") {
       ts.forEachChild(node, (child: ts.Node) => {
-        visit(child, false);
+        visit(child, false, true);
       });
       return;
     }
@@ -177,11 +250,14 @@ function readMigration(source: string): MigrationSource {
       if (inUp) {
         migration.upLiterals.push(literalText(node));
       }
+      if (inDown) {
+        migration.downLiterals.push(literalText(node));
+      }
       return;
     }
 
     ts.forEachChild(node, (child: ts.Node) => {
-      visit(child, inUp);
+      visit(child, inUp, inDown);
     });
   }
 
@@ -496,6 +572,278 @@ function findBlockingDropIndex(
   return found;
 }
 
+/*
+ * REWRITES AND SCANS UNDER THE TABLE'S LOCK (#12731): see the top of the
+ * file. The generator gathers a table's changes into one ALTER TABLE, its
+ * clauses joined by commas, so each clause is read on its own.
+ */
+
+// Where an ALTER TABLE's clause ends: before the next clause, or at the end.
+const CLAUSE_END: string = `(?=, ?(?:ADD|ALTER|DROP|RENAME|SET|RESET|VALIDATE|OWNER|ENABLE|DISABLE|ATTACH|DETACH|CLUSTER|INHERIT|NO INHERIT|REPLICA|FORCE|NO FORCE)\\b|$)`;
+
+const ALTER_TABLE_HEAD: RegExp = new RegExp(
+  `^ALTER TABLE (?:IF EXISTS )?(?:ONLY )?${TABLE} `,
+  "i",
+);
+
+interface TypeChange {
+  column: string;
+  type: string;
+  using: string | undefined;
+}
+
+function typeChanges(statement: string): Array<TypeChange> {
+  return Array.from(
+    statement.matchAll(
+      new RegExp(
+        `ALTER COLUMN "([^"]+)" (?:SET DATA )?TYPE (.+?)(?: USING (.+?))?${CLAUSE_END}`,
+        "gi",
+      ),
+    ),
+    (match: RegExpMatchArray): TypeChange => {
+      return {
+        column: match[1]!,
+        type: match[2]!.trim(),
+        using: match[3]?.trim(),
+      };
+    },
+  );
+}
+
+const UNLIMITED_STRING_TYPE: RegExp = /^(?:text|character varying|varchar)$/;
+
+/*
+ * The length a character varying holds; null for no limit (text, or
+ * character varying without one); undefined for a type that is no string.
+ */
+function stringLength(type: string): number | null | undefined {
+  const normalized: string = type.toLowerCase().replace(/\s+/g, " ").trim();
+
+  if (UNLIMITED_STRING_TYPE.test(normalized)) {
+    return null;
+  }
+
+  const limited: RegExpMatchArray | null = normalized.match(
+    /^(?:character varying|varchar) ?\( ?(\d+) ?\)$/,
+  );
+
+  return limited ? Number(limited[1]) : undefined;
+}
+
+function sameType(one: string, other: string): boolean {
+  return (
+    one.toLowerCase().replace(/\s+/g, "") ===
+    other.toLowerCase().replace(/\s+/g, "")
+  );
+}
+
+const CAST: RegExp = /^"?([^"]+?)"?\s*::\s*(.+)$/;
+
+/*
+ * USING "c"::<the new type>: it costs what the change costs without it. (It
+ * cuts a value too long for a shorter type, where no USING fails on it.)
+ */
+function castsOnly(change: TypeChange): boolean {
+  const cast: RegExpMatchArray | null = (change.using || "").match(CAST);
+
+  return Boolean(
+    cast && cast[1] === change.column && sameType(cast[2]!, change.type),
+  );
+}
+
+/*
+ * Whether changing a column from `from` rewrites its table: not when the new
+ * type is binary-compatible with the old one - a character varying made no
+ * shorter, or turned into text - and USING, if any, only casts the column to
+ * it. Made shorter, or text given a limit, every value is checked against
+ * the new length as the table is rewritten.
+ */
+function rewritesTheTable(from: string, change: TypeChange): boolean {
+  if (change.using && !castsOnly(change)) {
+    return true;
+  }
+
+  const fromLength: number | null | undefined = stringLength(from);
+  const toLength: number | null | undefined = stringLength(change.type);
+
+  if (fromLength === undefined || toLength === undefined) {
+    return !sameType(from, change.type);
+  }
+
+  const noShorter: boolean =
+    toLength === null || (fromLength !== null && toLength >= fromLength);
+
+  return !noShorter;
+}
+
+const SERIAL_TYPE: RegExp = /^(?:small|big)?serial\b/i;
+const IDENTITY_COLUMN: RegExp =
+  /\bGENERATED (?:ALWAYS|BY DEFAULT) AS IDENTITY\b/i;
+const STORED_GENERATED_COLUMN: RegExp =
+  /\bGENERATED ALWAYS AS \(.*\) STORED\b/i;
+const USING_INDEX: RegExp = /\bUSING INDEX\b/i;
+
+/*
+ * Functions Postgres marks volatile, working out their value row by row: a
+ * default of one rewrites the table. (now(), CURRENT_TIMESTAMP and
+ * txid_current() are stable: worked out once.)
+ */
+const VOLATILE_DEFAULT: RegExp =
+  /\bDEFAULT \(?(gen_random_uuid|uuid_generate_v1mc|uuid_generate_v1|uuid_generate_v4|random|clock_timestamp|timeofday|nextval) ?\(/i;
+
+/*
+ * Why a column added this way rewrites its table, or undefined when it
+ * does not: a volatile default, a serial, an identity or a stored generated
+ * column fills every existing row in turn.
+ */
+function rowByRowDefault(definition: string): string | undefined {
+  const volatile: RegExpMatchArray | null = definition.match(VOLATILE_DEFAULT);
+
+  if (volatile) {
+    return `a default worked out row by row (${volatile[1]}())`;
+  }
+
+  if (SERIAL_TYPE.test(definition)) {
+    return "a serial, whose default is nextval() of its sequence";
+  }
+
+  if (IDENTITY_COLUMN.test(definition)) {
+    return "an identity, numbered row by row";
+  }
+
+  if (STORED_GENERATED_COLUMN.test(definition)) {
+    return "a stored generated column, worked out for every row";
+  }
+
+  return undefined;
+}
+
+const ONE_CLAUSE_HOLDS: string =
+  "holding ACCESS EXCLUSIVE on it - no reads or writes - until the migration commits";
+
+function findRewritesAndScans(source: string): Array<BlockingDdl> {
+  const migration: MigrationSource = readMigration(source);
+  const statements: Array<string> = statementsOf(migration.upLiterals);
+
+  const created: Set<string> = new Set();
+
+  for (const statement of statements) {
+    const match: RegExpMatchArray | null = statement.match(
+      new RegExp(`^CREATE TABLE (?:IF NOT EXISTS )?${TABLE}`, "i"),
+    );
+    if (match && match[1]) {
+      created.add(objectName(match[1]));
+    }
+  }
+
+  // Each column's type as down() changes it back: its type before up().
+  const typesBefore: Map<string, string> = new Map();
+
+  for (const statement of statementsOf(migration.downLiterals)) {
+    const head: RegExpMatchArray | null = statement.match(ALTER_TABLE_HEAD);
+    if (!head || !head[1]) {
+      continue;
+    }
+    for (const change of typeChanges(statement)) {
+      typesBefore.set(`${objectName(head[1])}.${change.column}`, change.type);
+    }
+  }
+
+  const found: Array<BlockingDdl> = [];
+
+  for (const statement of statements) {
+    const head: RegExpMatchArray | null = statement.match(ALTER_TABLE_HEAD);
+
+    if (!head || !head[1] || created.has(objectName(head[1]))) {
+      continue;
+    }
+
+    const table: string = head[1];
+
+    for (const change of typeChanges(statement)) {
+      const before: string | undefined = typesBefore.get(
+        `${objectName(table)}.${change.column}`,
+      );
+
+      if (before === undefined) {
+        found.push({
+          statement,
+          problem: `changes the type of "${change.column}" on ${table}, which already exists, to ${change.type}, and its down() does not say from what, so this check cannot tell whether Postgres rewrites the table ${ONE_CLAUSE_HOLDS}. Write down() as the generator does - the same ALTER COLUMN back to the old type - or add a column of the new type, fill it in batches in a data migration and move over to it.`,
+        });
+        continue;
+      }
+
+      if (rewritesTheTable(before, change)) {
+        found.push({
+          statement,
+          problem: `changes the type of "${change.column}" on ${table}, which already exists, from ${before} to ${change.type}${change.using && !castsOnly(change) ? " USING a conversion" : ""}: Postgres rewrites every row ${ONE_CLAUSE_HOLDS}. Add a column of the new type, fill it in batches in a data migration and move over to it; a character varying made no shorter, or turned into text, costs nothing.`,
+        });
+      }
+    }
+
+    for (const notNull of statement.matchAll(
+      /ALTER COLUMN "([^"]+)" SET NOT NULL/gi,
+    )) {
+      found.push({
+        statement,
+        problem: `sets "${notNull[1]}" NOT NULL on ${table}, which already exists: Postgres reads every row to check it ${ONE_CLAUSE_HOLDS}. Add CHECK ("${notNull[1]}" IS NOT NULL) NOT VALID, VALIDATE CONSTRAINT it in a migration without a transaction - SHARE UPDATE EXCLUSIVE, which no read or write waits for - and then SET NOT NULL skips its scan: name that statement in ALLOWED (validatedNotNullCheck).`,
+      });
+    }
+
+    for (const constraint of statement.matchAll(
+      new RegExp(
+        `ADD CONSTRAINT ("[^"]+") (CHECK|UNIQUE|PRIMARY KEY|EXCLUDE)\\b(.*?)${CLAUSE_END}`,
+        "gi",
+      ),
+    )) {
+      const kind: string = constraint[2]!.toUpperCase();
+      const rest: string = constraint[3] || "";
+
+      if (kind === "CHECK" && !NOT_VALID.test(rest)) {
+        found.push({
+          statement,
+          problem: `adds CHECK constraint ${constraint[1]} to ${table}, which already exists, reading every row to check it ${ONE_CLAUSE_HOLDS}. Add it NOT VALID, and VALIDATE CONSTRAINT it in a migration without a transaction: that checks the rows holding SHARE UPDATE EXCLUSIVE, which no read or write waits for.`,
+        });
+      }
+
+      if (kind === "EXCLUDE") {
+        found.push({
+          statement,
+          problem: `adds EXCLUDE constraint ${constraint[1]} to ${table}, which already exists, building its index ${ONE_CLAUSE_HOLDS}. No EXCLUDE constraint can take an index already built, so none goes on online: add one only to a table that holds a handful of rows, and name it in ALLOWED (smallTable).`,
+        });
+      }
+
+      if (
+        (kind === "UNIQUE" || kind === "PRIMARY KEY") &&
+        !USING_INDEX.test(rest)
+      ) {
+        found.push({
+          statement,
+          problem: `adds ${kind} constraint ${constraint[1]} to ${table}, which already exists, building its index ${ONE_CLAUSE_HOLDS}. Build the unique index online first - OnlineDdl.createIndex, given its CREATE UNIQUE INDEX, in a migration without a transaction - then ADD CONSTRAINT ${constraint[1]} ${kind} USING INDEX "...", which takes it as it is${kind === "PRIMARY KEY" ? " (with its columns NOT NULL already: SET NOT NULL reads every row)" : ""}.`,
+        });
+      }
+    }
+
+    for (const column of statement.matchAll(
+      new RegExp(
+        `ADD (?:COLUMN )?(?:IF NOT EXISTS )?"([^"]+)" (.+?)${CLAUSE_END}`,
+        "gi",
+      ),
+    )) {
+      const why: string | undefined = rowByRowDefault(column[2]!);
+
+      if (why) {
+        found.push({
+          statement,
+          problem: `adds "${column[1]}" to ${table}, which already exists, with ${why}: Postgres rewrites every row ${ONE_CLAUSE_HOLDS}. Add it with no default, a constant or now() - kept once, in the catalogue - and fill the existing rows in batches in a data migration.`,
+        });
+      }
+    }
+  }
+
+  return found;
+}
+
 function timestampOf(name: string): number {
   const match: RegExpMatchArray | null = name.match(/(\d{13})$/);
   return match ? Number(match[1]) : 0;
@@ -535,6 +883,38 @@ const NEW_MIGRATIONS: Array<string> = REGISTERED.filter(
   },
 );
 
+const REWRITE_RULE_MIGRATIONS: Array<string> = REGISTERED.filter(
+  (className: string): boolean => {
+    return timestampOf(className) > NEWEST_MIGRATION_BEFORE_THE_REWRITE_RULE;
+  },
+);
+
+// What the rules flag in a migration that ALLOWED does not let it run.
+function unallowed(
+  className: string,
+  found: Array<BlockingDdl>,
+  allowed: ReadonlyArray<AllowedBlockingDdl> = ALLOWED,
+): Array<BlockingDdl> {
+  return found.filter((blocking: BlockingDdl): boolean => {
+    return !allowed.some((entry: AllowedBlockingDdl): boolean => {
+      return (
+        entry.migration === className &&
+        entry.statement.test(blocking.statement)
+      );
+    });
+  });
+}
+
+// Everything the rules flag in a registered migration: both, from their lines on.
+function flaggedIn(className: string): Array<BlockingDdl> {
+  return [
+    ...findBlockingDdl(sourceOf(className)),
+    ...(REWRITE_RULE_MIGRATIONS.includes(className)
+      ? findRewritesAndScans(sourceOf(className))
+      : []),
+  ];
+}
+
 function statementsFound(found: Array<BlockingDdl>): Array<string> {
   return found.map((blocking: BlockingDdl): string => {
     return blocking.statement;
@@ -546,45 +926,60 @@ describe("New schema migrations keep existing tables writable", () => {
     const violations: Array<string> = [];
 
     for (const className of NEW_MIGRATIONS) {
-      for (const blocking of findBlockingDdl(sourceOf(className))) {
-        const allowed: boolean = ALLOWED.some((entry: AllowedBlockingDdl) => {
-          return (
-            entry.migration === className &&
-            entry.statement.test(blocking.statement)
-          );
-        });
-
-        if (!allowed) {
-          violations.push(
-            `${className} ${blocking.problem}\n    ${blocking.statement}`,
-          );
-        }
+      for (const blocking of unallowed(
+        className,
+        findBlockingDdl(sourceOf(className)),
+      )) {
+        violations.push(
+          `${className} ${blocking.problem}\n    ${blocking.statement}`,
+        );
       }
     }
 
     expect(violations).toEqual([]);
   });
 
-  test("every allowed exception names a new migration and still matches one of its statements", () => {
+  test("no new migration rewrites or scans an existing table under its lock (#12731)", () => {
+    const violations: Array<string> = [];
+
+    for (const className of REWRITE_RULE_MIGRATIONS) {
+      for (const blocking of unallowed(
+        className,
+        findRewritesAndScans(sourceOf(className)),
+      )) {
+        violations.push(
+          `${className} ${blocking.problem}\n    ${blocking.statement}`,
+        );
+      }
+    }
+
+    expect(violations).toEqual([]);
+    // The epic's migrations, every one of them held to it.
+    expect(REWRITE_RULE_MIGRATIONS.length).toBeGreaterThanOrEqual(67);
+  });
+
+  test("every allowed exception names a new migration, a reason by name and a sentence, and still matches one of its statements", () => {
     for (const entry of ALLOWED) {
       expect(NEW_MIGRATIONS).toContain(entry.migration);
+      expect(Object.keys(ALLOWED_REASONS)).toContain(entry.because);
       expect(entry.reason.trim()).not.toBe("");
       expect(
-        findBlockingDdl(sourceOf(entry.migration)).some(
-          (blocking: BlockingDdl) => {
-            return entry.statement.test(blocking.statement);
-          },
-        ),
+        flaggedIn(entry.migration).some((blocking: BlockingDdl) => {
+          return entry.statement.test(blocking.statement);
+        }),
       ).toBe(true);
     }
   });
 
-  test("the line between history and new migrations is a registered migration", () => {
-    expect(
-      REGISTERED.map((className: string): number => {
+  test("the lines between history and new migrations are registered migrations", () => {
+    const timestamps: Array<number> = REGISTERED.map(
+      (className: string): number => {
         return timestampOf(className);
-      }),
-    ).toContain(NEWEST_MIGRATION_BEFORE_THE_RULE);
+      },
+    );
+
+    expect(timestamps).toContain(NEWEST_MIGRATION_BEFORE_THE_RULE);
+    expect(timestamps).toContain(NEWEST_MIGRATION_BEFORE_THE_REWRITE_RULE);
   });
 
   test("every migration file it reads indexes from holds a migration: the index of their tables is read from all of them", () => {
@@ -1099,6 +1494,447 @@ describe("New schema migrations keep existing tables writable", () => {
         }`;
 
       expect(findBlockingDdl(source)).toEqual([]);
+    });
+  });
+
+  describe("what the rewrite and scan rule says (#12731)", () => {
+    // A migration whose up() runs `up`, and whose down() runs `down`.
+    function migrationOf(up: Array<string>, down: Array<string> = []): string {
+      const queries: (statements: Array<string>) => string = (
+        statements: Array<string>,
+      ): string => {
+        return statements
+          .map((statement: string): string => {
+            return `await queryRunner.query(\`${statement}\`);`;
+          })
+          .join("\n");
+      };
+
+      return `
+        export class M1810000000000 implements MigrationInterface {
+          public name: string = "M1810000000000";
+
+          public async up(queryRunner: QueryRunner): Promise<void> {
+            ${queries(up)}
+          }
+
+          public async down(queryRunner: QueryRunner): Promise<void> {
+            ${queries(down)}
+          }
+        }`;
+    }
+
+    function problemsOf(found: Array<BlockingDdl>): Array<string> {
+      return found.map((blocking: BlockingDdl): string => {
+        return blocking.problem;
+      });
+    }
+
+    /*
+     * Shipped before the rule: three uuid key columns of "Monitor" - the
+     * table every probe result writes - turned into text with a USING cast,
+     * a rewrite of the whole table under its lock.
+     */
+    test("about 1809182930000-MonitorKeysEncryptedColumns: three type changes, each a rewrite of Monitor", () => {
+      const found: Array<BlockingDdl> = findRewritesAndScans(
+        sourceOfFile("1809182930000-MonitorKeysEncryptedColumns.ts"),
+      );
+
+      expect(found).toHaveLength(3);
+      for (const problem of problemsOf(found)) {
+        expect(problem).toMatch(
+          /^changes the type of "\w+SecretKey" on "Monitor", which already exists, from uuid to text: Postgres rewrites every row/,
+        );
+      }
+    });
+
+    test("about 1807200000000-AddSecurityCasePrioritiesAndStatuses: two SET NOT NULLs, each a scan of SecurityCase", () => {
+      const found: Array<BlockingDdl> = findRewritesAndScans(
+        sourceOfFile("1807200000000-AddSecurityCasePrioritiesAndStatuses.ts"),
+      );
+
+      expect(problemsOf(found)).toEqual([
+        expect.stringMatching(
+          /^sets "securityCaseStatusId" NOT NULL on "SecurityCase", which already exists: Postgres reads every row/,
+        ),
+        expect.stringMatching(
+          /^sets "securityCasePriorityId" NOT NULL on "SecurityCase", which already exists: Postgres reads every row/,
+        ),
+      ]);
+      expect(found[0]!.problem).toContain("validatedNotNullCheck");
+    });
+
+    test("about 1808992530000-WidenThingNameColumns and 1809182970000-WidenWorkspaceMessageIdColumns: nothing, each character varying is made longer", () => {
+      expect(
+        findRewritesAndScans(
+          sourceOfFile("1808992530000-WidenThingNameColumns.ts"),
+        ),
+      ).toEqual([]);
+      expect(
+        findRewritesAndScans(
+          sourceOfFile("1809182970000-WidenWorkspaceMessageIdColumns.ts"),
+        ),
+      ).toEqual([]);
+    });
+
+    test("a type change to a type that is no string: flagged, Postgres rewrites the table", () => {
+      expect(
+        problemsOf(
+          findRewritesAndScans(
+            migrationOf(
+              [`ALTER TABLE "Monitor" ALTER COLUMN "checkCount" TYPE bigint`],
+              [`ALTER TABLE "Monitor" ALTER COLUMN "checkCount" TYPE integer`],
+            ),
+          ),
+        ),
+      ).toEqual([
+        expect.stringMatching(
+          /^changes the type of "checkCount" on "Monitor", which already exists, from integer to bigint: Postgres rewrites every row holding ACCESS EXCLUSIVE/,
+        ),
+      ]);
+    });
+
+    test("a type change to text from a type that is no string, cast or not: flagged, a rewrite", () => {
+      expect(
+        problemsOf(
+          findRewritesAndScans(
+            migrationOf(
+              [
+                `ALTER TABLE "Monitor" ALTER COLUMN "secretKey" TYPE text USING "secretKey"::text`,
+                `ALTER TABLE "Monitor" ALTER COLUMN "apiKey" TYPE character varying(255)`,
+              ],
+              [
+                `ALTER TABLE "Monitor" ALTER COLUMN "apiKey" TYPE uuid USING "apiKey"::uuid`,
+                `ALTER TABLE "Monitor" ALTER COLUMN "secretKey" TYPE uuid USING "secretKey"::uuid`,
+              ],
+            ),
+          ),
+        ),
+      ).toEqual([
+        expect.stringContaining(
+          'changes the type of "secretKey" on "Monitor", which already exists, from uuid to text: Postgres rewrites every row',
+        ),
+        expect.stringContaining(
+          'changes the type of "apiKey" on "Monitor", which already exists, from uuid to character varying(255): Postgres rewrites every row',
+        ),
+      ]);
+    });
+
+    test("a USING that converts the values, even into text: flagged, a rewrite; one that only casts the column to its new type: what the type change costs", () => {
+      expect(
+        problemsOf(
+          findRewritesAndScans(
+            migrationOf(
+              [
+                `ALTER TABLE "Probe" ALTER COLUMN "name" TYPE text USING lower("name")`,
+                `ALTER TABLE "Probe" ALTER COLUMN "description" TYPE text USING "description"::text`,
+              ],
+              [
+                `ALTER TABLE "Probe" ALTER COLUMN "description" TYPE character varying(500)`,
+                `ALTER TABLE "Probe" ALTER COLUMN "name" TYPE character varying(50)`,
+              ],
+            ),
+          ),
+        ),
+      ).toEqual([
+        expect.stringContaining(
+          'changes the type of "name" on "Probe", which already exists, from character varying(50) to text USING a conversion: Postgres rewrites every row',
+        ),
+      ]);
+    });
+
+    test("a character varying made longer, or turned into text: nothing, it is binary-compatible", () => {
+      expect(
+        findRewritesAndScans(
+          migrationOf(
+            [
+              `ALTER TABLE "Probe" ALTER COLUMN "name" TYPE character varying(100)`,
+              `ALTER TABLE "Probe" ALTER COLUMN "description" TYPE text`,
+              `ALTER TABLE "Probe" ALTER COLUMN "key" SET DATA TYPE varchar`,
+            ],
+            [
+              `ALTER TABLE "Probe" ALTER COLUMN "key" SET DATA TYPE character varying(100)`,
+              `ALTER TABLE "Probe" ALTER COLUMN "description" TYPE character varying(500)`,
+              `ALTER TABLE "Probe" ALTER COLUMN "name" TYPE character varying(50)`,
+            ],
+          ),
+        ),
+      ).toEqual([]);
+    });
+
+    test("a character varying made shorter, or text given a limit: flagged, Postgres rewrites the table, checking every value against the new length", () => {
+      expect(
+        problemsOf(
+          findRewritesAndScans(
+            migrationOf(
+              [
+                `ALTER TABLE "Probe" ALTER COLUMN "name" TYPE character varying(50)`,
+                `ALTER TABLE "Probe" ALTER COLUMN "description" TYPE character varying(500)`,
+              ],
+              [
+                `ALTER TABLE "Probe" ALTER COLUMN "description" TYPE text`,
+                `ALTER TABLE "Probe" ALTER COLUMN "name" TYPE character varying(100)`,
+              ],
+            ),
+          ),
+        ),
+      ).toEqual([
+        expect.stringContaining(
+          "from character varying(100) to character varying(50): Postgres rewrites every row",
+        ),
+        expect.stringContaining(
+          "from text to character varying(500): Postgres rewrites every row",
+        ),
+      ]);
+    });
+
+    test("a type change whose down() does not say from what: flagged, the cost cannot be told", () => {
+      expect(
+        problemsOf(
+          findRewritesAndScans(
+            migrationOf([
+              `ALTER TABLE "Probe" ALTER COLUMN "name" TYPE character varying(100)`,
+            ]),
+          ),
+        ),
+      ).toEqual([
+        expect.stringContaining(
+          "and its down() does not say from what, so this check cannot tell whether Postgres rewrites the table",
+        ),
+      ]);
+    });
+
+    test("SET NOT NULL on an existing table: flagged; on a table the migration creates: nothing", () => {
+      expect(
+        problemsOf(
+          findRewritesAndScans(
+            migrationOf([
+              `ALTER TABLE "Monitor" ALTER COLUMN "probeId" SET NOT NULL`,
+            ]),
+          ),
+        ),
+      ).toEqual([
+        expect.stringMatching(
+          /^sets "probeId" NOT NULL on "Monitor", which already exists: Postgres reads every row to check it/,
+        ),
+      ]);
+
+      expect(
+        findRewritesAndScans(
+          migrationOf([
+            `CREATE TABLE "Foo" ("_id" uuid NOT NULL, "barId" uuid)`,
+            `ALTER TABLE "Foo" ALTER COLUMN "barId" SET NOT NULL`,
+          ]),
+        ),
+      ).toEqual([]);
+    });
+
+    test("a CHECK constraint: flagged unless NOT VALID; its VALIDATE CONSTRAINT: nothing", () => {
+      expect(
+        problemsOf(
+          findRewritesAndScans(
+            migrationOf([
+              `ALTER TABLE "Monitor" ADD CONSTRAINT "CHK_monitor_interval" CHECK ("intervalInMinutes" > 0)`,
+            ]),
+          ),
+        ),
+      ).toEqual([
+        expect.stringMatching(
+          /^adds CHECK constraint "CHK_monitor_interval" to "Monitor", which already exists, reading every row to check it/,
+        ),
+      ]);
+
+      expect(
+        findRewritesAndScans(
+          migrationOf([
+            `ALTER TABLE "Monitor" ADD CONSTRAINT "CHK_monitor_interval" CHECK ("intervalInMinutes" > 0) NOT VALID`,
+            `ALTER TABLE "Monitor" VALIDATE CONSTRAINT "CHK_monitor_interval"`,
+          ]),
+        ),
+      ).toEqual([]);
+    });
+
+    test("a UNIQUE or PRIMARY KEY constraint: flagged unless it takes an index already built", () => {
+      expect(
+        problemsOf(
+          findRewritesAndScans(
+            migrationOf([
+              `ALTER TABLE "Monitor" ADD CONSTRAINT "UQ_monitor_slug" UNIQUE ("projectId", "slug")`,
+              `ALTER TABLE "MonitorProbe" ADD CONSTRAINT "PK_monitor_probe" PRIMARY KEY ("_id")`,
+            ]),
+          ),
+        ),
+      ).toEqual([
+        expect.stringMatching(
+          /^adds UNIQUE constraint "UQ_monitor_slug" to "Monitor", which already exists, building its index.* then ADD CONSTRAINT "UQ_monitor_slug" UNIQUE USING INDEX "\.\.\.", which takes it as it is\.$/,
+        ),
+        expect.stringMatching(
+          /^adds PRIMARY KEY constraint "PK_monitor_probe" to "MonitorProbe".*USING INDEX "\.\.\.", which takes it as it is \(with its columns NOT NULL already: SET NOT NULL reads every row\)\.$/,
+        ),
+      ]);
+
+      expect(
+        findRewritesAndScans(
+          migrationOf([
+            `ALTER TABLE "Monitor" ADD CONSTRAINT "UQ_monitor_slug" UNIQUE USING INDEX "IDX_monitor_slug"`,
+            `ALTER TABLE "MonitorProbe" ADD CONSTRAINT "PK_monitor_probe" PRIMARY KEY USING INDEX "IDX_monitor_probe_id"`,
+          ]),
+        ),
+      ).toEqual([]);
+    });
+
+    test("an EXCLUDE constraint: flagged, it has no online form", () => {
+      expect(
+        problemsOf(
+          findRewritesAndScans(
+            migrationOf([
+              `ALTER TABLE "OnCallDutyPolicySchedule" ADD CONSTRAINT "EX_schedule_layers" EXCLUDE USING gist ("layerId" WITH =, "period" WITH &&)`,
+            ]),
+          ),
+        ),
+      ).toEqual([
+        expect.stringMatching(
+          /^adds EXCLUDE constraint "EX_schedule_layers" to "OnCallDutyPolicySchedule", which already exists, building its index.* No EXCLUDE constraint can take an index already built/,
+        ),
+      ]);
+    });
+
+    test.each([
+      [
+        `"_key" uuid NOT NULL DEFAULT gen_random_uuid()`,
+        "a default worked out row by row (gen_random_uuid())",
+      ],
+      [
+        `"_key" uuid NOT NULL DEFAULT uuid_generate_v4()`,
+        "a default worked out row by row (uuid_generate_v4())",
+      ],
+      [
+        `"seenAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT clock_timestamp()`,
+        "a default worked out row by row (clock_timestamp())",
+      ],
+      [
+        `"weight" double precision DEFAULT random()`,
+        "a default worked out row by row (random())",
+      ],
+      [`"position" SERIAL NOT NULL`, "a serial"],
+      [`"position" bigint GENERATED ALWAYS AS IDENTITY`, "an identity"],
+      [
+        `"slugLower" character varying GENERATED ALWAYS AS (lower("slug")) STORED`,
+        "a stored generated column",
+      ],
+    ])(
+      "a column added with %s: flagged, Postgres rewrites the table",
+      (definition: string, why: string) => {
+        expect(
+          problemsOf(
+            findRewritesAndScans(
+              migrationOf([`ALTER TABLE "Monitor" ADD ${definition}`]),
+            ),
+          ),
+        ).toEqual([
+          expect.stringContaining(
+            `to "Monitor", which already exists, with ${why}`,
+          ),
+        ]);
+      },
+    );
+
+    test("a column added with no default, a constant, now() or CURRENT_TIMESTAMP: nothing, the default is kept once", () => {
+      expect(
+        findRewritesAndScans(
+          migrationOf([
+            `ALTER TABLE "Monitor" ADD "probeMonitorSteps" jsonb`,
+            `ALTER TABLE "Monitor" ADD "isPaused" boolean NOT NULL DEFAULT false`,
+            `ALTER TABLE "Monitor" ADD "dueAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()`,
+            `ALTER TABLE "Monitor" ADD COLUMN IF NOT EXISTS "seenAt" TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP`,
+          ]),
+        ),
+      ).toEqual([]);
+    });
+
+    test("one ALTER TABLE of several clauses: each clause is read on its own", () => {
+      const found: Array<BlockingDdl> = findRewritesAndScans(
+        migrationOf(
+          [
+            `ALTER TABLE "Monitor" ALTER COLUMN "checkCount" TYPE bigint, ADD "seenAt" TIMESTAMP WITH TIME ZONE DEFAULT now(), ALTER COLUMN "probeId" SET NOT NULL, ADD "_key" uuid DEFAULT gen_random_uuid(), ALTER COLUMN "name" TYPE character varying(100)`,
+          ],
+          [
+            `ALTER TABLE "Monitor" ALTER COLUMN "name" TYPE character varying(50), DROP COLUMN "_key", ALTER COLUMN "probeId" DROP NOT NULL, DROP COLUMN "seenAt", ALTER COLUMN "checkCount" TYPE integer`,
+          ],
+        ),
+      );
+
+      expect(problemsOf(found)).toEqual([
+        expect.stringContaining(
+          'changes the type of "checkCount" on "Monitor", which already exists, from integer to bigint',
+        ),
+        expect.stringContaining('sets "probeId" NOT NULL on "Monitor"'),
+        expect.stringContaining(
+          'adds "_key" to "Monitor", which already exists, with a default worked out row by row (gen_random_uuid())',
+        ),
+      ]);
+    });
+
+    test("the same statements in down() only: nothing, a revert is not an upgrade", () => {
+      expect(
+        findRewritesAndScans(
+          migrationOf(
+            [`ALTER TABLE "Monitor" ADD "probeMonitorSteps" jsonb`],
+            [
+              `ALTER TABLE "Monitor" ALTER COLUMN "probeId" SET NOT NULL`,
+              `ALTER TABLE "Monitor" ADD CONSTRAINT "CHK_x" CHECK ("x" > 0)`,
+              `ALTER TABLE "Monitor" ALTER COLUMN "checkCount" TYPE integer`,
+            ],
+          ),
+        ),
+      ).toEqual([]);
+    });
+
+    test("a statement on a table a template names: flagged, the check cannot tell it is new", () => {
+      const source: string = `
+        export class M1810000000000 {
+          public async up(queryRunner: QueryRunner): Promise<void> {
+            for (const table of TABLES) {
+              await queryRunner.query(\`ALTER TABLE "\${table}" ALTER COLUMN "ownerId" SET NOT NULL\`);
+            }
+          }
+        }`;
+
+      expect(problemsOf(findRewritesAndScans(source))).toEqual([
+        expect.stringMatching(/^sets "ownerId" NOT NULL on "\$\{\.\.\.\}"/),
+      ]);
+    });
+
+    test("an exception in ALLOWED, with its reason by name, lets exactly its statement through", () => {
+      const found: Array<BlockingDdl> = findRewritesAndScans(
+        migrationOf([
+          `ALTER TABLE "GlobalConfig" ALTER COLUMN "smtpHost" SET NOT NULL`,
+          `ALTER TABLE "Monitor" ALTER COLUMN "probeId" SET NOT NULL`,
+        ]),
+      );
+      const allowed: Array<AllowedBlockingDdl> = [
+        {
+          migration: "M1810000000000",
+          statement:
+            /^ALTER TABLE "GlobalConfig" ALTER COLUMN "smtpHost" SET NOT NULL$/,
+          because: "smallTable",
+          reason: "GlobalConfig holds the one row of the server's settings.",
+        },
+      ];
+
+      expect(found).toHaveLength(2);
+      expect(
+        statementsFound(unallowed("M1810000000000", found, allowed)),
+      ).toEqual(['ALTER TABLE "Monitor" ALTER COLUMN "probeId" SET NOT NULL']);
+      // Named for another migration, it lets nothing through.
+      expect(
+        unallowed("M1810000000001", found, allowed).map(
+          (blocking: BlockingDdl): string => {
+            return blocking.statement;
+          },
+        ),
+      ).toHaveLength(2);
+      expect(Object.keys(ALLOWED_REASONS)).toContain(allowed[0]!.because);
     });
   });
 });
