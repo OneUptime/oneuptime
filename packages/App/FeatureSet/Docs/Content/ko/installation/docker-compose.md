@@ -97,6 +97,23 @@ flowchart TB
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+관리자 계정의 이메일과 비밀번호, 메일 서버도 묻습니다. 둘 다 Enter로 건너뛸 수 있습니다. OneUptime이 올라오면 `npm run finish-setup`을 실행합니다. 이 명령은 관리자 계정, HTTPS, 이메일(관리자에게 테스트 이메일 발송 포함), 프로브, 백업을 확인하고, Let's Encrypt 인증서처럼 저절로 준비되는 것을 몇 분 동안 기다립니다. 마지막에는 끝나지 않은 항목마다 할 일을 알려 주는 요약 하나를 보여 줍니다. 다시 확인하려면 `oneuptime` 폴더에서 `npm run finish-setup`을 실행하세요.
+
+cloud-init 등에서 질문 없이 설치하려면 답을 환경 변수로 넘기세요. 설치 스크립트 맨 위의 주석에 모두 나와 있습니다. 다음 명령은 Let's Encrypt HTTPS, 관리자 계정, 이메일을 설정하고 가입을 끕니다.
+
+```bash
+curl -fsSL https://oneuptime.com/install.sh | \
+  ONEUPTIME_HOST=oneuptime.example.com \
+  ONEUPTIME_HTTPS_MODE=letsencrypt \
+  ONEUPTIME_FIRST_ADMIN_EMAIL=admin@example.com \
+  ONEUPTIME_FIRST_ADMIN_PASSWORD='a passphrase of 15 characters or more' \
+  ONEUPTIME_SMTP_HOST=smtp.example.com \
+  ONEUPTIME_SMTP_USERNAME=alerts@example.com \
+  ONEUPTIME_SMTP_PASSWORD='your mail password' \
+  ONEUPTIME_DISABLE_SIGNUP=true \
+  bash
+```
+
 ### 독립 실행 빠른 시작 (클론 없음, Node.js 없음)
 
 Compose v2 플러그인이 포함된 Docker가 이미 설치되어 있고 저장소를 클론하거나 호스트에 Node.js를 설치하지 않고 OneUptime을 시작하려는 경우, 독립형 `compose.quickstart.yml` 파일을 내려받아 바로 실행하세요.

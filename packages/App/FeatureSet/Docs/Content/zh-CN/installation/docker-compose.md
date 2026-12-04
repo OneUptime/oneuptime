@@ -97,6 +97,23 @@ flowchart TB
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+它还会询问管理员账号的邮箱和密码以及你的邮件服务器，两者都可以按 Enter 跳过。OneUptime 启动后，它会运行 `npm run finish-setup`。该命令检查管理员账号、HTTPS、邮件（会向管理员发送一封测试邮件）、探测器和备份，并等待几分钟，让 Let's Encrypt 证书这类会自动到位的东西就绪。最后它给出一份汇总，说明每个尚未完成的项该怎么做。要再次检查，请在 `oneuptime` 文件夹中运行 `npm run finish-setup`。
+
+要在不提问的情况下安装（例如通过 cloud-init），请用环境变量给出答案。安装脚本开头的注释列出了全部变量。下面的命令会配置 Let's Encrypt HTTPS、管理员账号和邮件，并关闭注册：
+
+```bash
+curl -fsSL https://oneuptime.com/install.sh | \
+  ONEUPTIME_HOST=oneuptime.example.com \
+  ONEUPTIME_HTTPS_MODE=letsencrypt \
+  ONEUPTIME_FIRST_ADMIN_EMAIL=admin@example.com \
+  ONEUPTIME_FIRST_ADMIN_PASSWORD='a passphrase of 15 characters or more' \
+  ONEUPTIME_SMTP_HOST=smtp.example.com \
+  ONEUPTIME_SMTP_USERNAME=alerts@example.com \
+  ONEUPTIME_SMTP_PASSWORD='your mail password' \
+  ONEUPTIME_DISABLE_SIGNUP=true \
+  bash
+```
+
 ### 独立快速开始（无需克隆，无需 Node.js）
 
 如果你已经安装了带 Compose v2 插件的 Docker，并希望在不克隆仓库或不在主机上安装 Node.js 的情况下启动 OneUptime，可以直接下载独立的 `compose.quickstart.yml` 文件并启动：

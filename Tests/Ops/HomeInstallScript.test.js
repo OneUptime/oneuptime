@@ -8,7 +8,9 @@
  * fetches the latest release, asks which address people will open OneUptime
  * at - HOST, the setting whose mismatch was the commonest way a new install
  * failed - and starts it with `npm start`, which does the rest (checks the
- * server, makes every secret, waits until OneUptime answers).
+ * server, makes every secret, waits until OneUptime answers). Once it is up,
+ * `npm run finish-setup` checks the admin account, HTTPS, email, the probe
+ * and backups, and the install ends with its summary (#12847).
  *
  * It used to clone master rather than the release, replace the placeholders
  * with a GNU-only sed loop that npm start no longer needs, fetch Node.js for
@@ -97,6 +99,8 @@ function writeStub(directory, name, body) {
  *   osId          the ID /etc/os-release gives ("ubuntu", "rocky", ...)
  *   systemctl     "ok", or "fails" as it does where systemd does not run
  *   npmExit       what npm start exits with (0)
+ *   finishExit    what npm run finish-setup exits with (0)
+ *   finishScript  whether the release has npm run finish-setup (true)
  */
 function sandbox(options) {
   const given = Object.assign(
@@ -112,6 +116,8 @@ function sandbox(options) {
       osId: "ubuntu",
       systemctl: "ok",
       npmExit: 0,
+      finishExit: 0,
+      finishScript: true,
     },
     options || {},
   );
@@ -121,6 +127,10 @@ function sandbox(options) {
   const tools = path.join(root, "tools");
   const calls = path.join(root, "calls.log");
   const record = `echo "$(basename "$0") $*" >> "${calls}"`;
+  // A release's package.json, with npm run finish-setup or from before it.
+  const packageJson = given.finishScript
+    ? '{"scripts":{"finish-setup":"node ./Scripts/Install/FinishSetup.js"}}'
+    : "{}";
 
   fs.mkdirSync(home);
   fs.mkdirSync(bin);
@@ -175,6 +185,11 @@ function sandbox(options) {
       record,
       `echo "npm-cwd $(pwd)" >> "${calls}"`,
       `echo "npm-host $(grep '^HOST=' config.env | tail -n 1)" >> "${calls}"`,
+      // npm run finish-setup ends with its summary's last line, as the real one does.
+      'if [ "$*" = "run finish-setup" ]; then',
+      "  echo 'Everything looks right.'",
+      `  exit ${given.finishExit}`,
+      "fi",
       `exit ${given.npmExit}`,
     ].join("\n"),
   );
@@ -254,7 +269,7 @@ function sandbox(options) {
       '  for target in "$@"; do :; done',
       '  mkdir -p "$target/.git"',
       `  cp "${TEMPLATE}" "$target/config.example.env"`,
-      "  echo '{}' > \"$target/package.json\"",
+      `  echo '${packageJson}' > "$target/package.json"`,
       "fi",
     ].join("\n"),
   );
@@ -271,6 +286,7 @@ function sandbox(options) {
         .readFileSync(TEMPLATE, "utf8")
         .replace("HOST=localhost", `HOST=${given.existingHost}`),
     );
+    fs.writeFileSync(path.join(home, "oneuptime", "package.json"), packageJson);
   }
 
   if (given.existing === "folder") {
@@ -350,7 +366,10 @@ describe("a server with everything installed", () => {
     expect(callsOf(result, "git")).toEqual([
       `git clone --depth 1 --single-branch --branch release ${REPOSITORY} oneuptime`,
     ]);
-    expect(callsOf(result, "npm")).toEqual(["npm start"]);
+    expect(callsOf(result, "npm")).toEqual([
+      "npm start",
+      "npm run finish-setup",
+    ]);
     expect(result.calls).toContain(
       `npm-cwd ${path.join(result.home, "oneuptime")}`,
     );
@@ -489,7 +508,10 @@ describe("a server with everything installed", () => {
     expect(result.status).toBe(0);
     expect(result.output).not.toContain("Which address");
     expect(hostIn(result.config)).toBe("HOST=localhost");
-    expect(callsOf(result, "npm")).toEqual(["npm start"]);
+    expect(callsOf(result, "npm")).toEqual([
+      "npm start",
+      "npm run finish-setup",
+    ]);
   });
 
   test("ONEUPTIME_DIR and ONEUPTIME_BRANCH say where and what to fetch", () => {
@@ -515,7 +537,10 @@ describe("run again on an earlier install", () => {
     expect(callsOf(result, "git")).toEqual(["git -C oneuptime pull --ff-only"]);
     expect(result.output).not.toContain("Which address");
     expect(hostIn(result.config)).toBe("HOST=oneuptime.example.com");
-    expect(callsOf(result, "npm")).toEqual(["npm start"]);
+    expect(callsOf(result, "npm")).toEqual([
+      "npm start",
+      "npm run finish-setup",
+    ]);
   });
 
   test("an earlier install still on localhost is asked", () => {
@@ -580,7 +605,10 @@ describe("installing what is missing", () => {
       "curl -fsSL https://get.docker.com",
     ]);
     expect(result.calls).toContain("sudo sh");
-    expect(callsOf(result, "npm")).toEqual(["npm start"]);
+    expect(callsOf(result, "npm")).toEqual([
+      "npm start",
+      "npm run finish-setup",
+    ]);
   });
 
   test.each(["rocky", "almalinux"])(
@@ -602,7 +630,10 @@ describe("installing what is missing", () => {
         "dnf install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin",
       );
       expect(callsOf(result, "curl")).toEqual([]);
-      expect(callsOf(result, "npm")).toEqual(["npm start"]);
+      expect(callsOf(result, "npm")).toEqual([
+        "npm start",
+        "npm run finish-setup",
+      ]);
     },
   );
 
@@ -675,8 +706,14 @@ describe("a user Docker refuses", () => {
 
     expect(result.status).toBe(0);
     expect(result.calls).toContain("sudo usermod -aG docker tester");
-    expect(callsOf(result, "sg")).toEqual(["sg docker -c npm start"]);
-    expect(callsOf(result, "npm")).toEqual(["npm start"]);
+    expect(callsOf(result, "sg")).toEqual([
+      "sg docker -c npm start",
+      "sg docker -c npm run finish-setup",
+    ]);
+    expect(callsOf(result, "npm")).toEqual([
+      "npm start",
+      "npm run finish-setup",
+    ]);
     expect(result.output).toContain(
       "Sign out and back in once OneUptime is up",
     );
@@ -701,6 +738,7 @@ describe("when npm start fails", () => {
     const result = run({ answers: null, npmExit: 3 });
 
     expect(result.status).toBe(3);
+    // OneUptime is not up: there is nothing to finish setting up.
     expect(callsOf(result, "npm")).toEqual(["npm start"]);
     expect(result.output).toContain(
       "✗ OneUptime did not start. To see what is wrong and how to fix it, run the doctor in the folder it is in:",
@@ -880,7 +918,10 @@ describe("your own reverse proxy (#12844)", () => {
       "Which OneUptime products do you want to run?",
     );
     expect(result.output).toContain("Create the admin account now?");
-    expect(callsOf(result, "npm")).toEqual(["npm start"]);
+    expect(callsOf(result, "npm")).toEqual([
+      "npm start",
+      "npm run finish-setup",
+    ]);
   });
 
   test("without questions, ONEUPTIME_HTTPS_MODE=proxy with ONEUPTIME_PROXY_ON_THIS_SERVER=true writes the same ports", () => {
@@ -1082,7 +1123,10 @@ describe("the admin account (#12837)", () => {
     );
     // The password is never shown.
     expect(result.output).not.toContain(PASSWORD);
-    expect(callsOf(result, "npm")).toEqual(["npm start"]);
+    expect(callsOf(result, "npm")).toEqual([
+      "npm start",
+      "npm run finish-setup",
+    ]);
   });
 
   test("pressing Enter leaves it to the sign-up link npm start prints", () => {
@@ -1143,7 +1187,10 @@ describe("the admin account (#12837)", () => {
       expect(settingOf(result.config, "ONEUPTIME_FIRST_ADMIN_PASSWORD")).toBe(
         "ONEUPTIME_FIRST_ADMIN_PASSWORD=",
       );
-      expect(callsOf(result, "npm")).toEqual(["npm start"]);
+      expect(callsOf(result, "npm")).toEqual([
+        "npm start",
+        "npm run finish-setup",
+      ]);
     },
   );
 
@@ -1195,5 +1242,363 @@ describe("the admin account (#12837)", () => {
       'export const FIRST_ADMIN_EMAIL_SETTING: string = "ONEUPTIME_FIRST_ADMIN_EMAIL";',
     );
     expect(server).toContain('"ONEUPTIME_FIRST_ADMIN_PASSWORD"');
+  });
+});
+
+/*
+ * #12847: the installer used to end at "OneUptime is up!", with a server
+ * that could not yet send an invitation or a page. Once OneUptime is up it
+ * now runs npm run finish-setup, which checks the admin account, HTTPS,
+ * email with a test email, the probe and backups, and ends with one summary
+ * (Tests/Ops/FinishSetup.test.js).
+ */
+describe("the summary the install ends with (#12847)", () => {
+  test("once OneUptime is up, npm run finish-setup checks it, in its folder, and its summary ends the install", () => {
+    const result = run({ answers: null });
+
+    expect(result.status).toBe(0);
+    expect(callsOf(result, "npm")).toEqual([
+      "npm start",
+      "npm run finish-setup",
+    ]);
+    expect(result.calls.slice(-2)).toEqual([
+      `npm-cwd ${path.join(result.home, "oneuptime")}`,
+      "npm-host HOST=localhost",
+    ]);
+    expect(result.output.indexOf("Everything looks right.")).toBeGreaterThan(
+      result.output.indexOf("Starting OneUptime."),
+    );
+  });
+
+  test("a summary with something to fix still ends the install with 0: OneUptime is installed and up", () => {
+    const result = run({ answers: null, finishExit: 1 });
+
+    expect(result.status).toBe(0);
+    expect(callsOf(result, "npm")).toEqual([
+      "npm start",
+      "npm run finish-setup",
+    ]);
+  });
+
+  test("a release from before npm run finish-setup ends at npm start, as it did", () => {
+    const result = run(
+      { answers: null, finishScript: false },
+      { ONEUPTIME_BRANCH: "14.0.87" },
+    );
+
+    expect(result.status).toBe(0);
+    expect(callsOf(result, "npm")).toEqual(["npm start"]);
+  });
+
+  test("the script it runs is the repository's", () => {
+    const rootPackage = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"),
+    );
+
+    expect(rootPackage.scripts["finish-setup"]).toBe(
+      "node ./Scripts/Install/FinishSetup.js",
+    );
+  });
+});
+
+/*
+ * #12847: the server's own email, asked after the admin account or taken
+ * from the environment, and written to config.env as its GLOBAL_EMAIL_
+ * settings before the first start - so OneUptime emails invitations,
+ * password resets and alerts from the start, and npm run finish-setup sends
+ * the admin a test email through it.
+ */
+describe("the server's email (#12847)", () => {
+  const SMTP_PASSWORD = "mail $&#\\ 'quoted' word";
+
+  // The GLOBAL_EMAIL_ settings with a value, in config.env's order.
+  function emailSettingsOf(config) {
+    return config.split("\n").filter((line) => {
+      return /^GLOBAL_EMAIL_[A-Z_]+=./.test(line);
+    });
+  }
+
+  test("a mail server typed is written as the GLOBAL_EMAIL_ settings, in the template's place, and the password is never shown", () => {
+    const result = run({
+      answers: [
+        "203.0.113.5",
+        "",
+        "",
+        "",
+        "smtp.example.com",
+        "2525",
+        "alerts@example.com",
+        SMTP_PASSWORD,
+        "",
+      ].join("\n"),
+    });
+    const written = {
+      GLOBAL_EMAIL_SERVER_TYPE: "custom-smtp",
+      GLOBAL_EMAIL_FROM_EMAIL: "alerts@example.com",
+      GLOBAL_EMAIL_FROM_NAME: "OneUptime",
+      GLOBAL_EMAIL_SMTP_HOST: "smtp.example.com",
+      GLOBAL_EMAIL_SMTP_PORT: "2525",
+      GLOBAL_EMAIL_SMTP_USERNAME: "alerts@example.com",
+      GLOBAL_EMAIL_SMTP_PASSWORD: SMTP_PASSWORD,
+    };
+    let expected = fs
+      .readFileSync(TEMPLATE, "utf8")
+      .replace("HOST=localhost", "HOST=203.0.113.5");
+
+    for (const [key, value] of Object.entries(written)) {
+      expected = expected.replace(`\n${key}=\n`, () => {
+        return `\n${key}=${value}\n`;
+      });
+    }
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("Set up email now?");
+    // The username is an email address: it is the one to send from, unless another is typed.
+    expect(result.output).toContain("Send email from [alerts@example.com]: ");
+    expect(result.config).toBe(expected);
+    expect(result.output).toContain(
+      "✓ OneUptime emails through smtp.example.com:2525, from alerts@example.com (the GLOBAL_EMAIL_ settings in config.env). Once it is up, it sends the admin a test email.",
+    );
+    expect(result.output).not.toContain(SMTP_PASSWORD);
+    expect(callsOf(result, "npm")).toEqual([
+      "npm start",
+      "npm run finish-setup",
+    ]);
+  });
+
+  test("a mail server that takes email without signing in asks no password, and port 587 is Enter's", () => {
+    const result = run({
+      answers: [
+        "203.0.113.5",
+        "",
+        "",
+        "",
+        "mail.internal",
+        "",
+        "",
+        "oneuptime@example.com",
+        "",
+      ].join("\n"),
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.output).not.toContain("Password (not shown): ");
+    expect(result.output).toContain(
+      "Send email from (such as alerts@example.com): ",
+    );
+    expect(emailSettingsOf(result.config)).toEqual([
+      "GLOBAL_EMAIL_SERVER_TYPE=custom-smtp",
+      "GLOBAL_EMAIL_FROM_EMAIL=oneuptime@example.com",
+      "GLOBAL_EMAIL_FROM_NAME=OneUptime",
+      "GLOBAL_EMAIL_SMTP_HOST=mail.internal",
+      "GLOBAL_EMAIL_SMTP_PORT=587",
+    ]);
+  });
+
+  test.each([
+    ["pressing Enter", ["203.0.113.5", "", "", "", "", ""]],
+    ["answers that end before the question", ["203.0.113.5", "", "", "", ""]],
+  ])(
+    "%s leaves email to the Admin Dashboard, and config.env as it was",
+    (_name, answers) => {
+      const result = run({ answers: answers.join("\n") });
+
+      expect(result.status).toBe(0);
+      expect(result.output).toContain(
+        "press Enter to set email up later in the Admin Dashboard",
+      );
+      expect(result.config).toBe(
+        fs
+          .readFileSync(TEMPLATE, "utf8")
+          .replace("HOST=localhost", "HOST=203.0.113.5"),
+      );
+      expect(callsOf(result, "npm")).toEqual([
+        "npm start",
+        "npm run finish-setup",
+      ]);
+    },
+  );
+
+  test("without questions, the environment's ONEUPTIME_SMTP_ settings are written", () => {
+    const result = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "oneuptime.example.com",
+        ONEUPTIME_SMTP_HOST: "smtp.example.com",
+        ONEUPTIME_SMTP_PORT: "465",
+        ONEUPTIME_SMTP_USERNAME: "apikey",
+        ONEUPTIME_SMTP_PASSWORD: SMTP_PASSWORD,
+        ONEUPTIME_SMTP_FROM: "alerts@example.com",
+        ONEUPTIME_SMTP_FROM_NAME: "Example Status",
+      },
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.output).not.toContain("Set up email now?");
+    expect(emailSettingsOf(result.config)).toEqual([
+      "GLOBAL_EMAIL_SERVER_TYPE=custom-smtp",
+      "GLOBAL_EMAIL_FROM_EMAIL=alerts@example.com",
+      "GLOBAL_EMAIL_FROM_NAME=Example Status",
+      "GLOBAL_EMAIL_SMTP_HOST=smtp.example.com",
+      "GLOBAL_EMAIL_SMTP_PORT=465",
+      "GLOBAL_EMAIL_SMTP_USERNAME=apikey",
+      `GLOBAL_EMAIL_SMTP_PASSWORD=${SMTP_PASSWORD}`,
+    ]);
+    expect(result.output).not.toContain(SMTP_PASSWORD);
+  });
+
+  test.each([
+    [
+      "a mail server's address with a slash",
+      { ONEUPTIME_SMTP_HOST: "smtp.example.com/587" },
+      '"smtp.example.com/587" is not a mail server\'s address',
+    ],
+    [
+      "a port that is not a number",
+      { ONEUPTIME_SMTP_PORT: "smtp" },
+      '"smtp" is not a port',
+    ],
+    [
+      "a port past 65535",
+      { ONEUPTIME_SMTP_PORT: "70000" },
+      '"70000" is not a port',
+    ],
+    [
+      "no address to send from",
+      { ONEUPTIME_SMTP_USERNAME: "apikey" },
+      "it needs the address every email comes from, such as alerts@example.com.",
+    ],
+    [
+      "an address to send from that is not one",
+      { ONEUPTIME_SMTP_FROM: "alerts" },
+      'such as alerts@example.com, and "alerts" is not one.',
+    ],
+    [
+      "a user without a password",
+      { ONEUPTIME_SMTP_PASSWORD: "" },
+      "No password was given for the mail server's user alerts@example.com",
+    ],
+    [
+      "a password with a space at its end",
+      { ONEUPTIME_SMTP_PASSWORD: "violet river " },
+      "starts or ends with a space",
+    ],
+  ])(
+    "%s sets no email up, says why, and OneUptime still starts",
+    (_name, wrong, why) => {
+      const result = run(
+        { answers: null },
+        Object.assign(
+          {
+            ONEUPTIME_HOST: "oneuptime.example.com",
+            ONEUPTIME_SMTP_HOST: "smtp.example.com",
+            ONEUPTIME_SMTP_USERNAME: "alerts@example.com",
+            ONEUPTIME_SMTP_PASSWORD: "violet river lantern",
+          },
+          wrong,
+        ),
+      );
+
+      expect(result.status).toBe(0);
+      expect(result.output).toContain(why);
+      expect(result.output).toContain(
+        "Set email up in the Admin Dashboard once OneUptime is up.",
+      );
+      expect(emailSettingsOf(result.config)).toEqual([]);
+      expect(callsOf(result, "npm")).toEqual([
+        "npm start",
+        "npm run finish-setup",
+      ]);
+    },
+  );
+
+  test("the settings it writes are the ones the server reads", () => {
+    const server = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "packages/Common/Types/Email/ServerEmailEnvironment.ts",
+      ),
+      "utf8",
+    );
+
+    expect(server).toContain('[EmailServerType.CustomSMTP]: "custom-smtp",');
+    for (const key of [
+      "GLOBAL_EMAIL_SERVER_TYPE",
+      "GLOBAL_EMAIL_FROM_EMAIL",
+      "GLOBAL_EMAIL_FROM_NAME",
+      "GLOBAL_EMAIL_SMTP_HOST",
+      "GLOBAL_EMAIL_SMTP_PORT",
+      "GLOBAL_EMAIL_SMTP_USERNAME",
+      "GLOBAL_EMAIL_SMTP_PASSWORD",
+    ]) {
+      expect({ key, isRead: server.includes(`= "${key}",`) }).toEqual({
+        key,
+        isRead: true,
+      });
+    }
+  });
+});
+
+/*
+ * #12847: who can create an account, from the first start. Not asked - sign-up
+ * open is what most want until a team has its accounts, and npm run
+ * finish-setup's summary says where to close it - but taken from the
+ * environment, for an install set up from code.
+ */
+describe("who can sign up (#12847)", () => {
+  function signupLinesOf(config) {
+    return config.split("\n").filter((line) => {
+      return line.startsWith("DISABLE_SIGNUP=");
+    });
+  }
+
+  test.each([
+    ["true", "DISABLE_SIGNUP=true"],
+    ["YES", "DISABLE_SIGNUP=true"],
+    ["false", "DISABLE_SIGNUP=false"],
+  ])(
+    "ONEUPTIME_DISABLE_SIGNUP=%s writes %s, in the template's place",
+    (value, line) => {
+      const result = run(
+        { answers: null },
+        {
+          ONEUPTIME_HOST: "oneuptime.example.com",
+          ONEUPTIME_DISABLE_SIGNUP: value,
+        },
+      );
+
+      expect(result.status).toBe(0);
+      expect(signupLinesOf(result.config)).toEqual([line]);
+    },
+  );
+
+  test("turned off, it says that only people invited to a project can create an account, and the admin account is created either way", () => {
+    const result = run({ answers: null }, { ONEUPTIME_DISABLE_SIGNUP: "true" });
+
+    expect(result.output).toContain(
+      "✓ DISABLE_SIGNUP=true in config.env: from OneUptime's first start, only people invited to a project can create an account. The admin account is created either way.",
+    );
+  });
+
+  test("a value that is neither is said, and changes nothing", () => {
+    const result = run(
+      { answers: null },
+      { ONEUPTIME_DISABLE_SIGNUP: "maybe" },
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(
+      'ONEUPTIME_DISABLE_SIGNUP="maybe" is neither true nor false',
+    );
+    expect(signupLinesOf(result.config)).toEqual(["DISABLE_SIGNUP=false"]);
+  });
+
+  test("without it, nothing is asked, and sign-up stays as the template has it", () => {
+    const result = run({
+      answers: ["203.0.113.5", "", "", "", "", ""].join("\n"),
+    });
+
+    expect(result.output).not.toContain("DISABLE_SIGNUP");
+    expect(signupLinesOf(result.config)).toEqual(["DISABLE_SIGNUP=false"]);
   });
 });

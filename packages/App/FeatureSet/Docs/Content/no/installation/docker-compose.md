@@ -97,6 +97,23 @@ På en ny Ubuntu-, Debian- eller RHEL-basert server kan én kommando kjøre steg
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+Den spør også om e-postadressen og passordet til administratorkontoen og om e-postserveren din; begge deler kan du hoppe over med Enter. Når OneUptime er oppe, kjører den `npm run finish-setup`. Den sjekker administratorkontoen, HTTPS, e-post med en test-e-post til administratoren, sonden og sikkerhetskopiene, og venter noen minutter på det som kommer av seg selv, som sertifikatet fra Let's Encrypt. Den avslutter med én oppsummering som sier hva du skal gjøre med hvert punkt som ikke er ferdig. Kjør `npm run finish-setup` i mappen `oneuptime` for å sjekke igjen.
+
+For å installere uten spørsmål, for eksempel fra cloud-init, gir du svarene som miljøvariabler. Kommentarene øverst i installasjonsskriptet lister opp alle. Denne kommandoen setter opp HTTPS med Let's Encrypt, administratorkontoen og e-post, og slår av registrering:
+
+```bash
+curl -fsSL https://oneuptime.com/install.sh | \
+  ONEUPTIME_HOST=oneuptime.example.com \
+  ONEUPTIME_HTTPS_MODE=letsencrypt \
+  ONEUPTIME_FIRST_ADMIN_EMAIL=admin@example.com \
+  ONEUPTIME_FIRST_ADMIN_PASSWORD='a passphrase of 15 characters or more' \
+  ONEUPTIME_SMTP_HOST=smtp.example.com \
+  ONEUPTIME_SMTP_USERNAME=alerts@example.com \
+  ONEUPTIME_SMTP_PASSWORD='your mail password' \
+  ONEUPTIME_DISABLE_SIGNUP=true \
+  bash
+```
+
 ### Frittstående hurtigstart (ingen kloning, ingen Node.js)
 
 Hvis du allerede har Docker med Compose v2-tillegget og vil starte OneUptime uten å klone depotet eller installere Node.js på verten, laster du ned den frittstående filen `compose.quickstart.yml` og starter den direkte:

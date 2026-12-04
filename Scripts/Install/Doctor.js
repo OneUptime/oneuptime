@@ -3119,6 +3119,7 @@ module.exports = {
   optionValueOf,
   logsSectionOf,
   publicUrlOf,
+  answerOf,
   ingressFindings,
   serverFixOf,
   serverFindings,

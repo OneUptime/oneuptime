@@ -97,6 +97,23 @@ flowchart TB
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+यह एडमिन खाते का ईमेल और पासवर्ड और आपका मेल सर्वर भी पूछती है; इनमें से किसी को भी Enter दबाकर छोड़ा जा सकता है। OneUptime चालू होने के बाद यह `npm run finish-setup` चलाती है। यह एडमिन खाता, HTTPS, ईमेल (एडमिन को एक टेस्ट ईमेल भेजकर), प्रोब और बैकअप जाँचता है, और जो अपने-आप आता है, जैसे Let's Encrypt का सर्टिफ़िकेट, उसके लिए कुछ मिनट रुकता है। अंत में यह एक सारांश देता है, जो बताता है कि जो भी काम पूरा नहीं हुआ है उसके लिए क्या करना है। फिर से जाँचने के लिए `oneuptime` फ़ोल्डर में `npm run finish-setup` चलाएँ।
+
+बिना सवालों के इंस्टॉल करने के लिए, जैसे cloud-init से, जवाब एनवायरनमेंट वेरिएबल के रूप में दें। इंस्टॉलर की शुरुआत की टिप्पणियाँ उन सभी की सूची देती हैं। यह कमांड Let's Encrypt के साथ HTTPS, एडमिन खाता और ईमेल सेट करती है और साइन-अप बंद करती है:
+
+```bash
+curl -fsSL https://oneuptime.com/install.sh | \
+  ONEUPTIME_HOST=oneuptime.example.com \
+  ONEUPTIME_HTTPS_MODE=letsencrypt \
+  ONEUPTIME_FIRST_ADMIN_EMAIL=admin@example.com \
+  ONEUPTIME_FIRST_ADMIN_PASSWORD='a passphrase of 15 characters or more' \
+  ONEUPTIME_SMTP_HOST=smtp.example.com \
+  ONEUPTIME_SMTP_USERNAME=alerts@example.com \
+  ONEUPTIME_SMTP_PASSWORD='your mail password' \
+  ONEUPTIME_DISABLE_SIGNUP=true \
+  bash
+```
+
 ### स्टैंडअलोन त्वरित शुरुआत (न क्लोन, न Node.js)
 
 यदि आपके पास पहले से Compose v2 प्लगइन के साथ Docker है और आप रिपॉज़िटरी क्लोन किए बिना या होस्ट पर Node.js इंस्टॉल किए बिना OneUptime शुरू करना चाहते हैं, तो स्टैंडअलोन `compose.quickstart.yml` फ़ाइल डाउनलोड करें और सीधे चलाएँ:
