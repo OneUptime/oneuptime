@@ -1,4 +1,5 @@
 import { formatHealthDateTime } from "./HealthTime";
+import { getFailedJobRowActions } from "../../Components/FailedJobs/FailedJobActions";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -38,6 +39,10 @@ import React, {
  * Community Edition can say why jobs fail without the support bundle.
  * Never a job's data. The doctor's finding about failing jobs links here
  * on the Community Edition.
+ *
+ * A job whose queue keeps failed jobs of it - one that does not remove
+ * itself when done - can be retried or discarded from its row (#12933,
+ * FailedJobActions): every failed job of it the queue keeps, however old.
  *
  * Nothing at all while no job failed in the hour; a word when the counts
  * could not be read, never that none failed.
@@ -189,6 +194,11 @@ const BackgroundJobFailuresSummary: FunctionComponent = (): ReactElement => {
         );
       },
     },
+    // Where the table draws each row's Retry and Discard (actionButtons, #12933).
+    {
+      title: "Actions",
+      type: FieldType.Actions,
+    },
   ];
 
   return (
@@ -221,6 +231,14 @@ const BackgroundJobFailuresSummary: FunctionComponent = (): ReactElement => {
         onRefreshClick={() => {
           setRefreshCount(refreshCount + 1);
         }}
+        actionButtons={getFailedJobRowActions({
+          translator: translator,
+          onDone: (): void => {
+            setRefreshCount((count: number): number => {
+              return count + 1;
+            });
+          },
+        })}
         getRowNote={(job: QueueJobFailureGroup): ReactElement | null => {
           if (!job.reason) {
             return null;

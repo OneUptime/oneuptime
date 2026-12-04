@@ -141,6 +141,9 @@ const EVENT_TYPE_NAMES: Record<string, string> = {
   LogLevelRaised: translationKey("Log Level Raised"),
   LogLevelRaiseEnded: translationKey("Raised Log Level Ended"),
   LogLevelRaiseRanOut: translationKey("Raised Log Level Ran Out"),
+  // A queue's failed jobs retried or discarded on OneUptime Health (#12933).
+  FailedJobsRetried: translationKey("Failed Jobs Retried"),
+  FailedJobsDiscarded: translationKey("Failed Jobs Discarded"),
 };
 
 const STATUS_NAMES: Record<string, string> = {

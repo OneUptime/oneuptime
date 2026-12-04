@@ -77,6 +77,12 @@ export interface InstallationHealthQueue {
    * by a reader that does not count them.
    */
   failures?: InstallationHealthQueueFailures | null | undefined;
+  /*
+   * The failed jobs it keeps, however old (#12933): the audit log's hold
+   * entries ClickHouse never stored. Null when they could not be counted,
+   * left out by a reader that does not count them.
+   */
+  failed?: number | null | undefined;
 }
 
 // Who works the queues on this install, for the fixes: read from the answering server.

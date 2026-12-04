@@ -150,6 +150,8 @@ Audit logging starts off, and records nothing from before it was turned on. If t
 
 :::details A change is missing from the audit log
 Check that the resource is in [What is recorded](#what-is-recorded), and that the change was made after audit logging was turned on. A change OneUptime made by itself is recorded only with **Store System Events** on.
+
+When you self-host, an entry ClickHouse could not store is kept until a master admin retries it: the top of **OneUptime Health** says how many there are, and offers **Retry**. See [When audit log entries could not be stored](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored).
 :::
 
 ## Next steps
