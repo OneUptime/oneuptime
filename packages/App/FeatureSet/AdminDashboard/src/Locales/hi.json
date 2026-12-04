@@ -1763,6 +1763,8 @@
   "On, but the last check could not reach GitHub.": "चालू है, पर पिछली जाँच GitHub तक नहीं पहुँच सकी।",
   "On: OneUptime checks every day for new releases and security fixes.": "चालू: OneUptime हर दिन नई रिलीज़ और सुरक्षा सुधारों की जाँच करता है।",
   "Not set up: browser notifications need VAPID keys in config.env. Mobile push works without them.": "सेट अप नहीं: ब्राउज़र सूचनाओं के लिए config.env में VAPID कुंजियाँ चाहिए। मोबाइल पुश उनके बिना भी काम करता है।",
+  "Not set up: browser notifications need VAPID keys in the Helm values, as vapid.publicKey and vapid.privateKey. Mobile push works without them.": "Not set up: browser notifications need VAPID keys in the Helm values, as vapid.publicKey and vapid.privateKey. Mobile push works without them.",
+  "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.": "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.",
   "Set up: people can get alerts as browser notifications.": "सेट अप है: लोग अलर्ट ब्राउज़र सूचनाओं के रूप में पा सकते हैं।",
   "Not set up: add an LLM provider so projects can use OneUptime AI.": "सेट अप नहीं: LLM प्रदाता जोड़ें ताकि प्रोजेक्ट OneUptime AI का उपयोग कर सकें।",
   "Set up: projects can use OneUptime AI.": "सेट अप है: प्रोजेक्ट OneUptime AI का उपयोग कर सकते हैं।",

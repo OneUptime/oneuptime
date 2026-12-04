@@ -1763,6 +1763,8 @@
   "On, but the last check could not reach GitHub.": "يعمل، لكن آخر فحص تعذّر عليه الوصول إلى GitHub.",
   "On: OneUptime checks every day for new releases and security fixes.": "يعمل: يتحقق OneUptime كل يوم من الإصدارات الجديدة والإصلاحات الأمنية.",
   "Not set up: browser notifications need VAPID keys in config.env. Mobile push works without them.": "غير مُعَدّ: تحتاج إشعارات المتصفح إلى مفاتيح VAPID في config.env. تعمل الإشعارات الفورية على الهاتف بدونها.",
+  "Not set up: browser notifications need VAPID keys in the Helm values, as vapid.publicKey and vapid.privateKey. Mobile push works without them.": "Not set up: browser notifications need VAPID keys in the Helm values, as vapid.publicKey and vapid.privateKey. Mobile push works without them.",
+  "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.": "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.",
   "Set up: people can get alerts as browser notifications.": "مُعَدّ: يمكن تلقي التنبيهات كإشعارات في المتصفح.",
   "Not set up: add an LLM provider so projects can use OneUptime AI.": "غير مُعَدّ: أضف موفّر LLM لتتمكن المشاريع من استخدام OneUptime AI.",
   "Set up: projects can use OneUptime AI.": "مُعَدّ: يمكن للمشاريع استخدام OneUptime AI.",

@@ -13,6 +13,7 @@ import ServerSendingStatusUtil, {
   ServerSendingState,
 } from "../ServerSending/ServerSendingStatus";
 import { SERVER_SETUP_UNDELIVERED_WORDS } from "./ServerSetupUndeliveredWords";
+import { SERVER_SETUP_BROWSER_PUSH_WORDS } from "./ServerSetupBrowserPushWords";
 import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../ServerSending/ServerSetUpProblem";
@@ -428,8 +429,12 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
     [ServerSetupStatus.Skipped]: translationKey("Marked as not needed."),
   },
   [ServerSetupCheckId.BrowserPush]: {
+    /*
+     * Both installs, each named, while the server cannot tell how it was
+     * installed; each install's own: SERVER_SETUP_BROWSER_PUSH_WORDS (#12793).
+     */
     [ServerSetupStatus.NotSetUp]: translationKey(
-      "Not set up: browser notifications need VAPID keys in config.env. Mobile push works without them.",
+      "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.",
     ),
     // The server's own pushes fail: the push relay unreachable, its keys refused (#6881).
     [ServerSetupStatus.Failing]: translationKey(
@@ -659,7 +664,11 @@ export interface ServerSetupCheckResult {
   tests: Array<ServerSendingChannel>;
   // Scheduled backups can be set up on this server (Backups only).
   hasScheduledBackups?: boolean | undefined;
-  // How the server was installed, so "How to back up" opens steps it can run (Backups only).
+  /*
+   * How the server was installed, so "How to back up" opens steps it can
+   * run, and the push row says where its VAPID keys go (#12793): Backups
+   * and browser push only.
+   */
   installKind?: ServerInstallKind | undefined;
   // What made the last backup the check read, when it read one (Backups only).
   backupMadeBy?: ServerSetupBackupMadeBy | undefined;
@@ -963,6 +972,10 @@ export default class ServerSetupChecklistUtil {
           : null,
       tests: data.tests || [],
       ...(data.notes && data.notes.length > 0 ? { notes: data.notes } : {}),
+      // Where the push row's VAPID keys go depends on the install (#12793).
+      ...(data.id === ServerSetupCheckId.BrowserPush
+        ? { installKind: data.facts.installKind || ServerInstallKind.Unknown }
+        : {}),
     };
   }
 
@@ -1454,6 +1467,7 @@ export default class ServerSetupChecklistUtil {
     backupRefused?: BackupScriptRefusal | undefined;
     backupOffsite?: BackupScriptOffsiteOutcome | undefined;
     isUndelivered?: boolean | undefined;
+    installKind?: ServerInstallKind | undefined;
   }): string {
     // Sent, and not delivered (#12936): said so, not that nothing went out.
     if (check.status === ServerSetupStatus.Failing && check.isUndelivered) {
@@ -1498,6 +1512,20 @@ export default class ServerSetupChecklistUtil {
       check.backupRefused === BackupScriptRefusal.NoRoom
     ) {
       return SERVER_SETUP_BACKUP_SCRIPT_WORDS.failedForRoom;
+    }
+
+    // Where this install's VAPID keys go (#12793); both, each named, while unknown.
+    if (
+      check.id === ServerSetupCheckId.BrowserPush &&
+      check.status === ServerSetupStatus.NotSetUp
+    ) {
+      if (check.installKind === ServerInstallKind.DockerCompose) {
+        return SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnDockerCompose;
+      }
+
+      if (check.installKind === ServerInstallKind.Kubernetes) {
+        return SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnKubernetes;
+      }
     }
 
     return SERVER_SETUP_STATUS_WORDS[check.id][check.status] || "";
@@ -1631,6 +1659,16 @@ export default class ServerSetupChecklistUtil {
                     ] as BackupScriptOffsiteOutcome,
                   }
                 : {}),
+            }
+          : {}),
+        // Where its VAPID keys go (#12793); an older server says nothing: both.
+        ...(id === ServerSetupCheckId.BrowserPush
+          ? {
+              installKind: Object.values(ServerInstallKind).includes(
+                row["installKind"] as ServerInstallKind,
+              )
+                ? (row["installKind"] as ServerInstallKind)
+                : ServerInstallKind.Unknown,
             }
           : {}),
       });

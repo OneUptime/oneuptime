@@ -1763,6 +1763,8 @@
   "On, but the last check could not reach GitHub.": "켜져 있지만, 마지막 확인에서 GitHub에 연결하지 못했습니다.",
   "On: OneUptime checks every day for new releases and security fixes.": "켜짐: OneUptime이 매일 새 릴리스와 보안 수정을 확인합니다.",
   "Not set up: browser notifications need VAPID keys in config.env. Mobile push works without them.": "설정 안 됨: 브라우저 알림에는 config.env의 VAPID 키가 필요합니다. 모바일 푸시는 키 없이도 작동합니다.",
+  "Not set up: browser notifications need VAPID keys in the Helm values, as vapid.publicKey and vapid.privateKey. Mobile push works without them.": "Not set up: browser notifications need VAPID keys in the Helm values, as vapid.publicKey and vapid.privateKey. Mobile push works without them.",
+  "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.": "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.",
   "Set up: people can get alerts as browser notifications.": "설정됨: 경고를 브라우저 알림으로 받을 수 있습니다.",
   "Not set up: add an LLM provider so projects can use OneUptime AI.": "설정 안 됨: 프로젝트에서 OneUptime AI를 쓸 수 있도록 LLM 공급자를 추가하세요.",
   "Set up: projects can use OneUptime AI.": "설정됨: 프로젝트에서 OneUptime AI를 쓸 수 있습니다.",

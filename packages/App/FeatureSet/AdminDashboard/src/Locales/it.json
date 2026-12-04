@@ -1763,6 +1763,8 @@
   "On, but the last check could not reach GitHub.": "Attivo, ma l'ultimo controllo non ha raggiunto GitHub.",
   "On: OneUptime checks every day for new releases and security fixes.": "Attivo: OneUptime controlla ogni giorno nuove versioni e correzioni di sicurezza.",
   "Not set up: browser notifications need VAPID keys in config.env. Mobile push works without them.": "Non configurato: le notifiche del browser richiedono chiavi VAPID in config.env. Le notifiche push su mobile funzionano anche senza.",
+  "Not set up: browser notifications need VAPID keys in the Helm values, as vapid.publicKey and vapid.privateKey. Mobile push works without them.": "Not set up: browser notifications need VAPID keys in the Helm values, as vapid.publicKey and vapid.privateKey. Mobile push works without them.",
+  "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.": "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.",
   "Set up: people can get alerts as browser notifications.": "Configurato: le persone possono ricevere avvisi come notifiche del browser.",
   "Not set up: add an LLM provider so projects can use OneUptime AI.": "Non configurato: aggiungi un provider LLM perché i progetti possano usare OneUptime AI.",
   "Set up: projects can use OneUptime AI.": "Configurato: i progetti possono usare OneUptime AI.",

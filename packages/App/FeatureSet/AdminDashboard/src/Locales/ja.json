@@ -1763,6 +1763,8 @@
   "On, but the last check could not reach GitHub.": "オンですが、前回の確認では GitHub に接続できませんでした。",
   "On: OneUptime checks every day for new releases and security fixes.": "オン：OneUptime は新しいリリースとセキュリティ修正を毎日確認します。",
   "Not set up: browser notifications need VAPID keys in config.env. Mobile push works without them.": "未設定：ブラウザー通知には config.env の VAPID キーが必要です。モバイルのプッシュ通知はなくても使えます。",
+  "Not set up: browser notifications need VAPID keys in the Helm values, as vapid.publicKey and vapid.privateKey. Mobile push works without them.": "Not set up: browser notifications need VAPID keys in the Helm values, as vapid.publicKey and vapid.privateKey. Mobile push works without them.",
+  "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.": "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.",
   "Set up: people can get alerts as browser notifications.": "設定済み：アラートをブラウザー通知で受け取れます。",
   "Not set up: add an LLM provider so projects can use OneUptime AI.": "未設定：プロジェクトで OneUptime AI を使えるよう、LLM プロバイダーを追加してください。",
   "Set up: projects can use OneUptime AI.": "設定済み：プロジェクトで OneUptime AI を使えます。",

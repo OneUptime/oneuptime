@@ -124,6 +124,7 @@ import ServerSetupChecklistUtil, {
   ServerSetupChoices,
   ServerSetupFacts,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import { SERVER_SETUP_BROWSER_PUSH_WORDS } from "../../../Types/ServerSetup/ServerSetupBrowserPushWords";
 import {
   SERVER_TEST_PUSH_REASONS,
   SERVER_TEST_SEND_WORDS,
@@ -575,6 +576,34 @@ describe("the rows of a server that has just started", () => {
         ),
       ),
     ).toEqual([`guide | Read the guide | ${SERVER_SETUP_GUIDES.browserPush}`]);
+  });
+
+  /*
+   * #12793: the push row's line names where this install's VAPID keys go,
+   * as the server says how it was installed: config.env on Docker Compose,
+   * the Helm values on Kubernetes, and both while it cannot tell.
+   */
+  test("browser push not set up: says where this install's VAPID keys go", () => {
+    const pushLine: (values: Partial<ServerSetupFacts>) => string = (
+      values: Partial<ServerSetupFacts>,
+    ): string => {
+      return words(
+        row(rowsFor(answerFor(values)), ServerSetupCheckId.BrowserPush).status,
+      );
+    };
+
+    expect(pushLine({ installKind: ServerInstallKind.DockerCompose })).toBe(
+      "Not set up: browser notifications need VAPID keys in config.env. Mobile push works without them.",
+    );
+    expect(pushLine({ installKind: ServerInstallKind.Kubernetes })).toBe(
+      "Not set up: browser notifications need VAPID keys in the Helm values, as vapid.publicKey and vapid.privateKey. Mobile push works without them.",
+    );
+
+    for (const values of [{ installKind: ServerInstallKind.Unknown }, {}]) {
+      expect(pushLine(values)).toBe(
+        "Not set up: browser notifications need VAPID keys, in config.env on Docker Compose or in the Helm values on Kubernetes. Mobile push works without them.",
+      );
+    }
   });
 
   test("optional: a guide or a page each, never a choice", () => {
@@ -1737,6 +1766,8 @@ const ALL_WORDS: Array<string> = Array.from(
     ...Object.values(SERVER_TEST_SEND_WORDS),
     ...Object.values(SERVER_TEST_CARD_COPY),
     ...Object.values(SERVER_SETUP_BACKUP_SCRIPT_WORDS),
+    // Where each install's VAPID keys go (#12793).
+    ...Object.values(SERVER_SETUP_BROWSER_PUSH_WORDS),
     ...Object.values(SERVER_TEST_PUSH_REASONS),
     SERVER_TEST_PUSH_DESCRIPTION,
     // Settings > Call and SMS's check of its own gateway (#7029).
@@ -1802,6 +1833,9 @@ describe("its words, in every language the Admin Dashboard speaks", () => {
           "LLM",
           "VAPID_PUBLIC_KEY",
           "VAPID_PRIVATE_KEY",
+          "vapid.publicKey",
+          "vapid.privateKey",
+          "Helm",
           "npm run backup",
           "OneUptime On-Call",
           "Docker Compose",
