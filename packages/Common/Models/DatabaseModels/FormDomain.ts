@@ -15,6 +15,7 @@ import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
@@ -507,6 +508,36 @@ export default class FormDomain extends BaseModel {
     default: false,
   })
   public isCustomCertificate?: boolean = undefined;
+
+  /*
+   * When the certificate its owner uploaded expires (#12972): OneUptime's,
+   * read from the certificate whenever a write saves one
+   * (UploadedCertificate.normalize), and by a data migration for the rows
+   * saved before it was kept (AddCustomCertificateExpiresAt). Null without
+   * one, or with one that cannot be read - which keeps serving all the
+   * same. Setup health, the Custom Domains page, Admin Health and the
+   * emails to the project's owners say when it is near.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [...READ_PERMISSIONS],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    computed: true,
+    type: TableColumnType.Date,
+    title: "Custom Certificate Expires At",
+    description:
+      "When the certificate uploaded for this domain expires. OneUptime reads it from the certificate whenever one is saved.",
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+    unique: false,
+  })
+  public customCertificateExpiresAt?: Date = undefined;
 
   /*
    * When a reissue of this domain's Let's Encrypt certificate was last

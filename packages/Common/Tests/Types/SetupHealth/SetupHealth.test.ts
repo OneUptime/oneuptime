@@ -1900,6 +1900,84 @@ describe("a custom domain's certificate", () => {
     },
   );
 
+  /*
+   * #12972: a certificate its owner uploaded, by when it expires - worth
+   * fixing from 30 days before, with the day it does, in the reader's way.
+   */
+  test("an uploaded certificate that expires in 20 days is worth fixing, with the day it does", () => {
+    const expiresAt: string = daysAgo(-20);
+    const findings: Array<SetupHealthFinding> = findingsFor(
+      verified({
+        isCustomCertificate: true,
+        uploadedCertificateExpiresAt: expiresAt,
+        certificate: null,
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      check: SetupHealthCheck.StatusPageDomainCertificateFailed,
+      level: SetupHealthLevel.WorthFixing,
+      reason: SetupHealthCertificateReason.UploadedExpiring,
+      fix: SetupHealthFix.StatusPageDomains,
+      fixRecordId: STATUS_PAGE,
+      startsAt: expiresAt,
+    });
+    expect(findings[0]!.sentence).toBe(
+      `The SSL certificate uploaded for status.acme.com expires on ${formatEnglishTime(expiresAt)}. Upload a renewed certificate before then, or status page Acme Status stops opening over HTTPS on it.`,
+    );
+  });
+
+  test("an uploaded certificate that has expired says so, and to upload a renewed one", () => {
+    const expiresAt: string = daysAgo(1);
+    const findings: Array<SetupHealthFinding> = findingsFor(
+      verified({
+        isCustomCertificate: true,
+        uploadedCertificateExpiresAt: expiresAt,
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.reason).toBe(
+      SetupHealthCertificateReason.UploadedExpired,
+    );
+    expect(findings[0]!.sentence).toBe(
+      `status.acme.com doesn't open status page Acme Status over HTTPS: the SSL certificate uploaded for it expired on ${formatEnglishTime(expiresAt)}. Upload a renewed certificate.`,
+    );
+  });
+
+  test.each([
+    ["with 40 days left", daysAgo(-40)],
+    ["whose expiry could not be read", null],
+    ["from before its expiry was kept", undefined],
+  ])(
+    "an uploaded certificate %s is no finding",
+    (_name: string, expiresAt: string | null | undefined) => {
+      expect(
+        findingsFor(
+          verified({
+            isCustomCertificate: true,
+            uploadedCertificateExpiresAt: expiresAt,
+          }),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  test("an unverified domain's uploaded certificate is no finding: the CNAME record comes first", () => {
+    expect(
+      findingsFor(
+        verified({
+          isCnameVerified: false,
+          isCustomCertificate: true,
+          uploadedCertificateExpiresAt: daysAgo(-3),
+        }),
+      ).map((finding: SetupHealthFinding): SetupHealthCheck => {
+        return finding.check;
+      }),
+    ).toEqual([SetupHealthCheck.StatusPageDomainNotVerified]);
+  });
+
   test("a domain an hour and more after it was added, or with no date, is past the grace", () => {
     expect(
       getDomainCertificateReason(

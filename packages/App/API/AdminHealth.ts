@@ -42,6 +42,10 @@ import GreenlockUtil, {
   TlsCertificateExpirySummary,
 } from "Common/Server/Utils/Greenlock/Greenlock";
 import CustomDomainPages from "Common/Server/Utils/CustomDomain/CustomDomainPages";
+import UploadedCertificateExpiry, {
+  UploadedCertificateOfDomain,
+  UploadedCertificatesOfProject,
+} from "Common/Server/Utils/CustomDomain/UploadedCertificateExpiry";
 import ServerSendingStatus, {
   ServerExtendedChannelHealthStatus,
 } from "Common/Server/Utils/ServerSending/ServerSendingStatus";
@@ -96,6 +100,8 @@ import InstallationHealthUtil, {
   InstallationHealthRuntimeConfig,
   InstallationHealthSharedVisitorAddress,
   InstallationHealthTlsCertificateIssue,
+  InstallationHealthUploadedCertificates,
+  UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS,
   InstallationHealthValkeySnapshot,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
@@ -1143,6 +1149,7 @@ export interface InstallationHealthReaders {
   sharedVisitorAddresses?: () => Promise<Array<InstallationHealthSharedVisitorAddress> | null>;
   runtimeConfig?: () => Promise<InstallationHealthRuntimeConfig | null>;
   tlsCertificateIssues?: () => Promise<Array<InstallationHealthTlsCertificateIssue> | null>;
+  uploadedCertificatesExpiring?: () => Promise<Array<InstallationHealthUploadedCertificates> | null>;
   enterpriseLicense?: () => Promise<InstallationHealthEnterpriseLicense | null>;
   extendedSendingChannels?: () => Promise<Array<InstallationHealthExtendedSendingChannel> | null>;
 }
@@ -1642,6 +1649,33 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
 
       return Array.from(byDomain.values());
     },
+  // Uploaded certificates expiring within two weeks, by project (#12972).
+  uploadedCertificatesExpiring:
+    async (): Promise<Array<InstallationHealthUploadedCertificates> | null> => {
+      const projects: Array<UploadedCertificatesOfProject> =
+        await UploadedCertificateExpiry.findExpiringByProject(
+          new Date(
+            OneUptimeDate.getCurrentDate().getTime() +
+              UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS * MS_PER_DAY,
+          ),
+        );
+
+      return projects.map(
+        (
+          project: UploadedCertificatesOfProject,
+        ): InstallationHealthUploadedCertificates => {
+          return {
+            projectId: project.projectId,
+            projectName: project.projectName,
+            domains: project.certificates.map(
+              (certificate: UploadedCertificateOfDomain): string => {
+                return certificate.domain;
+              },
+            ),
+          };
+        },
+      );
+    },
   enterpriseLicense:
     async (): Promise<InstallationHealthEnterpriseLicense | null> => {
       if (!EnterpriseEdition.isLoaded()) {
@@ -1803,6 +1837,7 @@ export async function getInstallationHealthFacts(
     sharedVisitorAddresses,
     runtimeConfig,
     tlsCertificateIssues,
+    uploadedCertificatesExpiring,
     enterpriseLicense,
     extendedSendingChannels,
   ] = await Promise.all([
@@ -1906,6 +1941,13 @@ export async function getInstallationHealthFacts(
           "TLS certificates",
         )
       : Promise.resolve(null),
+    isPostgresConnected && readers.uploadedCertificatesExpiring
+      ? readOr<Array<InstallationHealthUploadedCertificates> | null>(
+          readers.uploadedCertificatesExpiring,
+          null,
+          "uploaded certificates",
+        )
+      : Promise.resolve(null),
     isPostgresConnected && readers.enterpriseLicense
       ? readOr<InstallationHealthEnterpriseLicense | null>(
           readers.enterpriseLicense,
@@ -1973,6 +2015,7 @@ export async function getInstallationHealthFacts(
     sharedVisitorAddresses: sharedVisitorAddresses,
     runtimeConfig: runtimeConfig,
     tlsCertificateIssues: tlsCertificateIssues,
+    uploadedCertificatesExpiring: uploadedCertificatesExpiring,
     enterpriseLicense: enterpriseLicense,
     extendedSendingChannels: extendedSendingChannels,
     version: {

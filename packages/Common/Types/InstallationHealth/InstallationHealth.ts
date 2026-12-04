@@ -158,6 +158,12 @@ export enum InstallationHealthFindingId {
    */
   TlsCustomDomainCertificates = "tls-custom-domain-certificates",
   TlsCustomDomainCertificatesServer = "tls-custom-domain-certificates-server",
+  /*
+   * Certificates projects uploaded for their custom domains that expire
+   * within UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS, or have (#12972), by
+   * project.
+   */
+  UploadedCertificatesExpiring = "uploaded-certificates-expiring",
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
   ExtendedSendingChannelFailing = "extended-sending-channel-failing",
   UpdateAvailable = "update-available",
@@ -589,6 +595,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Fix what the last order names, and OneUptime renews them by itself. The app or worker logs give each order's reason beside the domain.",
     ),
   },
+  [InstallationHealthFindingId.UploadedCertificatesExpiring]: {
+    title: translationKey("Uploaded certificates"),
+    words: translationKey(
+      "Certificates that projects uploaded for their custom domains expire within 14 days, or have expired ({{certificateCount}}): {{domains}}.",
+    ),
+    fix: translationKey(
+      "Nothing to change on this server: each project uploads a renewed certificate on its Custom Domains page, and its Setup health says so too.",
+    ),
+  },
   [InstallationHealthFindingId.EnterpriseLicenseExpiring]: {
     title: translationKey("Enterprise license"),
     words: translationKey(
@@ -790,6 +805,19 @@ export const INSTALLATION_HEALTH_CUSTOM_DOMAINS: InstallationHealthPluralWords =
     one: translationKey("{{count}} custom domain"),
     other: translationKey("{{count}} custom domains"),
   };
+
+// How many uploaded certificates the finding counts (#12972).
+export const INSTALLATION_HEALTH_UPLOADED_CERTIFICATES: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} certificate"),
+    other: translationKey("{{count}} certificates"),
+  };
+
+/*
+ * How long before an uploaded certificate expires Admin Health counts it
+ * (#12972): the project's own Setup health says so from 30 days.
+ */
+export const UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS: number = 14;
 
 /*
  * HOST's TLS fix by what its last order failed on (#12969), each naming the
@@ -1026,6 +1054,18 @@ export interface InstallationHealthTlsCertificateIssue {
   projectIds?: Array<string> | undefined;
 }
 
+/*
+ * A project's custom domains whose uploaded certificates expire within
+ * UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS, or have (#12972).
+ */
+export interface InstallationHealthUploadedCertificates {
+  projectId: string;
+  // Empty when it could not be read.
+  projectName: string;
+  // The domains, soonest to expire first.
+  domains: Array<string>;
+}
+
 // Enterprise Edition license health snapshot (skipped on Community and Cloud).
 export interface InstallationHealthEnterpriseLicense {
   isEnterpriseLoaded: boolean;
@@ -1098,6 +1138,11 @@ export interface InstallationHealthFacts {
   runtimeConfig?: InstallationHealthRuntimeConfig | null | undefined;
   tlsCertificateIssues?:
     | Array<InstallationHealthTlsCertificateIssue>
+    | null
+    | undefined;
+  // By project (#12972). Null when unreadable; left out by a reader that does not ask.
+  uploadedCertificatesExpiring?:
+    | Array<InstallationHealthUploadedCertificates>
     | null
     | undefined;
   enterpriseLicense?: InstallationHealthEnterpriseLicense | null | undefined;
@@ -2212,6 +2257,70 @@ export default class InstallationHealthUtil {
     return findings;
   }
 
+  /*
+   * The certificates projects uploaded that expire within two weeks, or
+   * have (#12972): one finding, worth a look - only each project can upload
+   * a renewed one - naming the domains and linking each project.
+   */
+  public static uploadedCertificateFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const projects: Array<InstallationHealthUploadedCertificates> = (
+      facts.uploadedCertificatesExpiring || []
+    ).filter((project: InstallationHealthUploadedCertificates): boolean => {
+      return project.domains.length > 0;
+    });
+
+    if (projects.length === 0) {
+      return [];
+    }
+
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.UploadedCertificatesExpiring
+      ];
+
+    const domains: Array<string> = projects.flatMap(
+      (project: InstallationHealthUploadedCertificates): Array<string> => {
+        return project.domains;
+      },
+    );
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.UploadedCertificatesExpiring,
+        level: InstallationHealthLevel.Warn,
+        title: words.title,
+        words: words.words,
+        fix: words.fix,
+        values: {
+          domains:
+            domains.slice(0, TLS_GROUPED_DOMAINS_SHOWN).join(", ") +
+            (domains.length > TLS_GROUPED_DOMAINS_SHOWN ? ", ..." : ""),
+        },
+        plurals: {
+          certificateCount: {
+            count: domains.length,
+            ...INSTALLATION_HEALTH_UPLOADED_CERTIFICATES,
+          },
+        },
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.projects,
+        links: projects
+          .slice(0, TLS_GROUPED_DOMAINS_SHOWN)
+          .map(
+            (
+              project: InstallationHealthUploadedCertificates,
+            ): InstallationHealthLink => {
+              return {
+                text: `${project.projectName || project.projectId}: ${project.domains.join(", ")}`,
+                adminPath: `${INSTALLATION_HEALTH_ADMIN_PATHS.projects}/${project.projectId}`,
+              };
+            },
+          ),
+      }),
+    ];
+  }
+
   // An order's reason, as a TLS finding shows it: cut, and never empty.
   private static tlsReasonOf(
     cert: InstallationHealthTlsCertificateIssue,
@@ -2854,6 +2963,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.migrationFindings(facts),
       ...InstallationHealthUtil.diskFindings(facts),
       ...InstallationHealthUtil.tlsCertificateFindings(facts),
+      ...InstallationHealthUtil.uploadedCertificateFindings(facts),
       ...InstallationHealthUtil.enterpriseLicenseFindings(facts),
       ...InstallationHealthUtil.runtimeConfigFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),

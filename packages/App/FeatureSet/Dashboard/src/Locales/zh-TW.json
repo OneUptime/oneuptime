@@ -69003,5 +69003,15 @@
   "Whose holidays these are, for whoever reads it later.": "這些是誰的假日，供日後閱讀的人參考。",
   "Final day": "最後一天",
   "You are not in any team": "您不在任何團隊中",
-  "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.": "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain."
+  "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.": "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.",
+  "Custom Certificate Expires At": "Custom Certificate Expires At",
+  "It expired on {{date}}.": "It expired on {{date}}.",
+  "It expires on {{date}}.": "It expires on {{date}}.",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or status page {{statusPage}} stops opening over HTTPS on it.": "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or status page {{statusPage}} stops opening over HTTPS on it.",
+  "The certificate has expired, so browsers would refuse it. Paste the renewed certificate.": "The certificate has expired, so browsers would refuse it. Paste the renewed certificate.",
+  "The certificate is not for this domain: none of its names, wildcards included, covers it. Paste a certificate issued for this domain.": "The certificate is not for this domain: none of its names, wildcards included, covers it. Paste a certificate issued for this domain.",
+  "The certificate is not valid yet, so browsers would refuse it. Paste it once its validity has started, or paste one that is valid now.": "The certificate is not valid yet, so browsers would refuse it. Paste it once its validity has started, or paste one that is valid now.",
+  "Uploaded certificate expires soon. Upload a renewed one.": "Uploaded certificate expires soon. Upload a renewed one.",
+  "Uploaded certificate expired. Upload a renewed one.": "Uploaded certificate expired. Upload a renewed one.",
+  "{{domain}} doesn't open status page {{statusPage}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} doesn't open status page {{statusPage}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate."
 }

@@ -3,6 +3,9 @@ import AgentVersionUtil, {
   AgentVersionStatus,
 } from "../../Utils/AgentVersionUtil";
 import VersionUtil from "../../Utils/VersionUtil";
+import UploadedCertificateStageUtil, {
+  UploadedCertificateStage,
+} from "../CustomDomain/UploadedCertificateStage";
 import { HOST_COLLECTOR_PINNED_VERSION } from "../HostCollector/HostCollector";
 import ProbeReportedVersionUtil, {
   ProbeReleaseComparison,
@@ -320,6 +323,13 @@ export enum SetupHealthMonitorReason {
 export enum SetupHealthCertificateReason {
   NotIssued = "not_issued",
   Expired = "expired",
+  /*
+   * The certificate its owner uploaded expires within 30 days, or has
+   * expired (#12972, UploadedCertificateStage): only a renewed one,
+   * uploaded, fixes it.
+   */
+  UploadedExpiring = "uploaded_expiring",
+  UploadedExpired = "uploaded_expired",
 }
 
 /*
@@ -584,6 +594,12 @@ export const SETUP_HEALTH_WORDS: Readonly<{
     ),
     [SetupHealthCertificateReason.Expired]: translationKey(
       "{{domain}} doesn't open status page {{statusPage}} over HTTPS: its SSL certificate expired and couldn't be renewed.",
+    ),
+    [SetupHealthCertificateReason.UploadedExpiring]: translationKey(
+      "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or status page {{statusPage}} stops opening over HTTPS on it.",
+    ),
+    [SetupHealthCertificateReason.UploadedExpired]: translationKey(
+      "{{domain}} doesn't open status page {{statusPage}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.",
     ),
   },
   oneOwner: translationKey(
@@ -867,6 +883,11 @@ export interface SetupHealthDomainFact {
   createdAt: string | null;
   // Served with a certificate its owner uploaded: there is none to issue.
   isCustomCertificate?: boolean | undefined;
+  /*
+   * When that certificate expires, as an ISO date (#12972); null or left
+   * out when it could not be read, or by a server from before it was kept.
+   */
+  uploadedCertificateExpiresAt?: string | null | undefined;
   /*
    * Where its free certificate stands, as the Custom Domains page's Status
    * column reads it (CertificateOrder.getCertificateStates): read only for
@@ -1975,6 +1996,10 @@ export function getDomainCertificateReason(
   const certificate: SetupHealthDomainCertificateFact | null | undefined =
     domain.certificate;
 
+  if (domain.isCnameVerified && domain.isCustomCertificate) {
+    return getUploadedCertificateReason(domain, now);
+  }
+
   if (!domain.isCnameVerified || domain.isCustomCertificate || !certificate) {
     return null;
   }
@@ -2002,10 +2027,39 @@ export function getDomainCertificateReason(
 }
 
 /*
+ * Why the certificate a verified domain's owner uploaded is about to stop
+ * serving it, or has (#12972): it expires within
+ * UPLOADED_CERTIFICATE_WARNING_DAYS (UploadedCertificateStage), or has
+ * expired. Null while it has
+ * longer, or when its expiry is not known - a certificate that cannot be
+ * read keeps serving as it did.
+ */
+export function getUploadedCertificateReason(
+  domain: SetupHealthDomainFact,
+  now: number,
+): SetupHealthCertificateReason | null {
+  const stage: UploadedCertificateStage | null =
+    UploadedCertificateStageUtil.stageOf(
+      domain.uploadedCertificateExpiresAt,
+      new Date(now),
+    );
+
+  if (stage === UploadedCertificateStage.Expired) {
+    return SetupHealthCertificateReason.UploadedExpired;
+  }
+
+  return stage === UploadedCertificateStage.ExpiresSoon ||
+    stage === UploadedCertificateStage.ExpiresThisWeek
+    ? SetupHealthCertificateReason.UploadedExpiring
+    : null;
+}
+
+/*
  * A status page's custom domain whose CNAME record is verified, but whose
  * free certificate does not serve it: the page does not open on it over
  * HTTPS. A domain served with a certificate its owner uploaded has none to
- * issue.
+ * issue - but is told when that certificate is about to expire, or has
+ * (#12972).
  */
 export function getStatusPageDomainCertificateFindings(
   facts: SetupHealthFacts,
@@ -2020,6 +2074,12 @@ export function getStatusPageDomainCertificateFindings(
     if (!reason) {
       continue;
     }
+
+    const uploadedExpiresAt: string | null =
+      reason === SetupHealthCertificateReason.UploadedExpiring ||
+      reason === SetupHealthCertificateReason.UploadedExpired
+        ? domain.uploadedCertificateExpiresAt || null
+        : null;
 
     findings.push(
       makeSetupHealthFinding({
@@ -2044,7 +2104,12 @@ export function getStatusPageDomainCertificateFindings(
         values: {
           domain: domain.fullDomain,
           statusPage: domain.statusPageName,
+          // When an uploaded certificate expires, the reader's way (#12972).
+          ...(uploadedExpiresAt
+            ? { time: formatEnglishTime(uploadedExpiresAt) }
+            : {}),
         },
+        startsAt: uploadedExpiresAt || undefined,
       }),
     );
   }

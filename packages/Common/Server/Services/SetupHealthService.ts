@@ -1135,6 +1135,7 @@ export default class SetupHealthService {
           statusPage: { name: true },
           isCnameVerified: true,
           isCustomCertificate: true,
+          customCertificateExpiresAt: true,
           createdAt: true,
         },
         skip: 0,
@@ -1157,6 +1158,9 @@ export default class SetupHealthService {
           isCnameVerified: Boolean(domain.isCnameVerified),
           createdAt: isoOf(domain.createdAt),
           isCustomCertificate: Boolean(domain.isCustomCertificate),
+          uploadedCertificateExpiresAt: isoOf(
+            domain.customCertificateExpiresAt,
+          ),
           certificate: null,
         };
       });

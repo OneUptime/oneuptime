@@ -301,6 +301,8 @@ Let's Encrypt 계정 키 `LETS_ENCRYPT_ACCOUNT_KEY`(Helm 차트에서는 `letsEn
 | 인증서가 발급되었으며 자동으로 갱신됩니다. | 완료되었습니다. 도메인이 HTTPS로 인증서를 제공하고, OneUptime이 갱신합니다. |
 | 인증서가 발급되었지만 갱신에 실패했습니다. 계속 시도하고 있습니다. | 도메인은 아직 유효한 인증서를 제공하지만, 마지막 갱신이 그 아래 줄의 이유로 실패했습니다. OneUptime은 인증서가 만료되기 훨씬 전에 다시 시도합니다. |
 | 업로드한 인증서를 사용 중입니다. | 레코드가 인증되었고, 도메인은 업로드한 인증서로 제공됩니다. |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | 확인되었습니다. 자체 프록시의 HTTPS를 사용 중입니다. | Let's Encrypt 계정 키가 없는 자체 호스팅 설치에서 레코드가 인증되었고 도메인을 사용할 수 있습니다. 인증서를 업로드하지 않는 한 HTTPS는 자체 프록시가 맡습니다. |
 
 :::details 레코드를 추가한 지 한참 지나도 "DNS 대기 중"에 머묾
