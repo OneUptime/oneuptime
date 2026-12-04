@@ -109,6 +109,8 @@ import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException
 import NotFoundException from "../../Types/Exception/NotFoundException";
 import ServerException from "../../Types/Exception/ServerException";
 import QueryTimeoutException from "../../Types/Exception/QueryTimeoutException";
+import ServiceUnavailableException from "../../Types/Exception/ServiceUnavailableException";
+import { CLICKHOUSE_RECONNECT_INTERVAL_SECONDS } from "../Infrastructure/ClickhouseReconnect";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import PositiveNumber from "../../Types/PositiveNumber";
@@ -4044,9 +4046,9 @@ export default class AnalyticsDatabaseService<
     }
 
     if (!this.databaseClient) {
-      throw new Exception(
-        ExceptionCode.DatabaseNotConnectedException,
+      throw new ServiceUnavailableException(
         "ClickHouse client is not connected",
+        CLICKHOUSE_RECONNECT_INTERVAL_SECONDS,
       );
     }
 
@@ -4063,9 +4065,9 @@ export default class AnalyticsDatabaseService<
     }
 
     if (!this.ingestDatabaseClient) {
-      throw new Exception(
-        ExceptionCode.DatabaseNotConnectedException,
+      throw new ServiceUnavailableException(
         "ClickHouse ingest client is not connected",
+        CLICKHOUSE_RECONNECT_INTERVAL_SECONDS,
       );
     }
 
@@ -4100,9 +4102,9 @@ export default class AnalyticsDatabaseService<
     }
 
     if (!this.migrationDatabaseClient) {
-      throw new Exception(
-        ExceptionCode.DatabaseNotConnectedException,
+      throw new ServiceUnavailableException(
         "ClickHouse migration client is not connected",
+        CLICKHOUSE_RECONNECT_INTERVAL_SECONDS,
       );
     }
 

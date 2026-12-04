@@ -65,6 +65,10 @@ const {
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
+const {
+  datastoreWaitFindingOf,
+  linesSinceDatastoreWait,
+} = require("./DatastoreWaitLine");
 const { runningFindings, hasOverrideFileIn } = require("./ScaleTiers");
 const {
   changedDefaultFindings,
@@ -1133,6 +1137,21 @@ const serviceFindings = (services, containers, logsOf, settings) => {
       return " Another process on the host already holds probe-1's passive listener port (5140 for Syslog, or 2055/4739/6343 for NetFlow/IPFIX/sFlow): set PROBE_SYSLOG_RECEIVER_ENABLED=false and/or PROBE_NETFLOW_RECEIVER_ENABLED=false in config.env and run npm start.";
     };
 
+    /*
+     * A service that is up but not healthy yet, whose log says it waits for
+     * PostgreSQL, Valkey or ClickHouse: which one, why, and what to check
+     * (#12920).
+     */
+    const waitingFinding =
+      state === "running" && (health === "unhealthy" || health === "starting")
+        ? datastoreWaitFindingOf(
+            service,
+            logsOf(service),
+            health === "unhealthy" ? "fix" : "warn",
+            finding,
+          )
+        : null;
+
     if (oomKilled && (state === "restarting" || state !== "running")) {
       const serviceLogs = logsOf(service);
       findings.push(
@@ -1173,12 +1192,18 @@ const serviceFindings = (services, containers, logsOf, settings) => {
       );
     } else if (
       (health === "starting" || health === "unhealthy") &&
-      migrationInProgressOf(logsOf(service))
+      migrationInProgressOf(linesSinceDatastoreWait(logsOf(service)))
     ) {
-      // Busy with a migration, not hung: restarting it would start it over.
+      /*
+       * Busy with a migration, not hung: restarting it would start it over.
+       * Only one said since its last wait for a datastore, if any: one said
+       * before it was cut short, and the wait is what it does now (#12920).
+       */
       findings.push(
         migrationInProgressFinding(service, logsOf(service), finding),
       );
+    } else if (waitingFinding) {
+      findings.push(waitingFinding);
     } else if (health === "unhealthy") {
       const serviceLogs = logsOf(service);
       findings.push(

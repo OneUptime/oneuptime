@@ -1,5 +1,6 @@
 import { QueueJob, QueueName } from "./Queue";
 import QueueJobConnections from "./Postgres/QueueJobConnections";
+import QueueJobsRunning, { RunningQueueJob } from "./QueueJobsRunning";
 import TimeoutException from "../../Types/Exception/TimeoutException";
 import JobDeadline, { JOB_DEADLINE_GRACE_MS } from "../Utils/JobDeadline";
 import { Worker } from "bullmq";
@@ -20,6 +21,7 @@ import { getQueueWorkerName } from "./QueueLiveness";
 import { AppVersion } from "../EnvironmentConfig";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
+import ProcessLiveness from "../Utils/ProcessLiveness";
 
 /*
  * A QUEUE WORKER TAKES NO JOB UNTIL ITS PROCESS HAS STARTED.
@@ -103,7 +105,7 @@ export default class QueueWorker {
     QueueWorker.workersWaitingToStart = [];
 
     for (const entry of waiting) {
-      QueueWorker.runWorker(entry.worker);
+      QueueWorker.runWorker(entry.worker, entry.queueName);
     }
 
     QueueWorker.sayWorkersStarted(waiting);
@@ -181,14 +183,47 @@ export default class QueueWorker {
   /*
    * Starts a worker's fetch loop, as BullMQ's own autorun would - outside
    * every span (see getWorker), and with a failure to run reported as the
-   * worker's "error" event.
+   * worker's "error" event. A loop that ends while nothing closes the worker
+   * takes the queue's jobs no more: /status/live fails from then on, so
+   * Kubernetes restarts the container (ProcessLiveness, #12922).
    */
-  private static runWorker(worker: Worker): void {
+  private static runWorker(worker: Worker, queueName: QueueName): void {
     context.with(ROOT_CONTEXT, () => {
-      worker.run().catch((error: Error) => {
-        worker.emit("error", error);
-      });
+      worker.run().then(
+        () => {
+          QueueWorker.onLoopEnded(worker, queueName, null);
+        },
+        (error: Error) => {
+          worker.emit("error", error);
+          QueueWorker.onLoopEnded(worker, queueName, error);
+        },
+      );
     });
+  }
+
+  private static onLoopEnded(
+    worker: Worker,
+    queueName: QueueName,
+    error: Error | null,
+  ): void {
+    try {
+      if (worker.closing || GracefulShutdown.isInProgress()) {
+        return;
+      }
+
+      const message: string = (error?.message || "").trim().replace(/\.+$/, "");
+      const why: string = message ? `: ${message}` : "";
+
+      ProcessLiveness.queueLoopStopped(
+        worker,
+        `the queue worker for ${queueName} stopped taking jobs${why}`,
+      );
+      logger.error(
+        `Queue worker for ${queueName} stopped taking jobs${why}. Its jobs wait until this process restarts: /status/live fails from now on, so Kubernetes restarts it.`,
+      );
+    } catch {
+      // Nothing waits for the loop's promise: this must not reject it.
+    }
   }
 
   /*
@@ -266,6 +301,13 @@ export default class QueueWorker {
       };
 
       AppMetrics.getWorkerJobsInFlight().add(1, baseAttributes);
+
+      // Named by the shutdown if it stops waiting for this job (#12921).
+      const running: RunningQueueJob = QueueJobsRunning.started({
+        queueName,
+        jobName: job.name,
+        jobId: job.id,
+      });
 
       try {
         if (
@@ -428,6 +470,8 @@ export default class QueueWorker {
           `${queueName}/${job.name || "unknown"} (job ${job.id ?? "unknown"})`,
         );
       } finally {
+        QueueJobsRunning.finished(running);
+
         const elapsedNs: bigint = process.hrtime.bigint() - startNs;
         const durationMs: number = Number(elapsedNs) / 1e6;
         const attributes: Record<string, string> = {
@@ -534,7 +578,9 @@ export default class QueueWorker {
      * Stop pulling new jobs and let in-flight ones finish on shutdown. Runs in
      * the Workers tier — before datastores are drained — so jobs mid-flight can
      * still reach Postgres / Redis. Replaces a SIGINT-only handler that never
-     * fired in containers (Kubernetes / docker stop send SIGTERM).
+     * fired in containers (Kubernetes / docker stop send SIGTERM). The tier
+     * may use all the time the platform gives but the later tiers' reserve;
+     * the jobs still running when it stops waiting are named (#12921).
      */
     GracefulShutdown.registerHandler(
       `QueueWorker:${queueName}`,
@@ -542,10 +588,15 @@ export default class QueueWorker {
       () => {
         return worker.close();
       },
+      {
+        describeUnfinished: (): Array<string> => {
+          return QueueJobsRunning.describe(queueName);
+        },
+      },
     );
 
     if (QueueWorker.jobsMayBeProcessed) {
-      QueueWorker.runWorker(worker);
+      QueueWorker.runWorker(worker, queueName);
       QueueWorker.sayWorkersStarted([
         { queueName: queueName, concurrency: options.concurrency },
       ]);

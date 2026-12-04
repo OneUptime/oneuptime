@@ -330,6 +330,7 @@ spec:
             {{- end }}
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $val.nodeMaxHeapMb "Resources" $probeEffResources) | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $val.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "PreStopSleepSeconds" $val.preStopSleepSeconds "DefaultPreStopSleepSeconds" 0 "ExtraEnv" $probeExtraEnv) | nindent 12 }}
             {{- if $probeExtraEnv }}
             {{- $probeExtraEnv | nindent 12 }}
             {{- end }}

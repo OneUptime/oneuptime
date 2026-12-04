@@ -83,6 +83,7 @@ import Express, {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
+import ProcessFaults from "Common/Server/Utils/ProcessFaults";
 import Response from "Common/Server/Utils/Response";
 import OneUptimeDate from "Common/Types/Date";
 import PaymentRequiredException from "Common/Types/Exception/PaymentRequiredException";
@@ -719,6 +720,13 @@ export const SUPPORT_CONFIG_ALLOW_LIST: Array<string> = [
   "GIT_SHA",
   "RUN_DATABASE_MIGRATIONS_ON_BOOT",
   /*
+   * Whether an uncaught exception, or a promise rejection nothing handled,
+   * ends the process (#12922): the first thing to check when a process
+   * restarts after "Uncaught exception" in its log, or never does. Booleans.
+   */
+  "EXIT_ON_UNCAUGHT_EXCEPTION",
+  "EXIT_ON_UNHANDLED_REJECTION",
+  /*
    * The first thing to check when an IP allowlist matches nobody, or matches
    * everybody: a wrong hop count is the usual cause of both.
    */
@@ -862,7 +870,7 @@ export function getRedactedConfig(): JSONObject {
  * is what we ask for when an instance is OOMing, restarting or running slow.
  * None of it is customer data.
  */
-function getRuntimeInfo(): JSONObject {
+export function getRuntimeInfo(): JSONObject {
   const memory: NodeJS.MemoryUsage = process.memoryUsage();
 
   return {
@@ -880,6 +888,8 @@ function getRuntimeInfo(): JSONObject {
       heapUsedBytes: memory.heapUsed,
       externalBytes: memory.external,
     },
+    // Since this process started: counts and times, never a message (#12922).
+    processFaults: ProcessFaults.getCounts(),
   };
 }
 

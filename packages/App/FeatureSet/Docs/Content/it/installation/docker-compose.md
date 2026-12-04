@@ -644,6 +644,8 @@ npm run update
 
 `npm run update` aggiunge al tuo `config.env` le nuove impostazioni di `config.example.env` (i tuoi valori restano), scarica le nuove immagini e riavvia OneUptime. Come `npm start`, termina con **OneUptime is up!**
 
+Al riavvio, Docker dà all'app un minuto per fermarsi. L'app lo usa per completare i job in background che sta eseguendo e per salvare i dati che tiene in memoria. Un job ancora in esecuzione verso la fine di quel minuto viene fermato, e la coda lo riavvia dopo qualche minuto.
+
 Passare a una nuova versione major (dalla 13 alla 14, per esempio) può richiedere di più: leggi [Aggiornamento di OneUptime](/docs/installation/upgrading) prima di iniziare.
 
 `APP_TAG=release` in `config.env` scarica sempre l'ultima release della Community Edition. Per restare su una versione, imposta `APP_TAG` sul suo numero, per esempio `14.0.22`. Per la Enterprise Edition, i tag sono `enterprise-release` e `enterprise-14.0.22`.
@@ -717,6 +719,16 @@ In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--f
 Termina con il codice `1` quando qualcosa segnato con ✗ va sistemato, così uno script può eseguirlo. L'Admin Dashboard mostra cosa vede OneUptime di sé in cima a **Integrità di OneUptime**, e su Kubernetes lo stampa `HelmChart/Public/diagnose.sh`, che controlla anche l'indirizzo che le persone aprono e il suo certificato.
 
 OneUptime's background jobs check what it sees of itself every 5 minutes, and keep what they find for 90 days. **Integrità di OneUptime** shows the last check, with since when each problem has been there and what cleared in the last 24 hours, and its History page shows the last 30 days: when each problem began, when it cleared, and each day's share of checks that found nothing to fix. The History also shows what changed on the server: each `app` or `worker` process that started, with the version it runs, each version change, each migration run, and each save of the server settings, with the names of the settings and who saved them, never their values. A problem that began within 2 hours after a version change, a settings change or a migration run is shown with it. If the last check is more than 15 minutes old, both pages say so: check that the `app` service, or the `worker` service of the scale overlay, is running. Re-check on the page, `npm run doctor` and `diagnose.sh` always check right away.
+
+All'avvio, l'app aspetta PostgreSQL, Valkey e ClickHouse finché ognuno risponde, invece di riavviarsi. A ogni nuovo tentativo, il suo log dice quale aspetta, perché e cosa controllare. Il doctor mostra la stessa causa:
+
+```text
+Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
+```
+
+Correggi ciò che la riga indica, poi esegui `npm start`. Per far fermare l'app dopo un certo tempo, imposta `DATASTORE_BOOT_WAIT_TIMEOUT_MS` in `config.env` a quel tempo in millisecondi.
+
+Un errore che il codice dell'app non intercetta ferma l'app, e Docker la riavvia: l'app non può sapere che cosa l'errore ha lasciato a metà. Prima di fermarsi, si prende fino a 10 secondi per completare ciò che può. Il suo log contiene allora una riga che inizia con `Uncaught exception` e dice in quale punto del codice è avvenuto l'errore. `npm run doctor -- --logs` la mostra. Per far restare invece l'app in esecuzione dopo un errore del genere, imposta `EXIT_ON_UNCAUGHT_EXCEPTION=false` in `config.env`.
 
 ## Risoluzione dei problemi
 

@@ -27,7 +27,7 @@ import { SchemaMigrationRunnerLockTimeoutError } from "./Postgres/SchemaMigratio
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
 import { recordSchemaMigrationsRan } from "./Postgres/SchemaMigrationsRanChange";
 import Exception from "../../Types/Exception/Exception";
-import Sleep from "../../Types/Sleep";
+import DatastoreWait, { Datastore } from "./DatastoreWait";
 import { DataSource, DataSourceOptions, QueryRunner } from "typeorm";
 import { createDatabase, dropDatabase } from "typeorm-extension";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
@@ -368,6 +368,16 @@ export default class Database {
     return snapshots;
   }
 
+  // Where a connection goes, without credentials: "postgres:5432".
+  private static describeTarget(options: DataSourceOptions): string {
+    const { host, port } = options as {
+      host?: string | undefined;
+      port?: number | undefined;
+    };
+
+    return `${host || "localhost"}:${port || 5432}`;
+  }
+
   @CaptureSpan()
   public static async connect(): Promise<DataSource> {
     /*
@@ -408,8 +418,6 @@ export default class Database {
       );
     }
 
-    let retry: number = 0;
-
     const dataSourceOptions: DataSourceOptions = this.getDatasourceOptions();
 
     /*
@@ -423,10 +431,29 @@ export default class Database {
       (dataSourceOptions as { migrationsRun?: boolean }).migrationsRun === true;
 
     try {
-      type ConnectToDatabaseFunction = () => Promise<DataSource>;
-
-      const connectToDatabase: ConnectToDatabaseFunction =
-        async (): Promise<DataSource> => {
+      /*
+       * Each round connects, and applies or waits for the schema migrations;
+       * DatastoreWait says why a round failed, and how long to wait for the
+       * next: until PostgreSQL answers while the App starts (BootStatus),
+       * three more rounds otherwise.
+       */
+      const dataSource: DataSource = await DatastoreWait.connect<DataSource>({
+        datastore: Datastore.Postgres,
+        target: this.describeTarget(dataSourceOptions),
+        /*
+         * The runner already spent its whole retry window on a lock, or the
+         * wait its whole timeout - for the migrate Job, or for its turn while
+         * another process applied the migrations (#12890); another round of
+         * either would only hold the deploy longer.
+         */
+        isFatal: (err: unknown): boolean => {
+          return (
+            err instanceof SchemaMigrationLockTimeoutError ||
+            err instanceof SchemaMigrationWaitTimeoutError ||
+            err instanceof SchemaMigrationRunnerLockTimeoutError
+          );
+        },
+        attempt: async (): Promise<DataSource> => {
           let dataSource: DataSource | null = null;
 
           try {
@@ -487,33 +514,10 @@ export default class Database {
               });
             }
 
-            /*
-             * The runner already spent its whole retry window on a lock, or
-             * the wait its whole timeout - for the migrate Job, or for its
-             * turn while another process applied the migrations; three more
-             * rounds of either would only hold the deploy longer.
-             */
-            if (
-              retry < 3 &&
-              !(err instanceof SchemaMigrationLockTimeoutError) &&
-              !(err instanceof SchemaMigrationWaitTimeoutError) &&
-              !(err instanceof SchemaMigrationRunnerLockTimeoutError)
-            ) {
-              logger.debug(
-                "Cannot connect to Postgres. Retrying again in 5 seconds",
-              );
-              // sleep for 5 seconds.
-
-              await Sleep.sleep(5000);
-
-              retry++;
-              return await connectToDatabase();
-            }
             throw err;
           }
-        };
-
-      const dataSource: DataSource = await connectToDatabase();
+        },
+      });
 
       /*
        * Verify that Postgres actually kept the runtime startup GUCs

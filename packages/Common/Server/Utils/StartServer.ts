@@ -65,6 +65,7 @@ import {
 } from "./FrontendEntryScript";
 import RequestTransport from "./RequestTransport";
 import StartupGate from "./StartupGate";
+import BootStatus from "./BootStatus";
 import StatusCode from "../../Types/API/StatusCode";
 import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
 import {
@@ -455,6 +456,12 @@ const init: InitFunction = async (
     app.use(StartupGate.middleware);
   }
 
+  /*
+   * The status routes above answer from now on, in place of those that
+   * answered while the process connected to its datastores (BootStatus).
+   */
+  BootStatus.handOver();
+
   if (isFrontendApp) {
     // The entry script its page loads, as its build named it (FrontendEntryScript.ts).
     const getEntryScriptSrc: FrontendEntryScriptLocator =
@@ -781,6 +788,9 @@ export const expressErrorHandler: (
     const exception: Exception = err as Exception;
 
     const status: number = statusOf(exception);
+
+    // A 503 that says when to try again carries Retry-After (#12925).
+    Response.setRetryAfterOf(res, exception);
 
     /*
      * An Exception thrown with no message, or with only "Server Error"
