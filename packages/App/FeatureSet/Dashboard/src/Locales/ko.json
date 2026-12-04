@@ -68948,5 +68948,7 @@
   "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "이 디바이스의 프로브({{probe}})가 네트워크 디바이스 폴링에서 {{count}}시간 지연되어 있어 이 디바이스는 순서를 기다립니다. 폴링될 때까지 모니터는 마지막 폴링의 상태를 유지합니다.",
   "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "이 디바이스의 프로브({{probe}})가 네트워크 디바이스 폴링에서 {{count}}시간 지연되어 있어 이 디바이스는 순서를 기다립니다. 폴링될 때까지 모니터는 마지막 폴링의 상태를 유지합니다.",
   "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "이 디바이스의 프로브({{probe}})가 네트워크 디바이스 폴링에서 {{count}}분 지연되어 있어 이 디바이스는 순서를 기다립니다. 폴링될 때까지 모니터는 마지막 폴링의 상태를 유지합니다.",
-  "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "이 디바이스의 프로브({{probe}})가 네트워크 디바이스 폴링에서 {{count}}분 지연되어 있어 이 디바이스는 순서를 기다립니다. 폴링될 때까지 모니터는 마지막 폴링의 상태를 유지합니다."
+  "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "이 디바이스의 프로브({{probe}})가 네트워크 디바이스 폴링에서 {{count}}분 지연되어 있어 이 디바이스는 순서를 기다립니다. 폴링될 때까지 모니터는 마지막 폴링의 상태를 유지합니다.",
+  "Me": "나",
+  "You are not in any team": "속한 팀이 없습니다"
 }

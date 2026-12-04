@@ -68948,5 +68948,7 @@
   "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "其探测器 {{probe}} 的网络设备轮询滞后 {{count}} 小时，因此该设备正在排队等待轮询。在被轮询之前，其监视器会保留上次轮询的状态。",
   "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "其探测器 {{probe}} 的网络设备轮询滞后 {{count}} 小时，因此该设备正在排队等待轮询。在被轮询之前，其监视器会保留上次轮询的状态。",
   "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "其探测器 {{probe}} 的网络设备轮询滞后 {{count}} 分钟，因此该设备正在排队等待轮询。在被轮询之前，其监视器会保留上次轮询的状态。",
-  "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "其探测器 {{probe}} 的网络设备轮询滞后 {{count}} 分钟，因此该设备正在排队等待轮询。在被轮询之前，其监视器会保留上次轮询的状态。"
+  "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "其探测器 {{probe}} 的网络设备轮询滞后 {{count}} 分钟，因此该设备正在排队等待轮询。在被轮询之前，其监视器会保留上次轮询的状态。",
+  "Me": "我",
+  "You are not in any team": "您不在任何团队中"
 }
