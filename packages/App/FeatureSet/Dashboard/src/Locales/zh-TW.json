@@ -68952,5 +68952,6 @@
   "Each profile stack's frames, stored once a project for the samples written without them.": "每個效能剖析堆疊的框，每個專案只儲存一次，供寫入時不含框的樣本使用。",
   "Profile Stack": "效能剖析堆疊",
   "Profile Stacks": "效能剖析堆疊",
-  "Saved view: {{name}} (unsaved changes)": "已儲存的檢視：{{name}}（未儲存的變更）"
+  "Saved view: {{name}} (unsaved changes)": "已儲存的檢視：{{name}}（未儲存的變更）",
+  "Full-screen postmortem": "全螢幕事後分析"
 }

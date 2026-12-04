@@ -68952,5 +68952,6 @@
   "Each profile stack's frames, stored once a project for the samples written without them.": "Frames för varje profilstack, lagrade en gång per projekt för de samples som skrivs utan dem.",
   "Profile Stack": "Profilstack",
   "Profile Stacks": "Profilstackar",
-  "Saved view: {{name}} (unsaved changes)": "Sparad vy: {{name}} (osparade ändringar)"
+  "Saved view: {{name}} (unsaved changes)": "Sparad vy: {{name}} (osparade ändringar)",
+  "Full-screen postmortem": "Efteranalys i helskärm"
 }

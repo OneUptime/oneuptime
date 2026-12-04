@@ -68952,5 +68952,6 @@
   "Each profile stack's frames, stored once a project for the samples written without them.": "فریم‌های هر پشته پروفایل، که برای نمونه‌های نوشته‌شده بدون فریم یک بار در هر پروژه ذخیره می‌شوند.",
   "Profile Stack": "پشته پروفایل",
   "Profile Stacks": "پشته‌های پروفایل",
-  "Saved view: {{name}} (unsaved changes)": "نمای ذخیره‌شده: {{name}} (تغییرات ذخیره‌نشده)"
+  "Saved view: {{name}} (unsaved changes)": "نمای ذخیره‌شده: {{name}} (تغییرات ذخیره‌نشده)",
+  "Full-screen postmortem": "گزارش پس از حادثه در حالت تمام‌صفحه"
 }

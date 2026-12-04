@@ -68952,5 +68952,6 @@
   "Each profile stack's frames, stored once a project for the samples written without them.": "De frames van elke profielstack, één keer per project opgeslagen voor de samples die zonder ze worden geschreven.",
   "Profile Stack": "Profielstack",
   "Profile Stacks": "Profielstacks",
-  "Saved view: {{name}} (unsaved changes)": "Opgeslagen weergave: {{name}} (niet-opgeslagen wijzigingen)"
+  "Saved view: {{name}} (unsaved changes)": "Opgeslagen weergave: {{name}} (niet-opgeslagen wijzigingen)",
+  "Full-screen postmortem": "Postmortem op volledig scherm"
 }

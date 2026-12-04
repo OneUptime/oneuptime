@@ -68952,5 +68952,6 @@
   "Each profile stack's frames, stored once a project for the samples written without them.": "हर प्रोफ़ाइल स्टैक के फ़्रेम, जो फ़्रेम के बिना लिखे गए सैंपल के लिए हर प्रोजेक्ट में एक बार सहेजे जाते हैं।",
   "Profile Stack": "प्रोफ़ाइल स्टैक",
   "Profile Stacks": "प्रोफ़ाइल स्टैक",
-  "Saved view: {{name}} (unsaved changes)": "सहेजा गया व्यू: {{name}} (सहेजे नहीं गए बदलाव)"
+  "Saved view: {{name}} (unsaved changes)": "सहेजा गया व्यू: {{name}} (सहेजे नहीं गए बदलाव)",
+  "Full-screen postmortem": "फ़ुल स्क्रीन पोस्टमॉर्टम"
 }

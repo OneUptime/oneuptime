@@ -68952,5 +68952,6 @@
   "Each profile stack's frames, stored once a project for the samples written without them.": "Frames for hver profilstack, gemt én gang pr. projekt til de samples, der skrives uden dem.",
   "Profile Stack": "Profilstack",
   "Profile Stacks": "Profilstacks",
-  "Saved view: {{name}} (unsaved changes)": "Gemt visning: {{name}} (ikke-gemte ændringer)"
+  "Saved view: {{name}} (unsaved changes)": "Gemt visning: {{name}} (ikke-gemte ændringer)",
+  "Full-screen postmortem": "Postmortem i fuld skærm"
 }

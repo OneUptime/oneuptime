@@ -68952,5 +68952,6 @@
   "Each profile stack's frames, stored once a project for the samples written without them.": "I frame di ogni stack del profilo, salvati una volta per progetto per i campioni scritti senza di essi.",
   "Profile Stack": "Stack del profilo",
   "Profile Stacks": "Stack dei profili",
-  "Saved view: {{name}} (unsaved changes)": "Vista salvata: {{name}} (modifiche non salvate)"
+  "Saved view: {{name}} (unsaved changes)": "Vista salvata: {{name}} (modifiche non salvate)",
+  "Full-screen postmortem": "Post-mortem a schermo intero"
 }
