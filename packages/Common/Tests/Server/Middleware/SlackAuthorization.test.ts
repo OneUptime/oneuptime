@@ -10,6 +10,7 @@ import {
 } from "../../../Server/Utils/Express";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ServiceUnavailableException from "../../../Types/Exception/ServiceUnavailableException";
+import WorkspaceAppOutcomes from "../../../Server/Utils/Workspace/WorkspaceAppOutcomes";
 
 const SIGNING_SECRET: string = "slack-app-signing-secret";
 
@@ -402,5 +403,94 @@ describe("SlackAuthorization.isAuthorizedSlackRequest", () => {
       new BadDataException("Slack Signature Verification Failed."),
     );
     expect(setStringIfNotExists).not.toHaveBeenCalled();
+  });
+
+  /*
+   * What OneUptime Health learns of the signing secret (#12944): a request
+   * Slack signed, fresh and well formed, that matches it or not. Only those
+   * say anything of SLACK_APP_SIGNING_SECRET: a stale or malformed request
+   * is anyone's, and is never counted.
+   */
+  describe("tells OneUptime Health how Slack's signed requests fare", () => {
+    afterEach(() => {
+      WorkspaceAppOutcomes.register(null);
+    });
+
+    test("a request whose signature matches is told as accepted", async () => {
+      const slackRequest: jest.SpiedFunction<
+        typeof WorkspaceAppOutcomes.slackRequest
+      > = jest
+        .spyOn(WorkspaceAppOutcomes, "slackRequest")
+        .mockResolvedValue(undefined);
+
+      await SlackAuthorization.isAuthorizedSlackRequest(
+        buildRequest(sign(TIMESTAMP, RAW_BODY)),
+        res,
+        next,
+      );
+
+      expect(slackRequest.mock.calls).toEqual([[true]]);
+      expect(next).toHaveBeenCalled();
+    });
+
+    test("a fresh, well-formed signature that does not match is told as refused", async () => {
+      const slackRequest: jest.SpiedFunction<
+        typeof WorkspaceAppOutcomes.slackRequest
+      > = jest
+        .spyOn(WorkspaceAppOutcomes, "slackRequest")
+        .mockResolvedValue(undefined);
+
+      await SlackAuthorization.isAuthorizedSlackRequest(
+        buildRequest(sign(TIMESTAMP, `${RAW_BODY}&tampered=1`), RAW_BODY),
+        res,
+        next,
+      );
+
+      expect(slackRequest.mock.calls).toEqual([[false]]);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ["a stale request", sign("1", RAW_BODY), "1"],
+      ["a malformed signature", "v0=abc123", TIMESTAMP],
+      ["no signature", undefined, TIMESTAMP],
+    ])(
+      "%s is told nothing of",
+      async (
+        _label: string,
+        signature: string | undefined,
+        timestamp: string,
+      ) => {
+        const slackRequest: jest.SpiedFunction<
+          typeof WorkspaceAppOutcomes.slackRequest
+        > = jest
+          .spyOn(WorkspaceAppOutcomes, "slackRequest")
+          .mockResolvedValue(undefined);
+
+        await SlackAuthorization.isAuthorizedSlackRequest(
+          buildRequest(signature, RAW_BODY, timestamp),
+          res,
+          next,
+        );
+
+        expect(slackRequest).not.toHaveBeenCalled();
+      },
+    );
+
+    test("a recorder that fails never fails Slack's request", async () => {
+      WorkspaceAppOutcomes.register(async (): Promise<void> => {
+        throw new Error("Postgres is away");
+      });
+
+      await expect(
+        SlackAuthorization.isAuthorizedSlackRequest(
+          buildRequest(sign(TIMESTAMP, RAW_BODY)),
+          res,
+          next,
+        ),
+      ).resolves.toBeUndefined();
+
+      expect(next).toHaveBeenCalled();
+    });
   });
 });

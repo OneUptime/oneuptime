@@ -3701,6 +3701,42 @@ describe("Slack Integration, against the manifest and the server", () => {
     );
   });
 
+  /*
+   * #12939: the app hears that it was uninstalled, or its bot's token
+   * revoked, once its manifest subscribes to the two events, and the
+   * events route marks the projects' connections then. Until an app is
+   * updated, the first post Slack refuses finds out.
+   */
+  it("an app hears that it was uninstalled once it is updated, and the page says what happens until then", () => {
+    const events: Array<string> = valueAt(
+      manifest,
+      "settings.event_subscriptions.bot_events",
+    ) as Array<string>;
+    const route: string = readSource("slackApi");
+    const eventsRoute: string = `\`POST ${pathOf(
+      valueAt(manifest, "settings.event_subscriptions.request_url") as string,
+    )}\``;
+
+    expect(events).toContain("app_uninstalled");
+    expect(events).toContain("tokens_revoked");
+    expect(route).toContain('event["type"] === "app_uninstalled"');
+    expect(route).toContain('event["type"] === "tokens_revoked"');
+    expect(route).toContain("WorkspaceBrokenState.markConnectionsBroken(");
+
+    const uninstalled: Array<string> | undefined = tableRows(
+      sectionOf(page, "## What the app can do"),
+    ).find((cells: Array<string>): boolean => {
+      return cells[0] === "Hearing that the app was uninstalled";
+    });
+
+    expect(uninstalled?.[2]).toBe(eventsRoute);
+    expect(
+      sectionOf(page, "### Apps created from an older manifest"),
+    ).toContain(
+      "The update subscribes the app to the `app_uninstalled` and `tokens_revoked` events: when the app is uninstalled from a workspace, or its bot's token is revoked, the Slack card of each project connected to it says **Not working**, and the Project Owners and Project Admins are emailed. Until then, OneUptime finds out at the first post Slack refuses. It adds no scope, so nothing needs connecting again.",
+    );
+  });
+
   it("the manifest's URLs are built from HOST and HTTP_PROTOCOL", () => {
     const handler: string = blockFrom(
       readSource("slackApi"),

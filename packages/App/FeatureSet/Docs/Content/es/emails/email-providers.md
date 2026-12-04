@@ -244,6 +244,8 @@ Un aviso nunca va por el canal que se detuvo, así que un aviso sobre el correo 
 
 Un aviso sobre las réplicas de App las nombra, dice desde hace cuánto rechazan el trabajo de las sondas y a cuántas sondas. Solo se avisa de que vuelven a repartir el trabajo cuando ninguna ha rechazado durante media hora, así que una réplica que se detiene y arranca una y otra vez se avisa una sola vez. Estado de OneUptime en el Panel de administración las muestra en **Reparto de trabajo a las sondas**, con cuándo empezó, en tu zona horaria y con tu formato de hora.
 
+A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **Correo de notificación admin** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+
 ## Solución de problemas
 
 Un correo de prueba que no sale dice por qué. Para cualquier otro correo, abre la pestaña **Correo electrónico** de **Ajustes del proyecto > Notificaciones > Registros de notificación** y selecciona **Ver mensaje de estado** en su fila.

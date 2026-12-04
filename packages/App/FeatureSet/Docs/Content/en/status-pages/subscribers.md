@@ -467,6 +467,8 @@ Four more sections, under **More settings** at the bottom of **Subscriber Settin
 - **Custom SMTP** — **Custom SMTP Config** sends subscriber email through your own mail server instead of the default.
 - **Twilio Config** — **Twilio Config** is the Twilio account used for SMS subscribers.
 
+When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **Status** column of its table, under **More settings** in **Project Settings > Notifications > Notification Channels**, then says **Failing** and since when, with what the mail server or Twilio said under **Details**; **Setup Health** lists it under **Pages Will Not Arrive**; and the Project Owners get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+
 Custom SMTP is worth doing early if you have email subscribers: mail that comes from your own domain is far less likely to be filtered, and far more likely to be trusted by the customer reading it at 2am.
 
 The default text messages are written in the characters a text message carries most cheaply: curly quotes, dashes and the like go out as their plain look-alikes and an emoji is left out, so one character in a title never makes a text cost two or three parts. A text in another script, such as Chinese or Persian, keeps its punctuation as written, since it costs the same either way. Links go out exactly as written. A custom SMS template goes out as you wrote it, with the values it places.

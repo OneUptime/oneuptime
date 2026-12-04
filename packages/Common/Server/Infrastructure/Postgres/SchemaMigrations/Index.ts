@@ -1338,6 +1338,10 @@ import { AddInstanceChangeEvent1809210010000 } from "./1809210010000-AddInstance
 import { AddLastMigratedVersionToGlobalConfig1809254000000 } from "./1809254000000-AddLastMigratedVersionToGlobalConfig";
 import { AddInstanceEncryptionKeyCheck1809260000000 } from "./1809260000000-AddInstanceEncryptionKeyCheck";
 import { AddEncryptionSecretRotation1809260010000 } from "./1809260010000-AddEncryptionSecretRotation";
+import { AddProjectSenderSendingHealth1809311000000 } from "./1809311000000-AddProjectSenderSendingHealth";
+import { AddWorkspaceBrokenState1809311010000 } from "./1809311010000-AddWorkspaceBrokenState";
+import { AddCustomChannelDeliveryHealth1809311020000 } from "./1809311020000-AddCustomChannelDeliveryHealth";
+import { AddWorkspaceAppHealth1809311030000 } from "./1809311030000-AddWorkspaceAppHealth";
 import { AddCustomCertificateExpiresAt1809330000000 } from "./1809330000000-AddCustomCertificateExpiresAt";
 import { AddCustomDomainCertificateNotice1809330010000 } from "./1809330010000-AddCustomDomainCertificateNotice";
 
@@ -2682,6 +2686,10 @@ export default [
   AddLastMigratedVersionToGlobalConfig1809254000000,
   AddInstanceEncryptionKeyCheck1809260000000,
   AddEncryptionSecretRotation1809260010000,
+  AddProjectSenderSendingHealth1809311000000,
+  AddWorkspaceBrokenState1809311010000,
+  AddCustomChannelDeliveryHealth1809311020000,
+  AddWorkspaceAppHealth1809311030000,
   AddCustomCertificateExpiresAt1809330000000,
   AddCustomDomainCertificateNotice1809330010000,
 ];

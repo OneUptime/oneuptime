@@ -244,6 +244,8 @@ Een bericht gaat nooit via het kanaal dat stopte, dus een bericht over e-mail ga
 
 Een bericht over de App-replica's noemt ze, zegt hoe lang ze de sondes hun werk al weigeren, en hoeveel sondes. Dat ze het werk weer uitdelen, wordt pas gemeld als er een halfuur lang geen enkele meer heeft geweigerd, zodat een replica die steeds stopt en weer begint maar één keer wordt gemeld. OneUptime-gezondheid in het Admin-dashboard toont ze onder **Werkverdeling aan sondes**, met wanneer het begon, in uw tijdzone en in uw tijdnotatie.
 
+A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **Admin-meldings-e-mail** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+
 ## Problemen oplossen
 
 Een testmail die niet wordt verzonden, zegt waarom. Open voor elke andere e-mail het tabblad **E-mail** van **Projectinstellingen > Meldingen > Meldingslogboeken** en kies **Statusbericht bekijken** in de rij ervan.

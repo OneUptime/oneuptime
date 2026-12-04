@@ -68,6 +68,8 @@ import UploadedCertificateExpiry, {
 import ServerSendingStatus, {
   ServerExtendedChannelHealthStatus,
 } from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
+import { CustomChannelHealthFact } from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 import ProbeService from "Common/Server/Services/ProbeService";
 import Probe, {
   ProbeConnectionStatus,
@@ -1426,6 +1428,8 @@ export interface InstallationHealthReaders {
   uploadedCertificatesExpiring?: () => Promise<Array<InstallationHealthUploadedCertificates> | null>;
   enterpriseLicense?: () => Promise<InstallationHealthEnterpriseLicense | null>;
   extendedSendingChannels?: () => Promise<Array<InstallationHealthExtendedSendingChannel> | null>;
+  // The custom notification channels that are on, and how their pages go (#12943).
+  customChannels?: () => Promise<Array<CustomChannelHealthFact> | null>;
 }
 
 const MAX_FLEET_PROBES_FOR_DIAGNOSTICS: number = 200;
@@ -2112,6 +2116,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
         },
       );
     },
+  customChannels: async (): Promise<Array<CustomChannelHealthFact> | null> => {
+    return await CustomChannelHealthReader.readChannelsThatAreOn();
+  },
 };
 
 // A reader that fails answers its fallback: one datastore down must not hide the rest.
@@ -2343,6 +2350,7 @@ export async function getInstallationHealthFacts(
     ownChecks,
     selfHeartbeat,
     scheduledJobs,
+    customChannels,
     queueWaits,
   ] = await Promise.all([
     reads.ask<JSONObject | null>({
@@ -2539,6 +2547,14 @@ export async function getInstallationHealthFacts(
       read: readers.scheduledJobs,
       fallback: null,
       needs: [valkey],
+    }),
+    // The custom notification channels that are on, and how their pages go (#12943).
+    reads.ask<Array<CustomChannelHealthFact> | null>({
+      check: InstallationHealthCheck.CustomChannels,
+      what: "custom channels",
+      read: readers.customChannels,
+      fallback: null,
+      needs: [postgres],
     }),
     // Where the queues are read, how long each one's oldest job has waited (#12931).
     canReadQueues
@@ -2745,6 +2761,7 @@ export async function getInstallationHealthFacts(
     uploadedCertificatesExpiring: uploadedCertificatesExpiring,
     enterpriseLicense: enterpriseLicense,
     extendedSendingChannels: extendedSendingChannels,
+    customChannels: customChannels,
     version: {
       current: AppVersion,
       latest: latestVersion,

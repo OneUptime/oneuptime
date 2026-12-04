@@ -46,6 +46,7 @@ import Port from "Common/Types/Port";
 import StatusPageSubscriberUnsubscribe from "Common/Types/StatusPage/StatusPageSubscriberUnsubscribe";
 import { IsDevelopment } from "Common/Server/EnvironmentConfig";
 import EmailLogService from "Common/Server/Services/EmailLogService";
+import ProjectSendingOutcomes from "Common/Server/Utils/ProjectSending/ProjectSendingOutcomes";
 import { recordSendResult } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import DataSourceEgressGuard, {
@@ -2412,6 +2413,14 @@ export default class MailService {
         );
       }
 
+      // Or the project's own mail server took it (ProjectSendingStatus, #12937).
+      if (providerConfig === NotificationProviderConfig.Project) {
+        await ProjectSendingOutcomes.recordEmailSucceeded({
+          projectId: projectId,
+          smtpConfigId: emailServer.id,
+        });
+      }
+
       await recordInServerEmailLog(
         true,
         this.getSentStatusMessage(imagesRefused),
@@ -2474,6 +2483,30 @@ export default class MailService {
             recipient: recipient,
           },
         );
+      }
+
+      /*
+       * The project's own mail server or provider refused it, or was not
+       * reached: written on that config, for its owners
+       * (ProjectSendingStatus, #12937), whose problem it is worked out as
+       * for the server's - an address that does not exist is not the
+       * config's.
+       */
+      if (
+        hasReachedMailService &&
+        providerConfig === NotificationProviderConfig.Project
+      ) {
+        await ProjectSendingOutcomes.recordEmailFailed({
+          projectId: options?.projectId,
+          smtpConfigId: options?.emailServer?.id,
+          reason: statusMessage,
+          scope: EmailSendFailure.classify(
+            EmailSendFailure.readError(err, {
+              fromEmail: sentFrom,
+              toEmail: mail.toEmail.toString(),
+            }),
+          ),
+        });
       }
 
       logger.error(err);

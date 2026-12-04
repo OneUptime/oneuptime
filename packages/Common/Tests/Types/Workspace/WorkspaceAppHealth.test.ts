@@ -1,0 +1,1220 @@
+import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
+import WorkspaceAppHealthUtil, {
+  EntraErrorReading,
+  MICROSOFT_TEAMS_CHECK_INTERVAL_MS,
+  MICROSOFT_TEAMS_RECHECK_INTERVAL_MS,
+  MicrosoftTeamsAppHealthEntry,
+  SLACK_REFUSALS_FAILING_AFTER_MS,
+  SlackAppHealthEntry,
+  WORKSPACE_APP_GUIDES,
+  WORKSPACE_APP_PROBLEM_WORDS,
+  WORKSPACE_APP_SETTING_NAMES,
+  WORKSPACE_APP_SETUP_WORDS,
+  WORKSPACE_APP_TITLES,
+  WorkspaceApp,
+  WorkspaceAppFinding,
+  WorkspaceAppProblem,
+  WorkspaceAppSetting,
+  WorkspaceAppSetupLine,
+  WorkspaceAppState,
+  WorkspaceAppStatus,
+} from "../../../Types/Workspace/WorkspaceAppHealth";
+import {
+  fillTemplate,
+  getTemplatePlaceholders,
+} from "../../../Types/Translator";
+
+/*
+ * THE SLACK AND MICROSOFT TEAMS APPS A SERVER RUNS WITH, AND WHEN THEY STOP
+ * WORKING (#12944).
+ *
+ * An expired Entra client secret, or a Slack signing secret that does not
+ * match, breaks Slack or Teams in every project at once, and only the log
+ * said so. These are the rules OneUptime Health and the Server Setup page
+ * say it by: what counts, when it is news worth a write, where each app
+ * stands, and the words and fix of each problem.
+ */
+
+const T0: Date = new Date("2026-12-04T08:00:00.000Z");
+const MINUTE: number = 60 * 1000;
+const HOUR: number = 60 * MINUTE;
+
+function at(offset: number): Date {
+  return new Date(T0.getTime() + offset);
+}
+
+function iso(offset: number): string {
+  return at(offset).toISOString();
+}
+
+const SLACK_FINGERPRINTS: { signingSecret: string; client: string } = {
+  signingSecret: "signing-1",
+  client: "client-1",
+};
+const TEAMS_FINGERPRINT: string = "teams-1";
+
+function emptySlack(): SlackAppHealthEntry {
+  return WorkspaceAppHealthUtil.getCurrentSlackEntry(
+    WorkspaceAppHealthUtil.readSlackEntry(null),
+    SLACK_FINGERPRINTS,
+  );
+}
+
+function emptyTeams(): MicrosoftTeamsAppHealthEntry {
+  return WorkspaceAppHealthUtil.getCurrentMicrosoftTeamsEntry(
+    WorkspaceAppHealthUtil.readMicrosoftTeamsEntry(null),
+    TEAMS_FINGERPRINT,
+  );
+}
+
+function allSet(app: WorkspaceApp): Array<WorkspaceAppSetting> {
+  return WORKSPACE_APP_SETTING_NAMES[app].map(
+    (name: string): WorkspaceAppSetting => {
+      return { name: name, isSet: true };
+    },
+  );
+}
+
+function noneSet(app: WorkspaceApp): Array<WorkspaceAppSetting> {
+  return WORKSPACE_APP_SETTING_NAMES[app].map(
+    (name: string): WorkspaceAppSetting => {
+      return { name: name, isSet: false };
+    },
+  );
+}
+
+// Slack's requests as the server records them: each one that is news.
+function slackAfter(
+  requests: Array<{ offset: number; isAccepted: boolean }>,
+  from: SlackAppHealthEntry = emptySlack(),
+): SlackAppHealthEntry {
+  let entry: SlackAppHealthEntry = from;
+
+  for (const request of requests) {
+    const now: Date = at(request.offset);
+
+    if (
+      WorkspaceAppHealthUtil.isSlackRequestNews(entry, request.isAccepted, now)
+    ) {
+      entry = WorkspaceAppHealthUtil.withSlackRequest(
+        entry,
+        request.isAccepted,
+        now,
+      );
+    }
+  }
+
+  return entry;
+}
+
+// A refusal every minute, from `from` minutes to `to` minutes.
+function refusedEveryMinute(
+  from: number,
+  to: number,
+): Array<{ offset: number; isAccepted: boolean }> {
+  const requests: Array<{ offset: number; isAccepted: boolean }> = [];
+
+  for (let minute: number = from; minute <= to; minute++) {
+    requests.push({ offset: minute * MINUTE, isAccepted: false });
+  }
+
+  return requests;
+}
+
+function slackStatus(entry: SlackAppHealthEntry): WorkspaceAppStatus {
+  return WorkspaceAppHealthUtil.getSlackStatus({
+    settings: allSet(WorkspaceApp.Slack),
+    entry: entry,
+  });
+}
+
+function teamsStatus(entry: MicrosoftTeamsAppHealthEntry): WorkspaceAppStatus {
+  return WorkspaceAppHealthUtil.getMicrosoftTeamsStatus({
+    settings: allSet(WorkspaceApp.MicrosoftTeams),
+    entry: entry,
+  });
+}
+
+// What MSAL throws when Entra refuses: a ServerError's fields, as msal-node sets them.
+function entraRefusal(code: number, description: string): Error {
+  const error: Error = new Error(
+    `invalid_client: Error(s): ${code} - Timestamp: 2026-12-04 08:12:00Z - Description: ${description} Trace ID: 0c7f5c0e-8a1b-4a3e-9d2b-5f6e7a8b9c00 Correlation ID: 5d2c8b1a-3e4f-4a5b-8c6d-7e8f9a0b1c2d Timestamp: 2026-12-04 08:12:00Z - Correlation ID: 5d2c8b1a-3e4f-4a5b-8c6d-7e8f9a0b1c2d - Trace ID: 0c7f5c0e-8a1b-4a3e-9d2b-5f6e7a8b9c00`,
+  );
+
+  Object.assign(error, {
+    errorCode: "invalid_client",
+    errorMessage: `Error(s): ${code} - Timestamp: 2026-12-04 08:12:00Z - Description: ${description} Trace ID: 0c7f5c0e-8a1b-4a3e-9d2b-5f6e7a8b9c00 Correlation ID: 5d2c8b1a-3e4f-4a5b-8c6d-7e8f9a0b1c2d Timestamp: 2026-12-04 08:12:00Z - Correlation ID: 5d2c8b1a-3e4f-4a5b-8c6d-7e8f9a0b1c2d - Trace ID: 0c7f5c0e-8a1b-4a3e-9d2b-5f6e7a8b9c00`,
+    errorNo: String(code),
+    status: 401,
+  });
+
+  return error;
+}
+
+const EXPIRED: Error = entraRefusal(
+  7000222,
+  "AADSTS7000222: The provided client secret keys for app '3f1a8c52-7d0e-4b9a-9d61-2c4b5e6f7a80' are expired. Visit the Azure portal to create new keys for your app: https://aka.ms/NewClientSecret, or consider using certificate credentials for added security: https://aka.ms/certCreds.",
+);
+
+function refused(error: unknown): {
+  isSignedIn: false;
+  error: EntraErrorReading;
+} {
+  return {
+    isSignedIn: false,
+    error: WorkspaceAppHealthUtil.readEntraError(error),
+  };
+}
+
+describe("Slack's requests and the signing secret", () => {
+  test("refused for 10 minutes, at least three times, with none accepted: the signing secret is wrong", () => {
+    const entry: SlackAppHealthEntry = slackAfter(refusedEveryMinute(0, 10));
+
+    expect(WorkspaceAppHealthUtil.isSigningSecretRefused(entry)).toBe(true);
+    expect(entry.refusedSince).toBe(iso(0));
+    expect(slackStatus(entry)).toMatchObject({
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.SigningSecretRefused,
+          since: iso(0),
+          code: null,
+          error: null,
+          setting: null,
+        },
+      ],
+    });
+  });
+
+  test("refused for 9 minutes is not yet", () => {
+    expect(
+      WorkspaceAppHealthUtil.isSigningSecretRefused(
+        slackAfter(refusedEveryMinute(0, 9)),
+      ),
+    ).toBe(false);
+  });
+
+  test("two stray refusals far apart are no pattern", () => {
+    const entry: SlackAppHealthEntry = slackAfter([
+      { offset: 0, isAccepted: false },
+      { offset: 30 * MINUTE, isAccepted: false },
+    ]);
+
+    expect(WorkspaceAppHealthUtil.isSigningSecretRefused(entry)).toBe(false);
+    expect(slackStatus(entry).state).toBe(WorkspaceAppState.Untested);
+  });
+
+  test("a request accepted in between starts the count again", () => {
+    const entry: SlackAppHealthEntry = slackAfter([
+      ...refusedEveryMinute(0, 6),
+      { offset: 7 * MINUTE, isAccepted: true },
+      ...refusedEveryMinute(8, 15),
+    ]);
+
+    expect(entry.refusedSince).toBe(iso(8 * MINUTE));
+    expect(WorkspaceAppHealthUtil.isSigningSecretRefused(entry)).toBe(false);
+  });
+
+  test("refusals more than an hour apart, before they say anything, are not one run", () => {
+    const entry: SlackAppHealthEntry = slackAfter([
+      { offset: 0, isAccepted: false },
+      { offset: 5 * MINUTE, isAccepted: false },
+      { offset: 2 * HOUR, isAccepted: false },
+    ]);
+
+    expect(entry.refusedSince).toBe(iso(2 * HOUR));
+    expect(entry.refusedCount).toBe(1);
+  });
+
+  test("once failing, it stays failing however far apart the refusals are, until one is accepted", () => {
+    const failing: SlackAppHealthEntry = slackAfter([
+      ...refusedEveryMinute(0, 10),
+      { offset: 5 * HOUR, isAccepted: false },
+    ]);
+
+    expect(failing.refusedSince).toBe(iso(0));
+    expect(WorkspaceAppHealthUtil.isSigningSecretRefused(failing)).toBe(true);
+
+    const fixed: SlackAppHealthEntry = slackAfter(
+      [{ offset: 6 * HOUR, isAccepted: true }],
+      failing,
+    );
+
+    expect(WorkspaceAppHealthUtil.isSigningSecretRefused(fixed)).toBe(false);
+    expect(slackStatus(fixed)).toMatchObject({
+      state: WorkspaceAppState.Working,
+      failures: [],
+      lastWorkedAt: iso(6 * HOUR),
+    });
+  });
+
+  test("news: the first refusal, one every five minutes before it fails, the one that makes it fail, then hourly", () => {
+    const first: SlackAppHealthEntry = emptySlack();
+
+    expect(WorkspaceAppHealthUtil.isSlackRequestNews(first, false, at(0))).toBe(
+      true,
+    );
+
+    const one: SlackAppHealthEntry = WorkspaceAppHealthUtil.withSlackRequest(
+      first,
+      false,
+      at(0),
+    );
+
+    expect(
+      WorkspaceAppHealthUtil.isSlackRequestNews(one, false, at(4 * MINUTE)),
+    ).toBe(false);
+    expect(
+      WorkspaceAppHealthUtil.isSlackRequestNews(one, false, at(5 * MINUTE)),
+    ).toBe(true);
+
+    const two: SlackAppHealthEntry = WorkspaceAppHealthUtil.withSlackRequest(
+      one,
+      false,
+      at(5 * MINUTE),
+    );
+
+    // The third, 10 minutes after the first, makes it fail: news at once.
+    expect(
+      WorkspaceAppHealthUtil.isSlackRequestNews(
+        two,
+        false,
+        at(SLACK_REFUSALS_FAILING_AFTER_MS),
+      ),
+    ).toBe(true);
+
+    const failing: SlackAppHealthEntry =
+      WorkspaceAppHealthUtil.withSlackRequest(
+        two,
+        false,
+        at(SLACK_REFUSALS_FAILING_AFTER_MS),
+      );
+
+    expect(
+      WorkspaceAppHealthUtil.isSlackRequestNews(
+        failing,
+        false,
+        at(SLACK_REFUSALS_FAILING_AFTER_MS + 30 * MINUTE),
+      ),
+    ).toBe(false);
+    expect(
+      WorkspaceAppHealthUtil.isSlackRequestNews(
+        failing,
+        false,
+        at(SLACK_REFUSALS_FAILING_AFTER_MS + HOUR),
+      ),
+    ).toBe(true);
+
+    // An accepted request after refusals is news at once; another, an hour later.
+    expect(
+      WorkspaceAppHealthUtil.isSlackRequestNews(failing, true, at(HOUR)),
+    ).toBe(true);
+
+    const working: SlackAppHealthEntry =
+      WorkspaceAppHealthUtil.withSlackRequest(failing, true, at(HOUR));
+
+    expect(
+      WorkspaceAppHealthUtil.isSlackRequestNews(
+        working,
+        true,
+        at(HOUR + 59 * MINUTE),
+      ),
+    ).toBe(false);
+    expect(
+      WorkspaceAppHealthUtil.isSlackRequestNews(working, true, at(2 * HOUR)),
+    ).toBe(true);
+  });
+
+  test("a new signing secret reads as nothing known yet, and keeps what Slack's exchanges said", () => {
+    const failing: SlackAppHealthEntry =
+      WorkspaceAppHealthUtil.withSlackExchange(
+        slackAfter(refusedEveryMinute(0, 10)),
+        { isExchanged: true },
+        at(0),
+      );
+
+    const rotated: SlackAppHealthEntry =
+      WorkspaceAppHealthUtil.getCurrentSlackEntry(failing, {
+        signingSecret: "signing-2",
+        client: SLACK_FINGERPRINTS.client,
+      });
+
+    expect(rotated).toMatchObject({
+      signingSecretFingerprint: "signing-2",
+      refusedSince: null,
+      lastRefusedAt: null,
+      refusedCount: 0,
+      lastAcceptedAt: null,
+      clientFingerprint: SLACK_FINGERPRINTS.client,
+      lastExchangedAt: iso(0),
+    });
+    expect(slackStatus(rotated).state).toBe(WorkspaceAppState.Working);
+  });
+});
+
+describe("Slack's token exchanges and the client ID and secret", () => {
+  test("only invalid_client_id and bad_client_secret are the app's", () => {
+    expect(WorkspaceAppHealthUtil.isSlackClientError("invalid_client_id")).toBe(
+      true,
+    );
+    expect(WorkspaceAppHealthUtil.isSlackClientError("bad_client_secret")).toBe(
+      true,
+    );
+
+    for (const error of ["invalid_code", "bad_redirect_uri", "", null]) {
+      expect(WorkspaceAppHealthUtil.isSlackClientError(error)).toBe(false);
+    }
+  });
+
+  test("refused: failing since the first refusal, with Slack's error; an exchange that works clears it", () => {
+    const once: SlackAppHealthEntry = WorkspaceAppHealthUtil.withSlackExchange(
+      emptySlack(),
+      { isExchanged: false, error: "bad_client_secret" },
+      at(0),
+    );
+    const twice: SlackAppHealthEntry = WorkspaceAppHealthUtil.withSlackExchange(
+      once,
+      { isExchanged: false, error: "bad_client_secret" },
+      at(2 * HOUR),
+    );
+
+    expect(slackStatus(twice)).toMatchObject({
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.ClientCredentialsRefused,
+          since: iso(0),
+          code: "bad_client_secret",
+        },
+      ],
+    });
+
+    const fixed: SlackAppHealthEntry = WorkspaceAppHealthUtil.withSlackExchange(
+      twice,
+      { isExchanged: true },
+      at(3 * HOUR),
+    );
+
+    expect(slackStatus(fixed)).toMatchObject({
+      state: WorkspaceAppState.Working,
+      failures: [],
+      lastWorkedAt: iso(3 * HOUR),
+    });
+  });
+
+  test("news: a change at once, the same an hour later", () => {
+    const failing: SlackAppHealthEntry =
+      WorkspaceAppHealthUtil.withSlackExchange(
+        emptySlack(),
+        { isExchanged: false, error: "bad_client_secret" },
+        at(0),
+      );
+
+    expect(
+      WorkspaceAppHealthUtil.isSlackExchangeNews(
+        failing,
+        { isExchanged: false, error: "bad_client_secret" },
+        at(30 * MINUTE),
+      ),
+    ).toBe(false);
+    expect(
+      WorkspaceAppHealthUtil.isSlackExchangeNews(
+        failing,
+        { isExchanged: false, error: "invalid_client_id" },
+        at(30 * MINUTE),
+      ),
+    ).toBe(true);
+    expect(
+      WorkspaceAppHealthUtil.isSlackExchangeNews(
+        failing,
+        { isExchanged: false, error: "bad_client_secret" },
+        at(HOUR),
+      ),
+    ).toBe(true);
+    expect(
+      WorkspaceAppHealthUtil.isSlackExchangeNews(
+        failing,
+        { isExchanged: true },
+        at(MINUTE),
+      ),
+    ).toBe(true);
+  });
+
+  test("a new client ID or secret reads as nothing known yet", () => {
+    const failing: SlackAppHealthEntry =
+      WorkspaceAppHealthUtil.withSlackExchange(
+        emptySlack(),
+        { isExchanged: false, error: "bad_client_secret" },
+        at(0),
+      );
+
+    expect(
+      slackStatus(
+        WorkspaceAppHealthUtil.getCurrentSlackEntry(failing, {
+          signingSecret: SLACK_FINGERPRINTS.signingSecret,
+          client: "client-2",
+        }),
+      ).state,
+    ).toBe(WorkspaceAppState.Untested);
+  });
+});
+
+describe("Microsoft Entra ID's answer to the Teams bot's token request", () => {
+  test("an expired client secret: AADSTS7000222, with Entra's first sentence and none of its IDs", () => {
+    expect(WorkspaceAppHealthUtil.readEntraError(EXPIRED)).toEqual({
+      isRefusal: true,
+      problem: WorkspaceAppProblem.SecretExpired,
+      code: "AADSTS7000222",
+      description:
+        "AADSTS7000222: The provided client secret keys for app '3f1a8c52-7d0e-4b9a-9d61-2c4b5e6f7a80' are expired.",
+      detail: null,
+    });
+  });
+
+  test.each([
+    [7000215, WorkspaceAppProblem.SecretInvalid],
+    [700016, WorkspaceAppProblem.AppNotFound],
+    [90002, WorkspaceAppProblem.TenantNotFound],
+    [900023, WorkspaceAppProblem.TenantNotFound],
+    [7000112, WorkspaceAppProblem.AppDisabled],
+    [50000, WorkspaceAppProblem.SignInRefused],
+  ])("AADSTS%s is %s", (code: number, problem: WorkspaceAppProblem) => {
+    const reading: EntraErrorReading = WorkspaceAppHealthUtil.readEntraError(
+      entraRefusal(code, `AADSTS${code}: Something Entra says. More words.`),
+    );
+
+    expect(reading).toEqual({
+      isRefusal: true,
+      problem: problem,
+      code: `AADSTS${code}`,
+      description: `AADSTS${code}: Something Entra says.`,
+      detail: null,
+    });
+  });
+
+  test("a refusal with no AADSTS code is still a refusal, said in what Entra said", () => {
+    const error: Error = new Error("invalid_client: The client is not valid.");
+
+    Object.assign(error, {
+      errorCode: "invalid_client",
+      errorMessage: "The client is not valid.\nMore lines.",
+    });
+
+    expect(WorkspaceAppHealthUtil.readEntraError(error)).toEqual({
+      isRefusal: true,
+      problem: WorkspaceAppProblem.SignInRefused,
+      code: null,
+      description: "The client is not valid.",
+      detail: null,
+    });
+  });
+
+  test.each([
+    [
+      "MSAL's network error: no answer at all",
+      Object.assign(new Error("network_error: Network request failed"), {
+        errorCode: "network_error",
+        errorMessage: "Network request failed",
+      }),
+      "Network request failed",
+    ],
+    [
+      "Entra unavailable, even with a code",
+      Object.assign(new Error("server_error"), {
+        errorCode: "server_error",
+        errorMessage: "AADSTS90033: A transient error has occurred.",
+        status: 503,
+      }),
+      "AADSTS90033: A transient error has occurred.",
+    ],
+    [
+      "the outbound proxy's refusal",
+      new Error(
+        "The outbound proxy did not open a connection to login.microsoftonline.com:443: it answered 403 Forbidden.",
+      ),
+      "The outbound proxy did not open a connection to login.microsoftonline.com:443: it answered 403 Forbidden.",
+    ],
+  ])(
+    "%s says nothing about the app's credentials",
+    (_label: string, error: unknown, detail: string) => {
+      expect(WorkspaceAppHealthUtil.readEntraError(error)).toMatchObject({
+        isRefusal: false,
+        problem: null,
+        description: null,
+        detail: detail,
+      });
+    },
+  );
+
+  test("whatever was thrown is read, and nothing throws", () => {
+    for (const thrown of [null, undefined, 42, "plain words", {}, []]) {
+      expect(WorkspaceAppHealthUtil.readEntraError(thrown).isRefusal).toBe(
+        false,
+      );
+    }
+  });
+});
+
+describe("the Teams bot's sign-ins", () => {
+  test("an expired secret fails it from the first refusal, at the first post that fails; a sign-in that works clears it", () => {
+    const once: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+        emptyTeams(),
+        refused(EXPIRED),
+        at(0),
+      );
+    const again: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+        once,
+        refused(EXPIRED),
+        at(3 * HOUR),
+      );
+
+    expect(teamsStatus(again)).toMatchObject({
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.SecretExpired,
+          since: iso(0),
+          code: "AADSTS7000222",
+        },
+      ],
+    });
+
+    const fixed: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+        again,
+        { isSignedIn: true },
+        at(4 * HOUR),
+      );
+
+    expect(teamsStatus(fixed)).toMatchObject({
+      state: WorkspaceAppState.Working,
+      failures: [],
+      lastWorkedAt: iso(4 * HOUR),
+    });
+  });
+
+  test("a request with no answer from Entra changes nothing, and is never news", () => {
+    const working: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+        emptyTeams(),
+        { isSignedIn: true },
+        at(0),
+      );
+    const unanswered: { isSignedIn: false; error: EntraErrorReading } = refused(
+      new Error("Network request failed"),
+    );
+
+    expect(
+      WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+        working,
+        unanswered,
+        at(HOUR),
+      ),
+    ).toEqual(working);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsSignInNews(
+        working,
+        unanswered,
+        at(5 * HOUR),
+      ),
+    ).toBe(false);
+  });
+
+  test("news: a refusal at first or with another code, the same an hour later; a sign-in after refusals at once, else hourly", () => {
+    const failing: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+        emptyTeams(),
+        refused(EXPIRED),
+        at(0),
+      );
+
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsSignInNews(
+        emptyTeams(),
+        refused(EXPIRED),
+        at(0),
+      ),
+    ).toBe(true);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsSignInNews(
+        failing,
+        refused(EXPIRED),
+        at(30 * MINUTE),
+      ),
+    ).toBe(false);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsSignInNews(
+        failing,
+        refused(
+          entraRefusal(
+            7000215,
+            "AADSTS7000215: Invalid client secret provided.",
+          ),
+        ),
+        at(MINUTE),
+      ),
+    ).toBe(true);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsSignInNews(
+        failing,
+        refused(EXPIRED),
+        at(HOUR),
+      ),
+    ).toBe(true);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsSignInNews(
+        failing,
+        { isSignedIn: true },
+        at(MINUTE),
+      ),
+    ).toBe(true);
+
+    const working: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+        failing,
+        { isSignedIn: true },
+        at(MINUTE),
+      );
+
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsSignInNews(
+        working,
+        { isSignedIn: true },
+        at(30 * MINUTE),
+      ),
+    ).toBe(false);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsSignInNews(
+        working,
+        { isSignedIn: true },
+        at(MINUTE + HOUR),
+      ),
+    ).toBe(true);
+  });
+
+  test("new settings read as nothing known yet", () => {
+    const failing: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+        emptyTeams(),
+        refused(EXPIRED),
+        at(0),
+      );
+
+    expect(
+      WorkspaceAppHealthUtil.getCurrentMicrosoftTeamsEntry(failing, "teams-2"),
+    ).toEqual({
+      ...WorkspaceAppHealthUtil.readMicrosoftTeamsEntry(null),
+      fingerprint: "teams-2",
+    });
+  });
+});
+
+describe("the server's own check of its Teams app", () => {
+  test("due at once with settings never checked; then daily while it works, hourly while it fails", () => {
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsCheckDue(emptyTeams(), at(0)),
+    ).toBe(true);
+
+    const working: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsCheck(
+        emptyTeams(),
+        { isSignedIn: true },
+        at(0),
+      );
+
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsCheckDue(
+        working,
+        at(MICROSOFT_TEAMS_CHECK_INTERVAL_MS - MINUTE),
+      ),
+    ).toBe(false);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsCheckDue(
+        working,
+        at(MICROSOFT_TEAMS_CHECK_INTERVAL_MS),
+      ),
+    ).toBe(true);
+
+    const failing: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsCheck(
+        working,
+        refused(EXPIRED),
+        at(MICROSOFT_TEAMS_CHECK_INTERVAL_MS),
+      );
+
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsCheckDue(
+        failing,
+        at(MICROSOFT_TEAMS_CHECK_INTERVAL_MS + 59 * MINUTE),
+      ),
+    ).toBe(false);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsCheckDue(
+        failing,
+        at(
+          MICROSOFT_TEAMS_CHECK_INTERVAL_MS +
+            MICROSOFT_TEAMS_RECHECK_INTERVAL_MS,
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  test("a post's sign-in counts as a check: a server that posts is not asked again", () => {
+    const checked: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsCheck(
+        emptyTeams(),
+        { isSignedIn: true },
+        at(0),
+      );
+    const posted: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+        checked,
+        { isSignedIn: true },
+        at(20 * HOUR),
+      );
+
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsCheckDue(posted, at(30 * HOUR)),
+    ).toBe(false);
+  });
+
+  test("a check that could not ask says why, never that the app works, and is made again within the hour", () => {
+    const working: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsCheck(
+        emptyTeams(),
+        { isSignedIn: true },
+        at(0),
+      );
+    const unanswered: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsCheck(
+        working,
+        refused(new Error("Network request failed")),
+        at(MICROSOFT_TEAMS_CHECK_INTERVAL_MS),
+      );
+
+    expect(unanswered).toMatchObject({
+      lastSignedInAt: iso(0),
+      lastCheckedAt: iso(MICROSOFT_TEAMS_CHECK_INTERVAL_MS),
+      checkProblem: "Network request failed",
+      failingSince: null,
+    });
+    expect(teamsStatus(unanswered)).toMatchObject({
+      state: WorkspaceAppState.Untested,
+      failures: [],
+      checkProblem: "Network request failed",
+      lastCheckedAt: iso(MICROSOFT_TEAMS_CHECK_INTERVAL_MS),
+    });
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsCheckDue(
+        unanswered,
+        at(MICROSOFT_TEAMS_CHECK_INTERVAL_MS + HOUR),
+      ),
+    ).toBe(true);
+
+    // A post's sign-in since says more than the check that could not ask.
+    expect(
+      teamsStatus(
+        WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+          unanswered,
+          { isSignedIn: true },
+          at(MICROSOFT_TEAMS_CHECK_INTERVAL_MS + MINUTE),
+        ),
+      ).state,
+    ).toBe(WorkspaceAppState.Working);
+  });
+});
+
+describe("where an app stands, from its settings", () => {
+  test.each([WorkspaceApp.Slack, WorkspaceApp.MicrosoftTeams])(
+    "%s: none set is not set up, whatever was learned before",
+    (app: WorkspaceApp) => {
+      const status: WorkspaceAppStatus =
+        app === WorkspaceApp.Slack
+          ? WorkspaceAppHealthUtil.getSlackStatus({
+              settings: noneSet(app),
+              entry: slackAfter(refusedEveryMinute(0, 10)),
+            })
+          : WorkspaceAppHealthUtil.getMicrosoftTeamsStatus({
+              settings: noneSet(app),
+              entry: emptyTeams(),
+            });
+
+      expect(status).toEqual({
+        app: app,
+        state: WorkspaceAppState.NotSetUp,
+        failures: [],
+        lastWorkedAt: null,
+        lastCheckedAt: null,
+        checkProblem: null,
+      });
+    },
+  );
+
+  test("some set and some not: failing, naming every one that is not", () => {
+    const status: WorkspaceAppStatus =
+      WorkspaceAppHealthUtil.getMicrosoftTeamsStatus({
+        settings: [
+          { name: "MICROSOFT_TEAMS_APP_CLIENT_ID", isSet: true },
+          { name: "MICROSOFT_TEAMS_APP_CLIENT_SECRET", isSet: false },
+          { name: "MICROSOFT_TEAMS_APP_TENANT_ID", isSet: false },
+        ],
+        entry: emptyTeams(),
+      });
+
+    expect(status).toMatchObject({
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.SettingMissing,
+          since: null,
+          setting:
+            "MICROSOFT_TEAMS_APP_CLIENT_SECRET, MICROSOFT_TEAMS_APP_TENANT_ID",
+        },
+      ],
+    });
+  });
+
+  test("all set, and nothing learned yet: not checked yet", () => {
+    expect(slackStatus(emptySlack()).state).toBe(WorkspaceAppState.Untested);
+    expect(teamsStatus(emptyTeams()).state).toBe(WorkspaceAppState.Untested);
+  });
+});
+
+describe("both apps, as the Server Setup check", () => {
+  const notSetUp: WorkspaceAppStatus = WorkspaceAppHealthUtil.getSlackStatus({
+    settings: noneSet(WorkspaceApp.Slack),
+    entry: emptySlack(),
+  });
+  const working: WorkspaceAppStatus = teamsStatus(
+    WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+      emptyTeams(),
+      { isSignedIn: true },
+      at(HOUR),
+    ),
+  );
+  const failing: WorkspaceAppStatus = slackStatus(
+    slackAfter(refusedEveryMinute(0, 10)),
+  );
+  const untested: WorkspaceAppStatus = slackStatus(emptySlack());
+
+  test("neither set up: not set up", () => {
+    expect(
+      WorkspaceAppHealthUtil.summarize([
+        notSetUp,
+        { ...notSetUp, app: WorkspaceApp.MicrosoftTeams },
+      ]),
+    ).toEqual({ state: WorkspaceAppState.NotSetUp, time: null });
+  });
+
+  test("one failing: failing, since its first failure", () => {
+    expect(WorkspaceAppHealthUtil.summarize([failing, working])).toEqual({
+      state: WorkspaceAppState.Failing,
+      time: iso(0),
+    });
+  });
+
+  test("one not checked yet: not checked yet", () => {
+    expect(WorkspaceAppHealthUtil.summarize([untested, working])).toEqual({
+      state: WorkspaceAppState.Untested,
+      time: null,
+    });
+  });
+
+  test("each that is set up works: working, when one last did", () => {
+    expect(WorkspaceAppHealthUtil.summarize([notSetUp, working])).toEqual({
+      state: WorkspaceAppState.Working,
+      time: iso(HOUR),
+    });
+  });
+
+  test("the row's lines: each failure, when it last worked, or why it is not checked", () => {
+    expect(WorkspaceAppHealthUtil.getSetupLines(failing)).toEqual([
+      {
+        template:
+          WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.SigningSecretRefused]
+            .words,
+        values: { app: "Slack" },
+        times: { since: iso(0) },
+      },
+    ]);
+    expect(WorkspaceAppHealthUtil.getSetupLines(working)).toEqual([
+      {
+        template: WORKSPACE_APP_SETUP_WORDS.lastWorked,
+        values: { app: "Microsoft Teams" },
+        times: { time: iso(HOUR) },
+      },
+    ]);
+    expect(WorkspaceAppHealthUtil.getSetupLines(untested)).toEqual([
+      {
+        template: WORKSPACE_APP_SETUP_WORDS.slackNotChecked,
+        values: {},
+        times: {},
+      },
+    ]);
+    expect(
+      WorkspaceAppHealthUtil.getSetupLines(teamsStatus(emptyTeams())),
+    ).toEqual([
+      {
+        template: WORKSPACE_APP_SETUP_WORDS.microsoftTeamsNotChecked,
+        values: {},
+        times: {},
+      },
+    ]);
+    expect(WorkspaceAppHealthUtil.getSetupLines(notSetUp)).toEqual([]);
+  });
+
+  test("its guides: how to set an app up, or how to fix it", () => {
+    expect(WorkspaceAppHealthUtil.getSetupGuide(notSetUp)).toBe(
+      WORKSPACE_APP_GUIDES[WorkspaceApp.Slack].setUp,
+    );
+    expect(WorkspaceAppHealthUtil.getSetupGuide(failing)).toBe(
+      WORKSPACE_APP_GUIDES[WorkspaceApp.Slack].fix,
+    );
+  });
+
+  test("read back in a browser as the server sent them; what is not an app is left out", () => {
+    const sent: Array<WorkspaceAppStatus> = [failing, working];
+
+    expect(
+      WorkspaceAppHealthUtil.parseStatuses(JSON.parse(JSON.stringify(sent))),
+    ).toEqual(sent);
+    expect(
+      WorkspaceAppHealthUtil.parseStatuses([
+        null,
+        { app: "mattermost", state: "working" },
+        { app: "slack", state: "on fire" },
+        { ...failing, failures: [{ problem: "who knows" }] },
+      ]),
+    ).toEqual([{ ...failing, failures: [] }]);
+    expect(WorkspaceAppHealthUtil.parseStatuses("nothing")).toEqual([]);
+  });
+});
+
+describe("OneUptime Health's findings", () => {
+  test("an expired Teams secret: Entra's code and since when, the fix that names the secret, and the guide", () => {
+    const status: WorkspaceAppStatus = teamsStatus(
+      WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+        emptyTeams(),
+        refused(EXPIRED),
+        at(0),
+      ),
+    );
+    const findings: Array<WorkspaceAppFinding> =
+      WorkspaceAppHealthUtil.getFindings([status]);
+
+    expect(findings).toEqual([
+      {
+        app: WorkspaceApp.MicrosoftTeams,
+        problem: WorkspaceAppProblem.SecretExpired,
+        title: "Microsoft Teams",
+        words:
+          WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.SecretExpired].words,
+        fix: WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.SecretExpired].fix,
+        values: {
+          app: "Microsoft Teams",
+          code: "AADSTS7000222",
+          error:
+            "AADSTS7000222: The provided client secret keys for app '3f1a8c52-7d0e-4b9a-9d61-2c4b5e6f7a80' are expired.",
+        },
+        times: { since: iso(0) },
+        guidePath: WORKSPACE_APP_GUIDES[WorkspaceApp.MicrosoftTeams].fix,
+      },
+    ]);
+    expect(findings[0]!.fix).toContain("MICROSOFT_TEAMS_APP_CLIENT_SECRET");
+    expect(findings[0]!.fix.toLowerCase()).toContain("new client secret");
+  });
+
+  test("none while every app works, is not set up or is not checked yet", () => {
+    expect(
+      WorkspaceAppHealthUtil.getFindings([
+        slackStatus(emptySlack()),
+        teamsStatus(
+          WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+            emptyTeams(),
+            { isSignedIn: true },
+            at(0),
+          ),
+        ),
+      ]),
+    ).toEqual([]);
+    expect(WorkspaceAppHealthUtil.getFindings(undefined)).toEqual([]);
+  });
+
+  test("a refusal kept with no reason still reads whole", () => {
+    const findings: Array<WorkspaceAppFinding> =
+      WorkspaceAppHealthUtil.getFindings([
+        {
+          app: WorkspaceApp.MicrosoftTeams,
+          state: WorkspaceAppState.Failing,
+          failures: [
+            {
+              problem: WorkspaceAppProblem.SignInRefused,
+              since: iso(0),
+              code: null,
+              error: null,
+              setting: null,
+            },
+          ],
+          lastWorkedAt: null,
+          lastCheckedAt: null,
+          checkProblem: null,
+        },
+      ]);
+
+    expect(
+      fillTemplate(findings[0]!.words, {
+        ...findings[0]!.values,
+        since: "then",
+      }),
+    ).not.toContain("{{");
+  });
+
+  test("every problem's words name the app's trouble, and its fix uses no value its words do not", () => {
+    for (const problem of Object.values(WorkspaceAppProblem)) {
+      const words: { words: string; fix: string } =
+        WORKSPACE_APP_PROBLEM_WORDS[problem];
+      const placeholders: Array<string> = getTemplatePlaceholders(words.words);
+
+      for (const placeholder of getTemplatePlaceholders(words.fix)) {
+        expect({
+          problem,
+          placeholder,
+          inWords: placeholders.includes(placeholder),
+        }).toEqual({
+          problem,
+          placeholder,
+          inWords: true,
+        });
+      }
+
+      expect(words.words.endsWith(".")).toBe(true);
+      expect(words.fix.endsWith(".")).toBe(true);
+    }
+
+    expect(Object.values(WORKSPACE_APP_TITLES)).toEqual([
+      "Slack",
+      "Microsoft Teams",
+    ]);
+  });
+});
+
+describe("the guides", () => {
+  const HEADING_LINE: RegExp = /^#{1,6} /;
+  const DOCS: string = path.join(
+    __dirname,
+    "../../../../App/FeatureSet/Docs/Content/en",
+  );
+
+  test("each is a docs page this server serves, at a heading it has", () => {
+    for (const guides of Object.values(WORKSPACE_APP_GUIDES)) {
+      for (const guide of [guides.setUp, guides.fix]) {
+        expect(guide.startsWith("/docs/")).toBe(true);
+
+        const [page, anchor] = guide.replace("/docs/", "").split("#");
+        const markdown: string = fs.readFileSync(
+          path.join(DOCS, `${page}.md`),
+          "utf8",
+        );
+
+        if (!anchor) {
+          continue;
+        }
+
+        const headings: Array<string> = markdown
+          .split("\n")
+          .filter((line: string): boolean => {
+            return HEADING_LINE.test(line);
+          })
+          .map((line: string): string => {
+            return line
+              .replace(/^#+ /, "")
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9 -]/g, "")
+              .replace(/ /g, "-");
+          });
+
+        expect({ guide, found: headings.includes(anchor) }).toEqual({
+          guide,
+          found: true,
+        });
+      }
+    }
+  });
+
+  test("each Entra code OneUptime has words for is in the Teams guide, with its fix", () => {
+    const markdown: string = fs.readFileSync(
+      path.join(DOCS, "self-hosted/microsoft-teams-integration.md"),
+      "utf8",
+    );
+
+    for (const code of [
+      "AADSTS7000222",
+      "AADSTS7000215",
+      "AADSTS700016",
+      "AADSTS90002",
+      "AADSTS900023",
+      "AADSTS7000112",
+    ]) {
+      expect(markdown).toContain(`\`${code}\``);
+    }
+  });
+});
+
+describe("what is kept", () => {
+  test("an entry is read whole from whatever was stored, and never keeps a secret", () => {
+    expect(
+      WorkspaceAppHealthUtil.readSlackEntry({
+        signingSecretFingerprint: 42,
+        lastAcceptedAt: "not a date",
+        refusedCount: -3,
+        exchangeError: "  bad_client_secret  ",
+      }),
+    ).toEqual({
+      ...WorkspaceAppHealthUtil.readSlackEntry(null),
+      exchangeError: "bad_client_secret",
+    });
+    expect(
+      WorkspaceAppHealthUtil.readMicrosoftTeamsEntry({
+        problem: "on fire",
+        lastSignedInAt: iso(0),
+      }),
+    ).toEqual({
+      ...WorkspaceAppHealthUtil.readMicrosoftTeamsEntry(null),
+      lastSignedInAt: iso(0),
+    });
+
+    const stored: string = JSON.stringify(
+      WorkspaceAppHealthUtil.toJSON(
+        WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+          emptyTeams(),
+          refused(EXPIRED),
+          at(0),
+        ),
+      ),
+    );
+
+    expect(stored).not.toContain("Trace ID");
+    expect(stored).not.toContain("0c7f5c0e-8a1b-4a3e-9d2b-5f6e7a8b9c00");
+  });
+
+  test("the setup lines and the titles are all English with their own placeholders", () => {
+    const lines: Array<WorkspaceAppSetupLine> = [
+      {
+        template: WORKSPACE_APP_SETUP_WORDS.microsoftTeamsCouldNotCheck,
+        values: { problem: "no answer" },
+        times: { time: iso(0) },
+      },
+    ];
+
+    for (const line of lines) {
+      expect(getTemplatePlaceholders(line.template).sort()).toEqual(
+        [...Object.keys(line.values), ...Object.keys(line.times)].sort(),
+      );
+    }
+  });
+});

@@ -15,6 +15,7 @@ import UserPushService from "Common/Server/Services/UserPushService";
 import UserService from "Common/Server/Services/UserService";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
+import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
 import logger, { OPERATOR_NOTICE } from "Common/Server/Utils/Logger";
 import {
   PROBE_ALARM_ATTRIBUTE_KEY,
@@ -25,6 +26,10 @@ import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import UserPush from "Common/Models/DatabaseModels/UserPush";
 import User from "Common/Models/DatabaseModels/User";
 import Email from "Common/Types/Email";
+import CustomChannelHealthUtil, {
+  CustomChannelFailure,
+  CustomChannelHealthFact,
+} from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 import { InstallationHealthProbeBehind } from "Common/Types/InstallationHealth/InstallationHealth";
 import { ProbeBehindWork } from "Common/Types/Probe/ProbeBehind";
 import { JSONObject } from "Common/Types/JSON";
@@ -172,6 +177,11 @@ jest.mock("Common/Server/Services/PushNotificationService", () => {
   return { __esModule: true, default: { sendPushNotification: jest.fn() } };
 });
 
+// The custom channels that are on, as OneUptime Health reads them (#12943).
+jest.mock("Common/Server/Utils/Notification/CustomChannelHealthReader", () => {
+  return { __esModule: true, default: { readChannelsThatAreOn: jest.fn() } };
+});
+
 jest.mock("Common/Server/Utils/Logger");
 
 // What the job module registered when it was imported, before any test ran.
@@ -190,6 +200,8 @@ const updateOneById: jest.Mock =
 const getAnswer: jest.Mock =
   ServerSendingStatus.getAnswer as unknown as jest.Mock;
 const readBehind: jest.Mock = GlobalProbesBehind.read as unknown as jest.Mock;
+const readCustomChannels: jest.Mock =
+  CustomChannelHealthReader.readChannelsThatAreOn as unknown as jest.Mock;
 
 const NOW: Date = new Date("2026-11-18T10:00:00.000Z");
 
@@ -284,6 +296,8 @@ beforeEach(() => {
   refusing = new Set<string>();
   flags.billingEnabled = false;
   readBehind.mockResolvedValue([] as never);
+  // Custom channels not active: nothing said of them.
+  readCustomChannels.mockResolvedValue(null as never);
 
   stored = {
     serverAlertPhoneNumber: new Phone("+15550100"),
@@ -998,5 +1012,92 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
     expect(
       stored.serverAlertState?.[ServerAlertSubject.ClickhouseBackpressure],
     ).toBeUndefined();
+  });
+});
+
+/*
+ * #12943: a custom channel that stops delivering pages, read as OneUptime
+ * Health reads it (CustomChannelHealthReader), is told like every subject.
+ */
+describe("a custom channel that stops delivering", () => {
+  const channel: (delivered: boolean) => CustomChannelHealthFact = (
+    delivered: boolean,
+  ): CustomChannelHealthFact => {
+    return CustomChannelHealthUtil.getFact({
+      id: "c4a10000-0000-4000-8000-000000000001",
+      name: "CorpoApp",
+      pagesEveryone: true,
+      deliveryHealth: CustomChannelHealthUtil.toJSON(
+        CustomChannelHealthUtil.withOutcome(
+          CustomChannelHealthUtil.readEntry(null),
+          delivered
+            ? { isDelivered: true }
+            : {
+                isDelivered: false,
+                failure: CustomChannelFailure.HttpStatus,
+                statusCode: 503,
+                attempts: 3,
+              },
+          NOW,
+        ),
+      ),
+    });
+  };
+
+  test("is told by push, SMS and the Admin Notification Email, naming the channel and why, never its URL", async () => {
+    readCustomChannels.mockResolvedValue([channel(true)] as never);
+    await runAt(NOW, standing());
+
+    expect(sent).toEqual([]);
+    expect(
+      stored.serverAlertState?.[ServerAlertSubject.CustomChannels],
+    ).toEqual({
+      told: ServerAlertCondition.Working,
+      toldAt: null,
+      triedAt: null,
+    });
+
+    readCustomChannels.mockResolvedValue([channel(false)] as never);
+    await runAt(later(5), standing());
+
+    expect(
+      sent.map((item: Sent): string => {
+        return item.channel;
+      }),
+    ).toEqual(["push", "sms", "email"]);
+    expect(sent[0]!.title).toBe(
+      "Custom channel CorpoApp of oneuptime.acme.io stopped delivering pages",
+    );
+    expect(sent[1]!.text).toBe(
+      "Custom channel CorpoApp of oneuptime.acme.io stopped delivering pages (HTTP 503). It pages everyone, so on-call pages may not reach people. See it in the Admin Dashboard, under Settings > Custom Channels.",
+    );
+    expect(
+      (
+        stored.serverAlertState?.[ServerAlertSubject.CustomChannels] as
+          | JSONObject
+          | undefined
+      )?.["told"],
+    ).toBe(ServerAlertCondition.Failing);
+  });
+
+  test("a read that fails, or custom channels not active, tells nothing of them and changes nothing", async () => {
+    readCustomChannels.mockResolvedValue([channel(false)] as never);
+    await runAt(NOW, standing());
+    sent = [];
+    updateOneById.mockClear();
+
+    readCustomChannels.mockRejectedValue(
+      new Error("database is away") as never,
+    );
+    await runAt(later(70), standing());
+
+    readCustomChannels.mockResolvedValue(null as never);
+    await runAt(later(140), standing());
+
+    expect(sent).toEqual([]);
+    expect(updateOneById).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Could not read how the custom channels' pages go; master admins are told nothing of them this time.",
+    );
   });
 });

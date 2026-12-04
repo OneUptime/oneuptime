@@ -819,6 +819,8 @@ export default class MicrosoftTeamsAPI {
       authTokenExpiresAt: expiresAt,
       workspaceProjectId: tenantId, // Use tenant ID as the workspace project identifier
       miscData: mergedMiscData,
+      // Connected again: what Microsoft Teams refused before is forgotten (#12939).
+      isConnecting: true,
     });
 
     data.backToPage({ adminConsent: "success", tenantId: tenantId });

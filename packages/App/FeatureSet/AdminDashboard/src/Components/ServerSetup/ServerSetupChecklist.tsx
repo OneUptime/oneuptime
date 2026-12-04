@@ -30,6 +30,13 @@ import ServerSetupChecklistUtil, {
 } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import { ServerTestSendAnswer } from "Common/Types/ServerSetup/ServerTestSend";
 import ServerSetUpProblem from "Common/Types/ServerSending/ServerSetUpProblem";
+import WorkspaceAppHealthUtil, {
+  WORKSPACE_APP_GUIDES,
+  WorkspaceApp,
+  WorkspaceAppSetupLine,
+  WorkspaceAppState,
+  WorkspaceAppStatus,
+} from "Common/Types/Workspace/WorkspaceAppHealth";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, {
   ButtonSize,
@@ -105,6 +112,10 @@ export const SERVER_SETUP_COPY: {
     setUpBackups: string;
     isBackedUp: string;
     readTheGuide: string;
+    howToSetUpSlack: string;
+    howToSetUpMicrosoftTeams: string;
+    howToFixSlack: string;
+    howToFixMicrosoftTeams: string;
     addLlmProvider: string;
     setUpSingleSignOn: string;
     undo: string;
@@ -146,6 +157,11 @@ export const SERVER_SETUP_COPY: {
     setUpBackups: "Set up backups",
     isBackedUp: "This server is backed up",
     readTheGuide: "Read the guide",
+    // The Slack and Microsoft Teams apps' own guides, each named (#12944).
+    howToSetUpSlack: "How to set up Slack",
+    howToSetUpMicrosoftTeams: "How to set up Microsoft Teams",
+    howToFixSlack: "How to fix Slack",
+    howToFixMicrosoftTeams: "How to fix Microsoft Teams",
     addLlmProvider: "Add an LLM provider",
     setUpSingleSignOn: "Set up single sign-on",
     undo: "Undo",
@@ -335,6 +351,39 @@ const getChoiceTitle: (id: ServerSetupCheckId) => string = (
     default:
       return SERVER_SETUP_COPY.actions.notNeeded;
   }
+};
+
+/*
+ * A line the Slack and Microsoft Teams row says of an app, with its times
+ * written the reader's way.
+ */
+const getWorkspaceAppLine: (
+  line: WorkspaceAppSetupLine,
+  formatTime: FormatTime,
+) => { template: string; values: TemplateValues } = (
+  line: WorkspaceAppSetupLine,
+  formatTime: FormatTime,
+): { template: string; values: TemplateValues } => {
+  const values: TemplateValues = { ...line.values };
+
+  for (const [key, iso] of Object.entries(line.times)) {
+    values[key] = formatTime(iso);
+  }
+
+  return { template: line.template, values: values };
+};
+
+/*
+ * Whether the row offers an app's guide to fixing it: while it fails, and
+ * while the server's own check of it could not ask (Microsoft Teams).
+ */
+const needsWorkspaceAppGuide: (app: WorkspaceAppStatus) => boolean = (
+  app: WorkspaceAppStatus,
+): boolean => {
+  return (
+    app.state === WorkspaceAppState.Failing ||
+    (app.state === WorkspaceAppState.Untested && Boolean(app.checkProblem))
+  );
 };
 
 export const getServerSetupRow: (data: {
@@ -643,6 +692,50 @@ export const getServerSetupRow: (data: {
         actions.push({ kind: "test", title: "", channel: channel });
       }
       break;
+
+    case ServerSetupCheckId.SlackAndMicrosoftTeams: {
+      /*
+       * Each app the server runs with (#12944), under the row: why it
+       * fails, in OneUptime Health's words, when it last worked, or why it
+       * is not checked yet - and the guide to each that needs one.
+       */
+      const apps: Array<WorkspaceAppStatus> = check.workspaceApps || [];
+
+      for (const app of apps) {
+        for (const line of WorkspaceAppHealthUtil.getSetupLines(app)) {
+          checked.push(getWorkspaceAppLine(line, data.formatTime));
+        }
+      }
+
+      if (check.status === ServerSetupStatus.NotSetUp) {
+        actions.push({
+          kind: "guide",
+          title: SERVER_SETUP_COPY.actions.howToSetUpSlack,
+          url: WORKSPACE_APP_GUIDES[WorkspaceApp.Slack].setUp,
+        });
+        actions.push({
+          kind: "guide",
+          title: SERVER_SETUP_COPY.actions.howToSetUpMicrosoftTeams,
+          url: WORKSPACE_APP_GUIDES[WorkspaceApp.MicrosoftTeams].setUp,
+        });
+      } else {
+        for (const app of apps) {
+          if (!needsWorkspaceAppGuide(app)) {
+            continue;
+          }
+
+          actions.push({
+            kind: "guide",
+            title:
+              app.app === WorkspaceApp.Slack
+                ? SERVER_SETUP_COPY.actions.howToFixSlack
+                : SERVER_SETUP_COPY.actions.howToFixMicrosoftTeams,
+            url: WorkspaceAppHealthUtil.getSetupGuide(app),
+          });
+        }
+      }
+      break;
+    }
 
     case ServerSetupCheckId.AiProvider:
       if (!check.isFinished) {

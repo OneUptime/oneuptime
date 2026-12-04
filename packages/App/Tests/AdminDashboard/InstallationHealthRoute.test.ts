@@ -121,6 +121,11 @@ import {
   ServerSendingState,
 } from "Common/Types/ServerSending/ServerSendingStatus";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import {
+  CustomChannelFailure,
+  CustomChannelHealthFact,
+  CustomChannelHealthState,
+} from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -2752,6 +2757,78 @@ describe("Day 2 readers & secret scrubbing (#12025)", () => {
       expect(facts.tlsCertificateIssues).toBe(null);
       expect(facts.enterpriseLicense).toBe(null);
       expect(facts.extendedSendingChannels).toBe(null);
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+
+  test("the custom channels that are on are read while PostgreSQL answers; null when it does not, or the read fails (#12943)", async () => {
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+
+    try {
+      let calls: number = 0;
+      const failing: CustomChannelHealthFact = {
+        id: "c4a10000-0000-4000-8000-000000000001",
+        name: "CorpoApp",
+        pagesEveryone: true,
+        state: CustomChannelHealthState.Failing,
+        lastDeliveredAt: null,
+        failingSince: "2026-12-04T08:12:00.000Z",
+        failure: CustomChannelFailure.HttpStatus,
+        statusCode: 503,
+        reason: "HTTP 503",
+      };
+      const customChannels: NonNullable<
+        InstallationHealthReaders["customChannels"]
+      > = async () => {
+        calls += 1;
+        return [failing];
+      };
+
+      const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({ customChannels: customChannels }),
+      );
+
+      expect(facts.customChannels).toEqual([failing]);
+      expect(
+        InstallationHealthUtil.evaluate(facts).some(
+          (finding: { id: string }): boolean => {
+            return finding.id === `custom-channel-failing-${failing.id}`;
+          },
+        ),
+      ).toBe(true);
+
+      calls = 0;
+
+      const down: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({
+          isPostgresConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          customChannels: customChannels,
+        }),
+      );
+
+      expect(calls).toBe(0);
+      expect(down.customChannels).toBeNull();
+
+      const broken: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({
+          customChannels: async (): Promise<never> => {
+            throw new Error("reader exploded");
+          },
+        }),
+      );
+
+      expect(broken.customChannels).toBeNull();
+      expect(broken.isPostgresConnected).toBe(true);
+
+      // A reader that does not ask says nothing of them.
+      expect(
+        (await getInstallationHealthFacts(readers())).customChannels,
+      ).toBeNull();
     } finally {
       jest.restoreAllMocks();
     }

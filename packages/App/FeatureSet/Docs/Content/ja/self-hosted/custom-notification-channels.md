@@ -187,6 +187,14 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 各試行の結果は、チャネル名とサービスが応答したステータスとともに、その人のオンコールログに記録されます。URL は記録されません。配信されなかった呼び出しでもオンコールポリシーは止まらず、誰も確認しなければ通常どおりエスカレーションされます。サービスが人に連絡する唯一の手段である場合は、ルールの後ろのほうにメールまたは SMS のルールを残しておいてください。
 
+### When a Channel Stops Delivering
+
+On the **カスタムチャネル** page, each channel's **ステータス** says how its pages go. **失敗中** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+
+While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#メールやプローブが止まったときに知らせを受ける), and once more when the channels deliver again.
+
+The next page or **テストを送信** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+
 ## テストリクエスト
 
 Admin Dashboard のページや各自の通知方法にある **テストを送信** は、 `event` を `test`、ボタンを押した人を `user` とし、 `notificationId`、`record`、`actions` を `null` にしたリクエストを送ります。実際の呼び出しが届く前に、サービスを試すのに使います。

@@ -139,6 +139,14 @@ import {
   TemplateValues,
 } from "../../../Types/Translator";
 import ServerSetupChecklistLoader from "../../../UI/Utils/ServerSetupChecklist";
+import {
+  WORKSPACE_APP_PROBLEM_WORDS,
+  WORKSPACE_APP_SETUP_WORDS,
+  WorkspaceApp,
+  WorkspaceAppProblem,
+  WorkspaceAppState,
+  WorkspaceAppStatus,
+} from "../../../Types/Workspace/WorkspaceAppHealth";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 const LOCALES_DIR: string = path.join(
@@ -1555,6 +1563,158 @@ describe("the push row, while the server's pushes fail", () => {
 });
 
 /*
+ * #12944: the Slack and Microsoft Teams row says, under it, what is wrong
+ * with each app the server runs with - in OneUptime Health's words - when
+ * each last worked, or why it is not checked yet, and offers each app's own
+ * guide: to set it up while neither is, to fix the one that needs it.
+ */
+describe("the Slack and Microsoft Teams row", () => {
+  const SLACK_FIX: string =
+    "/docs/self-hosted/slack-integration#when-oneuptime-health-says-the-slack-app-does-not-work";
+  const TEAMS_FIX: string =
+    "/docs/self-hosted/microsoft-teams-integration#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work";
+
+  function app(
+    name: WorkspaceApp,
+    state: WorkspaceAppState,
+    overrides: Partial<WorkspaceAppStatus> = {},
+  ): WorkspaceAppStatus {
+    return {
+      app: name,
+      state: state,
+      failures: [],
+      lastWorkedAt: state === WorkspaceAppState.Working ? EARLIER : null,
+      lastCheckedAt: null,
+      checkProblem: null,
+      ...overrides,
+    };
+  }
+
+  function appsRow(workspaceApps: Array<WorkspaceAppStatus>): ServerSetupRow {
+    return row(
+      rowsFor(answerFor({ workspaceApps: workspaceApps })),
+      ServerSetupCheckId.SlackAndMicrosoftTeams,
+    );
+  }
+
+  test("neither set up: a guide to setting up each", () => {
+    const apps: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.NotSetUp),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.NotSetUp),
+    ]);
+
+    expect(apps.isFailing).toBe(false);
+    expect(words(apps.status)).toBe(
+      "Not set up: let projects post incidents and alerts to Slack or Microsoft Teams, and act on them there.",
+    );
+    expect(apps.checked).toEqual([]);
+    expect(actionsOf(apps)).toEqual([
+      "guide | How to set up Slack | /docs/self-hosted/slack-integration",
+      "guide | How to set up Microsoft Teams | /docs/self-hosted/microsoft-teams-integration",
+    ]);
+  });
+
+  test("an expired Teams secret: failing, Entra's code under it, and the guide to fixing Teams alone", () => {
+    const apps: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.Working),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.Failing, {
+        failures: [
+          {
+            problem: WorkspaceAppProblem.SecretExpired,
+            since: EARLIER,
+            code: "AADSTS7000222",
+            error:
+              "AADSTS7000222: The provided client secret keys are expired.",
+            setting: null,
+          },
+        ],
+      }),
+    ]);
+
+    expect(apps.isFailing).toBe(true);
+    expect(words(apps.status)).toBe(
+      "Failing: an app this server runs with does not work in any project.",
+    );
+    expect(apps.checked.map(words)).toEqual([
+      `Slack last worked on [${EARLIER}].`,
+      `The Microsoft Teams app's client secret has expired: Microsoft Entra ID has refused it since [${EARLIER}] (AADSTS7000222), so OneUptime cannot post to Microsoft Teams in any project.`,
+    ]);
+    expect(actionsOf(apps)).toEqual([
+      `guide | How to fix Microsoft Teams | ${TEAMS_FIX}`,
+    ]);
+  });
+
+  test("a wrong Slack signing secret: the guide to fixing Slack", () => {
+    const apps: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.Failing, {
+        failures: [
+          {
+            problem: WorkspaceAppProblem.SigningSecretRefused,
+            since: EARLIER,
+            code: null,
+            error: null,
+            setting: null,
+          },
+        ],
+      }),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.NotSetUp),
+    ]);
+
+    expect(apps.checked.map(words)).toEqual([
+      `OneUptime has refused Slack's requests since [${EARLIER}]: their signature does not match SLACK_APP_SIGNING_SECRET, so buttons, slash commands and events from Slack do nothing in any project.`,
+    ]);
+    expect(actionsOf(apps)).toEqual([
+      `guide | How to fix Slack | ${SLACK_FIX}`,
+    ]);
+  });
+
+  test("not checked yet: why, and the guide once a check of Teams could not ask", () => {
+    expect(
+      appsRow([
+        app(WorkspaceApp.Slack, WorkspaceAppState.Untested),
+        app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.Untested),
+      ]).checked.map(words),
+    ).toEqual([
+      "Slack is checked once it sends this server a request, such as a button press.",
+      "OneUptime checks the Microsoft Teams app within the hour.",
+    ]);
+
+    const couldNotAsk: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.NotSetUp),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.Untested, {
+        lastCheckedAt: EARLIER,
+        checkProblem: "connect ECONNREFUSED 10.0.0.1:3128",
+      }),
+    ]);
+
+    expect(couldNotAsk.isFailing).toBe(false);
+    expect(words(couldNotAsk.status)).toBe(
+      "Set up, but not checked yet: OneUptime checks each app as it is used.",
+    );
+    expect(couldNotAsk.checked.map(words)).toEqual([
+      `OneUptime could not check the Microsoft Teams app on [${EARLIER}]: connect ECONNREFUSED 10.0.0.1:3128`,
+    ]);
+    expect(actionsOf(couldNotAsk)).toEqual([
+      `guide | How to fix Microsoft Teams | ${TEAMS_FIX}`,
+    ]);
+  });
+
+  test("each set up working: done, when each last worked, and no guide", () => {
+    const apps: ServerSetupRow = appsRow([
+      app(WorkspaceApp.Slack, WorkspaceAppState.Working),
+      app(WorkspaceApp.MicrosoftTeams, WorkspaceAppState.Working),
+    ]);
+
+    expect(apps.isFinished).toBe(true);
+    expect(apps.checked.map(words)).toEqual([
+      `Slack last worked on [${EARLIER}].`,
+      `Microsoft Teams last worked on [${EARLIER}].`,
+    ]);
+    expect(actionsOf(apps)).toEqual([]);
+  });
+});
+
+/*
  * #9437: the Email row says what its settings are missing in the reader's
  * language - the server sends it as words, a sentence of the Admin
  * Dashboard's locales and what fills it - with the provider as written and
@@ -1745,6 +1905,13 @@ const ALL_WORDS: Array<string> = Array.from(
     ...Object.values(SERVER_SET_UP_PROBLEMS),
     SERVER_EMAIL_SETTING_NAMES.awsRegion,
     SERVER_EMAIL_SETTING_NAMES.mailgunDomain,
+    // What the Slack and Microsoft Teams row says of each app (#12944).
+    ...Object.values(WORKSPACE_APP_SETUP_WORDS),
+    ...Object.values(WORKSPACE_APP_PROBLEM_WORDS).flatMap(
+      (words: { words: string; fix: string }): Array<string> => {
+        return [words.words, words.fix];
+      },
+    ),
   ]),
 );
 
@@ -1809,6 +1976,12 @@ describe("its words, in every language the Admin Dashboard speaks", () => {
           "Twilio",
           "us-east-1",
           "mg.example.com",
+          "Slack",
+          "Microsoft Teams",
+          "Microsoft Entra ID",
+          "SLACK_APP_SIGNING_SECRET",
+          "MICROSOFT_TEAMS_APP_CLIENT_SECRET",
+          "api.slack.com",
         ]) {
           if (word.includes(literal)) {
             expect({

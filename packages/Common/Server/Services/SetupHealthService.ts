@@ -40,9 +40,11 @@ import OnCallReadinessService, {
   UserReadiness,
 } from "./OnCallReadinessService";
 import ProbeService from "./ProbeService";
+import ProjectCallSMSConfigService from "./ProjectCallSMSConfigService";
 import ProjectMilestoneService from "./ProjectMilestoneService";
 import ProjectProductsService from "./ProjectProductsService";
 import ProjectService from "./ProjectService";
+import ProjectSmtpConfigService from "./ProjectSmtpConfigService";
 import RecommendationDismissalService from "./RecommendationDismissalService";
 import RunnerService from "./RunnerService";
 import SecurityEventConnectionService from "./SecurityEventConnectionService";
@@ -79,6 +81,8 @@ import Probe, {
   ProbeConnectionStatus,
 } from "../../Models/DatabaseModels/Probe";
 import Project from "../../Models/DatabaseModels/Project";
+import ProjectCallSMSConfig from "../../Models/DatabaseModels/ProjectCallSMSConfig";
+import ProjectSmtpConfig from "../../Models/DatabaseModels/ProjectSmtpConfig";
 import RecommendationDismissal from "../../Models/DatabaseModels/RecommendationDismissal";
 import Runner, {
   RunnerConnectionStatus,
@@ -114,6 +118,13 @@ import ScheduleShiftUtil, {
   ScheduleCoverageStatus,
 } from "../../Types/OnCallDutyPolicy/ScheduleShiftUtil";
 import ProductKey from "../../Types/Product/ProductKey";
+import ProjectSendingHealthUtil, {
+  ProjectSenderStatus,
+  ProjectSendingHealth,
+  ProjectTwilioFailing,
+  SMTP_CONFIG_SENDING_PARTS,
+  TWILIO_CONFIG_SENDING_PARTS,
+} from "../../Types/ProjectSending/ProjectSendingHealth";
 import {
   getHiddenProducts,
   parseProjectProductSettings,
@@ -144,6 +155,7 @@ import {
   SetupHealthMonitorWatch,
   SetupHealthOwnersFact,
   SetupHealthProbeFact,
+  SetupHealthProjectSenderFact,
   SetupHealthReadable,
   SetupHealthRecord,
   SetupHealthRecordAnswer,
@@ -156,6 +168,7 @@ import {
   SetupHealthStatusPageFact,
   SetupHealthSummary,
   SetupHealthWorkspaceFact,
+  SetupHealthWorkspaceRuleFact,
   applySetupHealthDismissals,
   getSetupHealthCounts,
   getSetupHealthFactsForReader,
@@ -734,6 +747,13 @@ export default class SetupHealthService {
       ),
       balance: this.toBalanceFact(project),
       serverCanSendEmail: await this.readServerCanSendEmail(),
+      projectSenders: await this.attempt(
+        "the project's own Twilio configs and mail servers",
+        async (): Promise<Array<SetupHealthProjectSenderFact>> => {
+          return await this.readProjectSenders(projectId);
+        },
+        [],
+      ),
       monitors: monitors.map((monitor: Monitor): SetupHealthMonitorFact => {
         return this.toMonitorFact(monitor);
       }),
@@ -762,6 +782,13 @@ export default class SetupHealthService {
         "the chat workspaces",
         async (): Promise<Array<SetupHealthWorkspaceFact>> => {
           return await this.readWorkspaces(projectId);
+        },
+        [],
+      ),
+      brokenWorkspaceRules: await this.attempt(
+        "the notification rules whose channel refused their posts",
+        async (): Promise<Array<SetupHealthWorkspaceRuleFact>> => {
+          return await this.readBrokenWorkspaceRules(projectId);
         },
         [],
       ),
@@ -1708,6 +1735,87 @@ export default class SetupHealthService {
     };
   }
 
+  /*
+   * The project's own Twilio configs and mail servers whose sends fail, as
+   * their sending health says (#12937): only those. What the provider said
+   * is read with them, and kept to the readers who may read it
+   * (readReadable's detailIds).
+   */
+  private static async readProjectSenders(
+    projectId: ObjectID,
+  ): Promise<Array<SetupHealthProjectSenderFact>> {
+    const senders: Array<SetupHealthProjectSenderFact> = [];
+
+    const twilioConfigs: Array<ProjectCallSMSConfig> =
+      await ProjectCallSMSConfigService.findBy({
+        query: { projectId: projectId },
+        select: { _id: true, name: true, usedFor: true, sendingHealth: true },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+
+    for (const config of twilioConfigs) {
+      const health: ProjectSendingHealth = ProjectSendingHealthUtil.readHealth(
+        config.sendingHealth,
+      );
+
+      const failing: ProjectTwilioFailing | null =
+        ProjectSendingHealthUtil.getTwilioFailing(health, config.usedFor);
+
+      const status: ProjectSenderStatus = ProjectSendingHealthUtil.getStatus(
+        health,
+        TWILIO_CONFIG_SENDING_PARTS,
+      );
+
+      if (!failing || !status.failingSince) {
+        continue;
+      }
+
+      senders.push({
+        id: idText(config.id),
+        name: config.name?.toString() || "",
+        kind: SetupHealthRecordKind.ProjectCallSMSConfig,
+        failing: failing,
+        failingSince: status.failingSince,
+        lastFailure: status.lastFailure,
+        errorCode: status.errorCode,
+      });
+    }
+
+    const smtpConfigs: Array<ProjectSmtpConfig> =
+      await ProjectSmtpConfigService.findBy({
+        query: { projectId: projectId },
+        select: { _id: true, name: true, sendingHealth: true },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+
+    for (const config of smtpConfigs) {
+      const status: ProjectSenderStatus = ProjectSendingHealthUtil.getStatus(
+        ProjectSendingHealthUtil.readHealth(config.sendingHealth),
+        SMTP_CONFIG_SENDING_PARTS,
+      );
+
+      if (!status.failingSince) {
+        continue;
+      }
+
+      senders.push({
+        id: idText(config.id),
+        name: config.name?.toString() || "",
+        kind: SetupHealthRecordKind.ProjectSmtpConfig,
+        failing: "",
+        failingSince: status.failingSince,
+        lastFailure: status.lastFailure,
+        errorCode: status.errorCode,
+      });
+    }
+
+    return senders;
+  }
+
   // How many owners the project has, and how many members who accepted.
   private static async readOwners(
     projectId: ObjectID,
@@ -1738,14 +1846,22 @@ export default class SetupHealthService {
     };
   }
 
-  // The chat workspaces the project connected, and the rules that post to each.
+  /*
+   * The chat workspaces the project connected, the rules that post to
+   * each, and whether its connection stopped taking posts (#12939).
+   */
   private static async readWorkspaces(
     projectId: ObjectID,
   ): Promise<Array<SetupHealthWorkspaceFact>> {
     const tokens: Array<WorkspaceProjectAuthToken> =
       await WorkspaceProjectAuthTokenService.findBy({
         query: { projectId: projectId },
-        select: { workspaceType: true },
+        select: {
+          _id: true,
+          workspaceType: true,
+          brokenSince: true,
+          brokenReason: true,
+        },
         skip: 0,
         limit: LIMIT_PER_PROJECT,
         props: { isRoot: true },
@@ -1774,6 +1890,22 @@ export default class SetupHealthService {
 
     return connected.map(
       (workspaceType: WorkspaceType): SetupHealthWorkspaceFact => {
+        const connections: Array<WorkspaceProjectAuthToken> = tokens.filter(
+          (token: WorkspaceProjectAuthToken): boolean => {
+            return token.workspaceType === workspaceType;
+          },
+        );
+
+        // The connection that stopped taking posts, if one did.
+        const broken: WorkspaceProjectAuthToken | undefined = connections.find(
+          (token: WorkspaceProjectAuthToken): boolean => {
+            return Boolean(token.brokenSince);
+          },
+        );
+
+        const connection: WorkspaceProjectAuthToken | undefined =
+          broken || connections[0];
+
         return {
           workspaceType: workspaceType,
           workspaceName: getWorkspaceTypeDisplayName(workspaceType),
@@ -1782,9 +1914,58 @@ export default class SetupHealthService {
               return rule.workspaceType === workspaceType;
             },
           ).length,
+          connectionId: idText(connection?.id) || undefined,
+          brokenSince: broken?.brokenSince
+            ? OneUptimeDate.toString(broken.brokenSince)
+            : null,
+          brokenReason: broken?.brokenReason || null,
         };
       },
     );
+  }
+
+  /*
+   * The notification rules whose channel refused their posts (#12939), as
+   * the posts wrote them (WorkspaceBrokenState): only those.
+   */
+  private static async readBrokenWorkspaceRules(
+    projectId: ObjectID,
+  ): Promise<Array<SetupHealthWorkspaceRuleFact>> {
+    const rules: Array<WorkspaceNotificationRule> =
+      await WorkspaceNotificationRuleService.findBy({
+        query: {
+          projectId: projectId,
+          brokenSince: QueryHelper.notNull(),
+        },
+        select: {
+          _id: true,
+          name: true,
+          workspaceType: true,
+          brokenSince: true,
+          brokenReason: true,
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+
+    const facts: Array<SetupHealthWorkspaceRuleFact> = [];
+
+    for (const rule of rules) {
+      if (!rule.id || !rule.brokenSince || !rule.workspaceType) {
+        continue;
+      }
+
+      facts.push({
+        id: idText(rule.id),
+        name: rule.name?.toString() || "",
+        workspaceType: rule.workspaceType,
+        brokenSince: OneUptimeDate.toString(rule.brokenSince),
+        brokenReason: rule.brokenReason || null,
+      });
+    }
+
+    return facts;
   }
 
   // The project's dismissals of setup health findings.
@@ -1985,6 +2166,123 @@ export default class SetupHealthService {
           });
         },
       ),
+      // A project's own Twilio configs and mail servers (#12937).
+      projectCallSmsConfigIds: await readIds(
+        SetupHealthRecordKind.ProjectCallSMSConfig,
+        async (ids: Array<ObjectID>): Promise<Array<ProjectCallSMSConfig>> => {
+          return await ProjectCallSMSConfigService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      projectSmtpConfigIds: await readIds(
+        SetupHealthRecordKind.ProjectSmtpConfig,
+        async (ids: Array<ObjectID>): Promise<Array<ProjectSmtpConfig>> => {
+          return await ProjectSmtpConfigService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      // The project's Slack and Microsoft Teams connections and rules (#12939).
+      workspaceConnectionIds: await readIds(
+        SetupHealthRecordKind.WorkspaceProjectAuthToken,
+        async (
+          ids: Array<ObjectID>,
+        ): Promise<Array<WorkspaceProjectAuthToken>> => {
+          return await WorkspaceProjectAuthTokenService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      workspaceNotificationRuleIds: await readIds(
+        SetupHealthRecordKind.WorkspaceNotificationRule,
+        async (
+          ids: Array<ObjectID>,
+        ): Promise<Array<WorkspaceNotificationRule>> => {
+          return await WorkspaceNotificationRuleService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      /*
+       * What Twilio or a mail server said, for whoever may read a config's
+       * sending health - its owners and admins: asked for it, anybody else
+       * is refused, and reads none. What Slack or Microsoft Teams said of a
+       * connection or a rule's channel, for whoever may read why it broke
+       * (#12939).
+       */
+      detailIds: new Set<string>([
+        ...(await readIds(
+          SetupHealthRecordKind.ProjectCallSMSConfig,
+          async (
+            ids: Array<ObjectID>,
+          ): Promise<Array<ProjectCallSMSConfig>> => {
+            return await ProjectCallSMSConfigService.findBy({
+              query: idsQuery(ids),
+              select: { _id: true, sendingHealth: true },
+              skip: 0,
+              limit: LIMIT_PER_PROJECT,
+              props: data.props,
+            });
+          },
+        )),
+        ...(await readIds(
+          SetupHealthRecordKind.ProjectSmtpConfig,
+          async (ids: Array<ObjectID>): Promise<Array<ProjectSmtpConfig>> => {
+            return await ProjectSmtpConfigService.findBy({
+              query: idsQuery(ids),
+              select: { _id: true, sendingHealth: true },
+              skip: 0,
+              limit: LIMIT_PER_PROJECT,
+              props: data.props,
+            });
+          },
+        )),
+        ...(await readIds(
+          SetupHealthRecordKind.WorkspaceProjectAuthToken,
+          async (
+            ids: Array<ObjectID>,
+          ): Promise<Array<WorkspaceProjectAuthToken>> => {
+            return await WorkspaceProjectAuthTokenService.findBy({
+              query: idsQuery(ids),
+              select: { _id: true, brokenReason: true },
+              skip: 0,
+              limit: LIMIT_PER_PROJECT,
+              props: data.props,
+            });
+          },
+        )),
+        ...(await readIds(
+          SetupHealthRecordKind.WorkspaceNotificationRule,
+          async (
+            ids: Array<ObjectID>,
+          ): Promise<Array<WorkspaceNotificationRule>> => {
+            return await WorkspaceNotificationRuleService.findBy({
+              query: idsQuery(ids),
+              select: { _id: true, brokenReason: true },
+              skip: 0,
+              limit: LIMIT_PER_PROJECT,
+              props: data.props,
+            });
+          },
+        )),
+      ]),
       probeIds: await readIds(
         SetupHealthRecordKind.Probe,
         async (ids: Array<ObjectID>): Promise<Array<Probe>> => {

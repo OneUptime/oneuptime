@@ -1,3 +1,6 @@
+import CustomChannelAlerts, {
+  ServerAlertCustomChannelsSignal,
+} from "../CustomNotificationChannel/CustomChannelAlerts";
 import {
   InstallationHealthProbeBehind,
   InstallationHealthValkeySnapshot,
@@ -62,6 +65,10 @@ import ServerSendingStatusUtil, {
  *     (QueueWorkersHealth), and back. Read by the job, and - since a queue
  *     job cannot run while no server takes jobs - by a timer every server
  *     with the workers' jobs keeps (ServerAlertsStandby).
+ *   - custom channels (#12943): every channel that is on delivering ->
+ *     one whose pages fail, and back (CustomChannelAlerts). A custom
+ *     channel is often how a page reaches a phone at all, and its failures
+ *     went to the server's log alone.
  *
  * Through what, as master admins chose on Settings > Emails: a push to the
  * master admins' own devices, an SMS to the number they gave, and - for the
@@ -84,6 +91,8 @@ import ServerSendingStatusUtil, {
 
 export enum ServerAlertSubject {
   Email = "email",
+  // A custom notification channel that stops delivering pages (#12943).
+  CustomChannels = "customChannels",
   GlobalProbes = "globalProbes",
   GlobalProbesBehind = "globalProbesBehind",
   // App replicas refusing the probes their work (#11323).
@@ -142,6 +151,8 @@ export interface ServerAlertClusterSignals {
     | ServerAlertClickhouseBackpressureSignal
     | null
     | undefined;
+  // The custom notification channels that are on, and how their pages go (#12943).
+  customChannels?: ServerAlertCustomChannelsSignal | null | undefined;
 }
 
 export enum ServerAlertCondition {
@@ -259,6 +270,7 @@ export interface ServerAlertPlan {
 
 const SUBJECTS: ReadonlyArray<ServerAlertSubject> = [
   ServerAlertSubject.Email,
+  ServerAlertSubject.CustomChannels,
   ServerAlertSubject.GlobalProbes,
   ServerAlertSubject.GlobalProbesBehind,
   ServerAlertSubject.ProbeWorkRefused,
@@ -540,6 +552,20 @@ export default class ServerAlertsUtil {
         ? ServerAlertCondition.Failing
         : ServerAlertCondition.Working;
     }
+
+    if (subject === ServerAlertSubject.CustomChannels) {
+      const isFailing: boolean | null = CustomChannelAlerts.isFailing(
+        clusterSignals?.customChannels,
+      );
+
+      if (isFailing === null) {
+        return null;
+      }
+
+      return isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
     if (subject === ServerAlertSubject.ProbeWorkRefused) {
       if (!probeWorkRefusals) {
         return null;
@@ -798,6 +824,14 @@ export default class ServerAlertsUtil {
             title: `ClickHouse on ${server} is accepting telemetry inserts again`,
             body: `ClickHouse on ${server} is accepting telemetry inserts again and ingestion has resumed.`,
           };
+    }
+
+    if (data.message.subject === ServerAlertSubject.CustomChannels) {
+      return CustomChannelAlerts.getText({
+        isFailing: data.message.condition === ServerAlertCondition.Failing,
+        server: server,
+        signal: data.clusterSignals?.customChannels || null,
+      });
     }
 
     if (data.message.subject === ServerAlertSubject.ProbeWorkRefused) {

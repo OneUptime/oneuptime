@@ -64,6 +64,9 @@ import ClockSkewUtil, {
   ClockSkewVerdict,
 } from "./ClockSkew";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
+import CustomChannelHealthUtil, {
+  CustomChannelHealthFact,
+} from "../CustomNotificationChannel/CustomChannelHealth";
 import QueueWorkersHealthUtil, {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
@@ -109,6 +112,12 @@ import {
   ServedCertificateFact,
   ServedCertificateState,
 } from "./ServedCertificate";
+import WorkspaceAppHealthUtil, {
+  WORKSPACE_APP_PROBLEM_WORDS,
+  WORKSPACE_APPS_TITLE,
+  WorkspaceAppFinding,
+  WorkspaceAppProblem,
+} from "../Workspace/WorkspaceAppHealth";
 import {
   InstallKindWords,
   getInstallKindWords,
@@ -185,7 +194,9 @@ import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
  *   - the version, against the latest release;
  *   - the server setup checklist (#6824): email, HTTPS, sign-ups, SMS and
  *     calls, probes, backups, update checks. Its words are reused here, so
- *     the checklist and this list never say a thing two ways.
+ *     the checklist and this list never say a thing two ways;
+ *   - the Slack and Microsoft Teams apps the server runs with (#12944,
+ *     Types/Workspace/WorkspaceAppHealth): each problem, with its fix.
  *
  * Beside the findings, the answer says which products the server switches
  * off (#7481): facts a terminal prints, not faults.
@@ -379,6 +390,17 @@ export enum InstallationHealthFindingId {
   UploadedCertificatesExpiring = "uploaded-certificates-expiring",
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
   ExtendedSendingChannelFailing = "extended-sending-channel-failing",
+  /*
+   * A custom notification channel whose pages fail (#12943):
+   * "custom-channel-failing-<id>", one finding a channel.
+   */
+  CustomChannelFailing = "custom-channel-failing",
+  /*
+   * The Slack or Microsoft Teams app the server runs with, refused or set
+   * up in part (#12944): "workspace-app-failing-<app>-<problem>", one
+   * finding a problem.
+   */
+  WorkspaceAppFailing = "workspace-app-failing",
   UpdateAvailable = "update-available",
   /*
    * A check whose own read failed, so it could not run (#12759): its
@@ -433,6 +455,7 @@ export enum InstallationHealthCheck {
   TlsCertificates = "tls-certificates",
   EnterpriseLicense = "enterprise-license",
   ExtendedSendingChannels = "extended-sending-channels",
+  CustomChannels = "custom-channels",
   Version = "version",
   ServerSetup = "server-setup",
 }
@@ -604,6 +627,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   license: string;
   whatsapp: string;
   telegram: string;
+  customChannels: string;
   setup: string;
 } = {
   postgres: "/admin/health/postgres",
@@ -627,6 +651,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   license: "/admin/settings/license",
   whatsapp: "/admin/settings/whatsapp",
   telegram: "/admin/settings/telegram",
+  customChannels: "/admin/settings/custom-channels",
   setup: SERVER_SETUP_ADMIN_PATHS.setup,
 };
 
@@ -1475,6 +1500,23 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Verify the {{channel}} credentials and configuration in the Admin Dashboard under Settings.",
     ),
   },
+  [InstallationHealthFindingId.CustomChannelFailing]: {
+    title: translationKey("Custom channel"),
+    words: translationKey(
+      "Pages through custom channel {{name}} have failed since {{since}} ({{reason}}), so they don't arrive.",
+    ),
+    fix: translationKey(
+      "Check the service at the channel's URL, then select Send test on the Custom Channels page in the Admin Dashboard, under Settings.",
+    ),
+  },
+  /*
+   * Each problem has words and a fix of its own (WORKSPACE_APP_PROBLEM_WORDS),
+   * which its finding says: these are the words of one set up in part.
+   */
+  [InstallationHealthFindingId.WorkspaceAppFailing]: {
+    title: WORKSPACE_APPS_TITLE,
+    ...WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.SettingMissing],
+  },
   [InstallationHealthFindingId.UpdateAvailable]: {
     title: translationKey("Version"),
     words: translationKey(
@@ -1982,6 +2024,16 @@ export const INSTALLATION_HEALTH_NETWORK_WORDS: Readonly<{
 };
 
 /*
+ * Variant wording for a failing custom channel that pages everyone
+ * (#12943): every member's on-call rules page through it, and it is the
+ * fallback, so on-call pages may reach nobody - something to fix.
+ */
+export const INSTALLATION_HEALTH_CUSTOM_CHANNEL_PAGES_EVERYONE_WORDS: string =
+  translationKey(
+    "Custom channel {{name}} pages everyone, and its pages have failed since {{since}} ({{reason}}), so on-call pages may reach nobody.",
+  );
+
+/*
  * A count's two English sentences, as a PluralTemplate holds them: `other`
  * is the translation key, and `one` is read for the counts a language calls
  * one. {{count}} is the count.
@@ -2368,6 +2420,13 @@ export interface InstallationHealthFacts {
     | Array<InstallationHealthExtendedSendingChannel>
     | null
     | undefined;
+  /*
+   * The custom notification channels that are on, and how their pages go
+   * (#12943, CustomChannelHealthReader): null while custom channels are
+   * not active, or when they could not be read; left out by a reader that
+   * does not ask.
+   */
+  customChannels?: Array<CustomChannelHealthFact> | null | undefined;
   version: {
     current: string;
     latest: string | null;
@@ -4312,6 +4371,80 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * A custom notification channel whose pages fail (#12943), since when
+   * and why: something to fix when it pages everyone - everybody's rules
+   * page through it, and it is the fallback - and worth a look when people
+   * add it themselves. Fixed on the Custom Channels page.
+   */
+  public static customChannelFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.CustomChannelFailing
+      ];
+
+    return CustomChannelHealthUtil.getFailing(facts.customChannels).map(
+      (channel: CustomChannelHealthFact): InstallationHealthFinding => {
+        return InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.CustomChannelFailing}-${channel.id}`,
+          level: channel.pagesEveryone
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: channel.pagesEveryone
+            ? INSTALLATION_HEALTH_CUSTOM_CHANNEL_PAGES_EVERYONE_WORDS
+            : catalogue.words,
+          fix: catalogue.fix,
+          values: {
+            name: channel.name,
+            reason: channel.reason || "no answer",
+          },
+          times: channel.failingSince
+            ? { since: channel.failingSince }
+            : undefined,
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.customChannels,
+        });
+      },
+    );
+  }
+
+  /*
+   * The Slack or Microsoft Teams app the server runs with, when it does not
+   * work (#12944): each problem in its own words, with since when, its fix
+   * and the app's guide - an expired Teams client secret, with Entra's
+   * code; a Slack signing secret Slack's requests do not match. Read from
+   * the server setup checklist's Slack and Microsoft Teams check, which says
+   * the same under its row. Worth a look, not something to fix: they are
+   * optional, and OneUptime works without them.
+   */
+  public static workspaceAppFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const check: ServerSetupCheckResult | null = facts.serverSetup
+      ? ServerSetupChecklistUtil.getCheck(
+          facts.serverSetup,
+          ServerSetupCheckId.SlackAndMicrosoftTeams,
+        )
+      : null;
+
+    return WorkspaceAppHealthUtil.getFindings(check?.workspaceApps).map(
+      (finding: WorkspaceAppFinding): InstallationHealthFinding => {
+        return InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.WorkspaceAppFailing}-${finding.app}-${finding.problem}`,
+          level: InstallationHealthLevel.Warn,
+          title: finding.title,
+          words: finding.words,
+          fix: finding.fix,
+          values: finding.values,
+          times: finding.times,
+          guidePath: finding.guidePath,
+        });
+      },
+    );
+  }
+
+  /*
    * The migrations: one that failed and is still pending is something to
    * fix; pending ones alone are worth a look (they run while the app
    * starts).
@@ -5571,6 +5704,11 @@ export default class InstallationHealthUtil {
         continue;
       }
 
+      // Said problem by problem, in its own words (workspaceAppFindings).
+      if (check.id === ServerSetupCheckId.SlackAndMicrosoftTeams) {
+        continue;
+      }
+
       let level: InstallationHealthLevel | null = null;
 
       if (check.tier === ServerSetupCheckTier.Required) {
@@ -5653,6 +5791,8 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.networkFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
+      ...InstallationHealthUtil.customChannelFindings(facts),
+      ...InstallationHealthUtil.workspaceAppFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
       ...InstallationHealthUtil.queueJobFailureFindings(facts),
       ...InstallationHealthUtil.receivingFindings(facts),

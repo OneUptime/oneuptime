@@ -171,6 +171,10 @@ import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../Types/Installation
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { withPlainSpaces } from "../../../Types/NoBreakSpaces";
 import {
+  WORKSPACE_APP_PROBLEM_WORDS,
+  WORKSPACE_APP_TITLES,
+} from "../../../Types/Workspace/WorkspaceAppHealth";
+import {
   getUnexplainedServerErrorMessage,
   ERROR_REFERENCE_FIELD,
   UnexplainedErrorWords,
@@ -1802,6 +1806,13 @@ const CARD_WORDS: Array<string> = [
   ...SERVER_SETUP_CHECKS.map((check: { title: string }): string => {
     return check.title;
   }),
+  // The Slack and Microsoft Teams apps' findings, a problem each (#12944).
+  ...Object.values(WORKSPACE_APP_TITLES),
+  ...Object.values(WORKSPACE_APP_PROBLEM_WORDS).flatMap(
+    (words: { words: string; fix: string }): Array<string> => {
+      return [words.words, words.fix];
+    },
+  ),
   ...Object.values(SERVER_SETUP_STATUS_WORDS).flatMap(
     (byStatus: Record<string, string | undefined>): Array<string> => {
       return Object.values(byStatus).filter(
