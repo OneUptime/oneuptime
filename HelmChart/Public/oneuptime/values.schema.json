@@ -338,7 +338,7 @@
         },
         "ingress": {
             "type": "object",
-            "description": "Optional Kubernetes networking.k8s.io/v1 Ingress fronting the OneUptime gateway or app Service.",
+            "description": "Optional Kubernetes networking.k8s.io/v1 Ingress fronting the OneUptime gateway or app Service, for an ingress controller of yours. With it on, a new install's gateway Service is ClusterIP, and trustedProxyHops and the annotations follow className.",
             "properties": {
                 "enabled": {
                     "type": "boolean"
@@ -422,6 +422,14 @@
                         "integer",
                         "null"
                     ]
+                },
+                "extraProxyHops": {
+                    "description": "Proxies in front of your ingress controller that add to X-Forwarded-For, such as a CDN: added to the trustedProxyHops the chart sets from className.",
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
                 }
             },
             "additionalProperties": false
@@ -704,11 +712,17 @@
                             ]
                         },
                         "type": {
-                            "type": "string",
+                            "description": "The gateway Service's type. Empty: LoadBalancer, or ClusterIP on a new install with ingress.enabled; an upgrade keeps the type the Service has.",
+                            "type": [
+                                "string",
+                                "null"
+                            ],
                             "enum": [
+                                "",
                                 "LoadBalancer",
                                 "ClusterIP",
-                                "NodePort"
+                                "NodePort",
+                                null
                             ]
                         },
                         "externalTrafficPolicy": {
@@ -4229,7 +4243,11 @@
             "additionalProperties": false
         },
         "trustedProxyHops": {
-            "type": "integer",
+            "description": "How many proxies in front of OneUptime append to X-Forwarded-For. Empty: 1, or what ingress.className needs with ingress.enabled.",
+            "type": [
+                "integer",
+                "null"
+            ],
             "minimum": 0
         },
         "trustedGeoHeaders": {

@@ -38,3 +38,12 @@ Open **Status Pages**, click **View Status Page**, go to the status page
 settings, then **Custom Domain**, and add your domain there.
 
 Once added, your status page is reachable at your custom domain.
+
+## Behind an ingress controller of your own
+
+With `ingress.enabled`, the Ingress has a rule for `host` alone, so custom
+domains reach OneUptime through your ingress controller only once
+`ingress.hosts` has an entry without `host`, which matches every other name.
+Their HTTPS then ends at your controller, which needs a certificate for each
+of them. See
+[Use your own ingress controller](configuration.md#use-your-own-ingress-controller).

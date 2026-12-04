@@ -127,10 +127,9 @@ Before you settle on another port, check these:
   `host: 192.0.2.10:31234`, and upgrade.
 - **An Ingress.** With `ingress.enabled: true`, people come in through your
   Ingress controller, on its ports, and the Ingress forwards them to
-  `nginx.ports.http` by itself. When `host` has a port, also list the name
-  without it under `ingress.hosts` (`- host: oneuptime.example.com`):
-  otherwise the Ingress takes its rule from `host`, and Kubernetes refuses a
-  rule with a port.
+  `nginx.ports.http` by itself. Its rule is for `host` without the port,
+  which Kubernetes refuses in a rule. See
+  [Use your own ingress controller](configuration.md#use-your-own-ingress-controller).
 - **Let's Encrypt.** Let's Encrypt checks that you own a name by connecting to
   it on port 80, so `ssl.provision: true` and certificates for status pages
   on custom domains work only while port 80 reaches the gateway. For HTTPS on

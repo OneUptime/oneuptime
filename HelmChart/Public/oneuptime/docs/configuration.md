@@ -199,7 +199,7 @@ Secret. The pods start without it.
 |------------------------------|----------------------------------------------------------------------|----------------|
 | `nginx.ports.http`           | Port the gateway's Service serves OneUptime on. On a port other than 80, put it in `host` as well. See [Serve OneUptime on another port](installation.md#serve-oneuptime-on-another-port). | `80` |
 | `nginx.ports.https`          | Port the gateway's Service serves HTTPS on: status pages on custom domains, and OneUptime itself with `ssl.provision`. | `443` |
-| `nginx.service.type`         | Service type for the bundled OneUptime ingress gateway.              | `LoadBalancer` |
+| `nginx.service.type`         | The gateway's Service type: `LoadBalancer`, `NodePort` or `ClusterIP`. Empty: `LoadBalancer`, or `ClusterIP` on a new install with `ingress.enabled`; an upgrade keeps the type the Service has. See [Use your own ingress controller](#use-your-own-ingress-controller). | `""` |
 | `nginx.service.loadBalancerIP` | Load balancer IP for the nginx service.                            | `nil`          |
 | `nginx.service.externalTrafficPolicy` | `Local` keeps each visitor's own address on the way to the gateway. Empty keeps Kubernetes' default, `Cluster`. See [Visitor addresses](#visitor-addresses). | `""` |
 | `nginx.listenAddress`        | The one address the gateway listens on inside its pod, such as `0.0.0.0:` (IPv4 only). Empty: every IPv4 and IPv6 address it has. | `""` |
@@ -209,7 +209,143 @@ Secret. The pods start without it.
 | `nginx.edgeRateLimit.enabled` | Rate limits the public status page and dashboard APIs at the gateway, per visitor address, and answers `429` past the limit. Turn it on only where the gateway sees each visitor's own address: see [Visitor addresses](#visitor-addresses). | `false` |
 | `nginx.edgeRateLimit.requestsPerSecond` | Requests a second each visitor address may send, from 1 to 999999. | `60` |
 | `nginx.edgeRateLimit.burst` | Requests each visitor address may send at once above that, from 0 to 999999. | `120` |
+| `ingress.enabled`            | An Ingress to the gateway, for an ingress controller you already run. It also makes a new install's gateway Service internal and sets `trustedProxyHops` for `ingress.className`. See [Use your own ingress controller](#use-your-own-ingress-controller). | `false` |
+| `ingress.className`          | Your controller's IngressClass. With `nginx`, `traefik`, `alb`, `gce` or `gce-internal` the chart sets `trustedProxyHops` and the annotations the controller needs; any other class needs `trustedProxyHops`. Empty: the cluster's default class. | `""` |
+| `ingress.annotations`        | Annotations of the Ingress. They win over the ones the chart adds for its class. | `{}` |
+| `ingress.hosts`              | The Ingress's rules, each a `host` and `paths` (default `/`, `Prefix`). An entry without `host` matches every other name: status pages and dashboards on custom domains. Empty: one rule for `host` without its port, or for every name when `host` is an IP address. | `[]` |
+| `ingress.tls`                | TLS for the Ingress (`secretName` and `hosts`), when your controller ends HTTPS. | `[]` |
+| `ingress.serviceName`        | The Service the Ingress forwards to. Empty: the gateway, `<release>-nginx`, or the app, `<release>-app`, with `nginx.enabled: false`. A Service of yours needs `trustedProxyHops`. | `""` |
+| `ingress.servicePort`        | That Service's port. Empty: `nginx.ports.http`, or `app.ports.http` with `nginx.enabled: false`. | `nil` |
+| `ingress.extraProxyHops`     | Proxies in front of your controller that add to `X-Forwarded-For`, such as a CDN or WAF: added to the `trustedProxyHops` the chart sets. | `0` |
 | `statusPage.cnameRecord`     | CNAME record for the status page. See [Custom domains](custom-domains.md). | `nil`    |
+
+## Use your own ingress controller
+
+To bring people in through an ingress controller you already run, turn on the
+chart's Ingress and name the controller's class:
+
+```yaml
+ingress:
+  enabled: true
+  className: nginx
+```
+
+The chart then sets up the rest for that controller, unless your values say
+otherwise:
+
+- **The gateway's Service is internal.** On a new install `<release>-nginx` is
+  a `ClusterIP` Service, so your controller is the only way in. An upgrade
+  keeps the type the Service already has: see
+  [Existing installs](#existing-installs).
+- **`trustedProxyHops` follows the class.** Your controller adds each
+  visitor's address to `X-Forwarded-For`, and the gateway then adds the
+  controller's, so OneUptime reads the visitor's address that many entries in
+  from the end:
+
+  | `ingress.className` | Controller | `trustedProxyHops` |
+  |---------------------|------------|--------------------|
+  | `nginx` | ingress-nginx, or F5's NGINX Ingress Controller | `2` |
+  | `traefik` | Traefik | `2` |
+  | `alb` | AWS Load Balancer Controller | `2` |
+  | `gce`, `gce-internal` | GKE Ingress. Google's load balancers add their own address too. | `3` |
+
+  It is one less with `nginx.enabled: false`, where the Ingress forwards to
+  the app itself. A CDN or WAF in front of your controller that adds to
+  `X-Forwarded-For`, such as Cloudflare, adds one more: set
+  `ingress.extraProxyHops: 1`. For any other class, or an `ingress.serviceName`
+  of your own, set `trustedProxyHops` yourself: `helm install` stops and says
+  so rather than guess. `trustedProxyHops`, once set, always wins. See
+  [Trusted proxies](#trusted-proxies).
+- **Annotations for the class**, under your own in `ingress.annotations`,
+  which win:
+  - `nginx`: request bodies of up to 50 MB, and 300 seconds to read and send.
+    ingress-nginx otherwise refuses bodies over 1 MB, which OpenTelemetry
+    batches and attachments pass. F5's controller gets the same through its
+    `nginx.org/` annotations.
+  - `alb`: `alb.ingress.kubernetes.io/target-type: ip`, since an ALB reaches
+    an internal Service only at its pods.
+  - `gce` and `gce-internal`: the class in the `kubernetes.io/ingress.class`
+    annotation, which GKE reads instead of `spec.ingressClassName`. The
+    gateway's Service gets `cloud.google.com/neg: '{"ingress": true}'`, which
+    GKE needs to reach an internal Service.
+
+`helm install` and `helm upgrade` say which hop count is in effect.
+
+**Your controller must see visitors' addresses.** OneUptime trusts the address
+your controller writes, so the controller's own Service has to keep it: for
+ingress-nginx behind a load balancer that passes the visitor's address through,
+`externalTrafficPolicy: Local` on the controller's Service (see
+[Visitor addresses](#visitor-addresses)), or the PROXY protocol where the load
+balancer sends it.
+
+**What else each controller needs:**
+
+- **Traefik** has no limit on request bodies. Traefik 3 gives a request 60
+  seconds to arrive (its entry point's `respondingTimeouts.readTimeout`): for
+  large uploads on slow links, raise it in Traefik's own configuration.
+- **An AWS ALB** is internal unless the Ingress says
+  `alb.ingress.kubernetes.io/scheme: internet-facing`, and it closes a
+  connection idle for 60 seconds. For longer requests, add
+  `alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=300`.
+- **GKE**'s load balancer waits 30 seconds for an answer, and asks `/` whether
+  the gateway is healthy. Give the gateway's Service a BackendConfig with a
+  300-second timeout and a health check on `/status`:
+
+  ```yaml
+  apiVersion: cloud.google.com/v1
+  kind: BackendConfig
+  metadata:
+    name: oneuptime-backend
+  spec:
+    timeoutSec: 300
+    healthCheck:
+      type: HTTP
+      requestPath: /status
+  ```
+
+  and name it in `nginx.service.annotations`:
+  `cloud.google.com/backend-config: '{"default": "oneuptime-backend"}'`.
+
+**Status pages and dashboards on custom domains.** The Ingress has one rule,
+for `host`, unless `ingress.hosts` says otherwise. To route the custom domains
+through your controller too, add an entry without `host`, which matches every
+other name:
+
+```yaml
+ingress:
+  hosts:
+    - host: oneuptime.example.com
+    - paths:
+        - path: /
+          pathType: Prefix
+```
+
+Their HTTPS then ends at your controller, which needs a certificate for each
+name, from cert-manager for example: the certificates OneUptime orders for
+custom domains are served on the gateway's own HTTPS port, which the Ingress
+does not use.
+
+### Existing installs
+
+Changing a `LoadBalancer` Service's type releases its external address, and
+whatever still uses that address stops working. So an upgrade that turns on
+`ingress.enabled` keeps the gateway's `LoadBalancer` or `NodePort` Service, and
+`helm upgrade` prints ACTION REQUIRED: the Service is a second way in, around
+your controller's TLS and any firewall in front of it. While it is,
+`trustedProxyHops` stays at `1`: with the count your controller needs, whoever
+comes in through the gateway's own Service would choose the address OneUptime
+sees. To switch:
+
+1. Point everything that uses the gateway's address at your controller: DNS
+   records, the CNAME records of custom domains, probes and OpenTelemetry
+   exporters.
+2. Set `nginx.service.type: ClusterIP` (and remove `nginx.service.externalIPs`,
+   if you set any), and run `helm upgrade`. The chart then sets
+   `trustedProxyHops` for your class.
+
+`helm template`, and tools that deploy with it such as Argo CD, cannot see the
+live Service, so they render as a new install does: there, set
+`nginx.service.type: LoadBalancer` to keep the gateway's address.
 
 ## Status page micro-cache
 
@@ -973,13 +1109,15 @@ Only the entries written by a proxy you run mean anything, and those are at the
 and it is what decides which address status page and public dashboard IP
 allowlists — and IP rate limits — actually check.
 
-The default of `1` is correct for a stock install: the chart's own nginx
+Left empty, the chart sets it. `1` for a stock install: the chart's own nginx
 gateway is the only thing that touches the header, and the `LoadBalancer`
 Service in front of it is L4 and does not. Whether the address the gateway
 writes is the visitor's own is up to that Service: see
-[Visitor addresses](#visitor-addresses).
+[Visitor addresses](#visitor-addresses). With `ingress.enabled`, what your
+controller's class needs: see
+[Use your own ingress controller](#use-your-own-ingress-controller).
 
-**Raise it if you put your own HTTP proxy in front.** A CDN or WAF that appends
+**Set it if you put your own HTTP proxy in front.** A CDN or WAF that appends
 to `X-Forwarded-For` — Cloudflare, an AWS ALB, an ingress-nginx of your own —
 makes this `2`, and each further appending proxy adds one.
 
@@ -1002,7 +1140,7 @@ or servers in one. Both are read from the address `trustedProxyHops` picks.
 
 | Parameter          | Description                                                                                          | Default |
 |--------------------|------------------------------------------------------------------------------------------------------|---------|
-| `trustedProxyHops` | Number of appending reverse proxies you run in front of OneUptime. `0` ignores `X-Forwarded-For` entirely and uses the connecting address. | `1` |
+| `trustedProxyHops` | Number of appending reverse proxies you run in front of OneUptime. `0` ignores `X-Forwarded-For` entirely and uses the connecting address. Empty: `1`, or what `ingress.className` needs with `ingress.enabled`. | `nil` |
 
 ## Locations in security emails
 
@@ -1077,8 +1215,9 @@ Balancer, and the load balancers of DigitalOcean, Hetzner and Linode, among
 others - show the gateway their own address whatever the policy. There, put an
 ingress controller of your own in front that takes the visitor's address from
 the load balancer (most read the PROXY protocol, which these load balancers
-can send), make the gateway's Service internal (`nginx.service.type:
-ClusterIP`), and set `trustedProxyHops: 2`.
+can send), and bring people in through it with the chart's Ingress, which
+makes the gateway's Service internal and sets `trustedProxyHops`: see
+[Use your own ingress controller](#use-your-own-ingress-controller).
 
 Do not raise `trustedProxyHops` to make up for a shared address: past the
 proxies a visitor really passes through, it reads an entry the visitor writes.
