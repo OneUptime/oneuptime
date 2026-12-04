@@ -49,6 +49,12 @@ import UpgradeHealthUtil, {
 } from "Common/Types/InstallationHealth/UpgradeHealth";
 import MigrationRunReader from "Common/Server/Utils/Database/MigrationRunReader";
 import { MigrationRunSnapshot } from "Common/Types/Database/MigrationRun";
+import ClickhouseSchemaSyncLog from "Common/Server/Utils/Database/ClickhouseSchemaSyncLog";
+import { ClickhouseSchemaSyncSnapshot } from "Common/Types/Database/ClickhouseSchemaSync";
+import MigrationStepsHealthUtil, {
+  InstallationHealthClickhouseSchema,
+  InstallationHealthStartupMigrationFailure,
+} from "Common/Types/InstallationHealth/MigrationStepsHealth";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 import GreenlockUtil, {
@@ -557,12 +563,29 @@ async function getMigrationStatus(): Promise<JSONObject> {
     nowMs: OneUptimeDate.getCurrentDate().getTime(),
   });
 
+  /*
+   * What the latest ClickHouse schema sync could not do, and the startup
+   * migrations that failed and have not run since (#12891): each step
+   * reported to the log alone.
+   */
+  const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
+    PostgresAppInstance.getDataSource();
+  const clickhouseSchema: ClickhouseSchemaSyncSnapshot | null =
+    await ClickhouseSchemaSyncLog.readLatest(dataSource);
+  const startupMigrationFailures: JSONArray = dataSource
+    ? await getMigrationFailures(dataSource, "StartupMigration")
+    : [];
+
   return {
     postgres,
     dataMigrations,
     upgrade: upgrade ? (upgrade as unknown as JSONObject) : null,
     // The latest run, of any release, for the Migrations page.
     run: runs && runs[0] ? (runs[0] as unknown as JSONObject) : null,
+    clickhouseSchema: clickhouseSchema
+      ? (clickhouseSchema as unknown as JSONObject)
+      : null,
+    startupMigrations: { recentFailures: startupMigrationFailures },
   };
 }
 
@@ -2037,6 +2060,22 @@ export async function getInstallationHealthFacts(
   const upgrade: InstallationHealthUpgrade | null = UpgradeHealthUtil.read(
     migrations?.["upgrade"],
   );
+  /*
+   * What the ClickHouse schema sync could not do, with whether data
+   * migrations are left that may change it, and the startup migrations that
+   * failed (#12891), read with the migrations.
+   */
+  const clickhouseSchema: InstallationHealthClickhouseSchema | null =
+    MigrationStepsHealthUtil.readClickhouseSchema(
+      migrations?.["clickhouseSchema"],
+      pendingOf(dataMigrations),
+    );
+  const startupMigrationFailures: Array<InstallationHealthStartupMigrationFailure> =
+    MigrationStepsHealthUtil.readStartupMigrationFailures(
+      (migrations?.["startupMigrations"] as JSONObject | undefined)?.[
+        "recentFailures"
+      ],
+    );
 
   return {
     isPostgresConnected: isPostgresConnected,
@@ -2058,6 +2097,10 @@ export async function getInstallationHealthFacts(
       : null,
     // Only while there is one: facts without it are as before.
     ...(upgrade ? { upgrade: upgrade } : {}),
+    ...(clickhouseSchema ? { clickhouseSchema: clickhouseSchema } : {}),
+    ...(startupMigrationFailures.length > 0
+      ? { startupMigrationFailures: startupMigrationFailures }
+      : {}),
     clickhouseDisks: clickhouseDisks,
     queues: queues
       .map((queue: unknown): InstallationHealthQueue => {

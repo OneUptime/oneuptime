@@ -305,6 +305,11 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     table: "MigrationRun",
     migration: "1809270000000-AddMigrationRun.ts",
   },
+  // What each ClickHouse schema sync could not do (#12891).
+  {
+    table: "ClickhouseSchemaSync",
+    migration: "1809270010000-AddClickhouseSchemaSync.ts",
+  },
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

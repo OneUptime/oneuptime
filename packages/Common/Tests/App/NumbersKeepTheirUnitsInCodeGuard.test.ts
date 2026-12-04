@@ -100,6 +100,9 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     SERVER_LOG,
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationWait.ts":
     SERVER_LOG,
+  // That a new pod waits for its release's ClickHouse schema sync, or gave up waiting (#12891).
+  "packages/Common/Server/Infrastructure/Postgres/ClickhouseSchemaSyncWait.ts":
+    SERVER_LOG,
   // That a process reads from the primary for a while: Valkey did not answer for the marks of recent writes (#12186).
   "packages/Common/Server/Infrastructure/Postgres/ReadReplicaRouting.ts":
     SERVER_LOG,

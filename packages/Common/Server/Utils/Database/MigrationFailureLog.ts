@@ -17,6 +17,11 @@ import SchemaMigrationList from "../../Infrastructure/Postgres/SchemaMigrationLi
 export enum MigrationFailureType {
   PostgresSchema = "PostgresSchema",
   DataMigration = "DataMigration",
+  /*
+   * A startup migration (Workers/StartupMigrations), run on every start:
+   * its failures stand until a later start runs it (#12891).
+   */
+  StartupMigration = "StartupMigration",
 }
 
 // Keep a single row bounded so a pathological error/stack can't bloat the table.
@@ -116,6 +121,28 @@ export async function recordMigrationFailure(
     );
     logger.warn(err);
     return false;
+  }
+}
+
+/*
+ * Delete one migration's failed attempts once it has run (#12891): a startup
+ * migration runs on every start, so its failure stands only until a later
+ * start runs it. Best-effort, as recording one is: never throws.
+ */
+export async function clearMigrationFailures(
+  dataSource: DataSource,
+  input: { migrationName: string; migrationType: MigrationFailureType },
+): Promise<void> {
+  try {
+    await dataSource.query(
+      `DELETE FROM "MigrationFailure" WHERE "migrationType" = $1 AND "migrationName" = $2`,
+      [input.migrationType, input.migrationName],
+    );
+  } catch (err) {
+    logger.debug(
+      `Could not clear the recorded failures of "${input.migrationName}" (${input.migrationType}); continuing.`,
+    );
+    logger.debug(err);
   }
 }
 

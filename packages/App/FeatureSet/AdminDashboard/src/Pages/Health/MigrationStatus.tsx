@@ -27,6 +27,8 @@ import MigrationRunBlock, {
   isMigrationRunGoingOn,
   MIGRATION_RUN_REFRESH_MS,
 } from "./MigrationRunBlock";
+import ClickhouseSchemaSyncBlock from "./ClickhouseSchemaSyncBlock";
+import StartupMigrationsBlock from "./StartupMigrationsBlock";
 import EmptyValue, {
   EMPTY_VALUE_MARK,
 } from "Common/UI/Components/Detail/EmptyValue";
@@ -478,6 +480,12 @@ const MigrationStatus: FunctionComponent = (): ReactElement => {
           ) as string,
           dataMigrations,
         )}
+        {/*
+         * What the ClickHouse schema sync could not do, and the startup
+         * migrations that failed (#12891).
+         */}
+        <ClickhouseSchemaSyncBlock sync={data?.["clickhouseSchema"]} />
+        <StartupMigrationsBlock status={data?.["startupMigrations"]} />
       </div>
     );
   };

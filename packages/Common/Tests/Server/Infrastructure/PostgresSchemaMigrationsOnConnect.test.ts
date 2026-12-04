@@ -6,9 +6,11 @@ import SchemaMigrationRunner, {
   SchemaMigrationLockTimeoutError,
 } from "../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
 import SchemaMigrationWait, {
+  SCHEMA_MIGRATION_WAIT_POLICY,
   SchemaMigrationWaitPolicy,
   SchemaMigrationWaitTimeoutError,
 } from "../../../Server/Infrastructure/Postgres/SchemaMigrationWait";
+import ClickhouseSchemaSyncWait from "../../../Server/Infrastructure/Postgres/ClickhouseSchemaSyncWait";
 import * as MigrationFailureLog from "../../../Server/Utils/Database/MigrationFailureLog";
 import MigrationRunRecorder from "../../../Server/Utils/Database/MigrationRunRecorder";
 import GracefulShutdown from "../../../Server/Utils/GracefulShutdown";
@@ -58,7 +60,10 @@ import {
  *  - a migration that could not get its locks fails the boot at once - the
  *    runner has already spent its retry window, and three more rounds of it
  *    would only hold the deploy longer - and is recorded for the admin page;
- *  - any other failure keeps the reconnect retries it always had.
+ *  - any other failure keeps the reconnect retries it always had;
+ *  - a runtime pod then waits for its release's ClickHouse schema, which the
+ *    migrate Job syncs right after the schema migrations, within what is
+ *    left of the same timeout (#12891).
  */
 
 const OPTIONS: DataSourceOptions = {
@@ -84,6 +89,7 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
   let record: SpyInstance<
     (options: DataSourceOptions, error: unknown) => Promise<void>
   >;
+  let clickhouseWait: SpyInstance<typeof ClickhouseSchemaSyncWait.waitForSync>;
 
   function useOptions(migrationsRun: boolean): DataSourceOptions {
     const options: DataSourceOptions = {
@@ -134,6 +140,12 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
     sleep = jest.spyOn(Sleep, "sleep").mockImplementation(async () => {
       return undefined;
     });
+    // Its own suite pins it (ClickhouseSchemaSyncWait.test.ts).
+    clickhouseWait = jest
+      .spyOn(ClickhouseSchemaSyncWait, "waitForSync")
+      .mockImplementation(async () => {
+        return undefined;
+      });
     record = jest
       .spyOn(MigrationFailureLog, "recordSchemaMigrationFailureBestEffort")
       .mockImplementation(async () => {
@@ -194,6 +206,44 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
     expect(wait).toHaveBeenCalledTimes(1);
     expect(wait.mock.calls[0]![0]).toBe(dataSource);
     expect(Database.getDataSource()).toBe(dataSource);
+  });
+
+  test("a runtime pod then waits for its release's ClickHouse schema, on its pool, within what is left of the same timeout (#12891)", async () => {
+    useOptions(false);
+    let now: number = Date.parse("2026-12-04T12:00:00.000Z");
+    jest.spyOn(Date, "now").mockImplementation((): number => {
+      return now;
+    });
+    // The schema migrations took four minutes to arrive.
+    wait.mockImplementation(async () => {
+      events.push("wait");
+      now += 4 * 60 * 1000;
+    });
+    clickhouseWait.mockImplementation(async () => {
+      events.push("clickhouse-wait");
+    });
+
+    const dataSource: DataSource = await Database.connect();
+
+    expect(events).toEqual(["initialize", "wait", "clickhouse-wait"]);
+    expect(clickhouseWait).toHaveBeenCalledTimes(1);
+    expect(clickhouseWait.mock.calls[0]![0]).toBe(dataSource);
+    expect(clickhouseWait.mock.calls[0]![1]).toEqual({
+      ...SCHEMA_MIGRATION_WAIT_POLICY,
+      timeoutInMs: Math.max(
+        0,
+        SCHEMA_MIGRATION_WAIT_POLICY.timeoutInMs - 4 * 60 * 1000,
+      ),
+    });
+    expect(Database.getDataSource()).toBe(dataSource);
+  });
+
+  test("a process that runs the migrations syncs ClickHouse itself, so never waits for it", async () => {
+    useOptions(true);
+
+    await Database.connect();
+
+    expect(clickhouseWait).not.toHaveBeenCalled();
   });
 
   test("a runtime pod is not connected while it waits, so it has not started", async () => {

@@ -52,6 +52,11 @@ import UpgradeHealthUtil, {
   InstallationHealthUpgrade,
   UpgradeHealthSentence,
 } from "./UpgradeHealth";
+import MigrationStepsHealthUtil, {
+  ClickhouseSchemaSentence,
+  InstallationHealthClickhouseSchema,
+  InstallationHealthStartupMigrationFailure,
+} from "./MigrationStepsHealth";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
   ServerSetupCheckResult,
@@ -155,6 +160,17 @@ export enum InstallationHealthFindingId {
    * (#12883): which one, its place, and how long it has run.
    */
   UpgradeInProgress = "upgrade-in-progress",
+  /*
+   * What the latest ClickHouse schema sync could not do (#12891): a column
+   * whose type differs from the model, a view it left out or could not
+   * create.
+   */
+  ClickhouseSchemaDrift = "clickhouse-schema-drift",
+  /*
+   * A startup migration that failed and has not run since (#12891): what it
+   * applies from the environment did not apply.
+   */
+  StartupMigrationFailed = "startup-migration-failed",
   ClickhouseDisk = "clickhouse-disk",
   QueueBacklog = "queue-backlog",
   /*
@@ -522,6 +538,24 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Nothing to do while it runs: OneUptime moves to {{target}} once its migrations are applied. Follow it on the Migrations page.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseSchemaDrift]: {
+    title: translationKey("ClickHouse schema"),
+    words: translationKey(
+      "ClickHouse's {{table}}.{{column}} is {{actual}}, where the model of {{version}} has {{expected}}. The ClickHouse schema sync adds what is missing but never changes a column's type, so it stays so until a data migration changes it.",
+    ),
+    fix: translationKey(
+      "No data migration of {{version}} is left to change it. Open an issue on OneUptime's GitHub with what the Migrations page lists: changing a ClickHouse column, or rebuilding a view, is a data migration's job.",
+    ),
+  },
+  [InstallationHealthFindingId.StartupMigrationFailed]: {
+    title: translationKey("Startup migration"),
+    words: translationKey(
+      "The startup migration {{name}} failed on {{time}}, so what it applies from the environment did not apply. The error: {{reason}}",
+    ),
+    fix: translationKey(
+      "Fix what the error names, in config.env on Docker Compose or in your values on Kubernetes for a setting, then start OneUptime again: it runs its startup migrations each time it starts.",
     ),
   },
   [InstallationHealthFindingId.ClickhouseDisk]: {
@@ -1135,6 +1169,16 @@ export interface InstallationHealthFacts {
    * by a reader that does not ask.
    */
   upgrade?: InstallationHealthUpgrade | null | undefined;
+  /*
+   * What the latest ClickHouse schema sync could not do, and the startup
+   * migrations that failed and have not run since (#12891), read with the
+   * migrations. Left out when there is nothing to say, and by a reader that
+   * does not ask.
+   */
+  clickhouseSchema?: InstallationHealthClickhouseSchema | null | undefined;
+  startupMigrationFailures?:
+    | Array<InstallationHealthStartupMigrationFailure>
+    | undefined;
   clickhouseDisks: Array<{
     name: string;
     freeInBytes: number;
@@ -2479,6 +2523,79 @@ export default class InstallationHealthUtil {
     ];
   }
 
+  /*
+   * What the latest ClickHouse schema sync could not do (#12891), worth a
+   * look: the view it left out, whose telemetry stops filling, first, then
+   * what an error kept from being done, then a column whose type differs.
+   * The Migrations page lists everything it found.
+   */
+  public static clickhouseSchemaFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const schema: InstallationHealthClickhouseSchema | null =
+      facts.clickhouseSchema || null;
+
+    if (!schema) {
+      return [];
+    }
+
+    const sentence: ClickhouseSchemaSentence | null =
+      MigrationStepsHealthUtil.describeClickhouseSchema(schema);
+
+    if (!sentence) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.ClickhouseSchemaDrift
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.ClickhouseSchemaDrift,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: sentence.words || catalogue.words,
+        fix: sentence.fix || catalogue.fix,
+        values: sentence.values,
+        times:
+          Object.keys(sentence.times).length > 0 ? sentence.times : undefined,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+      }),
+    ];
+  }
+
+  /*
+   * A startup migration that failed and has not run since (#12891): to
+   * fix, since what it applies from the environment did not apply. The
+   * latest failure is named; the Migrations page lists each.
+   */
+  public static startupMigrationFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const failure: InstallationHealthStartupMigrationFailure | undefined =
+      facts.startupMigrationFailures?.[0];
+
+    if (!failure) {
+      return [];
+    }
+
+    return [
+      InstallationHealthUtil.ofCatalogue({
+        id: InstallationHealthFindingId.StartupMigrationFailed,
+        level: InstallationHealthLevel.Fix,
+        values: {
+          name: failure.migrationName,
+          time: InstallationHealthUtil.formatTime(failure.attemptedAt),
+          reason: failure.errorMessage,
+        },
+        times: failure.attemptedAt ? { time: failure.attemptedAt } : undefined,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+      }),
+    ];
+  }
+
   // ClickHouse's fullest disk, when it is short of room.
   public static diskFindings(
     facts: InstallationHealthFacts,
@@ -3065,6 +3182,8 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.clickhouseHealthFindings(facts),
       ...InstallationHealthUtil.migrationFindings(facts),
       ...InstallationHealthUtil.upgradeFindings(facts),
+      ...InstallationHealthUtil.clickhouseSchemaFindings(facts),
+      ...InstallationHealthUtil.startupMigrationFindings(facts),
       ...InstallationHealthUtil.queueWorkerFindings(facts),
       ...InstallationHealthUtil.ownCheckFindings(facts),
       ...InstallationHealthUtil.selfHeartbeatFindings(facts),

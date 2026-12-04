@@ -1540,6 +1540,9 @@ migrate:
   # minutes by default, with room for the rest of the boot, so a pod gives up by
   # itself rather than being killed by the probe (with startupProbe.enabled:
   # false the liveness probe kills a waiting pod after about two minutes).
+  # With what is left of it once the schema is there, the pod waits for the
+  # migrate Job to sync the ClickHouse schema of its release, then starts
+  # anyway, saying so.
   # 0 = do not wait: start on the schema as found, as before this setting.
   # Empty = the app's default (900).
   runtimeWaitTimeoutSeconds: 900

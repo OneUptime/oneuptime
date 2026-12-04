@@ -9,6 +9,7 @@ import {
 import RunDatabaseMigrations from "./FeatureSet/Workers/Utils/DataMigration";
 import RunStartupMigrations from "./FeatureSet/Workers/Utils/StartupMigration";
 import AnalyticsTableManagement from "./FeatureSet/Workers/Utils/AnalyticsDatabase/TableManegement";
+import ClickhouseSchemaSync from "./FeatureSet/Workers/Utils/AnalyticsDatabase/ClickhouseSchemaSync";
 import logger from "Common/Server/Utils/Logger";
 import MigrationRunRecorder from "Common/Server/Utils/Database/MigrationRunRecorder";
 import Telemetry from "Common/Server/Utils/Telemetry";
@@ -100,8 +101,8 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
    */
   logger.debug(`${APP_NAME}: ensuring ClickHouse tables + materialized views`);
   MigrationRunRecorder.enterPhase(MigrationRunPhase.ClickhouseSchema);
-  await AnalyticsTableManagement.createTables();
-  await AnalyticsTableManagement.createMaterializedViews();
+  // With what it could not do, kept for the Migrations page (#12891).
+  await ClickhouseSchemaSync.run();
 
   logger.debug(`${APP_NAME}: running data migrations`);
   MigrationRunRecorder.enterPhase(MigrationRunPhase.DataMigration);

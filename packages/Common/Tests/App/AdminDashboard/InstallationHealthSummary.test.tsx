@@ -110,6 +110,10 @@ import {
   INSTALLATION_HEALTH_UPGRADE_STUCK_FIX,
   INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS,
 } from "../../../Types/InstallationHealth/UpgradeHealth";
+import {
+  INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS,
+} from "../../../Types/InstallationHealth/MigrationStepsHealth";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import {
   getUnexplainedServerErrorMessage,
@@ -730,6 +734,9 @@ const CARD_WORDS: Array<string> = [
   ...Object.values(INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS),
   ...Object.values(INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS),
   ...Object.values(INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX),
+  // What the ClickHouse schema sync could not do, and its fix (#12891).
+  ...Object.values(INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS),
+  ...Object.values(INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX),
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];

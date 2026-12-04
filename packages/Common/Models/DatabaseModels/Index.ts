@@ -166,6 +166,7 @@ import CallLog from "./CallLog";
 import DataMigration from "./DataMigration";
 import MigrationFailure from "./MigrationFailure";
 import MigrationRun from "./MigrationRun";
+import ClickhouseSchemaSync from "./ClickhouseSchemaSync";
 import Domain from "./Domain";
 import EmailLog from "./EmailLog";
 import EmailVerificationToken from "./EmailVerificationToken";
@@ -1171,6 +1172,7 @@ const AllModelTypes: Array<{
 
   MigrationFailure,
   MigrationRun,
+  ClickhouseSchemaSync,
 
   ShortLink,
 
