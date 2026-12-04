@@ -91,6 +91,24 @@ To have a server work the queues again:
 
 Some managed Valkey and Redis services do not answer `CLIENT LIST`. There OneUptime cannot count the workers, and says so rather than call the queues healthy: `npm run doctor` no longer says the queues are moving, and the Background Queues page shows their workers as unknown. A queue whose scheduled jobs are late is still named.
 
+### When a process keeps restarting
+
+Every OneUptime server process (the app, and the worker, ingest and telemetry writer where they run apart) reports to Valkey every 10 seconds: its version, its memory, and how long its event loop was blocked. **Admin Dashboard > OneUptime Health > Processes** lists them, on every edition, with how each run of the last 24 hours ended: stopped, ended without a clean shutdown, crashed, or failed to start with the first line of its error. A failed start stays listed for a day, so you can still read why after you have fixed it.
+
+The top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` say when:
+
+- a container or pod restarted 3 times or more in an hour after runs that ended without a clean shutdown, crashed or failed to start. From 10 times, it is something to fix. A rolling upgrade, a scale-out and `docker compose restart` are not counted: they stop each process cleanly, or start new pods;
+- a process used more than 90% of its heap in each of its last three reports;
+- a process's event loop was blocked for a second or more in each of its last three reports;
+- no process of a role has reported for a while, and the last ones did not stop cleanly.
+
+A run that ended without a clean shutdown was killed: most often for running out of memory, sometimes for a failed health check or a lost node. When it last used 90% or more of its memory, OneUptime says it probably ran out. To give a process more memory:
+
+- **Docker Compose:** raise `APP_NODE_MAX_HEAP_MB` in `config.env` (`WORKER_NODE_MAX_HEAP_MB` or `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` for those containers), then run `npm start`. On a small server, run the low-RAM override instead: `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start`. Read what a container logged before it stopped with `docker compose logs app`.
+- **Kubernetes:** raise `app.nodeMaxHeapMb` and `app.resources.limits.memory` in your values (the same under `worker`, `telemetryWriter` or `ingest` for those pods), then run `helm upgrade`. Read what a pod logged before its last restart with `kubectl logs --previous <pod>`.
+
+With Valkey down, the page cannot list the processes and OneUptime Health says nothing about them.
+
 ## Connections out of your network
 
 Four connections are made unless you change a setting:

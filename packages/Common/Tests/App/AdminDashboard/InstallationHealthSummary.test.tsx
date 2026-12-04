@@ -104,6 +104,12 @@ import {
   INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE,
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
 } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
+import {
+  PROCESS_LOG_FIXES,
+  PROCESS_MEMORY_FIXES,
+  PROCESS_RESTARTING_WORDS,
+  PROCESS_RESTART_TIMES,
+} from "../../../Types/InstallationHealth/ProcessHealth";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import {
   getUnexplainedServerErrorMessage,
@@ -718,6 +724,11 @@ const CARD_WORDS: Array<string> = [
   // The heartbeat someone outside watches (#12784).
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
   ...Object.values(INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE),
+  // The server's processes: how a run ended, and each fix for the install (#12763).
+  ...Object.values(PROCESS_RESTARTING_WORDS),
+  PROCESS_RESTART_TIMES.other,
+  ...Object.values(PROCESS_LOG_FIXES),
+  ...Object.values(PROCESS_MEMORY_FIXES),
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];

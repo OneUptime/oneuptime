@@ -48,6 +48,19 @@ import SelfHeartbeatHealthUtil, {
   InstallationHealthSelfHeartbeat,
   SelfHeartbeatAttempt,
 } from "./SelfHeartbeatHealth";
+import ProcessHealthUtil, {
+  PROCESS_EVENT_LOOP_BLOCKED_FIX,
+  PROCESS_EVENT_LOOP_BLOCKED_WORDS,
+  PROCESS_HEAP_PRESSURE_WORDS,
+  PROCESS_MEMORY_FIX,
+  PROCESS_RESTARTING_FIX,
+  PROCESS_RESTARTING_WORDS,
+  PROCESS_ROLE_MISSING_FIX,
+  PROCESS_ROLE_MISSING_WORDS,
+  ProcessFindingKind,
+  ProcessFindingSpec,
+  ProcessFleet,
+} from "./ProcessHealth";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
   ServerSetupCheckResult,
@@ -74,6 +87,9 @@ import ServerSetupChecklistUtil, {
  *     QueueWorkersHealth);
  *   - the heartbeat someone outside watches, where one is set up, reached
  *     its URL (#12784, SelfHeartbeatHealth);
+ *   - the server's processes stay up: none keeps restarting, runs its heap
+ *     to its limit or blocks its event loop, and no role is gone without
+ *     being stopped (#12763, ProcessHealth);
  *   - the global probes keep up: none is behind, its monitors checked or
  *     its network devices polled later than their interval (#9488, #9499,
  *     Types/Probe/ProbeBehind), with how far behind (#11543) - and, for one
@@ -155,6 +171,16 @@ export enum InstallationHealthFindingId {
   // The heartbeat URL did not take the last heartbeat (#12784).
   SelfHeartbeatNotTaken = "self-heartbeat-not-taken",
   /*
+   * The server's own processes (#12763, ProcessHealth): one that keeps
+   * restarting, a heap near its limit, an event loop blocked, a role no
+   * process reports any more. Each finding's id is this and the role and
+   * host ("process-restarting-worker-<pod>"), one a host.
+   */
+  ProcessRestarting = "process-restarting",
+  ProcessHeapPressure = "process-heap-pressure",
+  ProcessEventLoopBlocked = "process-event-loop-blocked",
+  ProcessRoleMissing = "process-role-missing",
+  /*
    * A global probe that is behind: its finding's id is this and the
    * probe's id ("global-probe-behind-<id>"), one finding a probe.
    */
@@ -216,6 +242,8 @@ export enum InstallationHealthCheck {
   QueueWorkers = "queue-workers",
   // Whether OneUptime's own checks ran lately (#12927): listed only when read.
   OwnChecks = "own-checks",
+  // The server's processes and their restarts (#12763): listed only when read.
+  Processes = "processes",
   GlobalProbes = "global-probes",
   ProbeFleet = "probe-fleet",
   RuntimeConfig = "runtime-config",
@@ -232,6 +260,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   redis: string;
   clickhouse: string;
   queues: string;
+  processes: string;
   migrations: string;
   probes: string;
   host: string;
@@ -244,6 +273,8 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   redis: "/admin/health/redis",
   clickhouse: "/admin/health/clickhouse",
   queues: "/admin/health/queues",
+  // Every server process, its restarts and its failed boots (#12763).
+  processes: "/admin/health/processes",
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
   host: "/admin/settings/host",
@@ -258,6 +289,7 @@ export const INSTALLATION_HEALTH_GUIDES: {
   upgrading: string;
   changedDefaults: string;
   queueWorkers: string;
+  processes: string;
   selfHeartbeat: string;
   selfHeartbeatOnKubernetes: string;
   encryptionSecretMismatch: string;
@@ -269,6 +301,8 @@ export const INSTALLATION_HEALTH_GUIDES: {
   // Who works the queues on each install, and what to do when none does (#12927).
   queueWorkers:
     "/docs/self-hosted/architecture#when-no-server-works-the-queues",
+  // A process that keeps restarting, runs short of memory or blocks (#12763).
+  processes: "/docs/self-hosted/architecture#when-a-process-keeps-restarting",
   // Watching OneUptime from outside, and its heartbeat (#12784), on Docker Compose and on Kubernetes.
   selfHeartbeat:
     "/docs/installation/docker-compose#watch-oneuptime-from-outside",
@@ -557,6 +591,31 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Check that SELF_HEARTBEAT_URL in config.env, or selfMonitoring.heartbeatUrl in the Helm chart's values, is your Incoming Request monitor's URL, and that this server can reach it.",
     ),
+  },
+  /*
+   * The server's own processes (#12763). These are the words when nothing
+   * more is known; ProcessHealth words each finding for how the process
+   * ended (PROCESS_RESTARTING_WORDS) and gives the fix for the install.
+   */
+  [InstallationHealthFindingId.ProcessRestarting]: {
+    title: translationKey("Process restarts"),
+    words: PROCESS_RESTARTING_WORDS.unclean,
+    fix: PROCESS_RESTARTING_FIX,
+  },
+  [InstallationHealthFindingId.ProcessHeapPressure]: {
+    title: translationKey("Process memory"),
+    words: PROCESS_HEAP_PRESSURE_WORDS,
+    fix: PROCESS_MEMORY_FIX,
+  },
+  [InstallationHealthFindingId.ProcessEventLoopBlocked]: {
+    title: translationKey("Process event loop"),
+    words: PROCESS_EVENT_LOOP_BLOCKED_WORDS,
+    fix: PROCESS_EVENT_LOOP_BLOCKED_FIX,
+  },
+  [InstallationHealthFindingId.ProcessRoleMissing]: {
+    title: translationKey("Missing processes"),
+    words: PROCESS_ROLE_MISSING_WORDS,
+    fix: PROCESS_ROLE_MISSING_FIX,
   },
   /*
    * A global probe's fixes when OneUptime cannot tell whose settings in
@@ -1119,6 +1178,13 @@ export interface InstallationHealthFacts {
    * does not ask.
    */
   selfHeartbeat?: InstallationHealthSelfHeartbeat | null | undefined;
+  /*
+   * Every server process, its restarts and its failed boots, from what each
+   * writes to Valkey (#12763, ProcessRegistry). Null when Valkey could not
+   * be read: nothing is said of them then. Left out by a reader that does
+   * not ask.
+   */
+  processes?: ProcessFleet | null | undefined;
   /*
    * The global probes that are behind - their monitors checked, or their
    * network devices polled, later than their interval (#9488, #9499) - each
@@ -2614,6 +2680,47 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * The server's own processes (#12763): a host that keeps restarting -
+   * something to fix from PROCESS_RESTARTS_FIX_COUNT restarts an hour - a
+   * heap near its limit, an event loop blocked, a role no process reports
+   * any more. Worded, and their fixes given for the install, by
+   * ProcessHealth; nothing when the processes could not be read.
+   */
+  public static processFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const ids: Record<ProcessFindingKind, InstallationHealthFindingId> = {
+      [ProcessFindingKind.Restarting]:
+        InstallationHealthFindingId.ProcessRestarting,
+      [ProcessFindingKind.HeapPressure]:
+        InstallationHealthFindingId.ProcessHeapPressure,
+      [ProcessFindingKind.EventLoopBlocked]:
+        InstallationHealthFindingId.ProcessEventLoopBlocked,
+      [ProcessFindingKind.RoleMissing]:
+        InstallationHealthFindingId.ProcessRoleMissing,
+    };
+
+    return ProcessHealthUtil.getFindingSpecs(facts.processes).map(
+      (spec: ProcessFindingSpec): InstallationHealthFinding => {
+        return InstallationHealthUtil.finding({
+          id: spec.id,
+          level: spec.isFix
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: INSTALLATION_HEALTH_WORDS[ids[spec.kind]].title,
+          words: spec.words,
+          fix: spec.fix,
+          values: spec.values,
+          plurals: spec.plurals,
+          times: spec.times,
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.processes,
+          guidePath: INSTALLATION_HEALTH_GUIDES.processes,
+        });
+      },
+    );
+  }
+
+  /*
    * Each global probe that is behind, the one behind longest first: worth
    * a look, since its monitors are checked, if less often than set (#9488),
    * and the same of its network devices (#9499), each with its own fix. A
@@ -2956,6 +3063,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.queueWorkerFindings(facts),
       ...InstallationHealthUtil.ownCheckFindings(facts),
       ...InstallationHealthUtil.selfHeartbeatFindings(facts),
+      ...InstallationHealthUtil.processFindings(facts),
       ...InstallationHealthUtil.diskFindings(facts),
       ...InstallationHealthUtil.tlsCertificateFindings(facts),
       ...InstallationHealthUtil.enterpriseLicenseFindings(facts),
@@ -3003,6 +3111,8 @@ export default class InstallationHealthUtil {
             return QueueWorkersHealthUtil.isChecked(facts.queues);
           case InstallationHealthCheck.OwnChecks:
             return Boolean(facts.ownChecks);
+          case InstallationHealthCheck.Processes:
+            return Boolean(facts.processes);
           default:
             return true;
         }

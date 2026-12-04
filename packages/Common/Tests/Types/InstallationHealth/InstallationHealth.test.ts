@@ -172,6 +172,14 @@ function healthyFacts(
     // A server works it, and its scheduled jobs are on time (#12927).
     queues: [{ name: "Worker", waiting: 3, workers: 2, overdue: 0 }],
     ownChecks: { alertsLateSince: null, capacityLateSince: null },
+    // Every process read, and none restarting (#12763).
+    processes: {
+      checkedAt: EARLIER,
+      installKind: "docker-compose",
+      running: [],
+      ended: [],
+      missingRoles: [],
+    },
     version: {
       current: "14.0.108",
       latest: "14.0.108",

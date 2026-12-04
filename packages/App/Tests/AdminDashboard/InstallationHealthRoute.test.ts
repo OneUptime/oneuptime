@@ -83,6 +83,11 @@ import {
   InstallationHealthOwnChecks,
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
+import {
+  ProcessEnd,
+  ProcessEndedBoot,
+  ProcessFleet,
+} from "Common/Types/InstallationHealth/ProcessHealth";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -371,6 +376,106 @@ describe("the facts", () => {
 
     expect(ownChecks).not.toHaveBeenCalled();
     expect(withoutValkey.ownChecks).toBe(null);
+  });
+
+  /*
+   * #12763: every server process writes its version, memory and restarts to
+   * Valkey. Read, a process that keeps restarting is a finding; unread - a
+   * reader that fails, or Valkey down - the answer is as it was, with no
+   * error.
+   */
+  test("the server's processes are read from Valkey: one that keeps restarting is a finding, and unread they leave the answer as it was", async () => {
+    const nowMs: number = Date.now();
+    const at: (minutesAgo: number) => string = (minutesAgo: number): string => {
+      return new Date(nowMs - minutesAgo * 60 * 1000).toISOString();
+    };
+    const fleet: ProcessFleet = {
+      checkedAt: at(0),
+      installKind: ServerInstallKind.DockerCompose,
+      running: [
+        {
+          bootId: "boot-4",
+          hostname: "oneuptime-app-1",
+          role: "all",
+          version: "10.0.5",
+          startedAt: at(2),
+          reportedAt: at(0),
+          heapUsedBytes: 100 * 1024 * 1024,
+          heapLimitBytes: 2048 * 1024 * 1024,
+          rssBytes: 300 * 1024 * 1024,
+          memoryLimitBytes: null,
+          longestGcPauseMs: null,
+          samples: [],
+          uncleanRestartsLastHour: 3,
+        },
+      ],
+      ended: [1, 2, 3].map((index: number): ProcessEndedBoot => {
+        return {
+          bootId: `boot-${index}`,
+          hostname: "oneuptime-app-1",
+          role: "all",
+          version: "10.0.5",
+          startedAt: at(40 - index * 10),
+          endedAt: at(38 - index * 10),
+          end: ProcessEnd.Unclean,
+          error: null,
+          memoryPercent: 40,
+          isRestarted: true,
+        };
+      }),
+      missingRoles: [],
+    };
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        processes: async (): Promise<ProcessFleet | null> => {
+          return fleet;
+        },
+      }),
+    );
+
+    expect(facts.processes).toEqual(fleet);
+    expect(
+      InstallationHealthUtil.evaluate(facts).map(
+        (finding: InstallationHealthFinding): [string, string] => {
+          return [finding.id, finding.level];
+        },
+      ),
+    ).toEqual([
+      ["process-restarting-all-oneuptime-app-1", InstallationHealthLevel.Warn],
+    ]);
+
+    // A reader that fails: no processes, and nothing said of them.
+    const failed: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        processes: async (): Promise<ProcessFleet | null> => {
+          throw new Error("ETIMEDOUT");
+        },
+      }),
+    );
+
+    expect(failed.processes).toBeUndefined();
+    expect(InstallationHealthUtil.evaluate(failed)).toEqual([]);
+
+    // With Valkey down, they are not asked for.
+    const processes: Mock<() => Promise<ProcessFleet | null>> = jest.fn(
+      async (): Promise<ProcessFleet | null> => {
+        return fleet;
+      },
+    );
+
+    const withoutValkey: InstallationHealthFacts =
+      await getInstallationHealthFacts(
+        readers({
+          isValkeyConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          processes: processes,
+        }),
+      );
+
+    expect(processes).not.toHaveBeenCalled();
+    expect(withoutValkey.processes).toBeUndefined();
   });
 
   test("the products switched off on the server are read, and are no finding: a choice is not a fault (#7481)", async () => {
@@ -1214,6 +1319,8 @@ describe("over HTTP", () => {
     expect(body).toHaveProperty("postgresSessionDiagnostics");
     expect(body).toHaveProperty("postgresReadReplica");
     expect(body).toHaveProperty("tlsCertificates");
+    // Every server process (#12763): none read while Valkey is away.
+    expect(body["processes"]).toBe(null);
     expect(body).toHaveProperty("configWarnings");
     expect(Array.isArray(body["configWarnings"])).toBe(true);
   });

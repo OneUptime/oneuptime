@@ -38,6 +38,8 @@ import {
 import OwnCheckRuns from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
 import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
+import ProcessRegistry from "Common/Server/Utils/InstanceHealth/ProcessRegistry";
+import { ProcessFleet } from "Common/Types/InstallationHealth/ProcessHealth";
 import {
   InstallationHealthOwnChecks,
   InstallationHealthQueue,
@@ -1098,6 +1100,36 @@ router.get(
 );
 
 /*
+ * Every server process - app, worker, ingest, telemetry writer - with its
+ * version, its memory and its restarts, and the boots that ended in the
+ * last day with how each ended: a failed boot with its first error line
+ * (#12763, ProcessRegistry). OneUptime Health > Processes reads it. Every
+ * edition: a process that keeps restarting breaks any install. Null while
+ * Valkey cannot be read. A master admin's session only, as /capacity.
+ */
+router.get(
+  "/processes",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const processes: ProcessFleet | null = await ProcessRegistry.read();
+
+      return Response.sendJsonObjectResponse(req, res, {
+        processes: processes
+          ? (JSON.parse(JSON.stringify(processes)) as JSONObject)
+          : null,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * ---------------------------------------------------------------------------
  * What is wrong with this installation (#6826)
  *
@@ -1144,6 +1176,11 @@ export interface InstallationHealthReaders {
    * sends none, or while it could not be read.
    */
   selfHeartbeat?: () => Promise<InstallationHealthSelfHeartbeat | null>;
+  /*
+   * Every server process and how its boots ended (#12763), from what each
+   * writes to Valkey; null when Valkey could not be read.
+   */
+  processes?: () => Promise<ProcessFleet | null>;
   latestVersion: () => Promise<string | null>;
   serverSetup: () => Promise<ServerSetupChecklistAnswer>;
   // Which products the server switches off (#7481): what Settings > Products reads.
@@ -1539,6 +1576,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   },
   selfHeartbeat: (): Promise<InstallationHealthSelfHeartbeat | null> => {
     return SelfHeartbeat.getSelfHeartbeat();
+  },
+  processes: (): Promise<ProcessFleet | null> => {
+    return ProcessRegistry.read();
   },
   latestVersion: async (): Promise<string | null> => {
     const config: GlobalConfig | null = await GlobalConfigService.findOneById({
@@ -1961,6 +2001,16 @@ export async function getInstallationHealthFacts(
         )
       : null;
 
+  // Every server process, and how its boots ended, which is in Valkey too (#12763).
+  const processes: ProcessFleet | null =
+    isValkeyConnected && readers.processes
+      ? await readOr<ProcessFleet | null>(
+          readers.processes,
+          null,
+          "the server's processes",
+        )
+      : null;
+
   const postgresMigrations: JSONObject | undefined = migrations?.[
     "postgres"
   ] as JSONObject | undefined;
@@ -2013,6 +2063,8 @@ export async function getInstallationHealthFacts(
     ownChecks: ownChecks,
     // Only on a server that sends one: facts without it are as before.
     ...(selfHeartbeat ? { selfHeartbeat: selfHeartbeat } : {}),
+    // Only when read: facts without them say nothing of the processes.
+    ...(processes ? { processes: processes } : {}),
     globalProbesBehind: globalProbesBehind,
     probeWorkRefusals: probeWorkRefusals,
     probeFleetDiagnostics: probeFleetDiagnostics,
@@ -2194,6 +2246,7 @@ router.get(
         probeFleetDiagnostics,
         postgresReadReplica,
         tlsCertificates,
+        processes,
       ] = await Promise.all([
         getMigrationStatus(),
         getPostgresSchema(),
@@ -2281,6 +2334,16 @@ router.get(
           null,
           "TLS certificate summary for support bundle",
         ),
+        // Every server process, and the boots that ended in the last day (#12763).
+        Redis.isConnected()
+          ? readOr<ProcessFleet | null>(
+              (): Promise<ProcessFleet | null> => {
+                return ProcessRegistry.read();
+              },
+              null,
+              "the server's processes for support bundle",
+            )
+          : Promise.resolve(null),
       ]);
 
       const bundle: JSONObject = {
@@ -2313,6 +2376,9 @@ router.get(
         postgresSessionDiagnostics: getRedactedPostgresSessionDiagnostics(),
         postgresReadReplica,
         tlsCertificates,
+        processes: processes
+          ? (JSON.parse(JSON.stringify(processes)) as JSONObject)
+          : null,
         components: {
           postgres: postgresStats,
           clickhouse: clickhouseStats,

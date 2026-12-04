@@ -215,6 +215,7 @@ const COMMUNITY_ROUTES: Array<string> = [
   "/doctor",
   "/instance-health-logs",
   "/migrations",
+  "/processes",
   "/support-bundle",
   "/visitor-addresses",
 ];
@@ -962,6 +963,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
           "postgresSessionDiagnostics",
           "probeFleetDiagnostics",
           "probeWorkRefusals",
+          // Every server process, and the boots that ended in the last day (#12763).
+          "processes",
           "queueDiagnostics",
           "runtime",
           "tlsCertificates",
