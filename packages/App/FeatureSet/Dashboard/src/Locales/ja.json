@@ -68930,5 +68930,12 @@
   "Block Destination Confirmation": "ブロック宛先の確認",
   "Block Destination Confirmations": "ブロック宛先の確認",
   "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "OneUptime がブロックリストの宛先を最後に読み戻し、その宛先が保持するブロックを確認した日時の内部記録です。",
-  "Accounts Read": "読み取ったアカウント"
+  "Accounts Read": "読み取ったアカウント",
+  "A device waiting its turn keeps its monitors' status, and pages nobody, until it is polled. Its monitors say it is unreachable only once it has waited longer than this backlog explains.": "順番を待っているデバイスは、ポーリングされるまでモニターのステータスを保ち、誰も呼び出しません。モニターがこのデバイスを到達不能と判定するのは、このバックログで説明できるより長く待った場合だけです。",
+  "Its probe, {{probe}}, is {{count}} days behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "このデバイスのプローブ {{probe}} はネットワークデバイスのポーリングが {{count}} 日遅れているため、このデバイスは順番を待っています。ポーリングされるまで、モニターは前回のポーリングのステータスを保ちます。",
+  "Its probe, {{probe}}, is {{count}} days behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "このデバイスのプローブ {{probe}} はネットワークデバイスのポーリングが {{count}} 日遅れているため、このデバイスは順番を待っています。ポーリングされるまで、モニターは前回のポーリングのステータスを保ちます。",
+  "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "このデバイスのプローブ {{probe}} はネットワークデバイスのポーリングが {{count}} 時間遅れているため、このデバイスは順番を待っています。ポーリングされるまで、モニターは前回のポーリングのステータスを保ちます。",
+  "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "このデバイスのプローブ {{probe}} はネットワークデバイスのポーリングが {{count}} 時間遅れているため、このデバイスは順番を待っています。ポーリングされるまで、モニターは前回のポーリングのステータスを保ちます。",
+  "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "このデバイスのプローブ {{probe}} はネットワークデバイスのポーリングが {{count}} 分遅れているため、このデバイスは順番を待っています。ポーリングされるまで、モニターは前回のポーリングのステータスを保ちます。",
+  "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "このデバイスのプローブ {{probe}} はネットワークデバイスのポーリングが {{count}} 分遅れているため、このデバイスは順番を待っています。ポーリングされるまで、モニターは前回のポーリングのステータスを保ちます。"
 }

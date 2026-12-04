@@ -73,6 +73,13 @@ import { fetchProbeDevicePollCapacity } from "./ProbeDevicePollCapacity";
  * come due, so it is catching up and needs nothing. While the server cannot
  * tell (a probe before 18.3.0 does not say how many it may poll at once),
  * the page gives what it knows, then the fix it always gave.
+ *
+ * WHAT IT MEANS FOR ITS DEVICES (#12619). Since #12606, a device waiting
+ * its turn on a probe that is behind keeps its monitors' status until its
+ * poll comes, and its monitors say it is unreachable only once it has
+ * waited longer than the backlog explains. Network Device Polls says so
+ * under Behind, so the owner reading why their devices read Stale learns
+ * that nothing pages for the wait.
  */
 
 export const PROBE_BEHIND_GUIDE_PATH: string =
@@ -84,6 +91,12 @@ export interface ProbeChecksCopy {
   onTime: string;
   behind: string;
   behindWords: string;
+  /*
+   * What being behind means for the work's records, under behindWords: for
+   * network device polls, that a device waiting its turn keeps its
+   * monitors' status (#12619). None for monitor checks.
+   */
+  whileBehind?: string | undefined;
   behindFix: string;
   // In place of behindFix while OneUptime is not handing out the work.
   workRefusedFix: string;
@@ -126,6 +139,15 @@ export const PROBE_DEVICE_POLLS_COPY: ProbeChecksCopy = {
   behind: translationKey("Behind"),
   behindWords: translationKey(
     "Since {{time}}, its network devices have waited more than a minute past their poll time, so they are polled less often than set.",
+  ),
+  /*
+   * Since #12606, a device waiting its turn on a probe that is behind
+   * keeps its monitors' status until its poll comes, and is called
+   * unreachable only once it has waited longer than the probe's backlog
+   * explains (NetworkDeviceStalePoll).
+   */
+  whileBehind: translationKey(
+    "A device waiting its turn keeps its monitors' status, and pages nobody, until it is polled. Its monitors say it is unreachable only once it has waited longer than this backlog explains.",
   ),
   // {{setting}}: the probe's setting, drawn as code.
   behindFix: translationKey(
@@ -408,6 +430,14 @@ const ProbeChecksElement: FunctionComponent<ComponentProps> = (
           ),
         })}
       </p>
+      {copy.whileBehind ? (
+        <p
+          className="break-words text-sm text-gray-700"
+          data-testid={`${testId}-while-behind`}
+        >
+          {translator.translateText(copy.whileBehind)}
+        </p>
+      ) : null}
       {workRefusedSince ? (
         <p
           className="break-words text-sm text-gray-600"

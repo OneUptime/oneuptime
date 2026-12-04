@@ -129,6 +129,7 @@ import { NETWORK_DEVICE_METRIC_DESCRIPTIONS } from "../../Components/MetricDescr
 import DeviceStatusUtil, {
   BOUND_MONITOR_PENDING_TOOLTIP,
   DEVICE_BOUND_MONITOR_SELECT,
+  DEVICE_PROBE_WAIT_SELECT,
   DEVICE_STATUS_SELECT,
   DeviceReachabilityResult,
   NEVER_POLLED_PENDING_TOOLTIP,
@@ -141,7 +142,7 @@ import DeviceStatusUtil, {
   SNMP_FAILING_QUALIFIER,
   UNBOUND_MONITOR_BACKED_PENDING_TOOLTIP,
   getBoundMonitorNotCheckedQualifier,
-  getStaleTooltip,
+  getStaleQualifierTooltip,
   hasNoSnmpInventory,
   isSnmpFailing,
   isUnboundMonitorBackedDevice,
@@ -1671,7 +1672,10 @@ const NetworkDevices: FunctionComponent<
                     text="Stale"
                     color={Yellow500}
                     size={PillSize.Small}
-                    tooltip={getStaleTooltip(reachability.staleWindowInMinutes)}
+                    tooltip={getStaleQualifierTooltip(
+                      item,
+                      reachability.staleWindowInMinutes,
+                    )}
                   />,
                 );
               }
@@ -2140,6 +2144,12 @@ const NetworkDevices: FunctionComponent<
           monitorId: true,
           // For the "Monitoring off" and "Monitor archived" qualifiers.
           ...DEVICE_BOUND_MONITOR_SELECT,
+          /*
+           * For the Stale pill: whether the device waits its turn on a
+           * probe that is behind, and which (#12619). Added to what the
+           * Probe column reads of the probe, not in place of it.
+           */
+          ...DEVICE_PROBE_WAIT_SELECT,
           interfacesDown: true,
           sysName: true,
           /*

@@ -68930,5 +68930,12 @@
   "Block Destination Confirmation": "封鎖目標確認",
   "Block Destination Confirmations": "封鎖目標確認",
   "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "OneUptime 最後一次回讀封鎖清單目標並在其中找到其所持有的封鎖的時間的內部記錄。",
-  "Accounts Read": "已讀取的帳戶"
+  "Accounts Read": "已讀取的帳戶",
+  "A device waiting its turn keeps its monitors' status, and pages nobody, until it is polled. Its monitors say it is unreachable only once it has waited longer than this backlog explains.": "排隊等待輪詢的裝置在被輪詢之前會保留其監測器的狀態，也不會呼叫任何人。只有當它的等待時間超出此積壓所能解釋的範圍時，其監測器才會判定它無法連線。",
+  "Its probe, {{probe}}, is {{count}} days behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 天，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。",
+  "Its probe, {{probe}}, is {{count}} days behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 天，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。",
+  "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 小時，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。",
+  "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 小時，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。",
+  "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 分鐘，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。",
+  "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 分鐘，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。"
 }

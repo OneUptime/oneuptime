@@ -68930,5 +68930,12 @@
   "Block Destination Confirmation": "차단 대상 확인",
   "Block Destination Confirmations": "차단 대상 확인",
   "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "OneUptime이 차단 목록 대상을 마지막으로 다시 읽어 그 대상이 유지하는 차단을 확인한 시각의 내부 기록입니다.",
-  "Accounts Read": "읽은 계정"
+  "Accounts Read": "읽은 계정",
+  "A device waiting its turn keeps its monitors' status, and pages nobody, until it is polled. Its monitors say it is unreachable only once it has waited longer than this backlog explains.": "순서를 기다리는 디바이스는 폴링될 때까지 모니터의 상태를 유지하며 아무도 호출하지 않습니다. 모니터는 이 백로그로 설명되는 시간보다 더 오래 기다린 경우에만 이 디바이스를 연결 불가로 판단합니다.",
+  "Its probe, {{probe}}, is {{count}} days behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "이 디바이스의 프로브({{probe}})가 네트워크 디바이스 폴링에서 {{count}}일 지연되어 있어 이 디바이스는 순서를 기다립니다. 폴링될 때까지 모니터는 마지막 폴링의 상태를 유지합니다.",
+  "Its probe, {{probe}}, is {{count}} days behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "이 디바이스의 프로브({{probe}})가 네트워크 디바이스 폴링에서 {{count}}일 지연되어 있어 이 디바이스는 순서를 기다립니다. 폴링될 때까지 모니터는 마지막 폴링의 상태를 유지합니다.",
+  "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "이 디바이스의 프로브({{probe}})가 네트워크 디바이스 폴링에서 {{count}}시간 지연되어 있어 이 디바이스는 순서를 기다립니다. 폴링될 때까지 모니터는 마지막 폴링의 상태를 유지합니다.",
+  "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "이 디바이스의 프로브({{probe}})가 네트워크 디바이스 폴링에서 {{count}}시간 지연되어 있어 이 디바이스는 순서를 기다립니다. 폴링될 때까지 모니터는 마지막 폴링의 상태를 유지합니다.",
+  "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "이 디바이스의 프로브({{probe}})가 네트워크 디바이스 폴링에서 {{count}}분 지연되어 있어 이 디바이스는 순서를 기다립니다. 폴링될 때까지 모니터는 마지막 폴링의 상태를 유지합니다.",
+  "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "이 디바이스의 프로브({{probe}})가 네트워크 디바이스 폴링에서 {{count}}분 지연되어 있어 이 디바이스는 순서를 기다립니다. 폴링될 때까지 모니터는 마지막 폴링의 상태를 유지합니다."
 }
