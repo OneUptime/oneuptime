@@ -128,6 +128,9 @@ const COMMAND_TIMEOUT_MS = 30 * 1000;
 
 // How many lines of a service's log a finding shows.
 const LOG_LINES = 12;
+// How far back a finding looks for the line that says what failed, and how many frames of a stack trace it shows.
+const ERROR_SEARCH_LINES = 200;
+const STACK_FRAMES_SHOWN = 3;
 // How far back --logs reads each service's log, and how many errors it shows.
 const ERROR_SCAN_LINES = 500;
 const ERRORS_PER_SERVICE = 5;
@@ -141,6 +144,8 @@ const MINIMUM_FREE_DISK_TO_RUN_BYTES = 2 * 1000 * 1000 * 1000;
 
 // A line of a log that reports an error, for --logs.
 const ERROR_LINE = /\b(error|fatal|exception|panic|failed|unhandled)\b/i;
+// A line of a Node.js stack trace: "    at Object.<anonymous> (/usr/src/app/Index.js:10:5)".
+const STACK_FRAME_LINE = /^\s+at\s/;
 
 /*
  * Every entry of the Docker Compose guide's troubleshooting list, and what
@@ -789,6 +794,75 @@ const logLinesOf = (output, limit) => {
 };
 
 /*
+ * Pure: a log's lines with each run of stack frames cut to its first
+ * three, and a line that says how many more there were.
+ */
+const withFewerFramesOf = (lines) => {
+  const shown = [];
+  let frames = 0;
+  let hidden = 0;
+  const sayHidden = () => {
+    if (hidden > 0) {
+      shown.push(`    ... ${hidden} more ${hidden === 1 ? "frame" : "frames"}`);
+      hidden = 0;
+    }
+  };
+
+  for (const line of lines) {
+    if (STACK_FRAME_LINE.test(line)) {
+      frames += 1;
+
+      if (frames <= STACK_FRAMES_SHOWN) {
+        shown.push(line);
+      } else {
+        hidden += 1;
+      }
+    } else {
+      sayHidden();
+      frames = 0;
+      shown.push(line);
+    }
+  }
+
+  sayHidden();
+
+  return shown;
+};
+
+/*
+ * Pure: what a finding shows of a service's log, from its last lines (as
+ * logLinesOf reads them): the last LOG_LINES, with runs of stack frames cut
+ * short, and before them, when they do not show it, the last line that says
+ * what failed and the two after it (#12823). A Node.js crash ends with a
+ * stack trace that alone fills the lines a finding shows, and the error
+ * above it is what says why.
+ */
+const logDetailsOf = (lines) => {
+  const shown = withFewerFramesOf(lines);
+  const tailStart = Math.max(0, shown.length - LOG_LINES);
+  let errorAt = -1;
+
+  for (let index = shown.length - 1; index >= 0; index -= 1) {
+    if (ERROR_LINE.test(shown[index]) && !STACK_FRAME_LINE.test(shown[index])) {
+      errorAt = index;
+      break;
+    }
+  }
+
+  if (errorAt === -1 || errorAt >= tailStart) {
+    return shown.slice(tailStart);
+  }
+
+  if (errorAt + 3 >= tailStart) {
+    return shown.slice(errorAt);
+  }
+
+  return shown
+    .slice(errorAt, errorAt + 3)
+    .concat(["..."], shown.slice(tailStart));
+};
+
+/*
  * Extracts CoreSSL lines from app container logs, preserving up to 2 immediate
  * continuation lines after each CoreSSL line so multi-line errors logged by
  * `logger.error(err)` right after `CoreSSL:EnsurePrimaryHostCertificate: failed`
@@ -923,6 +997,161 @@ const serviceFindings = (services, containers, logsOf, settings) => {
   }
 
   return findings;
+};
+
+/*
+ * What each service depends on (depends_on), from `docker compose config
+ * --format json`: { service: [services] }, {} when it says nothing.
+ */
+const dependsOnOf = (output) => {
+  let config;
+
+  try {
+    config = JSON.parse(String(output || ""));
+  } catch (_error) {
+    return {};
+  }
+
+  const rendered = (config && config.services) || {};
+  const dependsOn = {};
+
+  for (const service of Object.keys(rendered)) {
+    const given = (rendered[service] && rendered[service].depends_on) || {};
+
+    dependsOn[service] = Array.isArray(given)
+      ? given.slice()
+      : Object.keys(given);
+  }
+
+  return dependsOn;
+};
+
+/*
+ * Pure: the services that wait for one that fails, by the one they wait
+ * for: { app: ["ingress", "probe-1", "global-runner"] } (#12823). Compose
+ * starts a service only once those it depends on are healthy: while app
+ * keeps restarting, it never starts ingress, probe-1 and global-runner,
+ * which are left created, or with no container when it gave up on them.
+ * That is no fault of theirs, and npm start would only wait for app again.
+ * A service waits through others that wait in turn (probe-1 for ingress,
+ * which waits for app). `readDependsOn()` gives what each service depends
+ * on, and is asked only when a service has not started while another
+ * fails.
+ */
+const waitingServicesOf = (services, containers, readDependsOn) => {
+  const conditionOf = (service) => {
+    const container = containers.find((entry) => {
+      return entry.Service === service;
+    });
+
+    if (!container) {
+      return "waiting";
+    }
+
+    const state = String(container.State || "").toLowerCase();
+    const health = String(container.Health || "").toLowerCase();
+
+    if (state === "created") {
+      return "waiting";
+    }
+
+    if (
+      state === "running" &&
+      health !== "unhealthy" &&
+      health !== "starting"
+    ) {
+      return "up";
+    }
+
+    return "failing";
+  };
+  const conditions = {};
+
+  for (const service of services) {
+    conditions[service] = conditionOf(service);
+  }
+
+  const has = (condition) => {
+    return services.some((service) => {
+      return conditions[service] === condition;
+    });
+  };
+
+  if (!has("waiting") || !has("failing")) {
+    return {};
+  }
+
+  const dependsOn = readDependsOn() || {};
+  // The first service that fails that `service` waits for, through those that wait in turn.
+  const failingOf = (service, seen) => {
+    for (const dependency of dependsOn[service] || []) {
+      if (seen.indexOf(dependency) !== -1) {
+        continue;
+      }
+
+      if (conditions[dependency] === "failing") {
+        return dependency;
+      }
+
+      if (conditions[dependency] === "waiting") {
+        const failing = failingOf(dependency, seen.concat([dependency]));
+
+        if (failing) {
+          return failing;
+        }
+      }
+    }
+
+    return null;
+  };
+  const waiting = {};
+
+  for (const service of services) {
+    const failing =
+      conditions[service] === "waiting" ? failingOf(service, [service]) : null;
+
+    if (failing) {
+      waiting[failing] = (waiting[failing] || []).concat([service]);
+    }
+  }
+
+  return waiting;
+};
+
+/*
+ * Pure: the services check's findings, the finding of each service that
+ * others wait for naming them (waitingServicesOf). Each finding of that
+ * check starts "The <service> service".
+ */
+const withWaitingServices = (findings, waiting) => {
+  const named = [];
+
+  return findings.map((entry) => {
+    const service = Object.keys(waiting).find((name) => {
+      return (
+        named.indexOf(name) === -1 &&
+        entry.message.indexOf(`The ${name} service `) === 0
+      );
+    });
+
+    if (!service) {
+      return entry;
+    }
+
+    named.push(service);
+
+    const others = waiting[service];
+    const note =
+      others.length === 1
+        ? `The ${others[0]} service waits for it, so it has not started.`
+        : `The ${listed(others)} services wait for it, so they have not started.`;
+    const lastLines = " Its last lines:";
+    const message = entry.message.endsWith(lastLines)
+      ? `${entry.message.slice(0, -lastLines.length)} ${note}${lastLines}`
+      : `${entry.message} ${note}`;
+
+    return Object.assign({}, entry, { message: message });
+  });
 };
 
 /*
@@ -1770,18 +1999,19 @@ const run = async (options) => {
       Object.assign({ cwd: cwd, env: composeEnv }, extra || {}),
     );
   };
+  // What a finding shows of a service's log (logDetailsOf).
   const logsOf = (service, lines) => {
     const result = runInCwd("docker", [
       "compose",
       "logs",
       "--no-color",
       "--tail",
-      String(lines || LOG_LINES),
+      String(lines || ERROR_SEARCH_LINES),
       service,
     ]);
 
     return succeeded(result)
-      ? logLinesOf(result.stdout, lines || LOG_LINES)
+      ? logDetailsOf(logLinesOf(result.stdout, lines || ERROR_SEARCH_LINES))
       : [];
   };
 
@@ -1873,14 +2103,34 @@ const run = async (options) => {
           return entry.Service;
         });
 
+      // A service that waits for one that fails is named in that one's finding (#12823).
+      const waiting = waitingServicesOf(serviceNames, parsedContainers, () => {
+        const rendered = runInCwd("docker", [
+          "compose",
+          "config",
+          "--format",
+          "json",
+        ]);
+
+        return succeeded(rendered) ? dependsOnOf(rendered.stdout) : {};
+      });
+      const waitingNames = Object.keys(waiting).reduce((names, service) => {
+        return names.concat(waiting[service]);
+      }, []);
+
       add(
-        serviceFindings(
-          serviceNames,
-          parsedContainers,
-          (service) => {
-            return logsOf(service);
-          },
-          settings,
+        withWaitingServices(
+          serviceFindings(
+            serviceNames.filter((service) => {
+              return waitingNames.indexOf(service) === -1;
+            }),
+            parsedContainers,
+            (service) => {
+              return logsOf(service);
+            },
+            settings,
+          ),
+          waiting,
         ),
       );
     }
@@ -2149,8 +2399,13 @@ module.exports = {
   configFindings,
   containersOf,
   logLinesOf,
+  withFewerFramesOf,
+  logDetailsOf,
   coreSslLogLinesOf,
   serviceFindings,
+  dependsOnOf,
+  waitingServicesOf,
+  withWaitingServices,
   heapOutOfMemoryHint,
   recentErrorsOf,
   publicUrlOf,

@@ -34,8 +34,14 @@ const {
   configFindings,
   containersOf,
   logLinesOf,
+  withFewerFramesOf,
+  logDetailsOf,
   coreSslLogLinesOf,
   serviceFindings,
+  dependsOnOf,
+  waitingServicesOf,
+  withWaitingServices,
+  LOG_LINES,
   heapOutOfMemoryHint,
   recentErrorsOf,
   publicUrlOf,
@@ -89,6 +95,26 @@ const SERVICES = [
 const settingsOf = (lines) => {
   return readSettings(lines.join("\n"));
 };
+
+/*
+ * docker-compose.yml's services with what each depends on, as `docker
+ * compose config --format json` renders them: ingress, probe-1 and
+ * global-runner wait for app, and every service for the datastores.
+ */
+const RENDERED_DEPENDS_ON = (() => {
+  const compose = require("js-yaml").load(
+    fs.readFileSync(path.join(REPO_ROOT, "docker-compose.yml"), "utf8"),
+  );
+  const services = {};
+
+  for (const service of SERVICES) {
+    services[service] = {
+      depends_on: (compose.services[service] || {}).depends_on || {},
+    };
+  }
+
+  return { services: services };
+})();
 
 const VALID_ACME_KEY = Buffer.from(
   "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtest\n-----END PRIVATE KEY-----\n",
@@ -188,6 +214,15 @@ const fakeDocker = (state) => {
 
     if (args[0] === "compose" && args[1] === "version") {
       return ok("2.29.7");
+    }
+
+    // What each service depends on, as Compose renders docker-compose.yml (#12823).
+    if (
+      args[0] === "compose" &&
+      args[1] === "config" &&
+      args.indexOf("--format") !== -1
+    ) {
+      return ok(JSON.stringify(RENDERED_DEPENDS_ON));
     }
 
     if (args[0] === "compose" && args[1] === "config") {
@@ -746,6 +781,342 @@ describe("the services", () => {
     ].join("\n");
 
     expect(logLinesOf(log, 2)).toEqual(["second", "Error: third | with a bar"]);
+  });
+});
+
+describe("a crash's error line, and the services that wait for one that fails (#12823)", () => {
+  const frames = (count) => {
+    const lines = [];
+
+    for (let index = 1; index <= count; index += 1) {
+      lines.push(`    at frame${index} (/usr/src/app/Index.js:${index}:5)`);
+    }
+
+    return lines;
+  };
+  // How a Node.js process that crashed ends its log.
+  const CRASH = ["Server is starting"]
+    .concat([
+      "/usr/src/app/node_modules/pg/lib/client.js:132",
+      "Error: connect ECONNREFUSED 172.18.0.2:5432",
+    ])
+    .concat(frames(14))
+    .concat(["", "Node.js v26.1.1"]);
+
+  test("a crash whose last lines are all stack frames still shows its error line, and three frames", () => {
+    const lines = CRASH.filter(Boolean);
+
+    // The tail alone is frames and the version: the error is above it.
+    expect(
+      lines.slice(-LOG_LINES).some((line) => {
+        return line.indexOf("Error:") !== -1;
+      }),
+    ).toBe(false);
+    expect(logDetailsOf(lines)).toEqual([
+      "Server is starting",
+      "/usr/src/app/node_modules/pg/lib/client.js:132",
+      "Error: connect ECONNREFUSED 172.18.0.2:5432",
+      "    at frame1 (/usr/src/app/Index.js:1:5)",
+      "    at frame2 (/usr/src/app/Index.js:2:5)",
+      "    at frame3 (/usr/src/app/Index.js:3:5)",
+      "    ... 11 more frames",
+      "Node.js v26.1.1",
+    ]);
+  });
+
+  test("an error with more than a finding's lines after it: the error and the two lines after it, then the last lines", () => {
+    const after = [];
+
+    for (let index = 1; index <= 20; index += 1) {
+      after.push(`shutting down ${index}`);
+    }
+
+    const details = logDetailsOf(
+      ["started", "Error: boom", "    at here (a.js:1:1)", "cause: x"].concat(
+        after,
+      ),
+    );
+
+    expect(details).toEqual(
+      ["Error: boom", "    at here (a.js:1:1)", "cause: x", "..."].concat(
+        after.slice(-LOG_LINES),
+      ),
+    );
+  });
+
+  test("an error just above the last lines leaves no gap and says no line twice", () => {
+    const tail = [];
+
+    for (let index = 1; index <= LOG_LINES; index += 1) {
+      tail.push(`line ${index}`);
+    }
+
+    expect(logDetailsOf(["Error: boom", "next"].concat(tail))).toEqual(
+      ["Error: boom", "next"].concat(tail),
+    );
+  });
+
+  test("a log without an error, or whose error is among its last lines, shows its last lines", () => {
+    const quiet = [];
+
+    for (let index = 1; index <= 30; index += 1) {
+      quiet.push(`line ${index}`);
+    }
+
+    expect(logDetailsOf(quiet)).toEqual(quiet.slice(-LOG_LINES));
+    expect(logDetailsOf(["a", "Error: boom", "b"])).toEqual([
+      "a",
+      "Error: boom",
+      "b",
+    ]);
+    expect(logDetailsOf([])).toEqual([]);
+  });
+
+  test("a frame is no error line, whatever its file is called", () => {
+    const lines = ["Error: the real one"]
+      .concat(frames(2))
+      .concat(["    at handler (/usr/src/app/node_modules/x/error.js:1:1)"])
+      .concat(frames(12));
+
+    expect(logDetailsOf(lines)[0]).toBe("Error: the real one");
+  });
+
+  test("each run of frames is cut to three, with how many more there were", () => {
+    expect(
+      withFewerFramesOf(
+        ["Error: one"]
+          .concat(frames(4))
+          .concat(["Error: two"])
+          .concat(frames(3)),
+      ),
+    ).toEqual(
+      ["Error: one"]
+        .concat(frames(3))
+        .concat(["    ... 1 more frame", "Error: two"])
+        .concat(frames(3)),
+    );
+  });
+
+  test("npm run doctor shows a crash-looping app's error line", async () => {
+    const result = await runDoctor({
+      docker: {
+        containers: SERVICES.map((service) => {
+          return running(
+            service,
+            service === "app" ? { State: "restarting" } : {},
+          );
+        }),
+        logs: {
+          app: CRASH.map((line) => {
+            return `app-1  | ${line}`;
+          }).join("\n"),
+        },
+      },
+    });
+
+    expect(result.output).toContain(
+      "        Error: connect ECONNREFUSED 172.18.0.2:5432",
+    );
+    expect(result.output).toContain("        ... 11 more frames");
+  });
+
+  test("what each service depends on, as Compose renders it", () => {
+    expect(dependsOnOf(JSON.stringify(RENDERED_DEPENDS_ON))).toEqual({
+      postgres: [],
+      valkey: [],
+      clickhouse: [],
+      app: ["postgres", "valkey", "clickhouse"],
+      "probe-1": ["postgres", "valkey", "clickhouse", "app", "ingress"],
+      "global-runner": ["postgres", "valkey", "clickhouse", "app"],
+      ingress: ["postgres", "valkey", "clickhouse", "app"],
+    });
+    expect(
+      dependsOnOf(JSON.stringify({ services: { a: { depends_on: ["b"] } } })),
+    ).toEqual({ a: ["b"] });
+    expect(dependsOnOf("not json")).toEqual({});
+  });
+
+  const DEPENDS_ON = dependsOnOf(JSON.stringify(RENDERED_DEPENDS_ON));
+  const APP_CRASHING = running("app", { State: "restarting" });
+  const created = (service) => {
+    return running(service, { State: "created" });
+  };
+
+  test("ingress, probe-1 and global-runner, created or with no container, wait for an app that keeps restarting", () => {
+    const containers = [
+      running("postgres"),
+      running("valkey"),
+      running("clickhouse"),
+      APP_CRASHING,
+      created("probe-1"),
+      created("ingress"),
+    ];
+
+    expect(
+      waitingServicesOf(SERVICES, containers, () => {
+        return DEPENDS_ON;
+      }),
+    ).toEqual({ app: ["probe-1", "global-runner", "ingress"] });
+  });
+
+  test("a service waits through one that waits in turn, and every service for a datastore that fails", () => {
+    const containers = [
+      running("postgres", { Health: "unhealthy" }),
+      running("valkey"),
+      running("clickhouse"),
+      created("app"),
+      created("probe-1"),
+      created("global-runner"),
+      created("ingress"),
+    ];
+
+    expect(
+      waitingServicesOf(SERVICES, containers, () => {
+        return DEPENDS_ON;
+      }),
+    ).toEqual({
+      postgres: ["app", "probe-1", "global-runner", "ingress"],
+    });
+  });
+
+  test("a service that has not started while all it depends on run waits for nothing: it is said on its own", () => {
+    // global-runner has no container; ingress, which it does not depend on, keeps restarting.
+    const containers = SERVICES.filter((service) => {
+      return service !== "global-runner";
+    }).map((service) => {
+      return running(
+        service,
+        service === "ingress" ? { State: "restarting" } : {},
+      );
+    });
+
+    expect(
+      waitingServicesOf(SERVICES, containers, () => {
+        return DEPENDS_ON;
+      }),
+    ).toEqual({});
+  });
+
+  test("what each service depends on is read only when a service has not started while another fails", () => {
+    let read = 0;
+    const readDependsOn = () => {
+      read += 1;
+      return DEPENDS_ON;
+    };
+
+    waitingServicesOf(
+      SERVICES,
+      SERVICES.map((service) => {
+        return running(service);
+      }),
+      readDependsOn,
+    );
+    waitingServicesOf(
+      SERVICES,
+      SERVICES.map((service) => {
+        return service === "app" ? APP_CRASHING : running(service);
+      }),
+      readDependsOn,
+    );
+    waitingServicesOf(["app", "ingress"], [created("ingress")], readDependsOn);
+
+    expect(read).toBe(0);
+  });
+
+  test("services that depend on each other end the search", () => {
+    expect(
+      waitingServicesOf(
+        ["a", "b", "c"],
+        [created("a"), created("b"), running("c", { State: "exited" })],
+        () => {
+          return { a: ["b"], b: ["a"] };
+        },
+      ),
+    ).toEqual({});
+  });
+
+  test("the finding of the service others wait for names them, before its last lines", () => {
+    const findings = [
+      finding(
+        "fix",
+        "The app service keeps restarting, so it never stays up. Its last lines:",
+        "Read the lines above. For more, run npm run logs --services=app.",
+        ["Error: boom"],
+      ),
+      finding(
+        "warn",
+        "The clickhouse service is still starting.",
+        "Wait a minute, then run npm run doctor again.",
+      ),
+    ];
+
+    expect(
+      withWaitingServices(findings, {
+        app: ["probe-1", "global-runner", "ingress"],
+        clickhouse: ["app"],
+      }),
+    ).toEqual([
+      finding(
+        "fix",
+        "The app service keeps restarting, so it never stays up. The probe-1, global-runner and ingress services wait for it, so they have not started. Its last lines:",
+        "Read the lines above. For more, run npm run logs --services=app.",
+        ["Error: boom"],
+      ),
+      finding(
+        "warn",
+        "The clickhouse service is still starting. The app service waits for it, so it has not started.",
+        "Wait a minute, then run npm run doctor again.",
+      ),
+    ]);
+  });
+
+  test("with app crash-looping, one finding to fix for app names the services waiting for it, and they have none of their own", async () => {
+    const result = await runDoctor({
+      network: { ready: { status: 502, body: "" } },
+      docker: {
+        containers: [
+          running("postgres"),
+          running("valkey"),
+          running("clickhouse"),
+          APP_CRASHING,
+          created("probe-1"),
+          created("ingress"),
+        ],
+        logs: {
+          app: CRASH.map((line) => {
+            return `app-1  | ${line}`;
+          }).join("\n"),
+        },
+      },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "  ✗ The app service keeps restarting, so it never stays up. The probe-1, global-runner and ingress services wait for it, so they have not started. Its last lines:",
+    );
+    expect(
+      result.output.match(/The (probe-1|global-runner|ingress) service /g),
+    ).toBeNull();
+    expect(result.output).not.toContain("npm start to start");
+    // Their logs, empty while they wait, are not read.
+    expect(
+      result.docker.calls.filter((call) => {
+        return call.indexOf("docker compose logs") === 0;
+      }),
+    ).toEqual([`docker compose logs --no-color --tail 200 app`]);
+  });
+
+  test("a healthy install reads nothing more", async () => {
+    const result = await runDoctor({});
+
+    expect(
+      result.docker.calls.some((call) => {
+        return (
+          call.indexOf("--format json") !== -1 &&
+          call.indexOf(" config ") !== -1
+        );
+      }),
+    ).toBe(false);
   });
 });
 
