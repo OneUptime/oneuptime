@@ -143,7 +143,7 @@ npm run doctor
 按 [chart 的故障排除指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)中的步骤，针对你的集群运行 chart 的诊断脚本。它只读取，最后按严重程度给出它发现的问题摘要。
 :::
 
-**已生效的标志：** doctor 以 **Everything looks right.** 结束，并以 `0` 退出。有需要修复的问题时以 `1` 退出，无法运行检查时以 `2` 退出。在 Kubernetes 上，摘要中没有任何 `CRITICAL` 发现。
+**已生效的标志：** doctor 以 **Everything looks right.** 结束，并以 `0` 退出。有需要修复的问题时以 `1` 退出，无法运行检查时以 `2` 退出。On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## 监控点什么并接收告警
 
