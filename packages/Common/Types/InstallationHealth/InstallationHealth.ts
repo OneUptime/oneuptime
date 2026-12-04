@@ -43,6 +43,17 @@ import ServerSetupChecklistUtil, {
   ServerSetupStatus,
   SERVER_SETUP_ADMIN_PATHS,
 } from "../ServerSetup/ServerSetupChecklist";
+import {
+  ClickhouseDistributionQueueState,
+  ClickhouseInsertRefusal,
+  ClickhouseInsertRefusalCode,
+  ClickhouseInsertRefusalGroup,
+  ClickhouseKeeperState,
+  ClickhouseReplicasState,
+  formatClickhouseTableList,
+  groupClickhouseInsertRefusals,
+  isClickhouseKeeperUnreachable,
+} from "../AnalyticsDatabase/ClickhouseReplicationHealth";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -120,6 +131,16 @@ export enum InstallationHealthFindingId {
   ClickhouseInsertBackpressure = "clickhouse-insert-backpressure",
   ClickhouseFailedMutations = "clickhouse-failed-mutations",
   ClickhouseTooManyParts = "clickhouse-too-many-parts",
+  // Read-only tables, Keeper and the distributed insert queue (#12765).
+  ClickhouseReplicasReadOnly = "clickhouse-replicas-read-only",
+  ClickhouseKeeperUnreachable = "clickhouse-keeper-unreachable",
+  ClickhouseDistributionQueue = "clickhouse-distribution-queue",
+  /*
+   * Inserts ClickHouse refused for a reason no retry gets past (#12765):
+   * its finding's id is this and the refusal's code
+   * ("clickhouse-inserts-refused-242"), one finding a reason.
+   */
+  ClickhouseInsertsRefused = "clickhouse-inserts-refused",
   MigrationFailed = "migration-failed",
   MigrationsPending = "migrations-pending",
   ClickhouseDisk = "clickhouse-disk",
@@ -234,6 +255,39 @@ export const INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX: Readonly<{
     "Grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
   ),
 };
+
+/*
+ * ClickHouse's read-only tables (#12765): how many, in the reader's plural
+ * ("{{readOnly}}"), and the words when they lost their Keeper session.
+ */
+export const INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} ClickHouse table is read-only"),
+    other: translationKey("{{count}} ClickHouse tables are read-only"),
+  };
+
+export const INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS: string =
+  translationKey(
+    "{{readOnly}} ({{tables}}) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+  );
+
+// The files ClickHouse holds for its shards ("{{files}}").
+export const INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} file"),
+    other: translationKey("{{count}} files"),
+  };
+
+/*
+ * A refused insert's fix when ClickHouse no longer takes OneUptime's
+ * password (AUTHENTICATION_FAILED). Each other refusal's fix is the fix of
+ * what causes it: a full disk's, by how the server was installed; a
+ * read-only table's; Keeper's.
+ */
+export const INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX: string =
+  translationKey(
+    "ClickHouse no longer takes OneUptime's user name and password. Set CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env, or the ClickHouse user and password in the Helm values, to the ones ClickHouse has, and restart OneUptime.",
+  );
 
 /*
  * A queue with more jobs than this waiting is behind. BullMQ keeps the last
@@ -421,6 +475,42 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Enable telemetry batching or fan-in writes, or give ClickHouse more CPU and disk I/O for merges.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseReplicasReadOnly]: {
+    title: translationKey("ClickHouse read-only tables"),
+    words: translationKey(
+      "{{readOnly}} ({{tables}}). ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+    ),
+    fix: translationKey(
+      "Free ClickHouse's disk if it is full, and check that Keeper is running: on a single server it runs inside ClickHouse. Then run SYSTEM RESTART REPLICA on each read-only table in clickhouse-client (SELECT database, table FROM system.replicas WHERE is_readonly lists them). If ClickHouse says a table's metadata in Keeper is lost, run SYSTEM RESTORE REPLICA on it.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseKeeperUnreachable]: {
+    title: translationKey("ClickHouse Keeper"),
+    words: translationKey(
+      "ClickHouse cannot reach Keeper, so its tables turn read-only and it refuses every telemetry insert.",
+    ),
+    fix: translationKey(
+      "Check that Keeper is running and has room on its disk: on a single server it runs inside ClickHouse and keeps its log on ClickHouse's disk. Read ClickHouse's log for the Keeper error.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseDistributionQueue]: {
+    title: translationKey("ClickHouse distributed inserts"),
+    words: translationKey(
+      "ClickHouse holds {{files}} of telemetry for {{table}} that it could not pass on to its shards, after {{errors}} failed tries. That telemetry is not saved until they go through.",
+    ),
+    fix: translationKey(
+      "Read last_exception in system.distribution_queue for the reason, and fix what it names: a shard that is down, a read-only table, a full disk. ClickHouse then sends the files by itself; SYSTEM FLUSH DISTRIBUTED on the table sends them at once.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseInsertsRefused]: {
+    title: translationKey("ClickHouse refused inserts"),
+    words: translationKey(
+      "ClickHouse refused inserts into {{tables}}: {{error}}, most recently at {{time}}. That telemetry was not saved.",
+    ),
+    fix: translationKey(
+      "Read ClickHouse's log for the error, and fix what it names.",
     ),
   },
   [InstallationHealthFindingId.MigrationFailed]: {
@@ -895,6 +985,16 @@ export interface InstallationHealthClickhouseSnapshot {
     | InstallationHealthClickhousePartitionParts
     | null
     | undefined;
+  /*
+   * Read-only tables, the distributed insert queue and the Keeper session
+   * (#12765, Types/AnalyticsDatabase/ClickhouseReplicationHealth). Null
+   * when it could not be read; left out by a server from before them.
+   */
+  replicas?: ClickhouseReplicasState | null | undefined;
+  distributionQueue?: ClickhouseDistributionQueueState | null | undefined;
+  keeper?: ClickhouseKeeperState | null | undefined;
+  // The inserts ClickHouse refused of late, by table (Server/Utils/Telemetry/TelemetryInsertRefusals).
+  insertRefusals?: Array<ClickhouseInsertRefusal> | null | undefined;
 }
 
 // A private proxy IP shared by multiple signed-in users.
@@ -1677,7 +1777,131 @@ export default class InstallationHealthUtil {
       );
     }
 
+    // Read-only tables, Keeper and the distributed insert queue (#12765).
+    const replicas: ClickhouseReplicasState | null | undefined = ch.replicas;
+
+    if (replicas && replicas.readOnlyTables > 0) {
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseReplicasReadOnly
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.ClickhouseReplicasReadOnly,
+          level: InstallationHealthLevel.Fix,
+          title: words.title,
+          words:
+            replicas.sessionExpiredTables > 0
+              ? INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS
+              : words.words,
+          fix: words.fix,
+          values: {
+            tables: formatClickhouseTableList({
+              names: replicas.readOnlyTableNames,
+              count: replicas.readOnlyTables,
+            }),
+          },
+          plurals: {
+            readOnly: {
+              ...INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
+              count: replicas.readOnlyTables,
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    if (
+      isClickhouseKeeperUnreachable({ keeper: ch.keeper, replicas: replicas })
+    ) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ClickhouseKeeperUnreachable,
+          level: InstallationHealthLevel.Fix,
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    const queue: ClickhouseDistributionQueueState | null | undefined =
+      ch.distributionQueue;
+
+    if (queue && queue.failingFiles > 0) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ClickhouseDistributionQueue,
+          level: InstallationHealthLevel.Warn,
+          values: {
+            table: queue.failingTable || "unknown",
+            errors: String(queue.maxErrorCount),
+          },
+          plurals: {
+            files: {
+              ...INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
+              count: queue.failingFiles,
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    // The inserts ClickHouse refused of late, a finding a reason.
+    for (const group of groupClickhouseInsertRefusals(
+      ch.insertRefusals || [],
+    )) {
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseInsertsRefused
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.ClickhouseInsertsRefused}-${group.code}`,
+          level: InstallationHealthLevel.Fix,
+          title: words.title,
+          words: words.words,
+          fix: InstallationHealthUtil.clickhouseInsertRefusalFix(facts, group),
+          values: { tables: group.tables.join(", "), error: group.name },
+          times: { time: group.lastAt },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
     return findings;
+  }
+
+  /*
+   * A refused insert's fix (#12765): the fix of what causes it - a full
+   * disk's, by how the server was installed; a read-only table's; Keeper's
+   * - or, for a password ClickHouse no longer takes, what to set.
+   */
+  private static clickhouseInsertRefusalFix(
+    facts: InstallationHealthFacts,
+    group: ClickhouseInsertRefusalGroup,
+  ): string {
+    switch (group.code) {
+      case ClickhouseInsertRefusalCode.NotEnoughSpace:
+        return InstallationHealthUtil.clickhouseDiskFix(facts);
+      case ClickhouseInsertRefusalCode.TableIsReadOnly:
+        return INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseReplicasReadOnly
+        ].fix;
+      case ClickhouseInsertRefusalCode.KeeperException:
+      case ClickhouseInsertRefusalCode.NoZookeeper:
+        return INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseKeeperUnreachable
+        ].fix;
+      case ClickhouseInsertRefusalCode.AuthenticationFailed:
+        return INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX;
+      default:
+        return INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseInsertsRefused
+        ].fix;
+    }
   }
 
   public static probeFleetFindings(
@@ -2208,11 +2432,6 @@ export default class InstallationHealthUtil {
 
     const words: { title: string; words: string; fix: string } =
       INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClickhouseDisk];
-    // How the server was installed, as its Backups check says it.
-    const installKind: ServerInstallKind | undefined =
-      facts.serverSetup?.checks.find((check: ServerSetupCheckResult) => {
-        return check.id === ServerSetupCheckId.Backups;
-      })?.installKind;
 
     return [
       InstallationHealthUtil.finding({
@@ -2223,12 +2442,7 @@ export default class InstallationHealthUtil {
             : InstallationHealthLevel.Warn,
         title: words.title,
         words: words.words,
-        fix:
-          installKind === ServerInstallKind.Kubernetes
-            ? INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes
-            : installKind === ServerInstallKind.DockerCompose
-              ? INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerCompose
-              : words.fix,
+        fix: InstallationHealthUtil.clickhouseDiskFix(facts),
         values: {
           disk: fullest.name,
           free: InstallationHealthUtil.formatBytes(fullest.freeInBytes),
@@ -2237,6 +2451,29 @@ export default class InstallationHealthUtil {
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
       }),
     ];
+  }
+
+  /*
+   * ClickHouse's disk's fix (#12783): the Helm value that sizes its volume,
+   * or the Docker Compose server's own disk, as the server's Backups check
+   * says it was installed; the catalogue's when it cannot tell.
+   */
+  private static clickhouseDiskFix(facts: InstallationHealthFacts): string {
+    const installKind: ServerInstallKind | undefined =
+      facts.serverSetup?.checks.find((check: ServerSetupCheckResult) => {
+        return check.id === ServerSetupCheckId.Backups;
+      })?.installKind;
+
+    if (installKind === ServerInstallKind.Kubernetes) {
+      return INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes;
+    }
+
+    if (installKind === ServerInstallKind.DockerCompose) {
+      return INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerCompose;
+    }
+
+    return INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClickhouseDisk]
+      .fix;
   }
 
   // The queue furthest behind, when one is.

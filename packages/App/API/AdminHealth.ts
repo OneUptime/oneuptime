@@ -36,6 +36,8 @@ import {
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
+import TelemetryInsertRefusals from "Common/Server/Utils/Telemetry/TelemetryInsertRefusals";
+import { ClickhouseInsertRefusal } from "Common/Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 import GreenlockUtil, {
   TlsCertificateDiagnosticItem,
@@ -1468,9 +1470,10 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     },
   clickhouseHealth:
     async (): Promise<InstallationHealthClickhouseSnapshot | null> => {
-      const [doctorStats, isBackpressureActive]: [
+      const [doctorStats, isBackpressureActive, insertRefusals]: [
         ClickhouseDoctorHealthSnapshot | null,
         boolean,
+        Array<ClickhouseInsertRefusal> | null,
       ] = await Promise.all([
         ClickhouseAppInstance.getDataSource()
           ? getClickhouseDoctorHealth()
@@ -1478,12 +1481,18 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
         Redis.isConnected()
           ? TelemetryInsertBackpressure.isActive()
           : Promise.resolve(false),
+        // The inserts ClickHouse refused, as the writers met them (#12765).
+        TelemetryInsertRefusals.read(),
       ]);
 
       return {
         isInsertBackpressureActive: isBackpressureActive,
         failedMutations: doctorStats?.failedMutations ?? null,
         maxPartsPerPartition: doctorStats?.maxPartsPerPartition ?? null,
+        replicas: doctorStats?.replication?.replicas ?? null,
+        distributionQueue: doctorStats?.replication?.distributionQueue ?? null,
+        keeper: doctorStats?.replication?.keeper ?? null,
+        insertRefusals: insertRefusals,
       };
     },
   migrations: (): Promise<JSONObject> => {

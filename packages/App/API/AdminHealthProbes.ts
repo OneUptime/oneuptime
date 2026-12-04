@@ -20,6 +20,10 @@ import {
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import { getTelemetryIngestionBySignal } from "Common/Server/Utils/InstanceHealth/TelemetryIngestion";
+import {
+  ClickhouseReplicationReading,
+  readClickhouseReplicationHealth,
+} from "Common/Server/Utils/AnalyticsDatabase/ClickhouseReplicationReader";
 
 /*
  * ---------------------------------------------------------------------------
@@ -1893,11 +1897,15 @@ export interface ClickhouseDoctorHealthSnapshot {
     partition: string;
     parts: number;
   } | null;
+  // Read-only tables, the distributed insert queue and Keeper (#12765).
+  replication: ClickhouseReplicationReading | null;
 }
 
 /*
  * Lightweight, bounded ClickHouse health snapshot for /api/admin/health/doctor:
  * failed mutations and the highest active part count in any single partition.
+ * And read-only tables, the distributed insert queue and the Keeper session
+ * (#12765): three small aggregates, each of which fails alone.
  */
 export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealthSnapshot | null> {
   const client: ReturnType<typeof ClickhouseAppInstance.getDataSource> =
@@ -1910,6 +1918,7 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
   const snapshot: ClickhouseDoctorHealthSnapshot = {
     failedMutations: null,
     maxPartsPerPartition: null,
+    replication: null,
   };
 
   try {
@@ -1961,6 +1970,8 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
     logger.debug("AdminHealth: clickhouse doctor partition parts probe failed");
     logger.debug(err);
   }
+
+  snapshot.replication = await readClickhouseReplicationHealth(client);
 
   return snapshot;
 }

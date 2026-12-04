@@ -8,6 +8,7 @@ ClickHouse keeps all of a server's telemetry: its logs, metrics, traces, excepti
 - [Give ClickHouse more room](#give-clickhouse-more-room): A bigger disk, or less telemetry.
 - [Automatic pruning](#automatic-pruning): Delete the oldest telemetry to make room.
 - [Set them from your configuration](#set-them-from-your-configuration): Helm values or `config.env`, for a new server.
+- [When ClickHouse refuses telemetry](#when-clickhouse-refuses-telemetry): Read-only tables, and Keeper.
 :::
 
 ## What You Are Told
@@ -78,6 +79,37 @@ clickhouseCapacity:
 - A value changed in the configuration later is not applied. Change it on the page.
 - Each value is checked as the page checks it. One that would be refused, such as a target above the trigger, is left out, and the server's log says why. The others are still set.
 - Leave a value empty to keep OneUptime's default.
+
+## When ClickHouse Refuses Telemetry
+
+Every ClickHouse table OneUptime keeps telemetry in is replicated, and ClickHouse Keeper coordinates it, on a single server too. There, Keeper runs inside ClickHouse and keeps its log on ClickHouse's disk, so a full disk can stop Keeper. A table whose Keeper session is lost turns read-only, and ClickHouse refuses every insert into it while it still answers. OneUptime Health's overview, and `npm run doctor`, say so:
+
+| Finding | What it means |
+| --- | --- |
+| **ClickHouse refused inserts** | In the last 10 minutes ClickHouse refused telemetry, and says why: `NOT_ENOUGH_SPACE` (a full disk), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` or `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (it no longer takes OneUptime's ClickHouse password). That telemetry was not saved. |
+| **ClickHouse read-only tables** | The tables ClickHouse holds read-only, by name. |
+| **ClickHouse Keeper** | ClickHouse cannot reach Keeper. |
+| **ClickHouse distributed inserts** | Telemetry ClickHouse holds for its shards and could not send on, with the table. |
+
+To bring read-only tables back:
+
+:::steps
+### Give ClickHouse room
+If a disk is full, [give ClickHouse more room](#give-clickhouse-more-room) first.
+
+### Check Keeper
+On a single server, Keeper is ClickHouse itself: read ClickHouse's log for the Keeper error. With the Altinity operator, check the `<release>-clickhouse-keeper` pods.
+
+### Restart the read-only tables
+In `clickhouse-client`, list them, then restart each one:
+
+```sql
+SELECT database, table FROM system.replicas WHERE is_readonly;
+SYSTEM RESTART REPLICA oneuptime.LogItemV3Local;
+```
+
+If ClickHouse says a table's metadata in Keeper is lost, run `SYSTEM RESTORE REPLICA` on it instead.
+:::
 
 ## Next Steps
 

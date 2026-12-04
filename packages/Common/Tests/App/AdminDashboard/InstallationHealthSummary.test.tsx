@@ -72,6 +72,11 @@ import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
 import InstallationHealthUtil, {
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
@@ -84,6 +89,7 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import { JSONObject } from "../../../Types/JSON";
+import { ClickhouseInsertRefusalCode } from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import {
   ServerSendingChannel,
   ServerSendingState,
@@ -386,6 +392,42 @@ describe("the card", () => {
   });
 
   /*
+   * #12765: ClickHouse refused the logs' inserts - a read-only table - and
+   * still answered a ping, so the card said "Everything looks right." The
+   * refusal the writers kept is on the card at the next check.
+   */
+  test("an insert ClickHouse refused is on the card at the next check, which table and why", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        clickhouseHealth: {
+          insertRefusals: [
+            {
+              table: "LogItemV3",
+              code: ClickhouseInsertRefusalCode.TableIsReadOnly,
+              at: EARLIER,
+            },
+          ],
+        },
+      }),
+    );
+
+    await renderIn("en");
+
+    const row: HTMLElement = screen.getByTestId(
+      "installation-health-clickhouse-inserts-refused-242",
+    );
+
+    expect(row).toHaveAttribute("data-level", "fix");
+    expect(withoutIsolateMarks(row.textContent || "")).toContain(
+      "ClickHouse refused inserts into Log: TABLE_IS_READ_ONLY, most recently at",
+    );
+    expect(
+      within(row).getByRole("link", { name: "ClickHouse refused inserts" }),
+    ).toHaveAttribute("href", "/admin/health/clickhouse");
+  });
+
+  /*
    * A read the server could not explain says what failed, why, the
    * reference of its log lines with a copy button, and where to look - the
    * doctor's command - but no link to OneUptime Health, which is the page
@@ -626,6 +668,11 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
+  ...Object.values(INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX),
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES.other,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
+  INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES.other,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];

@@ -7,7 +7,10 @@ import InstallationHealthUtil, {
   CLICKHOUSE_PARTITION_PARTS_WARN_LIMIT,
   ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS,
   INSTALLATION_HEALTH_ADMIN_PATHS,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
   INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
@@ -18,6 +21,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_WORDS,
   InstallationHealthAnswer,
   InstallationHealthCheck,
+  InstallationHealthClickhouseSnapshot,
   InstallationHealthFacts,
   InstallationHealthFinding,
   InstallationHealthFindingId,
@@ -36,6 +40,10 @@ import InstallationHealthUtil, {
   VALKEY_MEMORY_WARN_PERCENT,
   VALKEY_REJECTED_CONNECTIONS_FIX_COUNT,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import {
+  ClickhouseInsertRefusalCode,
+  ClickhouseReplicasState,
+} from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
 import {
   ProbeFleetDiagnosticsSummary,
@@ -1678,6 +1686,313 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
         }),
       );
       expect(partsFix.level).toBe(InstallationHealthLevel.Fix);
+    });
+  });
+
+  /*
+   * #12765: a ClickHouse table whose Keeper session expired - Keeper down,
+   * its disk full - turns read-only and ClickHouse refuses every insert
+   * into it, while it still answers a ping.
+   */
+  describe("ClickHouse tables that refuse inserts (#12765)", () => {
+    const AT: string = "2026-12-04T10:00:00.000Z";
+
+    function replicas(
+      overrides: Partial<ClickhouseReplicasState> = {},
+    ): ClickhouseReplicasState {
+      return {
+        tables: 38,
+        readOnlyTables: 0,
+        sessionExpiredTables: 0,
+        maxDelaySeconds: 0,
+        missingReplicas: 0,
+        readOnlyTableNames: [],
+        ...overrides,
+      };
+    }
+
+    // A healthy single node, as the doctor reads it.
+    function healthyClickhouse(
+      overrides: Partial<InstallationHealthClickhouseSnapshot> = {},
+    ): InstallationHealthClickhouseSnapshot {
+      return {
+        isInsertBackpressureActive: false,
+        failedMutations: 0,
+        maxPartsPerPartition: null,
+        replicas: replicas(),
+        distributionQueue: {
+          files: 0,
+          failingFiles: 0,
+          maxErrorCount: 0,
+          failingTable: null,
+        },
+        keeper: { sessions: 1, expiredSessions: 0, errorCode: null },
+        insertRefusals: [],
+        ...overrides,
+      };
+    }
+
+    test("a healthy single node says nothing, nor one whose replication could not be read", () => {
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({ clickhouseHealth: healthyClickhouse() }),
+        ),
+      ).toEqual([]);
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              replicas: null,
+              distributionQueue: null,
+              keeper: null,
+              insertRefusals: null,
+            }),
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("a read-only table is something to fix, named, with the commands that bring it back", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          clickhouseHealth: healthyClickhouse({
+            replicas: replicas({
+              readOnlyTables: 1,
+              readOnlyTableNames: ["oneuptime.LogItemV3Local"],
+            }),
+          }),
+        }),
+      );
+
+      expect(finding.id).toBe(
+        InstallationHealthFindingId.ClickhouseReplicasReadOnly,
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.sentence).toBe(
+        "1 ClickHouse table is read-only (oneuptime.LogItemV3Local). ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+      );
+      expect(finding.plurals).toEqual({
+        readOnly: {
+          ...INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
+          count: 1,
+        },
+      });
+      expect(finding.fixSentence).toContain("Free ClickHouse's disk");
+      expect(finding.fixSentence).toContain("SYSTEM RESTART REPLICA");
+      expect(finding.fixSentence).toContain("SYSTEM RESTORE REPLICA");
+      expect(finding.adminPath).toBe(
+        INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+      );
+    });
+
+    test("tables read-only since Keeper's session expired say so, and that ClickHouse cannot reach Keeper", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              replicas: replicas({
+                readOnlyTables: 7,
+                sessionExpiredTables: 7,
+                readOnlyTableNames: [
+                  "oneuptime.ExceptionItemV3Local",
+                  "oneuptime.LogItemV3Local",
+                  "oneuptime.MetricItemV3Local",
+                  "oneuptime.MonitorLogV4Local",
+                  "oneuptime.SpanItemV3Local",
+                ],
+              }),
+              keeper: { sessions: 1, expiredSessions: 1, errorCode: null },
+            }),
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.ClickhouseReplicasReadOnly,
+        InstallationHealthFindingId.ClickhouseKeeperUnreachable,
+      ]);
+      expect(findings[0]!.words).toBe(
+        INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
+      );
+      expect(findings[0]!.sentence).toBe(
+        "7 ClickHouse tables are read-only (oneuptime.ExceptionItemV3Local, oneuptime.LogItemV3Local, oneuptime.MetricItemV3Local, oneuptime.MonitorLogV4Local, oneuptime.SpanItemV3Local, …) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+      );
+      expect(findings[1]!.level).toBe(InstallationHealthLevel.Fix);
+      expect(findings[1]!.sentence).toBe(
+        "ClickHouse cannot reach Keeper, so its tables turn read-only and it refuses every telemetry insert.",
+      );
+    });
+
+    test("a ClickHouse that answers with a Keeper error cannot reach Keeper", () => {
+      expect(
+        only(
+          healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              keeper: { sessions: 0, expiredSessions: 0, errorCode: "999" },
+            }),
+          }),
+        ).id,
+      ).toBe(InstallationHealthFindingId.ClickhouseKeeperUnreachable);
+    });
+
+    test("files stuck in the distributed insert queue are worth a look; files on their way are not", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          clickhouseHealth: healthyClickhouse({
+            distributionQueue: {
+              files: 130,
+              failingFiles: 120,
+              maxErrorCount: 57,
+              failingTable: "LogItemV3",
+            },
+          }),
+        }),
+      );
+
+      expect(finding.id).toBe(
+        InstallationHealthFindingId.ClickhouseDistributionQueue,
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+      expect(finding.sentence).toBe(
+        "ClickHouse holds 120 files of telemetry for LogItemV3 that it could not pass on to its shards, after 57 failed tries. That telemetry is not saved until they go through.",
+      );
+      expect(finding.fixSentence).toContain("SYSTEM FLUSH DISTRIBUTED");
+
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              distributionQueue: {
+                files: 40,
+                failingFiles: 0,
+                maxErrorCount: 0,
+                failingTable: null,
+              },
+            }),
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("an insert refused with TABLE_IS_READ_ONLY: which table, why and when, and the read-only fix", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          clickhouseHealth: healthyClickhouse({
+            insertRefusals: [
+              {
+                table: "LogItemV3",
+                code: ClickhouseInsertRefusalCode.TableIsReadOnly,
+                at: AT,
+              },
+            ],
+          }),
+        }),
+      );
+
+      expect(finding.id).toBe("clickhouse-inserts-refused-242");
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.sentence).toBe(
+        "ClickHouse refused inserts into Log: TABLE_IS_READ_ONLY, most recently at 2026-12-04 10:00 UTC. That telemetry was not saved.",
+      );
+      expect(finding.times).toEqual({ time: AT });
+      expect(finding.fix).toBe(
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseReplicasReadOnly
+        ].fix,
+      );
+    });
+
+    test("each reason its own finding and fix: a full disk's for how the server was installed, Keeper's, a password's", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            serverSetup: checklist({
+              installKind: ServerInstallKind.Kubernetes,
+            }),
+            clickhouseHealth: healthyClickhouse({
+              insertRefusals: [
+                {
+                  table: "SpanItemV3",
+                  code: ClickhouseInsertRefusalCode.AuthenticationFailed,
+                  at: AT,
+                },
+                {
+                  table: "MetricItemV3",
+                  code: ClickhouseInsertRefusalCode.KeeperException,
+                  at: AT,
+                },
+                {
+                  table: "LogItemV3",
+                  code: ClickhouseInsertRefusalCode.NotEnoughSpace,
+                  at: AT,
+                },
+                {
+                  table: "SpanItemV3",
+                  code: ClickhouseInsertRefusalCode.NotEnoughSpace,
+                  at: "2026-12-04T09:59:00.000Z",
+                },
+              ],
+            }),
+          }),
+        );
+
+      expect(
+        findings.map(
+          (finding: InstallationHealthFinding): [string, string | null] => {
+            return [finding.id, finding.fix];
+          },
+        ),
+      ).toEqual([
+        [
+          "clickhouse-inserts-refused-243",
+          INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes,
+        ],
+        [
+          "clickhouse-inserts-refused-999",
+          INSTALLATION_HEALTH_WORDS[
+            InstallationHealthFindingId.ClickhouseKeeperUnreachable
+          ].fix,
+        ],
+        [
+          "clickhouse-inserts-refused-516",
+          INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+        ],
+      ]);
+      expect(findings[0]!.sentence).toBe(
+        "ClickHouse refused inserts into Log, Span: NOT_ENOUGH_SPACE, most recently at 2026-12-04 10:00 UTC. That telemetry was not saved.",
+      );
+    });
+
+    test("read back in a browser, a refusal keeps its time to write the reader's way, and a count its plural", () => {
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              replicas: replicas({
+                readOnlyTables: 2,
+                readOnlyTableNames: [
+                  "oneuptime.LogItemV3Local",
+                  "oneuptime.SpanItemV3Local",
+                ],
+              }),
+              insertRefusals: [
+                {
+                  table: "LogItemV3",
+                  code: ClickhouseInsertRefusalCode.TableIsReadOnly,
+                  at: AT,
+                },
+              ],
+            }),
+          }),
+          addressProof: null,
+          checkedAt: AT,
+        },
+      );
+
+      expect(
+        InstallationHealthUtil.parseAnswer(
+          JSON.parse(JSON.stringify(answer)) as unknown,
+        )?.findings,
+      ).toEqual(answer.findings);
     });
   });
 
