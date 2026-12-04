@@ -38,6 +38,7 @@ const RELEASE = "ou";
 const {
   SETTINGS,
   OTHER_SETTINGS,
+  SECRETS_READ_FROM_FILES,
   exportHelmValues,
   toYaml,
   main,
@@ -169,6 +170,81 @@ describe("every setting of config.example.env", () => {
         inTemplate: false,
       });
     }
+  });
+});
+
+describe("the keys OneUptime reads from a file (#12881)", () => {
+  test("are those Common/Server/Utils/SecretFiles.ts lists, and the database's password", () => {
+    const source = fs.readFileSync(
+      path.join(REPO_ROOT, "packages/Common/Server/Utils/SecretFiles.ts"),
+      "utf8",
+    );
+    const list = source
+      .split("export const SECRETS_READ_FROM_FILES")[1]
+      .split("];")[0];
+    const names = Array.from(list.matchAll(/"([A-Z0-9_]+)"/g), (match) => {
+      return match[1];
+    });
+
+    expect(names.length).toBeGreaterThan(10);
+    expect(SECRETS_READ_FROM_FILES.slice().sort()).toEqual(
+      names.concat("DATABASE_PASSWORD").sort(),
+    );
+  });
+
+  test("a key read only from its file: neither config.env's value nor its placeholder goes across, and both settings say what to do", () => {
+    for (const held of ["", "please-change-this-to-random-value"]) {
+      const result = exportHelmValues(
+        installedConfig({
+          ENCRYPTION_SECRET: held,
+          ENCRYPTION_SECRET_FILE: "/run/secrets/encryption_secret",
+        }),
+        TEMPLATE,
+      );
+
+      expect(valueAt(result.values, "encryptionSecret")).toBeUndefined();
+      expect(carriedKeys(result)).not.toContain("ENCRYPTION_SECRET");
+      expect(reasonFor(result, "ENCRYPTION_SECRET")).toContain(
+        "/run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE names",
+      );
+      expect(reasonFor(result, "ENCRYPTION_SECRET")).toContain(
+        "encryptionSecret",
+      );
+      expect(reasonFor(result, "ENCRYPTION_SECRET_FILE")).toContain(
+        "OneUptime reads ENCRYPTION_SECRET from this file",
+      );
+    }
+  });
+
+  test("a key other containers read from config.env too goes across, and its file is named", () => {
+    const result = exportHelmValues(
+      installedConfig({
+        ONEUPTIME_SECRET: "the-secret-the-ingress-reads",
+        ONEUPTIME_SECRET_FILE: "/run/secrets/oneuptime_secret",
+        DATABASE_PASSWORD_FILE: "/run/secrets/database_password",
+      }),
+      TEMPLATE,
+    );
+
+    expect(valueAt(result.values, "oneuptimeSecret")).toBe(
+      "the-secret-the-ingress-reads",
+    );
+    expect(reasonFor(result, "ONEUPTIME_SECRET_FILE")).toContain(
+      "OneUptime reads ONEUPTIME_SECRET from this file",
+    );
+    expect(reasonFor(result, "DATABASE_PASSWORD_FILE")).toContain(
+      "OneUptime reads DATABASE_PASSWORD from this file",
+    );
+    // A setting that is no key's file is still one config.example.env does not have.
+    expect(
+      reasonFor(
+        exportHelmValues(
+          installedConfig({ APP_TAG_FILE: "/run/secrets/tag" }),
+          TEMPLATE,
+        ),
+        "APP_TAG_FILE",
+      ),
+    ).toBe("config.example.env has no such setting");
   });
 });
 

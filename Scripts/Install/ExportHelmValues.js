@@ -5,6 +5,7 @@ const path = require("path");
 const {
   readSettings,
   isPlaceholderValue,
+  isConfigValueUnused,
 } = require("./ReplacePlaceholderSecrets");
 
 /*
@@ -78,6 +79,55 @@ const OWN_CLICKHOUSE = "the chart's ClickHouse has its own";
 const OWN_VALKEY = "the chart's Valkey has its own";
 const FOR_EXTERNAL =
   "only for a PostgreSQL that Docker Compose does not run, and DATABASE_HOST names the one it runs";
+const SECRETS_ON_KUBERNETES =
+  "https://oneuptime.com/docs/self-hosted/hardening#kubernetes";
+
+/*
+ * THE KEYS ONEUPTIME READS FROM A FILE (#12881)
+ *
+ * NAME_FILE in config.env has OneUptime read NAME from that file, at a path
+ * inside Docker Compose's containers (a Docker secret's, say), which the
+ * chart's pods do not have and this script does not read. So each NAME_FILE
+ * is named, with what to do: give the chart what the file holds, or give the
+ * pods the file. ENCRYPTION_SECRET and LETS_ENCRYPT_ACCOUNT_KEY are then the
+ * file's alone (isConfigValueUnused): what config.env holds for them, empty
+ * or a placeholder, is not the key OneUptime runs with, so it is not carried
+ * either. The others other containers read from config.env as well, so it
+ * keeps them, and they are carried as before. The list is
+ * Common/Server/Utils/SecretFiles.ts's SECRETS_READ_FROM_FILES, and
+ * DATABASE_PASSWORD, whose file the app reads for each connection
+ * (Tests/Ops/ExportHelmValues.test.js keeps them the same).
+ */
+const SECRETS_READ_FROM_FILES = [
+  "ENCRYPTION_SECRET",
+  "ONEUPTIME_SECRET",
+  "REGISTER_PROBE_KEY",
+  "CLICKHOUSE_PASSWORD",
+  "VALKEY_PASSWORD",
+  "VALKEY_SENTINEL_PASSWORD",
+  "VALKEY_QUEUE_PASSWORD",
+  "VALKEY_QUEUE_SENTINEL_PASSWORD",
+  "GLOBAL_EMAIL_SMTP_PASSWORD",
+  "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET",
+  "GLOBAL_EMAIL_SENDGRID_API_KEY",
+  "GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY",
+  "GLOBAL_EMAIL_MAILGUN_API_KEY",
+  "GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN",
+  "GLOBAL_EMAIL_RESEND_API_KEY",
+  "GLOBAL_TWILIO_AUTH_TOKEN",
+  "VAPID_PRIVATE_KEY",
+  "LETS_ENCRYPT_ACCOUNT_KEY",
+  "DATABASE_PASSWORD",
+];
+
+// The NAME a NAME_FILE setting reads from a file, or null.
+const secretOfFileSetting = (key) => {
+  const match = /^(.+)_FILE$/.exec(key);
+
+  return match && SECRETS_READ_FROM_FILES.indexOf(match[1]) !== -1
+    ? match[1]
+    : null;
+};
 
 /*
  * Values a setting can hold, and what the chart's value is made of. Each
@@ -1380,10 +1430,14 @@ const exportHelmValues = (settings, defaults) => {
     const shipped = defaults.has(key) ? defaults.get(key) : "";
 
     if (!spec) {
+      const secret = secretOfFileSetting(key);
+
       if (text) {
         notCarried.push({
           key: key,
-          reason: "config.example.env has no such setting",
+          reason: secret
+            ? `OneUptime reads ${secret} from this file, at a path inside Docker Compose's containers that the chart's pods do not have: give the chart what the file holds as ${secret}'s value, or give the pods the file as ${SECRETS_ON_KUBERNETES} says`
+            : "config.example.env has no such setting",
         });
       }
 
@@ -1400,6 +1454,15 @@ const exportHelmValues = (settings, defaults) => {
       spec = Object.assign({}, side, {
         always: Boolean(spec.always || side.always),
       });
+    }
+
+    // OneUptime reads it from the file NAME_FILE names, not from config.env.
+    if (isConfigValueUnused(settings, key)) {
+      notCarried.push({
+        key: key,
+        reason: `OneUptime reads it from ${String(settings.get(`${key}_FILE`)).trim()}, the file ${key}_FILE names, and not from config.env: put what that file holds in ${pathsOf(spec).join(", ")}, or give the pods the file as ${SECRETS_ON_KUBERNETES} says`,
+      });
+      continue;
     }
 
     if (text === shipped && !(spec.always && text)) {
@@ -1621,6 +1684,7 @@ if (require.main === module) {
 module.exports = {
   SETTINGS,
   OTHER_SETTINGS,
+  SECRETS_READ_FROM_FILES,
   ALIASES,
   STORES,
   exportHelmValues,
