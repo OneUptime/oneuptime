@@ -142,6 +142,30 @@ jest.mock("../../../UI/Components/ModelDetail/CardModelDetail", () => {
   };
 });
 
+/*
+ * OneUptime Cloud (billing on) or a self-hosted server: as config.env says
+ * (the suites run with BILLING_ENABLED=true), unless a test says otherwise.
+ */
+const mockBillingInEnvironment: boolean =
+  process.env["BILLING_ENABLED"] === "true";
+let mockBillingEnabled: boolean = mockBillingInEnvironment;
+
+jest.mock("../../../UI/Config", () => {
+  const actualConfig: Record<string, unknown> = jest.requireActual(
+    "../../../UI/Config",
+  ) as Record<string, unknown>;
+
+  const mockedConfig: Record<string, unknown> = { ...actualConfig };
+
+  Object.defineProperty(mockedConfig, "BILLING_ENABLED", {
+    get: (): boolean => {
+      return mockBillingEnabled;
+    },
+  });
+
+  return mockedConfig;
+});
+
 import DataRetentionSettings from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/Index";
 import ResolvedRecordRetentionLimitsCard from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/ResolvedRecordRetentionLimitsCard";
 import ResolvedRecordRetentionLimitsCopy, {
@@ -1494,6 +1518,20 @@ describe("in German", () => {
 });
 
 describe("Settings > Data Retention", () => {
+  /*
+   * On a self-hosted server, where the page draws every card: the
+   * notification and run log, full check and AI history cards are not on
+   * OneUptime Cloud (AdminLogRetentionCard, AdminFullCheckRetentionCard and
+   * AdminAIHistoryRetentionCard say so of each).
+   */
+  beforeEach(() => {
+    mockBillingEnabled = false;
+  });
+
+  afterEach(() => {
+    mockBillingEnabled = mockBillingInEnvironment;
+  });
+
   test("starts with Resolved Incidents and Resolved Alerts, before Monitor Log Retention", async () => {
     await renderWith(<DataRetentionSettings />);
     await screen.findAllByTestId(MAXIMUM);
