@@ -184,9 +184,24 @@ enterpriseMarketplace:
     # reporting secret, with consumer-id, entitlement-id and reporting-key).
     reportingSecret: ""
 
-# The `helm test` hook pod (templates/tests/test.yaml).
+# `helm test <release> --logs` (templates/tests/test.yaml): checks OneUptime
+# from inside the cluster. It asks an app pod what is wrong - the same checks
+# as diagnose.sh and Admin > OneUptime Health: the databases, the migrations,
+# the queues, the disks - and prints each finding with its fix, then asks the
+# chart's ingress gateway for OneUptime with Host: <host>. A finding to fix
+# fails the test; the server's setup steps still open (email, HTTPS, sign-ups)
+# are listed, and do not.
 testHook:
   enabled: true
+  # Also ask <httpProtocol>://<host>, the address people open, from inside the
+  # cluster, through whatever stands in front of OneUptime (DNS, a load
+  # balancer, an ingress controller, the certificate). Off by default: many
+  # load balancers do not answer a request from inside their own cluster,
+  # however well the address opens from outside it.
+  external: false
+  # The test pod's resources. Empty: requests 50m CPU and 64Mi memory, and a
+  # 256Mi memory limit.
+  resources: {}
 
 # Leave these empty and the chart generates a long random value for each on
 # install, into the `<release>-secrets` Secret, and keeps it across upgrades.

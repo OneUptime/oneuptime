@@ -38,6 +38,16 @@ host is {{ $.Values.host }}, so only this computer can open OneUptime. To open i
   helm upgrade {{ $.Release.Name }} oneuptime/oneuptime --namespace {{ $.Release.Namespace }} --reset-then-reuse-values --set host=<that address>
 {{- end }}
 {{- /*
+  helm test (templates/tests/test.yaml, #12858) asks OneUptime what is wrong
+  with itself, from inside the cluster (tests/helm-test-hook_test.yaml).
+*/}}
+{{- if and (ne (($.Values.testHook).enabled) false) $.Values.app.enabled (not $.Values.deployment.disableDeployments) }}
+
+Once the pods are running, this checks OneUptime from inside the cluster, and prints anything wrong with its fix:
+
+  helm test {{ $.Release.Name }} --namespace {{ $.Release.Namespace }} --logs
+{{- end }}
+{{- /*
   `helm uninstall` keeps the Secrets of the keys and database passwords, and
   the databases' volumes. An install under the same name in the same
   namespace takes its keys and passwords from those Secrets, so it reads the

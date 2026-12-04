@@ -9976,10 +9976,18 @@
         },
         "testHook": {
             "type": "object",
-            "description": "The helm test hook pod.",
+            "description": "The helm test hook pod: `helm test <release> --logs` checks OneUptime from inside the cluster.",
             "properties": {
                 "enabled": {
                     "type": "boolean"
+                },
+                "external": {
+                    "type": "boolean",
+                    "description": "Also ask <httpProtocol>://<host> from inside the cluster, labelled as an external check."
+                },
+                "resources": {
+                    "type": "object",
+                    "description": "The test pod's resources. Empty: requests 50m CPU and 64Mi memory, and a 256Mi memory limit."
                 }
             },
             "additionalProperties": false
