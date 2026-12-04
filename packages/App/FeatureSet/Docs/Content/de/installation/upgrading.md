@@ -15,7 +15,7 @@ Drei Regeln machen ein Upgrade sicher:
 
 - **Aktualisieren Sie immer nur um eine Hauptversion** (zum Beispiel 6 → 7 → 8). Überspringen Sie keine Hauptversion.
 - **Neben- und Patch-Releases dürfen Sie beliebig überspringen** (zum Beispiel 8.1 → 8.4), sofern Sie deren Release-Notes beachten.
-- **Sichern Sie vor jedem Upgrade**, und prüfen Sie, dass sich die Sicherung wiederherstellen lässt.
+- **Sichern Sie vor jedem Upgrade**, und [prüfen Sie, dass sich die Sicherung wiederherstellen lässt](/docs/installation/disaster-recovery#rehearse-a-restore).
 
 ```mermaid title="Immer nur eine Hauptversion auf einmal"
 flowchart TB

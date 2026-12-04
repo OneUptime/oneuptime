@@ -15,7 +15,7 @@ Drie regels maken een upgrade veilig:
 
 - **Upgrade één hoofdversie tegelijk** (bijvoorbeeld 6 → 7 → 8). Sla geen enkele hoofdversie over.
 - **Sla minor- en patchreleases gerust over** (bijvoorbeeld 8.1 → 8.4), zolang u hun release notes volgt.
-- **Maak vóór elke upgrade een back-up**, en controleer dat u die kunt terugzetten.
+- **Maak vóór elke upgrade een back-up**, en [controleer dat u die kunt terugzetten](/docs/installation/disaster-recovery#rehearse-a-restore).
 
 ```mermaid title="Eén hoofdversie tegelijk"
 flowchart TB

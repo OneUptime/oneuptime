@@ -15,7 +15,7 @@ Três regras tornam uma atualização segura:
 
 - **Atualize uma versão principal de cada vez** (por exemplo 6 → 7 → 8). Não pule nenhuma versão principal.
 - **Pule à vontade as versões secundárias e de correção** (por exemplo 8.1 → 8.4), desde que siga as notas de versão delas.
-- **Faça um backup antes de cada atualização**, e verifique que consegue restaurá-lo.
+- **Faça um backup antes de cada atualização**, e [verifique que consegue restaurá-lo](/docs/installation/disaster-recovery#rehearse-a-restore).
 
 ```mermaid title="Uma versão principal de cada vez"
 flowchart TB

@@ -166,6 +166,10 @@ So that an upgrade happens only when you choose it:
   operator's [volume snapshot backups](databases.md#operator-managed-high-availability).
   Keep your keys (above) with the backups: what OneUptime encrypted cannot be
   read with a different `encryptionSecret`.
+- [ ] **Rehearse a restore**, into a database or a cluster of its own, and
+  time it. [Disaster Recovery](https://oneuptime.com/docs/installation/disaster-recovery#rehearse-a-restore)
+  says how, how much each way of backing up can lose, and what losing each
+  volume costs.
 
 ### Watch OneUptime from outside
 

@@ -1851,6 +1851,16 @@ const DocsNav: NavGroup[] = [
         title: "Kubernetes and Helm",
         url: "/docs/installation/kubernetes",
       },
+      // An installation to a new server, from Docker Compose to the chart, to a new cluster, or onto a managed PostgreSQL (#12898).
+      {
+        title: "Move OneUptime",
+        url: "/docs/installation/move",
+      },
+      // What losing each volume costs, how much each backup can lose, and how to rehearse a restore (#12906).
+      {
+        title: "Disaster Recovery",
+        url: "/docs/installation/disaster-recovery",
+      },
       // A cluster with no route to the internet: a release's images and signed chart, carried across.
       {
         title: "Air-Gapped Installation",

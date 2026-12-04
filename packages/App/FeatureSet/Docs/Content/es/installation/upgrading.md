@@ -15,7 +15,7 @@ Tres reglas hacen que una actualización sea segura:
 
 - **Actualice de una versión principal en una** (por ejemplo 6 → 7 → 8). No se salte ninguna versión principal.
 - **Sáltese las versiones menores y de parche como quiera** (por ejemplo 8.1 → 8.4), siempre que siga sus notas de versión.
-- **Haga una copia de seguridad antes de cada actualización**, y compruebe que puede restaurarla.
+- **Haga una copia de seguridad antes de cada actualización**, y [compruebe que puede restaurarla](/docs/installation/disaster-recovery#rehearse-a-restore).
 
 ```mermaid title="De una versión principal en una"
 flowchart TB

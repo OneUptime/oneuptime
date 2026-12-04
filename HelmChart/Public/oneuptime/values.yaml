@@ -974,12 +974,30 @@ postgresOperator:
     # Advanced: extra CloudNativePG AffinityConfiguration fields merged into
     # spec.affinity (e.g. podAntiAffinityType, topologyKey).
     affinity: {}
+    # Starts the cluster from one of its volume-snapshot backups (backup:,
+    # below) instead of empty. CloudNativePG reads this only when it creates
+    # the cluster: it restores nothing into a cluster that exists, and the
+    # chart refuses it then. HelmChart/Docs/Postgres.md ("Restore the
+    # CloudNativePG cluster from a volume snapshot") says how to bring a
+    # snapshot back: check it in a cluster of its own, delete this one, then
+    # upgrade with one of these set. Set one, not both.
+    recovery:
+      # A completed Backup of the cluster (kubectl get backups).
+      backupName: ""
+      # Or a VolumeSnapshot of its data volume (kubectl get volumesnapshots),
+      # for one whose Backup is gone.
+      volumeSnapshotName: ""
     # Scheduled volume-snapshot backups (native — no object store / WAL archiving).
+    # Each one holds the data as it was at that moment: restoring one brings
+    # that moment back, and loses what was written since.
+    # There is no point-in-time recovery between snapshots: that needs
+    # continuous WAL archiving to an object store (the Barman Cloud plugin),
+    # which this chart does not set up.
     #
     # NOTE: CloudNativePG does NOT auto-prune volume snapshots (retentionPolicy is an
-    # object-store-only, deprecated feature). Old snapshots accumulate until deleted —
-    # prune them externally, or use object-store backups (Barman Cloud Plugin) for
-    # automatic retention + point-in-time recovery.
+    # object-store-only, deprecated feature). Backups and their VolumeSnapshots
+    # accumulate until you delete them (kubectl delete backup <name>, and
+    # kubectl delete volumesnapshot -l cnpg.io/backupName=<name>).
     backup:
       enabled: false
       # 6-field cron WITH a leading seconds field (CNPG/robfig format, not k8s CronJob).

@@ -1359,6 +1359,24 @@
                             },
                             "additionalProperties": false
                         },
+                        "recovery": {
+                            "type": "object",
+                            "properties": {
+                                "backupName": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "volumeSnapshotName": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
+                        },
                         "readReplica": {
                             "type": "object",
                             "properties": {
