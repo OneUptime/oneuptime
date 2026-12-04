@@ -553,6 +553,22 @@ span_words() {
 # list events.
 POD_EVENTS=""
 
+# The lines of read_events from kubectl's, with one time each: the events
+# the scheduler writes have an eventTime and no lastTimestamp. A function of
+# its own, as a case statement inside $(...) is not: bash 3.2 ends a $(...)
+# at the ) of a case pattern.
+event_lines() {
+  local tag kind name reason last at message
+  while IFS='|' read -r tag kind name reason last at message; do
+    [ "$tag" = "E" ] || continue
+    case "$last" in
+      ""|null|"<nil>") last="$at" ;;
+    esac
+    last="${last%%.*}"
+    printf 'E|%s|%s|%s|%sZ|%s\n' "$kind" "$name" "$reason" "${last%Z}" "$message"
+  done
+}
+
 read_events() {
   local raw
   POD_EVENTS=""
@@ -560,15 +576,7 @@ read_events() {
   raw=$(kc get events \
     -o jsonpath='{range .items[*]}E|{.involvedObject.kind}|{.involvedObject.name}|{.reason}|{.lastTimestamp}|{.eventTime}|{.message}{"\n"}{end}' \
     2>/dev/null) || return 0
-  # The events the scheduler writes have an eventTime and no lastTimestamp.
-  POD_EVENTS=$(printf '%s\n' "$raw" | while IFS='|' read -r tag kind name reason last at message; do
-      [ "$tag" = "E" ] || continue
-      case "$last" in
-        ""|null|"<nil>") last="$at" ;;
-      esac
-      last="${last%%.*}"
-      printf 'E|%s|%s|%s|%sZ|%s\n' "$kind" "$name" "$reason" "${last%Z}" "$message"
-    done | sort -t '|' -k 5,5r)
+  POD_EVENTS=$(printf '%s\n' "$raw" | event_lines | sort -t '|' -k 5,5r)
 }
 
 # The message of the latest event about the $1 (a kind) named $2, with the

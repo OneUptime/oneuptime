@@ -81,6 +81,65 @@ const offending = (pattern) => {
 };
 
 /*
+ * The case statements written inside a $(...). Before 4.0, bash finds the
+ * end of a command substitution by counting parentheses, so the ) of a case
+ * pattern ends it there, and the rest of the script fails to parse. Read
+ * through quotes, as the shell reads them: a $(...) inside "..." has quotes
+ * of its own.
+ */
+const casesInCommandSubstitutions = (lines) => {
+  const found = [];
+  // What is being read: the script, then each $(...) within, innermost last.
+  const open = [{ substitution: false, parentheses: 0, doubleQuoted: false }];
+  let singleQuoted = false;
+
+  for (const entry of lines || shellLines()) {
+    const line = entry.line;
+
+    for (let at = 0; at < line.length; at++) {
+      const here = open[open.length - 1];
+      const character = line[at];
+      const substitution =
+        line.startsWith("$(", at) && !line.startsWith("$((", at);
+
+      if (singleQuoted) {
+        singleQuoted = character !== "'";
+      } else if (character === "\\") {
+        at++;
+      } else if (substitution) {
+        open.push({ substitution: true, parentheses: 0, doubleQuoted: false });
+        at++;
+      } else if (character === '"') {
+        here.doubleQuoted = !here.doubleQuoted;
+      } else if (here.doubleQuoted) {
+        continue;
+      } else if (character === "'") {
+        singleQuoted = true;
+      } else if (character === "#" && (at === 0 || /\s/.test(line[at - 1]))) {
+        break;
+      } else if (!here.substitution) {
+        continue;
+      } else if (character === "(") {
+        here.parentheses++;
+      } else if (character === ")") {
+        if (here.parentheses === 0) {
+          open.pop();
+        } else {
+          here.parentheses--;
+        }
+      } else if (
+        /^case\s/.test(line.slice(at)) &&
+        (at === 0 || !/\w/.test(line[at - 1]))
+      ) {
+        found.push(`${entry.number}: ${line.trim()}`);
+      }
+    }
+  }
+
+  return found;
+};
+
+/*
  * A cluster with one warning, so the summary lists a finding and the next
  * steps: PostgreSQL's connections at three quarters of its maximum.
  */
@@ -235,6 +294,26 @@ describe("diagnose.sh's text, held to bash 3.2", () => {
       });
 
     expect(gnuOnly).toEqual([]);
+  });
+
+  test("writes no case statement inside $(...), which bash 3.2 ends at the ) of a case pattern", () => {
+    expect(casesInCommandSubstitutions()).toEqual([]);
+    // The scan finds one: inside a $(...) in quotes, past an apostrophe in
+    // a string.
+    expect(
+      casesInCommandSubstitutions([
+        {
+          number: 1,
+          line: `say "it's $(printf '%s' "$x" | while read -r v; do`,
+        },
+        { number: 2, line: '  case "$v" in' },
+        { number: 3, line: '    a|b) echo "($v)" ;;' },
+        { number: 4, line: "  esac" },
+        { number: 5, line: 'done)"; case "$x" in' },
+        { number: 6, line: "  *) ;;" },
+        { number: 7, line: "esac" },
+      ]),
+    ).toEqual(['2: case "$v" in']);
   });
 
   test("its help is the comment block it opens with, whatever its length", () => {
