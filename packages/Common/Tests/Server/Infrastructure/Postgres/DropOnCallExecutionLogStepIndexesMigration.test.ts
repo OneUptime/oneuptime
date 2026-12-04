@@ -144,9 +144,11 @@ describe("DropOnCallExecutionLogStepIndexes1809182000000", () => {
        */
       ["testPageFireDrillMonitorId", "createdAt"],
       /*
-       * BRIN("createdAt") for cross-project retention purges (#11747,
-       * AddShortRetentionLogBrinIndexes1809188131748): on createdAt alone,
-       * never written by a step update, so step updates stay HOT.
+       * ("createdAt") for cross-project retention purges: BRIN from #11747
+       * (AddShortRetentionLogBrinIndexes1809188131748), a B-tree since
+       * #12736 (ReplacePurgeBrinIndexesWithBTrees1809189500000). On
+       * createdAt alone, never written by a step update, so step updates
+       * stay HOT.
        */
       ["createdAt"],
       /*
@@ -163,8 +165,8 @@ describe("DropOnCallExecutionLogStepIndexes1809182000000", () => {
 
     /*
      * Twelve indexes besides the primary key: thirteen, less the four a step
-     * wrote, plus the fire drills index, the BRIN createdAt retention index
-     * and the acknowledging team's.
+     * wrote, plus the fire drills index, the createdAt retention index and
+     * the acknowledging team's.
      */
     expect(indexes).toHaveLength(12);
   });

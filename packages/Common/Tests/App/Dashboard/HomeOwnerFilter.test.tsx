@@ -303,7 +303,9 @@ import ProductKey from "../../../Types/Product/ProductKey";
 import { ProductUsage } from "../../../Types/Product/ProductUsage";
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
 import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
+import { HomeOverviewSignal } from "../../../Types/Dashboard/DashboardHomeOverview";
 import {
+  HomeOverviewRequestSeen,
   HomeOverviewServerStandIn,
   HomeOverviewTableRead,
   standInForHomeOverviewServer,
@@ -567,8 +569,23 @@ function matchesOwners(id: string, ownedBy: OwnedBy): boolean {
   return false;
 }
 
-// The rows of a part, as the database holds them, and of the kind asked.
-function partRowsOf(modelType: unknown): Array<BaseModel> {
+/*
+ * The rows of a part, as the database holds them, and of the kind asked - or
+ * of the exceptions signal, read in the same request for a project that uses
+ * Exceptions (#12726).
+ */
+function partRowsOf(
+  modelType: unknown,
+  query: Record<string, unknown> = {},
+): Array<BaseModel> {
+  if (modelType === TelemetryException) {
+    // A kind with no owners: the server refuses a filter by them.
+    if (query[OWNED_BY_QUERY_KEY] !== undefined) {
+      throw new Error("Exceptions have no owners.");
+    }
+
+    return project.exceptions;
+  }
   if (modelType === Incident) {
     return project.incidents;
   }
@@ -635,7 +652,7 @@ function answer(): void {
       });
 
       return databaseAnswer(
-        filteredRows(partRowsOf(read.modelType), read.query).slice(
+        filteredRows(partRowsOf(read.modelType, read.query), read.query).slice(
           0,
           read.limit,
         ),
@@ -665,7 +682,8 @@ function answer(): void {
       }
 
       return databaseAnswer(
-        filteredRows(partRowsOf(read.modelType), read.query).length,
+        filteredRows(partRowsOf(read.modelType, read.query), read.query)
+          .length,
         read.query[OWNED_BY_QUERY_KEY] !== undefined,
       );
     },
@@ -730,12 +748,6 @@ function answer(): void {
         return String(value);
       });
       rows = ids.includes(SM_ONGOING) ? project.ongoing : project.upcoming;
-    } else if (request.modelType === TelemetryException) {
-      // A kind with no owners: the server refuses a filter by them.
-      if (ownedBy) {
-        return Promise.reject(new Error("Exceptions have no owners."));
-      }
-      rows = project.exceptions;
     } else if (request.modelType !== undefined) {
       rows = [];
     }
@@ -1261,10 +1273,16 @@ describe("what is the project's, not any owner's", () => {
         screen.getByTestId("home-attention-group-exceptions"),
       ).toHaveTextContent("ReferenceError");
     });
+    // Read in Home's one request (#12726), for the whole project.
+    expect(standIn.requests[0]!.signals).toEqual([
+      HomeOverviewSignal.UnresolvedExceptions,
+    ]);
+    expect(standIn.requests[0]!.owners).toBeUndefined();
     expect(listReadsOf(TelemetryException).length).toBeGreaterThanOrEqual(1);
 
     cleanup();
     recorded = [];
+    const sentBefore: number = standIn.requests.length;
     openWithOwners({ selectedOwnerKeys: [QUIET], ownerOperator: "is" });
 
     await renderHome();
@@ -1273,6 +1291,16 @@ describe("what is the project's, not any owner's", () => {
       "data-health",
       "owners-clear",
     );
+
+    // Filtered, Home's request names no signal, and nothing reads one.
+    const filtered: Array<HomeOverviewRequestSeen> =
+      standIn.requests.slice(sentBefore);
+
+    expect(filtered.length).toBeGreaterThan(0);
+    for (const request of filtered) {
+      expect(request.owners).toBeDefined();
+      expect(request.signals).toBeUndefined();
+    }
     expect(listReadsOf(TelemetryException)).toHaveLength(0);
     expect(screen.queryByTestId("home-attention-group-exceptions")).toBeNull();
   });

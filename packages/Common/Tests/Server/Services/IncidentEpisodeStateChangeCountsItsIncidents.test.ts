@@ -2,10 +2,12 @@ import IncidentEpisode from "../../../Models/DatabaseModels/IncidentEpisode";
 import { IncidentEpisodeFeedEventType } from "../../../Models/DatabaseModels/IncidentEpisodeFeed";
 import IncidentEpisodeStateTimeline from "../../../Models/DatabaseModels/IncidentEpisodeStateTimeline";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
+import AlertState from "../../../Models/DatabaseModels/AlertState";
 import IncidentEpisodeFeedService from "../../../Server/Services/IncidentEpisodeFeedService";
 import IncidentEpisodeService, {
   MemberIncidentsMoved,
 } from "../../../Server/Services/IncidentEpisodeService";
+import { LinkedAlertsMoved } from "../../../Server/Services/IncidentAlertService";
 import IncidentEpisodeStateTimelineService from "../../../Server/Services/IncidentEpisodeStateTimelineService";
 import IncidentStateService from "../../../Server/Services/IncidentStateService";
 import WorkspaceNotificationRuleService from "../../../Server/Services/WorkspaceNotificationRuleService";
@@ -119,6 +121,11 @@ interface EpisodeEntry {
 let incidentsMoved: number;
 // Those moved together, handed back with the count (#12717).
 let incidentsTogether: Array<IncidentMovedTogether>;
+// The alerts linked to them that moved, handed back once moved (#12738).
+let linkedAlerts: Array<LinkedAlertsMoved>;
+let linkedAlertsTold: SpyInstance<
+  typeof IncidentStatesChange.tellLinkedAlertsSharedChannels
+>;
 let sharedChannelsTold: SpyInstance<
   typeof IncidentStatesChange.tellSharedChannels
 >;
@@ -130,6 +137,7 @@ let entries: Array<EpisodeEntry>;
 beforeEach(() => {
   incidentsMoved = 0;
   incidentsTogether = [];
+  linkedAlerts = [];
   entries = [];
 
   const service: Record<string, () => Promise<unknown>> =
@@ -181,12 +189,17 @@ beforeEach(() => {
       const moved: MemberIncidentsMoved = {
         count: incidentsMoved,
         together: incidentsTogether,
+        linkedAlertsMoved: Promise.resolve(linkedAlerts),
       };
       return moved;
     }) as never);
 
   sharedChannelsTold = jest
     .spyOn(IncidentStatesChange, "tellSharedChannels")
+    .mockResolvedValue(undefined as never);
+
+  linkedAlertsTold = jest
+    .spyOn(IncidentStatesChange, "tellLinkedAlertsSharedChannels")
     .mockResolvedValue(undefined as never);
 
   jest.spyOn(StateChangeLock, "giveBackFor").mockResolvedValue(undefined);
@@ -437,6 +450,61 @@ describe("the channels that hear of its incidents, but not of the episode", () =
 
     expect(stateChanges()).toHaveLength(1);
     expect(logger.error).toHaveBeenCalled();
+  });
+});
+
+/*
+ * THE ALERTS LINKED TO ITS INCIDENTS (#12738): each incident it moved moves
+ * its linked alerts on its own, and tells none of the channels the alerts'
+ * rules name. Once they have all moved, the episode tells those channels
+ * once of every incident's alerts.
+ */
+describe("the channels that hear of the alerts linked to its incidents", () => {
+  function linkedMoved(count: number): LinkedAlertsMoved {
+    return {
+      alertState: new AlertState(),
+      isResolving: true,
+      moved: count,
+      together: [],
+    };
+  }
+
+  test("REGRESSION: told once, of every incident's alerts, after the incidents' own message - nothing left out for its post", async () => {
+    incidentsMoved = 50;
+    incidentsTogether = movedTogether(50);
+    linkedAlerts = [linkedMoved(600), linkedMoved(400)];
+
+    await change({ from: ACKNOWLEDGED, to: RESOLVED });
+    await settle();
+
+    expect(linkedAlertsTold).toHaveBeenCalledTimes(1);
+    expect(linkedAlertsTold).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      linkedAlertsMoved: linkedAlerts,
+      movedWith: {
+        notificationFor: { incidentEpisodeId: EPISODE_ID },
+        displayName: "Episode #12",
+        link: "https://oneuptime.test/episodes/12",
+        // Its own post counts its incidents, not their alerts.
+        postedAs: null,
+      },
+    });
+
+    // After the channels that hear of the incidents.
+    expect(sharedChannelsTold.mock.invocationCallOrder[0]!).toBeLessThan(
+      linkedAlertsTold.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  test("no incident moved together: no alert is told either", async () => {
+    incidentsMoved = 2;
+    incidentsTogether = [];
+    linkedAlerts = [linkedMoved(10)];
+
+    await change({ from: ACKNOWLEDGED, to: RESOLVED });
+    await settle();
+
+    expect(linkedAlertsTold).not.toHaveBeenCalled();
   });
 });
 

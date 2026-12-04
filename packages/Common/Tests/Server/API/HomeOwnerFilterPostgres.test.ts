@@ -738,11 +738,10 @@ describePostgres(
         projectId: projectId,
       });
 
-      const overview: HomeOverviewData = await fetchHomeOverview(
-        projectId,
-        [],
-        ownedBy,
-      );
+      // What Home shows at once: with no product in use, nothing lands later.
+      const overview: HomeOverviewData = (
+        await fetchHomeOverview(projectId, [], ownedBy)
+      ).data;
       const upcoming: { items: Array<ScheduledMaintenance>; count: number } =
         await fetchUpcomingMaintenance(projectId, ownedBy);
 

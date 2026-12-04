@@ -20,6 +20,7 @@ import IncidentEpisodeMemberService from "../../../Server/Services/IncidentEpiso
 import IncidentEpisodeService, {
   MemberIncidentsMoved,
 } from "../../../Server/Services/IncidentEpisodeService";
+import { LinkedAlertsMoved } from "../../../Server/Services/IncidentAlertService";
 import IncidentEpisodeStateTimelineService from "../../../Server/Services/IncidentEpisodeStateTimelineService";
 import IncidentService from "../../../Server/Services/IncidentService";
 import IncidentStateService from "../../../Server/Services/IncidentStateService";
@@ -311,6 +312,7 @@ const INCIDENT_EPISODE: EpisodeKind = {
           movedAloneIncidentIds: [],
           failedIncidentIds: [],
           followUp: Promise.resolve(),
+          linkedAlertsMoved: Promise.resolve([]),
         };
       }) as never,
     );
@@ -1183,6 +1185,7 @@ describe("an incident episode's incidents are moved together", () => {
           movedAloneIncidentIds: [],
           failedIncidentIds: [],
           followUp: Promise.resolve(),
+          linkedAlertsMoved: Promise.resolve([]),
         };
       }) as never,
     );
@@ -1251,12 +1254,60 @@ describe("an incident episode's incidents are moved together", () => {
         movedAloneIncidentIds: data.incidentIds.slice(0, 1),
         failedIncidentIds: data.incidentIds.slice(1, 2),
         followUp: Promise.resolve(),
+        linkedAlertsMoved: Promise.resolve([]),
       };
     }) as never);
 
     await expect(INCIDENT_EPISODE.cascade(states.resolved)).resolves.toBe(
       1500 - 2,
     );
+  });
+
+  test("hands back the alerts linked to the incidents moved together, every page's, once they have moved (#12738)", async () => {
+    INCIDENT_EPISODE.stubMembers(
+      Array.from({ length: 1500 }, (): ObjectID => {
+        return states.created;
+      }),
+    );
+
+    let page: number = 0;
+
+    change.mockImplementation((async (data: {
+      incidentIds: Array<ObjectID>;
+    }): Promise<IncidentStatesChangeResult> => {
+      page += 1;
+      const linked: LinkedAlertsMoved = {
+        alertState: new AlertState(),
+        isResolving: true,
+        moved: page,
+        together: [],
+      };
+
+      return {
+        movedIncidentIds: data.incidentIds,
+        movedIncidents: incidentsMovedTogether(data.incidentIds),
+        movedAloneIncidentIds: [],
+        failedIncidentIds: [],
+        followUp: Promise.resolve(),
+        linkedAlertsMoved: Promise.resolve([linked]),
+      };
+    }) as never);
+
+    const moved: MemberIncidentsMoved =
+      await IncidentEpisodeService.cascadeStateToMemberIncidents({
+        projectId: PROJECT_ID,
+        episodeId: EPISODE_ID,
+        incidentStateId: states.resolved,
+      });
+
+    // Two pages: each one's linked alerts, in the order they moved.
+    expect(
+      (await moved.linkedAlertsMoved).map(
+        (entry: LinkedAlertsMoved): number => {
+          return entry.moved;
+        },
+      ),
+    ).toEqual([1, 2]);
   });
 
   test("hands back the incidents moved together, every page of them, for the channels that hear of them (#12717)", async () => {
@@ -1276,6 +1327,7 @@ describe("an incident episode's incidents are moved together", () => {
         movedAloneIncidentIds: data.incidentIds.slice(0, 1),
         failedIncidentIds: data.incidentIds.slice(1, 2),
         followUp: Promise.resolve(),
+        linkedAlertsMoved: Promise.resolve([]),
       };
     }) as never);
 
@@ -1323,6 +1375,7 @@ describe("an incident episode's incidents are moved together", () => {
         movedAloneIncidentIds: [],
         failedIncidentIds: [],
         followUp: Promise.resolve(),
+        linkedAlertsMoved: Promise.resolve([]),
       };
     }) as never);
 

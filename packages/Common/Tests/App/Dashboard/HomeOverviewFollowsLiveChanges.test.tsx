@@ -204,6 +204,7 @@ jest.mock("react-i18next", () => {
 import {
   HomeList,
   HomeOverviewData,
+  HomeOverviewLoad,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData";
 import useHomeOverview, {
   HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS,
@@ -404,10 +405,11 @@ beforeEach(() => {
   });
 
   answerWith(overviewWith(0));
-  fetchOverviewMock.mockImplementation((): Promise<HomeOverviewData> => {
+  fetchOverviewMock.mockImplementation((): Promise<HomeOverviewLoad> => {
     const answer: HomeOverviewData =
       answers.length > 1 ? answers.shift()! : answers[0]!;
-    return Promise.resolve(answer);
+    // What Home shows at once; nothing lands after it here (#12726).
+    return Promise.resolve({ data: answer, later: [] });
   });
 
   monitorAnswers = [0];
@@ -656,10 +658,12 @@ describe("Home reads again the part a change moves", () => {
 
   test("a change heard while the first load is still out waits for it, and reads its part after it", async () => {
     let finishFirst: (data: HomeOverviewData) => void = (): void => {};
-    fetchOverviewMock.mockImplementationOnce((): Promise<HomeOverviewData> => {
-      return new Promise<HomeOverviewData>(
-        (resolve: (data: HomeOverviewData) => void): void => {
-          finishFirst = resolve;
+    fetchOverviewMock.mockImplementationOnce((): Promise<HomeOverviewLoad> => {
+      return new Promise<HomeOverviewLoad>(
+        (resolve: (load: HomeOverviewLoad) => void): void => {
+          finishFirst = (data: HomeOverviewData): void => {
+            resolve({ data: data, later: [] });
+          };
         },
       );
     });

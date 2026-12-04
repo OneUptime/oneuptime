@@ -73,8 +73,13 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   ["projectId", "createdAt"],
   UNSYNCHRONIZED_INDEX,
 )
-// BRIN("createdAt") for cross-project retention purges (1809188131748-AddShortRetentionLogBrinIndexes).
-@Index("IDX_LLMLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
+/*
+ * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
+ * every project's rows written before its cutoff. A B-tree, not BRIN: once
+ * purged pages are written again, a BRIN range keeps its oldest minimum and
+ * the read visits it anyway (#12736).
+ */
+@Index(["createdAt"])
 export default class LlmLog extends BaseModel {
   @ColumnAccessControl({
     create: [],

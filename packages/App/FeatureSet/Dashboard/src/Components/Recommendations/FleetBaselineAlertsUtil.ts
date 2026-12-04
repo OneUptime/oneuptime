@@ -2,6 +2,7 @@ import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Dictionary from "Common/Types/Dictionary";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import FleetAlertPolicyBuilder from "Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
+import { loadBaselineRecommendations } from "Common/Types/Monitor/Recommendation/FleetBaselineRecommendationsLoader";
 import { MonitorRecommendationCreatePlanItem } from "Common/Types/Monitor/Recommendation/MonitorRecommendationCreateUtil";
 import MonitorRecommendationSeverityMapper from "Common/Types/Monitor/Recommendation/MonitorRecommendationSeverityMapper";
 import {
@@ -112,15 +113,17 @@ export function buildDefaultFleetNotificationSettings(data: {
  * alerts to offer: what the Databases and Cloud resources lists ask of
  * their rows before they draw the banner (FleetBaselineDetection, #12704).
  */
-export function hasFleetBaselines(data: {
+export async function hasFleetBaselines(data: {
   resourceType: MonitorRecommendationResourceType;
   context: MonitorRecommendationContext;
-}): boolean {
+}): Promise<boolean> {
   return (
-    FleetAlertPolicyBuilder.getBaselineRecommendations({
-      resourceType: data.resourceType,
-      context: data.context,
-    }).length > 0
+    (
+      await loadBaselineRecommendations({
+        resourceType: data.resourceType,
+        context: data.context,
+      })
+    ).length > 0
   );
 }
 
@@ -163,8 +166,9 @@ export async function loadFleetBaselineStatus(data: {
   translator: Translator;
   allowFallbackWithoutSetup?: boolean | undefined;
 }): Promise<FleetBaselineStatus | null> {
+  // This type's baselines, loading its templates alone (#12734).
   const recommendations: Array<MonitorRecommendation> =
-    FleetAlertPolicyBuilder.getBaselineRecommendations({
+    await loadBaselineRecommendations({
       resourceType: data.resourceType,
       context: data.context,
     });
@@ -228,8 +232,9 @@ export async function enableMissingFleetBaselineAlerts(data: {
     | ((progress: MonitorRecommendationCreateProgress) => void)
     | undefined;
 }): Promise<MonitorRecommendationCreateProgress> {
+  // This type's baselines, loading its templates alone (#12734).
   const recommendations: Array<MonitorRecommendation> =
-    FleetAlertPolicyBuilder.getBaselineRecommendations({
+    await loadBaselineRecommendations({
       resourceType: data.resourceType,
       context: data.context,
     });

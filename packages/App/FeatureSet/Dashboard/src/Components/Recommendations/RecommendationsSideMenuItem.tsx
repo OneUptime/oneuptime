@@ -40,7 +40,8 @@ const RecommendationsSideMenuItem: FunctionComponent<ComponentProps> = (
   useAsyncEffect(async () => {
     /*
      * Its module comes with the first count, not with the page (#12704):
-     * the count is built from every monitor type's alert templates.
+     * the count is built from the resource type's alert templates, which
+     * it loads then (#12734).
      */
     try {
       const { countActionableRecommendations } = await import(

@@ -427,6 +427,7 @@ const Home: FunctionComponent<ComponentProps> = (
       isRefreshing={overview.isRefreshing}
       error={overview.error}
       loadedAt={overview.loadedAt}
+      isAwaitingSignals={overview.isAwaitingSignals}
       now={now}
       onRefresh={refresh}
       canCreateMonitor={isCreateFirstMonitorShown({

@@ -10,6 +10,7 @@ import IncidentPostmortemStatus from "../../../../Models/DatabaseModels/Incident
 import Migrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 import { AddIncidentPostmortemStatus1805900000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1805900000000-AddIncidentPostmortemStatus";
 import { AddIncidentPostmortemStatusIndexesAndKey1805910000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1805910000000-AddIncidentPostmortemStatusIndexesAndKey";
+import { WHO_DID_IT_KEYS } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189200000-DropWhoDidItKeysToUser";
 
 /*
  * The two migrations behind postmortem statuses (Incidents > Postmortems):
@@ -316,15 +317,30 @@ describe("the statuses table", () => {
     },
   );
 
-  test("a project's statuses go with the project, and who made or archived one is let go with the user", () => {
+  test("a project's statuses go with the project, and who made or archived one is kept: no key to User since #12212", () => {
     expect(
       relationOf(IncidentPostmortemStatus, "project")!.options.onDelete,
     ).toBe("CASCADE");
 
-    for (const relation of ["createdByUser", "archivedByUser"]) {
+    /*
+     * Who made or archived a status is a record of who did it: since #12212
+     * neither relation keeps a key (DropWhoDidItKeysToUser drops the ones
+     * this migration added), so a status keeps naming them.
+     */
+    for (const [relation, column] of [
+      ["createdByUser", "createdByUserId"],
+      ["archivedByUser", "archivedByUserId"],
+    ] as const) {
+      const options: RelationMetadataArgs["options"] = relationOf(
+        IncidentPostmortemStatus,
+        relation,
+      )!.options;
+
+      expect(options.createForeignKeyConstraints).toBe(false);
+      expect(options.onDelete).toBeUndefined();
       expect(
-        relationOf(IncidentPostmortemStatus, relation)!.options.onDelete,
-      ).toBe("SET NULL");
+        WHO_DID_IT_KEYS["IncidentPostmortemStatus"]?.[column],
+      ).toBeDefined();
     }
   });
 });

@@ -9,7 +9,9 @@ import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import WorkspaceLiveMessage from "../../../../Models/DatabaseModels/WorkspaceLiveMessage";
 import { SemaphoreMutex } from "../../../../Server/Infrastructure/Semaphore";
 import AIRunService from "../../../../Server/Services/AIRunService";
-import IncidentAlertService from "../../../../Server/Services/IncidentAlertService";
+import IncidentAlertService, {
+  LinkedAlertsMoved,
+} from "../../../../Server/Services/IncidentAlertService";
 import IncidentFeedService, {
   IncidentStateChangeFeedItem,
 } from "../../../../Server/Services/IncidentFeedService";
@@ -30,6 +32,11 @@ import IncidentStatesChange, {
   IncidentsMovedWith,
   IncidentStatesChangeResult,
 } from "../../../../Server/Utils/Incident/IncidentStatesChange";
+import AlertStatesChange, {
+  AlertMovedTogether,
+  AlertsMovedWith,
+} from "../../../../Server/Utils/Alert/AlertStatesChange";
+import AlertState from "../../../../Models/DatabaseModels/AlertState";
 import FormFollowUp from "../../../../Server/Utils/Form/FormFollowUp";
 import logger from "../../../../Server/Utils/Logger";
 import OnCallAcknowledgementTimeout from "../../../../Server/Utils/OnCall/OnCallAcknowledgementTimeout";
@@ -648,9 +655,10 @@ beforeEach(() => {
     .spyOn(IncidentService, "recordHoldsMonitors")
     .mockResolvedValue(undefined as never);
 
+  // Each incident's linked alerts moved: none, unless a test says so.
   linkedAlertsCascade = jest
     .spyOn(IncidentAlertService, "cascadeIncidentStateToLinkedAlerts")
-    .mockResolvedValue(undefined as never);
+    .mockResolvedValue([] as never);
 
   // Which incidents have an SLA still open: one read of them all.
   openSlasRead = jest
@@ -2563,5 +2571,200 @@ describe("IncidentStatesChange.getMarkdownOfMany", () => {
         movedWith: WITH,
       }),
     ).toContain("to **Investigating \\*now\\***");
+  });
+});
+
+/*
+ * THE ALERTS LINKED TO THE INCIDENTS AN EPISODE MOVED (#12738).
+ *
+ * Each incident the episode moved moves its linked alerts on its own, and
+ * tells none of the channels the alerts' rules name: one message an
+ * incident would be the flood again. The moves hand back what each took,
+ * and the channels are told once of every incident's alerts.
+ */
+describe("the alerts linked to the incidents an episode moved", () => {
+  const EPISODE_ID: ObjectID = new ObjectID(
+    "12738000-0000-4000-8000-0000000000e1",
+  );
+  const ALERT_RESOLVED: string = "12738000-0000-4000-8000-0000000000a3";
+  const ALERT_ACKNOWLEDGED: string = "12738000-0000-4000-8000-0000000000a2";
+
+  // The episode's own post counts its incidents, not their alerts.
+  const MOVED_WITH: AlertsMovedWith = {
+    notificationFor: { incidentEpisodeId: EPISODE_ID },
+    displayName: "Episode #12",
+    link: "https://oneuptime.test/incident-episodes/12",
+    postedAs: null,
+  };
+
+  interface AlertsTold {
+    projectId: ObjectID;
+    alertStateId: ObjectID;
+    alerts: Array<AlertMovedTogether>;
+    movedWith: AlertsMovedWith;
+  }
+
+  let alertsTold: jest.SpyInstance;
+
+  beforeEach(() => {
+    alertsTold = jest
+      .spyOn(AlertStatesChange, "tellSharedChannels")
+      .mockResolvedValue(undefined as never);
+  });
+
+  function alertIdOf(n: number): ObjectID {
+    return new ObjectID(
+      `12738000-0000-4000-9000-${String(n).padStart(12, "0")}`,
+    );
+  }
+
+  // What one incident's linked alerts cascade took into one state.
+  function linkedMoved(
+    stateId: string,
+    alertNumbers: Array<number>,
+  ): LinkedAlertsMoved {
+    const state: AlertState = new AlertState();
+    state._id = stateId;
+    state.name = stateId === ALERT_RESOLVED ? "Resolved" : "Acknowledged";
+
+    return {
+      alertState: state,
+      isResolving: stateId === ALERT_RESOLVED,
+      moved: alertNumbers.length,
+      together: alertNumbers.map((n: number): AlertMovedTogether => {
+        return {
+          alertId: alertIdOf(n),
+          previousStateId: new ObjectID(ALERT_ACKNOWLEDGED),
+          numberDisplay: `ALR-${n}`,
+          link: `https://oneuptime.test/alerts/${n}`,
+        };
+      }),
+    };
+  }
+
+  function told(): Array<AlertsTold> {
+    return alertsTold.mock.calls.map((call: Array<unknown>): AlertsTold => {
+      return call[0] as AlertsTold;
+    });
+  }
+
+  function alertNumbersOf(entry: AlertsTold): Array<string> {
+    return entry.alerts.map((alert: AlertMovedTogether): string => {
+      return alert.numberDisplay;
+    });
+  }
+
+  async function tell(linked: Array<LinkedAlertsMoved>): Promise<void> {
+    await IncidentStatesChange.tellLinkedAlertsSharedChannels({
+      projectId: PROJECT_ID,
+      linkedAlertsMoved: linked,
+      movedWith: MOVED_WITH,
+    });
+  }
+
+  test("the moves hand back what each incident's linked alerts cascade took, once every incident's has run", async () => {
+    const first: ObjectID = addIncident(1, CREATED, { hasLinkedAlerts: true });
+    const second: ObjectID = addIncident(2, CREATED, {
+      hasLinkedAlerts: true,
+    });
+    // No alert linked to it: not asked.
+    addIncident(3, CREATED);
+
+    linkedAlertsCascade.mockImplementation((async (args: {
+      incidentId: ObjectID;
+    }): Promise<Array<LinkedAlertsMoved>> => {
+      return keyOf(args.incidentId) === keyOf(first)
+        ? [linkedMoved(ALERT_RESOLVED, [1, 2])]
+        : [linkedMoved(ALERT_RESOLVED, [3])];
+    }) as never);
+
+    const result: IncidentStatesChangeResult = await move(
+      [first, second, incidentIdOf(3)],
+      RESOLVED,
+    );
+    const linked: Array<LinkedAlertsMoved> = await result.linkedAlertsMoved;
+    await result.followUp;
+
+    expect(linkedAlertsCascade).toHaveBeenCalledTimes(2);
+    expect(
+      linked
+        .flatMap((entry: LinkedAlertsMoved): Array<string> => {
+          return entry.together.map((alert: AlertMovedTogether): string => {
+            return alert.numberDisplay;
+          });
+        })
+        .sort(),
+    ).toEqual(["ALR-1", "ALR-2", "ALR-3"]);
+
+    // Told nothing here: the episode tells them, once for every incident.
+    expect(alertsTold).not.toHaveBeenCalled();
+  });
+
+  test("no linked alert moved: none handed back", async () => {
+    addIncidents(2, CREATED);
+
+    const result: IncidentStatesChangeResult = await move(
+      [incidentIdOf(1), incidentIdOf(2)],
+      RESOLVED,
+    );
+
+    await expect(result.linkedAlertsMoved).resolves.toEqual([]);
+  });
+
+  test("ACCEPTANCE: 1,000 alerts linked to 50 incidents an episode resolved are told once, not once an incident", async () => {
+    const linked: Array<LinkedAlertsMoved> = Array.from(
+      { length: 50 },
+      (_incident: unknown, incident: number): LinkedAlertsMoved => {
+        return linkedMoved(
+          ALERT_RESOLVED,
+          Array.from(
+            { length: 20 },
+            (_alert: unknown, alert: number): number => {
+              return incident * 20 + alert + 1;
+            },
+          ),
+        );
+      },
+    );
+
+    await tell(linked);
+
+    expect(told()).toHaveLength(1);
+    expect(told()[0]!.projectId).toEqual(PROJECT_ID);
+    expect(told()[0]!.alertStateId.toString()).toBe(ALERT_RESOLVED);
+    expect(told()[0]!.alerts).toHaveLength(1000);
+    expect(told()[0]!.movedWith).toEqual(MOVED_WITH);
+  });
+
+  test("the alerts each state took are told apart: resolved, and acknowledged for those another open incident holds", async () => {
+    await tell([
+      linkedMoved(ALERT_RESOLVED, [1, 2]),
+      linkedMoved(ALERT_ACKNOWLEDGED, [3]),
+      linkedMoved(ALERT_RESOLVED, [4]),
+    ]);
+
+    expect(
+      told().map((entry: AlertsTold): string => {
+        return entry.alertStateId.toString();
+      }),
+    ).toEqual([ALERT_RESOLVED, ALERT_ACKNOWLEDGED]);
+    expect(alertNumbersOf(told()[0]!)).toEqual(["ALR-1", "ALR-2", "ALR-4"]);
+    expect(alertNumbersOf(told()[1]!)).toEqual(["ALR-3"]);
+  });
+
+  test("an alert linked to two of the incidents is named once", async () => {
+    await tell([
+      linkedMoved(ALERT_RESOLVED, [1, 2]),
+      linkedMoved(ALERT_RESOLVED, [2, 3]),
+    ]);
+
+    expect(alertNumbersOf(told()[0]!)).toEqual(["ALR-1", "ALR-2", "ALR-3"]);
+  });
+
+  test("none moved together - moved on their own, or none at all: nothing is told", async () => {
+    await tell([]);
+    await tell([linkedMoved(ALERT_RESOLVED, [])]);
+
+    expect(alertsTold).not.toHaveBeenCalled();
   });
 });

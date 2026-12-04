@@ -7,7 +7,6 @@ import React, {
 import useAsyncEffect from "use-async-effect";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
-import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
@@ -16,10 +15,17 @@ import {
   MonitorRecommendationContext,
   MonitorRecommendationResourceType,
 } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
+import { MonitorRecommendationResourceTypeDefinition } from "Common/Types/Monitor/Recommendation/Catalog/CatalogShared";
+import { loadResourceTypeDefinition } from "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalogLoader";
 import MonitorRecommendations from "./MonitorRecommendations";
-import RecommendationResourceRegistry, {
+import { loadRecommendationResourceDefinition } from "./RecommendationResourceRegistryLoader";
+import {
   RecommendationResourceDefinition,
-} from "./RecommendationResourceRegistry";
+  fetchRecommendationResource,
+  getCreatedMonitorLinker,
+  loadResourceContext,
+  readResourceIdentity,
+} from "./ResourceTypes/RecommendationResourceShared";
 import { translateTemplate } from "Common/UI/Utils/TranslateTemplate";
 
 export interface ComponentProps {
@@ -41,7 +47,11 @@ export interface ComponentProps {
  * forgotten on another — and a forgotten select does not error, it renders
  * "No telemetry yet" on a resource that has been reporting for months.
  * The column names live in `RecommendationResourceRegistry` now, and this
- * reads them from there.
+ * reads them from there: from the registry's entry for the resource's type,
+ * loaded with the catalog's entry for it, and so with the type's alert
+ * templates and no other type's, as the side-menu count loads them
+ * (RecommendationResourceRegistryLoader, MonitorRecommendationCatalogLoader,
+ * #12734).
  */
 const RecommendationsPage: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -52,39 +62,44 @@ const RecommendationsPage: FunctionComponent<ComponentProps> = (
   const [resource, setResource] = useState<BaseModel | null>(null);
   const [resourceContext, setResourceContext] =
     useState<MonitorRecommendationContext>({});
+  // The type's registry and catalog entries, loaded with the resource.
+  const [definition, setDefinition] = useState<
+    RecommendationResourceDefinition | undefined
+  >(undefined);
+  const [catalogDefinition, setCatalogDefinition] = useState<
+    MonitorRecommendationResourceTypeDefinition | undefined
+  >(undefined);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
 
-  const definition: RecommendationResourceDefinition | undefined =
-    RecommendationResourceRegistry.getDefinition(props.resourceType);
-
   useAsyncEffect(async () => {
-    if (!definition) {
-      setError(
-        translateTemplate(
-          "Recommendations are not wired up for {{resourceType}} resources.",
-          { resourceType: props.resourceType },
-        ),
-      );
-      setIsLoading(false);
-      return;
-    }
-
     setIsLoading(true);
 
     try {
-      let item: BaseModel | null = null;
+      const [loadedDefinition, loadedCatalogDefinition]: [
+        RecommendationResourceDefinition | undefined,
+        MonitorRecommendationResourceTypeDefinition | undefined,
+      ] = await Promise.all([
+        loadRecommendationResourceDefinition(props.resourceType),
+        loadResourceTypeDefinition(props.resourceType),
+      ]);
 
-      // A resource type whose row the person cannot read says how to read it.
-      if (definition.loadResource) {
-        item = await definition.loadResource(modelId);
-      } else {
-        item = await ModelAPI.getItem({
-          modelType: definition.modelType,
-          id: modelId,
-          select: RecommendationResourceRegistry.getSelect(props.resourceType),
-        });
+      if (!loadedDefinition) {
+        setError(
+          translateTemplate(
+            "Recommendations are not wired up for {{resourceType}} resources.",
+            { resourceType: props.resourceType },
+          ),
+        );
+        setIsLoading(false);
+        return;
       }
+
+      // As the side-menu count reads it (fetchRecommendationResource).
+      const item: BaseModel | null = await fetchRecommendationResource({
+        definition: loadedDefinition,
+        resourceId: modelId,
+      });
 
       /*
        * What narrows the catalog, from the SAME fetched row the identifier
@@ -96,12 +111,13 @@ const RecommendationsPage: FunctionComponent<ComponentProps> = (
        * asks exactly the same question. Set together with the row, behind
        * the loader, so the list never renders from the row alone first.
        */
-      const context: MonitorRecommendationContext =
-        await RecommendationResourceRegistry.loadContext({
-          resourceType: props.resourceType,
-          model: item,
-        });
+      const context: MonitorRecommendationContext = await loadResourceContext({
+        definition: loadedDefinition,
+        model: item,
+      });
 
+      setDefinition(loadedDefinition);
+      setCatalogDefinition(loadedCatalogDefinition);
       setResource(item);
       setResourceContext(context);
     } catch (err) {
@@ -129,34 +145,28 @@ const RecommendationsPage: FunctionComponent<ComponentProps> = (
     return <ErrorMessage message={error} />;
   }
 
-  if (!resource) {
+  if (!resource || !definition) {
     return <ErrorMessage message="This resource was not found." />;
   }
 
-  const { resourceIdentifier, resourceDisplayName } =
-    RecommendationResourceRegistry.readResourceFields({
-      resourceType: props.resourceType,
-      model: resource,
-    });
+  const { resourceIdentifier, resourceDisplayName } = readResourceIdentity({
+    definition: definition,
+    model: resource,
+  });
 
   return (
     <Fragment>
       <MonitorRecommendations
         resourceType={props.resourceType}
+        catalogDefinition={catalogDefinition}
         resourceIdentifier={resourceIdentifier}
         resourceDisplayName={resourceDisplayName}
         resourceId={modelId}
         resourceContext={resourceContext}
-        resourceContextNote={RecommendationResourceRegistry.describeContext({
-          resourceType: props.resourceType,
-          context: resourceContext,
-        })}
-        cardDescription={RecommendationResourceRegistry.getCardDescription({
-          resourceType: props.resourceType,
-          context: resourceContext,
-        })}
-        linkCreatedMonitor={RecommendationResourceRegistry.getMonitorLinker({
-          resourceType: props.resourceType,
+        resourceContextNote={definition.describeContext?.(resourceContext)}
+        cardDescription={definition.getCardDescription?.(resourceContext)}
+        linkCreatedMonitor={getCreatedMonitorLinker({
+          definition: definition,
           resourceId: modelId,
           context: resourceContext,
         })}

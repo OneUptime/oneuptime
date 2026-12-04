@@ -599,7 +599,11 @@ describe("an episode's resolvedAt follows the one rule", () => {
 
     jest
       .spyOn(IncidentEpisodeService, "cascadeStateToMemberIncidents")
-      .mockResolvedValue({ count: 0, together: [] } as never);
+      .mockResolvedValue({
+        count: 0,
+        together: [],
+        linkedAlertsMoved: Promise.resolve([]),
+      } as never);
     jest
       .spyOn(AlertEpisodeService, "cascadeStateToMemberAlerts")
       .mockResolvedValue({ count: 0, together: [] } as never);

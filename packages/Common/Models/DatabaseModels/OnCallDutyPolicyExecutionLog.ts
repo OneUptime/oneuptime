@@ -23,7 +23,6 @@ import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import OnCallDutyPolicyStatus from "../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
@@ -126,12 +125,13 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 @Index(["testPageFireDrillMonitorId", "createdAt"], {
   where: '"testPageFireDrillMonitorId" IS NOT NULL',
 })
-// BRIN("createdAt") for cross-project retention purges (1809188131748-AddShortRetentionLogBrinIndexes).
-@Index(
-  "IDX_ONCALLDUTYPOLICYEXECUTIONLOG_CREATED_AT_BRIN",
-  ["createdAt"],
-  UNSYNCHRONIZED_INDEX,
-)
+/*
+ * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
+ * every project's rows written before its cutoff. A B-tree, not BRIN: once
+ * purged pages are written again, a BRIN range keeps its oldest minimum and
+ * the read visits it anyway (#12736).
+ */
+@Index(["createdAt"])
 @TableMetadata({
   tableName: "OnCallDutyPolicyExecutionLog",
   singularName: "On-Call Policy Execution Log",

@@ -1,22 +1,33 @@
 import { jest } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
 import { readDashboardHomeOverview } from "../../Server/API/DashboardHomeOverviewAPI";
+import AIInsightService from "../../Server/Services/AIInsightService";
 import AlertService from "../../Server/Services/AlertService";
 import AlertStateService from "../../Server/Services/AlertStateService";
 import DatabaseService from "../../Server/Services/DatabaseService";
+import DataSecurityIssueService from "../../Server/Services/DataSecurityIssueService";
 import IncidentService from "../../Server/Services/IncidentService";
 import IncidentStateService from "../../Server/Services/IncidentStateService";
 import MonitorService from "../../Server/Services/MonitorService";
 import ScheduledMaintenanceService from "../../Server/Services/ScheduledMaintenanceService";
 import ScheduledMaintenanceStateService from "../../Server/Services/ScheduledMaintenanceStateService";
+import SecurityCaseService from "../../Server/Services/SecurityCaseService";
+import SecurityCaseStatusService from "../../Server/Services/SecurityCaseStatusService";
+import SecurityPlaybookRunService from "../../Server/Services/SecurityPlaybookRunService";
 import ServiceLevelObjectiveService from "../../Server/Services/ServiceLevelObjectiveService";
+import TelemetryExceptionService from "../../Server/Services/TelemetryExceptionService";
 import ReadReplicaRouting from "../../Server/Infrastructure/Postgres/ReadReplicaRouting";
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import AIInsight from "../../Models/DatabaseModels/AIInsight";
 import Alert from "../../Models/DatabaseModels/Alert";
+import DataSecurityIssue from "../../Models/DatabaseModels/DataSecurityIssue";
 import Incident from "../../Models/DatabaseModels/Incident";
 import Monitor from "../../Models/DatabaseModels/Monitor";
 import ScheduledMaintenance from "../../Models/DatabaseModels/ScheduledMaintenance";
+import SecurityCase from "../../Models/DatabaseModels/SecurityCase";
+import SecurityPlaybookRun from "../../Models/DatabaseModels/SecurityPlaybookRun";
 import ServiceLevelObjective from "../../Models/DatabaseModels/ServiceLevelObjective";
+import TelemetryException from "../../Models/DatabaseModels/TelemetryException";
 import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../Types/API/HTTPResponse";
 import URL from "../../Types/API/URL";
@@ -28,6 +39,7 @@ import {
 } from "../../Types/Dashboard/DashboardHomeOverview";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
+import Permission from "../../Types/Permission";
 import PositiveNumber from "../../Types/PositiveNumber";
 import UserType from "../../Types/UserType";
 import API from "../../UI/Utils/API/API";
@@ -50,6 +62,11 @@ import { StateListType } from "../../Utils/StateListType";
  *
  * The answer goes through JSON and HTTPResponse as a real one does, so the
  * Dashboard reads it as it reads the server's.
+ *
+ * The product signals the same request reads (#12726) are read from it too:
+ * each signal's page and count, and the project's security case statuses,
+ * which the server turns into the open ones the cases are scoped to. The
+ * reader is the project's owner, who may read every product.
  */
 
 // One read of a table, as the server makes it.
@@ -67,11 +84,13 @@ export interface HomeOverviewDatabase {
   incidentStates?: (() => Array<unknown>) | undefined;
   alertStates?: (() => Array<unknown>) | undefined;
   maintenanceStates?: (() => Array<unknown>) | undefined;
-  // A part's first rows.
+  // The project's security case statuses (#12726): none, when not given.
+  caseStatuses?: (() => Array<BaseModel>) | undefined;
+  // A part's or a signal's first rows.
   findBy: (
     read: HomeOverviewTableRead,
   ) => Promise<Array<BaseModel>> | Array<BaseModel>;
-  // A part's count, or a total.
+  // A part's or a signal's count, or a total.
   countBy: (read: HomeOverviewTableRead) => Promise<number> | number;
 }
 
@@ -79,6 +98,8 @@ export interface HomeOverviewDatabase {
 export interface HomeOverviewRequestSeen {
   parts: Array<string>;
   totals: Array<string>;
+  // The signals it named (#12726), when it named any.
+  signals?: Array<string> | undefined;
   tenantId: string;
   // When it was sent (Date.now(), fake timers included).
   at: number;
@@ -120,6 +141,28 @@ const READ_TABLES: Array<{
     service:
       ServiceLevelObjectiveService as unknown as DatabaseService<BaseModel>,
     modelType: ServiceLevelObjective,
+  },
+  // The signals' tables (#12726).
+  {
+    service: SecurityCaseService as unknown as DatabaseService<BaseModel>,
+    modelType: SecurityCase,
+  },
+  {
+    service:
+      SecurityPlaybookRunService as unknown as DatabaseService<BaseModel>,
+    modelType: SecurityPlaybookRun,
+  },
+  {
+    service: DataSecurityIssueService as unknown as DatabaseService<BaseModel>,
+    modelType: DataSecurityIssue,
+  },
+  {
+    service: TelemetryExceptionService as unknown as DatabaseService<BaseModel>,
+    modelType: TelemetryException,
+  },
+  {
+    service: AIInsightService as unknown as DatabaseService<BaseModel>,
+    modelType: AIInsight,
   },
 ];
 
@@ -205,6 +248,13 @@ export function standInForHomeOverviewServer(
       });
     }) as never);
 
+  // The project's security case statuses, as the server reads them.
+  jest
+    .spyOn(SecurityCaseStatusService, "findBy")
+    .mockImplementation((async (): Promise<Array<BaseModel>> => {
+      return database.caseStatuses ? database.caseStatuses() : [];
+    }) as never);
+
   // No read replica here.
   jest.spyOn(ReadReplicaRouting, "hasReadReplica").mockReturnValue(false);
 
@@ -244,6 +294,9 @@ export function standInForHomeOverviewServer(
       requests.push({
         parts: [...read.request.parts],
         totals: [...read.request.totals],
+        ...(read.request.signals.length > 0
+          ? { signals: [...read.request.signals] }
+          : {}),
         tenantId: tenantId,
         at: Date.now(),
         ...(read.request.owners
@@ -266,6 +319,24 @@ export function standInForHomeOverviewServer(
               userId: new ObjectID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
               userType: UserType.User,
               tenantId: tenantId ? new ObjectID(tenantId) : undefined,
+              // The project's owner: a member, who may read every product.
+              ...(tenantId
+                ? {
+                    userTenantAccessPermission: {
+                      [tenantId]: {
+                        projectId: new ObjectID(tenantId),
+                        permissions: [
+                          {
+                            permission: Permission.ProjectOwner,
+                            labelIds: [],
+                            _type: "UserPermission" as const,
+                          },
+                        ],
+                        _type: "UserTenantAccessPermission" as const,
+                      },
+                    },
+                  }
+                : {}),
             },
             request: read.request,
           });

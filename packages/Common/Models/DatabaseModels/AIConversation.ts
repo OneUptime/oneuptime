@@ -21,7 +21,6 @@ import Permission from "../../Types/Permission";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import { AIChatPageContext } from "../../Types/AI/AIChatPageContext";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 
 /*
  * A conversation between a user and the OneUptime AI about the project's
@@ -70,16 +69,12 @@ import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
   update: [],
 })
 /*
- * The daily purge of AI history reads every project's chats older than the
- * server keeps them (#12205, OlderRowsPurge): BRIN("createdAt"), as chats
- * are written in time order. Built by AddAIHistoryBrinIndexes; declared by
- * name so the schema builder leaves it.
+ * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
+ * every project's rows written before its cutoff. A B-tree, not BRIN: once
+ * purged pages are written again, a BRIN range keeps its oldest minimum and
+ * the read visits it anyway (#12736).
  */
-@Index(
-  "IDX_AICONVERSATION_CREATED_AT_BRIN",
-  ["createdAt"],
-  UNSYNCHRONIZED_INDEX,
-)
+@Index(["createdAt"])
 export default class AIConversation extends BaseModel {
   @ColumnAccessControl({
     create: [

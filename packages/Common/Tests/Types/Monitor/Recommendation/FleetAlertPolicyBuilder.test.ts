@@ -16,6 +16,8 @@ import FleetAlertPolicyBuilder, {
   FleetScopeDefinition,
 } from "../../../../Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
 import MonitorRecommendationCatalog from "../../../../Types/Monitor/Recommendation/MonitorRecommendationCatalog";
+// The baselines chosen from the whole catalog, as the server and these tests ask (#12734).
+import { getBaselineRecommendations } from "../../../../Types/Monitor/Recommendation/FleetBaselineRecommendations";
 import { MonitorRecommendationCreatePlanItem } from "../../../../Types/Monitor/Recommendation/MonitorRecommendationCreateUtil";
 import {
   MonitorRecommendation,
@@ -259,7 +261,7 @@ describe("FleetAlertPolicyBuilder", () => {
       MonitorRecommendationResourceType.Podman,
     ]) {
       const baselines: Array<MonitorRecommendation> =
-        FleetAlertPolicyBuilder.getBaselineRecommendations({ resourceType });
+        getBaselineRecommendations({ resourceType });
 
       expect(baselines.length).toBeGreaterThanOrEqual(3);
 
@@ -285,14 +287,13 @@ describe("FleetAlertPolicyBuilder", () => {
   });
 
   test("DatabaseServer fleet rules drop single database id filter and group by database identity", () => {
-    const baselines: Array<MonitorRecommendation> =
-      FleetAlertPolicyBuilder.getBaselineRecommendations({
-        resourceType: MonitorRecommendationResourceType.DatabaseServer,
-        context: {
-          databaseEngine: "postgresql",
-          databaseEngineMetricsReported: true,
-        },
-      });
+    const baselines: Array<MonitorRecommendation> = getBaselineRecommendations({
+      resourceType: MonitorRecommendationResourceType.DatabaseServer,
+      context: {
+        databaseEngine: "postgresql",
+        databaseEngineMetricsReported: true,
+      },
+    });
 
     expect(baselines.length).toBeGreaterThanOrEqual(3);
 
@@ -353,11 +354,10 @@ describe("FleetAlertPolicyBuilder", () => {
   });
 
   test("Cloud fleet baseline rules cover AWS, Azure, and GCP without eventScope", () => {
-    const awsRecs: Array<MonitorRecommendation> =
-      FleetAlertPolicyBuilder.getBaselineRecommendations({
-        resourceType: MonitorRecommendationResourceType.CloudResource,
-        context: { cloudProvider: CloudProvider.AWS },
-      });
+    const awsRecs: Array<MonitorRecommendation> = getBaselineRecommendations({
+      resourceType: MonitorRecommendationResourceType.CloudResource,
+      context: { cloudProvider: CloudProvider.AWS },
+    });
     expect(awsRecs.length).toBeGreaterThanOrEqual(3);
 
     const awsStep: MonitorStep = FleetAlertPolicyBuilder.buildFleetMonitorStep({
@@ -381,11 +381,10 @@ describe("FleetAlertPolicyBuilder", () => {
       CLOUD_REGION_ATTRIBUTE,
     );
 
-    const azureRecs: Array<MonitorRecommendation> =
-      FleetAlertPolicyBuilder.getBaselineRecommendations({
-        resourceType: MonitorRecommendationResourceType.CloudResource,
-        context: { cloudProvider: CloudProvider.Azure },
-      });
+    const azureRecs: Array<MonitorRecommendation> = getBaselineRecommendations({
+      resourceType: MonitorRecommendationResourceType.CloudResource,
+      context: { cloudProvider: CloudProvider.Azure },
+    });
     expect(azureRecs.length).toBeGreaterThanOrEqual(2);
     const azureStep: MonitorStep =
       FleetAlertPolicyBuilder.buildFleetMonitorStep({
@@ -397,11 +396,10 @@ describe("FleetAlertPolicyBuilder", () => {
         ?.metricQueryData?.groupByAttributeKeys,
     ).toContain(AZURE_MONITOR_RESOURCE_ID_ATTRIBUTE);
 
-    const gcpRecs: Array<MonitorRecommendation> =
-      FleetAlertPolicyBuilder.getBaselineRecommendations({
-        resourceType: MonitorRecommendationResourceType.CloudResource,
-        context: { cloudProvider: CloudProvider.GCP },
-      });
+    const gcpRecs: Array<MonitorRecommendation> = getBaselineRecommendations({
+      resourceType: MonitorRecommendationResourceType.CloudResource,
+      context: { cloudProvider: CloudProvider.GCP },
+    });
     expect(gcpRecs.length).toBeGreaterThanOrEqual(2);
     const gcpStep: MonitorStep = FleetAlertPolicyBuilder.buildFleetMonitorStep({
       recommendation: gcpRecs[0]!,
@@ -454,10 +452,9 @@ describe("FleetAlertPolicyBuilder", () => {
   });
 
   test("fingerprints match saved fleet monitors, stay distinct from single-resource monitors, and deduplicate create plans", () => {
-    const baselines: Array<MonitorRecommendation> =
-      FleetAlertPolicyBuilder.getBaselineRecommendations({
-        resourceType: MonitorRecommendationResourceType.Host,
-      });
+    const baselines: Array<MonitorRecommendation> = getBaselineRecommendations({
+      resourceType: MonitorRecommendationResourceType.Host,
+    });
 
     expect(baselines.length).toBe(4);
 
@@ -530,10 +527,9 @@ describe("FleetAlertPolicyBuilder", () => {
   });
 
   test("applies optional scopeAttributes (e.g. env=prod) to filters and monitor names", () => {
-    const hostRec: MonitorRecommendation =
-      FleetAlertPolicyBuilder.getBaselineRecommendations({
-        resourceType: MonitorRecommendationResourceType.Host,
-      })[0]!;
+    const hostRec: MonitorRecommendation = getBaselineRecommendations({
+      resourceType: MonitorRecommendationResourceType.Host,
+    })[0]!;
 
     const name: string = FleetAlertPolicyBuilder.getFleetMonitorName({
       recommendation: hostRec,
@@ -570,7 +566,7 @@ describe("FleetAlertPolicyBuilder", () => {
       expect(def).toBeDefined();
 
       const baselines: Array<MonitorRecommendation> =
-        FleetAlertPolicyBuilder.getBaselineRecommendations({ resourceType });
+        getBaselineRecommendations({ resourceType });
       expect(baselines.length).toBeGreaterThanOrEqual(3);
       expect(baselines.length).toBeLessThanOrEqual(5);
     }

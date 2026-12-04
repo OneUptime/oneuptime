@@ -9,6 +9,7 @@ import {
 import type { SpyInstance } from "jest-mock";
 import {
   HOME_OVERVIEW_PART_READS,
+  HOME_OVERVIEW_SIGNAL_READS,
   HOME_OVERVIEW_TOTAL_READS,
   readDashboardHomeOverview,
   readPage,
@@ -16,23 +17,38 @@ import {
 } from "../../../Server/API/DashboardHomeOverviewAPI";
 import OwnedByFilter from "../../../Server/Types/Database/OwnedByFilter";
 import ReadReplicaRouting from "../../../Server/Infrastructure/Postgres/ReadReplicaRouting";
+import AIInsightService from "../../../Server/Services/AIInsightService";
 import AlertService from "../../../Server/Services/AlertService";
 import AlertStateService from "../../../Server/Services/AlertStateService";
 import DatabaseService from "../../../Server/Services/DatabaseService";
+import DataSecurityIssueService from "../../../Server/Services/DataSecurityIssueService";
 import IncidentService from "../../../Server/Services/IncidentService";
 import IncidentStateService from "../../../Server/Services/IncidentStateService";
 import MonitorService from "../../../Server/Services/MonitorService";
 import ScheduledMaintenanceService from "../../../Server/Services/ScheduledMaintenanceService";
 import ScheduledMaintenanceStateService from "../../../Server/Services/ScheduledMaintenanceStateService";
+import SecurityCaseService from "../../../Server/Services/SecurityCaseService";
+import SecurityCaseStatusService from "../../../Server/Services/SecurityCaseStatusService";
+import SecurityPlaybookRunService from "../../../Server/Services/SecurityPlaybookRunService";
 import ServiceLevelObjectiveService from "../../../Server/Services/ServiceLevelObjectiveService";
+import TelemetryExceptionService from "../../../Server/Services/TelemetryExceptionService";
+import logger from "../../../Server/Utils/Logger";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import AIInsight from "../../../Models/DatabaseModels/AIInsight";
 import Alert from "../../../Models/DatabaseModels/Alert";
+import DataSecurityIssue from "../../../Models/DatabaseModels/DataSecurityIssue";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
+import SecurityCase from "../../../Models/DatabaseModels/SecurityCase";
+import SecurityCaseStatus from "../../../Models/DatabaseModels/SecurityCaseStatus";
+import SecurityPlaybookRun from "../../../Models/DatabaseModels/SecurityPlaybookRun";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
+import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
+import AIInsightStatus from "../../../Types/AI/AIInsightStatus";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import IsNull from "../../../Types/BaseDatabase/IsNull";
 import OwnedBy, {
   OWNED_BY_QUERY_KEY,
   OwnedByMatch,
@@ -40,19 +56,29 @@ import OwnedBy, {
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import {
   DashboardHomeOverviewResponse,
+  DashboardHomeOverviewSignalJSON,
+  getHomeOverviewSignalsOf,
   HOME_ATTENTION_LIST_LIMIT,
   HOME_OVERVIEW_PARTS,
+  HOME_OVERVIEW_SIGNAL_GRACE_IN_MS,
+  HOME_OVERVIEW_SIGNAL_PRODUCTS,
+  HOME_OVERVIEW_SIGNALS,
   HOME_OVERVIEW_TOTALS,
   HomeOverviewPart,
+  HomeOverviewSignal,
   HomeOverviewTotal,
   readDashboardHomeOverviewOwners,
   readDashboardHomeOverviewRequest,
 } from "../../../Types/Dashboard/DashboardHomeOverview";
+import DataSecurityIssueStatus from "../../../Types/DataSecurity/DataSecurityIssueStatus";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import PositiveNumber from "../../../Types/PositiveNumber";
+import ProductKey from "../../../Types/Product/ProductKey";
+import SecurityPlaybookRunStatus from "../../../Types/SecurityPlaybook/SecurityPlaybookRunStatus";
 import SloStatus, {
   SLO_STATUSES_AT_RISK,
 } from "../../../Types/ServiceLevelObjective/SloStatus";
@@ -251,6 +277,7 @@ describe("what a request asks for", () => {
           HomeOverviewPart.SlosNeedingAttention,
         ],
         totals: [HomeOverviewTotal.TotalMonitors, HomeOverviewTotal.TotalSlos],
+        signals: [],
       },
       unknownNames: [],
     });
@@ -258,11 +285,11 @@ describe("what a request asks for", () => {
 
   test("nothing asked, nothing read", () => {
     expect(readDashboardHomeOverviewRequest({})).toEqual({
-      request: { parts: [], totals: [] },
+      request: { parts: [], totals: [], signals: [] },
       unknownNames: [],
     });
     expect(readDashboardHomeOverviewRequest(undefined)).toEqual({
-      request: { parts: [], totals: [] },
+      request: { parts: [], totals: [], signals: [] },
       unknownNames: [],
     });
   });
@@ -1179,5 +1206,676 @@ describe("filtered by owner", () => {
       // The query it was given is not changed.
       expect(query).toEqual({ projectId: PROJECT_ID });
     });
+  });
+});
+
+/*
+ * THE PRODUCT SIGNALS, IN THE SAME REQUEST (#12726).
+ *
+ * The open work of the products a project uses was up to six more requests
+ * on every load. Each is read here now, as Home's own read of it was - and
+ * kept apart from the rest: one its reader may not read, or that fails, is
+ * none; one still being read once the parts are, plus the grace, is late,
+ * never holding Home back.
+ */
+
+const OPEN_CASE_STATUS: string = "66666666-6666-4666-8666-666666666661";
+const CLOSED_CASE_STATUS: string = "66666666-6666-4666-8666-666666666662";
+
+interface SignalSpies {
+  statuses: SpyInstance;
+  cases: ServiceSpies;
+  runs: ServiceSpies;
+  dataSecurityIssues: ServiceSpies;
+  exceptions: ServiceSpies;
+  insights: ServiceSpies;
+}
+
+const spyOnSignals: () => SignalSpies = (): SignalSpies => {
+  return {
+    statuses: jest.spyOn(SecurityCaseStatusService, "findBy").mockResolvedValue(
+      rows(SecurityCaseStatus, [
+        {
+          _id: OPEN_CASE_STATUS,
+          order: 1,
+          isNewStatus: true,
+          isClosedStatus: false,
+          isArchived: false,
+        },
+        {
+          _id: CLOSED_CASE_STATUS,
+          order: 2,
+          isClosedStatus: true,
+          isArchived: false,
+        },
+      ]) as never,
+    ) as unknown as SpyInstance,
+    cases: spyOnService<SecurityCase>(
+      SecurityCaseService,
+      rows(SecurityCase, [
+        { _id: "65f000000000000000000051", title: "Impossible travel" },
+      ]),
+      4,
+    ),
+    runs: spyOnService<SecurityPlaybookRun>(
+      SecurityPlaybookRunService,
+      rows(SecurityPlaybookRun, [
+        { _id: "65f000000000000000000061", playbookName: "Disable user" },
+      ]),
+      1,
+    ),
+    dataSecurityIssues: spyOnService<DataSecurityIssue>(
+      DataSecurityIssueService,
+      rows(DataSecurityIssue, [
+        { _id: "65f000000000000000000071", title: "Public bucket" },
+      ]),
+      12,
+    ),
+    exceptions: spyOnService<TelemetryException>(
+      TelemetryExceptionService,
+      rows(TelemetryException, [
+        { _id: "65f000000000000000000081", exceptionType: "TypeError" },
+      ]),
+      230,
+    ),
+    insights: spyOnService<AIInsight>(
+      AIInsightService,
+      rows(AIInsight, [
+        { _id: "65f000000000000000000091", title: "Error rate doubled" },
+      ]),
+      3,
+    ),
+  };
+};
+
+const withSignals: (
+  signals: Array<HomeOverviewSignal>,
+  parts?: Array<HomeOverviewPart>,
+) => Promise<DashboardHomeOverviewResponse> = async (
+  signals: Array<HomeOverviewSignal>,
+  parts: Array<HomeOverviewPart> = [...HOME_OVERVIEW_PARTS],
+): Promise<DashboardHomeOverviewResponse> => {
+  return await readDashboardHomeOverview({
+    props: readerProps(),
+    request: {
+      parts: parts,
+      totals: parts.length > 0 ? [...HOME_OVERVIEW_TOTALS] : [],
+      signals: signals,
+    },
+  });
+};
+
+const signalOf: (
+  answer: DashboardHomeOverviewResponse,
+  signal: HomeOverviewSignal,
+) => DashboardHomeOverviewSignalJSON = (
+  answer: DashboardHomeOverviewResponse,
+  signal: HomeOverviewSignal,
+): DashboardHomeOverviewSignalJSON => {
+  return answer[signal] as DashboardHomeOverviewSignalJSON;
+};
+
+// A read that never answers: stuck behind a lock, say.
+const neverAnswers: () => Promise<never> = (): Promise<never> => {
+  return new Promise<never>(() => {});
+};
+
+describe("the signals a request asks for (#12726)", () => {
+  test("each once, in their own order, beside its parts and totals", () => {
+    expect(
+      readDashboardHomeOverviewRequest({
+        parts: ["activeIncidents"],
+        signals: [
+          "newAiInsights",
+          "openSecurityCases",
+          "newAiInsights",
+          "unresolvedExceptions",
+        ],
+      }).request,
+    ).toEqual({
+      parts: [HomeOverviewPart.ActiveIncidents],
+      totals: [],
+      signals: [
+        HomeOverviewSignal.OpenSecurityCases,
+        HomeOverviewSignal.UnresolvedExceptions,
+        HomeOverviewSignal.NewAiInsights,
+      ],
+    });
+  });
+
+  test("a signal it does not know is said, never skipped", () => {
+    expect(
+      readDashboardHomeOverviewRequest({
+        signals: ["openSecurityCases", "openDataObservabilityIssues"],
+      }).unknownNames,
+    ).toEqual(["openDataObservabilityIssues"]);
+    expect(
+      readDashboardHomeOverviewRequest({ signals: "newAiInsights" })
+        .unknownNames,
+    ).toEqual(["newAiInsights"]);
+  });
+
+  test("the signals are the open work of four products, Data Observability's not among them", () => {
+    expect([...HOME_OVERVIEW_SIGNALS]).toEqual([
+      "openSecurityCases",
+      "pendingSecurityApprovals",
+      "openDataSecurityIssues",
+      "unresolvedExceptions",
+      "newAiInsights",
+    ]);
+    expect(Object.keys(HOME_OVERVIEW_SIGNAL_READS).sort()).toEqual(
+      [...HOME_OVERVIEW_SIGNALS].sort(),
+    );
+    expect(HOME_OVERVIEW_SIGNAL_PRODUCTS).toEqual({
+      openSecurityCases: ProductKey.SecurityEvents,
+      pendingSecurityApprovals: ProductKey.SecurityEvents,
+      openDataSecurityIssues: ProductKey.DataSecurity,
+      unresolvedExceptions: ProductKey.Exceptions,
+      newAiInsights: ProductKey.AIInsights,
+    });
+
+    // Asked for by the products in use, and for none of the others.
+    expect(
+      getHomeOverviewSignalsOf([
+        ProductKey.AIInsights,
+        ProductKey.Monitors,
+        ProductKey.SecurityEvents,
+      ]),
+    ).toEqual([
+      HomeOverviewSignal.OpenSecurityCases,
+      HomeOverviewSignal.PendingSecurityApprovals,
+      HomeOverviewSignal.NewAiInsights,
+    ]);
+    expect(getHomeOverviewSignalsOf([ProductKey.DataObservability])).toEqual(
+      [],
+    );
+  });
+});
+
+describe("each signal, as Home's own read of it was (#12726)", () => {
+  let signals: SignalSpies;
+
+  beforeEach(() => {
+    signals = spyOnSignals();
+  });
+
+  test("open security cases: in an open status, the most recently detected first, the first five", async () => {
+    const answer: DashboardHomeOverviewResponse = await withSignals(
+      [HomeOverviewSignal.OpenSecurityCases],
+      [],
+    );
+
+    expect(signalOf(answer, HomeOverviewSignal.OpenSecurityCases)).toEqual({
+      items: [
+        expect.objectContaining({
+          _id: "65f000000000000000000051",
+          title: "Impossible travel",
+        }),
+      ],
+      count: 4,
+    });
+
+    // The statuses, read as their reader reads them.
+    const statusRead: ReadCall = callsOf(signals.statuses)[0]!;
+    expect(statusRead.query).toEqual({ projectId: PROJECT_ID });
+    expect(statusRead.props?.isRoot).toBe(false);
+    expect(statusRead.props?.userId).toEqual(USER_ID);
+
+    const caseRead: ReadCall = callsOf(signals.cases.findBy)[0]!;
+    expect(caseRead.query).toEqual({
+      projectId: PROJECT_ID,
+      securityCaseStatusId: new Includes([new ObjectID(OPEN_CASE_STATUS)]),
+    });
+    expect(caseRead.select).toEqual({
+      _id: true,
+      title: true,
+      caseNumber: true,
+      caseNumberWithPrefix: true,
+      lastDetectedAt: true,
+      createdAt: true,
+      securityCaseStatus: { _id: true, name: true, color: true },
+      securityCasePriority: { _id: true, name: true, color: true },
+    });
+    expect(caseRead.sort).toEqual({ lastDetectedAt: SortOrder.Descending });
+    expect(caseRead.limit).toBe(HOME_ATTENTION_LIST_LIMIT);
+    expect(caseRead.skip).toBe(0);
+    expect(callsOf(signals.cases.countBy)[0]?.query).toEqual(caseRead.query);
+  });
+
+  test("with no status open, no case is asked for, and none is open", async () => {
+    signals.statuses.mockResolvedValue(
+      rows(SecurityCaseStatus, [
+        { _id: CLOSED_CASE_STATUS, order: 1, isClosedStatus: true },
+      ]) as never,
+    );
+
+    const answer: DashboardHomeOverviewResponse = await withSignals(
+      [HomeOverviewSignal.OpenSecurityCases],
+      [],
+    );
+
+    expect(signalOf(answer, HomeOverviewSignal.OpenSecurityCases)).toEqual({
+      items: [],
+      count: 0,
+    });
+    expect(signals.cases.findBy).not.toHaveBeenCalled();
+    expect(signals.cases.countBy).not.toHaveBeenCalled();
+  });
+
+  test("playbook runs waiting for approval, newest first, with of their case what the reader may read through the run", async () => {
+    const answer: DashboardHomeOverviewResponse = await withSignals(
+      [HomeOverviewSignal.PendingSecurityApprovals],
+      [],
+    );
+
+    expect(
+      signalOf(answer, HomeOverviewSignal.PendingSecurityApprovals).count,
+    ).toBe(1);
+
+    const runRead: ReadCall = callsOf(signals.runs.findBy)[0]!;
+    expect(runRead.query).toEqual({
+      projectId: PROJECT_ID,
+      status: SecurityPlaybookRunStatus.WaitingForApproval,
+    });
+    expect(runRead.sort).toEqual({ createdAt: SortOrder.Descending });
+    expect(runRead.limit).toBe(HOME_ATTENTION_LIST_LIMIT);
+    /*
+     * A project member may read no case: of each run's case they get what a
+     * run's reader may read through it - its id and number - and not its
+     * title, never the runs refused whole.
+     */
+    expect(runRead.select).toEqual({
+      _id: true,
+      playbookName: true,
+      securityCaseId: true,
+      createdAt: true,
+      securityCase: {
+        _id: true,
+        caseNumber: true,
+        caseNumberWithPrefix: true,
+      },
+    });
+  });
+
+  test("a reader who may read cases gets each run's case with its title", async () => {
+    await readDashboardHomeOverview({
+      props: readerProps({
+        userTenantAccessPermission: {
+          [PROJECT_ID.toString()]: {
+            projectId: PROJECT_ID,
+            permissions: [
+              {
+                permission: Permission.SecurityViewer,
+                labelIds: [],
+                _type: "UserPermission" as const,
+              },
+            ],
+            _type: "UserTenantAccessPermission" as const,
+          },
+        },
+      }),
+      request: {
+        parts: [],
+        totals: [],
+        signals: [HomeOverviewSignal.PendingSecurityApprovals],
+      },
+    });
+
+    expect(callsOf(signals.runs.findBy)[0]?.select).toEqual({
+      _id: true,
+      playbookName: true,
+      securityCaseId: true,
+      createdAt: true,
+      securityCase: {
+        _id: true,
+        title: true,
+        caseNumber: true,
+        caseNumberWithPrefix: true,
+      },
+    });
+  });
+
+  test("data security issues still open, the riskiest first", async () => {
+    await withSignals([HomeOverviewSignal.OpenDataSecurityIssues], []);
+
+    const read: ReadCall = callsOf(signals.dataSecurityIssues.findBy)[0]!;
+    expect(read.query).toEqual({
+      projectId: PROJECT_ID,
+      status: DataSecurityIssueStatus.Open,
+    });
+    expect(read.select).toEqual({
+      _id: true,
+      title: true,
+      severity: true,
+      riskScore: true,
+      lastDetectedAt: true,
+      createdAt: true,
+    });
+    expect(read.sort).toEqual({ riskScore: SortOrder.Descending });
+    expect(read.limit).toBe(HOME_ATTENTION_LIST_LIMIT);
+  });
+
+  test("exceptions nobody resolved, archived or merged, the most recently seen first", async () => {
+    const answer: DashboardHomeOverviewResponse = await withSignals(
+      [HomeOverviewSignal.UnresolvedExceptions],
+      [],
+    );
+
+    expect(
+      signalOf(answer, HomeOverviewSignal.UnresolvedExceptions).count,
+    ).toBe(230);
+
+    const read: ReadCall = callsOf(signals.exceptions.findBy)[0]!;
+    expect(read.query).toEqual({
+      projectId: PROJECT_ID,
+      isResolved: false,
+      isArchived: false,
+      mergedIntoTelemetryExceptionId: new IsNull(),
+    });
+    expect(read.select).toEqual({
+      _id: true,
+      exceptionType: true,
+      message: true,
+      occuranceCount: true,
+      lastSeenAt: true,
+      unhandled: true,
+    });
+    expect(read.sort).toEqual({ lastSeenAt: SortOrder.Descending });
+  });
+
+  test("AI insights detected or needing someone, newest first", async () => {
+    await withSignals([HomeOverviewSignal.NewAiInsights], []);
+
+    const read: ReadCall = callsOf(signals.insights.findBy)[0]!;
+    expect(read.query).toEqual({
+      projectId: PROJECT_ID,
+      status: new Includes([
+        AIInsightStatus.ActionRequired,
+        AIInsightStatus.Detected,
+      ]),
+    });
+    expect(read.select).toEqual({
+      _id: true,
+      title: true,
+      severity: true,
+      status: true,
+      createdAt: true,
+    });
+    expect(read.sort).toEqual({ createdAt: SortOrder.Descending });
+  });
+
+  test("every signal is read with the reader's own permissions, in the project asked for", async () => {
+    await withSignals([...HOME_OVERVIEW_SIGNALS], []);
+
+    for (const spy of [
+      signals.statuses,
+      signals.cases.findBy,
+      signals.cases.countBy,
+      signals.runs.findBy,
+      signals.dataSecurityIssues.findBy,
+      signals.exceptions.findBy,
+      signals.insights.findBy,
+      signals.insights.countBy,
+    ]) {
+      for (const call of callsOf(spy)) {
+        expect(call.props?.isRoot).toBe(false);
+        expect(call.props?.tenantId).toEqual(PROJECT_ID);
+        expect(call.props?.isMultiTenantRequest).toBeUndefined();
+        expect(call.props?.userId).toEqual(USER_ID);
+      }
+    }
+  });
+
+  test("a signal is read only when asked for: the batch alone reads none", async () => {
+    await withSignals([]);
+
+    for (const spy of [
+      signals.statuses,
+      signals.cases.findBy,
+      signals.runs.findBy,
+      signals.dataSecurityIssues.findBy,
+      signals.exceptions.findBy,
+      signals.insights.findBy,
+    ]) {
+      expect(spy).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("a signal never holds the rest of Home back (#12726)", () => {
+  let signals: SignalSpies;
+  let loggedErrors: SpyInstance;
+
+  beforeEach(() => {
+    signals = spyOnSignals();
+    loggedErrors = jest
+      .spyOn(logger, "error")
+      .mockImplementation((() => {}) as never) as unknown as SpyInstance;
+  });
+
+  test("a signal the reader may not read is none to them, and the rest is read", async () => {
+    signals.statuses.mockRejectedValue(
+      new NotAuthorizedException(
+        "You do not have permission to read security case statuses.",
+      ) as never,
+    );
+    signals.runs.findBy.mockRejectedValue(
+      new NotAuthorizedException(
+        "You do not have permission to read security playbook runs.",
+      ) as never,
+    );
+
+    const answer: DashboardHomeOverviewResponse = await withSignals([
+      ...HOME_OVERVIEW_SIGNALS,
+    ]);
+
+    expect(signalOf(answer, HomeOverviewSignal.OpenSecurityCases)).toEqual({
+      items: [],
+      count: 0,
+    });
+    expect(
+      signalOf(answer, HomeOverviewSignal.PendingSecurityApprovals),
+    ).toEqual({ items: [], count: 0 });
+    // The others, and every part and total, answered as ever.
+    expect(
+      signalOf(answer, HomeOverviewSignal.UnresolvedExceptions).count,
+    ).toBe(230);
+    expect(answer[HomeOverviewPart.ActiveIncidents]?.count).toBe(7);
+    expect(answer[HomeOverviewTotal.TotalMonitors]).toBeDefined();
+    // A refusal is the reader's, not a fault: nothing is logged.
+    expect(loggedErrors).not.toHaveBeenCalled();
+  });
+
+  test("a signal that fails is none, and the failure is logged", async () => {
+    signals.exceptions.findBy.mockRejectedValue(
+      new Error("canceling statement due to statement timeout") as never,
+    );
+
+    const answer: DashboardHomeOverviewResponse = await withSignals([
+      HomeOverviewSignal.UnresolvedExceptions,
+      HomeOverviewSignal.NewAiInsights,
+    ]);
+
+    expect(signalOf(answer, HomeOverviewSignal.UnresolvedExceptions)).toEqual({
+      items: [],
+      count: 0,
+    });
+    expect(signalOf(answer, HomeOverviewSignal.NewAiInsights).count).toBe(3);
+    expect(answer[HomeOverviewPart.ActiveAlerts]?.count).toBe(1);
+    expect(loggedErrors).toHaveBeenCalled();
+  });
+
+  test("a signal still being read once the parts are, plus the grace, is answered late, and the rest goes", async () => {
+    signals.exceptions.findBy.mockImplementation(neverAnswers as never);
+
+    const startedAt: number = Date.now();
+    const answer: DashboardHomeOverviewResponse = await withSignals([
+      HomeOverviewSignal.UnresolvedExceptions,
+      HomeOverviewSignal.NewAiInsights,
+    ]);
+    const tookInMs: number = Date.now() - startedAt;
+
+    expect(signalOf(answer, HomeOverviewSignal.UnresolvedExceptions)).toEqual({
+      items: [],
+      count: 0,
+      isLate: true,
+    });
+    // The one in time, and every part and total, answered.
+    expect(signalOf(answer, HomeOverviewSignal.NewAiInsights).count).toBe(3);
+    expect(answer[HomeOverviewPart.ActiveIncidents]?.count).toBe(7);
+    expect(answer[HomeOverviewTotal.TotalSlos]).toBeDefined();
+    // Held back by the grace at most, however long the stuck one takes.
+    expect(tookInMs).toBeGreaterThanOrEqual(
+      HOME_OVERVIEW_SIGNAL_GRACE_IN_MS - 20,
+    );
+    expect(tookInMs).toBeLessThan(HOME_OVERVIEW_SIGNAL_GRACE_IN_MS + 1500);
+  });
+
+  test("signals in time are not waited on: the answer goes as soon as the last is read", async () => {
+    const startedAt: number = Date.now();
+    const answer: DashboardHomeOverviewResponse = await withSignals([
+      ...HOME_OVERVIEW_SIGNALS,
+    ]);
+
+    for (const signal of HOME_OVERVIEW_SIGNALS) {
+      expect(signalOf(answer, signal).isLate).toBeUndefined();
+    }
+
+    expect(Date.now() - startedAt).toBeLessThan(
+      HOME_OVERVIEW_SIGNAL_GRACE_IN_MS,
+    );
+  });
+
+  test("signals asked for alone are each waited for, however long they take", async () => {
+    signals.exceptions.findBy.mockImplementation((async () => {
+      await new Promise((resolve: (value: unknown) => void) => {
+        setTimeout(resolve, HOME_OVERVIEW_SIGNAL_GRACE_IN_MS + 150);
+      });
+      return rows(TelemetryException, [
+        { _id: "65f000000000000000000082", exceptionType: "RangeError" },
+      ]);
+    }) as never);
+
+    const answer: DashboardHomeOverviewResponse = await withSignals(
+      [HomeOverviewSignal.UnresolvedExceptions],
+      [],
+    );
+
+    expect(signalOf(answer, HomeOverviewSignal.UnresolvedExceptions)).toEqual({
+      items: [
+        expect.objectContaining({
+          _id: "65f000000000000000000082",
+          exceptionType: "RangeError",
+        }),
+      ],
+      count: 230,
+    });
+    // Asked alone: no part, no total, no state is read.
+    expect(incidents.findBy).not.toHaveBeenCalled();
+    expect(monitors.countBy).not.toHaveBeenCalled();
+    expect(incidentStates).not.toHaveBeenCalled();
+  });
+
+  test("the signals set out at once, beside the parts, never behind them", async () => {
+    let releaseStates: () => void = (): void => {};
+    incidentStates.mockImplementation((() => {
+      return new Promise((resolve: (value: Array<ObjectID>) => void) => {
+        releaseStates = (): void => {
+          resolve([OPEN_INCIDENT_STATE]);
+        };
+      });
+    }) as never);
+
+    const reading: Promise<DashboardHomeOverviewResponse> = withSignals([
+      ...HOME_OVERVIEW_SIGNALS,
+    ]);
+
+    // The open incidents wait for their states; every signal is being read meanwhile.
+    await new Promise((resolve: (value: unknown) => void) => {
+      setTimeout(resolve, 20);
+    });
+
+    expect(signals.statuses).toHaveBeenCalled();
+    expect(signals.runs.findBy).toHaveBeenCalled();
+    expect(signals.dataSecurityIssues.findBy).toHaveBeenCalled();
+    expect(signals.exceptions.findBy).toHaveBeenCalled();
+    expect(signals.insights.findBy).toHaveBeenCalled();
+    expect(incidents.findBy).not.toHaveBeenCalled();
+
+    releaseStates();
+    const answer: DashboardHomeOverviewResponse = await reading;
+
+    expect(answer[HomeOverviewPart.ActiveIncidents]?.count).toBe(7);
+    expect(signalOf(answer, HomeOverviewSignal.NewAiInsights).count).toBe(3);
+  });
+
+  test("a part the reader may not read still fails the request, signals or none", async () => {
+    alerts.findBy.mockRejectedValue(
+      new NotAuthorizedException(
+        "You do not have permission to read alerts.",
+      ) as never,
+    );
+
+    await expect(
+      withSignals([HomeOverviewSignal.NewAiInsights]),
+    ).rejects.toThrow("You do not have permission to read alerts.");
+  });
+});
+
+describe("who may read a project's Home (#12726)", () => {
+  /*
+   * The user middleware lets a request through with whatever project it
+   * names. Every part's read refuses someone with no access - but a
+   * signal's refusal is kept apart as none, so the request itself refuses
+   * them first, before anything is read.
+   */
+  test("someone with no access to the project is refused, before anything is read", async () => {
+    const signals: SignalSpies = spyOnSignals();
+
+    await expect(
+      readDashboardHomeOverview({
+        props: readerProps({ userTenantAccessPermission: {} }),
+        request: {
+          parts: [],
+          totals: [],
+          signals: [...HOME_OVERVIEW_SIGNALS],
+        },
+      }),
+    ).rejects.toThrow(NotAuthorizedException);
+
+    expect(signals.statuses).not.toHaveBeenCalled();
+    expect(signals.insights.findBy).not.toHaveBeenCalled();
+    expect(incidents.findBy).not.toHaveBeenCalled();
+  });
+
+  test("and so is a request nobody signed in to", async () => {
+    await expect(
+      readDashboardHomeOverview({
+        props: { tenantId: PROJECT_ID },
+        request: {
+          parts: [...HOME_OVERVIEW_PARTS],
+          totals: [],
+          signals: [],
+        },
+      }),
+    ).rejects.toThrow();
+
+    expect(incidents.findBy).not.toHaveBeenCalled();
+  });
+
+  test("a server admin reads it, as the header's counts let them", async () => {
+    const answer: DashboardHomeOverviewResponse =
+      await readDashboardHomeOverview({
+        props: readerProps({
+          isMasterAdmin: true,
+          userTenantAccessPermission: {},
+        }),
+        request: {
+          parts: [HomeOverviewPart.ActiveIncidents],
+          totals: [],
+        },
+      });
+
+    expect(answer[HomeOverviewPart.ActiveIncidents]?.count).toBe(7);
   });
 });

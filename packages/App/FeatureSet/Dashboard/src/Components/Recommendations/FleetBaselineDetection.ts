@@ -8,11 +8,11 @@ import {
  *
  * The Databases and Cloud resources lists offer baseline alerts above the
  * list for the first engine or cloud provider in it that has some. Which
- * ones have them is FleetAlertPolicyBuilder's answer, built from every
- * monitor type's alert templates. So the list asks once its rows arrive,
- * and loads the answer then (FleetBaselineAlertsUtil.hasFleetBaselines),
- * instead of with the page. The banner that makes the offer is loaded with
- * it (FleetBaselineAlertsBanner).
+ * ones have them is FleetAlertPolicyBuilder's answer, built from the type's
+ * alert templates. So the list asks once its rows arrive, and loads the
+ * answer then (FleetBaselineAlertsUtil.hasFleetBaselines), instead of with
+ * the page, with the one type's templates (#12734). The banner that makes
+ * the offer is loaded with it (FleetBaselineAlertsBanner).
  */
 export async function findFirstWithFleetBaselines<T>(data: {
   resourceType: MonitorRecommendationResourceType;
@@ -30,15 +30,23 @@ export async function findFirstWithFleetBaselines<T>(data: {
    */
   const { hasFleetBaselines } = await import("./FleetBaselineAlertsUtil");
 
-  return data.rows.find((row: T): boolean => {
+  /*
+   * In order, one at a time: the first row that has some is the answer, and
+   * rows of one engine or provider ask after its templates are loaded.
+   */
+  for (const row of data.rows) {
     const context: MonitorRecommendationContext | null = data.contextOf(row);
 
-    return Boolean(
+    if (
       context &&
-        hasFleetBaselines({
-          resourceType: data.resourceType,
-          context: context,
-        }),
-    );
-  });
+      (await hasFleetBaselines({
+        resourceType: data.resourceType,
+        context: context,
+      }))
+    ) {
+      return row;
+    }
+  }
+
+  return undefined;
 }

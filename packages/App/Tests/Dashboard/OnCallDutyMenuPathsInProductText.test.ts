@@ -151,7 +151,7 @@ const ARCHIVED_POLICY_NAME_REFUSAL: string =
  * add a calendar (#12639): in Schedules, which starts open.
  */
 const WORKING_HOURS_HOLIDAYS_HELP: string =
-  "A holiday calendar whose holidays are not working days: what matches this rule on one is paged about on the next working day. Add calendars under On-Call > Holiday Calendars.";
+  "A holiday calendar whose holidays are not working days: what matches on one pages on the next working day. Add them under On-Call > Holiday Calendars.";
 
 describe("the menu the paths are held to, read from its source", () => {
   test("On-Call: the policies, the incoming call policies among them, and the schedules are open; the rest starts folded", () => {

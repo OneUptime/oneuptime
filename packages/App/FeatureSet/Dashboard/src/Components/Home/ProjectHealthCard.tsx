@@ -52,6 +52,14 @@ export interface ComponentProps {
    */
   canCreateMonitor?: boolean | undefined;
   /*
+   * A product signal with nothing on screen yet is still being read
+   * (UseHomeOverview's isAwaitingSignals, #12726). A signal can only add
+   * work: incidents or issues already found are said at once, and anything
+   * else waits for it, so the headline never says all is well a moment
+   * before Data Observability's issues land.
+   */
+  isAwaitingSignals?: boolean | undefined;
+  /*
    * The counts are what the Owner chip's people and teams own (#12701), and
    * the numbers open their lists with the same chip set (`ownerFacets`).
    */
@@ -92,11 +100,20 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
 
-  const health: ProjectHealth | null = props.counts
+  const verdict: ProjectHealth | null = props.counts
     ? getProjectHealth(props.counts, {
         isFilteredByOwner: props.isFilteredByOwner,
       })
     : null;
+
+  // What the headline says now: nothing yet, while a signal may still move it.
+  const health: ProjectHealth | null =
+    verdict &&
+    props.isAwaitingSignals &&
+    verdict.kind !== ProjectHealthKind.Incidents &&
+    verdict.kind !== ProjectHealthKind.NeedsAttention
+      ? null
+      : verdict;
 
   const getUpdatedElement: () => ReactElement | null =
     (): ReactElement | null => {
@@ -154,7 +171,7 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
   );
 
   // Nothing could be read at all: say so, and offer to try again.
-  if (!props.isLoading && !health) {
+  if (!props.isLoading && !verdict) {
     return (
       <section
         data-testid="home-project-health"
@@ -293,7 +310,7 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
           </div>
         </div>
         <div className="flex flex-none items-center gap-2 text-xs text-gray-500 sm:pt-1">
-          {props.error && health ? (
+          {props.error && verdict ? (
             <span
               data-testid="home-health-refresh-failed"
               className="font-medium text-red-600"
