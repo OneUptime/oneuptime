@@ -832,6 +832,10 @@ describe("the CLI docs hold the real program", () => {
         "| A `list` that finds nothing | `No results found.` | `[]` |",
       );
       expect(table).toContain("| An `update` | An empty line | `{}` |");
+      // A grouped count's rows for people, OneUptime's answer for a script (CountByGroup.test.ts).
+      expect(table).toContain(
+        "| A `count-by-group` | A row for each group, with its count | `groups` and `hasMore` |",
+      );
       expect(table).toContain(
         '| A `delete` | `Monitor <id> deleted successfully.` | The record\'s `_id` and `"deleted": true` |',
       );

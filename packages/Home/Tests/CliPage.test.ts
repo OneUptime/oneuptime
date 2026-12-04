@@ -400,6 +400,8 @@ describe("the CLI as its sources define it", () => {
       "update",
       "delete",
       "count",
+      // Incidents count by group (#12709).
+      "count-by-group",
     ]);
     expect(resourceNamed("incident").actions).toEqual([
       "acknowledge",

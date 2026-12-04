@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident, monitor<br/>e cada recurso"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## Comandos de recursos
 
-`<resource>` é o comando de um tipo de registro, da tabela de [Recursos](#recursos), como `incident` ou `monitor`. Um recurso tem as operações que a API aceita para ele, a maioria todas as seis, e `oneuptime <resource> --help` lista as dele. Veja [Operações de recursos](/docs/cli/resource-operations) para exemplos.
+`<resource>` é o comando de um tipo de registro, da tabela de [Recursos](#recursos), como `incident` ou `monitor`. Um recurso tem as operações que a API aceita para ele, a maioria todas as sete, e `oneuptime <resource> --help` lista as dele. Veja [Operações de recursos](/docs/cli/resource-operations) para exemplos.
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | Opção | Obrigatório | O que é |
 | --- | --- | --- |
+| `--query <json>` | Não | Um filtro, em JSON. Sem ele, todos os registros que a chave pode ler |
+
+### `oneuptime <resource> count-by-group`
+
+Conta registros pelos valores de um a três campos e imprime uma linha para cada valor com sua contagem, os maiores primeiro, até 1.000 linhas.
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| Opção | Obrigatório | O que é |
+| --- | --- | --- |
+| `--group-by <fields>` | Sim | De um a três campos, separados por vírgulas, como `currentIncidentStateId`. `oneuptime <resource> count-by-group --help` lista os campos pelos quais um recurso agrupa |
 | `--query <json>` | Não | Um filtro, em JSON. Sem ele, todos os registros que a chave pode ler |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ Cada operação é uma requisição à API, com a chave no cabeçalho `APIKey`. 
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | Nenhum, ou `miscDataProps` com `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` e `groupBy` |
 
 Uma ação lê os estados do seu projeto e o registro, e depois cria uma linha na linha do tempo de estados do registro, como faz o botão do painel: `acknowledge` em um incidente cria um `incident-state-timeline`. `add-note` cria um `incident-internal-note`, ou, com `--public`, um `incident-public-note`. Uma flag de e-mail lista primeiro os membros de equipe do projeto com esse endereço. Quando o OneUptime recusa um campo que a chave não pode ler, uma listagem ou uma leitura pede de novo sem ele.
 

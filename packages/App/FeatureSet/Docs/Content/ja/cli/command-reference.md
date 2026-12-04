@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident、monitor<br/>など各リソース"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## リソースのコマンド
 
-`<resource>` は、[リソース](#リソース)の表にあるレコードの種類のコマンド(`incident` や `monitor` など)です。リソースには API が受け付ける操作があり、ほとんどは 6 つすべてです。そのリソースの操作は `oneuptime <resource> --help` で一覧表示できます。例は[リソース操作](/docs/cli/resource-operations)を参照してください。
+`<resource>` は、[リソース](#リソース)の表にあるレコードの種類のコマンド(`incident` や `monitor` など)です。リソースには API が受け付ける操作があり、ほとんどは 7 つすべてです。そのリソースの操作は `oneuptime <resource> --help` で一覧表示できます。例は[リソース操作](/docs/cli/resource-operations)を参照してください。
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | オプション | 必須 | 内容 |
 | --- | --- | --- |
+| `--query <json>` | いいえ | JSON で書いたフィルター。指定しなければ、キーが読み取れるすべてのレコード |
+
+### `oneuptime <resource> count-by-group`
+
+1 つから 3 つのフィールドの値ごとにレコードの件数を数え、値ごとの件数を多い順に 1 行ずつ、最大 1,000 行表示します。
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| オプション | 必須 | 内容 |
+| --- | --- | --- |
+| `--group-by <fields>` | はい | カンマ区切りで一つから三つのフィールド(`currentIncidentStateId` など)。リソースでグループ化できるフィールドは `oneuptime <resource> count-by-group --help` で一覧表示できます |
 | `--query <json>` | いいえ | JSON で書いたフィルター。指定しなければ、キーが読み取れるすべてのレコード |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ CLI は OneUptime と一緒にリリースされるため、`oneuptime resources
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | なし、または `--workflows-run-as` を付けたときは `miscDataProps` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query`、`groupBy` |
 
 アクションは、プロジェクトの状態とレコードを読み取ってから、ダッシュボードのボタンと同じようにレコードの状態タイムラインに行を作成します。インシデントに対する `acknowledge` は `incident-state-timeline` を作成します。`add-note` は `incident-internal-note` を作成し、`--public` を付けると `incident-public-note` を作成します。メールのフラグは、まずそのアドレスを持つプロジェクトのチームメンバーを一覧表示します。キーが読み取れないフィールドを OneUptime が拒否した場合、一覧や読み取りはそのフィールドを除いて要求し直します。
 

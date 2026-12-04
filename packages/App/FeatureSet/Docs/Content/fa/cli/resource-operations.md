@@ -1,6 +1,6 @@
 # عملیات روی منابع
 
-هر نوع رکورد دستور خودش را دارد، مانند `incident`، `monitor` یا `status-page`، با عملیاتی که API برای آن می‌پذیرد: برای بیشترشان `list`، `get`، `create`، `update`، `delete` و `count`. این صفحه هر عملیات را نشان می‌دهد، همراه با فیلترها، صفحه‌بندی و پرچم‌هایی که رکورد با آن‌ها نوشته می‌شود، و دستورهایی که همان کار دکمه‌های داشبورد را می‌کنند.
+هر نوع رکورد دستور خودش را دارد، مانند `incident`، `monitor` یا `status-page`، با عملیاتی که API برای آن می‌پذیرد: برای بیشترشان `list`، `get`، `create`، `update`، `delete`، `count` و `count-by-group`. این صفحه هر عملیات را نشان می‌دهد، همراه با فیلترها، صفحه‌بندی و پرچم‌هایی که رکورد با آن‌ها نوشته می‌شود، و دستورهایی که همان کار دکمه‌های داشبورد را می‌کنند.
 
 :::cards
 - [دستور یک رکورد را پیدا کنید](#دستور-یک-رکورد-را-پیدا-کنید): oneuptime resources همهٔ آن‌ها را فهرست می‌کند.
@@ -39,7 +39,7 @@ oneuptime resources
 
 برای نشان دادن یک نوع، `oneuptime resources --type database` یا `--type analytics` را به کار ببرید. [مرجع دستورها](/docs/cli/command-reference#منابع) همهٔ دستورها را فهرست می‌کند.
 
-یک منبع عملیاتی را می‌پذیرد که API برای آن می‌پذیرد. بیشترشان هر شش عملیات را می‌پذیرند؛ منبعی که OneUptime خودش می‌نویسد، مانند لاگ ایمیل، فقط‌خواندنی است. `oneuptime <resource> --help` زیردستورهای یک منبع را فهرست می‌کند.
+یک منبع عملیاتی را می‌پذیرد که API برای آن می‌پذیرد. بیشترشان هر هفت عملیات را می‌پذیرند؛ منبعی که OneUptime خودش می‌نویسد، مانند لاگ ایمیل، فقط‌خواندنی است. `oneuptime <resource> --help` زیردستورهای یک منبع را فهرست می‌کند.
 
 ## دیدن فیلدهای یک منبع
 
@@ -236,6 +236,22 @@ oneuptime incident count --query '{"currentIncidentState":{"isResolvedState":fal
 ```
 
 CLI یک عدد چاپ می‌کند، در جدول و در JSON یکسان، تا اسکریپت بتواند آن را همان‌طور که هست بخواند.
+
+## شمردن رکوردها بر اساس یک فیلد
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+```bash
+# How many incidents are in each state
+oneuptime incident count-by-group --group-by currentIncidentStateId
+
+# Monitors by status and type, archived ones left out
+oneuptime monitor count-by-group --group-by currentMonitorStatusId,monitorType --query '{"isArchived":false}'
+```
+
+`--group-by` یک تا سه فیلد می‌گیرد که با ویرگول از هم جدا می‌شوند، و `oneuptime <resource> count-by-group --help` فیلدهایی را که یک منبع بر اساس آن‌ها گروه‌بندی می‌شود فهرست می‌کند. CLI برای هر مقدار یک ردیف با تعدادش چاپ می‌کند، بزرگ‌ترها اول؛ JSON پاسخ OneUptime را با `groups` و `hasMore` آن چاپ می‌کند. وقتی بیش از ۱٬۰۰۰ گروه باشد، ۱٬۰۰۰ گروه بزرگ‌تر را چاپ می‌کند و می‌گوید که گروه‌های بیشتری هست. رکوردهایی که کلید اجازهٔ خواندنشان را ندارد شمرده نمی‌شوند.
 
 ## عیب‌یابی
 

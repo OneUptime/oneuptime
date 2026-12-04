@@ -107,7 +107,7 @@ oneuptime resources
 | `oneuptime data-checks apply` | プロジェクトのデータチェックを、リポジトリ内のファイルに一致させます | [コマンド リファレンス](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | ビルドの後に、dbt プロジェクトのアーティファクトをデータオブザーバビリティに送ります | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-dbt-upload) |
 | `oneuptime dsym upload <paths...>` | ビルドの後に iOS アプリの dSYM を送り、クラッシュとハングを関数名で読めるようにします | [モバイルのセットアップ](/docs/rum/mobile-setup#dsym-をアップロードする) |
-| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | 一種類のレコードを扱います | [リソース操作](/docs/cli/resource-operations) |
+| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group` | 一種類のレコードを扱います | [リソース操作](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | リソースのフィールドと、それを設定するフラグを一覧表示します | [リソース操作](/docs/cli/resource-operations#リソースのフィールドを見る) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | インシデント、アラート、定期メンテナンスに対してダッシュボードのボタンと同じことをします | [リソース操作](/docs/cli/resource-operations#確認解決メモの追加) |
 | `oneuptime <resource> breakdown`, `export` | 期間のクラウドの支出を分けて示すか、FOCUS 1.2 ファイルとしてエクスポートします（`cloud-cost` 用） | [レポートとエクスポート](/docs/telemetry/cloud-costs#レポートとエクスポート) |

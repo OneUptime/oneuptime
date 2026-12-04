@@ -1,6 +1,6 @@
 # @oneuptime/cli
 
-Command-line interface for OneUptime. Every resource of the OneUptime REST API is a command, with a subcommand for every request the API takes for it: list, get, create, update, delete and count, the fields a resource has, and the dashboard's buttons such as acknowledge and resolve. People at a terminal get tables, and scripts and AI agents get JSON with `--json`.
+Command-line interface for OneUptime. Every resource of the OneUptime REST API is a command, with a subcommand for every request the API takes for it: list, get, create, update, delete, count and count-by-group, the fields a resource has, and the dashboard's buttons such as acknowledge and resolve. People at a terminal get tables, and scripts and AI agents get JSON with `--json`.
 
 ## Installation
 
@@ -110,24 +110,25 @@ oneuptime context delete old-context
 
 ### Resource Operations
 
-A resource takes the subcommands the API takes for it: `list`, `get` and `count` to read it, and `create`, `update` and `delete` to change it. Most resources take all six. The ones OneUptime writes itself, such as an email log, are read only. `oneuptime <resource> --help` lists the subcommands a resource has:
+A resource takes the subcommands the API takes for it: `list`, `get` and `count` to read it, `count-by-group` to count it by the values of a field, and `create`, `update` and `delete` to change it. Most resources take all seven. The ones OneUptime writes itself, such as an email log, are read only. `oneuptime <resource> --help` lists the subcommands a resource has:
 
-| Subcommand                                   | Description                                                                                |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `<resource> list [options]`                  | List resources with filtering and pagination                                               |
-| `<resource> get <id>`                        | Get a single resource by ID                                                                |
-| `<resource> create [--<field> <value>]`      | Create a new resource, a flag per field                                                    |
-| `<resource> update <id> [--<field> <value>]` | Update an existing resource                                                                |
-| `<resource> delete <id>`                     | Delete a resource                                                                          |
-| `<resource> count [--query <json>]`          | Count resources                                                                            |
-| `<resource> fields`                          | List its fields: what each is for, and the flag that sets it                               |
-| `<resource> acknowledge <id>`                | Acknowledge an incident, an alert, or an episode of either                                 |
-| `<resource> resolve <id>`                    | Resolve one                                                                                |
-| `<resource> start <id>`                      | Start a maintenance event (`scheduled-maintenance-event`)                                  |
-| `<resource> end <id>`                        | End one                                                                                    |
-| `<resource> add-note <id> --note <markdown>` | Add a note to any of those, `--public` for its status pages                                |
-| `<resource> breakdown [options]`             | `cloud-cost` only: what the clouds cost in a period, broken down, beside the period before |
-| `<resource> export [options]`                | `cloud-cost` only: every cost of a period as a FOCUS 1.2 file                              |
+| Subcommand                                      | Description                                                                                |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `<resource> list [options]`                     | List resources with filtering and pagination                                               |
+| `<resource> get <id>`                           | Get a single resource by ID                                                                |
+| `<resource> create [--<field> <value>]`         | Create a new resource, a flag per field                                                    |
+| `<resource> update <id> [--<field> <value>]`    | Update an existing resource                                                                |
+| `<resource> delete <id>`                        | Delete a resource                                                                          |
+| `<resource> count [--query <json>]`             | Count resources                                                                            |
+| `<resource> count-by-group --group-by <fields>` | Count resources by the values of one to three fields                                       |
+| `<resource> fields`                             | List its fields: what each is for, and the flag that sets it                               |
+| `<resource> acknowledge <id>`                   | Acknowledge an incident, an alert, or an episode of either                                 |
+| `<resource> resolve <id>`                       | Resolve one                                                                                |
+| `<resource> start <id>`                         | Start a maintenance event (`scheduled-maintenance-event`)                                  |
+| `<resource> end <id>`                           | End one                                                                                    |
+| `<resource> add-note <id> --note <markdown>`    | Add a note to any of those, `--public` for its status pages                                |
+| `<resource> breakdown [options]`                | `cloud-cost` only: what the clouds cost in a period, broken down, beside the period before |
+| `<resource> export [options]`                   | `cloud-cost` only: every cost of a period as a FOCUS 1.2 file                              |
 
 ### List Options
 
@@ -207,6 +208,9 @@ oneuptime incident list --json --limit 100
 
 # Count resources with filter
 oneuptime incident count --query '{"currentIncidentStateId":"..."}'
+
+# Count incidents by state, one row for each
+oneuptime incident count-by-group --group-by currentIncidentStateId
 
 # Create from a JSON file
 oneuptime monitor create --file monitor.json

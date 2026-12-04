@@ -149,6 +149,7 @@ Les enregistrements et les comptes vont sur la sortie standard, et les erreurs e
 | Un `list` qui ne trouve rien | `No results found.` | `[]` |
 | Un `get` ou un `create` | Une ligne par champ | L'enregistrement |
 | Un `count` | Le nombre | Le nombre |
+| Un `count-by-group` | Une ligne par groupe, avec son nombre | `groups` et `hasMore` |
 | Un `update` | Une ligne vide | `{}` |
 | Un `delete` | `Monitor <id> deleted successfully.` | Le `_id` de l'enregistrement et `"deleted": true` |
 | Un `acknowledge`, `resolve`, `start` ou `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | Le `_id` de l'enregistrement, l'`action`, s'il a changé (`changed`), et son `state` |
