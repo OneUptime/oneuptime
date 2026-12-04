@@ -148,6 +148,8 @@ Once the Job's log, or a later run of it, lists no API key or SCIM token left to
 
 None of these encrypts what OneUptime stores, so each can be changed with the setting alone, at the cost given.
 
+While `ONEUPTIME_SECRET` or `REGISTER_PROBE_KEY` is unset or still a value the OneUptime repository ships, or a datastore password still holds one, the **OneUptime Health** page of the Admin Dashboard says so, naming the setting and never its value.
+
 ### ONEUPTIME_SECRET
 
 The cluster key OneUptime's own services present to each other. On Docker Compose, set a new value in `config.env` and run `npm start`, which recreates every container with it. On Kubernetes, set `oneuptimeSecret` (or `externalSecrets.oneuptimeSecret`) and upgrade: until every pod runs the new release, calls between an old pod and a new one are refused.

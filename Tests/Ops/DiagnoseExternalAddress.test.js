@@ -1189,12 +1189,13 @@ describeWithBash(
     test("the main run checks the address right after OneUptime's own checks, whose proof it uses", () => {
       const main = SOURCE.slice(SOURCE.lastIndexOf("\ndiscover\n"));
 
-      // The upgrade's rollout (#12807) is read before OneUptime's own checks.
-      expect(main.split("\n").slice(1, 7)).toEqual([
+      // The upgrade's rollout (#12807) and what the chart found in its values (#12860) come just before them.
+      expect(main.split("\n").slice(1, 8)).toEqual([
         "discover",
         "check_pod_health",
         "check_encryption_secret_logs",
         "check_rollout",
+        "check_chart_findings",
         "check_server_findings",
         "check_external_address",
       ]);

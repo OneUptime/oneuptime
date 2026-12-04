@@ -38,6 +38,17 @@ import {
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import OwnCheckRuns from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
+import { readBootWarningFacts } from "Common/Server/Utils/InstanceHealth/BootWarningFacts";
+import { readChartFindings } from "Common/Server/Utils/InstanceHealth/ChartFindings";
+import {
+  DATA_MIGRATED_BY_FIELD,
+  MigratedBy,
+  MigrationsAhead,
+  SCHEMA_MIGRATIONS_AHEAD_FIELD,
+  getMigrationsAhead,
+  readMigratedByAhead,
+  readSchemaMigrationsAhead,
+} from "Common/Server/Utils/InstanceHealth/MigrationsAhead";
 import {
   getScheduledJobsAnswer,
   readScheduledJobsVerdict,
@@ -450,6 +461,7 @@ async function getPostgresMigrationStatus(): Promise<JSONObject> {
     latestDefinedMigration: null,
     latestAppliedMigration: null,
     pendingMigrations: [],
+    migrationsAhead: [],
     recentFailures: [],
     lastFailedAt: null,
   };
@@ -511,6 +523,12 @@ async function getPostgresMigrationStatus(): Promise<JSONObject> {
     result["totalPending"] = pending.length;
     result["isUpToDate"] = pending.length === 0;
 
+    // Recorded here and not shipped in this build: a newer OneUptime's (#12775).
+    result[SCHEMA_MIGRATIONS_AHEAD_FIELD] = readSchemaMigrationsAhead({
+      definedNames: definedNames,
+      rows: rows,
+    });
+
     const lastRow: { name: string; timestamp: string } | undefined =
       rows[rows.length - 1];
 
@@ -558,6 +576,7 @@ async function getDataMigrationStatus(): Promise<JSONObject> {
     lastExecutedMigration: null,
     nextPendingMigration: null,
     pendingMigrations: [],
+    migratedBy: null,
     recentFailures: [],
     lastFailedAt: null,
   };
@@ -628,6 +647,15 @@ async function getDataMigrationStatus(): Promise<JSONObject> {
     );
     result["lastFailedAt"] =
       failures.length > 0 ? (failures[0] as JSONObject)["attemptedAt"] : null;
+
+    // The newest version ahead of this build that ran the migrations here (#12775).
+    const migratedBy: MigratedBy | null = readMigratedByAhead({
+      definedNames: await SchemaMigrationList.getNames(),
+      rows: rows,
+    });
+    result[DATA_MIGRATED_BY_FIELD] = migratedBy
+      ? { version: migratedBy.version, at: migratedBy.at }
+      : null;
   } catch (err) {
     logger.error("AdminHealth: failed to read data migration status");
     logger.error(err);
@@ -2510,6 +2538,10 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     return {
       isTlsVerifyDisabled: process.env["NODE_TLS_REJECT_UNAUTHORIZED"] === "0",
       isEncryptionSecretShipped: IsEncryptionSecretInsecure,
+      // What the app says once at boot of its secrets and incoming email (#12774).
+      ...readBootWarningFacts(),
+      // What the Helm chart found wrong with its values as it rendered (#12860): read live, never throws.
+      chartFindings: await readChartFindings(),
       // As the inserts read it: on Docker Compose and on Helm alike.
       isTelemetryFireAndForget: !shouldWaitForAsyncInsert(),
       // Read live, never throws: a check it cannot read is "unknown" (#12874).
@@ -3316,6 +3348,11 @@ export async function getInstallationHealthFacts(
         "recentFailures"
       ],
     );
+  // Migrations a newer OneUptime applied (#12775): said only where there are some.
+  const migrationsAhead: MigrationsAhead | null = getMigrationsAhead({
+    postgres: postgresMigrations,
+    dataMigrations: dataMigrations,
+  });
 
   for (const [status, runner] of [
     [postgresMigrations, "schema migrations"],
@@ -3352,6 +3389,7 @@ export async function getInstallationHealthFacts(
           failure:
             getPendingMigrationFailure(postgresMigrations) ||
             getPendingMigrationFailure(dataMigrations),
+          ...(migrationsAhead ? { ahead: migrationsAhead } : {}),
         }
       : null,
     // Only while there is one: facts without it are as before.

@@ -2928,6 +2928,12 @@ SERVER_FINDINGS_SCRIPT='
 const port = process.env.PORT || "3002";
 const clean = (text) => String(text || "").replace(/[|\s]+/g, " ").trim();
 /*
+ * "1" when this script has said what the chart found in your values itself,
+ * from the ConfigMap they are rendered into (check_chart_findings, #12860):
+ * the copy the app reads from the same ConfigMap is then left out.
+ */
+const chartFindingsSaid = process.argv[1] === "1";
+/*
  * The rule of EnvironmentConfig.isShippedSecretValue, which this pod cannot
  * import: unset or blank, "secret", or a "please-change-this" placeholder.
  * The app refuses such a key from every caller. Common runs both over the
@@ -2962,6 +2968,9 @@ if (!isShippedSecretValue(secret)) {
       const answer = await response.json();
       for (const finding of answer.findings || []) {
         if (finding.level !== "fix" && finding.level !== "warn") {
+          continue;
+        }
+        if (chartFindingsSaid && String(finding.id || "").indexOf("chart-configuration-") === 0) {
           continue;
         }
         console.log([finding.level, clean(finding.title), clean(finding.sentence), clean(finding.fixSentence)].join("|"));
@@ -3181,7 +3190,7 @@ check_server_findings() {
   fi
 
   local output status=0
-  output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT") || status=$?
+  output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT" "$CHART_FINDINGS_SAID") || status=$?
   if [ "$status" -eq 124 ]; then
     # Stopped: said as the app not answering, never as no node to run.
     output="${output:+$output
@@ -3210,6 +3219,64 @@ check_server_findings() {
 # Why check_server_findings could not run node in the app pod, so the
 # address check, which runs node there too, does not say so twice.
 APP_EXEC_ERROR=""
+
+# ---------------------------------------------------------------------------
+# 10b. What the chart found wrong with your values (#12860)
+#
+# The warnings helm install and helm upgrade print once, at the end of their
+# output (NOTES.txt): they scroll away in a CI log, and Argo CD, which renders
+# the chart with helm template, never shows them. The chart also renders them
+# into the ConfigMap <release>-chart-findings, findings.txt one line a
+# finding: SEVERITY|ID|WHAT IS WRONG|FIX. Read with kubectl alone, before
+# OneUptime's own checks, so they are said when no app pod runs too; the app
+# reads the same ConfigMap, and its copy is then left out.
+# ---------------------------------------------------------------------------
+
+# 1 once the chart's findings were read here, for check_server_findings.
+CHART_FINDINGS_SAID=0
+
+# Turns findings.txt's lines into findings: fix is CRIT, warn is WARN.
+report_chart_findings() {
+  local output="$1"
+  local line level sentence fix found=0
+
+  while IFS= read -r line; do
+    case "$line" in
+      fix\|*|warn\|*)
+        level="${line%%|*}"; line="${line#*|}"
+        line="${line#*|}"
+        sentence="${line%%|*}"
+        fix="${line#*|}"
+        found=$((found+1))
+        if [ "$level" = "fix" ]; then
+          crit "$sentence"
+          add_finding "CRIT" "Helm chart" "$sentence" "${fix:-Change it in your Helm values and run helm upgrade.}"
+        else
+          warn "$sentence"
+          add_finding "WARN" "Helm chart" "$sentence" "${fix:-Change it in your Helm values and run helm upgrade.}"
+        fi
+        ;;
+    esac
+  done <<EOF
+$output
+EOF
+
+  if [ "$found" -eq 0 ]; then
+    ok "The chart found nothing wrong with your values when it last rendered them"
+  fi
+}
+
+check_chart_findings() {
+  section "What the chart found in your values"
+  local output
+  if ! output=$(kc get configmap "${RELEASE}-chart-findings" -o 'jsonpath={.data.findings\.txt}' 2>/dev/null); then
+    info "No ${RELEASE}-chart-findings ConfigMap could be read: the chart is from before it (the next helm upgrade adds it), or you may not read ConfigMaps in ${NAMESPACE}."
+    return
+  fi
+  CHART_FINDINGS_SAID=1
+
+  report_chart_findings "$output"
+}
 
 # ---------------------------------------------------------------------------
 # 11. The address people open, and its certificate (#7051)
@@ -3710,6 +3777,7 @@ discover
 check_pod_health
 check_encryption_secret_logs
 check_rollout
+check_chart_findings
 check_server_findings
 check_external_address
 check_images

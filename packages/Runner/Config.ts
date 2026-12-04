@@ -2,6 +2,7 @@ import URL from "Common/Types/API/URL";
 import ObjectID from "Common/Types/ObjectID";
 import Port from "Common/Types/Port";
 import NumberUtil from "Common/Utils/Number";
+import { parseNumberEnvVar } from "Common/Server/Utils/EnvParse";
 import {
   KUBECTL_ALLOW_NODE_OPERATIONS_ENV,
   KUBECTL_ALLOW_WRITES_ENV,
@@ -370,5 +371,5 @@ export const MAX_KUBECTL_OUTPUT_BYTES: number = 1_000_000;
 
 // Health/metrics port (KEDA reads the code-fix queue depth from here).
 export const PORT: Port = new Port(
-  process.env["PORT"] ? parseInt(process.env["PORT"]) : 3875,
+  parseNumberEnvVar("PORT", 3875, { min: 1, max: 65535, isInteger: true }),
 );

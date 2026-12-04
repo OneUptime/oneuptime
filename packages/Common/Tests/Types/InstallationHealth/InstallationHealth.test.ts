@@ -3564,6 +3564,200 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       ).not.toContain(InstallationHealthFindingId.EncryptionSecretUnchecked);
     });
 
+    /*
+     * #12774: what the app says once at boot of its secrets and incoming
+     * email, on the card too, by the setting's name.
+     */
+    test("a REGISTER_PROBE_KEY OneUptime refuses is something to fix: no global probe can register, and the fix says where to set it on each install", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({ runtimeConfig: { isRegisterProbeKeyShipped: true } }),
+      );
+
+      expect(finding.id).toBe("shipped-probe-key");
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.title).toBe("Global probe registration");
+      expect(finding.sentence).toBe(
+        "REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository, so OneUptime refuses it and no probe can register as a global probe.",
+      );
+      expect(finding.fixSentence).toContain("in config.env and run npm start");
+      expect(finding.fixSentence).toContain(
+        "as registerProbeKey in your Helm values and run helm upgrade",
+      );
+      expect(finding.guidePath).toBe(
+        "/docs/self-hosted/secrets#register_probe_key",
+      );
+    });
+
+    test("once an admin chose to do without global probes, a refused REGISTER_PROBE_KEY is only worth a look", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: { isRegisterProbeKeyShipped: true },
+            serverSetup: checklist({
+              globalProbes: { total: 0, reporting: 0 },
+              choices: {
+                choices: {
+                  [ServerSetupCheckId.Probes]: {
+                    kind: ServerSetupChoiceKind.Skipped,
+                    at: EARLIER,
+                    byUserId: null,
+                  },
+                },
+                hiddenBy: {},
+              },
+            }),
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.ShippedProbeKey,
+      ]);
+      expect(findings[0]!.level).toBe(InstallationHealthLevel.Warn);
+
+      // Expected while the step is open: none reporting is the refusal's doing.
+      const open: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: { isRegisterProbeKeyShipped: true },
+            serverSetup: checklist({
+              globalProbes: { total: 1, reporting: 0 },
+            }),
+          }),
+        );
+
+      expect(
+        open.find((entry: InstallationHealthFinding): boolean => {
+          return entry.id === InstallationHealthFindingId.ShippedProbeKey;
+        })?.level,
+      ).toBe(InstallationHealthLevel.Fix);
+
+      // The checklist unread: expected, as both installs run global probes.
+      expect(
+        only(
+          healthyFacts({
+            runtimeConfig: { isRegisterProbeKeyShipped: true },
+            serverSetup: null,
+          }),
+        ).level,
+      ).toBe(InstallationHealthLevel.Fix);
+    });
+
+    test("a refused ONEUPTIME_SECRET and public datastore passwords are worth a look, naming the settings and never a value", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              isClusterKeyShipped: true,
+              shippedDatastorePasswords: [
+                "DATABASE_PASSWORD",
+                " CLICKHOUSE_PASSWORD ",
+                "DATABASE_PASSWORD",
+                // A value handed over by mistake is never shown.
+                "please-change-this-to-random-value",
+                "",
+              ],
+            },
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.ShippedClusterKey,
+        InstallationHealthFindingId.ShippedDatastorePassword,
+      ]);
+
+      const clusterKey: InstallationHealthFinding = findings[0]!;
+
+      expect(clusterKey.level).toBe(InstallationHealthLevel.Warn);
+      expect(clusterKey.title).toBe("Cluster key");
+      expect(clusterKey.sentence).toContain("ONEUPTIME_SECRET");
+      expect(clusterKey.fixSentence).toContain(
+        "as oneuptimeSecret in your Helm values and run helm upgrade",
+      );
+      expect(clusterKey.guidePath).toBe(
+        "/docs/self-hosted/secrets#oneuptime_secret",
+      );
+
+      const passwords: InstallationHealthFinding = findings[1]!;
+
+      expect(passwords.level).toBe(InstallationHealthLevel.Warn);
+      expect(passwords.values).toEqual({
+        settings: "DATABASE_PASSWORD, CLICKHOUSE_PASSWORD",
+      });
+      expect(passwords.sentence).toBe(
+        "These datastore passwords still hold a value shipped in the OneUptime repository, which is public: DATABASE_PASSWORD, CLICKHOUSE_PASSWORD.",
+      );
+      expect(JSON.stringify(findings)).not.toContain("please-change-this");
+      expect(passwords.guidePath).toBe(
+        "/docs/self-hosted/secrets#datastore-passwords",
+      );
+
+      // Nothing to name, nothing to say.
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              isClusterKeyShipped: false,
+              shippedDatastorePasswords: ["not a setting"],
+            },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("incoming email with no webhook secret is something to fix: every email is refused, in development too", () => {
+      for (const isDevelopment of [false, true]) {
+        const finding: InstallationHealthFinding = only(
+          healthyFacts({
+            runtimeConfig: { isInboundEmailSecretMissing: true, isDevelopment },
+          }),
+        );
+
+        expect(finding.id).toBe("inbound-email-secret-missing");
+        expect(finding.level).toBe(InstallationHealthLevel.Fix);
+        expect(finding.title).toBe("Incoming email");
+        expect(finding.sentence).toBe(
+          "INBOUND_EMAIL_DOMAIN is set, but INBOUND_EMAIL_WEBHOOK_SECRET is unset, blank or a placeholder, so OneUptime refuses every email delivered to the inbound domain: none reaches an Incoming Email monitor or a workflow.",
+        );
+        expect(finding.fixSentence).toContain(
+          "as inboundEmail.webhookSecret in your Helm values and run helm upgrade",
+        );
+        expect(finding.guidePath).toBe(
+          "/docs/self-hosted/sendgrid-inbound-email#configure-oneuptime",
+        );
+      }
+    });
+
+    test("the secrets the app says at boot are silent in development, as the encryption secret is, and say nothing from a server from before them", () => {
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              isRegisterProbeKeyShipped: true,
+              isClusterKeyShipped: true,
+              shippedDatastorePasswords: ["DATABASE_PASSWORD"],
+              isDevelopment: true,
+            },
+          }),
+        ),
+      ).toEqual([]);
+
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: {
+              isRegisterProbeKeyShipped: false,
+              isClusterKeyShipped: false,
+              shippedDatastorePasswords: [],
+              isInboundEmailSecretMissing: false,
+            },
+          }),
+        ),
+      ).toEqual([]);
+      expect(
+        InstallationHealthUtil.evaluate(healthyFacts({ runtimeConfig: {} })),
+      ).toEqual([]);
+    });
+
     test("TLS certificates: expired (Fix), repeated ACME renewal failures (Fix), expiring soon (Warn)", () => {
       const findings: Array<InstallationHealthFinding> =
         InstallationHealthUtil.evaluate(

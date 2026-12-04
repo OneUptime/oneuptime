@@ -118,9 +118,12 @@ function interpolate(reference: string, value: string | undefined): string {
   return value ? value : match![2]!;
 }
 
-// The rule Common/Server/EnvironmentConfig applies to both switches.
+/*
+ * The rule Common/Server/EnvironmentConfig applies to both switches: true in
+ * any case, around it whitespace (parseBooleanEnvVar, #12876).
+ */
 function isSwitchedOn(value: string): boolean {
-  return value === "true";
+  return value.trim().toLowerCase() === "true";
 }
 
 describe("config.example.env", () => {
@@ -385,22 +388,29 @@ describe("the names are the ones the code reads", () => {
     "packages/Common/Server/EnvironmentConfig.ts",
   ).replace(WHITESPACE, "");
 
-  test("the kill switch is read from DISABLE_MCP_OAUTH, on only for the literal true", () => {
-    expect(environmentConfig).toContain(
-      `exportconstDisableMcpOAuth:boolean=process.env["${KILL_SWITCH}"]==="true";`,
+  // Read by the shared parser since #12876: on for true in any case, off by default.
+  test("the kill switch is read from DISABLE_MCP_OAUTH, on only for true", () => {
+    expect(environmentConfig).toMatch(
+      new RegExp(
+        `exportconstDisableMcpOAuth:boolean=parseBooleanEnvVar\\("${KILL_SWITCH}",false,?\\);`,
+      ),
     );
   });
 
-  test("the metadata document switch is read from DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS, on only for the literal true", () => {
-    expect(environmentConfig).toContain(
-      `exportconstDisableMcpOAuthClientIdMetadataDocuments:boolean=process.env["${METADATA_DOCUMENT_SWITCH}"]==="true";`,
+  test("the metadata document switch is read from DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS, on only for true", () => {
+    expect(environmentConfig).toMatch(
+      new RegExp(
+        `exportconstDisableMcpOAuthClientIdMetadataDocuments:boolean=parseBooleanEnvVar\\("${METADATA_DOCUMENT_SWITCH}",false,?\\);`,
+      ),
     );
   });
 
   test.each(SWITCHES)("%s is read in exactly one place", (name: string) => {
-    expect(environmentConfig.split(`process.env["${name}"]`).length - 1).toBe(
-      1,
-    );
+    expect(
+      environmentConfig.split(`process.env["${name}"]`).length -
+        1 +
+        (environmentConfig.split(`EnvVar("${name}"`).length - 1),
+    ).toBe(1);
   });
 
   test("what Helm renders is what the code compares with", () => {

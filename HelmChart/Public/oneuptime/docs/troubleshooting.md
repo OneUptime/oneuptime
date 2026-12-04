@@ -107,6 +107,16 @@ settings it changed and who saved them, never their values. A problem that
 began within 2 hours after an upgrade, a settings change or a migration run
 is shown with it, on the History and at the top of **OneUptime Health**.
 
+Before those, it prints what the chart found wrong with your values when it
+last rendered them: the warnings `helm install` and `helm upgrade` print at the
+end of their output (ACTION REQUIRED, WARNING, IGNORED VALUES, DEPRECATED and
+the notes worth a look), which scroll away in a CI log and which Argo CD never
+shows. The chart renders them into the ConfigMap `<release>-chart-findings`,
+which the script reads with `kubectl` alone, so it prints them when no app pod
+runs too. The app reads the same ConfigMap, and **OneUptime Health** lists each
+of them with its fix. `kubectl get configmap <release>-chart-findings -o yaml`
+shows them too.
+
 When `encryptionSecret` is not the key the database was encrypted with - after
 a reinstall that made a new `<release>-secrets` Secret, for example - the app,
 the workers and the migrate Job stop at start, so nothing is written with the

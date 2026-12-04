@@ -151,9 +151,9 @@ const TIERS = [
   {
     service: "worker",
     setting: "DISABLE_QUEUE_WORKERS",
-    // EnvironmentConfig.ts: "true" alone turns the app's queue workers off.
+    // EnvironmentConfig.ts: true, in any case, turns the app's queue workers off.
     handsWork: (value) => {
-      return value === "true";
+      return value.toLowerCase() === "true";
     },
     replicas: "WORKER_REPLICAS",
     hands: "leaves the queues to worker containers",

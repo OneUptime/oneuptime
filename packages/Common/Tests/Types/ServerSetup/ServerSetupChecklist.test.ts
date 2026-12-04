@@ -261,6 +261,7 @@ describe("the catalogue", () => {
       ServerSetupCheckId.Email,
       ServerSetupCheckId.Https,
       ServerSetupCheckId.Signups,
+      ServerSetupCheckId.MasterAdminTwoFactor,
       ServerSetupCheckId.SmsAndCalls,
       ServerSetupCheckId.Probes,
       ServerSetupCheckId.Backups,
@@ -282,6 +283,7 @@ describe("the catalogue", () => {
       ServerSetupCheckTier.Required,
       ServerSetupCheckTier.Required,
       ServerSetupCheckTier.Required,
+      ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
@@ -327,6 +329,7 @@ describe("the catalogue", () => {
       [ServerSetupCheckId.Email]: null,
       [ServerSetupCheckId.Https]: null,
       [ServerSetupCheckId.Signups]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.MasterAdminTwoFactor]: null,
       [ServerSetupCheckId.SmsAndCalls]: ServerSetupChoiceKind.Skipped,
       [ServerSetupCheckId.Probes]: ServerSetupChoiceKind.Skipped,
       [ServerSetupCheckId.Backups]: ServerSetupChoiceKind.Confirmed,
@@ -402,6 +405,9 @@ describe("the catalogue", () => {
         ),
         hasAiProvider: random(2) === 1,
         hasSingleSignOn: random(2) === 1,
+        masterAdminsWithoutTwoFactor: [["admin@example.com"], [], null][
+          random(3)
+        ],
         choices: {
           choices: Object.fromEntries(
             SERVER_SETUP_CHECKS.filter(

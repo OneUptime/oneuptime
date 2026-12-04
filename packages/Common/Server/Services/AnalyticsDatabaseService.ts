@@ -1,4 +1,5 @@
 import { WorkflowHostname } from "../EnvironmentConfig";
+import { parseBooleanEnvVar } from "../Utils/EnvParse";
 import ClickhouseDatabase, {
   ClickhouseAppInstance,
   ClickhouseClient,
@@ -1582,8 +1583,10 @@ export default class AnalyticsDatabaseService<
      * causes TelemetryUsageBillingService to estimate bytes from
      * `rowCount * Average*RowSizeInBytes`.
      */
-    const skipByteSizeScan: boolean =
-      process.env["TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN"] === "true";
+    const skipByteSizeScan: boolean = parseBooleanEnvVar(
+      "TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN",
+      false,
+    );
 
     const statement: Statement = skipByteSizeScan
       ? SQL`SELECT primaryEntityId AS primaryEntityId, primaryEntityType AS primaryEntityType, count() AS rowCount, 0 AS estimatedBytes FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{

@@ -313,6 +313,18 @@ when the application is deleted, and does not count them as out of sync.
 rest of `gitops: argocd`, for `helm install`, `helm upgrade` and other tools
 that run Helm's `pre-install` and `pre-upgrade` hooks.
 
+**What the chart warns about.** `helm install` and `helm upgrade` end with the
+chart's warnings about your values (`NOTES.txt`): incoming email that is
+refused, settings that no longer reach the cache, a second way in around your
+ingress controller, autoscaling that cannot work, and more. Argo CD shows none
+of them. The chart also renders them into the ConfigMap
+`<release>-chart-findings`, the same on every render of the same values, so
+Argo CD applies it like any other resource and never sees it drift. The app
+mounts it: **Admin > OneUptime Health** lists each warning with its fix, and so
+do `POST /api/admin/health/doctor` and
+[`diagnose.sh`](troubleshooting.md). A sync that changes the warnings reaches
+the running app pods without a restart.
+
 ## The admin account
 
 A new server's first account becomes its admin, and only a sign-up link that

@@ -1017,7 +1017,12 @@ function expectEnvironmentTableHeld(page: string, heading: string): number {
 
     expect({
       variable,
-      readByServer: environmentConfig.includes(`process.env["${variable}"]`),
+      // Read as it is, or by one of the shared parsers (#12876).
+      readByServer:
+        environmentConfig.includes(`process.env["${variable}"]`) ||
+        new RegExp(`\\bparse[A-Za-z]+EnvVar\\(\\s*"${variable}"`).test(
+          environmentConfig,
+        ),
       setByChart: chartEnvBlock(variable).includes(`$.Values.${helmValue}`),
     }).toEqual({ variable, readByServer: true, setByChart: true });
   }
@@ -1502,8 +1507,9 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(readSource("baseCompose")).toContain(
       "DISABLE_SIGNUP: ${DISABLE_SIGNUP:-false}",
     );
+    // Read by the shared parser since #12876: true, in any case, turns sign-up off.
     expect(readSource("globalConfigFromEnv")).toContain(
-      'disableSignup: process.env["DISABLE_SIGNUP"] === "true",',
+      'disableSignup: parseBooleanEnvVar("DISABLE_SIGNUP", false),',
     );
   });
 
@@ -2021,15 +2027,20 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(config.get("PROVISION_SSL")).toBe("false");
     expect(config.get("HTTP_PROTOCOL")).toBe("http");
     expect(config.get("TRUSTED_PROXY_HOPS")).toBe("1");
+    /*
+     * Read by the shared parsers since #12876: PROVISION_SSL and HTTP_PROTOCOL
+     * exactly as written, as the ingress and the frontends read them, and
+     * TRUSTED_PROXY_HOPS a whole number of 0 or more, else 1.
+     */
     expect(environmentConfig).toContain(
-      'process.env["PROVISION_SSL"] === "true"',
+      'parseBooleanEnvVar(\n  "PROVISION_SSL",\n  false,\n  {\n    isExact: true,\n  },\n);',
     );
     expect(environmentConfig).toContain(
-      'process.env["HTTP_PROTOCOL"] === "https"',
+      'parseEnumEnvVar("HTTP_PROTOCOL", ["http", "https"], "http", {\n    isExact: true,\n  }) === "https"',
     );
-    expect(
-      blockFrom(environmentConfig, "export const TrustedProxyHops", "})();"),
-    ).toContain("return 1;");
+    expect(environmentConfig).toContain(
+      'parseNumberEnvVar(\n  "TRUSTED_PROXY_HOPS",\n  1,\n  { min: 0, isInteger: true },\n);',
+    );
 
     expect(page).toContain(
       "| **Settings** | `PROVISION_SSL=true`, `HTTP_PROTOCOL=https` | `PROVISION_SSL=false`, `HTTP_PROTOCOL=https`, `TRUSTED_PROXY_HOPS=2` |",

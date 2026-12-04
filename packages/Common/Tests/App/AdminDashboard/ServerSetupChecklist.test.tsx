@@ -119,11 +119,16 @@ import ServerSetupChecklistUtil, {
   ServerInstallKind,
   ServerSetupCheckDefinition,
   ServerSetupCheckId,
+  ServerSetupCheckTier,
   ServerSetupChecklistAnswer,
   ServerSetupChoiceKind,
   ServerSetupChoices,
   ServerSetupFacts,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import {
+  MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH,
+  SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS,
+} from "../../../Types/ServerSetup/MasterAdminTwoFactor";
 import {
   SERVER_TEST_PUSH_REASONS,
   SERVER_TEST_SEND_WORDS,
@@ -215,6 +220,8 @@ function facts(overrides: Partial<ServerSetupFacts> = {}): ServerSetupFacts {
   return {
     isHttpsSetUp: false,
     areSignupsClosed: false,
+    // The first account, its master admin, signs in with a password alone (#12782).
+    masterAdminsWithoutTwoFactor: ["ada@example.com"],
     email: channel(ServerSendingChannel.Email, ServerSendingState.NotSetUp),
     sms: channel(ServerSendingChannel.SMS, ServerSendingState.NotSetUp),
     call: channel(ServerSendingChannel.Call, ServerSendingState.NotSetUp),
@@ -468,6 +475,26 @@ describe("the rows of a server that has just started", () => {
     ]);
   });
 
+  // #12782: who signs in with a password alone, and where each turns it on.
+  test("two-factor authentication for master admins: who has it off, and their own profile's page", () => {
+    const twoFactor: ServerSetupRow = row(
+      rows,
+      ServerSetupCheckId.MasterAdminTwoFactor,
+    );
+
+    expect(twoFactor.tier).toBe(ServerSetupCheckTier.Recommended);
+    expect(twoFactor.isFinished).toBe(false);
+    expect(words(twoFactor.status)).toBe(
+      "Not every master admin has it on: a password alone signs them in, and a master admin can change every setting of this server.",
+    );
+    expect(twoFactor.checked.map(words)).toEqual([
+      "Without it: ada@example.com.",
+    ]);
+    expect(actionsOf(twoFactor)).toEqual([
+      `guide | Turn it on in your profile | ${MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH}`,
+    ]);
+  });
+
   test("SMS and calls: set them up, or use email and push only", () => {
     const sms: ServerSetupRow = row(rows, ServerSetupCheckId.SmsAndCalls);
 
@@ -697,6 +724,34 @@ describe("what done was checked against", () => {
       `smtp.example.com accepted an email on [${EARLIER}].`,
     ]);
     expect(email.actions).toEqual([]);
+  });
+
+  test("two-factor authentication on for every master admin: done, nothing to do", () => {
+    const twoFactor: ServerSetupRow = row(
+      rowsFor(answerFor({ masterAdminsWithoutTwoFactor: [] })),
+      ServerSetupCheckId.MasterAdminTwoFactor,
+    );
+
+    expect(twoFactor.isFinished).toBe(true);
+    expect(words(twoFactor.status)).toBe(
+      "Every master admin signs in with a second factor.",
+    );
+    expect(twoFactor.checked).toEqual([]);
+    expect(twoFactor.actions).toEqual([]);
+  });
+
+  test("master admins the server could not read: failing, and it says so, never done", () => {
+    const twoFactor: ServerSetupRow = row(
+      rowsFor(answerFor({ masterAdminsWithoutTwoFactor: null })),
+      ServerSetupCheckId.MasterAdminTwoFactor,
+    );
+
+    expect(twoFactor.isFinished).toBe(false);
+    expect(twoFactor.isFailing).toBe(true);
+    expect(words(twoFactor.status)).toBe(
+      "Could not read which master admins have two-factor authentication on.",
+    );
+    expect(twoFactor.checked).toEqual([]);
   });
 
   test("email set up but untested: Send test email, and the settings", () => {
@@ -1190,9 +1245,10 @@ describe("the page", () => {
     expect(
       within(checklist).getByTestId("server-setup-required-progress"),
     ).toHaveTextContent("0 of 3 done");
+    // Two-factor authentication for master admins is recommended too (#12782).
     expect(
       within(checklist).getByTestId("server-setup-recommended-progress"),
-    ).toHaveTextContent("1 of 4 done");
+    ).toHaveTextContent("1 of 5 done");
     expect(
       within(checklist).queryByTestId("server-setup-browser-push"),
     ).toBeNull();
@@ -1487,6 +1543,7 @@ describe("the page", () => {
       answerFor({
         isHttpsSetUp: true,
         areSignupsClosed: true,
+        masterAdminsWithoutTwoFactor: [],
         email: channel(ServerSendingChannel.Email, ServerSendingState.Working),
         globalProbes: { total: 1, reporting: 1 },
         lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
@@ -1958,6 +2015,8 @@ const ALL_WORDS: Array<string> = Array.from(
       },
     ),
     ...Object.values(SERVER_SETUP_CHECKED_WORDS),
+    // Who has two-factor authentication off (#12782).
+    SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS,
     SERVER_SETUP_COPY.title,
     SERVER_SETUP_COPY.description,
     SERVER_SETUP_COPY.allDone,

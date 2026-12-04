@@ -160,6 +160,8 @@ const HEADING_LINE: RegExp = /^(#{1,6})\s/;
 const FENCE_LINE: RegExp = /^\s*```/;
 const CODE_SPAN: RegExp = /`([^`\n]+)`/g;
 const ENV_READ: RegExp = /process\.env\[\s*"([A-Za-z0-9_]+)"\s*\]/g;
+// A read by one of the shared parsers (#12876), which read process.env themselves.
+const PARSER_READ: RegExp = /\bparse[A-Za-z]+EnvVar\(\s*"([A-Za-z0-9_]+)"/g;
 const ENV_VAR_CONSTANT: RegExp = /_ENV_VAR: string =\s*"([A-Z0-9_]+)"/g;
 // A name a page could mean as one of the probe's variables.
 const VARIABLE_NAME: RegExp =
@@ -383,17 +385,32 @@ function numberDefault(name: string): number {
 }
 
 /*
+ * Whether the probe reads an on/off setting with this default: off unless
+ * "true" (false), or on unless "false" (true). Compared as written, or by
+ * the shared parser, which takes either in any case (#12876).
+ */
+function readsSwitch(name: string, defaultValue: boolean): boolean {
+  const config: string = readSource(PROBE_CONFIG);
+
+  return (
+    config.includes(
+      defaultValue
+        ? `process.env["${name}"] !== "false"`
+        : `process.env["${name}"] === "true"`,
+    ) ||
+    new RegExp(
+      `\\bparseBooleanEnvVar\\(\\s*"${name}",\\s*${defaultValue}\\s*[,)]`,
+    ).test(config)
+  );
+}
+
+/*
  * How the probe reads an on/off setting: "true" only turns on one that is
  * off unless set, and "false" only turns off one that is on unless set.
  */
 function switchDefault(name: string): "off" | "on" {
-  const config: string = readSource(PROBE_CONFIG);
-  const offUnlessTrue: boolean = config.includes(
-    `process.env["${name}"] === "true"`,
-  );
-  const onUnlessFalse: boolean = config.includes(
-    `process.env["${name}"] !== "false"`,
-  );
+  const offUnlessTrue: boolean = readsSwitch(name, false);
+  const onUnlessFalse: boolean = readsSwitch(name, true);
 
   expect({ name, read: offUnlessTrue !== onUnlessFalse }).toEqual({
     name,
@@ -412,6 +429,12 @@ function variablesTheProbeReads(): Array<string> {
   const names: Array<string> = [];
 
   for (const match of Array.from(readSource(PROBE_CONFIG).matchAll(ENV_READ))) {
+    names.push(match[1] as string);
+  }
+
+  for (const match of Array.from(
+    readSource(PROBE_CONFIG).matchAll(PARSER_READ),
+  )) {
     names.push(match[1] as string);
   }
 
@@ -555,9 +578,7 @@ describe("the Custom Probes page: every setting the probe reads", () => {
           continue;
         }
 
-        if (
-          readSource(PROBE_CONFIG).includes(`process.env["${name}"] === "true"`)
-        ) {
+        if (readsSwitch(name, false)) {
           expect({ name, defaultCell }).toEqual({
             name,
             defaultCell: "`false`",
@@ -566,11 +587,7 @@ describe("the Custom Probes page: every setting the probe reads", () => {
         }
 
         // On unless set to "false": the certificate revocation check.
-        if (
-          readSource(PROBE_CONFIG).includes(
-            `process.env["${name}"] !== "false"`,
-          )
-        ) {
+        if (readsSwitch(name, true)) {
           expect({ name, defaultCell }).toEqual({
             name,
             defaultCell: "`true`",

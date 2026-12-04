@@ -28,6 +28,10 @@ import ServerSetupChecklistUtil, {
   ServerSetupChoiceKind,
   ServerSetupStatus,
 } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import {
+  MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH,
+  SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS,
+} from "Common/Types/ServerSetup/MasterAdminTwoFactor";
 import { ServerTestSendAnswer } from "Common/Types/ServerSetup/ServerTestSend";
 import ServerSetUpProblem from "Common/Types/ServerSending/ServerSetUpProblem";
 import WorkspaceAppHealthUtil, {
@@ -102,6 +106,7 @@ export const SERVER_SETUP_COPY: {
     openSettings: string;
     chooseWhoCanSignUp: string;
     keepSignupsOpen: string;
+    turnOnTwoFactor: string;
     setUpSmsAndCalls: string;
     useEmailAndPushOnly: string;
     seeGlobalProbes: string;
@@ -147,6 +152,8 @@ export const SERVER_SETUP_COPY: {
     openSettings: "Open settings",
     chooseWhoCanSignUp: "Choose who can sign up",
     keepSignupsOpen: "Keep sign-ups open",
+    // Each master admin turns it on on their own profile (#12782).
+    turnOnTwoFactor: "Turn it on in your profile",
     setUpSmsAndCalls: "Set up SMS and calls",
     useEmailAndPushOnly: "Use email and push only",
     seeGlobalProbes: "See global probes",
@@ -525,6 +532,28 @@ export const getServerSetupRow: (data: {
           kind: "route",
           title: SERVER_SETUP_COPY.actions.chooseWhoCanSignUp,
           route: route(PageMap.SETTINGS_AUTHENTICATION),
+        });
+      }
+      break;
+
+    // Who has it off, by email, and where each turns it on (#12782).
+    case ServerSetupCheckId.MasterAdminTwoFactor:
+      if (
+        check.status === ServerSetupStatus.NotSetUp &&
+        check.masterAdminsWithoutTwoFactor &&
+        check.masterAdminsWithoutTwoFactor.length > 0
+      ) {
+        checked.push({
+          template: SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS,
+          values: { emails: check.masterAdminsWithoutTwoFactor.join(", ") },
+        });
+      }
+
+      if (check.status === ServerSetupStatus.NotSetUp) {
+        actions.push({
+          kind: "guide",
+          title: SERVER_SETUP_COPY.actions.turnOnTwoFactor,
+          url: MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH,
         });
       }
       break;

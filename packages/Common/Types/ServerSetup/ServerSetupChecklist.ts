@@ -16,6 +16,7 @@ import { SERVER_SETUP_UNDELIVERED_WORDS } from "./ServerSetupUndeliveredWords";
 import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../ServerSending/ServerSetUpProblem";
+import { readMasterAdminEmails } from "./MasterAdminTwoFactor";
 import WorkspaceAppHealthUtil, {
   WORKSPACE_APP_GUIDES,
   WORKSPACE_APPS_TITLE,
@@ -65,6 +66,8 @@ export enum ServerSetupCheckId {
   Email = "email",
   Https = "https",
   Signups = "signups",
+  // Two-factor authentication for every master admin (#12782).
+  MasterAdminTwoFactor = "master-admin-two-factor",
   SmsAndCalls = "sms-and-calls",
   Probes = "probes",
   // Whether a global Runner heartbeats (#12963): only while there is one.
@@ -266,6 +269,7 @@ export const SERVER_SETUP_ADMIN_PATHS: {
   setup: string;
   email: string;
   authentication: string;
+  users: string;
   callAndSms: string;
   probes: string;
   globalRunners: string;
@@ -276,6 +280,8 @@ export const SERVER_SETUP_ADMIN_PATHS: {
   setup: "/admin/setup",
   email: "/admin/settings/smtp",
   authentication: "/admin/settings/authentication",
+  // Who is a master admin, and who has two-factor authentication on.
+  users: "/admin/users",
   callAndSms: "/admin/settings/call-and-sms",
   probes: "/admin/settings/probes",
   globalRunners: "/admin/settings/global-runners",
@@ -309,6 +315,14 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
     title: translationKey("Sign-ups"),
     adminPath: SERVER_SETUP_ADMIN_PATHS.authentication,
     choice: ServerSetupChoiceKind.Skipped,
+    tests: [],
+  },
+  {
+    id: ServerSetupCheckId.MasterAdminTwoFactor,
+    tier: ServerSetupCheckTier.Recommended,
+    title: translationKey("Two-factor authentication for master admins"),
+    adminPath: SERVER_SETUP_ADMIN_PATHS.users,
+    choice: null,
     tests: [],
   },
   {
@@ -439,6 +453,18 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
     ),
     [ServerSetupStatus.Skipped]: translationKey(
       "Anyone who can open this server can create an account, as chosen.",
+    ),
+  },
+  [ServerSetupCheckId.MasterAdminTwoFactor]: {
+    [ServerSetupStatus.NotSetUp]: translationKey(
+      "Not every master admin has it on: a password alone signs them in, and a master admin can change every setting of this server.",
+    ),
+    // The master admins could not be read: never done for want of an answer.
+    [ServerSetupStatus.Failing]: translationKey(
+      "Could not read which master admins have two-factor authentication on.",
+    ),
+    [ServerSetupStatus.Done]: translationKey(
+      "Every master admin signs in with a second factor.",
     ),
   },
   [ServerSetupCheckId.SmsAndCalls]: {
@@ -669,6 +695,12 @@ export interface ServerSetupFacts {
    */
   isServedCertificateRefused?: boolean | undefined;
   areSignupsClosed: boolean;
+  /*
+   * The master admins who sign in with a password alone, by email
+   * (#12782): no two-factor authentication, a password of their own, not
+   * blocked. Null when they could not be read; left out by an older server.
+   */
+  masterAdminsWithoutTwoFactor?: Array<string> | null | undefined;
   email: ServerChannelStatus;
   sms: ServerChannelStatus;
   call: ServerChannelStatus;
@@ -786,6 +818,8 @@ export interface ServerSetupCheckResult {
    * findings. Left out by an older server.
    */
   workspaceApps?: Array<WorkspaceAppStatus> | undefined;
+  // The master admins without two-factor authentication, by email (MasterAdminTwoFactor only).
+  masterAdminsWithoutTwoFactor?: Array<string> | undefined;
   /*
    * What else the check says, as the server wrote it: what is wrong with a
    * setting that leaves the check as it stands - GLOBAL_TWILIO_CALL_VOICE's
@@ -1511,6 +1545,46 @@ export default class ServerSetupChecklistUtil {
   }
 
   /*
+   * Two-factor authentication for master admins (#12782): done once every
+   * master admin who signs in with a password has it on, and naming the
+   * others. Failing while they could not be read: never done for want of
+   * an answer. Left out by facts that do not say (an older server).
+   */
+  private static evaluateMasterAdminTwoFactor(
+    facts: ServerSetupFacts,
+  ): Array<ServerSetupCheckResult> {
+    if (facts.masterAdminsWithoutTwoFactor === undefined) {
+      return [];
+    }
+
+    if (!Array.isArray(facts.masterAdminsWithoutTwoFactor)) {
+      return [
+        ServerSetupChecklistUtil.result({
+          id: ServerSetupCheckId.MasterAdminTwoFactor,
+          status: ServerSetupStatus.Failing,
+          facts: facts,
+        }),
+      ];
+    }
+
+    const emails: Array<string> = readMasterAdminEmails(
+      facts.masterAdminsWithoutTwoFactor,
+    );
+    const result: ServerSetupCheckResult = ServerSetupChecklistUtil.result({
+      id: ServerSetupCheckId.MasterAdminTwoFactor,
+      status:
+        emails.length > 0 ? ServerSetupStatus.NotSetUp : ServerSetupStatus.Done,
+      facts: facts,
+    });
+
+    return [
+      emails.length > 0
+        ? { ...result, masterAdminsWithoutTwoFactor: emails }
+        : result,
+    ];
+  }
+
+  /*
    * The Slack and Microsoft Teams apps the server runs with (#12944): not
    * set up while neither is; failing while either is refused, or set up in
    * part, since the first failure began; done once each that is set up has
@@ -1588,6 +1662,7 @@ export default class ServerSetupChecklistUtil {
         isDone: facts.areSignupsClosed,
         facts: facts,
       }),
+      ...ServerSetupChecklistUtil.evaluateMasterAdminTwoFactor(facts),
       ServerSetupChecklistUtil.evaluateSmsAndCalls(facts),
       ServerSetupChecklistUtil.evaluateYesNo({
         id: ServerSetupCheckId.Probes,
@@ -1845,6 +1920,14 @@ export default class ServerSetupChecklistUtil {
           ? {
               workspaceApps: WorkspaceAppHealthUtil.parseStatuses(
                 row["workspaceApps"],
+              ),
+            }
+          : {}),
+        ...(id === ServerSetupCheckId.MasterAdminTwoFactor &&
+        readMasterAdminEmails(row["masterAdminsWithoutTwoFactor"]).length > 0
+          ? {
+              masterAdminsWithoutTwoFactor: readMasterAdminEmails(
+                row["masterAdminsWithoutTwoFactor"],
               ),
             }
           : {}),

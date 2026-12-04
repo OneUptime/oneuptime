@@ -133,6 +133,16 @@ import ComponentVersionsUtil, {
   GlobalProbeReleaseSpec,
   GlobalProbeReplicaRead,
 } from "./ComponentVersions";
+import {
+  InstallationHealthChartFinding,
+  judgeChartFindings,
+} from "./ChartFindings";
+import { INSTALLATION_HEALTH_MASTER_ADMINS } from "../ServerSetup/MasterAdminTwoFactor";
+import {
+  INSTALLATION_HEALTH_DATABASE_MIGRATED_BY_WORDS,
+  INSTALLATION_HEALTH_MIGRATIONS,
+  InstallationHealthMigrationsAhead,
+} from "./DatabaseAheadHealth";
 import ServerSetupChecklistUtil, {
   ServerInstallKind,
   ServerSetupCheckDefinition,
@@ -355,6 +365,8 @@ export enum InstallationHealthFindingId {
    * applies from the environment did not apply.
    */
   StartupMigrationFailed = "startup-migration-failed",
+  // Migrations a newer OneUptime applied, after a rollback (#12775).
+  DatabaseNewerThanApp = "database-newer-than-app",
   ClickhouseDisk = "clickhouse-disk",
   // A ClickHouse disk forecast to fill within two weeks (#12799).
   ClickhouseDiskForecast = "clickhouse-disk-forecast",
@@ -486,6 +498,21 @@ export enum InstallationHealthFindingId {
   InsecureTlsBypass = "insecure-tls-bypass",
   ShippedEncryptionSecret = "shipped-encryption-secret",
   /*
+   * What the app says once at boot (#12774): REGISTER_PROBE_KEY or
+   * ONEUPTIME_SECRET unset or a value the repository ships, datastore
+   * passwords that still hold one, and incoming email on without a webhook
+   * secret OneUptime may use.
+   */
+  ShippedProbeKey = "shipped-probe-key",
+  ShippedClusterKey = "shipped-cluster-key",
+  ShippedDatastorePassword = "shipped-datastore-password",
+  /*
+   * Master admins a password alone signs in (#12782), by email: the setup
+   * checklist's MasterAdminTwoFactor check, said with their names.
+   */
+  MasterAdminWithoutTwoFactor = "master-admin-without-2fa",
+  InboundEmailSecretMissing = "inbound-email-secret-missing",
+  /*
    * TELEMETRY_WAIT_FOR_ASYNC_INSERT off, as config.env files made before
    * 18.1.0 had it (#12836): writes acknowledged before ClickHouse stores
    * them. Scripts/Install/ChangedDefaults.js names this id.
@@ -499,6 +526,13 @@ export enum InstallationHealthFindingId {
   // The key check could not be read: said, never taken for a match.
   EncryptionSecretUnchecked = "encryption-secret-unchecked",
   InvalidEnvironmentConfig = "invalid-environment-config",
+  /*
+   * What the Helm chart found wrong with its values as it rendered (#12860,
+   * ChartFindings): each is "chart-configuration-" and the chart's id, in
+   * the chart's words. This id alone: the chart wrote them, and they could
+   * not be read.
+   */
+  ChartConfiguration = "chart-configuration",
   TlsCertificateExpiry = "tls-certificate-expiry",
   /*
    * Custom domains whose certificates fail to renew for a cause OneUptime
@@ -851,6 +885,10 @@ export const INSTALLATION_HEALTH_GUIDES: {
   selfHeartbeat: string;
   selfHeartbeatOnKubernetes: string;
   encryptionSecretMismatch: string;
+  registerProbeKey: string;
+  oneuptimeSecret: string;
+  datastorePasswords: string;
+  inboundEmailSecret: string;
   runMigrationsAgain: string;
   address: string;
   proxy: string;
@@ -891,6 +929,12 @@ export const INSTALLATION_HEALTH_GUIDES: {
     "/docs/installation/kubernetes#watch-oneuptime-from-outside",
   encryptionSecretMismatch:
     "/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
+  // The other secrets, each with how it is changed and what that costs (#12774).
+  registerProbeKey: "/docs/self-hosted/secrets#register_probe_key",
+  oneuptimeSecret: "/docs/self-hosted/secrets#oneuptime_secret",
+  datastorePasswords: "/docs/self-hosted/secrets#datastore-passwords",
+  inboundEmailSecret:
+    "/docs/self-hosted/sendgrid-inbound-email#configure-oneuptime",
   // A failed or unfinished migration, on each install (#12889).
   runMigrationsAgain: "/docs/installation/upgrading#run-the-migrations-again",
   // HOST and HTTP_PROTOCOL, on Docker Compose and in the Helm values, side by side.
@@ -1286,6 +1330,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Fix what the error names, in config.env on Docker Compose or in your values on Kubernetes for a setting, then start OneUptime again: it runs its startup migrations each time it starts.",
+    ),
+  },
+  [InstallationHealthFindingId.DatabaseNewerThanApp]: {
+    title: translationKey("Database migrations"),
+    words: translationKey(
+      "The database was migrated by a newer version of OneUptime than this one: it has {{migrations}} this version does not know.",
+    ),
+    fix: translationKey(
+      "If you rolled back on purpose and the release notes say that rollback is safe, or an upgrade is replacing this server, nothing needs doing. Otherwise run the newer version again (APP_TAG in config.env and npm run update, or image.tag in your Helm values and helm upgrade), or restore the backup taken before the upgrade: this version may fail where the newer one changed the database.",
     ),
   },
   [InstallationHealthFindingId.ClickhouseDisk]: {
@@ -1775,6 +1828,51 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
     },
   },
+  [InstallationHealthFindingId.ShippedProbeKey]: {
+    title: translationKey("Global probe registration"),
+    words: translationKey(
+      "REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository, so OneUptime refuses it and no probe can register as a global probe.",
+    ),
+    fix: translationKey(
+      "Set REGISTER_PROBE_KEY to a long random value (openssl rand -hex 32 makes one): in config.env and run npm start (Docker Compose), or as registerProbeKey in your Helm values and run helm upgrade (Kubernetes). Give every global probe you run elsewhere the same value.",
+    ),
+  },
+  [InstallationHealthFindingId.ShippedClusterKey]: {
+    title: translationKey("Cluster key"),
+    words: translationKey(
+      "ONEUPTIME_SECRET is unset or still a value shipped in the OneUptime repository, so OneUptime refuses it from every caller: a script or integration that calls OneUptime with it fails.",
+    ),
+    fix: translationKey(
+      "Set ONEUPTIME_SECRET to a long random value (openssl rand -hex 32 makes one): in config.env and run npm start (Docker Compose), or as oneuptimeSecret in your Helm values and run helm upgrade (Kubernetes).",
+    ),
+  },
+  [InstallationHealthFindingId.ShippedDatastorePassword]: {
+    title: translationKey("Datastore passwords"),
+    words: translationKey(
+      "These datastore passwords still hold a value shipped in the OneUptime repository, which is public: {{settings}}.",
+    ),
+    fix: translationKey(
+      "With Docker Compose, npm start gives the ClickHouse and Valkey it runs a random password; change PostgreSQL's in PostgreSQL first, then set the same value in config.env and run npm start. On Kubernetes, and for a datastore OneUptime does not run, change the password on the datastore first, then in your Helm values or config.env.",
+    ),
+  },
+  [InstallationHealthFindingId.MasterAdminWithoutTwoFactor]: {
+    title: translationKey("Two-factor authentication"),
+    words: translationKey(
+      "A password alone signs in {{admins}}: {{emails}}. A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over.",
+    ),
+    fix: translationKey(
+      "Each of them turns on two-factor authentication on their own profile in the Dashboard, under Two-factor authentication. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.",
+    ),
+  },
+  [InstallationHealthFindingId.InboundEmailSecretMissing]: {
+    title: translationKey("Incoming email"),
+    words: translationKey(
+      "INBOUND_EMAIL_DOMAIN is set, but INBOUND_EMAIL_WEBHOOK_SECRET is unset, blank or a placeholder, so OneUptime refuses every email delivered to the inbound domain: none reaches an Incoming Email monitor or a workflow.",
+    ),
+    fix: translationKey(
+      "Set INBOUND_EMAIL_WEBHOOK_SECRET to the long random value the Destination URL in SendGrid's Inbound Parse settings ends with, changing that URL first if it does not end with one of your own: in config.env and run npm start (Docker Compose), or as inboundEmail.webhookSecret in your Helm values and run helm upgrade (Kubernetes).",
+    ),
+  },
   [InstallationHealthFindingId.EncryptionSecretMismatch]: {
     title: translationKey("Encryption secret"),
     words: translationKey(
@@ -1816,7 +1914,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Invalid environment variable values fell back to defaults: {{vars}}.",
     ),
     fix: translationKey(
-      "Fix the formatting of those environment variables in config.env or your Helm values and restart OneUptime.",
+      "Fix them in config.env and run npm start (Docker Compose), or in your Helm values and run helm upgrade (Kubernetes).",
     ),
     fixOn: {
       [ServerInstallKind.DockerCompose]: translationKey(
@@ -1826,6 +1924,19 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
         "Fix the formatting of those environment variables in your Helm values, then apply them with helm upgrade.",
       ),
     },
+  },
+  /*
+   * The title of every finding the chart wrote, whose words and fix are
+   * the chart's own; the words and fix here say they could not be read.
+   */
+  [InstallationHealthFindingId.ChartConfiguration]: {
+    title: translationKey("Helm chart"),
+    words: translationKey(
+      "OneUptime could not read what the Helm chart found wrong with your values (the ConfigMap <release>-chart-findings, mounted into the app pod), so the warnings helm install and helm upgrade print are not on this page.",
+    ),
+    fix: translationKey(
+      "Run helm upgrade, or sync the application in Argo CD, so the chart writes them again, then check again. Until then, kubectl get configmap <release>-chart-findings -o yaml shows them.",
+    ),
   },
   [InstallationHealthFindingId.TlsCertificateExpiry]: {
     title: translationKey("TLS certificate"),
@@ -2660,6 +2771,25 @@ export interface InstallationHealthSharedVisitorAddress {
 export interface InstallationHealthRuntimeConfig {
   isTlsVerifyDisabled?: boolean | undefined;
   isEncryptionSecretShipped?: boolean | undefined;
+  /*
+   * What the app says once at boot (#12774, Server/Utils/InstanceHealth/
+   * BootWarningFacts): REGISTER_PROBE_KEY and ONEUPTIME_SECRET unset or a
+   * value the repository ships, the datastore passwords that still hold
+   * one - their settings' names, never a value - and incoming email on
+   * (INBOUND_EMAIL_DOMAIN) without a webhook secret OneUptime may use.
+   * Left out by a server from before them.
+   */
+  isRegisterProbeKeyShipped?: boolean | undefined;
+  isClusterKeyShipped?: boolean | undefined;
+  shippedDatastorePasswords?: Array<string> | undefined;
+  isInboundEmailSecretMissing?: boolean | undefined;
+  /*
+   * What the Helm chart found wrong with its values as it rendered (#12860,
+   * Server/Utils/InstanceHealth/ChartFindings): null when the chart wrote
+   * them and they could not be read; left out where no chart wrote them
+   * (Docker Compose, a chart from before them).
+   */
+  chartFindings?: Array<InstallationHealthChartFinding> | null | undefined;
   // TELEMETRY_WAIT_FOR_ASYNC_INSERT off: writes acknowledged before ClickHouse stores them.
   isTelemetryFireAndForget?: boolean | undefined;
   /*
@@ -2747,6 +2877,8 @@ export interface InstallationHealthFacts {
       reason: string;
       at: string | null;
     } | null;
+    // Migrations a newer OneUptime applied (#12775); left out by a server from before it.
+    ahead?: InstallationHealthMigrationsAhead | null | undefined;
   } | null;
   /*
    * An upgrade to a newer release than this server runs that has not
@@ -4172,6 +4304,10 @@ export default class InstallationHealthUtil {
       InstallationHealthUtil.getInvalidEnvVars(facts);
 
     if (config) {
+      findings.push(
+        ...InstallationHealthUtil.bootWarningFindings(config, facts),
+      );
+
       if (config.isTelemetryFireAndForget === true) {
         findings.push(
           InstallationHealthUtil.ofCatalogue({
@@ -4221,6 +4357,11 @@ export default class InstallationHealthUtil {
           installKind: facts.installKind,
         }),
       );
+    }
+
+    // What the Helm chart found wrong with its values as it rendered (#12860).
+    if (config) {
+      InstallationHealthUtil.addChartConfigurationFindings(config, findings);
     }
 
     return findings;
@@ -4309,6 +4450,195 @@ export default class InstallationHealthUtil {
     }
 
     return Array.from(named.values());
+  }
+
+  /*
+   * What the Helm chart found wrong with its values as it rendered (#12860,
+   * ChartFindings): the warnings helm install and helm upgrade print, which
+   * Argo CD never shows. Each in the chart's words, English as helm prints
+   * them, and with the value to change: something to fix where the chart
+   * says ACTION REQUIRED, worth a look otherwise. One the app says too is
+   * said once, in the chart's words, with the app's links
+   * (judgeChartFindings). Findings the chart wrote and that could not be
+   * read are said, never taken for none.
+   */
+  private static addChartConfigurationFindings(
+    config: InstallationHealthRuntimeConfig,
+    findings: Array<InstallationHealthFinding>,
+  ): void {
+    if (config.chartFindings === null) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ChartConfiguration,
+          level: InstallationHealthLevel.Warn,
+        }),
+      );
+      return;
+    }
+
+    if (!Array.isArray(config.chartFindings)) {
+      return;
+    }
+
+    const judged: {
+      say: Array<InstallationHealthChartFinding>;
+      replaces: Array<string>;
+    } = judgeChartFindings({
+      chartFindings: config.chartFindings,
+      appSays: {
+        [InstallationHealthFindingId.InboundEmailSecretMissing]:
+          config.isInboundEmailSecretMissing,
+      },
+    });
+    const replaced: Map<string, InstallationHealthFinding> = new Map<
+      string,
+      InstallationHealthFinding
+    >();
+
+    for (let index: number = findings.length - 1; index >= 0; index--) {
+      const finding: InstallationHealthFinding = findings[index]!;
+
+      if (judged.replaces.includes(finding.id)) {
+        replaced.set(finding.id, finding);
+        findings.splice(index, 1);
+      }
+    }
+
+    for (const chartFinding of judged.say) {
+      const stoodFor: InstallationHealthFinding | undefined =
+        chartFinding.covers ? replaced.get(chartFinding.covers) : undefined;
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.ChartConfiguration}-${chartFinding.id}`,
+          level:
+            chartFinding.level === "fix"
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+          title:
+            INSTALLATION_HEALTH_WORDS[
+              InstallationHealthFindingId.ChartConfiguration
+            ].title,
+          words: chartFinding.words,
+          fix: chartFinding.fix,
+          values: chartFinding.setting ? { setting: chartFinding.setting } : {},
+          adminPath: stoodFor?.adminPath,
+          guidePath: stoodFor?.guidePath,
+        }),
+      );
+    }
+  }
+
+  /*
+   * What the app says once at boot about its settings (#12774), by the
+   * setting's name and never its value:
+   *
+   *   - REGISTER_PROBE_KEY refused: no global probe can register, something
+   *     to fix while global probes are expected, and only worth a look once
+   *     an admin chose to do without them (the setup checklist's Probes
+   *     step);
+   *   - ONEUPTIME_SECRET refused from every caller: OneUptime's own services
+   *     use a key of the installation's own instead, so only a caller from
+   *     outside fails, worth a look;
+   *   - datastore passwords still public, worth a look: the app cannot
+   *     change a datastore's password, and OneUptime works;
+   *   - incoming email refused, something to fix while it is on.
+   *
+   * The three secrets are silent in development, as the encryption secret
+   * is. Email that is refused is refused there too.
+   */
+  private static bootWarningFindings(
+    config: InstallationHealthRuntimeConfig,
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const findings: Array<InstallationHealthFinding> = [];
+    const isDevelopment: boolean = config.isDevelopment === true;
+
+    if (config.isRegisterProbeKeyShipped === true && !isDevelopment) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ShippedProbeKey,
+          level: InstallationHealthUtil.isProbesStepSkipped(facts)
+            ? InstallationHealthLevel.Warn
+            : InstallationHealthLevel.Fix,
+          guidePath: INSTALLATION_HEALTH_GUIDES.registerProbeKey,
+        }),
+      );
+    }
+
+    if (config.isClusterKeyShipped === true && !isDevelopment) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ShippedClusterKey,
+          level: InstallationHealthLevel.Warn,
+          guidePath: INSTALLATION_HEALTH_GUIDES.oneuptimeSecret,
+        }),
+      );
+    }
+
+    const datastorePasswords: Array<string> =
+      InstallationHealthUtil.settingNames(config.shippedDatastorePasswords);
+
+    if (datastorePasswords.length > 0 && !isDevelopment) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ShippedDatastorePassword,
+          level: InstallationHealthLevel.Warn,
+          values: { settings: datastorePasswords.join(", ") },
+          guidePath: INSTALLATION_HEALTH_GUIDES.datastorePasswords,
+        }),
+      );
+    }
+
+    if (config.isInboundEmailSecretMissing === true) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.InboundEmailSecretMissing,
+          level: InstallationHealthLevel.Fix,
+          guidePath: INSTALLATION_HEALTH_GUIDES.inboundEmailSecret,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
+   * Settings' names as a finding shows them: each an environment variable's
+   * name, once. Anything else is left out, so that a value handed over by
+   * mistake is never shown.
+   */
+  private static settingNames(names: Array<string> | undefined): Array<string> {
+    const kept: Array<string> = [];
+    const settingName: RegExp = /^[A-Z][A-Z0-9_]{0,99}$/;
+
+    for (const name of Array.isArray(names) ? names : []) {
+      const trimmed: string = typeof name === "string" ? name.trim() : "";
+
+      if (settingName.test(trimmed) && !kept.includes(trimmed)) {
+        kept.push(trimmed);
+      }
+    }
+
+    return kept;
+  }
+
+  /*
+   * Whether an admin chose to do without global probes: the setup
+   * checklist's Probes step skipped. Unread, they are expected, as Docker
+   * Compose and the Helm chart both run global probes from the start.
+   */
+  private static isProbesStepSkipped(facts: InstallationHealthFacts): boolean {
+    return Boolean(
+      facts.serverSetup?.checks.some(
+        (check: ServerSetupCheckResult): boolean => {
+          return (
+            check.id === ServerSetupCheckId.Probes &&
+            check.status === ServerSetupStatus.Skipped
+          );
+        },
+      ),
+    );
   }
 
   // The Admin Dashboard opened at another address than its links (#12777).
@@ -5375,6 +5705,50 @@ export default class InstallationHealthUtil {
         },
         times: failure.attemptedAt ? { time: failure.attemptedAt } : undefined,
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+      }),
+    ];
+  }
+
+  /*
+   * A database a newer OneUptime migrated (#12775): worth a look, never
+   * more, since a documented rollback is one and nothing stops. How many
+   * migrations this version does not know, and the newer version that ran
+   * on it, from when, where that version recorded it.
+   */
+  public static databaseAheadFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const ahead: InstallationHealthMigrationsAhead | null | undefined =
+      facts.migrations?.ahead;
+
+    if (!ahead || !(ahead.count > 0)) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.DatabaseNewerThanApp
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.DatabaseNewerThanApp,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: ahead.migratedBy
+          ? INSTALLATION_HEALTH_DATABASE_MIGRATED_BY_WORDS
+          : catalogue.words,
+        fix: catalogue.fix,
+        values: ahead.migratedBy ? { version: ahead.migratedBy.version } : {},
+        plurals: {
+          migrations: {
+            count: ahead.count,
+            ...INSTALLATION_HEALTH_MIGRATIONS,
+          },
+        },
+        times: ahead.migratedBy ? { time: ahead.migratedBy.at } : undefined,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+        guidePath: INSTALLATION_HEALTH_GUIDES.upgrading,
       }),
     ];
   }
@@ -6915,6 +7289,30 @@ export default class InstallationHealthUtil {
         continue;
       }
 
+      // Master admins without two-factor authentication: said with their names (#12782).
+      if (
+        check.id === ServerSetupCheckId.MasterAdminTwoFactor &&
+        check.status === ServerSetupStatus.NotSetUp &&
+        check.masterAdminsWithoutTwoFactor &&
+        check.masterAdminsWithoutTwoFactor.length > 0
+      ) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.MasterAdminWithoutTwoFactor,
+            level: InstallationHealthLevel.Warn,
+            values: { emails: check.masterAdminsWithoutTwoFactor.join(", ") },
+            plurals: {
+              admins: {
+                count: check.masterAdminsWithoutTwoFactor.length,
+                ...INSTALLATION_HEALTH_MASTER_ADMINS,
+              },
+            },
+            adminPath: SERVER_SETUP_ADMIN_PATHS.users,
+          }),
+        );
+        continue;
+      }
+
       /*
        * HTTPS on, with a certificate browsers refuse: the TLS finding of
        * the certificate people get says so, and why (#12970).
@@ -7001,6 +7399,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.upgradeFindings(facts),
       ...InstallationHealthUtil.clickhouseSchemaFindings(facts),
       ...InstallationHealthUtil.startupMigrationFindings(facts),
+      ...InstallationHealthUtil.databaseAheadFindings(facts),
       ...InstallationHealthUtil.queueWorkerFindings(facts),
       ...InstallationHealthUtil.scheduledJobFindings(facts),
       ...InstallationHealthUtil.ownCheckFindings(facts),
