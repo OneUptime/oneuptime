@@ -85,6 +85,7 @@ import {
 } from "../Utils/AnsweredBy";
 import CallLog from "Common/Models/DatabaseModels/CallLog";
 import Project from "Common/Models/DatabaseModels/Project";
+import ProjectSendingOutcomes from "Common/Server/Utils/ProjectSending/ProjectSendingOutcomes";
 import Twilio from "twilio";
 import TwilioHttpClient from "../Utils/TwilioHttpClient";
 import TwilioRequestTries from "../Utils/TwilioRequestTries";
@@ -1081,6 +1082,13 @@ export default class CallService {
           );
         }
 
+        // Or the project's own Twilio config did (ProjectSendingStatus, #12937).
+        await ProjectSendingOutcomes.recordTwilioSucceeded({
+          projectId: options.projectId,
+          config: customTwilioConfig,
+          kind: TwilioMessageKind.Call,
+        });
+
         /*
          * Placed, and still ringing: Calling, until its status callback
          * says how it ended (#11138) - Success once it is answered, or Missed
@@ -1181,6 +1189,21 @@ export default class CallService {
           e,
           TwilioSendKind.Call,
         ) as Error;
+
+        /*
+         * The project's own Twilio config refused it, or was not reached:
+         * written on that config, for its owners (ProjectSendingStatus,
+         * #12937). A refusal of this one number is not the config's.
+         */
+        if (hasReachedProvider && !isServersOwnCall) {
+          await ProjectSendingOutcomes.recordTwilioFailed({
+            projectId: options.projectId,
+            config: options.customTwilioConfig,
+            kind: TwilioMessageKind.Call,
+            error: e,
+            reason: callLog.statusMessage,
+          });
+        }
       }
     }
 

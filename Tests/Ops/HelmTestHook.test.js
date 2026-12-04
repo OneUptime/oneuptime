@@ -339,6 +339,47 @@ describeWithHelm("helm test checks OneUptime from inside the cluster", () => {
     expect(service.spec.selector).toEqual({ app: `${RELEASE}-app` });
   });
 
+  /*
+   * #12759 beside #12858: a check OneUptime could not run is no pass. Where
+   * Valkey does not list its connections, whether a server takes jobs from
+   * the queues is not known, and no finding says so: helm test says what
+   * could not run, never that the queues are moving.
+   */
+  test("a check OneUptime could not run is said, and its checks are not said to pass", async () => {
+    const { pod } = renderTestHook({});
+    const app = await started(
+      appPod({
+        ...NEW_SERVER,
+        checked: ["postgres", "clickhouse", "valkey"],
+        unchecked: [
+          {
+            check: "queue-workers",
+            title: "Queue workers",
+            words: "Could not be checked: Valkey did not list its connections.",
+            values: {},
+            sentence:
+              "Could not be checked: Valkey did not list its connections.",
+          },
+        ],
+      }),
+    );
+    const nginx = await started(gateway("localhost"));
+
+    const { code, output } = await runPod(pod, {
+      ONEUPTIME_TEST_APP_URL: app.url,
+      ONEUPTIME_TEST_GATEWAY_URL: nginx.url,
+    });
+
+    expect(code).toBe(0);
+    expect(output).not.toContain("OneUptime's own checks pass");
+    expect(output).toContain(
+      "! Nothing wrong found in 3 of OneUptime's 4 checks; 1 could not run.",
+    );
+    expect(output).toContain(
+      "! Queue workers: Could not be checked: Valkey did not list its connections.",
+    );
+  });
+
   test("a stock install passes, listing the setup steps still open without failing on them", async () => {
     const { pod } = renderTestHook({});
     const app = await started(appPod(NEW_SERVER));

@@ -187,6 +187,14 @@ En anmodning tæller som leveret, når din tjeneste svarer med en 2xx-status ind
 
 Resultatet af hvert forsøg står i personens vagtlog med kanalens navn og den status, din tjeneste svarede med, aldrig URL'en. Et tilkald, der ikke bliver leveret, stopper ikke vagtpolitikken: Hvis ingen bekræfter, eskalerer den som sædvanlig. Behold en e-mail- eller SMS-regel længere nede i dine regler, hvis din tjeneste er den eneste måde at nå folk på.
 
+### When a Channel Stops Delivering
+
+On the **Brugerdefinerede kanaler** page, each channel's **Status** says how its pages go. **Fejler** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+
+While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#få-besked-når-e-mail-eller-sonderne-stopper), and once more when the channels deliver again.
+
+The next page or **Send test** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+
 ## Testanmodninger
 
 **Send test** på siden i Admin Dashboard eller i en persons notifikationsmetoder sender en anmodning med `event` sat til `test`, den person, der trykkede, som `user` og `notificationId`, `record` og `actions` sat til `null`. Brug den til at prøve din tjeneste, før et rigtigt tilkald kommer.

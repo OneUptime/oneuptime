@@ -14,6 +14,7 @@ import GreenlockUtil, {
   TlsCertificateExpirySummary,
 } from "../../../../Server/Utils/Greenlock/Greenlock";
 import { useInMemoryRedis } from "./InMemoryRedis";
+import { CertificateOrderFailureCause } from "../../../../Types/CustomDomain/CertificateOrderFailureCause";
 
 jest.mock("../../../../Server/EnvironmentConfig", () => {
   return {
@@ -165,9 +166,53 @@ describe("GreenlockUtil.getTlsCertificateExpirySummary", () => {
       repeatedFailureCount: 0,
       primaryHostDomain: "custom.example.org",
       primaryHostCertificate: null,
+      primaryHostNotIssued: null,
       expiringSoon: [],
       expired: [],
       repeatedFailures: [],
     });
+  });
+
+  /*
+   * #12970: with PROVISION_SSL=true, HOST's first order failed - it has no
+   * certificate yet, and people get the ingress's temporary one - so Admin
+   * Health can say so, with Let's Encrypt's reason.
+   */
+  test("HOST's failed first order, with no certificate yet, is in the summary with its reason", async () => {
+    jest
+      .spyOn(AcmeCertificateService, "findAllBy")
+      .mockResolvedValue([] as never);
+
+    await CertificateOrderFailures.record({
+      domain: "oneuptime.acme.com",
+      error: "CAA record forbids Let's Encrypt",
+      cause: CertificateOrderFailureCause.Caa,
+      now: NOW,
+    });
+
+    const summary: TlsCertificateExpirySummary =
+      await GreenlockUtil.getTlsCertificateExpirySummary({
+        now: NOW,
+        provisionSsl: true,
+      });
+
+    expect(summary.primaryHostCertificate).toBeNull();
+    expect(summary.primaryHostNotIssued).toEqual({
+      domain: "oneuptime.acme.com",
+      recentOrderFailures: 1,
+      lastOrderError: "CAA record forbids Let's Encrypt",
+      lastOrderCause: CertificateOrderFailureCause.Caa,
+      lastOrderFailedAt: NOW,
+    });
+
+    // Without PROVISION_SSL, HOST's certificate is not OneUptime's to order.
+    expect(
+      (
+        await GreenlockUtil.getTlsCertificateExpirySummary({
+          now: NOW,
+          provisionSsl: false,
+        })
+      ).primaryHostNotIssued,
+    ).toBeNull();
   });
 });

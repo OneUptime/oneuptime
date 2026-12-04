@@ -207,6 +207,8 @@ import "./Jobs/CoreSsl/ProvisionPrimaryDomain";
  * renewal runs above leave alone.
  */
 import "./Jobs/Certificates/RemoveExpiredUnownedCertificates";
+// Tells each project's owners of its custom domains' certificates (#12983).
+import "./Jobs/Certificates/NotifyCustomDomainOwners";
 
 // Status Page Announcements
 import "./Jobs/StatusPageOwners/SendAnnouncementCreatedNotification";
@@ -223,6 +225,8 @@ import "./Jobs/WorkspaceNotificationSummary/SendSummary";
 
 // Microsoft Teams: save pinned / megaphoned channel messages as notes
 import "./Jobs/MicrosoftTeams/SyncReactionNotes";
+// Microsoft Teams: check once a day that the server's Teams app can still sign in
+import "./Jobs/MicrosoftTeams/CheckApp";
 import "./Jobs/WorkspaceUserGroup/SyncUserGroups";
 
 // Video calls: keep the sign-ins of connections made by signing in from expiring
@@ -306,6 +310,12 @@ import "./Jobs/Probe/UpdateConnectionStatus";
 import "./Jobs/Probe/UpdateBehind";
 import "./Jobs/Probe/NotifyMajorReleaseBehind";
 
+/*
+ * Runners: connectionStatus aged out, and their owners told once when one
+ * goes offline and once when it is back (#12963).
+ */
+import "./Jobs/Runner/UpdateLiveStatus";
+
 // Probe Status monitors: one incident when a probe a project watches goes offline.
 import "./Jobs/ProbeStatusMonitor/CheckProbeStatus";
 
@@ -388,6 +398,8 @@ import "./Jobs/SecurityAutomaticResponse/AutomaticResponseSweeps";
  */
 import "./Jobs/InstanceHealth/EvaluateClickhouseCapacity";
 import "./Jobs/InstanceHealth/EvaluateInstanceCapacity";
+// The certificate people get at HOST, whoever ends TLS (#12970).
+import "./Jobs/InstanceHealth/EvaluateServedCertificate";
 
 /*
  * What needs attention, checked every five minutes on every edition and
@@ -641,7 +653,7 @@ import { startServerAlertsStandby } from "./Jobs/ServerAlerts/ServerAlertsStandb
 // Tells oneuptime.com once a day which URL and version this install runs.
 import "./Jobs/InstanceCheckIn/CheckIn";
 
-import AnalyticsTableManagement from "./Utils/AnalyticsDatabase/TableManegement";
+import ClickhouseSchemaSync from "./Utils/AnalyticsDatabase/ClickhouseSchemaSync";
 import RunDatabaseMigrations from "./Utils/DataMigration";
 import RunStartupMigrations from "./Utils/StartupMigration";
 import runWorkerJob from "./Utils/RunWorkerJob";
@@ -735,9 +747,12 @@ const WorkersFeatureSet: FeatureSet = {
        * Job finishes. The Postgres schema has no such window any more: a pod
        * waits at boot for the Postgres migrations its code needs
        * (PostgresDatabase.connect()), and the Job applies those before it syncs
-       * these tables, so this one lasts about as long as that sync. The boot
-       * self-heal of a wiped ClickHouse volume also becomes "re-run the migrate
-       * Job".
+       * these tables. It then waits for that sync too, while the Job's run of
+       * its release says it has not got past it (ClickhouseSchemaSyncWait,
+       * #12891), within what is left of the same timeout and never failing the
+       * start: the window is left where no run says so, as on a pod that starts
+       * before the Job has written one. The boot self-heal of a wiped
+       * ClickHouse volume also becomes "re-run the migrate Job".
        *
        * Deployments WITHOUT a dedicated migrate Job leave the flag at its default
        * (true) and keep the original behavior: every boot reconciles the schema
@@ -753,9 +768,11 @@ const WorkersFeatureSet: FeatureSet = {
        * probes, queues, or cron scheduling.
        */
       if (RunDatabaseMigrationsOnBoot) {
-        // create tables + materialized views in the analytics database
-        await AnalyticsTableManagement.createTables();
-        await AnalyticsTableManagement.createMaterializedViews();
+        /*
+         * create tables + materialized views in the analytics database, with
+         * what the sync could not do kept for the Migrations page (#12891)
+         */
+        await ClickhouseSchemaSync.run();
 
         RunDatabaseMigrations().catch((err: Error) => {
           logger.error("Error running database migrations", {

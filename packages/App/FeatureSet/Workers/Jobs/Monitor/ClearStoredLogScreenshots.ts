@@ -80,7 +80,7 @@ RunCron(
       logger.error(
         "Stored log screenshots: clearing the screenshots kept in stored logs failed. It is tried again next run.",
       );
-      logger.error(error);
+      throw error;
     }
   },
 );

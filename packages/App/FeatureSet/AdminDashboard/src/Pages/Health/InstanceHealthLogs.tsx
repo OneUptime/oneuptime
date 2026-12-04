@@ -133,6 +133,10 @@ const EVENT_TYPE_NAMES: Record<string, string> = {
   ProbeBacklogNotification: translationKey(
     "Global Probes Capacity Notification",
   ),
+  // The certificate people get at HOST (#12970).
+  ServedCertificateNotification: translationKey(
+    "HTTPS Certificate Notification",
+  ),
   // A log level raised for a while in Diagnostic Logs (#12835).
   LogLevelRaised: translationKey("Log Level Raised"),
   LogLevelRaiseEnded: translationKey("Raised Log Level Ended"),

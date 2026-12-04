@@ -87,6 +87,20 @@ OneUptime Cloud에서는 OneUptime이 글로벌 Runner를 실행합니다. 자�
 
 함께 제공되는 글로벌 Runner를 끄려면 Docker Compose의 `config.env`에서 `GLOBAL_RUNNER_REPLICAS=0`을 설정하거나, Helm 차트에서 `globalRunner.enabled`를 `false`로 설정합니다. 글로벌 Runner가 전혀 없으면 **런북 → Runbook 에이전트**에는 내 Runner만 표시되며, 모든 JavaScript 단계와 모든 코드 저장소는 그중 하나를 고릅니다.
 
+### When a global Runner stops heartbeating
+
+A global Runner has no owners to tell, so OneUptime tells the master admins when one stops heartbeating:
+
+- **OneUptime Health**, in the Admin Dashboard, names each global Runner that has not heartbeated for 5 minutes, and since when. While no other global Runner heartbeats, it is something to fix, since runbook steps that use global Runners wait and then fail. It is gone as soon as the Runner heartbeats again.
+- The **Outage Notifications** say when a global Runner goes offline, and once more when none is, as they do when email or the global probes stop. See [Be told when email or the probes stop](/docs/emails/email-providers#이메일이나-프로브가-멈추면-알림-받기).
+- The checklist at `/admin/setup` says whether a global Runner heartbeats, while there is one.
+
+A global Runner that never heartbeated is not said to be offline, since nobody has started it yet, and the minutes OneUptime itself was down are not counted. While Runbooks and Code are both switched off on the server, nothing is said of global Runners.
+
+To bring one back, start its container again on its host, and read its log for the reason. For the install's own, check the `global-runner` service in Docker Compose, or the `globalRunner` deployment in the Helm chart. Delete a global Runner you added that is gone for good on the **Global Runners** page.
+
+The **Global Runners** page also says each one's release under its status, and when it is older than the server's: pull its image again and restart it.
+
 ## 시작하기 전에
 
 - 자체 인프라에 있는 **Docker가 설치된 호스트**. HTTPS로 OneUptime URL에 접근할 수 있고, 단계가 작업하는 시스템에도 접근할 수 있어야 합니다.
@@ -243,6 +257,8 @@ Runbook 실행은 처음부터 끝까지 하나의 Worker에서 실행되므로,
 ### 온라인 에이전트가 없음
 
 단계가 실행될 때 선택한 Runner가 오프라인이면, 작업은 claim timeout이 지날 때까지 `Pending`으로 기다린 뒤 "No runbook agent picked up this step before the wait window expired."와 함께 단계가 실패합니다. 실제로 Runbook을 실행하기 전에 **Runbook 에이전트** 페이지에서 커버리지를 확인하세요. 글로벌 Runner의 단계는 대신 "No global Runner picked up this step before the wait window expired."와 함께 실패합니다.
+
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
 
 ### 출력 한도
 

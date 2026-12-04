@@ -123,12 +123,17 @@ RunCron(
         `${JOB_NAME}: certificate successfully issued or renewed for ${hostnameOnly}.`,
       );
     } catch (err) {
+      /*
+       * Let's Encrypt's reason and its next step are the message
+       * (CertificateOrderError, #12969): on this line, which
+       * `grep CoreSSL` and npm run doctor show. The stack only at debug.
+       */
       const errorMessage: string =
         err instanceof Error ? err.message : String(err);
       logger.error(
         `${JOB_NAME}: failed to provision SSL for ${hostnameOnly}: ${errorMessage}`,
       );
-      logger.error(err);
+      logger.debug(err);
       throw err;
     }
   },

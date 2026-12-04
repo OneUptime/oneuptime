@@ -173,10 +173,12 @@ describe("PaymentProvider:CheckSubscriptionStatus", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  test("logs a run that failed, and leaves the pass to the next run", async () => {
+  test("logs a run that failed, fails its job, and leaves the pass to the next run", async () => {
     run.mockRejectedValue(new Error("Stripe is unreachable"));
 
-    await expect(mockCron.run!(JobDeadline.none())).resolves.toBeUndefined();
+    await expect(mockCron.run!(JobDeadline.none())).rejects.toThrow(
+      "Stripe is unreachable",
+    );
 
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining("the next run carries the pass on"),

@@ -185,6 +185,8 @@ x-common-runtime-variables: &common-runtime-variables
   DATABASE_SSL_REJECT_UNAUTHORIZED: ${DATABASE_SSL_REJECT_UNAUTHORIZED}
   LETS_ENCRYPT_NOTIFICATION_EMAIL: ${LETS_ENCRYPT_NOTIFICATION_EMAIL}
   LETS_ENCRYPT_ACCOUNT_KEY: ${LETS_ENCRYPT_ACCOUNT_KEY}
+  CUSTOM_DOMAIN_CERTIFICATES: ${CUSTOM_DOMAIN_CERTIFICATES:-}
+  CUSTOM_DOMAIN_CERTIFICATE_EMAILS: ${CUSTOM_DOMAIN_CERTIFICATE_EMAILS:-}
 
   # Cache and queues. VALKEY_* is the current name; the `:-${REDIS_*}` fallback is
   # what lets a config.env written before the rename keep working with no edits.
@@ -260,6 +262,15 @@ x-common-runtime-variables: &common-runtime-variables
   # (#12228).
   CLICKHOUSE_COMPRESSION_REQUEST: ${CLICKHOUSE_COMPRESSION_REQUEST:-false}
   CLICKHOUSE_INSERT_COMPRESSION: ${CLICKHOUSE_INSERT_COMPRESSION:-}
+  # As it starts, the app waits for PostgreSQL, Valkey and ClickHouse until
+  # they answer, and says which and why in its log (#12920). Set this in
+  # config.env, in milliseconds, to have it exit after that long instead.
+  DATASTORE_BOOT_WAIT_TIMEOUT_MS: ${DATASTORE_BOOT_WAIT_TIMEOUT_MS:-}
+  # An error the app's code did not catch ends the app, after a short
+  # graceful shutdown, and Docker starts it again (#12922). Set
+  # EXIT_ON_UNCAUGHT_EXCEPTION=false in config.env to keep it running instead.
+  EXIT_ON_UNCAUGHT_EXCEPTION: ${EXIT_ON_UNCAUGHT_EXCEPTION:-}
+  EXIT_ON_UNHANDLED_REJECTION: ${EXIT_ON_UNHANDLED_REJECTION:-}
 
   AVERAGE_SPAN_ROW_SIZE_IN_BYTES: ${AVERAGE_SPAN_ROW_SIZE_IN_BYTES}
   AVERAGE_LOG_ROW_SIZE_IN_BYTES: ${AVERAGE_LOG_ROW_SIZE_IN_BYTES}
@@ -293,6 +304,16 @@ x-common-runtime-variables: &common-runtime-variables
   HELP_AND_SUPPORT_GITHUB: ${HELP_AND_SUPPORT_GITHUB:-}
   HELP_AND_SUPPORT_MOBILE_APP: ${HELP_AND_SUPPORT_MOBILE_APP:-}
   HELP_AND_SUPPORT_INVITE_MESSAGE: ${HELP_AND_SUPPORT_INVITE_MESSAGE:-}
+
+  # ClickHouse's disk (#12783): each sets the ClickHouse page of OneUptime
+  # Health once, when the server is new, and the page holds the settings
+  # from then on. Unset in a config.env from before them, every setting
+  # stays on OneUptime's default: notifications on, pruning off.
+  CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED: ${CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED:-}
+  CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT: ${CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT:-}
+  CLICKHOUSE_DATA_PRUNING_ENABLED: ${CLICKHOUSE_DATA_PRUNING_ENABLED:-}
+  CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT: ${CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT:-}
+  CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT: ${CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT:-}
 
   # Defaulted, unlike its siblings: this one gates outbound traffic, and an
   # existing config.env upgraded in place will not have the key.
@@ -549,7 +570,6 @@ x-settings-by-name: &settings-by-name
   GLOBAL_TWILIO_AUTH_TOKEN_FILE:
   GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET:
   GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS:
-  GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS:
   GRPC_MAX_CONCURRENT_STREAMS:
   IDENTITY_BACKUP_CODE_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW:
   IDENTITY_BACKUP_CODE_RATE_LIMIT_PER_IP_PER_WINDOW:
@@ -1068,6 +1088,8 @@ services:
     stop_grace_period: 30s
     environment:
       <<: *common-runtime-variables
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       PORT: ${TEST_SERVER_PORT}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_TEST_SERVER}
       ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_TEST_SERVER}
@@ -1081,9 +1103,13 @@ services:
     networks:
       - oneuptime
     restart: always
-    stop_grace_period: 30s
+    stop_grace_period: 60s
     environment:
       <<: [*common-runtime-variables, *settings-by-name]
+      # stop_grace_period less 5 seconds, in milliseconds: the app's shutdown
+      # ends, or says what it gave up on, before Docker kills it, and its
+      # queue workers use that time to finish their jobs (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
       PORT: ${APP_PORT}
       # Its own LOG_LEVEL, or LOG_LEVEL (#12835). docker-compose.scale.yml's
       # worker and telemetry writer, which extend this, set theirs.
@@ -1109,6 +1135,11 @@ services:
       SMS_HIGH_RISK_COST_IN_CENTS: ${SMS_HIGH_RISK_COST_IN_CENTS}
       CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE: ${CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_APP}
+      # OneUptime's own metrics for a Prometheus to scrape, at /metrics on
+      # this port (see config.example.env). Not published: a Prometheus on
+      # the oneuptime network scrapes app:<port>. The worker and telemetry
+      # writer of docker-compose.scale.yml, which extend this, serve theirs.
+      OPENTELEMETRY_PROMETHEUS_PORT: ${OPENTELEMETRY_PROMETHEUS_PORT:-}
       ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_APP}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY}
       # AI investigations this container runs at once — see config.example.env.
@@ -1189,6 +1220,8 @@ services:
     stop_grace_period: 30s
     environment:
       <<: *common-runtime-variables
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       PORT: ${HOME_PORT}
     logging:
       driver: "json-file"
@@ -1239,6 +1272,8 @@ services:
       # Probe/Tests/Build/ProbeContainerBrowserSandbox.test.ts pins this.
       - seccomp=./packages/Probe/seccomp_profile.json
     environment:
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       ONEUPTIME_URL: ${GLOBAL_PROBE_1_ONEUPTIME_URL}
       REGISTER_PROBE_KEY: ${REGISTER_PROBE_KEY}
       PROBE_NAME: ${GLOBAL_PROBE_1_NAME}
@@ -1289,6 +1324,11 @@ services:
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
       OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
       OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
+      # OneUptime's own metrics for a Prometheus to scrape (see
+      # config.example.env), on a port of this probe's own: the probes share
+      # this computer's network, so they listen on 127.0.0.1 only.
+      OPENTELEMETRY_PROMETHEUS_PORT: ${GLOBAL_PROBE_1_PROMETHEUS_PORT:-}
+      OTEL_EXPORTER_PROMETHEUS_HOST: 127.0.0.1
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3874}/status/ready\" >/dev/null"]
       interval: 15s
@@ -1323,6 +1363,8 @@ services:
       - no-new-privileges:true
       - seccomp=./packages/Probe/seccomp_profile.json
     environment:
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       ONEUPTIME_URL: ${GLOBAL_PROBE_2_ONEUPTIME_URL}
       REGISTER_PROBE_KEY: ${REGISTER_PROBE_KEY}
       PROBE_NAME: ${GLOBAL_PROBE_2_NAME}
@@ -1365,6 +1407,9 @@ services:
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
       OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
       OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
+      # As probe-1's, on a port of its own.
+      OPENTELEMETRY_PROMETHEUS_PORT: ${GLOBAL_PROBE_2_PROMETHEUS_PORT:-}
+      OTEL_EXPORTER_PROMETHEUS_HOST: 127.0.0.1
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3875}/status/ready\" >/dev/null"]
       interval: 15s
@@ -1395,6 +1440,8 @@ services:
     deploy:
       replicas: ${GLOBAL_RUNNER_REPLICAS:-1}
     environment:
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       ONEUPTIME_URL: http://app:${APP_PORT}
       ONEUPTIME_RUNNER_ID: "00000000-0000-0000-0000-000000000002"
       ONEUPTIME_RUNNER_KEY: ${GLOBAL_RUNNER_KEY}
@@ -1504,6 +1551,8 @@ services:
       net.ipv4.tcp_fin_timeout: "15"
     environment:
       <<: *common-runtime-variables
+      # stop_grace_period less 5 seconds, in milliseconds (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       # 80 when empty or unset, as the ports below publish it.
       ONEUPTIME_HTTP_PORT: ${ONEUPTIME_HTTP_PORT:-80}
       # Fixed port for the ingress Node.js status/certificate sidecar (matches

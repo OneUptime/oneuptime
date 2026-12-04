@@ -1763,6 +1763,37 @@ lifecycle:
 {{- end -}}
 
 {{/*
+GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS for a pod that runs OneUptime's code
+(#12921): the time Kubernetes gives the process after SIGTERM - the pod's
+terminationGracePeriodSeconds less its preStop sleep - less 5 seconds, and
+at least 5 seconds. The process then finishes, or gives up and says what it
+gave up on, before Kubernetes kills it, and its queue workers use that time
+to finish their jobs. Takes the same values the two helpers above take, and
+the merged ExtraEnv: an extraEnv entry of the same name wins.
+*/}}
+{{- define "oneuptime.env.gracefulShutdown" -}}
+{{- $grace := int (include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" .TerminationGracePeriodSeconds "Default" .DefaultTerminationGracePeriodSeconds)) -}}
+{{- $preStop := int (.DefaultPreStopSleepSeconds | default 0) -}}
+{{- if not (kindIs "invalid" .PreStopSleepSeconds) -}}
+{{- $preStop = int .PreStopSleepSeconds -}}
+{{- end -}}
+{{- $extraEnv := .ExtraEnv | default list -}}
+{{- if kindIs "string" $extraEnv -}}
+{{- $extraEnv = fromYamlArray $extraEnv -}}
+{{- end -}}
+{{- $setInExtraEnv := false -}}
+{{- range $extraEnv -}}
+{{- if and (kindIs "map" .) (eq (toString .name) "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS") -}}
+{{- $setInExtraEnv = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $setInExtraEnv }}
+- name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+  value: {{ mul (max 5 (sub (sub $grace (max 0 $preStop)) 5)) 1000 | quote }}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Emit NODE_MAX_HEAP_MB when explicitly configured on a service or when 75% of
 the container's effective memory limit exceeds the image's default 8096 MB cap
 (e.g. 16-64 GiB pods).
@@ -2399,83 +2430,6 @@ its userlist at startup.
     secretKeyRef:
       {{- $external | nindent 6 }}
   {{- end }}
-{{- end -}}
-
-{{/*
-An init container that holds a runtime pod until the PostgreSQL backend accepts
-connections: the app's, the worker's, the telemetry writer's and the ingress's,
-whose processes connect to PostgreSQL as they start.
-
-Those processes try four times, five seconds apart, and then exit
-(PostgresDatabase.connect()). On a fresh install the bundled PostgreSQL, or a
-CloudNativePG cluster, is still pulling its image and initializing then. The
-images run JavaScript compiled when they are built, and reach that connect
-within seconds of starting, so each of those pods exited and was restarted at
-least once. Here the pod waits for PostgreSQL first, not started, and its
-process then waits, not ready, for the schema migrations its code needs
-(SchemaMigrationWait). It waits for the backend, never the pooler, which
-accepts connections before PostgreSQL does.
-
-Unlike the migrate Job's own wait, it never holds a pod for good:
-
-  - A service mesh whose sidecar starts after the init containers (Istio's or
-    Linkerd's, when they do not run it as a native sidecar) sends every
-    connection they open to a proxy that is not running yet, so they reach
-    nothing. When the Kubernetes API does not answer either, that is where
-    this pod is, and it starts the process, which connects through the proxy
-    once it runs. The Job's pod can leave the mesh (migrate.podAnnotations);
-    these pods are what the mesh is for.
-  - After PG_WAIT_SECONDS it starts the process anyway, which tries again
-    itself, as before this wait.
-
-It runs the pod's own image, which has bash, so the node pulls nothing more,
-under the security context of the pod's own container.
-
-  initContainers:
-    {{`{{- include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Values" $.Values "Release" $.Release "ServiceName" "app" "SecurityContext" $.Values.containerSecurityContext) | nindent 8 }}`}}
-
-ServiceName and ImageName are oneuptime.image's; SecurityContext is optional.
-*/}}
-{{- define "oneuptime.postgres.runtimeWaitInitContainer" -}}
-- name: wait-for-postgres
-  image: {{ include "oneuptime.image" (dict "Values" .Values "ServiceName" .ServiceName "ImageName" .ImageName) }}
-  imagePullPolicy: {{ .Values.image.pullPolicy }}
-  {{- with .SecurityContext }}
-  securityContext:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-  {{- /* The migrate Job's wait-for-postgres resources: the same bash loop. */}}
-  {{- with ((.Values.migrate).waitForPostgres).resources }}
-  resources:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-  command:
-    - bash
-    - -c
-    - |
-      reachable() {
-        (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null
-      }
-      until reachable "$PGHOST" "$PGPORT"; do
-        if [ -n "${KUBERNETES_SERVICE_HOST:-}" ] && ! reachable "$KUBERNETES_SERVICE_HOST" "${KUBERNETES_SERVICE_PORT:-443}"; then
-          echo "Neither postgres at $PGHOST:$PGPORT nor the Kubernetes API answers: this pod's connections go through a proxy that starts after this container, such as a service mesh's sidecar. Starting the process, which connects through it."
-          exit 0
-        fi
-        if [ "$SECONDS" -ge "$PG_WAIT_SECONDS" ]; then
-          echo "postgres at $PGHOST:$PGPORT did not answer in $PG_WAIT_SECONDS s. Starting the process, which tries again itself."
-          exit 0
-        fi
-        echo "waiting for postgres at $PGHOST:$PGPORT ..."
-        sleep 3
-      done
-      echo "postgres reachable at $PGHOST:$PGPORT"
-  env:
-    - name: PGHOST
-      value: {{ include "oneuptime.envValue" (include "oneuptime.postgres.backendHost" .) }}
-    - name: PGPORT
-      value: {{ include "oneuptime.postgres.backendPort" . | quote }}
-    - name: PG_WAIT_SECONDS
-      value: "300"
 {{- end -}}
 
 {{- define "oneuptime.env.common" }}
@@ -3850,6 +3804,21 @@ values are set. Secrets can come from an existing Kubernetes secret.
 - name: LETS_ENCRYPT_NOTIFICATION_EMAIL
   value: {{ include "oneuptime.envValue" $.Values.letsEncrypt.email }}
 
+{{- /*
+letsEncrypt.enabled: free certificates for custom domains where OneUptime does
+not end TLS for its own address (ssl.provision off). The server makes and keeps
+the account key, as it does with ssl.provision.
+*/}}
+- name: CUSTOM_DOMAIN_CERTIFICATES
+  value: {{ ternary "letsencrypt" "" (eq (toString (($.Values.letsEncrypt).enabled)) "true") | quote }}
+
+{{- /*
+letsEncrypt.customDomainCertificateEmails: false stops the emails to a
+project's owners about its custom domains' certificates (#12983).
+*/}}
+- name: CUSTOM_DOMAIN_CERTIFICATE_EMAILS
+  value: {{ ternary "false" "true" (eq (toString (($.Values.letsEncrypt).customDomainCertificateEmails)) "false") | quote }}
+
 - name: LETS_ENCRYPT_ACCOUNT_KEY
   {{- $leExistingSecret := include "oneuptime.letsEncrypt.existingSecretName" $ }}
   {{- if $leExistingSecret }}
@@ -4598,6 +4567,27 @@ values are set. Secrets can come from an existing Kubernetes secret.
 - name: HELP_AND_SUPPORT_INVITE_MESSAGE
   value: {{ include "oneuptime.envValue" $helpAndSupport.inviteMessage }}
 
+{{- /*
+  ClickHouse's disk (#12783): each sets the ClickHouse page of OneUptime
+  Health once, when the server is new - its notifications, on unless set to
+  false, and automatic pruning, off unless set to true - checked as the page
+  checks it. The page holds the settings from then on. Empty keeps a setting
+  on OneUptime's default.
+*/}}
+{{- $clickhouseCapacity := ($.Values.clickhouseCapacity | default dict) }}
+{{- $clickhouseCapacityNotifications := ($clickhouseCapacity.notifications | default dict) }}
+{{- $clickhouseCapacityPruning := ($clickhouseCapacity.pruning | default dict) }}
+- name: CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityNotifications.enabled }}
+- name: CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityNotifications.thresholdPercent }}
+- name: CLICKHOUSE_DATA_PRUNING_ENABLED
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityPruning.enabled }}
+- name: CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityPruning.thresholdPercent }}
+- name: CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityPruning.targetPercent }}
+
 - name: DISABLE_UPDATE_CHECK
   value: {{ default false $.Values.updateCheck.disabled | squote }}
 
@@ -5077,6 +5067,7 @@ spec:
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
             {{- include "oneuptime.env.runtime" . | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.TerminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "ExtraEnv" $.ExtraEnv) | nindent 12 }}
             {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
             {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key")) }}
             {{- . | trim | nindent 12 }}

@@ -57,6 +57,10 @@ import UninstallWorkspaceConfirm, {
   MANAGE_WORKSPACE_CONNECTION,
 } from "../Workspace/UninstallWorkspaceConfirm";
 import AskToConnectCard from "../Workspace/AskToConnectCard";
+import WorkspaceBrokenStatus, {
+  WorkspaceBrokenScope,
+} from "../Workspace/WorkspaceBrokenStatus";
+import { WORKSPACE_BROKEN_WORDS } from "../Workspace/WorkspaceBrokenWords";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
@@ -165,6 +169,13 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
   const [slackOrganizationName, setSlackOrganizationName] = React.useState<
     string | null
   >(null);
+  /*
+   * Since when Slack refuses OneUptime's posts, and what it said
+   * ("token_revoked"), when it does (#12939): the project's card says so,
+   * with Connect Again.
+   */
+  const [brokenSince, setBrokenSince] = React.useState<Date | null>(null);
+  const [brokenReason, setBrokenReason] = React.useState<string | null>(null);
   const [showChannelsModal, setShowChannelsModal] =
     React.useState<boolean>(false);
 
@@ -198,6 +209,8 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
           select: {
             _id: true,
             miscData: true,
+            brokenSince: true,
+            brokenReason: true,
           },
           limit: 1,
           skip: 0,
@@ -211,6 +224,8 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
         const slackMiscData: SlackMiscData | undefined = projectAuth.data[0]!
           .miscData as SlackMiscData | undefined;
         setWorkspaceProjectAuthTokenId(projectAuth.data[0]!.id);
+        setBrokenSince(projectAuth.data[0]!.brokenSince || null);
+        setBrokenReason(projectAuth.data[0]!.brokenReason || null);
 
         if (slackMiscData?.isEnterpriseInstall === true) {
           setSlackOrganizationName(
@@ -664,6 +679,8 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
       setIsUninstallConfirmOpen(false);
       setIsProjectAccountConnected(false);
       setWorkspaceProjectAuthTokenId(null);
+      setBrokenSince(null);
+      setBrokenReason(null);
       /*
        * Uninstalling unlinks every member's Slack account too
        * (WorkspaceProjectAuthTokenService), yours included.
@@ -728,6 +745,31 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
     </CardMoreMenu>,
   ];
 
+  /*
+   * Slack refuses OneUptime's posts (#12939): installing the app again is
+   * the card's one main action, beside its ⋯. Slack sends the browser back
+   * here, and the connection made again clears it.
+   */
+  const connectAgainButton: CardButtonSchema = {
+    title: WORKSPACE_BROKEN_WORDS.connectAgain,
+    buttonStyle: ButtonStyleType.PRIMARY,
+    icon: IconProp.Slack,
+    onClick: () => {
+      navigateToAuthorizationUrl("/slack/install-url").catch(
+        (error: Exception) => {
+          setError(
+            <div>
+              <ErrorInSentence
+                message={API.getFriendlyErrorMessage(error)}
+                showWhereToLook={true}
+              />
+            </div>,
+          );
+        },
+      );
+    },
+  };
+
   if (!isProjectAccountConnected) {
     cardTitle = `Connect with Slack`;
     cardDescription = CONNECT_WITH_SLACK_DESCRIPTION;
@@ -776,8 +818,21 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
                   : SLACK_INSTALLED_TITLE
             }
             description={SLACK_INSTALLED_DESCRIPTION}
-            buttons={projectCardActions}
-          />
+            buttons={
+              brokenSince
+                ? [connectAgainButton, ...projectCardActions]
+                : projectCardActions
+            }
+          >
+            {brokenSince ? (
+              <WorkspaceBrokenStatus
+                scope={WorkspaceBrokenScope.Connection}
+                workspaceType={WorkspaceType.Slack}
+                brokenSince={brokenSince}
+                brokenReason={brokenReason}
+              />
+            ) : undefined}
+          </Card>
         </div>
       )}
 

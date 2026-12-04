@@ -142,6 +142,8 @@ OneUptime 会检查所有未验证的域名，检查找到记录后，会在同�
 | 证书已签发，将自动续期。 | 完成。该域名通过 HTTPS 提供证书，OneUptime 负责续期。 |
 | 证书已签发，但续期失败。我们会继续尝试。 | 该域名仍在提供有效的证书，但由于下面一行所示的原因，上一次续期失败。OneUptime 会在证书到期前很早就再次尝试。 |
 | 正在使用您上传的证书。 | 记录已验证，该域名使用你上传的证书提供服务。 |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | 已验证。正在使用您自己的代理提供的 HTTPS。 | 在没有 Let's Encrypt 账户密钥的自托管安装上，记录已验证，域名可以访问。除非您上传证书，否则其 HTTPS 由您自己的代理负责。 |
 
 如果订购失败，常见原因是你的域名上有不允许 `letsencrypt.org` 的 CAA 记录，以及在自托管安装中，Let's Encrypt 无法通过 80 端口访问到服务器。

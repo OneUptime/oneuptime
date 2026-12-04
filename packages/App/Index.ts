@@ -36,12 +36,15 @@ import {
   ClickhouseIngestInstance,
   ClickhouseMigrationInstance,
 } from "Common/Server/Infrastructure/ClickhouseDatabase";
+import ClickhouseReconnect from "Common/Server/Infrastructure/ClickhouseReconnect";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
+import { Datastore } from "Common/Server/Infrastructure/DatastoreWait";
 import InstanceEncryptionKeyCheckService from "Common/Server/Services/InstanceEncryptionKeyCheckService";
 import InstanceTokenSigningKeyService from "Common/Server/Services/InstanceTokenSigningKeyService";
 import Queue from "Common/Server/Infrastructure/Queue";
 import QueueHandover from "Common/Server/Infrastructure/QueueHandover";
 import Redis from "Common/Server/Infrastructure/Redis";
+import ProcessRegistry from "Common/Server/Utils/InstanceHealth/ProcessRegistry";
 import { QUEUE_JOB_DATA_KEY_PREFIXES } from "./Utils/QueueJobDataKeyPrefixes";
 import InfrastructureStatus from "Common/Server/Infrastructure/Status";
 import logger from "Common/Server/Utils/Logger";
@@ -62,6 +65,7 @@ import ServerEmailEnvironment, {
 } from "Common/Types/Email/ServerEmailEnvironment";
 import Realtime from "Common/Server/Utils/Realtime";
 import App from "Common/Server/Utils/StartServer";
+import BootStatus from "Common/Server/Utils/BootStatus";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import Profiling from "Common/Server/Utils/Profiling";
 import StartupGate from "Common/Server/Utils/StartupGate";
@@ -159,8 +163,8 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
        * an hour took the whole product down with it. While it is away those
        * routes fail on their own and its client reconnects, and everything
        * else keeps being served. A pod that cannot reach it still never
-       * starts (ClickhouseAppInstance.connect below fails init, which exits),
-       * so a release that cannot reach ClickHouse still never becomes ready.
+       * starts: it waits for it below (BootStatus), not ready, so a release
+       * that cannot reach ClickHouse still never becomes ready.
        * GET /status/analytics-database reports it.
        */
       return await InfrastructureStatus.checkStatusWithRetry({
@@ -201,6 +205,22 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
         retryCount: 3,
       });
     };
+
+    /*
+     * Listen now, and answer the status routes while the datastores are
+     * connected below: /status/live answers 200, and /status/ready 503 with
+     * the datastore it waits for and why (BootStatus). Each is waited for
+     * until it answers, with a line in the log each round that says why it
+     * did not and what to check, instead of exiting after about 15 seconds
+     * into a crash loop (#12920). ClickHouse is not waited for where this
+     * role starts without it (CLICKHOUSE_CONNECT_NON_FATAL).
+     */
+    await BootStatus.start({
+      appName: APP_NAME,
+      waitFor: isClickhouseConnectNonFatal
+        ? [Datastore.Postgres, Datastore.Valkey]
+        : [Datastore.Postgres, Datastore.Valkey, Datastore.ClickHouse],
+    });
 
     // Connect to Postgres database
     await PostgresAppInstance.connect();
@@ -353,6 +373,14 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     await Redis.connect();
 
     /*
+     * This process's version, memory and event loop, and how each of its
+     * boots ended, for OneUptime Health > Processes and its restart
+     * findings (#12763): written to Valkey every 10 seconds, in the
+     * background, never holding the boot up.
+     */
+    ProcessRegistry.start({ role: APP_ROLE_SETTINGS.role });
+
+    /*
      * Reset stale completed/failed job counts left over from prior runs. Run
      * on worker-enabled pods so API and TelemetryWriter pods do not eagerly
      * open every BullMQ queue on startup.
@@ -395,7 +423,8 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * pods, or pods with CLICKHOUSE_CONNECT_NON_FATAL=true) log a warning and
      * continue booting when ClickHouse is unavailable so ingestion keeps
      * buffering into Valkey and status pages stay online during ClickHouse
-     * restarts or maintenance.
+     * restarts or maintenance. They connect it in the background as soon as
+     * it answers (ClickhouseReconnect, #12925).
      */
     try {
       await ClickhouseAppInstance.connect(
@@ -421,11 +450,19 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       );
     } catch (clickhouseErr) {
       if (isClickhouseConnectNonFatal) {
-        logger.warn(
-          `ClickHouse connection failed during startup for APP_ROLE="${APP_ROLE}"; continuing because ClickHouse is non-fatal for this role.`,
-          { service: "api" },
-        );
-        logger.warn(clickhouseErr, { service: "api" });
+        /*
+         * Says once why, and what answers 503 until it connects, then tries
+         * the pools that did not connect every 10 seconds (#12925).
+         */
+        ClickhouseReconnect.start({
+          pools: [
+            ClickhouseAppInstance,
+            ClickhouseIngestInstance,
+            ClickhouseMigrationInstance,
+          ],
+          error: clickhouseErr,
+          role: APP_ROLE,
+        });
       } else {
         throw clickhouseErr;
       }
@@ -733,8 +770,19 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 };
 
 // Call the initialization function and handle errors
-init().catch((err: Error) => {
+init().catch(async (err: Error) => {
   logger.error(err, { service: "api" });
+
+  /*
+   * The failed boot, with its error's first line, for OneUptime Health
+   * (#12763): once the cause is fixed, the Processes page still shows why
+   * the boots before failed. At most two seconds; it never throws.
+   */
+  await ProcessRegistry.recordFailedStart({
+    role: APP_ROLE_SETTINGS.role,
+    error: err,
+  });
+
   logger.error("Exiting node process", { service: "api" });
   process.exit(1);
 });

@@ -22,6 +22,7 @@ import GreaterThan from "../../../Types/BaseDatabase/GreaterThan";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import ServiceUnavailableException from "../../../Types/Exception/ServiceUnavailableException";
 import GenericObject from "../../../Types/GenericObject";
 import ObjectID from "../../../Types/ObjectID";
 import OneUptimeDate from "../../../Types/Date";
@@ -1128,6 +1129,79 @@ describe("AnalyticsDatabaseService", () => {
         svc.execute("SELECT 1", MigrationExecuteOptions),
       ).rejects.toThrow("ClickHouse migration client is not connected");
       expect(ensureConnectedMock).not.toHaveBeenCalled();
+    });
+
+    /*
+     * #12925: on a pod that started without ClickHouse, what needs it is
+     * answered 503 with Retry-After until ClickHouse connects
+     * (ClickhouseReconnect), not 500.
+     */
+    test("while ClickHouse is not connected, reads, writes and migrations throw a 503 that says to try again in 10 s", async () => {
+      const disconnectedDb: ClickhouseDatabase = {
+        isConnected: jest.fn(() => {
+          return false;
+        }),
+        getDataSource: jest.fn(() => {
+          return null;
+        }),
+        ensureConnected: jest.fn(),
+        getDatasourceOptions: jest.fn(() => {
+          return { database: "oneuptime" };
+        }),
+        isReadReplicaDatabase: jest.fn(() => {
+          return false;
+        }),
+      } as unknown as ClickhouseDatabase;
+
+      const svc: AnalyticsDatabaseService<TestModel> =
+        new AnalyticsDatabaseService<TestModel>({
+          modelType: TestModel,
+          database: disconnectedDb,
+          ingestDatabase: disconnectedDb,
+        });
+      svc.migrationDatabase = disconnectedDb;
+      svc.migrationDatabaseClient = null;
+
+      const runs: Array<[string, () => Promise<unknown>]> = [
+        [
+          "ClickHouse client is not connected",
+          () => {
+            return svc.execute("SELECT 1");
+          },
+        ],
+        [
+          "ClickHouse ingest client is not connected",
+          () => {
+            return svc.insertJsonRows([
+              { column_ObjectID: ObjectID.generate().toString() },
+            ]);
+          },
+        ],
+        [
+          "ClickHouse migration client is not connected",
+          () => {
+            return svc.execute("SELECT 1", MigrationExecuteOptions);
+          },
+        ],
+      ];
+
+      for (const [message, run] of runs) {
+        const error: unknown = await run().then(
+          () => {
+            return null;
+          },
+          (thrown: unknown) => {
+            return thrown;
+          },
+        );
+
+        expect(error).toBeInstanceOf(ServiceUnavailableException);
+        expect((error as ServiceUnavailableException).message).toBe(message);
+        expect((error as ServiceUnavailableException).code).toBe(503);
+        expect((error as ServiceUnavailableException).retryAfterSeconds).toBe(
+          10,
+        );
+      }
     });
   });
 

@@ -70,6 +70,7 @@ import { withProviderConfig } from "../Utils/StatusCallbackProviderConfig";
 import { withRetryOnServerError } from "../Utils/StatusCallbackRetry";
 import { recordSendResult } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import Project from "Common/Models/DatabaseModels/Project";
+import ProjectSendingOutcomes from "Common/Server/Utils/ProjectSending/ProjectSendingOutcomes";
 import SmsLog from "Common/Models/DatabaseModels/SmsLog";
 import Twilio from "twilio";
 import TwilioHttpClient from "../Utils/TwilioHttpClient";
@@ -764,6 +765,13 @@ export default class SmsService {
               to.toString(),
             );
           }
+
+          // Or the project's own Twilio config did (ProjectSendingStatus, #12937).
+          await ProjectSendingOutcomes.recordTwilioSucceeded({
+            projectId: options.projectId,
+            config: customTwilioConfig,
+            kind: TwilioMessageKind.SMS,
+          });
         }
       }
 
@@ -830,6 +838,21 @@ export default class SmsService {
 
         // Twilio's refusal keeps its words on the way out (TwilioSendError).
         smsError = TwilioSendError.toSendError(e, TwilioSendKind.SMS) as Error;
+
+        /*
+         * The project's own Twilio config refused it, or was not reached:
+         * written on that config, for its owners (ProjectSendingStatus,
+         * #12937). A refusal of this one number is not the config's.
+         */
+        if (hasReachedProvider && !isServersOwnSms) {
+          await ProjectSendingOutcomes.recordTwilioFailed({
+            projectId: options.projectId,
+            config: options.customTwilioConfig,
+            kind: TwilioMessageKind.SMS,
+            error: e,
+            reason: smsLog.statusMessage,
+          });
+        }
       }
     }
 

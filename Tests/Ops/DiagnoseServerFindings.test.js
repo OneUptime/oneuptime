@@ -266,6 +266,65 @@ describe("the script the app pod runs", () => {
   });
 
   /*
+   * #12760: an app that takes the question and does not answer - a
+   * datastore that hangs, an app older than its own deadlines - is given up
+   * on after 20 seconds, said as the ERROR line. Here a module node loads
+   * first makes those 20 seconds 50 ms, and notes what the script asked for.
+   */
+  test("an app that takes the question but does not answer within 20 seconds is said so", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-hang-"));
+    const preload = path.join(directory, "short-deadline.js");
+    const asked = path.join(directory, "asked.txt");
+    const sockets = [];
+    const hanging = http.createServer(() => {
+      // Takes the question, and never answers.
+    });
+
+    fs.writeFileSync(
+      preload,
+      [
+        // The script's 20 seconds, in 50 ms; every other timer as it is.
+        "const setTimeoutOf = global.setTimeout;",
+        "global.setTimeout = (callback, ms, ...rest) => {",
+        "  if (ms === 20000) {",
+        `    require("fs").appendFileSync(${JSON.stringify(asked)}, ms + "\\n");`,
+        "    return setTimeoutOf(callback, 50, ...rest);",
+        "  }",
+        "  return setTimeoutOf(callback, ms, ...rest);",
+        "};",
+      ].join("\n"),
+    );
+    hanging.on("connection", (socket) => {
+      sockets.push(socket);
+    });
+    await new Promise((resolve) => {
+      hanging.listen(0, "127.0.0.1", resolve);
+    });
+
+    try {
+      const output = await runNode(podScript(), {
+        PORT: String(hanging.address().port),
+        ONEUPTIME_SECRET: SECRET,
+        NODE_OPTIONS: `--require "${preload}"`,
+      });
+
+      expect(output.trim()).toBe(
+        "ERROR|the app did not answer within 20 seconds; a datastore may be hanging",
+      );
+      expect(fs.readFileSync(asked, "utf8").trim()).toBe("20000");
+    } finally {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+
+      await new Promise((resolve) => {
+        hanging.close(resolve);
+      });
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  /*
    * #7588: a key the app refuses from every caller - unset, blank, "secret"
    * or a placeholder config.example.env ships - is never presented: the app
    * would answer HTTP 401, which said nothing of why. The script says why
@@ -363,6 +422,77 @@ describe("the script the app pod runs", () => {
       ).toEqual(ANSWER_LINES);
     } finally {
       ANSWER.addressProof = original;
+    }
+  });
+
+  /*
+   * #12759: the checks that could not run. One whose own read failed is a
+   * finding, printed as every other; the rest a line for each reason,
+   * naming its checks; then how many could not run, and how many ran.
+   */
+  test("the checks that could not run: a line for each reason that is no finding of its own, then how many could not run and ran", async () => {
+    const original = {
+      findings: ANSWER.findings,
+      unchecked: ANSWER.unchecked,
+    };
+
+    try {
+      ANSWER.findings = [
+        ...original.findings,
+        {
+          id: "unchecked-clickhouse-disk",
+          level: "warn",
+          title: "ClickHouse disk",
+          sentence: "Could not be checked: Timeout error.",
+          fixSentence: "Read the app's log for the reason, then check again.",
+        },
+      ];
+      ANSWER.unchecked = [
+        {
+          check: "clickhouse-disk",
+          title: "ClickHouse disk",
+          sentence: "Could not be checked: Timeout error.",
+        },
+        {
+          check: "migrations",
+          title: "Database migrations",
+          sentence: "Could not be checked, as PostgreSQL does not answer.",
+        },
+        {
+          check: "version",
+          title: "Version",
+          sentence: "Could not be checked, as PostgreSQL does not answer.",
+        },
+        // A bar or a line break cannot break a line apart.
+        {
+          check: "queue-workers",
+          title: "Queue | workers",
+          sentence:
+            "Could not be checked:\nValkey did not list its connections.",
+        },
+        null,
+      ];
+
+      const lines = (
+        await runNode(podScript(), {
+          PORT: String(port),
+          ONEUPTIME_SECRET: SECRET,
+        })
+      )
+        .trim()
+        .split("\n");
+
+      expect(lines).toEqual([
+        ...ANSWER_LINES.slice(0, 3),
+        "warn|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.",
+        "UNCHECKED|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.",
+        "UNCHECKED|Queue workers|Could not be checked: Valkey did not list its connections.",
+        "UNCHECKED_COUNT|5|4",
+        ...ANSWER_LINES.slice(3),
+      ]);
+    } finally {
+      ANSWER.findings = original.findings;
+      ANSWER.unchecked = original.unchecked;
     }
   });
 
@@ -513,6 +643,10 @@ const findingsOf = (stdout) => {
     });
 };
 
+// Why who works the queues could not be checked, where Valkey does not list its connections (#12759).
+const UNLISTED_CONNECTIONS =
+  "Could not be checked: Valkey did not list its connections (CLIENT LIST), so whether a server takes jobs from each queue is not known. Some managed Valkey and Redis services never list them.";
+
 const hasBash = spawnSync("bash", ["--version"]).status === 0;
 const describeWithBash = hasBash ? describe : describe.skip;
 
@@ -581,6 +715,71 @@ describeWithBash("diagnose.sh reads them", () => {
     }
   });
 
+  /*
+   * #12759: a check that could not run is never read as a pass. The
+   * passing line is said only when every check ran.
+   */
+  test("a check that could not run is an info line and finding naming it, with how many ran, and no passing line", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        `UNCHECKED|Queue workers|${UNLISTED_CONNECTIONS}`,
+        "UNCHECKED_COUNT|1|23",
+        "CHECKED|postgres,clickhouse,valkey",
+        "VERSION|14.0.108",
+      ].join("\n"),
+    );
+
+    expect(findingsOf(result.stdout)).toEqual([
+      `INFO|Queue workers|${UNLISTED_CONNECTIONS}|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200`,
+    ]);
+    expect(result.stdout).toContain(
+      `info  Queue workers: ${UNLISTED_CONNECTIONS}`,
+    );
+    expect(result.stdout).toContain(
+      "info  Nothing wrong found in 23 of the server's 24 checks; 1 could not run.",
+    );
+    expect(result.stdout).not.toContain("OK    PostgreSQL");
+  });
+
+  test("checks that could not run beside a finding: each named, and neither a passing line nor how many ran", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "fix|PostgreSQL|PostgreSQL does not answer, so OneUptime cannot read or save anything.|Check that PostgreSQL is running.",
+        "warn|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.",
+        "UNCHECKED|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.",
+        "UNCHECKED_COUNT|3|21",
+        "VERSION|14.0.108",
+      ].join("\n"),
+    );
+
+    expect(findingsOf(result.stdout)).toEqual([
+      "CRIT|PostgreSQL|PostgreSQL does not answer, so OneUptime cannot read or save anything.|Check that PostgreSQL is running.",
+      "WARN|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.",
+      "INFO|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+    ]);
+    expect(result.stdout).not.toContain("OK    PostgreSQL");
+    expect(result.stdout).not.toContain("Nothing wrong found");
+  });
+
+  test("every check ran: the passing line", () => {
+    const result = runCheck(
+      "oneuptime-app-abc",
+      [
+        "UNCHECKED_COUNT|0|24",
+        "CHECKED|postgres,clickhouse,valkey,queue-workers",
+        "VERSION|14.0.108",
+      ].join("\n"),
+    );
+
+    expect(findingsOf(result.stdout)).toEqual([]);
+    expect(result.stdout).toContain(
+      "OK    PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up",
+    );
+    expect(result.stdout).not.toContain("could not run");
+  });
+
   test("a queue no server works is critical, naming the queues and the worker deployment", () => {
     const result = runCheck(
       "oneuptime-app-abc",
@@ -609,6 +808,102 @@ describeWithBash("diagnose.sh reads them", () => {
     expect(findingsOf(result.stdout)).toEqual([
       "WARN|app|OneUptime could not say how its databases, migrations and setup are (the app answered HTTP 400)|Read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
     ]);
+  });
+
+  /*
+   * #12760: the pod's script gives up on the app after 20 seconds, and the
+   * kubectl exec that runs it is stopped after SERVER_FINDINGS_TIMEOUT
+   * (30), in bash alone, as macOS has no timeout(1): diagnose.sh goes on,
+   * and says the app did not answer rather than that node could not run.
+   */
+  const runInShell = (directory, lines) => {
+    return spawnSync(
+      "bash",
+      [
+        "--norc",
+        "-c",
+        [
+          `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
+          "NAMESPACE=oneuptime",
+          "RELEASE=oneuptime",
+          ...lines,
+        ].join("\n"),
+      ],
+      {
+        cwd: directory,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, HOME: directory },
+      },
+    );
+  };
+
+  test("run_within stops a command that takes longer, answering 124 as timeout(1) does, with what it printed", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-rw-"));
+
+    try {
+      const startedAt = Date.now();
+      const result = runInShell(directory, [
+        "slow() { echo started; sleep 20; echo never; }",
+        "fast() { echo done; return 3; }",
+        'output=$(run_within 1 slow); echo "slow: $? $output"',
+        'output=$(run_within 5 fast); echo "fast: $? $output"',
+      ]);
+
+      expect(result.stdout).toContain("slow: 124 started\n");
+      expect(result.stdout).toContain("fast: 3 done\n");
+      expect(Date.now() - startedAt).toBeLessThan(10000);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("run_within with no sleep to run lets the command run to its end, rather than stopping it at once", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-rw-"));
+
+    try {
+      const result = runInShell(directory, [
+        // The command's own sleep by its path; none on the PATH for run_within.
+        'pause="$(command -v sleep)"',
+        `PATH="${directory}"`,
+        'work() { "$pause" 1; echo done; }',
+        'output=$(run_within 5 work); echo "work: $? $output"',
+      ]);
+
+      expect(result.stdout).toContain("work: 0 done\n");
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("an app pod whose script does not end in time is a warning that it did not answer, and nothing passes", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-slow-"));
+
+    try {
+      const startedAt = Date.now();
+      const result = runInShell(directory, [
+        "SERVER_FINDINGS_TIMEOUT=2",
+        `first_ready_pod() { printf '%s' "oneuptime-app-abc"; }`,
+        "kc_exec() { sleep 20; echo 'VERSION|14.0.108'; }",
+        "check_server_findings",
+        'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
+      ]);
+
+      expect(Date.now() - startedAt).toBeLessThan(10000);
+      expect(findingsOf(result.stdout)).toEqual([
+        "WARN|app|OneUptime could not say how its databases, migrations and setup are (the app pod did not answer within 2 seconds)|Read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+      ]);
+      expect(result.stdout).not.toContain("Could not run node");
+      expect(result.stdout).not.toContain("OK    PostgreSQL");
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("the app pod's script is run under SERVER_FINDINGS_TIMEOUT, 30 seconds", () => {
+    expect(SOURCE).toContain("\nSERVER_FINDINGS_TIMEOUT=30\n");
+    expect(SOURCE).toContain(
+      'output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT")',
+    );
   });
 
   test("a key the app refuses is one warning in the script's own words, naming the Helm value and the fix, never an HTTP 401 and the log", () => {
@@ -669,13 +964,14 @@ describeWithBash("diagnose.sh reads them", () => {
     ]);
   });
 
-  test("the main run asks it right after pod health, and the pods' logs of ENCRYPTION_SECRET (#12874)", () => {
+  test("the main run asks it right after pod health, the pods' logs of ENCRYPTION_SECRET (#12874), and the upgrade's rollout (#12807)", () => {
     const main = SOURCE.slice(SOURCE.lastIndexOf("\ndiscover\n"));
 
-    expect(main.split("\n").slice(1, 5)).toEqual([
+    expect(main.split("\n").slice(1, 6)).toEqual([
       "discover",
       "check_pod_health",
       "check_encryption_secret_logs",
+      "check_rollout",
       "check_server_findings",
     ]);
   });

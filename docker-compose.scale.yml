@@ -4,9 +4,10 @@
 #
 # Usage: name this overlay, and the profiles of the tiers you use, in
 # config.env, then run npm start. WithConfig.sh hands config.env to Compose,
-# so npm start and npm run update keep them both. (Started with -f and
-# --profile on the command line, the next npm run update left them out, and
-# removed the tiers as orphans: #12928.)
+# so npm start and npm run update keep them both, with
+# docker-compose.override.yml after them when you keep one (#12841). (Started
+# with -f and --profile on the command line, the next npm run update left
+# them out, and removed the tiers as orphans: #12928.)
 #   # High-RAM datastore tuning alone:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml
 #
@@ -134,14 +135,18 @@ services:
     extends:
       file: ./docker-compose.base.yml
       service: app
-    stop_grace_period: 30s
+    stop_grace_period: 60s
     deploy:
       replicas: ${WORKER_REPLICAS:-2}
     environment:
+      # stop_grace_period less 5 seconds, in milliseconds: the time its queue
+      # workers have to finish their jobs as it stops (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
       PORT: ${WORKER_PORT:-3002}
       # Its own heap ceiling, in MB, rather than the app's
       # (APP_NODE_MAX_HEAP_MB), which it would take from the app it extends.
-      # Empty: three quarters of a container limit, or 8096 MB.
+      # Empty: three quarters of a container limit, or 8096 MB. npm start
+      # sizes an empty one to the server, each replica counted (#12918).
       NODE_MAX_HEAP_MB: ${WORKER_NODE_MAX_HEAP_MB:-}
       # Its own LOG_LEVEL, or LOG_LEVEL - never the app's APP_LOG_LEVEL,
       # which it would take from the app it extends (#12835).
@@ -172,10 +177,13 @@ services:
     extends:
       file: ./docker-compose.base.yml
       service: app
-    stop_grace_period: 30s
+    stop_grace_period: 60s
     deploy:
       replicas: ${TELEMETRY_WRITER_REPLICAS:-2}
     environment:
+      # stop_grace_period less 5 seconds, in milliseconds: the time it has to
+      # write the batches it holds as it stops (#12921).
+      GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
       PORT: ${TELEMETRY_WRITER_PORT:-3002}
       # Its own heap ceiling, in MB, as the worker's above.
       NODE_MAX_HEAP_MB: ${TELEMETRY_WRITER_NODE_MAX_HEAP_MB:-}

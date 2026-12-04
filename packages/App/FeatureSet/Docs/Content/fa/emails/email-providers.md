@@ -244,6 +244,10 @@ OneUptime متغیرها را هنگام شروع می‌خواند. اگر یک
 
 پیامی دربارهٔ رونوشت‌های App نام آن‌ها را می‌برد، می‌گوید چه مدت است که کار پراب‌ها را به آن‌ها نمی‌دهند، و به چند پراب. اینکه دوباره کار را پخش می‌کنند فقط وقتی گزارش می‌شود که نیم ساعت هیچ‌کدام درخواستی را رد نکرده باشد، پس رونوشتی که پیوسته می‌ایستد و دوباره راه می‌افتد فقط یک بار گزارش می‌شود. سلامت OneUptime در داشبورد مدیریت آن‌ها را زیر **تقسیم کار بین پراب‌ها** نشان می‌دهد، با زمان شروعش، در منطقه زمانی و قالب ساعت خودتان.
 
+A [custom notification channel](/docs/self-hosted/custom-notification-channels#when-a-channel-stops-delivering) that is on and stops delivering pages is told of too, the **ایمیل اعلان مدیریت** included, and once more when the channels deliver again. The message names the channel and why, such as HTTP 503, never its URL.
+
+OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+
 ## عیب‌یابی
 
 ایمیل آزمایشی‌ای که فرستاده نشود، دلیلش را می‌گوید. برای هر ایمیل دیگر، زبانهٔ **ایمیل** در **تنظیمات پروژه** > **اعلان‌ها** > **گزارش‌های اعلان** را باز کنید و در ردیف آن **مشاهده پیام وضعیت** را برگزینید.

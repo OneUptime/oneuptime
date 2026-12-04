@@ -114,13 +114,18 @@ describe("which checks are late", () => {
     jest.spyOn(Redis, "isConnected").mockReturnValue(false);
 
     await expect(OwnCheckRuns.getOwnChecks({ now: NOW })).resolves.toBeNull();
+  });
 
+  // #12759: OneUptime Health names the check as one that could not run, with why.
+  test("a read that fails throws, never on time", async () => {
     jest.spyOn(Redis, "isConnected").mockReturnValue(true);
     jest
       .spyOn(GlobalCache, "getString")
       .mockRejectedValue(new Error("ETIMEDOUT"));
 
-    await expect(OwnCheckRuns.getOwnChecks({ now: NOW })).resolves.toBeNull();
+    await expect(OwnCheckRuns.getOwnChecks({ now: NOW })).rejects.toThrow(
+      "ETIMEDOUT",
+    );
   });
 });
 

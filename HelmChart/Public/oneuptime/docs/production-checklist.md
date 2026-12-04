@@ -166,6 +166,10 @@ So that an upgrade happens only when you choose it:
   operator's [volume snapshot backups](databases.md#operator-managed-high-availability).
   Keep your keys (above) with the backups: what OneUptime encrypted cannot be
   read with a different `encryptionSecret`.
+- [ ] **Rehearse a restore**, into a database or a cluster of its own, and
+  time it. [Disaster Recovery](https://oneuptime.com/docs/installation/disaster-recovery#rehearse-a-restore)
+  says how, how much each way of backing up can lose, and what losing each
+  volume costs.
 
 ### Watch OneUptime from outside
 
@@ -190,6 +194,14 @@ PostgreSQL, Valkey or the worker pods stop, nothing inside it can tell anyone.
   `/status/global-cache` and `/status/analytics-database` answer `200` while
   PostgreSQL, Valkey and ClickHouse do. See
   [Watch OneUptime from outside](https://oneuptime.com/docs/installation/kubernetes#watch-oneuptime-from-outside).
+
+- [ ] **Send OneUptime's own metrics outside it, and alert on them.** Point
+  `openTelemetryExporter.endpoint` at another OneUptime or a collector of
+  yours, or have your Prometheus scrape them with
+  `metrics.serviceMonitor.enabled` and `metrics.prometheusRule.enabled`. A job
+  that keeps failing, a queue that keeps growing or a process too busy to
+  answer shows there before people notice. See
+  [Monitor OneUptime](https://oneuptime.com/docs/self-hosted/monitor-oneuptime).
 
 ### Stay current
 
@@ -217,6 +229,12 @@ PostgreSQL, Valkey or the worker pods stop, nothing inside it can tell anyone.
   one runs longer, whether it waits for a lock and which session holds it,
   whatever `logLevel` says. See
   [New pods and pending schema migrations](../../../Docs/Postgres.md#new-pods-and-pending-schema-migrations).
+
+  The chart's diagnostic script, `./diagnose.sh`, checks this for you: a
+  migrate Job that failed is critical, with its log's last lines and how to
+  run it again, and so is a rollout whose new pods have not been ready for
+  five minutes while the old ones serve, with the images of both. See
+  [Troubleshooting](troubleshooting.md).
 
 ## 2. Stay up through failures
 

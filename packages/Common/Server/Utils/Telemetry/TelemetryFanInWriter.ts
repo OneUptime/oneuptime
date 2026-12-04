@@ -14,6 +14,7 @@ import {
   UnitOfWork,
 } from "../../../Types/Telemetry/UnitOfWork";
 import TelemetryInsertBackpressure from "./TelemetryInsertBackpressure";
+import TelemetryInsertRefusals from "./TelemetryInsertRefusals";
 import {
   MERGEABLE_MAX_PARTITIONS,
   RowsPartition,
@@ -2306,6 +2307,8 @@ export class TelemetryFanInWriter {
           for (const submission of group) {
             submission.resolveAck();
           }
+          // ClickHouse takes the table's inserts again (#12765).
+          TelemetryInsertRefusals.clear(tableName);
           if (heldSinceMs !== null) {
             logger.info(
               `TelemetryFanInWriter: ClickHouse took the held insert into ${tableName} (${rowCount} rows) on attempt ${attempt}, after holding it for ${Math.round(
@@ -2334,6 +2337,16 @@ export class TelemetryFanInWriter {
           }
 
           if (!isRetryable) {
+            /*
+             * A read-only table, a full disk, Keeper out of reach, a
+             * password ClickHouse no longer takes: kept for OneUptime
+             * Health to say (TelemetryInsertRefusals, #12765), as nothing
+             * else would. Any other error marks nothing.
+             */
+            TelemetryInsertRefusals.record({
+              tableName: tableName,
+              error: err,
+            });
             break;
           }
 
