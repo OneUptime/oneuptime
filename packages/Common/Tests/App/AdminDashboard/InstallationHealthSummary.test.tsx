@@ -586,8 +586,27 @@ describe("the card", () => {
           isUpdateCheckDisabled: false,
         },
         serverSetup: null,
-        // Valkey did not list its connections: who works the queues is not known.
-        queues: [{ name: "Worker", waiting: 0, workers: null, overdue: null }],
+        /*
+         * Valkey did not list its connections: who works the queues is not
+         * known. Its failed jobs (#12932) and the scheduled jobs' runs
+         * (#12929) were read, so their checks ran.
+         */
+        queues: [
+          {
+            name: "Worker",
+            waiting: 0,
+            workers: null,
+            overdue: null,
+            failures: {
+              lastFifteenMinutes: 0,
+              lastHour: 0,
+              lastAt: null,
+              job: null,
+              reason: null,
+            },
+          },
+        ],
+        scheduledJobs: { notRunning: [], failing: [], skipped: [] },
         ownChecks: { alertsLateSince: null, capacityLateSince: null },
       }),
     );

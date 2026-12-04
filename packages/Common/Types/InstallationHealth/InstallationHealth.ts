@@ -479,6 +479,14 @@ export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
   [InstallationHealthCheck.ClickhouseDisk]: translationKey("ClickHouse disk"),
   [InstallationHealthCheck.Queues]: translationKey("Background jobs"),
   [InstallationHealthCheck.QueueWorkers]: translationKey("Queue workers"),
+  [InstallationHealthCheck.ScheduledJobs]: translationKey("Scheduled jobs"),
+  /*
+   * Not its finding's "Background jobs", which names the Queues check: the
+   * title of the card that lists the jobs that failed (#12932).
+   */
+  [InstallationHealthCheck.QueueJobFailures]: translationKey(
+    "Background jobs that failed",
+  ),
   [InstallationHealthCheck.OwnChecks]: translationKey("OneUptime's own checks"),
   [InstallationHealthCheck.SelfHeartbeat]: translationKey("Heartbeat"),
   [InstallationHealthCheck.RealtimeConnections]: translationKey("Live updates"),
@@ -501,6 +509,7 @@ export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
     translationKey("Enterprise license"),
   [InstallationHealthCheck.ExtendedSendingChannels]:
     translationKey("Messaging channel"),
+  [InstallationHealthCheck.CustomChannels]: translationKey("Custom channel"),
   [InstallationHealthCheck.Version]: translationKey("Version"),
   [InstallationHealthCheck.ServerSetup]: translationKey("Server setup"),
 };
