@@ -1,5 +1,38 @@
 # Troubleshooting Performance Issues
 
+## First, run helm test
+
+```console
+helm test <release> --namespace <namespace> --logs
+```
+
+It starts a pod in the release's namespace that asks OneUptime what is wrong
+with itself, the same checks as the script below: PostgreSQL, ClickHouse and
+Valkey answer, the migrations, the queues, the disks. It prints each finding
+with its fix, then checks that the chart's ingress gateway serves OneUptime
+for your `host`. It asks from inside the cluster, so it needs no `kubectl
+exec` permission, and it fails on anything to fix. The server's setup steps
+still open, such as email and HTTPS, are listed and do not fail it. A test
+that passes looks like:
+
+```console
+Checking OneUptime from inside the cluster: release my-oneuptime, namespace oneuptime.
+  ✓ OneUptime's own checks pass: PostgreSQL, ClickHouse and Valkey answer, the migrations are applied and the queues are moving.
+  ✓ OneUptime 18.4.0 answers.
+  ! Still to set up on this server: Email, HTTPS. These do not fail helm test.
+      Fix: Finish them on the Server Setup page: http://localhost/admin/setup
+  ✓ The ingress gateway my-oneuptime-nginx serves OneUptime for localhost.
+
+OneUptime passed helm test.
+```
+
+It does not ask the address people open, because many load balancers do not
+answer a request from inside their own cluster. To have it ask anyway, set
+`testHook.external: true`; that result is labelled as an external check. Argo
+CD does not run `helm test`.
+
+## The diagnostic script
+
 If your OneUptime deployment is slow or unhealthy, run the bundled diagnostic
 script. It inspects pods, databases (PostgreSQL, ClickHouse, Valkey), storage,
 logs, autoscaling, and the ingress, then prints a ranked list of findings with
@@ -19,9 +52,25 @@ run in a Ready replica when there is one.
 
 It also prints what OneUptime says is wrong with itself, asked from inside the
 app pod: PostgreSQL, ClickHouse and Valkey answer, the migrations, ClickHouse's
-disks, the queues, the version, and the server's setup steps such as email and
-probes. These are the same findings `npm run doctor` prints on Docker Compose
+disks, the queues, telemetry it accepted and then lost and the times it was not
+receiving in the last day, telemetry it refuses now because too much waits in
+its queue, whether the clocks of PostgreSQL, ClickHouse and Valkey agree with
+its own, the version, and the server's setup steps such as email and probes. These are the same findings `npm run doctor` prints on Docker Compose
 and the Admin Dashboard shows at the top of **OneUptime Health**.
+
+OneUptime's background jobs check them every 5 minutes and keep what they
+find for 90 days. **OneUptime Health > History** in the Admin Dashboard shows
+the last 30 days: when each problem began, when it cleared, and each day's
+share of checks that found nothing to fix. If the last check is more than 15
+minutes old, the page says so: check that the app pods, or the worker pods if
+you run them apart, are running. The script always checks right away.
+
+The History also shows what changed on the server: each pod that started,
+with the version it runs, each version change, each save of the server
+settings and each migration run. A save is kept with the names of the
+settings it changed and who saved them, never their values. A problem that
+began within 2 hours after an upgrade, a settings change or a migration run
+is shown with it, on the History and at the top of **OneUptime Health**.
 
 When `encryptionSecret` is not the key the database was encrypted with - after
 a reinstall that made a new `<release>-secrets` Secret, for example - the app,

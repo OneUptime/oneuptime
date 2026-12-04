@@ -10,7 +10,11 @@ const { ok, warn, stop, listed } = require("./StartOutput");
  * config.env's settings and the KEY of a line, as every step of npm start
  * reads them, and as WithConfig.sh hands them to Compose.
  */
-const { assignedKeyOf, readSettings } = require("./ReplacePlaceholderSecrets");
+const {
+  assignedKeyOf,
+  isConfigValueUnused,
+  readSettings,
+} = require("./ReplacePlaceholderSecrets");
 
 /*
  * WHY
@@ -254,13 +258,25 @@ const decide = (settings, databaseState) => {
 };
 
 /*
+ * Whether config.env's ENCRYPTION_SECRET is a shipped value OneUptime would
+ * use: not when ENCRYPTION_SECRET_FILE names a file, whose key OneUptime
+ * uses instead (#12881).
+ */
+const isEncryptionSecretShipped = (settings) => {
+  return (
+    isShippedValue(settings.get(ENCRYPTION_SECRET_SETTING)) &&
+    !isConfigValueUnused(settings, ENCRYPTION_SECRET_SETTING)
+  );
+};
+
+/*
  * Pure: whether ENCRYPTION_SECRET gets a random value - "generate" - or is
  * left as it is - "nothing": a shipped value, the bundled PostgreSQL, and no
  * database yet, so nothing can have been encrypted with it.
  */
 const decideEncryptionSecret = (settings, databaseState) => {
   if (
-    isShippedValue(settings.get(ENCRYPTION_SECRET_SETTING)) &&
+    isEncryptionSecretShipped(settings) &&
     (settings.get(HOST_SETTING) || "").trim() === BUNDLED_DATABASE_SERVICE &&
     databaseState === DATABASE_STATE.NOT_CREATED
   ) {
@@ -273,7 +289,7 @@ const decideEncryptionSecret = (settings, databaseState) => {
 const needsDatabaseState = (settings) => {
   return (
     (isShippedValue(settings.get(SETTING)) ||
-      isShippedValue(settings.get(ENCRYPTION_SECRET_SETTING))) &&
+      isEncryptionSecretShipped(settings)) &&
     (settings.get(HOST_SETTING) || "").trim() === BUNDLED_DATABASE_SERVICE
   );
 };

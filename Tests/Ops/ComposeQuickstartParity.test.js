@@ -325,6 +325,19 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
     }
   });
 
+  test("names alone a setting by name the template does not have, so it is left out of the container unless .env sets it, as in the full install (#12878)", () => {
+    expect(
+      writtenSettings(
+        { NOT_IN_THE_TEMPLATE: null, WORKER_CONCURRENCY: null },
+        template,
+      ),
+    ).toEqual({
+      NOT_IN_THE_TEMPLATE: null,
+      // One the template has takes its value, as a new config.env gives it.
+      WORKER_CONCURRENCY: "${WORKER_CONCURRENCY:-100}",
+    });
+  });
+
   test("writes what app and ingress have alike once, and each service's own settings in an anchor of its own", () => {
     const config = {
       services: {

@@ -206,6 +206,13 @@ const withDefaultInside = (inside, template) => {
  * the service's environment as `docker compose config --no-interpolate
  * --format json` gives it. A name given without a value takes it from the
  * environment, as ${NAME} does.
+ *
+ * Unless config.example.env does not have it either, as most of
+ * docker-compose.base.yml's settings by name (#12878): the full install
+ * then passes it only when config.env sets it, and leaves it out of the
+ * container otherwise, so the code's own default applies. The quickstart
+ * names it alone too (null), which Compose fills from .env when .env sets
+ * it, rather than with an empty value when it does not.
  */
 const writtenSettings = (environment, template) => {
   const written = {};
@@ -216,6 +223,11 @@ const writtenSettings = (environment, template) => {
     }
 
     const value = environment[name];
+
+    if ((value === null || value === undefined) && !template.has(name)) {
+      written[name] = null;
+      return;
+    }
 
     written[name] = withDefaults(
       value === null || value === undefined ? `\${${name}}` : String(value),

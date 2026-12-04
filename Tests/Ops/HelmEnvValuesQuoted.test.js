@@ -569,6 +569,7 @@ const SETTINGS = {
     "NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK",
   "letsEncrypt.email": "LETS_ENCRYPT_NOTIFICATION_EMAIL",
   "letsEncrypt.accountKey": "LETS_ENCRYPT_ACCOUNT_KEY",
+  "sessionReplay.trustedGeoHeader": "SESSION_REPLAY_TRUSTED_GEO_HEADER",
   "probes.one.name": "PROBE_NAME",
   "probes.one.description": "PROBE_DESCRIPTION",
   "probes.one.key": "PROBE_KEY",

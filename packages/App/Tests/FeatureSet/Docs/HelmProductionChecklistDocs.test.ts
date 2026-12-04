@@ -108,6 +108,41 @@ const NOT_IN_VALUES: Record<string, { parent: string; reason: string }> = {
 };
 
 /*
+ * Values the checklist sets that values.yaml leaves unset on purpose, each
+ * with its reason; values.schema.json declares each. A path the checklist no
+ * longer sets leaves the list.
+ */
+const UNSET_IN_VALUES: Record<string, string> = {
+  "postgresOperator.cnpg.enabled":
+    "commented out in values.yaml: unset, highAvailability decides for a new install",
+  "clickhouseOperator.altinity.enabled":
+    "commented out in values.yaml: unset, highAvailability decides for a new install",
+};
+
+const SCHEMA: unknown = JSON.parse(
+  repoFile("HelmChart/Public/oneuptime/values.schema.json"),
+);
+
+// Whether values.schema.json declares a value, by its path.
+function schemaDeclares(valuePath: string): boolean {
+  let node: unknown = SCHEMA;
+
+  for (const key of valuePath.split(".")) {
+    const properties: Record<string, unknown> | undefined = (
+      node as { properties?: Record<string, unknown> } | undefined
+    )?.properties;
+
+    if (!properties || !(key in properties)) {
+      return false;
+    }
+
+    node = properties[key];
+  }
+
+  return true;
+}
+
+/*
  * The keys and passwords the checklist says to copy on an install that
  * already runs: the Secret the chart keeps each in (after the release's
  * name), its key there, and the value that sets it. `<name>` is a probe's key
@@ -384,10 +419,22 @@ describe("the Helm chart's production readiness checklist", () => {
       ]),
     );
     for (const value of set) {
-      expect({ value, inChart: CHART_PATHS.has(value) }).toEqual({
+      expect({
+        value,
+        inChart:
+          CHART_PATHS.has(value) ||
+          (value in UNSET_IN_VALUES && schemaDeclares(value)),
+      }).toEqual({
         value,
         inChart: true,
       });
+    }
+    for (const value of Object.keys(UNSET_IN_VALUES)) {
+      expect({
+        value,
+        stillSet: set.includes(value),
+        inValues: CHART_PATHS.has(value),
+      }).toEqual({ value, stillSet: true, inValues: false });
     }
   });
 

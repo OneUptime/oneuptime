@@ -217,7 +217,7 @@ spec:
               value: {{ include "oneuptime.envValue" (include "oneuptime.postgres.backendHost" .) }}
             - name: PGPORT
               value: {{ include "oneuptime.postgres.backendPort" . | quote }}
-        {{- if or .Values.clickhouse.enabled .Values.clickhouseOperator.altinity.enabled }}
+        {{- if or .Values.clickhouse.enabled (include "oneuptime.altinity.on" .) }}
         # Wait for bundled or Altinity-managed ClickHouse to accept TCP
         # connections before migrating so fresh installs do not burn through
         # backoffLimit racing ClickHouse startup.
@@ -244,13 +244,13 @@ spec:
               echo "clickhouse reachable at $CHHOST:$CHPORT"
           env:
             - name: CHHOST
-              {{- if .Values.clickhouseOperator.altinity.enabled }}
+              {{- if include "oneuptime.clickhouse.onAltinity" . }}
               value: {{ .Release.Name }}-clickhouse-altinity.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
               {{- else }}
               value: {{ .Release.Name }}-clickhouse.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
               {{- end }}
             - name: CHPORT
-              {{- if .Values.clickhouseOperator.altinity.enabled }}
+              {{- if include "oneuptime.clickhouse.onAltinity" . }}
               value: "8123"
               {{- else }}
               value: {{ .Values.clickhouse.service.ports.http | quote }}
@@ -275,6 +275,11 @@ spec:
             {{- if not (kindIs "invalid" .Values.migrate.clickhouseDistributedDdlTaskTimeoutSeconds) }}
             - name: CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS
               value: {{ .Values.migrate.clickhouseDistributedDdlTaskTimeoutSeconds | squote }}
+            {{- end }}
+            {{- /* Lets one upgrade skip a major version (#12864): Common/Server/Utils/Database/MigratedVersion.ts. */ -}}
+            {{- if .Values.migrate.allowMajorSkip }}
+            - name: ONEUPTIME_ALLOW_MAJOR_SKIP
+              value: "true"
             {{- end }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "Resources" $migrateEffResources) | nindent 12 }}
             {{- if $migrateExtraEnv }}

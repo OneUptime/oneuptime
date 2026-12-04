@@ -1,4 +1,5 @@
-# Guards templates/tests/test.yaml — the `helm test` hook Pod.
+# Guards templates/tests/test.yaml — the `helm test` hook Pod — and
+# templates/tests/test-app-service.yaml, the Service it asks an app pod through.
 #
 # It lives under templates/tests/, which is one base-name match away from the
 # chart-root tests/ directory this file sits in. .helmignore excludes the latter
@@ -6,14 +7,23 @@
 # depth and silently drops the hook Pod from every render and every packaged
 # chart. helm-unittest loads the chart through the same ignore rules, so this
 # suite stops resolving its template the moment that happens.
+#
+# `helm test <release> --logs` checks OneUptime from inside the cluster
+# (#12858): files/helm-test.js asks an app pod for the doctor's findings, then
+# the ingress gateway for OneUptime with Host: <host>. It used to run
+# status-check.sh against <httpProtocol>://<host>, which with the chart's
+# default host is the test pod itself. Tests/Ops/HelmTestHook.test.js runs the
+# script against stand-ins for the app pod and the gateway.
 suite: helm test hook
 templates:
   - templates/tests/test.yaml
+  - templates/tests/test-app-service.yaml
 release:
   name: oneuptime
   namespace: oneuptime
 tests:
   - it: renders the helm test hook pod
+    template: templates/tests/test.yaml
     asserts:
       - hasDocuments:
           count: 1
@@ -25,15 +35,248 @@ tests:
       - equal:
           path: metadata.annotations["helm.sh/hook"]
           value: test
+      # No hook-succeeded: helm test --logs reads the pod's log after it ends.
+      - notExists:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
       - equal:
           path: spec.restartPolicy
           value: Never
+      - equal:
+          path: spec.containers[0].name
+          value: oneuptime-test
 
-  - it: points the status check at the configured host
+  - it: runs the chart's test script with node, not status-check.sh against the host
+    template: templates/tests/test.yaml
     set:
       host: status.example.com
       httpProtocol: https
     asserts:
+      - equal:
+          path: spec.containers[0].command
+          value: ["node", "-e"]
       - matchRegex:
-          path: spec.containers[0].args[1]
-          pattern: "https://status\\.example\\.com"
+          path: spec.containers[0].args[0]
+          pattern: "POST /api/admin/health/doctor"
+      - lengthEqual:
+          path: spec.containers[0].args
+          count: 1
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_TEST_HOST
+            value: status.example.com
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_TEST_OPEN_URL
+            value: https://status.example.com
+
+  - it: asks the release's own Services, inside the cluster
+    template: templates/tests/test.yaml
+    asserts:
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_TEST_APP_URL
+            value: http://oneuptime-test-app.oneuptime.svc.cluster.local:3002
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_TEST_GATEWAY_URL
+            value: http://oneuptime-nginx.oneuptime.svc.cluster.local:80
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_TEST_RELEASE
+            value: oneuptime
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_TEST_NAMESPACE
+            value: oneuptime
+
+  - it: follows the cluster domain and the services' ports
+    template: templates/tests/test.yaml
+    set:
+      global.clusterDomain: k8s.example.internal
+      app.ports.http: 4000
+      nginx.ports.http: 8080
+    asserts:
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_TEST_APP_URL
+            value: http://oneuptime-test-app.oneuptime.svc.k8s.example.internal:4000
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_TEST_GATEWAY_URL
+            value: http://oneuptime-nginx.oneuptime.svc.k8s.example.internal:8080
+
+  - it: leaves the gateway out when the chart's nginx is off
+    template: templates/tests/test.yaml
+    set:
+      nginx.enabled: false
+    asserts:
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_TEST_GATEWAY_URL
+            value: ""
+
+  - it: presents the cluster key from the chart's Secret
+    template: templates/tests/test.yaml
+    asserts:
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-secrets
+                key: oneuptime-secret
+
+  - it: asks the address people open only with testHook.external
+    template: templates/tests/test.yaml
+    asserts:
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_TEST_EXTERNAL
+            value: "false"
+
+  - it: asks the address people open with testHook.external
+    template: templates/tests/test.yaml
+    set:
+      testHook.external: true
+    asserts:
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_TEST_EXTERNAL
+            value: "true"
+
+  - it: runs with no privileges, no service account token and its own resources
+    template: templates/tests/test.yaml
+    asserts:
+      - equal:
+          path: spec.automountServiceAccountToken
+          value: false
+      - equal:
+          path: spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      # No fixed user: OpenShift's restricted-v2 gives the pod one.
+      - notExists:
+          path: spec.containers[0].securityContext.runAsUser
+      - equal:
+          path: spec.containers[0].resources
+          value:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+
+  - it: takes the chart-wide security contexts and scheduling over its own
+    template: templates/tests/test.yaml
+    set:
+      podSecurityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: Localhost
+          localhostProfile: profiles/oneuptime.json
+      containerSecurityContext:
+        runAsUser: 1000
+        readOnlyRootFilesystem: false
+      nodeSelector:
+        pool: oneuptime
+      tolerations:
+        - key: dedicated
+          operator: Equal
+          value: oneuptime
+          effect: NoSchedule
+      testHook.resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+    asserts:
+      - equal:
+          path: spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: Localhost
+              localhostProfile: profiles/oneuptime.json
+      - equal:
+          path: spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            runAsUser: 1000
+            capabilities:
+              drop: ["ALL"]
+      - equal:
+          path: spec.nodeSelector
+          value:
+            kubernetes.io/os: linux
+            pool: oneuptime
+      - equal:
+          path: spec.tolerations[0].key
+          value: dedicated
+      - equal:
+          path: spec.containers[0].resources
+          value:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+
+  - it: adds a Service that also reaches app pods that are not ready
+    template: templates/tests/test-app-service.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Service
+      - equal:
+          path: metadata.name
+          value: oneuptime-test-app
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: test
+      # Created before the Pod, which asks through it.
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-5"
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation,hook-succeeded
+      - equal:
+          path: spec.publishNotReadyAddresses
+          value: true
+      - equal:
+          path: spec.selector
+          value:
+            app: oneuptime-app
+      - equal:
+          path: spec.ports[0].port
+          value: 3002
+
+  - it: renders neither with the test hook off
+    set:
+      testHook.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders neither without the app, which is what it asks
+    set:
+      app.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

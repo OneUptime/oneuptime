@@ -532,6 +532,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "single instances",
     "3 instances",
     "2 or more replicas per shard",
+    "single pod",
     "3 nodes",
     "ClickHouse TTL counted in days",
     "retention days + 1",

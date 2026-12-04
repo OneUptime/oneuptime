@@ -172,6 +172,9 @@ import File from "./File";
 import ShownImage from "./ShownImage";
 import GlobalConfig from "./GlobalConfig";
 import InstanceHealthLog from "./InstanceHealthLog";
+import InstanceHealthFindingPeriod from "./InstanceHealthFindingPeriod";
+import InstanceHealthCheckRun from "./InstanceHealthCheckRun";
+import InstanceChangeEvent from "./InstanceChangeEvent";
 import ServerEmailLog from "./ServerEmailLog";
 import ProductFeedback from "./ProductFeedback";
 import InstanceReceivingPeriod from "./InstanceReceivingPeriod";
@@ -1189,6 +1192,9 @@ const AllModelTypes: Array<{
 
   GlobalConfig,
   InstanceHealthLog,
+  InstanceHealthFindingPeriod,
+  InstanceHealthCheckRun,
+  InstanceChangeEvent,
   ServerEmailLog,
   ProductFeedback,
   InstanceReceivingPeriod,

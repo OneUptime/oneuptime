@@ -53,6 +53,16 @@ host is {{ $.Values.host }}, so only this computer can open OneUptime. To open i
 {{- end }}
 {{- end }}
 {{- /*
+  helm test (templates/tests/test.yaml, #12858) asks OneUptime what is wrong
+  with itself, from inside the cluster (tests/helm-test-hook_test.yaml).
+*/}}
+{{- if and (ne (($.Values.testHook).enabled) false) $.Values.app.enabled (not $.Values.deployment.disableDeployments) }}
+
+Once the pods are running, this checks OneUptime from inside the cluster, and prints anything wrong with its fix:
+
+  helm test {{ $.Release.Name }} --namespace {{ $.Release.Namespace }} --logs
+{{- end }}
+{{- /*
   `helm uninstall` keeps the Secrets of the keys and database passwords, and
   the databases' volumes. An install under the same name in the same
   namespace takes its keys and passwords from those Secrets, so it reads the
@@ -81,10 +91,10 @@ To start fresh instead, with new keys and empty databases, uninstall, then delet
   kubectl delete secret --namespace {{ $namespace }} {{ join " " $names }}
 {{- end }}
   kubectl get pvc --namespace {{ $.Release.Namespace }} -o name | grep -E '/data-{{ $.Release.Name }}-(postgresql|clickhouse-shard0|clickhouse-keeper|valkey|valkey-queue|vllm)-[0-9]+$' | xargs kubectl delete --namespace {{ $.Release.Namespace }}
-{{- if $.Values.postgresOperator.cnpg.enabled }}
+{{- if include "oneuptime.cnpg.on" $ }}
   kubectl delete cluster --namespace {{ $.Release.Namespace }} {{ $.Release.Name }}-postgresql-cnpg
 {{- end }}
-{{- if $.Values.clickhouseOperator.altinity.enabled }}
+{{- if include "oneuptime.altinity.on" $ }}
   kubectl delete clickhouseinstallation --namespace {{ $.Release.Namespace }} {{ $.Release.Name }}-clickhouse-altinity
   kubectl delete pvc --namespace {{ $.Release.Namespace }} -l clickhouse.altinity.com/chi={{ $.Release.Name }}-clickhouse-altinity
 {{- end }}
@@ -207,7 +217,7 @@ network addresses (RFC-1918, CGNAT, IPv6 unique-local) through them. Loopback,
 link-local and cloud metadata addresses stay blocked.
 {{- end }}
 {{- end }}
-{{- if .Values.clickhouseOperator.altinity.enabled }}
+{{- if include "oneuptime.altinity.operatorInstalled" . }}
 {{- if eq (include "oneuptime.altinityOperator.password" .) (include "oneuptime.altinityOperator.shippedPassword" .) }}
 
 ACTION RECOMMENDED -- the ClickHouse operator's own user still has the password
@@ -224,6 +234,11 @@ kubectl rollout restart deployment/{{ include "oneuptime.altinityOperator.fullna
 A new installation gets a random password of its own. Details: HelmChart/Docs/Clickhouse.md
 {{- end }}
 {{- end }}
+{{- /*
+  The operator-managed databases: their replication, and moving an install's
+  data onto them (oneuptime.databaseOperators.notes, _database-operators.tpl).
+*/}}
+{{- include "oneuptime.databaseOperators.notes" . }}
 {{- /*
   Incoming email is on (inboundEmail.domain) with no webhook secret of the
   installation's own: the app refuses every email SendGrid delivers until
@@ -526,6 +541,33 @@ Status pages and dashboards on custom domains reach OneUptime through the Ingres
 Status pages and dashboards on custom domains reach OneUptime through your Gateway only with a route for their names: set gatewayApi.customDomains: true, and give your Gateway a listener that takes those names, with their certificates for HTTPS. See "Use Gateway API" in the chart's docs/configuration.md.
 {{- end }}
 {{- end }}
+{{- end }}
+{{- /*
+  An upgrade that kept an older chart's defaults, as `helm upgrade
+  --reuse-values` does: that chart's image.tag comes along, so OneUptime stays
+  on the version it ran under this chart's templates (#12863,
+  templates/_stale-defaults.tpl, tests/stale-defaults_test.yaml).
+*/}}
+{{- $defaults := include "oneuptime.staleDefaults" . | fromJson }}
+{{- if $defaults.stale }}
+{{- $helmUpgrade := printf "helm upgrade %s oneuptime/oneuptime --namespace %s --version %s" .Release.Name .Release.Namespace .Chart.Version }}
+
+WARNING: this release did not get the defaults of this chart, {{ .Chart.Version }}.
+{{- if $defaults.from }} It renders with those of chart {{ $defaults.from }} (chartDefaultsVersion).
+{{- else }} It renders with an older chart's (its values have no chartDefaultsVersion).
+{{- end }} `helm upgrade --reuse-values` does that: it keeps the previous release's values, that chart's defaults included, so a default this chart added or changed never applies.
+{{- if $defaults.imageTagStale }}
+image.tag is still {{ $defaults.imageTag | quote }}, so OneUptime still runs that version, not {{ $defaults.defaultImageTag | quote }}, the version of this chart. If you set image.tag yourself, the upgrade below keeps it.
+{{- end }}
+To apply this chart's defaults and keep the values you set (Helm 3.14+):
+
+  helm repo update
+  {{ $helmUpgrade }} --reset-then-reuse-values
+
+Helm before 3.14:
+
+  helm get values {{ .Release.Name }} --namespace {{ .Release.Namespace }} -o yaml > values.yaml
+  {{ $helmUpgrade }} -f values.yaml
 {{- end }}
 {{- /*
   The gateway's Service is one visitors reach from outside the cluster, and

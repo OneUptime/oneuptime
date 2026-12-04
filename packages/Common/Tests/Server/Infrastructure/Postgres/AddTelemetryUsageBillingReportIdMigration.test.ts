@@ -67,15 +67,9 @@ describe("AddTelemetryUsageBillingReportId1809188540000", () => {
     ).toHaveLength(1);
     expect(
       names.indexOf("AddTelemetryUsageBillingReportId1809188540000"),
-    ).toBeGreaterThan(
-      names.indexOf(
-        "AddIncidentSlaOpenIndex1809188530000",
-      ),
-    );
+    ).toBeGreaterThan(names.indexOf("AddIncidentSlaOpenIndex1809188530000"));
     expect(
-      names.indexOf(
-        "AddIncidentSlaOpenIndex1809188530000",
-      ),
+      names.indexOf("AddIncidentSlaOpenIndex1809188530000"),
     ).toBeGreaterThan(-1);
     expect(new AddTelemetryUsageBillingReportId1809188540000().name).toBe(
       "AddTelemetryUsageBillingReportId1809188540000",

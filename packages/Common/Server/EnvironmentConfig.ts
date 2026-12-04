@@ -37,6 +37,29 @@ import ConfigLogFormat, {
   parseConfigLogFormat,
 } from "./Types/ConfigLogFormat";
 import { formatPlainLogLine } from "./Utils/LogLine";
+import {
+  SecretFileRead,
+  describeSecretFileRead,
+  readSecretsFromFiles,
+} from "./Utils/SecretFiles";
+
+/*
+ * Each secret can come from a file (#12881): with ENCRYPTION_SECRET_FILE set,
+ * ENCRYPTION_SECRET is that file's contents (Utils/SecretFiles). Read before
+ * every setting below, so they and every other read of process.env in this
+ * process get the file's value. Said as the process starts, whatever
+ * LOG_LEVEL is, as Logger cannot be imported here: in the shape of every
+ * other line, as LOG_FORMAT says (#12829).
+ */
+export const SecretFileReads: ReadonlyArray<SecretFileRead> =
+  readSecretsFromFiles(process.env);
+
+for (const secretFileRead of SecretFileReads) {
+  // eslint-disable-next-line no-console
+  console.log(
+    formatPlainLogLine("INFO", describeSecretFileRead(secretFileRead)),
+  );
+}
 
 export const getAllEnvVars: () => JSONObject = (): JSONObject => {
   return process.env;
@@ -614,6 +637,10 @@ export const PostgresMigrationLockRetryTimeoutMs: number = parseIntEnvVar(
  *
  * 0 does not wait: the process logs which migrations are missing and starts
  * on the schema it finds, as it did before this setting existed.
+ *
+ * A process that applies them itself waits as long for its turn while
+ * another one applies them (Postgres/SchemaMigrationRunnerLock.ts); there 0
+ * means the 15 minutes, as it cannot start without them.
  */
 export const PostgresMigrationWaitTimeoutMs: number =
   parseNonNegativeIntegerFromEnv(
@@ -1451,9 +1478,8 @@ export const DatabaseMaxQueueJobConnections: number =
  * When "false", this process does NOT run schema or data migrations on boot.
  * Set on runtime pods (app/worker/nginx) when a dedicated one-shot migrate Job
  * (App/Migrate.ts) owns migrations instead, so the fleet's many replicas never
- * run them — which keeps boot DDL off pooled connections and, since the data
- * migration runner no longer takes an advisory lock, is also what keeps two
- * replicas from running the same migration concurrently.
+ * run them — which keeps boot DDL off pooled connections, and the migrations'
+ * session-level advisory locks with it.
  *
  * Such a process still does not start on a schema older than its code: it
  * waits, in PostgresDatabase.connect(), for the schema migrations it knows to
@@ -1461,8 +1487,9 @@ export const DatabaseMaxQueueJobConnections: number =
  *
  * Default true preserves the original self-migrating-on-boot behavior used by
  * docker-compose and any deploy that does not run the migrate Job. Those
- * deployments DO run several unserialized runners, so data migrations must be
- * written to tolerate it (see Workers/Utils/DataMigration.ts).
+ * deployments can run several runners, which take turns: the schema, data and
+ * startup migrations each hold an advisory lock
+ * (Postgres/SchemaMigrationRunnerLock.ts, Workers/Utils/DataMigration.ts).
  */
 export const RunDatabaseMigrationsOnBoot: boolean =
   process.env["RUN_DATABASE_MIGRATIONS_ON_BOOT"] !== "false";

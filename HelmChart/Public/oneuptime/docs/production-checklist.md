@@ -104,8 +104,10 @@ nothing can replace them, and keep a copy outside the cluster.
 - [ ] **Deploy with Argo CD?** Set `gitops: argocd`. Argo CD renders the chart
   with `helm template`, which cannot read the keys back from the cluster, so
   without it every render makes new ones. With it, a hook Job makes the keys
-  and passwords in the cluster and never changes one, and the migrate Job runs
-  on each sync. With another tool built on `helm template`, set
+  and passwords in the cluster and never changes one, the migrate Job runs
+  on each sync, and growing a database's disk, changing its storage class and
+  the database-layout check work as they do with `helm upgrade`. With another
+  tool built on `helm template`, set
   `secrets.generateInCluster: true` if it runs Helm hooks, or take the step
   above, `globalRunner.key` included. Flux installs through Helm and keeps the
   keys as `helm upgrade` does. See
@@ -141,6 +143,8 @@ So that an upgrade happens only when you choose it:
   With `helm upgrade --reuse-values`, the previous chart's `image.tag` comes
   along and OneUptime stays on the old version: upgrade with
   `--reset-then-reuse-values` (Helm 3.14+) or pass `--set image.tag=<version>`.
+  The upgrade's notes warn when that happened, name the `image.tag` left
+  behind and print the command that fixes it.
 
 - [ ] **Verify your pinned database versions.** The chart pins PostgreSQL
   (`postgresql.image.tag`), ClickHouse (`clickhouse.image.tag`), and Valkey
@@ -218,10 +222,12 @@ PostgreSQL, Valkey or the worker pods stop, nothing inside it can tell anyone.
 
 The chart runs one copy of each service and each database. Draining a node or
 upgrading the cluster stops a service until its pod starts again elsewhere, and
-a database that fails stops OneUptime until the database is back. To apply
-recommended HA replicas, Pod Disruption Budgets, PgBouncer, and resource sizing
-in one flag, set `scale: medium` (or `large` / `petabyte` for high-throughput
-clusters); any setting below still overrides it individually.
+a database that fails stops OneUptime until the database is back. To run
+two or more replicas of each stateless service, with Pod Disruption Budgets,
+PgBouncer, and resource sizing, in one flag, set `scale: medium` (or `large` /
+`petabyte` for high-throughput clusters); any setting below still overrides it
+individually. The databases stay single pods under every profile until
+`highAvailability` is on (below).
 
 - [ ] **Run two or more copies of `nginx` and `app`** (and `worker`, if you
   turned it on), **and turn on Pod Disruption Budgets**, so a node drain or a
@@ -252,7 +258,16 @@ clusters); any setting below still overrides it individually.
 
 - [ ] **Run PostgreSQL and ClickHouse with replicas and automatic failover**,
   under the operators the chart bundles, instead of the single built-in
-  databases:
+  databases. On a new install, one setting does it: a primary and two
+  standbys on CloudNativePG, two ClickHouse replicas with a three-node Keeper
+  on the Altinity operator, and the queue Valkey
+  ([High availability](databases.md#high-availability)):
+
+  ```yaml
+  highAvailability: true
+  ```
+
+  Or turn each operator on yourself:
 
   ```yaml
   postgresOperator:
@@ -269,10 +284,13 @@ clusters); any setting below still overrides it individually.
   Read [Operator-managed PostgreSQL](databases.md#operator-managed-high-availability)
   and [Operator-managed ClickHouse](databases.md#operator-managed-high-availability-1)
   before you turn them on. An operator starts a new, empty database, so an
-  install that already has data moves it first with the runbooks
-  ([PostgreSQL](../../../Docs/MigratePostgresStandaloneToOperator.md),
+  install that already has data moves it with `migrateFrom: standalone`, in two
+  upgrades ([PostgreSQL](../../../Docs/MigratePostgresStandaloneToOperator.md),
   [ClickHouse](../../../Docs/MigrateClickhouseStandaloneToOperator.md)); the
-  chart refuses the switch until then rather than start empty. Under a `scale`
+  chart refuses the switch without it rather than start empty, and
+  `highAvailability` switches nothing on such an install: its notes print the
+  upgrade that starts each move. The cache Valkey stays a single pod either
+  way: for one that fails over, see the last item of this part. Under a `scale`
   profile, an operator left at its stock size gets the profile's: from
   `medium` up, a primary and two standbys, and two ClickHouse replicas, with
   the shards planned for a new installation (two for `large`, four for
@@ -292,6 +310,22 @@ clusters); any setting below still overrides it individually.
 
   Safe to turn on for a running install: the workers move what is waiting
   over. See [A separate queue Valkey](databases.md#a-separate-queue-valkey).
+
+- [ ] **For a cache that fails over, use a replicated Valkey of your own.**
+  The chart runs the cache Valkey as one pod with every setting,
+  `highAvailability` included, and OneUptime waits for it while it restarts.
+  Point OneUptime at a Valkey or Redis with Sentinel instead
+  ([External Valkey](databases.md#external-1)):
+
+  ```yaml
+  valkey:
+    enabled: false
+  externalValkey:
+    sentinel:
+      enabled: true
+      nodes: ["sentinel-0:26379", "sentinel-1:26379", "sentinel-2:26379"]
+      masterName: mymaster
+  ```
 
 ## 3. Scale up
 

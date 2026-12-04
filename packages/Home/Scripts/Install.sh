@@ -501,6 +501,8 @@ configure_host() {
     local is_fresh_config="false"
     if [ ! -f config.env ]; then
         cp config.example.env config.env
+        # It holds every password and key: readable by this user alone, as npm start makes it.
+        chmod 600 config.env
         is_fresh_config="true"
         done_line "Created config.env from config.example.env"
     fi
@@ -653,7 +655,7 @@ configure_host() {
 
     if [ "$is_fresh_config" = "true" ]; then
         say ""
-        say "Tip: schedule daily backups with 'npm run backup' (and back up config.env / ENCRYPTION_SECRET separately)."
+        say "Tip: npm start schedules 'npm run backup' every night into ./Backups (BACKUP_SCHEDULE and BACKUP_AT in config.env). Set BACKUP_OFFSITE_DESTINATION in config.env to copy each backup off this server, and keep a copy of config.env (ENCRYPTION_SECRET) off it too."
     fi
 }
 

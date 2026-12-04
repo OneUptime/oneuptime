@@ -212,6 +212,31 @@ spec:
               value: {{ include "oneuptime.envValue" $val.name }}
             - name: PROBE_DESCRIPTION
               value: {{ include "oneuptime.envValue" $val.description }}
+            # How the chart runs this probe, which it reports on /alive: OneUptime
+            # Health's advice then names probes.<name>'s own values and, while an
+            # autoscaler runs its replicas, that autoscaler's maximum, not
+            # replicaCount (#12962).
+            - name: PROBE_DEPLOYED_BY
+              value: "helm"
+            - name: PROBE_HELM_VALUES_PATH
+              value: {{ printf "probes.%s" $key | quote }}
+            - name: PROBE_AUTOSCALER
+              {{- if $probeKedaActive }}
+              value: "keda"
+              {{- else if $probeHpaActive }}
+              value: "hpa"
+              {{- else }}
+              value: "none"
+              {{- end }}
+            {{- if $probeKedaActive }}
+            {{- with $val.keda.maxReplicas }}
+            - name: PROBE_AUTOSCALER_MAX_REPLICAS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- else if $probeHpaActive }}
+            - name: PROBE_AUTOSCALER_MAX_REPLICAS
+              value: {{ include "oneuptime.autoscaler.maxReplicas" (dict "Values" $.Values "Override" $val.autoscaling) | quote }}
+            {{- end }}
             - name: PROBE_MONITORING_WORKERS
               value: {{ $val.monitoringWorkers | squote }}
             # Retries after the first attempt; 0 turns retries off. Only an unset

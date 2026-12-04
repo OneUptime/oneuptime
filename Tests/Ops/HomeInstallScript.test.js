@@ -317,6 +317,9 @@ function run(options, env) {
       config: fs.existsSync(configPath)
         ? fs.readFileSync(configPath, "utf8")
         : null,
+      configMode: fs.existsSync(configPath)
+        ? fs.statSync(configPath).mode & 0o777
+        : null,
       home: box.home,
     };
   } finally {
@@ -371,6 +374,12 @@ describe("a server with everything installed", () => {
       template.replace("HOST=localhost", "HOST=203.0.113.5"),
     );
     expect(result.config).toContain("please-change-this-to-random-value");
+  });
+
+  test("config.env is its owner's alone, mode 600: it will hold every password and key (#12881)", () => {
+    const result = run({ answers: "203.0.113.5\n" });
+
+    expect(result.configMode).toBe(0o600);
   });
 
   test("it asks the question with this server's address as the answer to take", () => {

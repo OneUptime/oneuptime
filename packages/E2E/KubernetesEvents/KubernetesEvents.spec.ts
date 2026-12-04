@@ -1639,7 +1639,12 @@ test.describe("being told when Kubernetes warns", () => {
     await screenshot(page, "kubernetes-warning-events-recommendation");
   });
 
-  test("the Events page reads the project's Logs monitors once, and nothing it does not model", async ({
+  /*
+   * The line asks the server which monitors alert on the cluster's warnings
+   * (#12433), naming the cluster by the k8s.cluster.name it reports: it
+   * reads no Logs monitor, with its steps, through the list any more.
+   */
+  test("the Events page asks the server once which monitors alert on its cluster's warnings, and reads no Logs monitor itself", async ({
     page,
   }: {
     page: Page;
@@ -1647,30 +1652,74 @@ test.describe("being told when Kubernetes warns", () => {
     await openEventsPage(page);
     await expect(page.getByTestId("kubernetes-warning-alerts")).toBeVisible();
 
-    const monitorReads: Array<{ query: Record<string, unknown> }> =
-      await page.evaluate((): Array<{ query: Record<string, unknown> }> => {
-        return (
+    const reads: {
+      logsMonitorLists: number;
+      asked: Array<{ method: string; body: Record<string, unknown> }>;
+    } = await page.evaluate(
+      (): {
+        logsMonitorLists: number;
+        asked: Array<{ method: string; body: Record<string, unknown> }>;
+      } => {
+        const fixture: {
+          listRequests: Array<{
+            modelName: string;
+            query: Record<string, unknown>;
+          }>;
+          apiRequests: Array<{
+            method: string;
+            url: string;
+            body: Record<string, unknown>;
+          }>;
+        } = (
           window as unknown as {
             __kubernetesEventsFixture: {
               listRequests: Array<{
                 modelName: string;
                 query: Record<string, unknown>;
               }>;
+              apiRequests: Array<{
+                method: string;
+                url: string;
+                body: Record<string, unknown>;
+              }>;
             };
           }
-        ).__kubernetesEventsFixture.listRequests.filter(
-          (request: { modelName: string }): boolean => {
-            return request.modelName === "Monitor";
-          },
-        );
-      });
+        ).__kubernetesEventsFixture;
 
-    // The side menu's Recommendations count reads both kinds; the line, Logs.
-    expect(
-      monitorReads.filter((request: { query: Record<string, unknown> }) => {
-        return request.query["monitorType"] === "Logs";
-      }).length,
-    ).toBeGreaterThanOrEqual(1);
+        return {
+          logsMonitorLists: fixture.listRequests.filter(
+            (request: {
+              modelName: string;
+              query: Record<string, unknown>;
+            }): boolean => {
+              return (
+                request.modelName === "Monitor" &&
+                request.query["monitorType"] === "Logs"
+              );
+            },
+          ).length,
+          asked: fixture.apiRequests
+            .filter((request: { url: string }): boolean => {
+              return request.url.endsWith(
+                "/monitor/kubernetes-warning-events-monitors",
+              );
+            })
+            .map(
+              (request: {
+                method: string;
+                body: Record<string, unknown>;
+              }): { method: string; body: Record<string, unknown> } => {
+                return { method: request.method, body: request.body };
+              },
+            ),
+        };
+      },
+    );
+
+    expect(reads.asked).toEqual([
+      { method: "POST", body: { clusterIdentifier: CLUSTER_IDENTIFIER } },
+    ]);
+    expect(reads.logsMonitorLists).toBe(0);
   });
 
   test("a monitor alerts on the warnings: the line names it, and its Recommendation reads Created", async ({

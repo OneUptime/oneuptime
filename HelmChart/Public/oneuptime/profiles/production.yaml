@@ -1,4 +1,4 @@
-# OneUptime Helm Chart — Production HA Sizing Profile
+# OneUptime Helm Chart — Production Sizing Profile
 #
 # Usage:
 #   helm upgrade --install oneuptime oneuptime/oneuptime \
@@ -13,6 +13,11 @@
 # - PgBouncer transaction pooling enabled with bounded per-pod DB pools
 # - Resource requests and limits on every core workload and datastore
 # - Preserved client IPs on LoadBalancer ingress (externalTrafficPolicy: Local)
+#
+# The databases stay single pods: PostgreSQL, ClickHouse and Valkey. For a new
+# install, add `--set highAvailability=true` to run PostgreSQL and ClickHouse
+# highly available on the bundled operators (docs/databases.md#high-availability);
+# the cache Valkey stays a single pod even then.
 #
 # Pair this overlay with externalSecrets.*, postgresql.auth.existingSecret,
 # clickhouse.auth.existingSecret, and valkey.auth.existingSecret when deploying

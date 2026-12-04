@@ -151,8 +151,11 @@ const healthyConfig = (overrides) => {
 const workspace = (config) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "doctor-"));
 
+  // Readable by its owner alone, as npm start makes it (#12881).
   if (config !== null) {
-    fs.writeFileSync(path.join(directory, "config.env"), config);
+    fs.writeFileSync(path.join(directory, "config.env"), config, {
+      mode: 0o600,
+    });
   }
 
   return directory;
@@ -466,8 +469,9 @@ const VALID_CERTIFICATE = {
 
 /*
  * Runs the doctor with stubs; { code, output, docker, network, certificates,
- * files }, certificates the "hostname:port" of each certificate it asked
- * for, files what the folder holds after it: { name: contents }. ask(question,
+ * files, configMode }, certificates the "hostname:port" of each certificate
+ * it asked for, files what the folder holds after it: { name: contents },
+ * configMode config.env's mode after it (#12881). ask(question,
  * { output, calls }) is given what was said and run before each question.
  */
 const runDoctor = async (options) => {
@@ -479,6 +483,13 @@ const runDoctor = async (options) => {
   // Files beside config.env, such as config.example.env: { name: contents }.
   for (const name of Object.keys(given.files || {})) {
     fs.writeFileSync(path.join(directory, name), given.files[name]);
+  }
+
+  const configPath = path.join(directory, "config.env");
+
+  // config.env's mode, when the test is of who can read it (#12881).
+  if (given.configMode !== undefined) {
+    fs.chmodSync(configPath, given.configMode);
   }
 
   const docker = fakeDocker(given.docker);
@@ -519,7 +530,19 @@ const runDoctor = async (options) => {
       },
       interfaces: {},
       now: NOW,
+      backupSchedule: given.backupSchedule,
+      offsiteCheck: given.offsiteCheck,
     });
+
+    // config.env's mode as the doctor left it (#12881), read before `files` reads it.
+    const configMode = fs.existsSync(configPath)
+      ? fs.statSync(configPath).mode & 0o777
+      : null;
+
+    if (configMode !== null && (configMode & 0o400) === 0) {
+      // One the test made unreadable, readable again for `files` below.
+      fs.chmodSync(configPath, configMode | 0o600);
+    }
 
     const files = {};
 
@@ -535,6 +558,7 @@ const runDoctor = async (options) => {
       certificates: certificates,
       cwd: directory,
       files: files,
+      configMode: configMode,
     };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -776,6 +800,114 @@ describe("config.env", () => {
       "ONEUPTIME_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
     );
   });
+
+  test("ENCRYPTION_SECRET and the ACME account key OneUptime reads from files, NAME_FILE, are the files': what config.env holds for them says nothing (#12881)", () => {
+    const findings = configFindings(
+      settingsOf(
+        healthyConfig([
+          "ENCRYPTION_SECRET=please-change-this-to-random-value",
+          "ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret",
+          "LETS_ENCRYPT_ACCOUNT_KEY=",
+          "LETS_ENCRYPT_ACCOUNT_KEY_FILE=/run/secrets/acme_account_key",
+        ]).split("\n"),
+      ),
+      {},
+    );
+
+    expect(findings).toEqual([]);
+  });
+
+  test("a secret other containers read from config.env is still said, file or not: the ingress reads ONEUPTIME_SECRET there", () => {
+    const messages = configFindings(
+      settingsOf(
+        healthyConfig([
+          "ONEUPTIME_SECRET=please-change-this-to-random-value",
+          "ONEUPTIME_SECRET_FILE=/run/secrets/oneuptime_secret",
+        ]).split("\n"),
+      ),
+      {},
+    ).map((entry) => {
+      return entry.message;
+    });
+
+    expect(messages).toContain(
+      "ONEUPTIME_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
+    );
+  });
+
+  test("the same placeholders, with no file named, are still said", () => {
+    const messages = configFindings(
+      settingsOf(
+        healthyConfig([
+          "ENCRYPTION_SECRET=please-change-this-to-random-value",
+          "LETS_ENCRYPT_ACCOUNT_KEY=",
+        ]).split("\n"),
+      ),
+      {},
+    ).map((entry) => {
+      return entry.message;
+    });
+
+    expect(messages).toContain(
+      "ENCRYPTION_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
+    );
+    expect(messages).toContain(
+      "PROVISION_SSL=true, but LETS_ENCRYPT_ACCOUNT_KEY in config.env is empty, so Let's Encrypt certificate orders cannot reuse a pinned account key across restarts.",
+    );
+  });
+});
+
+describe("who can read config.env (#12881)", () => {
+  test("one other users of this server can read is worth a look, and is left as it is", async () => {
+    const result = await runDoctor({ configMode: 0o644 });
+
+    expect(result.output).toContain(
+      "  ! Other users of this server can read config.env (mode 644), and it holds OneUptime's passwords and keys.",
+    );
+    expect(result.output).toContain(
+      "      Fix: Run chmod 600 config.env, or npm run doctor -- --fix, so only you can.",
+    );
+    expect(result.configMode).toBe(0o644);
+  });
+
+  test("one only its owner can read says nothing", async () => {
+    const result = await runDoctor({});
+
+    expect(result.output).not.toContain("config.env (mode");
+    expect(result.configMode).toBe(0o600);
+  });
+
+  test("--fix makes it its owner's alone, says so, and leaves its settings as they were", async () => {
+    const result = await runDoctor({ argv: ["--fix"], configMode: 0o664 });
+
+    expect(result.output).toMatch(
+      /  ✓ Fixed: Made config\.env private: only .+ can read and change it now \(mode 600\)\./,
+    );
+    expect(result.output).not.toContain("No safe automatic fixes");
+    expect(result.output).not.toContain("Other users of this server");
+    expect(result.configMode).toBe(0o600);
+    expect(result.output).toContain("Everything looks right.");
+  });
+
+  const runsAsRoot =
+    typeof process.getuid === "function" && process.getuid() === 0;
+
+  // Root reads every file, so only another user can run this.
+  (runsAsRoot ? test.skip : test)(
+    "one this user cannot read stops the check, saying what to run",
+    async () => {
+      const result = await runDoctor({ configMode: 0o000 });
+
+      expect(result.code).toBe(1);
+      expect(result.output).toBe(
+        [
+          "  ✗ config.env is here, but its mode, 000, lets nobody read it.",
+          "      Fix: Run chmod 600 config.env: then only you can.",
+        ].join("\n"),
+      );
+      expect(result.docker.calls).toEqual([]);
+    },
+  );
 });
 
 describe("the services", () => {
@@ -4588,6 +4720,197 @@ describe("when a step of npm start fails (#12806)", () => {
   });
 });
 
+/*
+ * #12897: npm start schedules the nightly `npm run backup`, and the doctor
+ * says what is missing (BackupSchedule.js, tested in BackupSchedule.test.js).
+ * Here: what the doctor hands it and does with its answer.
+ */
+describe("the nightly backup", () => {
+  const scheduleThat = (answer) => {
+    const calls = [];
+
+    return {
+      calls: calls,
+      backupSchedule: (given) => {
+        calls.push(given);
+        return answer || { lines: [], findings: [] };
+      },
+    };
+  };
+
+  test("after npm start it is put in place, and what changed is said before the summary", async () => {
+    const schedule = scheduleThat({
+      lines: ["  ✓ Backups: npm run backup now runs every day at 03:00."],
+      findings: [finding("ok", "npm run backup runs every day at 03:00.")],
+    });
+    const result = await runDoctor({
+      argv: ["--after-start"],
+      backupSchedule: schedule.backupSchedule,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      "  ✓ Backups: npm run backup now runs every day at 03:00.\n✓ Everything looks right.",
+    );
+    expect(schedule.calls).toHaveLength(1);
+    expect(schedule.calls[0].apply).toBe(true);
+    expect(schedule.calls[0].settings.get("HOST")).toBe(
+      "oneuptime.example.com",
+    );
+    // The folder npm start ran in, where config.env is.
+    expect(path.basename(schedule.calls[0].folder)).toMatch(/^doctor-/);
+  });
+
+  test("npm run doctor only checks it, and says what is missing among what needs attention", async () => {
+    const schedule = scheduleThat({
+      lines: [],
+      findings: [
+        finding(
+          "warn",
+          "Nothing runs npm run backup on this server, so it is not backed up.",
+          "Run npm run doctor -- --fix (or npm start) to run it every day at 03:00, this server's time.",
+        ),
+      ],
+    });
+    const result = await runDoctor({ backupSchedule: schedule.backupSchedule });
+
+    expect(schedule.calls[0].apply).toBe(false);
+    expect(result.output).toContain(
+      "Nothing runs npm run backup on this server, so it is not backed up.",
+    );
+    // Worth a look: the doctor still exits 0.
+    expect(result.code).toBe(0);
+  });
+
+  test("npm run doctor -- --fix puts it in place", async () => {
+    const schedule = scheduleThat();
+
+    await runDoctor({
+      argv: ["--fix"],
+      backupSchedule: schedule.backupSchedule,
+    });
+
+    expect(schedule.calls[0].apply).toBe(true);
+  });
+
+  test("whether the Enterprise Edition's scheduled backups are on comes from the server's answer, and is undefined when it did not say", async () => {
+    for (const [answer, expected] of [
+      [serverAnswer([], { areScheduledBackupsOn: true }), true],
+      [serverAnswer([], { areScheduledBackupsOn: false }), false],
+      [serverAnswer([], { areScheduledBackupsOn: null }), null],
+      [serverAnswer(), undefined],
+    ]) {
+      const schedule = scheduleThat();
+
+      await runDoctor({
+        argv: ["--after-start"],
+        network: { doctor: { status: 200, json: answer } },
+        backupSchedule: schedule.backupSchedule,
+      });
+
+      expect(schedule.calls[0].areScheduledBackupsOn).toBe(expected);
+    }
+
+    const unanswered = scheduleThat();
+
+    await runDoctor({
+      argv: ["--after-start"],
+      network: { doctor: { status: 503, json: null } },
+      backupSchedule: unanswered.backupSchedule,
+    });
+
+    expect(unanswered.calls[0].areScheduledBackupsOn).toBe(undefined);
+  });
+
+  test("a folder without backup.sh, as these tests' are, is left alone by the real schedule", async () => {
+    const result = await runDoctor({ argv: ["--after-start"] });
+
+    expect(result.output).toBe("✓ Everything looks right.");
+  });
+});
+
+/*
+ * #12899: npm run doctor tries BACKUP_OFFSITE_DESTINATION before a night's
+ * copy does (BackupOffsiteCheck.js, tested in BackupOffsiteCheck.test.js).
+ * Here: when the doctor asks it, with what, and what it does with its answer.
+ */
+describe("the copy of each backup off the server", () => {
+  const DESTINATION = ["BACKUP_OFFSITE_DESTINATION=s3://my-bucket/oneuptime"];
+
+  const checkThat = (answer) => {
+    const calls = [];
+
+    return {
+      calls: calls,
+      offsiteCheck: (given) => {
+        calls.push(given);
+        return answer || { findings: [] };
+      },
+    };
+  };
+
+  test("npm run doctor tries it, in the folder, with config.env's settings, and says what it found among what needs attention", async () => {
+    const check = checkThat({
+      findings: [
+        finding(
+          "warn",
+          "npm run backup cannot copy backups off this server, to BACKUP_OFFSITE_DESTINATION: each backup stays on this server only, and each run ends with an error.",
+          "Check BACKUP_OFFSITE_DESTINATION and the BACKUP_OFFSITE_* settings beside it in config.env, as the test says above, then run npm run doctor again.",
+        ),
+      ],
+    });
+    const result = await runDoctor({
+      config: healthyConfig(DESTINATION),
+      offsiteCheck: check.offsiteCheck,
+    });
+
+    expect(check.calls).toHaveLength(1);
+    expect(path.basename(check.calls[0].folder)).toMatch(/^doctor-/);
+    expect(check.calls[0].settings.get("BACKUP_OFFSITE_DESTINATION")).toBe(
+      "s3://my-bucket/oneuptime",
+    );
+    expect(check.calls[0].env.BACKUP_OFFSITE_DESTINATION).toBe(
+      "s3://my-bucket/oneuptime",
+    );
+    expect(result.output).toContain(
+      "npm run backup cannot copy backups off this server, to BACKUP_OFFSITE_DESTINATION",
+    );
+    // Worth a look: the doctor still exits 0.
+    expect(result.code).toBe(0);
+  });
+
+  test("not after npm start, which does not wait on the destination", async () => {
+    const check = checkThat();
+
+    await runDoctor({
+      argv: ["--after-start"],
+      config: healthyConfig(DESTINATION),
+      offsiteCheck: check.offsiteCheck,
+    });
+
+    expect(check.calls).toEqual([]);
+  });
+
+  test("not while Docker does not work, which the doctor says first", async () => {
+    const check = checkThat();
+
+    await runDoctor({
+      config: healthyConfig(DESTINATION),
+      docker: { dockerFails: true },
+      offsiteCheck: check.offsiteCheck,
+    });
+
+    expect(check.calls).toEqual([]);
+  });
+
+  test("with the setting empty, as it ships, the real check says nothing", async () => {
+    const result = await runDoctor();
+
+    expect(result.output).not.toContain("off this server");
+    expect(result.output).not.toContain("BACKUP_OFFSITE_DESTINATION");
+  });
+});
+
 describe("tidied", () => {
   test("npm run run-probes starts only the probe the stock compose file defines", () => {
     const compose = fs.readFileSync(
@@ -5679,6 +6002,25 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     ]);
   });
 
+  test("with the key read from the file ENCRYPTION_SECRET_FILE names, the finding names the file, and the fix is the file's (#12881)", () => {
+    expect(
+      encryptionSecretMismatchFindings(
+        ["app"],
+        [running("app", { State: "restarting" })],
+        () => {
+          return ENCRYPTION_SECRET_MISMATCH_LOG;
+        },
+        "/run/secrets/encryption_secret",
+      ),
+    ).toEqual([
+      finding(
+        "fix",
+        "ENCRYPTION_SECRET, read from /run/secrets/encryption_secret (ENCRYPTION_SECRET_FILE in config.env), is not the key this database was encrypted with, so app stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.",
+        "Put the value ENCRYPTION_SECRET had when the data was written (your config.env backup or your secret store) back in that file, then run npm start. https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
+      ),
+    ]);
+  });
+
   test("a running service that logged it - started anyway with ALLOW_ENCRYPTION_SECRET_MISMATCH - is the server's to say, and a stopped one that did not is not this", () => {
     expect(
       encryptionSecretMismatchFindings(["app"], [running("app")], () => {
@@ -5721,6 +6063,29 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     );
     expect(result.output).toContain(
       "Set ENCRYPTION_SECRET in config.env back to the value it had when the data was written",
+    );
+  });
+
+  test("npm run doctor names the file when config.env has the app read the key from one (#12881)", async () => {
+    const result = await runDoctor({
+      config: `${healthyConfig()}\nENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret\n`,
+      docker: {
+        containers: SERVICES.map((service) => {
+          return service === "app"
+            ? running(service, { State: "restarting" })
+            : running(service);
+        }),
+        logs: { app: `${ENCRYPTION_SECRET_MISMATCH_LOG.join("\n")}\n` },
+      },
+      network: { ready: { error: "ECONNREFUSED" } },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "ENCRYPTION_SECRET, read from /run/secrets/encryption_secret (ENCRYPTION_SECRET_FILE in config.env), is not the key this database was encrypted with, so app stopped at start",
+    );
+    expect(result.output).not.toContain(
+      "Set ENCRYPTION_SECRET in config.env back",
     );
   });
 
@@ -6236,5 +6601,49 @@ describe("settings still at a default a release changed on purpose (#12836)", ()
         `  ! Telemetry writes: ${TELEMETRY_OFF_WORDS}`,
       ]);
     }
+  });
+});
+
+describe("a name in config.env that reaches no part of OneUptime (#12878)", () => {
+  const CHECKOUT = {
+    "config.example.env": TEMPLATE,
+    "docker-compose.base.yml": fs.readFileSync(
+      path.join(REPO_ROOT, "docker-compose.base.yml"),
+      "utf8",
+    ),
+  };
+
+  test("is said with the setting it was likely meant to be, and how to fix it", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(["PORT=4000", "PROVISON_SSL=true"]),
+      files: CHECKOUT,
+    });
+
+    expect(result.output).toContain(
+      "PORT in config.env is not a setting OneUptime reads, so it does nothing. Did you mean ONEUPTIME_HTTP_PORT?",
+    );
+    expect(result.output).toContain(
+      "Rename PORT to ONEUPTIME_HTTP_PORT in config.env, then run npm start.",
+    );
+    expect(result.output).toContain(
+      "PROVISON_SSL in config.env is not a setting OneUptime reads, so it does nothing. Did you mean PROVISION_SSL?",
+    );
+  });
+
+  test("a setting only the probes read is said to be theirs, not unknown", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(["PROBE_MONITOR_RETRY_LIMIT=5"]),
+      files: CHECKOUT,
+    });
+
+    expect(result.output).toContain(
+      "PROBE_MONITOR_RETRY_LIMIT in config.env does not reach the probes Docker Compose runs",
+    );
+  });
+
+  test("the doctor's own healthy config.env has no such name", async () => {
+    const result = await runDoctor({ files: CHECKOUT });
+
+    expect(result.output).not.toContain("is not a setting OneUptime reads");
   });
 });
