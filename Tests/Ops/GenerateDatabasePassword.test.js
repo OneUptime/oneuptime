@@ -26,6 +26,9 @@ const {
   DATABASE_STATE,
   DATABASE_STATE_COMMAND,
   DATABASE_STATE_SCRIPT,
+  COMPOSE_CONFIG_COMMAND,
+  VOLUME_STATE,
+  ALLOW_PLACEHOLDER_SECRETS_SETTING,
   CHANGE_PASSWORD_DOCS_URL,
   MESSAGES,
   isShippedValue,
@@ -35,11 +38,19 @@ const {
   replaceShippedValue,
   decide,
   decideEncryptionSecret,
+  decideStart,
   needsDatabaseState,
+  placeholdersLeft,
+  dataVolumeOf,
+  volumeListCommand,
+  parseVolumeList,
   parseDatabaseState,
+  bundledDatabaseVolumeState,
   bundledDatabaseState,
+  stopMessage,
   run,
 } = require("../../Scripts/Install/GenerateDatabasePassword");
+const { hasDockerCompose, renderCompose } = require("./Utils/ComposePorts");
 const { installModulesRequiredBy } = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -65,8 +76,33 @@ function settingsOf(lines) {
   return readSettings(lines.join("\n"));
 }
 
-/** A docker stub that records its calls and answers like the check would. */
-function dockerAnswering(state) {
+// What `docker compose config --format json` says of docker-compose.yml's PostgreSQL.
+const RENDERED_POSTGRES = {
+  name: "oneuptime",
+  services: {
+    postgres: {
+      volumes: [
+        {
+          type: "volume",
+          source: "postgres",
+          target: "/var/lib/postgresql/data",
+          volume: {},
+        },
+      ],
+    },
+  },
+  volumes: { postgres: { name: "oneuptime_postgres" } },
+};
+
+/*
+ * A docker stub that records its calls and answers like Docker would:
+ * Compose names the bundled PostgreSQL's volume (RENDERED_POSTGRES, or
+ * `rendered`), `docker volume ls` lists it when `volume` is true, and the
+ * check in the image answers `state`. "throws" throws at every call; an
+ * UNKNOWN state fails every call, as a Docker that cannot be reached does.
+ */
+function dockerAnswering(state, given) {
+  const { volume = true, rendered = RENDERED_POSTGRES } = given || {};
   const calls = [];
   const runDocker = (args, options) => {
     calls.push({ args, options });
@@ -83,10 +119,29 @@ function dockerAnswering(state) {
       };
     }
 
+    if (args === COMPOSE_CONFIG_COMMAND) {
+      return { status: 0, stdout: JSON.stringify(rendered), stderr: "" };
+    }
+
+    if (args[0] === "volume") {
+      return {
+        status: 0,
+        stdout: volume ? "oneuptime_postgres\n" : "",
+        stderr: "",
+      };
+    }
+
     return { status: 0, stdout: `oneuptime-database:${state}\n`, stderr: "" };
   };
 
   return { calls, runDocker };
+}
+
+// The commands a stub was asked, in order.
+function commandsOf(docker) {
+  return docker.calls.map((call) => {
+    return call.args;
+  });
 }
 
 /** Runs the script's run() in a throwaway directory holding `config`. */
@@ -382,15 +437,21 @@ describe("asking Docker whether the bundled PostgreSQL has created its database"
         runDocker: docker.runDocker,
       }),
     ).toBe(DATABASE_STATE.CREATED);
-    expect(docker.calls).toHaveLength(1);
-    expect(docker.calls[0].args).toBe(DATABASE_STATE_COMMAND);
-    expect(docker.calls[0].options.cwd).toBe("/srv/oneuptime");
-    expect(docker.calls[0].options.env).toEqual(
-      expect.objectContaining({
-        PATH: "/usr/bin",
-        COMPOSE_PROJECT_NAME: "oneuptime",
-      }),
-    );
+    // The volume exists, so the image looks in it.
+    expect(commandsOf(docker)).toEqual([
+      COMPOSE_CONFIG_COMMAND,
+      volumeListCommand("oneuptime_postgres"),
+      DATABASE_STATE_COMMAND,
+    ]);
+    for (const call of docker.calls) {
+      expect(call.options.cwd).toBe("/srv/oneuptime");
+      expect(call.options.env).toEqual(
+        expect.objectContaining({
+          PATH: "/usr/bin",
+          COMPOSE_PROJECT_NAME: "oneuptime",
+        }),
+      );
+    }
   });
 
   test("a docker that cannot be run is an unknown state, not an error", () => {
@@ -402,9 +463,404 @@ describe("asking Docker whether the bundled PostgreSQL has created its database"
   });
 });
 
+/*
+ * #12850: the check ran the PostgreSQL image, which a first start pulls, and
+ * gave up after ten minutes or on a registry error. Both placeholders then
+ * stayed, and npm start went straight on to create PostgreSQL with them.
+ * Now it asks for the volume first, which needs no image.
+ */
+describe("asking for PostgreSQL's volume first, without its image (#12850)", () => {
+  const withMounts = (volumes, extra) => {
+    return Object.assign(
+      {
+        name: "oneuptime",
+        services: { postgres: { volumes } },
+        volumes: { postgres: { name: "oneuptime_postgres" } },
+      },
+      extra || {},
+    );
+  };
+
+  test("Compose names it: the named volume at PostgreSQL's data directory, under the name Compose gives it", () => {
+    expect(dataVolumeOf(RENDERED_POSTGRES)).toBe("oneuptime_postgres");
+    // Another project, or an external volume of the operator's.
+    expect(
+      dataVolumeOf(
+        withMounts([RENDERED_POSTGRES.services.postgres.volumes[0]], {
+          volumes: { postgres: { name: "pgdata", external: true } },
+        }),
+      ),
+    ).toBe("pgdata");
+    // The deepest mount that holds the data directory, PGDATA's when it is set.
+    expect(
+      dataVolumeOf({
+        name: "oneuptime",
+        services: {
+          postgres: {
+            environment: { PGDATA: "/var/lib/postgresql/data/pgdata/" },
+            volumes: [
+              { type: "volume", source: "outer", target: "/var/lib" },
+              {
+                type: "volume",
+                source: "postgres",
+                target: "/var/lib/postgresql/data",
+              },
+              { type: "volume", source: "logs", target: "/var/log" },
+            ],
+          },
+        },
+        volumes: {
+          outer: { name: "oneuptime_outer" },
+          postgres: { name: "oneuptime_postgres" },
+          logs: { name: "oneuptime_logs" },
+        },
+      }),
+    ).toBe("oneuptime_postgres");
+  });
+
+  test.each([
+    [
+      "a folder of the server",
+      withMounts([
+        {
+          type: "bind",
+          source: "/srv/pgdata",
+          target: "/var/lib/postgresql/data",
+        },
+      ]),
+    ],
+    [
+      "an anonymous volume",
+      withMounts([{ type: "volume", target: "/var/lib/postgresql/data" }]),
+    ],
+    [
+      "no mount at the data directory",
+      withMounts([{ type: "volume", source: "postgres", target: "/backups" }]),
+    ],
+    [
+      "a volume Compose gave no name",
+      withMounts([RENDERED_POSTGRES.services.postgres.volumes[0]], {
+        volumes: {},
+      }),
+    ],
+    ["no postgres service", { name: "oneuptime", services: {} }],
+    ["nothing", null],
+  ])("not a volume it can ask for: %s", (_case, config) => {
+    expect(dataVolumeOf(config)).toBe(null);
+  });
+
+  test("Docker's list is read for the volume itself: it matches part of a name", () => {
+    expect(volumeListCommand("oneuptime_postgres")).toEqual([
+      "volume",
+      "ls",
+      "--quiet",
+      "--filter",
+      "name=oneuptime_postgres",
+    ]);
+    expect(
+      parseVolumeList(
+        { status: 0, stdout: "oneuptime_postgres\n" },
+        "oneuptime_postgres",
+      ),
+    ).toBe(VOLUME_STATE.PRESENT);
+    expect(
+      parseVolumeList(
+        {
+          status: 0,
+          stdout: "my_oneuptime_postgres\noneuptime_postgres_old\n",
+        },
+        "oneuptime_postgres",
+      ),
+    ).toBe(VOLUME_STATE.ABSENT);
+    expect(
+      parseVolumeList({ status: 0, stdout: "" }, "oneuptime_postgres"),
+    ).toBe(VOLUME_STATE.ABSENT);
+    expect(
+      parseVolumeList(
+        { status: 1, stdout: "", stderr: "Cannot connect" },
+        "oneuptime_postgres",
+      ),
+    ).toBe(VOLUME_STATE.UNKNOWN);
+    expect(
+      parseVolumeList(
+        { status: null, error: new Error("ETIMEDOUT") },
+        "oneuptime_postgres",
+      ),
+    ).toBe(VOLUME_STATE.UNKNOWN);
+  });
+
+  test("no volume: no database, without running the image or reaching a registry", () => {
+    const docker = { calls: [] };
+    // Compose and Docker answer; the image would not (no registry).
+    const runDocker = (args, options) => {
+      docker.calls.push({ args, options });
+
+      if (args === COMPOSE_CONFIG_COMMAND) {
+        return { status: 0, stdout: JSON.stringify(RENDERED_POSTGRES) };
+      }
+
+      if (args[0] === "volume") {
+        return { status: 0, stdout: "" };
+      }
+
+      return { status: 1, stdout: "", stderr: "registry unreachable" };
+    };
+
+    expect(
+      bundledDatabaseState(settingsOf(TEMPLATE.split("\n")), { runDocker }),
+    ).toBe(DATABASE_STATE.NOT_CREATED);
+    expect(commandsOf(docker)).toEqual([
+      COMPOSE_CONFIG_COMMAND,
+      volumeListCommand("oneuptime_postgres"),
+    ]);
+    // Both quick checks keep Compose's warnings off the terminal, with a short timeout.
+    for (const call of docker.calls) {
+      expect(call.options).toEqual(
+        expect.objectContaining({ quiet: true, timeout: 60 * 1000 }),
+      );
+    }
+  });
+
+  test.each([
+    ["Compose cannot render the files", { status: 1, stdout: "" }],
+    ["Compose prints no JSON", { status: 0, stdout: "not json" }],
+    [
+      "the data is in a folder of the server",
+      {
+        status: 0,
+        stdout: JSON.stringify(
+          withMounts([
+            {
+              type: "bind",
+              source: "/srv/pgdata",
+              target: "/var/lib/postgresql/data",
+            },
+          ]),
+        ),
+      },
+    ],
+  ])(
+    "when %s, the image looks in the data directory, as before",
+    (_case, rendered) => {
+      const calls = [];
+      const runDocker = (args) => {
+        calls.push(args);
+
+        if (args === COMPOSE_CONFIG_COMMAND) {
+          return rendered;
+        }
+
+        return { status: 0, stdout: "oneuptime-database:created\n" };
+      };
+
+      expect(
+        bundledDatabaseVolumeState(runDocker, { cwd: "/srv/oneuptime" }),
+      ).toBe(VOLUME_STATE.UNKNOWN);
+      expect(
+        bundledDatabaseState(settingsOf([]), { runDocker, cwd: "/srv" }),
+      ).toBe(DATABASE_STATE.CREATED);
+      expect(calls[calls.length - 1]).toBe(DATABASE_STATE_COMMAND);
+    },
+  );
+
+  test("a Docker that answers Compose but not the volume list is unknown, and the image is asked", () => {
+    const calls = [];
+    const runDocker = (args) => {
+      calls.push(args);
+
+      if (args === COMPOSE_CONFIG_COMMAND) {
+        return { status: 0, stdout: JSON.stringify(RENDERED_POSTGRES) };
+      }
+
+      return { status: 1, stdout: "", stderr: "Cannot connect" };
+    };
+
+    expect(bundledDatabaseVolumeState(runDocker, {})).toBe(
+      VOLUME_STATE.UNKNOWN,
+    );
+    expect(bundledDatabaseState(settingsOf([]), { runDocker })).toBe(
+      DATABASE_STATE.UNKNOWN,
+    );
+    expect(calls).toEqual([
+      COMPOSE_CONFIG_COMMAND,
+      volumeListCommand("oneuptime_postgres"),
+      COMPOSE_CONFIG_COMMAND,
+      volumeListCommand("oneuptime_postgres"),
+      DATABASE_STATE_COMMAND,
+    ]);
+  });
+
+  (hasDockerCompose() ? test : test.skip)(
+    "docker-compose.yml's PostgreSQL keeps its data in <project>_postgres, as Compose renders it",
+    () => {
+      expect(dataVolumeOf(renderCompose(["docker-compose.yml"]))).toBe(
+        "oneuptime_postgres",
+      );
+      expect(
+        dataVolumeOf(
+          renderCompose(["docker-compose.yml"], {
+            COMPOSE_PROJECT_NAME: "another",
+          }),
+        ),
+      ).toBe("another_postgres");
+    },
+  );
+});
+
+describe("a start that cannot tell, with a placeholder left, stops (#12850)", () => {
+  const bundled = (password, encryptionSecret) => {
+    return settingsOf([
+      `DATABASE_PASSWORD=${password}`,
+      `ENCRYPTION_SECRET=${encryptionSecret}`,
+      "DATABASE_HOST=postgres",
+    ]);
+  };
+
+  test.each([
+    [PLACEHOLDER, PLACEHOLDER, DATABASE_STATE.UNKNOWN, {}, "stop"],
+    ["my-own-password", PLACEHOLDER, DATABASE_STATE.UNKNOWN, {}, "stop"],
+    [PLACEHOLDER, "my-own-key", DATABASE_STATE.UNKNOWN, {}, "stop"],
+    [PLACEHOLDER, PLACEHOLDER, DATABASE_STATE.NOT_CREATED, {}, "start"],
+    [PLACEHOLDER, PLACEHOLDER, DATABASE_STATE.CREATED, {}, "start"],
+    ["my-own-password", "my-own-key", DATABASE_STATE.UNKNOWN, {}, "start"],
+    [
+      PLACEHOLDER,
+      PLACEHOLDER,
+      DATABASE_STATE.UNKNOWN,
+      { [ALLOW_PLACEHOLDER_SECRETS_SETTING]: "true" },
+      "start",
+    ],
+    [
+      PLACEHOLDER,
+      PLACEHOLDER,
+      DATABASE_STATE.UNKNOWN,
+      { [ALLOW_PLACEHOLDER_SECRETS_SETTING]: " YES " },
+      "start",
+    ],
+    [
+      PLACEHOLDER,
+      PLACEHOLDER,
+      DATABASE_STATE.UNKNOWN,
+      { [ALLOW_PLACEHOLDER_SECRETS_SETTING]: "1" },
+      "start",
+    ],
+    [
+      PLACEHOLDER,
+      PLACEHOLDER,
+      DATABASE_STATE.UNKNOWN,
+      { [ALLOW_PLACEHOLDER_SECRETS_SETTING]: "false" },
+      "stop",
+    ],
+  ])(
+    "password %s, key %s, database %s, environment %j -> %s",
+    (password, key, state, env, expected) => {
+      expect(decideStart(bundled(password, key), state, env)).toBe(expected);
+    },
+  );
+
+  test("a database OneUptime does not run is never a reason to stop: nothing about it is asked", () => {
+    const external = settingsOf([
+      `DATABASE_PASSWORD=${PLACEHOLDER}`,
+      `ENCRYPTION_SECRET=${PLACEHOLDER}`,
+      "DATABASE_HOST=db.internal.example.com",
+    ]);
+
+    expect(decideStart(external, DATABASE_STATE.UNKNOWN, {})).toBe("start");
+  });
+
+  test("the stop names what is left, as a ✗ line of npm start's list, and never a value", () => {
+    expect(placeholdersLeft(bundled(PLACEHOLDER, PLACEHOLDER))).toEqual([
+      SETTING,
+      ENCRYPTION_SECRET_SETTING,
+    ]);
+    expect(placeholdersLeft(bundled("mine", PLACEHOLDER))).toEqual([
+      ENCRYPTION_SECRET_SETTING,
+    ]);
+
+    const both = stopMessage([SETTING, ENCRYPTION_SECRET_SETTING]);
+
+    expect(
+      both.startsWith(
+        "  ✗ DATABASE_PASSWORD and ENCRYPTION_SECRET in config.env are still the placeholder",
+      ),
+    ).toBe(true);
+    expect(both).toContain("OneUptime did not start");
+    expect(both).toContain(
+      `${ALLOW_PLACEHOLDER_SECRETS_SETTING}=true npm start`,
+    );
+    expect(both).toContain("openssl rand -hex 32");
+    expect(both).toContain(CHANGE_PASSWORD_DOCS_URL);
+    expect(both).not.toContain(PLACEHOLDER);
+    expect(stopMessage([ENCRYPTION_SECRET_SETTING])).toMatch(
+      /^ {2}✗ ENCRYPTION_SECRET in config\.env is still the placeholder/,
+    );
+  });
+
+  test("run as a script, it exits 1 on a stop, before Compose starts anything, and 0 when told to start anyway", () => {
+    const { spawnSync } = require("child_process");
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-database-password-"),
+    );
+    const calls = path.join(directory, "docker-calls.log");
+
+    try {
+      fs.writeFileSync(path.join(directory, "config.env"), TEMPLATE);
+      fs.mkdirSync(path.join(directory, "bin"));
+      // A Docker that cannot be reached.
+      fs.writeFileSync(
+        path.join(directory, "bin", "docker"),
+        `#!/bin/sh\necho "$*" >> "${calls}"\necho "Cannot connect to the Docker daemon" >&2\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      const runScript = (extra) => {
+        return spawnSync(
+          process.execPath,
+          [path.join(REPO_ROOT, SCRIPT_PATH)],
+          {
+            cwd: directory,
+            encoding: "utf8",
+            env: Object.assign(
+              {
+                PATH: `${path.join(directory, "bin")}${path.delimiter}${process.env.PATH}`,
+              },
+              extra || {},
+            ),
+          },
+        );
+      };
+
+      const stopped = runScript();
+
+      expect(stopped.status).toBe(1);
+      expect(stopped.stderr).toContain(
+        stopMessage([SETTING, ENCRYPTION_SECRET_SETTING]),
+      );
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        TEMPLATE,
+      );
+      // Only the checks were asked: nothing was created or started.
+      for (const call of fs.readFileSync(calls, "utf8").trim().split("\n")) {
+        expect(call).not.toMatch(/^compose (?:up|create|start)\b/);
+      }
+
+      const allowed = runScript({
+        [ALLOW_PLACEHOLDER_SECRETS_SETTING]: "true",
+      });
+
+      expect(allowed.status).toBe(0);
+      expect(allowed.stderr).toContain(MESSAGES["warn-unknown"]);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("npm start on a new install: config.env copied from config.example.env", () => {
   test("gives DATABASE_PASSWORD and ENCRYPTION_SECRET random values before PostgreSQL creates its database, and says so", () => {
-    const docker = dockerAnswering(DATABASE_STATE.NOT_CREATED);
+    // A new install: Compose has made no volume yet.
+    const docker = dockerAnswering(DATABASE_STATE.NOT_CREATED, {
+      volume: false,
+    });
     const result = runIn(TEMPLATE, { runDocker: docker.runDocker });
     const settings = readSettings(result.config);
     const password = settings.get(SETTING);
@@ -429,9 +885,30 @@ describe("npm start on a new install: config.env copied from config.example.env"
     // The new values are never printed.
     expect(result.logged.join("\n")).not.toContain(password);
     expect(result.logged.join("\n")).not.toContain(encryptionSecret);
-    // One check of the database answers for both.
-    expect(docker.calls).toHaveLength(1);
+    // One check of the volume answers for both, and the image is never run.
+    expect(commandsOf(docker)).toEqual([
+      COMPOSE_CONFIG_COMMAND,
+      volumeListCommand("oneuptime_postgres"),
+    ]);
     expect(docker.calls[0].options.env.COMPOSE_PROJECT_NAME).toBe("oneuptime");
+  });
+
+  test("a volume left with no database in it, as a first start stopped early leaves it, still gets both values", () => {
+    const docker = dockerAnswering(DATABASE_STATE.NOT_CREATED, {
+      volume: true,
+    });
+    const result = runIn(TEMPLATE, { runDocker: docker.runDocker });
+    const settings = readSettings(result.config);
+
+    expect(result.decision).toBe("generate");
+    expect(settings.get(SETTING)).toMatch(RANDOM_PASSWORD);
+    expect(settings.get(ENCRYPTION_SECRET_SETTING)).toMatch(RANDOM_PASSWORD);
+    // The image looked in the volume, once, for both.
+    expect(commandsOf(docker)).toEqual([
+      COMPOSE_CONFIG_COMMAND,
+      volumeListCommand("oneuptime_postgres"),
+      DATABASE_STATE_COMMAND,
+    ]);
   });
 
   test("a new install whose operator set the password still gets its own ENCRYPTION_SECRET, and the password is never touched", () => {
@@ -439,7 +916,9 @@ describe("npm start on a new install: config.env copied from config.example.env"
       `DATABASE_PASSWORD=${PLACEHOLDER}`,
       "DATABASE_PASSWORD=my-own-password",
     );
-    const docker = dockerAnswering(DATABASE_STATE.NOT_CREATED);
+    const docker = dockerAnswering(DATABASE_STATE.NOT_CREATED, {
+      volume: false,
+    });
     const result = runIn(config, { runDocker: docker.runDocker });
     const settings = readSettings(result.config);
 
@@ -449,7 +928,10 @@ describe("npm start on a new install: config.env copied from config.example.env"
     expect(changedLines(config, result.config)).toHaveLength(1);
     expect(result.logged).toEqual([ENCRYPTION_SECRET_MESSAGES.alone]);
     expect(result.warned).toEqual([]);
-    expect(docker.calls).toHaveLength(1);
+    expect(commandsOf(docker)).toEqual([
+      COMPOSE_CONFIG_COMMAND,
+      volumeListCommand("oneuptime_postgres"),
+    ]);
   });
 
   test("the next npm start leaves config.env alone, and does not even ask Docker", () => {
@@ -553,7 +1035,7 @@ describe("ENCRYPTION_SECRET", () => {
     expect(result.warned).toEqual([]);
   });
 
-  test("a check that cannot tell leaves it as it is", () => {
+  test("a check that cannot tell leaves it as it is, and stops the start on it (#12850)", () => {
     const config = withPassword("my-own-password");
 
     for (const state of [DATABASE_STATE.UNKNOWN, "throws"]) {
@@ -561,8 +1043,10 @@ describe("ENCRYPTION_SECRET", () => {
         runDocker: dockerAnswering(state).runDocker,
       });
 
+      expect(result.decision).toBe("stop");
       expect(result.config).toBe(config);
       expect(result.logged).toEqual([]);
+      expect(result.warned).toEqual([stopMessage([ENCRYPTION_SECRET_SETTING])]);
     }
   });
 
@@ -625,10 +1109,31 @@ describe("npm start on an install whose database already exists", () => {
     expect(MESSAGES["warn-created"]).toContain(CHANGE_PASSWORD_DOCS_URL);
   });
 
-  test("a check that cannot tell changes nothing, and says what to do before and after the first start", () => {
+  test("a check that cannot tell changes nothing, and stops the start, saying what to do before and after the first start (#12850)", () => {
     for (const state of [DATABASE_STATE.UNKNOWN, "throws"]) {
       const result = runIn(TEMPLATE, {
         runDocker: dockerAnswering(state).runDocker,
+      });
+
+      expect(result.decision).toBe("stop");
+      expect(result.config).toBe(TEMPLATE);
+      expect(result.logged).toEqual([]);
+      expect(result.warned).toEqual([
+        stopMessage([SETTING, ENCRYPTION_SECRET_SETTING]),
+      ]);
+    }
+
+    expect(stopMessage([SETTING])).toContain(CHANGE_PASSWORD_DOCS_URL);
+  });
+
+  test(`${ALLOW_PLACEHOLDER_SECRETS_SETTING}=true starts anyway, with the warning a start gave before it stopped`, () => {
+    for (const state of [DATABASE_STATE.UNKNOWN, "throws"]) {
+      const result = runIn(TEMPLATE, {
+        runDocker: dockerAnswering(state).runDocker,
+        env: {
+          PATH: process.env.PATH,
+          [ALLOW_PLACEHOLDER_SECRETS_SETTING]: "true",
+        },
       });
 
       expect(result.decision).toBe("warn-unknown");
@@ -751,14 +1256,27 @@ describe("wiring", () => {
   ];
 
   /*
+   * The `docker` a new install's server has when its registry cannot be
+   * reached: Compose renders the files, Docker lists no PostgreSQL volume,
+   * and running the PostgreSQL image fails, as pulling it would (#12850).
+   * Everything else answers as a stack that starts.
+   */
+  const NEW_INSTALL_WITHOUT_REGISTRY = [
+    `  "compose config --format json") echo '${JSON.stringify(RENDERED_POSTGRES)}' ;;`,
+    '  "volume ls "*) ;;',
+    '  "compose run "*) echo "pull access denied for postgres" >&2; exit 1 ;;',
+  ];
+
+  /*
    * npm itself runs the root package's start script in a throwaway copy of
    * the repository's layout: the script and config.example.env as
    * config.env, and a `docker` on PATH that records what it was asked and
-   * answers the database check with "not created". The environment carries
-   * none of the outer npm's settings, and the copy lives outside the
-   * repository, so this npm can only find the copy's package.json.
+   * answers each command as `dockerCases` say (shell case branches), by
+   * default as NEW_INSTALL_WITHOUT_REGISTRY. The environment carries none of
+   * the outer npm's settings, and the copy lives outside the repository, so
+   * this npm can only find the copy's package.json.
    */
-  function npmStartIn(scripts, ignoreScripts) {
+  function npmStartIn(scripts, ignoreScripts, dockerCases) {
     const { spawnSync } = require("child_process");
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), "oneuptime-npm-start-"),
@@ -811,7 +1329,7 @@ describe("wiring", () => {
           "#!/bin/sh",
           `echo "$*" >> "${calls}"`,
           'case "$*" in',
-          '  "compose run "*) echo oneuptime-database:not-created ;;',
+          ...(dockerCases || NEW_INSTALL_WITHOUT_REGISTRY),
           "esac",
           "exit 0",
           "",
@@ -856,17 +1374,21 @@ describe("wiring", () => {
     }
   }
 
-  test.each([false, true])(
-    "npm start (ignore-scripts=%s) gives a new install its own password and encryption secret before docker compose up",
-    (ignoreScripts) => {
-      // npm start as the repository ships it: its start script and any hook.
-      const shipped = {};
-      for (const name of ["prestart", "start", "poststart"]) {
-        if (ROOT_PACKAGE.scripts[name]) {
-          shipped[name] = ROOT_PACKAGE.scripts[name];
-        }
+  // npm start as the repository ships it: its start script and any hook.
+  function shippedStart() {
+    const shipped = {};
+    for (const name of ["prestart", "start", "poststart"]) {
+      if (ROOT_PACKAGE.scripts[name]) {
+        shipped[name] = ROOT_PACKAGE.scripts[name];
       }
-      const result = npmStartIn(shipped, ignoreScripts);
+    }
+    return shipped;
+  }
+
+  test.each([false, true])(
+    "npm start (ignore-scripts=%s) gives a new install its own password and encryption secret before docker compose up, with no PostgreSQL volume and no registry (#12850)",
+    (ignoreScripts) => {
+      const result = npmStartIn(shippedStart(), ignoreScripts);
 
       expect({ status: result.status, output: result.output }).toEqual({
         status: 0,
@@ -875,7 +1397,9 @@ describe("wiring", () => {
       expect(result.password).toMatch(RANDOM_PASSWORD);
       expect(result.encryptionSecret).toMatch(RANDOM_PASSWORD);
       expect(result.calls).toEqual([
-        DATABASE_STATE_COMMAND.join(" "),
+        // Compose names the volume, Docker has none: the image is never run.
+        COMPOSE_CONFIG_COMMAND.join(" "),
+        volumeListCommand("oneuptime_postgres").join(" "),
         "compose up --remove-orphans -d",
         // npm start records the release the app container runs (RunningVersion.js).
         ...RECORD_RUNNING_VERSION_CALLS,
@@ -883,6 +1407,24 @@ describe("wiring", () => {
       ]);
     },
   );
+
+  test("npm start that cannot tell whether PostgreSQL has its database stops with a placeholder left, before docker compose up (#12850)", () => {
+    // A Docker that answers nothing, as one that cannot be reached.
+    const result = npmStartIn(shippedStart(), false, [
+      '  *) echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;',
+    ]);
+
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain(
+      stopMessage([SETTING, ENCRYPTION_SECRET_SETTING]),
+    );
+    expect(result.password).toBe(PLACEHOLDER);
+    expect(result.encryptionSecret).toBe(PLACEHOLDER);
+    expect(result.calls).toEqual([
+      COMPOSE_CONFIG_COMMAND.join(" "),
+      DATABASE_STATE_COMMAND.join(" "),
+    ]);
+  });
 
   test("a prestart hook would not do: under ignore-scripts npm skips it and Compose creates the database with the placeholder", () => {
     const result = npmStartIn(
@@ -903,7 +1445,7 @@ describe("wiring", () => {
     ]);
   });
 
-  test("run as a script, it never stops npm start, even on a config.env it cannot read", () => {
+  test("run as a script, a fault of its own never stops npm start, even on a config.env it cannot read", () => {
     const { spawnSync } = require("child_process");
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), "oneuptime-database-password-"),

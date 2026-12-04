@@ -258,7 +258,10 @@ client containers `backup.sh` and `restore.sh` run reach it. `npm start`'s
 first step (`Scripts/Install/GenerateDatabasePassword.js`) asks this Docker
 whether the bundled database exists, gives a placeholder `DATABASE_PASSWORD` a
 random value while it does not, and PostgreSQL is created with that value;
-once the database exists, `config.env` is left alone. The Docker Compose
+once the database exists, `config.env` is left alone. With no PostgreSQL
+volume and an image no registry has, it still gives `DATABASE_PASSWORD` and
+`ENCRYPTION_SECRET` random values, from Docker's answer that the volume does
+not exist, and creates nothing (#12850). The Docker Compose
 guide's "Change the database password" block is run as written, pasted whole:
 while PostgreSQL is not running it changes nothing, and while it runs it
 changes the password in PostgreSQL and in `config.env`. Its
@@ -307,10 +310,15 @@ further start changes nothing.
 Every branch of `Scripts/Install/GenerateDatabasePassword.js` with Docker
 stubbed: what counts as a shipped value, which line of `config.env` changes and
 which never do, what it decides for a new install, an existing database, an
-external database or a check that cannot tell, and that it never stops
-`npm start`. npm itself runs the root `start` script in a throwaway copy, with a
-recording `docker` on PATH: the step runs before `docker compose up` with
-`ignore-scripts` on or off, which a `prestart` hook would not.
+external database or a check that cannot tell. It asks Docker whether the
+database's volume exists before it runs a container, so a new install whose
+server cannot pull the PostgreSQL image still gets random values. When it
+cannot tell and a placeholder is left, it stops `npm start` before
+`docker compose up` unless `ONEUPTIME_ALLOW_PLACEHOLDER_SECRETS` is true;
+otherwise it never stops it (#12850). npm itself runs the root `start` script
+in a throwaway copy, with a recording `docker` on PATH: the step runs before
+`docker compose up` with `ignore-scripts` on or off, which a `prestart` hook
+would not, and a stop leaves Compose unstarted.
 
 ### `CheckIngressPorts.test.js`
 
