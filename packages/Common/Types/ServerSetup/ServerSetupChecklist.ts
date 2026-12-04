@@ -12,6 +12,7 @@ import ServerSendingStatusUtil, {
   ServerSendingChannel,
   ServerSendingState,
 } from "../ServerSending/ServerSendingStatus";
+import { SERVER_SETUP_UNDELIVERED_WORDS } from "./ServerSetupUndeliveredWords";
 import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../ServerSending/ServerSetUpProblem";
@@ -643,6 +644,12 @@ export interface ServerSetupCheckResult {
    * OneUptime's own sentences. Left out by an older server.
    */
   reasonWords?: ServerSetUpProblemWords | undefined;
+  /*
+   * Failing because the messages the provider took were not delivered
+   * (#12936): the status line says so (getStatusWords). Left out
+   * otherwise, and by an older server.
+   */
+  isUndelivered?: boolean | undefined;
   // Per channel, for SMS and calls: what went out when.
   channels: Array<ServerChannelStatus & { sentThrough: string | null }>;
   choice: ServerSetupChoice | null;
@@ -899,6 +906,8 @@ export default class ServerSetupChecklistUtil {
     sentThrough?: string | null | undefined;
     reason?: string | null | undefined;
     reasonWords?: ServerSetUpProblemWords | null | undefined;
+    // Failing because what was sent was not delivered (#12936).
+    isUndelivered?: boolean | undefined;
     channels?: ServerSetupCheckResult["channels"] | undefined;
     tests?: Array<ServerSendingChannel> | undefined;
     // What else the check says (ServerSetupCheckResult.notes).
@@ -938,6 +947,9 @@ export default class ServerSetupChecklistUtil {
       // Words only beside the sentence they say.
       ...(data.reason && data.reasonWords
         ? { reasonWords: data.reasonWords }
+        : {}),
+      ...(data.isUndelivered && data.status === ServerSetupStatus.Failing
+        ? { isUndelivered: true }
         : {}),
       channels: data.channels || [],
       choice: choice,
@@ -1060,6 +1072,7 @@ export default class ServerSetupChecklistUtil {
         time: first.failingSince,
         sentThrough: first.sentThrough,
         reason: first.lastFailure,
+        isUndelivered: first.isUndelivered,
         channels: channels,
         tests: tests,
         notes: notes,
@@ -1339,6 +1352,7 @@ export default class ServerSetupChecklistUtil {
         facts: facts,
         time: facts.push.failingSince,
         reason: facts.push.lastFailure,
+        isUndelivered: facts.push.isUndelivered,
         tests: tests,
       });
     }
@@ -1439,7 +1453,19 @@ export default class ServerSetupChecklistUtil {
     backupMadeBy?: ServerSetupBackupMadeBy | undefined;
     backupRefused?: BackupScriptRefusal | undefined;
     backupOffsite?: BackupScriptOffsiteOutcome | undefined;
+    isUndelivered?: boolean | undefined;
   }): string {
+    // Sent, and not delivered (#12936): said so, not that nothing went out.
+    if (check.status === ServerSetupStatus.Failing && check.isUndelivered) {
+      if (check.id === ServerSetupCheckId.SmsAndCalls) {
+        return SERVER_SETUP_UNDELIVERED_WORDS.smsAndCalls;
+      }
+
+      if (check.id === ServerSetupCheckId.BrowserPush) {
+        return SERVER_SETUP_UNDELIVERED_WORDS.push;
+      }
+    }
+
     if (
       check.id === ServerSetupCheckId.Backups &&
       check.status === ServerSetupStatus.Done &&
@@ -1543,6 +1569,10 @@ export default class ServerSetupChecklistUtil {
         sentThrough: readText(row["sentThrough"], 200),
         reason: reason,
         ...(reasonWords ? { reasonWords: reasonWords } : {}),
+        ...(status === ServerSetupStatus.Failing &&
+        row["isUndelivered"] === true
+          ? { isUndelivered: true }
+          : {}),
         channels: channels,
         choice:
           isObject(storedChoice) &&

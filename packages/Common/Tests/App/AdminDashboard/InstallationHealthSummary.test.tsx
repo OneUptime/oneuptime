@@ -75,6 +75,7 @@ import URL from "../../../Types/API/URL";
 import InstallationHealthUtil, {
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
@@ -85,6 +86,7 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
   InstallationHealthLevel,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import { INSTALLATION_HEALTH_SETUP_REASON_WORDS } from "../../../Types/InstallationHealth/InstallationHealthSetupReason";
 import { JSONObject } from "../../../Types/JSON";
 import {
   ServerSendingChannel,
@@ -787,6 +789,9 @@ const CARD_WORDS: Array<string> = [
   // The heartbeat someone outside watches (#12784).
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
   ...Object.values(INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE),
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
+  // A failing channel's words with why (#12942).
+  ...Object.values(INSTALLATION_HEALTH_SETUP_REASON_WORDS),
   ...Object.values(INSTALLATION_HEALTH_WORDS).flatMap(
     (words: { title: string; words: string; fix: string }): Array<string> => {
       return [words.title, words.words, words.fix];

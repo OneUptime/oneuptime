@@ -77,6 +77,9 @@ import {
 import {
   ServerInstallKind,
   ServerSetupChecklistAnswer,
+  ServerSetupCheckId,
+  ServerSetupCheckTier,
+  ServerSetupStatus,
 } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
@@ -84,6 +87,13 @@ import {
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
 import { QueueWaitReading } from "Common/Types/InstallationHealth/QueueBacklog";
+import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
+import {
+  ServerExtendedSendingChannel,
+  ServerSendingChannel,
+  ServerSendingState,
+} from "Common/Types/ServerSending/ServerSendingStatus";
+import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -1538,5 +1548,113 @@ describe("Day 2 readers & secret scrubbing (#12025)", () => {
     expect(second["envVar"]).toBe("DATABASE_PORT");
     expect(String(second["rawValue"])).not.toContain("leaked-pass");
     expect(String(second["message"])).not.toContain("leaked-pass");
+  });
+});
+
+/*
+ * What each provider said, as Admin Health, `npm run doctor` and the
+ * support bundle read it (#12942): scrubbed of what looks like a secret
+ * where the server reads it.
+ */
+describe("what each provider said, where the doctor reads it (#12942)", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("the setup checklist's reasons come scrubbed: a check's and its channels'", async () => {
+    const leaked: string =
+      "Connection refused by smtps://ops:hunter2@smtp.example.com:465";
+
+    jest.spyOn(ServerSetupChecklist, "getAnswer").mockResolvedValue({
+      checks: [
+        {
+          id: ServerSetupCheckId.Email,
+          tier: ServerSetupCheckTier.Required,
+          status: ServerSetupStatus.Failing,
+          isFinished: false,
+          time: "2026-11-10T09:30:00.000Z",
+          sentThrough: "smtp.example.com",
+          reason: leaked,
+          channels: [
+            {
+              channel: ServerSendingChannel.Email,
+              state: ServerSendingState.Failing,
+              hasWorked: true,
+              lastWorkedAt: null,
+              failingSince: "2026-11-10T09:30:00.000Z",
+              lastFailure: leaked,
+              setUpProblem: null,
+              sentThrough: "smtp.example.com",
+            },
+          ],
+          choice: null,
+          canChoose: null,
+          tests: [ServerSendingChannel.Email],
+        },
+      ],
+      openRequired: [ServerSetupCheckId.Email],
+      isHiddenForReader: false,
+    });
+
+    const answer: ServerSetupChecklistAnswer =
+      await DEFAULT_INSTALLATION_HEALTH_READERS.serverSetup();
+
+    expect(JSON.stringify(answer)).not.toContain("hunter2");
+    expect(answer.checks[0]!.reason).toContain("Connection refused by");
+    expect(answer.checks[0]!.channels[0]!.lastFailure).toContain(
+      "Connection refused by",
+    );
+    // Nothing else changes.
+    expect(answer.checks[0]!.status).toBe(ServerSetupStatus.Failing);
+    expect(answer.openRequired).toEqual([ServerSetupCheckId.Email]);
+  });
+});
+
+// Since when a messaging channel fails, as the doctor reads it (#12951).
+describe("a messaging channel's since when, where the doctor reads it (#12951)", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("is read beside what it answered", async () => {
+    jest
+      .spyOn(ServerSendingStatus, "getExtendedChannelStatuses")
+      .mockResolvedValue([
+        {
+          channel: ServerExtendedSendingChannel.Telegram,
+          state: ServerSendingState.Failing,
+          hasWorked: true,
+          lastWorkedAt: "2026-11-09T09:30:00.000Z",
+          failingSince: "2026-11-10T09:30:00.000Z",
+          lastFailure: "Unauthorized",
+          setUpProblem: null,
+        },
+        {
+          channel: ServerExtendedSendingChannel.WhatsApp,
+          state: ServerSendingState.NotSetUp,
+          hasWorked: false,
+          lastWorkedAt: null,
+          failingSince: null,
+          lastFailure: null,
+          setUpProblem: "Meta WhatsApp access token is not configured.",
+        },
+      ]);
+
+    expect(
+      await DEFAULT_INSTALLATION_HEALTH_READERS.extendedSendingChannels!(),
+    ).toEqual([
+      {
+        channel: ServerExtendedSendingChannel.Telegram,
+        state: ServerSendingState.Failing,
+        lastFailure: "Unauthorized",
+        failingSince: "2026-11-10T09:30:00.000Z",
+      },
+      {
+        channel: ServerExtendedSendingChannel.WhatsApp,
+        state: ServerSendingState.NotSetUp,
+        lastFailure: null,
+        failingSince: null,
+      },
+    ]);
   });
 });

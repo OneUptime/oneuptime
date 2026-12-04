@@ -10,6 +10,9 @@ import ServerSendingOutcomes, {
   ServerSendingOutcome,
 } from "./ServerSendingOutcomes";
 import ServerSendingSettings from "./ServerSendingSettings";
+import ServerDeliveryOutcome, {
+  ServerDeliveryChange,
+} from "./ServerDeliveryOutcome";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import { ProbeConnectionStatus } from "../../../Models/DatabaseModels/Probe";
 import ObjectID from "../../../Types/ObjectID";
@@ -17,6 +20,7 @@ import PositiveNumber from "../../../Types/PositiveNumber";
 import ServerSendingStatusUtil, {
   SERVER_EXTENDED_SENDING_CHANNELS,
   SERVER_SENDING_CHANNELS,
+  ServerChannelFailure,
   ServerChannelStatus,
   ServerExtendedSendingChannel,
   ServerGlobalProbesStatus,
@@ -195,6 +199,9 @@ export default class ServerSendingStatus {
       health,
       channel,
     );
+    // Its sends refused, or the messages they sent not delivered (#12936).
+    const failure: ServerChannelFailure =
+      ServerSendingStatusUtil.getFailure(entry);
 
     return {
       channel,
@@ -204,8 +211,8 @@ export default class ServerSendingStatus {
       }),
       hasWorked: Boolean(entry.lastSucceededAt),
       lastWorkedAt: entry.lastSucceededAt,
-      failingSince: entry.failingSince,
-      lastFailure: entry.lastFailure,
+      failingSince: failure.failingSince,
+      lastFailure: failure.lastFailure,
       setUpProblem,
     };
   }
@@ -446,10 +453,18 @@ export default class ServerSendingStatus {
       outcome.scope || ServerSendingFailureScope.Server;
 
     /*
+     * What was said after the provider took a message (#12936), by its own
+     * rules (ServerDeliveryOutcome): null for how a send went.
+     */
+    const delivery: ServerDeliveryChange | null =
+      ServerDeliveryOutcome.getChange(outcome, now);
+
+    /*
      * A recipient's refusal with no recipient named has nowhere to be kept:
      * it is only that email's, on its log row.
      */
     if (
+      !delivery &&
       !outcome.succeeded &&
       scope === ServerSendingFailureScope.Recipient &&
       !recipient
@@ -460,6 +475,10 @@ export default class ServerSendingStatus {
     const isNews: (entry: ServerSendingHealthEntry) => boolean = (
       entry: ServerSendingHealthEntry,
     ): boolean => {
+      if (delivery) {
+        return delivery.isNews(entry);
+      }
+
       if (outcome.succeeded) {
         return ServerSendingStatusUtil.shouldWriteSucceeded(
           entry,
@@ -488,6 +507,10 @@ export default class ServerSendingStatus {
     ) => ServerSendingHealthEntry = (
       entry: ServerSendingHealthEntry,
     ): ServerSendingHealthEntry => {
+      if (delivery) {
+        return delivery.written(entry);
+      }
+
       if (outcome.succeeded) {
         return ServerSendingStatusUtil.withSucceeded(entry, now, recipient);
       }
