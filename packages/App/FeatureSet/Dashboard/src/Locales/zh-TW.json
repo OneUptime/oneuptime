@@ -68948,5 +68948,6 @@
   "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 小時，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。",
   "Its probe, {{probe}}, is {{count}} hours behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 小時，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。",
   "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled.": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 分鐘，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。",
-  "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 分鐘，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。"
+  "Its probe, {{probe}}, is {{count}} minutes behind on its network device polls, so this device waits its turn. Its monitors keep the status of their last poll until it is polled._one": "其探測器 {{probe}} 的網路裝置輪詢落後 {{count}} 分鐘，因此該裝置正在排隊等待輪詢。在被輪詢之前，其監測器會保留上次輪詢的狀態。",
+  "Saved view: {{name}} (unsaved changes)": "已儲存的檢視：{{name}}（未儲存的變更）"
 }

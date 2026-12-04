@@ -163,7 +163,11 @@ function aView(id: string, name: string): TableView {
   const view: TableView = new TableView();
   view.id = new ObjectID(id);
   view.name = name;
-  view.query = {};
+  /*
+   * The filter the table below shows, so the table shows each view as it
+   * is kept: no unsaved changes to offer Discard Changes for (#12703).
+   */
+  view.query = { isDisabled: true } as never;
   view.sort = {};
   view.itemsOnPage = 10;
   return view;
