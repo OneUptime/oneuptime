@@ -12,6 +12,7 @@ import {
 } from "./ExternalCalendarText";
 import moment from "moment-timezone";
 import path from "path";
+import { HeapInfo } from "v8";
 import { Worker } from "worker_threads";
 
 /*
@@ -28,7 +29,11 @@ import { Worker } from "worker_threads";
  *      with a memory cap, a step budget for repeating events, and a time
  *      limit after which it is terminated - a rule written never to match,
  *      on which ical.js never returns, costs a thread for the limit and
- *      nothing else;
+ *      nothing else. The memory cap is held twice: by the worker's
+ *      resourceLimits, and by reading its heap while it works and stopping
+ *      it past the cap. The App starts with --max-old-space-size, and that
+ *      flag overrides a worker's resourceLimits: on their own they let the
+ *      worker grow to the App's own heap limit (#12673);
  *   3. what the worker answers is checked field by field before anything
  *      is kept.
  *
@@ -47,8 +52,19 @@ export const EXTERNAL_CALENDAR_MAX_RECURRENCE_STEPS_PER_EVENT: number = 50000;
 // The most occurrences the worker sends back, before the window is applied exactly.
 export const EXTERNAL_CALENDAR_MAX_RAW_OCCURRENCES: number = 20000;
 
-// The worker's heap, in megabytes.
+/*
+ * The worker's heap, in megabytes. The largest calendar a link may answer
+ * (EXTERNAL_CALENDAR_MAX_BYTES of the smallest events there are) is worked
+ * out in about 155.
+ */
 export const EXTERNAL_CALENDAR_WORKER_MEMORY_IN_MB: number = 192;
+
+/*
+ * How often the worker's heap is read while it works. Even a worker that
+ * does nothing but allocate grows by a few tens of megabytes between two
+ * reads.
+ */
+export const EXTERNAL_CALENDAR_WORKER_HEAP_CHECK_INTERVAL_IN_MS: number = 20;
 
 const MILLISECONDS_PER_DAY: number = 24 * 60 * 60 * 1000;
 
@@ -91,6 +107,7 @@ export interface ExternalCalendarExpansionOptions {
   now: Date;
   // Tests shorten these.
   timeLimitInMs?: number | undefined;
+  memoryLimitInMb?: number | undefined;
   maxSteps?: number | undefined;
   maxStepsPerEvent?: number | undefined;
   maxRawOccurrences?: number | undefined;
@@ -134,6 +151,8 @@ type WorkerAnswer = WorkerSuccess | { ok: false; reason: "NotACalendar" };
 // Why the worker did not answer.
 enum WorkerFailure {
   TimedOut = "TimedOut",
+  // Its heap grew past the cap, and it was stopped.
+  TooLarge = "TooLarge",
   Crashed = "Crashed",
 }
 
@@ -199,10 +218,19 @@ export default class ExternalCalendarExpansion {
         maxOccurrences:
           options.maxRawOccurrences ?? EXTERNAL_CALENDAR_MAX_RAW_OCCURRENCES,
       },
-      options.timeLimitInMs ?? EXTERNAL_CALENDAR_EXPANSION_TIME_LIMIT_IN_MS,
+      {
+        timeLimitInMs:
+          options.timeLimitInMs ?? EXTERNAL_CALENDAR_EXPANSION_TIME_LIMIT_IN_MS,
+        memoryLimitInMb:
+          options.memoryLimitInMb ?? EXTERNAL_CALENDAR_WORKER_MEMORY_IN_MB,
+      },
     );
 
-    if (answer === WorkerFailure.TimedOut || answer === WorkerFailure.Crashed) {
+    if (
+      answer === WorkerFailure.TimedOut ||
+      answer === WorkerFailure.TooLarge ||
+      answer === WorkerFailure.Crashed
+    ) {
       return { ok: false, error: ExternalCalendarReadError.TooComplex };
     }
 
@@ -219,8 +247,9 @@ export default class ExternalCalendarExpansion {
   }
 
   /*
-   * Runs the worker on `input`, terminating it after `timeLimitInMs`. Any
-   * answer that is not one of the worker's two shapes counts as a crash.
+   * Runs the worker on `input`, terminating it after `timeLimitInMs`, or
+   * once its heap holds more than `memoryLimitInMb`. Any answer that is not
+   * one of the worker's two shapes counts as a crash.
    */
   private static async runWorker(
     input: {
@@ -231,7 +260,10 @@ export default class ExternalCalendarExpansion {
       maxStepsPerSeries: number;
       maxOccurrences: number;
     },
-    timeLimitInMs: number,
+    limits: {
+      timeLimitInMs: number;
+      memoryLimitInMb: number;
+    },
   ): Promise<WorkerAnswer | WorkerFailure> {
     return await new Promise<WorkerAnswer | WorkerFailure>(
       (resolve: (value: WorkerAnswer | WorkerFailure) => void) => {
@@ -241,8 +273,9 @@ export default class ExternalCalendarExpansion {
         try {
           worker = new Worker(EXTERNAL_CALENDAR_WORKER_PATH, {
             workerData: input,
+            // What holds the cap where node runs without --max-old-space-size.
             resourceLimits: {
-              maxOldGenerationSizeMb: EXTERNAL_CALENDAR_WORKER_MEMORY_IN_MB,
+              maxOldGenerationSizeMb: limits.memoryLimitInMb,
               maxYoungGenerationSizeMb: 32,
               stackSizeMb: 4,
             },
@@ -263,6 +296,7 @@ export default class ExternalCalendarExpansion {
 
           isSettled = true;
           clearTimeout(timer);
+          clearInterval(heapCheck);
           resolve(value);
           // Its answer is in; whatever it is still doing is not wanted.
           worker.terminate().catch(() => {
@@ -272,7 +306,39 @@ export default class ExternalCalendarExpansion {
 
         const timer: NodeJS.Timeout = setTimeout(() => {
           settle(WorkerFailure.TimedOut);
-        }, timeLimitInMs);
+        }, limits.timeLimitInMs);
+
+        /*
+         * What holds it where node runs with --max-old-space-size, as the
+         * App always does: that flag overrides resourceLimits. The heap is
+         * read every EXTERNAL_CALENDAR_WORKER_HEAP_CHECK_INTERVAL_IN_MS, one
+         * read at a time, and V8 answers in the middle of a loop that never
+         * returns too.
+         */
+        const memoryLimitInBytes: number = limits.memoryLimitInMb * 1024 * 1024;
+        let isReadingHeap: boolean = false;
+
+        const heapCheck: NodeJS.Timeout = setInterval(() => {
+          if (isReadingHeap) {
+            return;
+          }
+
+          isReadingHeap = true;
+
+          worker
+            .getHeapStatistics()
+            .then((heap: HeapInfo): void => {
+              isReadingHeap = false;
+
+              if (heap.used_heap_size > memoryLimitInBytes) {
+                settle(WorkerFailure.TooLarge);
+              }
+            })
+            .catch(() => {
+              // Not started yet, or ended: its exit settles that.
+              isReadingHeap = false;
+            });
+        }, EXTERNAL_CALENDAR_WORKER_HEAP_CHECK_INTERVAL_IN_MS);
 
         worker.once("message", (message: unknown) => {
           settle(this.readWorkerAnswer(message) ?? WorkerFailure.Crashed);
