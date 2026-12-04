@@ -1,5 +1,10 @@
 import { translationKey } from "../Translator";
 import VersionUtil from "../../Utils/VersionUtil";
+import MigrationRunUtil, {
+  MigrationRunSnapshot,
+  MigrationRunStatus,
+} from "../Database/MigrationRun";
+import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
 
 /*
  * AN UPGRADE THAT HAS NOT FINISHED, AS ONEUPTIME HEALTH SAYS IT (#12883).
@@ -20,12 +25,27 @@ import VersionUtil from "../../Utils/VersionUtil";
  * to this release - leaves no finding behind. The rows outlive the migrate
  * Job, which Kubernetes deletes with its log a day after it ends.
  *
+ * Better still is what the new release's runner keeps of its run while it
+ * goes (MigrationRun, Types/Database/MigrationRun): the migration it is on,
+ * its place, and a heartbeat every 15 seconds. The latest run of a release
+ * newer than this one is the upgrade: being applied while its heartbeat
+ * goes on, stopped once it has been silent for 2 minutes, failed with the
+ * error it recorded, and over once it is done. The failures are read only
+ * when no newer release has a run: before its runner kept one.
+ *
  * Pure, with no Node or browser APIs.
  */
 
 export enum InstallationHealthUpgradeState {
   // A migration of it failed: the upgrade stopped there.
   Failed = "failed",
+  // Its migrations are being applied: this release serves until they are.
+  Running = "running",
+  /*
+   * What applied its migrations stopped saying it goes on - killed, or cut
+   * off from the database - before it could say how it ended.
+   */
+  Stopped = "stopped",
 }
 
 // An upgrade to a newer release than this server runs, that has not finished.
@@ -33,12 +53,23 @@ export interface InstallationHealthUpgrade {
   // The release it upgrades to: "18.4.0".
   targetVersion: string;
   state: InstallationHealthUpgradeState;
-  // The migration it stopped at.
+  // The migration it is on, or stopped at; empty when it was between two.
   migrationName: string;
   // Why that migration failed, as its runner recorded it.
   reason: string;
   // When it failed (ISO); null when not known.
   failedAt: string | null;
+  /*
+   * What its run's row says besides (MigrationRun): the migration's place
+   * among the ones its step applies, from 1, and how many; how long that
+   * migration - or the run, between two - has run; and how long since the
+   * run last said it goes on. Left out of what the failures alone tell,
+   * and by a server from before them.
+   */
+  migrationIndex?: number | null | undefined;
+  migrationTotal?: number | null | undefined;
+  runningForMs?: number | null | undefined;
+  silentForMs?: number | null | undefined;
 }
 
 /*
@@ -79,6 +110,82 @@ export const INSTALLATION_HEALTH_UPGRADE_STUCK_FIX: Readonly<{
   ),
 };
 
+/*
+ * An upgrade whose migrations are being applied, on a migration whose place
+ * is not known, and between two migrations: the catalogue's
+ * UpgradeInProgress words name the migration and its place.
+ */
+export const INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS: Readonly<{
+  migration: string;
+  betweenMigrations: string;
+}> = {
+  migration: translationKey(
+    "Upgrading to {{target}}: migration {{name}} has run for {{elapsed}}. OneUptime keeps serving on {{current}} until it finishes.",
+  ),
+  betweenMigrations: translationKey(
+    "Upgrading to {{target}}: its migrations have run for {{elapsed}}. OneUptime keeps serving on {{current}} until they finish.",
+  ),
+};
+
+/*
+ * An upgrade that stopped, besides the catalogue's UpgradeStuck words (a
+ * migration of it failed): one that failed between two migrations, and one
+ * whose runner stopped saying it goes on, in a migration or between two.
+ */
+export const INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS: Readonly<{
+  failedBetweenMigrations: string;
+  stopped: string;
+  stoppedBetweenMigrations: string;
+}> = {
+  failedBetweenMigrations: translationKey(
+    "The upgrade to {{target}} stopped on {{time}}, so OneUptime still runs {{current}}. The error: {{reason}}",
+  ),
+  stopped: translationKey(
+    "The upgrade to {{target}} stopped reporting {{silence}} ago, in its database migration {{name}}, so OneUptime still runs {{current}}. What applied it stopped without saying why: it was killed, or lost the database.",
+  ),
+  stoppedBetweenMigrations: translationKey(
+    "The upgrade to {{target}} stopped reporting {{silence}} ago, so OneUptime still runs {{current}}. What applied its migrations stopped without saying why: it was killed, or lost the database.",
+  ),
+};
+
+/*
+ * The fix of an upgrade whose runner stopped saying it goes on: see why it
+ * stopped, then apply what is left, the install's own way; on an install
+ * that does not say what it is, both ways.
+ */
+export const INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX: Readonly<{
+  kubernetes: string;
+  dockerCompose: string;
+  anyInstall: string;
+}> = {
+  kubernetes: translationKey(
+    "See why the migrate Job stopped (kubectl describe job -n <namespace> -l app=<release>-migrate, or diagnose.sh). Then delete it and run helm upgrade again: a new migrate Job applies the migrations that are left.",
+  ),
+  dockerCompose: translationKey(
+    "See why OneUptime stopped in docker compose logs app, then run npm run update again: OneUptime applies the migrations that are left when it starts.",
+  ),
+  anyInstall: translationKey(
+    "See why it stopped in its log, then run the upgrade again: on Kubernetes, delete the migrate Job and run helm upgrade; on Docker Compose, run npm run update.",
+  ),
+};
+
+/*
+ * What OneUptime Health says of an upgrade (describe), and what fills it
+ * in: InstallationHealthUtil.upgradeFindings makes the finding of it.
+ */
+export interface UpgradeHealthSentence {
+  // Stopped, so something to fix; else being applied, worth a look.
+  isStuck: boolean;
+  // The words and the fix; null where the catalogue's own are said.
+  words: string | null;
+  fix: string | null;
+  values: Record<string, string>;
+  // How long, in milliseconds, by placeholder: {{elapsed}}, {{silence}}.
+  durations: Record<string, number>;
+  // When (ISO), by placeholder: {{time}}.
+  times: Record<string, string>;
+}
+
 const isObject: (value: unknown) => value is Record<string, unknown> = (
   value: unknown,
 ): value is Record<string, unknown> => {
@@ -94,6 +201,24 @@ const isTime: (value: unknown) => value is string = (
 const STATES: ReadonlyArray<string> = Object.values(
   InstallationHealthUpgradeState,
 );
+
+// A count a row or an answer holds: a whole number, from 0.
+const countOf: (value: unknown) => number | null = (
+  value: unknown,
+): number | null => {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
+    ? value
+    : null;
+};
+
+// How long, in milliseconds: a number from 0.
+const durationOf: (value: unknown) => number | null = (
+  value: unknown,
+): number | null => {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : null;
+};
 
 export default class UpgradeHealthUtil {
   /*
@@ -133,6 +258,94 @@ export default class UpgradeHealthUtil {
     }
 
     return failures;
+  }
+
+  /*
+   * The upgrade under way, from the latest runs of the migrations (newest
+   * first, as MigrationRunReader reads them): the latest run of a release
+   * newer than `currentVersion` says how it goes (fromRun). Without one -
+   * before its runner kept a run - the failures say whether it stopped
+   * (fromFailures).
+   */
+  public static fromRuns(data: {
+    currentVersion: string;
+    runs: Array<MigrationRunSnapshot>;
+    failures: Array<UpgradeMigrationFailure>;
+    nowMs: number;
+  }): InstallationHealthUpgrade | null {
+    const run: MigrationRunSnapshot | undefined = data.runs.find(
+      (candidate: MigrationRunSnapshot): boolean => {
+        return (
+          VersionUtil.compare(candidate.appVersion, data.currentVersion) === 1
+        );
+      },
+    );
+
+    if (!run) {
+      return UpgradeHealthUtil.fromFailures({
+        currentVersion: data.currentVersion,
+        failures: data.failures,
+        nowMs: data.nowMs,
+      });
+    }
+
+    return UpgradeHealthUtil.fromRun(run);
+  }
+
+  /*
+   * A newer release's run, as an upgrade: being applied while its heartbeat
+   * goes on, stopped once it has been silent for longer than
+   * MIGRATION_RUN_STOPPED_AFTER_MS, failed with the error it recorded. A run
+   * that is done, or that stopped or failed more than
+   * UPGRADE_FAILURE_SHOWN_FOR_MS before it was read, is no upgrade to tell.
+   */
+  public static fromRun(
+    run: MigrationRunSnapshot,
+  ): InstallationHealthUpgrade | null {
+    const readAtMs: number = Date.parse(run.readAt);
+    const upgrade: InstallationHealthUpgrade = {
+      targetVersion:
+        VersionUtil.canonicalize(run.appVersion) || String(run.appVersion),
+      state: InstallationHealthUpgradeState.Running,
+      migrationName: run.migrationName || "",
+      reason: run.errorMessage || UPGRADE_NO_ERROR_RECORDED,
+      failedAt: null,
+      migrationIndex: run.migrationIndex,
+      migrationTotal: run.migrationTotal,
+    };
+
+    if (run.status === MigrationRunStatus.Done) {
+      return null;
+    }
+
+    if (run.status === MigrationRunStatus.Running) {
+      if (!MigrationRunUtil.isStopped(run)) {
+        return {
+          ...upgrade,
+          runningForMs: MigrationRunUtil.getRunningForMs(run),
+        };
+      }
+
+      const silentForMs: number = MigrationRunUtil.getSilentForMs(run);
+
+      return silentForMs > UPGRADE_FAILURE_SHOWN_FOR_MS
+        ? null
+        : {
+            ...upgrade,
+            state: InstallationHealthUpgradeState.Stopped,
+            silentForMs: silentForMs,
+          };
+    }
+
+    const failedAt: string = run.finishedAt || run.heartbeatAt;
+
+    return readAtMs - Date.parse(failedAt) > UPGRADE_FAILURE_SHOWN_FOR_MS
+      ? null
+      : {
+          ...upgrade,
+          state: InstallationHealthUpgradeState.Failed,
+          failedAt: failedAt,
+        };
   }
 
   /*
@@ -199,17 +412,17 @@ export default class UpgradeHealthUtil {
     const state: unknown = value["state"];
     const migrationName: unknown = value["migrationName"];
 
+    // An upgrade between two migrations names none (#12883).
     if (
       !VersionUtil.isValid(targetVersion) ||
       typeof state !== "string" ||
       !STATES.includes(state) ||
-      typeof migrationName !== "string" ||
-      !migrationName.trim()
+      typeof migrationName !== "string"
     ) {
       return null;
     }
 
-    return {
+    const upgrade: InstallationHealthUpgrade = {
       targetVersion: String(targetVersion),
       state: state as InstallationHealthUpgradeState,
       migrationName: migrationName.trim(),
@@ -218,6 +431,103 @@ export default class UpgradeHealthUtil {
           ? value["reason"].trim()
           : UPGRADE_NO_ERROR_RECORDED,
       failedAt: isTime(value["failedAt"]) ? value["failedAt"] : null,
+    };
+    const extras: Record<string, number | null> = {
+      migrationIndex: countOf(value["migrationIndex"]),
+      migrationTotal: countOf(value["migrationTotal"]),
+      runningForMs: durationOf(value["runningForMs"]),
+      silentForMs: durationOf(value["silentForMs"]),
+    };
+
+    // What a server from before the runs' rows answered reads as it was.
+    for (const [key, extra] of Object.entries(extras)) {
+      if (extra !== null) {
+        (upgrade as unknown as Record<string, unknown>)[key] = extra;
+      }
+    }
+
+    return upgrade;
+  }
+
+  /*
+   * What OneUptime Health says of an upgrade: being applied, with the
+   * migration it is on, its place and how long it has run; stopped, with
+   * how long it has been silent; failed, with its error. The fix is the
+   * install's own (installKind); on one that does not say, both.
+   */
+  public static describe(data: {
+    upgrade: InstallationHealthUpgrade;
+    currentVersion: string;
+    installKind?: ServerInstallKind | null | undefined;
+  }): UpgradeHealthSentence {
+    const upgrade: InstallationHealthUpgrade = data.upgrade;
+    const name: string = upgrade.migrationName.trim();
+    const values: Record<string, string> = {
+      target: upgrade.targetVersion,
+      current: data.currentVersion,
+      ...(name ? { name: name } : {}),
+    };
+    const isKubernetes: boolean =
+      data.installKind === ServerInstallKind.Kubernetes;
+    const isDockerCompose: boolean =
+      data.installKind === ServerInstallKind.DockerCompose;
+
+    if (upgrade.state === InstallationHealthUpgradeState.Running) {
+      const index: number | null = countOf(upgrade.migrationIndex);
+      const total: number | null = countOf(upgrade.migrationTotal);
+      const isPlaced: boolean =
+        Boolean(name) &&
+        index !== null &&
+        total !== null &&
+        index >= 1 &&
+        index <= total;
+
+      return {
+        isStuck: false,
+        words: isPlaced
+          ? null
+          : name
+            ? INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS.migration
+            : INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS.betweenMigrations,
+        fix: null,
+        values: isPlaced
+          ? { ...values, index: String(index), total: String(total) }
+          : values,
+        durations: { elapsed: durationOf(upgrade.runningForMs) || 0 },
+        times: {},
+      };
+    }
+
+    if (upgrade.state === InstallationHealthUpgradeState.Stopped) {
+      return {
+        isStuck: true,
+        words: name
+          ? INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS.stopped
+          : INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS.stoppedBetweenMigrations,
+        fix: isKubernetes
+          ? INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.kubernetes
+          : isDockerCompose
+            ? INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.dockerCompose
+            : INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.anyInstall,
+        values: values,
+        durations: { silence: durationOf(upgrade.silentForMs) || 0 },
+        times: {},
+      };
+    }
+
+    return {
+      isStuck: true,
+      words: name
+        ? null
+        : INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS.failedBetweenMigrations,
+      fix: isKubernetes
+        ? INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes
+        : isDockerCompose
+          ? INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.dockerCompose
+          : null,
+      values: { ...values, reason: upgrade.reason },
+      durations: {},
+      times: upgrade.failedAt ? { time: upgrade.failedAt } : {},
     };
   }
 

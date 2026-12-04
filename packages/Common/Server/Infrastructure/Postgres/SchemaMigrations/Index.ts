@@ -1334,6 +1334,7 @@ import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexData
 import { AddScheduleOnCallHours1809189520000 } from "./1809189520000-AddScheduleOnCallHours";
 import { AddInstanceEncryptionKeyCheck1809260000000 } from "./1809260000000-AddInstanceEncryptionKeyCheck";
 import { AddEncryptionSecretRotation1809260010000 } from "./1809260010000-AddEncryptionSecretRotation";
+import { AddMigrationRun1809270000000 } from "./1809270000000-AddMigrationRun";
 
 export default [
   InitialMigration,
@@ -2672,4 +2673,5 @@ export default [
   AddScheduleOnCallHours1809189520000,
   AddInstanceEncryptionKeyCheck1809260000000,
   AddEncryptionSecretRotation1809260010000,
+  AddMigrationRun1809270000000,
 ];

@@ -24,6 +24,7 @@ import SchemaMigrationWait, {
   SchemaMigrationWaitTimeoutError,
 } from "./Postgres/SchemaMigrationWait";
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
+import MigrationRunRecorder from "../Utils/Database/MigrationRunRecorder";
 import Exception from "../../Types/Exception/Exception";
 import Sleep from "../../Types/Sleep";
 import { DataSource, DataSourceOptions, QueryRunner } from "typeorm";
@@ -440,9 +441,10 @@ export default class Database {
                 /*
                  * This pool sees whether a migration that runs long waits
                  * for a lock: the migrations' own connection is busy with
-                 * it (#12884).
+                 * it (#12884). And the run's row is written through it, for
+                 * every build to read (#12883).
                  */
-                { observer: dataSource },
+                { observer: dataSource, recorder: MigrationRunRecorder },
               );
             } else {
               /*

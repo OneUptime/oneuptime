@@ -10,6 +10,10 @@ import MigrationProgressLog, {
   boundedLockWaitDescriber,
   MigrationKind,
 } from "Common/Server/Utils/Database/MigrationProgressLog";
+import MigrationRunRecorder, {
+  MigrationRunStep,
+} from "Common/Server/Utils/Database/MigrationRunRecorder";
+import { MigrationRunPhase } from "Common/Types/Database/MigrationRun";
 import { PostgresLockTimeoutMs } from "Common/Server/EnvironmentConfig";
 import { withPostgresAdvisoryLock } from "Common/Server/Utils/Database/PostgresAdvisoryLock";
 import logger from "Common/Server/Utils/Logger";
@@ -120,6 +124,15 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
     describeWait: boundedLockWaitDescriber(PostgresLockTimeoutMs),
   });
 
+  /*
+   * And in the run's row, for every build to read: in the migrate Job its
+   * run goes on, and a boot that migrates writes a run of its own (#12883).
+   */
+  const step: MigrationRunStep = MigrationRunRecorder.beginStep({
+    phase: MigrationRunPhase.DataMigration,
+    dataSource: dataSource,
+  });
+
   await withPostgresAdvisoryLock(
     dataSource,
     {
@@ -182,6 +195,11 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
             name: migration.name,
             index: pendingMigrations.indexOf(migration) + 1,
           });
+          MigrationRunRecorder.migrationStarted({
+            name: migration.name,
+            index: pendingMigrations.indexOf(migration) + 1,
+            total: pendingMigrations.length,
+          });
 
           await migration.migrate();
 
@@ -217,6 +235,7 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
             migrationType: MigrationFailureType.DataMigration,
             error: err,
           });
+          await MigrationRunRecorder.fail(err);
 
           logger.debug("Rolling back Database Migration:" + migration.name, {
             service: "workers",
@@ -239,7 +258,11 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
         }
       }
     },
-  );
+  ).catch(async (err: unknown): Promise<never> => {
+    // The lock, or the connection holding it, failed: the run says so.
+    await MigrationRunRecorder.fail(err);
+    throw err;
+  });
 
   /*
    * Propagate the failure now the chain has halted and the advisory lock has
@@ -260,6 +283,8 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
       `Data migration "${failure.name}" failed; halting the migration chain (every migration after it is skipped until this one succeeds). Underlying error: ${underlying.message}`,
     );
   }
+
+  await MigrationRunRecorder.endStep(step);
 };
 
 export default RunDatabaseMigrations;

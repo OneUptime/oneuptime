@@ -49,9 +49,8 @@ import SelfHeartbeatHealthUtil, {
   SelfHeartbeatAttempt,
 } from "./SelfHeartbeatHealth";
 import UpgradeHealthUtil, {
-  INSTALLATION_HEALTH_UPGRADE_STUCK_FIX,
   InstallationHealthUpgrade,
-  InstallationHealthUpgradeState,
+  UpgradeHealthSentence,
 } from "./UpgradeHealth";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
@@ -151,6 +150,11 @@ export enum InstallationHealthFindingId {
    * (#12883): a migration of it failed, and this release serves meanwhile.
    */
   UpgradeStuck = "upgrade-stuck",
+  /*
+   * An upgrade to a newer release whose migrations are being applied
+   * (#12883): which one, its place, and how long it has run.
+   */
+  UpgradeInProgress = "upgrade-in-progress",
   ClickhouseDisk = "clickhouse-disk",
   QueueBacklog = "queue-backlog",
   /*
@@ -509,6 +513,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Fix what the error names, then run the upgrade again: on Kubernetes, delete the failed migrate Job and run helm upgrade; on Docker Compose, run npm run update.",
+    ),
+  },
+  [InstallationHealthFindingId.UpgradeInProgress]: {
+    title: translationKey("Upgrade"),
+    words: translationKey(
+      "Upgrading to {{target}}: migration {{index}} of {{total}} ({{name}}) has run for {{elapsed}}. OneUptime keeps serving on {{current}} until it finishes.",
+    ),
+    fix: translationKey(
+      "Nothing to do while it runs: OneUptime moves to {{target}} once its migrations are applied. Follow it on the Migrations page.",
     ),
   },
   [InstallationHealthFindingId.ClickhouseDisk]: {
@@ -1117,8 +1130,9 @@ export interface InstallationHealthFacts {
   } | null;
   /*
    * An upgrade to a newer release than this server runs that has not
-   * finished (#12883), from what that release's migrations recorded. Null
-   * or left out when there is none, and by a reader that does not ask.
+   * finished (#12883), from what that release's migrations recorded: being
+   * applied, stopped, or failed. Null or left out when there is none, and
+   * by a reader that does not ask.
    */
   upgrade?: InstallationHealthUpgrade | null | undefined;
   clickhouseDisks: Array<{
@@ -2402,47 +2416,64 @@ export default class InstallationHealthUtil {
   }
 
   /*
-   * An upgrade to a newer release that stopped on a failed migration
-   * (#12883): something to fix, since this release serves until the
-   * migration runs. Its fix is the install's own; on one that does not say
-   * what it is, both.
+   * An upgrade to a newer release that has not finished (#12883): one that
+   * stopped - a migration failed, or what applied them went silent - is
+   * something to fix, since this release serves until its migrations run;
+   * one whose migrations are being applied is worth a look, with the
+   * migration it is on and how long it has run. The words and the fix are
+   * UpgradeHealthUtil.describe's, the fix the install's own.
    */
   public static upgradeFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
     const upgrade: InstallationHealthUpgrade | null = facts.upgrade || null;
 
-    if (!upgrade || upgrade.state !== InstallationHealthUpgradeState.Failed) {
+    if (!upgrade) {
       return [];
     }
 
+    const sentence: UpgradeHealthSentence = UpgradeHealthUtil.describe({
+      upgrade: upgrade,
+      currentVersion: facts.version.current,
+      installKind: facts.queueWorkers?.installKind,
+    });
+    const id: InstallationHealthFindingId = sentence.isStuck
+      ? InstallationHealthFindingId.UpgradeStuck
+      : InstallationHealthFindingId.UpgradeInProgress;
     const catalogue: { title: string; words: string; fix: string } =
-      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.UpgradeStuck];
-    const installKind: ServerInstallKind | undefined =
-      facts.queueWorkers?.installKind;
+      INSTALLATION_HEALTH_WORDS[id];
+    const words: string = sentence.words || catalogue.words;
+    const plurals: Record<string, InstallationHealthPlural> = {};
+
+    // How long, in the reader's plural: "has run for 9 minutes".
+    for (const [key, ms] of Object.entries(sentence.durations)) {
+      const amount: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(ms);
+
+      plurals[key] = {
+        count: amount.count,
+        ...INSTALLATION_HEALTH_BEHIND_BY[amount.unit],
+      };
+    }
 
     return [
       InstallationHealthUtil.finding({
-        id: InstallationHealthFindingId.UpgradeStuck,
-        level: InstallationHealthLevel.Fix,
+        id: id,
+        level: sentence.isStuck
+          ? InstallationHealthLevel.Fix
+          : InstallationHealthLevel.Warn,
         title: catalogue.title,
-        words: catalogue.words,
-        fix:
-          installKind === ServerInstallKind.Kubernetes
-            ? INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes
-            : installKind === ServerInstallKind.DockerCompose
-              ? INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.dockerCompose
-              : catalogue.fix,
+        words: words,
+        fix: sentence.fix || catalogue.fix,
         values: {
-          target: upgrade.targetVersion,
-          current: facts.version.current,
-          name: upgrade.migrationName,
-          reason: upgrade.reason,
-          ...(upgrade.failedAt
-            ? {}
-            : { time: InstallationHealthUtil.formatTime(null) }),
+          ...sentence.values,
+          // A failure whose time is not known says so, in words.
+          ...(words.includes("{{time}}") && !sentence.times["time"]
+            ? { time: InstallationHealthUtil.formatTime(null) }
+            : {}),
         },
-        times: upgrade.failedAt ? { time: upgrade.failedAt } : undefined,
+        plurals: Object.keys(plurals).length > 0 ? plurals : undefined,
+        times:
+          Object.keys(sentence.times).length > 0 ? sentence.times : undefined,
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
       }),
     ];

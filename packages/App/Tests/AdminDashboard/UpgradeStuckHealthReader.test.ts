@@ -21,7 +21,11 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
   InstallationHealthLevel,
 } from "Common/Types/InstallationHealth/InstallationHealth";
-import { INSTALLATION_HEALTH_UPGRADE_STUCK_FIX } from "Common/Types/InstallationHealth/UpgradeHealth";
+import {
+  INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX,
+  INSTALLATION_HEALTH_UPGRADE_STUCK_FIX,
+  INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS,
+} from "Common/Types/InstallationHealth/UpgradeHealth";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import OneUptimeDate from "Common/Types/Date";
 import { ServerInstallKind } from "Common/Types/ServerSetup/ServerSetupChecklist";
@@ -64,6 +68,35 @@ interface Database {
   applied: Array<string>;
   // MigrationFailure's rows, by runner.
   failures: Record<string, JSONArray>;
+  /*
+   * MigrationRun's latest rows, newest first (#12883); left out, the table
+   * is not there yet, as on a release before it.
+   */
+  runs?: Array<JSONObject> | undefined;
+}
+
+// When the old release reads, by the database's clock.
+const READ_AT: string = "2026-12-04T12:00:00.000Z";
+
+// The 18.4.0 migrate Job's run, as PostgreSQL hands its row: 9 minutes into migration 12 of 31.
+function runRow(overrides: JSONObject = {}): JSONObject {
+  return {
+    appVersion: "18.4.0",
+    runner: "MigrateJob",
+    hostName: "oneuptime-migrate-7-x2k9q",
+    status: "Running",
+    phase: "PostgresSchema",
+    migrationName: NEW_RELEASE_MIGRATION,
+    migrationIndex: 12,
+    migrationTotal: 31,
+    errorMessage: null,
+    startedAt: new Date("2026-12-04T11:45:00.000Z"),
+    heartbeatAt: new Date("2026-12-04T11:59:50.000Z"),
+    migrationStartedAt: new Date("2026-12-04T11:51:00.000Z"),
+    finishedAt: null,
+    readAt: new Date(READ_AT),
+    ...overrides,
+  };
 }
 
 function failureRow(overrides: JSONObject = {}): JSONObject {
@@ -97,6 +130,10 @@ function useDatabase(database: Database): void {
       return database.failures[String(parameters?.[0])] || [];
     }
 
+    if (sql.includes('FROM "MigrationRun"') && database.runs) {
+      return database.runs;
+    }
+
     if (sql.includes('FROM "DataMigrations"')) {
       // Every data migration of 18.3.0 has run.
       return DataMigrationsList.map(
@@ -109,11 +146,10 @@ function useDatabase(database: Database): void {
     throw new Error(`Not expected: ${sql}`);
   };
 
-  jest
-    .spyOn(PostgresAppInstance, "getDataSource")
-    .mockReturnValue({ query: query } as unknown as ReturnType<
-      typeof PostgresAppInstance.getDataSource
-    >);
+  jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue({
+    isInitialized: true,
+    query: query,
+  } as unknown as ReturnType<typeof PostgresAppInstance.getDataSource>);
 }
 
 function readers(installKind: ServerInstallKind): InstallationHealthReaders {
@@ -284,5 +320,130 @@ describe("the old release, while the upgrade to a newer one is stuck on a failed
     expect(
       (await DEFAULT_INSTALLATION_HEALTH_READERS.migrations())["upgrade"],
     ).toBe(null);
+  });
+});
+
+/*
+ * The 18.4.0 migrate Job keeps its run's row up to date while it goes
+ * (MigrationRun, #12883): which migration, its place, and a heartbeat every
+ * 15 seconds. 18.3.0, which serves meanwhile, reads it with one query.
+ */
+describe("the old release, while the newer one's migrate Job keeps its run's row", () => {
+  async function findingsOf(
+    database: Database,
+  ): Promise<Array<InstallationHealthFinding>> {
+    useDatabase(database);
+
+    return InstallationHealthUtil.evaluate(
+      await getInstallationHealthFacts(readers(ServerInstallKind.Kubernetes)),
+    );
+  }
+
+  test("while it applies a migration, the Migrations page has the run, and Health warns: which migration, its place, how long", async () => {
+    useDatabase({
+      applied: OLD_RELEASE_MIGRATIONS,
+      failures: {},
+      runs: [runRow()],
+    });
+
+    const status: JSONObject =
+      await DEFAULT_INSTALLATION_HEALTH_READERS.migrations();
+
+    expect(status["run"]).toMatchObject({
+      appVersion: "18.4.0",
+      status: "Running",
+      migrationName: NEW_RELEASE_MIGRATION,
+      migrationIndex: 12,
+      migrationTotal: 31,
+      startedAt: "2026-12-04T11:45:00.000Z",
+      readAt: READ_AT,
+    });
+    expect(status["upgrade"]).toMatchObject({
+      targetVersion: "18.4.0",
+      state: "running",
+      runningForMs: 9 * 60 * 1000,
+    });
+
+    const findings: Array<InstallationHealthFinding> = await findingsOf({
+      applied: OLD_RELEASE_MIGRATIONS,
+      failures: {},
+      runs: [runRow()],
+    });
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      id: InstallationHealthFindingId.UpgradeInProgress,
+      level: InstallationHealthLevel.Warn,
+    });
+    expect(findings[0]!.sentence).toBe(
+      `Upgrading to 18.4.0: migration 12 of 31 (${NEW_RELEASE_MIGRATION}) has run for 9 minutes. OneUptime keeps serving on 18.3.0 until it finishes.`,
+    );
+  });
+
+  test("a run silent for more than 2 minutes is reported as stopped, not as running", async () => {
+    const findings: Array<InstallationHealthFinding> = await findingsOf({
+      applied: OLD_RELEASE_MIGRATIONS,
+      failures: {},
+      runs: [runRow({ heartbeatAt: new Date("2026-12-04T11:57:00.000Z") })],
+    });
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      id: InstallationHealthFindingId.UpgradeStuck,
+      level: InstallationHealthLevel.Fix,
+      words: INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS.stopped,
+      fix: INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.kubernetes,
+    });
+    expect(findings[0]!.sentence).toContain(
+      `stopped reporting 3 minutes ago, in its database migration ${NEW_RELEASE_MIGRATION}`,
+    );
+  });
+
+  test("the failed Job's run names 18.4.0, the migration and its error, from PostgreSQL alone, once the Job is gone", async () => {
+    const findings: Array<InstallationHealthFinding> = await findingsOf({
+      applied: OLD_RELEASE_MIGRATIONS,
+      // The failure row too, as the Job recorded both.
+      failures: { PostgresSchema: [failureRow()] },
+      runs: [
+        runRow({
+          status: "Failed",
+          errorMessage: 'column "foo" of relation "Monitor" already exists',
+          startedAt: new Date("2026-12-04T10:45:00.000Z"),
+          migrationStartedAt: new Date("2026-12-04T10:51:00.000Z"),
+          heartbeatAt: new Date(FAILED_AT),
+          finishedAt: new Date(FAILED_AT),
+        }),
+      ],
+    });
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      id: InstallationHealthFindingId.UpgradeStuck,
+      level: InstallationHealthLevel.Fix,
+      fix: INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes,
+    });
+    expect(findings[0]!.sentence).toBe(
+      `The upgrade to 18.4.0 stopped: its database migration ${NEW_RELEASE_MIGRATION} failed on 2026-12-04 11:00 UTC, so OneUptime still runs 18.3.0. The error: column "foo" of relation "Monitor" already exists`,
+    );
+  });
+
+  test("once the Job is done there is no upgrade to tell, though it failed on the way", async () => {
+    const findings: Array<InstallationHealthFinding> = await findingsOf({
+      applied: OLD_RELEASE_MIGRATIONS,
+      failures: { PostgresSchema: [failureRow()] },
+      runs: [
+        runRow({
+          status: "Done",
+          migrationName: null,
+          finishedAt: new Date("2026-12-04T11:58:00.000Z"),
+        }),
+      ],
+    });
+
+    expect(
+      findings.map((finding: InstallationHealthFinding): string => {
+        return finding.id;
+      }),
+    ).not.toContain(InstallationHealthFindingId.UpgradeStuck);
   });
 });

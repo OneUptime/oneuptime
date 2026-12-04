@@ -201,9 +201,14 @@ describe("an upgrade that stopped, from the failures the runners recorded", () =
       null,
     );
     expect(UpgradeHealthUtil.read({ ...STOPPED, state: "lost" })).toBe(null);
-    expect(UpgradeHealthUtil.read({ ...STOPPED, migrationName: " " })).toBe(
-      null,
-    );
+    // Between two migrations it names none (#12883); without a name at all, it is none.
+    expect(UpgradeHealthUtil.read({ ...STOPPED, migrationName: " " })).toEqual({
+      ...STOPPED,
+      migrationName: "",
+    });
+    expect(
+      UpgradeHealthUtil.read({ ...STOPPED, migrationName: undefined }),
+    ).toBe(null);
     expect(
       UpgradeHealthUtil.read({ ...STOPPED, reason: "", failedAt: "never" }),
     ).toEqual({

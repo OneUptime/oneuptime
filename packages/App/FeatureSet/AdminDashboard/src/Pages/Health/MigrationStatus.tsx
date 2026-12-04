@@ -23,6 +23,10 @@ import React, {
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import { getReaderNumberLocale } from "Common/Types/DateLanguage";
 import { formatHealthDateTime as formatDateTime } from "./HealthTime";
+import MigrationRunBlock, {
+  isMigrationRunGoingOn,
+  MIGRATION_RUN_REFRESH_MS,
+} from "./MigrationRunBlock";
 import EmptyValue, {
   EMPTY_VALUE_MARK,
 } from "Common/UI/Components/Detail/EmptyValue";
@@ -189,6 +193,29 @@ const MigrationStatus: FunctionComponent = (): ReactElement => {
       // handled via setError
     });
   }, []);
+
+  /*
+   * While a run of the migrations goes on, the page follows it (#12883):
+   * read again every 15 seconds, so the migration it is on, and how long it
+   * has run, are never older than that.
+   */
+  const isRunGoingOn: boolean = isMigrationRunGoingOn(data?.["run"]);
+
+  useEffect(() => {
+    if (!isRunGoingOn) {
+      return undefined;
+    }
+
+    const timer: ReturnType<typeof setInterval> = setInterval(() => {
+      loadMigrations().catch(() => {
+        // handled via setError
+      });
+    }, MIGRATION_RUN_REFRESH_MS);
+
+    return () => {
+      clearInterval(timer);
+    };
+  }, [isRunGoingOn]);
 
   const renderMigrationBlock: (
     label: string,
@@ -435,6 +462,8 @@ const MigrationStatus: FunctionComponent = (): ReactElement => {
 
     return (
       <div className="space-y-4">
+        {/* What the latest run applied, or applies now (#12883). */}
+        <MigrationRunBlock run={data?.["run"]} />
         {renderMigrationBlock(
           translator.translateText("PostgreSQL schema migrations") as string,
           translator.translateText(

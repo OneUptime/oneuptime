@@ -10,6 +10,7 @@ import SchemaMigrationWait, {
   SchemaMigrationWaitTimeoutError,
 } from "../../../Server/Infrastructure/Postgres/SchemaMigrationWait";
 import * as MigrationFailureLog from "../../../Server/Utils/Database/MigrationFailureLog";
+import MigrationRunRecorder from "../../../Server/Utils/Database/MigrationRunRecorder";
 import GracefulShutdown from "../../../Server/Utils/GracefulShutdown";
 import logger from "../../../Server/Utils/Logger";
 import Sleep from "../../../Types/Sleep";
@@ -155,9 +156,13 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
     const dataSource: DataSource = await Database.connect();
 
     expect(events).toEqual(["initialize", "migrate"]);
-    // The pool watches the migrations' heartbeat for lock waits (#12884).
+    /*
+     * The pool watches the migrations' heartbeat for lock waits (#12884),
+     * and the run's row is written through it (#12883).
+     */
     expect(runner).toHaveBeenCalledWith(options, SCHEMA_MIGRATION_LOCK_POLICY, {
       observer: dataSource,
+      recorder: MigrationRunRecorder,
     });
     expect(Database.getDataSource()).toBe(dataSource);
   });

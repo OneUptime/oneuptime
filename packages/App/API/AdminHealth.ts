@@ -47,6 +47,8 @@ import { InstallationHealthSelfHeartbeat } from "Common/Types/InstallationHealth
 import UpgradeHealthUtil, {
   InstallationHealthUpgrade,
 } from "Common/Types/InstallationHealth/UpgradeHealth";
+import MigrationRunReader from "Common/Server/Utils/Database/MigrationRunReader";
+import { MigrationRunSnapshot } from "Common/Types/Database/MigrationRun";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 import GreenlockUtil, {
@@ -533,23 +535,34 @@ async function getMigrationStatus(): Promise<JSONObject> {
   ]);
 
   /*
-   * An upgrade to a newer release that stopped (#12883), from the failures
-   * its migrations recorded: while it is stuck, this older release answers.
+   * The latest runs of the migrations, newest first, with one indexed query
+   * (#12883): null before MigrationRun exists.
    */
-  const upgrade: InstallationHealthUpgrade | null =
-    UpgradeHealthUtil.fromFailures({
-      currentVersion: AppVersion,
-      failures: [
-        ...UpgradeHealthUtil.readFailures(postgres["recentFailures"]),
-        ...UpgradeHealthUtil.readFailures(dataMigrations["recentFailures"]),
-      ],
-      nowMs: OneUptimeDate.getCurrentDate().getTime(),
-    });
+  const runs: Array<MigrationRunSnapshot> | null =
+    await MigrationRunReader.readLatest(PostgresAppInstance.getDataSource());
+
+  /*
+   * An upgrade to a newer release that has not finished (#12883): while it
+   * is under way, or stuck, this older release answers. Its latest run says
+   * how it goes; without one, the failures its migrations recorded say
+   * whether it stopped.
+   */
+  const upgrade: InstallationHealthUpgrade | null = UpgradeHealthUtil.fromRuns({
+    currentVersion: AppVersion,
+    runs: runs || [],
+    failures: [
+      ...UpgradeHealthUtil.readFailures(postgres["recentFailures"]),
+      ...UpgradeHealthUtil.readFailures(dataMigrations["recentFailures"]),
+    ],
+    nowMs: OneUptimeDate.getCurrentDate().getTime(),
+  });
 
   return {
     postgres,
     dataMigrations,
     upgrade: upgrade ? (upgrade as unknown as JSONObject) : null,
+    // The latest run, of any release, for the Migrations page.
+    run: runs && runs[0] ? (runs[0] as unknown as JSONObject) : null,
   };
 }
 

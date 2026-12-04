@@ -300,6 +300,11 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     table: "EncryptionSecretPendingRehash",
     migration: "1809260010000-AddEncryptionSecretRotation.ts",
   },
+  // The runs of the migrations, read during an upgrade (#12883).
+  {
+    table: "MigrationRun",
+    migration: "1809270000000-AddMigrationRun.ts",
+  },
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

@@ -4,9 +4,16 @@ import {
 } from "../../EnvironmentConfig";
 import { scrubMigrationErrorText } from "../../Utils/Database/MigrationFailureLog";
 import { formatMigrationDuration } from "../../Utils/Database/MigrationProgressLog";
+import {
+  MigrationRunRecorder,
+  MigrationRunStep,
+} from "../../Utils/Database/MigrationRunRecorder";
 import logger, { OPERATOR_NOTICE } from "../../Utils/Logger";
+import { MigrationRunPhase } from "../../../Types/Database/MigrationRun";
 import SchemaMigrationList from "./SchemaMigrationList";
-import SchemaMigrationProgress from "./SchemaMigrationProgress";
+import SchemaMigrationProgress, {
+  SchemaMigrationStart,
+} from "./SchemaMigrationProgress";
 import Sleep from "../../../Types/Sleep";
 import {
   DataSource,
@@ -167,6 +174,13 @@ export interface SchemaMigrationRunOptions {
   observer?: DataSource | null | undefined;
   // How often a migration that runs long says so: 30 seconds.
   heartbeatIntervalInMs?: number | undefined;
+  /*
+   * The run's row every build reads (MigrationRunRecorder, #12883): told
+   * which migration starts, and how the step ends, through `observer`.
+   * PostgresDatabase.connect hands the process's own. Without it nothing
+   * is written.
+   */
+  recorder?: MigrationRunRecorder | null | undefined;
 }
 
 export default class SchemaMigrationRunner {
@@ -310,19 +324,44 @@ export default class SchemaMigrationRunner {
       OPERATOR_NOTICE,
     );
 
+    /*
+     * And in the run's row, through the app's pool, for every build to read:
+     * during an upgrade the old release's pods say how far it is (#12883).
+     */
+    const recorder: MigrationRunRecorder | null = runOptions.recorder || null;
+    const step: MigrationRunStep | null = recorder
+      ? recorder.beginStep({
+          phase: MigrationRunPhase.PostgresSchema,
+          dataSource: runOptions.observer,
+        })
+      : null;
+
     // Each migration, as it starts, runs long and is done (#12884).
     const progress: SchemaMigrationProgress = new SchemaMigrationProgress({
       pendingAtStart: pendingAtStart,
       observer: runOptions.observer,
       heartbeatIntervalInMs: runOptions.heartbeatIntervalInMs,
+      onMigrationStarted: recorder
+        ? (migration: SchemaMigrationStart): void => {
+            recorder.migrationStarted(migration);
+          }
+        : undefined,
     }).watch(dataSource);
 
     let lastRun: Array<Migration> = [];
 
     try {
       lastRun = await this.runUntilApplied(dataSource, policy, progress);
+    } catch (error) {
+      // Before connect() drops the pool it is written through.
+      await recorder?.fail(error);
+      throw error;
     } finally {
       progress.stop();
+    }
+
+    if (recorder && step) {
+      await recorder.endStep(step);
     }
 
     const pendingAtEnd: Array<string> | null =
