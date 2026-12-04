@@ -396,8 +396,15 @@ const ENCRYPTION_SECRET_MISMATCH_LINE =
  * Pure: one finding when a service that is not running says, in its last
  * lines, that ENCRYPTION_SECRET is not the key the database was encrypted
  * with - the app and every service of its image stop at start - or none.
+ * keyFile: the file config.env names for the key (ENCRYPTION_SECRET_FILE,
+ * #12881), whose contents the app read instead; empty when none.
  */
-const encryptionSecretMismatchFindings = (services, containers, logsOf) => {
+const encryptionSecretMismatchFindings = (
+  services,
+  containers,
+  logsOf,
+  keyFile,
+) => {
   const stopped = services.filter((service) => {
     const container = containers.find((entry) => {
       return entry.Service === service;
@@ -415,6 +422,16 @@ const encryptionSecretMismatchFindings = (services, containers, logsOf) => {
 
   if (stopped.length === 0) {
     return [];
+  }
+
+  if (keyFile) {
+    return [
+      finding(
+        "fix",
+        `ENCRYPTION_SECRET, read from ${keyFile} (ENCRYPTION_SECRET_FILE in ${CONFIG_FILE}), is not the key this database was encrypted with, so ${stopped.join(", ")} stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.`,
+        `Put the value ENCRYPTION_SECRET had when the data was written (your config.env backup or your secret store) back in that file, then run npm start. ${GUIDES_ORIGIN}/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database`,
+      ),
+    ];
   }
 
   return [
@@ -2647,6 +2664,7 @@ const run = async (options) => {
             .filter(notWaiting),
           parsedContainers,
           logsOnce,
+          String(settings.get("ENCRYPTION_SECRET_FILE") || "").trim(),
         ),
       );
 
