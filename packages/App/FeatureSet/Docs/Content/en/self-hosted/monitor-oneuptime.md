@@ -59,7 +59,7 @@ Set them in `config.env`, then run `npm start`. Each service has a switch of its
 
 | Switch | The Docker Compose services it covers |
 | --- | --- |
-| `DISABLE_TELEMETRY_FOR_APP` | `app`, and the `worker` and `telemetry-writer` that `docker-compose.scale.yml` adds |
+| `DISABLE_TELEMETRY_FOR_APP` | `app`, and the `worker`, `critical-worker` and `telemetry-writer` that `docker-compose.scale.yml` adds |
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` and `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`, which runs runbooks and code fixes |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`, the nginx in front of OneUptime |
@@ -133,7 +133,7 @@ metrics:
     enabled: true
 ```
 
-- `serviceMonitor` adds a ServiceMonitor, `<release>-metrics`, that scrapes the `app`, `worker`, `telemetry-writer`, `ingest` and probe pods, each workload that is on and sends telemetry. It turns the metrics port on too.
+- `serviceMonitor` adds a ServiceMonitor, `<release>-metrics`, that scrapes the `app`, `worker`, `critical-worker`, `telemetry-writer`, `ingest` and probe pods, each workload that is on and sends telemetry. It turns the metrics port on too.
 - `prometheusRule` adds the [alerts below](#alerts-to-start-from) as a PrometheusRule, `<release>-metrics`.
 - `grafanaDashboard` adds a ConfigMap, `<release>-grafana-dashboard`, labelled `grafana_dashboard: "1"`, which Grafana's sidecar loads. `metrics.grafanaDashboard.namespace` puts it in Grafana's namespace instead of the release's.
 
@@ -148,7 +148,7 @@ OPENTELEMETRY_PROMETHEUS_PORT=9464
 DISABLE_TELEMETRY_FOR_APP=false
 ```
 
-Run `npm start`. The port is not published: run Prometheus on OneUptime's Docker network, and scrape the service by its name. The `worker` and `telemetry-writer` of `docker-compose.scale.yml` serve theirs on the same port.
+Run `npm start`. The port is not published: run Prometheus on OneUptime's Docker network, and scrape the service by its name. The `worker`, `critical-worker` and `telemetry-writer` of `docker-compose.scale.yml` serve theirs on the same port.
 
 ```yaml title="prometheus.yml"
 scrape_configs:
@@ -216,7 +216,7 @@ sum by (namespace, messaging_operation_name) (
 ) >= 3
 ```
 
-The job's errors are in the worker's logs, under the job's name.
+The job's errors are in the worker's logs, under the job's name, or in the critical workers' logs where they take the queue.
 
 ### OneUptimeCronFailing
 
@@ -418,6 +418,8 @@ Every OneUptime process records these. In the Prometheus format, `process.runtim
 | `status.dependency.check.count` | Counter | `1` | `dependency`, `outcome` | Answers to `/status/database`, `/status/analytics-database` and `/status/global-cache`, by `dependency` and `outcome` |
 | `oneuptime.log.count` | Counter | `1` | `severity` | Lines OneUptime logged, by `severity` |
 | `oneuptime.fault.count` | Counter | `1` | `error.class`, `error.type` | Errors OneUptime met, by `error.class` and `error.type`, including the ones kept out of its Issues list |
+| `oneuptime.process.uncaught_exception.count` | Counter | `1` | `outcome` | Errors nothing caught, by `outcome`: `exit` when the process ends so that it is restarted, `kept_running` when `EXIT_ON_UNCAUGHT_EXCEPTION=false` or the error is a socket's, `shutting_down` when it was already stopping |
+| `oneuptime.process.unhandled_rejection.count` | Counter | `1` | — | Promise rejections nothing handled; the process keeps running unless `EXIT_ON_UNHANDLED_REJECTION=true` |
 | `otel.sdk.processor.log.processed` | Counter | `1` | `error.type` | Log lines sent over OTLP; `error.type` says `queue_full` or `export_failed` for those lost |
 | `otel.sdk.processor.log.queue.size` | Gauge | `1` | — | Log lines waiting to be sent |
 | `otel.sdk.processor.log.queue.capacity` | Gauge | `1` | — | The most lines that queue holds before it drops new ones |

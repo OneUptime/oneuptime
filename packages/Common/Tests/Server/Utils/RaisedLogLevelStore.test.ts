@@ -170,6 +170,8 @@ afterEach(() => {
 describe("which kinds of service an app process is", () => {
   test.each([
     ["worker", true, [RaisedLogLevelService.Worker]],
+    // A critical worker is one of the queues' consumers too (#12914).
+    ["critical-worker", true, [RaisedLogLevelService.Worker]],
     ["telemetry-writer", false, [RaisedLogLevelService.TelemetryWriter]],
     ["all", true, [RaisedLogLevelService.App, RaisedLogLevelService.Worker]],
     ["all", false, [RaisedLogLevelService.App]],

@@ -418,6 +418,8 @@ Every OneUptime process records these. In the Prometheus format, `process.runtim
 | `status.dependency.check.count` | Counter | `1` | `dependency`, `outcome` | Answers to `/status/database`, `/status/analytics-database` and `/status/global-cache`, by `dependency` and `outcome` |
 | `oneuptime.log.count` | Counter | `1` | `severity` | Lines OneUptime logged, by `severity` |
 | `oneuptime.fault.count` | Counter | `1` | `error.class`, `error.type` | Errors OneUptime met, by `error.class` and `error.type`, including the ones kept out of its Issues list |
+| `oneuptime.process.uncaught_exception.count` | Counter | `1` | `outcome` | Errors nothing caught, by `outcome`: `exit` when the process ends so that it is restarted, `kept_running` when `EXIT_ON_UNCAUGHT_EXCEPTION=false` or the error is a socket's, `shutting_down` when it was already stopping |
+| `oneuptime.process.unhandled_rejection.count` | Counter | `1` | — | Promise rejections nothing handled; the process keeps running unless `EXIT_ON_UNHANDLED_REJECTION=true` |
 | `otel.sdk.processor.log.processed` | Counter | `1` | `error.type` | Log lines sent over OTLP; `error.type` says `queue_full` or `export_failed` for those lost |
 | `otel.sdk.processor.log.queue.size` | Gauge | `1` | — | Log lines waiting to be sent |
 | `otel.sdk.processor.log.queue.capacity` | Gauge | `1` | — | The most lines that queue holds before it drops new ones |

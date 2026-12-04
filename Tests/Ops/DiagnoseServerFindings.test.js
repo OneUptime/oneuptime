@@ -964,13 +964,14 @@ describeWithBash("diagnose.sh reads them", () => {
     ]);
   });
 
-  test("the main run asks it right after pod health, and the pods' logs of ENCRYPTION_SECRET (#12874)", () => {
+  test("the main run asks it right after pod health, the pods' logs of ENCRYPTION_SECRET (#12874), and the upgrade's rollout (#12807)", () => {
     const main = SOURCE.slice(SOURCE.lastIndexOf("\ndiscover\n"));
 
-    expect(main.split("\n").slice(1, 5)).toEqual([
+    expect(main.split("\n").slice(1, 6)).toEqual([
       "discover",
       "check_pod_health",
       "check_encryption_secret_logs",
+      "check_rollout",
       "check_server_findings",
     ]);
   });
@@ -1111,16 +1112,17 @@ describeWithBash("diagnose.sh reads them", () => {
 });
 
 /*
- * check_valkey with 1500 jobs in one queue, the app pod's environment
- * given, after the lines given (#12931).
+ * check_valkey with 1500 jobs in one queue (bull:Worker:wait unless one is
+ * given), the app pod's environment given, after the lines given (#12931).
  */
-const runQueueCheck = (appEnv, before) => {
+const runQueueCheck = (appEnv, before, queueKey = "bull:Worker:wait") => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-qd-"));
 
   try {
     const appPod = appEnv === null ? "" : "oneuptime-app-0";
     const printenv = Object.entries(appEnv || {}).map(([name, value]) => {
-      return `      "printenv ${name}") printf "${value}" ;;`;
+      // As it is: a value such as "-critical" is no option of printf's.
+      return `      "printenv ${name}") printf '%s' "${value}" ;;`;
     });
     const script = [
       `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
@@ -1148,8 +1150,8 @@ const runQueueCheck = (appEnv, before) => {
       '    *"--version") return 0 ;;',
       '    *"INFO memory") printf "used_memory_human:100M\\nused_memory:104857600\\nmaxmemory:1073741824\\n" ;;',
       '    *"INFO stats") printf "evicted_keys:0\\n" ;;',
-      '    *"--scan"*) printf "bull:Worker:wait\\n" ;;',
-      '    *"LLEN bull:Worker:wait"*) printf "1500\\n" ;;',
+      `    *"--scan"*) printf "${queueKey}\\n" ;;`,
+      `    *"LLEN ${queueKey}"*) printf "1500\\n" ;;`,
       "  esac",
       "}",
       "check_valkey",
@@ -1192,6 +1194,54 @@ describeWithBash("diagnose.sh's queue depths, beside OneUptime's own checks (#12
     ]);
   });
 
+  // The app and worker pods leave the critical queues to the critical worker pods (#12914).
+  const CRITICAL_WORKERS_FIX =
+    "Let more critical workers run: raise criticalWorker.keda.maxReplicas with KEDA, or criticalWorker.replicaCount.";
+
+  test("a critical queue the app pods leave to the critical worker pods: the critical workers' values (#12914)", () => {
+    for (const [workerQueues, queue] of [
+      ["-critical", "WorkerCritical"],
+      [" -Critical ", "MonitorIngest"],
+      ["Telemetry,-monitoringest", "MonitorIngest"],
+    ]) {
+      const key = `bull:${queue}:wait`;
+      const result = runQueueCheck(
+        { DISABLE_QUEUE_WORKERS: "true", WORKER_QUEUES: workerQueues },
+        [],
+        key,
+      );
+
+      expect(result.status).toBe(0);
+      expect(findingsOf(result.stdout)).toEqual([
+        `WARN|worker|Queue ${key} has 1500 jobs waiting|${CRITICAL_WORKERS_FIX}`,
+      ]);
+    }
+  });
+
+  test("a queue the critical workers do not take, or a pod that leaves none to them: the workers' values (#12914)", () => {
+    for (const [workerQueues, queue] of [
+      ["-critical", "Worker"],
+      ["-critical", "WorkerNotifications"],
+      ["", "WorkerCritical"],
+      ["critical", "WorkerCritical"],
+      ["-MonitorIngest", "WorkerCritical"],
+    ]) {
+      const key = `bull:${queue}:wait`;
+
+      expect(
+        findingsOf(
+          runQueueCheck(
+            { DISABLE_QUEUE_WORKERS: "true", WORKER_QUEUES: workerQueues },
+            [],
+            key,
+          ).stdout,
+        ),
+      ).toEqual([
+        `WARN|worker|Queue ${key} has 1500 jobs waiting|${WORKERS_FIX}`,
+      ]);
+    }
+  });
+
   test("no pod to ask: both, with when each applies", () => {
     const result = runQueueCheck(null);
 
@@ -1230,5 +1280,13 @@ describeWithBash("diagnose.sh's queue depths, beside OneUptime's own checks (#12
     );
     expect(SOURCE).toContain(WORKERS_FIX);
     expect(SOURCE).toContain(APP_FIX);
+    // The critical workers' (#12914), and the queues the chart leaves to them.
+    expect(words).toContain(
+      '"Let more critical workers run: raise {{kedaMaxReplicas}} with KEDA, or {{replicaCount}}."',
+    );
+    expect(SOURCE).toContain(CRITICAL_WORKERS_FIX);
+    expect(SOURCE).toContain(
+      "WorkerCritical|MonitorIngest|TelemetryMonitorEvaluation|RecordCreatedFollowUp)",
+    );
   });
 });

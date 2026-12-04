@@ -7,6 +7,11 @@ import MigrationProgressLog, {
 } from "Common/Server/Utils/Database/MigrationProgressLog";
 import { PostgresLockTimeoutMs } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
+import {
+  clearMigrationFailures,
+  MigrationFailureType,
+  recordMigrationFailure,
+} from "Common/Server/Utils/Database/MigrationFailureLog";
 import PostgresDatabase, {
   DatabaseSource,
 } from "Common/Server/Infrastructure/PostgresDatabase";
@@ -69,6 +74,12 @@ const RunStartupMigrations: PromiseVoidFunction = async (): Promise<void> => {
                 return migration.migrate();
               },
             );
+
+            // It ran: a failure an earlier start recorded is over (#12891).
+            await clearMigrationFailures(dataSource, {
+              migrationName: migration.name,
+              migrationType: MigrationFailureType.StartupMigration,
+            });
           } catch (err) {
             /*
              * Startup migrations sync env-driven state; a failure must never
@@ -78,6 +89,16 @@ const RunStartupMigrations: PromiseVoidFunction = async (): Promise<void> => {
               service: "workers",
             });
             logger.error(err, { service: "workers" });
+
+            /*
+             * And kept, until a later start runs it, for the Migrations page
+             * and OneUptime Health: what it applies did not apply (#12891).
+             */
+            await recordMigrationFailure(dataSource, {
+              migrationName: migration.name,
+              migrationType: MigrationFailureType.StartupMigration,
+              error: err,
+            });
           }
         }
       },

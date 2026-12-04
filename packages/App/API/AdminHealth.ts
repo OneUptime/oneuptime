@@ -34,6 +34,7 @@ import {
 import {
   getQueueRedisInfoSnapshot,
   getRedisInfoSnapshot,
+  parseRedisInfo,
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import OwnCheckRuns from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
@@ -46,13 +47,45 @@ import { getJobFailuresAnswer } from "./AdminHealthJobFailures";
 import QueueJobFailuresHealthUtil from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
 import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
+import ProcessRegistry from "Common/Server/Utils/InstanceHealth/ProcessRegistry";
+import ProcessHealthUtil, {
+  ProcessFleet,
+  ProcessRunning,
+} from "Common/Types/InstallationHealth/ProcessHealth";
+import {
+  ComponentDatastoreVersion,
+  ComponentProbeReplicaVersion,
+  ComponentProbeVersion,
+  ComponentProcessVersion,
+  ComponentRunnerVersion,
+  InstallationVersions,
+} from "Common/Types/InstallationHealth/ComponentVersions";
+import RunnerService from "Common/Server/Services/RunnerService";
+import Runner, {
+  RunnerConnectionStatus,
+} from "Common/Models/DatabaseModels/Runner";
+import IsNull from "Common/Types/BaseDatabase/IsNull";
+import ProbeReportedVersionUtil from "Common/Types/Probe/ProbeReportedVersion";
 import {
   InstallationHealthOwnChecks,
   InstallationHealthQueue,
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
 import { InstallationHealthSelfHeartbeat } from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
+import UpgradeHealthUtil, {
+  InstallationHealthUpgrade,
+} from "Common/Types/InstallationHealth/UpgradeHealth";
+import MigrationRunReader from "Common/Server/Utils/Database/MigrationRunReader";
+import { MigrationRunSnapshot } from "Common/Types/Database/MigrationRun";
+import ClickhouseSchemaSyncLog from "Common/Server/Utils/Database/ClickhouseSchemaSyncLog";
+import { ClickhouseSchemaSyncSnapshot } from "Common/Types/Database/ClickhouseSchemaSync";
+import MigrationStepsHealthUtil, {
+  InstallationHealthClickhouseSchema,
+  InstallationHealthStartupMigrationFailure,
+} from "Common/Types/InstallationHealth/MigrationStepsHealth";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
+import TelemetryInsertRefusals from "Common/Server/Utils/Telemetry/TelemetryInsertRefusals";
+import { ClickhouseInsertRefusal } from "Common/Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 import GreenlockUtil, {
   TlsCertificateDiagnosticItem,
@@ -77,6 +110,12 @@ import Probe, {
 import DataMigrationsList from "../FeatureSet/Workers/DataMigrations/Index";
 import { getInstanceCapacityAnswer } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 import { InstanceCapacityAnswer } from "Common/Types/InstanceCapacity/InstanceCapacity";
+import {
+  CLICKHOUSE_DISK_OUTLOOKS_DOCTOR_WAIT_MS,
+  ClickhouseDiskOutlook,
+  readClickhouseDiskOutlooks,
+} from "Common/Server/Utils/InstanceHealth/ClickhouseDiskForecasts";
+import { getClickhouseDiskScope } from "Common/Types/InstanceCapacity/InstanceCapacityForecast";
 import { readReceivingHistory } from "Common/Server/Utils/InstanceHealth/ReceivingHistory";
 import ReceivingHistoryUtil, {
   RECEIVING_FINDING_DAYS,
@@ -157,6 +196,7 @@ import InstallationHealthUtil, {
   InstallationHealthEnterpriseLicense,
   InstallationHealthExtendedSendingChannel,
   InstallationHealthFacts,
+  InstallationHealthGlobalProbeReleases,
   InstallationHealthPostgresSnapshot,
   InstallationHealthProbeBehind,
   InstallationHealthRuntimeConfig,
@@ -171,7 +211,10 @@ import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
 import GlobalRunnerHeartbeatsReader from "Common/Server/Utils/Runner/GlobalRunnerHeartbeatsReader";
 import { GlobalRunnerHeartbeats } from "Common/Types/Runner/GlobalRunnerHeartbeats";
-import { ProbeFleetDiagnosticsSummary } from "Common/Types/Probe/ProbeReplicaDiagnostics";
+import {
+  ProbeFleetDiagnosticsSummary,
+  ProbeReplicaDiagnostics,
+} from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
 import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConnectionErrors";
 import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
@@ -373,6 +416,26 @@ async function getMigrationFailures(
 }
 
 /*
+ * The failed attempts, each with whether the database has applied its
+ * migration since (#12883): a newer release's failed migration that it has
+ * not is an upgrade that stopped (Common/Types/InstallationHealth/
+ * UpgradeHealth), which this release's own list cannot tell.
+ */
+function withWhetherApplied(
+  failures: JSONArray,
+  appliedNames: Set<string>,
+): JSONArray {
+  return failures.map((failure: unknown): JSONObject => {
+    const row: JSONObject = (failure || {}) as JSONObject;
+
+    return {
+      ...row,
+      isApplied: appliedNames.has(String(row["migrationName"] || "")),
+    };
+  });
+}
+
+/*
  * Postgres (TypeORM) schema migration status: compare the migrations shipped
  * in this build against the rows recorded in the `migrations` table so an
  * operator can tell at a glance whether the schema is fully migrated.
@@ -463,7 +526,7 @@ async function getPostgresMigrationStatus(): Promise<JSONObject> {
       dataSource,
       "PostgresSchema",
     );
-    result["recentFailures"] = failures;
+    result["recentFailures"] = withWhetherApplied(failures, appliedNames);
     result["lastFailedAt"] =
       failures.length > 0 ? (failures[0] as JSONObject)["attemptedAt"] : null;
   } catch (err) {
@@ -554,7 +617,15 @@ async function getDataMigrationStatus(): Promise<JSONObject> {
       dataSource,
       "DataMigration",
     );
-    result["recentFailures"] = failures;
+    // Any executed row: a newer release's own data migrations too (#12883).
+    result["recentFailures"] = withWhetherApplied(
+      failures,
+      new Set(
+        rows.map((row: AppliedDataMigrationRow): string => {
+          return row.name;
+        }),
+      ),
+    );
     result["lastFailedAt"] =
       failures.length > 0 ? (failures[0] as JSONObject)["attemptedAt"] : null;
   } catch (err) {
@@ -575,9 +646,52 @@ async function getMigrationStatus(): Promise<JSONObject> {
     getDataMigrationStatus(),
   ]);
 
+  /*
+   * The latest runs of the migrations, newest first, with one indexed query
+   * (#12883): null before MigrationRun exists.
+   */
+  const runs: Array<MigrationRunSnapshot> | null =
+    await MigrationRunReader.readLatest(PostgresAppInstance.getDataSource());
+
+  /*
+   * An upgrade to a newer release that has not finished (#12883): while it
+   * is under way, or stuck, this older release answers. Its latest run says
+   * how it goes; without one, the failures its migrations recorded say
+   * whether it stopped.
+   */
+  const upgrade: InstallationHealthUpgrade | null = UpgradeHealthUtil.fromRuns({
+    currentVersion: AppVersion,
+    runs: runs || [],
+    failures: [
+      ...UpgradeHealthUtil.readFailures(postgres["recentFailures"]),
+      ...UpgradeHealthUtil.readFailures(dataMigrations["recentFailures"]),
+    ],
+    nowMs: OneUptimeDate.getCurrentDate().getTime(),
+  });
+
+  /*
+   * What the latest ClickHouse schema sync could not do, and the startup
+   * migrations that failed and have not run since (#12891): each step
+   * reported to the log alone.
+   */
+  const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
+    PostgresAppInstance.getDataSource();
+  const clickhouseSchema: ClickhouseSchemaSyncSnapshot | null =
+    await ClickhouseSchemaSyncLog.readLatest(dataSource);
+  const startupMigrationFailures: JSONArray = dataSource
+    ? await getMigrationFailures(dataSource, "StartupMigration")
+    : [];
+
   return {
     postgres,
     dataMigrations,
+    upgrade: upgrade ? (upgrade as unknown as JSONObject) : null,
+    // The latest run, of any release, for the Migrations page.
+    run: runs && runs[0] ? (runs[0] as unknown as JSONObject) : null,
+    clickhouseSchema: clickhouseSchema
+      ? (clickhouseSchema as unknown as JSONObject)
+      : null,
+    startupMigrations: { recentFailures: startupMigrationFailures },
   };
 }
 
@@ -1284,6 +1398,69 @@ router.get(
 );
 
 /*
+ * Every server process - app, worker, ingest, telemetry writer - with its
+ * version, its memory and its restarts, and the boots that ended in the
+ * last day with how each ended: a failed boot with its first error line
+ * (#12763, ProcessRegistry). OneUptime Health > Processes reads it. Every
+ * edition: a process that keeps restarting breaks any install. Null while
+ * Valkey cannot be read. A master admin's session only, as /capacity.
+ */
+router.get(
+  "/processes",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const processes: ProcessFleet | null = await ProcessRegistry.read();
+
+      // The settings' fingerprints are compared here, and never sent (#12772).
+      return Response.sendJsonObjectResponse(req, res, {
+        processes: processes
+          ? (JSON.parse(
+              JSON.stringify(ProcessHealthUtil.withoutFingerprints(processes)),
+            ) as JSONObject)
+          : null,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * Every part of OneUptime and the release it runs (#12772): this server,
+ * every server process (ProcessRegistry), every global probe with its
+ * replicas, every global Runner, and each datastore with its version.
+ * OneUptime Health > Versions reads it, on every edition: after an upgrade,
+ * what did not follow it breaks any install. What could not be read is
+ * null, never empty. A master admin's session only, as /processes.
+ */
+router.get(
+  "/versions",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const versions: InstallationVersions = await readInstallationVersions();
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(versions)) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * ---------------------------------------------------------------------------
  * What is wrong with this installation (#6826)
  *
@@ -1377,6 +1554,16 @@ export interface InstallationHealthReaders {
    * sends none, or while it could not be read.
    */
   selfHeartbeat?: () => Promise<InstallationHealthSelfHeartbeat | null>;
+  /*
+   * Every server process and how its boots ended (#12763), from what each
+   * writes to Valkey; null when Valkey could not be read.
+   */
+  processes?: () => Promise<ProcessFleet | null>;
+  /*
+   * The connected global probes and the release each last reported
+   * (#12772); null when they could not be read.
+   */
+  globalProbeReleases?: () => Promise<InstallationHealthGlobalProbeReleases | null>;
   // How long each queue's oldest job has waited, every queue (#12931).
   queueWaits?: () => Promise<Array<QueueWaitReading>>;
   latestVersion: () => Promise<string | null>;
@@ -1440,6 +1627,12 @@ export interface InstallationHealthReaders {
 }
 
 const MAX_FLEET_PROBES_FOR_DIAGNOSTICS: number = 200;
+
+// The most global Runners the Versions page lists.
+const MAX_GLOBAL_RUNNERS_FOR_VERSIONS: number = 200;
+
+// No datastore's version may hold the Versions page up for longer.
+const DATASTORE_VERSION_TIMEOUT_MS: number = 5000;
 const MS_PER_DAY: number = 24 * 60 * 60 * 1000;
 
 function toValkeyDoctorSnapshot(
@@ -1503,6 +1696,355 @@ async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnosticsSummary
         };
       }),
   );
+}
+
+/*
+ * The release a global probe last reported, as Health > Global Probes
+ * shows it: Probe.reportedVersion's release, falling back to
+ * Probe.probeVersion for a probe from before 17.1.0.
+ */
+function getProbeRelease(probe: Probe): string | null {
+  const reported: string =
+    typeof probe.reportedVersion === "string"
+      ? probe.reportedVersion.trim()
+      : "";
+
+  if (reported) {
+    return ProbeReportedVersionUtil.getRelease(reported) || reported;
+  }
+
+  return probe.probeVersion?.toString()?.trim() || null;
+}
+
+/*
+ * The connected global probes and the release each last reported (#12772),
+ * at most MAX_FLEET_PROBES_FOR_DIAGNOSTICS, for the finding that says one
+ * runs another release than this server. Null without PostgreSQL.
+ */
+export async function readGlobalProbeReleases(): Promise<InstallationHealthGlobalProbeReleases | null> {
+  if (!PostgresAppInstance.getDataSource()) {
+    return null;
+  }
+
+  const probes: Array<Probe> = await ProbeService.findBy({
+    query: {
+      isGlobalProbe: true,
+      connectionStatus: ProbeConnectionStatus.Connected,
+    },
+    select: {
+      _id: true,
+      name: true,
+      reportedVersion: true,
+      probeVersion: true,
+    },
+    limit: MAX_FLEET_PROBES_FOR_DIAGNOSTICS,
+    skip: 0,
+    props: {
+      isRoot: true,
+    },
+  });
+
+  return {
+    checkedAt: OneUptimeDate.getCurrentDate().toISOString(),
+    installKind: getServerInstallKind(process.env).toString(),
+    probes: probes
+      .filter((probe: Probe): boolean => {
+        return Boolean(probe.id);
+      })
+      .map(
+        (
+          probe: Probe,
+        ): { probeId: string; name: string; version: string | null } => {
+          return {
+            probeId: probe.id!.toString(),
+            name: probe.name?.trim() || probe.id!.toString(),
+            version: getProbeRelease(probe),
+          };
+        },
+      ),
+  };
+}
+
+/*
+ * Every global probe, connected or not, with the release it last reported
+ * and, for the connected ones, each replica's (ProbeReplicaDiagnostics).
+ * Null without PostgreSQL.
+ */
+async function readGlobalProbeVersions(): Promise<Array<ComponentProbeVersion> | null> {
+  if (!PostgresAppInstance.getDataSource()) {
+    return null;
+  }
+
+  const probes: Array<Probe> = await ProbeService.findBy({
+    query: {
+      isGlobalProbe: true,
+    },
+    select: {
+      _id: true,
+      name: true,
+      reportedVersion: true,
+      probeVersion: true,
+      connectionStatus: true,
+    },
+    limit: MAX_FLEET_PROBES_FOR_DIAGNOSTICS,
+    skip: 0,
+    props: {
+      isRoot: true,
+    },
+  });
+  const connected: Array<Probe> = probes.filter((probe: Probe): boolean => {
+    return (
+      Boolean(probe.id) &&
+      probe.connectionStatus === ProbeConnectionStatus.Connected
+    );
+  });
+  const diagnostics: ProbeFleetDiagnosticsSummary | null =
+    Redis.isConnected() && connected.length > 0
+      ? await readOr<ProbeFleetDiagnosticsSummary | null>(
+          (): Promise<ProbeFleetDiagnosticsSummary> => {
+            return ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics(
+              connected.map(
+                (probe: Probe): { id: ObjectID; name?: string | undefined } => {
+                  return { id: probe.id!, name: probe.name };
+                },
+              ),
+            );
+          },
+          null,
+          "the global probes' replicas for the versions",
+        )
+      : null;
+  const replicasOf: Map<string, Array<ComponentProbeReplicaVersion>> = new Map<
+    string,
+    Array<ComponentProbeReplicaVersion>
+  >();
+
+  for (const probe of diagnostics?.probes || []) {
+    replicasOf.set(
+      probe.probeId,
+      probe.replicas.map(
+        (replica: ProbeReplicaDiagnostics): ComponentProbeReplicaVersion => {
+          return {
+            hostname: replica.hostname,
+            version: replica.reportedVersion
+              ? ProbeReportedVersionUtil.getRelease(replica.reportedVersion) ||
+                replica.reportedVersion
+              : null,
+          };
+        },
+      ),
+    );
+  }
+
+  return probes
+    .filter((probe: Probe): boolean => {
+      return Boolean(probe.id);
+    })
+    .map((probe: Probe): ComponentProbeVersion => {
+      const id: string = probe.id!.toString();
+
+      return {
+        id: id,
+        name: probe.name?.trim() || id,
+        version: getProbeRelease(probe),
+        isConnected: probe.connectionStatus === ProbeConnectionStatus.Connected,
+        replicas: replicasOf.get(id) || [],
+      };
+    })
+    .sort((a: ComponentProbeVersion, b: ComponentProbeVersion): number => {
+      return a.name.localeCompare(b.name);
+    });
+}
+
+// Every global Runner, with the release it last reported. Null without PostgreSQL.
+async function readGlobalRunnerVersions(): Promise<Array<ComponentRunnerVersion> | null> {
+  if (!PostgresAppInstance.getDataSource()) {
+    return null;
+  }
+
+  const runners: Array<Runner> = await RunnerService.findBy({
+    query: {
+      projectId: new IsNull(),
+      isGlobalRunner: true,
+    },
+    select: {
+      _id: true,
+      name: true,
+      agentVersion: true,
+      connectionStatus: true,
+    },
+    limit: MAX_GLOBAL_RUNNERS_FOR_VERSIONS,
+    skip: 0,
+    props: {
+      isRoot: true,
+    },
+  });
+
+  return runners
+    .filter((runner: Runner): boolean => {
+      return Boolean(runner.id);
+    })
+    .map((runner: Runner): ComponentRunnerVersion => {
+      const id: string = runner.id!.toString();
+
+      return {
+        id: id,
+        name: runner.name?.trim() || id,
+        version: runner.agentVersion?.toString()?.trim() || null,
+        isConnected:
+          runner.connectionStatus === RunnerConnectionStatus.Connected,
+      };
+    })
+    .sort((a: ComponentRunnerVersion, b: ComponentRunnerVersion): number => {
+      return a.name.localeCompare(b.name);
+    });
+}
+
+// A datastore's version within DATASTORE_VERSION_TIMEOUT_MS; null when it does not answer.
+async function readDatastoreVersion(
+  name: string,
+  read: () => Promise<string | null>,
+): Promise<ComponentDatastoreVersion> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const version: string | null = await readOr<string | null>(
+    (): Promise<string | null> => {
+      return Promise.race([
+        read(),
+        new Promise<string | null>((resolve: (value: null) => void) => {
+          timer = setTimeout(() => {
+            resolve(null);
+          }, DATASTORE_VERSION_TIMEOUT_MS);
+        }),
+      ]);
+    },
+    null,
+    `${name}'s version`,
+  );
+
+  if (timer) {
+    clearTimeout(timer);
+  }
+
+  return {
+    name: name,
+    version: version ? String(version).trim().slice(0, 100) || null : null,
+  };
+}
+
+// PostgreSQL, ClickHouse and Valkey, each with the version it says.
+async function readDatastoreVersions(): Promise<
+  Array<ComponentDatastoreVersion>
+> {
+  return await Promise.all([
+    readDatastoreVersion("PostgreSQL", async (): Promise<string | null> => {
+      const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
+        PostgresAppInstance.getDataSource();
+
+      if (!dataSource) {
+        return null;
+      }
+
+      const rows: Array<{ server_version: string }> = await dataSource.query(
+        "SHOW server_version",
+      );
+
+      return rows?.[0]?.server_version || null;
+    }),
+    readDatastoreVersion("ClickHouse", async (): Promise<string | null> => {
+      const client: ReturnType<typeof ClickhouseAppInstance.getDataSource> =
+        ClickhouseAppInstance.getDataSource();
+
+      if (!client) {
+        return null;
+      }
+
+      const result: ClickhouseJsonResult = (await (
+        await client.query({
+          query: "SELECT version() AS version",
+          format: "JSON",
+        })
+      ).json()) as ClickhouseJsonResult;
+      const version: unknown = result.data?.[0]?.["version"];
+
+      return typeof version === "string" ? version : null;
+    }),
+    readDatastoreVersion("Valkey", async (): Promise<string | null> => {
+      const client: ReturnType<typeof Redis.getClient> = Redis.getClient();
+
+      if (!client || !Redis.isConnected()) {
+        return null;
+      }
+
+      const info: Record<string, string> = parseRedisInfo(
+        await client.info("server"),
+      );
+
+      // Valkey says its own, and Redis's it is compatible with.
+      return info["valkey_version"] || info["redis_version"] || null;
+    }),
+  ]);
+}
+
+/*
+ * What OneUptime Health > Versions shows (#12772): this server, every
+ * server process, every global probe and its replicas, every global
+ * Runner, and each datastore with its version.
+ */
+export async function readInstallationVersions(): Promise<InstallationVersions> {
+  const [processes, globalProbes, globalRunners, datastores]: [
+    ProcessFleet | null,
+    Array<ComponentProbeVersion> | null,
+    Array<ComponentRunnerVersion> | null,
+    Array<ComponentDatastoreVersion>,
+  ] = await Promise.all([
+    Redis.isConnected()
+      ? readOr<ProcessFleet | null>(
+          (): Promise<ProcessFleet | null> => {
+            return ProcessRegistry.read();
+          },
+          null,
+          "the server's processes for the versions",
+        )
+      : Promise.resolve(null),
+    readOr<Array<ComponentProbeVersion> | null>(
+      readGlobalProbeVersions,
+      null,
+      "the global probes for the versions",
+    ),
+    readOr<Array<ComponentRunnerVersion> | null>(
+      readGlobalRunnerVersions,
+      null,
+      "the global Runners for the versions",
+    ),
+    readDatastoreVersions(),
+  ]);
+
+  return {
+    checkedAt: OneUptimeDate.getCurrentDate().toISOString(),
+    installKind: getServerInstallKind(process.env).toString(),
+    server: {
+      version: AppVersion,
+      build: GitSha && GitSha !== "unknown" ? GitSha : null,
+      edition: getSupportBundleEdition(),
+    },
+    processes: processes
+      ? processes.running.map(
+          (view: ProcessRunning): ComponentProcessVersion => {
+            return {
+              role: view.role,
+              hostname: view.hostname,
+              version: view.version,
+              build: view.build || null,
+              startedAt: view.startedAt,
+            };
+          },
+        )
+      : null,
+    globalProbes: globalProbes,
+    globalRunners: globalRunners,
+    datastores: datastores,
+  };
 }
 
 async function readTlsCertificateExpirySummary(): Promise<TlsCertificateExpirySummary | null> {
@@ -1781,9 +2323,10 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     answering?: InstallationHealthClickhouseHealthAnswering,
     signal?: AbortSignal,
   ): Promise<InstallationHealthClickhouseSnapshot | null> => {
-    const [doctorStats, isBackpressureActive]: [
+    const [doctorStats, isBackpressureActive, insertRefusals]: [
       ClickhouseDoctorHealthSnapshot | null,
       boolean,
+      Array<ClickhouseInsertRefusal> | null,
     ] = await Promise.all([
       answering?.isClickhouseConnected !== false &&
       ClickhouseAppInstance.getDataSource()
@@ -1792,6 +2335,10 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
       answering?.isValkeyConnected !== false && Redis.isConnected()
         ? TelemetryInsertBackpressure.isActive()
         : Promise.resolve(false),
+      // The inserts ClickHouse refused, as the writers met them (#12765).
+      answering?.isValkeyConnected !== false
+        ? TelemetryInsertRefusals.read()
+        : Promise.resolve(null),
     ]);
 
     return {
@@ -1802,6 +2349,12 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
       isInsertBackpressureActive: isBackpressureActive,
       failedMutations: doctorStats?.failedMutations ?? null,
       maxPartsPerPartition: doctorStats?.maxPartsPerPartition ?? null,
+      replicas: doctorStats?.replication?.replicas ?? null,
+      distributionQueue: doctorStats?.replication?.distributionQueue ?? null,
+      keeper: doctorStats?.replication?.keeper ?? null,
+      insertRefusals: insertRefusals,
+      // The telemetry kept past its retention (#12779).
+      retention: doctorStats?.retention ?? null,
     };
   },
   migrations: (): Promise<JSONObject> => {
@@ -1814,6 +2367,13 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     const read: ClickhouseAnsweringDiskSnapshots =
       await getClickhouseDiskSnapshotsOfAnsweringReplicas({
         abortSignal: signal,
+      });
+    // When each fills (#12799): read beside the disks, never in place of them.
+    const outlooks: Map<string, ClickhouseDiskOutlook> =
+      await readClickhouseDiskOutlooks({
+        disks: read.disks,
+        now: new Date(),
+        waitMs: CLICKHOUSE_DISK_OUTLOOKS_DOCTOR_WAIT_MS,
       });
 
     return {
@@ -1828,6 +2388,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
             name: [disk.host, disk.diskName].filter(Boolean).join(" "),
             freeInBytes: disk.freeInBytes,
             totalInBytes: disk.totalInBytes,
+            forecast:
+              outlooks.get(getClickhouseDiskScope(disk.host, disk.diskName))
+                ?.forecast ?? null,
           };
         },
       ),
@@ -1855,6 +2418,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   },
   selfHeartbeat: (): Promise<InstallationHealthSelfHeartbeat | null> => {
     return SelfHeartbeat.getSelfHeartbeat();
+  },
+  processes: (): Promise<ProcessFleet | null> => {
+    return ProcessRegistry.read();
   },
   queueWaits: (): Promise<Array<QueueWaitReading>> => {
     return readQueueWaits(Date.now(), SUPPORT_QUEUE_NAMES);
@@ -1890,6 +2456,10 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   globalRunners: (): Promise<GlobalRunnerHeartbeats | null> => {
     return GlobalRunnerHeartbeatsReader.read();
   },
+  globalProbeReleases:
+    (): Promise<InstallationHealthGlobalProbeReleases | null> => {
+      return readGlobalProbeReleases();
+    },
   probeWorkRefusals: (): Promise<ProbeWorkRefusals | null> => {
     return ProbeSchedulingFleetMetrics.readWorkRefusals();
   },
@@ -2372,6 +2942,8 @@ export async function getInstallationHealthFacts(
     scheduledJobs,
     customChannels,
     queueWaits,
+    processes,
+    globalProbeReleases,
   ] = await Promise.all([
     reads.ask<JSONObject | null>({
       check: InstallationHealthCheck.Migrations,
@@ -2584,6 +3156,36 @@ export async function getInstallationHealthFacts(
           fallback: null,
         })
       : Promise.resolve(null),
+    /*
+     * Every server process, and how its boots ended, which is in Valkey too
+     * (#12763). The reader gives nothing for a read that failed: said as
+     * a check that could not run, never as no process in trouble (#12759).
+     */
+    reads.ask<ProcessFleet | null>({
+      check: InstallationHealthCheck.Processes,
+      what: "the server's processes",
+      read: readers.processes
+        ? async (): Promise<ProcessFleet | null> => {
+            const fleet: ProcessFleet | null = await readers.processes!();
+
+            if (!fleet) {
+              throw new Error("their records in Valkey could not be read");
+            }
+
+            return fleet;
+          }
+        : undefined,
+      fallback: null,
+      needs: [valkey],
+    }),
+    // The connected global probes' releases, which are in PostgreSQL (#12772).
+    reads.ask<InstallationHealthGlobalProbeReleases | null>({
+      check: InstallationHealthCheck.GlobalProbes,
+      what: "the global probes' releases",
+      read: readers.globalProbeReleases,
+      fallback: null,
+      needs: [postgres],
+    }),
   ]);
 
   /*
@@ -2694,6 +3296,26 @@ export async function getInstallationHealthFacts(
       ? toNumberOrNull(status["totalPending"]) || 0
       : 0;
   };
+  // An upgrade to a newer release that stopped, read with the migrations (#12883).
+  const upgrade: InstallationHealthUpgrade | null = UpgradeHealthUtil.read(
+    migrations?.["upgrade"],
+  );
+  /*
+   * What the ClickHouse schema sync could not do, with whether data
+   * migrations are left that may change it, and the startup migrations that
+   * failed (#12891), read with the migrations.
+   */
+  const clickhouseSchema: InstallationHealthClickhouseSchema | null =
+    MigrationStepsHealthUtil.readClickhouseSchema(
+      migrations?.["clickhouseSchema"],
+      pendingOf(dataMigrations),
+    );
+  const startupMigrationFailures: Array<InstallationHealthStartupMigrationFailure> =
+    MigrationStepsHealthUtil.readStartupMigrationFailures(
+      (migrations?.["startupMigrations"] as JSONObject | undefined)?.[
+        "recentFailures"
+      ],
+    );
 
   for (const [status, runner] of [
     [postgresMigrations, "schema migrations"],
@@ -2732,6 +3354,12 @@ export async function getInstallationHealthFacts(
             getPendingMigrationFailure(dataMigrations),
         }
       : null,
+    // Only while there is one: facts without it are as before.
+    ...(upgrade ? { upgrade: upgrade } : {}),
+    ...(clickhouseSchema ? { clickhouseSchema: clickhouseSchema } : {}),
+    ...(startupMigrationFailures.length > 0
+      ? { startupMigrationFailures: startupMigrationFailures }
+      : {}),
     clickhouseDisks: clickhouseDisks,
     queues: queues
       .map((queue: unknown): InstallationHealthQueue => {
@@ -2767,6 +3395,12 @@ export async function getInstallationHealthFacts(
     scheduledJobs: scheduledJobs,
     // Only on a server that sends one: facts without it are as before.
     ...(selfHeartbeat ? { selfHeartbeat: selfHeartbeat } : {}),
+    // Only when read: facts without them say nothing of the processes.
+    ...(processes ? { processes: processes } : {}),
+    // Only when read: facts without them say nothing of the probes' releases.
+    ...(globalProbeReleases
+      ? { globalProbeReleases: globalProbeReleases }
+      : {}),
     // What the QueueBacklog finding judges each queue by (#12931).
     queueWaits: queueWaits,
     globalProbesBehind: globalProbesBehind,
@@ -3087,12 +3721,16 @@ router.get(
         logs,
         supportBundleLicense,
         doctorAnswer,
+        // Each limit, its last 30 days and when it runs out (#12799).
+        capacityAnswer,
         visitorAddresses,
         globalProbesBehind,
         probeWorkRefusals,
         probeFleetDiagnostics,
         postgresReadReplica,
         tlsCertificates,
+        processes,
+        versions,
       ] = await Promise.all([
         getMigrationStatus(),
         getPostgresSchema(),
@@ -3136,6 +3774,11 @@ router.get(
           },
           null,
           "doctor diagnostics for support bundle",
+        ),
+        readOr<InstanceCapacityAnswer | null>(
+          getInstanceCapacityAnswer,
+          null,
+          "capacity for support bundle",
         ),
         readOr<JSONObject | null>(
           async (): Promise<JSONObject> => {
@@ -3197,6 +3840,22 @@ router.get(
           null,
           "TLS certificate summary for support bundle",
         ),
+        // Every server process, and the boots that ended in the last day (#12763).
+        Redis.isConnected()
+          ? readOr<ProcessFleet | null>(
+              (): Promise<ProcessFleet | null> => {
+                return ProcessRegistry.read();
+              },
+              null,
+              "the server's processes for support bundle",
+            )
+          : Promise.resolve(null),
+        // Every part of OneUptime and the release it runs (#12772).
+        readOr<InstallationVersions | null>(
+          readInstallationVersions,
+          null,
+          "the versions for support bundle",
+        ),
       ]);
 
       /*
@@ -3235,6 +3894,9 @@ router.get(
         doctor: doctorAnswer
           ? (JSON.parse(JSON.stringify(doctorAnswer)) as JSONObject)
           : null,
+        capacity: capacityAnswer
+          ? (JSON.parse(JSON.stringify(capacityAnswer)) as JSONObject)
+          : null,
         doctorHistory: doctorHistory
           ? (JSON.parse(JSON.stringify(doctorHistory)) as JSONObject)
           : null,
@@ -3254,6 +3916,15 @@ router.get(
         postgresSessionDiagnostics: getRedactedPostgresSessionDiagnostics(),
         postgresReadReplica,
         tlsCertificates,
+        // Without the settings' fingerprints, which never leave the server (#12772).
+        processes: processes
+          ? (JSON.parse(
+              JSON.stringify(ProcessHealthUtil.withoutFingerprints(processes)),
+            ) as JSONObject)
+          : null,
+        versions: versions
+          ? (JSON.parse(JSON.stringify(versions)) as JSONObject)
+          : null,
         components: {
           postgres: postgresStats,
           clickhouse: clickhouseStats,

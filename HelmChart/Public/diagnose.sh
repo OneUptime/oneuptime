@@ -5,6 +5,10 @@
 # Read-only script that inspects an OneUptime deployment on Kubernetes,
 # flags performance issues, and prints a ranked summary of action steps.
 #
+# It lists the image each of OneUptime's pods runs, and warns when the pods
+# of one of OneUptime's images do not all run one build of it. With helm
+# installed, it prints the chart the release runs.
+#
 # It also prints what OneUptime says is wrong with itself - the same checks
 # as `npm run doctor` on Docker Compose and the "What needs attention" card
 # of Admin > OneUptime Health - asked from inside the app pod, and checks
@@ -31,12 +35,13 @@
 # still exits 2.
 #
 # Requirements: kubectl with access to the cluster, and bash 3.2 or later:
-# the /bin/bash macOS ships runs it. jq and curl are optional.
+# the /bin/bash macOS ships runs it. jq, curl and helm are optional.
 # In OneUptime's namespace Kubernetes has to let you get and list pods,
-# pods/log, events, persistentvolumeclaims, horizontalpodautoscalers and
-# pod metrics, create pods/exec, and get the Secrets that hold the
-# databases' passwords. It names each check it skips for want of one, and
-# why. The chart's docs/troubleshooting.md has a Role that gives just that.
+# pods/log, events, persistentvolumeclaims, horizontalpodautoscalers, pod
+# metrics, Jobs, Deployments and ReplicaSets, create pods/exec, and get the
+# Secrets that hold the databases' passwords. It names each check it skips
+# for want of one, and why. The chart's docs/troubleshooting.md has a Role
+# that gives just that.
 # The script only runs read queries; it does not modify cluster state.
 
 # nounset catches typos. Before bash 4.4 it also refuses "${list[@]}" of an
@@ -424,6 +429,44 @@ check_access() {
   return 0
 }
 
+# A field of the JSON helm prints, as "name":"value": the value, or empty.
+# $1 = the field, $2 = the JSON.
+json_field() {
+  printf '%s\n' "$2" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" | head -n 1
+}
+
+# The chart the release runs, as helm lists it (#12822): "oneuptime-18.4.0
+# (OneUptime 18.4.0), revision 3, deployed", or why it is not known. helm
+# reads a release from its Secrets, which the Role in the chart's
+# docs/troubleshooting.md does not give: nothing else here depends on it.
+chart_of_release() {
+  if ! command -v helm >/dev/null 2>&1; then
+    printf 'not known (helm is not on PATH)'
+    return 0
+  fi
+  local listed="" failed="" why chart app_version revision status
+  if [ -n "$KUBE_CONTEXT" ]; then
+    listed=$(helm list --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" --filter "^${RELEASE}\$" -o json </dev/null 2>"$KUBE_ERR_FILE") || failed=yes
+  else
+    listed=$(helm list -n "$NAMESPACE" --filter "^${RELEASE}\$" -o json </dev/null 2>"$KUBE_ERR_FILE") || failed=yes
+  fi
+  if [ -n "$failed" ]; then
+    why=$(kube_error)
+    printf 'not known (helm list: %s)' "${why:-helm gave no reason}"
+    return 0
+  fi
+  chart=$(json_field chart "$listed")
+  if [ -z "$chart" ]; then
+    printf 'not known (helm lists no release %s in namespace %s)' "$RELEASE" "$NAMESPACE"
+    return 0
+  fi
+  app_version=$(json_field app_version "$listed")
+  revision=$(json_field revision "$listed")
+  status=$(json_field status "$listed")
+  printf '%s%s%s%s' "$chart" "${app_version:+ (OneUptime $app_version)}" \
+    "${revision:+, revision $revision}" "${status:+, $status}"
+}
+
 discover() {
   section "Discovery"
   require_kubectl
@@ -459,6 +502,7 @@ discover() {
     fi
   fi
   step "release      : $RELEASE"
+  step "chart        : $(chart_of_release)"
   step "report file  : $REPORT_FILE"
   check_access
 }
@@ -1013,6 +1057,560 @@ check_node_conditions() {
 }
 
 # ---------------------------------------------------------------------------
+# 1b. Upgrade rollout
+#
+# With the chart's default migrate.hook: false, helm upgrade returns at once:
+# the migrate Job applies the release's migrations in the background, and
+# each new pod waits for them, unready, while the old pods keep serving
+# (SchemaMigrationWait). When a migration fails, or runs on, the cluster
+# keeps running the old release and nothing above says so (#12807): the
+# Job's pods have stopped (Error, not waiting), and the new pods are Running
+# and not Ready. These read the newest migrate Job, and each of OneUptime's
+# Deployments whose rollout has stalled, with the images of its old and new
+# ReplicaSets and what a new pod says it waits for.
+# ---------------------------------------------------------------------------
+
+# How many lines of the migrate Job's log are shown under its finding.
+MIGRATE_LOG_LINES=30
+# A migrate Job running longer than this many seconds is a warning.
+MIGRATE_SLOW_AFTER=900
+# New pods not Ready for longer than this many seconds stall their rollout.
+ROLLOUT_STALLED_AFTER=300
+# OneUptime's Deployments rolling out, as check_deployment_rollouts found
+# them, one name a line: their old and new pods run different images until
+# the rollout ends, which this section says, so the images check leaves
+# their pods to it. Empty when none is, or they could not be read.
+ROLLING_OUT_DEPLOYMENTS=""
+
+# The newest migrate Job, as check_migrate_job found it: its name, and
+# Failed, Running or Complete. Empty when there is none, or it could not be
+# read.
+MIGRATE_JOB_NAME=""
+MIGRATE_JOB_STATE=""
+
+# From the log migrate_job_log read: the line that says why the Job failed,
+# and its last line.
+MIGRATE_JOB_LINE=""
+MIGRATE_JOB_LAST=""
+
+# What OneUptime's pods log while they wait for the migrations of their
+# release (SchemaMigrationWait, ClickhouseSchemaSyncWait), and when they give
+# up waiting.
+SCHEMA_WAIT_WORDS='Waiting for the database schema to be created|Waiting for [0-9]+ schema migration|Still waiting, after [0-9]+ s, for|Gave up after [0-9]+ s waiting for|Waiting for the migrate Job to sync'
+
+# A log line as a finding quotes it: without its level or the spaces around
+# it, 300 characters at most, and with | made /, which splits a finding's
+# fields.
+log_message() {
+  sed -E -e 's/^(TRACE|DEBUG|INFO|WARN|ERROR|FATAL) //' -e 's/^[[:space:]]+//' | tr '|' '/' | cut -c 1-300 | sed -E 's/[[:space:]]+$//'
+}
+
+# The chart version that goes with an image of OneUptime: its tag, as a
+# release publishes both (oneuptime/app:18.5.0, or enterprise-18.5.0), or
+# "<chart version>" for a tag that names none, such as release.
+chart_version_of() {
+  local tag="${1##*/}"
+  tag="${tag%%@*}"
+  case "$tag" in
+    *:*) tag="${tag##*:}" ;;
+    *) tag="" ;;
+  esac
+  tag="${tag#enterprise-}"
+  tag="${tag#v}"
+  if printf '%s\n' "$tag" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+    printf '%s' "$tag"
+  else
+    printf '%s' "<chart version>"
+  fi
+}
+
+# The commands that run the migrate Job again, as OneUptime Health gives
+# them (#12889): restarting a pod runs no migration. $1 = an image of the
+# release whose migrations they are, $2 = the Job to delete first, or every
+# migrate Job of the release when empty.
+migrate_rerun_words() {
+  local jobs="job ${2:-}"
+  if [ -z "${2:-}" ]; then
+    jobs="job -l app=${RELEASE}-migrate"
+  fi
+  printf '%s' "$(kubectl_words) -n $NAMESPACE delete $jobs, then helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $(chart_version_of "${1:-}") --reset-then-reuse-values${KUBE_CONTEXT:+ --kube-context $KUBE_CONTEXT}. Under Argo CD, delete the Job and sync."
+}
+
+check_rollout() {
+  section "Upgrade rollout"
+  check_migrate_job
+  check_deployment_rollouts
+}
+
+# The last lines of the log of the newest pod of migrate Job $1 - of its
+# pods in phase $2, when given - printed under its finding. The line that
+# says why it failed, the last of its error lines that is more than a
+# heading ("Migrate failed:"), goes in MIGRATE_JOB_LINE, and its last line
+# in MIGRATE_JOB_LAST.
+migrate_job_log() {
+  local job="$1" phase="${2:-}" pods pod log
+  MIGRATE_JOB_LINE=""
+  MIGRATE_JOB_LAST=""
+  pods=$(kc get pods -l "job-name=$job" \
+    -o jsonpath='{range .items[*]}{.metadata.creationTimestamp}|{.metadata.name}|{.status.phase}{"\n"}{end}' \
+    2>/dev/null)
+  if [ -n "$phase" ]; then
+    pods=$(printf '%s\n' "$pods" | grep -F -- "|$phase")
+  fi
+  pod=$(printf '%s\n' "$pods" | grep -v '^$' | sort -r | head -n 1 | cut -d '|' -f 2)
+  if [ -z "$pod" ]; then
+    step "        Its pods are gone, and their log with them. OneUptime Health > Migrations keeps the error of a migration that failed."
+    return 0
+  fi
+  if [ "$ACCESS_LOGS" = "no" ]; then
+    step "        Its log was not read: Kubernetes does not let you read pod logs in $NAMESPACE."
+    return 0
+  fi
+  if ! log=$(kc logs "$pod" --tail="$MIGRATE_LOG_LINES" 2>"$KUBE_ERR_FILE"); then
+    if kube_refused; then
+      ACCESS_LOGS=no
+      refused_access "read pod logs" "get pods --subresource=log" "$LOGS_CHECKS" "$(kube_error)"
+    else
+      step "        Its log could not be read: $(kube_error)"
+    fi
+    return 0
+  fi
+  log=$(printf '%s\n' "$log" | grep -v '^[[:space:]]*$')
+  [ -n "$log" ] || return 0
+  step "        The last lines of its log ($(kubectl_words) -n $NAMESPACE logs $pod):"
+  printf '%s\n' "$log" | cut -c 1-300 | sed 's/^/          /'
+  # Its error lines, without the stack frames under them or a heading.
+  MIGRATE_JOB_LINE=$(printf '%s\n' "$log" | strip_log_prefix | grep -iE "$ERROR_WORDS" \
+    | grep -vE '^[[:space:]]+at |:[[:space:]]*$' | tail -n 1 | log_message)
+  MIGRATE_JOB_LAST=$(printf '%s\n' "$log" | strip_log_prefix | tail -n 1 | log_message)
+}
+
+# The newest migrate Job (app=<release>-migrate), which applies the
+# migrations of the release it came with: failed is critical, with the last
+# lines of its newest pod's log and what to do; running for over 15
+# minutes, or again after a pod of it failed, a warning.
+check_migrate_job() {
+  local jobs newest
+  MIGRATE_JOB_NAME=""
+  MIGRATE_JOB_STATE=""
+  if ! jobs=$(kc get jobs -l "app=${RELEASE}-migrate" \
+      -o jsonpath='{range .items[*]}{.metadata.creationTimestamp}|{.metadata.name}|{.status.startTime}|{.status.completionTime}|{.status.failed}|{.metadata.annotations.helm\.sh/hook}|{.spec.template.spec.containers[0].image}|{range .status.conditions[?(@.status=="True")]}{.type}={.reason};{end}{"\n"}{end}' \
+      2>"$KUBE_ERR_FILE"); then
+    if kube_refused; then
+      refused_access "list Jobs" "list jobs.batch" "whether the migrate Job of an upgrade failed or runs on" "$(kube_error)"
+    else
+      could_not "migrate" "list the migrate Jobs"
+    fi
+    return
+  fi
+  # The API server's times sort as text.
+  newest=$(printf '%s\n' "$jobs" | grep -v '^$' | sort -r | head -n 1)
+  if [ -z "$newest" ]; then
+    info "No migrate Job: Kubernetes deletes it a day after it finishes (migrate.ttlSecondsAfterFinished)."
+    return
+  fi
+
+  local created job started completed failed hook image conditions now at ran="" reason="" tries retried
+  IFS='|' read -r created job started completed failed hook image conditions <<< "$newest"
+  MIGRATE_JOB_NAME="$job"
+  now=$(date -u +%s)
+  at=$(iso_epoch "$started")
+  if [ -n "$at" ]; then
+    ran=$((now > at ? now - at : 0))
+  fi
+  failed="${failed:-0}"
+  tries="$failed times"
+  if [ "$failed" = 1 ]; then
+    tries="once"
+  fi
+  retried=""
+  if [ "$failed" -gt 0 ]; then
+    retried=", and its pods failed $tries"
+  fi
+
+  # FailureTarget comes before Failed, while the Job's last pods stop.
+  case ";$conditions" in
+    *";Failed="*|*";FailureTarget="*)
+      MIGRATE_JOB_STATE="Failed"
+      reason=$(printf '%s\n' ";$conditions" | sed -n -e 's/.*;Failed=\([^;]*\);.*/\1/p' -e 's/.*;FailureTarget=\([^;]*\);.*/\1/p' | head -n 1)
+      crit "The migrate Job $job failed${reason:+ ($reason)}: the upgrade stopped at its migrations"
+      migrate_job_log "$job"
+      local fix="Fix what the migration's error names: its log, above, says it, and OneUptime Health > Migrations keeps it once Kubernetes deletes the Job."
+      if [ "$reason" = "DeadlineExceeded" ]; then
+        fix="It ran longer than migrate.activeDeadlineSeconds lets it: raise that, or take it out of your values."
+      fi
+      # A Helm hook (migrate.hook: true) fails helm upgrade before the new
+      # release's pods roll out; otherwise they wait for it.
+      local stopped="so the upgrade stopped: the new release's pods wait for its migrations while the old ones keep serving"
+      if [ -n "$hook" ]; then
+        stopped="so helm stopped the upgrade at its migrations (a $hook hook, migrate.hook: true), before the new release's pods rolled out"
+      fi
+      add_finding "CRIT" "job/$job" \
+        "The migrate Job $job failed${reason:+ ($reason)}, $stopped${MIGRATE_JOB_LINE:+. Its log says: $MIGRATE_JOB_LINE}" \
+        "$fix Then run the migrate Job again (restarting pods does not): $(migrate_rerun_words "$image" "$job")"
+      ;;
+    *";Complete="*)
+      MIGRATE_JOB_STATE="Complete"
+      at=$(iso_epoch "$completed")
+      if [ -n "$at" ]; then
+        ok "The migrate Job $job applied its release's migrations $(span_words $((now > at ? now - at : 0))) ago"
+      else
+        ok "The migrate Job $job applied its release's migrations"
+      fi
+      ;;
+    *)
+      MIGRATE_JOB_STATE="Running"
+      if [ -n "$ran" ] && [ "$ran" -gt "$MIGRATE_SLOW_AFTER" ]; then
+        warn "The migrate Job $job has run for $(span_words "$ran")"
+        migrate_job_log "$job"
+        add_finding "WARN" "job/$job" \
+          "The migrate Job $job has run for $(span_words "$ran")$retried: until it is done, the new release's pods wait for its migrations while the old ones keep serving${MIGRATE_JOB_LAST:+. The last line of its log: $MIGRATE_JOB_LAST}" \
+          "Follow it: $(kubectl_words) -n $NAMESPACE logs -f job/$job. A data migration of a large table can take this long; a log that has not moved for a while points at a lock or at a database that does not answer (see the PostgreSQL and ClickHouse checks below)."
+      elif [ "$failed" -gt 0 ]; then
+        warn "A pod of the migrate Job $job failed ($tries), and the Job tries again"
+        migrate_job_log "$job" "Failed"
+        add_finding "WARN" "job/$job" \
+          "The migrate Job $job is trying its migrations again: its pods failed $tries${MIGRATE_JOB_LINE:+. Its log says: $MIGRATE_JOB_LINE}" \
+          "Each try runs the migrations that are left, up to migrate.backoffLimit tries. An error that comes back the same way each time will not go away by itself: fix what it names, then run the migrate Job again: $(migrate_rerun_words "$image" "$job")"
+      else
+        if [ -n "$ran" ]; then
+          info "The migrate Job $job has run for $(span_words "$ran"): the new release's pods wait for its migrations."
+        else
+          info "The migrate Job $job is running: the new release's pods wait for its migrations."
+        fi
+      fi
+      ;;
+  esac
+}
+
+# What new pod $1 last said it waits for, from its log or, when it has
+# restarted since, from its previous one. Empty when it said nothing of
+# the sort.
+rollout_wait_line() {
+  local pod="$1" said
+  said=$(kc logs "$pod" --tail=200 2>/dev/null | strip_log_prefix | grep -E "$SCHEMA_WAIT_WORDS" | tail -n 1)
+  if [ -z "$said" ]; then
+    said=$(kc logs "$pod" --previous --tail=200 2>/dev/null | strip_log_prefix | grep -E "$SCHEMA_WAIT_WORDS" | tail -n 1)
+  fi
+  [ -n "$said" ] || return 0
+  printf '%s\n' "$said" | log_message
+}
+
+# OneUptime's Deployments whose rollout has stalled: pods of a new
+# ReplicaSet not Ready for over five minutes, or past the Deployment's
+# progress deadline, while it still has pods of an older one. Critical, or
+# a warning while the migrate Job they wait for runs. Each names the images
+# of its new and old ReplicaSets and, from a new pod's log, what it waits
+# for.
+check_deployment_rollouts() {
+  local deployments
+  if ! deployments=$(kc get deployments -l appname=oneuptime \
+      -o jsonpath='{range .items[*]}{.metadata.name}|{.spec.replicas}|{.status.replicas}|{.status.updatedReplicas}|{.status.availableReplicas}|{.metadata.annotations.deployment\.kubernetes\.io/revision}|{range .status.conditions[?(@.type=="Progressing")]}{.reason}{end}{"\n"}{end}' \
+      2>"$KUBE_ERR_FILE"); then
+    if kube_refused; then
+      refused_access "list Deployments" "list deployments.apps" "whether an upgrade's rollout has stalled" "$(kube_error)"
+    else
+      could_not "rollout" "list the Deployments"
+    fi
+    return
+  fi
+  if [ -z "$deployments" ]; then
+    info "No Deployment of OneUptime (appname=oneuptime) was found."
+    return
+  fi
+
+  # Those that roll out: fewer pods updated than they want, or pods of an
+  # older ReplicaSet left.
+  local name want have updated available revision progressing rolling=""
+  while IFS='|' read -r name want have updated available revision progressing; do
+    [ -n "$name" ] || continue
+    want="${want:-0}"; have="${have:-0}"; updated="${updated:-0}"
+    [ "$want" -gt 0 ] || continue
+    if [ "$updated" -lt "$want" ] || [ "$have" -gt "$updated" ]; then
+      rolling="${rolling}${name}|${want}|${updated}|${available:-0}|${revision}|${progressing}
+"
+      ROLLING_OUT_DEPLOYMENTS="${ROLLING_OUT_DEPLOYMENTS}${name}
+"
+    fi
+  done <<< "$deployments"
+  if [ -z "$rolling" ]; then
+    ok "OneUptime's Deployments have rolled out: no pod of an older ReplicaSet is left"
+    return
+  fi
+
+  local sets pods
+  if ! sets=$(kc get replicasets -l appname=oneuptime \
+      -o jsonpath='{range .items[*]}{range .metadata.ownerReferences[?(@.kind=="Deployment")]}{.name}{end}|{.metadata.name}|{.metadata.annotations.deployment\.kubernetes\.io/revision}|{.status.replicas}|{.status.readyReplicas}|{.spec.template.spec.containers[0].image}{"\n"}{end}' \
+      2>"$KUBE_ERR_FILE"); then
+    if kube_refused; then
+      refused_access "list ReplicaSets" "list replicasets.apps" "whether an upgrade's rollout has stalled" "$(kube_error)"
+    else
+      could_not "rollout" "list the ReplicaSets"
+    fi
+    return
+  fi
+  pods=$(kc get pods -l appname=oneuptime \
+    -o jsonpath='{range .items[*]}{range .metadata.ownerReferences[?(@.kind=="ReplicaSet")]}{.name}{end}|{.metadata.name}|{.metadata.creationTimestamp}|{.metadata.deletionTimestamp}|{range .status.conditions[?(@.type=="Ready")]}{.status}={.lastTransitionTime}{end}{"\n"}{end}' \
+    2>/dev/null)
+
+  local now owner set set_revision set_replicas set_ready set_image
+  local new_set new_image new_ready old_sets old_images old_ready
+  local pod created deleting ready_at at since stalled_for stalled_pod
+  local what old older wait_line severity action
+  now=$(date -u +%s)
+  while IFS='|' read -r name want updated available revision progressing; do
+    [ -n "$name" ] || continue
+    # Its ReplicaSets: the new one has the Deployment's revision; the older
+    # ones with pods left are those it rolls out from.
+    new_set=""; new_image=""; new_ready=0; old_sets=""; old_images=""; old_ready=0
+    while IFS='|' read -r owner set set_revision set_replicas set_ready set_image; do
+      [ "$owner" = "$name" ] || continue
+      if [ -n "$revision" ] && [ "$set_revision" = "$revision" ]; then
+        new_set="$set"
+        new_image="$set_image"
+        new_ready="${set_ready:-0}"
+      elif [ "${set_replicas:-0}" -gt 0 ]; then
+        old_sets="${old_sets:+$old_sets, }$set"
+        case ", $old_images, " in
+          *", $set_image, "*) ;;
+          *) old_images="${old_images:+$old_images, }$set_image" ;;
+        esac
+        old_ready=$((old_ready + ${set_ready:-0}))
+      fi
+    done <<< "$sets"
+
+    # How long its new pods have not been Ready: the longest of them, from
+    # their Ready condition, or when they were made, for one that has none.
+    stalled_for=0; stalled_pod=""
+    if [ -n "$new_set" ]; then
+      while IFS='|' read -r owner pod created deleting ready_at; do
+        [ "$owner" = "$new_set" ] && [ -z "$deleting" ] || continue
+        case "$ready_at" in
+          True=*) continue ;;
+          False=*) at=$(iso_epoch "${ready_at#False=}") ;;
+          *) at=$(iso_epoch "$created") ;;
+        esac
+        [ -n "$at" ] || continue
+        since=$((now > at ? now - at : 0))
+        if [ "$since" -gt "$stalled_for" ]; then
+          stalled_for="$since"
+          stalled_pod="$pod"
+        fi
+      done <<< "$pods"
+    fi
+
+    if [ "$stalled_for" -le "$ROLLOUT_STALLED_AFTER" ] && [ "$progressing" != "ProgressDeadlineExceeded" ]; then
+      info "$name is rolling out${new_image:+ to $new_image}: $updated of $want pods updated, $available available."
+      continue
+    fi
+
+    what="The rollout of $name${new_image:+ to $new_image} has stalled"
+    if [ -n "$stalled_pod" ]; then
+      what="$what: the pods of its new ReplicaSet $new_set have not been Ready for $(span_words "$stalled_for")"
+    else
+      what="$what past its progress deadline: $updated of $want pods updated, $new_ready of them ready"
+    fi
+    old=""
+    if [ -n "$old_sets" ]; then
+      older="the older ReplicaSet $old_sets ($old_images)"
+      case "$old_sets" in
+        *", "*) older="the older ReplicaSets $old_sets ($old_images)" ;;
+      esac
+      if [ "$old_ready" -eq 1 ]; then
+        old=", while 1 pod of $older keeps serving"
+      elif [ "$old_ready" -gt 1 ]; then
+        old=", while $old_ready pods of $older keep serving"
+      else
+        old=", and no pod of $older is ready either"
+      fi
+    fi
+    wait_line=""
+    if [ -n "$stalled_pod" ] && [ "$ACCESS_LOGS" != "no" ]; then
+      wait_line=$(rollout_wait_line "$stalled_pod")
+    fi
+
+    severity="CRIT"
+    if [ "$MIGRATE_JOB_STATE" = "Running" ]; then
+      severity="WARN"
+      action="The new pods start once the migrate Job $MIGRATE_JOB_NAME has applied the migrations they wait for, and the old ones serve until then. Follow it: $(kubectl_words) -n $NAMESPACE logs -f job/$MIGRATE_JOB_NAME"
+    elif [ "$MIGRATE_JOB_STATE" = "Failed" ]; then
+      action="The migrate Job $MIGRATE_JOB_NAME failed (its finding says why): fix what its error names, then run it again as that finding says. The new pods start once the migrations they wait for are applied."
+    elif [ -n "$wait_line" ]; then
+      action="The new pods wait for migrations, and no migrate Job is running to apply them. See OneUptime Health > Migrations for a migration that failed, then run the migrate Job again (restarting pods does not): $(migrate_rerun_words "$new_image")"
+    else
+      if [ -n "$stalled_pod" ]; then
+        action="Read why the new pods are not ready: $(kubectl_words) -n $NAMESPACE describe pod $stalled_pod, and its log."
+      elif [ -n "$new_set" ]; then
+        action="Read why the new pods are not ready: $(kubectl_words) -n $NAMESPACE describe replicaset $new_set shows the events of its pods, or why it could not make them."
+      else
+        action="Read why the new pods are not ready: $(kubectl_words) -n $NAMESPACE describe deployment $name shows its ReplicaSets and their events."
+      fi
+      if [ "$old_ready" -gt 0 ]; then
+        action="$action The old pods serve until they are."
+      fi
+    fi
+    if [ "$severity" = "WARN" ]; then
+      warn "$what$old"
+    else
+      crit "$what$old"
+    fi
+    [ -n "$wait_line" ] && step "        $stalled_pod says: $wait_line"
+    add_finding "$severity" "deployment/$name" \
+      "$what$old${wait_line:+. A new pod says: $wait_line}" \
+      "$action"
+  done <<< "$rolling"
+}
+
+# ---------------------------------------------------------------------------
+# 1c. Images
+# ---------------------------------------------------------------------------
+
+# Each pod, then each of its containers with the image it was given and the
+# one it runs, by digest: "P|<pod>|<phase>|<deletionTimestamp>|<the
+# ReplicaSet it belongs to>|<the Job it belongs to>", then
+# "C|<container>|<image>|<imageID>".
+POD_IMAGES_JSONPATH='{range .items[*]}P|{.metadata.name}|{.status.phase}|{.metadata.deletionTimestamp}|{range .metadata.ownerReferences[?(@.kind=="ReplicaSet")]}{.name}{end}|{range .metadata.ownerReferences[?(@.kind=="Job")]}{.name}{end}{"\n"}{range .status.containerStatuses[*]}C|{.name}|{.image}|{.imageID}{"\n"}{end}{end}'
+
+# How many pods a finding names for one image, before "and N more".
+IMAGE_PODS_NAMED=5
+
+# The image each of OneUptime's running pods runs, by digest, and a warning
+# when the pods of one of OneUptime's images (app, probe, runner, nginx) do
+# not all run one build of it (#12822). A rollout that did not finish leaves
+# old pods beside new ones, and a moving tag (image.tag: release, with
+# pullPolicy: Always) is pulled again whenever a pod restarts: either way
+# pods run different releases side by side, and old code meets a database
+# the new one migrated. The datastores' images are others'.
+check_images() {
+  section "Images"
+  local listed
+  if ! listed=$(kc get pods -l appname=oneuptime -o jsonpath="$POD_IMAGES_JSONPATH" 2>"$KUBE_ERR_FILE"); then
+    could_not "images" "read the images OneUptime's pods run"
+    return
+  fi
+
+  local line tag pod="" phase deleting owner job deployment name image image_id repo digest rows=""
+  local rolling_out=""
+  while IFS= read -r line; do
+    tag="${line%%|*}"
+    case "$tag" in
+      P)
+        IFS='|' read -r tag pod phase deleting owner job <<< "$line"
+        # A pod going away, or not started yet, has nothing to compare; nor
+        # has a Job's, the migrate Job's say, which runs the release being
+        # upgraded to before the Deployments move to it.
+        if [ "$phase" != "Running" ] || [ -n "$deleting" ] || [ -n "$job" ]; then
+          pod=""
+        fi
+        # A pod of a Deployment rolling out: the rollout above names its old
+        # and new images, and says whether it has stalled.
+        if [ -n "$pod" ] && [ -n "$owner" ] && [ -n "$ROLLING_OUT_DEPLOYMENTS" ]; then
+          deployment="${owner%-*}"
+          if printf '%s' "$ROLLING_OUT_DEPLOYMENTS" | grep -Fxq -- "$deployment"; then
+            case ", $rolling_out, " in
+              *", $deployment, "*) ;;
+              *) rolling_out="${rolling_out:+$rolling_out, }$deployment" ;;
+            esac
+            pod=""
+          fi
+        fi
+        ;;
+      C)
+        [ -n "$pod" ] || continue
+        IFS='|' read -r tag name image image_id <<< "$line"
+        [ -n "$image_id" ] || continue
+        # Its repository: the image without its digest, then its tag.
+        repo="${image%%@*}"
+        case "${repo##*/}" in
+          *:*) repo="${repo%:*}" ;;
+        esac
+        case "$repo" in
+          oneuptime/*|*/oneuptime/*) ;;
+          *) continue ;;
+        esac
+        digest="${image_id##*@}"
+        digest="${digest#docker://}"
+        rows="${rows}${repo}|${digest}|${pod}|${image}
+"
+        ;;
+    esac
+  done <<EOF
+$listed
+EOF
+
+  if [ -n "$rolling_out" ]; then
+    info "The pods of $rolling_out, which roll out, are left to Upgrade rollout above: its old and new pods run different images until it ends."
+  fi
+  if [ -z "$rows" ]; then
+    [ -n "$rolling_out" ] || info "No running pod of OneUptime's said which image it runs."
+    return
+  fi
+
+  # For each repository, an "I|" line for each image it runs with how many
+  # pods run it, then a "W|" line when they are more than one, naming the
+  # pods of each.
+  local grouped
+  grouped=$(printf '%s' "$rows" | awk -F'|' -v named="$IMAGE_PODS_NAMED" '
+    BEGIN {
+      named = named + 0
+    }
+    NF >= 4 {
+      key = $1 SUBSEP $2
+      if (!(key in count)) {
+        keys[++n] = key
+        if (!($1 in builds)) {
+          repos[++r] = $1
+        }
+        builds[$1]++
+        image[key] = $4
+        pods[key] = ""
+      }
+      count[key]++
+      if (count[key] <= named) {
+        pods[key] = pods[key] (pods[key] == "" ? "" : ", ") $3
+      }
+    }
+    END {
+      for (i = 1; i <= r; i++) {
+        said = ""
+        for (j = 1; j <= n; j++) {
+          split(keys[j], part, SUBSEP)
+          if (part[1] != repos[i]) {
+            continue
+          }
+          short = part[2]
+          sub(/^sha256:/, "", short)
+          short = "sha256:" substr(short, 1, 12)
+          print "I|" image[keys[j]] " " short ": " count[keys[j]] (count[keys[j]] == 1 ? " pod" : " pods")
+          more = count[keys[j]] > named ? " and " (count[keys[j]] - named) " more" : ""
+          said = said (said == "" ? "" : "; ") short " on " pods[keys[j]] more
+        }
+        if (builds[repos[i]] > 1) {
+          print "W|" repos[i] "|" said
+        }
+      }
+    }')
+
+  local kind repo_name said
+  while IFS= read -r line; do
+    case "$line" in
+      I\|*)
+        info "${line#I|}"
+        ;;
+      W\|*)
+        IFS='|' read -r kind repo_name said <<< "$line"
+        warn "The pods of $repo_name do not all run one image of it: $said"
+        add_finding "WARN" "images" \
+          "The pods of $repo_name do not all run one image of it, so they may run different releases of OneUptime: $said" \
+          "Find why not every pod was replaced: $(kubectl_words) -n $NAMESPACE rollout status deployment/<name> for the Deployments of the pods named, and $(kubectl_words) -n $NAMESPACE describe pod <name> for one that does not start. A moving tag (image.tag: release, with pullPolicy: Always) is pulled again whenever a pod restarts: pin image.tag to a release in your Helm values, as the packaged chart does, and run helm upgrade."
+        ;;
+    esac
+  done <<EOF
+$grouped
+EOF
+}
+
+# ---------------------------------------------------------------------------
 # 2. Resource usage (CPU/memory)
 # ---------------------------------------------------------------------------
 
@@ -1549,18 +2147,47 @@ queue_jobs_run_by() {
   fi
 }
 
+# Whether the critical worker pods take this queue's jobs (#12914): it is
+# one of the critical queues, and the pod's WORKER_QUEUES leaves it to them
+# ("-critical", or a "-" before the queue's name), as the chart sets it on
+# the app and worker pods while criticalWorker runs (QueueWait's
+# getQueueJobsRunByOf).
+critical_workers_take() {
+  local pod="$1" queue="$2" setting="" name=""
+  if [ -z "$pod" ]; then
+    return 1
+  fi
+  case "$queue" in
+    WorkerCritical|MonitorIngest|TelemetryMonitorEvaluation|RecordCreatedFollowUp) ;;
+    *) return 1 ;;
+  esac
+  name=$(printf '%s' "$queue" | tr '[:upper:]' '[:lower:]')
+  setting=$(kc_exec "$pod" printenv WORKER_QUEUES 2>/dev/null | tr -d ' \r' | tr '[:upper:]' '[:lower:]')
+  case ",$setting," in
+    *,-critical,*|*,-"$name",*) return 0 ;;
+  esac
+  return 1
+}
+
 # A queue with 1000 jobs or more waiting. OneUptime's own checks, above,
 # judge every queue by how long its oldest job has waited, with the fix for
 # this install (QueueBacklog, #12931): when they answered, the depth is
 # only listed, so both name the same queues in the same words. When they
 # could not be asked, the count is all there is, with their fix: never
-# worker.replicaCount while the app pods run the jobs.
+# worker.replicaCount while the app pods run the jobs, and the critical
+# workers' values for a queue left to them (#12914).
 report_queue_depth() {
   local key="$1" depth="$2" pod="${3:-}" fix=""
   if [ "$SERVER_FINDINGS_ANSWERED" = "true" ]; then
     return
   fi
   if [ -n "$depth" ] && [ "$depth" -ge 1000 ] 2>/dev/null; then
+    local queue="${key#bull:}"
+    queue="${queue%:wait}"
+    if critical_workers_take "$pod" "$queue"; then
+      add_finding "WARN" "worker" "Queue $key has $depth jobs waiting" "Let more critical workers run: raise criticalWorker.keda.maxReplicas with KEDA, or criticalWorker.replicaCount."
+      return
+    fi
     case "$(queue_jobs_run_by "$pod")" in
       workers)
         fix="Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount."
@@ -1761,7 +2388,7 @@ check_logs() {
     not_allowed "read pod logs"
     return
   fi
-  local components="app worker telemetry-writer ingest probe global-runner home"
+  local components="app worker critical-worker telemetry-writer ingest probe global-runner home"
   for comp in $components; do
     local pod
     pod=$(first_ready_pod "app=${RELEASE}-${comp}")
@@ -3082,8 +3709,10 @@ start_kube_errors
 discover
 check_pod_health
 check_encryption_secret_logs
+check_rollout
 check_server_findings
 check_external_address
+check_images
 check_resources
 check_postgres
 check_clickhouse

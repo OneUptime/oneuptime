@@ -87,8 +87,16 @@ jest.mock("Common/Server/Services/DataMigrationService", () => {
 jest.mock("Common/Server/Utils/Database/MigrationFailureLog", () => {
   return {
     __esModule: true,
-    MigrationFailureType: { DataMigration: "DataMigration" },
+    MigrationFailureType: {
+      DataMigration: "DataMigration",
+      StartupMigration: "StartupMigration",
+    },
     recordMigrationFailure: async (): Promise<void> => {},
+    /*
+     * A startup migration that ran clears its earlier failures (#12891);
+     * the real one never throws.
+     */
+    clearMigrationFailures: async (): Promise<void> => {},
   };
 });
 

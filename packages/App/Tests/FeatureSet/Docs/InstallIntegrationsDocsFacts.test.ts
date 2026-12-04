@@ -1891,6 +1891,16 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(install).toContain(
       "It installs Docker, Git and Node.js where they are missing, clones the release branch into a `oneuptime` folder, asks for the address people will use and runs `npm start`:",
     );
+
+    // ...and has Docker start at every boot where systemd runs it (#12846).
+    expect(install).toContain(
+      "On a server with systemd, the installer also has Docker start at every boot (`systemctl enable docker`), so OneUptime comes back after a reboot.",
+    );
+    expect(installer).toContain("\nensure_docker_at_boot() {");
+    expect(installer).toContain(
+      "    ensure_docker\n    ensure_docker_at_boot\n",
+    );
+    expect(installer).toContain("as_root systemctl enable docker;");
   });
 
   it("npm start runs the Docker CLI tab's command, then the status check", () => {
@@ -3101,7 +3111,12 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     const tierEnabled: string = chartDefine("oneuptime.keda.tierEnabled");
     const scaledObjects: string = readSource("chartKedaScaledObjects");
 
-    for (const service of ["worker", "telemetryWriter", "ingest"]) {
+    for (const service of [
+      "worker",
+      "criticalWorker",
+      "telemetryWriter",
+      "ingest",
+    ]) {
       expect({
         service,
         keda: valueAt(values, `${service}.keda.enabled`),
@@ -3115,7 +3130,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       '{{- if not (or (kindIs "invalid" $flag) (eq (toString $flag) "")) -}}\n{{- if $flag -}}true{{- end -}}\n{{- else if $V.keda.enabled -}}',
     );
     expect(tierEnabled).toContain(
-      '{{- if and $scale (has .Tier (list "worker" "telemetryWriter" "ingest")) -}}true{{- end -}}',
+      '{{- if and $scale (has .Tier (list "worker" "criticalWorker" "telemetryWriter" "ingest")) -}}true{{- end -}}',
     );
 
     /*
@@ -3138,7 +3153,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       "Turn on `keda.enabled` together with each service's own `keda.enabled` (`app.keda.enabled`, for example).",
     );
     expect(page).toContain(
-      "With a `scale` profile, `keda.enabled` alone is enough for the workers, the telemetry writer and the ingest tier the profile runs: their own `keda.enabled` ships unset, and `false` keeps one off KEDA.",
+      "With a `scale` profile, `keda.enabled` alone is enough for the workers, the critical workers, the telemetry writer and the ingest tier the profile runs: their own `keda.enabled` ships unset, and `false` keeps one off KEDA.",
     );
     expect(page).toContain(
       "On a cluster that has no KEDA yet, the same install brings it: see the chart's [KEDA guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md).",

@@ -73,7 +73,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Com este agendamento, o backup do PostgreSQL é feito todos os dias às 03:00. O CloudNativePG não apaga os snapshots de volume antigos, por isso apague você mesmo os que já não precisa.
 
-O OneUptime não vê os backups feitos fora dele. Quando os seus estiverem em execução, clique em **Este servidor tem backup** no item Backups da página **Configuração do servidor** do Admin Dashboard.
+O OneUptime não vê os backups feitos fora dele. Quando os seus estiverem em execução, clique em **Este servidor tem backup** no item Backups da página **Configuração do servidor** do Admin Dashboard. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## Guardar as suas chaves
 
@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [Guia de auto-hospedagem](/docs/installation/self-hosting-guide): De um cluster vazio a um servidor que avisa você.
 - [Atualização](/docs/installation/upgrading): Faça backup antes de cada atualização.
 - [Backups](/docs/installation/backups): Os backups agendados da Enterprise Edition.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

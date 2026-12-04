@@ -579,6 +579,25 @@ describe("the rows of a server that has just started", () => {
     ]);
   });
 
+  // #12839: the standalone quickstart has no npm run backup; its own steps back up its keys too.
+  test("backups on the standalone quickstart: the quickstart's own steps", () => {
+    expect(
+      actionsOf(
+        row(
+          rowsFor(
+            answerFor({
+              installKind: ServerInstallKind.DockerComposeQuickstart,
+            }),
+          ),
+          ServerSetupCheckId.Backups,
+        ),
+      ),
+    ).toEqual([
+      "guide | How to back up | /docs/installation/docker-compose#back-up-the-quickstart",
+      "choose | This server is backed up | secondary",
+    ]);
+  });
+
   test("backups on the Enterprise Edition: its scheduled backups page", () => {
     const backups: ServerSetupRow = row(
       rowsFor(answerFor({ hasScheduledBackups: true })),

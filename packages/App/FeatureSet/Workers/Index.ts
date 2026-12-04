@@ -646,7 +646,7 @@ import { startServerAlertsStandby } from "./Jobs/ServerAlerts/ServerAlertsStandb
 // Tells oneuptime.com once a day which URL and version this install runs.
 import "./Jobs/InstanceCheckIn/CheckIn";
 
-import AnalyticsTableManagement from "./Utils/AnalyticsDatabase/TableManegement";
+import ClickhouseSchemaSync from "./Utils/AnalyticsDatabase/ClickhouseSchemaSync";
 import RunDatabaseMigrations from "./Utils/DataMigration";
 import RunStartupMigrations from "./Utils/StartupMigration";
 import runWorkerJob from "./Utils/RunWorkerJob";
@@ -740,9 +740,12 @@ const WorkersFeatureSet: FeatureSet = {
        * Job finishes. The Postgres schema has no such window any more: a pod
        * waits at boot for the Postgres migrations its code needs
        * (PostgresDatabase.connect()), and the Job applies those before it syncs
-       * these tables, so this one lasts about as long as that sync. The boot
-       * self-heal of a wiped ClickHouse volume also becomes "re-run the migrate
-       * Job".
+       * these tables. It then waits for that sync too, while the Job's run of
+       * its release says it has not got past it (ClickhouseSchemaSyncWait,
+       * #12891), within what is left of the same timeout and never failing the
+       * start: the window is left where no run says so, as on a pod that starts
+       * before the Job has written one. The boot self-heal of a wiped
+       * ClickHouse volume also becomes "re-run the migrate Job".
        *
        * Deployments WITHOUT a dedicated migrate Job leave the flag at its default
        * (true) and keep the original behavior: every boot reconciles the schema
@@ -758,9 +761,11 @@ const WorkersFeatureSet: FeatureSet = {
        * probes, queues, or cron scheduling.
        */
       if (RunDatabaseMigrationsOnBoot) {
-        // create tables + materialized views in the analytics database
-        await AnalyticsTableManagement.createTables();
-        await AnalyticsTableManagement.createMaterializedViews();
+        /*
+         * create tables + materialized views in the analytics database, with
+         * what the sync could not do kept for the Migrations page (#12891)
+         */
+        await ClickhouseSchemaSync.run();
 
         RunDatabaseMigrations().catch((err: Error) => {
           logger.error("Error running database migrations", {
