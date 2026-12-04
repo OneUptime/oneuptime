@@ -4,6 +4,7 @@ import DataPipeline from "../../../Models/DatabaseModels/DataPipeline";
 import DataStore from "../../../Models/DatabaseModels/DataStore";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import OneUptimeDate from "../../../Types/Date";
+import { getDataAssetLateBefore } from "../../../Types/DataObservability/DataAssetFreshness";
 import { DATA_CHECK_HEALTHS_NEEDING_ATTENTION } from "../../../Types/DataObservability/DataObservabilityAttention";
 import { MAX_LATENESS_WATCH_IN_SECONDS } from "../../../Types/DataObservability/DataPipelineSchedule";
 import { DataProductStatus } from "../../../Types/DataObservability/DataProductFreshness";
@@ -209,9 +210,10 @@ export default class DataObservabilityAttentionCount {
       countOrNothing("late tables", async () => {
         return (
           await DataAssetService.countBy({
+            // As Issues lists them: a whole second past their lateAt (readLateTables).
             query: withConditions<DataAsset>(scope.assetQuery, {
               isDropped: false,
-              lateAt: QueryHelper.lessThanEqualTo(now),
+              lateAt: QueryHelper.lessThanEqualTo(getDataAssetLateBefore(now)),
             }),
             props: { isRoot: true },
           })

@@ -14,6 +14,7 @@ import type { SpyInstance } from "jest-mock";
 import { FindOperator } from "typeorm";
 import Alert from "../../../../Models/DatabaseModels/Alert";
 import DataAlert from "../../../../Models/DatabaseModels/DataAlert";
+import DataAsset from "../../../../Models/DatabaseModels/DataAsset";
 import DataCheck from "../../../../Models/DatabaseModels/DataCheck";
 import DataPipeline from "../../../../Models/DatabaseModels/DataPipeline";
 import DataProduct from "../../../../Models/DatabaseModels/DataProduct";
@@ -22,6 +23,7 @@ import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import AlertService from "../../../../Server/Services/AlertService";
 import AlertStateService from "../../../../Server/Services/AlertStateService";
 import DataAlertService from "../../../../Server/Services/DataAlertService";
+import DataAssetService from "../../../../Server/Services/DataAssetService";
 import DataAssetOwnerRuleService from "../../../../Server/Services/DataAssetOwnerRuleService";
 import DataAssetOwnerTeamService from "../../../../Server/Services/DataAssetOwnerTeamService";
 import DataAssetOwnerUserService from "../../../../Server/Services/DataAssetOwnerUserService";
@@ -32,10 +34,22 @@ import DataReconciliationService from "../../../../Server/Services/DataReconcili
 import MonitorService from "../../../../Server/Services/MonitorService";
 import DataObservabilityAttentionReader, {
   DataObservabilityAttention,
+  MAX_LATE_TABLES_READ,
+  sortLateTables,
 } from "../../../../Server/Utils/DataObservability/DataObservabilityAttentionReader";
+import DataObservabilityReadScope from "../../../../Server/Utils/DataObservability/DataObservabilityReadScope";
+import QueryHelper from "../../../../Server/Types/Database/QueryHelper";
 import logger from "../../../../Server/Utils/Logger";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../../../Types/BaseDatabase/Includes";
+import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
+import DataAssetKind from "../../../../Types/DataObservability/DataAssetKind";
+import {
+  DataAssetFreshness,
+  getDataAssetFreshness,
+  getDataAssetLateAt,
+  getDataAssetLateBefore,
+} from "../../../../Types/DataObservability/DataAssetFreshness";
 import { DataCheckType } from "../../../../Types/DataObservability/DataCheckType";
 import {
   DataObservabilityCollector,
@@ -1252,5 +1266,360 @@ describe("whether anyone owns the tables", () => {
     expect(logged).toHaveBeenCalledWith(
       expect.stringContaining("could not count table owners"),
     );
+  });
+});
+
+describe("the late tables, read by their lateAt (#12739)", () => {
+  // A table's row as the late tables' read hands it back.
+  function lateTable(fields: {
+    id: string;
+    assetKey: string;
+    kind?: DataAssetKind | undefined;
+    lastChangedAt: Date;
+    updateIntervalInSeconds: number;
+  }): DataAsset {
+    return model(DataAsset, {
+      _id: fields.id,
+      assetKey: fields.assetKey,
+      assetKind: fields.kind || DataAssetKind.Table,
+      dataStoreId: new ObjectID(STORE_OK),
+      dataStoreName: "orders-db",
+      lastChangedAt: fields.lastChangedAt,
+      updateIntervalInSeconds: fields.updateIntervalInSeconds,
+    });
+  }
+
+  interface LateTablesRead {
+    query: Record<string, unknown>;
+    select: Record<string, unknown>;
+    sort: Record<string, unknown>;
+    limit: number;
+    props: DatabaseCommonInteractionProps;
+  }
+
+  let lateReads: Array<LateTablesRead>;
+
+  function stubLateTables(rows: Array<DataAsset>): void {
+    lateReads = [];
+
+    jest.spyOn(DataAssetService, "findBy").mockImplementation((async (
+      findBy: LateTablesRead,
+    ) => {
+      lateReads.push(findBy);
+      return rows;
+    }) as never);
+  }
+
+  function lateBeforeOf(condition: unknown): Array<unknown> {
+    expect(condition).toBeInstanceOf(FindOperator);
+
+    return Object.values(
+      (condition as FindOperator<unknown>).objectLiteralParameters || {},
+    );
+  }
+
+  test("asked for as the reader reads tables: a whole second past their lateAt, none dropped, the most overdue first, as OneUptime", async () => {
+    stubLateTables([]);
+
+    await DataObservabilityAttentionReader.readLateTables({
+      scope: DataObservabilityReadScope.wholeProject(PROJECT_ID),
+      now: NOW,
+    });
+
+    expect(lateReads).toHaveLength(1);
+    expect(lateReads[0]!.query["projectId"]).toEqual(PROJECT_ID);
+    expect(lateReads[0]!.query["isDropped"]).toBe(false);
+    expect(lateBeforeOf(lateReads[0]!.query["lateAt"])).toEqual([
+      new Date(NOW.getTime() - 1000),
+    ]);
+    expect(lateReads[0]!.sort).toEqual({ lateAt: SortOrder.Ascending });
+    expect(lateReads[0]!.limit).toBe(MAX_LATE_TABLES_READ);
+    expect(lateReads[0]!.props).toEqual({ isRoot: true });
+    expect(Object.keys(lateReads[0]!.select).sort()).toEqual(
+      [
+        "_id",
+        "assetKey",
+        "assetKind",
+        "dataStoreId",
+        "dataStoreName",
+        "lastChangedAt",
+        "updateIntervalInSeconds",
+      ].sort(),
+    );
+  });
+
+  test("a narrowed reader's own tables only: their condition kept beside the late tables'", async () => {
+    stubLateTables([]);
+
+    const owned: ReturnType<typeof QueryHelper.any> = QueryHelper.any([
+      TABLE_LATE,
+    ]);
+
+    await DataObservabilityAttentionReader.readLateTables({
+      scope: {
+        isWholeProject: false,
+        assetQuery: { projectId: PROJECT_ID, _id: owned },
+        checkQuery: { projectId: PROJECT_ID },
+        pipelineQuery: { projectId: PROJECT_ID },
+      },
+      now: NOW,
+    });
+
+    expect(lateReads[0]!.query["_id"]).toBe(owned);
+    expect(lateReads[0]!.query["projectId"]).toEqual(PROJECT_ID);
+    expect(lateReads[0]!.query["isDropped"]).toBe(false);
+  });
+
+  test("how late each is, by the rule its page shows; a row the rule does not call late is left out", async () => {
+    stubLateTables([
+      // Hourly, three hours since its last change: an hour late.
+      lateTable({
+        id: id("901"),
+        assetKey: "public.payments",
+        lastChangedAt: new Date(NOW.getTime() - 3 * HOUR),
+        updateIntervalInSeconds: 3600,
+      }),
+      // A view keeps no rhythm of its own, whatever its lateAt said.
+      lateTable({
+        id: id("902"),
+        assetKey: "public.payments_view",
+        kind: DataAssetKind.View,
+        lastChangedAt: new Date(NOW.getTime() - 3 * HOUR),
+        updateIntervalInSeconds: 3600,
+      }),
+      // Late in half a second: not late yet.
+      lateTable({
+        id: id("903"),
+        assetKey: "public.almost",
+        lastChangedAt: new Date(NOW.getTime() - 2 * HOUR + 500),
+        updateIntervalInSeconds: 3600,
+      }),
+    ]);
+
+    expect(
+      await DataObservabilityAttentionReader.readLateTables({
+        scope: DataObservabilityReadScope.wholeProject(PROJECT_ID),
+        now: NOW,
+      }),
+    ).toEqual([
+      {
+        dataAssetId: id("901"),
+        assetKey: "public.payments",
+        dataStoreId: STORE_OK,
+        dataStoreName: "orders-db",
+        lastChangedAt: new Date(NOW.getTime() - 3 * HOUR).toISOString(),
+        updateIntervalInSeconds: 3600,
+        overdueBySeconds: 3600,
+      },
+    ]);
+  });
+
+  test("worst first: the most overdue, then what has been so longest, then by name - as Needs Attention orders them", async () => {
+    stubLateTables([
+      // An hour late, hourly.
+      lateTable({
+        id: id("911"),
+        assetKey: "public.payments",
+        lastChangedAt: new Date(NOW.getTime() - 3 * HOUR),
+        updateIntervalInSeconds: 3600,
+      }),
+      // Ninety minutes late: first.
+      lateTable({
+        id: id("912"),
+        assetKey: "public.zz_orders",
+        lastChangedAt: new Date(NOW.getTime() - 2 * HOUR),
+        updateIntervalInSeconds: 900,
+      }),
+      // An hour late too, every two hours: late since a change longer ago.
+      lateTable({
+        id: id("913"),
+        assetKey: "public.zz_refunds",
+        lastChangedAt: new Date(NOW.getTime() - 5 * HOUR),
+        updateIntervalInSeconds: 7200,
+      }),
+      // An hour late, changed when payments did: by name.
+      lateTable({
+        id: id("914"),
+        assetKey: "public.accounts",
+        lastChangedAt: new Date(NOW.getTime() - 3 * HOUR),
+        updateIntervalInSeconds: 3600,
+      }),
+      // A fraction of a second less late: a whole second less, as the rule counts.
+      lateTable({
+        id: id("915"),
+        assetKey: "public.aa_ledger",
+        lastChangedAt: new Date(NOW.getTime() - 3 * HOUR + 400),
+        updateIntervalInSeconds: 3600,
+      }),
+    ]);
+
+    const late: Array<DataObservabilityOverviewAsset> =
+      await DataObservabilityAttentionReader.readLateTables({
+        scope: DataObservabilityReadScope.wholeProject(PROJECT_ID),
+        now: NOW,
+      });
+
+    expect(
+      late.map((table: DataObservabilityOverviewAsset): [string, number] => {
+        return [table.assetKey, table.overdueBySeconds];
+      }),
+    ).toEqual([
+      ["public.zz_orders", 90 * 60],
+      ["public.zz_refunds", 3600],
+      ["public.accounts", 3600],
+      ["public.payments", 3600],
+      ["public.aa_ledger", 3599],
+    ]);
+    expect(sortLateTables([...late].reverse())).toEqual(late);
+  });
+
+  test("a whole second past lateAt is late, as the read asks for it: the rule and the read agree at every moment", () => {
+    for (let offsetMs: number = -3000; offsetMs <= 3000; offsetMs += 100) {
+      const lastChangedAt: Date = new Date(NOW.getTime() - 2 * HOUR - offsetMs);
+      const lateAt: Date = getDataAssetLateAt({
+        kind: DataAssetKind.Table,
+        lastChangedAt,
+        updateIntervalInSeconds: 3600,
+      })!;
+
+      expect({
+        offsetMs,
+        isRead: lateAt.getTime() <= getDataAssetLateBefore(NOW).getTime(),
+      }).toEqual({
+        offsetMs,
+        isRead:
+          getDataAssetFreshness({
+            kind: DataAssetKind.Table,
+            lastChangedAt,
+            updateIntervalInSeconds: 3600,
+            now: NOW,
+          }).freshness === DataAssetFreshness.Late,
+      });
+    }
+  });
+
+  test("counted by database, by the same conditions, without reading a table", async () => {
+    interface LateTablesCount {
+      query: Record<string, unknown>;
+      select: Array<{ expression: string; alias: string }>;
+      groupBy: Array<{ expression: string; alias: string }>;
+      props: DatabaseCommonInteractionProps;
+    }
+
+    const aggregates: Array<LateTablesCount> = [];
+
+    jest.spyOn(DataAssetService, "aggregateBy").mockImplementation((async (
+      aggregateBy: LateTablesCount,
+    ) => {
+      aggregates.push(aggregateBy);
+      return [
+        { dataStoreId: STORE_OK, lateTableCount: "3" },
+        { dataStoreId: STORE_FAILED.toUpperCase(), lateTableCount: 2 },
+        // A table of no database is no database's.
+        { dataStoreId: null, lateTableCount: "1" },
+      ];
+    }) as never);
+    const findBy: SpyInstance<typeof DataAssetService.findBy> = jest.spyOn(
+      DataAssetService,
+      "findBy",
+    );
+
+    const counts: Map<string, number> =
+      await DataObservabilityAttentionReader.countLateTablesByStore({
+        scope: DataObservabilityReadScope.wholeProject(PROJECT_ID),
+        now: NOW,
+      });
+
+    expect(Array.from(counts)).toEqual([
+      [STORE_OK, 3],
+      [STORE_FAILED, 2],
+    ]);
+    expect(findBy).not.toHaveBeenCalled();
+    expect(aggregates).toHaveLength(1);
+    expect(aggregates[0]!.query["projectId"]).toEqual(PROJECT_ID);
+    expect(aggregates[0]!.query["isDropped"]).toBe(false);
+    expect(lateBeforeOf(aggregates[0]!.query["lateAt"])).toEqual([
+      new Date(NOW.getTime() - 1000),
+    ]);
+    expect(aggregates[0]!.select).toEqual([
+      { expression: "COUNT(*)", alias: "lateTableCount" },
+    ]);
+    expect(aggregates[0]!.groupBy).toEqual([
+      { expression: `"DataAsset"."dataStoreId"`, alias: "dataStoreId" },
+    ]);
+    expect(aggregates[0]!.props).toEqual({ isRoot: true });
+  });
+});
+
+describe("the sources are read side by side (#12739)", () => {
+  interface Pending<T> {
+    promise: Promise<T>;
+    resolve: (value: T) => void;
+  }
+
+  function pending<T>(): Pending<T> {
+    let resolve: (value: T) => void = (): void => {};
+    const promise: Promise<T> = new Promise<T>((done: (value: T) => void) => {
+      resolve = done;
+    });
+
+    return { promise, resolve };
+  }
+
+  test("the checks, pipelines, products and reconciliations are asked for while the databases and late tables are still being read", async () => {
+    const stores: Pending<Array<DataObservabilityStoreSummary>> = pending();
+    const lateAssets: Pending<Array<DataObservabilityOverviewAsset>> =
+      pending();
+
+    const reading: Promise<DataObservabilityAttention> =
+      DataObservabilityAttentionReader.read({
+        projectId: PROJECT_ID,
+        now: NOW,
+        reader: PROJECT_ADMIN,
+        stores: stores.promise,
+        lateAssets: lateAssets.promise,
+      });
+
+    // A turn of the event loop: whatever does not wait on them has started.
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(DataCheckService.findBy).toHaveBeenCalled();
+    expect(DataPipelineService.findBy).toHaveBeenCalled();
+    expect(DataProductService.findBy).toHaveBeenCalled();
+    expect(DataReconciliationService.findBy).toHaveBeenCalled();
+    // The alerts about tables and databases wait for them.
+    expect(DataAlertService.findBy).not.toHaveBeenCalled();
+
+    stores.resolve(STORES);
+    lateAssets.resolve(LATE_ASSETS);
+
+    expect((await reading).items).toEqual((await read()).items);
+  });
+
+  test("the alerts of each kind of subject, read side by side, are told as when read one after another", async () => {
+    const attention: DataObservabilityAttention = await read();
+    const subjects: Array<Record<string, unknown>> = (
+      jest.mocked(DataAlertService.findBy).mock.calls as unknown as Array<
+        Array<{ query: Record<string, unknown> }>
+      >
+    ).map((call: Array<{ query: Record<string, unknown> }>) => {
+      return call[0]!.query;
+    });
+
+    // Tables, then pipelines, then databases: the order their rows are weighed in.
+    expect(
+      subjects.map((query: Record<string, unknown>): string => {
+        if (query["dataPipelineId"]) {
+          return "pipelines";
+        }
+
+        return query["dataStoreId"] ? "databases" : "tables";
+      }),
+    ).toEqual(["tables", "pipelines", "databases"]);
+    expect(
+      find(attention.items, DataAttentionKind.TableLate).alert?.alertId,
+    ).toBe(ALERT_TABLE_OLD);
   });
 });

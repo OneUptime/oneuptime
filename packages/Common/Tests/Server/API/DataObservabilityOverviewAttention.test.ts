@@ -32,7 +32,9 @@ import DataCheck from "../../../Models/DatabaseModels/DataCheck";
 import DataStore from "../../../Models/DatabaseModels/DataStore";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import OneUptimeDate from "../../../Types/Date";
 import DataAssetKind from "../../../Types/DataObservability/DataAssetKind";
+import { getDataAssetLateAt } from "../../../Types/DataObservability/DataAssetFreshness";
 import {
   DataCheckRunStatus,
   DataCheckType,
@@ -162,6 +164,8 @@ let reads: Array<{
   lateAssets: Array<DataObservabilityOverviewAsset>;
   storeIds: Array<string>;
 }>;
+// The queries the tables were read with.
+let assetReads: Array<Record<string, unknown>>;
 
 function attentionItem(index: number): DataAttentionItem {
   return {
@@ -212,6 +216,11 @@ function stubOverviewSources(): void {
       // Every quarter of an hour, last changed four hours ago.
       lastChangedAt: new Date(NOW_MS - 4 * 60 * 60 * 1000),
       updateIntervalInSeconds: 900,
+      lateAt: getDataAssetLateAt({
+        kind: DataAssetKind.Table,
+        lastChangedAt: new Date(NOW_MS - 4 * 60 * 60 * 1000),
+        updateIntervalInSeconds: 900,
+      }),
       isDropped: false,
     }),
     model(DataAsset, {
@@ -222,6 +231,11 @@ function stubOverviewSources(): void {
       dataStoreName: "orders-db",
       lastChangedAt: new Date(NOW_MS - 60 * 1000),
       updateIntervalInSeconds: 900,
+      lateAt: getDataAssetLateAt({
+        kind: DataAssetKind.Table,
+        lastChangedAt: new Date(NOW_MS - 60 * 1000),
+        updateIntervalInSeconds: 900,
+      }),
       isDropped: false,
     }),
     model(DataAsset, {
@@ -258,7 +272,25 @@ function stubOverviewSources(): void {
       : [];
   }) as never);
 
-  jest.spyOn(DataAssetService, "findBy").mockImplementation((async () => {
+  assetReads = [];
+
+  jest.spyOn(DataAssetService, "findBy").mockImplementation((async (findBy: {
+    query: Record<string, unknown>;
+  }) => {
+    assetReads.push(findBy.query);
+
+    // The late tables are asked for by their lateAt, the dropped ones left out (readLateTables).
+    if (findBy.query["lateAt"]) {
+      return assets.filter((asset: DataAsset): boolean => {
+        return (
+          findBy.query["isDropped"] === false &&
+          !asset.isDropped &&
+          Boolean(asset.lateAt) &&
+          asset.lateAt!.getTime() <= Date.now() - 1000
+        );
+      });
+    }
+
     return assets;
   }) as never);
 
@@ -281,10 +313,14 @@ function stubOverviewSources(): void {
       async (
         data: Parameters<typeof DataObservabilityAttentionReader.read>[0],
       ) => {
+        // The databases and late tables are reads in flight: the other sources go beside them.
+        const storesRead: Array<DataObservabilityStoreSummary> =
+          await data.stores;
+
         reads.push({
           reader: data.reader,
-          lateAssets: data.lateAssets,
-          storeIds: data.stores.map(
+          lateAssets: await data.lateAssets,
+          storeIds: storesRead.map(
             (store: DataObservabilityStoreSummary): string => {
               return store.dataStoreId;
             },
@@ -450,6 +486,59 @@ describe("the Overview's answer", () => {
         return [asset.assetKey, asset.dataStoreId];
       }),
     ).toEqual([["public.payments", STORE_ALERTED]]);
+  });
+
+  test("the late tables are read by their lateAt - from a second ago, none dropped - and every table only for the Overview's own figures (#12739)", async () => {
+    const now: Date = new Date(NOW_MS);
+
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(now);
+
+    const overview: DataObservabilityOverview =
+      await DataObservabilityAPI.getOverview(PROJECT, VIEWER);
+    const lateRead: Record<string, unknown> | undefined = assetReads.find(
+      (query: Record<string, unknown>): boolean => {
+        return Boolean(query["lateAt"]);
+      },
+    );
+    const everyTableRead: Record<string, unknown> | undefined = assetReads.find(
+      (query: Record<string, unknown>): boolean => {
+        return !query["lateAt"];
+      },
+    );
+
+    // Two reads of tables: the late ones, and every one for the figures.
+    expect(assetReads).toHaveLength(2);
+    expect(everyTableRead?.["projectId"]).toBeDefined();
+    expect(lateRead?.["isDropped"]).toBe(false);
+    expect(lateRead?.["lateAt"]).toBeInstanceOf(FindOperator);
+    expect(
+      Object.values(
+        (lateRead!["lateAt"] as FindOperator<unknown>)
+          .objectLiteralParameters || {},
+      ),
+    ).toEqual([new Date(NOW_MS - 1000)]);
+
+    // The late ones are read as the caller reads every table, with the late tables' conditions beside.
+    const lateReadsScope: Record<string, unknown> = { ...lateRead! };
+    delete lateReadsScope["isDropped"];
+    delete lateReadsScope["lateAt"];
+
+    expect(lateReadsScope).toEqual(everyTableRead);
+
+    expect(overview.lateAssetCount).toBe(1);
+    expect(
+      overview.lateAssets.map((asset: DataObservabilityOverviewAsset) => {
+        return [asset.assetKey, asset.overdueBySeconds];
+      }),
+    ).toEqual([["public.payments", 3.5 * 60 * 60]]);
+    expect(overview.assetCount).toBe(2);
+    expect(overview.droppedAssetCount).toBe(1);
+    // Each database counts the late tables read.
+    expect(
+      overview.stores.find((store: DataObservabilityStoreSummary) => {
+        return store.dataStoreId === STORE_ALERTED;
+      })?.lateAssetCount,
+    ).toBe(1);
   });
 
   test("read as nobody unless someone is named: no private alert is named by default", async () => {
