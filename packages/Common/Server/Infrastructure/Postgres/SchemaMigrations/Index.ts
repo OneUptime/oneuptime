@@ -1317,6 +1317,7 @@ import { AddMonitorProbeLastCheckTimes1809188960000 } from "./1809188960000-AddM
 import { DropWhoDidItKeysToUser1809189200000 } from "./1809189200000-DropWhoDidItKeysToUser";
 import { KeepExceptionsOfADeletedAssignee1809189210000 } from "./1809189210000-KeepExceptionsOfADeletedAssignee";
 import { IndexEveryKeyToUser1809189220000 } from "./1809189220000-IndexEveryKeyToUser";
+import { IndexWhatCrossProjectSweepsRead1809189230000 } from "./1809189230000-IndexWhatCrossProjectSweepsRead";
 
 export default [
   InitialMigration,
@@ -2638,4 +2639,5 @@ export default [
   DropWhoDidItKeysToUser1809189200000,
   KeepExceptionsOfADeletedAssignee1809189210000,
   IndexEveryKeyToUser1809189220000,
+  IndexWhatCrossProjectSweepsRead1809189230000,
 ];
