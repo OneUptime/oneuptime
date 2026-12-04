@@ -125,6 +125,8 @@ L'API risponde ai percorsi dell'API HTTP di Prometheus, con `GET` o `POST`, sott
 
 Gli istanti sono in secondi Unix o in RFC 3339, le durate in secondi o come una durata del tipo `15s`, e le risposte sono nel formato di Prometheus. `/api/v1/status/buildinfo` risponde come un server Prometheus 3; regole e avvisi sono vuoti, perché OneUptime invia gli avvisi tramite i [monitor](/docs/monitor/metrics-monitor).
 
+Le risposte vengono conservate per qualche secondo. Una query il cui istante è adesso, o il cui intervallo finisce adesso, viene calcolata al massimo una volta ogni 15 secondi e condivisa da tutti quelli che la inviano e possono leggere gli stessi servizi; un intervallo di più di un'ora viene calcolato al massimo ogni 30 secondi, di più di un giorno ogni 45, e di una settimana o più ogni 60. Così chi guarda una dashboard condivide una sola risposta, e il suo punto più recente può essere vecchio di altrettanti secondi. Una query su un istante o un intervallo precedente risponde esattamente per l'istante che chiede. Ogni query conta per le 1.200 al minuto.
+
 ## Cosa copre PromQL
 
 - **Selettori** con ogni matcher (`=`, `!=`, `=~`, `!~`), intervalli, `offset`, `@` (con `start()` e `end()`) e subquery.

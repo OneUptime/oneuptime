@@ -110,6 +110,8 @@ A API responde às rotas da API HTTP do Loki, com `GET` ou `POST`, em `/api/loki
 
 Os instantes são nanossegundos desde 1970, segundos Unix ou RFC 3339, e um intervalo é a hora antes de `end`, a menos que se diga outra coisa. Uma consulta de logs responde com `limit` linhas, 100 por padrão, as mais recentes primeiro, a menos que haja `direction=forward`. As respostas estão no formato do Loki, e os erros são texto simples, como o Loki os escreve. `/loki/api/v1/status/buildinfo` responde como um servidor Loki 3.
 
+As respostas das consultas de métricas são guardadas por alguns segundos. Uma consulta de métricas cujo instante é agora, ou cujo intervalo termina agora, é calculada no máximo uma vez a cada 15 segundos e compartilhada por todos que a fazem e podem ler os mesmos serviços; um intervalo de mais de uma hora é calculado no máximo a cada 30 segundos, de mais de um dia a cada 45, e de uma semana ou mais a cada 60. Assim, quem vê um painel compartilha uma resposta, e o ponto mais recente dela pode ter esse tanto de segundos. Uma consulta de métricas de um instante ou intervalo anterior responde exatamente pelo instante que pede, e uma consulta de logs lê as suas linhas todas as vezes. Cada consulta conta para as 1.200 por minuto.
+
 ## Limites
 
 Toda consulta é limitada, para que um painel com muitos gráficos não possa sobrecarregar o OneUptime:

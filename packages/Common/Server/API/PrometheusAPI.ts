@@ -21,6 +21,8 @@ import { TelemetryServiceFilter } from "../Utils/Telemetry/TelemetryReadScope";
 import PromQLMetricSeriesSource from "../Utils/PromQL/PromQLMetricSeriesSource";
 import {
   PrometheusErrorAnswer,
+  PrometheusInstantQueryParameters,
+  PrometheusRangeQueryParameters,
   labelNamesOf,
   labelValuesOf,
   listPrometheusSeries,
@@ -28,10 +30,17 @@ import {
   readMatchSelectors,
   readMetadataLimit,
   readMetadataWindow,
+  readPrometheusInstantQuery,
+  readPrometheusRangeQuery,
   runPrometheusInstantQuery,
   runPrometheusRangeQuery,
   toPrometheusErrorAnswer,
 } from "../Utils/PromQL/PrometheusHttpApi";
+import CompatibleQueryAnswerCache, {
+  CompatibleQueryAnswerApi,
+  CompatibleQueryAnswerKey,
+  CompatibleQueryAnswerRoute,
+} from "../Utils/Telemetry/CompatibleQueryAnswerCache";
 import {
   listPromQLLabelNames,
   listPromQLLabelValues,
@@ -236,21 +245,80 @@ const handle: (
 
 const router: ExpressRouter = Express.getRouter();
 
+/*
+ * A query's answer, kept for a few seconds for the next caller who asks
+ * the same of the same services (CompatibleQueryAnswerCache, #12266).
+ */
+const keptAnswer: (data: {
+  context: PrometheusRequestContext;
+  route: CompatibleQueryAnswerRoute;
+  readKey: () => CompatibleQueryAnswerKey;
+  work: () => Promise<JSONObject>;
+}) => Promise<JSONObject> = (data: {
+  context: PrometheusRequestContext;
+  route: CompatibleQueryAnswerRoute;
+  readKey: () => CompatibleQueryAnswerKey;
+  work: () => Promise<JSONObject>;
+}): Promise<JSONObject> => {
+  return CompatibleQueryAnswerCache.answer({
+    api: CompatibleQueryAnswerApi.Prometheus,
+    route: data.route,
+    projectId: data.context.projectId,
+    serviceFilter: data.context.serviceFilter,
+    nowMs: data.context.nowMs,
+    readKey: data.readKey,
+    work: data.work,
+  });
+};
+
 const instantQuery: RequestHandler = handle(
   (context: PrometheusRequestContext): Promise<JSONObject> => {
-    return runPrometheusInstantQuery({
-      engine: context.engine,
-      params: context.params,
-      nowMs: context.nowMs,
+    return keptAnswer({
+      context,
+      route: CompatibleQueryAnswerRoute.Query,
+      readKey: (): CompatibleQueryAnswerKey => {
+        const asked: PrometheusInstantQueryParameters =
+          readPrometheusInstantQuery(context.params, context.nowMs);
+
+        return {
+          startMs: asked.timeMs,
+          endMs: asked.timeMs,
+          parameters: { query: asked.query },
+        };
+      },
+      work: (): Promise<JSONObject> => {
+        return runPrometheusInstantQuery({
+          engine: context.engine,
+          params: context.params,
+          nowMs: context.nowMs,
+        });
+      },
     });
   },
 );
 
 const rangeQuery: RequestHandler = handle(
   (context: PrometheusRequestContext): Promise<JSONObject> => {
-    return runPrometheusRangeQuery({
-      engine: context.engine,
-      params: context.params,
+    return keptAnswer({
+      context,
+      route: CompatibleQueryAnswerRoute.QueryRange,
+      readKey: (): CompatibleQueryAnswerKey => {
+        const asked: PrometheusRangeQueryParameters = readPrometheusRangeQuery(
+          context.params,
+        );
+
+        return {
+          startMs: asked.startMs,
+          endMs: asked.endMs,
+          parameters: { query: asked.query, stepMs: asked.stepMs },
+        };
+      },
+      work: (): Promise<JSONObject> => {
+        return runPrometheusRangeQuery({
+          engine: context.engine,
+          params: context.params,
+        });
+      },
     });
   },
 );

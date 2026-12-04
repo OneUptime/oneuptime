@@ -125,6 +125,8 @@ The API answers the Prometheus HTTP API's routes, with `GET` or `POST`, under `/
 
 Times are Unix seconds or RFC 3339, durations are seconds or a duration such as `15s`, and answers are in Prometheus' format. `/api/v1/status/buildinfo` answers as a Prometheus 3 server; rules and alerts are empty, because OneUptime alerts with [monitors](/docs/monitor/metrics-monitor).
 
+Answers are kept for a few seconds. A query whose time, or whose range's end, is now is worked out at most once every 15 seconds and shared by everyone who asks it and may read the same services; a range of more than an hour is worked out at most every 30 seconds, of more than a day every 45, and of a week or more every 60. So the viewers of a dashboard share one answer, and its newest point can be that many seconds old. A query of an earlier time or range answers exactly the time it asks. Every query counts toward the 1,200 a minute.
+
 ## What PromQL covers
 
 - **Selectors** with every matcher (`=`, `!=`, `=~`, `!~`), ranges, `offset`, `@` (with `start()` and `end()`) and subqueries.

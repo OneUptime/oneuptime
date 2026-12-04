@@ -110,6 +110,8 @@ L'API répond aux routes de l'API HTTP de Loki, en `GET` ou en `POST`, sous `/ap
 
 Les instants sont des nanosecondes depuis 1970, des secondes Unix ou du RFC 3339, et une plage est l'heure qui précède `end` sauf indication contraire. Une requête de journaux renvoie `limit` lignes, 100 par défaut, les plus récentes d'abord sauf avec `direction=forward`. Les réponses sont au format de Loki, et les erreurs en texte brut, comme Loki les écrit. `/loki/api/v1/status/buildinfo` répond comme un serveur Loki 3.
 
+Les réponses des requêtes de métriques sont conservées quelques secondes. Une requête de métriques dont l'instant est maintenant, ou dont la plage se termine maintenant, est calculée au plus une fois toutes les 15 secondes et partagée par tous ceux qui la posent et peuvent lire les mêmes services ; une plage de plus d'une heure est calculée au plus toutes les 30 secondes, de plus d'un jour toutes les 45, et d'une semaine ou plus toutes les 60. Ainsi, ceux qui regardent un tableau de bord partagent une même réponse, et son point le plus récent peut dater d'autant de secondes. Une requête de métriques sur un instant ou une plage antérieurs répond pour exactement l'instant qu'elle demande, et une requête de journaux lit ses lignes à chaque fois. Chaque requête compte dans les 1 200 par minute.
+
 ## Limites
 
 Chaque requête est bornée, pour qu'un tableau de bord de nombreux panneaux ne puisse pas surcharger OneUptime :

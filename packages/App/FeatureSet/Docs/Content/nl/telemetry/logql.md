@@ -110,6 +110,8 @@ De API beantwoordt de routes van de HTTP-API van Loki, met `GET` of `POST`, onde
 
 Tijden zijn nanoseconden sinds 1970, Unix-seconden of RFC 3339, en een bereik is het uur vóór `end`, tenzij het iets anders zegt. Een logquery antwoordt met `limit` regels, standaard 100, de nieuwste eerst, behalve met `direction=forward`. Antwoorden zijn in het formaat van Loki, en fouten zijn platte tekst, zoals Loki ze schrijft. `/loki/api/v1/status/buildinfo` antwoordt als een Loki 3-server.
 
+Antwoorden op metriekquery's worden een paar seconden bewaard. Een metriekquery waarvan het tijdstip nu is, of waarvan het bereik nu eindigt, wordt hoogstens eens per 15 seconden berekend en gedeeld door iedereen die hem stelt en dezelfde services mag lezen; een bereik van meer dan een uur wordt hoogstens elke 30 seconden berekend, van meer dan een dag elke 45, en van een week of meer elke 60. Zo delen de kijkers van een dashboard één antwoord, en kan het nieuwste punt zoveel seconden oud zijn. Een metriekquery van een eerder tijdstip of bereik antwoordt voor precies het tijdstip dat hij vraagt, en een logquery leest zijn regels elke keer. Elke query telt mee voor de 1.200 per minuut.
+
 ## Limieten
 
 Elke query is begrensd, zodat een dashboard met veel panelen OneUptime niet kan overbelasten:

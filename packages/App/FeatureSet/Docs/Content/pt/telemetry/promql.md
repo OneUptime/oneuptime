@@ -125,6 +125,8 @@ A API responde às rotas da API HTTP do Prometheus, com `GET` ou `POST`, em `/ap
 
 Os horários são em segundos Unix ou RFC 3339, as durações são em segundos ou uma duração como `15s`, e as respostas vêm no formato do Prometheus. `/api/v1/status/buildinfo` responde como um servidor Prometheus 3; as regras e os alertas vêm vazios, porque o OneUptime alerta com [monitores](/docs/monitor/metrics-monitor).
 
+As respostas são guardadas por alguns segundos. Uma consulta cujo horário é agora, ou cujo intervalo termina agora, é calculada no máximo uma vez a cada 15 segundos e compartilhada por todos que a fazem e podem ler os mesmos serviços; um intervalo de mais de uma hora é calculado no máximo a cada 30 segundos, de mais de um dia a cada 45, e de uma semana ou mais a cada 60. Assim, quem vê um painel compartilha uma resposta, e o ponto mais recente dela pode ter esse tanto de segundos. Uma consulta de um horário ou intervalo anterior responde exatamente pelo horário que pede. Cada consulta conta para as 1.200 por minuto.
+
 ## O que o PromQL cobre
 
 - **Seletores** com todos os operadores de correspondência (`=`, `!=`, `=~`, `!~`), intervalos, `offset`, `@` (com `start()` e `end()`) e subconsultas.

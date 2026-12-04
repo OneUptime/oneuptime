@@ -110,6 +110,8 @@ The API answers Loki's HTTP API routes, with `GET` or `POST`, under `/api/loki`:
 
 Times are nanoseconds since 1970, Unix seconds or RFC 3339, and a range is the hour before `end` unless it says otherwise. A log query answers `limit` lines, 100 by default, newest first unless `direction=forward`. Answers are in Loki's format, and errors are plain text, as Loki writes them. `/loki/api/v1/status/buildinfo` answers as a Loki 3 server.
 
+Metric queries' answers are kept for a few seconds. A metric query whose time, or whose range's end, is now is worked out at most once every 15 seconds and shared by everyone who asks it and may read the same services; a range of more than an hour is worked out at most every 30 seconds, of more than a day every 45, and of a week or more every 60. So the viewers of a dashboard share one answer, and its newest point can be that many seconds old. A metric query of an earlier time or range answers exactly the time it asks, and a log query reads its lines every time. Every query counts toward the 1,200 a minute.
+
 ## Limits
 
 Every query is bounded, so a dashboard of many panels cannot overload OneUptime:

@@ -110,6 +110,8 @@ API-et besvarer rutene i HTTP-API-et til Loki, med `GET` eller `POST`, under `/a
 
 Tider er nanosekunder siden 1970, Unix-sekunder eller RFC 3339, og et intervall er timen før `end` hvis ikke noe annet er sagt. En loggspørring svarer med `limit` linjer, 100 som standard, de nyeste først med mindre `direction=forward`. Svarene er i formatet til Loki, og feil er ren tekst, slik Loki skriver dem. `/loki/api/v1/status/buildinfo` svarer som en Loki 3-server.
 
+Svar på målingsspørringer blir tatt vare på i noen få sekunder. En målingsspørring der tidspunktet er nå, eller der intervallet slutter nå, regnes ut høyst én gang hvert 15. sekund og deles av alle som stiller den og har lov til å lese de samme tjenestene; et intervall på mer enn en time regnes ut høyst hvert 30. sekund, på mer enn et døgn hvert 45. og på en uke eller mer hvert 60. Derfor deler de som ser på et dashbord ett svar, og det nyeste punktet kan være så mange sekunder gammelt. En målingsspørring om et tidligere tidspunkt eller intervall svarer for nøyaktig det tidspunktet den spør om, og en loggspørring leser linjene sine hver gang. Hver spørring teller med i de 1 200 i minuttet.
+
 ## Grenser
 
 Hver spørring er begrenset, slik at et dashbord med mange paneler ikke kan overbelaste OneUptime:
