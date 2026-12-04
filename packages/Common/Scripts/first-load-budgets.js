@@ -116,7 +116,8 @@ const TAILWIND_RUNTIME_FOLDER = path.join("public", "assets", "js");
 
 /*
  * The pages, each with its frontend, the chunk its route loads - none for a
- * page its frontend's entry draws, which has no chunk of its own - and its
+ * page its frontend's entry draws, which has no chunk of its own, and a
+ * list, outermost first, for a page a route of another page loads - and its
  * ceiling in the bytes a browser is sent over https (sentBytes' brotli;
  * gzip level 5 until #12520, which the dates before it measured). Each
  * ceiling was set about 2% above the page's size on the date beside it,
@@ -243,6 +244,32 @@ const PAGES = [
     // 2026-12-03: 1,881,274 bytes (1837.2 KiB) in 605 files, Import JSON's dialog loaded when it is opened, not with every table, and with it its code editor and the YAML reader the editor checks with (#12634): 24,829 bytes and 3 files less; plain http's gzip counts 2,175,000, 28,114 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,852,857 bytes (1809.4 KiB) in 604 files, highlight.js and the grammars a code block colours code with loaded the first time one shows code, not with every table, list and record's card, which draw their fields through Detail (#12635): 28,417 bytes and 1 file less; plain http's gzip counts 2,142,781, 32,219 less. The ceiling lowered to about 2% above it.
     ceiling: 1846 * KIB,
+  },
+  /*
+   * A monitor's pages, which the monitors' routes load when one is first
+   * opened (#12616): the page's own chunk after the routes' - the list and
+   * a monitor's frame, which the routes bring - as a browser loads them.
+   * Creating a monitor is a new person's first hour; and #12633 took 378 to
+   * 545 KB off these two, loading a step's form when it is drawn, which
+   * only the test that builds a monitor step holds (MonitorStepFormsFirstLoadBuild):
+   * these ceilings hold the rest of what they load.
+   */
+  {
+    frontend: "Dashboard",
+    page: "a new monitor (/dashboard/:projectId/monitors/create)",
+    route: ["src/Routes/MonitorsRoutes.tsx", "src/Pages/Monitor/Create.tsx"],
+    // 2026-12-04: first held to a ceiling (#12633): 2,677,724 bytes (2615.0 KiB) in 841 files as a browser is sent them over https, the entry 95,366 of it and its <head>'s Tailwind stylesheet 31,011; plain http's gzip counts 3,085,228. The ceiling about 2% above it.
+    ceiling: 2668 * KIB,
+  },
+  {
+    frontend: "Dashboard",
+    page: "a monitor's criteria (/dashboard/:projectId/monitors/:id/criteria)",
+    route: [
+      "src/Routes/MonitorsRoutes.tsx",
+      "src/Pages/Monitor/View/Criteria.tsx",
+    ],
+    // 2026-12-04: first held to a ceiling (#12633): 2,773,002 bytes (2708.0 KiB) in 857 files as a browser is sent them over https, the entry 95,366 of it and its <head>'s Tailwind stylesheet 31,011; plain http's gzip counts 3,202,553. The ceiling about 2% above it.
+    ceiling: 2763 * KIB,
   },
   {
     frontend: "AdminDashboard",
@@ -522,12 +549,13 @@ function loadedLeftOut(metafile, outputs, leavesOut = []) {
 
 /*
  * One page's first load: its outputs - its frontend's entry and its route's
- * chunk, or the entry alone for a page with no route (#12415), and what
- * they import statically - what a browser is sent for them, its entry's
- * share of it, what its <head> loads (headAssets), and the ceiling's
- * verdict on what it is sent over https, and what of the modules it leaves
- * out it carries (loadedLeftOut). sentOf(file) says what a browser is sent
- * for a built file, by its metafile path (sentBytes).
+ * chunk, or each route's chunk on the way to a page that a route of
+ * another page loads (a list), or the entry alone for a page with no route
+ * (#12415), and what they import statically - what a browser is sent for
+ * them, its entry's share of it, what its <head> loads (headAssets), and
+ * the ceiling's verdict on what it is sent over https, and what of the
+ * modules it leaves out it carries (loadedLeftOut). sentOf(file) says what
+ * a browser is sent for a built file, by its metafile path (sentBytes).
  */
 function measurePage(
   metafile,
@@ -536,10 +564,13 @@ function measurePage(
   head = { assets: [], inPlaceOf: null },
 ) {
   const entry = outputFor(metafile, ENTRY);
-  const outputs = firstLoadOutputs(
-    metafile,
-    page.route ? [entry, outputFor(metafile, page.route)] : [entry],
-  );
+  const routes = [].concat(page.route || []);
+  const outputs = firstLoadOutputs(metafile, [
+    entry,
+    ...routes.map((route) => {
+      return outputFor(metafile, route);
+    }),
+  ]);
   const sent = new Map(
     outputs.map((file) => {
       return [file, sentOf(file)];
