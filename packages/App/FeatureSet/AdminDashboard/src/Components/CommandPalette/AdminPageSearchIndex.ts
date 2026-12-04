@@ -142,6 +142,23 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     keywords: ["bullmq", "workers", "jobs", "queues"],
   },
   {
+    id: "admin-health-scheduled-jobs",
+    page: PageMap.HEALTH_SCHEDULED_JOBS,
+    title: "Scheduled Jobs",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.Clock,
+    iconColor: "emerald",
+    keywords: [
+      "cron",
+      "scheduled jobs",
+      "last run",
+      "failing jobs",
+      "retention",
+      "escalations",
+    ],
+  },
+  {
     id: "admin-health-instance-logs",
     page: PageMap.HEALTH_INSTANCE_LOGS,
     title: "Instance Logs",

@@ -36,6 +36,11 @@ import {
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import OwnCheckRuns from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
+import {
+  getScheduledJobsAnswer,
+  readScheduledJobsVerdict,
+} from "./AdminHealthScheduledJobs";
+import { InstallationHealthScheduledJobs } from "Common/Types/InstallationHealth/ScheduledJobsHealth";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
 import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
 import {
@@ -1053,6 +1058,36 @@ router.get(
 );
 
 /*
+ * Every scheduled job, with its schedule, its last run, how that ended and
+ * how many runs in a row failed (#12929, AdminHealthScheduledJobs): read
+ * from the record each run leaves in Valkey, so it needs no OpenTelemetry
+ * exporter. Every edition: "is retention running?" and "why was nobody
+ * escalated?" are every operator's questions. A master admin's session
+ * only, as /capacity: the Scheduled Jobs page is its reader.
+ */
+router.get(
+  "/scheduled-jobs",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(
+          JSON.stringify(await getScheduledJobsAnswer()),
+        ) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * Whether OneUptime tells the people who sign in apart: the private network
  * addresses several different people signed in from in the last 30 days
  * (Common/Server/Utils/InstanceHealth/SharedVisitorAddresses). The Health
@@ -1137,6 +1172,11 @@ export interface InstallationHealthReaders {
   queueWorkers?: () => InstallationHealthQueueWorkers;
   // OneUptime's own checks that are late (#12927); null when their runs could not be read.
   ownChecks?: () => Promise<InstallationHealthOwnChecks | null>;
+  /*
+   * The scheduled jobs that do not run, keep failing or are skipped
+   * (#12929); null when the records of their runs could not be read.
+   */
+  scheduledJobs?: () => Promise<InstallationHealthScheduledJobs | null>;
   /*
    * The heartbeat someone outside watches (#12784); null on a server that
    * sends none, or while it could not be read.
@@ -1534,6 +1574,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   },
   ownChecks: (): Promise<InstallationHealthOwnChecks | null> => {
     return OwnCheckRuns.getOwnChecks();
+  },
+  scheduledJobs: (): Promise<InstallationHealthScheduledJobs | null> => {
+    return readScheduledJobsVerdict();
   },
   selfHeartbeat: (): Promise<InstallationHealthSelfHeartbeat | null> => {
     return SelfHeartbeat.getSelfHeartbeat();
@@ -1945,6 +1988,16 @@ export async function getInstallationHealthFacts(
         )
       : null;
 
+  // How each scheduled job's runs went, which is in Valkey too (#12929).
+  const scheduledJobs: InstallationHealthScheduledJobs | null =
+    isValkeyConnected && readers.scheduledJobs
+      ? await readOr<InstallationHealthScheduledJobs | null>(
+          readers.scheduledJobs,
+          null,
+          "how the scheduled jobs last ran",
+        )
+      : null;
+
   // The heartbeat last sent, which is in Valkey too (#12784).
   const selfHeartbeat: InstallationHealthSelfHeartbeat | null =
     isValkeyConnected && readers.selfHeartbeat
@@ -2005,6 +2058,7 @@ export async function getInstallationHealthFacts(
       }),
     queueWorkers: queueWorkers,
     ownChecks: ownChecks,
+    scheduledJobs: scheduledJobs,
     // Only on a server that sends one: facts without it are as before.
     ...(selfHeartbeat ? { selfHeartbeat: selfHeartbeat } : {}),
     globalProbesBehind: globalProbesBehind,

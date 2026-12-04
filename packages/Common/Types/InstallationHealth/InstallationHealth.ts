@@ -43,6 +43,13 @@ import QueueWorkersHealthUtil, {
   InstallationHealthQueueWorkers,
   QueueWorkersVerdict,
 } from "./QueueWorkersHealth";
+import ScheduledJobsHealthUtil, {
+  INSTALLATION_HEALTH_SCHEDULED_JOB_FAILING_WORDS,
+  INSTALLATION_HEALTH_SCHEDULED_JOB_NOT_RUNNING_WORDS,
+  INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS,
+  InstallationHealthScheduledJobs,
+  ScheduledJobFindingWords,
+} from "./ScheduledJobsHealth";
 import SelfHeartbeatHealthUtil, {
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
   InstallationHealthSelfHeartbeat,
@@ -72,6 +79,8 @@ import ServerSetupChecklistUtil, {
  *     scheduled jobs are on time, and OneUptime's own checks - master
  *     admins' alerts, the capacity emails - ran lately (#12927,
  *     QueueWorkersHealth);
+ *   - each scheduled job runs, and its runs do not keep failing or being
+ *     skipped (#12929, ScheduledJobsHealth);
  *   - the heartbeat someone outside watches, where one is set up, reached
  *     its URL (#12784, SelfHeartbeatHealth);
  *   - the global probes keep up: none is behind, its monitors checked or
@@ -150,6 +159,12 @@ export enum InstallationHealthFindingId {
   NoQueueWorkers = "no-queue-workers",
   // Scheduled jobs overdue in a queue a server may still be connected to (#12927).
   ScheduledJobsOverdue = "scheduled-jobs-overdue",
+  // Scheduled jobs that have not started for three of their intervals (#12929).
+  ScheduledJobNotRunning = "scheduled-job-not-running",
+  // Scheduled jobs whose last runs failed in a row (#12929).
+  ScheduledJobFailing = "scheduled-job-failing",
+  // Scheduled jobs whose last runs were skipped in a row, their previous run still going (#12929).
+  ScheduledJobSkipped = "scheduled-job-skipped",
   // OneUptime's own checks - master admins' alerts, capacity emails - have not run lately (#12927).
   OwnChecksNotRunning = "own-checks-not-running",
   // The heartbeat URL did not take the last heartbeat (#12784).
@@ -207,6 +222,11 @@ export enum InstallationHealthCheck {
    * they are not where Valkey refuses CLIENT LIST.
    */
   QueueWorkers = "queue-workers",
+  /*
+   * Whether each scheduled job runs, and how its runs end (#12929): listed
+   * only when the records of their runs were read.
+   */
+  ScheduledJobs = "scheduled-jobs",
   // Whether OneUptime's own checks ran lately (#12927): listed only when read.
   OwnChecks = "own-checks",
   GlobalProbes = "global-probes",
@@ -225,6 +245,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   redis: string;
   clickhouse: string;
   queues: string;
+  scheduledJobs: string;
   migrations: string;
   probes: string;
   host: string;
@@ -237,6 +258,8 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   redis: "/admin/health/redis",
   clickhouse: "/admin/health/clickhouse",
   queues: "/admin/health/queues",
+  // Every scheduled job and how its runs went, on every edition (#12929).
+  scheduledJobs: "/admin/health/scheduled-jobs",
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
   host: "/admin/settings/host",
@@ -251,6 +274,7 @@ export const INSTALLATION_HEALTH_GUIDES: {
   upgrading: string;
   changedDefaults: string;
   queueWorkers: string;
+  scheduledJobs: string;
   selfHeartbeat: string;
   selfHeartbeatOnKubernetes: string;
 } = {
@@ -261,6 +285,9 @@ export const INSTALLATION_HEALTH_GUIDES: {
   // Who works the queues on each install, and what to do when none does (#12927).
   queueWorkers:
     "/docs/self-hosted/architecture#when-no-server-works-the-queues",
+  // A scheduled job that stops, or keeps failing (#12929).
+  scheduledJobs:
+    "/docs/self-hosted/architecture#when-a-scheduled-job-stops-or-keeps-failing",
   // Watching OneUptime from outside, and its heartbeat (#12784), on Docker Compose and on Kubernetes.
   selfHeartbeat:
     "/docs/installation/docker-compose#watch-oneuptime-from-outside",
@@ -519,6 +546,30 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       'Restart the servers that work the queues, the app or the worker containers or pods, and read their log for "Queue worker error".',
     ),
+  },
+  /*
+   * Scheduled jobs that do not run, keep failing, or are skipped (#12929).
+   * These are the words for one job; those for several are
+   * ScheduledJobsHealth's.
+   */
+  [InstallationHealthFindingId.ScheduledJobNotRunning]: {
+    title: translationKey("Scheduled jobs"),
+    words: INSTALLATION_HEALTH_SCHEDULED_JOB_NOT_RUNNING_WORDS.one,
+    fix: translationKey(
+      "Restart the servers that work the queues, the app or the worker containers or pods: each puts the schedules back as it starts. If a job still does not run, read their log for its name.",
+    ),
+  },
+  [InstallationHealthFindingId.ScheduledJobFailing]: {
+    title: translationKey("Scheduled jobs"),
+    words: INSTALLATION_HEALTH_SCHEDULED_JOB_FAILING_WORDS.one,
+    fix: translationKey(
+      "Read the log of the servers that work the queues for the job's name: each failed run logs its error. Fix what the error names, and the job's next run tries again.",
+    ),
+  },
+  [InstallationHealthFindingId.ScheduledJobSkipped]: {
+    title: translationKey("Scheduled jobs"),
+    words: INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS.one,
+    fix: INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS.fix,
   },
   /*
    * OneUptime's own checks that have not run lately (#12927): master
@@ -1078,6 +1129,12 @@ export interface InstallationHealthFacts {
    * be read; left out by a reader that does not ask.
    */
   ownChecks?: InstallationHealthOwnChecks | null | undefined;
+  /*
+   * The scheduled jobs that do not run, keep failing or are skipped
+   * (#12929, ScheduledJobsHealth). Null when the records of their runs
+   * could not be read; left out by a reader that does not ask.
+   */
+  scheduledJobs?: InstallationHealthScheduledJobs | null | undefined;
   /*
    * The heartbeat someone outside watches (#12784): null on a server that
    * sends none, or while it could not be read; left out by a reader that
@@ -2472,6 +2529,91 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * The scheduled jobs that have not run for three of their intervals,
+   * those whose last runs failed, and those whose last runs were skipped
+   * (#12929): beside the queues' findings. The first two are something to
+   * fix when a critical job - paging, escalations, heartbeat checks - is
+   * among them. A job that does not run on a queue no server works, or
+   * whose scheduled jobs are all late, is left out: the queue's finding
+   * says so, and why.
+   */
+  public static scheduledJobFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    if (!facts.scheduledJobs) {
+      return [];
+    }
+
+    const stalledQueues: Array<string> = facts.queues
+      .filter((queue: InstallationHealthQueue): boolean => {
+        return (
+          queue.workers === 0 ||
+          (typeof queue.overdue === "number" && queue.overdue > 0)
+        );
+      })
+      .map((queue: InstallationHealthQueue): string => {
+        return queue.name;
+      });
+
+    const found: Array<{
+      id: InstallationHealthFindingId;
+      words: ScheduledJobFindingWords | null;
+    }> = [
+      {
+        id: InstallationHealthFindingId.ScheduledJobNotRunning,
+        words: ScheduledJobsHealthUtil.getNotRunningWords(
+          facts.scheduledJobs,
+          stalledQueues,
+        ),
+      },
+      {
+        id: InstallationHealthFindingId.ScheduledJobFailing,
+        words: ScheduledJobsHealthUtil.getFailingWords(facts.scheduledJobs),
+      },
+      {
+        id: InstallationHealthFindingId.ScheduledJobSkipped,
+        words: ScheduledJobsHealthUtil.getSkippedWords(facts.scheduledJobs),
+      },
+    ];
+
+    return found
+      .filter(
+        (entry: {
+          words: ScheduledJobFindingWords | null;
+        }): entry is {
+          id: InstallationHealthFindingId;
+          words: ScheduledJobFindingWords;
+        } => {
+          return Boolean(entry.words);
+        },
+      )
+      .map(
+        (entry: {
+          id: InstallationHealthFindingId;
+          words: ScheduledJobFindingWords;
+        }): InstallationHealthFinding => {
+          const catalogue: { title: string; words: string; fix: string } =
+            INSTALLATION_HEALTH_WORDS[entry.id];
+
+          return InstallationHealthUtil.finding({
+            id: entry.id,
+            level: entry.words.isFix
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+            title: catalogue.title,
+            words: entry.words.words,
+            fix: catalogue.fix,
+            values: entry.words.values,
+            plurals: entry.words.plurals,
+            times: entry.words.times,
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.scheduledJobs,
+            guidePath: INSTALLATION_HEALTH_GUIDES.scheduledJobs,
+          });
+        },
+      );
+  }
+
+  /*
    * OneUptime's own checks - master admins' alerts, and the capacity emails
    * - that have not run for 15 minutes (#12927): something to fix, since
    * nothing else would say so. Since when is the earlier of the late ones.
@@ -2892,6 +3034,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.clickhouseHealthFindings(facts),
       ...InstallationHealthUtil.migrationFindings(facts),
       ...InstallationHealthUtil.queueWorkerFindings(facts),
+      ...InstallationHealthUtil.scheduledJobFindings(facts),
       ...InstallationHealthUtil.ownCheckFindings(facts),
       ...InstallationHealthUtil.selfHeartbeatFindings(facts),
       ...InstallationHealthUtil.diskFindings(facts),
@@ -2939,6 +3082,8 @@ export default class InstallationHealthUtil {
         switch (check) {
           case InstallationHealthCheck.QueueWorkers:
             return QueueWorkersHealthUtil.isChecked(facts.queues);
+          case InstallationHealthCheck.ScheduledJobs:
+            return Boolean(facts.scheduledJobs);
           case InstallationHealthCheck.OwnChecks:
             return Boolean(facts.ownChecks);
           default:

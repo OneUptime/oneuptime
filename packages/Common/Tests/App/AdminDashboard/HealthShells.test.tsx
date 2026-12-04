@@ -678,6 +678,8 @@ describe("the every-edition tools", () => {
       }),
     ).toEqual([
       PageMap.HEALTH_CAPACITY,
+      // Each scheduled job's last run, on every edition (#12929).
+      PageMap.HEALTH_SCHEDULED_JOBS,
       PageMap.HEALTH_CLICKHOUSE,
       PageMap.HEALTH_INSTANCE_LOGS,
       PageMap.HEALTH_PROBES,

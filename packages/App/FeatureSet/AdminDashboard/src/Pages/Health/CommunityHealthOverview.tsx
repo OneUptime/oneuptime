@@ -20,9 +20,10 @@ export interface HealthTool {
 
 /*
  * The OneUptime Health tools that work on every edition, in the order an
- * operator reaches for them: is the server running out of room, is the disk
- * filling, what did pruning do, are the probes reporting, did the upgrade
- * migrate, and what to send support.
+ * operator reaches for them: is the server running out of room, do the
+ * scheduled jobs run (#12929), is the disk filling, what did pruning do,
+ * are the probes reporting, did the upgrade migrate, and what to send
+ * support.
  */
 export const EVERY_EDITION_HEALTH_TOOLS: ReadonlyArray<HealthTool> = [
   {
@@ -31,6 +32,13 @@ export const EVERY_EDITION_HEALTH_TOOLS: ReadonlyArray<HealthTool> = [
       "What this server could run out of, and the setting that gives it more room.",
     icon: IconProp.ChartPie,
     page: PageMap.HEALTH_CAPACITY,
+  },
+  {
+    title: "Scheduled Jobs",
+    description:
+      "Each scheduled job's last run, how it ended, and the jobs that keep failing.",
+    icon: IconProp.Clock,
+    page: PageMap.HEALTH_SCHEDULED_JOBS,
   },
   {
     title: "ClickHouse",

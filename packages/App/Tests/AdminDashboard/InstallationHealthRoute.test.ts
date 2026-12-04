@@ -83,6 +83,7 @@ import {
   InstallationHealthOwnChecks,
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
+import { InstallationHealthScheduledJobs } from "Common/Types/InstallationHealth/ScheduledJobsHealth";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -371,6 +372,81 @@ describe("the facts", () => {
 
     expect(ownChecks).not.toHaveBeenCalled();
     expect(withoutValkey.ownChecks).toBe(null);
+  });
+
+  /*
+   * #12929: each scheduled job's runs, read from the record each leaves in
+   * Valkey: one that keeps failing is named with its last error; records
+   * that could not be read leave the answer as it was, and are not asked
+   * for while Valkey does not answer.
+   */
+  test("a scheduled job that keeps failing is named with its last error, and records unread leave the answer as it was", async () => {
+    const failing: InstallationHealthScheduledJobs = {
+      notRunning: [],
+      failing: [
+        {
+          name: "DataRetention:DeleteOldLogs",
+          queue: "Worker",
+          isCritical: false,
+          runs: 3,
+          error: "connect ECONNREFUSED 10.0.0.4:5432",
+        },
+      ],
+      skipped: [],
+    };
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        scheduledJobs: async (): Promise<InstallationHealthScheduledJobs> => {
+          return failing;
+        },
+      }),
+    );
+
+    expect(facts.scheduledJobs).toEqual(failing);
+    expect(
+      InstallationHealthUtil.evaluate(facts).map(
+        (finding: InstallationHealthFinding): [string, string, string] => {
+          return [finding.id, finding.level, finding.sentence];
+        },
+      ),
+    ).toEqual([
+      [
+        InstallationHealthFindingId.ScheduledJobFailing,
+        InstallationHealthLevel.Warn,
+        "The scheduled job DataRetention:DeleteOldLogs failed its last 3 runs. The last error: connect ECONNREFUSED 10.0.0.4:5432",
+      ],
+    ]);
+
+    const unread: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        scheduledJobs: async (): Promise<InstallationHealthScheduledJobs> => {
+          throw new Error("ETIMEDOUT");
+        },
+      }),
+    );
+
+    expect(unread.scheduledJobs).toBe(null);
+    expect(InstallationHealthUtil.evaluate(unread)).toEqual([]);
+
+    const scheduledJobs: Mock<
+      () => Promise<InstallationHealthScheduledJobs | null>
+    > = jest.fn(async (): Promise<InstallationHealthScheduledJobs | null> => {
+      return failing;
+    });
+
+    const withoutValkey: InstallationHealthFacts =
+      await getInstallationHealthFacts(
+        readers({
+          isValkeyConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          scheduledJobs: scheduledJobs,
+        }),
+      );
+
+    expect(scheduledJobs).not.toHaveBeenCalled();
+    expect(withoutValkey.scheduledJobs).toBe(null);
   });
 
   test("the products switched off on the server are read, and are no finding: a choice is not a fault (#7481)", async () => {

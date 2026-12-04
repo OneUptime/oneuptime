@@ -16,6 +16,7 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.HEALTH]: new Route(`/admin/health`),
   [PageMap.HEALTH_CAPACITY]: new Route(`/admin/health/capacity`),
   [PageMap.HEALTH_QUEUES]: new Route(`/admin/health/queues`),
+  [PageMap.HEALTH_SCHEDULED_JOBS]: new Route(`/admin/health/scheduled-jobs`),
   [PageMap.HEALTH_INSTANCE_LOGS]: new Route(`/admin/health/instance-logs`),
   [PageMap.HEALTH_POSTGRES]: new Route(`/admin/health/postgres`),
   [PageMap.HEALTH_CLICKHOUSE]: new Route(`/admin/health/clickhouse`),

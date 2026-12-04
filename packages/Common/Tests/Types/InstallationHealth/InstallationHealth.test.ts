@@ -172,6 +172,8 @@ function healthyFacts(
     // A server works it, and its scheduled jobs are on time (#12927).
     queues: [{ name: "Worker", waiting: 3, workers: 2, overdue: 0 }],
     ownChecks: { alertsLateSince: null, capacityLateSince: null },
+    // Each scheduled job runs, and none keeps failing (#12929).
+    scheduledJobs: { notRunning: [], failing: [], skipped: [] },
     version: {
       current: "14.0.108",
       latest: "14.0.108",

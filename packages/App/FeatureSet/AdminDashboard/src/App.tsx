@@ -8,6 +8,7 @@ import Feedback from "./Pages/Feedback/Index";
 import Health from "./Pages/Health/Index";
 import HealthCapacity from "./Pages/Health/Capacity";
 import HealthQueues from "./Pages/Health/Queues";
+import HealthScheduledJobs from "./Pages/Health/ScheduledJobs";
 import HealthInstanceLogs from "./Pages/Health/InstanceLogs";
 import HealthPostgres from "./Pages/Health/Postgres";
 import HealthClickhouse from "./Pages/Health/Clickhouse";
@@ -152,6 +153,11 @@ const App: () => JSX.Element = () => {
         <PageRoute
           path={RouteMap[PageMap.HEALTH_QUEUES]?.toString() || ""}
           element={<HealthQueues />}
+        />
+
+        <PageRoute
+          path={RouteMap[PageMap.HEALTH_SCHEDULED_JOBS]?.toString() || ""}
+          element={<HealthScheduledJobs />}
         />
 
         <PageRoute
