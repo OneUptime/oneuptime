@@ -19,6 +19,7 @@ import DatabaseService from "../../../Server/Services/DatabaseService";
 import IncidentEpisodeFeedService from "../../../Server/Services/IncidentEpisodeFeedService";
 import IncidentEpisodeOwnerTeamService from "../../../Server/Services/IncidentEpisodeOwnerTeamService";
 import IncidentEpisodeOwnerUserService from "../../../Server/Services/IncidentEpisodeOwnerUserService";
+import IncidentEpisodeRoleMemberService from "../../../Server/Services/IncidentEpisodeRoleMemberService";
 import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeService";
 import IncidentGroupingEngineService from "../../../Server/Services/IncidentGroupingEngineService";
 import IncidentGroupingRuleService from "../../../Server/Services/IncidentGroupingRuleService";
@@ -27,6 +28,12 @@ import CreateBy from "../../../Server/Types/Database/CreateBy";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import logger from "../../../Server/Utils/Logger";
 import GroupingRuleEpisodeOwners from "../../../Server/Utils/Rules/GroupingRuleEpisodeOwners";
+import OwnerRuleAssignment from "../../../Server/Utils/Rules/OwnerRuleAssignment";
+import EpisodeCreatedFollowUp from "../../../Server/Utils/Episode/EpisodeCreatedFollowUp";
+import GroupingRuleEpisodeAdditionsUtil, {
+  GroupingRuleEpisodeAdditions,
+  GroupingRuleEpisodeCreatedEntry,
+} from "../../../Server/Utils/Episode/GroupingRuleEpisodeAdditions";
 import CreatedNotificationHold, {
   OwnersAddedBy,
 } from "../../../Server/Utils/Notification/CreatedNotificationHold";
@@ -54,10 +61,13 @@ import { stubRowsCallerMayWrite } from "../TestingUtils/RowsCallerMayWrite";
  * root. Owners a rule sets follow the rule owners set by hand follow: the
  * project's own teams, and members of the project.
  *
- *   - Both engines add the rule's people and teams to each new episode,
- *     each once, skipping a team from another project (one read pinned to
- *     the project) and a user who is no longer a member; one owner that
- *     cannot be added never stops the others, nor the episode.
+ *   - Both engines hand the rule's people and teams over with each new
+ *     episode's create (#12693), each once, leaving out a team from another
+ *     project (one read pinned to the project); the episode's own Owners
+ *     step makes them owners, told they were added, skipping a user who is
+ *     no longer a member. A failed team lookup costs the teams only, never
+ *     the episode. The engine adds nothing once the create has returned: a
+ *     server that stopped right then lost it all.
  *   - The old default assignee is still copied to the episode's
  *     assignedToUser / assignedToTeam (the API's contract) and is never made
  *     an owner by the engine.
@@ -100,6 +110,8 @@ const OWN_POLICY: string = "0000000c-0000-4000-8000-000000000001";
 const FOREIGN_POLICY: string = "0000000c-0000-4000-8000-0000000000ff";
 const OWN_LABEL: string = "0000000d-0000-4000-8000-000000000001";
 const FOREIGN_LABEL: string = "0000000d-0000-4000-8000-0000000000ff";
+// An incident role of the project.
+const ROLE: string = "0000000f-0000-4000-8000-000000000001";
 
 const MEMBERS: Array<string> = [ADA, BOB];
 const PROJECT_TEAMS: Array<string> = [PLATFORM, DATABASE];
@@ -193,7 +205,12 @@ interface EngineCase {
   ) => Promise<BaseModel | null>;
   episodeIdColumn: string;
   stubEpisodeCreate: () => ReturnType<typeof jest.spyOn>;
-  stubFeed: () => void;
+  // The episode's feed writes, stubbed: the engine itself makes none now.
+  stubFeed: () => ReturnType<typeof jest.spyOn>;
+  // An incident rule gives member roles; an alert rule has none.
+  givesMemberRoles: boolean;
+  // The first line of the rule's "Episode Created" entry.
+  createdEntryFeedInfo: string;
   ownerUserService: DatabaseService<BaseModel>;
   ownerTeamService: DatabaseService<BaseModel>;
 }
@@ -241,11 +258,14 @@ const ENGINES: Array<EngineCase> = [
           return data.data;
         }) as never);
     },
-    stubFeed: (): void => {
-      jest
+    stubFeed: (): ReturnType<typeof jest.spyOn> => {
+      return jest
         .spyOn(IncidentEpisodeFeedService, "createIncidentEpisodeFeedItem")
         .mockResolvedValue(undefined as never);
     },
+    givesMemberRoles: true,
+    createdEntryFeedInfo:
+      "**Episode Created** by grouping rule **Payments storms**",
     ownerUserService:
       IncidentEpisodeOwnerUserService as unknown as DatabaseService<BaseModel>,
     ownerTeamService:
@@ -285,11 +305,14 @@ const ENGINES: Array<EngineCase> = [
           return data.data;
         }) as never);
     },
-    stubFeed: (): void => {
-      jest
+    stubFeed: (): ReturnType<typeof jest.spyOn> => {
+      return jest
         .spyOn(AlertEpisodeFeedService, "createAlertEpisodeFeedItem")
         .mockResolvedValue(undefined as never);
     },
+    givesMemberRoles: false,
+    createdEntryFeedInfo:
+      "🔔 **Episode Created** by grouping rule **Payments storms**",
     ownerUserService:
       AlertEpisodeOwnerUserService as unknown as DatabaseService<BaseModel>,
     ownerTeamService:
@@ -306,10 +329,20 @@ describe.each(ENGINES)("the $label engine", (engine: EngineCase) => {
   let writtenUsers: Array<WrittenOwner> = [];
   let writtenTeams: Array<WrittenOwner> = [];
   let episodeCreate: ReturnType<typeof jest.spyOn>;
+  let feedWrites: ReturnType<typeof jest.spyOn>;
+  let roleWrites: ReturnType<typeof jest.spyOn>;
 
   function stubOwnerWrites(): void {
     writtenUsers = [];
     writtenTeams = [];
+
+    // The new episode has no owners yet.
+    jest
+      .spyOn(engine.ownerUserService, "findBy")
+      .mockResolvedValue([] as never);
+    jest
+      .spyOn(engine.ownerTeamService, "findBy")
+      .mockResolvedValue([] as never);
 
     jest.spyOn(engine.ownerUserService, "create").mockImplementation((async (
       data: CreateBy<BaseModel>,
@@ -335,14 +368,69 @@ describe.each(ENGINES)("the $label engine", (engine: EngineCase) => {
     });
   }
 
+  // The create the engine handed the episode's service: it makes one.
+  function theCreate(): CreateBy<BaseModel> {
+    expect(episodeCreate).toHaveBeenCalledTimes(1);
+
+    return (episodeCreate.mock.calls[0] as Array<CreateBy<BaseModel>>)[0]!;
+  }
+
+  // The owners handed over with it (HandedOverOwners).
+  function handedOver(key: "ownerUsers" | "ownerTeams"): Array<string> {
+    return (
+      (theCreate().miscDataProps?.[key] as Array<ObjectID> | undefined) || []
+    ).map((id: ObjectID): string => {
+      return id.toString();
+    });
+  }
+
+  // What else the rule gives the episode, handed over with it.
+  function additionsHandedOver(): GroupingRuleEpisodeAdditions | null {
+    return GroupingRuleEpisodeAdditionsUtil.fromCreate({
+      miscDataProps: theCreate().miscDataProps,
+      props: theCreate().props,
+    });
+  }
+
+  /*
+   * The episode's own Owners step on the create it was handed, as its
+   * services run it: where it was made (onCreateSuccess), or in its
+   * follow-up job when that server stopped first (takeOverCreated, through
+   * EpisodeCreatedFollowUp: EpisodeCreatedFollowUpJob.test.ts).
+   */
+  async function episodeAddsTheOwnersHandedOver(): Promise<void> {
+    const create: CreateBy<BaseModel> = theCreate();
+
+    await OwnerRuleAssignment.addOwnersPickedOnCreate({
+      ownerUserService: engine.ownerUserService,
+      ownerTeamService: engine.ownerTeamService,
+      resourceIdColumn: engine.episodeIdColumn,
+      resourceId: EPISODE_ID,
+      projectId: PROJECT_ID,
+      miscDataProps: create.miscDataProps,
+      props: create.props,
+      notifyOwners: EpisodeCreatedFollowUp.notifiesOwners({
+        miscDataProps: create.miscDataProps,
+        props: create.props,
+      }),
+    });
+  }
+
   beforeEach(() => {
     stubDirectory();
     stubOwnerWrites();
-    engine.stubFeed();
+    feedWrites = engine.stubFeed();
+    roleWrites = jest
+      .spyOn(IncidentEpisodeRoleMemberService, "create")
+      .mockImplementation((async (
+        data: CreateBy<BaseModel>,
+      ): Promise<BaseModel> => {
+        return data.data;
+      }) as never);
     episodeCreate = engine.stubEpisodeCreate();
   });
 
-  test("makes the rule's people and teams owners of the episode it opens", async () => {
+  test("hands the rule's people and teams over with the episode's create, to be told they were added (#12693)", async () => {
     const rule: IncidentGroupingRule | AlertGroupingRule = engine.newRule();
     rule.episodeOwnerUsers = [user(ADA), user(BOB)];
     rule.episodeOwnerTeams = [team(PLATFORM)];
@@ -353,6 +441,14 @@ describe.each(ENGINES)("the $label engine", (engine: EngineCase) => {
     );
 
     expect(episode?.id?.toString()).toBe(EPISODE_ID.toString());
+    expect(theCreate().props.isRoot).toBe(true);
+    expect(handedOver("ownerUsers")).toEqual([ADA, BOB]);
+    expect(handedOver("ownerTeams")).toEqual([PLATFORM]);
+    expect(theCreate().miscDataProps?.["notifyOwners"]).toBe(true);
+
+    // The episode's own step makes them owners.
+    await episodeAddsTheOwnersHandedOver();
+
     expect(ownerIds(writtenUsers, "userId")).toEqual([ADA, BOB]);
     expect(ownerIds(writtenTeams, "teamId")).toEqual([PLATFORM]);
 
@@ -363,13 +459,18 @@ describe.each(ENGINES)("the $label engine", (engine: EngineCase) => {
       expect(String(owner.row.getColumnValue(engine.episodeIdColumn))).toBe(
         EPISODE_ID.toString(),
       );
-      // Not yet notified: the owner-added notification job tells them.
-      expect(owner.row.getColumnValue("isOwnerNotified")).toBeFalsy();
+      /*
+       * Written not yet notified: the owner-added notification job tells
+       * them (getColumnValue reads false as null).
+       */
+      expect(
+        (owner.row as unknown as { isOwnerNotified?: boolean }).isOwnerNotified,
+      ).toBe(false);
       expect(owner.props.isRoot).toBe(true);
     }
   });
 
-  test("adds only the project's own teams, read pinned to the project", async () => {
+  test("hands over only the project's own teams, read pinned to the project", async () => {
     const warn: ReturnType<typeof jest.spyOn> = jest
       .spyOn(logger, "warn")
       .mockImplementation((() => {
@@ -381,7 +482,7 @@ describe.each(ENGINES)("the $label engine", (engine: EngineCase) => {
 
     await engine.createNewEpisode(engine.newRecord(), rule);
 
-    expect(ownerIds(writtenTeams, "teamId")).toEqual([DATABASE]);
+    expect(handedOver("ownerTeams")).toEqual([DATABASE]);
     /*
      * One read of the rule's teams. The owner row's own service checks the
      * team it is handed again when the row is written.
@@ -403,60 +504,39 @@ describe.each(ENGINES)("the $label engine", (engine: EngineCase) => {
         );
       }),
     ).toBe(true);
+
+    await episodeAddsTheOwnersHandedOver();
+
+    expect(ownerIds(writtenTeams, "teamId")).toEqual([DATABASE]);
   });
 
-  test("never adds someone who is not a member of the project", async () => {
+  test("never makes someone who is not a member of the project an owner", async () => {
     const rule: IncidentGroupingRule | AlertGroupingRule = engine.newRule();
     rule.episodeOwnerUsers = [user(EVE), user(ADA)];
 
     await engine.createNewEpisode(engine.newRecord(), rule);
+    await episodeAddsTheOwnersHandedOver();
 
     expect(ownerIds(writtenUsers, "userId")).toEqual([ADA]);
   });
 
-  test("adds each owner once, however often - and in whatever case - the rule names them", async () => {
+  test("hands over each owner once, however often - and in whatever case - the rule names them", async () => {
     const rule: IncidentGroupingRule | AlertGroupingRule = engine.newRule();
     rule.episodeOwnerUsers = [user(ADA), user(ADA.toUpperCase())];
     rule.episodeOwnerTeams = [team(PLATFORM), team(PLATFORM)];
 
     await engine.createNewEpisode(engine.newRecord(), rule);
 
+    expect(handedOver("ownerUsers")).toEqual([ADA]);
+    expect(handedOver("ownerTeams")).toEqual([PLATFORM]);
+
+    await episodeAddsTheOwnersHandedOver();
+
     expect(ownerIds(writtenUsers, "userId")).toEqual([ADA]);
     expect(ownerIds(writtenTeams, "teamId")).toEqual([PLATFORM]);
   });
 
-  test("one owner that cannot be added never stops the others", async () => {
-    jest.spyOn(logger, "error").mockImplementation((() => {
-      return undefined;
-    }) as never);
-
-    jest
-      .spyOn(engine.ownerUserService, "create")
-      .mockImplementationOnce((async (): Promise<BaseModel> => {
-        throw new Error("Connection reset");
-      }) as never)
-      .mockImplementation((async (
-        data: CreateBy<BaseModel>,
-      ): Promise<BaseModel> => {
-        writtenUsers.push({ row: data.data, props: data.props });
-        return data.data;
-      }) as never);
-
-    const rule: IncidentGroupingRule | AlertGroupingRule = engine.newRule();
-    rule.episodeOwnerUsers = [user(ADA), user(BOB)];
-    rule.episodeOwnerTeams = [team(PLATFORM)];
-
-    const episode: BaseModel | null = await engine.createNewEpisode(
-      engine.newRecord(),
-      rule,
-    );
-
-    expect(episode).not.toBeNull();
-    expect(ownerIds(writtenUsers, "userId")).toEqual([BOB]);
-    expect(ownerIds(writtenTeams, "teamId")).toEqual([PLATFORM]);
-  });
-
-  test("a failed team lookup costs the teams only: the people are still added, and the episode opens", async () => {
+  test("a failed team lookup costs the teams only: the people are still handed over, and the episode opens", async () => {
     const error: ReturnType<typeof jest.spyOn> = jest
       .spyOn(logger, "error")
       .mockImplementation((() => {
@@ -476,64 +556,96 @@ describe.each(ENGINES)("the $label engine", (engine: EngineCase) => {
     );
 
     expect(episode?.id?.toString()).toBe(EPISODE_ID.toString());
-    expect(ownerIds(writtenUsers, "userId")).toEqual([ADA, BOB]);
-    expect(writtenTeams).toEqual([]);
+    expect(handedOver("ownerUsers")).toEqual([ADA, BOB]);
+    expect(handedOver("ownerTeams")).toEqual([]);
     expect(
       error.mock.calls.some((call: Array<unknown>): boolean => {
         return String(call[0]).includes("no team was made an owner");
       }),
     ).toBe(true);
+
+    await episodeAddsTheOwnersHandedOver();
+
+    expect(ownerIds(writtenUsers, "userId")).toEqual([ADA, BOB]);
+    expect(writtenTeams).toEqual([]);
   });
 
   /*
-   * The rule's Episode Owners are added once the episode exists, after its
-   * create returns: the episode's create chain waits a moment for them
-   * before its notification rules are matched (WorkspaceRuleOwnersOnCreate),
-   * so a rule that asks who owns the episode posts its "Episode Created"
-   * (#11188). The engine says so to the create - the very object every hook
-   * of it is handed - and says when they are in.
+   * What the rule gives the episode used to be added once its create had
+   * returned: a server that stopped right then - a deploy, an OOM - lost it
+   * for good, and the episode paged and opened its channels without the
+   * rule's owners. It goes with the create now, and the episode's own first
+   * steps add it, also in its follow-up job (#12693). So the engine writes
+   * nothing to the episode once the create returns, and has nobody wait for
+   * owners from it: the episode's chain adds them itself, before its rules
+   * are matched (the "Caller" owners #11188 waited for).
    */
-  test("REGRESSION (#11188): the episode's create is told the rule's owners come after it, and when they are in", async () => {
+  test("REGRESSION (#12693): the engine adds nothing to the episode once its create has returned - it all goes with the create", async () => {
     const rule: IncidentGroupingRule | AlertGroupingRule = engine.newRule();
+    rule.episodeOwnerUsers = [user(ADA)];
     rule.episodeOwnerTeams = [team(PLATFORM)];
+    (rule as IncidentGroupingRule).episodeMemberRoleAssignments = [
+      { userId: BOB, incidentRoleId: ROLE },
+    ];
 
-    let created: CreateBy<BaseModel> | null = null;
-    const addingOwnersAsCreated: Array<boolean> = [];
-    const addingOwnersAsOwnersWritten: Array<boolean> = [];
+    const toldOwnersComeAfter: Array<boolean> = [];
 
     episodeCreate.mockImplementation((async (
       data: CreateBy<BaseModel>,
     ): Promise<BaseModel> => {
-      created = data;
-      addingOwnersAsCreated.push(
+      toldOwnersComeAfter.push(
         CreatedNotificationHold.isAddingOwners(data, [OwnersAddedBy.Caller]),
       );
       data.data.id = EPISODE_ID;
       return data.data;
     }) as never);
 
-    jest.spyOn(engine.ownerTeamService, "create").mockImplementation((async (
-      data: CreateBy<BaseModel>,
-    ): Promise<BaseModel> => {
-      addingOwnersAsOwnersWritten.push(
-        CreatedNotificationHold.isAddingOwners(created!, [
-          OwnersAddedBy.Caller,
-        ]),
-      );
-      return data.data;
-    }) as never);
+    const episode: BaseModel | null = await engine.createNewEpisode(
+      engine.newRecord(),
+      rule,
+    );
+
+    expect(episode?.id?.toString()).toBe(EPISODE_ID.toString());
+    expect(toldOwnersComeAfter).toEqual([false]);
+    expect(writtenUsers).toEqual([]);
+    expect(writtenTeams).toEqual([]);
+    expect(roleWrites).not.toHaveBeenCalled();
+    expect(feedWrites).not.toHaveBeenCalled();
+
+    // All of it went with the create.
+    expect(handedOver("ownerUsers")).toEqual([ADA]);
+    expect(handedOver("ownerTeams")).toEqual([PLATFORM]);
+    expect(additionsHandedOver()?.createdEntry).toBeDefined();
+    expect(additionsHandedOver()?.memberRoles).toEqual(
+      engine.givesMemberRoles ? [{ userId: BOB, roleId: ROLE }] : undefined,
+    );
+  });
+
+  test('hands its "Episode Created by grouping rule" entry over with the create: the rule, its key and how it groups', async () => {
+    const rule: IncidentGroupingRule | AlertGroupingRule = engine.newRule();
+    rule.groupByMonitor = true;
+    rule.enableTimeWindow = true;
+    rule.timeWindowMinutes = 30;
 
     await engine.createNewEpisode(engine.newRecord(), rule);
 
-    expect(created).not.toBeNull();
-    expect(addingOwnersAsCreated).toEqual([true]);
-    expect(addingOwnersAsOwnersWritten).toEqual([true]);
-    expect(
-      CreatedNotificationHold.isAddingOwners(created!, [OwnersAddedBy.Caller]),
-    ).toBe(false);
+    const entry: GroupingRuleEpisodeCreatedEntry | undefined =
+      additionsHandedOver()?.createdEntry;
+
+    expect(entry?.feedInfoInMarkdown).toBe(engine.createdEntryFeedInfo);
+    expect(entry?.moreInformationInMarkdown).toContain(
+      "**Rule:** Payments storms",
+    );
+    expect(entry?.moreInformationInMarkdown).toContain("**Grouping Key:**");
+    expect(entry?.moreInformationInMarkdown).toContain(
+      "**Grouping by: Monitor**",
+    );
+    expect(entry?.moreInformationInMarkdown).toContain(
+      "**Time Window:** 30 minutes",
+    );
   });
 
-  test("an episode create that fails is told its owners are in all the same: nothing waits for them", async () => {
+  test("an episode create that fails leaves nothing waiting for owners, and adds none", async () => {
     const rule: IncidentGroupingRule | AlertGroupingRule = engine.newRule();
     rule.episodeOwnerTeams = [team(PLATFORM)];
 
@@ -550,21 +662,30 @@ describe.each(ENGINES)("the $label engine", (engine: EngineCase) => {
       // read below
     }) as never);
 
-    await engine.createNewEpisode(engine.newRecord(), rule);
+    const episode: BaseModel | null = await engine.createNewEpisode(
+      engine.newRecord(),
+      rule,
+    );
 
+    expect(episode).toBeNull();
     expect(created).not.toBeNull();
     expect(writtenTeams).toEqual([]);
+    expect(feedWrites).not.toHaveBeenCalled();
     expect(
-      CreatedNotificationHold.isAddingOwners(created!, [OwnersAddedBy.Caller]),
+      CreatedNotificationHold.isAddingOwners(created!, [
+        OwnersAddedBy.Caller,
+        OwnersAddedBy.Chain,
+      ]),
     ).toBe(false);
   });
 
-  test("a rule that names no owners asks nothing about them", async () => {
+  test("a rule that names no owners hands none over, and asks nothing about them", async () => {
     await engine.createNewEpisode(engine.newRecord(), engine.newRule());
 
     expect(teamLookups()).toEqual([]);
-    expect(writtenUsers).toEqual([]);
-    expect(writtenTeams).toEqual([]);
+    expect(theCreate().miscDataProps?.["ownerUsers"]).toBeUndefined();
+    expect(theCreate().miscDataProps?.["ownerTeams"]).toBeUndefined();
+    expect(theCreate().miscDataProps?.["notifyOwners"]).toBeUndefined();
   });
 
   test("the old default assignee is copied only while it names the project's team and a member", async () => {
@@ -626,8 +747,8 @@ describe.each(ENGINES)("the $label engine", (engine: EngineCase) => {
 
     expect(String(created.getColumnValue("assignedToUserId"))).toBe(BOB);
     expect(String(created.getColumnValue("assignedToTeamId"))).toBe(DATABASE);
-    expect(ownerIds(writtenUsers, "userId")).toEqual([ADA]);
-    expect(writtenTeams).toEqual([]);
+    expect(handedOver("ownerUsers")).toEqual([ADA]);
+    expect(handedOver("ownerTeams")).toEqual([]);
   });
 
   test("copies only the project's own on-call policies and episode labels onto the episode", async () => {
