@@ -110,7 +110,7 @@ API'et besvarer ruterne i Lokis HTTP-API, med `GET` eller `POST`, under `/api/lo
 
 Tider er nanosekunder siden 1970, Unix-sekunder eller RFC 3339, og et interval er timen før `end`, medmindre det siger andet. En logforespørgsel svarer med `limit` linjer, 100 som standard, de nyeste først, medmindre `direction=forward`. Svarene er i Lokis format, og fejl er ren tekst, som Loki skriver dem. `/loki/api/v1/status/buildinfo` svarer som en Loki 3-server.
 
-Svar på metrikforespørgsler gemmes i nogle få sekunder. En metrikforespørgsel, hvis tidspunkt er nu, eller hvis interval slutter nu, udregnes højst én gang hvert 15. sekund og deles af alle, der stiller den og må læse de samme tjenester; et interval på mere end en time udregnes højst hvert 30. sekund, på mere end et døgn hvert 45. og på en uge eller mere hvert 60. Derfor deler seerne af et dashboard ét svar, og dets nyeste punkt kan være så mange sekunder gammelt. En metrikforespørgsel om et tidligere tidspunkt eller interval svarer for præcis det tidspunkt, den spørger om, og en logforespørgsel læser sine linjer hver gang. Hver forespørgsel tæller med i de 1.200 i minuttet.
+Svar på metrikforespørgsler gemmes i nogle få sekunder. En metrikforespørgsel, hvis tidspunkt er nu, eller hvis interval slutter nu, udregnes højst én gang hvert 15. sekund og deles af alle, der stiller den og må læse de samme tjenester; et interval på mere end en time udregnes højst hvert 30. sekund, på mere end et døgn hvert 45. og på en uge eller mere hvert 60. Derfor deler seerne af et dashboard ét svar, og dets nyeste punkt kan være så mange sekunder gammelt. En metrikforespørgsel om et tidligere tidspunkt eller interval svarer for præcis det tidspunkt, den spørger om, og en logforespørgsel læser sine linjer hver gang. En metrikforespørgsel, der besvares med et gemt svar, tæller med i de 12.000 anmodninger i minuttet, men ikke i de 1.200.
 
 ## Grænser
 
@@ -125,7 +125,8 @@ Hver forespørgsel er begrænset, så et dashboard med mange paneler ikke kan ov
 | Punkter i én serie i en intervalforespørgsel | 11.000 |
 | Logs, én læsning giver tilbage | 64 MB |
 | Tid, en læsning må tage | 30 sekunder |
-| Forespørgsler, et projekt må sende hvert minut | 1.200 |
+| Anmodninger, et projekt må sende hvert minut | 12.000 |
+| Anmodninger hvert minut, der ikke besvares med et gemt svar | 1.200 |
 
 En metrikforespørgsel, hvis pipeline kun er linjefiltre, som `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`, tælles der, hvor loggene ligger, så den læser slet ingen linjer.
 
@@ -140,7 +141,7 @@ Selektoren finder logs uden at nævne en værdi, som `{service_name=~".*"}`. Til
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Projektets dashboards og klienter sendte mere end 1.200 forespørgsler til API'et i dette minut. Panelerne indlæses igen i næste minut; opdater dashboards sjældnere for at holde dig under grænsen.
+Projektets dashboards og klienter sendte mere end 1.200 anmodninger i dette minut, der ikke blev besvaret med et gemt svar, eller mere end 12.000 i alt. Panelerne indlæses igen i næste minut; opdater dashboards sjældnere for at holde dig under grænsen.
 :::
 
 ## Næste trin

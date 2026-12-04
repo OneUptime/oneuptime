@@ -125,7 +125,7 @@ L'API risponde ai percorsi dell'API HTTP di Prometheus, con `GET` o `POST`, sott
 
 Gli istanti sono in secondi Unix o in RFC 3339, le durate in secondi o come una durata del tipo `15s`, e le risposte sono nel formato di Prometheus. `/api/v1/status/buildinfo` risponde come un server Prometheus 3; regole e avvisi sono vuoti, perché OneUptime invia gli avvisi tramite i [monitor](/docs/monitor/metrics-monitor).
 
-Le risposte vengono conservate per qualche secondo. Una query il cui istante è adesso, o il cui intervallo finisce adesso, viene calcolata al massimo una volta ogni 15 secondi e condivisa da tutti quelli che la inviano e possono leggere gli stessi servizi; un intervallo di più di un'ora viene calcolato al massimo ogni 30 secondi, di più di un giorno ogni 45, e di una settimana o più ogni 60. Così chi guarda una dashboard condivide una sola risposta, e il suo punto più recente può essere vecchio di altrettanti secondi. Una query su un istante o un intervallo precedente risponde esattamente per l'istante che chiede. Ogni query conta per le 1.200 al minuto.
+Le risposte vengono conservate per qualche secondo. Una query il cui istante è adesso, o il cui intervallo finisce adesso, viene calcolata al massimo una volta ogni 15 secondi e condivisa da tutti quelli che la inviano e possono leggere gli stessi servizi; un intervallo di più di un'ora viene calcolato al massimo ogni 30 secondi, di più di un giorno ogni 45, e di una settimana o più ogni 60. Così chi guarda una dashboard condivide una sola risposta, e il suo punto più recente può essere vecchio di altrettanti secondi. Una query su un istante o un intervallo precedente risponde esattamente per l'istante che chiede. Una query servita da una risposta conservata conta per le 12.000 richieste al minuto, ma non per le 1.200.
 
 ## Cosa copre PromQL
 
@@ -149,7 +149,8 @@ Ogni query ha dei limiti, così che una dashboard con molti pannelli non possa s
 | Tempo che può richiedere la valutazione | 30 secondi |
 | Quanto indietro guarda un selettore per trovare l'ultimo campione di una serie | 5 minuti |
 | Il passo di una subquery, quando la query lo omette | 1 minuto |
-| Query che un progetto può inviare ogni minuto | 1.200 |
+| Richieste che un progetto può inviare ogni minuto | 12.000 |
+| Richieste al minuto non servite da una risposta conservata | 1.200 |
 
 ## Risoluzione dei problemi
 
@@ -166,7 +167,7 @@ La query chiede più di quanto una lettura possa contenere. Aggiungi matcher sul
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Le dashboard, Grafana e gli script del progetto hanno inviato insieme più di 1.200 query all'API in questo minuto. I pannelli si caricano di nuovo nel minuto successivo; aggiorna le dashboard meno spesso per restare sotto il limite.
+Le dashboard, Grafana e gli script del progetto hanno inviato insieme in questo minuto più di 1.200 richieste non servite da una risposta conservata, o più di 12.000 in tutto. I pannelli si caricano di nuovo nel minuto successivo; aggiorna le dashboard meno spesso per restare sotto il limite.
 :::
 
 ## Passaggi successivi
