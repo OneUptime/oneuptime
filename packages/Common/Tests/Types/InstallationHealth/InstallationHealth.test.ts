@@ -215,6 +215,18 @@ function healthyFacts(
       isUpdateCheckDisabled: false,
     },
     serverSetup: checklist(),
+    // Its global Runner heartbeated a minute before the look (#12963).
+    globalRunners: {
+      runners: [
+        {
+          id: "runner-1",
+          name: "Global Runner",
+          lastAlive: EARLIER,
+          markedOfflineAt: null,
+        },
+      ],
+      silentBefore: "2026-11-10T09:26:00.000Z",
+    },
     ...overrides,
   };
 }

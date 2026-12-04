@@ -105,6 +105,7 @@ export const SERVER_SETUP_COPY: {
     setUpSmsAndCalls: string;
     useEmailAndPushOnly: string;
     seeGlobalProbes: string;
+    seeGlobalRunners: string;
     notNeeded: string;
     howToBackUp: string;
     howToBackUpWithDockerCompose: string;
@@ -149,6 +150,7 @@ export const SERVER_SETUP_COPY: {
     setUpSmsAndCalls: "Set up SMS and calls",
     useEmailAndPushOnly: "Use email and push only",
     seeGlobalProbes: "See global probes",
+    seeGlobalRunners: "See global Runners",
     notNeeded: "Not needed",
     howToBackUp: "How to back up",
     // While the server cannot tell how it was installed: both, each named (#9378).
@@ -588,6 +590,17 @@ export const getServerSetupRow: (data: {
           kind: "route",
           title: SERVER_SETUP_COPY.actions.seeGlobalProbes,
           route: route(PageMap.SETTINGS_PROBES),
+        });
+      }
+      break;
+
+    // Listed only while there is a global Runner (#12963).
+    case ServerSetupCheckId.GlobalRunners:
+      if (!check.isFinished) {
+        actions.push({
+          kind: "route",
+          title: SERVER_SETUP_COPY.actions.seeGlobalRunners,
+          route: route(PageMap.SETTINGS_GLOBAL_RUNNERS),
         });
       }
       break;

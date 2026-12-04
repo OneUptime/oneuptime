@@ -44,6 +44,7 @@ import {
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
 } from "../../../Types/Backup/BackupScriptRun";
+import { GlobalRunnerHeartbeats } from "../../../Types/Runner/GlobalRunnerHeartbeats";
 import { seededRandom, SeededRandom } from "../../Helpers/SeededRandom";
 
 /*
@@ -218,6 +219,38 @@ function daysBeforeNow(days: number): string {
   return new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
 }
 
+/*
+ * The global Runners as a server reads them (#12963): unread, none - Runbooks
+ * and Code switched off, or the install's own turned off - one heartbeating,
+ * and one silent since the alive window.
+ */
+const GLOBAL_RUNNERS_SEEN: Array<GlobalRunnerHeartbeats | null> = [
+  null,
+  { runners: [], silentBefore: daysBeforeNow(0.01) },
+  {
+    runners: [
+      {
+        id: "runner-1",
+        name: "Global Runner",
+        lastAlive: NOW.toISOString(),
+        markedOfflineAt: null,
+      },
+    ],
+    silentBefore: daysBeforeNow(0.01),
+  },
+  {
+    runners: [
+      {
+        id: "runner-1",
+        name: "Global Runner",
+        lastAlive: daysBeforeNow(1),
+        markedOfflineAt: daysBeforeNow(0.9),
+      },
+    ],
+    silentBefore: daysBeforeNow(0.01),
+  },
+];
+
 describe("the catalogue", () => {
   test("every check, once, in the order it matters: required, recommended, optional", () => {
     expect(
@@ -232,6 +265,7 @@ describe("the catalogue", () => {
       ServerSetupCheckId.Probes,
       ServerSetupCheckId.Backups,
       ServerSetupCheckId.UpdateChecks,
+      ServerSetupCheckId.GlobalRunners,
       ServerSetupCheckId.BrowserPush,
       ServerSetupCheckId.SlackAndMicrosoftTeams,
       ServerSetupCheckId.AiProvider,
@@ -252,6 +286,8 @@ describe("the catalogue", () => {
       ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
+      // Global Runners (#12963), browser push, Slack and Teams (#12944), LLM, SSO.
+      ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
@@ -295,6 +331,7 @@ describe("the catalogue", () => {
       [ServerSetupCheckId.Probes]: ServerSetupChoiceKind.Skipped,
       [ServerSetupCheckId.Backups]: ServerSetupChoiceKind.Confirmed,
       [ServerSetupCheckId.UpdateChecks]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.GlobalRunners]: null,
       [ServerSetupCheckId.BrowserPush]: null,
       [ServerSetupCheckId.SlackAndMicrosoftTeams]: null,
       [ServerSetupCheckId.AiProvider]: null,
@@ -322,6 +359,8 @@ describe("the catalogue", () => {
         call: channel(ServerSendingChannel.Call, pick()),
         globalProbes:
           random(3) === 0 ? null : { total: 2, reporting: random(3) },
+        // Global Runners unread, none, one heartbeating or silent (#12963).
+        globalRunners: GLOBAL_RUNNERS_SEEN[i % GLOBAL_RUNNERS_SEEN.length],
         updateChecks: {
           isDisabled: random(3) === 0,
           lastCheckedAt: random(2) ? EARLIER : null,

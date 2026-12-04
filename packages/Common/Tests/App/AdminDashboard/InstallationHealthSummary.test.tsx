@@ -588,8 +588,8 @@ describe("the card", () => {
         serverSetup: null,
         /*
          * Valkey did not list its connections: who works the queues is not
-         * known. Its failed jobs (#12932) and the scheduled jobs' runs
-         * (#12929) were read, so their checks ran.
+         * known. Its failed jobs (#12932), the scheduled jobs' runs
+         * (#12929) and the global Runners were read, so their checks ran.
          */
         queues: [
           {
@@ -607,6 +607,8 @@ describe("the card", () => {
           },
         ],
         scheduledJobs: { notRunning: [], failing: [], skipped: [] },
+        // No global Runner (#12963): read, so its check ran.
+        globalRunners: { runners: [], silentBefore: "2026-01-01T00:00:00.000Z" },
         ownChecks: { alertsLateSince: null, capacityLateSince: null },
       }),
     );

@@ -169,6 +169,8 @@ import InstallationHealthUtil, {
 import InstallationHealthSetupReason from "Common/Types/InstallationHealth/InstallationHealthSetupReason";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
+import GlobalRunnerHeartbeatsReader from "Common/Server/Utils/Runner/GlobalRunnerHeartbeatsReader";
+import { GlobalRunnerHeartbeats } from "Common/Types/Runner/GlobalRunnerHeartbeats";
 import { ProbeFleetDiagnosticsSummary } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
 import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConnectionErrors";
@@ -1392,6 +1394,11 @@ export interface InstallationHealthReaders {
    */
   globalProbesBehind: () => Promise<Array<InstallationHealthProbeBehind>>;
   /*
+   * The global Runners, each one's last heartbeat, and when silence starts
+   * (#12963): what Settings > Global Runners lists.
+   */
+  globalRunners?: () => Promise<GlobalRunnerHeartbeats | null>;
+  /*
    * The App replicas in an episode of refusing the probes their work
    * (#11323), from the view every replica writes to Valkey; null when it
    * could not be read.
@@ -1880,6 +1887,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   globalProbesBehind: (): Promise<Array<InstallationHealthProbeBehind>> => {
     return readGlobalProbesBehind();
   },
+  globalRunners: (): Promise<GlobalRunnerHeartbeats | null> => {
+    return GlobalRunnerHeartbeatsReader.read();
+  },
   probeWorkRefusals: (): Promise<ProbeWorkRefusals | null> => {
     return ProbeSchedulingFleetMetrics.readWorkRefusals();
   },
@@ -2224,6 +2234,16 @@ export async function getInstallationHealthFacts(
         })
       : Promise.resolve(null),
   ]);
+
+  // Whether the global Runners heartbeat (#12963), in PostgreSQL; read beside the rest.
+  const globalRunnersRead: Promise<GlobalRunnerHeartbeats | null> =
+    isPostgresConnected && readers.globalRunners
+      ? readOr<GlobalRunnerHeartbeats | null>(
+          readers.globalRunners,
+          null,
+          "whether the global Runners heartbeat",
+        )
+      : Promise.resolve(null);
 
   const canReadQueues: boolean = isQueueValkeySeparate
     ? isQueueValkeyConnected === true
@@ -2750,6 +2770,7 @@ export async function getInstallationHealthFacts(
     // What the QueueBacklog finding judges each queue by (#12931).
     queueWaits: queueWaits,
     globalProbesBehind: globalProbesBehind,
+    globalRunners: await globalRunnersRead,
     probeWorkRefusals: probeWorkRefusals,
     realtimeConnectionErrors: await realtimeConnectionErrorsRead,
     networkCheck: await networkCheckRead,

@@ -6,8 +6,11 @@
   behind" notification setting. The words are made by
   Common/Server/Utils/Probe/ProbeMajorReleaseNotification: every value is
   a plain value, escaped where it is shown, and none names the release a
-  feature first shipped in - it says to update to the latest release, which
-  has every feature a release has shipped. Every sentence that names the
+  feature first shipped in - it says to update to the release OneUptime
+  runs, which has every feature OneUptime hands a probe, from that
+  release's image (probeImage), or with the update.sh install.sh wrote
+  (#12960): the newest image can be newer than a self-hosted OneUptime.
+  Every sentence that names the
   product names it as the installation goes by ((brandName)), so the
   builder hands the pieces and the template writes them. missedFeatures
   lists what the probe cannot do until it is updated, in the probe page's
@@ -38,7 +41,7 @@
 {{/each}}
 {{/if}}
 
-{{> InfoBlock plainInfo=(concat "Update the probe to the latest " (brandName) " release: start it again from the newest image, with the same probe ID and key.") }}
+{{> InfoBlock plainInfo=(concat "Update the probe to " (brandName) " " serverRelease ": start it again from " probeImage ", with the same probe ID and key. If install.sh installed it, run update.sh in the folder install.sh made.") }}
 
 {{> ButtonBlock buttonUrl=updateProbeDocsUrl buttonText="How to Update a Probe"}}
 

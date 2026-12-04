@@ -33,6 +33,7 @@ const llmCountBy: ServiceMethod = jest.fn();
 const ssoCountBy: ServiceMethod = jest.fn();
 const oidcCountBy: ServiceMethod = jest.fn();
 const userFindBy: ServiceMethod = jest.fn();
+const globalRunnersRead: ServiceMethod = jest.fn();
 let isEnterprise: boolean = false;
 
 const mockEnv: {
@@ -117,6 +118,12 @@ jest.mock("../../../../Server/Services/GlobalOidcService", () => {
 jest.mock("../../../../Server/Services/UserService", () => {
   return service({ findBy: userFindBy });
 });
+jest.mock(
+  "../../../../Server/Utils/Runner/GlobalRunnerHeartbeatsReader",
+  () => {
+    return service({ read: globalRunnersRead });
+  },
+);
 jest.mock("../../../../Server/Enterprise/EnterpriseEdition", () => {
   return {
     __esModule: true,
@@ -238,6 +245,11 @@ beforeEach(() => {
   userFindBy.mockReset();
   userFindBy.mockImplementation(async () => {
     return [];
+  });
+  // No global Runner (#12963): the check is not listed.
+  globalRunnersRead.mockReset();
+  globalRunnersRead.mockImplementation(async () => {
+    return { runners: [], silentBefore: EARLIER };
   });
 });
 
@@ -419,6 +431,56 @@ describe("what it reads", () => {
         (call[0] as { query: Record<string, unknown> }).query,
       ).toMatchObject({ isGlobalProbe: true });
     }
+  });
+
+  /*
+   * #12963: listed while there is a global Runner - done while one
+   * heartbeats - and left out while there is none, or they cannot be read.
+   */
+  test("global Runners: done while one heartbeats, and left out while there is none or they cannot be read", async () => {
+    storedConfig = {};
+    globalRunnersRead.mockImplementation(async () => {
+      return {
+        runners: [
+          {
+            id: "runner-1",
+            name: "Global Runner",
+            lastAlive: EARLIER,
+            markedOfflineAt: null,
+          },
+        ],
+        silentBefore: "2026-11-10T09:25:00.000Z",
+      };
+    });
+
+    expect(
+      find(
+        await ServerSetupChecklist.getAnswer(),
+        ServerSetupCheckId.GlobalRunners,
+      ).status,
+    ).toBe(ServerSetupStatus.Done);
+
+    globalRunnersRead.mockImplementation(async () => {
+      return { runners: [], silentBefore: EARLIER };
+    });
+
+    expect(
+      find(
+        await ServerSetupChecklist.getAnswer(),
+        ServerSetupCheckId.GlobalRunners,
+      ),
+    ).toBeNull();
+
+    globalRunnersRead.mockImplementation(async () => {
+      throw new Error("relation runner does not exist");
+    });
+
+    const answer: ServerSetupChecklistAnswer =
+      await ServerSetupChecklist.getAnswer();
+
+    expect(find(answer, ServerSetupCheckId.GlobalRunners)).toBeNull();
+    // Every other check, Slack and Microsoft Teams (#12944) included.
+    expect(answer.checks).toHaveLength(11);
   });
 
   test("backups: the latest finished backup run, newest first, as OneUptime", async () => {

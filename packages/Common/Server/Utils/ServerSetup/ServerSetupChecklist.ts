@@ -21,6 +21,7 @@ import ServedCertificate from "../InstanceHealth/ServedCertificate";
 import { toServerEmailSettings } from "../ServerEmailSettings";
 import ServerSendingStatus from "../ServerSending/ServerSendingStatus";
 import WorkspaceAppHealthStatus from "../Workspace/WorkspaceAppHealthStatus";
+import GlobalRunnerHeartbeatsReader from "../Runner/GlobalRunnerHeartbeatsReader";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import logger from "../Logger";
 import QueryHelper from "../../Types/Database/QueryHelper";
@@ -38,6 +39,7 @@ import {
   BackupRunStatus,
 } from "../../../Types/Backup/BackupRunTypes";
 import { readBackupScriptRun } from "../../../Types/Backup/BackupScriptRun";
+import { GlobalRunnerHeartbeats } from "../../../Types/Runner/GlobalRunnerHeartbeats";
 import CallAndSmsProviders from "../../../Types/CallAndSMS/CallAndSmsProvider";
 import MailTransportType from "../../../Types/Email/MailTransportType";
 import { JSONObject } from "../../../Types/JSON";
@@ -297,6 +299,20 @@ export default class ServerSetupChecklist {
       })!;
     };
 
+    /*
+     * Whether a global Runner heartbeats (#12963), read alongside the rest:
+     * orDefault never rejects, so it is awaited once the others are read.
+     */
+    const globalRunnersRead: Promise<GlobalRunnerHeartbeats | null> =
+      ServerSetupChecklist.orDefault<GlobalRunnerHeartbeats | null>(
+        () => {
+          return GlobalRunnerHeartbeatsReader.read();
+        },
+        null,
+        "the global Runners",
+        unreadable,
+      );
+
     const [
       globalProbes,
       lastBackup,
@@ -363,6 +379,7 @@ export default class ServerSetupChecklist {
       smsSentThrough: callAndSmsSentThrough,
       callSentThrough: callAndSmsSentThrough,
       globalProbes: globalProbes,
+      globalRunners: await globalRunnersRead,
       updateChecks: {
         isDisabled: DisableUpdateCheck,
         lastCheckedAt: config?.latestReleaseCheckedAt

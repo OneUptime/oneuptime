@@ -36,6 +36,7 @@ import ProbeAlarmLog, {
   ProbeAlarm,
 } from "Common/Server/Utils/Probe/ProbeAlarmLog";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
+import GlobalRunnerHeartbeatsReader from "Common/Server/Utils/Runner/GlobalRunnerHeartbeatsReader";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
@@ -50,6 +51,9 @@ import Email from "Common/Types/Email";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import { InstallationHealthProbeBehind } from "Common/Types/InstallationHealth/InstallationHealth";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
+import GlobalRunnerHeartbeatsUtil, {
+  GlobalRunnersOutage,
+} from "Common/Types/Runner/GlobalRunnerHeartbeats";
 import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import PushDeviceType from "Common/Types/PushNotification/PushDeviceType";
@@ -534,6 +538,33 @@ const readCustomChannels: () => Promise<ServerAlertCustomChannelsSignal | null> 
     }
   };
 
+/*
+ * The global Runners marked offline (#12963), from the marks Workers
+ * Runner:UpdateLiveStatus keeps on them (GlobalRunnerHeartbeats.getOutage):
+ * a mark holds for minutes, so a look every five never misses a Runner that
+ * stopped for six, and none is made in the grace after OneUptime's own
+ * downtime. Null - nothing said of them - when PostgreSQL cannot be read,
+ * no global Runner ever heartbeated, or no Runner work runs on the server.
+ */
+export const readGlobalRunnersOutage: () => Promise<GlobalRunnersOutage | null> =
+  async (): Promise<GlobalRunnersOutage | null> => {
+    try {
+      if (!PostgresAppInstance.isConnected()) {
+        return null;
+      }
+
+      return GlobalRunnerHeartbeatsUtil.getOutage(
+        (await GlobalRunnerHeartbeatsReader.read()).runners,
+      );
+    } catch (err) {
+      logger.warn(
+        "Could not read the global Runners; master admins are told nothing of them this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
 export const tellMasterAdmins: (options?: {
   now?: Date;
   senders?: ServerAlertSenders;
@@ -612,6 +643,9 @@ export const tellMasterAdmins: (options?: {
       clickhouseBackpressure,
       customChannels,
     };
+
+    // A global Runner offline (#12963).
+    clusterSignals.globalRunners = await readGlobalRunnersOutage();
   }
 
   const plan: ServerAlertPlan = ServerAlertsUtil.plan({

@@ -1,4 +1,7 @@
-import { ProbeStartupMessages } from "Common/Types/Probe/ProbeConnectionRefusals";
+import {
+  ProbeConnectionRefusals,
+  ProbeStartupMessages,
+} from "Common/Types/Probe/ProbeConnectionRefusals";
 import Probe, {
   ProbeConnectionStatus,
 } from "Common/Models/DatabaseModels/Probe";
@@ -48,6 +51,8 @@ import {
   getProbeDockerRunCommandsThroughProxy,
 } from "../../../FeatureSet/Dashboard/src/Components/Probe/ProbeRunCommand";
 import { prose } from "./DocsTranslationChecks";
+import DocsPlaceholders from "../../../FeatureSet/Docs/Utils/Placeholders";
+import { AppVersion } from "Common/Server/EnvironmentConfig";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -74,6 +79,7 @@ const INGRESS: string = "probe/incoming-request-ingress";
 const PROBE_CONFIG: string = "Probe/Config.ts";
 const PROBE_INDEX: string = "Probe/Index.ts";
 const PROBE_REGISTER: string = "Probe/Services/Register.ts";
+const PROBE_REGISTRATION_RETRY: string = "Probe/Utils/RegistrationRetry.ts";
 const PROBE_ALIVE_JOB: string = "Probe/Jobs/Alive.ts";
 const PROBE_DIAGNOSTICS: string = "Probe/Utils/ProbeApiDiagnostics.ts";
 const PROBE_PROXY: string = "Probe/Utils/ProxyConfig.ts";
@@ -158,6 +164,12 @@ const ENV_VAR_CONSTANT: RegExp = /_ENV_VAR: string =\s*"([A-Z0-9_]+)"/g;
 // A name a page could mean as one of the probe's variables.
 const VARIABLE_NAME: RegExp =
   /\b(PROBE_[A-Z0-9_]+|ONEUPTIME_URL|REGISTER_PROBE_KEY|PORT|HTTPS?_PROXY(?:_URL)?|NO_PROXY|https?_proxy|no_proxy)\b/g;
+/*
+ * A token the docs fill in as they serve a page, such as
+ * {{PROBE_IMAGE_TAG}}, the release in an image's tag (Docs/Utils/
+ * Placeholders, #12960): no variable anybody sets.
+ */
+const DOCS_PLACEHOLDER: RegExp = /\{\{[A-Z][A-Z0-9_]*\}\}/g;
 // A number as the probe writes one: "45000", "2_147_483_647" or "1.25".
 const NUMBER_LITERAL: RegExp = /^\d[\d_]*(?:\.\d+)?$/;
 const IDENTIFIER: RegExp = /^[A-Z][A-Z0-9_]*$/;
@@ -170,6 +182,21 @@ const EVENTS_KEPT_PAST_THE_LIMIT: RegExp =
 
 function readSource(relativePath: string): string {
   return fs.readFileSync(path.join(PACKAGES_DIR, relativePath), "utf8");
+}
+
+// A constant of milliseconds written as a product, such as `5 * 60 * 1000`.
+function millisecondsConstant(source: string, name: string): number {
+  const written: string =
+    source.match(new RegExp(`${name}: number = ([\\d\\s*_]+);`))?.[1] || "";
+
+  return written
+    .split("*")
+    .map((factor: string): number => {
+      return Number(factor.replace(/_/g, "").trim());
+    })
+    .reduce((product: number, factor: number): number => {
+      return product * factor;
+    }, 1);
 }
 
 function englishPage(page: string): string {
@@ -407,11 +434,11 @@ function variablesTheProbeReads(): Array<string> {
 // The variables a text names: in code spans and in its code blocks.
 function variablesNamedIn(markdown: string): Array<string> {
   return sorted(
-    Array.from(markdown.matchAll(VARIABLE_NAME)).map(
-      (match: RegExpMatchArray): string => {
-        return match[1] as string;
-      },
-    ),
+    Array.from(
+      markdown.replace(DOCS_PLACEHOLDER, " ").matchAll(VARIABLE_NAME),
+    ).map((match: RegExpMatchArray): string => {
+      return match[1] as string;
+    }),
   );
 }
 
@@ -1063,7 +1090,9 @@ describe("the Custom Probes page: creating and installing a probe", () => {
   /*
    * The card prints the command the Add a probe dialog prints
    * (ProbeRunCommand), line for line as the page writes it: one option a
-   * line, so the whole command reads without scrolling sideways.
+   * line, so the whole command reads without scrolling sideways. Both start
+   * the release of the OneUptime that serves them (#12960): the page as that
+   * OneUptime renders it.
    */
   it("runs the probe with the command the setup card gives", () => {
     const card: string = readSource(PROBE_SETUP_CARD);
@@ -1073,11 +1102,12 @@ describe("the Custom Probes page: creating and installing a probe", () => {
       })?.code || "";
 
     expect(card).toContain("code={getProbeDockerRunCommand(command)}");
-    expect(docker.trim()).toBe(
+    expect(DocsPlaceholders.render(docker.trim(), "en")).toBe(
       getProbeDockerRunCommand({
         probeKey: "<probe-key>",
         probeId: "<probe-id>",
         oneUptimeUrl: "https://oneuptime.com",
+        serverVersion: AppVersion,
       }),
     );
   });
@@ -1128,6 +1158,7 @@ describe("the Custom Probes page: proxies", () => {
       probeKey: "<probe-key>",
       probeId: "<probe-id>",
       oneUptimeUrl: "https://oneuptime.com",
+      serverVersion: AppVersion,
     });
 
     expect(card).toContain(
@@ -1135,7 +1166,7 @@ describe("the Custom Probes page: proxies", () => {
     );
     expect(docker.trim()).not.toBe("");
     expect(cardCommands).toContain(
-      `# With HTTP/HTTPS proxy\n${docker.trim()}\n`,
+      `# With HTTP/HTTPS proxy\n${DocsPlaceholders.render(docker.trim(), "en")}\n`,
     );
   });
 
@@ -1443,20 +1474,50 @@ describe("the Custom Probes page: troubleshooting", () => {
     );
   });
 
-  it("says how many times, how far apart, the probe tries to connect before it stops", () => {
+  /*
+   * A probe that cannot reach OneUptime keeps trying, as often as the page
+   * says, and logs each failure as the page quotes it (#12959). It stopped
+   * after 10 attempts, 30 seconds apart, before.
+   */
+  it("says how often the probe tries to connect, for as long as it takes", () => {
+    const retry: string = readSource(PROBE_REGISTRATION_RETRY);
     const register: string = readSource(PROBE_REGISTER);
-    const attempts: number = Number(
-      register.match(/const maxRetry: number = (\d+);/)?.[1],
-    );
-    const seconds: number = Number(
-      register.match(/const retryIntervalInSeconds: number = (\d+);/)?.[1],
-    );
+    const firstWaitSeconds: number =
+      millisecondsConstant(retry, "REGISTRATION_FIRST_RETRY_WAIT_MS") / 1000;
+    const longestWaitMinutes: number =
+      millisecondsConstant(retry, "REGISTRATION_MAX_RETRY_WAIT_MS") / 60000;
 
-    expect(register).toContain(
-      "`Unable to register probe after ${maxRetry} attempts.",
-    );
+    expect(firstWaitSeconds).toBe(30);
+    expect(longestWaitMinutes).toBe(5);
+    expect(register).toContain("RegistrationRetry.describeRetry({");
+    expect(retry).toContain("`Failed to register probe with OneUptime at ");
     expect(troubleshooting).toContain(
-      `the probe tries ${attempts} times, ${seconds} seconds apart, then stops with \`Unable to register probe after ${attempts} attempts\`.`,
+      `It keeps trying, and connects as soon as OneUptime answers: ${firstWaitSeconds} seconds after the first failure, then twice as long after each one, up to every ${longestWaitMinutes} minutes.`,
+    );
+    expect(troubleshooting).toContain("starting `Failed to register probe`.");
+    expect(troubleshooting).not.toContain("Unable to register probe");
+  });
+
+  /*
+   * OneUptime answers a wrong ID or key with 400 (BadDataException), one of
+   * the answers the probe takes as a refusal no retry changes, and stops at.
+   */
+  it("says a wrong ID or key stops the probe at once, with OneUptime's answer", () => {
+    const retry: string = readSource(PROBE_REGISTRATION_RETRY);
+
+    expect(readSource(PROBE_AUTHORIZATION)).toMatch(
+      /new BadDataException\(ProbeConnectionRefusals\.wrongIdOrKey\)/,
+    );
+    expect(retry).toMatch(
+      /REGISTRATION_REFUSAL_STATUS_CODES: ReadonlyArray<number> = \[\s*400,/,
+    );
+    expect(
+      ProbeConnectionRefusals.wrongIdOrKey.startsWith(
+        "No probe has this ID and key.",
+      ),
+    ).toBe(true);
+    expect(troubleshooting).toContain(
+      "OneUptime refuses them and the probe stops at once, with OneUptime's answer in its log: `No probe has this ID and key`.",
     );
   });
 
