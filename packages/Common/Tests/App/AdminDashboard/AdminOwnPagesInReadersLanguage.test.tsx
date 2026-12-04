@@ -114,6 +114,22 @@ jest.mock(
   },
 );
 
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ReceivingHistorySummary",
+  () => {
+    const react: typeof React = jest.requireActual("react") as typeof React;
+
+    return {
+      __esModule: true,
+      default: () => {
+        return react.createElement("div", {
+          "data-testid": "receiving-history-summary",
+        });
+      },
+    };
+  },
+);
+
 import FeedbackPage from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Feedback/Index";
 import CommunityHealthOverview, {
   EVERY_EDITION_HEALTH_TOOLS,

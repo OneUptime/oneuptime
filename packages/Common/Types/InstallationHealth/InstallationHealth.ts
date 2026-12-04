@@ -32,6 +32,37 @@ import {
   ProbeReplicaIssueKind,
   readProbeConfigEnvPrefix,
 } from "../Probe/ProbeReplicaDiagnostics";
+import ReceivingHistoryUtil, {
+  NOT_RECEIVING_TIMES,
+  NOT_RECEIVING_WORDS,
+  NotReceivingVerdict,
+  RECEIVING_HISTORY_GUIDE,
+  ReceivingHistory,
+  TELEMETRY_LOST_WORDS,
+  TelemetryLostVerdict,
+} from "./ReceivingHistory";
+import { TelemetryIngestLossReason } from "../Telemetry/TelemetryIngestLossReason";
+import TelemetryRefusalsUtil, {
+  TELEMETRY_REFUSED_BATCHES,
+  TELEMETRY_REFUSED_LIMIT,
+  TELEMETRY_REFUSED_MORE_PROJECTS,
+  TELEMETRY_REFUSED_PROJECTS_PATH,
+  TelemetryRefusedAllVerdict,
+  VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
+  getTelemetryRefusedProjectPath,
+} from "./TelemetryRefusals";
+import {
+  TelemetryIngestRefusals,
+  TelemetryIngestRefusedProject,
+} from "../Telemetry/TelemetryIngestRefusals";
+import ClockSkewUtil, {
+  CLOCK_SKEW_BEHIND_WORDS,
+  CLOCK_SKEW_SECONDS,
+  CLOCK_SOURCE_NAMES,
+  ClockReading,
+  ClockSkewAmount,
+  ClockSkewVerdict,
+} from "./ClockSkew";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
 import QueueWorkersHealthUtil, {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
@@ -114,6 +145,12 @@ import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
  *     QueueWorkersHealth);
  *   - the heartbeat someone outside watches, where one is set up, reached
  *     its URL (#12784, SelfHeartbeatHealth);
+ *   - no telemetry OneUptime accepted was lost, and it was receiving, in
+ *     the last day (#12761, ReceivingHistory);
+ *   - it refuses no telemetry now for the telemetry queue's sake: neither
+ *     every project's nor one project's flood (#12764, TelemetryRefusals);
+ *   - the clock of the app that checked agrees with each datastore's it
+ *     reaches (#12781, ClockSkew);
  *   - the global probes keep up: none is behind, its monitors checked or
  *     its network devices polled later than their interval (#9488, #9499,
  *     Types/Probe/ProbeBehind), with how far behind (#11543) - and, for one
@@ -194,6 +231,35 @@ export enum InstallationHealthFindingId {
   OwnChecksNotRunning = "own-checks-not-running",
   // The heartbeat URL did not take the last heartbeat (#12784).
   SelfHeartbeatNotTaken = "self-heartbeat-not-taken",
+  /*
+   * Telemetry OneUptime accepted and then lost in the last day (#12761):
+   * "telemetry-lost-<reason>" (TelemetryIngestLossReason), one finding a
+   * reason; "telemetry-lost" for a loss recorded before the reasons were.
+   */
+  TelemetryLost = "telemetry-lost",
+  // A time OneUptime was not receiving in the last day, or one going on (#12761).
+  NotReceiving = "not-receiving",
+  // The record of both could not be read, so neither was checked.
+  ReceivingUnchecked = "receiving-unchecked",
+  /*
+   * Telemetry OneUptime refuses now for the telemetry queue's sake (#12764,
+   * TelemetryRefusals): every project's while the Valkey that holds the
+   * queue is too full; one project's signal while too much of it waits -
+   * "telemetry-refused-project-<project id>-<signal>", one finding a
+   * refused signal - and how many more projects are refused than are named.
+   */
+  TelemetryRefusedAll = "telemetry-refused-all",
+  TelemetryRefusedProject = "telemetry-refused-project",
+  TelemetryRefusedMoreProjects = "telemetry-refused-more-projects",
+  // What the processes that take telemetry refuse could not be read.
+  TelemetryRefusedUnchecked = "telemetry-refused-unchecked",
+  /*
+   * The clock of the app that checked and a datastore's, apart by more than
+   * CLOCK_SKEW_WARN_MS (#12781, ClockSkew): the pair furthest apart.
+   */
+  ClockSkew = "clock-skew",
+  // No datastore's clock could be read, so none was compared.
+  ClockSkewUnchecked = "clock-skew-unchecked",
   /*
    * A global probe that is behind: its finding's id is this and the
    * probe's id ("global-probe-behind-<id>"), one finding a probe.
@@ -286,6 +352,9 @@ export enum InstallationHealthCheck {
   OwnChecks = "own-checks",
   // Live updates connections the App servers refused (#12776).
   RealtimeConnections = "realtime-connections",
+  Receiving = "receiving",
+  TelemetryRefusals = "telemetry-refusals",
+  Clocks = "clocks",
   GlobalProbes = "global-probes",
   ProbeFleet = "probe-fleet",
   RuntimeConfig = "runtime-config",
@@ -669,6 +738,97 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Check that SELF_HEARTBEAT_URL in config.env, or selfMonitoring.heartbeatUrl in the Helm chart's values, is your Incoming Request monitor's URL, and that this server can reach it.",
+    ),
+  },
+  /*
+   * A loss recorded before the reasons were kept. One whose reason is known
+   * says it, with its own fix (TELEMETRY_LOST_WORDS).
+   */
+  [InstallationHealthFindingId.TelemetryLost]: {
+    title: translationKey("Lost telemetry"),
+    words: translationKey(
+      "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored.",
+    ),
+    fix: translationKey(
+      "Read the other findings here and the app's log from that time for the reason.",
+    ),
+  },
+  /*
+   * One time that ended. Several, and one going on now, are said by
+   * NOT_RECEIVING_WORDS.
+   */
+  [InstallationHealthFindingId.NotReceiving]: {
+    title: translationKey("Not receiving"),
+    words: translationKey(
+      "OneUptime was not receiving data from {{from}} to {{to}}, for {{duration}}: no process could take it in and store it, as during a restart or an upgrade.",
+    ),
+    fix: translationKey(
+      "Nothing needs to change if it was a restart or an upgrade. Otherwise read the app's log and the datastores' logs from that time.",
+    ),
+  },
+  [InstallationHealthFindingId.ReceivingUnchecked]: {
+    title: translationKey("Downtime and lost telemetry"),
+    words: translationKey(
+      "OneUptime could not read its record of when it was not receiving and when it lost telemetry, so neither was checked.",
+    ),
+    fix: translationKey(
+      "Read the app's log for the AdminHealth error, then check again.",
+    ),
+  },
+  [InstallationHealthFindingId.TelemetryRefusedAll]: {
+    title: translationKey("Telemetry refused"),
+    words: translationKey(
+      "OneUptime is refusing every project's logs, traces, metrics and other telemetry: {{instance}} is using {{percent}}% of its memory, and OneUptime refuses telemetry from {{limit}}% (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT). Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
+    ),
+    fix: translationKey(
+      "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey. Then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store.",
+    ),
+  },
+  // One a refused project's signal, naming the project and the signal.
+  [InstallationHealthFindingId.TelemetryRefusedProject]: {
+    title: translationKey("A project's telemetry refused"),
+    words: translationKey(
+      "OneUptime is refusing telemetry from {{project}}: about {{batches}} wait in the telemetry queue, more than the {{limit}} a project may have waiting of one kind (TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT). Only that kind is refused: its senders are told to retry later, and every other project is taken as before.",
+    ),
+    fix: translationKey(
+      "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. If every project's telemetry waits long, the workers are behind: give them more CPU and memory, or more replicas. To let a project have more waiting, raise TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT in config.env, or telemetry.projectQueueLimit on Kubernetes.",
+    ),
+  },
+  [InstallationHealthFindingId.TelemetryRefusedMoreProjects]: {
+    title: translationKey("A project's telemetry refused"),
+    words: translationKey(
+      "OneUptime is also refusing telemetry from {{projects}}, each because too much of one kind of its telemetry waits in the telemetry queue.",
+    ),
+    fix: translationKey(
+      "Find each in Projects: its Ingestion Budgets page shows what was refused in the past day.",
+    ),
+  },
+  [InstallationHealthFindingId.TelemetryRefusedUnchecked]: {
+    title: translationKey("Telemetry refusals"),
+    words: translationKey(
+      "OneUptime could not read whether it is refusing any project's telemetry, so that was not checked.",
+    ),
+    fix: translationKey(
+      "Read the app's log for the AdminHealth error, then check again.",
+    ),
+  },
+  // Its words say the app's clock is ahead; CLOCK_SKEW_BEHIND_WORDS, behind.
+  [InstallationHealthFindingId.ClockSkew]: {
+    title: translationKey("Clocks disagree"),
+    words: translationKey(
+      "The clock of the OneUptime app that checked is {{amount}} ahead of {{datastore}}'s. OneUptime compares the times both write, so monitors and probes can look late or offline, and charts and monitors can miss data.",
+    ),
+    fix: translationKey(
+      "Turn on time sync, with chrony or systemd-timesyncd, on the host that runs OneUptime on Docker Compose or on every node on Kubernetes, and on {{datastore}}'s host if it runs elsewhere.",
+    ),
+  },
+  [InstallationHealthFindingId.ClockSkewUnchecked]: {
+    title: translationKey("Clock comparison"),
+    words: translationKey(
+      "OneUptime could not read the clocks of its datastores, so it could not check that they agree with its own.",
+    ),
+    fix: translationKey(
+      "Read the app's log for the AdminHealth error, then check again.",
     ),
   },
   /*
@@ -1535,6 +1695,26 @@ export interface InstallationHealthFacts {
    */
   queueJobsRunBy?: QueueJobsRunBy | undefined;
   /*
+   * When OneUptime was not receiving, and the telemetry it accepted and
+   * lost, over the last day (#12761, ReceivingHistory). Null when it could
+   * not be read; left out by a reader that does not ask, and while
+   * PostgreSQL does not answer.
+   */
+  receivingHistory?: ReceivingHistory | null | undefined;
+  /*
+   * What the processes that take telemetry refuse now for the telemetry
+   * queue's sake, added up (#12764, TelemetryIngestRefusals). Null when it
+   * could not be read; left out by a reader that does not ask, and while
+   * Valkey does not answer.
+   */
+  telemetryIngestRefusals?: TelemetryIngestRefusals | null | undefined;
+  /*
+   * The clock of each datastore that answers against the app's that
+   * checked (#12781, ClockSkew). Null when they could not be read; left out
+   * by a reader that does not ask, and while no datastore answers.
+   */
+  clockReadings?: Array<ClockReading> | null | undefined;
+  /*
    * The global probes that are behind - their monitors checked, or their
    * network devices polled, later than their interval (#9488, #9499) - each
    * with since when and on what (ProbeBehind). Empty when none is; null
@@ -1918,6 +2098,14 @@ export default class InstallationHealthUtil {
     snapshot: InstallationHealthValkeySnapshot | null | undefined;
     instance: string;
     idSuffix: string;
+    /*
+     * For the Valkey that holds the telemetry queue: the share of its
+     * memory from which telemetry is refused (#12764,
+     * TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT). From there its memory
+     * is something to fix, and says so. 0 or left out: not that Valkey, or
+     * the refusal is off.
+     */
+    telemetryRefusePercent?: number | undefined;
   }): Array<InstallationHealthFinding> {
     const snapshot: InstallationHealthValkeySnapshot | null | undefined =
       data.snapshot;
@@ -1968,8 +2156,14 @@ export default class InstallationHealthUtil {
     ) {
       const percent: number =
         (snapshot.usedMemoryInBytes / snapshot.maxMemoryInBytes) * 100;
+      // As the processes that take telemetry decide it: at the line or above.
+      const refusePercent: number = data.telemetryRefusePercent || 0;
+      const isRefusingTelemetry: boolean =
+        refusePercent > 0 &&
+        snapshot.usedMemoryInBytes >=
+          (snapshot.maxMemoryInBytes * refusePercent) / 100;
 
-      if (percent >= VALKEY_MEMORY_WARN_PERCENT) {
+      if (percent >= VALKEY_MEMORY_WARN_PERCENT || isRefusingTelemetry) {
         const words: { title: string; words: string; fix: string } =
           INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyMemory];
 
@@ -1977,11 +2171,13 @@ export default class InstallationHealthUtil {
           InstallationHealthUtil.finding({
             id: findingId(InstallationHealthFindingId.ValkeyMemory),
             level:
-              percent >= VALKEY_MEMORY_FIX_PERCENT
+              percent >= VALKEY_MEMORY_FIX_PERCENT || isRefusingTelemetry
                 ? InstallationHealthLevel.Fix
                 : InstallationHealthLevel.Warn,
             title: words.title,
-            words: words.words,
+            words: isRefusingTelemetry
+              ? VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS
+              : words.words,
             fix: words.fix,
             values: {
               instance: data.instance,
@@ -1992,6 +2188,7 @@ export default class InstallationHealthUtil {
               max: InstallationHealthUtil.formatBytes(
                 snapshot.maxMemoryInBytes,
               ),
+              ...(isRefusingTelemetry ? { limit: String(refusePercent) } : {}),
             },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
           }),
@@ -2091,16 +2288,26 @@ export default class InstallationHealthUtil {
   public static valkeyHealthFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
+    // The Valkey that holds the telemetry queue: a separate queue Valkey's, else the one (#12764).
+    const telemetryRefusePercent: number | undefined =
+      facts.telemetryIngestRefusals?.valkeyMemoryLimitPercent;
+
     return [
       ...InstallationHealthUtil.evaluateOneValkeySnapshot({
         snapshot: facts.valkeyHealth,
         instance: "Valkey",
         idSuffix: "",
+        telemetryRefusePercent: facts.isQueueValkeySeparate
+          ? undefined
+          : telemetryRefusePercent,
       }),
       ...InstallationHealthUtil.evaluateOneValkeySnapshot({
         snapshot: facts.queueValkeyHealth,
         instance: "Queue Valkey",
         idSuffix: "-queue",
+        telemetryRefusePercent: facts.isQueueValkeySeparate
+          ? telemetryRefusePercent
+          : undefined,
       }),
     ];
   }
@@ -3506,6 +3713,355 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * Telemetry OneUptime accepted and then lost in the last day, one finding
+   * a reason, each with its fix and the page it is fixed on: something to
+   * fix while the latest loss is under half an hour old, worth a look until
+   * a day after it (#12761). Then when OneUptime was not receiving: a time
+   * going on now is something to fix, naming the datastores that do not
+   * answer; those that ended in the last day are worth a look. A record
+   * that could not be read says so, never nothing: an empty one has no
+   * finding.
+   */
+  public static receivingFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const history: ReceivingHistory | null | undefined = facts.receivingHistory;
+
+    if (history === undefined) {
+      return [];
+    }
+
+    if (history === null) {
+      // While PostgreSQL does not answer, its own finding says why.
+      return facts.isPostgresConnected
+        ? [
+            InstallationHealthUtil.ofCatalogue({
+              id: InstallationHealthFindingId.ReceivingUnchecked,
+              level: InstallationHealthLevel.Warn,
+              guidePath: RECEIVING_HISTORY_GUIDE,
+            }),
+          ]
+        : [];
+    }
+
+    const findings: Array<InstallationHealthFinding> =
+      ReceivingHistoryUtil.getTelemetryLost(history).map(
+        (verdict: TelemetryLostVerdict): InstallationHealthFinding => {
+          return InstallationHealthUtil.telemetryLostFinding(verdict);
+        },
+      );
+
+    const notReceiving: NotReceivingVerdict | null =
+      ReceivingHistoryUtil.getNotReceiving(history);
+
+    if (notReceiving) {
+      findings.push(
+        InstallationHealthUtil.notReceivingFinding(facts, notReceiving),
+      );
+    }
+
+    return findings;
+  }
+
+  private static telemetryLostFinding(
+    verdict: TelemetryLostVerdict,
+  ): InstallationHealthFinding {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.TelemetryLost];
+    const words: { words: string; fix: string } = verdict.reason
+      ? TELEMETRY_LOST_WORDS[verdict.reason]
+      : catalogue;
+
+    return InstallationHealthUtil.finding({
+      id: verdict.reason
+        ? `${InstallationHealthFindingId.TelemetryLost}-${verdict.reason}`
+        : InstallationHealthFindingId.TelemetryLost,
+      level: verdict.isRecent
+        ? InstallationHealthLevel.Fix
+        : InstallationHealthLevel.Warn,
+      title: catalogue.title,
+      words: words.words,
+      fix: words.fix,
+      times: {
+        from: verdict.startsAt.toISOString(),
+        to: verdict.endsAt.toISOString(),
+      },
+      adminPath: InstallationHealthUtil.getTelemetryLostPage(verdict.reason),
+      guidePath: RECEIVING_HISTORY_GUIDE,
+    });
+  }
+
+  // Where a loss is fixed: the datastore its reason is about.
+  public static getTelemetryLostPage(
+    reason: TelemetryIngestLossReason | null,
+  ): string | null {
+    switch (reason) {
+      case TelemetryIngestLossReason.StorageRefused:
+        return INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse;
+      case TelemetryIngestLossReason.QueueLost:
+        return INSTALLATION_HEALTH_ADMIN_PATHS.redis;
+      case TelemetryIngestLossReason.BodyExpired:
+        return INSTALLATION_HEALTH_ADMIN_PATHS.queues;
+      case TelemetryIngestLossReason.ScrubRulesUnreadable:
+        return INSTALLATION_HEALTH_ADMIN_PATHS.postgres;
+      default:
+        return null;
+    }
+  }
+
+  private static notReceivingFinding(
+    facts: InstallationHealthFacts,
+    verdict: NotReceivingVerdict,
+  ): InstallationHealthFinding {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.NotReceiving];
+    const behindBy: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
+      verdict.totalMs,
+    );
+    const duration: InstallationHealthPlural = {
+      count: behindBy.count,
+      ...INSTALLATION_HEALTH_BEHIND_BY[behindBy.unit],
+    };
+
+    if (verdict.isOngoing) {
+      // What does not answer now: a process records that it receives only while each does.
+      const datastores: Array<string> = [
+        !facts.isPostgresConnected ? "PostgreSQL" : null,
+        !facts.isClickhouseConnected ? "ClickHouse" : null,
+        !facts.isValkeyConnected ? "Valkey" : null,
+        facts.isQueueValkeySeparate && facts.isQueueValkeyConnected === false
+          ? "Queue Valkey"
+          : null,
+      ].filter((name: string | null): name is string => {
+        return Boolean(name);
+      });
+
+      return InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.NotReceiving,
+        level: InstallationHealthLevel.Fix,
+        title: catalogue.title,
+        words: NOT_RECEIVING_WORDS.ongoing,
+        fix:
+          datastores.length > 0
+            ? NOT_RECEIVING_WORDS.ongoingDatastoresFix
+            : NOT_RECEIVING_WORDS.ongoingFix,
+        values:
+          datastores.length > 0 ? { datastores: datastores.join(", ") } : {},
+        plurals: { duration: duration },
+        times: { from: verdict.startsAt.toISOString() },
+        guidePath: RECEIVING_HISTORY_GUIDE,
+      });
+    }
+
+    return InstallationHealthUtil.finding({
+      id: InstallationHealthFindingId.NotReceiving,
+      level: InstallationHealthLevel.Warn,
+      title: catalogue.title,
+      words: verdict.count > 1 ? NOT_RECEIVING_WORDS.several : catalogue.words,
+      fix: catalogue.fix,
+      plurals:
+        verdict.count > 1
+          ? {
+              times: { count: verdict.count, ...NOT_RECEIVING_TIMES },
+              duration: duration,
+            }
+          : { duration: duration },
+      times: {
+        from: verdict.startsAt.toISOString(),
+        to: verdict.endsAt.toISOString(),
+      },
+      guidePath: RECEIVING_HISTORY_GUIDE,
+    });
+  }
+
+  /*
+   * The telemetry OneUptime refuses now for the telemetry queue's sake
+   * (#12764). Every project's, while the Valkey that holds the queue is at
+   * TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of its memory or above:
+   * something to fix, from what the processes that take telemetry say or
+   * from Health's own reading of that Valkey. Then each refused project's
+   * signal, worth a look, naming the project, the signal, about how many of
+   * its batches wait and the limit - one finding however many processes
+   * refuse it, for the TELEMETRY_REFUSED_LISTED_PROJECTS projects with the
+   * most waiting, and one more counting the rest. What the processes say
+   * that could not be read is said, never "nothing refused".
+   */
+  public static telemetryRefusedFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const refusals: TelemetryIngestRefusals | null | undefined =
+      facts.telemetryIngestRefusals;
+
+    if (refusals === undefined) {
+      return [];
+    }
+
+    const findings: Array<InstallationHealthFinding> = [];
+    const isQueueValkeySeparate: boolean = Boolean(facts.isQueueValkeySeparate);
+    const refusingAll: TelemetryRefusedAllVerdict | null =
+      TelemetryRefusalsUtil.getRefusingAll({
+        refusals: refusals,
+        queueValkey: isQueueValkeySeparate
+          ? facts.queueValkeyHealth
+          : facts.valkeyHealth,
+        isQueueValkeySeparate: isQueueValkeySeparate,
+      });
+
+    if (refusingAll) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.TelemetryRefusedAll,
+          level: InstallationHealthLevel.Fix,
+          values: {
+            instance: refusingAll.instance,
+            percent: String(refusingAll.percent),
+            limit: String(refusingAll.limitPercent),
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+        }),
+      );
+    }
+
+    if (!refusals || !refusals.isRead) {
+      /*
+       * While Valkey does not answer, its own finding says why; while every
+       * project's telemetry is refused, one project's refusal adds nothing.
+       */
+      if (facts.isValkeyConnected && !refusingAll) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.TelemetryRefusedUnchecked,
+            level: InstallationHealthLevel.Warn,
+          }),
+        );
+      }
+
+      return findings;
+    }
+
+    const projects: {
+      listed: Array<TelemetryIngestRefusedProject>;
+      moreProjects: number;
+    } = TelemetryRefusalsUtil.getListedProjects(refusals);
+    const projectWords: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.TelemetryRefusedProject
+      ];
+
+    for (const project of projects.listed) {
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.TelemetryRefusedProject}-${project.projectId}-${project.signal}`,
+          level: InstallationHealthLevel.Warn,
+          title: projectWords.title,
+          words: projectWords.words,
+          fix: projectWords.fix,
+          values: { project: project.projectName || project.projectId },
+          plurals: {
+            batches: {
+              count: project.estimatedQueuedBatches,
+              ...TELEMETRY_REFUSED_BATCHES[project.signal],
+            },
+            limit: {
+              count: project.projectQueueLimit,
+              ...TELEMETRY_REFUSED_LIMIT,
+            },
+          },
+          adminPath: getTelemetryRefusedProjectPath(project.projectId),
+        }),
+      );
+    }
+
+    if (projects.moreProjects > 0) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.TelemetryRefusedMoreProjects,
+          level: InstallationHealthLevel.Warn,
+          plurals: {
+            projects: {
+              count: projects.moreProjects,
+              ...TELEMETRY_REFUSED_MORE_PROJECTS,
+            },
+          },
+          adminPath: TELEMETRY_REFUSED_PROJECTS_PATH,
+        }),
+      );
+    }
+
+    return findings;
+  }
+
+  /*
+   * Whether the clock of the app that checked agrees with each datastore's
+   * it reached (#12781, ClockSkew): the pair furthest apart, by what its
+   * reading proves - never by a slow read - is worth a look past
+   * CLOCK_SKEW_WARN_MS and something to fix past CLOCK_SKEW_FIX_MS, naming
+   * the datastore, which clock is ahead and by how much. Clocks that could
+   * not be read are said, never taken for clocks that agree.
+   */
+  public static clockFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    if (facts.clockReadings === undefined) {
+      return [];
+    }
+
+    const readings: Array<ClockReading> | null = ClockSkewUtil.parseReadings(
+      facts.clockReadings,
+    );
+
+    if (!readings || readings.length === 0) {
+      // While no datastore answers, their own findings say why.
+      const isAnyDatastoreConnected: boolean =
+        facts.isPostgresConnected ||
+        facts.isClickhouseConnected ||
+        facts.isValkeyConnected ||
+        (Boolean(facts.isQueueValkeySeparate) &&
+          facts.isQueueValkeyConnected === true);
+
+      return isAnyDatastoreConnected
+        ? [
+            InstallationHealthUtil.ofCatalogue({
+              id: InstallationHealthFindingId.ClockSkewUnchecked,
+              level: InstallationHealthLevel.Warn,
+            }),
+          ]
+        : [];
+    }
+
+    const verdict: ClockSkewVerdict | null = ClockSkewUtil.getVerdict(readings);
+
+    if (!verdict) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClockSkew];
+    const amount: ClockSkewAmount = ClockSkewUtil.getAmount(verdict.skewMs);
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.ClockSkew,
+        level: verdict.isFix
+          ? InstallationHealthLevel.Fix
+          : InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: verdict.isAppAhead ? catalogue.words : CLOCK_SKEW_BEHIND_WORDS,
+        fix: catalogue.fix,
+        values: { datastore: CLOCK_SOURCE_NAMES[verdict.source] },
+        plurals: {
+          amount: {
+            count: amount.count,
+            ...(amount.unit === "second"
+              ? CLOCK_SKEW_SECONDS
+              : INSTALLATION_HEALTH_BEHIND_BY[amount.unit]),
+          },
+        },
+      }),
+    ];
+  }
+
+  /*
    * Each global probe that is behind, the one behind longest first: worth
    * a look, since its monitors are checked, if less often than set (#9488),
    * and the same of its network devices (#9499), each with its own fix. A
@@ -3894,6 +4450,9 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
+      ...InstallationHealthUtil.receivingFindings(facts),
+      ...InstallationHealthUtil.telemetryRefusedFindings(facts),
+      ...InstallationHealthUtil.clockFindings(facts),
       ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),
       ...InstallationHealthUtil.probeFleetFindings(facts),

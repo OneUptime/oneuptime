@@ -86,6 +86,21 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
   InstallationHealthLevel,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import {
+  NOT_RECEIVING_TIMES,
+  NOT_RECEIVING_WORDS,
+  TELEMETRY_LOST_WORDS,
+} from "../../../Types/InstallationHealth/ReceivingHistory";
+import {
+  TELEMETRY_REFUSED_BATCHES,
+  TELEMETRY_REFUSED_LIMIT,
+  TELEMETRY_REFUSED_MORE_PROJECTS,
+  VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
+} from "../../../Types/InstallationHealth/TelemetryRefusals";
+import {
+  CLOCK_SKEW_BEHIND_WORDS,
+  CLOCK_SKEW_SECONDS,
+} from "../../../Types/InstallationHealth/ClockSkew";
 import { INSTALLATION_HEALTH_SETUP_REASON_WORDS } from "../../../Types/InstallationHealth/InstallationHealthSetupReason";
 import { JSONObject } from "../../../Types/JSON";
 import {
@@ -797,6 +812,26 @@ const CARD_WORDS: Array<string> = [
       return [words.title, words.words, words.fix];
     },
   ),
+  // Lost telemetry, by why, and the times OneUptime was not receiving (#12761).
+  ...Object.values(TELEMETRY_LOST_WORDS).flatMap(
+    (words: { words: string; fix: string }): Array<string> => {
+      return [words.words, words.fix];
+    },
+  ),
+  ...Object.values(NOT_RECEIVING_WORDS),
+  NOT_RECEIVING_TIMES.other,
+  // The telemetry OneUptime refuses now, and why (#12764).
+  VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
+  ...Object.values(TELEMETRY_REFUSED_BATCHES).map(
+    (words: { one: string; other: string }): string => {
+      return words.other;
+    },
+  ),
+  TELEMETRY_REFUSED_LIMIT.other,
+  TELEMETRY_REFUSED_MORE_PROJECTS.other,
+  // Whether the clocks OneUptime compares agree (#12781).
+  CLOCK_SKEW_BEHIND_WORDS,
+  CLOCK_SKEW_SECONDS.other,
   ...SERVER_SETUP_CHECKS.map((check: { title: string }): string => {
     return check.title;
   }),

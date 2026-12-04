@@ -543,13 +543,14 @@ describe("Health > Overview (the landing page)", () => {
 
     await screen.findByText("Available on every edition");
     await waitFor(() => {
-      expect(apiGet).toHaveBeenCalledTimes(4);
+      expect(apiGet).toHaveBeenCalledTimes(5);
     });
 
     /*
-     * What needs attention (#6826), ClickHouse capacity, where people sign
-     * in from, and what the last Network check found (#12778) - never a
-     * new one: only its button runs one.
+     * What needs attention (#6826), ClickHouse capacity, downtime and lost
+     * telemetry (#12761), where people sign in from, and what the last
+     * Network check found (#12778) - never a new one: only its button runs
+     * one.
      */
     const routes: Array<string> = apiGet.mock.calls
       .map((call: Array<unknown>): string => {
@@ -565,6 +566,7 @@ describe("Health > Overview (the landing page)", () => {
       "/admin/health/clickhouse-capacity",
       "/admin/health/doctor",
       "/admin/health/network",
+      "/admin/health/receiving",
       "/admin/health/visitor-addresses",
     ]);
   });
@@ -577,8 +579,9 @@ describe("Health > Overview (the landing page)", () => {
     render(<HealthLanding />);
 
     /*
-     * The capacity card says it - and so does What needs attention above
-     * it, whose read failed the same way and says the server's answer too.
+     * The capacity card says it - and so do What needs attention above it
+     * and Downtime and lost telemetry below it, whose reads failed the same
+     * way and say the server's answer too.
      */
     const shown: Array<HTMLElement> = await screen.findAllByText(
       "ClickHouse capacity is unavailable",
@@ -586,10 +589,14 @@ describe("Health > Overview (the landing page)", () => {
     const whatNeedsAttention: HTMLElement = await screen.findByTestId(
       "installation-health",
     );
+    const downtime: HTMLElement =
+      await screen.findByTestId("receiving-history");
 
     expect(
       shown.filter((element: HTMLElement): boolean => {
-        return !whatNeedsAttention.contains(element);
+        return (
+          !whatNeedsAttention.contains(element) && !downtime.contains(element)
+        );
       }),
     ).toHaveLength(1);
   });
