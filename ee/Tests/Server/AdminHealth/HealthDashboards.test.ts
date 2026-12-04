@@ -214,7 +214,6 @@ const ENTERPRISE_ROUTES: Array<string> = [
   "/queues",
   "/queues/Worker/failed-jobs",
   "/redis",
-  "/logs",
   "/clickhouse-cluster",
   "/clickhouse-telemetry-ingestion",
   "/clickhouse-telemetry-ingestion-by-project",
@@ -222,11 +221,15 @@ const ENTERPRISE_ROUTES: Array<string> = [
   "/postgres-activity",
 ];
 
-// Served by core on every edition, behind this module's router.
+/*
+ * Served by core on every edition, behind this module's router: the
+ * diagnostic logs (/logs) among them since #12830.
+ */
 const COMMUNITY_ROUTES: Array<string> = [
   "/clickhouse-capacity",
   "/doctor",
   "/instance-health-logs",
+  "/logs",
   "/migrations",
   "/support-bundle",
 ];

@@ -1112,6 +1112,33 @@ router.get(
 );
 
 /*
+ * Diagnostic logs (#12830): this app instance's own recent log lines, and
+ * what it can read of the datastores' - the PostgreSQL log tail when it is
+ * collected, ClickHouse's errors and logs from its system tables, Valkey's
+ * SLOWLOG and counters. Every edition: the support bundle, which every
+ * edition downloads, carries the same, and an admin asking why something
+ * fails reads it here rather than in a JSON file. Master admins and the
+ * master API key only, as before; scrubbed of credentials, but a log can
+ * hold customer data.
+ */
+router.get(
+  "/logs",
+  MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const data: JSONObject = await getDiagnosticLogs();
+      return Response.sendJsonObjectResponse(req, res, data);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * Migration status is intentionally NOT gated behind the Enterprise Edition:
  * every self-hosting operator (Community included) needs to confirm their
  * schema is fully migrated, and this is the data we ask them for when they
@@ -2764,8 +2791,8 @@ router.get(
  * Live dashboard fallbacks
  *
  * The live OneUptime Health dashboards (the overview, background queues and
- * their failed jobs, Valkey, diagnostic logs, the ClickHouse cluster,
- * telemetry ingestion, the Postgres cluster and live Postgres activity) are
+ * their failed jobs, Valkey, the ClickHouse cluster, telemetry ingestion, the
+ * Postgres cluster and live Postgres activity) are
  * part of the OneUptime Enterprise Edition and are served by the enterprise
  * module's router, which App/Index.ts mounts ahead of this one. These routes
  * answer the same GET paths when that router is not there - the Community
@@ -2781,7 +2808,6 @@ export const HEALTH_DASHBOARD_PATHS: ReadonlyArray<string> = [
   "/queues",
   "/queues/:queueName/failed-jobs",
   "/redis",
-  "/logs",
   "/clickhouse-cluster",
   "/clickhouse-telemetry-ingestion",
   "/clickhouse-telemetry-ingestion-by-project",

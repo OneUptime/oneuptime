@@ -401,8 +401,8 @@ describe.each(LANGUAGES)(
         "PostgreSQL and Valkey storage, connection and memory alerts before you run out.",
         "Query console",
         "Run ad-hoc Postgres, ClickHouse and Valkey queries from the dashboard.",
-        "Diagnostics & logs",
-        "Datastore diagnostics, job backlogs and recent logs in one place.",
+        "Diagnostics",
+        "Datastore diagnostics and job backlogs in one place.",
       ];
 
       expect(screen.getByTestId("enterprise-health-note")).toHaveTextContent(

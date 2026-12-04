@@ -9,6 +9,7 @@ import {
 } from "@jest/globals";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -21,13 +22,14 @@ import React, { FunctionComponent, ReactElement } from "react";
  *
  * Every page keeps its module (App.tsx and the route wiring never change) and
  * its layout. What differs:
- *   - Enterprise content (live datastore health, queues, diagnostic logs,
- *     telemetry, the query console, ClickHouse cluster health, the live
- *     overview) comes from the enterprise plugin, or an upsell on the
- *     Community Edition - decided from the edition the server runs (env.js),
- *     never from a per-page flag;
- *   - ClickHouse capacity and its settings, the Health log, migrations and
- *     the support bundle render on every edition;
+ *   - Enterprise content (live datastore health, queues, telemetry, the
+ *     query console, ClickHouse cluster health, the live overview) comes
+ *     from the enterprise plugin, or an upsell on the Community Edition -
+ *     decided from the edition the server runs (env.js), never from a
+ *     per-page flag;
+ *   - ClickHouse capacity and its settings, the Health log, the diagnostic
+ *     logs (#12830), migrations and the support bundle render on every
+ *     edition;
  *   - the landing page is useful on the Community Edition (what needs
  *     attention, capacity), with a quiet line about the Enterprise Edition at
  *     its end, not an upsell; it repeats none of the side menu (#12795);
@@ -270,12 +272,6 @@ const GATED_PAGES: Array<GatedPage> = [
     featureName: "Valkey health",
   },
   {
-    label: "Diagnostic Logs",
-    Page: HealthLogs,
-    pluginKey: "HealthLogs",
-    featureName: "Diagnostic logs",
-  },
-  {
     label: "Telemetry",
     Page: HealthTelemetry,
     pluginKey: "HealthTelemetry",
@@ -492,6 +488,67 @@ describe("Health > Health log", () => {
       expect(
         screen.queryByText("Learn about Enterprise Edition"),
       ).not.toBeInTheDocument();
+    },
+  );
+});
+
+/*
+ * The recent log lines of this instance and its datastores are every
+ * edition's (#12830): the support bundle, which every edition downloads,
+ * carries the same. The page draws them itself, never a plugin or an upsell.
+ */
+describe("Health > Diagnostic Logs", () => {
+  const LOGS: JSONObject = {
+    application: {
+      note: "This app instance's own recent log lines.",
+      entries: [
+        {
+          time: "2026-11-10T09:30:00.000Z",
+          level: "error",
+          message: "Could not reach the mail server",
+        },
+      ],
+    },
+    clickhouse: {},
+    postgres: {},
+    redis: {},
+    containerLogsNote: "Container output is not reachable from the app.",
+  };
+
+  test.each([false, true])(
+    "loads this instance's recent log lines on either edition, in tabs for each source (Enterprise=%s)",
+    async (isEnterprise: boolean) => {
+      enterpriseEditionForTest = isEnterprise;
+      apiGet.mockImplementation(async (data: unknown): Promise<unknown> => {
+        const url: string = String(
+          (data as { url: { toString: () => string } }).url,
+        );
+
+        return { data: url.includes("/admin/health/logs") ? LOGS : CAPACITY };
+      });
+
+      render(<HealthLogs />);
+
+      expect(screen.getByTestId("page")).toHaveAttribute(
+        "data-title",
+        "Diagnostic Logs",
+      );
+      expect(
+        screen.queryByText("Learn about Enterprise Edition"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(EVERY_EDITION_HEALTH_NOTE),
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Load logs" }));
+
+      expect(
+        await screen.findByText("Could not reach the mail server"),
+      ).toBeInTheDocument();
+
+      for (const tab of ["Application", "ClickHouse", "Postgres", "Valkey"]) {
+        expect(screen.getByRole("button", { name: tab })).toBeInTheDocument();
+      }
     },
   );
 });

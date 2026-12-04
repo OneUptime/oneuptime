@@ -196,7 +196,6 @@ const ENTERPRISE_ROUTES: Array<string> = [
   "/queues",
   "/queues/Worker/failed-jobs",
   "/redis",
-  "/logs",
   "/clickhouse-cluster",
   "/clickhouse-telemetry-ingestion",
   "/clickhouse-telemetry-ingestion-by-project",
@@ -205,7 +204,8 @@ const ENTERPRISE_ROUTES: Array<string> = [
 ];
 
 /*
- * Available on every edition. /visitor-addresses (where people sign in
+ * Available on every edition. /logs (the diagnostic logs, #12830) too: the
+ * support bundle every edition downloads carries the same lines. /visitor-addresses (where people sign in
  * from) takes a master admin's session only, never the master API key, so
  * the API reference does not list it (VisitorAddressesRoute.test.ts).
  * /doctor (what is wrong with the installation, #6826) answers a POST too,
@@ -223,6 +223,7 @@ const COMMUNITY_ROUTES: Array<string> = [
   "/doctor",
   "/findings-history",
   "/instance-health-logs",
+  "/logs",
   "/migrations",
   "/network",
   "/receiving",
@@ -686,7 +687,7 @@ describe("the live OneUptime Health dashboards are not part of core", () => {
     };
 
     for (const path of HEALTH_DASHBOARD_PATHS) {
-      if (path === "/logs") {
+      if (path === "/overview") {
         continue;
       }
 
@@ -714,7 +715,7 @@ describe("the live OneUptime Health dashboards are not part of core", () => {
 
     expect(findFallbackProblems(router).sort()).toEqual(
       [
-        "/logs: no GET route",
+        "/overview: no GET route",
         "/postgres-activity: wrong middleware",
         "/redis: 3 handlers, not 2",
       ].sort(),
@@ -830,6 +831,42 @@ describe("the Community routes answer on every edition", () => {
     expect(result.status).toBe(200);
     expect(result.body["logs"]).toEqual([]);
     expect(InstanceHealthLogService.findBy).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * The diagnostic logs (#12830): the application's lines and each
+   * datastore's, on the Community Edition, where they were an upsell while
+   * the support bundle carried the same.
+   */
+  test("the diagnostic logs are read on the Community Edition, with a tab's worth for each source", async () => {
+    const result: HttpResult = await get("/logs");
+
+    expect(result.status).toBe(200);
+    expect(Object.keys(result.body)).toEqual(
+      expect.arrayContaining([
+        "application",
+        "postgres",
+        "clickhouse",
+        "redis",
+      ]),
+    );
+  });
+
+  // Who may read them is as before: a master admin, or the master API key.
+  test("the diagnostic logs take a master admin or the master API key, nobody else", () => {
+    const layer: RouteLayer | undefined = routeLayers().find(
+      (candidate: RouteLayer): boolean => {
+        return (
+          candidate.route?.path === "/logs" &&
+          Boolean(candidate.route?.methods["get"])
+        );
+      },
+    );
+
+    expect(layer?.route?.stack[0]?.handle).toBe(
+      MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
+    );
+    expect(HEALTH_DASHBOARD_PATHS).not.toContain("/logs");
   });
 
   test("what the server is about to run out of is reported on the Community Edition, and says Unknown - never healthy - while its datastores are away", async () => {
@@ -1195,7 +1232,8 @@ describe("the master admin API reference matches the routes", () => {
       "/postgres-cluster": true,
       "/redis": true,
       "/instance-health-logs": false,
-      "/logs": true,
+      // The diagnostic logs, every edition's (#12830).
+      "/logs": false,
       "/migrations": false,
       "/support-bundle": false,
     });
