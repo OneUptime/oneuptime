@@ -436,7 +436,7 @@ Lascia vuoto `DATABASE_BACKUP_PASSWORD` in `config.env` per riutilizzare automat
 npm run backup
 ```
 
-Esegue Docker direttamente senza `sudo` e scrive `Backups/db-<day of the month>.backup`, così i backup giornalieri sostituiscono quelli di un mese prima. Eseguilo almeno una volta al giorno e fai un backup separato di `config.env` (in particolare `ENCRYPTION_SECRET`).
+It runs Docker directly without `sudo` and writes `Backups/db-<date>T<time>Z-v<version>.backup`, named for when it started, in UTC, and the OneUptime version that made it. After a good backup it deletes the ones made more than `BACKUP_KEEP_DAYS` days before it (14 by default; 0 keeps them all), and it refuses to start when the folder has less room than the last backup's size and a fifth more, rather than fill the disk the database lives on. Run it at least once a day, and back up `config.env` (especially `ENCRYPTION_SECRET`) separately.
 
 Ogni esecuzione dice a OneUptime com'è andata: Configurazione del server, nell'Admin Dashboard, mostra quando è terminato l'ultimo backup, e lo segnala quando un backup è fallito o l'ultimo ha più di una settimana. Un'esecuzione il cui dump è fallito lo dice e termina con un errore, così un job cron se ne accorge.
 
@@ -466,13 +466,19 @@ Metti l'indirizzo privato del server stesso al posto di `10.0.0.5`, mai uno pubb
 
 ClickHouse conserva la tua telemetria nel volume Docker `oneuptime_clickhouse`. Per eseguire il backup di ClickHouse insieme a PostgreSQL:
 
-- **Istanze piccole**: passa `--with-clickhouse` (`npm run backup -- --with-clickhouse`, oppure imposta `BACKUP_CLICKHOUSE=true` in `config.env`) per esportare ogni tabella ClickHouse in `Backups/clickhouse-<day>/`.
+- **Istanze piccole**: passa `--with-clickhouse` (`npm run backup -- --with-clickhouse`, oppure imposta `BACKUP_CLICKHOUSE=true` in `config.env`) per esportare ogni tabella ClickHouse in `Backups/clickhouse-<date>T<time>Z-v<version>/`.
 - **Grandi volumi di telemetria (`BACKUP DATABASE` nativo)**: imposta `CLICKHOUSE_BACKUP_DESTINATION` in `config.env` su una destinazione di backup ClickHouse come `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` o `Disk('backups', 'clickhouse-{DAY}')`, ed esegui `npm run backup -- --clickhouse-native-backup` (oppure imposta `CLICKHOUSE_NATIVE_BACKUP=true`). ClickHouse scrive direttamente sull'object storage o sul disco di backup senza inviare righe via stdout; i segnaposto `{DAY}` e `{TIMESTAMP}` vengono espansi automaticamente.
 
-Per ripristinare PostgreSQL, mantieni PostgreSQL in esecuzione, imposta `DATABASE_RESTORE_*` in `config.env` (lasciare vuoto `DATABASE_RESTORE_PASSWORD` riutilizza `DATABASE_PASSWORD`) e imposta `DATABASE_RESTORE_FILENAME` sul backup da ripristinare, per esempio `db-31.backup`. Poi esegui `npm run restore` (o `bash restore.sh`). Il database di destinazione deve già esistere; in un'installazione in funzione esiste.
+When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.
+
+To restore PostgreSQL, keep PostgreSQL running and set `DATABASE_RESTORE_*` in `config.env` (leaving `DATABASE_RESTORE_PASSWORD` empty reuses `DATABASE_PASSWORD`). Then run `npm run restore` (or `bash restore.sh`): it restores the newest backup in the `Backups` folder, and before it asks, it shows when that backup was made, how old it is, its size and the version that made it, and lists the five newest. To restore another one, name it: `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`, or set `DATABASE_RESTORE_FILENAME` to its name. Backups an older release named `db-<day of the month>.backup` restore the same way.
+
+The restore stops OneUptime itself, and starts it again at the end, so leave it running. Before it changes anything, it saves the database as it is to `Backups/before-restore-<date>T<time>Z-v<version>.backup` (`npm run restore -- --no-safety-backup` skips this). It restores the backup into a new database, brings that up to the version of OneUptime installed, and only then puts it in the place of OneUptime's database, which it keeps as `oneuptimedb_old_<time>`. If a step fails, it says which, and OneUptime's database stays as it was. Once you are happy with the restored data, drop the old database with the command the restore prints at the end.
+
+A backup restores onto the version of OneUptime that made it, or a newer one. To go back to an older version, set `APP_TAG` in `config.env` to it and run `npm run update` first, then restore a backup that version made. With PostgreSQL of your own (`DATABASE_RESTORE_HOST`), its user needs the right to create databases (`ALTER USER <user> CREATEDB;`), and has to own OneUptime's database or be a superuser.
 
 > [!CAUTION]
-> `restore.sh` elimina dal database di destinazione ogni oggetto presente nel backup prima di ricrearlo. Chiede conferma prima di iniziare; controlla il nome del database che mostra.
+> `restore.sh` replaces the whole database with the backup: whatever changed since the backup was made is gone from OneUptime. It asks before it starts; check the backup and the database name it shows.
 
 ## Esegui solo ciò che ti serve
 

@@ -2018,7 +2018,7 @@ router.post(
  * `npm run backup` says it ran (#7026)
  *
  * backup.sh, on the Docker Compose server, tells the server how each run
- * went - { succeeded, sizeInBytes } - through Scripts/Install/
+ * went - { succeeded, sizeInBytes, clickhouse } - through Scripts/Install/
  * BackupScriptRun.js, which presents the cluster key from that server's
  * config.env to its own ingress, as `npm run doctor` does: the setup
  * checklist's Backups item is then measured, not the admin's word.
@@ -2027,7 +2027,8 @@ router.post(
  * project's member, an outsider nor a session of any kind can mark a server
  * as backed up (the router hands the route ClusterKeyAuthorization's check,
  * which refuses a missing, wrong or shipped key, and the key in a URL). The
- * server keeps when it was told, whether it succeeded and the dump's size
+ * server keeps when it was told, whether it succeeded, the dump's size and
+ * how its ClickHouse part went (`clickhouse`, #12910)
  * (GlobalConfig.backupScriptLastRun), and nothing else the body holds.
  *
  * An older server answers the newer script with a 404, which the script

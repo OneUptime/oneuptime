@@ -346,6 +346,8 @@ describe("a config.env made from an older copy keeps working", () => {
         "18.x: empty value falls back to DATABASE_PASSWORD cleanly under WithConfig.sh",
       DATABASE_RESTORE_DIRECTORY:
         "18.x: relative ./Backups avoids confusing absolute path behavior",
+      DATABASE_RESTORE_FILENAME:
+        "18.x: empty restores the newest backup in the folder (#12903)",
       DATABASE_RESTORE_PASSWORD:
         "18.x: empty value falls back to DATABASE_PASSWORD cleanly under WithConfig.sh",
       SESSION_REPLAY_ENABLED_BY_DEFAULT:

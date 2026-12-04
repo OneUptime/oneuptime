@@ -45,6 +45,7 @@ import NotFoundException from "Common/Types/Exception/NotFoundException";
 import Permission, { PermissionProps } from "Common/Types/Permission";
 import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS } from "Common/Types/Telemetry/TelemetryRetentionConfig";
+import { SERVER_SETUP_BACKUP_SCRIPT_WORDS } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import MicrosoftTeamsCloudUtil, {
   MICROSOFT_TEAMS_CLOUD_HOSTS,
@@ -141,6 +142,7 @@ const SOURCES: Record<string, string> = {
   addressNotSetUp:
     "packages/App/FeatureSet/StatusPage/src/Utils/AddressNotSetUp.ts",
   backup: "backup.sh",
+  backupDumps: "Scripts/Install/BackupDumps.sh",
   restore: "restore.sh",
   ingressConfig: "packages/Nginx/default.conf.template",
   ingressTemplates: "packages/Nginx/envsubst-on-templates.sh",
@@ -2280,7 +2282,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
   });
 
-  it("the backup reads config.env as text, runs docker without sudo, reuses DATABASE_PASSWORD when blank, and writes one file per day of the month", () => {
+  it("the backup reads config.env as text, runs docker without sudo, reuses DATABASE_PASSWORD when blank, names each dump for when it was made, and keeps BACKUP_KEEP_DAYS days of them", () => {
     const backup: string = readSource("backup");
     const config: Map<string, string> = configExample();
 
@@ -2292,11 +2294,30 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
     expect(backup).not.toContain("sudo docker run");
     expect(backup).toContain("docker run --net=host --rm");
-    // One name a run, worked out once: a backup past midnight is reported under the name it wrote.
-    expect(backup).toContain('BACKUP_FILE_NAME="db-$(date +%d).backup"');
+    /*
+     * One name a run, worked out once: a backup past midnight is reported
+     * under the name it wrote. When it started, in UTC, and the version that
+     * made it (#12903).
+     */
     expect(backup).toContain(
-      '--file="/var/lib/postgresql/data/$BACKUP_FILE_NAME"',
+      'BACKUP_FILE_NAME="$(backup_dump_name "$(backup_dump_now)" "$(backup_dumps_installed_version)")"',
     );
+    expect(backup).toContain(
+      '--file="/var/lib/postgresql/data/$BACKUP_PARTIAL_NAME"',
+    );
+    expect(readSource("backupDumps")).toContain(
+      'printf \'%s-%sZ-v%s.backup\\n\' "${3:-db}" "$1" "${2:-unknown}"',
+    );
+    // After a good dump, BACKUP_KEEP_DAYS days of them; a run without room is refused.
+    expect(backup).toContain('BACKUP_KEEP_DAYS="${BACKUP_KEEP_DAYS:-14}"');
+    expect(backup).toContain(
+      'backup_dumps_prune "$BACKUP_FOLDER" "$((10#$BACKUP_KEEP_DAYS))" "$BACKUP_FILE_NAME"',
+    );
+    expect(backup).toContain(
+      'if ! BACKUP_ROOM="$(backup_dumps_have_room "$BACKUP_FOLDER")"; then',
+    );
+    expect(readSource("backupDumps")).toContain("needed=$((size + size / 5))");
+    expect(config.get("BACKUP_KEEP_DAYS")).toBe("14");
     expect(config.get("DATABASE_BACKUP_DIRECTORY")).toBe("./Backups");
     expect(config.get("DATABASE_BACKUP_PASSWORD")).toBe("");
 
@@ -2304,7 +2325,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
       "Leave `DATABASE_BACKUP_PASSWORD` empty in `config.env` to reuse `DATABASE_PASSWORD` automatically",
     );
     expect(page).toContain(
-      "It runs Docker directly without `sudo` and writes `Backups/db-<day of the month>.backup`, so daily backups replace the ones from a month earlier.",
+      "It runs Docker directly without `sudo` and writes `Backups/db-<date>T<time>Z-v<version>.backup`, named for when it started, in UTC, and the OneUptime version that made it. After a good backup it deletes the ones made more than `BACKUP_KEEP_DAYS` days before it (14 by default; 0 keeps them all), and it refuses to start when the folder has less room than the last backup's size and a fifth more",
     );
   });
 
@@ -2317,7 +2338,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     const backup: string = readSource("backup");
 
     expect(backup).toContain(
-      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" || true',
+      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" --clickhouse="$CLICKHOUSE_OUTCOME" || true',
     );
     expect(backup).toContain('exit "$BACKUP_EXIT"');
     expect(backup).toContain("BACKUP_EXIT=1");
@@ -2327,25 +2348,87 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
   });
 
-  it("the restore asks first, drops what it restores, and restores into a database that exists", () => {
+  /*
+   * #12910: a run asked to back up ClickHouse tells OneUptime how that part
+   * went, and Server Setup calls a failed one failing, as the page says.
+   */
+  it("a run whose ClickHouse part failed ends with an error, and Server Setup says ClickHouse failed", () => {
+    const backup: string = readSource("backup");
+
+    expect(backup).toContain('CLICKHOUSE_OUTCOME="failed"');
+    expect(backup).toContain('CLICKHOUSE_OUTCOME="ok"');
+    expect(backup).toContain('CLICKHOUSE_OUTCOME="skipped"');
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed).toContain(
+      "PostgreSQL was backed up, but the ClickHouse backup failed.",
+    );
+
+    expect(page).toContain(
+      "When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.",
+    );
+  });
+
+  it("the restore asks first, restores the newest backup unless told which, into a new database that takes OneUptime's database's place once it is ready", () => {
     const restore: string = readSource("restore");
-    const command: string = blockFrom(restore, "/usr/bin/pg_restore", "\n");
+    const command: string = blockFrom(
+      restore,
+      "/usr/bin/pg_restore --no-owner",
+      "\n",
+    );
     const config: Map<string, string> = configExample();
 
     expect(restore).toContain(
       'read -r -p "Do you want to restore into $DATABASE_RESTORE_NAME? [y/N] " response',
     );
-    expect(command).toContain("--clean --if-exists");
-    expect(command).not.toContain("--create");
-    expect(config.get("DATABASE_RESTORE_FILENAME")).toBe("db-31.backup");
+    // Into a new database, stopping at the first error, as the Enterprise restore does (#12896).
+    expect(command).toContain("--exit-on-error");
+    expect(command).toContain('/$RESTORED_DATABASE" ');
+    expect(command).not.toContain("--clean");
+    expect(restore).toContain(
+      'RESTORED_DATABASE="$(restore_suffixed_name "$DATABASE_RESTORE_NAME" "_restore_$RESTORE_TIME")"',
+    );
+    expect(restore).toContain(
+      'SET_ASIDE_DATABASE="$(restore_suffixed_name "$DATABASE_RESTORE_NAME" "_old_$RESTORE_TIME")"',
+    );
+    // Saved first, unless --no-safety-backup; brought up to this release; then switched.
+    expect(restore).toContain(
+      'SAFETY_NAME="$(backup_dump_name "$(backup_dump_now)" "$INSTALLED_VERSION" before-restore)"',
+    );
+    expect(restore).toContain('--no-safety-backup) SAFETY_BACKUP="false" ;;');
+    expect(restore).toContain(
+      'docker compose run --rm -T -e DATABASE_NAME="$RESTORED_DATABASE" app npm run migrate',
+    );
+    expect(restore).toContain(
+      '"ALTER DATABASE \\"$live\\" RENAME TO \\"$aside\\"; ALTER DATABASE \\"$incoming\\" RENAME TO \\"$live\\""',
+    );
+    // The user may create databases (in the Enterprise restore's words) and rename this one, as the page says.
+    expect(restore).toContain(
+      "may not create databases, which a restore needs: it restores into a new database beside the current one. Run ALTER USER $DATABASE_RESTORE_USERNAME CREATEDB; and try again.",
+    );
+    expect(restore).toContain("pg_has_role(current_user, datdba, 'USAGE')");
+    // Empty: the newest backup in the folder (#12903).
+    expect(config.get("DATABASE_RESTORE_FILENAME")).toBe("");
+    expect(restore).toContain(
+      'DUMP_NAME="$(backup_dumps_newest "$RESTORE_FOLDER")"',
+    );
+    expect(restore).toContain(
+      "backup_dumps_newest_first \"$RESTORE_FOLDER\" | awk 'NR <= 5'",
+    );
     expect(config.get("DATABASE_RESTORE_PASSWORD")).toBe("");
 
     expect(page).toContain(
-      "`DATABASE_RESTORE_FILENAME` to the backup to restore, such as `db-31.backup`. Then run `npm run restore` (or `bash restore.sh`). The database it restores into has to exist already",
+      "Then run `npm run restore` (or `bash restore.sh`): it restores the newest backup in the `Backups` folder, and before it asks, it shows when that backup was made, how old it is, its size and the version that made it, and lists the five newest. To restore another one, name it: `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`, or set `DATABASE_RESTORE_FILENAME` to its name. Backups an older release named `db-<day of the month>.backup` restore the same way.",
     );
     expect(page).toContain(
-      "`restore.sh` drops every object in the backup from the target database before recreating it. It asks before it starts; check the database name it shows.",
+      "The restore stops OneUptime itself, and starts it again at the end, so leave it running. Before it changes anything, it saves the database as it is to `Backups/before-restore-<date>T<time>Z-v<version>.backup` (`npm run restore -- --no-safety-backup` skips this). It restores the backup into a new database, brings that up to the version of OneUptime installed, and only then puts it in the place of OneUptime's database, which it keeps as `oneuptimedb_old_<time>`. If a step fails, it says which, and OneUptime's database stays as it was.",
     );
+    expect(page).toContain(
+      "A backup restores onto the version of OneUptime that made it, or a newer one. To go back to an older version, set `APP_TAG` in `config.env` to it and run `npm run update` first, then restore a backup that version made. With PostgreSQL of your own (`DATABASE_RESTORE_HOST`), its user needs the right to create databases (`ALTER USER <user> CREATEDB;`), and has to own OneUptime's database or be a superuser.",
+    );
+    expect(page).toContain(
+      "`restore.sh` replaces the whole database with the backup: whatever changed since the backup was made is gone from OneUptime. It asks before it starts; check the backup and the database name it shows.",
+    );
+    // It no longer drops the backup's objects from the database it restores into.
+    expect(page).not.toContain("drops every object in the backup");
   });
 
   it("npm run update merges new settings, pulls the images and starts, keeping your own values and asking for no sudo password", () => {

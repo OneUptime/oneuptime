@@ -100,6 +100,7 @@ import {
   SERVER_SETUP_PAGE_TITLE,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Setup/Index";
 import Protocol from "../../../Types/API/Protocol";
+import { BackupScriptClickhouseOutcome } from "../../../Types/Backup/BackupScriptRun";
 import {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -869,6 +870,34 @@ describe("backups npm run backup reported", () => {
     );
     expect(backups.checked.map(words)).toEqual([
       SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed,
+    ]);
+    expect(actionsOf(backups)).toEqual(DOCKER_COMPOSE_STEPS);
+  });
+
+  // #12910: PostgreSQL backed up, the ClickHouse part asked for failed.
+  test("a run whose ClickHouse part failed: failing, and it says PostgreSQL was backed up but ClickHouse was not", () => {
+    const backups: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          installKind: ServerInstallKind.DockerCompose,
+          lastScriptBackup: {
+            at: HOURS_AGO,
+            succeeded: true,
+            sizeInBytes: 52428800,
+            clickhouse: BackupScriptClickhouseOutcome.Failed,
+          },
+        }),
+      ),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(backups.isFinished).toBe(false);
+    expect(backups.isFailing).toBe(true);
+    expect(words(backups.status)).toBe(
+      `Failing: the last backup failed on [${HOURS_AGO}].`,
+    );
+    expect(backups.checked.map(words)).toEqual([
+      "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.",
     ]);
     expect(actionsOf(backups)).toEqual(DOCKER_COMPOSE_STEPS);
   });

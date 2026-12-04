@@ -9,9 +9,20 @@
  * shipped default is db-31.backup. Nothing ever produced a .backup file, so on
  * a stock install the restore path failed on a missing file.
  *
- * backup.sh now emits a single custom-format (-Fc) dump named db-DD.backup.
- * These tests pin the flags AND assert end-to-end that the name backup.sh
- * writes is the name restore.sh reads, so the pair cannot drift apart again.
+ * backup.sh now emits a single custom-format (-Fc) dump, named for when it
+ * was made and the OneUptime that made it (#12903):
+ * db-2026-12-04T0215Z-v18.3.0.backup. It used to be named for the day of the
+ * month (db-DD.backup), which kept 31 dumps by accident, and restore.sh's
+ * default, db-31.backup, could be two months old; now restore.sh restores
+ * the newest one unless told which. These tests pin the flags AND assert
+ * end-to-end that the name backup.sh writes is the name restore.sh reads, so
+ * the pair cannot drift apart again.
+ *
+ * restore.sh used to pg_restore --clean --if-exists into the live database,
+ * which left a mix of two points in time once a newer release had added a
+ * table. It now restores into a new database and switches OneUptime to it
+ * (#12896): the tests below run each step with Docker stubbed, and
+ * RestoreRuntime.test.js runs it against a real PostgreSQL.
  */
 
 const fs = require("fs");
@@ -22,9 +33,60 @@ const { execFileSync, spawnSync } = require("child_process");
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const BACKUP_PATH = path.join(REPO_ROOT, "backup.sh");
 const RESTORE_PATH = path.join(REPO_ROOT, "restore.sh");
+const DUMPS_LIBRARY_PATH = path.join(
+  REPO_ROOT,
+  "Scripts",
+  "Install",
+  "BackupDumps.sh",
+);
+const CLEAR_CACHES_PATH = path.join(
+  REPO_ROOT,
+  "Scripts",
+  "Install",
+  "ClearPermissionCaches.sh",
+);
 const CONFIG_EXAMPLE_PATH = path.join(REPO_ROOT, "config.example.env");
 
 const CONTAINER_DATA_DIR = "/var/lib/postgresql/data";
+
+// The restore itself, as against pg_restore --list, which only reads the backup (#12896).
+const RESTORE_INTO = /\/usr\/bin\/pg_restore --no-owner\b/;
+
+/*
+ * A dump's name (#12903): db-<when it started, in UTC>Z-v<the OneUptime that
+ * made it>.backup.
+ */
+const DATED_DUMP_NAME =
+  /^db-(\d{4})-(\d{2})-(\d{2})T(\d{2})(\d{2})Z-v([0-9A-Za-z][0-9A-Za-z._+-]*)\.backup$/;
+
+/** The name backup.sh gives a dump made at `date` by OneUptime `version`. */
+function dumpName(date, version) {
+  const stamp = date.toISOString();
+  return `db-${stamp.slice(0, 10)}T${stamp.slice(11, 13)}${stamp.slice(14, 16)}Z-v${version || "unknown"}.backup`;
+}
+
+/** Noon, UTC, `days` days before today's date in UTC. */
+function daysAgo(days) {
+  const today = new Date();
+  return new Date(
+    Date.UTC(
+      today.getUTCFullYear(),
+      today.getUTCMonth(),
+      today.getUTCDate() - days,
+      12,
+      0,
+    ),
+  );
+}
+
+/** Days from 1970-01-01 to the UTC date of a dated dump's name. */
+function dayOfDump(name) {
+  const match = DATED_DUMP_NAME.exec(name);
+  return Math.floor(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) /
+      86400000,
+  );
+}
 
 function read(filePath) {
   return fs.readFileSync(filePath, "utf8");
@@ -51,8 +113,8 @@ function readEnvExample(name) {
 
 /**
  * Matches a `--file=` argument. The alternation is needed because the path
- * can hold a command substitution with a space in it — `db-$(date +%d).backup`
- * — so a plain `\S+` would stop at "db-$(date".
+ * can hold a command substitution with a space in it, so a plain `\S+`
+ * would stop at the space.
  */
 const FILE_ARGUMENT = /--file=((?:\$\([^)]*\)|\S)+)/;
 
@@ -60,28 +122,7 @@ const FILE_ARGUMENT = /--file=((?:\$\([^)]*\)|\S)+)/;
  * The dump's name, worked out once before pg_dump runs (#7026): a backup
  * that runs past midnight is written, measured and reported under one name.
  */
-const FILE_NAME_ASSIGNMENT = /^BACKUP_FILE_NAME="([^"]+)"$/m;
-
-/**
- * `--file="/var/lib/postgresql/data/$BACKUP_FILE_NAME"`, with
- * `BACKUP_FILE_NAME="db-$(date +%d).backup"` -> the name's template.
- */
-function backupArtifactTemplate(source) {
-  const match = FILE_ARGUMENT.exec(source);
-
-  if (match === null) {
-    return undefined;
-  }
-
-  const name = path.posix.basename(match[1].replace(/^"|"$/g, ""));
-
-  if (name === "$BACKUP_FILE_NAME") {
-    const assignment = FILE_NAME_ASSIGNMENT.exec(source);
-    return assignment === null ? undefined : assignment[1];
-  }
-
-  return name;
-}
+const FILE_NAME_ASSIGNMENT = /^BACKUP_FILE_NAME=(.+)$/gm;
 
 const backupSource = read(BACKUP_PATH);
 const restoreSource = read(RESTORE_PATH);
@@ -114,18 +155,24 @@ describe("backup.sh", () => {
   test("writes exactly one artifact, into the mounted data directory, named once", () => {
     const files = backupCode.match(new RegExp(FILE_ARGUMENT.source, "g")) || [];
     expect(files).toHaveLength(1);
-    expect(files[0]).toBe(`--file="${CONTAINER_DATA_DIR}/$BACKUP_FILE_NAME"`);
+    // Written as <name>.partial, and renamed once it is a dump (#12903).
+    expect(files[0]).toBe(
+      `--file="${CONTAINER_DATA_DIR}/$BACKUP_PARTIAL_NAME"`,
+    );
+    expect(backupCode).toContain(
+      'BACKUP_PARTIAL_NAME="$BACKUP_FILE_NAME.partial"',
+    );
 
-    // The day of the month is read once, before pg_dump runs.
-    expect(backupCode.match(/\$\(date \+%d\)/g)).toHaveLength(1);
-    expect(
-      backupCode.match(new RegExp(FILE_NAME_ASSIGNMENT.source, "gm")),
-    ).toEqual(['BACKUP_FILE_NAME="db-$(date +%d).backup"']);
+    // When it starts and the version that makes it are read once, before pg_dump runs.
+    expect(backupCode.match(FILE_NAME_ASSIGNMENT)).toEqual([
+      'BACKUP_FILE_NAME="$(backup_dump_name "$(backup_dump_now)" "$(backup_dumps_installed_version)")"',
+    ]);
+    expect(backupCode).not.toMatch(/\$\(date \+%d\)/);
   });
 
   test("does not pass --clean/--create, which pg_dump ignores for archive formats", () => {
-    // Passing them here would be a silent no-op and would hide the fact that the
-    // restore is the place that has to drop objects. See restore.sh.
+    // Passing them here would be a silent no-op. restore.sh restores into a
+    // new, empty database instead, where there is nothing to drop (#12896).
     expect(backupCode).not.toMatch(/pg_dump[^\n]*--clean\b/);
     expect(backupCode).not.toMatch(/pg_dump[^\n]*--create\b/);
   });
@@ -136,8 +183,52 @@ describe("backup.sh", () => {
     expect(backupCode).not.toMatch(/--no-privileges\b/);
   });
 
-  test("still names the day-of-month so 30 days are retained by rotation", () => {
-    expect(backupArtifactTemplate(backupCode)).toBe("db-$(date +%d).backup");
+  test("names the dump for when it started, in UTC, and the OneUptime the app runs (#12903)", () => {
+    const before = Date.now();
+    const run = runScript(BACKUP_PATH, { env: { STUB_APP_VERSION: "18.3.0" } });
+    const name = path.posix.basename(run.nodeArguments[2]);
+    const match = DATED_DUMP_NAME.exec(name);
+
+    expect(run.status).toBe(0);
+    expect(match).not.toBeNull();
+    expect(match[6]).toBe("18.3.0");
+    expect(run.backups).toContain(name);
+
+    // Read from the clock, in UTC, to the minute.
+    const made = Date.UTC(
+      Number(match[1]),
+      Number(match[2]) - 1,
+      Number(match[3]),
+      Number(match[4]),
+      Number(match[5]),
+    );
+    expect(made).toBeGreaterThanOrEqual(before - 60 * 1000);
+    expect(made).toBeLessThanOrEqual(Date.now());
+  });
+
+  test("names it for package.json's version when the app is not running, and unknown when nothing says", () => {
+    const fromPackage = runScript(BACKUP_PATH, {
+      files: {
+        "package.json": '{\n  "name": "x",\n  "version": "18.2.1"\n}\n',
+      },
+    });
+    const unknown = runScript(BACKUP_PATH);
+
+    expect(path.posix.basename(fromPackage.nodeArguments[2])).toMatch(
+      /Z-v18\.2\.1\.backup$/,
+    );
+    expect(path.posix.basename(unknown.nodeArguments[2])).toMatch(
+      /Z-vunknown\.backup$/,
+    );
+  });
+
+  test("leaves no dump-named file behind when pg_dump fails half way", () => {
+    const run = runScript(BACKUP_PATH, {
+      env: { STUB_DUMP: "fail-after-writing" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.backups).toEqual([]);
   });
 
   test("still reads the DATABASE_BACKUP_* connection settings", () => {
@@ -155,66 +246,83 @@ describe("backup.sh", () => {
 });
 
 describe("restore.sh", () => {
-  test("uses pg_restore, not psql", () => {
-    expect(restoreCode).toMatch(/pg_restore/);
-    expect(restoreCode).not.toMatch(/\bpsql\b/);
+  test("restores with pg_restore; psql only makes, renames and drops databases (#12896)", () => {
+    expect(restoreCode).toMatch(RESTORE_INTO);
+    // One psql, restore_psql's, which runs statements and never reads a dump.
+    expect(restoreCode.match(/\/usr\/bin\/psql\b/g)).toHaveLength(1);
+    expect(restoreCode).not.toMatch(/psql\b[^\n]*(--file\b|\s-f\s)/);
   });
 
-  test("passes --clean --if-exists, since pg_dump can no longer carry --clean", () => {
-    expect(restoreCode).toMatch(/pg_restore[^\n]*--clean\b/);
-    expect(restoreCode).toMatch(/pg_restore[^\n]*--if-exists\b/);
+  test("restores into a new, empty database as the Enterprise restore does, never --clean into the live one (#12896)", () => {
+    const restore = restoreCode.split("\n").find((line) => {
+      return RESTORE_INTO.test(line);
+    });
+
+    expect(restoreCode).not.toMatch(/--clean\b/);
+    expect(restoreCode).not.toMatch(/--if-exists\b/);
+    for (const option of [
+      "--no-owner",
+      "--no-acl",
+      "--no-comments",
+      "--no-publications",
+      "--no-subscriptions",
+      "--no-security-labels",
+      "--exit-on-error",
+    ]) {
+      expect(restore).toContain(option);
+    }
+    expect(restore).toContain('/$RESTORED_DATABASE" ');
   });
 
   test("reads the artifact out of the same container directory backup.sh writes to", () => {
-    expect(restoreCode).toContain(
-      `${CONTAINER_DATA_DIR}/$DATABASE_RESTORE_FILENAME`,
-    );
+    expect(restoreCode).toContain(`${CONTAINER_DATA_DIR}/$DUMP_NAME`);
     expect(restoreCode).toContain(`:${CONTAINER_DATA_DIR}`);
     expect(backupCode).toContain(`:${CONTAINER_DATA_DIR}`);
   });
 });
 
 describe("backup.sh and restore.sh agree on the artifact name", () => {
-  const producedTemplate = backupArtifactTemplate(backupCode);
   const restoreDefault = readEnvExample("DATABASE_RESTORE_FILENAME");
 
-  test("config.example.env ships a DATABASE_RESTORE_FILENAME default", () => {
-    expect(restoreDefault).toBeDefined();
+  test("config.example.env ships DATABASE_RESTORE_FILENAME empty: the newest backup (#12903)", () => {
+    // It used to ship db-31.backup, which is up to two months old after a short month.
+    expect(restoreDefault).toBe("");
   });
 
-  test("the shipped restore default is a name backup.sh can actually produce", () => {
-    // backup.sh writes db-$(date +%d).backup; turn that into a matcher and check
-    // the shipped default is one of the 31 names it can emit. This is the
-    // assertion that was failing in spirit before: backup.sh wrote db-DD.sql /
-    // db-DD.tar while the default here was db-31.backup.
-    const pattern = new RegExp(
-      `^${producedTemplate
-        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-        .replace("\\$\\(date \\+%d\\)", "(0[1-9]|[12][0-9]|3[01])")}$`,
+  test("the dump backup.sh writes is the one restore.sh restores by default", () => {
+    const backup = runScript(BACKUP_PATH, {
+      env: { STUB_APP_VERSION: "18.3.0" },
+    });
+    const written = path.posix.basename(backup.nodeArguments[2]);
+    const restore = runScript(RESTORE_PATH, {
+      input: "y\n",
+      skipDumpFixture: true,
+      files: {
+        [`Backups/${written}`]: "PGDMP",
+        [`Backups/${dumpName(daysAgo(3), "18.3.0")}`]: "PGDMP",
+      },
+      config: [
+        "DATABASE_PASSWORD=notarealpassword",
+        "DATABASE_RESTORE_DIRECTORY=./Backups",
+        "DATABASE_RESTORE_FILENAME=",
+        "",
+      ],
+    });
+
+    expect(backup.status).toBe(0);
+    expect(written).toMatch(DATED_DUMP_NAME);
+    expect(restore.status).toBe(0);
+    expect(restore.stdout).toContain(`Dump file       : `);
+    expect(restore.stdout).toContain(`/Backups/${written}`);
+    expect(restore.databaseArguments).toContain(
+      `${CONTAINER_DATA_DIR}/${written}`,
     );
-    expect(
-      pattern.test(restoreDefault)
-        ? restoreDefault
-        : `DATABASE_RESTORE_FILENAME=${restoreDefault} can never be produced by backup.sh, which writes ${producedTemplate}`,
-    ).toBe(restoreDefault);
   });
 
-  test("extensions match exactly", () => {
-    expect(path.posix.extname(restoreDefault)).toBe(
-      path.posix.extname(producedTemplate),
-    );
-    expect(path.posix.extname(producedTemplate)).toBe(".backup");
-  });
-
-  test("prefixes match exactly", () => {
-    expect(restoreDefault.split("-")[0]).toBe(producedTemplate.split("-")[0]);
-  });
-
-  test(".gitignore keeps the produced artifact out of git", () => {
-    const ignored = read(path.join(REPO_ROOT, ".gitignore"));
-    expect(ignored).toContain(
-      `Backups/*${path.posix.extname(producedTemplate)}`,
-    );
+  test(".gitignore keeps the produced artifact, and a run's unfinished one, out of git", () => {
+    const ignored = read(path.join(REPO_ROOT, ".gitignore")).split("\n");
+    expect(ignored).toContain("Backups/*.backup");
+    expect(ignored).toContain("Backups/*.backup.partial");
   });
 
   test("the backup directory the artifact lands in is the one restore reads", () => {
@@ -240,11 +348,33 @@ describe("backup.sh and restore.sh agree on the artifact name", () => {
  * ./Scripts/Install/BackupScriptRun.js` (#7026): `node` is stubbed too, and
  * records its arguments; STUB_NODE_EXIT in `env` sets its exit code, and
  * `withoutNode` runs the script on a server without Node.js. STUB_DUMP in
- * `env` makes the dump fail ("fail") or come out empty ("empty").
+ * `env` makes the dump fail ("fail"), fail once it has written part of it
+ * ("fail-after-writing") or come out empty ("empty").
  * STUB_RESTORE="fail" makes pg_restore fail with exit code 2.
+ * STUB_APP_VERSION is the version the running app answers with, and
+ * STUB_DF_AVAILABLE_KB the room `df` says the folder has (#12903).
+ *
+ * The scripts source Scripts/Install/BackupDumps.sh, so the copy has it too.
+ * `files` writes files into the copy before it runs - a path under it, and
+ * the file's contents, or { content, mtime } - `extraConfig` adds lines to
+ * the config.env below, and `backups` lists what the Backups folder holds
+ * after it ran.
+ *
+ * restore.sh's steps (#12896) answer as a stack would unless told otherwise:
+ * `docker compose ps` says STUB_RUNNING is running (app and ingress, with
+ * the datastores), psql answers that the user may create databases and the
+ * database is there, the user's to rename (STUB_PG_FACTS, "<may create>|<its
+ * encoding>|<names taken>|<may rename it>|<its owner>"), and `npm start`
+ * exits STUB_NPM_EXIT. STUB_LIST_EXIT fails
+ * pg_restore --list, STUB_PG_CONNECT_EXIT the first connection,
+ * STUB_PG_CREATE_EXIT the CREATE DATABASE, STUB_PG_RENAME_EXIT each rename,
+ * STUB_MIGRATE_EXIT npm run migrate, STUB_STOP_EXIT docker compose stop and
+ * STUB_VALKEY="fail" the cache clearing. `calls` lists every stubbed
+ * command run, in order, as "<command> <arguments>", and `valkeyInput` is
+ * what the Valkey container was given to run.
  *
  * @param {string} scriptPath
- * @param {{input?: string, env?: object, config?: Array<string>, args?: Array<string>, withoutNode?: boolean, skipDumpFixture?: boolean, createDumpAt?: string}} [options]
+ * @param {{input?: string, env?: object, config?: Array<string>, args?: Array<string>, withoutNode?: boolean, skipDumpFixture?: boolean, createDumpAt?: string, files?: object, extraConfig?: Array<string>}} [options]
  */
 function runScript(scriptPath, options) {
   const settings = options || {};
@@ -256,10 +386,25 @@ function runScript(scriptPath, options) {
     fs.mkdirSync(path.join(directory, "Scripts", "Install"), {
       recursive: true,
     });
-    fs.copyFileSync(
-      path.join(REPO_ROOT, "Scripts", "Install", "WithConfig.sh"),
-      path.join(directory, "Scripts", "Install", "WithConfig.sh"),
-    );
+    for (const file of [
+      "WithConfig.sh",
+      "BackupDumps.sh",
+      "ClearPermissionCaches.sh",
+    ]) {
+      fs.copyFileSync(
+        path.join(REPO_ROOT, "Scripts", "Install", file),
+        path.join(directory, "Scripts", "Install", file),
+      );
+    }
+
+    for (const [relativePath, file] of Object.entries(settings.files || {})) {
+      const target = path.join(directory, relativePath);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, typeof file === "string" ? file : file.content);
+      if (typeof file !== "string" && file.mtime) {
+        fs.utimesSync(target, file.mtime, file.mtime);
+      }
+    }
     fs.writeFileSync(
       path.join(directory, "config.env"),
       (
@@ -280,7 +425,9 @@ function runScript(scriptPath, options) {
           "DATABASE_RESTORE_FILENAME=db-31.backup",
           "",
         ]
-      ).join("\n"),
+      )
+        .concat(settings.extraConfig || [])
+        .join("\n"),
     );
 
     if (script === "restore.sh" && !settings.skipDumpFixture) {
@@ -294,9 +441,13 @@ function runScript(scriptPath, options) {
     const binDirectory = path.join(directory, "bin");
     fs.mkdirSync(binDirectory);
 
+    // Every stubbed command run, in order, a line each (#12896).
+    const callsLog = path.join(directory, "calls.log");
+    const valkeyInput = path.join(directory, "valkey.input");
+
     // Puts a `command` on PATH that appends its arguments to a log, runs
     // `then` (bash), and returns a reader for that log ("" when the command
-    // never ran).
+    // never ran). The PGPASSWORD recorded is the last one given.
     const stub = (command, then) => {
       const log = path.join(directory, `${command}.log`);
       // Each argument on its own, NUL-ended, to tell one argument from two.
@@ -304,7 +455,7 @@ function runScript(scriptPath, options) {
       const pgPasswordLog = path.join(directory, `${command}.pgpassword`);
       fs.writeFileSync(
         path.join(binDirectory, command),
-        `#!/bin/bash\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nprintf '%s\\0' "$@" >> ${JSON.stringify(argumentsLog)}\nprintf '%s' "\${PGPASSWORD:-}" > ${JSON.stringify(pgPasswordLog)}\n${then || ""}\n`,
+        `#!/bin/bash\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nprintf '%s %s\\n' ${JSON.stringify(command)} "$*" >> ${JSON.stringify(callsLog)}\nprintf '%s\\0' "$@" >> ${JSON.stringify(argumentsLog)}\nif [ -n "\${PGPASSWORD:-}" ]; then printf '%s' "$PGPASSWORD" > ${JSON.stringify(pgPasswordLog)}; fi\n${then || ""}\n`,
         { mode: 0o755 },
       );
       return {
@@ -328,9 +479,14 @@ function runScript(scriptPath, options) {
      * `docker run ... pg_dump --file=...` writes the dump into the
      * mounted folder, as the container would, unless STUB_DUMP says it
      * fails ("fail") or writes nothing ("empty").
-     * `docker run ... pg_restore ...` exits 2 when STUB_RESTORE="fail".
+     * `docker run ... pg_restore ...` exits 2 when STUB_RESTORE="fail";
+     * `pg_restore --list` exits STUB_LIST_EXIT.
+     * `docker run ... psql --command=...` answers restore.sh's statements
+     * (#12896): see runScript's comment.
      * `docker compose exec ... clickhouse-client ...` answers SHOW TABLES /
-     * SHOW CREATE TABLE / SELECT for ClickHouse backup/restore tests.
+     * SHOW CREATE TABLE / SELECT for ClickHouse backup/restore tests;
+     * STUB_CH_EXPORT="fail" makes the export's SHOW TABLES fail (exit 4) and
+     * STUB_CH_NATIVE="fail" the native BACKUP DATABASE (exit 3).
      */
     const dockerLog = stub(
       "docker",
@@ -338,26 +494,50 @@ function runScript(scriptPath, options) {
         'if [ "$1" = "compose" ]; then',
         '  case "$*" in',
         '    *"BACKUP DATABASE"*) if [ "${STUB_CH_NATIVE:-ok}" = "fail" ]; then exit 3; fi; printf "id\\tBACKUP_CREATED\\n" ;;',
-        '    *"SHOW TABLES"*) printf "LogItem\\n" ;;',
+        '    *"SHOW TABLES"*) if [ "${STUB_CH_EXPORT:-ok}" = "fail" ]; then exit 4; fi; printf "LogItem\\n" ;;',
         '    *"SHOW CREATE TABLE"*) printf "CREATE TABLE LogItem (id String) ENGINE = MergeTree ORDER BY id\\n" ;;',
         '    *"FORMAT Native"*) printf "NATIVE_DATA" ;;',
+        '    *"printenv APP_VERSION"*) if [ -z "${STUB_APP_VERSION:-}" ]; then exit 1; fi; printf "%s\\n" "$STUB_APP_VERSION" ;;',
+        '    "compose ps "*) printf "%s\\n" ${STUB_RUNNING-app ingress postgres valkey clickhouse} ;;',
+        '    "compose stop "*) exit "${STUB_STOP_EXIT:-0}" ;;',
+        '    "compose run "*"npm run migrate") exit "${STUB_MIGRATE_EXIT:-0}" ;;',
+        `    "compose exec "*" valkey sh -s") cat > ${JSON.stringify(valkeyInput)}; if [ "\${STUB_VALKEY:-ok}" = "fail" ]; then exit 1; fi; printf "3\\n" ;;`,
         "  esac",
         "  exit 0",
         "fi",
-        'volume=""; file=""; is_restore=0',
+        'volume=""; file=""; is_restore=0; is_list=0; is_psql=0; statements=()',
         'for argument in "$@"; do',
         '  case "$argument" in',
         '    --volume=*) volume="${argument#--volume=}"; volume="${volume%%:/var/lib/postgresql/data}" ;;',
         '    --file=*) file="${argument#--file=}" ;;',
         "    */pg_restore|pg_restore) is_restore=1 ;;",
+        "    --list) is_list=1 ;;",
+        "    */psql|psql) is_psql=1 ;;",
+        '    --command=*) statements+=("${argument#--command=}") ;;',
         "  esac",
         "done",
+        'if [ "$is_psql" -eq 1 ]; then',
+        '  for statement in "${statements[@]}"; do',
+        '    case "$statement" in',
+        '      "SELECT 1") exit "${STUB_PG_CONNECT_EXIT:-0}" ;;',
+        '      *rolcreatedb*) printf "%s\\n" "${STUB_PG_FACTS-true|UTF8|0|true|postgres}" ;;',
+        '      "CREATE DATABASE "*) if [ -n "${STUB_PG_CREATE_EXIT:-}" ]; then exit "$STUB_PG_CREATE_EXIT"; fi ;;',
+        '      *" RENAME TO "*) if [ -n "${STUB_PG_RENAME_EXIT:-}" ]; then exit "$STUB_PG_RENAME_EXIT"; fi ;;',
+        '      "SELECT NOT EXISTS "*) printf "false\\n" ;;',
+        "    esac",
+        "  done",
+        "  exit 0",
+        "fi",
+        'if [ "$is_list" -eq 1 ]; then',
+        '  exit "${STUB_LIST_EXIT:-0}"',
+        "fi",
         'if [ "$is_restore" -eq 1 ] && [ "${STUB_RESTORE:-ok}" = "fail" ]; then',
         "  exit 2",
         "fi",
         'if [ -n "$file" ] && [ -n "$volume" ]; then',
         '  case "${STUB_DUMP:-write}" in',
         "    fail) exit 1 ;;",
+        "    fail-after-writing) printf 'PGD' > \"$volume/${file##*/}\"; exit 1 ;;",
         '    empty) : > "$volume/${file##*/}" ;;',
         "    *) printf 'PGDMP' > \"$volume/${file##*/}\" ;;",
         "  esac",
@@ -368,17 +548,49 @@ function runScript(scriptPath, options) {
     const gitLog = stub("git");
     // The report to the server (#7026), which exits STUB_NODE_EXIT.
     const nodeLog = stub("node", 'exit "${STUB_NODE_EXIT:-0}"');
+    // npm start, which restore.sh starts OneUptime again with (#12896).
+    const npmLog = stub("npm", 'exit "${STUB_NPM_EXIT:-0}"');
+    // The room the backup folder has (#12903): STUB_DF_AVAILABLE_KB, else the real df's answer.
+    const realDf = spawnSync("bash", ["--norc", "-c", "command -v df"], {
+      encoding: "utf8",
+    }).stdout.trim();
+    stub(
+      "df",
+      [
+        'if [ -n "${STUB_DF_AVAILABLE_KB:-}" ]; then',
+        "  printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n'",
+        "  printf '/dev/stub 104857600 0 %s 1%% /\\n' \"$STUB_DF_AVAILABLE_KB\"",
+        "  exit 0",
+        "fi",
+        `exec ${JSON.stringify(realDf)} "$@"`,
+      ].join("\n"),
+    );
 
     /*
-     * A server without Node.js: PATH holds the stubs but node, and what the
-     * scripts and WithConfig.sh run besides their shells' own commands.
+     * A server without Node.js: PATH holds the stubs but node and npm, and
+     * what the scripts and WithConfig.sh run besides their shells' own
+     * commands.
      */
     let pathValue = `${binDirectory}:${process.env.PATH}`;
 
     if (settings.withoutNode) {
       fs.rmSync(path.join(binDirectory, "node"));
+      fs.rmSync(path.join(binDirectory, "npm"));
 
-      for (const command of ["bash", "sh", "mkdir", "date"]) {
+      for (const command of [
+        "bash",
+        "sh",
+        "mkdir",
+        "date",
+        // Scripts/Install/BackupDumps.sh's (#12903).
+        "awk",
+        "sort",
+        "wc",
+        "tr",
+        "sed",
+        "mv",
+        "rm",
+      ]) {
         const found = spawnSync(
           "bash",
           ["--norc", "-c", `command -v ${command}`],
@@ -404,6 +616,8 @@ function runScript(scriptPath, options) {
       ),
     });
 
+    const backupsFolder = path.join(directory, "Backups");
+
     return {
       status: result.status,
       stdout: result.stdout || "",
@@ -415,50 +629,88 @@ function runScript(scriptPath, options) {
       sudoCommand: sudoLog.log(),
       gitCommand: gitLog.log(),
       nodeArguments: nodeLog.arguments(),
+      npmCommand: npmLog.log(),
+      calls: fs.existsSync(callsLog)
+        ? fs.readFileSync(callsLog, "utf8").split("\n").slice(0, -1)
+        : [],
+      valkeyInput: fs.existsSync(valkeyInput)
+        ? fs.readFileSync(valkeyInput, "utf8")
+        : undefined,
+      backups: fs.existsSync(backupsFolder)
+        ? fs.readdirSync(backupsFolder).sort()
+        : [],
     };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }
 
-/**
- * restore.sh gained `pg_restore --clean --if-exists`, which is a real change in
- * blast radius: it DROPs every object in the dump from the target database
- * before recreating it. Previously the restore ran without --clean, so aiming it
- * at a populated or wrong database failed noisily on the pre-existing objects
- * and destroyed nothing. --clean is correct now (pg_dump ignores --clean for the
- * archive format backup.sh writes, so the drop has to happen at restore time),
- * so the guard is a confirmation prompt rather than dropping the flag.
+/*
+ * restore.sh used to run pg_restore --clean --if-exists into the live
+ * database, behind a question. It now restores into a new database and
+ * switches OneUptime to it once that worked (#12896); the question stays,
+ * and a no - or no answer at all - still changes nothing.
  */
-describe("restore.sh will not silently drop a database", () => {
-  test("warns that the restore is destructive and names the target database", () => {
+
+/** What a run of restore.sh changed, as against what it only read. */
+function changesMade(run) {
+  return run.calls.filter((call) => {
+    return (
+      RESTORE_INTO.test(call) ||
+      /CREATE DATABASE|DROP DATABASE| RENAME TO |ALLOW_CONNECTIONS|\/usr\/bin\/pg_dump |^docker compose (stop|start|run|up) | valkey sh -s$|^npm /.test(
+        call,
+      )
+    );
+  });
+}
+
+describe("restore.sh asks before it changes anything", () => {
+  test("it says what it replaces, and how, before it asks", () => {
     const run = runScript(RESTORE_PATH, { input: "n\n" });
-    expect(run.stdout).toMatch(/DESTRUCTIVE/);
-    expect(run.stdout).toMatch(/--clean --if-exists/);
-    expect(run.stdout).toContain("oneuptimedb");
+
+    expect(run.stdout).toContain(
+      "WARNING: this restore replaces the database oneuptimedb with the backup.",
+    );
+    expect(run.stdout).toMatch(
+      /- The backup is restored into a new database, oneuptimedb_restore_\d{14}\./,
+    );
+    expect(run.stdout).toMatch(
+      /- Only then does it take the place of oneuptimedb, which is kept as oneuptimedb_old_\d{14}\./,
+    );
+    expect(run.stdout).toContain(
+      "If a step fails, oneuptimedb stays as it is.",
+    );
   });
 
-  test("declining aborts before the database is touched, with a non-zero status", () => {
+  test("declining changes nothing, with a non-zero status", () => {
     const run = runScript(RESTORE_PATH, { input: "n\n" });
-    expect(run.databaseCommand).toBe("");
+
     expect(run.status).not.toBe(0);
+    expect(run.stdout).toContain("Restore aborted. Nothing was changed.");
+    expect(changesMade(run)).toEqual([]);
   });
 
   test("a non-interactive run (EOF on stdin) aborts instead of restoring", () => {
     // The dangerous failure mode for a cron or CI caller: a prompt that reads
-    // EOF as "yes" would wipe the database unattended, and one that aborted with
-    // status 0 would make a no-op restore look like a success.
+    // EOF as "yes" would replace the database unattended, and one that
+    // aborted with status 0 would make a no-op restore look like a success.
     const run = runScript(RESTORE_PATH, { input: "" });
-    expect(run.databaseCommand).toBe("");
+
     expect(run.status).not.toBe(0);
+    expect(changesMade(run)).toEqual([]);
   });
 
-  test("confirming runs pg_restore --clean --if-exists against the configured dump", () => {
+  test("confirming restores the configured dump", () => {
     const run = runScript(RESTORE_PATH, { input: "y\n" });
-    expect(run.databaseCommand).toMatch(/pg_restore\b[^\n]*--clean\b/);
-    expect(run.databaseCommand).toMatch(/pg_restore\b[^\n]*--if-exists\b/);
-    expect(run.databaseCommand).toContain("db-31.backup");
+    const restore = run.calls.find((call) => {
+      return RESTORE_INTO.test(call);
+    });
+
     expect(run.status).toBe(0);
+    expect(restore).toContain(`${CONTAINER_DATA_DIR}/db-31.backup`);
+    expect(run.stdout).toContain(
+      "Restore Completed: oneuptimedb holds the backup db-31.backup.",
+    );
   });
 
   test("DATABASE_RESTORE_ASSUME_YES=1 skips the prompt for unattended restores", () => {
@@ -466,8 +718,12 @@ describe("restore.sh will not silently drop a database", () => {
       input: "",
       env: { DATABASE_RESTORE_ASSUME_YES: "1" },
     });
-    expect(run.databaseCommand).toMatch(/pg_restore\b/);
+
     expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "DATABASE_RESTORE_ASSUME_YES=1 is set, skipping confirmation.",
+    );
+    expect(run.databaseCommand).toMatch(RESTORE_INTO);
   });
 });
 
@@ -615,8 +871,18 @@ describe("shell syntax", () => {
   test.each([
     ["backup.sh", BACKUP_PATH],
     ["restore.sh", RESTORE_PATH],
+    ["Scripts/Install/BackupDumps.sh", DUMPS_LIBRARY_PATH],
   ])("%s parses under bash -n", (_name, filePath) => {
     const result = spawnSync("bash", ["-n", filePath], { encoding: "utf8" });
+    expect(result.stderr.trim()).toBe("");
+    expect(result.status).toBe(0);
+  });
+
+  // It runs in the Valkey image, under BusyBox's sh (#12896).
+  test("Scripts/Install/ClearPermissionCaches.sh parses under sh -n", () => {
+    const result = spawnSync("sh", ["-n", CLEAR_CACHES_PATH], {
+      encoding: "utf8",
+    });
     expect(result.stderr.trim()).toBe("");
     expect(result.status).toBe(0);
   });
@@ -634,15 +900,17 @@ describe("shell syntax", () => {
   const maybe = hasShellcheck ? test.each : test.skip.each;
 
   maybe([
-    ["backup.sh", BACKUP_PATH],
-    ["restore.sh", RESTORE_PATH],
-  ])("%s has no shellcheck errors", (_name, filePath) => {
+    ["backup.sh", BACKUP_PATH, "bash"],
+    ["restore.sh", RESTORE_PATH, "bash"],
+    ["Scripts/Install/BackupDumps.sh", DUMPS_LIBRARY_PATH, "bash"],
+    ["Scripts/Install/ClearPermissionCaches.sh", CLEAR_CACHES_PATH, "sh"],
+  ])("%s has no shellcheck errors", (_name, filePath, shell) => {
     // Severity "error" only: these scripts predate shellcheck and are full of
     // pre-existing style/info warnings (SC2046 word splitting on $(pwd), etc.)
     // that are out of scope here.
     const result = spawnSync(
       "shellcheck",
-      ["--severity=error", "--shell=bash", filePath],
+      ["--severity=error", `--shell=${shell}`, filePath],
       { encoding: "utf8" },
     );
     expect(`${result.stdout}${result.stderr}`.trim()).toBe("");
@@ -659,7 +927,8 @@ describe("shell syntax", () => {
  * without Node.js is told why it was not told.
  */
 describe("backup.sh tells OneUptime how it went", () => {
-  const DUMP_NAME = /\/Backups\/db-(0[1-9]|[12][0-9]|3[01])\.backup$/;
+  const DUMP_NAME =
+    /\/Backups\/db-\d{4}-\d{2}-\d{2}T\d{4}Z-v[0-9A-Za-z][0-9A-Za-z._+-]*\.backup$/;
 
   test("a dump pg_dump finished: said, reported as 0 with the dump, and the script ends well", () => {
     const run = runScript(BACKUP_PATH);
@@ -671,7 +940,9 @@ describe("backup.sh tells OneUptime how it went", () => {
       "0",
     ]);
     expect(run.nodeArguments[2]).toMatch(DUMP_NAME);
-    expect(run.nodeArguments).toHaveLength(3);
+    // ClickHouse was not asked for (#12910).
+    expect(run.nodeArguments[3]).toBe("--clickhouse=skipped");
+    expect(run.nodeArguments).toHaveLength(4);
   });
 
   test("pg_dump failed: said, reported with its exit status, and the script ends with an error", () => {
@@ -717,18 +988,18 @@ describe("backup.sh tells OneUptime how it went", () => {
     const file = run.databaseArguments.find((argument) => {
       return argument.startsWith("--file=");
     });
+    const written = path.posix.basename(file).replace(/\.partial$/, "");
 
-    expect(file).toMatch(
-      /^--file=\/var\/lib\/postgresql\/data\/db-(0[1-9]|[12][0-9]|3[01])\.backup$/,
-    );
-    expect(path.posix.basename(run.nodeArguments[2])).toBe(
-      path.posix.basename(file),
-    );
+    // pg_dump writes <name>.partial, which becomes <name> once it is a dump.
+    expect(file).toBe(`--file=/var/lib/postgresql/data/${written}.partial`);
+    expect(written).toMatch(DATED_DUMP_NAME);
+    expect(path.posix.basename(run.nodeArguments[2])).toBe(written);
+    expect(run.backups).toEqual([written]);
   });
 
   test("the report reads nothing of the key or the database password from the command line", () => {
     expect(backupCode).toContain(
-      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" || true',
+      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" --clickhouse="$CLICKHOUSE_OUTCOME" || true',
     );
 
     const reportLine = backupCode.split("\n").find((line) => {
@@ -868,13 +1139,17 @@ describe("backup.sh and restore.sh P0 self-hosting fixes (#11687)", () => {
 
     expect(run.status).toBe(2);
     expect(run.stdout).not.toContain("Restore Completed");
-    expect(run.stderr).toContain("Restore failed: pg_restore exited with 2");
+    expect(run.stderr).toContain(
+      "Restore failed at: Restoring the backup into a new database",
+    );
+    expect(run.stderr).toContain("pg_restore exited with 2");
   });
 
   test("restore.sh fails non-zero and NEVER prints 'Restore Completed' when the dump file is missing", () => {
     const run = runScript(RESTORE_PATH, {
       input: "y\n",
       skipDumpFixture: true,
+      extraConfig: ["DATABASE_RESTORE_FILENAME=db-05.backup"],
     });
 
     expect(run.status).toBe(1);
@@ -913,6 +1188,109 @@ describe("backup.sh and restore.sh P0 self-hosting fixes (#11687)", () => {
     expect(run.status).toBe(0);
     expect(run.stdout).toContain("ClickHouse backup completed successfully:");
     expect(run.databaseCommand).toContain("clickhouse-client");
+  });
+});
+
+/*
+ * #12910: the ClickHouse part of a run changed backup.sh's exit status
+ * alone, and the server heard pg_dump's outcome only, so Server Setup said
+ * "Backed up with npm run backup." while every ClickHouse backup failed.
+ * The report now says how it went - ok, failed, or skipped - beside
+ * pg_dump's exit status, which stays PostgreSQL's.
+ */
+describe("backup.sh tells OneUptime how its ClickHouse part went (#12910)", () => {
+  const nativeConfig = [
+    "DATABASE_PASSWORD=notarealpassword",
+    "DATABASE_BACKUP_HOST=localhost",
+    "DATABASE_BACKUP_PORT=5432",
+    "DATABASE_BACKUP_DIRECTORY=./Backups",
+    "CLICKHOUSE_PASSWORD=ch-secret",
+    "",
+  ];
+
+  const reported = (run) => {
+    return {
+      postgres: run.nodeArguments[1],
+      clickhouse: run.nodeArguments[3],
+    };
+  };
+
+  test("not asked for: skipped, and the run ends as it did", () => {
+    const run = runScript(BACKUP_PATH);
+
+    expect(run.status).toBe(0);
+    expect(reported(run)).toEqual({
+      postgres: "0",
+      clickhouse: "--clickhouse=skipped",
+    });
+  });
+
+  test("an export that finished: ok", () => {
+    const run = runScript(BACKUP_PATH, { args: ["--with-clickhouse"] });
+
+    expect(run.status).toBe(0);
+    expect(reported(run)).toEqual({
+      postgres: "0",
+      clickhouse: "--clickhouse=ok",
+    });
+  });
+
+  test("an export that failed: failed, beside pg_dump's success, and the run ends with an error", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--with-clickhouse"],
+      env: { STUB_CH_EXPORT: "fail" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("Backup completed successfully:");
+    expect(run.stdout).toContain(
+      "ClickHouse backup failed: could not list tables",
+    );
+    expect(reported(run)).toEqual({
+      postgres: "0",
+      clickhouse: "--clickhouse=failed",
+    });
+  });
+
+  test("a native backup that finished: ok; one that failed, or had nowhere to go: failed", () => {
+    const done = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup=Disk('backups', 'manual')"],
+      config: nativeConfig,
+    });
+    const failed = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup=Disk('backups', 'fail')"],
+      config: nativeConfig,
+      env: { STUB_CH_NATIVE: "fail" },
+    });
+    const nowhere = runScript(BACKUP_PATH, {
+      args: ["--clickhouse-native-backup"],
+      config: nativeConfig,
+    });
+
+    expect(done.status).toBe(0);
+    expect(reported(done).clickhouse).toBe("--clickhouse=ok");
+
+    for (const run of [failed, nowhere]) {
+      expect(run.status).toBe(1);
+      expect(reported(run)).toEqual({
+        postgres: "0",
+        clickhouse: "--clickhouse=failed",
+      });
+    }
+  });
+
+  test("pg_dump failed first: ClickHouse was not backed up, which is skipped, and the dump's failure is what is said", () => {
+    const run = runScript(BACKUP_PATH, {
+      args: ["--with-clickhouse"],
+      env: { STUB_DUMP: "fail" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.databaseCommand).not.toContain("clickhouse-client");
+    expect(reported(run)).toEqual({
+      postgres: "1",
+      clickhouse: "--clickhouse=skipped",
+    });
   });
 });
 
@@ -1025,6 +1403,1192 @@ describe("backup.sh native ClickHouse BACKUP DATABASE mode (#11754)", () => {
     expect(run.status).toBe(1);
     expect(run.stderr).toContain(
       "ClickHouse native backup failed with exit code 3",
+    );
+  });
+});
+
+/*
+ * #12903: backup.sh named a dump after the day of the month, so 31 files of
+ * all ages were kept by accident, nothing checked for room before writing a
+ * dump as large as the database onto the disk it lives on, and restore.sh's
+ * default, db-31.backup, could be two months old. Dumps are named for when
+ * they were made and by which OneUptime, BACKUP_KEEP_DAYS days of them are
+ * kept, a run with no room is refused, and restore.sh restores the newest
+ * unless told which, and says how old it is.
+ */
+
+/** Runs `script` in bash, Scripts/Install/BackupDumps.sh sourced, with `env`. */
+function withDumpsLibrary(script, env) {
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      `set -euo pipefail\n. ${JSON.stringify(DUMPS_LIBRARY_PATH)}\n${script}`,
+    ],
+    { encoding: "utf8", env: Object.assign({}, process.env, env || {}) },
+  );
+
+  return {
+    status: result.status,
+    stdout: result.stdout || "",
+    stderr: result.stderr || "",
+  };
+}
+
+/** The ClickHouse export backup.sh --with-clickhouse writes beside a dump. */
+function exportOf(name) {
+  return `clickhouse-${name.slice("db-".length, -".backup".length)}`;
+}
+
+describe("Scripts/Install/BackupDumps.sh (#12903)", () => {
+  test("with BACKUP_KEEP_DAYS=7 and a backup a day, the folder holds 7 dumps after 10 days", () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-keep-"));
+
+    try {
+      const run = withDumpsLibrary(
+        [
+          "for day in 01 02 03 04 05 06 07 08 09 10; do",
+          '  name="$(backup_dump_name "2026-11-${day}T0215" 18.3.0)"',
+          '  printf PGDMP > "$FOLDER/$name"',
+          '  mkdir -p "$FOLDER/$(backup_dump_clickhouse_folder "$name")"',
+          '  backup_dumps_prune "$FOLDER" 7 "$name"',
+          "done",
+        ].join("\n"),
+        { FOLDER: folder },
+      );
+      const left = fs.readdirSync(folder).sort();
+      const days = ["04", "05", "06", "07", "08", "09", "10"];
+
+      expect(run.status).toBe(0);
+      expect(
+        left.filter((name) => {
+          return name.endsWith(".backup");
+        }),
+      ).toEqual(
+        days.map((day) => {
+          return `db-2026-11-${day}T0215Z-v18.3.0.backup`;
+        }),
+      );
+      // Each with its ClickHouse export; the deleted ones' went with them.
+      expect(
+        left.filter((name) => {
+          return name.startsWith("clickhouse-");
+        }),
+      ).toEqual(
+        days.map((day) => {
+          return `clickhouse-2026-11-${day}T0215Z-v18.3.0`;
+        }),
+      );
+      expect(run.stdout).toContain(
+        "Deleted db-2026-11-03T0215Z-v18.3.0.backup: from more than BACKUP_KEEP_DAYS (7) days before this backup.",
+      );
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("names, versions and ages read from a dump's name; one from before is dated by its file", () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-names-"));
+
+    try {
+      fs.writeFileSync(path.join(folder, "db-17.backup"), "PGDMP");
+      fs.utimesSync(
+        path.join(folder, "db-17.backup"),
+        new Date("2026-11-17T02:15:00Z"),
+        new Date("2026-11-17T02:15:00Z"),
+      );
+      const run = withDumpsLibrary(
+        [
+          "backup_dump_name 2026-12-04T0215 18.3.0",
+          'backup_dump_name 2026-12-04T0215 ""',
+          "backup_dump_name 2026-12-04T0215 18.3.0 before-restore",
+          "backup_dump_version_of db-2026-12-04T0215Z-v18.3.0.backup",
+          'echo "[$(backup_dump_version_of db-2026-12-04T0215Z-vunknown.backup)]"',
+          'echo "[$(backup_dump_version_of db-17.backup)]"',
+          'backup_dump_made_at "$FOLDER" db-2026-12-04T0215Z-v18.3.0.backup',
+          'backup_dump_made_at "$FOLDER" db-17.backup',
+          "backup_dump_day_of_month db-2026-12-04T0215Z-v18.3.0.backup",
+          "backup_dump_day_of_month db-17.backup",
+          "backup_dump_clickhouse_folder db-17.backup",
+          "backup_dump_human_size 52428800",
+          "backup_dump_human_age 1500",
+          "backup_dump_human_age 4320",
+          'if backup_dump_is_named_by_backup db-manual.backup; then echo named; else echo "not named"; fi',
+          'if backup_dump_is_named_by_backup before-restore-2026-12-04T0215Z-v18.3.0.backup; then echo named; else echo "not named"; fi',
+        ].join("\n"),
+        { FOLDER: folder },
+      );
+
+      expect(run.stderr).toBe("");
+      expect(run.stdout.split("\n")).toEqual([
+        "db-2026-12-04T0215Z-v18.3.0.backup",
+        "db-2026-12-04T0215Z-vunknown.backup",
+        "before-restore-2026-12-04T0215Z-v18.3.0.backup",
+        "18.3.0",
+        "[]",
+        "[]",
+        "2026-12-04T0215",
+        "2026-11-17T0215",
+        "04",
+        "17",
+        "clickhouse-17",
+        "50.0 MB",
+        "25 hours old",
+        "3 days old",
+        "not named",
+        "not named",
+        "",
+      ]);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("a newer version is one with a higher release number, read as the Enterprise restore reads them", () => {
+    const run = withDumpsLibrary(
+      [
+        "for pair in '18.4.0 18.3.0' '18.10.0 18.9.0' '18.3.1-rc.1 18.3.0' '18.3.0 18.3.0' '18.2.9 18.3.0' 'unknown 18.3.0' '18.3.0 unknown' '19 18.0'; do",
+        "  set -- $pair",
+        '  if backup_dump_version_is_newer "$1" "$2"; then echo "$1 newer"; else echo "$1 not newer"; fi',
+        "done",
+      ].join("\n"),
+    );
+
+    expect(run.stdout.trim().split("\n")).toEqual([
+      "18.4.0 newer",
+      "18.10.0 newer",
+      "18.3.1-rc.1 newer",
+      "18.3.0 not newer",
+      "18.2.9 not newer",
+      "unknown not newer",
+      "18.3.0 not newer",
+      "19 not newer",
+    ]);
+  });
+});
+
+describe("backup.sh keeps BACKUP_KEEP_DAYS days of dumps (#12903)", () => {
+  // A dump a day for the 9 days before today, each with its ClickHouse export.
+  const earlier = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((days) => {
+    return dumpName(daysAgo(days), "18.2.0");
+  });
+  const earlierFiles = Object.fromEntries(
+    earlier.flatMap((name) => {
+      return [
+        [`Backups/${name}`, "PGDMP"],
+        [`Backups/${exportOf(name)}/LogItem.ddl`, "CREATE TABLE LogItem"],
+      ];
+    }),
+  );
+
+  /** The earlier dumps a run that wrote `written` keeps with `keepDays`. */
+  function keptOf(written, keepDays) {
+    return earlier.filter((name) => {
+      return dayOfDump(name) > dayOfDump(written) - keepDays;
+    });
+  }
+
+  test("a good run deletes the dumps made more than BACKUP_KEEP_DAYS days before it, with their ClickHouse exports", () => {
+    const run = runScript(BACKUP_PATH, {
+      files: earlierFiles,
+      extraConfig: ["BACKUP_KEEP_DAYS=7"],
+    });
+    const written = path.posix.basename(run.nodeArguments[2]);
+    const kept = keptOf(written, 7);
+
+    expect(run.status).toBe(0);
+    expect(kept.length).toBeGreaterThanOrEqual(5);
+    expect(
+      run.backups.filter((name) => {
+        return name.endsWith(".backup");
+      }),
+    ).toEqual([...kept, written].sort());
+    expect(
+      run.backups.filter((name) => {
+        return name.startsWith("clickhouse-");
+      }),
+    ).toEqual(kept.map(exportOf).sort());
+    for (const name of earlier.filter((dump) => {
+      return !kept.includes(dump);
+    })) {
+      expect(run.stdout).toContain(
+        `Deleted ${name}: from more than BACKUP_KEEP_DAYS (7) days before this backup.`,
+      );
+    }
+  });
+
+  test("keeps 14 days when BACKUP_KEEP_DAYS is not set", () => {
+    const fortnight = [13, 14, 15].map((days) => {
+      return dumpName(daysAgo(days), "18.1.0");
+    });
+    const run = runScript(BACKUP_PATH, {
+      files: Object.fromEntries(
+        fortnight.map((name) => {
+          return [`Backups/${name}`, "PGDMP"];
+        }),
+      ),
+    });
+    const written = path.posix.basename(run.nodeArguments[2]);
+
+    expect(run.status).toBe(0);
+    expect(run.backups).toEqual(
+      [
+        ...fortnight.filter((name) => {
+          return dayOfDump(name) > dayOfDump(written) - 14;
+        }),
+        written,
+      ].sort(),
+    );
+  });
+
+  test("dumps named as before go by when they were written; what backup.sh did not name stays", () => {
+    const safety = `before-restore-${dumpName(daysAgo(30), "18.0.0").slice("db-".length)}`;
+    const run = runScript(BACKUP_PATH, {
+      files: {
+        "Backups/db-17.backup": { content: "PGDMP", mtime: daysAgo(20) },
+        "Backups/clickhouse-17/LogItem.ddl": "CREATE TABLE LogItem",
+        "Backups/db-18.backup": { content: "PGDMP", mtime: daysAgo(2) },
+        "Backups/db-manual.backup": { content: "PGDMP", mtime: daysAgo(40) },
+        [`Backups/${safety}`]: { content: "PGDMP", mtime: daysAgo(30) },
+        "Backups/notes.txt": { content: "mine", mtime: daysAgo(40) },
+      },
+      extraConfig: ["BACKUP_KEEP_DAYS=7"],
+    });
+    const written = path.posix.basename(run.nodeArguments[2]);
+
+    expect(run.status).toBe(0);
+    expect(run.backups).toEqual(
+      ["db-18.backup", "db-manual.backup", safety, "notes.txt", written].sort(),
+    );
+  });
+
+  test("a run that failed deletes nothing, so failing backups never delete the last good one", () => {
+    const run = runScript(BACKUP_PATH, {
+      files: earlierFiles,
+      extraConfig: ["BACKUP_KEEP_DAYS=1"],
+      env: { STUB_DUMP: "fail" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(
+      run.backups.filter((name) => {
+        return name.endsWith(".backup");
+      }),
+    ).toEqual([...earlier].sort());
+  });
+
+  test("BACKUP_KEEP_DAYS=0 keeps every dump, and one that is not a number deletes none and says so", () => {
+    const all = runScript(BACKUP_PATH, {
+      files: earlierFiles,
+      extraConfig: ["BACKUP_KEEP_DAYS=0"],
+    });
+    const typo = runScript(BACKUP_PATH, {
+      files: earlierFiles,
+      extraConfig: ["BACKUP_KEEP_DAYS=2w"],
+    });
+
+    for (const run of [all, typo]) {
+      expect(run.status).toBe(0);
+      expect(
+        run.backups.filter((name) => {
+          return name.endsWith(".backup");
+        }),
+      ).toHaveLength(earlier.length + 1);
+    }
+    expect(typo.stdout).toContain(
+      'No backup was deleted: BACKUP_KEEP_DAYS is "2w" in config.env, not a number of days',
+    );
+  });
+});
+
+describe("backup.sh checks for room first (#12903)", () => {
+  const lastDump = dumpName(daysAgo(1), "18.3.0");
+  // 10 KB: the next one needs 12 KB free, its size and a fifth more.
+  const files = { [`Backups/${lastDump}`]: "x".repeat(10240) };
+
+  test("refuses a run the folder has no room for, says why, and reports it failed", () => {
+    const run = runScript(BACKUP_PATH, {
+      files: files,
+      env: { STUB_DF_AVAILABLE_KB: "11" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.databaseCommand).not.toMatch(/pg_dump/);
+    expect(run.stdout).toContain("Backup refused: ");
+    expect(run.stdout).toContain(
+      `has 11.0 KB free, and the last dump, ${lastDump}, is 10.0 KB, so the next one needs about 12.0 KB`,
+    );
+    expect(run.stdout).not.toContain("Backup completed successfully");
+    expect(run.nodeArguments[1]).toBe("1");
+    expect(run.backups).toEqual([lastDump]);
+  });
+
+  test("runs when the last dump's size and a fifth more is free", () => {
+    const run = runScript(BACKUP_PATH, {
+      files: files,
+      env: { STUB_DF_AVAILABLE_KB: "12" },
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.databaseCommand).toMatch(/pg_dump\b/);
+  });
+
+  test("the first backup, with no dump before it to go by, is not held up", () => {
+    const run = runScript(BACKUP_PATH, { env: { STUB_DF_AVAILABLE_KB: "1" } });
+
+    expect(run.status).toBe(0);
+    expect(run.databaseCommand).toMatch(/pg_dump\b/);
+  });
+});
+
+describe("restore.sh restores the newest backup unless told which, and says how old it is (#12903)", () => {
+  const STOCK_CONFIG = [
+    "DATABASE_PASSWORD=notarealpassword",
+    "DATABASE_RESTORE_DIRECTORY=./Backups",
+    "DATABASE_RESTORE_FILENAME=",
+    "",
+  ];
+  const newest = dumpName(daysAgo(1), "18.3.0");
+  const older = dumpName(daysAgo(4), "18.2.0");
+  const dumps = {
+    [`Backups/${older}`]: "PGDMP",
+    [`Backups/${newest}`]: "PGDMPPGDMP",
+    "Backups/db-17.backup": { content: "PGDMP", mtime: daysAgo(40) },
+  };
+
+  /** The value printed on the summary's `label` line, or undefined. */
+  function summaryLine(stdout, label) {
+    const line = stdout.split("\n").find((candidate) => {
+      return candidate.startsWith(`  ${label.padEnd(15)} : `);
+    });
+    return line === undefined ? undefined : line.slice(20);
+  }
+
+  test("with DATABASE_RESTORE_FILENAME empty, it picks the newest, and says when it was made and how old it is before it asks", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "n\n",
+      skipDumpFixture: true,
+      files: dumps,
+      config: STOCK_CONFIG,
+    });
+
+    // Declined: it said all this, asked, and restored nothing.
+    expect(run.status).toBe(1);
+    expect(run.databaseArguments.join(" ")).not.toMatch(
+      /pg_restore\b(?!.*--list)/,
+    );
+    expect(summaryLine(run.stdout, "Dump file")).toMatch(
+      new RegExp(`/Backups/${newest.replace(/\./g, "\\.")}$`),
+    );
+    expect(summaryLine(run.stdout, "Made")).toMatch(
+      new RegExp(
+        `^${daysAgo(1).toISOString().slice(0, 10)} 12:00 UTC, (\\d+ hours|\\d+ days) old, 10 bytes, made by OneUptime 18\\.3\\.0$`,
+      ),
+    );
+    expect(summaryLine(run.stdout, "Chosen")).toBe(
+      "the newest backup in the folder, as DATABASE_RESTORE_FILENAME is empty",
+    );
+    expect(summaryLine(run.stdout, "Not the newest")).toBeUndefined();
+  });
+
+  test("it lists the five newest backups, newest first, and how to pick another", () => {
+    const seven = [1, 2, 3, 4, 5, 6, 7].map((days) => {
+      return dumpName(daysAgo(days), "18.3.0");
+    });
+    const run = runScript(RESTORE_PATH, {
+      input: "n\n",
+      skipDumpFixture: true,
+      files: Object.fromEntries(
+        seven.map((name) => {
+          return [`Backups/${name}`, "PGDMP"];
+        }),
+      ),
+      config: STOCK_CONFIG,
+    });
+    const lines = run.stdout.split("\n");
+    const start = lines.findIndex((line) => {
+      return line.startsWith("The newest backups in ");
+    });
+
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(
+      lines.slice(start + 1, start + 6).map((line) => {
+        return line.trim().split(":")[0];
+      }),
+    ).toEqual(seven.slice(0, 5));
+    expect(lines[start + 6]).toBe(
+      "To restore another one, run npm run restore -- <its file name>.",
+    );
+  });
+
+  test.each([
+    [
+      "DATABASE_RESTORE_FILENAME",
+      { extraConfig: ["DATABASE_RESTORE_FILENAME=db-17.backup"] },
+      "DATABASE_RESTORE_FILENAME in config.env",
+    ],
+    [
+      "the command line",
+      { args: ["db-17.backup"] },
+      "named on the command line",
+    ],
+  ])(
+    "a db-DD.backup from before is still restored by name, from %s, and it says a newer one is there",
+    (_where, how, chosen) => {
+      const run = runScript(RESTORE_PATH, {
+        input: "y\n",
+        skipDumpFixture: true,
+        files: dumps,
+        config: STOCK_CONFIG.concat(how.extraConfig || []),
+        args: how.args,
+      });
+
+      expect(run.status).toBe(0);
+      expect(run.databaseArguments).toContain(
+        `${CONTAINER_DATA_DIR}/db-17.backup`,
+      );
+      expect(summaryLine(run.stdout, "Made")).toMatch(
+        /, (\d+) days old, 5 bytes, its name does not say which OneUptime made it$/,
+      );
+      expect(summaryLine(run.stdout, "Chosen")).toBe(chosen);
+      expect(summaryLine(run.stdout, "Not the newest")).toMatch(
+        new RegExp(`^${newest.replace(/\./g, "\\.")} is newer: `),
+      );
+    },
+  );
+
+  test("DATABASE_RESTORE_FILENAME=db-31.backup, the default an install from before keeps, restores the newest, and says why", () => {
+    const files = Object.assign({}, dumps, {
+      "Backups/db-31.backup": { content: "PGDMP", mtime: daysAgo(35) },
+    });
+    const kept = runScript(RESTORE_PATH, {
+      input: "y\n",
+      skipDumpFixture: true,
+      files: files,
+      extraConfig: ["DATABASE_RESTORE_FILENAME=db-31.backup"],
+    });
+    const named = runScript(RESTORE_PATH, {
+      input: "y\n",
+      skipDumpFixture: true,
+      files: files,
+      args: ["db-31.backup"],
+    });
+
+    expect(kept.status).toBe(0);
+    expect(kept.databaseArguments).toContain(`${CONTAINER_DATA_DIR}/${newest}`);
+    expect(summaryLine(kept.stdout, "Chosen")).toBe(
+      "the newest backup in the folder: DATABASE_RESTORE_FILENAME=db-31.backup is the default older releases shipped, not a choice (npm run restore -- db-31.backup restores that one)",
+    );
+    expect(named.status).toBe(0);
+    expect(named.databaseArguments).toContain(
+      `${CONTAINER_DATA_DIR}/db-31.backup`,
+    );
+  });
+
+  test("a backup named by its path is read where it is", () => {
+    const elsewhere = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-elsewhere-"),
+    );
+
+    try {
+      fs.writeFileSync(path.join(elsewhere, older), "PGDMP");
+      const run = runScript(RESTORE_PATH, {
+        input: "y\n",
+        skipDumpFixture: true,
+        files: dumps,
+        config: STOCK_CONFIG,
+        args: [path.join(elsewhere, older)],
+      });
+
+      expect(run.status).toBe(0);
+      expect(run.databaseArguments).toContain(
+        `--volume=${elsewhere}:${CONTAINER_DATA_DIR}`,
+      );
+      expect(run.databaseArguments).toContain(`${CONTAINER_DATA_DIR}/${older}`);
+    } finally {
+      fs.rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  test("a folder with no backup says so, and restores nothing", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      skipDumpFixture: true,
+      config: STOCK_CONFIG,
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.databaseCommand).toBe("");
+    expect(run.stderr).toContain("Restore failed: there is no backup in ");
+  });
+
+  test("a backup that is not there says so, and lists the ones that are", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      skipDumpFixture: true,
+      files: dumps,
+      config: STOCK_CONFIG,
+      args: ["db-05.backup"],
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.databaseCommand).toBe("");
+    expect(run.stderr).toContain("backup file not found or empty");
+    expect(run.stdout).toContain(`  ${newest}: `);
+  });
+});
+
+/*
+ * #12896: restore.sh used to pg_restore --clean --if-exists into the live
+ * database. --clean drops only what the dump holds, so a table a newer
+ * release had added kept the tables it refers to, and the database became a
+ * mix of two points in time. It now restores as the Enterprise restore does:
+ * into a new database, brought up to this OneUptime with npm run migrate,
+ * which takes the live one's place only once all that worked, with
+ * OneUptime stopped meanwhile. A step that fails says which it was, and
+ * leaves the live database as it was. RestoreRuntime.test.js runs it
+ * against a real PostgreSQL.
+ */
+describe("restore.sh restores into a new database and switches to it (#12896)", () => {
+  /** Where in a run's calls the first one matching `pattern` is, or -1. */
+  function indexOf(run, pattern) {
+    return run.calls.findIndex((call) => {
+      return pattern.test(call);
+    });
+  }
+
+  /** The time in the names of the databases a run made, as it wrote it. */
+  function restoreTimeOf(run) {
+    const create = run.calls.find((call) => {
+      return call.includes("CREATE DATABASE");
+    });
+    return /_restore_(\d{14})"/.exec(create)[1];
+  }
+
+  /** Every statement a run gave psql that renames a database, in order. */
+  function renamesIn(run) {
+    return run.databaseArguments.filter((argument) => {
+      return / RENAME TO /.test(argument);
+    });
+  }
+
+  test("it restores the backup into <name>_restore_<time>, made with the current database's encoding", () => {
+    const before = Date.now();
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_PG_FACTS: "true|LATIN1|0|true|postgres" },
+    });
+    const time = restoreTimeOf(run);
+    const made = Date.UTC(
+      Number(time.slice(0, 4)),
+      Number(time.slice(4, 6)) - 1,
+      Number(time.slice(6, 8)),
+      Number(time.slice(8, 10)),
+      Number(time.slice(10, 12)),
+      Number(time.slice(12, 14)),
+    );
+
+    expect(run.status).toBe(0);
+    // In UTC, when it ran.
+    expect(made).toBeGreaterThanOrEqual(before - 1000);
+    expect(made).toBeLessThanOrEqual(Date.now());
+    expect(run.databaseArguments).toContain(
+      `--command=CREATE DATABASE "oneuptimedb_restore_${time}" TEMPLATE template0 ENCODING 'LATIN1'`,
+    );
+    expect(
+      run.calls.find((call) => {
+        return RESTORE_INTO.test(call);
+      }),
+    ).toContain(
+      `--dbname=postgresql://postgres@localhost:5432/oneuptimedb_restore_${time} ${CONTAINER_DATA_DIR}/db-31.backup`,
+    );
+  });
+
+  test("what it restores belongs to the user OneUptime connects as", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      extraConfig: ["DATABASE_USERNAME=oneuptime_owner"],
+    });
+    const time = restoreTimeOf(run);
+
+    expect(run.status).toBe(0);
+    expect(run.databaseArguments).toContain(
+      `--command=CREATE DATABASE "oneuptimedb_restore_${time}" OWNER "oneuptime_owner" TEMPLATE template0 ENCODING 'UTF8'`,
+    );
+    expect(run.databaseArguments).toContain("--role=oneuptime_owner");
+  });
+
+  test("it brings the restored database up to this OneUptime, and only then puts it in the current one's place", () => {
+    const run = runScript(RESTORE_PATH, { input: "y\n" });
+    const time = restoreTimeOf(run);
+    const restored = indexOf(run, RESTORE_INTO);
+    const migrated = run.calls.indexOf(
+      `docker compose run --rm -T -e DATABASE_NAME=oneuptimedb_restore_${time} app npm run migrate`,
+    );
+    const switched = indexOf(run, / RENAME TO /);
+    const switchStatements = run.databaseArguments.slice(
+      run.databaseArguments.indexOf(
+        `--command=ALTER DATABASE "oneuptimedb" WITH ALLOW_CONNECTIONS false`,
+      ),
+    );
+
+    expect(run.status).toBe(0);
+    expect(restored).toBeGreaterThan(-1);
+    expect(migrated).toBeGreaterThan(restored);
+    expect(switched).toBeGreaterThan(migrated);
+    // The current database takes no new connections, the ones it has end,
+    // both names change in one transaction, and it takes connections again.
+    expect(switchStatements[1]).toMatch(
+      /^--command=DO \$\$ .*pg_terminate_backend/,
+    );
+    expect(switchStatements.slice(2, 4)).toEqual([
+      `--command=ALTER DATABASE "oneuptimedb" RENAME TO "oneuptimedb_old_${time}"; ALTER DATABASE "oneuptimedb_restore_${time}" RENAME TO "oneuptimedb"`,
+      `--command=ALTER DATABASE "oneuptimedb_old_${time}" WITH ALLOW_CONNECTIONS true`,
+    ]);
+    expect(renamesIn(run)).toHaveLength(1);
+    expect(run.stdout).toContain(
+      `The database from before the restore is kept as oneuptimedb_old_${time}. Once you are satisfied with the restored data, drop it:`,
+    );
+    expect(run.stdout).toContain(
+      `  docker compose exec postgres psql -U postgres -d postgres -c 'DROP DATABASE "oneuptimedb_old_${time}"'`,
+    );
+  });
+
+  test("it stops OneUptime before it changes anything, and starts it with npm start once the restored database is in place", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: {
+        STUB_RUNNING:
+          "app ingress probe-1 global-runner postgres valkey clickhouse clamav",
+      },
+    });
+    const stopped = run.calls.indexOf(
+      "docker compose stop app ingress probe-1 global-runner",
+    );
+    const changes = changesMade(run);
+
+    expect(run.status).toBe(0);
+    // The datastores keep running: the restore needs them.
+    expect(changes[0]).toBe(
+      "docker compose stop app ingress probe-1 global-runner",
+    );
+    expect(stopped).toBeLessThan(indexOf(run, /\/usr\/bin\/pg_dump /));
+    expect(stopped).toBeLessThan(indexOf(run, /CREATE DATABASE/));
+    expect(changes[changes.length - 1]).toBe("npm start");
+    expect(run.calls.indexOf("npm start")).toBeGreaterThan(
+      indexOf(run, / RENAME TO /),
+    );
+  });
+
+  test("with PostgreSQL of its own, it says how to drop the database it kept in SQL, not through this Docker Compose", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      extraConfig: ["DATABASE_RESTORE_HOST=db.internal.example.com"],
+    });
+    const time = restoreTimeOf(run);
+
+    expect(run.status).toBe(0);
+    expect(run.databaseCommand).toContain(
+      `@db.internal.example.com:5432/oneuptimedb_restore_${time} `,
+    );
+    expect(run.stdout).toContain(
+      `\n  DROP DATABASE "oneuptimedb_old_${time}";\n`,
+    );
+    expect(run.stdout).not.toContain("docker compose exec postgres");
+  });
+
+  test("on a server without Node.js, Docker Compose starts OneUptime and waits for its health checks", () => {
+    const run = runScript(RESTORE_PATH, { input: "y\n", withoutNode: true });
+
+    expect(run.status).toBe(0);
+    expect(run.npmCommand).toBe("");
+    expect(run.calls[run.calls.length - 1]).toBe(
+      "docker compose up --remove-orphans -d --wait",
+    );
+  });
+
+  test("OneUptime that was not running is left stopped, and told how to start", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_RUNNING: "postgres valkey clickhouse" },
+    });
+
+    expect(run.status).toBe(0);
+    expect(indexOf(run, /^docker compose (stop|start|up) |^npm /)).toBe(-1);
+    expect(run.stdout).toContain(
+      "OneUptime was not running: start it with npm start.",
+    );
+  });
+
+  test("it saves the current database to Backups/before-restore-<time>Z-v<version>.backup first, unless --no-safety-backup", () => {
+    const saved = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_APP_VERSION: "18.3.0" },
+    });
+    const copy = saved.backups.find((file) => {
+      return file.startsWith("before-restore-");
+    });
+    const dumped = indexOf(
+      saved,
+      /\/usr\/bin\/pg_dump --format=custom --dbname=postgresql:\/\/postgres@localhost:5432\/oneuptimedb /,
+    );
+
+    expect(saved.status).toBe(0);
+    expect(copy).toMatch(
+      /^before-restore-\d{4}-\d{2}-\d{2}T\d{4}Z-v18\.3\.0\.backup$/,
+    );
+    expect(dumped).toBeGreaterThan(indexOf(saved, /^docker compose stop /));
+    expect(dumped).toBeLessThan(indexOf(saved, /CREATE DATABASE/));
+    expect(saved.stdout).toContain(`npm run restore -- ${copy} restores it.`);
+
+    const unsaved = runScript(RESTORE_PATH, {
+      input: "y\n",
+      args: ["--no-safety-backup"],
+    });
+
+    expect(unsaved.status).toBe(0);
+    expect(unsaved.databaseCommand).not.toMatch(/pg_dump/);
+    expect(
+      unsaved.backups.filter((file) => {
+        return file.startsWith("before-restore-");
+      }),
+    ).toEqual([]);
+  });
+
+  test("a folder with no room for that copy stops the restore before the database is touched", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      skipDumpFixture: true,
+      files: {
+        [`Backups/${dumpName(daysAgo(1), "18.3.0")}`]: "x".repeat(10240),
+      },
+      env: { STUB_DF_AVAILABLE_KB: "11", STUB_APP_VERSION: "18.3.0" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(
+      "Restore failed at: Saving the current database to before-restore-",
+    );
+    expect(run.stderr).toContain("has 11.0 KB free");
+    expect(run.stderr).toContain("npm run restore -- --no-safety-backup");
+    expect(indexOf(run, /CREATE DATABASE|\/usr\/bin\/pg_dump /)).toBe(-1);
+    expect(run.calls[run.calls.length - 1]).toBe(
+      "docker compose start app ingress",
+    );
+  });
+
+  test.each([
+    [
+      "the backup does not read",
+      { STUB_LIST_EXIT: "1" },
+      "Checking the backup",
+      1,
+      false,
+      false,
+    ],
+    [
+      "PostgreSQL does not answer",
+      { STUB_PG_CONNECT_EXIT: "2" },
+      "Checking PostgreSQL",
+      1,
+      false,
+      false,
+    ],
+    [
+      "the copy of the current database fails half way",
+      { STUB_DUMP: "fail-after-writing" },
+      "Saving the current database to before-restore-",
+      1,
+      true,
+      false,
+    ],
+    [
+      "PostgreSQL makes no new database",
+      { STUB_PG_CREATE_EXIT: "1" },
+      "Restoring the backup into a new database, oneuptimedb_restore_",
+      1,
+      true,
+      false,
+    ],
+    [
+      "pg_restore fails",
+      { STUB_RESTORE: "fail" },
+      "Restoring the backup into a new database, oneuptimedb_restore_",
+      2,
+      true,
+      true,
+    ],
+    [
+      "the migrations fail",
+      { STUB_MIGRATE_EXIT: "1" },
+      "Bringing oneuptimedb_restore_",
+      1,
+      true,
+      true,
+    ],
+    [
+      "the switch fails",
+      { STUB_PG_RENAME_EXIT: "1" },
+      "Switching oneuptimedb to the restored database",
+      1,
+      true,
+      true,
+    ],
+  ])(
+    "when %s, it says which step failed, drops what it made, starts what it stopped and leaves the database as it was",
+    (_what, env, step, status, stopsFirst, madeOne) => {
+      const run = runScript(RESTORE_PATH, { input: "y\n", env: env });
+      const dropped = indexOf(
+        run,
+        /DROP DATABASE IF EXISTS "oneuptimedb_restore_\d{14}"/,
+      );
+      const stopped = indexOf(run, /^docker compose stop /);
+
+      expect(run.status).toBe(status);
+      expect(run.stderr).toContain(`Restore failed at: ${step}`);
+      expect(run.stderr).toContain("oneuptimedb was not changed.");
+      expect(run.stdout).not.toContain("Restore Completed");
+      expect(run.npmCommand).toBe("");
+      // No copy of the current database left half written.
+      expect(
+        run.backups.filter((file) => {
+          return file.endsWith(".partial");
+        }),
+      ).toEqual([]);
+
+      // Renamed nothing: the one rename tried, when the switch fails, was undone with its transaction.
+      expect(renamesIn(run)).toHaveLength(step.startsWith("Switching") ? 1 : 0);
+
+      if (madeOne) {
+        expect(dropped).toBeGreaterThan(indexOf(run, /CREATE DATABASE/));
+        expect(run.stderr).toMatch(
+          /The new database oneuptimedb_restore_\d{14} was dropped\./,
+        );
+      } else {
+        expect(dropped).toBe(-1);
+      }
+
+      if (stopsFirst) {
+        expect(stopped).toBeGreaterThan(-1);
+        expect(run.calls[run.calls.length - 1]).toBe(
+          "docker compose start app ingress",
+        );
+      } else {
+        expect(changesMade(run)).toEqual([]);
+      }
+    },
+  );
+
+  test("if OneUptime does not start on the restored database, the one from before goes back in its place", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_NPM_EXIT: "1" },
+    });
+    const time = restoreTimeOf(run);
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("Restore failed at: Starting OneUptime.");
+    expect(renamesIn(run)).toEqual([
+      `--command=ALTER DATABASE "oneuptimedb" RENAME TO "oneuptimedb_old_${time}"; ALTER DATABASE "oneuptimedb_restore_${time}" RENAME TO "oneuptimedb"`,
+      `--command=ALTER DATABASE "oneuptimedb" RENAME TO "oneuptimedb_restore_${time}"; ALTER DATABASE "oneuptimedb_old_${time}" RENAME TO "oneuptimedb"`,
+    ]);
+    expect(run.stderr).toContain(
+      `The database from before the restore is back as oneuptimedb, and OneUptime was started on it. The restored one is kept as oneuptimedb_restore_${time}.`,
+    );
+    // Stopped again after npm start, before the switch back, and started on the database from before.
+    const stoppedAgain = run.calls.lastIndexOf(
+      "docker compose stop app ingress",
+    );
+    expect(stoppedAgain).toBeGreaterThan(run.calls.indexOf("npm start"));
+    expect(stoppedAgain).toBeLessThan(
+      indexOf(run, /"oneuptimedb_old_\d{14}" RENAME TO "oneuptimedb"/),
+    );
+    expect(run.calls[run.calls.length - 1]).toBe(
+      "docker compose start app ingress",
+    );
+  });
+
+  test("a backup a newer OneUptime made is refused before anything changes; an older one's is brought up to this one", () => {
+    const refused = runScript(RESTORE_PATH, {
+      input: "y\n",
+      skipDumpFixture: true,
+      files: { [`Backups/${dumpName(daysAgo(1), "18.4.0")}`]: "PGDMP" },
+      env: { STUB_APP_VERSION: "18.3.0" },
+    });
+
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain(
+      "OneUptime 18.4.0 made this backup, which is newer than this installation (18.3.0). Update OneUptime first",
+    );
+    expect(changesMade(refused)).toEqual([]);
+
+    const older = runScript(RESTORE_PATH, {
+      input: "y\n",
+      skipDumpFixture: true,
+      files: { [`Backups/${dumpName(daysAgo(1), "18.2.0")}`]: "PGDMP" },
+      env: { STUB_APP_VERSION: "18.3.0" },
+    });
+
+    expect(older.status).toBe(0);
+    expect(older.stdout).toContain(
+      "OneUptime 18.2.0 made it. The restore brings its data up to 18.3.0.",
+    );
+  });
+
+  test("a user that may not create databases is told so, as the Enterprise restore tells it, before anything changes", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_PG_FACTS: "false|UTF8|0|true|postgres" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(
+      "The database user postgres may not create databases, which a restore needs: it restores into a new database beside the current one. Run ALTER USER postgres CREATEDB; and try again.",
+    );
+    expect(changesMade(run)).toEqual([]);
+  });
+
+  test("a user that may not rename the database (not its owner, nor a superuser) is told so before anything changes, not once the backup is restored", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_PG_FACTS: "true|UTF8|0|false|oneuptime" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("Restore failed at: Checking PostgreSQL.");
+    expect(run.stderr).toContain(
+      "The database user postgres may not rename oneuptimedb, which a restore needs: it puts the restored database in its place. oneuptimedb belongs to oneuptime: set DATABASE_RESTORE_USERNAME and DATABASE_RESTORE_PASSWORD in config.env to that user, or to a superuser, and try again.",
+    );
+    // Before it asks.
+    expect(run.stdout).not.toContain("How it restores:");
+    expect(changesMade(run)).toEqual([]);
+  });
+
+  test("a database that is not there yet is made from the backup under its name", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_PG_FACTS: "true||0|true|" },
+    });
+    const time = restoreTimeOf(run);
+
+    expect(run.status).toBe(0);
+    expect(run.databaseArguments).toContain(
+      `--command=CREATE DATABASE "oneuptimedb_restore_${time}" TEMPLATE template0 ENCODING 'UTF8'`,
+    );
+    expect(renamesIn(run)).toEqual([
+      `--command=ALTER DATABASE "oneuptimedb_restore_${time}" RENAME TO "oneuptimedb"`,
+    ]);
+    // Nothing to copy first, and nothing kept.
+    expect(run.databaseCommand).not.toMatch(/pg_dump/);
+    expect(run.stdout).not.toContain("_old_");
+  });
+
+  test("a database OneUptime does not use is restored with OneUptime left running", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      extraConfig: ["DATABASE_RESTORE_NAME=reportsdb"],
+    });
+    const time = restoreTimeOf(run);
+
+    expect(run.status).toBe(0);
+    expect(renamesIn(run)).toEqual([
+      `--command=ALTER DATABASE "reportsdb" RENAME TO "reportsdb_old_${time}"; ALTER DATABASE "reportsdb_restore_${time}" RENAME TO "reportsdb"`,
+    ]);
+    expect(
+      indexOf(run, /^docker compose (stop|start|run|up) | valkey sh -s$|^npm /),
+    ).toBe(-1);
+  });
+
+  test("it clears the permissions OneUptime cached from the data before, in Valkey, and goes on when it cannot", () => {
+    const run = runScript(RESTORE_PATH, { input: "y\n" });
+
+    expect(run.status).toBe(0);
+    expect(run.valkeyInput).toBe(read(CLEAR_CACHES_PATH));
+    expect(run.calls).toContain(
+      "docker compose exec -T -e RESTORE_VALKEY_DB=0 valkey sh -s",
+    );
+    expect(indexOf(run, / valkey sh -s$/)).toBeGreaterThan(
+      indexOf(run, / RENAME TO /),
+    );
+    expect(run.stdout).toContain("Cleared 3 cached permission sets.");
+
+    const otherDatabase = runScript(RESTORE_PATH, {
+      input: "y\n",
+      extraConfig: ["VALKEY_DB=", "REDIS_DB=2"],
+    });
+
+    expect(otherDatabase.calls).toContain(
+      "docker compose exec -T -e RESTORE_VALKEY_DB=2 valkey sh -s",
+    );
+
+    const down = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_VALKEY: "fail" },
+    });
+
+    expect(down.status).toBe(0);
+    expect(down.stdout).toContain(
+      "Valkey did not answer, so the cached permissions were not cleared. They expire on their own within a day.",
+    );
+
+    const elsewhere = runScript(RESTORE_PATH, {
+      input: "y\n",
+      extraConfig: ["VALKEY_HOST=valkey.internal.example.com"],
+    });
+
+    expect(elsewhere.status).toBe(0);
+    expect(elsewhere.valkeyInput).toBeUndefined();
+    expect(elsewhere.stdout).toContain(
+      "Valkey is at valkey.internal.example.com, not in this Docker Compose, so the cached permissions were not cleared.",
+    );
+  });
+
+  test("an option it does not take, or a database name it cannot quote, stops it before anything runs", () => {
+    const option = runScript(RESTORE_PATH, {
+      input: "y\n",
+      args: ["--force"],
+    });
+
+    expect(option.status).toBe(1);
+    expect(option.stderr).toContain(
+      "Restore aborted: restore.sh does not take --force.",
+    );
+    expect(option.databaseCommand).toBe("");
+
+    const name = runScript(RESTORE_PATH, {
+      input: "y\n",
+      extraConfig: ["DATABASE_RESTORE_NAME=oneuptime db"],
+    });
+
+    expect(name.status).toBe(1);
+    expect(name.stderr).toContain(
+      'Restore aborted: DATABASE_RESTORE_NAME is "oneuptime db".',
+    );
+    expect(name.databaseCommand).toBe("");
+  });
+});
+
+/*
+ * What restore.sh runs in the Valkey container to clear the permissions
+ * OneUptime cached (#12896), with valkey-cli stubbed: Valkey holds the keys
+ * given, and the stub records what it was told to unlink.
+ */
+function clearCaches(keys, env) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-caches-"));
+
+  try {
+    const keysFile = path.join(directory, "keys");
+    const unlinked = path.join(directory, "unlinked");
+    const seen = path.join(directory, "seen");
+    fs.writeFileSync(keysFile, keys.map((key) => `${key}\n`).join(""));
+    fs.mkdirSync(path.join(directory, "bin"));
+    fs.writeFileSync(
+      path.join(directory, "bin", "valkey-cli"),
+      [
+        "#!/bin/bash",
+        `printf '%s|%s\\n' "\${REDISCLI_AUTH:-}" "$2" >> ${JSON.stringify(seen)}`,
+        'if [ "$1" = "-n" ]; then shift 2; fi',
+        'case "$1" in',
+        '  PING) if [ -n "${STUB_VALKEY_DOWN:-}" ]; then echo "Could not connect to Valkey" >&2; exit 1; fi; echo PONG ;;',
+        '  --scan) prefix="${3%\\*}"; while IFS= read -r key; do case "$key" in "$prefix"*) printf "%s\\n" "$key" ;; esac; done < ' +
+          JSON.stringify(keysFile) +
+          " ;;",
+        `  UNLINK) shift; printf '%s\\n' "$@" >> ${JSON.stringify(unlinked)}; echo "$#" ;;`,
+        "esac",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const result = spawnSync("sh", [CLEAR_CACHES_PATH], {
+      encoding: "utf8",
+      env: Object.assign(
+        {},
+        process.env,
+        { PATH: `${path.join(directory, "bin")}:${process.env.PATH}` },
+        env || {},
+      ),
+    });
+
+    return {
+      status: result.status,
+      stdout: result.stdout || "",
+      stderr: result.stderr || "",
+      unlinked: fs.existsSync(unlinked)
+        ? fs.readFileSync(unlinked, "utf8").split("\n").slice(0, -1)
+        : [],
+      seen: fs.existsSync(seen)
+        ? fs.readFileSync(seen, "utf8").split("\n").slice(0, -1)
+        : [],
+    };
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+describe("Scripts/Install/ClearPermissionCaches.sh (#12896)", () => {
+  const USER = "550e8400-e29b-41d4-a716-446655440000";
+  const PROJECT = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+
+  test("it deletes each user's cached permission sets and nothing else, and says how many", () => {
+    const run = clearCaches(
+      [
+        `user-${USER}`,
+        `project-permissions-${USER}:${PROJECT}`,
+        `user-last-active-${USER}`,
+        `user-${USER}-extra`,
+        "bull:telemetry:1",
+        "session-abc",
+        // Never split into two keys, one of them a real one.
+        `project-permissions-x user-${USER}`,
+      ],
+      { VALKEY_PASSWORD: "valkey secret", RESTORE_VALKEY_DB: "2" },
+    );
+
+    expect(run.status).toBe(0);
+    expect(run.unlinked.sort()).toEqual(
+      [`project-permissions-${USER}:${PROJECT}`, `user-${USER}`].sort(),
+    );
+    expect(run.stdout.trim()).toBe("2");
+    // As the Valkey service's health check signs in: REDISCLI_AUTH, never -a.
+    expect(new Set(run.seen)).toEqual(new Set(["valkey secret|2"]));
+  });
+
+  test("it deletes them 500 at a time, and adds up what each batch deleted", () => {
+    const keys = Array.from({ length: 1200 }, (_, index) => {
+      return `project-permissions-${USER}:${String(index).padStart(12, "0")}`;
+    });
+    const run = clearCaches(keys, { RESTORE_VALKEY_DB: "0" });
+
+    expect(run.status).toBe(0);
+    expect(run.unlinked).toHaveLength(1200);
+    expect(run.stdout.trim()).toBe("1200");
+  });
+
+  test("Valkey that does not answer is an error, and nothing is deleted", () => {
+    const run = clearCaches([`user-${USER}`], { STUB_VALKEY_DOWN: "1" });
+
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain("Valkey did not answer PING.");
+    expect(run.unlinked).toEqual([]);
+  });
+
+  test("it clears what the Enterprise restore clears: the permission namespaces' keys", () => {
+    const namespaces = read(
+      path.join(
+        REPO_ROOT,
+        "packages/Common/Server/Types/Permission/PermissionNamespace.ts",
+      ),
+    );
+    const script = read(CLEAR_CACHES_PATH);
+    const global = /GlobalPermission = "([^"]+)"/.exec(namespaces)[1];
+    const project = /ProjectPermission = "([^"]+)"/.exec(namespaces)[1];
+
+    expect(script).toContain(`--pattern '${global}-*'`);
+    expect(script).toContain(`--pattern '${project}-*'`);
+    expect(
+      read(path.join(REPO_ROOT, "ee/Server/Backup/BackupCaches.ts")),
+    ).toContain(
+      "export const RESTORE_CLEARED_CACHE_PREFIXES: ReadonlyArray<string> = [\n  GLOBAL_PERMISSION_PREFIX,\n  PROJECT_PERMISSION_PREFIX,\n];",
     );
   });
 });

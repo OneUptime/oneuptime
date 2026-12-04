@@ -1,5 +1,8 @@
 import { translationKey } from "../Translator";
-import { BackupScriptRun } from "../Backup/BackupScriptRun";
+import {
+  BackupScriptRun,
+  isBackupScriptClickhouseFailed,
+} from "../Backup/BackupScriptRun";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
   ServerGlobalProbesStatus,
@@ -454,15 +457,20 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
  * What the Backups check says when `npm run backup` made the last backup
  * (#7026), where it differs from SERVER_SETUP_STATUS_WORDS: what it is
  * backed up with, and why a run that failed did - the script prints that,
- * on the server, not the server.
+ * on the server, not the server. A run that backed up PostgreSQL but not
+ * the ClickHouse it was asked for says which part failed (#12910).
  */
 export const SERVER_SETUP_BACKUP_SCRIPT_WORDS: {
   done: string;
   failed: string;
+  clickhouseFailed: string;
 } = {
   done: translationKey("Backed up with npm run backup."),
   failed: translationKey(
     "npm run backup did not finish a backup. Run it on the server to see why.",
+  ),
+  clickhouseFailed: translationKey(
+    "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.",
   ),
 };
 
@@ -1050,7 +1058,8 @@ export default class ServerSetupChecklistUtil {
    *   - A scheduled backup: done or failing, as #6824 had it. A failed one
    *     is the server's own job failing, and no confirmation undoes it.
    *   - A script's run: done while it is less than a week old, then out of
-   *     date (stale); failing when pg_dump did not finish. The script is the
+   *     date (stale); failing when pg_dump did not finish, or when it did
+   *     and the ClickHouse part asked for failed (#12910). The script is the
    *     operator's own cron job, which they may retire for backups the
    *     server cannot see, so a confirmation made after the run - "This
    *     server is backed up", offered while it is failing or out of date -
@@ -1114,12 +1123,15 @@ export default class ServerSetupChecklistUtil {
       const isStale: boolean =
         now.getTime() - scriptAt >
         SERVER_SETUP_BACKUP_STALE_AFTER_DAYS * 24 * 60 * 60 * 1000;
+      const isClickhouseFailed: boolean =
+        isBackupScriptClickhouseFailed(script);
 
-      const status: ServerSetupStatus = !script.succeeded
-        ? ServerSetupStatus.Failing
-        : isStale
-          ? ServerSetupStatus.Stale
-          : ServerSetupStatus.Done;
+      const status: ServerSetupStatus =
+        !script.succeeded || isClickhouseFailed
+          ? ServerSetupStatus.Failing
+          : isStale
+            ? ServerSetupStatus.Stale
+            : ServerSetupStatus.Done;
 
       return withBackupFacts(
         ServerSetupChecklistUtil.result({
@@ -1127,9 +1139,11 @@ export default class ServerSetupChecklistUtil {
           status: status,
           facts: facts,
           time: script.at,
-          reason: script.succeeded
-            ? null
-            : SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed,
+          reason: !script.succeeded
+            ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed
+            : isClickhouseFailed
+              ? SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed
+              : null,
           // Offered while it fails or is out of date: the operator's word then.
           isChoiceApplicable: true,
         }),
