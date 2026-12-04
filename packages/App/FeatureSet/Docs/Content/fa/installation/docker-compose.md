@@ -427,7 +427,7 @@ PostgreSQL هر چیزی را که پیکربندی می‌کنید نگه می�
 npm run backup
 ```
 
-Docker را مستقیماً بدون `sudo` اجرا می‌کند و `Backups/db-<day of the month>.backup` را می‌نویسد، پس پشتیبان‌های روزانه جای پشتیبان‌های یک ماه پیش را می‌گیرند. دست‌کم روزی یک بار اجرا کنید و از `config.env` (به‌ویژه `ENCRYPTION_SECRET`) جداگانه نسخهٔ پشتیبان بگیرید.
+It runs Docker directly without `sudo` and writes `Backups/db-<date>T<time>Z-v<version>.backup`, named for when it started, in UTC, and the OneUptime version that made it. After a good backup it deletes the ones made more than `BACKUP_KEEP_DAYS` days before it (14 by default; 0 keeps them all), and it refuses to start when the folder has less room than the last backup's size and a fifth more, rather than fill the disk the database lives on. Run it at least once a day, and back up `config.env` (especially `ENCRYPTION_SECRET`) separately.
 
 هر اجرا به OneUptime می‌گوید چطور پیش رفت، پس راه‌اندازی سرور در Admin Dashboard نشان می‌دهد آخرین پشتیبان کی تمام شد، و وقتی پشتیبانی شکست خورده یا آخرینش بیش از یک هفته پیش است، آن را می‌گوید. اجرایی که dump آن شکست خورده، این را می‌گوید و با خطا تمام می‌شود، تا یک کار cron هم بفهمد.
 
@@ -457,12 +457,12 @@ services:
 
 ClickHouse تله‌متری شما را در ولوم Docker به نام `oneuptime_clickhouse` نگه می‌دارد. برای پشتیبان‌گیری از ClickHouse در کنار PostgreSQL:
 
-- **نصب‌های کوچک**: گزینهٔ `--with-clickhouse` را بدهید (`npm run backup -- --with-clickhouse` یا `BACKUP_CLICKHOUSE=true` را در `config.env` بگذارید) تا هر جدول ClickHouse به `Backups/clickhouse-<day>/` برون‌بری شود.
+- **نصب‌های کوچک**: گزینهٔ `--with-clickhouse` را بدهید (`npm run backup -- --with-clickhouse` یا `BACKUP_CLICKHOUSE=true` را در `config.env` بگذارید) تا هر جدول ClickHouse به `Backups/clickhouse-<date>T<time>Z-v<version>/` برون‌بری شود.
 - **حجم‌های بزرگ تله‌متری (`BACKUP DATABASE` بومی)**: مقدار `CLICKHOUSE_BACKUP_DESTINATION` را در `config.env` روی یک مقصد پشتیبان ClickHouse مانند `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` یا `Disk('backups', 'clickhouse-{DAY}')` بگذارید و `npm run backup -- --clickhouse-native-backup` را اجرا کنید (یا `CLICKHOUSE_NATIVE_BACKUP=true` را تنظیم کنید). ClickHouse بدون ارسال ردیف‌ها از طریق stdout مستقیماً در فضای ذخیره‌سازی شیء یا دیسک پشتیبان می‌نویسد؛ نگهدارنده‌های `{DAY}` و `{TIMESTAMP}` خودکار جایگزین می‌شوند.
 
 When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.
 
-برای بازیابی PostgreSQL، آن را در حال اجرا نگه دارید، مقادیر `DATABASE_RESTORE_*` را در `config.env` تنظیم کنید (خالی گذاشتن `DATABASE_RESTORE_PASSWORD` از `DATABASE_PASSWORD` استفاده می‌کند) و `DATABASE_RESTORE_FILENAME` را روی پشتیبان مورد نظر مانند `db-31.backup` بگذارید. سپس `npm run restore` (یا `bash restore.sh`) را اجرا کنید. پایگاه داده مقصد باید از پیش وجود داشته باشد؛ در نصب در حال اجرا وجود دارد.
+To restore PostgreSQL, keep PostgreSQL running and set `DATABASE_RESTORE_*` in `config.env` (leaving `DATABASE_RESTORE_PASSWORD` empty reuses `DATABASE_PASSWORD`). Then run `npm run restore` (or `bash restore.sh`): it restores the newest backup in the `Backups` folder, and before it asks, it shows when that backup was made, how old it is, its size and the version that made it, and lists the five newest. To restore another one, name it: `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`, or set `DATABASE_RESTORE_FILENAME` to its name. Backups an older release named `db-<day of the month>.backup` restore the same way. The database it restores into has to exist already; on a running installation it does.
 
 > [!CAUTION]
 > `restore.sh` پیش از ساختن دوبارهٔ هر شیء موجود در پشتیبان، آن را از پایگاه دادهٔ مقصد حذف می‌کند. پیش از شروع پرسش می‌کند؛ نام پایگاه داده‌ای را که نشان می‌دهد بررسی کنید.

@@ -427,7 +427,7 @@ PostgreSQL には、モニター、インシデント、ステータスページ
 npm run backup
 ```
 
-`sudo` なしで Docker を直接実行し、`Backups/db-<day of the month>.backup` を書き込むため、毎日のバックアップは 1 か月前のものを置き換えます。少なくとも 1 日 1 回実行し、`config.env`（特に `ENCRYPTION_SECRET`）は別途バックアップしてください。
+It runs Docker directly without `sudo` and writes `Backups/db-<date>T<time>Z-v<version>.backup`, named for when it started, in UTC, and the OneUptime version that made it. After a good backup it deletes the ones made more than `BACKUP_KEEP_DAYS` days before it (14 by default; 0 keeps them all), and it refuses to start when the folder has less room than the last backup's size and a fifth more, rather than fill the disk the database lives on. Run it at least once a day, and back up `config.env` (especially `ENCRYPTION_SECRET`) separately.
 
 実行のたびに結果が OneUptime に伝わるため、Admin Dashboard の サーバーの設定 には前回のバックアップがいつ終わったかが表示され、バックアップが失敗したときや前回のものが 1 週間以上前のときはそう表示されます。ダンプに失敗した実行はその旨を表示してエラーで終了するので、cron ジョブでも分かります。
 
@@ -457,12 +457,12 @@ services:
 
 ClickHouse はテレメトリを Docker ボリューム `oneuptime_clickhouse` に保存しています。PostgreSQL とあわせて ClickHouse もバックアップするには次のようにします。
 
-- **小規模インスタンス**: `--with-clickhouse` を渡して（`npm run backup -- --with-clickhouse`、または `config.env` に `BACKUP_CLICKHOUSE=true` を設定）、各 ClickHouse テーブルを `Backups/clickhouse-<day>/` へエクスポートします。
+- **小規模インスタンス**: `--with-clickhouse` を渡して（`npm run backup -- --with-clickhouse`、または `config.env` に `BACKUP_CLICKHOUSE=true` を設定）、各 ClickHouse テーブルを `Backups/clickhouse-<date>T<time>Z-v<version>/` へエクスポートします。
 - **大規模テレメトリ（ネイティブ `BACKUP DATABASE`）**: `config.env` の `CLICKHOUSE_BACKUP_DESTINATION` に `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` や `Disk('backups', 'clickhouse-{DAY}')` などの ClickHouse バックアップ先を設定し、`npm run backup -- --clickhouse-native-backup` を実行します（または `CLICKHOUSE_NATIVE_BACKUP=true` を設定します）。ClickHouse は stdout 経由で行を流さずにオブジェクトストレージやバックアップディスクへ直接書き込み、`{DAY}` と `{TIMESTAMP}` のプレースホルダーを自動的に展開します。
 
 When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.
 
-PostgreSQL を復元するには、PostgreSQL を起動したまま `config.env` で `DATABASE_RESTORE_*` を設定し（`DATABASE_RESTORE_PASSWORD` を空のままにすると `DATABASE_PASSWORD` が使われます）、`DATABASE_RESTORE_FILENAME` に復元するバックアップ（例: `db-31.backup`）を設定します。続いて `npm run restore`（または `bash restore.sh`）を実行します。復元先のデータベースはすでに存在している必要があります。稼働中のインストールであれば存在します。
+To restore PostgreSQL, keep PostgreSQL running and set `DATABASE_RESTORE_*` in `config.env` (leaving `DATABASE_RESTORE_PASSWORD` empty reuses `DATABASE_PASSWORD`). Then run `npm run restore` (or `bash restore.sh`): it restores the newest backup in the `Backups` folder, and before it asks, it shows when that backup was made, how old it is, its size and the version that made it, and lists the five newest. To restore another one, name it: `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`, or set `DATABASE_RESTORE_FILENAME` to its name. Backups an older release named `db-<day of the month>.backup` restore the same way. The database it restores into has to exist already; on a running installation it does.
 
 > [!CAUTION]
 > `restore.sh` は、バックアップに含まれる各オブジェクトを復元先のデータベースから削除してから作り直します。開始前に確認を求めるので、表示されるデータベース名を確かめてください。

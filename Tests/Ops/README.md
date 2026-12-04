@@ -197,13 +197,20 @@ reads from `system.text_log`.
 
 `backup.sh` emits one custom-format (`--format=custom`) dump; `restore.sh` feeds
 it to `pg_restore`. The tests pin the flags and, more importantly, assert
-end-to-end that the artifact name `backup.sh` writes (`db-$(date +%d).backup`)
-is a name `DATABASE_RESTORE_FILENAME` in `config.example.env` can actually
-refer to — the coherence that was previously missing, when `backup.sh` wrote
+end-to-end that the dump `backup.sh` writes is the one `restore.sh` restores —
+the coherence that was previously missing, when `backup.sh` wrote
 `db-DD.sql`/`db-DD.tar` and the shipped restore default was `db-31.backup`.
 
-Both scripts are also checked with `bash -n`, and with `shellcheck` when it is
-on PATH (skipped, not failed, when it is not).
+Dumps are named for when they were made and the OneUptime that made them
+(`db-2026-12-04T0215Z-v18.3.0.backup`, #12903), by
+`Scripts/Install/BackupDumps.sh`, which both scripts source. The tests run its
+retention (with `BACKUP_KEEP_DAYS=7` and a backup a day, 7 dumps after 10
+days), the room check that refuses a run, and `restore.sh`'s choice of the
+newest dump unless told which, with the scripts' `docker`, `df` and `node`
+stubbed. Old `db-DD.backup` names still restore by name.
+
+The scripts and the library are also checked with `bash -n`, and with
+`shellcheck` when it is on PATH (skipped, not failed, when it is not).
 
 ### `ComposeDataStorePorts.test.js`
 

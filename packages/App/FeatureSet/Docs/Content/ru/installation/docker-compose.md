@@ -427,7 +427,7 @@ PostgreSQL хранит всё, что вы настраиваете: монит
 npm run backup
 ```
 
-Скрипт запускает Docker напрямую без `sudo` и записывает `Backups/db-<day of the month>.backup`, так что ежедневные копии заменяют копии месячной давности. Запускайте его хотя бы раз в день и отдельно сохраняйте `config.env` (особенно `ENCRYPTION_SECRET`).
+It runs Docker directly without `sudo` and writes `Backups/db-<date>T<time>Z-v<version>.backup`, named for when it started, in UTC, and the OneUptime version that made it. After a good backup it deletes the ones made more than `BACKUP_KEEP_DAYS` days before it (14 by default; 0 keeps them all), and it refuses to start when the folder has less room than the last backup's size and a fifth more, rather than fill the disk the database lives on. Run it at least once a day, and back up `config.env` (especially `ENCRYPTION_SECRET`) separately.
 
 Каждый запуск сообщает OneUptime, как он прошёл, поэтому «Настройка сервера» в Admin Dashboard показывает, когда завершилась последняя резервная копия, и предупреждает, если копия не удалась или последней больше недели. Запуск, чей дамп не удался, сообщает об этом и завершается с ошибкой, чтобы задание cron это заметило.
 
@@ -457,12 +457,12 @@ services:
 
 ClickHouse хранит телеметрию в томе Docker `oneuptime_clickhouse`. Чтобы создавать резервные копии ClickHouse вместе с PostgreSQL:
 
-- **Небольшие инсталляции**: передайте `--with-clickhouse` (`npm run backup -- --with-clickhouse` или задайте `BACKUP_CLICKHOUSE=true` в `config.env`), чтобы экспортировать каждую таблицу ClickHouse в `Backups/clickhouse-<day>/`.
+- **Небольшие инсталляции**: передайте `--with-clickhouse` (`npm run backup -- --with-clickhouse` или задайте `BACKUP_CLICKHOUSE=true` в `config.env`), чтобы экспортировать каждую таблицу ClickHouse в `Backups/clickhouse-<date>T<time>Z-v<version>/`.
 - **Большие объёмы телеметрии (встроенный `BACKUP DATABASE`)**: укажите в `CLICKHOUSE_BACKUP_DESTINATION` в `config.env` назначение резервной копии ClickHouse, например `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` или `Disk('backups', 'clickhouse-{DAY}')`, и выполните `npm run backup -- --clickhouse-native-backup` (или задайте `CLICKHOUSE_NATIVE_BACKUP=true`). ClickHouse записывает данные напрямую в объектное хранилище или на резервный диск без передачи строк через stdout; подстановки `{DAY}` и `{TIMESTAMP}` раскрываются автоматически.
 
 When the ClickHouse part of a run fails, the run ends with an error, and Server Setup shows the backup as failing: it says PostgreSQL was backed up but the ClickHouse backup failed.
 
-Чтобы восстановить PostgreSQL, оставьте PostgreSQL запущенным, задайте `DATABASE_RESTORE_*` в `config.env` (пустой `DATABASE_RESTORE_PASSWORD` использует `DATABASE_PASSWORD`), и укажите в `DATABASE_RESTORE_FILENAME` нужную копию, например `db-31.backup`. Затем выполните `npm run restore` (или `bash restore.sh`). Целевая база данных должна уже существовать; в работающей установке она есть.
+To restore PostgreSQL, keep PostgreSQL running and set `DATABASE_RESTORE_*` in `config.env` (leaving `DATABASE_RESTORE_PASSWORD` empty reuses `DATABASE_PASSWORD`). Then run `npm run restore` (or `bash restore.sh`): it restores the newest backup in the `Backups` folder, and before it asks, it shows when that backup was made, how old it is, its size and the version that made it, and lists the five newest. To restore another one, name it: `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`, or set `DATABASE_RESTORE_FILENAME` to its name. Backups an older release named `db-<day of the month>.backup` restore the same way. The database it restores into has to exist already; on a running installation it does.
 
 > [!CAUTION]
 > `restore.sh` удаляет из целевой базы данных каждый объект из резервной копии перед тем, как создать его заново. Перед началом скрипт спрашивает подтверждение; проверьте имя базы данных, которое он показывает.

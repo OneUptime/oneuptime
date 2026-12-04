@@ -142,6 +142,7 @@ const SOURCES: Record<string, string> = {
   addressNotSetUp:
     "packages/App/FeatureSet/StatusPage/src/Utils/AddressNotSetUp.ts",
   backup: "backup.sh",
+  backupDumps: "Scripts/Install/BackupDumps.sh",
   restore: "restore.sh",
   ingressConfig: "packages/Nginx/default.conf.template",
   ingressTemplates: "packages/Nginx/envsubst-on-templates.sh",
@@ -2211,7 +2212,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
   });
 
-  it("the backup reads config.env as text, runs docker without sudo, reuses DATABASE_PASSWORD when blank, and writes one file per day of the month", () => {
+  it("the backup reads config.env as text, runs docker without sudo, reuses DATABASE_PASSWORD when blank, names each dump for when it was made, and keeps BACKUP_KEEP_DAYS days of them", () => {
     const backup: string = readSource("backup");
     const config: Map<string, string> = configExample();
 
@@ -2223,11 +2224,30 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
     expect(backup).not.toContain("sudo docker run");
     expect(backup).toContain("docker run --net=host --rm");
-    // One name a run, worked out once: a backup past midnight is reported under the name it wrote.
-    expect(backup).toContain('BACKUP_FILE_NAME="db-$(date +%d).backup"');
+    /*
+     * One name a run, worked out once: a backup past midnight is reported
+     * under the name it wrote. When it started, in UTC, and the version that
+     * made it (#12903).
+     */
     expect(backup).toContain(
-      '--file="/var/lib/postgresql/data/$BACKUP_FILE_NAME"',
+      'BACKUP_FILE_NAME="$(backup_dump_name "$(backup_dump_now)" "$(backup_dumps_installed_version)")"',
     );
+    expect(backup).toContain(
+      '--file="/var/lib/postgresql/data/$BACKUP_PARTIAL_NAME"',
+    );
+    expect(readSource("backupDumps")).toContain(
+      'printf \'%s-%sZ-v%s.backup\\n\' "${3:-db}" "$1" "${2:-unknown}"',
+    );
+    // After a good dump, BACKUP_KEEP_DAYS days of them; a run without room is refused.
+    expect(backup).toContain('BACKUP_KEEP_DAYS="${BACKUP_KEEP_DAYS:-14}"');
+    expect(backup).toContain(
+      'backup_dumps_prune "$BACKUP_FOLDER" "$((10#$BACKUP_KEEP_DAYS))" "$BACKUP_FILE_NAME"',
+    );
+    expect(backup).toContain(
+      'if ! BACKUP_ROOM="$(backup_dumps_have_room "$BACKUP_FOLDER")"; then',
+    );
+    expect(readSource("backupDumps")).toContain("needed=$((size + size / 5))");
+    expect(config.get("BACKUP_KEEP_DAYS")).toBe("14");
     expect(config.get("DATABASE_BACKUP_DIRECTORY")).toBe("./Backups");
     expect(config.get("DATABASE_BACKUP_PASSWORD")).toBe("");
 
@@ -2235,7 +2255,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
       "Leave `DATABASE_BACKUP_PASSWORD` empty in `config.env` to reuse `DATABASE_PASSWORD` automatically",
     );
     expect(page).toContain(
-      "It runs Docker directly without `sudo` and writes `Backups/db-<day of the month>.backup`, so daily backups replace the ones from a month earlier.",
+      "It runs Docker directly without `sudo` and writes `Backups/db-<date>T<time>Z-v<version>.backup`, named for when it started, in UTC, and the OneUptime version that made it. After a good backup it deletes the ones made more than `BACKUP_KEEP_DAYS` days before it (14 by default; 0 keeps them all), and it refuses to start when the folder has less room than the last backup's size and a fifth more",
     );
   });
 
@@ -2277,7 +2297,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
   });
 
-  it("the restore asks first, drops what it restores, and restores into a database that exists", () => {
+  it("the restore asks first, restores the newest backup unless told which, drops what it restores, and restores into a database that exists", () => {
     const restore: string = readSource("restore");
     const command: string = blockFrom(restore, "/usr/bin/pg_restore", "\n");
     const config: Map<string, string> = configExample();
@@ -2287,11 +2307,18 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
     expect(command).toContain("--clean --if-exists");
     expect(command).not.toContain("--create");
-    expect(config.get("DATABASE_RESTORE_FILENAME")).toBe("db-31.backup");
+    // Empty: the newest backup in the folder (#12903).
+    expect(config.get("DATABASE_RESTORE_FILENAME")).toBe("");
+    expect(restore).toContain(
+      'DUMP_NAME="$(backup_dumps_newest "$RESTORE_FOLDER")"',
+    );
+    expect(restore).toContain(
+      "backup_dumps_newest_first \"$RESTORE_FOLDER\" | awk 'NR <= 5'",
+    );
     expect(config.get("DATABASE_RESTORE_PASSWORD")).toBe("");
 
     expect(page).toContain(
-      "`DATABASE_RESTORE_FILENAME` to the backup to restore, such as `db-31.backup`. Then run `npm run restore` (or `bash restore.sh`). The database it restores into has to exist already",
+      "Then run `npm run restore` (or `bash restore.sh`): it restores the newest backup in the `Backups` folder, and before it asks, it shows when that backup was made, how old it is, its size and the version that made it, and lists the five newest. To restore another one, name it: `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`, or set `DATABASE_RESTORE_FILENAME` to its name. Backups an older release named `db-<day of the month>.backup` restore the same way. The database it restores into has to exist already",
     );
     expect(page).toContain(
       "`restore.sh` drops every object in the backup from the target database before recreating it. It asks before it starts; check the database name it shows.",
