@@ -846,7 +846,7 @@ Until Let's Encrypt issues the certificate, the ingress serves a temporary self-
 - The domain's DNS record points at this server.
 - Port 80 is reachable from the internet, so Let's Encrypt can validate the domain.
 
-When an order fails, the app logs an error that starts with `CoreSSL:EnsurePrimaryHostCertificate`, followed by the reason:
+When an order fails, the app logs an error that starts with `CoreSSL:EnsurePrimaryHostCertificate`, followed on the same line by Let's Encrypt's own reason and what to do:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL

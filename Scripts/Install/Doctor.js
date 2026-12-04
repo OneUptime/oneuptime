@@ -1086,6 +1086,30 @@ const coreSslLogLinesOf = (output, limit) => {
 };
 
 /*
+ * Pure: the reason on the app's last CoreSSL failure line, or null. The
+ * app writes Let's Encrypt's own reason and its next step there (#12969):
+ * "CoreSSL:EnsurePrimaryHostCertificate: failed to provision SSL for
+ * <host>: <reason>".
+ */
+const coreSslReasonOf = (sslLog) => {
+  const lines = sslLog || [];
+
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = String(lines[index]);
+    const match =
+      line.indexOf("CoreSSL") !== -1
+        ? /failed to provision SSL for \S+?: (.+)$/.exec(line)
+        : null;
+
+    if (match && match[1].trim()) {
+      return match[1].trim();
+    }
+  }
+
+  return null;
+};
+
+/*
  * Pure: every service of the install (`docker compose config --services`)
  * against its container, and the last lines of the log of each that is not
  * running well (from `logsOf(service)`). `settings` are config.env's.
@@ -2043,8 +2067,10 @@ const proxyFindings = (publicUrl, host, response) => {
  * validTo, altNames } or { error }; `sslLog` the app's last CoreSSL lines.
  */
 const certificateFindings = (hostname, certificate, now, sslLog) => {
-  const logFix =
-    "Check that HOST's DNS record points at this server and port 80 is open to the internet, so Let's Encrypt can check the domain.";
+  // The app's last CoreSSL line says why, and what to do (#12969).
+  const logFix = coreSslReasonOf(sslLog)
+    ? "Do what the app's last CoreSSL line above says: it gives Let's Encrypt's own reason, and the next step."
+    : "Check that HOST's DNS record points at this server and port 80 is open to the internet, so Let's Encrypt can check the domain.";
 
   if (!certificate || certificate.error) {
     return [
@@ -3080,6 +3106,7 @@ module.exports = {
   withFewerFramesOf,
   logDetailsOf,
   coreSslLogLinesOf,
+  coreSslReasonOf,
   serviceFindings,
   dependsOnOf,
   waitingServicesOf,

@@ -1866,6 +1866,50 @@ describe("SetupHealthService", () => {
       ).toHaveLength(0);
     });
 
+    /*
+     * #12975: with PROVISION_SSL on (ssl.provision in the Helm chart) and no
+     * key set, the server makes its own key and orders certificates with
+     * it, so a failed order is a finding there too.
+     */
+    test("an installation with PROVISION_SSL on and no key set shows a failed order", async () => {
+      delete process.env[LETS_ENCRYPT_ACCOUNT_KEY];
+      const provisionSslBefore: string | undefined =
+        process.env["PROVISION_SSL"];
+      process.env["PROVISION_SSL"] = "true";
+
+      try {
+        world.certificateStates = new Map<string, CustomDomainCertificateState>(
+          [
+            [
+              "status.acme.com",
+              {
+                lastOrderError: "CAA record for acme.com prevents issuance.",
+                lastOrderFailedAt: new Date(),
+              },
+            ],
+          ],
+        );
+
+        const answer: SetupHealthAnswer = await SetupHealthService.getForCaller(
+          {
+            projectId: PROJECT_ID,
+            props: CALLER,
+          },
+        );
+
+        expect(certificateFinding(answer)).toMatchObject({
+          level: SetupHealthLevel.WorthFixing,
+          reason: SetupHealthCertificateReason.NotIssued,
+        });
+      } finally {
+        if (provisionSslBefore === undefined) {
+          delete process.env["PROVISION_SSL"];
+        } else {
+          process.env["PROVISION_SSL"] = provisionSslBefore;
+        }
+      }
+    });
+
     test("a domain still waiting for its CNAME record is not asked about", async () => {
       world.isDomainVerified = false;
 

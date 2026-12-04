@@ -142,6 +142,8 @@ OneUptime 會檢查所有未驗證的網域，檢查找到記錄後，會在同�
 | 憑證已核發，將自動續約。 | 完成。該網域透過 HTTPS 提供憑證，OneUptime 負責續約。 |
 | 憑證已核發，但續約失敗。我們會繼續嘗試。 | 該網域仍在提供有效的憑證，但由於下面一行所示的原因，上一次續約失敗。OneUptime 會在憑證到期前很早就再次嘗試。 |
 | 正在使用您上傳的憑證。 | 記錄已驗證，該網域使用你上傳的憑證提供服務。 |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | 已驗證。正在使用您自己的 Proxy 提供的 HTTPS。 | 在沒有 Let's Encrypt 帳戶金鑰的自行託管安裝上，記錄已驗證，網域可以存取。除非您上傳憑證，否則其 HTTPS 由您自己的 Proxy 負責。 |
 
 如果訂購失敗，常見原因是你的網域上有不允許 `letsencrypt.org` 的 CAA 記錄，以及在自行託管的安裝中，Let's Encrypt 無法透過 80 連接埠連到伺服器。

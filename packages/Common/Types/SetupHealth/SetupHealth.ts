@@ -3,6 +3,9 @@ import AgentVersionUtil, {
   AgentVersionStatus,
 } from "../../Utils/AgentVersionUtil";
 import VersionUtil from "../../Utils/VersionUtil";
+import UploadedCertificateStageUtil, {
+  UploadedCertificateStage,
+} from "../CustomDomain/UploadedCertificateStage";
 import { HOST_COLLECTOR_PINNED_VERSION } from "../HostCollector/HostCollector";
 import ProbeReportedVersionUtil, {
   ProbeReleaseComparison,
@@ -121,6 +124,11 @@ export enum SetupHealthCheck {
   StatusPageShowsNoMonitor = "status_page_shows_no_monitor",
   StatusPageDomainNotVerified = "status_page_domain_not_verified",
   StatusPageDomainCertificateFailed = "status_page_domain_certificate_failed",
+  /*
+   * A custom domain whose certificate is about to stop working, for a cause
+   * only the project can fix (#12983): its owners are emailed of it too.
+   */
+  StatusPageDomainCertificateEnding = "status_page_domain_certificate_ending",
   OneOwner = "one_owner",
   WorkspaceNotUsed = "workspace_not_used",
   TelemetryNotWatched = "telemetry_not_watched",
@@ -151,6 +159,8 @@ export enum SetupHealthCheck {
  * first, then what is checked and shown, then the project.
  */
 export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
+  // At the top of its level: a domain about to stop opening over HTTPS (#12983).
+  SetupHealthCheck.StatusPageDomainCertificateEnding,
   SetupHealthCheck.ServerCannotSend,
   SetupHealthCheck.NoBalance,
   SetupHealthCheck.ChannelOff,
@@ -320,6 +330,25 @@ export enum SetupHealthMonitorReason {
 export enum SetupHealthCertificateReason {
   NotIssued = "not_issued",
   Expired = "expired",
+  /*
+   * The certificate its owner uploaded expires within 30 days, or has
+   * expired (#12972, UploadedCertificateStage): only a renewed one,
+   * uploaded, fixes it.
+   */
+  UploadedExpiring = "uploaded_expiring",
+  UploadedExpired = "uploaded_expired",
+}
+
+/*
+ * Why a custom domain's free certificate is about to stop working
+ * (StatusPageDomainCertificateEnding's reasons, #12983): what the daily run
+ * found and emailed the project's owners of (CustomDomainCertificateNotice).
+ * Its renewal has failed for a day with under three weeks left, or its
+ * CNAME record no longer points here while the certificate still serves.
+ */
+export enum SetupHealthCertificateEndingReason {
+  RenewalFailing = "renewal_failing",
+  CnameRemoved = "cname_removed",
 }
 
 /*
@@ -430,6 +459,9 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   statusPageDomainNotVerified: string;
   statusPageDomainCertificateFailed: Readonly<
     Record<SetupHealthCertificateReason, string>
+  >;
+  statusPageDomainCertificateEnding: Readonly<
+    Record<SetupHealthCertificateEndingReason, string>
   >;
   oneOwner: string;
   workspaceNotUsed: string;
@@ -584,6 +616,20 @@ export const SETUP_HEALTH_WORDS: Readonly<{
     ),
     [SetupHealthCertificateReason.Expired]: translationKey(
       "{{domain}} doesn't open status page {{statusPage}} over HTTPS: its SSL certificate expired and couldn't be renewed.",
+    ),
+    [SetupHealthCertificateReason.UploadedExpiring]: translationKey(
+      "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or status page {{statusPage}} stops opening over HTTPS on it.",
+    ),
+    [SetupHealthCertificateReason.UploadedExpired]: translationKey(
+      "{{domain}} doesn't open status page {{statusPage}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.",
+    ),
+  },
+  statusPageDomainCertificateEnding: {
+    [SetupHealthCertificateEndingReason.RenewalFailing]: translationKey(
+      "The SSL certificate of {{domain}} has failed to renew for more than a day: {{reason}} Status page {{statusPage}} stops opening over HTTPS on it on {{time}}.",
+    ),
+    [SetupHealthCertificateEndingReason.CnameRemoved]: translationKey(
+      "{{domain}} no longer points to OneUptime, so its SSL certificate can't be renewed. Point its CNAME record back to OneUptime before {{time}}, when status page {{statusPage}} stops opening over HTTPS on it.",
     ),
   },
   oneOwner: translationKey(
@@ -868,12 +914,31 @@ export interface SetupHealthDomainFact {
   // Served with a certificate its owner uploaded: there is none to issue.
   isCustomCertificate?: boolean | undefined;
   /*
+   * When that certificate expires, as an ISO date (#12972); null or left
+   * out when it could not be read, or by a server from before it was kept.
+   */
+  uploadedCertificateExpiresAt?: string | null | undefined;
+  /*
    * Where its free certificate stands, as the Custom Domains page's Status
    * column reads it (CertificateOrder.getCertificateStates): read only for
    * a verified domain with no uploaded certificate, on an installation that
    * issues free certificates. Undefined or null when not read.
    */
   certificate?: SetupHealthDomainCertificateFact | null | undefined;
+  /*
+   * What the daily run found about to stop its free certificate working,
+   * and emailed the project's owners of (#12983); null or left out when
+   * nothing, or by a server from before it was kept.
+   */
+  certificateNotice?: SetupHealthDomainCertificateNoticeFact | null | undefined;
+}
+
+export interface SetupHealthDomainCertificateNoticeFact {
+  reason: SetupHealthCertificateEndingReason;
+  // Why, in English: the words of its last failed order (#12969).
+  why: string;
+  // When its certificate expires, as an ISO date.
+  stopsWorkingAt: string;
 }
 
 export interface SetupHealthDomainCertificateFact {
@@ -1975,6 +2040,10 @@ export function getDomainCertificateReason(
   const certificate: SetupHealthDomainCertificateFact | null | undefined =
     domain.certificate;
 
+  if (domain.isCnameVerified && domain.isCustomCertificate) {
+    return getUploadedCertificateReason(domain, now);
+  }
+
   if (!domain.isCnameVerified || domain.isCustomCertificate || !certificate) {
     return null;
   }
@@ -2002,10 +2071,39 @@ export function getDomainCertificateReason(
 }
 
 /*
+ * Why the certificate a verified domain's owner uploaded is about to stop
+ * serving it, or has (#12972): it expires within
+ * UPLOADED_CERTIFICATE_WARNING_DAYS (UploadedCertificateStage), or has
+ * expired. Null while it has
+ * longer, or when its expiry is not known - a certificate that cannot be
+ * read keeps serving as it did.
+ */
+export function getUploadedCertificateReason(
+  domain: SetupHealthDomainFact,
+  now: number,
+): SetupHealthCertificateReason | null {
+  const stage: UploadedCertificateStage | null =
+    UploadedCertificateStageUtil.stageOf(
+      domain.uploadedCertificateExpiresAt,
+      new Date(now),
+    );
+
+  if (stage === UploadedCertificateStage.Expired) {
+    return SetupHealthCertificateReason.UploadedExpired;
+  }
+
+  return stage === UploadedCertificateStage.ExpiresSoon ||
+    stage === UploadedCertificateStage.ExpiresThisWeek
+    ? SetupHealthCertificateReason.UploadedExpiring
+    : null;
+}
+
+/*
  * A status page's custom domain whose CNAME record is verified, but whose
  * free certificate does not serve it: the page does not open on it over
  * HTTPS. A domain served with a certificate its owner uploaded has none to
- * issue.
+ * issue - but is told when that certificate is about to expire, or has
+ * (#12972).
  */
 export function getStatusPageDomainCertificateFindings(
   facts: SetupHealthFacts,
@@ -2020,6 +2118,12 @@ export function getStatusPageDomainCertificateFindings(
     if (!reason) {
       continue;
     }
+
+    const uploadedExpiresAt: string | null =
+      reason === SetupHealthCertificateReason.UploadedExpiring ||
+      reason === SetupHealthCertificateReason.UploadedExpired
+        ? domain.uploadedCertificateExpiresAt || null
+        : null;
 
     findings.push(
       makeSetupHealthFinding({
@@ -2044,7 +2148,84 @@ export function getStatusPageDomainCertificateFindings(
         values: {
           domain: domain.fullDomain,
           statusPage: domain.statusPageName,
+          // When an uploaded certificate expires, the reader's way (#12972).
+          ...(uploadedExpiresAt
+            ? { time: formatEnglishTime(uploadedExpiresAt) }
+            : {}),
         },
+        startsAt: uploadedExpiresAt || undefined,
+      }),
+    );
+  }
+
+  return findings;
+}
+
+/*
+ * A status page's custom domain whose free certificate is about to stop
+ * working, for a cause only the project can fix (#12983), as the daily run
+ * found it and emailed the project's owners: at the top of the page, so
+ * whoever opens it sees it too, the email or not.
+ */
+export function getStatusPageDomainCertificateEndingFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const now: number = new Date(facts.now).getTime();
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const domain of facts.statusPageDomains) {
+    const notice: SetupHealthDomainCertificateNoticeFact | null | undefined =
+      domain.certificateNotice;
+
+    if (!notice || domain.isCustomCertificate) {
+      continue;
+    }
+
+    const stopsWorkingAt: number = new Date(notice.stopsWorkingAt).getTime();
+    const servedUntil: number = domain.certificate?.expiresAt
+      ? new Date(domain.certificate.expiresAt).getTime()
+      : Number.NaN;
+
+    /*
+     * Past its date, the Custom Domains Status column says it expired; a
+     * certificate renewed since the run found it has put it right.
+     */
+    if (
+      Number.isNaN(stopsWorkingAt) ||
+      stopsWorkingAt <= now ||
+      (!Number.isNaN(servedUntil) && servedUntil !== stopsWorkingAt)
+    ) {
+      continue;
+    }
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.StatusPageDomainCertificateEnding,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.StatusPageDomain,
+          id: domain.id,
+          name: domain.fullDomain,
+        },
+        reason: notice.reason,
+        related: [
+          {
+            kind: SetupHealthRecordKind.StatusPage,
+            id: domain.statusPageId,
+            name: domain.statusPageName,
+          },
+        ],
+        fix: SetupHealthFix.StatusPageDomains,
+        fixRecordId: domain.statusPageId,
+        words:
+          SETUP_HEALTH_WORDS.statusPageDomainCertificateEnding[notice.reason],
+        values: {
+          domain: domain.fullDomain,
+          statusPage: domain.statusPageName,
+          reason: notice.why,
+          time: formatEnglishTime(notice.stopsWorkingAt),
+        },
+        startsAt: notice.stopsWorkingAt,
       }),
     );
   }
@@ -2656,6 +2837,7 @@ export const SETUP_HEALTH_RULES: ReadonlyArray<
   getStatusPageFindings,
   getStatusPageDomainFindings,
   getStatusPageDomainCertificateFindings,
+  getStatusPageDomainCertificateEndingFindings,
   getOwnerFindings,
   getWorkspaceFindings,
   getTelemetryFindings,

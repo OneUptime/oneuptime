@@ -132,7 +132,9 @@ import {
   SetupHealthCollectorResourceFact,
   SetupHealthConnectionFact,
   SetupHealthDismissal,
+  SetupHealthCertificateEndingReason,
   SetupHealthDomainCertificateFact,
+  SetupHealthDomainCertificateNoticeFact,
   SetupHealthDomainFact,
   SetupHealthFacts,
   SetupHealthFinding,
@@ -166,6 +168,10 @@ import {
 import WorkspaceType, {
   getWorkspaceTypeDisplayName,
 } from "../../Types/Workspace/WorkspaceType";
+import CustomDomainCertificateNoticeUtil, {
+  CustomDomainCertificateNotice,
+  CustomDomainCertificateNoticeState,
+} from "../../Types/CustomDomain/CustomDomainCertificateNotice";
 
 /*
  * SETUP HEALTH (Types/SetupHealth/SetupHealth, #6812): the facts, read once
@@ -232,6 +238,34 @@ export const TELEMETRY_MILESTONES: ReadonlyArray<ActivationMilestone> = [
 // An id held as an ObjectID or as text, as text; "" for an empty one.
 function idText(id: ObjectID | string | null | undefined): string {
   return id ? id.toString().trim() : "";
+}
+
+/*
+ * What the daily run found about to stop a domain's free certificate
+ * working (#12983, CustomDomainCertificateNotice), as Setup health says it.
+ * An uploaded certificate's is said from its expiry instead
+ * (uploadedCertificateExpiresAt).
+ */
+function certificateNoticeOf(
+  value: unknown,
+): SetupHealthDomainCertificateNoticeFact | null {
+  const notice: CustomDomainCertificateNotice | null =
+    CustomDomainCertificateNoticeUtil.parse(value);
+
+  const reason: SetupHealthCertificateEndingReason | null =
+    notice?.state === CustomDomainCertificateNoticeState.RenewalFailing
+      ? SetupHealthCertificateEndingReason.RenewalFailing
+      : notice?.state === CustomDomainCertificateNoticeState.CnameRemoved
+        ? SetupHealthCertificateEndingReason.CnameRemoved
+        : null;
+
+  return notice && reason
+    ? {
+        reason: reason,
+        why: notice.reason,
+        stopsWorkingAt: notice.stopsWorkingAt,
+      }
+    : null;
 }
 
 function isoOf(date: Date | string | null | undefined): string | null {
@@ -1152,6 +1186,8 @@ export default class SetupHealthService {
           statusPage: { name: true },
           isCnameVerified: true,
           isCustomCertificate: true,
+          customCertificateExpiresAt: true,
+          certificateNotice: true,
           createdAt: true,
         },
         skip: 0,
@@ -1174,6 +1210,10 @@ export default class SetupHealthService {
           isCnameVerified: Boolean(domain.isCnameVerified),
           createdAt: isoOf(domain.createdAt),
           isCustomCertificate: Boolean(domain.isCustomCertificate),
+          uploadedCertificateExpiresAt: isoOf(
+            domain.customCertificateExpiresAt,
+          ),
+          certificateNotice: certificateNoticeOf(domain.certificateNotice),
           certificate: null,
         };
       });

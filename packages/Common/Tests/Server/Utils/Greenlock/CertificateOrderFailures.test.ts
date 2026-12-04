@@ -135,6 +135,8 @@ describe("CertificateOrderFailures records", () => {
     expect(recorded.get("status.acme.com")).toEqual({
       error: "Still unable.",
       failedAt: minutesAfter(NOW, 15),
+      // The first failure of the ones in a row (#12983).
+      firstFailedAt: NOW,
       failures: 2,
     });
   });

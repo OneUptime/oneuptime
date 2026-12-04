@@ -103,13 +103,22 @@ import URL from "../../../Types/API/URL";
 import InstallationHealthUtil, {
   INSTALLATION_HEALTH_CHECK_TITLES,
   INSTALLATION_HEALTH_SECONDS,
+  INSTALLATION_HEALTH_CUSTOM_DOMAINS,
+  INSTALLATION_HEALTH_UPLOADED_CERTIFICATES,
+  INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS,
+  INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS,
+  INSTALLATION_HEALTH_TLS_NOT_ISSUED_WORDS,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_SLOW_PING_WORDS,
+  INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS,
+  INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE,
+  INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_REASON_WORDS,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
   INSTALLATION_HEALTH_UNCHECKED_FIX,
   INSTALLATION_HEALTH_UNCHECKED_WORDS,
@@ -977,6 +986,42 @@ describe("the card", () => {
     expect(guide).toHaveAttribute("target", "_blank");
   });
 
+  test("the custom domains a TLS finding groups each link their project (#12969)", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        tlsCertificateIssues: [1, 2].map((index: number) => {
+          return {
+            domain: `status${index}.acme.com`,
+            status: "expiring_soon" as const,
+            daysUntilExpiry: 10,
+            recentOrderFailures: 3,
+            lastOrderError: `We could not renew the certificate of status${index}.acme.com because its CNAME record could not be verified.`,
+            isPrimaryHost: false,
+            lastOrderCause: "cname-removed",
+            projectIds: [`project-${index}`],
+          };
+        }),
+      }),
+    );
+
+    await renderIn("en");
+
+    const row: HTMLElement = screen.getByTestId(
+      `installation-health-${InstallationHealthFindingId.TlsCustomDomainCertificates}`,
+    );
+
+    expect(row).toHaveTextContent(
+      "Certificates of 2 custom domains are failing to renew",
+    );
+    expect(
+      within(row).getByRole("link", { name: "status2.acme.com" }),
+    ).toHaveAttribute("href", "/admin/projects/project-2");
+    expect(
+      within(row).getByRole("link", { name: "status1.acme.com" }),
+    ).toHaveAttribute("href", "/admin/projects/project-1");
+  });
+
   /*
    * A read the server could not explain says what failed, why, the
    * reference of its log lines with a copy button, and where to look - the
@@ -1694,6 +1739,19 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS,
+  INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_REASON_WORDS,
+  INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS,
+  INSTALLATION_HEALTH_CUSTOM_DOMAINS.other,
+  INSTALLATION_HEALTH_UPLOADED_CERTIFICATES.other,
+  INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS,
+  INSTALLATION_HEALTH_TLS_NOT_ISSUED_WORDS,
+  ...Object.values(INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS).flatMap(
+    (variant: { words: string; fix: string } | null): Array<string> => {
+      return variant ? [variant.words, variant.fix] : [];
+    },
+  ),
+  ...Object.values(INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE),
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   // Whether a server works the queues, and its fix for the install (#12927).

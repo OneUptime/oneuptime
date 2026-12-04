@@ -51,6 +51,13 @@ import GreenlockUtil, {
   TlsCertificateDiagnosticItem,
   TlsCertificateExpirySummary,
 } from "Common/Server/Utils/Greenlock/Greenlock";
+import CustomDomainPages from "Common/Server/Utils/CustomDomain/CustomDomainPages";
+import ServedCertificate from "Common/Server/Utils/InstanceHealth/ServedCertificate";
+import { ServedCertificateFact } from "Common/Types/InstallationHealth/ServedCertificate";
+import UploadedCertificateExpiry, {
+  UploadedCertificateOfDomain,
+  UploadedCertificatesOfProject,
+} from "Common/Server/Utils/CustomDomain/UploadedCertificateExpiry";
 import ServerSendingStatus, {
   ServerExtendedChannelHealthStatus,
 } from "Common/Server/Utils/ServerSending/ServerSendingStatus";
@@ -146,6 +153,8 @@ import InstallationHealthUtil, {
   InstallationHealthRuntimeConfig,
   InstallationHealthSharedVisitorAddress,
   InstallationHealthTlsCertificateIssue,
+  InstallationHealthUploadedCertificates,
+  UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS,
   InstallationHealthValkeySnapshot,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import InstallationHealthSetupReason from "Common/Types/InstallationHealth/InstallationHealthSetupReason";
@@ -1335,6 +1344,8 @@ export interface InstallationHealthReaders {
   sharedVisitorAddresses?: () => Promise<Array<InstallationHealthSharedVisitorAddress> | null>;
   runtimeConfig?: () => Promise<InstallationHealthRuntimeConfig | null>;
   tlsCertificateIssues?: () => Promise<Array<InstallationHealthTlsCertificateIssue> | null>;
+  servedCertificate?: () => Promise<ServedCertificateFact | null>;
+  uploadedCertificatesExpiring?: () => Promise<Array<InstallationHealthUploadedCertificates> | null>;
   enterpriseLicense?: () => Promise<InstallationHealthEnterpriseLicense | null>;
   extendedSendingChannels?: () => Promise<Array<InstallationHealthExtendedSendingChannel> | null>;
 }
@@ -1426,6 +1437,7 @@ function serializeTlsDiagnosticItem(
     lastOrderError: item.lastOrderError
       ? scrubSecretsFromText(item.lastOrderError)
       : null,
+    lastOrderCause: item.lastOrderCause || null,
     lastOrderFailedAt: toIsoOrNull(item.lastOrderFailedAt || null),
   };
 }
@@ -1449,6 +1461,19 @@ function serializeTlsCertificateSummary(
     primaryHostDomain: summary.primaryHostDomain,
     primaryHostCertificate: summary.primaryHostCertificate
       ? serializeTlsDiagnosticItem(summary.primaryHostCertificate)
+      : null,
+    primaryHostNotIssued: summary.primaryHostNotIssued
+      ? {
+          domain: summary.primaryHostNotIssued.domain,
+          recentOrderFailures: summary.primaryHostNotIssued.recentOrderFailures,
+          lastOrderError: summary.primaryHostNotIssued.lastOrderError
+            ? scrubSecretsFromText(summary.primaryHostNotIssued.lastOrderError)
+            : null,
+          lastOrderCause: summary.primaryHostNotIssued.lastOrderCause || null,
+          lastOrderFailedAt: toIsoOrNull(
+            summary.primaryHostNotIssued.lastOrderFailedAt || null,
+          ),
+        }
       : null,
     expired: summary.expired.map(serializeTlsDiagnosticItem),
     expiringSoon: summary.expiringSoon.map(serializeTlsDiagnosticItem),
@@ -1863,10 +1888,93 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
           lastOrderError: item.lastOrderError
             ? scrubSecretsFromText(item.lastOrderError)
             : null,
+          isPrimaryHost: item.isPrimaryHost,
+          lastOrderCause: item.lastOrderCause || null,
         });
       }
 
+      // HOST's failed first order: no certificate yet (#12970).
+      if (
+        summary.primaryHostNotIssued &&
+        !byDomain.has(summary.primaryHostNotIssued.domain)
+      ) {
+        byDomain.set(summary.primaryHostNotIssued.domain, {
+          domain: summary.primaryHostNotIssued.domain,
+          status: "not_issued",
+          daysUntilExpiry: 0,
+          recentOrderFailures: summary.primaryHostNotIssued.recentOrderFailures,
+          lastOrderError: summary.primaryHostNotIssued.lastOrderError
+            ? scrubSecretsFromText(summary.primaryHostNotIssued.lastOrderError)
+            : null,
+          isPrimaryHost: true,
+          lastOrderCause: summary.primaryHostNotIssued.lastOrderCause || null,
+        });
+      }
+
+      /*
+       * The projects of the custom domains, which the finding links
+       * (#12969). Not read, they are only not linked.
+       */
+      const projectIdsByDomain: Map<
+        string,
+        Array<string>
+      > = await CustomDomainPages.getProjectIdsByDomain(
+        Array.from(byDomain.values())
+          .filter((issue: InstallationHealthTlsCertificateIssue): boolean => {
+            return !issue.isPrimaryHost;
+          })
+          .map((issue: InstallationHealthTlsCertificateIssue): string => {
+            return issue.domain;
+          }),
+      ).catch((): Map<string, Array<string>> => {
+        return new Map<string, Array<string>>();
+      });
+
+      for (const issue of byDomain.values()) {
+        const projectIds: Array<string> | undefined = projectIdsByDomain.get(
+          issue.domain,
+        );
+
+        if (projectIds && projectIds.length > 0) {
+          issue.projectIds = projectIds;
+        }
+      }
+
       return Array.from(byDomain.values());
+    },
+  /*
+   * The certificate people get at HOST, read from this server (#12970):
+   * null over plain HTTP.
+   */
+  servedCertificate: async (): Promise<ServedCertificateFact | null> => {
+    return await ServedCertificate.check();
+  },
+  // Uploaded certificates expiring within two weeks, by project (#12972).
+  uploadedCertificatesExpiring:
+    async (): Promise<Array<InstallationHealthUploadedCertificates> | null> => {
+      const projects: Array<UploadedCertificatesOfProject> =
+        await UploadedCertificateExpiry.findExpiringByProject(
+          new Date(
+            OneUptimeDate.getCurrentDate().getTime() +
+              UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS * MS_PER_DAY,
+          ),
+        );
+
+      return projects.map(
+        (
+          project: UploadedCertificatesOfProject,
+        ): InstallationHealthUploadedCertificates => {
+          return {
+            projectId: project.projectId,
+            projectName: project.projectName,
+            domains: project.certificates.map(
+              (certificate: UploadedCertificateOfDomain): string => {
+                return certificate.domain;
+              },
+            ),
+          };
+        },
+      );
     },
   enterpriseLicense:
     async (): Promise<InstallationHealthEnterpriseLicense | null> => {
@@ -2143,6 +2251,8 @@ export async function getInstallationHealthFacts(
     sharedVisitorAddresses,
     runtimeConfig,
     tlsCertificateIssues,
+    servedCertificate,
+    uploadedCertificatesExpiring,
     enterpriseLicense,
     extendedSendingChannels,
     ownChecks,
@@ -2286,6 +2396,23 @@ export async function getInstallationHealthFacts(
       check: InstallationHealthCheck.TlsCertificates,
       what: "TLS certificates",
       read: readers.tlsCertificateIssues,
+      fallback: null,
+      needs: [postgres],
+    }),
+    /*
+     * The certificate people get at HOST (#12969), which asks no datastore,
+     * and the uploaded ones near their end (#12972): parts of the TLS check.
+     */
+    reads.ask<ServedCertificateFact | null>({
+      check: InstallationHealthCheck.TlsCertificates,
+      what: "the certificate people get at HOST",
+      read: readers.servedCertificate,
+      fallback: null,
+    }),
+    reads.ask<Array<InstallationHealthUploadedCertificates> | null>({
+      check: InstallationHealthCheck.TlsCertificates,
+      what: "uploaded certificates",
+      read: readers.uploadedCertificatesExpiring,
       fallback: null,
       needs: [postgres],
     }),
@@ -2492,6 +2619,8 @@ export async function getInstallationHealthFacts(
     sharedVisitorAddresses: sharedVisitorAddresses,
     runtimeConfig: runtimeConfig,
     tlsCertificateIssues: tlsCertificateIssues,
+    servedCertificate: servedCertificate,
+    uploadedCertificatesExpiring: uploadedCertificatesExpiring,
     enterpriseLicense: enterpriseLicense,
     extendedSendingChannels: extendedSendingChannels,
     version: {

@@ -185,6 +185,8 @@ x-common-runtime-variables: &common-runtime-variables
   DATABASE_SSL_REJECT_UNAUTHORIZED: ${DATABASE_SSL_REJECT_UNAUTHORIZED}
   LETS_ENCRYPT_NOTIFICATION_EMAIL: ${LETS_ENCRYPT_NOTIFICATION_EMAIL}
   LETS_ENCRYPT_ACCOUNT_KEY: ${LETS_ENCRYPT_ACCOUNT_KEY}
+  CUSTOM_DOMAIN_CERTIFICATES: ${CUSTOM_DOMAIN_CERTIFICATES:-}
+  CUSTOM_DOMAIN_CERTIFICATE_EMAILS: ${CUSTOM_DOMAIN_CERTIFICATE_EMAILS:-}
 
   # Cache and queues. VALKEY_* is the current name; the `:-${REDIS_*}` fallback is
   # what lets a config.env written before the rename keep working with no edits.

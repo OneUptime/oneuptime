@@ -1834,7 +1834,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
         separator: ": ",
       },
       caption:
-        "Leave `letsEncrypt.accountKey` empty: a self-hosted install without one issues no free certificates.",
+        "Leave `ssl.provision` and `letsEncrypt.enabled` off and `letsEncrypt.accountKey` empty: with none of these, a self-hosted install issues no free certificates.",
       link: {
         label: "SSL certificates",
         href: "/docs/status-pages/branding-and-domains#ssl-certificates",

@@ -207,6 +207,8 @@ import "./Jobs/CoreSsl/ProvisionPrimaryDomain";
  * renewal runs above leave alone.
  */
 import "./Jobs/Certificates/RemoveExpiredUnownedCertificates";
+// Tells each project's owners of its custom domains' certificates (#12983).
+import "./Jobs/Certificates/NotifyCustomDomainOwners";
 
 // Status Page Announcements
 import "./Jobs/StatusPageOwners/SendAnnouncementCreatedNotification";
@@ -381,6 +383,8 @@ import "./Jobs/SecurityAutomaticResponse/AutomaticResponseSweeps";
  */
 import "./Jobs/InstanceHealth/EvaluateClickhouseCapacity";
 import "./Jobs/InstanceHealth/EvaluateInstanceCapacity";
+// The certificate people get at HOST, whoever ends TLS (#12970).
+import "./Jobs/InstanceHealth/EvaluateServedCertificate";
 
 /*
  * What needs attention, checked every five minutes on every edition and

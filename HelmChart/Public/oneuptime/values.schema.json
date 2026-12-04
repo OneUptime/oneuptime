@@ -5914,6 +5914,9 @@
         "letsEncrypt": {
             "type": "object",
             "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
                 "accountKey": {
                     "type": [
                         "string",
@@ -5943,6 +5946,9 @@
                         "string",
                         "null"
                     ]
+                },
+                "customDomainCertificateEmails": {
+                    "type": "boolean"
                 }
             },
             "additionalProperties": false

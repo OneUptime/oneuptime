@@ -37,6 +37,7 @@ const {
   withFewerFramesOf,
   logDetailsOf,
   coreSslLogLinesOf,
+  coreSslReasonOf,
   serviceFindings,
   dependsOnOf,
   waitingServicesOf,
@@ -3094,6 +3095,52 @@ describe("the certificate, when PROVISION_SSL is on", () => {
       "CoreSSL:EnsurePrimaryHostCertificate: DNS problem: NXDOMAIN",
     ]);
     expect(found.fix).toContain("port 80 is open to the internet");
+  });
+
+  test("not issued, for a reason the app's CoreSSL line gives (#12969): the line, and a fix that points at it", () => {
+    const line =
+      'CoreSSL:EnsurePrimaryHostCertificate: failed to provision SSL for oneuptime.example.com: Let\'s Encrypt refused the certificate for oneuptime.example.com: CAA record for example.com prevents issuance. Add letsencrypt.org to that CAA record (0 issue "letsencrypt.org"), or remove the record.';
+
+    const found = certificateFindings(
+      "oneuptime.example.com",
+      {
+        authorized: false,
+        authorizationError: "DEPTH_ZERO_SELF_SIGNED_CERT",
+        validTo: "Feb 10 10:00:00 2027 GMT",
+      },
+      NOW,
+      [line],
+    )[0];
+
+    expect(found.level).toBe("fix");
+    expect(found.details).toEqual([line]);
+    expect(linesOf(found).join("\n")).toContain(
+      "CAA record for example.com prevents issuance",
+    );
+    expect(found.fix).toContain("CoreSSL line above");
+    expect(found.fix).not.toContain("port 80");
+  });
+
+  test("coreSslReasonOf reads the reason on the app's last CoreSSL failure line, and nothing else", () => {
+    expect(
+      coreSslReasonOf([
+        "CoreSSL:EnsurePrimaryHostCertificate: failed to provision SSL for oneuptime.example.com: Let's Encrypt refused the certificate for oneuptime.example.com: DNS problem: NXDOMAIN.",
+        "CoreSSL:EnsurePrimaryHostCertificate: failed to provision SSL for oneuptime.example.com:8443: OneUptime could not reach Let's Encrypt.",
+      ]),
+    ).toBe("OneUptime could not reach Let's Encrypt.");
+    expect(
+      coreSslReasonOf([
+        "CoreSSL:EnsurePrimaryHostCertificate: failed to provision SSL for oneuptime.example.com.",
+        "ServerException: No lets encrypt account key found in environment variables.",
+      ]),
+    ).toBeNull();
+    expect(
+      coreSslReasonOf([
+        "Error ordering certificate for domain: oneuptime.example.com: failed to provision SSL for x: y",
+      ]),
+    ).toBeNull();
+    expect(coreSslReasonOf([])).toBeNull();
+    expect(coreSslReasonOf(undefined)).toBeNull();
   });
 
   test("no HTTPS at all is something to fix", () => {

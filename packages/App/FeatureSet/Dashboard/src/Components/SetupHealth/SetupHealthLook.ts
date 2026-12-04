@@ -124,6 +124,8 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.StatusPageDomainNotVerified]: IconProp.Link,
   // A padlock: what a browser shows, or does not, for a certificate.
   [SetupHealthCheck.StatusPageDomainCertificateFailed]: IconProp.Lock,
+  // About to stop working (#12983): the same padlock.
+  [SetupHealthCheck.StatusPageDomainCertificateEnding]: IconProp.Lock,
   [SetupHealthCheck.OneOwner]: IconProp.Team,
   [SetupHealthCheck.WorkspaceNotUsed]: IconProp.Chat,
   [SetupHealthCheck.TelemetryNotWatched]: IconProp.Logs,

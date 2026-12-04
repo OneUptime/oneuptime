@@ -358,6 +358,10 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
     [ServerSetupStatus.NotSetUp]: translationKey(
       "Not set up yet: passwords and sessions cross the network unencrypted, and passkeys need HTTPS.",
     ),
+    // HTTP_PROTOCOL=https, with a certificate browsers refuse (#12970).
+    [ServerSetupStatus.Failing]: translationKey(
+      "Not working: browsers refuse the certificate people get at this server's address. OneUptime Health says why.",
+    ),
     [ServerSetupStatus.Done]: translationKey(
       "People reach this server over HTTPS.",
     ),
@@ -570,6 +574,13 @@ export interface ServerSetupChoices {
 export interface ServerSetupFacts {
   // HTTP_PROTOCOL=https: the links OneUptime sends and its cookies say HTTPS.
   isHttpsSetUp: boolean;
+  /*
+   * Browsers refuse the certificate people get at HOST, read from the
+   * server itself (#12970): the ingress's temporary one, or one that is
+   * untrusted, for another name or expired. Left out, or false, when it
+   * is valid, could not be read, or HTTP_PROTOCOL is not https.
+   */
+  isServedCertificateRefused?: boolean | undefined;
   areSignupsClosed: boolean;
   email: ServerChannelStatus;
   sms: ServerChannelStatus;
@@ -1296,6 +1307,30 @@ export default class ServerSetupChecklistUtil {
     });
   }
 
+  /*
+   * HTTPS: HTTP_PROTOCOL=https, and browsers take the certificate people
+   * get at HOST (#12970) - or it could not be read from the server, which
+   * says nothing against it. One they refuse is failing: the server's
+   * links say https://, and people get a warning.
+   */
+  private static evaluateHttps(
+    facts: ServerSetupFacts,
+  ): ServerSetupCheckResult {
+    if (facts.isHttpsSetUp && facts.isServedCertificateRefused === true) {
+      return ServerSetupChecklistUtil.result({
+        id: ServerSetupCheckId.Https,
+        status: ServerSetupStatus.Failing,
+        facts: facts,
+      });
+    }
+
+    return ServerSetupChecklistUtil.evaluateYesNo({
+      id: ServerSetupCheckId.Https,
+      isDone: facts.isHttpsSetUp,
+      facts: facts,
+    });
+  }
+
   // A check that is done or not, with the choice to do without it.
   private static evaluateYesNo(data: {
     id: ServerSetupCheckId;
@@ -1377,11 +1412,7 @@ export default class ServerSetupChecklistUtil {
   ): Array<ServerSetupCheckResult> {
     return [
       ServerSetupChecklistUtil.evaluateEmail(facts),
-      ServerSetupChecklistUtil.evaluateYesNo({
-        id: ServerSetupCheckId.Https,
-        isDone: facts.isHttpsSetUp,
-        facts: facts,
-      }),
+      ServerSetupChecklistUtil.evaluateHttps(facts),
       ServerSetupChecklistUtil.evaluateYesNo({
         id: ServerSetupCheckId.Signups,
         isDone: facts.areSignupsClosed,

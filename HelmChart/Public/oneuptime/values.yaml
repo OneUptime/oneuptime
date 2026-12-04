@@ -3337,10 +3337,18 @@ cronJobs:
     extraVolumes: []
     extraVolumeMounts: []
 
-# Please add this information if you want to generate SSL certificates for your status page custom domains.
-# This is only required if you're using custom domains for status pages.
+# Free Let's Encrypt certificates for the custom domains of status pages,
+# dashboards and forms. With ssl.provision: true they are on already, and
+# OneUptime makes its own Let's Encrypt account key and keeps it in PostgreSQL:
+# nothing to set here.
 letsEncrypt:
-  # Generate a random private key via openssl, encode it to base64
+  # Turn free certificates for custom domains on when OneUptime does not end TLS
+  # for its own address (ssl.provision: false, your own proxy or load balancer
+  # in front). Custom domains must still reach OneUptime itself on ports 80 and
+  # 443. OneUptime makes and keeps the account key, as with ssl.provision.
+  enabled: false
+  # Optional: an account key of your own instead of the one OneUptime makes. A
+  # private key made with openssl, encoded in base64.
   # Example: "LS0tLS....1cbg=="
   accountKey:
   # Use an existing Secret for the Let's Encrypt account private key instead of
@@ -3353,6 +3361,11 @@ letsEncrypt:
   # Email address to register with letsencrypt for notifications
   # Example: "hello@yourcompany.com"
   email:
+  # A project's owners are emailed when a certificate of one of its custom
+  # domains - free or uploaded - is about to stop working for a cause only
+  # they can fix, such as a removed DNS record. false sends no such email;
+  # the project's Setup Health says it anyway.
+  customDomainCertificateEmails: true
 
 script:
   workflowScriptTimeoutInMs: 5000
