@@ -36,7 +36,7 @@ import { Deferred, deferred } from "./TimeRangeZoomPageHarness";
  * setInterval of its own, 120 reads an hour in a tab left hidden, each one
  * a manifest request the server answers by listing the session's chunks.
  * It now runs on useVisibilityAwareInterval. Drawn for real, with only the
- * API stood in for, the player reads:
+ * API and rrweb stood in for, the player reads:
  *
  *   - nothing while its tab is hidden; once when it is shown again, and 30
  *     seconds after that;
@@ -46,6 +46,23 @@ import { Deferred, deferred } from "./TimeRangeZoomPageHarness";
  * and every refresh names the view the first read opened, so the server
  * writes no second audit row.
  */
+
+/*
+ * The player starts downloading rrweb when it is drawn, beside the manifest.
+ * rrweb is the Dashboard's alone, and the Common Test job installs Common's
+ * packages only: where it is missing, the download fails, the player shows
+ * that the replay engine could not be downloaded, and it polls nothing. A
+ * stand-in, then, whose Replayer is never built here: no tab has a chunk.
+ */
+jest.mock(
+  "rrweb",
+  () => {
+    return {
+      Replayer: class {},
+    };
+  },
+  { virtual: true },
+);
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "7d3f1a2b-4c5d-4e6f-8a9b-0c1d2e3f4a5b",
