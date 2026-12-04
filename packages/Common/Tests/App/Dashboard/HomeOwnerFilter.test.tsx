@@ -806,9 +806,7 @@ describe("Home opens on the whole project", () => {
     for (const modelType of BATCH_KINDS) {
       expect(ownerFilterSent(lastListReadOf(modelType))).toBeUndefined();
     }
-    expect(
-      ownerFilterSent(lastMaintenanceReadOf(SM_ONGOING)),
-    ).toBeUndefined();
+    expect(ownerFilterSent(lastMaintenanceReadOf(SM_ONGOING))).toBeUndefined();
     expect(
       ownerFilterSent(lastMaintenanceReadOf(SM_SCHEDULED)),
     ).toBeUndefined();
@@ -976,10 +974,7 @@ describe("a link filtered by the SRE team", () => {
       ["home-attention-group-incidents-view-all", "incidents-table"],
       ["home-attention-group-monitors-view-all", "monitors-table"],
       ["home-attention-group-slos-view-all", "slos-table"],
-      [
-        "home-upcoming-view-all",
-        "all-scheduled-maintenance-events-table",
-      ],
+      ["home-upcoming-view-all", "all-scheduled-maintenance-events-table"],
     ] as Array<[string, string]>) {
       const chips: Record<string, unknown> = chipsInLink(
         hrefOf(testId),

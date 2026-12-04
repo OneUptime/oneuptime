@@ -804,25 +804,35 @@ describePostgres(
       };
     };
 
-    const namesOf: (list: HomeList<BaseModel>, kind: HomeKind) => Array<string> =
-      (list: HomeList<BaseModel>, kind: HomeKind): Array<string> => {
-        return list.items
-          .map((item: BaseModel): string => {
-            return String(
-              (item as unknown as Dictionary<unknown>)[kind.nameColumn],
-            );
-          })
-          .sort();
-      };
+    const namesOf: (
+      list: HomeList<BaseModel>,
+      kind: HomeKind,
+    ) => Array<string> = (
+      list: HomeList<BaseModel>,
+      kind: HomeKind,
+    ): Array<string> => {
+      return list.items
+        .map((item: BaseModel): string => {
+          return String(
+            (item as unknown as Dictionary<unknown>)[kind.nameColumn],
+          );
+        })
+        .sort();
+    };
 
-    const namesOfOwners: (noun: string, owners: Array<Owners>) => Array<string> =
-      (noun: string, owners: Array<Owners>): Array<string> => {
-        return owners
-          .map((each: Owners): string => {
-            return nameOf(noun, each);
-          })
-          .sort();
-      };
+    const namesOfOwners: (
+      noun: string,
+      owners: Array<Owners>,
+    ) => Array<string> = (
+      noun: string,
+      owners: Array<Owners>,
+    ): Array<string> => {
+      return owners
+        .map((each: Owners): string => {
+          return nameOf(noun, each);
+        })
+        .sort();
+    };
 
     // The chip's filter for what was picked, as the chip's own code builds it.
     const chipOf: (operator: FilterOperator, keys: Array<string>) => OwnedBy = (
@@ -849,14 +859,54 @@ describePostgres(
     // Each way the chip can be set, and the open records it matches.
     const CHIPS: Array<[string, FilterOperator, Array<string>, Array<Owners>]> =
       [
-        ["Owner is Ada: what she owns, not what her team owns", "is", [ADA], ["ada", "adaAndSre"]],
-        ["Owner is the SRE team: what it owns, not what its members own", "is", [SRE], ["sre", "adaAndSre"]],
-        ["Owner is Bob, who is in the SRE team: what he owns", "is", [BOB], ["bob"]],
-        ["Owner is Ada or the SRE team: what either owns, each once", "is", [ADA, SRE], ["ada", "sre", "adaAndSre"]],
-        ["Owner is the SRE or the Payments team", "is", [SRE, PAYMENTS], ["sre", "adaAndSre", "payments"]],
-        ["Owner is not the SRE team: the rest, those without owners included", "is_not", [SRE], ["ada", "bob", "nobody", "payments", "adaRemoved"]],
-        ["Owner is empty: what nobody owns, a removed owner none", "is_empty", [], ["nobody", "adaRemoved"]],
-        ["Owner is not empty: what anyone owns", "is_not_empty", [], ["ada", "sre", "bob", "adaAndSre", "payments"]],
+        [
+          "Owner is Ada: what she owns, not what her team owns",
+          "is",
+          [ADA],
+          ["ada", "adaAndSre"],
+        ],
+        [
+          "Owner is the SRE team: what it owns, not what its members own",
+          "is",
+          [SRE],
+          ["sre", "adaAndSre"],
+        ],
+        [
+          "Owner is Bob, who is in the SRE team: what he owns",
+          "is",
+          [BOB],
+          ["bob"],
+        ],
+        [
+          "Owner is Ada or the SRE team: what either owns, each once",
+          "is",
+          [ADA, SRE],
+          ["ada", "sre", "adaAndSre"],
+        ],
+        [
+          "Owner is the SRE or the Payments team",
+          "is",
+          [SRE, PAYMENTS],
+          ["sre", "adaAndSre", "payments"],
+        ],
+        [
+          "Owner is not the SRE team: the rest, those without owners included",
+          "is_not",
+          [SRE],
+          ["ada", "bob", "nobody", "payments", "adaRemoved"],
+        ],
+        [
+          "Owner is empty: what nobody owns, a removed owner none",
+          "is_empty",
+          [],
+          ["nobody", "adaRemoved"],
+        ],
+        [
+          "Owner is not empty: what anyone owns",
+          "is_not_empty",
+          [],
+          ["ada", "sre", "bob", "adaAndSre", "payments"],
+        ],
       ];
 
     // Every monitor and SLO that is not archived: the project's totals.
@@ -866,14 +916,16 @@ describePostgres(
     beforeAll(async () => {
       await harness.setUp();
 
-      for (const table of [...new Set([
-        "User",
-        "Project",
-        "Team",
-        "TeamMember",
-        "TeamPermission",
-        ...TABLES,
-      ])]) {
+      for (const table of [
+        ...new Set([
+          "User",
+          "Project",
+          "Team",
+          "TeamMember",
+          "TeamPermission",
+          ...TABLES,
+        ]),
+      ]) {
         requiredColumns[table] = (
           (await harness.query(
             `SELECT "column_name", "data_type", "udt_name", "character_maximum_length" FROM information_schema.columns WHERE "table_schema" = 'public' AND "table_name" = $1 AND "is_nullable" = 'NO' AND "column_default" IS NULL`,
@@ -1285,9 +1337,7 @@ describePostgres(
       // Nor is it among the project's: the filter only ever narrows.
       const memberUnfiltered: HomeRead = await readHome(MEMBER, null);
 
-      expect(memberUnfiltered.overview.activeIncidents.count).toBe(
-        OPEN.length,
-      );
+      expect(memberUnfiltered.overview.activeIncidents.count).toBe(OPEN.length);
 
       const owner: HomeRead = await readHome(PROJECT_OWNER, byPayments);
 

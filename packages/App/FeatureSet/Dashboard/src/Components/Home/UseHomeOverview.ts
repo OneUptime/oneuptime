@@ -184,10 +184,7 @@ const SLOS_SECTION: HomeOverviewSection = {
     ownedBy: OwnedBy | null,
   ): Promise<Partial<HomeOverviewData>> => {
     return {
-      slosNeedingAttention: await fetchSlosNeedingAttention(
-        projectId,
-        ownedBy,
-      ),
+      slosNeedingAttention: await fetchSlosNeedingAttention(projectId, ownedBy),
     };
   },
   total: "totalSlos",

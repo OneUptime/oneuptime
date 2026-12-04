@@ -488,9 +488,11 @@ afterEach(() => {
 });
 
 describe("filtered by owner, a change reads its part narrowed to the filter", () => {
-  test.each(PARTS.map((part: Part): [Part] => {
-    return [part];
-  }))(
+  test.each(
+    PARTS.map((part: Part): [Part] => {
+      return [part];
+    }),
+  )(
     "%s: one read, with the filter, and the filter's number on screen - never the project's",
     async (part: Part) => {
       const mounted: Mounted = await mountHome(SRE);
@@ -551,9 +553,11 @@ describe("every other read carries the filter too", () => {
   test("the first load: each part's list, and the totals without it", async () => {
     await mountHome(SRE);
 
-    const parts: Array<Request> = requests.filter((request: Request): boolean => {
-      return PARTS.includes(request.table as Part) && request.kind === "list";
-    });
+    const parts: Array<Request> = requests.filter(
+      (request: Request): boolean => {
+        return PARTS.includes(request.table as Part) && request.kind === "list";
+      },
+    );
 
     expect(
       parts.map((request: Request): string => {
@@ -645,9 +649,11 @@ describe("another filter is another page", () => {
 
     expect(numbersShown(mounted)).toEqual(countsFor(PAYMENTS));
 
-    for (const request of sentAfter(mark).filter((request: Request): boolean => {
-      return PARTS.includes(request.table as Part) && request.kind === "list";
-    })) {
+    for (const request of sentAfter(mark).filter(
+      (request: Request): boolean => {
+        return PARTS.includes(request.table as Part) && request.kind === "list";
+      },
+    )) {
       expect(request.owners).toBe(PAYMENTS.toString());
     }
   });

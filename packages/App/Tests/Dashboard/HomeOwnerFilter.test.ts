@@ -318,7 +318,9 @@ beforeAll(async () => {
   );
   PageMap = (await import("../../FeatureSet/Dashboard/src/Utils/PageMap"))
     .default;
-  routeMapModule = await import("../../FeatureSet/Dashboard/src/Utils/RouteMap");
+  routeMapModule = await import(
+    "../../FeatureSet/Dashboard/src/Utils/RouteMap"
+  );
   Navigation = (await import("Common/UI/Utils/Navigation")).default;
   TableFilterUrlState = (await import("Common/UI/Utils/TableFilterUrlState"))
     .default;
@@ -664,9 +666,7 @@ describe("each list keeps its chips under the key Home writes", () => {
   test("every scheduled maintenance event: the page's own key", () => {
     expect(
       source("Pages/ScheduledMaintenanceEvents/ScheduledMaintenanceEvents.tsx"),
-    ).toMatch(
-      /tableId: ALL_SCHEDULED_MAINTENANCE_EVENTS_LIST_URL_STATE_KEY,/,
-    );
+    ).toMatch(/tableId: ALL_SCHEDULED_MAINTENANCE_EVENTS_LIST_URL_STATE_KEY,/);
   });
 
   test("the SLOs: the list's own key", () => {

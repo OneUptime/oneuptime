@@ -159,10 +159,7 @@ export const getOwnerFilteredListQuery: (data: {
     return data.query;
   }
 
-  const paramName: string = TableFilterUrlState.getParamName(
-    listKey,
-    "facets",
-  );
+  const paramName: string = TableFilterUrlState.getParamName(listKey, "facets");
 
   return {
     ...(data.query || {}),

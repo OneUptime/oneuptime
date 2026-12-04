@@ -176,12 +176,10 @@ export enum HomeMode {
  * (useResourceOwners' mergeFiltersIntoQuery): what the lists send under
  * "owners", or null while the chip filters nothing.
  */
-export const getChosenOwnedBy: (query: object) => OwnedBy | null = (
-  query: object,
-): OwnedBy | null => {
-  const ownedBy: unknown = (query as Record<string, unknown>)[
-    OWNED_BY_QUERY_KEY
-  ];
+export const getChosenOwnedBy: (
+  query: Record<string, unknown>,
+) => OwnedBy | null = (query: Record<string, unknown>): OwnedBy | null => {
+  const ownedBy: unknown = query[OWNED_BY_QUERY_KEY];
 
   return ownedBy instanceof OwnedBy ? ownedBy : null;
 };
