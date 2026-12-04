@@ -54,7 +54,7 @@ Cette page décrit ce que comprend chaque édition, comment exécuter l'Enterpri
 | [Canaux de notification personnalisés](/docs/self-hosted/custom-notification-channels) : alerter les personnes via votre propre service, comme l'application de votre entreprise | Non | Oui | Sans objet |
 | [Durée de session](/docs/self-hosted/session-length) : combien de temps les personnes restent connectées, et combien de temps sans utiliser OneUptime | Non | Oui | Sans objet |
 | Vue de la capacité ClickHouse, alertes de capacité et purge automatique du disque | Oui | Oui | Sans objet |
-| Migration status, support bundle, global probes, and what needed attention and when, in the Admin Dashboard | Oui | Oui | Sans objet |
+| Migration status, support bundle, global probes, what needed attention and when, and what changed on the server, in the Admin Dashboard | Oui | Oui | Sans objet |
 | Gestion de la licence Enterprise, des sièges et des instances | Non | Oui | Sans objet |
 
 L'authentification unique comprend « Require SSO to sign in » pour les projets, les pages de statut privées et toute l'instance, dans les deux éditions.

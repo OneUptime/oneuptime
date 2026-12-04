@@ -191,6 +191,8 @@ function findingsHistory() {
     periods: [],
     days: [],
     gaps: [],
+    // Nothing changed on the server in that time (#12800).
+    changes: [],
   };
 }
 

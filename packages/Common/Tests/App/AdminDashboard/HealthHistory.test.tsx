@@ -21,6 +21,10 @@ import { MemoryRouter } from "react-router-dom";
  * that found nothing to fix - then each period in words, newest first. A
  * stretch nobody checked is drawn grey, never as healthy, and a record the
  * Workers stopped writing says since when.
+ *
+ * Above the lanes, what changed on the server (#12800), and under a period
+ * that began within 2 hours after an upgrade, a settings save or a
+ * migration run, that change.
  */
 
 jest.mock("../../../UI/Config", () => {
@@ -88,10 +92,13 @@ import {
   formatHistoryMoment,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/FindingsHistoryData";
 import {
+  CHANGE_MARK_STEP_PERCENT,
   FindingsDayTone,
+  FindingsTimelineChangeMark,
   FindingsTimelineLayout,
   FindingsTimelineQuietReason,
   getFindingsDayTone,
+  getFindingsTimelineChangeMarks,
   getFindingsTimelineLayout,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/FindingsTimelineLayout";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
@@ -102,6 +109,7 @@ import {
   InstallationHealthHistoryAnswer,
   parseInstallationHealthHistoryAnswer,
 } from "../../../Types/InstallationHealth/InstallationHealthHistory";
+import { InstanceChange } from "../../../Types/InstallationHealth/InstanceChanges";
 import {
   ERROR_REFERENCE_FIELD,
   getUnexplainedServerErrorMessage,
@@ -163,6 +171,37 @@ function periodOf(data: {
   };
 }
 
+// A change to the server, as GET /findings-history answers it (#12800).
+function changeOf(data: {
+  id: string;
+  kind: string;
+  at: number;
+  appVersion?: string;
+  fromVersion?: string;
+  role?: string;
+  hostname?: string;
+  fields?: Array<{ name: string; title: string }>;
+  actorName?: string;
+  migrations?: Array<string>;
+}): JSONObject {
+  return {
+    id: data.id,
+    kind: data.kind,
+    at: at(data.at),
+    appVersion: data.appVersion || "18.2.0",
+    role: data.role || null,
+    hostname: data.hostname || null,
+    fromVersion: data.fromVersion || null,
+    fields: data.fields || [],
+    actorUserId: data.actorName ? "admin-1" : null,
+    actorName: data.actorName || null,
+    credential: null,
+    migrations: data.migrations || [],
+    migrationCount: (data.migrations || []).length,
+    summary: "",
+  };
+}
+
 function historyOf(
   periods: Array<JSONObject>,
   data: {
@@ -170,6 +209,7 @@ function historyOf(
     lastCheckAt?: number;
     isRecording?: boolean;
     gaps?: Array<{ from: number; to: number }>;
+    changes?: Array<JSONObject>;
   } = {},
 ): JSONObject {
   return {
@@ -195,6 +235,7 @@ function historyOf(
         return { from: at(gap.from), to: at(gap.to) };
       },
     ),
+    changes: data.changes || [],
   };
 }
 
@@ -434,6 +475,84 @@ describe("where the History page draws each thing", () => {
   });
 });
 
+describe("where the History page marks what changed on the server (#12800)", () => {
+  test("each change at its time; changes close together share a mark, drawn as the one that matters most", () => {
+    const layout: FindingsTimelineLayout = getFindingsTimelineLayout(
+      parsed(
+        historyOf([], {
+          changes: [
+            changeOf({
+              id: "settings",
+              kind: "settings-changed",
+              at: FROM + 50 * HOUR,
+              fields: [{ name: "smtpHost", title: "SMTP Host" }],
+            }),
+            changeOf({
+              id: "started",
+              kind: "process-started",
+              at: FROM + 26 * HOUR + 60 * 1000,
+            }),
+            changeOf({
+              id: "upgraded",
+              kind: "version-changed",
+              at: FROM + 26 * HOUR,
+              fromVersion: "18.1.0",
+            }),
+            // Before the window: for the list under a period, not the timeline.
+            changeOf({
+              id: "migrated",
+              kind: "migrations-ran",
+              at: FROM - HOUR,
+              migrations: ["AddInstanceChangeEvent1809210010000"],
+            }),
+          ],
+        }),
+      ),
+    );
+
+    expect(
+      layout.changes.map(
+        (mark: FindingsTimelineChangeMark): [string, Array<string>] => {
+          return [
+            mark.kind,
+            mark.changes.map((change: InstanceChange): string => {
+              return change.id;
+            }),
+          ];
+        },
+      ),
+    ).toEqual([
+      ["version-changed", ["started", "upgraded"]],
+      ["settings-changed", ["settings"]],
+    ]);
+    // The window is 60 hours long.
+    expect(layout.changes[1]!.atPercent).toBeCloseTo((50 / 60) * 100, 5);
+  });
+
+  test("changes further apart than a mark is wide have a mark each", () => {
+    const step: number = ((CHANGE_MARK_STEP_PERCENT / 100) * 60 * HOUR) / 2;
+    const marks: Array<FindingsTimelineChangeMark> =
+      getFindingsTimelineChangeMarks({
+        changes: parsed(
+          historyOf([], {
+            changes: [
+              changeOf({ id: "a", kind: "process-started", at: FROM + HOUR }),
+              changeOf({
+                id: "b",
+                kind: "process-started",
+                at: FROM + HOUR + step * 3,
+              }),
+            ],
+          }),
+        ).changes,
+        from: FROM,
+        to: TO,
+      });
+
+    expect(marks).toHaveLength(2);
+  });
+});
+
 describe("the History page", () => {
   test("asks the record for 30 days, in the reader's zone, and draws a skeleton meanwhile", async () => {
     apiGet.mockImplementation((): Promise<unknown> => {
@@ -525,6 +644,185 @@ describe("the History page", () => {
     expect(asRead(axis.textContent || "")).toBe(
       `${writeReaderDay(new Date(FROM))}${writeReaderDay(new Date(TO))}`,
     );
+  });
+
+  test("marks what changed on the server above the lanes, in words to hover and to a screen reader, and keys only the kinds it marks (#12800)", async () => {
+    answer(
+      historyOf(
+        [
+          periodOf({
+            findingKey: "queue-backlog",
+            openedAt: FROM + 26 * HOUR + 30 * 60 * 1000,
+            closedAt: FROM + 27 * HOUR,
+          }),
+        ],
+        {
+          changes: [
+            changeOf({
+              id: "saved",
+              kind: "settings-changed",
+              at: FROM + 50 * HOUR,
+              fields: [{ name: "smtpHost", title: "SMTP Host" }],
+              actorName: "Ada Admin",
+            }),
+            changeOf({
+              id: "upgraded",
+              kind: "version-changed",
+              at: FROM + 26 * HOUR,
+              fromVersion: "18.1.0",
+            }),
+          ],
+        },
+      ),
+    );
+
+    await renderPage();
+
+    const timeline: HTMLElement = screen.getByTestId("findings-timeline");
+    const lane: HTMLElement = within(timeline).getByTestId(
+      "findings-timeline-changes",
+    );
+    const marks: Array<HTMLElement> = within(lane).getAllByTestId(
+      "findings-timeline-change",
+    );
+
+    expect(
+      marks.map((mark: HTMLElement): Array<string | null> => {
+        return [
+          mark.getAttribute("data-kind"),
+          mark.getAttribute("data-count"),
+        ];
+      }),
+    ).toEqual([
+      ["version-changed", "1"],
+      ["settings-changed", "1"],
+    ]);
+    expect(marks[0]).toHaveClass("bg-indigo-600");
+    expect(marks[1]).toHaveClass("bg-sky-500");
+    expect(asRead(marks[0]!.getAttribute("aria-label") || "")).toBe(
+      asRead(
+        `${formatHistoryMoment(at(FROM + 26 * HOUR))}: Version changed from 18.1.0 to 18.2.0.`,
+      ),
+    );
+    expect(asRead(marks[1]!.getAttribute("aria-label") || "")).toBe(
+      asRead(
+        `${formatHistoryMoment(at(FROM + 50 * HOUR))}: Ada Admin changed server settings: SMTP Host.`,
+      ),
+    );
+
+    // Above the findings' lanes, its time from the left in every language.
+    expect(
+      lane.compareDocumentPosition(
+        within(timeline).getByTestId("findings-timeline-lane"),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(lane.querySelector(".relative")).toHaveAttribute("dir", "ltr");
+
+    const key: Array<string> = within(
+      within(timeline).getByTestId("findings-timeline-legend"),
+    )
+      .getAllByRole("listitem")
+      .map((item: HTMLElement): string => {
+        return asRead(item.textContent || "");
+      });
+
+    expect(key).toContain("Version changed");
+    expect(key).toContain("Settings changed");
+    expect(key).not.toContain("Migrations ran");
+    expect(key).not.toContain("Process started");
+  });
+
+  test("with nothing changed on the server, there is no lane for it and no key", async () => {
+    answer(historyOf([]));
+
+    await renderPage();
+
+    expect(screen.queryByTestId("findings-timeline-changes")).toBeNull();
+    expect(
+      screen.getByTestId("findings-timeline-legend"),
+    ).not.toHaveTextContent("Version changed");
+  });
+
+  test("a period that began within 2 hours after an upgrade or a migration run says so under it, newest first; a process that started does not (#12800)", async () => {
+    const openedAt: number = FROM + 30 * HOUR;
+
+    answer(
+      historyOf(
+        // Newest first, as the server answers them.
+        [
+          periodOf({
+            findingKey: "clickhouse-disk",
+            title: "ClickHouse disk",
+            level: "warn",
+            openedAt: FROM + 50 * HOUR,
+          }),
+          periodOf({
+            findingKey: "queue-backlog",
+            openedAt,
+            closedAt: openedAt + HOUR,
+          }),
+        ],
+        {
+          changes: [
+            changeOf({
+              id: "started",
+              kind: "process-started",
+              at: openedAt - 10 * 60 * 1000,
+              role: "worker",
+              hostname: "worker-1",
+            }),
+            changeOf({
+              id: "migrated",
+              kind: "migrations-ran",
+              at: openedAt - 20 * 60 * 1000,
+              migrations: ["AddInstanceChangeEvent1809210010000"],
+            }),
+            changeOf({
+              id: "upgraded",
+              kind: "version-changed",
+              at: openedAt - 30 * 60 * 1000,
+              fromVersion: "18.1.0",
+            }),
+            // More than 2 hours before it began: not said.
+            changeOf({
+              id: "saved",
+              kind: "settings-changed",
+              at: openedAt - 3 * HOUR,
+              fields: [{ name: "smtpHost", title: "SMTP Host" }],
+            }),
+          ],
+        },
+      ),
+    );
+
+    await renderPage();
+
+    const rows: Array<HTMLElement> = screen.getAllByTestId(
+      "findings-history-period",
+    );
+
+    // Newest first: ClickHouse disk began long after any change.
+    expect(within(rows[0]!).queryByTestId("changed-shortly-before")).toBeNull();
+
+    const changed: HTMLElement = within(rows[1]!).getByTestId(
+      "changed-shortly-before",
+    );
+
+    expect(changed).toHaveTextContent("Changed shortly before");
+    expect(
+      within(changed)
+        .getAllByTestId("changed-shortly-before-change")
+        .map((item: HTMLElement): string => {
+          return asRead(item.textContent || "");
+        }),
+    ).toEqual([
+      asRead(
+        `${formatHistoryMoment(at(openedAt - 20 * 60 * 1000))}: A schema migration ran: AddInstanceChangeEvent1809210010000.`,
+      ),
+      asRead(
+        `${formatHistoryMoment(at(openedAt - 30 * 60 * 1000))}: Version changed from 18.1.0 to 18.2.0.`,
+      ),
+    ]);
   });
 
   test("lists each period newest first: when it began, when it cleared and how long it lasted", async () => {

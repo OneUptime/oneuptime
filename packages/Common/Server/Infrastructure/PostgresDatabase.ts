@@ -23,6 +23,7 @@ import SchemaMigrationWait, {
   SchemaMigrationWaitTimeoutError,
 } from "./Postgres/SchemaMigrationWait";
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
+import { recordSchemaMigrationsRan } from "./Postgres/SchemaMigrationsRanChange";
 import Exception from "../../Types/Exception/Exception";
 import Sleep from "../../Types/Sleep";
 import { DataSource, DataSourceOptions, QueryRunner } from "typeorm";
@@ -433,9 +434,19 @@ export default class Database {
             } as DataSourceOptions).initialize();
 
             if (runsSchemaMigrations) {
-              await SchemaMigrationRunner.runPendingMigrations(
-                dataSourceOptions,
-              );
+              const appliedMigrations: Array<string> =
+                await SchemaMigrationRunner.runPendingMigrations(
+                  dataSourceOptions,
+                );
+
+              /*
+               * The migrations that ran, for OneUptime Health's record of
+               * what changed on the server (#12800). Never throws.
+               */
+              await recordSchemaMigrationsRan({
+                queryable: dataSource,
+                migrations: appliedMigrations,
+              });
             } else {
               /*
                * Someone else applies them - in the Helm chart the migrate

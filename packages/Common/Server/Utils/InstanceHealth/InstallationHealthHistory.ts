@@ -2,6 +2,8 @@ import InstanceHealthCheckRunService, {
   InstanceHealthCheckRunRead,
 } from "../../Services/InstanceHealthCheckRunService";
 import InstanceHealthFindingPeriodService from "../../Services/InstanceHealthFindingPeriodService";
+import InstanceChangeEventService from "../../Services/InstanceChangeEventService";
+import { readInstanceChanges } from "./InstanceChangeReader";
 import ColumnLength from "../../../Types/Database/ColumnLength";
 import OneUptimeDate from "../../../Types/Date";
 import {
@@ -26,6 +28,7 @@ import {
   isInstallationHealthHistoryRecording,
   planInstallationHealthPeriodChanges,
 } from "../../../Types/InstallationHealth/InstallationHealthHistory";
+import { InstanceChange } from "../../../Types/InstallationHealth/InstanceChanges";
 
 /*
  * THE RECORD OF WHAT NEEDED ATTENTION, ON THE SERVER (#12786).
@@ -227,11 +230,15 @@ export async function recordInstallationHealthCheck(
 /*
  * The record of the last `days` days, its days counted in `timezone` (the
  * reader's): GET /admin/health/findings-history and the support bundle.
+ * With what changed on the server (#12800): who saved settings named for
+ * the Admin Dashboard, and only by id in the support bundle
+ * (withActorNames false).
  */
 export async function readInstallationHealthHistory(data: {
   days?: unknown;
   timezone?: unknown;
   now?: Date | undefined;
+  withActorNames?: boolean | undefined;
 }): Promise<InstallationHealthHistoryAnswer> {
   const now: Date = data.now || OneUptimeDate.getCurrentDate();
   const timezone: string = getInstallationHealthHistoryTimezone(data.timezone);
@@ -241,9 +248,10 @@ export async function readInstallationHealthHistory(data: {
     timezone: timezone,
   });
 
-  const [periods, runs]: [
+  const [periods, runs, changes]: [
     Array<InstallationHealthHistoryPeriod>,
     InstanceHealthCheckRunRead,
+    Array<InstanceChange>,
   ] = await Promise.all([
     InstanceHealthFindingPeriodService.readPeriods({
       from: window.from,
@@ -252,6 +260,12 @@ export async function readInstallationHealthHistory(data: {
     InstanceHealthCheckRunService.readRuns({
       from: window.from,
       to: window.to,
+    }),
+    // None when they cannot be read: the rest of the record still answers.
+    readInstanceChanges({
+      from: window.from,
+      to: window.to,
+      withActorNames: data.withActorNames !== false,
     }),
   ]);
 
@@ -278,16 +292,22 @@ export async function readInstallationHealthHistory(data: {
       to: window.to,
       firstCheckAt: runs.firstCheckAt,
     }),
+    changes: changes,
   };
 }
 
-// Drops what is older than the record keeps. Returns how many of each.
+/*
+ * Drops what is older than the record keeps, and the changes to the server
+ * older than they are kept (#12800). Returns how many of each.
+ */
 export async function pruneInstallationHealthHistory(): Promise<{
   periods: number;
   checks: number;
+  changes: number;
 }> {
   return {
     periods: await InstanceHealthFindingPeriodService.pruneOldPeriods(),
     checks: await InstanceHealthCheckRunService.pruneOldRuns(),
+    changes: await InstanceChangeEventService.pruneOldEvents(),
   };
 }

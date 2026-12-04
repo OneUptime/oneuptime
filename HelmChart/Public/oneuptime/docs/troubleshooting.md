@@ -18,6 +18,13 @@ share of checks that found nothing to fix. If the last check is more than 15
 minutes old, the page says so: check that the app pods, or the worker pods if
 you run them apart, are running. The script always checks right away.
 
+The History also shows what changed on the server: each pod that started,
+with the version it runs, each version change, each save of the server
+settings and each migration run. A save is kept with the names of the
+settings it changed and who saved them, never their values. A problem that
+began within 2 hours after an upgrade, a settings change or a migration run
+is shown with it, on the History and at the top of **OneUptime Health**.
+
 Then it checks the address people open, the `host` in your values, as the
 doctor does on Docker Compose:
 

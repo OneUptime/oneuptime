@@ -1,5 +1,6 @@
 import {
   FindingsDayTone,
+  FindingsTimelineChangeMark,
   FindingsTimelineDay,
   FindingsTimelineLane,
   FindingsTimelineLayout,
@@ -9,9 +10,20 @@ import {
   getFindingsDayTone,
   TimelineSpan,
 } from "./FindingsTimelineLayout";
-import { getHistoryPeriodSentence } from "./FindingsHistoryData";
+import {
+  formatHistoryMoment,
+  getHistoryPeriodSentence,
+} from "./FindingsHistoryData";
+import {
+  getInstanceChangeSentence,
+  INSTANCE_CHANGE_COPY,
+} from "./InstanceChangeWords";
 import OneUptimeDate from "Common/Types/Date";
 import { InstallationHealthLevel } from "Common/Types/InstallationHealth/InstallationHealth";
+import {
+  InstanceChange,
+  InstanceChangeKind,
+} from "Common/Types/InstallationHealth/InstanceChanges";
 import { translationKey } from "Common/Types/Translator";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import { writeReaderDay } from "Common/UI/Utils/ReaderMoments";
@@ -32,6 +44,12 @@ import React, { CSSProperties, FunctionComponent, ReactElement } from "react";
  * TIME_CHARTS); the lanes' names sit where the reader's language starts a
  * line. Each period is listed in words under the timeline, so nothing here
  * is only said on hover.
+ *
+ * Above the lanes, what changed on the server (#12800): a mark for each
+ * process that started, each version change, each save of server settings
+ * and each migration run, its words on hover and to a screen reader. Those
+ * of the 2 hours before a finding began are also said under it, in the
+ * list.
  */
 
 export const FINDINGS_TIMELINE_COPY: {
@@ -42,6 +60,11 @@ export const FINDINGS_TIMELINE_COPY: {
   dailyScore: string;
   dayScore: { one: string; other: string };
   dayNotChecked: string;
+  // The changes on the server (#12800), by the kind a mark is drawn as.
+  versionChanged: string;
+  migrationsRan: string;
+  settingsChanged: string;
+  processStarted: string;
 } = {
   neededFixing: translationKey("Needed fixing"),
   warning: translationKey("Warning"),
@@ -53,6 +76,10 @@ export const FINDINGS_TIMELINE_COPY: {
     other: "{{day}}: {{percent}}% of {{count}} checks found nothing to fix.",
   },
   dayNotChecked: translationKey("{{day}}: not checked."),
+  versionChanged: translationKey("Version changed"),
+  migrationsRan: translationKey("Migrations ran"),
+  settingsChanged: translationKey("Settings changed"),
+  processStarted: translationKey("Process started"),
 };
 
 const LEVEL_CLASS_NAMES: Record<InstallationHealthLevel, string> = {
@@ -64,6 +91,35 @@ const QUIET_CLASS_NAMES: Record<FindingsTimelineQuietReason, string> = {
   [FindingsTimelineQuietReason.NotChecked]: "bg-gray-300",
   [FindingsTimelineQuietReason.NotRecorded]: "bg-gray-100",
 };
+
+const CHANGE_CLASS_NAMES: Record<InstanceChangeKind, string> = {
+  [InstanceChangeKind.VersionChanged]: "bg-indigo-600",
+  [InstanceChangeKind.MigrationsRan]: "bg-violet-500",
+  [InstanceChangeKind.SettingsChanged]: "bg-sky-500",
+  [InstanceChangeKind.ProcessStarted]: "bg-gray-400",
+};
+
+const CHANGE_LEGEND: Array<{ kind: InstanceChangeKind; text: string }> = [
+  {
+    kind: InstanceChangeKind.VersionChanged,
+    text: FINDINGS_TIMELINE_COPY.versionChanged,
+  },
+  {
+    kind: InstanceChangeKind.MigrationsRan,
+    text: FINDINGS_TIMELINE_COPY.migrationsRan,
+  },
+  {
+    kind: InstanceChangeKind.SettingsChanged,
+    text: FINDINGS_TIMELINE_COPY.settingsChanged,
+  },
+  {
+    kind: InstanceChangeKind.ProcessStarted,
+    text: FINDINGS_TIMELINE_COPY.processStarted,
+  },
+];
+
+// The most changes a mark's words name; the rest are counted.
+const CHANGES_NAMED_PER_MARK: number = 5;
 
 const DAY_TONE_CLASS_NAMES: Record<FindingsDayTone, string> = {
   [FindingsDayTone.None]: "bg-gray-200",
@@ -90,8 +146,13 @@ const getSpanStyle: (span: TimelineSpan) => CSSProperties = (
   };
 };
 
-const Legend: FunctionComponent<{ translator: Translator }> = (props: {
+const Legend: FunctionComponent<{
   translator: Translator;
+  // The kinds of change the timeline marks: each gets a key.
+  changeKinds: Array<InstanceChangeKind>;
+}> = (props: {
+  translator: Translator;
+  changeKinds: Array<InstanceChangeKind>;
 }): ReactElement => {
   const items: Array<{ className: string; text: string }> = [
     {
@@ -110,6 +171,18 @@ const Legend: FunctionComponent<{ translator: Translator }> = (props: {
       className: QUIET_CLASS_NAMES[FindingsTimelineQuietReason.NotRecorded],
       text: FINDINGS_TIMELINE_COPY.notRecorded,
     },
+    ...CHANGE_LEGEND.filter(
+      (item: { kind: InstanceChangeKind; text: string }): boolean => {
+        return props.changeKinds.includes(item.kind);
+      },
+    ).map(
+      (item: {
+        kind: InstanceChangeKind;
+        text: string;
+      }): { className: string; text: string } => {
+        return { className: CHANGE_CLASS_NAMES[item.kind], text: item.text };
+      },
+    ),
   ];
 
   return (
@@ -154,6 +227,83 @@ const QuietSpans: FunctionComponent<{
   );
 };
 
+// A mark's words: each change it holds, with when, newest first.
+const getChangeMarkWords: (data: {
+  mark: FindingsTimelineChangeMark;
+  translator: Translator;
+}) => string = (data: {
+  mark: FindingsTimelineChangeMark;
+  translator: Translator;
+}): string => {
+  const named: Array<string> = data.mark.changes
+    .slice(0, CHANGES_NAMED_PER_MARK)
+    .map((change: InstanceChange): string => {
+      return data.translator.translateTemplate(INSTANCE_CHANGE_COPY.changeAt, {
+        time: formatHistoryMoment(change.at),
+        change: getInstanceChangeSentence({
+          change: change,
+          translator: data.translator,
+        }),
+      });
+    });
+  const more: number = data.mark.changes.length - named.length;
+
+  if (more > 0) {
+    named.push(
+      data.translator.translatePlural(INSTANCE_CHANGE_COPY.moreChanges, more),
+    );
+  }
+
+  return named.join(" ");
+};
+
+// The lane of what changed on the server, above the findings.
+const ChangesLane: FunctionComponent<{
+  marks: Array<FindingsTimelineChangeMark>;
+  translator: Translator;
+}> = (props: {
+  marks: Array<FindingsTimelineChangeMark>;
+  translator: Translator;
+}): ReactElement => {
+  return (
+    <div
+      className="flex items-center gap-3"
+      data-testid="findings-timeline-changes"
+    >
+      <span className={LANE_NAME_CLASS_NAME}>
+        {props.translator.translateTemplate(INSTANCE_CHANGE_COPY.changes)}
+      </span>
+      <div dir="ltr" className="relative h-4 min-w-0 flex-1">
+        {props.marks.map((mark: FindingsTimelineChangeMark): ReactElement => {
+          const words: string = getChangeMarkWords({
+            mark: mark,
+            translator: props.translator,
+          });
+
+          return (
+            <Tooltip
+              key={`${mark.kind}-${mark.atPercent}`}
+              text={words}
+              isTextTranslated={true}
+            >
+              <span
+                role="img"
+                tabIndex={0}
+                aria-label={words}
+                className={`absolute inset-y-0 w-1 -translate-x-1/2 rounded-sm ${CHANGE_CLASS_NAMES[mark.kind]}`}
+                style={{ left: `${mark.atPercent}%` }}
+                data-testid="findings-timeline-change"
+                data-kind={mark.kind}
+                data-count={String(mark.changes.length)}
+              />
+            </Tooltip>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
 export interface ComponentProps {
   layout: FindingsTimelineLayout;
   now: Date;
@@ -167,8 +317,20 @@ const FindingsTimeline: FunctionComponent<ComponentProps> = (
 
   return (
     <div className="space-y-3" data-testid="findings-timeline">
-      <Legend translator={translator} />
+      <Legend
+        translator={translator}
+        changeKinds={layout.changes.map(
+          (mark: FindingsTimelineChangeMark): InstanceChangeKind => {
+            return mark.kind;
+          },
+        )}
+      />
       <div className="space-y-2">
+        {layout.changes.length > 0 ? (
+          <ChangesLane marks={layout.changes} translator={translator} />
+        ) : (
+          <></>
+        )}
         {layout.lanes.map((lane: FindingsTimelineLane): ReactElement => {
           const title: string = translator.translateTemplate(lane.title);
 

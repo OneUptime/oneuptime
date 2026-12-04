@@ -1,5 +1,8 @@
+import InstanceChangeEventService from "../../../../Server/Services/InstanceChangeEventService";
 import InstanceHealthCheckRunService from "../../../../Server/Services/InstanceHealthCheckRunService";
 import InstanceHealthFindingPeriodService from "../../../../Server/Services/InstanceHealthFindingPeriodService";
+import UserService from "../../../../Server/Services/UserService";
+import User from "../../../../Models/DatabaseModels/User";
 import {
   pruneInstallationHealthHistory,
   readInstallationHealthHistory,
@@ -18,6 +21,10 @@ import {
   InstallationHealthRecordedCheck,
   INSTALLATION_HEALTH_HISTORY_MAX_PERIODS,
 } from "../../../../Types/InstallationHealth/InstallationHealthHistory";
+import { InstanceChangeKind } from "../../../../Types/InstallationHealth/InstanceChanges";
+import Email from "../../../../Types/Email";
+import Name from "../../../../Types/Name";
+import ObjectID from "../../../../Types/ObjectID";
 import {
   afterEach,
   beforeEach,
@@ -118,6 +125,8 @@ beforeEach(() => {
   recordRun = jest
     .spyOn(InstanceHealthCheckRunService, "recordRun")
     .mockResolvedValue(undefined);
+  // What changed on the server (#12800): nothing, unless a test says so.
+  jest.spyOn(InstanceChangeEventService, "readEvents").mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -354,6 +363,215 @@ describe("readInstallationHealthHistory", () => {
     ]);
   });
 
+  test("with what changed on the server from 2 hours before the window, who saved settings named", async () => {
+    jest
+      .spyOn(InstanceHealthFindingPeriodService, "readPeriods")
+      .mockResolvedValue([]);
+    jest.spyOn(InstanceHealthCheckRunService, "readRuns").mockResolvedValue({
+      samples: [],
+      firstCheckAt: null,
+      lastCheckAt: null,
+    });
+    const adminId: ObjectID = ObjectID.generate();
+    const readEvents: SpyInstance<
+      typeof InstanceChangeEventService.readEvents
+    > = jest.spyOn(InstanceChangeEventService, "readEvents").mockResolvedValue([
+      {
+        id: "change-2",
+        kind: InstanceChangeKind.SettingsChanged,
+        occurredAt: new Date("2026-12-04T08:00:00.000Z"),
+        appVersion: "18.2.0",
+        actorUserId: adminId.toString(),
+        summary: "Server settings saved: smtpHost.",
+        metadata: {
+          fields: [{ name: "smtpHost", title: "SMTP Host" }],
+          credential: "Master API Key",
+        },
+      },
+      {
+        id: "change-1",
+        kind: InstanceChangeKind.VersionChanged,
+        occurredAt: new Date("2026-12-04T07:00:00.000Z"),
+        appVersion: "18.2.0",
+        actorUserId: null,
+        summary: "The version changed from 18.1.0 to 18.2.0.",
+        metadata: { fromVersion: "18.1.0", role: "all", hostname: "app-1" },
+      },
+      // A kind this server does not know, from a newer one: left out.
+      {
+        id: "change-0",
+        kind: "something-new",
+        occurredAt: new Date("2026-12-04T06:00:00.000Z"),
+        appVersion: null,
+        actorUserId: null,
+        summary: "",
+        metadata: {},
+      },
+    ]);
+    const admin: User = new User();
+    admin.id = adminId;
+    admin.name = new Name("Ada Admin");
+    admin.email = new Email("ada@example.com");
+    const findUsers: SpyInstance<typeof UserService.findBy> = jest
+      .spyOn(UserService, "findBy")
+      .mockResolvedValue([admin]);
+
+    const now: Date = new Date("2026-12-04T09:00:00.000Z");
+    const history: InstallationHealthHistoryAnswer =
+      await readInstallationHealthHistory({
+        days: "2",
+        timezone: "UTC",
+        now: now,
+      });
+
+    // The window opens at midnight UTC on the 3rd; the changes 2 hours sooner.
+    expect(readEvents).toHaveBeenCalledWith({
+      from: new Date("2026-12-02T22:00:00.000Z"),
+      to: now,
+    });
+    expect(findUsers).toHaveBeenCalledTimes(1);
+    expect(history.changes).toEqual([
+      {
+        id: "change-2",
+        kind: InstanceChangeKind.SettingsChanged,
+        at: "2026-12-04T08:00:00.000Z",
+        appVersion: "18.2.0",
+        role: null,
+        hostname: null,
+        fromVersion: null,
+        fields: [{ name: "smtpHost", title: "SMTP Host" }],
+        actorUserId: adminId.toString(),
+        actorName: "Ada Admin",
+        credential: "Master API Key",
+        migrations: [],
+        migrationCount: 0,
+        summary: "Server settings saved: smtpHost.",
+      },
+      {
+        id: "change-1",
+        kind: InstanceChangeKind.VersionChanged,
+        at: "2026-12-04T07:00:00.000Z",
+        appVersion: "18.2.0",
+        role: "all",
+        hostname: "app-1",
+        fromVersion: "18.1.0",
+        fields: [],
+        actorUserId: null,
+        actorName: null,
+        credential: null,
+        migrations: [],
+        migrationCount: 0,
+        summary: "The version changed from 18.1.0 to 18.2.0.",
+      },
+    ]);
+  });
+
+  test("for the support bundle, who saved settings is named by their id alone", async () => {
+    jest
+      .spyOn(InstanceHealthFindingPeriodService, "readPeriods")
+      .mockResolvedValue([]);
+    jest.spyOn(InstanceHealthCheckRunService, "readRuns").mockResolvedValue({
+      samples: [],
+      firstCheckAt: null,
+      lastCheckAt: null,
+    });
+    const adminId: ObjectID = ObjectID.generate();
+    jest.spyOn(InstanceChangeEventService, "readEvents").mockResolvedValue([
+      {
+        id: "change-1",
+        kind: InstanceChangeKind.SettingsChanged,
+        occurredAt: new Date("2026-12-04T08:00:00.000Z"),
+        appVersion: "18.2.0",
+        actorUserId: adminId.toString(),
+        summary: "Server settings saved: smtpHost.",
+        metadata: { fields: [{ name: "smtpHost", title: "SMTP Host" }] },
+      },
+    ]);
+    const findUsers: SpyInstance<typeof UserService.findBy> = jest.spyOn(
+      UserService,
+      "findBy",
+    );
+
+    const history: InstallationHealthHistoryAnswer =
+      await readInstallationHealthHistory({
+        days: 30,
+        timezone: "UTC",
+        now: new Date("2026-12-04T09:00:00.000Z"),
+        withActorNames: false,
+      });
+
+    expect(findUsers).not.toHaveBeenCalled();
+    expect(history.changes).toHaveLength(1);
+    expect(history.changes[0]).toMatchObject({
+      actorUserId: adminId.toString(),
+      actorName: null,
+    });
+  });
+
+  test("who saved settings, when they cannot be named, by their id alone", async () => {
+    jest
+      .spyOn(InstanceHealthFindingPeriodService, "readPeriods")
+      .mockResolvedValue([]);
+    jest.spyOn(InstanceHealthCheckRunService, "readRuns").mockResolvedValue({
+      samples: [],
+      firstCheckAt: null,
+      lastCheckAt: null,
+    });
+    const adminId: ObjectID = ObjectID.generate();
+    jest.spyOn(InstanceChangeEventService, "readEvents").mockResolvedValue([
+      {
+        id: "change-1",
+        kind: InstanceChangeKind.SettingsChanged,
+        occurredAt: new Date("2026-12-04T08:00:00.000Z"),
+        appVersion: "18.2.0",
+        actorUserId: adminId.toString(),
+        summary: "Server settings saved: smtpHost.",
+        metadata: { fields: [{ name: "smtpHost", title: "SMTP Host" }] },
+      },
+    ]);
+    jest
+      .spyOn(UserService, "findBy")
+      .mockRejectedValue(new Error("connection refused"));
+
+    const history: InstallationHealthHistoryAnswer =
+      await readInstallationHealthHistory({
+        days: 30,
+        timezone: "UTC",
+        now: new Date("2026-12-04T09:00:00.000Z"),
+      });
+
+    expect(history.changes[0]).toMatchObject({
+      actorUserId: adminId.toString(),
+      actorName: null,
+    });
+  });
+
+  test("changes that cannot be read leave the rest of the record to answer", async () => {
+    jest
+      .spyOn(InstanceHealthFindingPeriodService, "readPeriods")
+      .mockResolvedValue([]);
+    jest.spyOn(InstanceHealthCheckRunService, "readRuns").mockResolvedValue({
+      samples: [],
+      firstCheckAt: new Date("2026-11-01T00:00:00.000Z"),
+      lastCheckAt: new Date("2026-12-04T08:55:00.000Z"),
+    });
+    jest
+      .spyOn(InstanceChangeEventService, "readEvents")
+      .mockRejectedValue(
+        new Error('relation "InstanceChangeEvent" does not exist'),
+      );
+
+    const history: InstallationHealthHistoryAnswer =
+      await readInstallationHealthHistory({
+        days: 30,
+        timezone: "UTC",
+        now: new Date("2026-12-04T09:00:00.000Z"),
+      });
+
+    expect(history.changes).toEqual([]);
+    expect(history.isRecording).toBe(true);
+  });
+
   test("before the first check: nothing recorded, and not recording", async () => {
     jest
       .spyOn(InstanceHealthFindingPeriodService, "readPeriods")
@@ -380,17 +598,21 @@ describe("readInstallationHealthHistory", () => {
 });
 
 describe("pruneInstallationHealthHistory", () => {
-  test("drops the periods and the checks older than the record keeps", async () => {
+  test("drops the periods, the checks and the changes older than the record keeps", async () => {
     jest
       .spyOn(InstanceHealthFindingPeriodService, "pruneOldPeriods")
       .mockResolvedValue(3);
     jest
       .spyOn(InstanceHealthCheckRunService, "pruneOldRuns")
       .mockResolvedValue(288);
+    jest
+      .spyOn(InstanceChangeEventService, "pruneOldEvents")
+      .mockResolvedValue(4);
 
     expect(await pruneInstallationHealthHistory()).toEqual({
       periods: 3,
       checks: 288,
+      changes: 4,
     });
   });
 });

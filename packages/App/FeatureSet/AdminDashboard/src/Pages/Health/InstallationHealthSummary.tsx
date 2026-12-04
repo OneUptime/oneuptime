@@ -8,6 +8,7 @@ import {
   readFindingsHistory,
 } from "./FindingsHistoryData";
 import HistoryPeriodRow from "./HistoryPeriodRow";
+import { ChangedShortlyBefore } from "./InstanceChangeWords";
 import { InstallationHealthFindingsState } from "../../Utils/InstallationHealthFindings";
 import { VisitorAddressesInFinding } from "./VisitorAddressesSummary";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -32,6 +33,10 @@ import {
   InstallationHealthHistoryPeriod,
   INSTALLATION_HEALTH_ALSO_SEEN_DAYS,
 } from "Common/Types/InstallationHealth/InstallationHealthHistory";
+import {
+  getInstanceChangesShortlyBefore,
+  InstanceChange,
+} from "Common/Types/InstallationHealth/InstanceChanges";
 import { JSONObject } from "Common/Types/JSON";
 import {
   composedValue,
@@ -212,12 +217,14 @@ export const getReaderValues: (
 /*
  * What the Workers' record says of a finding listed now (#12786): since
  * when it has been there, and how many other times it was there in the
- * last 7 days.
+ * last 7 days. And what changed on the server in the 2 hours before it
+ * began (#12800): the version, the server settings, the migrations.
  */
 export interface FindingRowHistory {
   openedAt: string;
   seconds: number;
   alsoSeenCount: number;
+  changesBefore: Array<InstanceChange>;
 }
 
 export const getFindingRowHistory: (data: {
@@ -255,6 +262,10 @@ export const getFindingRowHistory: (data: {
       findingKey: data.findingKey,
       now: data.now,
       days: INSTALLATION_HEALTH_ALSO_SEEN_DAYS,
+    }),
+    changesBefore: getInstanceChangesShortlyBefore({
+      changes: data.history.changes,
+      at: period.openedAt,
     }),
   };
 };
@@ -372,6 +383,11 @@ export const FindingRow: FunctionComponent<{
               INSTALLATION_HEALTH_COPY.readTheGuide,
             )}
           </Link>
+        ) : (
+          <></>
+        )}
+        {props.history ? (
+          <ChangedShortlyBefore changes={props.history.changesBefore} />
         ) : (
           <></>
         )}
@@ -756,7 +772,18 @@ const InstallationHealthSummary: FunctionComponent<ComponentProps> = (
                         getReaderValues(period.worstFinding),
                       )}
                       dataTestId="installation-health-cleared-period"
-                    />
+                    >
+                      <ChangedShortlyBefore
+                        changes={
+                          record
+                            ? getInstanceChangesShortlyBefore({
+                                changes: record.changes,
+                                at: period.openedAt,
+                              })
+                            : []
+                        }
+                      />
+                    </HistoryPeriodRow>
                   );
                 },
               )}

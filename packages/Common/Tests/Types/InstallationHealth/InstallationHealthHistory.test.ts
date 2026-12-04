@@ -136,6 +136,7 @@ function history(
     periods: periods,
     days: [],
     gaps: [],
+    changes: [],
   };
 }
 
@@ -820,6 +821,18 @@ describe("the API's answer, read back in the Admin Dashboard", () => {
           { from: "2026-12-01T00:00:00.000Z", to: "2026-12-01T01:00:00.000Z" },
           { from: "2026-12-01T00:00:00.000Z" },
         ],
+        // What changed on the server (#12800).
+        changes: [
+          {
+            id: "change-1",
+            kind: "version-changed",
+            at: "2026-12-04T02:00:00.000Z",
+            appVersion: "18.2.0",
+            fromVersion: "18.1.0",
+            summary: "The version changed from 18.1.0 to 18.2.0.",
+          },
+          { id: "change-2", kind: "something-new", at: "2026-12-04T02:00:00Z" },
+        ],
       });
 
     expect(parsed).not.toBeNull();
@@ -837,6 +850,12 @@ describe("the API's answer, read back in the Admin Dashboard", () => {
     expect(parsed?.periods[0]?.worstFinding.id).toBe("global-probe-behind-1");
     expect(parsed?.days).toHaveLength(1);
     expect(parsed?.gaps).toHaveLength(1);
+    expect(parsed?.changes).toHaveLength(1);
+    expect(parsed?.changes[0]).toMatchObject({
+      id: "change-1",
+      appVersion: "18.2.0",
+      fromVersion: "18.1.0",
+    });
   });
 
   test("a page that is not its answer (a proxy's, say) is no answer", () => {
@@ -863,6 +882,8 @@ describe("the API's answer, read back in the Admin Dashboard", () => {
       isRecording: false,
       days: [],
       gaps: [],
+      // A server older than #12800 says nothing of what changed.
+      changes: [],
     });
   });
 });

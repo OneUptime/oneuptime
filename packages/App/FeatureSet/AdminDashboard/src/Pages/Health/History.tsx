@@ -11,6 +11,7 @@ import { getFindingsTimelineLayout } from "./FindingsTimelineLayout";
 import HealthPage from "./HealthPage";
 import HistoryPeriodRow from "./HistoryPeriodRow";
 import { getReaderValues } from "./InstallationHealthSummary";
+import { ChangedShortlyBefore } from "./InstanceChangeWords";
 import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -19,6 +20,7 @@ import {
   InstallationHealthHistoryPeriod,
   INSTALLATION_HEALTH_HISTORY_DEFAULT_DAYS,
 } from "Common/Types/InstallationHealth/InstallationHealthHistory";
+import { getInstanceChangesShortlyBefore } from "Common/Types/InstallationHealth/InstanceChanges";
 import { translationKey } from "Common/Types/Translator";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
@@ -48,6 +50,11 @@ import React, {
  *
  * When the Workers stop recording, the page says since when: the timeline
  * draws the stretch since as not checked, never as healthy.
+ *
+ * Above the lanes, what changed on the server (#12800): each process that
+ * started, with its version, each version change, each save of server
+ * settings and each migration run. A period that began within 2 hours
+ * after a version change, a settings change or a migration run says so.
  */
 
 export const HISTORY_PAGE_COPY: {
@@ -137,7 +144,7 @@ const HealthHistory: FunctionComponent = (): ReactElement => {
     >
       <Card
         title="The last 30 days"
-        description="One lane for each kind of finding. Under them, each day's score: the share of its 5-minute checks that found nothing to fix."
+        description="One lane for each kind of finding, and above them what changed on the server. Under them, each day's score: the share of its 5-minute checks that found nothing to fix."
       >
         <div data-testid="findings-history">
           {state.kind === "loading" ? (
@@ -214,7 +221,14 @@ const HealthHistory: FunctionComponent = (): ReactElement => {
                             getReaderValues(period.worstFinding),
                           )}
                           dataTestId="findings-history-period"
-                        />
+                        >
+                          <ChangedShortlyBefore
+                            changes={getInstanceChangesShortlyBefore({
+                              changes: history ? history.changes : [],
+                              at: period.openedAt,
+                            })}
+                          />
+                        </HistoryPeriodRow>
                       );
                     },
                   )}

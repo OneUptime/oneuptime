@@ -59,6 +59,7 @@ import App from "Common/Server/Utils/StartServer";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import Profiling from "Common/Server/Utils/Profiling";
 import StartupGate from "Common/Server/Utils/StartupGate";
+import InstanceChangeRecorder from "Common/Server/Utils/InstanceHealth/InstanceChangeRecorder";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
 import InstanceReceivingHeartbeat from "Common/Server/Utils/Telemetry/InstanceReceivingHeartbeat";
 import WorkspaceCreatedMessageFirst from "Common/Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
@@ -613,6 +614,14 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 
     // Every route is mounted: serve requests, and say so to readiness.
     StartupGate.open();
+
+    /*
+     * That this process started, with its role, host and version, and that
+     * the version changed when it runs another than the last one recorded:
+     * OneUptime Health shows them beside what needed attention (#12800).
+     * Never throws, and nothing waits for it.
+     */
+    void InstanceChangeRecorder.recordProcessStarted({ role: APP_ROLE });
 
     /*
      * Connected to every datastore, with the schema this code needs, and

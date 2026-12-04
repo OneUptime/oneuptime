@@ -54,7 +54,7 @@ This page covers what each edition includes, how to run the Enterprise Edition, 
 | [Custom notification channels](/docs/self-hosted/custom-notification-channels): page people through your own service, such as your company's app | No | Yes | Not applicable |
 | [Session length](/docs/self-hosted/session-length): how long people stay signed in, and how long without using OneUptime | No | Yes | Not applicable |
 | ClickHouse capacity view, capacity alerts and automatic disk pruning | Yes | Yes | Not applicable |
-| Migration status, support bundle, global probes, and what needed attention and when, in the Admin Dashboard | Yes | Yes | Not applicable |
+| Migration status, support bundle, global probes, what needed attention and when, and what changed on the server, in the Admin Dashboard | Yes | Yes | Not applicable |
 | Enterprise license, seat and instance management | No | Yes | Not applicable |
 
 Single sign-on includes "Require SSO to sign in" for projects, private status pages and the whole instance, in both editions.

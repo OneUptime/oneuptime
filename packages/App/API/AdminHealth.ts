@@ -2039,6 +2039,8 @@ router.post(
  * each day's score, the stretches no check ran, and whether the Workers
  * still record. ?days= (1 to 90, 30 by default) and ?timezone= (an IANA
  * zone, UTC otherwise), which the days are counted in. Every edition.
+ * With what changed on the server in that time (#12800): process starts,
+ * version changes, settings saved and migrations run.
  */
 router.get(
   "/findings-history",
@@ -2258,7 +2260,9 @@ router.get(
 
       /*
        * What needed attention over the last 30 days, and when (#12786): the
-       * record the Workers keep, its days counted in UTC.
+       * record the Workers keep, its days counted in UTC. With what changed
+       * on the server (#12800), whoever saved settings named by their id
+       * alone: the bundle leaves the server.
        */
       const doctorHistory: InstallationHealthHistoryAnswer | null =
         await readOr<InstallationHealthHistoryAnswer | null>(
@@ -2266,6 +2270,7 @@ router.get(
             return readInstallationHealthHistory({
               days: INSTALLATION_HEALTH_HISTORY_DEFAULT_DAYS,
               timezone: "UTC",
+              withActorNames: false,
             });
           },
           null,

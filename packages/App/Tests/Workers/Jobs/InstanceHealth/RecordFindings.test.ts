@@ -119,7 +119,9 @@ beforeEach(() => {
   factsMock.mockReset().mockResolvedValue(facts);
   storeMock.mockReset().mockResolvedValue(undefined);
   recordMock.mockReset().mockResolvedValue(recorded);
-  pruneMock.mockReset().mockResolvedValue({ periods: 0, checks: 0 });
+  pruneMock
+    .mockReset()
+    .mockResolvedValue({ periods: 0, checks: 0, changes: 0 });
 });
 
 afterEach(() => {
@@ -139,9 +141,13 @@ describe("recordFindings", () => {
       },
     );
     pruneMock.mockImplementation(
-      async (): Promise<{ periods: number; checks: number }> => {
+      async (): Promise<{
+        periods: number;
+        checks: number;
+        changes: number;
+      }> => {
         order.push("prune");
-        return { periods: 1, checks: 2 };
+        return { periods: 1, checks: 2, changes: 3 };
       },
     );
 

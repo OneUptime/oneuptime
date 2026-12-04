@@ -160,6 +160,7 @@ import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthor
 import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
 import InstanceHealthCheckRunService from "Common/Server/Services/InstanceHealthCheckRunService";
 import InstanceHealthFindingPeriodService from "Common/Server/Services/InstanceHealthFindingPeriodService";
+import InstanceChangeEventService from "Common/Server/Services/InstanceChangeEventService";
 import Express, {
   createExpressApp,
   ExpressApplication,
@@ -560,6 +561,7 @@ beforeEach(() => {
     firstCheckAt: null,
     lastCheckAt: null,
   });
+  jest.spyOn(InstanceChangeEventService, "readEvents").mockResolvedValue([]);
 });
 
 afterEach(() => {

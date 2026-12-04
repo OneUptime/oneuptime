@@ -25,6 +25,11 @@ import Redis from "Common/Server/Infrastructure/Redis";
 import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
 import InstanceHealthCheckRunService from "Common/Server/Services/InstanceHealthCheckRunService";
 import InstanceHealthFindingPeriodService from "Common/Server/Services/InstanceHealthFindingPeriodService";
+import InstanceChangeEventService, {
+  InstanceChangeEventRead,
+} from "Common/Server/Services/InstanceChangeEventService";
+import UserService from "Common/Server/Services/UserService";
+import User from "Common/Models/DatabaseModels/User";
 import ClusterKeyAuthorization, {
   CLUSTER_KEY_IN_URL_MESSAGE,
   CLUSTER_KEY_NOT_FOUND_MESSAGE,
@@ -82,6 +87,10 @@ import {
   InstallationHealthHistoryPeriod,
   parseInstallationHealthHistoryAnswer,
 } from "Common/Types/InstallationHealth/InstallationHealthHistory";
+import {
+  InstanceChange,
+  InstanceChangeKind,
+} from "Common/Types/InstallationHealth/InstanceChanges";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -1202,6 +1211,32 @@ describe("over HTTP", () => {
       },
     };
 
+    // What changed on the server (#12800): a settings save, and an upgrade.
+    const ADMIN_ID: string = ObjectID.generate().toString();
+    const CHANGES: Array<InstanceChangeEventRead> = [
+      {
+        id: "change-2",
+        kind: InstanceChangeKind.SettingsChanged,
+        occurredAt: new Date(Date.now() - 7.5 * 60 * 60 * 1000),
+        appVersion: "18.2.0",
+        actorUserId: ADMIN_ID,
+        summary: "Server settings saved: smtpHost.",
+        metadata: { fields: [{ name: "smtpHost", title: "SMTP Host" }] },
+      },
+      {
+        id: "change-1",
+        kind: InstanceChangeKind.VersionChanged,
+        occurredAt: new Date(Date.now() - 8 * 60 * 60 * 1000),
+        appVersion: "18.2.0",
+        actorUserId: null,
+        summary: "The version changed from 18.1.0 to 18.2.0.",
+        metadata: { fromVersion: "18.1.0" },
+      },
+    ];
+
+    let readEvents: SpyInstance<typeof InstanceChangeEventService.readEvents>;
+    let findUsers: SpyInstance<typeof UserService.findBy>;
+
     const askHistory: (
       headers: Record<string, string>,
       query?: string,
@@ -1236,6 +1271,14 @@ describe("over HTTP", () => {
         firstCheckAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000),
         lastCheckAt: new Date(Date.now() - 2 * 60 * 1000),
       });
+      readEvents = jest
+        .spyOn(InstanceChangeEventService, "readEvents")
+        .mockResolvedValue(CHANGES);
+      findUsers = jest
+        .spyOn(UserService, "findBy")
+        .mockResolvedValue([
+          Object.assign(new User(), { _id: ADMIN_ID, name: "Ada Admin" }),
+        ]);
     });
 
     test("as a master admin: the record of the days asked, counted in the reader's zone", async () => {
@@ -1256,6 +1299,54 @@ describe("over HTTP", () => {
       expect(history!.days).toHaveLength(7);
       expect(history!.isRecording).toBe(true);
       expect(history!.periods).toEqual([PERIOD]);
+    });
+
+    test("with what changed on the server, and the 2 hours before, whoever saved settings named (#12800)", async () => {
+      signInAs(session(true));
+
+      const result: { status: number; body: JSONObject } = await askHistory(
+        {},
+        "?days=7",
+      );
+      const history: InstallationHealthHistoryAnswer | null =
+        parseInstallationHealthHistoryAnswer(result.body);
+
+      expect(
+        history!.changes.map((change: InstanceChange): Array<unknown> => {
+          return [change.id, change.kind, change.actorName];
+        }),
+      ).toEqual([
+        ["change-2", InstanceChangeKind.SettingsChanged, "Ada Admin"],
+        ["change-1", InstanceChangeKind.VersionChanged, null],
+      ]);
+      expect(history!.changes[0]!.actorUserId).toBe(ADMIN_ID);
+      expect(history!.changes[0]!.fields).toEqual([
+        { name: "smtpHost", title: "SMTP Host" },
+      ]);
+      expect(history!.changes[1]!.fromVersion).toBe("18.1.0");
+
+      // Read from 2 hours before the first day asked.
+      const asked: { from: Date; to: Date } = readEvents.mock.calls[0]![0];
+
+      expect(new Date(history!.from).getTime() - asked.from.getTime()).toBe(
+        2 * 60 * 60 * 1000,
+      );
+    });
+
+    test("what changed that cannot be read leaves the rest of the record", async () => {
+      signInAs(session(true));
+      readEvents.mockRejectedValue(new Error("relation does not exist"));
+      jest.spyOn(logger, "warn").mockImplementation(() => {
+        return undefined as never;
+      });
+
+      const result: { status: number; body: JSONObject } = await askHistory({});
+      const history: InstallationHealthHistoryAnswer | null =
+        parseInstallationHealthHistoryAnswer(result.body);
+
+      expect(result.status).toBe(200);
+      expect(history!.periods).toEqual([PERIOD]);
+      expect(history!.changes).toEqual([]);
     });
 
     test("with the master API key too; 30 days and UTC unless asked", async () => {
@@ -1304,6 +1395,17 @@ describe("over HTTP", () => {
       expect(history!.timezone).toBe("UTC");
       expect(history!.days).toHaveLength(30);
       expect(history!.periods).toEqual([PERIOD]);
+
+      // What changed too, whoever saved settings by their id alone: the bundle leaves the server (#12800).
+      expect(
+        history!.changes.map((change: InstanceChange): Array<unknown> => {
+          return [change.id, change.actorUserId, change.actorName];
+        }),
+      ).toEqual([
+        ["change-2", ADMIN_ID, null],
+        ["change-1", null, null],
+      ]);
+      expect(findUsers).not.toHaveBeenCalled();
     });
   });
 });

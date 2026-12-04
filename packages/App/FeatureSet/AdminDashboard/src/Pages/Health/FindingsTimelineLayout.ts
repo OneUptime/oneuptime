@@ -5,6 +5,10 @@ import {
   InstallationHealthHistoryAnswer,
   InstallationHealthHistoryPeriod,
 } from "Common/Types/InstallationHealth/InstallationHealthHistory";
+import {
+  InstanceChange,
+  InstanceChangeKind,
+} from "Common/Types/InstallationHealth/InstanceChanges";
 
 /*
  * WHERE THE HISTORY PAGE DRAWS EACH THING (#12786).
@@ -23,6 +27,9 @@ import {
  *     recorded yet") and where no check ran ("not checked"). Drawn grey,
  *     never as healthy.
  *   - A day's score under the lanes, its cell as wide as its day.
+ *   - What changed on the server (#12800), as marks on a lane of their own
+ *     above the findings: changes close enough to share a place share a
+ *     mark.
  */
 
 export interface TimelineSpan {
@@ -61,13 +68,108 @@ export interface FindingsTimelineDay extends TimelineSpan {
   day: InstallationHealthDayScore;
 }
 
+/*
+ * The changes at one place on the timeline, newest first, drawn in the
+ * colour of the one that matters most (CHANGE_KINDS_BY_WEIGHT).
+ */
+export interface FindingsTimelineChangeMark {
+  // From the window's start, in percent of the window.
+  atPercent: number;
+  kind: InstanceChangeKind;
+  changes: Array<InstanceChange>;
+}
+
 export interface FindingsTimelineLayout {
   from: string;
   to: string;
   lanes: Array<FindingsTimelineLane>;
   quiet: Array<FindingsTimelineQuiet>;
   days: Array<FindingsTimelineDay>;
+  changes: Array<FindingsTimelineChangeMark>;
 }
+
+/*
+ * A mark's width, in percent of the window: the changes in one such step
+ * share a mark, so a burst of restarts is one mark, not a smear.
+ */
+export const CHANGE_MARK_STEP_PERCENT: number = 0.5;
+
+// Which change a shared mark is drawn as: the first of these it holds.
+export const CHANGE_KINDS_BY_WEIGHT: ReadonlyArray<InstanceChangeKind> = [
+  InstanceChangeKind.VersionChanged,
+  InstanceChangeKind.MigrationsRan,
+  InstanceChangeKind.SettingsChanged,
+  InstanceChangeKind.ProcessStarted,
+];
+
+/*
+ * The changes in the window as marks: each at its place, those in the same
+ * step of CHANGE_MARK_STEP_PERCENT together, the marks from the left.
+ */
+export const getFindingsTimelineChangeMarks: (data: {
+  changes: ReadonlyArray<InstanceChange>;
+  from: number;
+  to: number;
+}) => Array<FindingsTimelineChangeMark> = (data: {
+  changes: ReadonlyArray<InstanceChange>;
+  from: number;
+  to: number;
+}): Array<FindingsTimelineChangeMark> => {
+  const length: number = data.to - data.from;
+  const marks: Map<number, FindingsTimelineChangeMark> = new Map<
+    number,
+    FindingsTimelineChangeMark
+  >();
+
+  if (length <= 0) {
+    return [];
+  }
+
+  const newestFirst: Array<InstanceChange> = [...data.changes].sort(
+    (left: InstanceChange, right: InstanceChange): number => {
+      return Date.parse(right.at) - Date.parse(left.at);
+    },
+  );
+
+  for (const change of newestFirst) {
+    const time: number = Date.parse(change.at);
+
+    if (!Number.isFinite(time) || time < data.from || time > data.to) {
+      continue;
+    }
+
+    const atPercent: number = ((time - data.from) / length) * 100;
+    const step: number = Math.round(atPercent / CHANGE_MARK_STEP_PERCENT);
+    const mark: FindingsTimelineChangeMark | undefined = marks.get(step);
+
+    if (!mark) {
+      marks.set(step, {
+        atPercent: atPercent,
+        kind: change.kind,
+        changes: [change],
+      });
+      continue;
+    }
+
+    mark.changes.push(change);
+
+    if (
+      CHANGE_KINDS_BY_WEIGHT.indexOf(change.kind) <
+      CHANGE_KINDS_BY_WEIGHT.indexOf(mark.kind)
+    ) {
+      mark.kind = change.kind;
+    }
+  }
+
+  return Array.from(marks.values()).sort(
+    (
+      left: FindingsTimelineChangeMark,
+      right: FindingsTimelineChangeMark,
+    ): number => {
+      return left.atPercent - right.atPercent;
+    },
+  );
+};
 
 const toTime: (value: string | null | undefined) => number | null = (
   value: string | null | undefined,
@@ -298,6 +400,11 @@ export const getFindingsTimelineLayout: (
     lanes: lanes,
     quiet: quiet,
     days: days,
+    changes: getFindingsTimelineChangeMarks({
+      changes: history.changes,
+      from: from,
+      to: to,
+    }),
   };
 };
 

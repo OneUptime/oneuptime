@@ -218,6 +218,7 @@ export const TABLES_OF_NO_PRODUCT: Readonly<Record<string, string>> =
         "InstanceHealthLog",
         "InstanceHealthFindingPeriod",
         "InstanceHealthCheckRun",
+        "InstanceChangeEvent",
         "InstanceReceivingPeriod",
         "InstanceIngestLossPeriod",
         "InstanceTokenSigningKey",

@@ -5,6 +5,7 @@ import {
   InstallationHealthFindingId,
   InstallationHealthLevel,
 } from "./InstallationHealth";
+import { InstanceChange, parseInstanceChanges } from "./InstanceChanges";
 import moment from "moment-timezone";
 
 /*
@@ -429,6 +430,12 @@ export interface InstallationHealthHistoryAnswer {
   periods: Array<InstallationHealthHistoryPeriod>;
   days: Array<InstallationHealthDayScore>;
   gaps: Array<InstallationHealthHistoryGap>;
+  /*
+   * What changed on the server in the window, and in the 2 hours before
+   * it, newest first (InstanceChanges, #12800). None from a server older
+   * than that.
+   */
+  changes: Array<InstanceChange>;
 }
 
 // The zone days are counted in: the reader's, when it is one; else UTC.
@@ -899,5 +906,6 @@ export function parseInstallationHealthHistoryAnswer(
     periods: readList(value["periods"], readPeriod),
     days: readList(value["days"], readDay),
     gaps: readList(value["gaps"], readGap),
+    changes: parseInstanceChanges(value["changes"]),
   };
 }

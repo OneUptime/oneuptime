@@ -299,6 +299,11 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
       };
     },
   ),
+  // And of what changed on the server beside it (#12800).
+  {
+    table: "InstanceChangeEvent",
+    migration: "1809210010000-AddInstanceChangeEvent.ts",
+  },
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

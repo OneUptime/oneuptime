@@ -27,6 +27,9 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * Its first line is the verdict (#12795): how many need fixing and how many
  * to watch, and since when. A shared visitor address's row says what the
  * card the landing page leaves out would have.
+ *
+ * A finding that began within 2 hours after an upgrade, a settings save or
+ * a migration run says what changed (#12800).
  */
 
 const mockGet: MockFunction = getJestMockFunction();
@@ -83,6 +86,10 @@ import {
   formatHistoryMoment,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/FindingsHistoryData";
 import HealthIndex from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Index";
+import {
+  CHANGES_SHOWN_WITH_A_FINDING,
+  INSTANCE_CHANGE_COPY,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstanceChangeWords";
 import {
   VISITOR_ADDRESSES_API_ROUTE,
   VISITOR_ADDRESSES_COMPOSE_GUIDE,
@@ -351,9 +358,43 @@ function periodOf(data: {
   };
 }
 
+// A change to the server, as GET /findings-history answers it (#12800).
+function changeOf(data: {
+  id: string;
+  kind: string;
+  at: string;
+  appVersion?: string;
+  fromVersion?: string;
+  fields?: Array<{ name: string; title: string }>;
+  actorName?: string;
+  credential?: string;
+  migrations?: Array<string>;
+}): JSONObject {
+  return {
+    id: data.id,
+    kind: data.kind,
+    at: data.at,
+    appVersion: data.appVersion || "18.2.0",
+    role: null,
+    hostname: null,
+    fromVersion: data.fromVersion || null,
+    fields: data.fields || [],
+    actorUserId: data.actorName ? "admin-1" : null,
+    actorName: data.actorName || null,
+    credential: data.credential || null,
+    migrations: data.migrations || [],
+    migrationCount: (data.migrations || []).length,
+    summary: "",
+  };
+}
+
 function historyOf(
   periods: Array<JSONObject>,
-  data: { isRecording?: boolean; lastCheckAt?: string } = {},
+  data: {
+    isRecording?: boolean;
+    lastCheckAt?: string;
+    changes?: Array<JSONObject>;
+  } = {},
 ): JSONObject {
   return {
     from: hoursAgo(8 * 24),
@@ -365,6 +406,7 @@ function historyOf(
     periods: periods,
     days: [],
     gaps: [],
+    changes: data.changes || [],
   };
 }
 
@@ -1021,6 +1063,153 @@ describe("the card, with the Workers' record (#12786)", () => {
     );
   });
 
+  test(`a finding that began within 2 hours after a change to the server says what changed, newest first, ${CHANGES_SHOWN_WITH_A_FINDING} at most (#12800)`, async () => {
+    const openedAt: number = Date.now() - 2 * HOUR;
+    const before: (minutes: number) => string = (minutes: number): string => {
+      return new Date(openedAt - minutes * 60 * 1000).toISOString();
+    };
+
+    respondWith({
+      doctor: answerOf(busyFacts()),
+      history: historyOf(
+        [
+          periodOf({
+            findingKey: InstallationHealthFindingId.Valkey,
+            openedAt: new Date(openedAt).toISOString(),
+          }),
+        ],
+        {
+          changes: [
+            // After it began, and a process that started: not said.
+            changeOf({
+              id: "later",
+              kind: "version-changed",
+              at: new Date(openedAt + 10 * 60 * 1000).toISOString(),
+              fromVersion: "18.2.0",
+              appVersion: "18.2.1",
+            }),
+            changeOf({ id: "started", kind: "process-started", at: before(5) }),
+            changeOf({
+              id: "upgraded",
+              kind: "version-changed",
+              at: before(30),
+              fromVersion: "18.1.0",
+            }),
+            changeOf({
+              id: "migrated",
+              kind: "migrations-ran",
+              at: before(35),
+              migrations: [
+                "AddA1809210010000",
+                "AddB1809210020000",
+                "AddC1809210030000",
+                "AddD1809210040000",
+              ],
+            }),
+            changeOf({
+              id: "saved-with-key",
+              kind: "settings-changed",
+              at: before(40),
+              fields: [
+                { name: "smtpHost", title: "SMTP Host" },
+                { name: "smtpPort", title: "SMTP Port" },
+              ],
+              actorName: "Ada Admin",
+              credential: "Master API Key",
+            }),
+            changeOf({
+              id: "saved",
+              kind: "settings-changed",
+              at: before(90),
+              fields: [{ name: "disableSignup", title: "Disable Signup" }],
+            }),
+          ],
+        },
+      ),
+    });
+
+    await renderIn("en");
+
+    const valkey: HTMLElement = screen.getByTestId(
+      `installation-health-${InstallationHealthFindingId.Valkey}`,
+    );
+    const changed: HTMLElement = within(valkey).getByTestId(
+      "changed-shortly-before",
+    );
+
+    expect(readText(changed)).toContain(
+      INSTANCE_CHANGE_COPY.changedShortlyBefore,
+    );
+    expect(
+      within(changed)
+        .getAllByTestId("changed-shortly-before-change")
+        .map((item: HTMLElement): string => {
+          return readText(item);
+        }),
+    ).toEqual([
+      asRead(
+        `${formatHistoryMoment(before(30))}: Version changed from 18.1.0 to 18.2.0.`,
+      ),
+      asRead(
+        `${formatHistoryMoment(before(35))}: 4 schema migrations ran: AddA1809210010000, AddB1809210020000, AddC1809210030000, \u2026.`,
+      ),
+      asRead(
+        `${formatHistoryMoment(before(40))}: Ada Admin changed server settings through the Master API Key: SMTP Host, SMTP Port.`,
+      ),
+    ]);
+    expect(readText(changed)).toContain("And 1 more change.");
+
+    // A finding that began with nothing changed before it says nothing of it.
+    expect(
+      within(
+        screen.getByTestId(
+          `installation-health-${InstallationHealthFindingId.ClickhouseDisk}`,
+        ),
+      ).queryByTestId("changed-shortly-before"),
+    ).toBeNull();
+  });
+
+  test("so does one that came and went overnight (#12800)", async () => {
+    const upgradedAt: string = hoursAgo(7.5);
+
+    respondWith({
+      doctor: { findings: [], checked: [], version: {}, checkedAt: EARLIER },
+      history: historyOf(
+        [
+          periodOf({
+            findingKey: InstallationHealthFindingId.QueueBacklog,
+            openedAt: hoursAgo(7),
+            closedAt: hoursAgo(6.5),
+          }),
+        ],
+        {
+          changes: [
+            changeOf({
+              id: "upgraded",
+              kind: "version-changed",
+              at: upgradedAt,
+              fromVersion: "18.1.0",
+            }),
+          ],
+        },
+      ),
+    });
+
+    await renderIn("en");
+
+    const row: HTMLElement = within(
+      screen.getByTestId("installation-health-cleared"),
+    ).getByTestId("installation-health-cleared-period");
+
+    expect(
+      readText(within(row).getByTestId("changed-shortly-before-change")),
+    ).toBe(
+      asRead(
+        `${formatHistoryMoment(upgradedAt)}: Version changed from 18.1.0 to 18.2.0.`,
+      ),
+    );
+  });
+
   test("a record the Workers stopped writing says since when, and the answer is still today's", async () => {
     const lastCheckAt: string = hoursAgo(3);
 
@@ -1102,6 +1291,16 @@ const CARD_WORDS: Array<string> = [
   FINDINGS_HISTORY_COPY.isWarning,
   FINDINGS_HISTORY_COPY.notRecordedSince,
   FINDINGS_HISTORY_COPY.seeHistory,
+  // What changed on the server shortly before a finding began (#12800).
+  INSTANCE_CHANGE_COPY.changedShortlyBefore,
+  INSTANCE_CHANGE_COPY.changeAt,
+  INSTANCE_CHANGE_COPY.versionChanged,
+  INSTANCE_CHANGE_COPY.unknownVersion,
+  INSTANCE_CHANGE_COPY.settingsChanged,
+  INSTANCE_CHANGE_COPY.settingsChangedBy,
+  INSTANCE_CHANGE_COPY.settingsChangedThrough,
+  INSTANCE_CHANGE_COPY.migrationsRan.other,
+  INSTANCE_CHANGE_COPY.moreChanges.other,
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
