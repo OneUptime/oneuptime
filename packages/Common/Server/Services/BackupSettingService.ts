@@ -531,6 +531,7 @@ export class Service extends DatabaseService<Model> {
         retentionInDays: true,
         includesClickhouse: true,
         nextBackupAt: true,
+        retryBackupAt: true,
         lastFailureNotifiedAt: true,
       },
       props: { isRoot: true },

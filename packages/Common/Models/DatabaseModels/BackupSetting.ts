@@ -42,11 +42,12 @@ import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
  * (BackupDestinationCatalog); the server checks them on save. `secrets` is
  * encrypted at rest and never returned by the API, to anyone.
  *
- * nextBackupAt and lastFailureNotifiedAt are the scheduler's bookkeeping,
- * written by OneUptime alone.
+ * nextBackupAt, retryBackupAt and lastFailureNotifiedAt are the
+ * scheduler's bookkeeping, written by OneUptime alone.
  */
 export const BACKUP_SETTING_BOOKKEEPING_COLUMNS: Array<string> = [
   "nextBackupAt",
+  "retryBackupAt",
   "lastFailureNotifiedAt",
 ];
 
@@ -286,6 +287,22 @@ export default class BackupSetting extends BaseModel {
   })
   @Column({ type: ColumnType.Date, nullable: true })
   public nextBackupAt?: Date = undefined;
+
+  /*
+   * When a scheduled backup that a restart cut short runs again (#12911):
+   * once, about 10 minutes after the scheduler found it stopped.
+   * nextBackupAt stays the schedule's own time.
+   */
+  @ColumnAccessControl({ create: [], read: [], update: [] })
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    title: "Retry Backup At",
+    description:
+      "When a scheduled backup that was cut short runs again. Empty when none waits.",
+  })
+  @Column({ type: ColumnType.Date, nullable: true })
+  public retryBackupAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: [], update: [] })
   @TableColumn({

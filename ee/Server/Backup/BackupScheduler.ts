@@ -15,7 +15,9 @@ import logger from "Common/Server/Utils/Logger";
 import BackupRun from "Common/Models/DatabaseModels/BackupRun";
 import BackupSetting from "Common/Models/DatabaseModels/BackupSetting";
 import {
+  BACKUP_RETRY_DELAY_IN_MS,
   BackupFrequency,
+  formatBackupTimeOfDay,
   getNextBackupAt,
 } from "Common/Types/Backup/BackupSchedule";
 import {
@@ -41,8 +43,10 @@ import { deleteBackupPrefix } from "./Storage/BackupStorage";
  * holds the instance's one backup lock,
  *
  *   1. fails the runs whose worker stopped (no heartbeat for 3 minutes):
- *      a backup's files are deleted, a restore is undone as far as it can be;
- *   2. queues the scheduled backup once it is due (and moves the next one);
+ *      a backup's files are deleted, a restore is undone as far as it can be,
+ *      and a scheduled backup runs again 10 minutes later, once;
+ *   2. queues the scheduled backup once it is due (and moves the next one),
+ *      behind a run that is going on, which it then follows;
  *   3. starts the oldest queued run - a backup, or a restore - and keeps
  *      the lock until it is done.
  *
@@ -71,6 +75,17 @@ export const BACKUP_SHUTDOWN_WAIT_IN_MS: number = 8000;
 
 export const BACKUP_LICENSE_REQUIRED_MESSAGE: string =
   "Backups need an Enterprise license that includes backups. Restoring and deleting backups still work.";
+
+// Marks, in a scheduled backup's runnerState, the retry of one a restart cut short.
+export const SCHEDULED_RETRY_STATE_KEY: string = "isScheduledRetry";
+
+function isScheduledRetry(runnerState: unknown): boolean {
+  return (
+    Boolean(runnerState) &&
+    typeof runnerState === "object" &&
+    (runnerState as Record<string, unknown>)[SCHEDULED_RETRY_STATE_KEY] === true
+  );
+}
 
 interface CurrentRun {
   runId: string;
@@ -243,6 +258,10 @@ export default class BackupScheduler {
         message = `OneUptime stopped while this ran, and cleaning up after it failed: ${errorText(error)}.`;
       }
 
+      if (run.kind === BackupRunKind.Backup) {
+        message = `${message} ${await this.retryInterruptedBackup(run)}`;
+      }
+
       // The step it was on failed; the ones after it never ran.
       const steps: Array<BackupStep> = readBackupSteps(run.steps).map(
         (step: BackupStep): BackupStep => {
@@ -309,19 +328,96 @@ export default class BackupScheduler {
       }
     }
 
-    return "OneUptime stopped while this backup ran (it may have been restarted). What it had written was deleted; the next backup runs on the schedule.";
+    return "OneUptime stopped while this backup ran (it may have been restarted). What it had written was deleted.";
   }
 
   /*
-   * The scheduled backup, once it is due: queued (unless a run is already
-   * waiting or running), and the next one moved on. Nothing happens while
-   * backups are off, or while the license does not include them.
+   * A scheduled backup that a restart cut short runs again, once, about 10
+   * minutes later (#12911): a restart at the backup's time, such as an
+   * upgrade or a node drained at night, used to leave a day without a
+   * backup, or a week. A retry that is cut short again waits for the
+   * schedule, so a server that keeps restarting does not retry for ever,
+   * and so does a backup whose schedule comes first anyway. Says when the
+   * next backup runs, for the run's error.
+   */
+  private async retryInterruptedBackup(run: BackupRun): Promise<string> {
+    const onSchedule: string = "The next backup runs on the schedule.";
+
+    if (
+      run.trigger !== BackupRunTrigger.Scheduled ||
+      isScheduledRetry(run.runnerState)
+    ) {
+      return onSchedule;
+    }
+
+    try {
+      const setting: BackupSetting | null =
+        await BackupSettingService.getSetting();
+
+      if (
+        !setting?.id ||
+        setting.isEnabled === false ||
+        !this.isBackupsActive()
+      ) {
+        return onSchedule;
+      }
+
+      const retryAt: Date = new Date(
+        this.now().getTime() + BACKUP_RETRY_DELAY_IN_MS,
+      );
+
+      if (
+        setting.nextBackupAt &&
+        new Date(setting.nextBackupAt).getTime() <= retryAt.getTime()
+      ) {
+        return onSchedule;
+      }
+
+      await BackupSettingService.updateOneById({
+        id: setting.id,
+        data: { retryBackupAt: retryAt },
+        props: { isRoot: true },
+      });
+
+      return `It runs again at ${formatBackupTimeOfDay({
+        hours: retryAt.getUTCHours(),
+        minutes: retryAt.getUTCMinutes(),
+      })} UTC.`;
+    } catch (error) {
+      logger.warn(
+        `Backups: could not set the scheduled backup that was cut short to run again: ${errorText(error)}`,
+      );
+      return onSchedule;
+    }
+  }
+
+  /*
+   * The scheduled backup, once it is due: queued, and the next one moved
+   * on. It is due at the schedule's time, or at the retry of one a restart
+   * cut short. A run that is going on does not skip it: it waits behind
+   * that run and starts once it is done (#12911). A backup already waiting
+   * to start covers it, so it is not queued twice. Nothing happens while
+   * backups are off, or while the license does not include them; a retry
+   * waiting while backups are off is dropped, since turning them on starts
+   * the schedule from then.
    */
   public async queueScheduledBackup(): Promise<BackupRun | null> {
     const setting: BackupSetting | null =
       await BackupSettingService.getSetting();
 
-    if (!setting?.id || setting.isEnabled === false) {
+    if (!setting?.id) {
+      return null;
+    }
+
+    if (setting.isEnabled === false) {
+      if (setting.retryBackupAt) {
+        await BackupSettingService.updateOneById({
+          id: setting.id,
+          data: { retryBackupAt: null } as never,
+          props: { isRoot: true },
+        });
+      }
+
       return null;
     }
 
@@ -349,32 +445,38 @@ export default class BackupScheduler {
       return null;
     }
 
-    if (new Date(setting.nextBackupAt).getTime() > now.getTime()) {
+    const isScheduleDue: boolean =
+      new Date(setting.nextBackupAt).getTime() <= now.getTime();
+    const isRetryDue: boolean =
+      Boolean(setting.retryBackupAt) &&
+      new Date(setting.retryBackupAt!).getTime() <= now.getTime();
+
+    if (!isScheduleDue && !isRetryDue) {
       return null;
     }
 
-    const active: number = (
+    const waiting: number = (
       await BackupRunService.countBy({
-        query: { status: BackupRunStatus.Queued },
-        props: { isRoot: true },
-      })
-    ).toNumber();
-    const running: number = (
-      await BackupRunService.countBy({
-        query: { status: BackupRunStatus.Running },
+        query: { kind: BackupRunKind.Backup, status: BackupRunStatus.Queued },
         props: { isRoot: true },
       })
     ).toNumber();
 
+    // The schedule moves on, and a retry waiting is done with: this backup is it.
     await BackupSettingService.updateOneById({
       id: setting.id,
-      data: { nextBackupAt: getNextBackupAt(schedule, now) },
+      data: {
+        ...(isScheduleDue
+          ? { nextBackupAt: getNextBackupAt(schedule, now) }
+          : {}),
+        ...(setting.retryBackupAt ? { retryBackupAt: null } : {}),
+      } as never,
       props: { isRoot: true },
     });
 
-    if (active + running > 0) {
+    if (waiting > 0) {
       logger.info(
-        "Backups: the scheduled backup is due while another run is queued or running; it waits for the next time.",
+        "Backups: the scheduled backup is due while another backup waits to start; that backup stands for it.",
       );
       return null;
     }
@@ -385,6 +487,11 @@ export default class BackupScheduler {
     run.status = BackupRunStatus.Queued;
     run.includesPostgres = true;
     run.includesClickhouse = setting.includesClickhouse !== false;
+
+    if (!isScheduleDue) {
+      // A retry runs once: cut short again, it waits for the schedule.
+      run.runnerState = { [SCHEDULED_RETRY_STATE_KEY]: true };
+    }
 
     return await BackupRunService.create({
       data: run,

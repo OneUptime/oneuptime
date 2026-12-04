@@ -31,6 +31,7 @@ import {
   isBackupRunActive,
   readBackupSteps,
 } from "Common/Types/Backup/BackupRunTypes";
+import { getNextScheduledBackupAt } from "Common/Types/Backup/BackupSchedule";
 import DatabaseCommonInteractionProps from "Common/Types/BaseDatabase/DatabaseCommonInteractionProps";
 import OneUptimeDate from "Common/Types/Date";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -274,13 +275,16 @@ export class BackupApiHandlers {
       EnterpriseFeature.Backups,
     );
 
+    // A retry of a scheduled backup that a restart cut short comes before the schedule's own time.
+    const nextBackupAt: Date | null = setting
+      ? getNextScheduledBackupAt(setting)
+      : null;
+
     const overview: JSONObject = {
       isSetUp: Boolean(setting?.id),
       isActive,
       isAvailable,
-      nextBackupAt: setting?.nextBackupAt
-        ? new Date(setting.nextBackupAt).toISOString()
-        : null,
+      nextBackupAt: nextBackupAt ? nextBackupAt.toISOString() : null,
       postgres: null,
       clickhouse: null,
       destinationFingerprint: null,

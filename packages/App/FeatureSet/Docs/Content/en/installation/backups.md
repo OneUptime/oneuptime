@@ -24,7 +24,8 @@ flowchart TB
 - **Straight to the destination.** The output of `pg_dump` is streamed into the storage as it is written, and ClickHouse writes its own backup to the storage. Nothing is written to the server's disk, whatever the size of the data.
 - **Checked.** Before a backup counts, `pg_restore` reads the dump back from the destination, and ClickHouse's record of its backup is found there. The dump's SHA-256 is kept with the backup, and a restore checks it before it replaces anything. A backup that fails or is cancelled deletes what it wrote, so the destination only holds whole backups.
 - **Encrypted.** Backups travel to the storage over HTTPS, unless you enter an `http://` endpoint. Amazon S3, Google Cloud Storage, Azure Blob Storage and Cloudflare R2 encrypt everything they store; on other storage, turn on the bucket's encryption at rest. The destination's credentials are stored encrypted, and never shown again.
-- **One at a time.** One backup or restore runs on the whole installation at a time. The others wait their turn.
+- **One at a time.** One backup or restore runs on the whole installation at a time. The others wait their turn: a scheduled backup that falls due while another runs starts once that one finishes.
+- **Run again after a restart.** When OneUptime restarts during a scheduled backup, as an upgrade does, what the backup had written is deleted and the backup runs again 10 minutes later. It runs again once: if that run is cut short too, the next backup runs on the schedule.
 
 Each backup is a folder of its own inside the destination's folder (`oneuptime/backups/` unless you choose another), named after the time it started, in UTC:
 

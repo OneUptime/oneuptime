@@ -77,11 +77,14 @@ describe("BackupScheduler", () => {
   let lockAvailable: boolean;
   let failures: Array<{ kind: BackupRunKind; error: string }>;
   let scheduler: BackupScheduler;
+  // The scheduler's clock; the retry tests move it on.
+  let clock: Date;
 
   beforeEach(() => {
     silenceLogger();
     setTestBillingEnabled(false);
     installFakeEnterpriseModuleWithFeatures([EnterpriseFeature.Backups]);
+    clock = NOW;
 
     tables = useBackupTables();
     storage = new MemoryBackupStorage();
@@ -119,7 +122,7 @@ describe("BackupScheduler", () => {
       backupRunner,
       restoreRunner: restoreRunner as unknown as RestoreRunner,
       now: (): Date => {
-        return NOW;
+        return clock;
       },
       isBackupsActive: (): boolean => {
         return isActive;
@@ -255,7 +258,7 @@ describe("BackupScheduler", () => {
       ).toBe("2026-10-26T02:00:00.000Z");
     });
 
-    test("due while another run is waiting: waits for its next time, and is not queued twice", async () => {
+    test("due while another backup waits to start: that backup stands for it, and it is not queued twice", async () => {
       tables.settings.rows[0]!["nextBackupAt"] = new Date(
         "2026-10-25T02:00:00.000Z",
       );
@@ -268,6 +271,54 @@ describe("BackupScheduler", () => {
           tables.settings.rows[0]!["nextBackupAt"] as Date,
         ).toISOString(),
       ).toBe("2026-10-26T02:00:00.000Z");
+    });
+
+    /*
+     * #12911: a scheduled backup due while another run went on used to be
+     * skipped until its next time, a day or a week later. It now waits
+     * behind that run, and starts once it is done.
+     */
+    test("due while a restore runs: queued behind it, and started once the restore is done", async () => {
+      tables.settings.rows[0]!["nextBackupAt"] = new Date(
+        "2026-10-25T02:00:00.000Z",
+      );
+      tables.runs.rows.push(
+        runRow({
+          _id: "11111111-1111-4111-8111-111111111111",
+          kind: BackupRunKind.Restore,
+          status: BackupRunStatus.Running,
+          heartbeatAt: NOW,
+        }),
+      );
+
+      const queued: BackupRun | null = await scheduler.queueScheduledBackup();
+
+      expect(queued?.trigger).toBe(BackupRunTrigger.Scheduled);
+      expect(queued?.runnerState).toBeFalsy();
+      expect(await scheduler.claimNextRun()).toBeNull();
+
+      tables.runs.get("11111111-1111-4111-8111-111111111111")!["status"] =
+        BackupRunStatus.Succeeded;
+
+      expect((await scheduler.claimNextRun())?.id?.toString()).toBe(
+        queued?.id?.toString(),
+      );
+      expect(
+        new Date(
+          tables.settings.rows[0]!["nextBackupAt"] as Date,
+        ).toISOString(),
+      ).toBe("2026-10-26T02:00:00.000Z");
+    });
+
+    test("with backups turned off, a retry that waits is dropped", async () => {
+      tables.settings.rows[0]!["isEnabled"] = false;
+      tables.settings.rows[0]!["retryBackupAt"] = new Date(
+        "2026-10-25T02:00:00.000Z",
+      );
+
+      expect(await scheduler.queueScheduledBackup()).toBeNull();
+      expect(runs()).toHaveLength(0);
+      expect(tables.settings.rows[0]!["retryBackupAt"]).toBeNull();
     });
 
     test("without backup settings, nothing is queued", async () => {
@@ -522,9 +573,11 @@ describe("BackupScheduler", () => {
       )!;
 
       expect(row["status"]).toBe(BackupRunStatus.Failed);
+      // A backup started by hand is not run again (#12911): the schedule makes the next one.
       expect(row["error"]).toBe(
-        "OneUptime stopped while this backup ran (it may have been restarted). What it had written was deleted; the next backup runs on the schedule.",
+        "OneUptime stopped while this backup ran (it may have been restarted). What it had written was deleted. The next backup runs on the schedule.",
       );
+      expect(tables.settings.rows[0]!["retryBackupAt"]).toBeNull();
       expect(stepStatuses(row)).toEqual([
         "check-destination: succeeded",
         "back-up-postgres: failed",
@@ -534,6 +587,91 @@ describe("BackupScheduler", () => {
       expect(failures).toEqual([
         { kind: BackupRunKind.Backup, error: row["error"] as string },
       ]);
+    });
+
+    // A scheduled backup a restart cut short, as recoverStaleRuns finds it.
+    function interruptedScheduledBackup(overrides: StoredRow = {}): StoredRow {
+      return runRow({
+        _id: "33333333-3333-4333-8333-333333333333",
+        trigger: BackupRunTrigger.Scheduled,
+        status: BackupRunStatus.Running,
+        startedAt: new Date("2026-10-25T01:50:00.000Z"),
+        heartbeatAt: new Date(NOW.getTime() - STALE_RUN_AFTER_IN_MS - 1000),
+        ...overrides,
+      });
+    }
+
+    test("a scheduled backup is run again 10 minutes later, once, and the error says when (#12911)", async () => {
+      tables.settings.rows[0]!["nextBackupAt"] = new Date(
+        "2026-10-26T02:00:00.000Z",
+      );
+      tables.runs.rows.push(interruptedScheduledBackup());
+
+      expect(await scheduler.recoverStaleRuns()).toBe(1);
+      expect(
+        tables.runs.get("33333333-3333-4333-8333-333333333333")!["error"],
+      ).toBe(
+        "OneUptime stopped while this backup ran (it may have been restarted). What it had written was deleted. It runs again at 02:10 UTC.",
+      );
+      expect(
+        new Date(
+          tables.settings.rows[0]!["retryBackupAt"] as Date,
+        ).toISOString(),
+      ).toBe("2026-10-25T02:10:30.000Z");
+
+      // Not before its time.
+      clock = new Date("2026-10-25T02:09:00.000Z");
+      expect(await scheduler.queueScheduledBackup()).toBeNull();
+
+      clock = new Date("2026-10-25T02:10:30.000Z");
+      const retry: BackupRun | null = await scheduler.queueScheduledBackup();
+
+      expect(retry?.trigger).toBe(BackupRunTrigger.Scheduled);
+      expect(retry?.runnerState).toEqual({ isScheduledRetry: true });
+      expect(tables.settings.rows[0]!["retryBackupAt"]).toBeNull();
+      // The schedule's own time is left as it was.
+      expect(
+        new Date(
+          tables.settings.rows[0]!["nextBackupAt"] as Date,
+        ).toISOString(),
+      ).toBe("2026-10-26T02:00:00.000Z");
+
+      // Once: the next tick queues nothing more.
+      clock = new Date("2026-10-25T02:11:30.000Z");
+      expect(await scheduler.queueScheduledBackup()).toBeNull();
+    });
+
+    test("a retry that is cut short again waits for the schedule", async () => {
+      tables.settings.rows[0]!["nextBackupAt"] = new Date(
+        "2026-10-26T02:00:00.000Z",
+      );
+      tables.runs.rows.push(
+        interruptedScheduledBackup({
+          runnerState: { isScheduledRetry: true },
+        }),
+      );
+
+      expect(await scheduler.recoverStaleRuns()).toBe(1);
+      expect(
+        tables.runs.get("33333333-3333-4333-8333-333333333333")!["error"],
+      ).toBe(
+        "OneUptime stopped while this backup ran (it may have been restarted). What it had written was deleted. The next backup runs on the schedule.",
+      );
+      expect(tables.settings.rows[0]!["retryBackupAt"]).toBeNull();
+    });
+
+    test("a scheduled backup whose schedule comes before the retry would waits for the schedule", async () => {
+      tables.settings.rows[0]!["frequency"] = "every-hour";
+      tables.settings.rows[0]!["nextBackupAt"] = new Date(
+        "2026-10-25T02:05:00.000Z",
+      );
+      tables.runs.rows.push(interruptedScheduledBackup());
+
+      expect(await scheduler.recoverStaleRuns()).toBe(1);
+      expect(
+        tables.runs.get("33333333-3333-4333-8333-333333333333")!["error"],
+      ).toMatch(/The next backup runs on the schedule\.$/);
+      expect(tables.settings.rows[0]!["retryBackupAt"]).toBeNull();
     });
 
     test("a run whose worker still says it is alive is left alone", async () => {

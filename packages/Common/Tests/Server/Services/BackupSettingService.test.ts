@@ -418,7 +418,7 @@ describe("BackupSettingService, through the whole write", () => {
       expect(settings.inserts).toHaveLength(0);
     });
 
-    test.each(["nextBackupAt", "lastFailureNotifiedAt"])(
+    test.each(["nextBackupAt", "retryBackupAt", "lastFailureNotifiedAt"])(
       "the scheduler's %s is OneUptime's to write",
       async (column: string) => {
         await expect(

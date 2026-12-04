@@ -343,6 +343,16 @@ describe("the Backup API", () => {
       expect(JSON.stringify(overview)).not.toContain(BACKUP_SECRET);
     });
 
+    test("a scheduled backup that a restart cut short runs again first: its retry is the next backup (#12911)", async () => {
+      tables.settings.rows[0]!["retryBackupAt"] = new Date(
+        "2026-10-24T12:10:00.000Z",
+      );
+
+      expect(await BackupApiHandlers.overview()).toEqual(
+        expect.objectContaining({ nextBackupAt: "2026-10-24T12:10:00.000Z" }),
+      );
+    });
+
     test("before anything is set up, says so", async () => {
       tables.settings.rows.length = 0;
 
