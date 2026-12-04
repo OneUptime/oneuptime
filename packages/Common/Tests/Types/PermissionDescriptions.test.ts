@@ -1,8 +1,6 @@
 import BadDataException from "../../Types/Exception/BadDataException";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../Types/Permission";
+import Permission, { PermissionProps } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import PermissionDescriptions, {
   DescribedPermissionProps,
 } from "../../Types/PermissionDescriptions";
@@ -180,7 +178,7 @@ describe("PermissionHelper builds its table once", () => {
   test("however many lookups follow, the rows are written out once", () => {
     jest.isolateModules(() => {
       const fresh: typeof PermissionHelper = (
-        jest.requireActual("../../Types/Permission") as {
+        jest.requireActual("../../Types/PermissionHelper") as {
           PermissionHelper: typeof PermissionHelper;
         }
       ).PermissionHelper;
@@ -329,15 +327,22 @@ describe("the descriptions load only where one is shown", () => {
     return found;
   };
 
-  test("Types/Permission does not import them", () => {
-    const source: string = fs.readFileSync(
-      path.resolve(__dirname, "..", "..", "Types", "Permission.ts"),
-      "utf8",
-    );
+  /*
+   * Nor does the table: since #12645 its rows are in Types/PermissionHelper,
+   * which the dashboards' permission gate loads on their first load.
+   */
+  test.each(["Permission.ts", "PermissionHelper.ts"])(
+    "Types/%s does not import them",
+    (file: string) => {
+      const source: string = fs.readFileSync(
+        path.resolve(__dirname, "..", "..", "Types", file),
+        "utf8",
+      );
 
-    expect(source).not.toMatch(/PermissionDescriptions["']/);
-    expect(source).not.toMatch(/^\s*description:/m);
-  });
+      expect(source).not.toMatch(/PermissionDescriptions["']/);
+      expect(source).not.toMatch(/^\s*description:/m);
+    },
+  );
 
   test("only the files that show one do", () => {
     const importers: Array<string> = [

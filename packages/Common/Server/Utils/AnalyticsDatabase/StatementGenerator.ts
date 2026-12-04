@@ -47,6 +47,7 @@ import CommonModel, {
 import AnalyticsTableColumn, {
   ColumnCodecConfig,
   ColumnCodecValue,
+  SkipIndex,
   SkipIndexExpression,
   SkipIndexType,
 } from "../../../Types/AnalyticsDatabase/TableColumn";
@@ -3007,17 +3008,13 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
       }
     }
 
-    // Append skip indexes after column definitions
-    const skipIndexColumns: Array<AnalyticsTableColumn> = tableColumns.filter(
-      (col: AnalyticsTableColumn) => {
-        return col.skipIndex !== undefined;
-      },
-    );
-
-    for (const col of skipIndexColumns) {
-      columns.append(
-        `, INDEX ${StatementGenerator.toSkipIndexDefinition(col)}`,
-      );
+    // Append skip indexes after column definitions, every one of each column.
+    for (const col of tableColumns) {
+      for (const index of col.getSkipIndexes()) {
+        columns.append(
+          `, INDEX ${StatementGenerator.toSkipIndexDefinition(col, index)}`,
+        );
+      }
     }
 
     // Append projections after indexes
@@ -3304,23 +3301,30 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
    * under assumeNotNull() for the index types that refuse a Nullable column,
    * or the expression the index declares (see SkipIndexExpression). Shared by
    * CREATE TABLE and ADD INDEX, so a table created fresh and a table that
-   * gained the index on a later boot carry the same definition.
+   * gained the index on a later boot carry the same definition. `index` is
+   * one of the column's indexes (getSkipIndexes); absent, its skipIndex.
    */
-  public static toSkipIndexExpression(column: AnalyticsTableColumn): string {
-    const idx: AnalyticsTableColumn["skipIndex"] = column.skipIndex;
+  public static toSkipIndexExpression(
+    column: AnalyticsTableColumn,
+    index?: SkipIndex | undefined,
+  ): string {
+    const idx: SkipIndex | undefined = index || column.skipIndex;
 
     if (!idx) {
       throw new BadDataException(`Column ${column.key} has no skip index.`);
     }
 
-    if (idx.expression === SkipIndexExpression.MapValues) {
+    if (
+      idx.expression === SkipIndexExpression.MapValues ||
+      idx.expression === SkipIndexExpression.MapKeys
+    ) {
       if (column.type !== TableColumnType.MapStringString) {
         throw new BadDataException(
-          `Skip index ${idx.name} is built over mapValues(), but column ${column.key} is not a Map(String, String).`,
+          `Skip index ${idx.name} is built over ${idx.expression}(), but column ${column.key} is not a Map(String, String).`,
         );
       }
 
-      return `mapValues(${column.key})`;
+      return `${idx.expression}(${column.key})`;
     }
 
     if (idx.expression !== undefined) {
@@ -3346,8 +3350,11 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
    * `<name> <expression> TYPE <type>(<params>) GRANULARITY <n>` - what
    * follows `INDEX` in CREATE TABLE and `ADD INDEX IF NOT EXISTS` in ALTER.
    */
-  public static toSkipIndexDefinition(column: AnalyticsTableColumn): string {
-    const idx: AnalyticsTableColumn["skipIndex"] = column.skipIndex;
+  public static toSkipIndexDefinition(
+    column: AnalyticsTableColumn,
+    index?: SkipIndex | undefined,
+  ): string {
+    const idx: SkipIndex | undefined = index || column.skipIndex;
 
     if (!idx) {
       throw new BadDataException(`Column ${column.key} has no skip index.`);
@@ -3356,18 +3363,24 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
     const paramsStr: string =
       idx.params && idx.params.length > 0 ? `(${idx.params.join(", ")})` : "";
 
-    return `${idx.name} ${StatementGenerator.toSkipIndexExpression(column)} TYPE ${idx.type}${paramsStr} GRANULARITY ${idx.granularity}`;
+    return `${idx.name} ${StatementGenerator.toSkipIndexExpression(column, idx)} TYPE ${idx.type}${paramsStr} GRANULARITY ${idx.granularity}`;
   }
 
+  // ADD INDEX for one of the column's indexes; absent, its skipIndex.
   public toAddSkipIndexStatement(
     column: AnalyticsTableColumn,
+    index?: SkipIndex | undefined,
   ): Statement | null {
-    if (!column.skipIndex) {
+    const idx: SkipIndex | undefined = index || column.skipIndex;
+
+    if (!idx) {
       return null;
     }
 
-    const indexDefinition: string =
-      StatementGenerator.toSkipIndexDefinition(column);
+    const indexDefinition: string = StatementGenerator.toSkipIndexDefinition(
+      column,
+      idx,
+    );
 
     const databaseName: string = this.database.getDatasourceOptions().database!;
     const statement: Statement = new Statement();
@@ -3516,8 +3529,15 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
    * the local table (the Distributed table holds no data, so the replace is cheap
    * and lossless). The Distributed engine routes writes by the model's sharding
    * key and scatter-gathers reads across all shards.
+   *
+   * ifNotExists: `CREATE TABLE IF NOT EXISTS` instead, for a host of the cluster
+   * that lacks the table (#12657). It makes the table there and does nothing on
+   * the hosts that have it, where `CREATE OR REPLACE` would give each of their
+   * copies a new UUID under its in-flight async inserts.
    */
-  public toDistributedTableCreateStatement(): Statement {
+  public toDistributedTableCreateStatement(data?: {
+    ifNotExists?: boolean | undefined;
+  }): Statement {
     const databaseName: string = this.database.getDatasourceOptions().database!;
     const distributedTableName: string = this.model.tableName;
     const localTableName: string = getStorageTableName(this.model.tableName);
@@ -3526,10 +3546,13 @@ export default class StatementGenerator<TBaseModel extends AnalyticsBaseModel> {
       localTableName,
       this.model.shardingKey,
     );
+    const create: string = data?.ifNotExists
+      ? "CREATE TABLE IF NOT EXISTS"
+      : "CREATE OR REPLACE TABLE";
 
     const statement: Statement = new Statement();
     statement.append(
-      `CREATE OR REPLACE TABLE ${databaseName}.${distributedTableName}${onCluster} AS ${databaseName}.${localTableName} ENGINE = ${distributedEngine}`,
+      `${create} ${databaseName}.${distributedTableName}${onCluster} AS ${databaseName}.${localTableName} ENGINE = ${distributedEngine}`,
     );
 
     logger.debug(`${this.model.tableName} Distributed Table Create Statement`);

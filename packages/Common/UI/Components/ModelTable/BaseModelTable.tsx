@@ -297,6 +297,12 @@ import {
   getTableViewFacetSelections,
   getTableViewSearchState,
 } from "../../../Types/TableView/TableViewState";
+import {
+  DEFAULT_TABLE_VIEW_ITEMS_ON_PAGE,
+  TableViewShownState,
+  TableViewSort,
+  getTableViewSort,
+} from "../../../Types/TableView/TableViewChanges";
 import UserPreferences, {
   UserPreferenceType,
 } from "../../../Utils/UserPreferences";
@@ -2403,6 +2409,21 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     return TableFilterUrlState.claimKey(urlStateKey);
   }, [urlStateKey]);
 
+  /*
+   * The saved view the address names (#12703) - Back from a row, a reload,
+   * a link - until the table's saved views are read and it is found among
+   * them, or is not. Kept on the address meanwhile, so a view still being
+   * looked for is not dropped from it. Only a table with saved views reads
+   * one.
+   */
+  const [pendingTableViewId, setPendingTableViewId] = useState<
+    string | undefined
+  >(() => {
+    return props.saveFilterProps?.tableId
+      ? initialUrlState.view.savedViewId
+      : undefined;
+  });
+
   const [onBeforeFetchData, setOnBeforeFetchData] = useState<
     TBaseModel | undefined
   >(undefined);
@@ -2473,9 +2494,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const labelFilterConfig: LabelFilterConfig | null = useMemo(() => {
     const filter: Filter<TBaseModel> | undefined = props.filters.find(
       (f: Filter<TBaseModel>) => {
+        // By its table's name: a class's own name is what the bundler left of it (#12419).
         return (
           f.filterEntityType &&
-          (f.filterEntityType as any).name === "Label" &&
+          new f.filterEntityType().tableName === "Label" &&
           f.field &&
           f.filterDropdownField
         );
@@ -2990,6 +3012,11 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   };
 
   const [sortBy, setSortBy] = useState<keyof TBaseModel | null>(() => {
+    // Taken off on the address (a saved view that keeps none): kept off.
+    if (initialUrlState.view.sortBy === null) {
+      return null;
+    }
+
     return getSortOfReader(
       (initialUrlState.view.sortBy as keyof TBaseModel | undefined) ||
         props.sortBy ||
@@ -4345,6 +4372,47 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     return selectFields;
   };
 
+  /*
+   * What this table shows once a saved view is put on it, by the same
+   * rules picking the view follows (#12703): the columns it draws for the
+   * layout the view keeps - the project's default columns for none, and
+   * not a column it no longer has; a sort the reader may not order the
+   * list by given way to the list's own (#11437); no search labels where
+   * the table has none to search by. The view's button compares this with
+   * the table to tell whether the table still shows the view.
+   */
+  const resolveViewState: (
+    state: TableViewShownState,
+  ) => TableViewShownState = (
+    state: TableViewShownState,
+  ): TableViewShownState => {
+    const viewSortBy: keyof TBaseModel | null = (state.sortBy || null) as
+      | keyof TBaseModel
+      | null;
+    const sortOfReader: keyof TBaseModel | null = getSortOfReader(viewSortBy);
+    const isSortGivenWay: boolean =
+      Boolean(viewSortBy) && sortOfReader !== viewSortBy;
+
+    return {
+      ...state,
+      searchLabelIds: labelFilterConfig ? state.searchLabelIds : [],
+      sortBy: (sortOfReader as string | null) || null,
+      sortOrder: isSortGivenWay
+        ? props.sortOrder || SortOrder.Ascending
+        : state.sortOrder,
+      columns: isColumnCustomizationEnabled
+        ? columnPreferenceToJSON(
+            sanitizeColumnPreference({
+              preference:
+                columnPreferenceFromJSON(state.columns || null) ||
+                projectDefaultPreference,
+              knownColumnIds: allColumnIds,
+            }),
+          )
+        : null,
+    };
+  };
+
   const getSaveFilterDropdown: GetReactElementFunction = (): ReactElement => {
     if (!props.saveFilterProps) {
       return <></>;
@@ -4367,29 +4435,36 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           currentColumns={
             columnPreferenceToJSON(effectiveColumnPreference) || undefined
           }
+          resolveViewState={resolveViewState}
+          initialViewId={pendingTableViewId}
+          onViewRestored={(restoredView: TableView | null) => {
+            setPendingTableViewId(undefined);
+
+            /*
+             * The view the address names, named again - not applied: the
+             * table already shows what the address carries.
+             */
+            if (restoredView) {
+              setTableView(restoredView);
+            }
+          }}
           onViewChange={async (tableView: TableView | null) => {
             setTableView(tableView);
+            setPendingTableViewId(undefined);
 
             if (tableView) {
-              const sortBy: string | undefined = Object.keys(
-                tableView.sort || {},
-              )[0];
-              let sortOrder: SortOrder = SortOrder.Descending;
-
-              if (sortBy && tableView.sort) {
-                sortOrder =
-                  ((tableView.sort as any)[sortBy as any] as any) ||
-                  SortOrder.Descending;
-              }
+              const viewSort: TableViewSort = getTableViewSort(tableView.sort);
 
               // then set query, sort, search, labels and items on the page
               setQuery(tableView.query || {});
               setFilterData(tableView.query || {});
               // a saved view pins its own page size, so it belongs on the URL
               isItemsOnPageExplicitRef.current = true;
-              setItemsOnPage(tableView.itemsOnPage || 10);
-              setSortBy((sortBy as keyof TBaseModel) || null);
-              setSortOrder(sortOrder);
+              setItemsOnPage(
+                tableView.itemsOnPage || DEFAULT_TABLE_VIEW_ITEMS_ON_PAGE,
+              );
+              setSortBy((viewSort.sortBy as keyof TBaseModel) || null);
+              setSortOrder(viewSort.sortOrder);
               setCurrentPageNumber(1);
 
               const savedSearch: TableViewSearchState =
@@ -4413,10 +4488,11 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                 void hydrateSearchLabelIds(viewLabelIds);
               }
 
-              if (classicTableFilters.length === 0) {
-                await getFilterDropdownItems();
-              }
-
+              /*
+               * The chips and the columns go on with the rest, before the
+               * wait below: the view is on the table all at once, and its
+               * button never reads a half-applied view as changes.
+               */
               if (props.onFacetStateRestored) {
                 props.onFacetStateRestored(
                   getTableViewFacetSelections(tableView),
@@ -4436,6 +4512,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                   ),
                 );
               }
+
+              if (classicTableFilters.length === 0) {
+                await getFilterDropdownItems();
+              }
             } else {
               setQuery({});
               /*
@@ -4452,7 +4532,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
               props.onFilterApplied?.(false);
               setSortBy(null);
               setSortOrder(SortOrder.Descending);
-              setItemsOnPage(10);
+              setItemsOnPage(DEFAULT_TABLE_VIEW_ITEMS_ON_PAGE);
               setCurrentPageNumber(1);
 
               if (props.onFacetStateRestored) {
@@ -5569,12 +5649,13 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         {
           search: debouncedSearchText,
           labels: selectedLabelIds,
-          sortBy: sortBy as string | undefined,
+          sortBy: sortBy as string | null,
           sortOrder: sortOrder,
           page: currentPageNumber,
           itemsOnPage: isItemsOnPageExplicitRef.current
             ? itemsOnPage
             : undefined,
+          savedViewId: tableView?.id?.toString() || pendingTableViewId,
         },
         {
           sortBy: props.sortBy as string | undefined,
@@ -5591,6 +5672,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     sortOrder,
     currentPageNumber,
     itemsOnPage,
+    tableView,
+    pendingTableViewId,
   ]);
 
   type GetDeleteBulkActionFunction = () => BulkActionButtonSchema<TBaseModel>;
@@ -5907,6 +5990,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
    * The empty state's way out of a search or filter that hides every row:
    * the search box and its label chips are emptied at once (not after the
    * search debounce), and the filters go the way the filter form clears them.
+   *
+   * A saved view in use stays picked, as it does when the filters are
+   * cleared anywhere else - Clear all over the chips, Clear Filters - and
+   * its button says the table has unsaved changes (#12703). This used to
+   * drop the view, but only when the Filter dialog's filters were on: the
+   * same clear left it picked for a search or the chips.
    */
   const clearSearchAndFilters: ClearSearchAndFiltersFunction = (data: {
     isFilterOn: boolean;
@@ -5918,7 +6007,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     if (data.isFilterOn) {
       onFilterChanged({});
-      setTableView(null);
       props.onFilterApplied?.(false);
     }
   };

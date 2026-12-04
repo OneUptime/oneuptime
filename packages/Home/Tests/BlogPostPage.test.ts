@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "@jest/globals";
 import ejs from "ejs";
+import fs from "fs";
 import path from "path";
 import { DOMWindow, JSDOM, VirtualConsole } from "jsdom";
 import type { BlogPost } from "../Utils/BlogPost";
@@ -27,6 +28,27 @@ import BlogTag from "../Utils/BlogTag";
  */
 
 const VIEWS_ROOT: string = path.join(__dirname, "..", "Views");
+
+/*
+ * The post's features: a file the page loads deferred, at its end
+ * (Static/js/blog-post.js, #12711). jsdom fetches nothing, so the script goes
+ * in where the page loads it, the last of the page's own scripts before the
+ * diagram module, which is the order a browser runs them in.
+ */
+const PAGE_SCRIPT_TAG: string =
+  '<script src="/js/blog-post.js" defer></script>';
+const PAGE_SCRIPT: string = fs.readFileSync(
+  path.join(__dirname, "..", "Static", "js", "blog-post.js"),
+  "utf-8",
+);
+
+const withPageScript: (html: string) => string = (html: string): string => {
+  expect(html.split(PAGE_SCRIPT_TAG)).toHaveLength(2);
+
+  return html.replace(PAGE_SCRIPT_TAG, (): string => {
+    return `<script>${PAGE_SCRIPT}</script>`;
+  });
+};
 const POST_URL: string =
   "https://oneuptime.com/blog/post/2026-10-07-diagrams-everywhere/view";
 
@@ -298,7 +320,7 @@ const openPost: (
   htmlBody: string,
   options: OpenOptions = {},
 ): Promise<OpenedPost> => {
-  const rendered: string = await renderPost(htmlBody);
+  const rendered: string = withPageScript(await renderPost(htmlBody));
   const html: string = options.mermaid
     ? withDiagramModuleAsScript(rendered)
     : rendered;

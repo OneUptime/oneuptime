@@ -25,6 +25,14 @@ export enum SkipIndexExpression {
    * column of Log and Span.
    */
   MapValues = "mapValues",
+  /*
+   * `mapKeys(<column>)` - every key of a Map(String, String) column, so a
+   * read that needs one key (`mapContains(attributes, 'k')`,
+   * `has(mapKeys(attributes), 'k')`, `attributes['k'] = 'v'`) skips the
+   * granules that hold no row with it, from the map itself rather than a
+   * second copy of its keys (#12623).
+   */
+  MapKeys = "mapKeys",
 }
 
 export interface SkipIndex {
@@ -204,6 +212,26 @@ export default class AnalyticsTableColumn {
     this._skipIndex = v;
   }
 
+  /*
+   * Skip indexes beyond skipIndex, over the same column (or an expression of
+   * it): a map column indexed by its values and by its keys (#12623).
+   */
+  private _additionalSkipIndexes: Array<SkipIndex> | undefined;
+  public get additionalSkipIndexes(): Array<SkipIndex> | undefined {
+    return this._additionalSkipIndexes;
+  }
+  public set additionalSkipIndexes(v: Array<SkipIndex> | undefined) {
+    this._additionalSkipIndexes = v;
+  }
+
+  // Every skip index of the column: skipIndex first, then the additional ones.
+  public getSkipIndexes(): Array<SkipIndex> {
+    return [
+      ...(this.skipIndex ? [this.skipIndex] : []),
+      ...(this.additionalSkipIndexes || []),
+    ];
+  }
+
   private _codec: ColumnCodecValue | undefined;
   public get codec(): ColumnCodecValue | undefined {
     return this._codec;
@@ -295,6 +323,7 @@ export default class AnalyticsTableColumn {
       | (() => Date | string | number | boolean)
       | undefined;
     skipIndex?: SkipIndex | undefined;
+    additionalSkipIndexes?: Array<SkipIndex> | undefined;
     codec?: ColumnCodecValue | undefined;
     isLowCardinality?: boolean | undefined;
     mapKeysColumn?: string | undefined;
@@ -315,6 +344,7 @@ export default class AnalyticsTableColumn {
     this.allowAccessIfSubscriptionIsUnpaid =
       data.allowAccessIfSubscriptionIsUnpaid || false;
     this.skipIndex = data.skipIndex;
+    this.additionalSkipIndexes = data.additionalSkipIndexes;
     this.codec = data.codec;
     this.isLowCardinality = data.isLowCardinality || false;
     this.mapKeysColumn = data.mapKeysColumn;

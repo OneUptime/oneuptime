@@ -7,10 +7,8 @@ import OwnedScopePermission from "../../../../../Server/Types/Database/Permissio
 import ReadPermission from "../../../../../Server/Types/Database/Permissions/ReadPermission";
 import HeldPermissionsUtil from "../../../../../Types/HeldPermissions";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 
 /*
  * WHAT A SCOPE NARROWS, WORKED OUT FROM THE MODELS BY THE SERVER'S RULES -

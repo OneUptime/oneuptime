@@ -20,21 +20,26 @@ import {
 
 /*
  * The heaviest stacks of a window are ranked by their hash before any
- * stack's frames are grouped (#12258).
+ * stack's frames are grouped (#12258), and a stack's frames are read from
+ * its samples or, for samples written without them, from the stacks stored
+ * once a project (#12234).
  *
  * Every flame graph, function list, function focus and comparison reads the
  * window's samples grouped by stack, keeping the heaviest 10,000 stacks.
  * They were grouped by the frames themselves, (stacktrace, frameTypes), so
  * ClickHouse hashed two string arrays for every sample and held every unique
  * stack's frames until the cut. Now a first pass ranks the stacks by
- * stacktraceHash and keeps the heaviest 10,000 hashes. A second pass groups
- * only those stacks' samples, taking each stack's frames from any one sample.
+ * stacktraceHash and keeps the heaviest 10,000 hashes, as one array. A
+ * second pass groups only those stacks' samples, taking each stack's frames
+ * from any one sample that carries them, or else from ProfileStackV1, read
+ * for the same array's hashes.
  *
  * These tests pin that statement: the two passes, the same samples in both,
- * a function's filter in both, the one sort and cut, and the settings. The
- * App suite ProfileHeaviestStacksClickhouse runs it against a real
- * ClickHouse beside the statement as it was, and shows the rows are the
- * same.
+ * a function's filter in the first, the stored stacks read for the kept
+ * hashes, the one sort and cut, and the settings. The App suites
+ * ProfileHeaviestStacksClickhouse and ProfileStackStoreClickhouse run it
+ * against a real ClickHouse beside the statement as it was, and show the
+ * rows are the same, whether the samples carry their frames or not.
  */
 
 type BuildStackQuery = (request: FlamegraphRequest) => Statement;
@@ -70,35 +75,45 @@ function echoed(statement: Statement): string {
 }
 
 interface Passes {
-  // The SELECT around the second pass: the rename, the sort and the cut.
-  outer: string;
-  // The second pass's WHERE, before the hash filter.
-  secondWhere: string;
-  // The first pass's WHERE, before its GROUP BY.
+  // The first pass's WHERE, before its GROUP BY: the samples it ranks.
   firstWhere: string;
-  // What follows the first pass: its ranking and cut, then the rest.
+  // The first pass's ranking and cut, and the array's name.
+  ranking: string;
+  // The SELECT around the second pass: the frames and the counts.
+  outer: string;
+  // The second pass's WHERE, before the kept hashes.
+  secondWhere: string;
+  // The read of the stored stacks.
+  stored: string;
+  // What follows the stored stacks: the one sort and cut, and the settings.
   tail: string;
 }
 
+const SHAPE: RegExp =
+  /^WITH \( SELECT groupArray\(stacktraceHash\) FROM \( SELECT stacktraceHash FROM ProfileSampleItemV3 WHERE (.+?) (GROUP BY stacktraceHash ORDER BY toFloat64\(sum\(value\)\) DESC, stacktraceHash ASC LIMIT _CAST\(10000, 'Int32'\) \) \) AS heaviestStackHashes) (SELECT .+?) FROM \( SELECT stacktraceHash, anyIf\(stacktrace, notEmpty\(stacktrace\)\) AS stackFrames, frameTypes, toFloat64\(sum\(value\)\) AS totalValue, count\(\) AS sampleCount FROM ProfileSampleItemV3 WHERE (.+) AND stacktraceHash GLOBAL IN \(SELECT arrayJoin\(heaviestStackHashes\)\) GROUP BY stacktraceHash, frameTypes \) AS sampleStacks LEFT JOIN \((SELECT stacktraceHash, any\(stacktrace\) AS storedFrames FROM ProfileStackV1 WHERE .+? GROUP BY stacktraceHash)\) AS storedStacks USING \(stacktraceHash\) (ORDER BY .*)$/;
+
 /*
- * The statement in its parts. Each pattern pins the text around a part, so a
- * change in the shape fails here.
+ * The statement in its parts. The pattern pins the text around each part,
+ * so a change in the shape fails here.
  */
 function passesOf(statement: Statement): Passes {
-  const text: string = echoed(statement);
-  const shape: RegExpMatchArray | null = text.match(
-    /^SELECT stackFrames AS stacktrace, frameTypes, totalValue, sampleCount FROM \( SELECT stacktraceHash, any\(stacktrace\) AS stackFrames, frameTypes, toFloat64\(sum\(value\)\) AS totalValue, count\(\) AS sampleCount FROM ProfileSampleItemV3 WHERE (.+) AND stacktraceHash GLOBAL IN \(SELECT stacktraceHash FROM ProfileSampleItemV3 WHERE (.+?) (GROUP BY stacktraceHash ORDER BY .*)$/,
-  );
+  const shape: RegExpMatchArray | null = echoed(statement).match(SHAPE);
 
   expect(shape).not.toBeNull();
 
   return {
-    outer: text.slice(0, text.indexOf(" FROM (")),
-    secondWhere: shape![1]!,
-    firstWhere: shape![2]!,
-    tail: shape![3]!,
+    firstWhere: shape![1]!,
+    ranking: shape![2]!,
+    outer: shape![3]!,
+    secondWhere: shape![4]!,
+    stored: shape![5]!,
+    tail: shape![6]!,
   };
 }
+
+// The outer SELECT: a stack's frames are its samples', or else its stored ones.
+const OUTER: string =
+  "SELECT if(empty(sampleStacks.stackFrames), storedStacks.storedFrames, sampleStacks.stackFrames) AS stacktrace, frameTypes, totalValue, sampleCount";
 
 const settings: string = getQuerySettings({
   ...INTERACTIVE_READ_TIME_LIMIT,
@@ -164,13 +179,27 @@ describe("The heaviest stacks are ranked by their hash first", () => {
     jest.restoreAllMocks();
   });
 
-  test("the first pass ranks the stacks by hash and keeps the heaviest 10,000 hashes", () => {
-    const passes: Passes = passesOf(
-      buildGroupedStackQuery({ projectId, ...window }),
-    );
+  test("the first pass ranks the stacks by hash and keeps the heaviest 10,000 hashes, once, as an array", () => {
+    const statement: Statement = buildGroupedStackQuery({
+      projectId,
+      ...window,
+    });
+    const passes: Passes = passesOf(statement);
 
+    expect(passes.ranking).toBe(
+      "GROUP BY stacktraceHash ORDER BY toFloat64(sum(value)) DESC, stacktraceHash ASC LIMIT _CAST(10000, 'Int32') ) ) AS heaviestStackHashes",
+    );
+    // Ranked once: the second pass and the stored stacks read the same array.
+    expect(echoed(statement).match(/ AS heaviestStackHashes\b/g)).toHaveLength(
+      1,
+    );
+    expect(
+      echoed(statement).match(
+        /GLOBAL IN \(SELECT arrayJoin\(heaviestStackHashes\)\)/g,
+      ),
+    ).toHaveLength(2);
     expect(passes.tail).toBe(
-      `GROUP BY stacktraceHash ORDER BY toFloat64(sum(value)) DESC, stacktraceHash ASC LIMIT _CAST(10000, 'Int32')) GROUP BY stacktraceHash, frameTypes ) ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC LIMIT _CAST(10000, 'Int32') ${settings}`,
+      `ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC LIMIT _CAST(10000, 'Int32') ${settings}`,
     );
   });
 
@@ -185,38 +214,57 @@ describe("The heaviest stacks are ranked by their hash first", () => {
       buildGroupedStackQuery({ projectId, ...window }),
     );
 
-    expect(passes.tail).toContain(
+    expect(passes.ranking).toContain(
       "ORDER BY toFloat64(sum(value)) DESC, stacktraceHash ASC LIMIT",
     );
     expect(passes.tail).toContain(
-      ") ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC LIMIT",
+      "ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC LIMIT",
     );
     // The flame graph and a function's focus read no hash: only the frames.
-    expect(passes.outer).toBe(
-      "SELECT stackFrames AS stacktrace, frameTypes, totalValue, sampleCount",
+    expect(passes.outer).toBe(OUTER);
+  });
+
+  test("a stack's frames are any of its samples' that carry them, else the frames stored for it (#12234)", () => {
+    const passes: Passes = passesOf(
+      buildGroupedStackQuery({ projectId, ...window }),
     );
+
+    expect(passes.outer).toBe(OUTER);
+    // Only the project's stored stacks, and only the stacks the read keeps.
+    expect(passes.stored).toBe(
+      `SELECT stacktraceHash, any(stacktrace) AS storedFrames FROM ProfileStackV1 WHERE projectId = '${projectId.toString()}' AND stacktraceHash GLOBAL IN (SELECT arrayJoin(heaviestStackHashes)) GROUP BY stacktraceHash`,
+    );
+    // A stored stack is read whatever its own retention: the samples' decides.
+    expect(passes.stored).not.toContain("retentionDate");
   });
 
   test("no pass groups the samples by their frames", () => {
-    for (const statement of [
-      buildGroupedStackQuery({ projectId, ...window }),
-      buildFunctionStackQuery(
-        { projectId, ...window },
-        "handleOrder",
-        "/app/src/orders.go",
-      ),
-      buildFunctionStackQuery({ projectId, ...window }, "do_syscall_64", ""),
-    ]) {
+    for (const [statement, groupings] of [
+      [buildGroupedStackQuery({ projectId, ...window }), 3],
+      [
+        buildFunctionStackQuery(
+          { projectId, ...window },
+          "handleOrder",
+          "/app/src/orders.go",
+        ),
+        5,
+      ],
+      [
+        buildFunctionStackQuery({ projectId, ...window }, "do_syscall_64", ""),
+        5,
+      ],
+    ] as Array<[Statement, number]>) {
       const text: string = echoed(statement);
 
       expect(text).not.toMatch(/GROUP BY[^)]*\bstacktrace\b/);
-      expect(text.match(/GROUP BY /g)).toHaveLength(2);
+      // The two passes, the stored stacks, and a function's stored matches.
+      expect(text.match(/GROUP BY /g)).toHaveLength(groupings);
       expect(text).toContain("GROUP BY stacktraceHash ORDER BY");
       expect(text).toContain("GROUP BY stacktraceHash, frameTypes )");
     }
   });
 
-  test("the frames are named stacktrace only outside the query that reads the column", () => {
+  test("the frames are named stacktrace only by the SELECT that reads no column of that name", () => {
     const statement: Statement = buildFunctionStackQuery(
       { projectId, ...window },
       "handleOrder",
@@ -225,14 +273,16 @@ describe("The heaviest stacks are ranked by their hash first", () => {
     const text: string = echoed(statement);
     const passes: Passes = passesOf(statement);
 
-    expect(passes.outer).toBe(
-      "SELECT stackFrames AS stacktrace, frameTypes, totalValue, sampleCount",
-    );
-    // Inside, the column is read in WHERE and in any(): no alias may shadow it.
+    expect(passes.outer).toBe(OUTER);
+    // Inside, the column is read in WHERE, anyIf() and any(): no alias may shadow it.
     expect(text.match(/AS stacktrace\b/g)).toHaveLength(1);
-    expect(text.slice(text.indexOf(" FROM (") + 1)).not.toMatch(
-      /AS stacktrace\b/,
+    // The outer SELECT gives the name and reads no column of it.
+    expect(passes.outer.replace(" AS stacktrace,", ",")).not.toMatch(
+      /\bstacktrace\b/,
     );
+    expect(passes.firstWhere).not.toMatch(/AS stacktrace\b/);
+    expect(passes.secondWhere).not.toMatch(/AS stacktrace\b/);
+    expect(passes.stored).not.toMatch(/AS stacktrace\b/);
   });
 
   test("the heaviest first, cut once at 10,000 stacks", () => {
@@ -245,7 +295,7 @@ describe("The heaviest stacks are ranked by their hash first", () => {
     // One sort and cut of the kept stacks, outside the second pass.
     expect(text.match(/ORDER BY totalValue DESC/g)).toHaveLength(1);
     expect(text).toMatch(
-      /\) ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC LIMIT _CAST\(10000, 'Int32'\) SETTINGS /,
+      /\) AS storedStacks USING \(stacktraceHash\) ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC LIMIT _CAST\(10000, 'Int32'\) SETTINGS /,
     );
 
     const limits: Array<unknown> = Object.values(
@@ -256,14 +306,14 @@ describe("The heaviest stacks are ranked by their hash first", () => {
     expect(limits).toHaveLength(2);
   });
 
-  test("both passes read the project's own samples table", () => {
+  test("both passes read the project's own samples table, and the stored stacks the project's own", () => {
     const statement: Statement = buildGroupedStackQuery({
       projectId,
       ...window,
     });
 
     expect(statement.query).toMatch(
-      /FROM \{p\d+:Identifier\}\s+WHERE projectId = \{p\d+:String\}[\s\S]*stacktraceHash GLOBAL IN \(SELECT stacktraceHash FROM \{p\d+:Identifier\} WHERE projectId = \{p\d+:String\}/,
+      /FROM \{p\d+:Identifier\}\s*WHERE projectId = \{p\d+:String\}[\s\S]*FROM \{p\d+:Identifier\}\s*WHERE projectId = \{p\d+:String\}[\s\S]*stacktraceHash GLOBAL IN \(SELECT arrayJoin\(heaviestStackHashes\)\)[\s\S]*FROM \{p\d+:Identifier\} WHERE projectId = \{p\d+:String\} AND stacktraceHash GLOBAL IN \(SELECT arrayJoin\(heaviestStackHashes\)\)/,
     );
 
     const values: Array<unknown> = Object.values(decodedQueryParams(statement));
@@ -275,9 +325,14 @@ describe("The heaviest stacks are ranked by their hash first", () => {
     ).toHaveLength(2);
     expect(
       values.filter((value: unknown) => {
+        return value === "ProfileStackV1";
+      }),
+    ).toHaveLength(1);
+    expect(
+      values.filter((value: unknown) => {
         return value === projectId.toString();
       }),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
   });
 
   test.each(requests)(
@@ -339,16 +394,16 @@ describe("The heaviest stacks are ranked by their hash first", () => {
       functionName: "handleOrder",
       fileName: "/app/src/orders.go",
       predicate:
-        "AND arrayExists(x -> (x = 'handleOrder@/app/src/orders.go' OR startsWith(x, 'handleOrder@/app/src/orders.go:')), stacktrace)",
+        "arrayExists(x -> (x = 'handleOrder@/app/src/orders.go' OR startsWith(x, 'handleOrder@/app/src/orders.go:')), stacktrace)",
     },
     {
       name: "with no file",
       functionName: "do_syscall_64",
       fileName: "",
-      predicate: "AND has(stacktrace, 'do_syscall_64')",
+      predicate: "has(stacktrace, 'do_syscall_64')",
     },
   ])(
-    "a function's stacks are ranked among the stacks through it, $name",
+    "a function's stacks are ranked among the stacks through it, by their own frames or their stored ones, $name",
     ({
       functionName,
       fileName,
@@ -366,16 +421,22 @@ describe("The heaviest stacks are ranked by their hash first", () => {
       const passes: Passes = passesOf(
         buildFunctionStackQuery(request, functionName, fileName),
       );
+      const windowWhere: string = passesOf(
+        buildGroupedStackQuery(request),
+      ).firstWhere;
 
-      expect(passes.firstWhere).toBe(passes.secondWhere);
-      // Last in each WHERE: the samples of the window, then the function's.
-      expect(passes.firstWhere.endsWith(predicate)).toBe(true);
-      expect(passes.firstWhere.split(predicate)).toHaveLength(2);
-
-      // The same samples as the window's stacks, and the function's filter.
+      /*
+       * The first pass: the window's samples whose frames hold the function,
+       * or whose stack's stored frames do, those looked up only for the
+       * stacks of the window's samples that carry no frames.
+       */
       expect(passes.firstWhere).toBe(
-        `${passesOf(buildGroupedStackQuery(request)).firstWhere} ${predicate}`,
+        `${windowWhere} AND (${predicate} OR (empty(stacktrace) AND stacktraceHash GLOBAL IN (SELECT stacktraceHash FROM ProfileStackV1 WHERE projectId = '${projectId.toString()}' AND stacktraceHash GLOBAL IN (SELECT stacktraceHash FROM ProfileSampleItemV3 WHERE ${windowWhere} AND empty(stacktrace) GROUP BY stacktraceHash) AND ${predicate} GROUP BY stacktraceHash)))`,
       );
+
+      // The second pass reads the kept stacks' samples, frames or none.
+      expect(passes.secondWhere).toBe(windowWhere);
+      expect(passes.secondWhere).not.toContain(predicate);
     },
   );
 
@@ -438,7 +499,9 @@ describe("The public reads send the hash-ranked statement", () => {
 
   function stackStatements(captured: Array<Statement>): Array<Statement> {
     return captured.filter((statement: Statement) => {
-      return statement.query.includes("stacktraceHash GLOBAL IN");
+      return statement.query.includes(
+        "stacktraceHash GLOBAL IN (SELECT arrayJoin(heaviestStackHashes))",
+      );
     });
   }
 
@@ -479,15 +542,13 @@ describe("The public reads send the hash-ranked statement", () => {
           ProfileAggregationService as unknown as {
             buildHeaviestStacksSelect: (data: {
               request: FlamegraphRequest;
-              appendStackFilter: () => void;
+              framesFilter: Statement | null;
               withHash: boolean;
             }) => Statement;
           }
         ).buildHeaviestStacksSelect({
           request: { projectId, ...window },
-          appendStackFilter: (): void => {
-            // Every stack of the window.
-          },
+          framesFilter: null,
           withHash: true,
         }),
       ),
@@ -513,7 +574,7 @@ describe("The public reads send the hash-ranked statement", () => {
     expect(captured).toHaveLength(2);
     expect(stackStatements(captured)).toHaveLength(1);
     expect(echoed(stackStatements(captured)[0]!)).toContain(
-      "startsWith(x, 'main@main.go:')), stacktrace) AND stacktraceHash GLOBAL IN",
+      "startsWith(x, 'main@main.go:')), stacktrace) OR (empty(stacktrace) AND stacktraceHash GLOBAL IN (SELECT stacktraceHash FROM ProfileStackV1 WHERE",
     );
   });
 

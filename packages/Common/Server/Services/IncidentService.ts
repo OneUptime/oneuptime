@@ -769,6 +769,18 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * A grouped count of incidents (the Postmortems list's tiles, by
+   * postmortem status) leaves out the private incidents the reader does not
+   * own, as onBeforeFind and countBy above do (#12442).
+   */
+  protected override async narrowGroupedCountQuery(
+    query: Query<Model>,
+    props: DatabaseCommonInteractionProps,
+  ): Promise<Query<Model>> {
+    return applyIncidentSelfPrivacyFilter(query, props);
+  }
+
+  /*
    * Whether the incident is resolved: its state is at or below its
    * project's resolved state, or flagged resolved - the one rule
    * (Common/Utils/ResolvedState) that reminders, monitor edits, Slack and

@@ -80,6 +80,15 @@ import {
   read: true,
 })
 @CrudApiEndpoint(new Route("/incident-episode-public-note"))
+/*
+ * The rows not yet told of, oldest first, as the job that tells an
+ * episode's owners of its public notes reads them (#12667): only those -
+ * the index stays a few pages however many rows were told of before - in
+ * the job's order, so its page needs no sort (#12215).
+ */
+@Index(["createdAt", "_id"], {
+  where: '"isOwnerNotified" = false AND "deletedAt" IS NULL',
+})
 @Entity({
   name: "IncidentEpisodePublicNote",
 })
@@ -626,9 +635,11 @@ export default class IncidentEpisodePublicNote extends BaseModel {
     undefined;
 
   /*
-   * Not indexed (#12215): nothing reads it - no job tells an episode's
-   * owners of its public notes - so it stays false on every row, and an
-   * index of the rows still to tell of would hold every row.
+   * Whether the episode's owners were told of the note: the job that tells
+   * them (IncidentEpisodeOwners SendNotePostedNotification, #12667) reads
+   * the published notes not told of yet, through the class's partial index
+   * of the rows still to tell of. A note waiting for approval stays false
+   * until it is published, and its owners are told then.
    */
   @ColumnAccessControl({
     create: [],

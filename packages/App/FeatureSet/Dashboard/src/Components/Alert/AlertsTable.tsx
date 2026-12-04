@@ -41,6 +41,7 @@ import AlertOwnerTeam from "Common/Models/DatabaseModels/AlertOwnerTeam";
 import AlertOwnerUser from "Common/Models/DatabaseModels/AlertOwnerUser";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
+import AlertStateUtil from "../../Utils/AlertState";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import buildAffectedResourcesFacet from "../AffectedResources/buildAffectedResourcesFacet";
 import { getAffectedResourcesExportValue } from "../AffectedResources/AffectedResourceNames";
@@ -583,33 +584,20 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
     },
   });
 
-  // Fetch alert states on mount
+  /*
+   * The project's alert states, as an alert's page draws them, through the
+   * cache (#12706): going from the list to an alert and back reads them once
+   * a minute, one entry shared with the alert's page. The Alert States
+   * settings page drops them when it changes one.
+   */
   useEffect(() => {
     const fetchAlertStates: () => Promise<void> = async (): Promise<void> => {
       try {
-        const result: ListResult<AlertState> =
-          await ModelAPI.getList<AlertState>({
-            modelType: AlertState,
-            query: {
-              projectId: ProjectUtil.getCurrentProjectId()!,
-            },
-            limit: 99,
-            skip: 0,
-            select: {
-              _id: true,
-              name: true,
-              color: true,
-              order: true,
-              isArchived: true,
-              isResolvedState: true,
-              isAcknowledgedState: true,
-              isCreatedState: true,
-            },
-            sort: {
-              order: SortOrder.Ascending,
-            },
-          });
-        setAlertStates(result.data);
+        setAlertStates(
+          await AlertStateUtil.getAlertStatesToDraw(
+            ProjectUtil.getCurrentProjectId(),
+          ),
+        );
       } catch (err) {
         setErrorWhatFailed(
           translationKey("The alert states could not be loaded."),

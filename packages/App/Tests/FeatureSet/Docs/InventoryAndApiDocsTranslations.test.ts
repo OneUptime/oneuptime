@@ -73,7 +73,8 @@ import {
 import { anchorInLanguage, sectionInLanguage } from "./NetworkDocsLabels";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import CustomFieldType from "Common/Types/CustomField/CustomFieldType";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import {
   INVENTORY_ASSET_FIELDS,
   InventoryAssetField,

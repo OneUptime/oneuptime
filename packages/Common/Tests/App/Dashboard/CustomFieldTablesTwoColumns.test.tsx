@@ -272,6 +272,27 @@ describe.each(SETTINGS_TABLES)(
       expect(renderPage(table)["modelType"]).toBe(table.modelType);
     });
 
+    test("keeps its saved filters where they were, whatever a minified build calls the class (#12419)", () => {
+      const name: PropertyDescriptor | undefined =
+        Object.getOwnPropertyDescriptor(table.modelType, "name");
+      // Where they were kept: under the class's own name, which is its table's.
+      const savedUnder: unknown = renderPage(table)["saveFilterProps"];
+
+      expect(new table.modelType().tableName).toBe(table.modelType.name);
+      expect(JSON.stringify(savedUnder)).toContain("custom-fields");
+
+      try {
+        Object.defineProperty(table.modelType, "name", {
+          value: "e",
+          configurable: true,
+        });
+
+        expect(renderPage(table)["saveFilterProps"]).toEqual(savedUnder);
+      } finally {
+        Object.defineProperty(table.modelType, "name", name!);
+      }
+    });
+
     test("has exactly two columns: Field Name, then Field Type", () => {
       const columns: Array<RecordedColumn> = renderPage(table)[
         "columns"

@@ -6,7 +6,7 @@ import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCom
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../Types/ObjectID";
-import { PermissionHelper } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 
 /*
  * WHO MAY TEST AN LLM PROVIDER, and the provider a test runs.

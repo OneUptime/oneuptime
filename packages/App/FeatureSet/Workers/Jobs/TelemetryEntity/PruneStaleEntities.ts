@@ -5,10 +5,12 @@ import JobRotation from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
 import InventoryItemService from "Common/Server/Services/InventoryItemService";
 import InventoryItemRelationshipService from "Common/Server/Services/InventoryItemRelationshipService";
-import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import {
+  getStaleEntitiesQuery,
+  getStaleRelationshipsQuery,
+} from "Common/Server/Utils/Telemetry/InventoryLastSeen";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import OneUptimeDate from "Common/Types/Date";
-import EntitySource from "Common/Types/Telemetry/EntitySource";
 import EntityType from "Common/Types/Telemetry/EntityType";
 
 /*
@@ -43,6 +45,11 @@ import EntityType from "Common/Types/Telemetry/EntityType";
  * one giant transaction, and no batch is started once the run's deadline
  * has passed: the next run carries on, from the sweep after the one this
  * run started last (#12154).
+ *
+ * Each delete finds its rows by an index of coarseLastSeenAt - lastSeenAt a
+ * day at a time - of discovered rows, and decides by lastSeenAt on the row
+ * (InventoryLastSeen): lastSeenAt itself is in no index, so the registry's
+ * bump of it can be a HOT update (#12217). Every TTL here is a day or more.
  */
 
 const ENTITY_TTL_HOURS: ReadonlyMap<EntityType, number> = new Map<
@@ -148,20 +155,11 @@ async function deleteStaleEntities(data: {
     }
 
     deleted = await InventoryItemService.hardDeleteBy({
-      query: {
+      // Discovered rows ONLY: see getStaleEntitiesQuery.
+      query: getStaleEntitiesQuery({
         entityType: data.entityType,
-        lastSeenAt: QueryHelper.lessThan(data.cutoff),
-        /*
-         * Discovered rows ONLY. `lastSeenAt` is a staleness signal solely
-         * because ingest re-bumps it every reconcile window; for the other
-         * two sources nothing does, so their lastSeenAt is frozen at create
-         * time and every one of them crosses any TTL simply by existing long
-         * enough. Without this predicate the sweep deletes every manually
-         * created CI and every inventory-mirrored row on its first run past
-         * the shortest TTL. See EntitySource.
-         */
-        source: EntitySource.Discovered,
-      },
+        seenBefore: data.cutoff,
+      }),
       limit: LIMIT_MAX,
       skip: 0,
       props: { isRoot: true },
@@ -183,11 +181,8 @@ async function deleteStaleRelationships(data: {
     }
 
     deleted = await InventoryItemRelationshipService.hardDeleteBy({
-      query: {
-        lastSeenAt: QueryHelper.lessThan(data.cutoff),
-        // Discovered edges only — see the source note in the header.
-        source: EntitySource.Discovered,
-      },
+      // Discovered edges only — see the source note in the header.
+      query: getStaleRelationshipsQuery({ seenBefore: data.cutoff }),
       limit: LIMIT_MAX,
       skip: 0,
       props: { isRoot: true },

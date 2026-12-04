@@ -232,6 +232,73 @@ describe("CoalescedRefresh", () => {
     expect(c.calls()).toBe(1);
   });
 
+  test("after a read made elsewhere, the next request waits the interval from it, and is still read", async () => {
+    const c: Counting = counting(300_000);
+
+    // Home's batch read the totals: nothing of this refresh has run yet.
+    c.refresh.restartInterval();
+    c.timers.advance(60_000);
+    c.refresh.request();
+    c.refresh.request();
+    await flush();
+
+    expect(c.calls()).toBe(0);
+    expect(c.timers.pending).toBe(1);
+
+    // Read once, the interval after the batch's read.
+    c.timers.advance(239_999);
+    await flush();
+    expect(c.calls()).toBe(0);
+
+    c.timers.advance(1);
+    await flush();
+    expect(c.calls()).toBe(1);
+    expect(c.timers.pending).toBe(0);
+  });
+
+  test("a read made elsewhere while one waits moves it back, and never drops it", async () => {
+    const c: Counting = counting(300_000);
+
+    c.refresh.request();
+    await flush();
+    c.timers.advance(200_000);
+    c.refresh.request();
+    expect(c.timers.pending).toBe(1);
+
+    // The batch reads again, 100 seconds before the one waiting was due.
+    c.refresh.restartInterval();
+
+    c.timers.advance(100_000);
+    await flush();
+    expect(c.calls()).toBe(1);
+    expect(c.timers.pending).toBe(1);
+
+    c.timers.advance(200_000);
+    await flush();
+    expect(c.calls()).toBe(2);
+    expect(c.timers.pending).toBe(0);
+  });
+
+  test("a read made elsewhere with none waiting leaves nothing to run, and a stopped one stays stopped", async () => {
+    const c: Counting = counting(5000);
+
+    c.refresh.restartInterval();
+    c.timers.advance(60_000);
+    await flush();
+
+    expect(c.calls()).toBe(0);
+    expect(c.timers.pending).toBe(0);
+
+    c.refresh.stop();
+    c.refresh.restartInterval();
+    c.refresh.request();
+    c.timers.advance(60_000);
+    await flush();
+
+    expect(c.calls()).toBe(0);
+    expect(c.timers.pending).toBe(0);
+  });
+
   test("an interval of nothing refreshes for every request that comes after the last one finished", async () => {
     const c: Counting = counting(0);
 

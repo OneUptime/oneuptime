@@ -677,6 +677,39 @@ export const fetchProductAttentionSignals: (
   };
 };
 
+/*
+ * The two totals tell "nothing is wrong" apart from "nothing is set up", and
+ * the headline counts the monitors that are operational. Every monitor that
+ * is not archived.
+ */
+export const fetchTotalMonitors: (projectId: ObjectID) => Promise<number> = (
+  projectId: ObjectID,
+): Promise<number> => {
+  return ModelAPI.count<Monitor>({
+    modelType: Monitor,
+    query: {
+      projectId: projectId,
+      isArchived: false,
+    },
+  });
+};
+
+/*
+ * Disabled SLOs still count as set up (they are paused by someone); archived
+ * ones are gone from the SLOs list, so they do not.
+ */
+export const fetchTotalSlos: (projectId: ObjectID) => Promise<number> = (
+  projectId: ObjectID,
+): Promise<number> => {
+  return ModelAPI.count<ServiceLevelObjective>({
+    modelType: ServiceLevelObjective,
+    query: {
+      projectId: projectId,
+      isArchived: false,
+    },
+  });
+};
+
 export const fetchHomeOverview: (
   projectId: ObjectID,
   activeProducts?: ReadonlyArray<ProductKey>,
@@ -709,28 +742,11 @@ export const fetchHomeOverview: (
     fetchOngoingMaintenance(projectId),
     fetchSlosNeedingAttention(projectId),
     /*
-     * The two totals tell "nothing is wrong" apart from "nothing is set up".
-     * They ride in the same batch, so a new project pays for them in
-     * parallel, not in a second round trip.
+     * The two totals ride in the same batch, so a new project pays for them
+     * in parallel, not in a second round trip.
      */
-    ModelAPI.count<Monitor>({
-      modelType: Monitor,
-      query: {
-        projectId: projectId,
-        isArchived: false,
-      },
-    }),
-    /*
-     * Disabled SLOs still count as set up (they are paused by someone);
-     * archived ones are gone from the SLOs list, so they do not.
-     */
-    ModelAPI.count<ServiceLevelObjective>({
-      modelType: ServiceLevelObjective,
-      query: {
-        projectId: projectId,
-        isArchived: false,
-      },
-    }),
+    fetchTotalMonitors(projectId),
+    fetchTotalSlos(projectId),
     fetchProductAttentionSignals(projectId, activeProducts),
   ]);
 

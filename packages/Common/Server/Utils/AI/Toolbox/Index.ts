@@ -6,7 +6,8 @@ import {
   ServerProductOffReason,
   getProductOffMessage,
 } from "../../../../Types/Product/ServerProducts";
-import Permission, { PermissionHelper } from "../../../../Types/Permission";
+import Permission from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 import ConflictException from "../../../../Types/Exception/ConflictException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import PaymentRequiredException from "../../../../Types/Exception/PaymentRequiredException";

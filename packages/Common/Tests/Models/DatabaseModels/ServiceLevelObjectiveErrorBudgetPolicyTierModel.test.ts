@@ -5,10 +5,8 @@ import AllModelTypes from "../../../Models/DatabaseModels/Index";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
 import TableColumnType from "../../../Types/Database/TableColumnType";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { SLO_RECORD_OUTPUT_RELATION_COLUMNS } from "../../../Utils/Slo/SloRecordOutputColumns";
 import { describe, expect, it } from "@jest/globals";
 import { getMetadataArgsStorage } from "typeorm";

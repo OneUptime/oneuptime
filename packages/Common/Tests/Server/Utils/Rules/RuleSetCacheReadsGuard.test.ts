@@ -207,6 +207,7 @@ describe("GUARD: the rules a create runs are read through RuleSetCache", () => {
     // Every write that skips the hooks, after its statement.
     for (const writer of [
       "updateColumnsByIdWithoutHooks",
+      "updateManyByIdWithoutHooks",
       "compareAndSetColumnsByIdWithoutHooks",
       "updateColumnsByIdIfUnlockedWithoutHooks",
       "atomicAddToColumnsByIdWithoutHooks",

@@ -13,10 +13,8 @@ import LogRecordingRuleDefinition, {
 } from "Common/Types/Log/LogRecordingRuleDefinition";
 import { getOutputMetricNameFromRuleName } from "Common/Types/Metrics/RecordingRuleOutputMetricName";
 import ObjectID from "Common/Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import LogRecordingRuleWindowUtil, {
   LOG_RECORDING_RULE_BUCKET_SIZE_IN_MINUTES,
   LOG_RECORDING_RULE_EVALUATION_LAG_IN_SECONDS,

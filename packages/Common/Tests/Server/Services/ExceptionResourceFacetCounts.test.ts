@@ -22,8 +22,9 @@ import { afterEach, describe, expect, jest, test } from "@jest/globals";
  * own read (getFacetValues) read the window again: the table is sorted by
  * time, so a type with exceptions all day lies in nearly every granule.
  * These tests pin the shared read's SQL against the per-facet read's, and
- * how its rows are split back into facets. Whether the two find the same
- * values in a real ClickHouse is ExceptionResourceFacetsClickhouseIntegration.
+ * how its rows are split back into facets. It groups by a number for each
+ * type (ResourceFacetsRead, #12698). Whether the two find the same values
+ * in a real ClickHouse is ExceptionResourceFacetsClickhouseIntegration.
  */
 
 const projectId: ObjectID = ObjectID.generate();
@@ -175,15 +176,16 @@ describe("ExceptionAggregationService.getResourceFacetValues: one read (#12274)"
     const statement: Statement = statements[0]!;
 
     expect(statement.query).toMatch(
-      /^SELECT if\(assumeNotNull\(primaryEntityType\) = \{p0:String\}, '', assumeNotNull\(primaryEntityType\)\) AS ownerType, toString\(primaryEntityId\) AS val, count\(\) AS cnt FROM \{p1:Identifier\} WHERE projectId = \{p2:String\} AND time >= \{p3:DateTime\} AND time <= \{p4:DateTime\} AND \(assumeNotNull\(primaryEntityType\) IN \('', \{p5:String\}, \{p6:String\}\) AND isNotNull\(primaryEntityType\)\) AND retentionDate >= now\(\)/,
+      /^SELECT transform\(assumeNotNull\(primaryEntityType\), \{p0:Array\(String\)\}, \[0, 0, 1\], 255\) AS ownerCode, toString\(primaryEntityId\) AS val, count\(\) AS cnt FROM \{p1:Identifier\} WHERE projectId = \{p2:String\} AND time >= \{p3:DateTime\} AND time <= \{p4:DateTime\} AND \(assumeNotNull\(primaryEntityType\) IN \('', \{p5:String\}, \{p6:String\}\) AND isNotNull\(primaryEntityType\)\) AND retentionDate >= now\(\)/,
     );
-    expect(statement.query_params["p0"]).toBe("OpenTelemetry");
+    // A Service's two types are number 0, the Host's 1.
+    expect(statement.query_params["p0"]).toEqual(["", "OpenTelemetry", "Host"]);
     expect(statement.query_params["p1"]).toBe("ExceptionItemV3");
     expect(statement.query_params["p2"]).toBe(projectId.toString());
     expect(statement.query_params["p5"]).toBe("OpenTelemetry");
     expect(statement.query_params["p6"]).toBe("Host");
     expect(statement.query).toMatch(
-      / GROUP BY ownerType, val ORDER BY cnt DESC LIMIT \{p\d+:Int32\} BY ownerType SETTINGS /,
+      / GROUP BY ownerCode, val ORDER BY cnt DESC LIMIT \{p\d+:Int32\} BY ownerCode SETTINGS /,
     );
     expect(Object.values(statement.query_params)).toContain(25);
   });
@@ -192,7 +194,7 @@ describe("ExceptionAggregationService.getResourceFacetValues: one read (#12274)"
     const { statements } = await sharedRead({ facetKeys: [HOSTS] });
     const own: Statement = await perFacetStatement({ facetKey: HOSTS });
 
-    expect(inlined(statements[0]!)).toContain(" LIMIT 500 BY ownerType");
+    expect(inlined(statements[0]!)).toContain(" LIMIT 500 BY ownerCode");
     expect(inlined(own)).toContain(" LIMIT 500");
   });
 
@@ -208,6 +210,11 @@ describe("ExceptionAggregationService.getResourceFacetValues: one read (#12274)"
     expect(statement.query).not.toContain("IN (''");
     expect(statement.query_params["p5"]).toBe("Host");
     expect(statement.query_params["p6"]).toBe("KubernetesCluster");
+    // Numbered from 1: number 0 is the Services facet's, not asked for.
+    expect(statement.query_params["p0"]).toEqual(["Host", "KubernetesCluster"]);
+    expect(statement.query).toContain(
+      "transform(assumeNotNull(primaryEntityType), {p0:Array(String)}, [1, 2], 255) AS ownerCode",
+    );
   });
 
   test("never compares the column itself, so idx_service_type skips (#12641)", async () => {
@@ -268,16 +275,17 @@ describe("ExceptionAggregationService.getResourceFacetValues: one read (#12274)"
     const web02: string = ObjectID.generate().toString();
     const storefront: string = ObjectID.generate().toString();
 
+    // Numbered in request order: Services 0, Hosts 1, RUM apps 2, clusters 3.
     const { facets } = await sharedRead(
       { facetKeys: ["primaryEntityId", HOSTS, RUM_APPS, CLUSTERS] },
       [
-        { ownerType: "", val: checkout, cnt: "90" },
-        { ownerType: "Host", val: web01, cnt: "41" },
-        { ownerType: "RealUserMonitor", val: storefront, cnt: "17" },
-        { ownerType: "", val: billing, cnt: "12" },
-        { ownerType: "Host", val: web02, cnt: "3" },
+        { ownerCode: 0, val: checkout, cnt: "90" },
+        { ownerCode: 1, val: web01, cnt: "41" },
+        { ownerCode: 2, val: storefront, cnt: "17" },
+        { ownerCode: 0, val: billing, cnt: "12" },
+        { ownerCode: 1, val: web02, cnt: "3" },
         // An empty id is no value, as in a facet's own read.
-        { ownerType: "Host", val: "", cnt: "2" },
+        { ownerCode: 1, val: "", cnt: "2" },
       ],
     );
 
@@ -302,9 +310,10 @@ describe("ExceptionAggregationService.getResourceFacetValues: one read (#12274)"
     const { facets } = await sharedRead(
       { facetKeys: ["primaryEntityId", HOSTS, CLUSTERS] },
       [
-        { ownerType: "Host", val: web01, cnt: 5 },
-        // A type nobody asked for (the read never returns one): dropped.
-        { ownerType: "DockerHost", val: web01, cnt: 9 },
+        { ownerCode: 1, val: web01, cnt: 5 },
+        // Numbers no facet has (the read never returns one): dropped.
+        { ownerCode: 3, val: web01, cnt: 9 },
+        { ownerCode: 255, val: web01, cnt: 11 },
       ],
     );
 
@@ -318,7 +327,7 @@ describe("ExceptionAggregationService.getResourceFacetValues: one read (#12274)"
 
     const { facets, statements } = await sharedRead(
       { facetKeys: ["serviceId", "primaryEntityId"] },
-      [{ ownerType: "", val: checkout, cnt: 7 }],
+      [{ ownerCode: 0, val: checkout, cnt: 7 }],
     );
 
     expect(facets).toEqual({
@@ -342,6 +351,7 @@ describe("ExceptionAggregationService.getResourceFacetValues: one read (#12274)"
         return value === "Host";
       }),
     ).toHaveLength(1);
+    expect(statements[0]!.query_params["p0"]).toEqual(["Host"]);
   });
 
   test("no key: no read", async () => {
@@ -361,7 +371,11 @@ describe("ExceptionAggregationService.getResourceFacetValues: one read (#12274)"
         endTime,
         facetKeys: [HOSTS, "exceptionType"],
       }),
-    ).rejects.toBeInstanceOf(BadDataException);
+    ).rejects.toThrow(
+      new BadDataException(
+        "The Exceptions explorer has no resource facet named exceptionType. Ask for Services or one of the resource types it lists.",
+      ),
+    );
     expect(statements).toHaveLength(0);
   });
 

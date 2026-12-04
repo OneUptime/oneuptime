@@ -116,6 +116,7 @@ import RealtimeAccessChanges, {
 import IncidentOnCallPolicyRequirementReader from "../Utils/Incident/IncidentOnCallPolicyRequirementReader";
 import ProjectSsoProviderStanding from "../Utils/ProjectSsoProviderStanding";
 import SsoRequirementChanges from "../Utils/SsoRequirementChanges";
+import ProjectsServedAgain from "../Utils/Probe/ProjectsServedAgain";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import { CREATED_BY_USER_KEYS } from "../Utils/Database/CreatedByUser";
 import Permission from "../../Types/Permission";
@@ -561,6 +562,16 @@ export interface ProjectCreateCarryForward {
   isCreatorMasterAdmin: boolean;
   // Where it was bought, when it is created from a reseller's promo code.
   resellerFromPromoCode?: ProjectResellerFromPromoCode | undefined;
+}
+
+// What onBeforeUpdate hands onUpdateSuccess.
+export interface ProjectUpdateCarryForward {
+  /*
+   * For a write that may serve a project again, the projects it writes that
+   * were served before it (ProjectsServedAgain.readServedBefore). Null for
+   * any other write.
+   */
+  projectsServedBefore: Set<string> | null;
 }
 
 // A project's case priorities and statuses (#10353), loaded when needed for the same reason.
@@ -2031,6 +2042,20 @@ export class ProjectService extends ProjectReferencesService<Model> {
       }
     }
 
+    /*
+     * Served again - unblocked, or its subscriptions active again: the probe
+     * work its probes' claims set aside while it was not served is due now,
+     * and each probe that work is on is told (ProjectsServedAgain, #12697),
+     * rather than the project waiting up to twenty minutes for its first
+     * check.
+     */
+    await ProjectsServedAgain.resume({
+      projectIds: updatedItemIds,
+      servedBefore:
+        (onUpdate.carryForward as ProjectUpdateCarryForward | null)
+          ?.projectsServedBefore || null,
+    });
+
     await this.syncInvoiceDetailsToPaymentProvider(updateData, updatedItemIds);
 
     /*
@@ -2403,7 +2428,43 @@ export class ProjectService extends ProjectReferencesService<Model> {
       }
     }
 
-    return { updateBy, carryForward: [] };
+    const carryForward: ProjectUpdateCarryForward = {
+      projectsServedBefore: await this.readProjectsServedBefore(updateBy),
+    };
+
+    return { updateBy, carryForward: carryForward };
+  }
+
+  /*
+   * Unblocked, or a subscription status written that is served: which of the
+   * projects the update writes are served before it, so onUpdateSuccess
+   * makes the probe work of each it serves again due now
+   * (ProjectsServedAgain, #12697). Null for any other write, which reads
+   * nothing.
+   */
+  private async readProjectsServedBefore(
+    updateBy: UpdateBy<Model>,
+  ): Promise<Set<string> | null> {
+    if (!ProjectsServedAgain.mayServeAgain(updateBy.data)) {
+      return null;
+    }
+
+    const projects: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+      },
+    );
+
+    return await ProjectsServedAgain.readServed(
+      projects
+        .map((project: Model): ObjectID | undefined => {
+          return project.id || undefined;
+        })
+        .filter((projectId: ObjectID | undefined): projectId is ObjectID => {
+          return Boolean(projectId);
+        }),
+    );
   }
 
   /*
@@ -3289,19 +3350,30 @@ export class ProjectService extends ProjectReferencesService<Model> {
         data.status,
       );
 
+    const updateData: QueryDeepPartialEntity<Model> = {
+      billingMarketplace: data.marketplace,
+      paymentProviderSubscriptionId: null,
+      paymentProviderMeteredSubscriptionId: null,
+      paymentProviderSubscriptionStatus: subscriptionStatus,
+      paymentProviderMeteredSubscriptionStatus: subscriptionStatus,
+    } as QueryDeepPartialEntity<Model>;
+
+    // A project the move serves again has its probe work made due now (#12697).
+    const servedBefore: Set<string> | null =
+      await ProjectsServedAgain.readServedBefore([data.projectId], updateData);
+
     await this.updateOneById({
       id: data.projectId,
-      data: {
-        billingMarketplace: data.marketplace,
-        paymentProviderSubscriptionId: null,
-        paymentProviderMeteredSubscriptionId: null,
-        paymentProviderSubscriptionStatus: subscriptionStatus,
-        paymentProviderMeteredSubscriptionStatus: subscriptionStatus,
-      } as QueryDeepPartialEntity<Model>,
+      data: updateData,
       props: {
         isRoot: true,
         ignoreHooks: true,
       },
+    });
+
+    await ProjectsServedAgain.resume({
+      projectIds: [data.projectId],
+      servedBefore: servedBefore,
     });
 
     this.forgetCurrentPlan(data.projectId);
@@ -3344,16 +3416,30 @@ export class ProjectService extends ProjectReferencesService<Model> {
         data.status,
       );
 
+    const updateData: QueryDeepPartialEntity<Model> = {
+      paymentProviderSubscriptionStatus: subscriptionStatus,
+      paymentProviderMeteredSubscriptionStatus: subscriptionStatus,
+    };
+
+    /*
+     * A purchase the marketplace bills again serves the project again: its
+     * probe work is made due now (#12697).
+     */
+    const servedBefore: Set<string> | null =
+      await ProjectsServedAgain.readServedBefore([data.projectId], updateData);
+
     await this.updateOneById({
       id: data.projectId,
-      data: {
-        paymentProviderSubscriptionStatus: subscriptionStatus,
-        paymentProviderMeteredSubscriptionStatus: subscriptionStatus,
-      },
+      data: updateData,
       props: {
         isRoot: true,
         ignoreHooks: true,
       },
+    });
+
+    await ProjectsServedAgain.resume({
+      projectIds: [data.projectId],
+      servedBefore: servedBefore,
     });
 
     this.forgetCurrentPlan(data.projectId);
@@ -3564,6 +3650,13 @@ export class ProjectService extends ProjectReferencesService<Model> {
       updateData.paymentProviderSubscriptionStatus = subscriptionState;
     }
 
+    /*
+     * A plan bought for a project whose subscriptions had lapsed serves it
+     * again: its probe work is made due now (#12697).
+     */
+    const servedBefore: Set<string> | null =
+      await ProjectsServedAgain.readServedBefore([project.id!], updateData);
+
     await this.updateOneById({
       id: project.id!,
       data: updateData,
@@ -3571,6 +3664,11 @@ export class ProjectService extends ProjectReferencesService<Model> {
         isRoot: true,
         ignoreHooks: true,
       },
+    });
+
+    await ProjectsServedAgain.resume({
+      projectIds: [project.id!],
+      servedBefore: servedBefore,
     });
 
     /*
@@ -3779,17 +3877,31 @@ export class ProjectService extends ProjectReferencesService<Model> {
         project.paymentProviderMeteredSubscriptionId,
       );
 
+    const updateData: QueryDeepPartialEntity<Model> = {
+      trialEndsAt: params.trialEndsAt,
+      paymentProviderSubscriptionStatus: subscriptionStatus,
+      paymentProviderMeteredSubscriptionStatus: meteredSubscriptionStatus,
+    };
+
+    /*
+     * A trial extended past its end serves the project again: its probe work
+     * is made due now (#12697).
+     */
+    const servedBefore: Set<string> | null =
+      await ProjectsServedAgain.readServedBefore([project.id!], updateData);
+
     await this.updateOneById({
       id: project.id!,
-      data: {
-        trialEndsAt: params.trialEndsAt,
-        paymentProviderSubscriptionStatus: subscriptionStatus,
-        paymentProviderMeteredSubscriptionStatus: meteredSubscriptionStatus,
-      },
+      data: updateData,
       props: {
         isRoot: true,
         ignoreHooks: true,
       },
+    });
+
+    await ProjectsServedAgain.resume({
+      projectIds: [project.id!],
+      servedBefore: servedBefore,
     });
 
     /*

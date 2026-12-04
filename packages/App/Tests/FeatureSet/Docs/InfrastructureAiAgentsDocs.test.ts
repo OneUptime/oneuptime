@@ -44,7 +44,7 @@ import {
 } from "Common/Types/CloudConnection/CloudAiAgentSetupCommands";
 import { AWS_STACK_SET_DEFAULT_HOME_REGION } from "Common/Types/CloudConnection/AwsStackSets";
 import { DECLARED_CODE_ASK_TITLE } from "../../../FeatureSet/Dashboard/src/Components/AutoRemediation/DeclaredCodeChangeWords";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import AiResourceType, {
   AI_RESOURCE_TYPE_INFO,
   ALL_AI_RESOURCE_TYPES,

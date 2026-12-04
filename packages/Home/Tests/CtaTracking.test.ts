@@ -63,15 +63,19 @@ const seoFor: SeoForFunction = (
   return { ...seo, fullCanonicalUrl: `${HOME_URL}${seo.canonicalPath}` };
 };
 
-const headBasic: string = fs.readFileSync(
-  path.join(VIEWS_ROOT, "head-basic.ejs"),
+/*
+ * The CTA click listener: in Static/js/site-analytics.js, which head-basic.ejs
+ * loads on every page (#12711).
+ */
+const siteAnalytics: string = fs.readFileSync(
+  path.join(__dirname, "..", "Static", "js", "site-analytics.js"),
   "utf-8",
 );
 
 describe("the CTA click listener", () => {
   test("prefers an explicitly tagged CTA over guessing from the href", () => {
-    expect(headBasic).toContain("a[data-ou-cta]");
-    expect(headBasic).toContain(`this.getAttribute('data-ou-cta')`);
+    expect(siteAnalytics).toContain("a[data-ou-cta]");
+    expect(siteAnalytics).toContain(`this.getAttribute('data-ou-cta')`);
   });
 
   test("no longer matches every href containing the word demo", () => {
@@ -79,17 +83,17 @@ describe("the CTA click listener", () => {
      * This is the assertion that stops #book-demo scroll anchors being
      * counted as demo requests.
      */
-    expect(headBasic).not.toContain(`a[href*="demo"]`);
+    expect(siteAnalytics).not.toContain(`a[href*="demo"]`);
   });
 
   test("still covers the untagged register and demo links across the site", () => {
-    expect(headBasic).toContain(`a[href*="register"]`);
-    expect(headBasic).toContain(`a[href="/enterprise/demo"]`);
+    expect(siteAnalytics).toContain(`a[href*="register"]`);
+    expect(siteAnalytics).toContain(`a[href="/enterprise/demo"]`);
   });
 
   test("a register link is still reported as the get-started CTA", () => {
-    expect(headBasic).toContain(`'cta_get_started'`);
-    expect(headBasic).toContain(`'cta_request_demo'`);
+    expect(siteAnalytics).toContain(`'cta_get_started'`);
+    expect(siteAnalytics).toContain(`'cta_request_demo'`);
   });
 });
 

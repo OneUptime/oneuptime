@@ -65,7 +65,7 @@ const MADE_WITH_NO_KEY: ReadonlyArray<{
   // The holiday calendars a schedule layer and a working-hours rule name (#12639).
   ...["HolidayCalendar", "Holiday"].map(
     (table: string): { table: string; migration: string } => {
-      return { table, migration: "1809189240000-AddHolidayCalendars.ts" };
+      return { table, migration: "1809189450000-AddHolidayCalendars.ts" };
     },
   ),
 ];

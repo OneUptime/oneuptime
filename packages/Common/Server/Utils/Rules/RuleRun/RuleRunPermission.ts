@@ -10,7 +10,8 @@ import HeldPermissionsUtil, {
   HeldPermissions,
   HeldPermissionsOptions,
 } from "../../../../Types/HeldPermissions";
-import Permission, { PermissionHelper } from "../../../../Types/Permission";
+import Permission from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 import {
   RuleRunType,
   RuleRunTypeMetadata,

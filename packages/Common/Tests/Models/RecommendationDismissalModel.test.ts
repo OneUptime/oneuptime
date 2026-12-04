@@ -27,7 +27,8 @@ import RecommendationDismissal from "../../Models/DatabaseModels/RecommendationD
 import Columns from "../../Types/Database/Columns";
 import { TableColumnMetadata } from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
-import Permission, { PermissionHelper } from "../../Types/Permission";
+import Permission from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import PermissionDescriptions, {
   DescribedPermissionProps,
 } from "../../Types/PermissionDescriptions";

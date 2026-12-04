@@ -291,6 +291,7 @@ import ProjectService from "./ProjectService";
 import ProjectUserProfileService from "./ProjectUserProfileService";
 import ProfileService from "./ProfileService";
 import ProfileSampleService from "./ProfileSampleService";
+import ProfileStackService from "./ProfileStackService";
 import RumSessionService from "./RumSessionService";
 import RumApplicationLabelRuleService from "./RumApplicationLabelRuleService";
 import RumApplicationOwnerRuleService from "./RumApplicationOwnerRuleService";
@@ -1425,6 +1426,13 @@ export const AnalyticsServices: Array<
   NetworkTrafficUsageService,
   ProfileService,
   ProfileSampleService,
+  /*
+   * Each profile stack's frames, stored once a project (#12234). Here so
+   * boot creates its table, and the telemetry-writer tier can write it: the
+   * model is kept out of the AnalyticsModels registry, and only the profile
+   * reads read it.
+   */
+  ProfileStackService,
   /*
    * Session replay. THIS is the array boot-time createTables() iterates —
    * omitting it here means the tables are silently never created, however

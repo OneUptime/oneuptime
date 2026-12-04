@@ -110,7 +110,7 @@ L'API répond aux routes de l'API HTTP de Loki, en `GET` ou en `POST`, sous `/ap
 
 Les instants sont des nanosecondes depuis 1970, des secondes Unix ou du RFC 3339, et une plage est l'heure qui précède `end` sauf indication contraire. Une requête de journaux renvoie `limit` lignes, 100 par défaut, les plus récentes d'abord sauf avec `direction=forward`. Les réponses sont au format de Loki, et les erreurs en texte brut, comme Loki les écrit. `/loki/api/v1/status/buildinfo` répond comme un serveur Loki 3.
 
-Les réponses des requêtes de métriques sont conservées quelques secondes. Une requête de métriques dont l'instant est maintenant, ou dont la plage se termine maintenant, est calculée au plus une fois toutes les 15 secondes et partagée par tous ceux qui la posent et peuvent lire les mêmes services ; une plage de plus d'une heure est calculée au plus toutes les 30 secondes, de plus d'un jour toutes les 45, et d'une semaine ou plus toutes les 60. Ainsi, ceux qui regardent un tableau de bord partagent une même réponse, et son point le plus récent peut dater d'autant de secondes. Une requête de métriques sur un instant ou une plage antérieurs répond pour exactement l'instant qu'elle demande, et une requête de journaux lit ses lignes à chaque fois. Chaque requête compte dans les 1 200 par minute.
+Les réponses des requêtes de métriques sont conservées quelques secondes. Une requête de métriques dont l'instant est maintenant, ou dont la plage se termine maintenant, est calculée au plus une fois toutes les 15 secondes et partagée par tous ceux qui la posent et peuvent lire les mêmes services ; une plage de plus d'une heure est calculée au plus toutes les 30 secondes, de plus d'un jour toutes les 45, et d'une semaine ou plus toutes les 60. Ainsi, ceux qui regardent un tableau de bord partagent une même réponse, et son point le plus récent peut dater d'autant de secondes. Une requête de métriques sur un instant ou une plage antérieurs répond pour exactement l'instant qu'elle demande, et une requête de journaux lit ses lignes à chaque fois. Une requête de métriques servie par une réponse conservée compte dans les 12 000 appels par minute, mais pas dans les 1 200.
 
 ## Limites
 
@@ -125,7 +125,8 @@ Chaque requête est bornée, pour qu'un tableau de bord de nombreux panneaux ne 
 | Points dans une série d'une requête de plage | 11 000 |
 | Journaux que renvoie une lecture | 64 Mo |
 | Durée maximale d'une lecture | 30 secondes |
-| Requêtes qu'un projet peut envoyer chaque minute | 1 200 |
+| Appels qu'un projet peut envoyer chaque minute | 12 000 |
+| Appels par minute qui ne sont pas servis par une réponse conservée | 1 200 |
 
 Une requête de métriques dont le pipeline ne compte que des filtres de ligne, comme `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`, est comptée là où se trouvent les journaux : elle ne lit donc aucune ligne.
 
@@ -140,7 +141,7 @@ Le sélecteur trouve des journaux sans nommer de valeur, comme `{service_name=~"
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Les tableaux de bord et les clients du projet ont envoyé plus de 1 200 requêtes à l'API cette minute. Les panneaux se rechargent à la minute suivante ; actualisez les tableaux de bord moins souvent pour rester en dessous.
+Les tableaux de bord et les clients du projet ont envoyé cette minute plus de 1 200 appels qui n'ont pas été servis par une réponse conservée, ou plus de 12 000 en tout. Les panneaux se rechargent à la minute suivante ; actualisez les tableaux de bord moins souvent pour rester en dessous.
 :::
 
 ## Étapes suivantes

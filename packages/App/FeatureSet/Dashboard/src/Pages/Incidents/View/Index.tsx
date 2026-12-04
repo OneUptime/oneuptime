@@ -32,6 +32,8 @@ import Navigation from "Common/UI/Utils/Navigation";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
+import ProjectUtil from "Common/UI/Utils/Project";
+import IncidentStateUtil from "../../../Utils/IncidentState";
 import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTimeline";
 import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
 import React, {
@@ -744,7 +746,7 @@ const IncidentView: FunctionComponent<
       // Independent reads: fetch them together instead of one after another.
       const [incidentTimelines, incidentStates, incident]: [
         ListResult<IncidentStateTimeline>,
-        ListResult<IncidentState>,
+        Array<IncidentState> | null,
         Incident | null,
       ] = await Promise.all([
         ModelAPI.getList<IncidentStateTimeline>({
@@ -768,22 +770,16 @@ const IncidentView: FunctionComponent<
             startsAt: SortOrder.Ascending,
           },
         }),
-        ModelAPI.getList<IncidentState>({
-          modelType: IncidentState,
-          query: {},
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            name: true,
-            isAcknowledgedState: true,
-            isResolvedState: true,
-            order: true,
-          },
-          sort: {
-            order: SortOrder.Ascending,
-          },
-        }),
+        /*
+         * The project's states: on a first load, through the cache, and
+         * handed to the header too (#12443). Nothing this page does changes
+         * them, so a refresh after an action keeps the ones it holds.
+         */
+        options.isBackgroundRefresh
+          ? Promise.resolve(null)
+          : IncidentStateUtil.getIncidentStatesToDraw(
+              ProjectUtil.getCurrentProjectId(),
+            ),
         ModelAPI.getItem<Incident>({
           id: modelId,
           modelType: Incident,
@@ -935,7 +931,9 @@ const IncidentView: FunctionComponent<
       );
 
       setTelemetryQuery(telemetryQuery);
-      setIncidentStates(incidentStates.data as IncidentState[]);
+      if (incidentStates) {
+        setIncidentStates(incidentStates);
+      }
       setIncidentStateTimeline(
         incidentTimelines.data as IncidentStateTimeline[],
       );
@@ -961,9 +959,13 @@ const IncidentView: FunctionComponent<
    * background: the cards stay mounted, so an open disclosure, the selected
    * telemetry tab, the AI panel's polling and the scroll position all survive
    * an acknowledge or an edit.
+   *
+   * It returns the refresh, for whoever waits for it: the header, after its
+   * own state action, holds its buttons until the timeline it is handed has
+   * been read again (#12443). It never fails: a failure is the refresh error.
    */
-  const refreshData: () => void = (): void => {
-    fetchData({ isBackgroundRefresh: true }).catch((err: Error) => {
+  const refreshData: () => Promise<void> = (): Promise<void> => {
+    return fetchData({ isBackgroundRefresh: true }).catch((err: Error) => {
       setRefreshError(BaseAPI.getFriendlyMessage(err));
     });
   };
@@ -1442,8 +1444,11 @@ const IncidentView: FunctionComponent<
               : undefined
           }
           onViewAIInvestigation={handleViewAIInvestigation}
-          onActionComplete={() => {
-            refreshData();
+          // What this page read, so the header reads neither again (#12443).
+          states={incidentStates}
+          stateTimeline={incidentStateTimeline}
+          onActionComplete={(): Promise<void> => {
+            const refreshed: Promise<void> = refreshData();
             setDetailsRefresher((current: boolean): boolean => {
               return !current;
             });
@@ -1451,6 +1456,8 @@ const IncidentView: FunctionComponent<
             refreshFeed();
             // Acknowledging it ends the reader's own page, if they had one.
             passOn.refresh();
+            // The header waits for the timeline it is handed to be read again.
+            return refreshed;
           }}
         />
         {passOn.dialog}

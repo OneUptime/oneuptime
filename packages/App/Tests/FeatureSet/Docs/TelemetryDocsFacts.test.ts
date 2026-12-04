@@ -16,9 +16,9 @@ import {
 import { JSONObject } from "Common/Types/JSON";
 import Permission, {
   PRODUCT_LEVEL_PERMISSIONS,
-  PermissionHelper,
   ProductLevelPermissions,
 } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import ProductKey from "Common/Types/Product/ProductKey";
 import { PRODUCT_RECORD_TABLES } from "Common/Types/Product/ProductRecordTables";
 import { SpanStatus } from "Common/Models/AnalyticsModels/Span";

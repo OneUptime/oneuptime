@@ -60,8 +60,8 @@ import {
  * nothing.
  *
  * It passes on ClickHouse 24.8 as on 26.7. 24.8 has no system.projections,
- * so there the migration reads each table's projections from its
- * definition, and boot names none.
+ * so there the migration and boot read each table's projections from its
+ * definition (#12666).
  *
  * The parts are made wide whatever their size (min_bytes_for_wide_part =
  * 0), as the parts that hold most of a large table are. The CI server is a
@@ -950,17 +950,14 @@ integration(
 
     test("before it: boot names each old projection as one its model does not declare", async () => {
       /*
-       * Boot reads a table's projections from system.projections alone: on
-       * ClickHouse 24.8, which has none, it names nothing.
+       * On ClickHouse 24.8, which has no system.projections, boot reads
+       * them from each table's definition: it named nothing there before
+       * #12666.
        */
-      expect(await bootWarnings()).toEqual(
-        serverListsProjections
-          ? [
-              `Projection proj_trace_by_id on SpanItemV3Local is not declared by the model of SpanItemV3, yet ClickHouse still builds it on every insert and merge. If no data migration drops it, drop it with: ALTER TABLE \`${database}\`.\`SpanItemV3Local\` DROP PROJECTION \`proj_trace_by_id\``,
-              `Projection proj_exception_group on ExceptionItemV3Local is not declared by the model of ExceptionItemV3, yet ClickHouse still builds it on every insert and merge. If no data migration drops it, drop it with: ALTER TABLE \`${database}\`.\`ExceptionItemV3Local\` DROP PROJECTION \`proj_exception_group\``,
-            ]
-          : [],
-      );
+      expect(await bootWarnings()).toEqual([
+        `Projection proj_trace_by_id on SpanItemV3Local is not declared by the model of SpanItemV3, yet ClickHouse still builds it on every insert and merge. If no data migration drops it, drop it with: ALTER TABLE \`${database}\`.\`SpanItemV3Local\` DROP PROJECTION \`proj_trace_by_id\``,
+        `Projection proj_exception_group on ExceptionItemV3Local is not declared by the model of ExceptionItemV3, yet ClickHouse still builds it on every insert and merge. If no data migration drops it, drop it with: ALTER TABLE \`${database}\`.\`ExceptionItemV3Local\` DROP PROJECTION \`proj_exception_group\``,
+      ]);
     });
 
     test("the migration drops each projection from the table at once, and rewrites nothing", async () => {

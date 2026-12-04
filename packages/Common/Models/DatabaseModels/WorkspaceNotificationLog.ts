@@ -24,6 +24,7 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
@@ -49,6 +50,7 @@ import WorkspaceNotificationActionType from "../../Types/Workspace/WorkspaceNoti
   update: [],
 })
 @CrudApiEndpoint(new Route("/workspace-notification-log"))
+@TimeOrderedIds()
 @Entity({
   name: "WorkspaceNotificationLog",
 })

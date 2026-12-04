@@ -1337,11 +1337,13 @@ export default class AnalyticsDatabaseService<
      */
     await this.execute(statement, MigrationExecuteOptions);
 
-    // Add skip index separately (ClickHouse requires ADD INDEX as a separate ALTER statement)
-    const indexStatement: Statement | null =
-      this.statementGenerator.toAddSkipIndexStatement(column);
-    if (indexStatement) {
-      await this.execute(indexStatement, MigrationExecuteOptions);
+    // Add skip indexes separately (ClickHouse requires ADD INDEX as a separate ALTER statement)
+    for (const index of column.getSkipIndexes()) {
+      const indexStatement: Statement | null =
+        this.statementGenerator.toAddSkipIndexStatement(column, index);
+      if (indexStatement) {
+        await this.execute(indexStatement, MigrationExecuteOptions);
+      }
     }
   }
 
@@ -1356,9 +1358,9 @@ export default class AnalyticsDatabaseService<
         return col.key === columnName;
       });
 
-    if (column?.skipIndex) {
+    for (const index of column ? column.getSkipIndexes() : []) {
       await this.execute(
-        this.statementGenerator.toDropSkipIndexStatement(column.skipIndex.name),
+        this.statementGenerator.toDropSkipIndexStatement(index.name),
         MigrationExecuteOptions,
       );
     }

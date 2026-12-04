@@ -88,6 +88,19 @@ const UPDATE_PERMS: Array<Permission> = [
 })
 // "what relates to X".
 @Index(["projectId", "toEntityKey"])
+/*
+ * What the prune of what telemetry stopped reporting reads
+ * (InventoryItem:PruneStaleEntities): of every project's discovered
+ * relationships, the ones last seen before a cutoff 30 days old. It holds
+ * coarseLastSeenAt, lastSeenAt a day at a time, not lastSeenAt itself, so
+ * the entity registry's bump of lastSeenAt - every relationship telemetry
+ * still reports, every five minutes - changes no indexed column and can be
+ * a HOT update (InventoryLastSeen, #12217). Partial: the prune never takes
+ * a relationship a person drew.
+ */
+@Index(["coarseLastSeenAt"], {
+  where: `"source" = 'discovered'`,
+})
 export default class InventoryItemRelationship extends DatabaseBaseModel {
   @ColumnAccessControl({ create: CREATE_PERMS, read: READ_PERMS, update: [] })
   @TableColumn({
@@ -220,7 +233,6 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
   @Column({ type: ColumnType.Date, nullable: true })
   public firstSeenAt?: Date = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: CREATE_PERMS,
     read: READ_PERMS,
@@ -238,6 +250,38 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
   })
   @Column({ type: ColumnType.Date, nullable: true })
   public lastSeenAt?: Date = undefined;
+
+  /*
+   * lastSeenAt, a day at a time: a bump moves it only when lastSeenAt is a
+   * day or more past it (EntityRegistry's reconcileByNaturalKey), so it is
+   * never later than lastSeenAt and never a day behind it. The prune of what
+   * telemetry stopped reporting finds its candidates by this column's index
+   * and checks lastSeenAt on the row (InventoryLastSeen). lastSeenAt itself
+   * is in no index, so a bump that leaves this alone changes no indexed
+   * column and can be a HOT update; this column changes about once a day a
+   * relationship. A bump writes it whatever the relationship's source, but
+   * only discovered relationships are in its index.
+   *
+   * The server's alone: nobody reads or writes it through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Coarse Last Seen At",
+    description:
+      "When this relationship was last seen, to within a day. Managed by the server, for removing what telemetry stopped reporting.",
+    hideColumnInDocumentation: true,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public coarseLastSeenAt?: Date = undefined;
 
   /*
    * Traffic metrics for `depends-on` edges, refreshed each run of the

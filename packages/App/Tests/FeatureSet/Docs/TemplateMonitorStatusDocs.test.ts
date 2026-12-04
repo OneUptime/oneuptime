@@ -1,7 +1,8 @@
 import IncidentTemplate from "Common/Models/DatabaseModels/IncidentTemplate";
 import ScheduledMaintenanceTemplate from "Common/Models/DatabaseModels/ScheduledMaintenanceTemplate";
 import { ColumnAccessControl } from "Common/Types/BaseDatabase/AccessControl";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";

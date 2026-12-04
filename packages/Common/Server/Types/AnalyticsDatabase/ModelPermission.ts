@@ -33,10 +33,8 @@ import PaymentRequiredException from "../../../Types/Exception/PaymentRequiredEx
 import { getPlanRequiredMessage } from "../../../Types/Billing/PlanRequiredRefusal";
 import { isAnalyticsPlanGatedColumnDefault } from "../../../Types/Billing/PlanGatedColumnDefault";
 import ObjectID from "../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../Types/Permission";
+import Permission, { UserPermission } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import CaptureSpan from "../../Utils/Telemetry/CaptureSpan";
 import CallerPlan from "../../Utils/Billing/CallerPlan";
 import PlanGates from "../Database/Permissions/PlanGates";
@@ -46,6 +44,7 @@ import CreateScopeException from "../Database/Permissions/CreateScopeException";
 import HeldPermissionsUtil, {
   HeldPermissions,
 } from "../../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../../Types/PermissionRefusal";
 import { OwnedThroughMetadata } from "../../../Types/Database/AccessControl/OwnedThrough";
 import type { OwnerTablePair } from "../Database/Permissions/OwnerTableRegistry";
 import TelemetryReadScopeUtil, {
@@ -263,7 +262,7 @@ export default class ModelPermission {
    * block with no labels takes one of them away, changes and deletes none
    * of its rows - the rule, and the words,
    * TablePermission.checkTableLevelReadForWrite holds the database models to
-   * (HeldPermissionsUtil.getReadForWriteRefusal). An update runs the read's
+   * (PermissionRefusalUtil.getReadForWriteRefusal). An update runs the read's
    * table check as well (checkReadPermission); this one comes first, so an
    * update and a delete are refused alike. A create of telemetry, which
    * writes rows only for the resources its caller may read
@@ -279,7 +278,7 @@ export default class ModelPermission {
   ): void {
     const model: BaseModel = new modelType();
 
-    const refusal: string | null = HeldPermissionsUtil.getReadForWriteRefusal(
+    const refusal: string | null = PermissionRefusalUtil.getReadForWriteRefusal(
       ModelPermission.getHeldPermissions(props),
       {
         readPermissions: this.getModelPermissions(
@@ -291,7 +290,7 @@ export default class ModelPermission {
           operation: DatabaseRequestType.Read,
         }),
         recordName: model.singularName,
-        recordsName: HeldPermissionsUtil.getRecordsInSentence(model),
+        recordsName: PermissionRefusalUtil.getRecordsInSentence(model),
         operation: type,
       },
     );
@@ -1653,7 +1652,7 @@ export default class ModelPermission {
     );
 
     if (tableWideBlock) {
-      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+      const clause: string = PermissionRefusalUtil.formatBlockRefusalClause({
         permission: tableWideBlock,
         teamNames: held.blockedTeamNames?.[tableWideBlock],
       });
@@ -2161,7 +2160,7 @@ export default class ModelPermission {
 
       if (permissions.length === 0) {
         throw new NotAuthorizedException(
-          HeldPermissionsUtil.getNobodyMayRefusal({
+          PermissionRefusalUtil.getNobodyMayRefusal({
             recordName: new modelType().singularName,
             operation: type,
           }),
@@ -2170,9 +2169,9 @@ export default class ModelPermission {
 
       // What the caller may not do, and who can give them what allows it (#11058).
       throw new NotAuthorizedException(
-        HeldPermissionsUtil.getMissingPermissionRefusal({
+        PermissionRefusalUtil.getMissingPermissionRefusal({
           operation: type,
-          records: HeldPermissionsUtil.getRecordsInSentence(new modelType()),
+          records: PermissionRefusalUtil.getRecordsInSentence(new modelType()),
           permissions: modelPermissions,
         }),
       );
@@ -2196,7 +2195,7 @@ export default class ModelPermission {
     );
 
     if (tableWideBlock) {
-      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+      const clause: string = PermissionRefusalUtil.formatBlockRefusalClause({
         permission: tableWideBlock,
         teamNames: held.blockedTeamNames?.[tableWideBlock],
       });

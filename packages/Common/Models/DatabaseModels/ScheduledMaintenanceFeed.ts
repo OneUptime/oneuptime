@@ -16,6 +16,7 @@ import ColorField from "../../Types/Database/ColorField";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -85,6 +86,7 @@ export enum ScheduledMaintenanceFeedEventType {
 })
 @CrudApiEndpoint(new Route("/scheduled-maintenance-feed"))
 @OwnedThrough("scheduledMaintenanceId", ScheduledMaintenance)
+@TimeOrderedIds()
 @Entity({
   name: "ScheduledMaintenanceFeed",
 })

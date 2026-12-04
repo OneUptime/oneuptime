@@ -977,14 +977,27 @@ describe("the image", () => {
   const endAt: number = template.indexOf("{{ end }}", elseAt);
   const development: string = template.slice(developmentAt, elseAt);
   const production: string = template.slice(elseAt, endAt);
-  // Production uses an isolated `blog` stage followed by the final runtime stage.
-  const finalStageAt: number = production.lastIndexOf("\nFROM ");
-  const blogStage: string = production.slice(0, finalStageAt);
-  const finalStage: string = production.slice(finalStageAt);
-  const BUILD: string = "RUN npm run build:css -- --require-blog";
-  // Scripts/CloneBlog.sh (Tests/Ops/HomeBlogClone.test.js).
-  const BLOG_COPY: string =
-    "COPY --from=blog --chown=1000:1000 /usr/src/blog /usr/src/blog";
+  /*
+   * Production clones the blog in a `blog` stage, builds Home in a `build`
+   * stage, and ships a last stage that copies the blog and /usr/src out of
+   * them.
+   */
+  const stageOf: (from: string) => string = (from: string): string => {
+    const at: number = production.indexOf(`\nFROM ${from}\n`);
+    const next: number = production.indexOf("\nFROM ", at + 1);
+
+    return at === -1
+      ? ""
+      : production.slice(at, next === -1 ? undefined : next);
+  };
+  const blogStage: string = stageOf("base AS blog");
+  const buildStage: string = stageOf("base AS build");
+  const finalStage: string = production.slice(
+    production.lastIndexOf("\nFROM "),
+  );
+  // Read from the blog the blog stage cloned, mounted outside /usr/src.
+  const BUILD: string =
+    "RUN --mount=from=blog,source=/usr/src/blog,target=/tmp/blog TAILWIND_BLOG_ROOT=/tmp/blog npm run build:css -- --require-blog";
 
   test("builds the stylesheet in production, once", () => {
     expect(developmentAt).toBeGreaterThan(0);
@@ -992,30 +1005,40 @@ describe("the image", () => {
     expect(template.split("build:css").length - 1).toBe(1);
   });
 
-  test("after the sources are in, and after the blog is cloned", () => {
-    const sources: number = finalStage.indexOf(
+  test("in the build stage, after the sources are in, from the blog the blog stage cloned", () => {
+    const sources: number = buildStage.indexOf(
       "COPY --chown=1000:1000 --exclude=Tests ./packages/Home /usr/src/app",
     );
-    const blogCopy: number = finalStage.indexOf(BLOG_COPY);
-    const build: number = finalStage.indexOf(BUILD);
 
-    expect(blogStage).toContain("FROM base AS blog");
+    // Scripts/CloneBlog.sh (Tests/Ops/HomeBlogClone.test.js).
     expect(blogStage).toContain("bash /tmp/CloneBlog.sh /usr/src/blog");
-    expect(blogCopy).toBeGreaterThan(0);
     expect(sources).toBeGreaterThan(0);
-    expect(build).toBeGreaterThan(blogCopy);
-    expect(build).toBeGreaterThan(sources);
+    expect(buildStage.indexOf(BUILD)).toBeGreaterThan(sources);
+    // The build reads the blog where it is mounted, not /usr/src/blog.
+    expect(
+      fs.readFileSync(
+        path.join(HOME_ROOT, "Scripts", "BuildTailwindCss.ts"),
+        "utf8",
+      ),
+    ).toContain(
+      'const blogRoot: string = process.env["TAILWIND_BLOG_ROOT"] || BlogRootPath;',
+    );
   });
 
-  test("as node, into a build directory node owns", () => {
-    const user: number = finalStage.indexOf("USER node");
-    const chown: number = finalStage.indexOf(
-      "RUN mkdir -p /usr/src/app/build && chown 1000:1000 /usr/src /usr/src/app/build",
+  test("and ships it: the prune leaves build/tailwind, and the image copies /usr/src out of the build stage", () => {
+    const prune: number = buildStage.indexOf(
+      "\nRUN node /tmp/PruneUnreachablePackages.js ",
     );
+    const removal: string = buildStage
+      .slice(buildStage.indexOf("&& rm -rf ", prune))
+      .split("\n")[0]!;
 
-    expect(chown).toBeGreaterThan(finalStage.indexOf("RUN npm run compile"));
-    expect(user).toBeGreaterThan(chown);
-    expect(finalStage.indexOf(BUILD)).toBeGreaterThan(user);
+    expect(prune).toBeGreaterThan(buildStage.indexOf(BUILD));
+    expect(removal).toBe(
+      "&& rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build/dist",
+    );
+    expect(finalStage).toContain("\nCOPY --from=build /usr/src /usr/src\n");
+    expect(finalStage).not.toContain("build:css");
   });
 
   test("and not in development, which loads the runtime", () => {

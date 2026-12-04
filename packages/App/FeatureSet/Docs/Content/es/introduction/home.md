@@ -38,7 +38,7 @@ La línea superior nombra lo más urgente que hay abierto, en un color acorde:
 | Hay monitores funcionando y no hay nada abierto | **Todos los sistemas están operativos** |
 | El proyecto aún no tiene monitores | **Aún no se monitoriza nada** |
 
-Al lado, Inicio indica cuándo cargó el proyecto por última vez, y **Actualizar** lo vuelve a cargar. Inicio también sigue lo que cuenta a medida que cambia: cuando se crea, cambia o elimina un incidente, una alerta, un monitor, un evento de mantenimiento o un SLO, la línea, los números, **Requiere atención** y **Próximos mantenimientos** se ponen al día en segundos, sin recargar. Cuando vuelves a una pestaña de Inicio después de un minuto o más, se actualiza sola.
+Al lado, Inicio indica cuándo cargó el proyecto por última vez, y **Actualizar** lo vuelve a cargar. Inicio también sigue lo que cuenta a medida que cambia: cuando se crea, cambia o elimina un incidente, una alerta, un monitor, un evento de mantenimiento o un SLO, la línea, los números, **Requiere atención** y **Próximos mantenimientos** se ponen al día sin recargar: en segundos tras un cambio y, mientras sigan llegando cambios, con medio minuto de retraso como mucho. Cuántos monitores y SLO tiene el proyecto se pone al día en cinco minutos como mucho, y al instante con el primero. Cuando vuelves a una pestaña de Inicio después de un minuto o más, se actualiza sola.
 
 Mientras todavía no se monitoriza nada, la línea termina con el botón **Crea tu primer monitor**, que abre la configuración guiada **Saber cuándo cae mi sitio web o mi API**, salvo que la lista de debajo ya ofrezca ese paso. Solo lo ven las personas que pueden crear monitores.
 

@@ -78,6 +78,11 @@ import InsightStatusSummary, {
   InsightStatusBucket,
 } from "../../Components/AIInsights/InsightStatusSummary";
 import {
+  INSIGHT_STATUS_COUNTS_GROUP_BY,
+  countInsightStatusBuckets,
+} from "../../Components/AIInsights/InsightStatusCounts";
+import { CountByGroupResult } from "Common/Types/Database/CountByGroup";
+import {
   INSIGHT_TYPE_LABELS,
   STATUS_LABELS,
   getStatusDotClasses,
@@ -346,8 +351,8 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
   };
 
   /*
-   * Everything except status, which the caller supplies — the triage strip
-   * needs the same query once per status bucket.
+   * Everything except status, which the caller supplies — the list adds the
+   * status it shows, and the triage strip counts every status at once.
    */
   type BuildQueryFunction = (status: string | null) => Query<AIInsight>;
 
@@ -518,32 +523,32 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
       setIsLoadingCounts(true);
 
       try {
-        const counts: Array<number> = await Promise.all(
-          STATUS_SUMMARY_DEFINITIONS.map(
-            (definition: StatusSummaryDefinition) => {
-              return ModelAPI.count<AIInsight>({
-                modelType: AIInsight,
-                query: buildQuery(
-                  definition.value === ALL_FILTER_VALUE
-                    ? null
-                    : definition.value,
-                ),
-              });
-            },
-          ),
-        );
+        /*
+         * Every bucket in one read: the insights the filters find, counted
+         * by status (#12442). All is every group; each status its own.
+         */
+        const groups: CountByGroupResult =
+          await ModelAPI.countByGroup<AIInsight>({
+            modelType: AIInsight,
+            query: buildQuery(null),
+            groupBy: INSIGHT_STATUS_COUNTS_GROUP_BY,
+          });
 
         if (generation !== countGenerationRef.current) {
           return;
         }
 
-        const nextCounts: Record<string, number> = {};
-        STATUS_SUMMARY_DEFINITIONS.forEach(
-          (definition: StatusSummaryDefinition, index: number) => {
-            nextCounts[definition.value] = counts[index] || 0;
-          },
+        setStatusCounts(
+          countInsightStatusBuckets({
+            groups: groups.groups,
+            bucketValues: STATUS_SUMMARY_DEFINITIONS.map(
+              (definition: StatusSummaryDefinition): string => {
+                return definition.value;
+              },
+            ),
+            allValue: ALL_FILTER_VALUE,
+          }),
         );
-        setStatusCounts(nextCounts);
       } catch {
         if (generation === countGenerationRef.current) {
           setStatusCounts(null);

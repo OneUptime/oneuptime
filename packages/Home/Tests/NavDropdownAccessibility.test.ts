@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, test } from "@jest/globals";
 import ejs from "ejs";
+import fs from "fs";
 import { DOMWindow, JSDOM } from "jsdom";
 import path from "path";
 
@@ -9,12 +10,28 @@ const NAV_TEMPLATE: string = path.join(VIEWS_ROOT, "nav.ejs");
 let navHtml: string = "";
 let openedWindow: DOMWindow | null = null;
 
+/*
+ * The header's menus are a file the nav loads at the end of the header
+ * (Static/js/site-nav.js, #12711). jsdom fetches nothing, so the script
+ * goes in where the nav loads it, to run where the page runs it.
+ */
+const NAV_SCRIPT: string = fs.readFileSync(
+  path.join(__dirname, "..", "Static", "js", "site-nav.js"),
+  "utf-8",
+);
+
 beforeAll(async () => {
-  navHtml = (await ejs.renderFile(
+  const rendered: string = (await ejs.renderFile(
     NAV_TEMPLATE,
     {},
     { views: [VIEWS_ROOT] },
   )) as string;
+  const tag: string = '<script src="/js/site-nav.js"></script>';
+
+  expect(rendered.split(tag)).toHaveLength(2);
+  navHtml = rendered.replace(tag, () => {
+    return `<script>${NAV_SCRIPT}</script>`;
+  });
 });
 
 afterEach(() => {

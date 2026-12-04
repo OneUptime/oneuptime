@@ -74,6 +74,11 @@ function buildQuery(
         aggegationType: spec.aggregation,
         aggregateBy: {},
       },
+      /*
+       * Still each series' whole map (#12507): with no getSeries this
+       * chart draws every series of the cluster as one line, and what it
+       * should draw instead - a line each, or one total - is #12713.
+       */
       groupBy: {
         attributes: true,
       },

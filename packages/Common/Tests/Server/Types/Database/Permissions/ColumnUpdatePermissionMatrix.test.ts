@@ -14,10 +14,8 @@ import ScheduledMaintenanceTemplate from "../../../../../Models/DatabaseModels/S
 import Workflow from "../../../../../Models/DatabaseModels/Workflow";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 import { ON_HIGHEST_PLAN } from "../../../TestingUtils/RequestPlan";
 

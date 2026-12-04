@@ -33,7 +33,7 @@ import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import Port from "Common/Types/Port";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import { FoldedSectionItem } from "Common/UI/Components/FoldedSection/FoldedSectionItem";

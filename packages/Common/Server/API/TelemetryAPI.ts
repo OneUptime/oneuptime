@@ -40,6 +40,7 @@ import LogAggregationService, {
   HistogramRequest,
   FacetValue,
   FacetRequest,
+  ResourceFacetsRequest as LogResourceFacetsRequest,
   LogAttributeFilters,
   AnalyticsRequest,
   AnalyticsChartType,
@@ -203,7 +204,8 @@ import ProfileSample from "../../Models/AnalyticsModels/ProfileSample";
 import ProfileService from "../Services/ProfileService";
 import ProfileSampleService from "../Services/ProfileSampleService";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
-import Permission, { PermissionHelper } from "../../Types/Permission";
+import Permission from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import ProductKey from "../../Types/Product/ProductKey";
 import { withProductLevelsOf } from "../../Types/Product/ProductLevels";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
@@ -1383,9 +1385,12 @@ router.post(
        * counts merged in, so low-volume resources stay visible and search
        * reaches resources outside the window. Their lists are fetched FIRST:
        * a resource type the project has none of skips its ClickHouse scan
-       * entirely (see ResourceFacetPlanner). A facet whose count was stopped
-       * at the time limit is named in timedOutFacets, so the sidebar says so
-       * rather than show "No values" or every resource at 0.
+       * entirely (see ResourceFacetPlanner). Two or more that listed rows -
+       * Services and each resource type - share ONE count (#12698): every
+       * type that logs all day lies all through the window, so a count per
+       * type read the window again for each. A facet whose count was
+       * stopped at the time limit is named in timedOutFacets, so the sidebar
+       * says so rather than show "No values" or every resource at 0.
        */
       const hashedAddresses: HashedAddressTokens | undefined =
         await hashedAddressesOf(HashedAddressSignal.Logs, projectId, {
@@ -1422,6 +1427,25 @@ router.post(
         work: async (): Promise<JSONObject> => {
           const timedOutFacets: TimedOutFacets = new TimedOutFacets();
 
+          // What every count reads: the window, scope and filters.
+          const counted: Omit<FacetRequest, "facetKey"> = {
+            projectId,
+            startTime,
+            endTime,
+            limit,
+            ...serviceFilter,
+            entityKeys,
+            resourceScopes,
+            severityTexts,
+            excludedSeverityTexts,
+            bodySearchText,
+            traceIds,
+            spanIds,
+            sessionIds,
+            attributes,
+            hashedAddresses,
+          };
+
           const facets: Record<
             string,
             Array<FacetValue>
@@ -1432,26 +1456,24 @@ router.post(
             limit,
             scope,
             countFacet: (facetKey: string): Promise<Array<FacetValue>> => {
-              const request: FacetRequest = {
-                projectId,
-                startTime,
-                endTime,
-                facetKey,
-                limit,
-                ...serviceFilter,
-                entityKeys,
-                resourceScopes,
-                severityTexts,
-                excludedSeverityTexts,
-                bodySearchText,
-                traceIds,
-                spanIds,
-                sessionIds,
-                attributes,
-                hashedAddresses,
-              };
+              const request: FacetRequest = { ...counted, facetKey };
               return timedOutFacets.watch(facetKey, () => {
                 return LogAggregationService.getFacetValues(request);
+              });
+            },
+            /*
+             * One read for the resource facets that listed rows: a stop at
+             * the time limit leaves each of them uncounted, and names each.
+             */
+            countResourceFacets: (
+              resourceFacetKeys: Array<string>,
+            ): Promise<Record<string, Array<FacetValue>>> => {
+              const request: LogResourceFacetsRequest = {
+                ...counted,
+                facetKeys: resourceFacetKeys,
+              };
+              return timedOutFacets.watch(resourceFacetKeys, () => {
+                return LogAggregationService.getResourceFacetValues(request);
               });
             },
           });
@@ -3600,11 +3622,11 @@ router.post(
        * gracefully to [] so a slow / failing facet can't block the others.
        * Resource facets answer with the Postgres source-of-truth list
        * (filtered by facetSearchText, enriched with displayName), listed
-       * first so a type with no rows skips its count query. The ones that
-       * listed rows - Services and each resource type - share ONE count
-       * (#12274): every type's exceptions lie all through the window, so a
-       * count per type read the window again for each. Same flow as the log
-       * facets endpoint otherwise, timedOutFacets included.
+       * first so a type with no rows skips its count query. Two or more
+       * that listed rows - Services and each resource type - share ONE
+       * count (#12274): every type's exceptions lie all through the window,
+       * so a count per type read the window again for each. Same flow as
+       * the log facets endpoint, timedOutFacets included.
        */
       const exceptionHashedAddresses: HashedAddressTokens | undefined =
         await hashedAddressesOf(HashedAddressSignal.Exceptions, projectId, {

@@ -1,5 +1,6 @@
 import PermissionScope from "../Database/AccessControl/PermissionScope";
-import Permission, { PermissionHelper } from "../Permission";
+import Permission from "../Permission";
+import { PermissionHelper } from "../PermissionHelper";
 
 /*
  * THE TEAM PERMISSION ROWS A CUSTOM ROLE SHOULD BE, AND WHAT TO DO TO GET

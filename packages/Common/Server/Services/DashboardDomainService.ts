@@ -738,9 +738,20 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
     });
   }
 
+  /*
+   * Record, for each domain with a Let's Encrypt certificate ordered,
+   * whether the certificate is served on it yet
+   * (updateSslProvisioningStatus), at most DOMAIN_CHECK_CONCURRENCY at a
+   * time.
+   *
+   * Every ordered domain is read, a page at a time by _id, with the token
+   * and the state its check needs. One read of at most LIMIT_MAX used to
+   * leave every domain past the first 10,000 unchecked, and each checked
+   * domain's row was then read a second time.
+   */
   @CaptureSpan()
   public async updateSslProvisioningStatusForAllDomains(): Promise<void> {
-    const domains: Array<DashboardDomain> = await this.findBy({
+    await this.forEachBatchByKeyset({
       query: {
         isSslOrdered: true,
         isCustomCertificate: false,
@@ -748,28 +759,29 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
       select: {
         _id: true,
         fullDomain: true,
+        cnameVerificationToken: true,
+        isSslProvisioned: true,
       },
-      limit: LIMIT_MAX,
-      skip: 0,
       props: {
         isRoot: true,
       },
-    });
-
-    await ArrayUtil.forEachWithConcurrency(
-      domains,
-      Service.DOMAIN_CHECK_CONCURRENCY,
-      async (domain: DashboardDomain): Promise<void> => {
-        try {
-          await this.updateSslProvisioningStatus(domain);
-        } catch (err) {
-          // one unreachable domain must not end the sweep for the rest.
-          logger.error(err, {
-            fullDomain: domain.fullDomain,
-          } as LogAttributes);
-        }
+      onBatch: async (domains: Array<DashboardDomain>): Promise<void> => {
+        await ArrayUtil.forEachWithConcurrency(
+          domains,
+          Service.DOMAIN_CHECK_CONCURRENCY,
+          async (domain: DashboardDomain): Promise<void> => {
+            try {
+              await this.updateSslProvisioningStatus(domain);
+            } catch (err) {
+              // one unreachable domain must not end the sweep for the rest.
+              logger.error(err, {
+                fullDomain: domain.fullDomain,
+              } as LogAttributes);
+            }
+          },
+        );
       },
-    );
+    });
   }
 
   private async isSSLProvisioned(
@@ -965,6 +977,9 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
    * When the probe fails the CNAME is checked again, so a domain whose record
    * was removed goes back to asking for it. The result is written only when
    * it changes: this sweep visits every ordered domain every 15 minutes.
+   *
+   * The domain comes as the sweep read it, with its token and whether it
+   * is recorded as provisioned: the check reads no row of its own.
    */
   @CaptureSpan()
   public async updateSslProvisioningStatus(
@@ -974,43 +989,26 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
       throw new BadDataException("DomainModel ID is required");
     }
 
-    const dashboardDomain: DashboardDomain | null = await this.findOneBy({
-      query: {
-        _id: domain.id?.toString(),
-      },
-      select: {
-        _id: true,
-        fullDomain: true,
-        cnameVerificationToken: true,
-        isSslProvisioned: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    if (!dashboardDomain) {
-      throw new BadDataException("DomainModel not found");
-    }
-
     logger.debug(
-      `DashboardCerts:CheckSslProvisioningStatus - Checking ${dashboardDomain.fullDomain}`,
-      { fullDomain: dashboardDomain.fullDomain } as LogAttributes,
+      `DashboardCerts:CheckSslProvisioningStatus - Checking ${domain.fullDomain}`,
+      { fullDomain: domain.fullDomain } as LogAttributes,
     );
 
     const isProvisioned: boolean = await this.isSSLProvisioned(
-      dashboardDomain.fullDomain!,
-      dashboardDomain.cnameVerificationToken!,
+      domain.fullDomain!,
+      domain.cnameVerificationToken!,
     );
 
     if (!isProvisioned) {
       // isCnameValid also records the result on the domain.
-      await this.isCnameValid(dashboardDomain.fullDomain!);
+      await this.isCnameValid(domain.fullDomain!, {
+        cnameVerificationToken: domain.cnameVerificationToken,
+      });
     }
 
-    if (Boolean(dashboardDomain.isSslProvisioned) !== isProvisioned) {
+    if (Boolean(domain.isSslProvisioned) !== isProvisioned) {
       await this.updateOneById({
-        id: dashboardDomain.id!,
+        id: domain.id,
         data: {
           isSslProvisioned: isProvisioned,
         },

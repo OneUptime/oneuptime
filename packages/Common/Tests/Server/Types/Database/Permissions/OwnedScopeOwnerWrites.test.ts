@@ -19,10 +19,8 @@ import { TableColumnMetadata } from "../../../../../Types/Database/TableColumn";
 import TableColumnType from "../../../../../Types/Database/TableColumnType";
 import Dictionary from "../../../../../Types/Dictionary";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import UserType from "../../../../../Types/UserType";
 import { meetsCondition } from "../../../TestingUtils/QueryConditions";
 import { ON_HIGHEST_PLAN } from "../../../TestingUtils/RequestPlan";

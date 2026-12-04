@@ -234,11 +234,15 @@ const READS: Array<ProfileRead> = [
   },
 ];
 
-// How many WHEREs of each read's statements read samples.
+/*
+ * How many WHEREs of each read's statements read samples. A function's
+ * stacks also read the samples without frames, for the stacks whose stored
+ * frames are matched (#12234).
+ */
 const SAMPLE_READS_BY_READ: Record<string, Array<number>> = {
   "the flame graph": [2],
   "the function list": [2, 1],
-  "a function's callers and callees": [2, 1],
+  "a function's callers and callees": [3, 1],
 };
 
 afterEach(() => {

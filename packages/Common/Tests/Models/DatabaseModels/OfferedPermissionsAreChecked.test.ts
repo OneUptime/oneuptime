@@ -4,10 +4,8 @@ import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseMod
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
 import Dictionary from "../../../Types/Dictionary";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import PermissionDescriptions from "../../../Types/PermissionDescriptions";
 import {
   getPermissionPropsAllowedInCustomRole,
@@ -542,7 +540,8 @@ describe("the checks outside the models are real", () => {
 /*
  * The source the scan reads: the product's TypeScript - Common's (but its
  * tests), the App's feature sets, and the enterprise edition's - without
- * the catalogue itself (its rows, and since #12424 its descriptions) and
+ * the catalogue itself (the enum; its rows, in Types/PermissionHelper since
+ * #12645; and since #12424 its descriptions) and
  * the migrations that remove the retired permissions by name
  * (RemoveServiceTelemetryLinkPermissions; RemovePermissionsTeamsCannotBeGiven,
  * which removes the four again with every other permission no team may
@@ -562,6 +561,7 @@ const SCANNED_DIRECTORIES: Array<string> = [
 
 const NOT_SCANNED: Array<string> = [
   "packages/Common/Types/Permission.ts",
+  "packages/Common/Types/PermissionHelper.ts",
   "packages/Common/Types/PermissionDescriptions.ts",
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/1809176500000-RemoveServiceTelemetryLinkPermissions.ts",
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/1809178100000-RemovePermissionsTeamsCannotBeGiven.ts",

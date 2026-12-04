@@ -264,3 +264,61 @@ describe("every ClickHouse suite runs in a workflow", () => {
     }).toEqual({ suite: file, isRun: true });
   });
 });
+
+/*
+ * The nightly ClickHouse versions job (test.app.yaml: clickhouse-versions)
+ * runs some of App's suites again, against each older ClickHouse a
+ * self-hosted install may run, one server at a time, with the URL set in
+ * the step's own shell: the security scans' reads, the reads of a person's
+ * values, and the data migrations that drop projections, which a 24.8
+ * server without system.projections failed (#12666). The list is pinned, so
+ * a suite cannot drop out of it unnoticed, and each one it names reads the
+ * URL, so none of them skips itself there.
+ */
+describe("the nightly ClickHouse versions job", () => {
+  const JOB = `${WORKFLOWS_DIR}/test.app.yaml: clickhouse-versions: `;
+  const NIGHTLY_SUITES = [
+    "packages/App/Tests/Telemetry/PersonalValuesClickhouse.test.ts",
+    "packages/App/Tests/Telemetry/SecurityScanArrivalsClickhouse.test.ts",
+    "packages/App/Tests/Telemetry/SecurityScanQueriesClickhouse.test.ts",
+    "packages/App/Tests/Workers/DataMigrations/DropReplacedHistogramProjectionsClickhouse.test.ts",
+    "packages/App/Tests/Workers/DataMigrations/DropTraceByIdAndExceptionGroupProjectionsClickhouse.test.ts",
+  ];
+  const jestSteps = STEPS.filter((step) => {
+    return (
+      step.where.startsWith(JOB) &&
+      /\bnode_modules\/\.bin\/jest\s/.test(step.run)
+    );
+  });
+
+  test("runs its suites from App's folder, each against a server's URL", () => {
+    expect(jestSteps).toHaveLength(1);
+
+    const [step] = jestSteps;
+    const named = [
+      ...step.run.matchAll(/(?:^|\s)(Tests\/\S+\.test\.ts)(?=\s)/g),
+    ]
+      .map((match) => {
+        return `packages/App/${match[1]}`;
+      })
+      .sort();
+
+    expect(step.directory).toBe("packages/App");
+    expect(step.run).toContain(
+      'TEST_CLICKHOUSE_URL="http://default:test@localhost:$port"',
+    );
+    expect(named).toEqual(NIGHTLY_SUITES);
+  });
+
+  test("names only suites that read the server's URL, so none skips itself there", () => {
+    expect(
+      NIGHTLY_SUITES.filter((file) => {
+        return !SUITES.includes(file);
+      }),
+    ).toEqual([]);
+    // Left out: the unit suite of the projections read asks no server, and replays recorded definitions.
+    expect(SUITES).not.toContain(
+      "packages/App/Tests/Workers/DataMigrations/ClickHouseMigrationUtilProjections.test.ts",
+    );
+  });
+});

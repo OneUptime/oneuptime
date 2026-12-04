@@ -5,10 +5,8 @@ import MicrosoftTeamsIncidentActions from "Common/Server/Utils/Workspace/Microso
 import MicrosoftTeamsOnCallDutyActions from "Common/Server/Utils/Workspace/MicrosoftTeams/Actions/OnCallDutyPolicy";
 import SlackIncidentActions from "Common/Server/Utils/Workspace/Slack/Actions/Incident";
 import WorkspaceActionAuthorization from "Common/Server/Utils/Workspace/WorkspaceActionAuthorization";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";

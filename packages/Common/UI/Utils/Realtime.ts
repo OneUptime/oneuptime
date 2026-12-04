@@ -425,7 +425,7 @@ export default abstract class Realtime {
     return {
       eventType: listenToModelEvent.eventType,
       modelType: modelType,
-      modelName: listenToModelEvent.modelType.name,
+      modelName: this.getModelNameOf(listenToModelEvent),
       tenantId: listenToModelEvent.tenantId.toString(),
       ...(listenToModelEvent.modelId
         ? { modelId: listenToModelEvent.modelId.toString() }
@@ -444,16 +444,29 @@ export default abstract class Realtime {
     if (listenToModelEvent.modelId) {
       return RealtimeUtil.getRecordRoomId(
         listenToModelEvent.tenantId,
-        listenToModelEvent.modelType.name,
+        this.getModelNameOf(listenToModelEvent),
         listenToModelEvent.modelId,
       );
     }
 
     return RealtimeUtil.getRoomId(
       listenToModelEvent.tenantId,
-      listenToModelEvent.modelType.name,
+      this.getModelNameOf(listenToModelEvent),
       listenToModelEvent.eventType,
     );
+  }
+
+  /*
+   * The name the server knows a model by: its table's. The server names a
+   * model's rooms by it (RealtimeUtil) and finds the model by it
+   * (getModelTypeByName). A class's own name is what the bundler left of
+   * it, and it is not the table's for Log (LogItemV3), APIKeyPermission
+   * (ApiKeyPermission) and 22 more (#12419).
+   */
+  private static getModelNameOf<Model extends AnalyticsBaseModel | BaseModel>(
+    listenToModelEvent: ListenToModelEvent<Model>,
+  ): string {
+    return new listenToModelEvent.modelType().tableName || "";
   }
 
   // How long a join or an edit waits for the server's answer.

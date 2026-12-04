@@ -200,6 +200,16 @@ function useRepository(
   getJestSpyOn(service, "readAttachedFilesOfRowsDeleted").mockResolvedValue(
     new Map() as never,
   );
+  /*
+   * An update or a delete also asks once, for all its rows, whether a
+   * workflow listens and which of them are private (getWorkflowEventsOfRows,
+   * #12195), with a read of its own: no workflow here (onTriggerWorkflow is
+   * stubbed above), so every read below is PublishedImages'.
+   * WorkflowEventsAskedOncePerWrite holds that read.
+   */
+  getJestSpyOn(service, "getWorkflowEventsOfRows").mockResolvedValue(
+    new Map() as never,
+  );
 
   return repository;
 }

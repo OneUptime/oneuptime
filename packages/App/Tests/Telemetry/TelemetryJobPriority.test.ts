@@ -456,7 +456,8 @@ describe("every job the service queues routes through getQueueNameForTelemetryTy
   test("each Queue.addJob call routes via getQueueNameForTelemetryType(jobData.type) and sets no priority", () => {
     const calls: Array<string> = source.split("Queue.addJob(").slice(1);
 
-    expect(calls.length).toBeGreaterThanOrEqual(14);
+    // A probe's single checks and its batches share one call (#12681).
+    expect(calls.length).toBeGreaterThanOrEqual(13);
 
     for (const call of calls) {
       // The call's own arguments, up to the statement's end.

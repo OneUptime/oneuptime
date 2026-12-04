@@ -13,6 +13,7 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -79,6 +80,7 @@ export enum XcpNgPoolFeedEventType {
 })
 @CrudApiEndpoint(new Route("/xcp-ng-pool-feed"))
 @OwnedThrough("xcpNgPoolId", XcpNgPool)
+@TimeOrderedIds()
 @Entity({
   name: "XcpNgPoolFeed",
 })

@@ -795,9 +795,10 @@ export function buildThresholdReferenceLines(input: {
  * grouped-series splitter (explicit getSeries, or synthesized from
  * groupByAttributeKeys), the optional per-datapoint value transform, and
  * the optional per-second rate transform. Extracted so overlay panels can
- * build each member query's series independently before merging.
+ * build each member query's series independently before merging, and
+ * exported so a test can draw a page's queries from an answer (#12507).
  */
-function buildQuerySeries(
+export function buildQuerySeries(
   queryConfig: MetricQueryConfigData,
   result: AggregatedResult,
 ): Array<SeriesPoint> {

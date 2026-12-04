@@ -240,7 +240,7 @@ const FIXED_KEY_LIMITS: Record<string, string> = {
   "packages/Common/Server/Middleware/AutoRemediationRoundRateLimit.ts":
     "reads of an AI fix's round and presses of Try again, per signed-in user (#6525)",
   "packages/Common/Server/Middleware/CompatibleQueryRateLimit.ts":
-    "queries to the Prometheus- and Loki-compatible query APIs, per project and API, a minute at a time (#7700): what a project's dashboards read with its keys",
+    "requests to the Prometheus- and Loki-compatible query APIs, and the queries among them that are worked out rather than answered from what was kept, per project and API, a minute at a time (#7700, #12690): what a project's dashboards read with its keys",
 };
 
 /*

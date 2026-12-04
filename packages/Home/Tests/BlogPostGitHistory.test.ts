@@ -35,6 +35,14 @@ jest.mock("../Utils/Config", () => {
     BlogRootPath: nodeFs.mkdtempSync(
       nodePath.join(nodeOs.tmpdir(), "home-blog-git-history-"),
     ),
+    /*
+     * No history from the image's build, as on a development server: every
+     * read here is git's (BlogPostShippedHistory.test.ts reads one).
+     */
+    BlogHistoryPath: nodePath.join(
+      nodeOs.tmpdir(),
+      "home-blog-git-history-no-image-history",
+    ),
   };
 });
 

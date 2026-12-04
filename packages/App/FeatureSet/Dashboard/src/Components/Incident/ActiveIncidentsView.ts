@@ -7,7 +7,7 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import { APP_API_URL } from "Common/UI/Config";
 import Navigation from "Common/UI/Utils/Navigation";
-import PermissionUtil from "Common/UI/Utils/Permission";
+import PermissionGate from "Common/UI/Utils/PermissionGate";
 
 /*
  * Active Incidents, across every project the person belongs to (#12604):
@@ -84,8 +84,7 @@ export const getActiveIncidentsCountUrl: () => URL = (): URL => {
  */
 export const getAllProjectsCardButtons: () => Array<CardButtonSchema> =
   (): Array<CardButtonSchema> => {
-    const projectCount: number =
-      PermissionUtil.getGlobalPermissions()?.projectIds?.length || 0;
+    const projectCount: number = PermissionGate.countProjectsTheUserBelongsTo();
 
     if (projectCount < 2) {
       return [];

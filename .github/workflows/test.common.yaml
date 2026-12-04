@@ -217,6 +217,26 @@ jobs:
       # three workers see it at once (ServerlessFunctionInstanceRecordPostgres,
       # #12387). A schema of its own, dropped after.
       RUN_POSTGRES_SERVERLESS_INSTANCE_TESTS: "true"
+      # Many rows by id, each with values of its own, in one UPDATE ...
+      # FROM (VALUES ...) a chunk: 1,500 rows of random writes end as the
+      # same writes one row at a time leave their twins, in two statements;
+      # a chunk stays under Postgres' limit of bound parameters; a statement
+      # that fails writes none of its rows
+      # (DatabaseServiceUpdateManyByIdPostgres, #12296). A schema of its
+      # own, dropped after.
+      RUN_POSTGRES_UPDATE_MANY_BY_ID_TESTS: "true"
+      # A dbt upload of 1,000 models writes its nodes in one statement and
+      # its 3,994 edges in 8, moves them on in 4 an hour later, and writes
+      # every table and edge as one at a time did - a raced edge, a refused
+      # table included (DbtIngestWritesPostgres, #12296). A schema of its
+      # own, dropped after.
+      RUN_POSTGRES_DBT_INGEST_WRITES_TESTS: "true"
+      # A delete of source maps removes the maps its hook read, as the delete
+      # reads them: the purge of soft-deleted rows and the age purge reach
+      # soft-deleted maps, and a delete made in a project deletes that
+      # project's maps (TelemetrySourceMapDeletesPostgres). A schema of its
+      # own, dropped after.
+      RUN_POSTGRES_SOURCE_MAP_DELETE_TESTS: "true"
     steps:
       - uses: actions/checkout@v4
       # Core is the Community Edition by construction: it must build and pass

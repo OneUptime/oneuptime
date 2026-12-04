@@ -25,7 +25,8 @@ import OnCallDutyPolicyScheduleLayerUser from "../../../../Models/DatabaseModels
 import TeamPermission from "../../../../Models/DatabaseModels/TeamPermission";
 import { ColumnAccessControl } from "../../../../Types/BaseDatabase/AccessControl";
 import Dictionary from "../../../../Types/Dictionary";
-import Permission, { PermissionHelper } from "../../../../Types/Permission";
+import Permission from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 import PermissionDescriptions from "../../../../Types/PermissionDescriptions";
 
 /*

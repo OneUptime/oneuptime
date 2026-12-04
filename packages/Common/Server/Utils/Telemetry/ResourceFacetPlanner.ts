@@ -67,13 +67,25 @@ export interface PerFacetCountRequest extends ResourceFacetListRequest {
   countFacet: FacetValueCounter;
   /*
    * For a table that answers every resource facet with one GROUP BY
-   * (Exceptions, #12274): the resource facets that listed rows are counted
-   * by one call of this, whatever their number, not by countFacet each.
+   * (Exceptions #12274, Logs #12698): when two or more resource facets
+   * listed rows, they are counted by one call of this, not by countFacet
+   * each. One alone is counted by countFacet (SHARED_COUNT_MIN_FACETS).
    */
   countResourceFacets?: ResourceFacetsCounter | undefined;
 }
 
 export default class ResourceFacetPlanner {
+  /*
+   * The fewest listed resource facets countResourceFacets counts (#12698).
+   * The shared read groups by type and id; a facet's own read by the id
+   * alone, which is cheaper when no other facet shares the read. On
+   * ClickHouse 26.7.38.18, a week of 26.8M log lines: the Services facet
+   * alone took 1.66 s of CPU by its own read and 1.80 s by the shared one.
+   * Services and Hosts took 2.57 s by their two reads and 1.75 s by one,
+   * which read the window once instead of twice.
+   */
+  public static readonly SHARED_COUNT_MIN_FACETS: number = 2;
+
   // Requested keys, de-duplicated, in request order.
   public static uniqueFacetKeys(facetKeys: Array<string>): Array<string> {
     return Array.from(new Set<string>(facetKeys));
@@ -195,8 +207,9 @@ export default class ResourceFacetPlanner {
    *     count query. Otherwise its count runs and is merged into the listed
    *     rows; a failing count still returns the rows, with count 0, so the
    *     sidebar keeps listing the project's resources. With
-   *     countResourceFacets (Exceptions), the facets that listed rows share
-   *     one count; without it (Logs / Metrics), each has its own.
+   *     countResourceFacets (Logs / Exceptions), the facets that listed
+   *     rows share one count when there are two or more; without it
+   *     (Metrics), or for one alone, each has its own.
    *
    * The response carries exactly one entry per distinct requested key.
    */
@@ -211,10 +224,14 @@ export default class ResourceFacetPlanner {
     const listingPromise: Promise<ListedResourceFacets> =
       ResourceFacetPlanner.listResourceFacets(request);
 
-    // Started with the listing, so it runs beside the plain facets' counts.
-    const sharedCounts: Promise<
-      Record<string, Array<PlannedFacetValue>>
-    > | null = request.countResourceFacets
+    /*
+     * Started with the listing, so it runs beside the plain facets' counts.
+     * Answers null when fewer than SHARED_COUNT_MIN_FACETS listed rows.
+     */
+    const sharedCounts: Promise<Record<
+      string,
+      Array<PlannedFacetValue>
+    > | null> | null = request.countResourceFacets
       ? ResourceFacetPlanner.countListedResourceFacets({
           facetKeys,
           listing: listingPromise,
@@ -244,8 +261,11 @@ export default class ResourceFacetPlanner {
               return [facetKey, []] as const;
             }
 
-            const values: Array<PlannedFacetValue> = sharedCounts
-              ? (await sharedCounts)[facetKey] || []
+            const shared: Record<string, Array<PlannedFacetValue>> | null =
+              sharedCounts ? await sharedCounts : null;
+
+            const values: Array<PlannedFacetValue> = shared
+              ? shared[facetKey] || []
               : await ResourceFacetPlanner.countOrEmpty(
                   request.countFacet,
                   facetKey,
@@ -291,15 +311,16 @@ export default class ResourceFacetPlanner {
 
   /*
    * The one count of every requested resource facet that listed rows, once
-   * the listing answers. Nothing listed: no count. Never rejects: a failing
-   * count answers no values, so each listed facet keeps its rows at count
-   * 0, as a failing count of its own did.
+   * the listing answers. Fewer than SHARED_COUNT_MIN_FACETS listed: null,
+   * and each counts by its own read. Never rejects: a failing count answers
+   * no values, so each listed facet keeps its rows at count 0, as a failing
+   * count of its own did.
    */
   private static async countListedResourceFacets(data: {
     facetKeys: Array<string>;
     listing: Promise<ListedResourceFacets>;
     countResourceFacets: ResourceFacetsCounter;
-  }): Promise<Record<string, Array<PlannedFacetValue>>> {
+  }): Promise<Record<string, Array<PlannedFacetValue>> | null> {
     const listed: ListedResourceFacets = await data.listing;
     const countedKeys: Array<string> =
       ResourceFacetPlanner.getResourceFacetKeys(data.facetKeys).filter(
@@ -308,8 +329,8 @@ export default class ResourceFacetPlanner {
         },
       );
 
-    if (countedKeys.length === 0) {
-      return {};
+    if (countedKeys.length < ResourceFacetPlanner.SHARED_COUNT_MIN_FACETS) {
+      return null;
     }
 
     try {

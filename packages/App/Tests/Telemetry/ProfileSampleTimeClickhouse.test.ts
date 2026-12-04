@@ -1,6 +1,7 @@
 import AnalyticsBaseModel from "Common/Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import Profile from "Common/Models/AnalyticsModels/Profile";
 import ProfileSample from "Common/Models/AnalyticsModels/ProfileSample";
+import ProfileStack from "Common/Models/AnalyticsModels/ProfileStack";
 import { ClickHouseClientConfigOptions } from "Common/Server/Infrastructure/ClickhouseConfig";
 import ClickhouseDatabase, {
   ClickhouseClient,
@@ -760,6 +761,8 @@ integration("A read of one profile reads only when the profile ran", () => {
 
     await createTable(client, clickhouse, Profile);
     await createTable(client, clickhouse, ProfileSample);
+    // The stored stacks the reads join (#12234): none, every sample carries its frames.
+    await createTable(client, clickhouse, ProfileStack);
 
     for (const service of [ProfileService, ProfileSampleService]) {
       original.set(service, {
@@ -796,7 +799,7 @@ integration("A read of one profile reads only when the profile ran", () => {
 
   afterAll(async (): Promise<void> => {
     for (const [service, connection] of original) {
-      Object.assign(service as object, connection);
+      Object.assign(service as Record<string, unknown>, connection);
     }
 
     if (client) {

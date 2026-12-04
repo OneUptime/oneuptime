@@ -1318,8 +1318,15 @@ import { DropWhoDidItKeysToUser1809189200000 } from "./1809189200000-DropWhoDidI
 import { KeepExceptionsOfADeletedAssignee1809189210000 } from "./1809189210000-KeepExceptionsOfADeletedAssignee";
 import { IndexEveryKeyToUser1809189220000 } from "./1809189220000-IndexEveryKeyToUser";
 import { IndexWhatCrossProjectSweepsRead1809189230000 } from "./1809189230000-IndexWhatCrossProjectSweepsRead";
-import { AddHolidayCalendars1809189240000 } from "./1809189240000-AddHolidayCalendars";
-import { AddHolidayCalendarKeys1809189250000 } from "./1809189250000-AddHolidayCalendarKeys";
+import { MarkIncidentEpisodePublicNotesAsTold1809189240000 } from "./1809189240000-MarkIncidentEpisodePublicNotesAsTold";
+import { IndexIncidentEpisodePublicNotesStillToTell1809189250000 } from "./1809189250000-IndexIncidentEpisodePublicNotesStillToTell";
+import { AddInventoryCoarseLastSeenAt1809189400000 } from "./1809189400000-AddInventoryCoarseLastSeenAt";
+import { SwapInventoryLastSeenIndexes1809189410000 } from "./1809189410000-SwapInventoryLastSeenIndexes";
+import { DropOpenStackResourceLastSeenIndex1809189420000 } from "./1809189420000-DropOpenStackResourceLastSeenIndex";
+import { SetOpenStackResourceFillfactor1809189430000 } from "./1809189430000-SetOpenStackResourceFillfactor";
+import { DropCloudAppLastSeenIndex1809189440000 } from "./1809189440000-DropCloudAppLastSeenIndex";
+import { AddHolidayCalendars1809189450000 } from "./1809189450000-AddHolidayCalendars";
+import { AddHolidayCalendarKeys1809189460000 } from "./1809189460000-AddHolidayCalendarKeys";
 
 export default [
   InitialMigration,
@@ -2642,6 +2649,13 @@ export default [
   KeepExceptionsOfADeletedAssignee1809189210000,
   IndexEveryKeyToUser1809189220000,
   IndexWhatCrossProjectSweepsRead1809189230000,
-  AddHolidayCalendars1809189240000,
-  AddHolidayCalendarKeys1809189250000,
+  MarkIncidentEpisodePublicNotesAsTold1809189240000,
+  IndexIncidentEpisodePublicNotesStillToTell1809189250000,
+  AddInventoryCoarseLastSeenAt1809189400000,
+  SwapInventoryLastSeenIndexes1809189410000,
+  DropOpenStackResourceLastSeenIndex1809189420000,
+  SetOpenStackResourceFillfactor1809189430000,
+  DropCloudAppLastSeenIndex1809189440000,
+  AddHolidayCalendars1809189450000,
+  AddHolidayCalendarKeys1809189460000,
 ];

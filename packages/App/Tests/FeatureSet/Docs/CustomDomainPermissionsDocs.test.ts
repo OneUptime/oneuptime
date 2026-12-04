@@ -1,7 +1,8 @@
 import DashboardDomain from "Common/Models/DatabaseModels/DashboardDomain";
 import StatusPageDomain from "Common/Models/DatabaseModels/StatusPageDomain";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import ProductKey from "Common/Types/Product/ProductKey";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";

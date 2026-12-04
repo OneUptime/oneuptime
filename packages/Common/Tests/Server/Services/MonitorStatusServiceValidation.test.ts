@@ -8,7 +8,10 @@ import FindBy from "../../../Server/Types/Database/FindBy";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
 import type { SpyInstance } from "jest-mock";
-import { stubRowsCallerMayDeleteLikeFindBy } from "../TestingUtils/RowsCallerMayWrite";
+import {
+  stubRowsCallerMayDeleteLikeFindBy,
+  stubRowsCallerMayWriteLikeFindBy,
+} from "../TestingUtils/RowsCallerMayWrite";
 import {
   afterEach,
   beforeEach,
@@ -122,6 +125,12 @@ beforeEach(() => {
 
   // A teammate may delete the statuses the same read reaches in the project.
   stubRowsCallerMayDeleteLikeFindBy(MonitorStatusService, findBy);
+  /*
+   * And update them: an update that writes a priority, or the operational
+   * or the offline status, reads the statuses as they were first, to mark
+   * the project's network sites due (#12649).
+   */
+  stubRowsCallerMayWriteLikeFindBy(MonitorStatusService, findBy);
 });
 
 afterEach(() => {

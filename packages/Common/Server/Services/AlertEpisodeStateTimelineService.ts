@@ -39,7 +39,10 @@ import AlertEpisodeInternalNoteService from "./AlertEpisodeInternalNoteService";
 import { JSONObject } from "../../Types/JSON";
 import StateChangeNote from "../Utils/StateChangeNote";
 import StateChangeFeedEmoji from "../Utils/StateChangeFeedEmoji";
-import FeedMarkdown, { mdText } from "../../Utils/Markdown/FeedMarkdown";
+import FeedMarkdown, {
+  MarkdownText,
+  mdText,
+} from "../../Utils/Markdown/FeedMarkdown";
 import StateMoveCheck from "../Utils/StateMoveCheck";
 import WorkspaceNotificationRuleService from "./WorkspaceNotificationRuleService";
 import { StateMoveRecord, StateMoveState } from "../../Utils/StateMove";
@@ -433,6 +436,12 @@ export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline>
         alertStateId: createdItem.alertStateId,
       });
 
+    /*
+     * How many of its alerts moved with it: its own change says so, once,
+     * wherever it is posted (#12682).
+     */
+    let alertsMoved: number = 0;
+
     // Update episode's current state if this is the latest timeline entry
     if (!createdItem.endsAt) {
       const updateData: {
@@ -487,7 +496,7 @@ export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline>
        */
       if (createdItem.projectId) {
         try {
-          await AlertEpisodeService.cascadeStateToMemberAlerts({
+          alertsMoved = await AlertEpisodeService.cascadeStateToMemberAlerts({
             projectId: createdItem.projectId,
             episodeId: createdItem.alertEpisodeId,
             alertStateId: createdItem.alertStateId,
@@ -574,8 +583,12 @@ export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline>
       projectId: createdItem.projectId!,
       alertEpisodeFeedEventType: AlertEpisodeFeedEventType.EpisodeStateChanged,
       displayColor: alertState?.color,
-      feedInfoInMarkdown:
-        mdText`${stateEmoji} Changed **Episode ${episodeDisplayNumber} State** to **${stateName}**`.toString(),
+      feedInfoInMarkdown: this.getStateChangeFeedInfo({
+        stateEmoji: stateEmoji,
+        episodeDisplayNumber: episodeDisplayNumber,
+        stateName: stateName,
+        alertsMoved: alertsMoved,
+      }),
       moreInformationInMarkdown: createdItem.rootCause
         ? mdText`**Cause:** \n${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
         : undefined,
@@ -694,6 +707,33 @@ export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline>
     }
 
     return createdItem;
+  }
+
+  /*
+   * An episode's state change, as its feed and its channels read it: the
+   * state it moved into and - when it moved any - how many of its alerts
+   * moved with it (#12682). A channel that hears of the episode and of its
+   * alerts hears of them all in this one line: each alert's move is posted
+   * only to its own channels (AlertStatesChange).
+   *
+   *   ✅ Changed **Episode #12 State** to **Resolved**. **1000 alerts** in
+   *   it moved to **Resolved** too.
+   */
+  public getStateChangeFeedInfo(data: {
+    stateEmoji: string;
+    episodeDisplayNumber: string;
+    stateName: string;
+    alertsMoved: number;
+  }): string {
+    const change: MarkdownText = mdText`${data.stateEmoji} Changed **Episode ${data.episodeDisplayNumber} State** to **${data.stateName}**`;
+
+    if (data.alertsMoved <= 0) {
+      return change.toString();
+    }
+
+    return mdText`${change}. **${data.alertsMoved} ${
+      data.alertsMoved === 1 ? "alert" : "alerts"
+    }** in it moved to **${data.stateName}** too.`.toString();
   }
 
   /*

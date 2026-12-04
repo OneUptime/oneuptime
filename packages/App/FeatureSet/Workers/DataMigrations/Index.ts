@@ -143,6 +143,7 @@ import ScrubSessionReplayAddresses from "./ScrubSessionReplayAddresses";
 import EncryptUploadedCertificateKeys from "./EncryptUploadedCertificateKeys";
 import EncryptLetsEncryptKeys from "./EncryptLetsEncryptKeys";
 import AddAuditLogMcpClientColumns from "./AddAuditLogMcpClientColumns";
+import MaterializeAttributeMapKeysIndex from "./MaterializeAttributeMapKeysIndex";
 import BackfillIncidentCallTranscriptSignInAccount from "./BackfillIncidentCallTranscriptSignInAccount";
 import BackfillSecurityCaseNextStepCheckAt from "./BackfillSecurityCaseNextStepCheckAt";
 import AddSecurityCaseStepRegressedNotificationSettingsForUsers from "./AddSecurityCaseStepRegressedNotificationSettingsForUsers";
@@ -251,6 +252,7 @@ import DropTraceByIdAndExceptionGroupProjections from "./DropTraceByIdAndExcepti
 import TightenRumSessionIdBloomFilter from "./TightenRumSessionIdBloomFilter";
 import LetLightweightDeletesRebuildProjections from "./LetLightweightDeletesRebuildProjections";
 import SetMeasuredCodecsOnTelemetryColumns from "./SetMeasuredCodecsOnTelemetryColumns";
+import BackfillInventoryCoarseLastSeenAt from "./BackfillInventoryCoarseLastSeenAt";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1994,6 +1996,22 @@ const DataMigrations: Array<DataMigrationBase> = [
    * Before the two slots kept last.
    */
   new SetMeasuredCodecsOnTelemetryColumns(),
+  /*
+   * InventoryItem.coarseLastSeenAt and InventoryItemRelationship.coarseLastSeenAt
+   * (#12217): lastSeenAt copied in for the discovered rows that were seen, so
+   * the prune of what telemetry stopped reporting, which now finds its
+   * candidates by that column, finds the ones telemetry no longer reports.
+   * After the schema migration AddInventoryCoarseLastSeenAt; Postgres only,
+   * paged, and idempotent. Before the two slots kept last.
+   */
+  new BackfillInventoryCoarseLastSeenAt(),
+  /*
+   * Builds idx_attribute_map_keys - the bloom filter over the attribute
+   * map's own keys - on the log, span, metric and exception tables for the
+   * rows already on disk (#12623, step 1), as a background mutation.
+   * The reads move to it in step 2. Idempotent.
+   */
+  new MaterializeAttributeMapKeysIndex(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

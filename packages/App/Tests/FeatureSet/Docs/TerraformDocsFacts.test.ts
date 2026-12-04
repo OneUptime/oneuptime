@@ -1,4 +1,4 @@
-import HeldPermissionsUtil from "Common/Types/HeldPermissions";
+import PermissionRefusalUtil from "Common/Types/PermissionRefusal";
 import CriteriaFilterUtil from "../../../FeatureSet/Dashboard/src/Utils/Form/Monitor/CriteriaFilter";
 import { DEFAULT_MONITORING_INTERVAL } from "../../../FeatureSet/Dashboard/src/Utils/Form/Monitor/MonitoringIntervalDefault";
 import {
@@ -2539,11 +2539,11 @@ describe("the quick start", () => {
       readRepoFile(
         "packages/Common/Server/Types/Database/Permissions/TablePermission.ts",
       ),
-    ).toContain("HeldPermissionsUtil.getMissingPermissionRefusal({");
+    ).toContain("PermissionRefusalUtil.getMissingPermissionRefusal({");
     expect(
-      HeldPermissionsUtil.getMissingPermissionRefusal({
+      PermissionRefusalUtil.getMissingPermissionRefusal({
         operation: "create",
-        records: HeldPermissionsUtil.getRecordsInSentence(new Monitor()),
+        records: PermissionRefusalUtil.getRecordsInSentence(new Monitor()),
         permissions: new Monitor().createRecordPermissions,
       }),
     ).toMatch(/^You do not have permission to create monitors\. Ask /);

@@ -195,6 +195,32 @@ describe("fetchIncidents", () => {
     });
   });
 
+  test("with the project's states already in hand, asks only for the incidents", async () => {
+    /*
+     * The tab bar's badge keeps the states it counts by for ten minutes
+     * (hooks/useInboxBadgeCount), rather than asking for them with every
+     * count.
+     */
+    await fetchIncidents("project-1", {
+      unresolvedOnly: true,
+      states: [
+        makeIncidentState({ _id: "state-created", order: 1 }),
+        makeIncidentState({
+          _id: "state-resolved",
+          isCreatedState: false,
+          isResolvedState: true,
+          order: 2,
+        }),
+      ],
+    });
+
+    expect(postSpy().mock.calls).toHaveLength(1);
+    expect(lastUrl()).toBe("/api/incident/get-list?skip=0&limit=20");
+    expect(lastBody()["query"]).toEqual({
+      currentIncidentStateId: { _type: "Includes", value: ["state-created"] },
+    });
+  });
+
   test("orders the list newest first, which is the order the screen renders", async () => {
     await fetchIncidents("project-1");
 
