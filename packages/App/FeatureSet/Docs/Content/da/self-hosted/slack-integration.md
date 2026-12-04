@@ -149,6 +149,7 @@ Manifestet opsætter disse funktioner. Hver af dem når din server via den viste
 | Events | Omtaler, beskeder, reaktioner og fastgørelser, for eksempel for at gemme en besked som note | `POST /api/slack/events` |
 | Appens fane **Home** | Dine vagter og de åbne hændelser og advarsler, med knapper til at erklære en hændelse, planlægge vedligeholdelse, tilkalde nogen og se, hvem der har vagt | `POST /api/slack/events` og `POST /api/slack/interactive` |
 | En hilsen i hver kanal, appen tilføjes til | Hvordan man stiller OneUptime AI et spørgsmål, og hvor man tilføjer en notifikationsregel | `POST /api/slack/events` |
+| Hearing that the app was uninstalled | The project's Slack card says **Virker ikke** at once, and the Projektejer and Projektadministrator are emailed | `POST /api/slack/events` |
 
 ### Billeder i beskeder
 
@@ -171,6 +172,8 @@ En app, der er oprettet før `/oneuptime page`, skal have den samme opdatering: 
 En app, der er oprettet før fanen **Home**, har brug for den samme opdatering: indtil den har den, viser Slack ingen fane **Home** for appen, og appen slår ingen hilsen op i en kanal, den tilføjes til. Opdateringen slår fanen til og abonnerer appen på begivenhederne `app_home_opened` og `member_joined_channel`. Den tilføjer intet scope, så intet skal forbindes igen.
 
 En app, der er installeret for en hel organisation på Slack Enterprise Grid, har brug for den samme opdatering for at høre, når en administrator føjer OneUptime til et af organisationens workspaces eller fjerner det. Opdateringen abonnerer appen på begivenhederne `team_access_granted` og `team_access_revoked`, og OneUptime læser så workspaces igen med det samme. Indtil da læser den dem igen, når der er brug for dem, og de sidst blev læst for mere end 10 minutter siden, eller når nogen klikker på **Opdater** på kortet **Slack-arbejdsområder**. Den tilføjer intet scope, så intet skal forbindes igen.
+
+An app created before OneUptime heard about its own uninstall needs the same update to say so at once. The update subscribes the app to the `app_uninstalled` and `tokens_revoked` events: when the app is uninstalled from a workspace, or its bot's token is revoked, the Slack card of each project connected to it says **Virker ikke**, and the Projektejer and Projektadministrator are emailed. Until then, OneUptime finds out at the first post Slack refuses. It adds no scope, so nothing needs connecting again.
 
 ## Netværksadgang for selvhostede installationer
 

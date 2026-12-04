@@ -149,6 +149,7 @@ Slack ऐप के **Event Subscriptions** में अनुरोध URL स
 | इवेंट | मेंशन, संदेश, रिएक्शन और पिन, जैसे किसी संदेश को नोट के रूप में सहेजना | `POST /api/slack/events` |
 | ऐप का **Home** टैब | आपकी ऑन-कॉल शिफ़्ट और खुली घटनाएं और अलर्ट, साथ में घटना घोषित करने, रखरखाव शेड्यूल करने, किसी को पेज करने और ऑन-कॉल पर कौन है यह देखने के बटन | `POST /api/slack/events` और `POST /api/slack/interactive` |
 | हर उस चैनल में अभिवादन जिसमें ऐप जोड़ा जाता है | OneUptime AI से सवाल कैसे पूछें, और सूचना नियम कहाँ जोड़ें | `POST /api/slack/events` |
+| Hearing that the app was uninstalled | The project's Slack card says **काम नहीं कर रहा** at once, and the प्रोजेक्ट स्वामी and प्रोजेक्ट एडमिन are emailed | `POST /api/slack/events` |
 
 ### संदेशों में इमेज
 
@@ -171,6 +172,8 @@ OneUptime के किसी पुराने मैनिफ़ेस्ट 
 जो ऐप **Home** टैब से पहले बनाया गया था, उसे भी यही अपडेट चाहिए: जब तक उसे यह नहीं मिलता, Slack ऐप के लिए कोई **Home** टैब नहीं दिखाता, और ऐप उस चैनल में कोई अभिवादन पोस्ट नहीं करता जिसमें उसे जोड़ा जाता है। अपडेट टैब को चालू करता है और ऐप को `app_home_opened` और `member_joined_channel` इवेंट की सदस्यता देता है। यह कोई नया स्कोप नहीं जोड़ता, इसलिए कुछ भी फिर से कनेक्ट करने की ज़रूरत नहीं है।
 
 Slack Enterprise Grid पर पूरे संगठन के लिए इंस्टॉल किए गए ऐप को भी यही अपडेट चाहिए, ताकि उसे पता चले कि कब कोई एडमिन OneUptime को संगठन के किसी वर्कस्पेस में जोड़ता है या उससे हटाता है। अपडेट ऐप को `team_access_granted` और `team_access_revoked` इवेंट की सदस्यता देता है, और फिर OneUptime वर्कस्पेस को तुरंत फिर से पढ़ता है। तब तक, वह उन्हें तब फिर से पढ़ता है जब उनकी ज़रूरत होती है और उन्हें पिछली बार 10 मिनट से ज़्यादा पहले पढ़ा गया था, या जब कोई **Slack वर्कस्पेस सूची** कार्ड पर **रिफ्रेश** पर क्लिक करता है। यह कोई नया स्कोप नहीं जोड़ता, इसलिए कुछ भी फिर से कनेक्ट करने की ज़रूरत नहीं है।
+
+An app created before OneUptime heard about its own uninstall needs the same update to say so at once. The update subscribes the app to the `app_uninstalled` and `tokens_revoked` events: when the app is uninstalled from a workspace, or its bot's token is revoked, the Slack card of each project connected to it says **काम नहीं कर रहा**, and the प्रोजेक्ट स्वामी and प्रोजेक्ट एडमिन are emailed. Until then, OneUptime finds out at the first post Slack refuses. It adds no scope, so nothing needs connecting again.
 
 ## सेल्फ़-होस्टेड डिप्लॉयमेंट के लिए नेटवर्क एक्सेस
 

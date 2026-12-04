@@ -467,7 +467,7 @@ OneUptime 自己的文字使用该语言：主题、标题、标签和按钮、�
 - **自定义 SMTP**：**自定义 SMTP 配置** 让订阅者邮件通过你自己的邮件服务器发送，而不是默认服务器。
 - **Twilio 配置**：**Twilio 配置** 是用于短信订阅者的 Twilio 账户。
 
-When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **状态** column of its table, under **更多设置** in **项目设置 > 通知 > 通知渠道**, then says **失败** and since when, with what the mail server or Twilio said under **详情**; **配置健康** lists it under **呼叫无法送达**; and the project's owners get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **状态** column of its table, under **更多设置** in **项目设置 > 通知 > 通知渠道**, then says **失败** and since when, with what the mail server or Twilio said under **详情**; **配置健康** lists it under **呼叫无法送达**; and the 项目所有者 get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
 
 如果你有电子邮件订阅者，值得尽早设置自定义 SMTP：来自你自己域名的邮件被过滤的可能性要低得多，在凌晨 2 点阅读它的客户也更有可能信任它。
 

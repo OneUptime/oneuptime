@@ -149,6 +149,7 @@ Slack 앱의 **Event Subscriptions**에서 요청 URL을 확인합니다. OneUpt
 | 이벤트 | 멘션, 메시지, 반응, 고정. 예를 들어 메시지를 메모로 저장 | `POST /api/slack/events` |
 | 앱의 **Home** 탭 | 내 온콜 근무와 열린 인시던트와 경고, 그리고 인시던트 선언, 유지 관리 예약, 다른 사람 호출, 온콜 담당자 확인을 위한 버튼 | `POST /api/slack/events` 와 `POST /api/slack/interactive` |
 | 앱이 추가된 각 채널의 인사 | OneUptime AI 에게 질문하는 방법과 알림 규칙을 추가하는 위치 | `POST /api/slack/events` |
+| Hearing that the app was uninstalled | The project's Slack card says **작동 안 함** at once, and the 프로젝트 소유자 and 프로젝트 관리자 are emailed | `POST /api/slack/events` |
 
 ### 메시지의 이미지
 
@@ -171,6 +172,8 @@ Slack 앱의 **Event Subscriptions**에서 요청 URL을 확인합니다. OneUpt
 앱을 **Home** 탭 이전에 만들었다면 같은 업데이트가 필요합니다. 업데이트하기 전까지 Slack 은 앱에 **Home** 탭을 표시하지 않고, 앱은 추가된 채널에 인사를 게시하지 않습니다. 업데이트하면 탭이 켜지고 앱이 `app_home_opened` 와 `member_joined_channel` 이벤트를 구독합니다. 스코프는 추가되지 않으므로 다시 연결할 필요가 없습니다.
 
 Slack Enterprise Grid에서 조직 전체에 설치한 앱도 관리자가 조직의 워크스페이스에 OneUptime을 추가하거나 제거한 것을 알려면 같은 업데이트가 필요합니다. 업데이트하면 앱이 `team_access_granted` 와 `team_access_revoked` 이벤트를 구독하고, OneUptime이 워크스페이스를 바로 다시 읽습니다. 그전까지는 워크스페이스가 필요할 때 마지막으로 읽은 지 10분이 넘었으면 다시 읽고, 누군가 **Slack 워크스페이스 목록** 카드에서 **새로고침**을 클릭할 때도 다시 읽습니다. 스코프는 추가되지 않으므로 다시 연결할 필요가 없습니다.
+
+An app created before OneUptime heard about its own uninstall needs the same update to say so at once. The update subscribes the app to the `app_uninstalled` and `tokens_revoked` events: when the app is uninstalled from a workspace, or its bot's token is revoked, the Slack card of each project connected to it says **작동 안 함**, and the 프로젝트 소유자 and 프로젝트 관리자 are emailed. Until then, OneUptime finds out at the first post Slack refuses. It adds no scope, so nothing needs connecting again.
 
 ## 자체 호스팅 배포의 네트워크 접근
 

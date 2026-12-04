@@ -149,6 +149,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 | رویدادها | اشاره‌ها، پیام‌ها، واکنش‌ها و سنجاق‌ها، برای نمونه ذخیرهٔ یک پیام به‌عنوان یادداشت | `POST /api/slack/events` |
 | زبانهٔ **Home** برنامه | شیفت‌های آنکال شما و حوادث و هشدارهای باز، با دکمه‌هایی برای اعلام حادثه، زمان‌بندی تعمیر و نگهداری، فراخواندن کسی و دیدن اینکه چه کسی آنکال است | `POST /api/slack/events` و `POST /api/slack/interactive` |
 | پیام خوشامد در هر کانالی که برنامه به آن اضافه می‌شود | چطور از OneUptime AI سؤال بپرسید، و قاعدهٔ اعلان را کجا اضافه کنید | `POST /api/slack/events` |
+| Hearing that the app was uninstalled | The project's Slack card says **کار نمی‌کند** at once, and the مالک پروژه and مدیر پروژه are emailed | `POST /api/slack/events` |
 
 ### تصویرها در پیام‌ها
 
@@ -171,6 +172,8 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 برنامه‌ای که پیش از زبانهٔ **Home** ساخته شده هم به همین به‌روزرسانی نیاز دارد: تا آن را نگرفته، Slack برای برنامه هیچ زبانهٔ **Home** نشان نمی‌دهد، و برنامه در کانالی که به آن اضافه می‌شود پیام خوشامد منتشر نمی‌کند. به‌روزرسانی زبانه را روشن می‌کند و برنامه را مشترک رویدادهای `app_home_opened` و `member_joined_channel` می‌کند. هیچ scope تازه‌ای اضافه نمی‌کند، پس لازم نیست چیزی دوباره متصل شود.
 
 برنامه‌ای که برای کل یک سازمان در Slack Enterprise Grid نصب شده هم به همین به‌روزرسانی نیاز دارد تا بفهمد چه زمانی یک مدیر OneUptime را به یکی از فضاهای کاری سازمان می‌افزاید یا از آن حذف می‌کند. به‌روزرسانی برنامه را مشترک رویدادهای `team_access_granted` و `team_access_revoked` می‌کند، و OneUptime آنگاه فضاهای کاری را بی‌درنگ دوباره می‌خواند. تا آن زمان، آن‌ها را وقتی لازم باشند و آخرین بار بیش از 10 دقیقه پیش خوانده شده باشند، یا وقتی کسی در کارت **فضاهای کاری Slack** روی **تازه‌سازی** کلیک کند، دوباره می‌خواند. هیچ scope تازه‌ای اضافه نمی‌کند، پس لازم نیست چیزی دوباره متصل شود.
+
+An app created before OneUptime heard about its own uninstall needs the same update to say so at once. The update subscribes the app to the `app_uninstalled` and `tokens_revoked` events: when the app is uninstalled from a workspace, or its bot's token is revoked, the Slack card of each project connected to it says **کار نمی‌کند**, and the مالک پروژه and مدیر پروژه are emailed. Until then, OneUptime finds out at the first post Slack refuses. It adds no scope, so nothing needs connecting again.
 
 ## دسترسی شبکه برای استقرارهای خودمیزبان
 

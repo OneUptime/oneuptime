@@ -69018,5 +69018,15 @@
   "SMS through it have failed since {{time}}, so they don't arrive.": "SMS through it have failed since {{time}}, so they don't arrive.",
   "Says how it is doing once a message goes out through it.": "Says how it is doing once a message goes out through it.",
   "Sending Health": "Sending Health",
-  "Untested": "Untested"
+  "Untested": "Untested",
+  "Broken Reason": "Broken Reason",
+  "Broken Since": "Broken Since",
+  "Connect Again": "Connect Again",
+  "Not working since {{time}}": "Not working since {{time}}",
+  "Not working since {{time}}: {{workspace}} said {{reason}}": "Not working since {{time}}: {{workspace}} said {{reason}}",
+  "Notification rule {{rule}} hasn't been able to post to a {{workspace}} channel since {{time}}, so its messages don't arrive there.": "Notification rule {{rule}} hasn't been able to post to a {{workspace}} channel since {{time}}, so its messages don't arrive there.",
+  "Open Notification Rules": "Open Notification Rules",
+  "{{workspace}} has refused OneUptime's posts since {{time}}, so the messages your notification rules post there don't arrive.": "{{workspace}} has refused OneUptime's posts since {{time}}, so the messages your notification rules post there don't arrive.",
+  "{{workspace}} refuses OneUptime's posts, so the messages your notification rules post there don't arrive. Connect {{workspace}} again: your notification rules are kept, and post again once it is connected.": "{{workspace}} refuses OneUptime's posts, so the messages your notification rules post there don't arrive. Connect {{workspace}} again: your notification rules are kept, and post again once it is connected.",
+  "{{workspace}} refuses this rule's posts to its channel. Unarchive the channel, add the OneUptime app to it again, or pick another channel: the next post that goes out clears this.": "{{workspace}} refuses this rule's posts to its channel. Unarchive the channel, add the OneUptime app to it again, or pick another channel: the next post that goes out clears this."
 }

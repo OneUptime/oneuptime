@@ -132,6 +132,14 @@ export enum SetupHealthCheck {
   StatusPageDomainCertificateFailed = "status_page_domain_certificate_failed",
   OneOwner = "one_owner",
   WorkspaceNotUsed = "workspace_not_used",
+  /*
+   * A Slack or Microsoft Teams connection that refuses every post - the
+   * app uninstalled, its token revoked - and a notification rule whose
+   * channel refuses its posts - archived, deleted, the app removed from
+   * it (#12939).
+   */
+  WorkspaceConnectionBroken = "workspace_connection_broken",
+  WorkspaceRuleChannelBroken = "workspace_rule_channel_broken",
   TelemetryNotWatched = "telemetry_not_watched",
   IngestionKeyNeverUsed = "ingestion_key_never_used",
   // Fleet: disconnected or failing agents, probes, runners, and connections (#11670).
@@ -163,6 +171,8 @@ export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
   SetupHealthCheck.ServerCannotSend,
   SetupHealthCheck.ProjectTwilioConfigFailing,
   SetupHealthCheck.ProjectSmtpConfigFailing,
+  SetupHealthCheck.WorkspaceConnectionBroken,
+  SetupHealthCheck.WorkspaceRuleChannelBroken,
   SetupHealthCheck.NoBalance,
   SetupHealthCheck.ChannelOff,
   SetupHealthCheck.MonitorAlertsPageNobody,
@@ -220,6 +230,12 @@ export enum SetupHealthRecordKind {
   // A project's own Twilio config and mail server (#12937).
   ProjectCallSMSConfig = "ProjectCallSMSConfig",
   ProjectSmtpConfig = "ProjectSmtpConfig",
+  /*
+   * A project's Slack or Microsoft Teams connection, and a notification
+   * rule that posts there (#12939).
+   */
+  WorkspaceProjectAuthToken = "WorkspaceProjectAuthToken",
+  WorkspaceNotificationRule = "WorkspaceNotificationRule",
   // A team named as an owner that the Created email reaches nobody through (#9371).
   Team = "Team",
   // An owner rule that adds someone no Created email reaches (#9371).
@@ -269,6 +285,14 @@ export enum SetupHealthFix {
   StatusPageDomains = "StatusPageDomains",
   ProjectOwners = "ProjectOwners",
   WorkspaceNotificationRules = "WorkspaceNotificationRules",
+  /*
+   * A Slack or Microsoft Teams connection that stopped taking posts
+   * (#12939): the workspace's page in Project Settings, where it is
+   * connected again (by the finding's subject, its WorkspaceType). A rule
+   * whose channel refuses its posts: the project's notification rules.
+   */
+  WorkspaceConnection = "WorkspaceConnection",
+  ProjectWorkspaceNotificationRules = "ProjectWorkspaceNotificationRules",
   // The ingestion key's own page: when it was last used, and Delete.
   TelemetryIngestionKey = "TelemetryIngestionKey",
   /*
@@ -462,6 +486,8 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   >;
   oneOwner: string;
   workspaceNotUsed: string;
+  workspaceConnectionBroken: string;
+  workspaceRuleChannelBroken: string;
   telemetryNotWatched: string;
   ingestionKeyNeverUsed: string;
   probeDisconnected: string;
@@ -639,6 +665,16 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   workspaceNotUsed: translationKey(
     "{{workspace}} is connected, but no notification rule posts to it.",
   ),
+  /*
+   * A Slack or Microsoft Teams connection, or a rule's channel, that
+   * refuses the posts (#12939): what the workspace said is under Details.
+   */
+  workspaceConnectionBroken: translationKey(
+    "{{workspace}} has refused OneUptime's posts since {{time}}, so the messages your notification rules post there don't arrive.",
+  ),
+  workspaceRuleChannelBroken: translationKey(
+    "Notification rule {{rule}} hasn't been able to post to a {{workspace}} channel since {{time}}, so its messages don't arrive there.",
+  ),
   telemetryNotWatched: translationKey(
     "Telemetry arrives in this project, but no monitor alerts on it.",
   ),
@@ -771,6 +807,11 @@ export interface SetupHealthFacts {
   owners: SetupHealthOwnersFact | null;
   // The chat workspaces the project has connected.
   workspaces: Array<SetupHealthWorkspaceFact>;
+  /*
+   * The notification rules whose channel refused their posts (#12939):
+   * only those. Left out when not read.
+   */
+  brokenWorkspaceRules?: Array<SetupHealthWorkspaceRuleFact> | undefined;
   telemetry: SetupHealthTelemetryFact | null;
   // The project's telemetry ingestion keys.
   ingestionKeys: Array<SetupHealthIngestionKeyFact>;
@@ -985,6 +1026,26 @@ export interface SetupHealthWorkspaceFact {
   workspaceName: string;
   // How many notification rules post to it.
   ruleCount: number;
+  /*
+   * The project's connection to it, and when it stopped taking posts (an
+   * ISO date) with what the workspace said - "token_revoked" (#12939).
+   * Null or left out while it works.
+   */
+  connectionId?: string | undefined;
+  brokenSince?: string | null | undefined;
+  brokenReason?: string | null | undefined;
+}
+
+// A notification rule whose channel refused its posts (#12939).
+export interface SetupHealthWorkspaceRuleFact {
+  id: string;
+  name: string;
+  // Slack, MicrosoftTeams or Mattermost (WorkspaceType).
+  workspaceType: string;
+  // Since when, as an ISO date.
+  brokenSince: string;
+  // The channel, and what the workspace said: "#incidents: is_archived".
+  brokenReason: string | null;
 }
 
 export interface SetupHealthTelemetryFact {
@@ -2237,7 +2298,8 @@ export function getWorkspaceFindings(
 ): Array<SetupHealthFinding> {
   return facts.workspaces
     .filter((workspace: SetupHealthWorkspaceFact): boolean => {
-      return workspace.ruleCount === 0;
+      // One that refuses every post says so instead (getWorkspaceBrokenFindings).
+      return workspace.ruleCount === 0 && !workspace.brokenSince;
     })
     .map((workspace: SetupHealthWorkspaceFact): SetupHealthFinding => {
       return makeSetupHealthFinding({
@@ -2250,6 +2312,86 @@ export function getWorkspaceFindings(
         values: { workspace: workspace.workspaceName },
       });
     });
+}
+
+/*
+ * A Slack or Microsoft Teams connection that refuses OneUptime's posts,
+ * and a notification rule whose channel refuses its posts (#12939), as the
+ * posts wrote them (WorkspaceBrokenState): since when, and what the
+ * workspace said under Details. A rule's is said only while its
+ * workspace is connected and its connection works: a broken connection
+ * refuses for every rule, and is the one to fix first.
+ */
+export function getWorkspaceBrokenFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const workspace of facts.workspaces) {
+    if (!workspace.brokenSince || !workspace.connectionId) {
+      continue;
+    }
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.WorkspaceConnectionBroken,
+        level: SetupHealthLevel.PagesWillNotArrive,
+        record: {
+          kind: SetupHealthRecordKind.WorkspaceProjectAuthToken,
+          id: workspace.connectionId,
+          name: workspace.workspaceName,
+        },
+        subject: workspace.workspaceType,
+        fix: SetupHealthFix.WorkspaceConnection,
+        words: SETUP_HEALTH_WORDS.workspaceConnectionBroken,
+        values: {
+          workspace: workspace.workspaceName,
+          time: formatEnglishTime(workspace.brokenSince),
+        },
+        startsAt: workspace.brokenSince,
+        details: workspace.brokenReason || undefined,
+      }),
+    );
+  }
+
+  for (const rule of facts.brokenWorkspaceRules || []) {
+    if (!rule.id || !rule.brokenSince) {
+      continue;
+    }
+
+    const workspace: SetupHealthWorkspaceFact | undefined =
+      facts.workspaces.find((item: SetupHealthWorkspaceFact): boolean => {
+        return item.workspaceType === rule.workspaceType;
+      });
+
+    if (!workspace || workspace.brokenSince) {
+      continue;
+    }
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.WorkspaceRuleChannelBroken,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.WorkspaceNotificationRule,
+          id: rule.id,
+          name: rule.name,
+        },
+        subject: rule.workspaceType,
+        fix: SetupHealthFix.ProjectWorkspaceNotificationRules,
+        words: SETUP_HEALTH_WORDS.workspaceRuleChannelBroken,
+        values: {
+          rule: rule.name,
+          workspace: workspace.workspaceName,
+          time: formatEnglishTime(rule.brokenSince),
+        },
+        startsAt: rule.brokenSince,
+        details: rule.brokenReason || undefined,
+      }),
+    );
+  }
+
+  return findings;
 }
 
 // Telemetry arrives, and no monitor of logs, metrics, traces or exceptions watches it.
@@ -2812,6 +2954,7 @@ export const SETUP_HEALTH_RULES: ReadonlyArray<
   getStatusPageDomainCertificateFindings,
   getOwnerFindings,
   getWorkspaceFindings,
+  getWorkspaceBrokenFindings,
   getTelemetryFindings,
   getIngestionKeyFindings,
   getFleetFindings,
@@ -3061,10 +3204,18 @@ export interface SetupHealthReadable {
   projectCallSmsConfigIds?: ReadonlySet<string> | undefined;
   projectSmtpConfigIds?: ReadonlySet<string> | undefined;
   /*
+   * The project's Slack and Microsoft Teams connections, and its
+   * notification rules (#12939): none when not said.
+   */
+  workspaceConnectionIds?: ReadonlySet<string> | undefined;
+  workspaceNotificationRuleIds?: ReadonlySet<string> | undefined;
+  /*
    * The records whose findings' details - another system's own words - the
    * caller may read (SetupHealthFinding.details): a project's own Twilio
-   * config's or mail server's, for its owners and admins (#12937). None
-   * when not said: no finding keeps its details.
+   * config's or mail server's, for its owners and admins (#12937), and
+   * what Slack or Microsoft Teams said of a connection or a rule's channel,
+   * for whoever may read it (#12939). None when not said: no finding keeps
+   * its details.
    */
   detailIds?: ReadonlySet<string> | undefined;
   // Fleet runtimes and connections (#11670): none when not said.
@@ -3104,6 +3255,10 @@ function isRecordReadable(
       return Boolean(readable.projectCallSmsConfigIds?.has(record.id));
     case SetupHealthRecordKind.ProjectSmtpConfig:
       return Boolean(readable.projectSmtpConfigIds?.has(record.id));
+    case SetupHealthRecordKind.WorkspaceProjectAuthToken:
+      return Boolean(readable.workspaceConnectionIds?.has(record.id));
+    case SetupHealthRecordKind.WorkspaceNotificationRule:
+      return Boolean(readable.workspaceNotificationRuleIds?.has(record.id));
     case SetupHealthRecordKind.Team:
       return Boolean(readable.teamIds?.has(record.id));
     case SetupHealthRecordKind.IncidentOwnerRule:

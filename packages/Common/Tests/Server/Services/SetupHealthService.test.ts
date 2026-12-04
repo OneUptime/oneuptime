@@ -1747,7 +1747,14 @@ describe("SetupHealthService", () => {
 
     expect(facts.owners).toEqual({ ownerCount: 1, memberCount: 2 });
     expect(facts.workspaces).toEqual([
-      { workspaceType: "Slack", workspaceName: "Slack", ruleCount: 0 },
+      {
+        workspaceType: "Slack",
+        workspaceName: "Slack",
+        ruleCount: 0,
+        // A connection that takes OneUptime's posts (#12939).
+        brokenSince: null,
+        brokenReason: null,
+      },
     ]);
     expect(facts.policyIdsRunByRules).toEqual([PRIMARY]);
     expect(
@@ -2317,6 +2324,228 @@ describe("SetupHealthService", () => {
       expect(checksOf(answer.findings)).toContain(
         SetupHealthCheck.PolicyNotRun,
       );
+    });
+  });
+
+  /*
+   * A Slack or Microsoft Teams connection, or a rule's channel, that
+   * refuses OneUptime's posts (#12939), as the posts wrote it down: a
+   * finding each, since when, and what the workspace said for whoever may
+   * read the connection or the rule.
+   */
+  describe("a Slack connection or a rule's channel that refuses OneUptime's posts", () => {
+    const CONNECTION: string = "68120000-1111-4000-8000-000000000301";
+    const RULE: string = "68120000-1111-4000-8000-000000000302";
+    const BROKEN_AT: Date = new Date("2026-12-04T09:12:00.000Z");
+
+    interface Workspace {
+      connectionBroken: boolean;
+      ruleBroken: boolean;
+      // What the caller may read: the connection, and the rule.
+      callerConnection: boolean;
+      callerRule: boolean;
+    }
+
+    function stubWorkspace(workspace: Workspace): {
+      rules: { mock: { calls: Array<unknown> } };
+    } {
+      const connection: WorkspaceProjectAuthToken = withId(
+        new WorkspaceProjectAuthToken(),
+        CONNECTION,
+      );
+      connection.workspaceType = WorkspaceType.Slack;
+
+      if (workspace.connectionBroken) {
+        connection.brokenSince = BROKEN_AT;
+        connection.brokenReason = "token_revoked";
+      }
+
+      const rule: WorkspaceNotificationRule = withId(
+        new WorkspaceNotificationRule(),
+        RULE,
+      );
+      rule.name = "Incidents to #incidents";
+      rule.workspaceType = WorkspaceType.Slack;
+
+      if (workspace.ruleBroken) {
+        rule.brokenSince = BROKEN_AT;
+        rule.brokenReason = "#incidents: is_archived";
+      }
+
+      jest
+        .spyOn(WorkspaceProjectAuthTokenService, "findBy")
+        .mockImplementation((async (args: {
+          props: DatabaseCommonInteractionProps;
+        }) => {
+          if (!args.props.isRoot && !workspace.callerConnection) {
+            throw new NotAuthorizedException(
+              "You may not read this project's Slack connection.",
+            );
+          }
+
+          return [connection];
+        }) as never);
+
+      return {
+        rules: jest
+          .spyOn(WorkspaceNotificationRuleService, "findBy")
+          .mockImplementation((async (args: {
+            query: Record<string, unknown>;
+            props: DatabaseCommonInteractionProps;
+          }) => {
+            if (!args.props.isRoot && !workspace.callerRule) {
+              throw new NotAuthorizedException(
+                "You may not read this project's notification rules.",
+              );
+            }
+
+            // The broken rules' read asks for them alone.
+            if (args.query["brokenSince"] && !rule.brokenSince) {
+              return [];
+            }
+
+            return [rule];
+          }) as never) as unknown as { mock: { calls: Array<unknown> } },
+      };
+    }
+
+    function workspaceFindings(
+      answer: SetupHealthAnswer,
+    ): Array<SetupHealthFinding> {
+      return answer.findings.filter((finding: SetupHealthFinding): boolean => {
+        return (
+          finding.check === SetupHealthCheck.WorkspaceConnectionBroken ||
+          finding.check === SetupHealthCheck.WorkspaceRuleChannelBroken
+        );
+      });
+    }
+
+    test("a connection Slack refuses: pages will not arrive, since when, and Slack's words for whoever may read it", async () => {
+      stubWorkspace({
+        connectionBroken: true,
+        ruleBroken: false,
+        callerConnection: true,
+        callerRule: true,
+      });
+
+      expect(
+        workspaceFindings(
+          await SetupHealthService.getForCaller({
+            projectId: PROJECT_ID,
+            props: CALLER,
+          }),
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          check: SetupHealthCheck.WorkspaceConnectionBroken,
+          level: SetupHealthLevel.PagesWillNotArrive,
+          record: expect.objectContaining({
+            kind: SetupHealthRecordKind.WorkspaceProjectAuthToken,
+            id: CONNECTION,
+            name: "Slack",
+          }),
+          subject: WorkspaceType.Slack,
+          details: "token_revoked",
+          startsAt: BROKEN_AT.toISOString(),
+        }),
+      ]);
+    });
+
+    test("a rule whose channel Slack refuses, its connection working: worth fixing, naming the rule and the channel", async () => {
+      stubWorkspace({
+        connectionBroken: false,
+        ruleBroken: true,
+        callerConnection: true,
+        callerRule: true,
+      });
+
+      expect(
+        workspaceFindings(
+          await SetupHealthService.getForCaller({
+            projectId: PROJECT_ID,
+            props: CALLER,
+          }),
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          check: SetupHealthCheck.WorkspaceRuleChannelBroken,
+          level: SetupHealthLevel.WorthFixing,
+          record: expect.objectContaining({
+            kind: SetupHealthRecordKind.WorkspaceNotificationRule,
+            id: RULE,
+            name: "Incidents to #incidents",
+          }),
+          details: "#incidents: is_archived",
+        }),
+      ]);
+    });
+
+    test("someone who may not read the connection, or the rule, sees neither", async () => {
+      stubWorkspace({
+        connectionBroken: true,
+        ruleBroken: true,
+        callerConnection: false,
+        callerRule: false,
+      });
+
+      expect(
+        workspaceFindings(
+          await SetupHealthService.getForCaller({
+            projectId: PROJECT_ID,
+            props: CALLER,
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("a connection and rules that work are no finding; the broken rules are read alone, as OneUptime", async () => {
+      const spies: ReturnType<typeof stubWorkspace> = stubWorkspace({
+        connectionBroken: false,
+        ruleBroken: false,
+        callerConnection: true,
+        callerRule: true,
+      });
+
+      const facts: SetupHealthFacts =
+        await SetupHealthService.readFacts(PROJECT_ID);
+
+      expect(facts.brokenWorkspaceRules).toEqual([]);
+      expect(facts.workspaces).toEqual([
+        expect.objectContaining({
+          workspaceType: WorkspaceType.Slack,
+          connectionId: CONNECTION,
+          brokenSince: null,
+          brokenReason: null,
+        }),
+      ]);
+
+      const brokenRead: { query: Record<string, unknown> } | undefined = (
+        spies.rules.mock.calls as Array<
+          [
+            {
+              query: Record<string, unknown>;
+              props: DatabaseCommonInteractionProps;
+            },
+          ]
+        >
+      )
+        .map(
+          (
+            call: [
+              {
+                query: Record<string, unknown>;
+                props: DatabaseCommonInteractionProps;
+              },
+            ],
+          ) => {
+            return call[0];
+          },
+        )
+        .find((args: { query: Record<string, unknown> }): boolean => {
+          return Boolean(args.query["brokenSince"]);
+        });
+
+      expect(brokenRead).toBeDefined();
     });
   });
 

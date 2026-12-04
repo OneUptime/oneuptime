@@ -291,7 +291,7 @@ SMS and calls to a project's members go through its default configuration and ne
 
 - The **स्थिति** column of the **Twilio कॉन्फ़िगरेशन** table says **विफल**, since when, and what stopped: SMS, calls or both. For a Twilio error OneUptime knows, it says what the error means and what to do, and Twilio's own words and error code are under **विवरण**. Only a **प्रोजेक्ट स्वामी**, a **प्रोजेक्ट एडमिन**, or someone with **Read Call and SMS** in a custom role sees the column.
 - **सेटअप स्वास्थ्य** lists the configuration under **पेज नहीं पहुँचेंगे**, and **Open Twilio Config** opens its table.
-- The project's owners get one email each time it starts failing.
+- The प्रोजेक्ट स्वामी get one email each time it starts failing.
 - The panels that say whether pages can reach the project's members by SMS or call, such as the on-call guided setup, say they cannot, on OneUptime Cloud too.
 
 A refusal of one recipient, such as a number that does not exist (Twilio error 21211), says nothing about the configuration and leaves it as it is. Twilio asking to slow down, an error on Twilio's side, or no answer from Twilio at all marks it failing only once that has lasted 15 minutes. The next SMS or call that goes out through it, a test included, clears all of this, and so does saving its account, Auth Token, numbers or what it is used for.

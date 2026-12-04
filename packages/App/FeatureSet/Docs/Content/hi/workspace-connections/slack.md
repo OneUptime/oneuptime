@@ -346,6 +346,7 @@ OneUptime AI जो सुधार अनुमोदन के लिए स�
 
 - **डिस्कनेक्ट करें** केवल आपका अपना Slack खाता अनलिंक करता है, और साथ में आपकी Slack सूचना विधि हटा देता है।
 - **प्रोजेक्ट सेटिंग्स** > **वर्कस्पेस** > **Slack** पर **Slack से OneUptime अनइंस्टॉल करें** प्रोजेक्ट को डिस्कनेक्ट करता है। OneUptime Slack में पोस्ट करना बंद कर देता है, और **वर्कस्पेस** मेन्यू उसे दिखाना बंद कर देते हैं। सूचना नियम और सारांश दोबारा कनेक्ट करने के लिए रखे जाते हैं।
+- When a Slack admin uninstalls OneUptime from the workspace or revokes its access, nothing is disconnected in OneUptime. The project's Slack card says **काम नहीं कर रहा** at once, and the प्रोजेक्ट स्वामी and प्रोजेक्ट एडमिन are emailed. Press **Connect Again** on the card to install it again: the notification rules and summaries are kept.
 
 > [!WARNING]
 > अनइंस्टॉल करने से प्रोजेक्ट के हर सदस्य का अपना Slack खाता भी अनलिंक हो जाता है, और Slack सूचना विधियां और उनका उपयोग करने वाले ऑन-कॉल नियम हट जाते हैं। जिन्हें Slack में पेज किया जाता था, उन्हें Slack फिर से जोड़ने तक उनकी दूसरी सूचना विधियों पर पेज किया जाता है।
@@ -366,6 +367,12 @@ OneUptime इसमें से जो रखता है — वर्कस�
 
 :::details कोई नियम कुछ पोस्ट नहीं करता
 **नियम का परीक्षण करें** से नियम की शर्तें जांचें: अगर परीक्षण आ जाता है, तो नियम की शर्तें उस इवेंट से मेल नहीं खाईं। अगर नहीं आता, तो **परीक्षण विफल** कारण बताता है। निजी चैनल के लिए, पहले Slack में OneUptime ऐप को उसमें आमंत्रित करें। OneUptime का पोस्ट किया हर संदेश, और Slack का अस्वीकार किया हर संदेश, **प्रोजेक्ट सेटिंग्स** > **सूचनाएं** > **सूचना लॉग** में **वर्कस्पेस** टैब पर सूचीबद्ध होता है। Slack ने जिस संदेश को अस्वीकार किया, उसके लिए **कारण** बताता है कि क्यों, और क्या करना है।
+:::
+
+:::details The Slack card or a rule says Not working
+The project's Slack card says **काम नहीं कर रहा**, since when and what Slack said, when Slack refuses every post OneUptime makes for the project: the app was uninstalled (`app_uninstalled`), its token was revoked (`token_revoked`), or the workspace was deactivated (`account_inactive`). The प्रोजेक्ट स्वामी and प्रोजेक्ट एडमिन are emailed once each time it happens, and **सेटअप स्वास्थ्य** lists it. Press **Connect Again** on the card: the notification rules are kept, and post again once Slack is connected.
+
+A rule whose channel refuses its posts says **काम नहीं कर रहा** on its card and in **सूचना नियम**, with the channel and what Slack said: `is_archived`, `channel_not_found` or `not_in_channel`, or `team_access_not_granted` for a workspace of your organization OneUptime was removed from. Unarchive the channel, invite the OneUptime app to it again, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Slack being busy (`ratelimited`, `service_unavailable`) marks nothing.
 :::
 
 :::details किसी नियम के चैनल से कोई छूट गया है

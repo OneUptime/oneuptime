@@ -149,6 +149,7 @@ OneUptime 恢复运行后，**项目设置 > 工作区 > Slack** 会显示 **通
 | 事件 | 提及、消息、表情回应和置顶，例如把一条消息保存为备注 | `POST /api/slack/events` |
 | 应用的 **Home** 标签页 | 您的值班班次以及未解决的事件和警报，并带有用于声明事件、安排维护、呼叫某人和查看谁在值班的按钮 | `POST /api/slack/events` 和 `POST /api/slack/interactive` |
 | 在应用被添加到的每个频道中的问候 | 如何向 OneUptime AI 提问，以及在哪里添加通知规则 | `POST /api/slack/events` |
+| Hearing that the app was uninstalled | The project's Slack card says **异常** at once, and the 项目所有者 and 项目管理员 are emailed | `POST /api/slack/events` |
 
 ### 消息中的图片
 
@@ -171,6 +172,8 @@ OneUptime 恢复运行后，**项目设置 > 工作区 > Slack** 会显示 **通
 在 **Home** 标签页之前创建的应用也需要同样的更新：在更新之前，Slack 不会为该应用显示 **Home** 标签页，应用也不会在它被添加到的频道中发布问候。更新会打开该标签页，并让应用订阅 `app_home_opened` 和 `member_joined_channel` 事件。它不会添加任何 scope，因此无需重新连接。
 
 在 Slack Enterprise Grid 上为整个组织安装的应用，也需要同样的更新，才能得知管理员何时将 OneUptime 添加到组织的某个工作区或从中移除。更新会让应用订阅 `team_access_granted` 和 `team_access_revoked` 事件，之后 OneUptime 会立即重新读取工作区。在此之前，它会在需要工作区且上次读取已超过 10 分钟时重新读取，也会在有人点击 **Slack 工作区列表** 卡片上的 **刷新** 时重新读取。它不会添加任何 scope，因此无需重新连接。
+
+An app created before OneUptime heard about its own uninstall needs the same update to say so at once. The update subscribes the app to the `app_uninstalled` and `tokens_revoked` events: when the app is uninstalled from a workspace, or its bot's token is revoked, the Slack card of each project connected to it says **异常**, and the 项目所有者 and 项目管理员 are emailed. Until then, OneUptime finds out at the first post Slack refuses. It adds no scope, so nothing needs connecting again.
 
 ## 自托管部署的网络访问
 

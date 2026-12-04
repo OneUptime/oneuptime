@@ -163,6 +163,7 @@ import {
   SetupHealthStatusPageFact,
   SetupHealthSummary,
   SetupHealthWorkspaceFact,
+  SetupHealthWorkspaceRuleFact,
   applySetupHealthDismissals,
   getSetupHealthCounts,
   getSetupHealthFactsForReader,
@@ -740,6 +741,13 @@ export default class SetupHealthService {
         "the chat workspaces",
         async (): Promise<Array<SetupHealthWorkspaceFact>> => {
           return await this.readWorkspaces(projectId);
+        },
+        [],
+      ),
+      brokenWorkspaceRules: await this.attempt(
+        "the notification rules whose channel refused their posts",
+        async (): Promise<Array<SetupHealthWorkspaceRuleFact>> => {
+          return await this.readBrokenWorkspaceRules(projectId);
         },
         [],
       ),
@@ -1781,14 +1789,22 @@ export default class SetupHealthService {
     };
   }
 
-  // The chat workspaces the project connected, and the rules that post to each.
+  /*
+   * The chat workspaces the project connected, the rules that post to
+   * each, and whether its connection stopped taking posts (#12939).
+   */
   private static async readWorkspaces(
     projectId: ObjectID,
   ): Promise<Array<SetupHealthWorkspaceFact>> {
     const tokens: Array<WorkspaceProjectAuthToken> =
       await WorkspaceProjectAuthTokenService.findBy({
         query: { projectId: projectId },
-        select: { workspaceType: true },
+        select: {
+          _id: true,
+          workspaceType: true,
+          brokenSince: true,
+          brokenReason: true,
+        },
         skip: 0,
         limit: LIMIT_PER_PROJECT,
         props: { isRoot: true },
@@ -1817,6 +1833,22 @@ export default class SetupHealthService {
 
     return connected.map(
       (workspaceType: WorkspaceType): SetupHealthWorkspaceFact => {
+        const connections: Array<WorkspaceProjectAuthToken> = tokens.filter(
+          (token: WorkspaceProjectAuthToken): boolean => {
+            return token.workspaceType === workspaceType;
+          },
+        );
+
+        // The connection that stopped taking posts, if one did.
+        const broken: WorkspaceProjectAuthToken | undefined = connections.find(
+          (token: WorkspaceProjectAuthToken): boolean => {
+            return Boolean(token.brokenSince);
+          },
+        );
+
+        const connection: WorkspaceProjectAuthToken | undefined =
+          broken || connections[0];
+
         return {
           workspaceType: workspaceType,
           workspaceName: getWorkspaceTypeDisplayName(workspaceType),
@@ -1825,9 +1857,58 @@ export default class SetupHealthService {
               return rule.workspaceType === workspaceType;
             },
           ).length,
+          connectionId: idText(connection?.id) || undefined,
+          brokenSince: broken?.brokenSince
+            ? OneUptimeDate.toString(broken.brokenSince)
+            : null,
+          brokenReason: broken?.brokenReason || null,
         };
       },
     );
+  }
+
+  /*
+   * The notification rules whose channel refused their posts (#12939), as
+   * the posts wrote them (WorkspaceBrokenState): only those.
+   */
+  private static async readBrokenWorkspaceRules(
+    projectId: ObjectID,
+  ): Promise<Array<SetupHealthWorkspaceRuleFact>> {
+    const rules: Array<WorkspaceNotificationRule> =
+      await WorkspaceNotificationRuleService.findBy({
+        query: {
+          projectId: projectId,
+          brokenSince: QueryHelper.notNull(),
+        },
+        select: {
+          _id: true,
+          name: true,
+          workspaceType: true,
+          brokenSince: true,
+          brokenReason: true,
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+
+    const facts: Array<SetupHealthWorkspaceRuleFact> = [];
+
+    for (const rule of rules) {
+      if (!rule.id || !rule.brokenSince || !rule.workspaceType) {
+        continue;
+      }
+
+      facts.push({
+        id: idText(rule.id),
+        name: rule.name?.toString() || "",
+        workspaceType: rule.workspaceType,
+        brokenSince: OneUptimeDate.toString(rule.brokenSince),
+        brokenReason: rule.brokenReason || null,
+      });
+    }
+
+    return facts;
   }
 
   // The project's dismissals of setup health findings.
@@ -2053,10 +2134,41 @@ export default class SetupHealthService {
           });
         },
       ),
+      // The project's Slack and Microsoft Teams connections and rules (#12939).
+      workspaceConnectionIds: await readIds(
+        SetupHealthRecordKind.WorkspaceProjectAuthToken,
+        async (
+          ids: Array<ObjectID>,
+        ): Promise<Array<WorkspaceProjectAuthToken>> => {
+          return await WorkspaceProjectAuthTokenService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      workspaceNotificationRuleIds: await readIds(
+        SetupHealthRecordKind.WorkspaceNotificationRule,
+        async (
+          ids: Array<ObjectID>,
+        ): Promise<Array<WorkspaceNotificationRule>> => {
+          return await WorkspaceNotificationRuleService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
       /*
        * What Twilio or a mail server said, for whoever may read a config's
        * sending health - its owners and admins: asked for it, anybody else
-       * is refused, and reads none.
+       * is refused, and reads none. What Slack or Microsoft Teams said of a
+       * connection or a rule's channel, for whoever may read why it broke
+       * (#12939).
        */
       detailIds: new Set<string>([
         ...(await readIds(
@@ -2079,6 +2191,34 @@ export default class SetupHealthService {
             return await ProjectSmtpConfigService.findBy({
               query: idsQuery(ids),
               select: { _id: true, sendingHealth: true },
+              skip: 0,
+              limit: LIMIT_PER_PROJECT,
+              props: data.props,
+            });
+          },
+        )),
+        ...(await readIds(
+          SetupHealthRecordKind.WorkspaceProjectAuthToken,
+          async (
+            ids: Array<ObjectID>,
+          ): Promise<Array<WorkspaceProjectAuthToken>> => {
+            return await WorkspaceProjectAuthTokenService.findBy({
+              query: idsQuery(ids),
+              select: { _id: true, brokenReason: true },
+              skip: 0,
+              limit: LIMIT_PER_PROJECT,
+              props: data.props,
+            });
+          },
+        )),
+        ...(await readIds(
+          SetupHealthRecordKind.WorkspaceNotificationRule,
+          async (
+            ids: Array<ObjectID>,
+          ): Promise<Array<WorkspaceNotificationRule>> => {
+            return await WorkspaceNotificationRuleService.findBy({
+              query: idsQuery(ids),
+              select: { _id: true, brokenReason: true },
               skip: 0,
               limit: LIMIT_PER_PROJECT,
               props: data.props,

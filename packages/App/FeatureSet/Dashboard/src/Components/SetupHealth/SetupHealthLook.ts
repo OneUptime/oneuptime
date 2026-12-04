@@ -129,6 +129,9 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.StatusPageDomainCertificateFailed]: IconProp.Lock,
   [SetupHealthCheck.OneOwner]: IconProp.Team,
   [SetupHealthCheck.WorkspaceNotUsed]: IconProp.Chat,
+  // A connection or a rule's channel that refuses posts (#12939).
+  [SetupHealthCheck.WorkspaceConnectionBroken]: IconProp.Chat,
+  [SetupHealthCheck.WorkspaceRuleChannelBroken]: IconProp.Chat,
   [SetupHealthCheck.TelemetryNotWatched]: IconProp.Logs,
   [SetupHealthCheck.IngestionKeyNeverUsed]: IconProp.Key,
   [SetupHealthCheck.ProbeDisconnected]: IconProp.Signal,
@@ -173,7 +176,11 @@ export function getSetupHealthFindingIcon(
     );
   }
 
-  if (finding.check === SetupHealthCheck.WorkspaceNotUsed) {
+  if (
+    finding.check === SetupHealthCheck.WorkspaceNotUsed ||
+    finding.check === SetupHealthCheck.WorkspaceConnectionBroken ||
+    finding.check === SetupHealthCheck.WorkspaceRuleChannelBroken
+  ) {
     return (
       WORKSPACE_ICONS[finding.subject as WorkspaceType] ||
       CHECK_ICONS[finding.check]
@@ -195,6 +202,8 @@ export const RECORD_ICONS: Readonly<Record<SetupHealthRecordKind, IconProp>> = {
   [SetupHealthRecordKind.Project]: IconProp.Folder,
   [SetupHealthRecordKind.ProjectCallSMSConfig]: IconProp.SMS,
   [SetupHealthRecordKind.ProjectSmtpConfig]: IconProp.Email,
+  [SetupHealthRecordKind.WorkspaceProjectAuthToken]: IconProp.Chat,
+  [SetupHealthRecordKind.WorkspaceNotificationRule]: IconProp.Bell,
   [SetupHealthRecordKind.Team]: IconProp.Team,
   [SetupHealthRecordKind.IncidentOwnerRule]: IconProp.User,
   [SetupHealthRecordKind.AlertOwnerRule]: IconProp.User,

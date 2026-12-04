@@ -291,7 +291,7 @@ SMS and calls to a project's members go through its default configuration and ne
 
 - The **상태** column of the **Twilio 구성** table says **실패 중**, since when, and what stopped: SMS, calls or both. For a Twilio error OneUptime knows, it says what the error means and what to do, and Twilio's own words and error code are under **세부 정보**. Only a **프로젝트 소유자**, a **프로젝트 관리자**, or someone with **Read Call and SMS** in a custom role sees the column.
 - **설정 상태** lists the configuration under **호출이 도착하지 않습니다**, and **Open Twilio Config** opens its table.
-- The project's owners get one email each time it starts failing.
+- The 프로젝트 소유자 get one email each time it starts failing.
 - The panels that say whether pages can reach the project's members by SMS or call, such as the on-call guided setup, say they cannot, on OneUptime Cloud too.
 
 A refusal of one recipient, such as a number that does not exist (Twilio error 21211), says nothing about the configuration and leaves it as it is. Twilio asking to slow down, an error on Twilio's side, or no answer from Twilio at all marks it failing only once that has lasted 15 minutes. The next SMS or call that goes out through it, a test included, clears all of this, and so does saving its account, Auth Token, numbers or what it is used for.

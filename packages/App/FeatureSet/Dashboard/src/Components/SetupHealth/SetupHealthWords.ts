@@ -263,6 +263,11 @@ const FIX_WORDS: Readonly<Record<SetupHealthFix, string>> = {
   [SetupHealthFix.WorkspaceNotificationRules]: translationKey(
     "Add Notification Rule",
   ),
+  // A connection or a rule's channel that refuses posts (#12939).
+  [SetupHealthFix.WorkspaceConnection]: translationKey("Connect Again"),
+  [SetupHealthFix.ProjectWorkspaceNotificationRules]: translationKey(
+    "Open Notification Rules",
+  ),
   [SetupHealthFix.TelemetryIngestionKey]: translationKey("Open Ingestion Key"),
   // An owner no Created email reaches (#9371): the card's own links' words.
   [SetupHealthFix.TeamMembers]: OWNER_FIX_WORDS.team,
@@ -313,6 +318,8 @@ const FIX_PAGES: Readonly<Partial<Record<SetupHealthFix, PageMap>>> = {
   [SetupHealthFix.StatusPageResources]: PageMap.STATUS_PAGE_VIEW_RESOURCES,
   [SetupHealthFix.StatusPageDomains]: PageMap.STATUS_PAGE_VIEW_DOMAINS,
   [SetupHealthFix.ProjectOwners]: PageMap.TEAMS,
+  [SetupHealthFix.ProjectWorkspaceNotificationRules]:
+    PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES,
   [SetupHealthFix.TelemetryIngestionKey]:
     PageMap.SETTINGS_TELEMETRY_INGESTION_KEY_VIEW,
   // Where the card puts an owner no Created email reaches right (#9371).
@@ -356,6 +363,29 @@ const WORKSPACE_RULE_PAGES: Readonly<Record<WorkspaceType, PageMap>> = {
   [WorkspaceType.Mattermost]: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST,
 };
 
+// Where a workspace is connected again, by the finding's subject (#12939).
+const WORKSPACE_CONNECTION_PAGES: Readonly<Record<WorkspaceType, PageMap>> = {
+  [WorkspaceType.Slack]: PageMap.SETTINGS_SLACK_INTEGRATION,
+  [WorkspaceType.MicrosoftTeams]: PageMap.SETTINGS_MICROSOFT_TEAMS_INTEGRATION,
+  [WorkspaceType.Mattermost]: PageMap.SETTINGS_MATTERMOST_INTEGRATION,
+};
+
+// The pages a fix opens by the finding's subject, its WorkspaceType.
+function getWorkspaceFixPage(
+  fix: SetupHealthFix,
+  subject: string,
+): PageMap | undefined {
+  if (fix === SetupHealthFix.WorkspaceNotificationRules) {
+    return WORKSPACE_RULE_PAGES[subject as WorkspaceType];
+  }
+
+  if (fix === SetupHealthFix.WorkspaceConnection) {
+    return WORKSPACE_CONNECTION_PAGES[subject as WorkspaceType];
+  }
+
+  return FIX_PAGES[fix];
+}
+
 export interface SetupHealthFixLink {
   route: Route;
   text: string;
@@ -368,10 +398,10 @@ export function getSetupHealthFixLink(data: {
 }): SetupHealthFixLink | null {
   const fix: SetupHealthFix = data.finding.fix;
 
-  const pageMap: PageMap | undefined =
-    fix === SetupHealthFix.WorkspaceNotificationRules
-      ? WORKSPACE_RULE_PAGES[data.finding.subject as WorkspaceType]
-      : FIX_PAGES[fix];
+  const pageMap: PageMap | undefined = getWorkspaceFixPage(
+    fix,
+    data.finding.subject,
+  );
 
   if (!pageMap) {
     return null;

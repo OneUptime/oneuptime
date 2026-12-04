@@ -3662,6 +3662,35 @@ describe("Home Page & Shortcuts", () => {
   });
 
   /*
+   * A Slack or Microsoft Teams connection, or a rule's channel, that
+   * refuses OneUptime's posts (#12939): the connection is a finding that
+   * pages will not arrive, the rule's channel one worth fixing, each with
+   * the workspace's words under Details and the button that opens its fix.
+   */
+  it("says a Slack or Microsoft Teams connection or rule's channel that refuses posts is a finding, with its buttons", () => {
+    const section: string = sectionOf(HOME, "### Setup health");
+    const pageWords: string = oneLine(
+      dashboard("Components/SetupHealth/SetupHealthWords.ts"),
+    );
+
+    expect(Object.values(SetupHealthCheck)).toEqual(
+      expect.arrayContaining([
+        SetupHealthCheck.WorkspaceConnectionBroken,
+        SetupHealthCheck.WorkspaceRuleChannelBroken,
+      ]),
+    );
+    expect(pageWords).toContain(
+      '[SetupHealthFix.WorkspaceConnection]: translationKey("Connect Again"),',
+    );
+    expect(pageWords).toContain(
+      '[SetupHealthFix.ProjectWorkspaceNotificationRules]: translationKey( "Open Notification Rules", ),',
+    );
+    expect(section).toContain(
+      "A Slack or Microsoft Teams connection that refuses OneUptime's posts, such as an app uninstalled from Slack, is a finding that pages will not arrive, and a notification rule whose channel refuses its posts, such as an archived channel, is worth fixing: each says since when and, for whoever may read the connection or the rule, what Slack or Microsoft Teams said under **Details**. **Connect Again** opens the workspace's page, and **Open Notification Rules** the project's notification rules.",
+    );
+  });
+
+  /*
    * Needs attention and the bell list the open work of the products a
    * project uses, as well as incidents and alerts (#11668): the place a
    * person looks for everything that waits on them.

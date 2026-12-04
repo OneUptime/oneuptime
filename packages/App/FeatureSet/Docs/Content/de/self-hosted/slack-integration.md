@@ -149,6 +149,7 @@ Das Manifest richtet diese Funktionen ein. Jede erreicht Ihren Server über die 
 | Ereignisse | Erwähnungen, Nachrichten, Reaktionen und Pins, zum Beispiel um eine Nachricht als Notiz zu speichern | `POST /api/slack/events` |
 | Der Tab **Home** der App | Ihre Bereitschaftsschichten und die offenen Vorfälle und Warnungen, mit Schaltflächen, um einen Vorfall zu melden, eine Wartung zu planen, jemanden zu alarmieren und zu sehen, wer Bereitschaft hat | `POST /api/slack/events` und `POST /api/slack/interactive` |
 | Eine Begrüßung in jedem Kanal, zu dem die App hinzugefügt wird | Wie man OneUptime AI eine Frage stellt und wo man eine Benachrichtigungsregel hinzufügt | `POST /api/slack/events` |
+| Hearing that the app was uninstalled | The project's Slack card says **Funktioniert nicht** at once, and the Projektinhaber and Projektadministrator are emailed | `POST /api/slack/events` |
 
 ### Bilder in Nachrichten
 
@@ -171,6 +172,8 @@ Eine App, die vor `/oneuptime page` erstellt wurde, braucht dieselbe Aktualisier
 Eine App, die vor dem Tab **Home** erstellt wurde, braucht dieselbe Aktualisierung: Bis sie sie hat, zeigt Slack für die App keinen Tab **Home**, und die App postet keine Begrüßung in einem Kanal, zu dem sie hinzugefügt wird. Die Aktualisierung schaltet den Tab ein und abonniert für die App die Ereignisse `app_home_opened` und `member_joined_channel`. Sie fügt keinen Scope hinzu, daher muss nichts erneut verbunden werden.
 
 Eine App, die für eine ganze Organisation in Slack Enterprise Grid installiert ist, braucht dieselbe Aktualisierung, um zu erfahren, wenn ein Administrator OneUptime einem Workspace der Organisation hinzufügt oder daraus entfernt. Die Aktualisierung abonniert für die App die Ereignisse `team_access_granted` und `team_access_revoked`, und OneUptime liest die Workspaces dann sofort neu ein. Bis dahin liest es sie neu ein, wenn sie gebraucht werden und zuletzt vor mehr als 10 Minuten gelesen wurden, oder wenn jemand auf der Karte **Slack-Arbeitsbereiche** auf **Aktualisieren** klickt. Sie fügt keinen Scope hinzu, daher muss nichts erneut verbunden werden.
+
+An app created before OneUptime heard about its own uninstall needs the same update to say so at once. The update subscribes the app to the `app_uninstalled` and `tokens_revoked` events: when the app is uninstalled from a workspace, or its bot's token is revoked, the Slack card of each project connected to it says **Funktioniert nicht**, and the Projektinhaber and Projektadministrator are emailed. Until then, OneUptime finds out at the first post Slack refuses. It adds no scope, so nothing needs connecting again.
 
 ## Netzwerkzugriff für selbst gehostete Installationen
 

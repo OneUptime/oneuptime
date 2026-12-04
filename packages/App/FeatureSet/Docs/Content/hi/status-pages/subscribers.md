@@ -467,7 +467,7 @@ OneUptime Cloud पर सब्सक्राइबर सूचना टे�
 - **कस्टम SMTP**: **कस्टम SMTP कॉन्फ़िग** सब्सक्राइबर ईमेल को डिफ़ॉल्ट के बजाय आपके अपने मेल सर्वर से भेजता है।
 - **Twilio कॉन्फ़िगरेशन**: **Twilio कॉन्फ़िगरेशन** SMS सब्सक्राइबर के लिए इस्तेमाल होने वाला Twilio खाता है।
 
-When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **स्थिति** column of its table, under **और सेटिंग्स** in **प्रोजेक्ट सेटिंग्स > सूचनाएं > सूचना चैनल**, then says **विफल** and since when, with what the mail server or Twilio said under **विवरण**; **सेटअप स्वास्थ्य** lists it under **पेज नहीं पहुँचेंगे**; and the project's owners get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **स्थिति** column of its table, under **और सेटिंग्स** in **प्रोजेक्ट सेटिंग्स > सूचनाएं > सूचना चैनल**, then says **विफल** and since when, with what the mail server or Twilio said under **विवरण**; **सेटअप स्वास्थ्य** lists it under **पेज नहीं पहुँचेंगे**; and the प्रोजेक्ट स्वामी get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
 
 अगर आपके ईमेल सब्सक्राइबर हैं, तो कस्टम SMTP जल्दी कर लेना फ़ायदेमंद है: आपके अपने डोमेन से आने वाला मेल फ़िल्टर होने की संभावना बहुत कम है, और रात 2 बजे उसे पढ़ने वाले ग्राहक द्वारा उस पर भरोसा किए जाने की संभावना बहुत ज़्यादा।
 
