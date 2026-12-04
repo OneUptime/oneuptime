@@ -292,6 +292,49 @@ its SHA-256. Inspect the iOS IPA's `Payload/*.app/Info.plist` for bundle identif
 version/build, deployment minimum, and SDK/Xcode metadata. Store-side processing
 and validation remain required even after local checks pass.
 
+### Android native libraries: NDK r27 and 16 KB pages
+
+Google Play wants every native library in the AAB built with NDK r27 or later,
+and on the 64-bit ABIs (`arm64-v8a`, `x86_64`) every LOAD segment aligned to
+16 KB. On 17 November 2026 Play Console's inbox warned that some of the app's
+libraries "were compiled using an older Android NDK version that can still
+cause crashes" on devices with 16 KB memory pages. In 1.8.0 that was
+`libdatastore_shared_counter.so`, NDK r25c, from androidx.datastore 1.1.7,
+which `expo-notifications` brings through firebase-messaging and
+firebase-common. Since the release after 1.8.0,
+`plugins/withPageSizeSafeLibraries.js` constrains DataStore to 1.3.0, the
+first stable release that builds it with NDK r27
+(`src/__tests__/pageSizeSafeLibraries.test.ts`). App bundle explorer still
+said **Memory page size: Supports 16 KB** for 1.8.0, so it does not replace
+this check.
+
+Check every library of the downloaded AAB (`eas build:view
+"$android_build_id" --json` gives its address as
+`artifacts.applicationArchiveUrl`; the address is signed, so do not print it)
+with the NDK's `llvm-readelf`:
+
+```bash
+aab=/path/to/the/downloaded.aab
+readelf=$(ls ~/Library/Android/sdk/ndk/*/toolchains/llvm/prebuilt/*/bin/llvm-readelf | tail -1)
+libs=$(mktemp -d)
+unzip -q "$aab" 'base/lib/*' -d "$libs"
+for lib in "$libs"/base/lib/*/*.so; do
+  ndk=$("$readelf" -p .note.android.ident "$lib" | grep -oE ' r[0-9]+[^ ]*' | head -1)
+  align=$("$readelf" -lW "$lib" | awk '$1 == "LOAD" { print $NF }' | sort -u | tr '\n' ' ')
+  echo "${lib#"$libs"/base/lib/}:$ndk, LOAD align $align"
+done
+```
+
+Every library must name NDK r27 or later (the NDK's own `libc++_shared.so`
+says `r27-beta1`), and every LOAD alignment on `arm64-v8a` and `x86_64` must
+be `0x4000`; 32-bit ABIs keep `0x1000` for some libraries, which is fine. A
+library with an older NDK comes from a dependency. In a prebuilt `android/`
+directory, `./gradlew :app:dependencyInsight --dependency <group:module>
+--configuration releaseRuntimeClasspath` shows what brings it in. AndroidX
+release notes do not say which NDK built a library, so run the same
+`llvm-readelf` checks on the module's AARs from Google Maven, then add the
+first stable release built with NDK r27 or later to the plugin's list.
+
 ### Critical alerts entitlement
 
 Store builds carry Apple's critical-alerts entitlement: the `production` profile
