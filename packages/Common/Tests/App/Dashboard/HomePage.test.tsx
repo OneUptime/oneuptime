@@ -253,6 +253,13 @@ import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import Dashboard from "../../../Models/DatabaseModels/Dashboard";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import {
+  DASHBOARD_HOME_OVERVIEW_ROUTE,
+  HOME_ATTENTION_LIST_LIMIT,
+} from "../../../Types/Dashboard/DashboardHomeOverview";
+import { JSONObject } from "../../../Types/JSON";
+import API from "../../../UI/Utils/API/API";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
@@ -545,6 +552,89 @@ function answer(): void {
   });
 }
 
+/*
+ * Home's overview is ONE request (#12710): POST /api/dashboard/home-overview,
+ * naming the parts and totals it wants. Each part it asks for is recorded as
+ * the list it was, and each total as the count it was, in the project its
+ * tenant header names - so a test counts the batch's reads as before - and
+ * is answered from that project, as the server would answer it.
+ */
+const PART_MODEL_TYPES: Record<string, { new (): BaseModel }> = {
+  activeIncidents: Incident,
+  activeAlerts: Alert,
+  notOperationalMonitors: Monitor,
+  ongoingMaintenance: ScheduledMaintenance,
+  slosNeedingAttention: ServiceLevelObjective,
+};
+
+function partRowsOf(project: ProjectData, part: string): Array<BaseModel> {
+  switch (part) {
+    case "activeIncidents":
+      return project.incidents;
+    case "activeAlerts":
+      return project.alerts;
+    case "notOperationalMonitors":
+      return project.notOperationalMonitors;
+    case "ongoingMaintenance":
+      return project.ongoing;
+    case "slosNeedingAttention":
+      return project.slosAtRisk;
+  }
+
+  throw new Error(`Unexpected part ${part}`);
+}
+
+function answerHomeOverview(): void {
+  jest.spyOn(API, "post").mockImplementation((async (options: {
+    url?: unknown;
+    data?: { parts?: Array<string>; totals?: Array<string> };
+    headers?: Record<string, string>;
+  }): Promise<HTTPResponse<JSONObject>> => {
+    if (!String(options.url).includes(DASHBOARD_HOME_OVERVIEW_ROUTE)) {
+      throw new Error(`Unexpected POST ${String(options.url)}`);
+    }
+
+    const projectId: string = options.headers?.["tenantid"] || "";
+    const project: ProjectData = projectOf({ projectId: projectId });
+    const answer: JSONObject = {};
+
+    for (const part of options.data?.parts || []) {
+      recorded.push({
+        type: "list",
+        modelType: PART_MODEL_TYPES[part],
+        projectId: projectId,
+      });
+
+      const rows: Array<BaseModel> = partRowsOf(project, part);
+
+      answer[part] = {
+        items: BaseModel.toJSONArray(
+          rows.slice(0, HOME_ATTENTION_LIST_LIMIT),
+          PART_MODEL_TYPES[part]!,
+        ),
+        count: rows.length,
+      };
+    }
+
+    for (const total of options.data?.totals || []) {
+      recorded.push({
+        type: "count",
+        modelType: total === "totalMonitors" ? Monitor : ServiceLevelObjective,
+        projectId: projectId,
+      });
+      answer[total] =
+        total === "totalMonitors" ? project.totalMonitors : project.totalSlos;
+    }
+
+    // Through JSON, as a real answer comes.
+    return new HTTPResponse<JSONObject>(
+      200,
+      JSON.parse(JSON.stringify(answer)) as JSONObject,
+      {},
+    );
+  }) as never);
+}
+
 function recordedOf(type: Recorded["type"], modelType: unknown): number {
   return recorded.filter((entry: Recorded): boolean => {
     return entry.type === type && entry.modelType === modelType;
@@ -646,6 +736,7 @@ beforeEach(() => {
   recorded = [];
   newProjectWelcome = {};
   answer();
+  answerHomeOverview();
   welcomeFetchMock.mockImplementation(() => {
     const isNew: boolean = currentProjectId?.toString() === OTHER_PROJECT_ID;
 
@@ -671,6 +762,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  jest.restoreAllMocks();
   getListMock.mockReset();
   countMock.mockReset();
   cacheListMock.mockReset();
@@ -1086,6 +1178,12 @@ describe("Refresh", () => {
         // never answered
       });
     });
+    // Nor is the batch's one request (#12710).
+    jest.spyOn(API, "post").mockImplementation((() => {
+      return new Promise(() => {
+        // never answered
+      });
+    }) as never);
 
     await act(async () => {
       fireEvent.click(screen.getByTestId("home-health-refresh"));

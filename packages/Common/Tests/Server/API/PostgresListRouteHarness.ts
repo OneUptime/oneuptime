@@ -560,6 +560,55 @@ export default class PostgresListRouteHarness {
   }
 
   /*
+   * A POST to one of the server's own routes that answers one JSON object
+   * (Response.sendJsonObjectResponse), as the Dashboard sends it: its body
+   * as JSON, as the member, in the project named. The answer as the browser
+   * gets it. Throws with the server's answer when the route refuses it.
+   * Home's one request reads through it (#12710).
+   */
+  public async postJsonObject(request: {
+    // The route as its router registers it: "/dashboard/home-overview".
+    uri: string;
+    body: JSONObject;
+    userId: ObjectID;
+    projectId: ObjectID;
+  }): Promise<JSONObject> {
+    jest.mocked(Response.sendJsonObjectResponse).mockClear();
+    jest.mocked(Response.sendErrorResponse).mockClear();
+
+    await this.answer({
+      uri: request.uri,
+      what: `POST ${request.uri}`,
+      req: {
+        method: "POST",
+        params: {},
+        query: {},
+        cookies: {},
+        headers: {
+          authorization: `Bearer ${request.userId.toString()}`,
+          tenantid: request.projectId.toString(),
+        },
+        body: JSON.parse(JSON.stringify(request.body)),
+      } as unknown as ExpressRequest,
+    });
+
+    const call: Array<unknown> | undefined = jest.mocked(
+      Response.sendJsonObjectResponse,
+    ).mock.calls[0];
+
+    if (!call) {
+      throw new Error(
+        `POST ${request.uri} answered nothing: ${String(
+          jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
+        )}`,
+      );
+    }
+
+    // Through JSON, as the browser gets it.
+    return JSON.parse(JSON.stringify(call[2])) as JSONObject;
+  }
+
+  /*
    * The Dashboard's project list, POST /project/list-user-projects, as its
    * App sends it - across projects - and read as root by the route (#11653).
    * The projects it answers, as the browser gets them.

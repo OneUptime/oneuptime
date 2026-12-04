@@ -76,7 +76,11 @@ jest.mock(
   },
 );
 
-import { fetchNotOperationalMonitors } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData";
+import { HOME_OVERVIEW_PART_READS } from "../../../Server/API/DashboardHomeOverviewAPI";
+import ReadReplicaRouting from "../../../Server/Infrastructure/Postgres/ReadReplicaRouting";
+import MonitorService from "../../../Server/Services/MonitorService";
+import { HomeOverviewPart } from "../../../Types/Dashboard/DashboardHomeOverview";
+import PositiveNumber from "../../../Types/PositiveNumber";
 import MonitorNotOperationalMonitors from "../../../../App/FeatureSet/Dashboard/src/Pages/Monitor/NotOperationalMonitors";
 import MonitorsSideMenu from "../../../../App/FeatureSet/Dashboard/src/Pages/Monitor/SideMenu";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
@@ -264,23 +268,36 @@ describe("the Not Operational page lists them nowhere", () => {
 });
 
 describe("Home's attention strip", () => {
-  test("reads the monitors and their total with the same query", async () => {
+  test("reads the monitors and their total with the same query, on the server (#12710)", async () => {
     const projectId: ObjectID = new ObjectID(PROJECT_ID);
+    const findBy: MockFunction = jest
+      .spyOn(MonitorService, "findBy")
+      .mockResolvedValue([] as never) as unknown as MockFunction;
+    const countBy: MockFunction = jest
+      .spyOn(MonitorService, "countBy")
+      .mockResolvedValue(
+        new PositiveNumber(0) as never,
+      ) as unknown as MockFunction;
+    jest.spyOn(ReadReplicaRouting, "hasReadReplica").mockReturnValue(false);
 
-    await fetchNotOperationalMonitors(projectId);
-
-    expect(mockGetList).toHaveBeenCalledTimes(1);
-    const request: { modelType: unknown; query: Record<string, unknown> } =
-      mockGetList.mock.calls[0]![0] as {
-        modelType: unknown;
-        query: Record<string, unknown>;
-      };
-
-    expect(request.modelType).toBe(Monitor);
-    expect(request.query).toEqual({
+    await HOME_OVERVIEW_PART_READS[HomeOverviewPart.NotOperationalMonitors]({
       projectId: projectId,
-      ...notOperationalIn(PROJECT_ID),
+      props: { tenantId: projectId, userId: ObjectID.generate() },
     });
+
+    expect(findBy).toHaveBeenCalledTimes(1);
+    expect(countBy).toHaveBeenCalledTimes(1);
+
+    for (const read of [findBy.mock.calls[0]![0], countBy.mock.calls[0]![0]]) {
+      expect((read as { query: Record<string, unknown> }).query).toEqual({
+        projectId: projectId,
+        ...notOperationalIn(PROJECT_ID),
+      });
+    }
+
+    // And nothing of it is read from the Dashboard.
+    expect(mockGetList).not.toHaveBeenCalled();
+    expect(mockCount).not.toHaveBeenCalled();
   });
 });
 
@@ -295,7 +312,8 @@ describe("one rule for every Not Operational list and count", () => {
   test.each([
     "App/FeatureSet/Dashboard/src/Pages/Monitor/NotOperationalMonitors.tsx",
     "App/FeatureSet/Dashboard/src/Pages/Monitor/SideMenu.tsx",
-    "App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData.ts",
+    // Home's number and strip, read on the server (#12710).
+    "Common/Server/API/DashboardHomeOverviewAPI.ts",
     "Common/Server/Utils/AI/Toolbox/MonitorTools.ts",
     // The Monitor List widget's "non-operational", on a board and a public page (#6476).
     "Common/Utils/Dashboard/MonitorListWidgetFormat.ts",
@@ -326,8 +344,8 @@ describe("one rule for every Not Operational list and count", () => {
       /NotOperationalMonitorQuery\.getQuery\(props\.project\?\._id\)/,
     ],
     [
-      "App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData.ts",
-      /NotOperationalMonitorQuery\.getQuery\(projectId\)/,
+      "Common/Server/API/DashboardHomeOverviewAPI.ts",
+      /NotOperationalMonitorQuery\.getQuery\(\s*data\.projectId,?\s*\)/,
     ],
     [
       "Common/Server/Utils/AI/Toolbox/MonitorTools.ts",

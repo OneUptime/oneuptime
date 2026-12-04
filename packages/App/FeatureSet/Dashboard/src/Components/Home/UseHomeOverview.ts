@@ -1,17 +1,17 @@
 import {
-  fetchActiveAlerts,
-  fetchActiveIncidents,
   fetchHomeOverview,
-  fetchNotOperationalMonitors,
-  fetchOngoingMaintenance,
+  fetchHomeOverviewParts,
   fetchProductAttentionSignals,
-  fetchSlosNeedingAttention,
-  fetchTotalMonitors,
-  fetchTotalSlos,
   HOME_ATTENTION_SIGNAL_PRODUCTS,
+  HomeOverviewCore,
   HomeOverviewData,
   HomeProductAttentionSignals,
 } from "./HomeOverviewData";
+import {
+  HOME_OVERVIEW_TOTALS,
+  HomeOverviewPart,
+  HomeOverviewTotal,
+} from "Common/Types/Dashboard/DashboardHomeOverview";
 import ObjectID from "Common/Types/ObjectID";
 import ProductKey from "Common/Types/Product/ProductKey";
 import API from "Common/UI/Utils/API/API";
@@ -67,6 +67,10 @@ import {
  *   meanwhile, and the whole batch once what it shows is older than
  *   STALE_AFTER_MS - the batch's answer then stands for every part. Nothing
  *   polls: a tab nobody reads makes no requests.
+ * - Every read is ONE request (#12710): the whole batch, a part (with its
+ *   total when that is read with it), or a total. The server reads them and
+ *   the states they are scoped to (DashboardHomeOverviewAPI), so no state
+ *   list is ever read here.
  */
 
 export const HOME_OVERVIEW_STALE_AFTER_MS: number = 60 * 1000;
@@ -90,71 +94,62 @@ export const HOME_OVERVIEW_LIVE_MODEL_TYPES: ReadonlyArray<{
   new (): BaseModel;
 }> = [Incident, Alert, Monitor, ScheduledMaintenance, ServiceLevelObjective];
 
-// The two totals the batch reads beside the parts.
-export type HomeOverviewTotal = "totalMonitors" | "totalSlos";
+// The two totals the batch reads beside the parts (Common's HomeOverviewTotal).
+export { HomeOverviewTotal };
 
-const TOTAL_READS: Record<
-  HomeOverviewTotal,
-  (projectId: ObjectID) => Promise<number>
-> = {
-  totalMonitors: (projectId: ObjectID): Promise<number> => {
-    return fetchTotalMonitors(projectId);
-  },
-  totalSlos: (projectId: ObjectID): Promise<number> => {
-    return fetchTotalSlos(projectId);
-  },
+const TOTALS: ReadonlyArray<HomeOverviewTotal> = HOME_OVERVIEW_TOTALS;
+
+// A total read alone, in one request, as the batch reads it.
+const readTotalAlone: (
+  projectId: ObjectID,
+  total: HomeOverviewTotal,
+) => Promise<number> = async (
+  projectId: ObjectID,
+  total: HomeOverviewTotal,
+): Promise<number> => {
+  const read: Partial<HomeOverviewCore> = await fetchHomeOverviewParts(
+    projectId,
+    { parts: [], totals: [total] },
+  );
+
+  // fetchHomeOverviewParts read it, or threw.
+  return read[total] as number;
 };
-
-const TOTALS: ReadonlyArray<HomeOverviewTotal> = ["totalMonitors", "totalSlos"];
 
 // One part of the batch, and the kind of record whose changes move it.
 export interface HomeOverviewSection {
   modelType: { new (): BaseModel };
-  // Reads the part alone, as the batch reads it.
-  read: (projectId: ObjectID) => Promise<Partial<HomeOverviewData>>;
+  // The part the server reads for it, alone, as the batch reads it.
+  part: HomeOverviewPart;
   // The total a change of the same kind can move, if any.
   total?: HomeOverviewTotal | undefined;
 }
 
 const INCIDENTS_SECTION: HomeOverviewSection = {
   modelType: Incident,
-  read: async (projectId: ObjectID): Promise<Partial<HomeOverviewData>> => {
-    return { activeIncidents: await fetchActiveIncidents(projectId) };
-  },
+  part: HomeOverviewPart.ActiveIncidents,
 };
 
 const ALERTS_SECTION: HomeOverviewSection = {
   modelType: Alert,
-  read: async (projectId: ObjectID): Promise<Partial<HomeOverviewData>> => {
-    return { activeAlerts: await fetchActiveAlerts(projectId) };
-  },
+  part: HomeOverviewPart.ActiveAlerts,
 };
 
 const MONITORS_SECTION: HomeOverviewSection = {
   modelType: Monitor,
-  read: async (projectId: ObjectID): Promise<Partial<HomeOverviewData>> => {
-    return {
-      notOperationalMonitors: await fetchNotOperationalMonitors(projectId),
-    };
-  },
-  total: "totalMonitors",
+  part: HomeOverviewPart.NotOperationalMonitors,
+  total: HomeOverviewTotal.TotalMonitors,
 };
 
 const MAINTENANCE_SECTION: HomeOverviewSection = {
   modelType: ScheduledMaintenance,
-  read: async (projectId: ObjectID): Promise<Partial<HomeOverviewData>> => {
-    return { ongoingMaintenance: await fetchOngoingMaintenance(projectId) };
-  },
+  part: HomeOverviewPart.OngoingMaintenance,
 };
 
 const SLOS_SECTION: HomeOverviewSection = {
   modelType: ServiceLevelObjective,
-  read: async (projectId: ObjectID): Promise<Partial<HomeOverviewData>> => {
-    return {
-      slosNeedingAttention: await fetchSlosNeedingAttention(projectId),
-    };
-  },
-  total: "totalSlos",
+  part: HomeOverviewPart.SlosNeedingAttention,
+  total: HomeOverviewTotal.TotalSlos,
 };
 
 // The parts that follow their changes, one for each kind the batch counts.
@@ -476,8 +471,9 @@ const useHomeOverview: (
       const batch: number = latestRequest.current;
 
       try {
-        const value: number = await TOTAL_READS[total](
+        const value: number = await readTotalAlone(
           new ObjectID(projectIdString),
+          total,
         );
 
         if (
@@ -547,22 +543,20 @@ const useHomeOverview: (
       let isTotalFresh: boolean = false;
 
       try {
-        const [part, totalValue]: [Partial<HomeOverviewData>, number | null] =
-          await Promise.all([
-            section.read(projectId),
-            total && isTotalRead
-              ? TOTAL_READS[total](projectId)
-              : Promise.resolve(null),
-          ]);
+        // One request: the part, and its total with it when that is read.
+        const update: Partial<HomeOverviewCore> = await fetchHomeOverviewParts(
+          projectId,
+          {
+            parts: [section.part],
+            totals: total && isTotalRead ? [total] : [],
+          },
+        );
 
         if (
           batch === latestRequest.current &&
           projectIdString === shownProjectId.current
         ) {
-          const update: Partial<HomeOverviewData> = { ...part };
-
-          if (total && totalValue !== null) {
-            update[total] = totalValue;
+          if (total && isTotalRead) {
             isTotalFresh = true;
           }
 

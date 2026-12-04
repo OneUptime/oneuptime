@@ -31,16 +31,18 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * exists, and with nothing to count it says "No monitors yet" / "No SLOs
  * yet" and opens the list where one is created (Monitors, SLOs).
  *
- * The strip reads Home's one parallel batch (HomeOverviewData, through the
- * real useHomeOverview hook), drawn in the real ProjectHealthCard. Each open
- * kind is one list request - its rows AND its total - and the two set-up
- * totals are counts. ModelAPI is answered by a small in-memory evaluator of
- * the very query objects the batch builds, so a test about "archived SLOs are
- * not set up" checks the query's meaning, not just its shape. The unresolved
- * incident and alert states come through the real IncidentStateUtil /
- * AlertStateUtil, and the in-progress scheduled maintenance states through
- * the real ScheduledMaintenanceStateUtil, over a stubbed ModelListCache.
- * react-i18next is answered from the REAL locale files.
+ * The strip reads Home's batch (HomeOverviewData, through the real
+ * useHomeOverview hook), drawn in the real ProjectHealthCard: ONE request
+ * (#12710), answered here by the server's own code (DashboardHomeOverviewAPI,
+ * through HomeOverviewServerStandIn). Each open kind is a page of rows and
+ * its count, and the two set-up totals are counts, read on the server. Its
+ * database reads are answered by a small in-memory evaluator of the very
+ * query objects the server builds, so a test about "archived SLOs are not
+ * set up" checks the query's meaning, not just its shape. The unresolved
+ * incident and alert states and the in-progress maintenance states are
+ * worked out from the project's states by the server's own rules
+ * (ResolvedStateUtil, ScheduledMaintenanceStartUtil). react-i18next is
+ * answered from the REAL locale files.
  */
 
 const LOCALES_DIR: string = path.join(
@@ -72,6 +74,7 @@ function lookupNested(data: LocaleData, key: string): string | undefined {
   return typeof cursor === "string" ? cursor : undefined;
 }
 
+// Home reads nothing through ModelAPI or ModelListCache any more: these say so.
 const countMock: MockFunction = getJestMockFunction();
 const getListMock: MockFunction = getJestMockFunction();
 const cacheListMock: MockFunction = getJestMockFunction();
@@ -113,6 +116,10 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       getList: (...args: Array<unknown>) => {
         return getListMock(...args);
+      },
+      // What a refused answer asks of the page (an SSO sign-in): nothing here.
+      checkStatusCode: () => {
+        return undefined;
       },
     },
   };
@@ -171,14 +178,17 @@ import {
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Alert from "../../../Models/DatabaseModels/Alert";
-import AlertState from "../../../Models/DatabaseModels/AlertState";
 import Incident from "../../../Models/DatabaseModels/Incident";
-import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
-import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
+import {
+  HomeOverviewServerStandIn,
+  HomeOverviewTableRead,
+  standInForHomeOverviewServer,
+} from "../../Helpers/HomeOverviewServerStandIn";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import ObjectID from "../../../Types/ObjectID";
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
@@ -434,39 +444,92 @@ function evaluate(request: ModelRequest): number {
   }
 }
 
+// Every read the server made of the database, in order.
 let requests: Array<RecordedRequest> = [];
+// The requests the Dashboard sent: one for each load.
+let standIn: HomeOverviewServerStandIn;
 
-// A list's answer: as many rows as it may hold, and the total that matches.
-function listAnswer(request: ModelRequest): {
-  data: Array<{ _id: string }>;
-  count: number;
-  skip: number;
-  limit: number;
-} {
-  const count: number = evaluate(request);
-  const limit: number = request.limit || 10;
-  const shown: number = Math.min(count, limit);
+// How the database answers: a kind whose reads fail, held reads, or none.
+let failingKind: RequestKind | null = null;
+let failingStates: boolean = false;
+let heldReads: Array<() => void> | null = null;
+let isNeverAnswering: boolean = false;
 
-  return {
-    data: Array.from({ length: shown }, (_unused: unknown, index: number) => {
-      return { _id: `65f0000000000000000a${String(index).padStart(4, "0")}` };
-    }),
-    count,
-    skip: 0,
-    limit,
-  };
+// A page's rows: as many as it may hold, as the models the server reads.
+function rowsOf(request: ModelRequest): Array<BaseModel> {
+  const shown: number = Math.min(evaluate(request), request.limit || 10);
+
+  return Array.from(
+    { length: shown },
+    (_unused: unknown, index: number): BaseModel => {
+      return Object.assign(new (request.modelType as { new (): BaseModel })(), {
+        _id: `65f0000000000000000a${String(index).padStart(4, "0")}`,
+      });
+    },
+  );
+}
+
+function databaseRead<T>(
+  recorded: RecordedRequest,
+  answer: () => T,
+): Promise<T> {
+  requests.push(recorded);
+
+  if (failingKind === recorded.kind) {
+    return Promise.reject(new Error("read failed"));
+  }
+
+  if (isNeverAnswering) {
+    return new Promise<T>(() => {
+      // still reading
+    });
+  }
+
+  if (heldReads) {
+    const held: Array<() => void> = heldReads;
+
+    return new Promise<T>((resolve: (value: T) => void) => {
+      held.push((): void => {
+        resolve(answer());
+      });
+    });
+  }
+
+  return Promise.resolve(answer());
 }
 
 function answerFromDataset(): void {
-  getListMock.mockImplementation((...args: Array<unknown>) => {
-    const request: ModelRequest = args[0] as ModelRequest;
-    requests.push({ kind: kindOf(request), type: "list", request });
-    return Promise.resolve(listAnswer(request));
-  });
-  countMock.mockImplementation((...args: Array<unknown>) => {
-    const request: ModelRequest = args[0] as ModelRequest;
-    requests.push({ kind: kindOf(request), type: "count", request });
-    return Promise.resolve(evaluate(request));
+  standIn = standInForHomeOverviewServer({
+    incidentStates: (): Array<unknown> => {
+      return stateRows();
+    },
+    alertStates: (): Array<unknown> => {
+      return stateRows();
+    },
+    maintenanceStates: (): Array<unknown> => {
+      if (failingStates) {
+        throw new Error("states failed");
+      }
+      return smStateRows;
+    },
+    findBy: (read: HomeOverviewTableRead): Promise<Array<BaseModel>> => {
+      const request: ModelRequest = read as unknown as ModelRequest;
+      return databaseRead(
+        { kind: kindOf(request), type: "list", request },
+        (): Array<BaseModel> => {
+          return rowsOf(request);
+        },
+      );
+    },
+    countBy: (read: HomeOverviewTableRead): Promise<number> => {
+      const request: ModelRequest = read as unknown as ModelRequest;
+      return databaseRead(
+        { kind: kindOf(request), type: "count", request },
+        (): number => {
+          return evaluate(request);
+        },
+      );
+    },
   });
 }
 
@@ -476,10 +539,38 @@ function requestsOf(kind: RequestKind): Array<RecordedRequest> {
   });
 }
 
+// The one read of a kind: a part's page (its count reads the same query), or a total.
 function onlyRequestOf(kind: RequestKind): ModelRequest {
-  const matching: Array<RecordedRequest> = requestsOf(kind);
+  const isTotal: boolean = kind === "totalMonitors" || kind === "totalSlos";
+  const matching: Array<RecordedRequest> = requestsOf(kind).filter(
+    (recorded: RecordedRequest): boolean => {
+      return isTotal || recorded.type === "list";
+    },
+  );
   expect(matching).toHaveLength(1);
   return matching[0]!.request;
+}
+
+// Lets every held read answer, and the reads they let start, until none is held.
+async function answerHeldReads(): Promise<void> {
+  for (let round: number = 0; round < 20; round++) {
+    const held: Array<() => void> = heldReads || [];
+    const now: Array<() => void> = held.splice(0, held.length);
+
+    if (now.length === 0) {
+      break;
+    }
+
+    await act(async () => {
+      // Answered in the reverse of the order they were asked.
+      for (const resolve of now.reverse()) {
+        resolve();
+      }
+      for (let tick: number = 0; tick < 10; tick++) {
+        await Promise.resolve();
+      }
+    });
+  }
 }
 
 const harnessProjectId: ObjectID = new ObjectID(PROJECT_ID);
@@ -597,45 +688,22 @@ function sloRow(
   };
 }
 
-function answerStateLists(): void {
-  cacheListMock.mockImplementation((...args: Array<unknown>) => {
-    const request: { modelType: unknown } = args[0] as { modelType: unknown };
-    if (request.modelType === ScheduledMaintenanceState) {
-      return Promise.resolve({
-        data: smStateRows,
-        count: smStateRows.length,
-        skip: 0,
-        limit: smStateRows.length,
-      });
-    }
-    if (
-      request.modelType !== IncidentState &&
-      request.modelType !== AlertState
-    ) {
-      throw new Error("Unexpected list request");
-    }
-    const rows: Array<StateRow> = stateRows();
-    return Promise.resolve({
-      data: rows,
-      count: rows.length,
-      skip: 0,
-      limit: rows.length,
-    });
-  });
-}
-
 beforeEach(() => {
   activeLocale = EN;
   currentProjectId = new ObjectID(PROJECT_ID);
   dataset = emptyProject();
   smStateRows = scheduledMaintenanceStateRows();
   requests = [];
+  failingKind = null;
+  failingStates = false;
+  heldReads = null;
+  isNeverAnswering = false;
   answerFromDataset();
-  answerStateLists();
 });
 
 afterEach(() => {
   cleanup();
+  jest.restoreAllMocks();
   countMock.mockReset();
   getListMock.mockReset();
   cacheListMock.mockReset();
@@ -1030,36 +1098,14 @@ describe("the ongoing maintenance read", () => {
     ).toEqual([SM_ONGOING_STATE_ID, SM_VERIFYING_STATE_ID].sort());
   });
 
-  test("the project's states are read once, through the list cache, for this project", async () => {
+  test("the project's states are the server's to read: the Dashboard reads no state list", async () => {
     await renderStats();
 
-    const smListRequests: Array<Array<unknown>> =
-      cacheListMock.mock.calls.filter((call: Array<unknown>): boolean => {
-        return (
-          (call[0] as { modelType: unknown }).modelType ===
-          ScheduledMaintenanceState
-        );
-      });
-    expect(smListRequests).toHaveLength(1);
-    const request: {
-      query: Record<string, unknown>;
-      select: Record<string, unknown>;
-    } = smListRequests[0]![0] as {
-      query: Record<string, unknown>;
-      select: Record<string, unknown>;
-    };
-    expect(String(request.query["projectId"])).toBe(PROJECT_ID);
-    // The place and every built-in flag: what the rule reads.
-    for (const column of [
-      "_id",
-      "order",
-      "isScheduledState",
-      "isOngoingState",
-      "isEndedState",
-      "isResolvedState",
-    ]) {
-      expect([column, request.select[column]]).toEqual([column, true]);
-    }
+    // One request, and no state list read beside it, cached or not (#12710).
+    expect(standIn.requests).toHaveLength(1);
+    expect(cacheListMock).not.toHaveBeenCalled();
+    expect(getListMock).not.toHaveBeenCalled();
+    expect(countMock).not.toHaveBeenCalled();
   });
 
   test("a project without an ongoing state counts none, and asks nothing for it", async () => {
@@ -1072,7 +1118,8 @@ describe("the ongoing maintenance read", () => {
     await renderStats();
 
     expect(requestsOf("ongoingMaintenance")).toHaveLength(0);
-    expect(requests).toHaveLength(6);
+    // The other four parts' pages and counts, and the two totals.
+    expect(requests).toHaveLength(4 * 2 + 2);
     expect(
       screen.getByTestId("home-stat-ongoing-maintenance"),
     ).toHaveTextContent("0");
@@ -1080,21 +1127,7 @@ describe("the ongoing maintenance read", () => {
   });
 
   test("a failed read of the states shows the card's error, not a strip of zeros", async () => {
-    cacheListMock.mockImplementation((...args: Array<unknown>) => {
-      const request: { modelType: unknown } = args[0] as {
-        modelType: unknown;
-      };
-      if (request.modelType === ScheduledMaintenanceState) {
-        return Promise.reject(new Error("states failed"));
-      }
-      const rows: Array<StateRow> = stateRows();
-      return Promise.resolve({
-        data: rows,
-        count: rows.length,
-        skip: 0,
-        limit: rows.length,
-      });
-    });
+    failingStates = true;
 
     await mountHarness();
 
@@ -1109,11 +1142,31 @@ describe("the ongoing maintenance read", () => {
 });
 
 describe("the requests behind the strip", () => {
-  test("five lists and two counts per load", async () => {
+  test("one request per load: every part and both totals, for this project", async () => {
     dataset.maintenanceStateIds = [SM_ONGOING_STATE_ID];
     await renderStats();
 
-    expect(requests).toHaveLength(7);
+    expect(standIn.requests).toEqual([
+      {
+        parts: [
+          "activeIncidents",
+          "activeAlerts",
+          "notOperationalMonitors",
+          "ongoingMaintenance",
+          "slosNeedingAttention",
+        ],
+        totals: ["totalMonitors", "totalSlos"],
+        tenantId: PROJECT_ID,
+        at: expect.any(Number),
+      },
+    ]);
+  });
+
+  test("the server reads five pages, each with its count, and the two totals", async () => {
+    dataset.maintenanceStateIds = [SM_ONGOING_STATE_ID];
+    await renderStats();
+
+    expect(requests).toHaveLength(5 * 2 + 2);
     expect(
       requests
         .filter((recorded: RecordedRequest): boolean => {
@@ -1141,7 +1194,26 @@ describe("the requests behind the strip", () => {
           return recorded.kind;
         })
         .sort(),
-    ).toEqual(["totalMonitors", "totalSlos"]);
+    ).toEqual(
+      [
+        "activeAlerts",
+        "activeIncidents",
+        "notOperationalMonitors",
+        "ongoingMaintenance",
+        "slosAtRisk",
+        "totalMonitors",
+        "totalSlos",
+      ].sort(),
+    );
+
+    // A part's count counts what its page lists.
+    for (const recorded of requests) {
+      if (recorded.type === "count" && !recorded.kind.startsWith("total")) {
+        expect(recorded.request.query).toEqual(
+          onlyRequestOf(recorded.kind).query,
+        );
+      }
+    }
   });
 
   test("every list reads the first few rows only", async () => {
@@ -1206,45 +1278,29 @@ describe("the requests behind the strip", () => {
     );
   });
 
-  test("all seven go out together: none waits for another to answer", async () => {
-    const pending: Array<() => void> = [];
-    getListMock.mockImplementation((...args: Array<unknown>) => {
-      const request: ModelRequest = args[0] as ModelRequest;
-      requests.push({ kind: kindOf(request), type: "list", request });
-      return new Promise((resolve: (value: unknown) => void) => {
-        pending.push((): void => {
-          resolve(listAnswer(request));
-        });
-      });
-    });
-    countMock.mockImplementation((...args: Array<unknown>) => {
-      const request: ModelRequest = args[0] as ModelRequest;
-      requests.push({ kind: kindOf(request), type: "count", request });
-      return new Promise((resolve: (value: unknown) => void) => {
-        pending.push((): void => {
-          resolve(evaluate(request));
-        });
-      });
-    });
+  test("every part's page goes out together on the server: none waits for another part", async () => {
+    heldReads = [];
     dataset.monitors = [{ isOperational: false }];
     dataset.maintenanceStateIds = [SM_ONGOING_STATE_ID];
 
     await mountHarness();
 
-    // Every read is in flight before a single one has been answered.
+    // Every part's page and both totals are in flight before one is answered.
     await waitFor(() => {
-      expect(pending).toHaveLength(7);
+      expect(
+        requests.filter((recorded: RecordedRequest): boolean => {
+          return recorded.type === "list";
+        }),
+      ).toHaveLength(5);
     });
+    expect(requestsOf("totalMonitors")).toHaveLength(1);
+    expect(requestsOf("totalSlos")).toHaveLength(1);
+    expect(standIn.requests).toHaveLength(1);
     expect(
       screen.queryByTestId("home-stat-not-operational-monitors-status"),
     ).toBeNull();
 
-    // Answered in the reverse of the order they were asked.
-    await act(async () => {
-      for (const resolve of [...pending].reverse()) {
-        resolve();
-      }
-    });
+    await answerHeldReads();
 
     await waitFor(() => {
       expect(statusOf("not-operational-monitors")).toHaveTextContent(
@@ -1252,7 +1308,8 @@ describe("the requests behind the strip", () => {
       );
     });
     expect(statusOf("slos-needing-attention")).toHaveTextContent("No SLOs yet");
-    expect(requests).toHaveLength(7);
+    expect(requests).toHaveLength(5 * 2 + 2);
+    expect(standIn.requests).toHaveLength(1);
   });
 
   test.each([
@@ -1266,26 +1323,8 @@ describe("the requests behind the strip", () => {
   ] as Array<RequestKind>)(
     "a failed %s read shows the card's error with Try again, and Try again loads it",
     async (failing: RequestKind) => {
-      let isFailing: boolean = true;
       dataset.maintenanceStateIds = [SM_ONGOING_STATE_ID];
-      const answerOrFail: (
-        type: "list" | "count",
-      ) => (...args: Array<unknown>) => Promise<unknown> = (
-        type: "list" | "count",
-      ): ((...args: Array<unknown>) => Promise<unknown>) => {
-        return (...args: Array<unknown>): Promise<unknown> => {
-          const request: ModelRequest = args[0] as ModelRequest;
-          requests.push({ kind: kindOf(request), type, request });
-          if (isFailing && kindOf(request) === failing) {
-            return Promise.reject(new Error("read failed"));
-          }
-          return Promise.resolve(
-            type === "list" ? listAnswer(request) : evaluate(request),
-          );
-        };
-      };
-      getListMock.mockImplementation(answerOrFail("list"));
-      countMock.mockImplementation(answerOrFail("count"));
+      failingKind = failing;
 
       await mountHarness();
 
@@ -1301,7 +1340,7 @@ describe("the requests behind the strip", () => {
         "read failed",
       );
 
-      isFailing = false;
+      failingKind = null;
 
       await act(async () => {
         fireEvent.click(screen.getByTestId("home-health-try-again"));
@@ -1317,17 +1356,8 @@ describe("the requests behind the strip", () => {
 
 describe("trying again after a failed first load", () => {
   test("shows the loading placeholders while it reads, not the error", async () => {
-    let answer: "fail" | "hang" = "fail";
-    getListMock.mockImplementation((...args: Array<unknown>) => {
-      const request: ModelRequest = args[0] as ModelRequest;
-      requests.push({ kind: kindOf(request), type: "list", request });
-      if (answer === "fail") {
-        return Promise.reject(new Error("read failed"));
-      }
-      return new Promise(() => {
-        // still reading
-      });
-    });
+    failingKind = "activeIncidents";
+    dataset.incidentStateIds = [OPEN_STATE_ID];
 
     await mountHarness();
 
@@ -1335,7 +1365,8 @@ describe("trying again after a failed first load", () => {
       expect(screen.getByTestId("home-health-try-again")).toBeVisible();
     });
 
-    answer = "hang";
+    failingKind = null;
+    isNeverAnswering = true;
 
     await act(async () => {
       fireEvent.click(screen.getByTestId("home-health-try-again"));
@@ -1390,11 +1421,7 @@ describe("the wording", () => {
   });
 
   test("while the batch loads, every cell shows its title over a placeholder", async () => {
-    getListMock.mockImplementation(() => {
-      return new Promise(() => {
-        // never answered
-      });
-    });
+    isNeverAnswering = true;
 
     await mountHarness();
 

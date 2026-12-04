@@ -24,7 +24,9 @@ import {
 } from "Common/Types/Database/CountByGroup";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
-import SloStatus from "Common/Types/ServiceLevelObjective/SloStatus";
+import SloStatus, {
+  SLO_STATUSES_AT_RISK,
+} from "Common/Types/ServiceLevelObjective/SloStatus";
 import {
   getSloDeploymentGateColor,
   getSloStatusColor,
@@ -491,16 +493,11 @@ export const getSloStatusSummaryTileSelections: GetSloStatusSummaryTileSelection
   };
 
 /*
- * The statuses that mean a reliability target is in trouble: the error budget
- * is below the at-risk threshold, or spent. Misconfigured and Paused are a
- * setup problem, not a burning budget, and stay out. Home's SLOs at risk
- * counts the turned-on SLOs in these, and opens this list showing exactly
- * those (getSlosAtRiskSelections).
+ * The statuses that mean a reliability target is in trouble (Common's
+ * SLO_STATUSES_AT_RISK, which the server counts Home's SLOs at risk by):
+ * Home opens this list showing exactly those (getSlosAtRiskSelections).
  */
-export const SLO_STATUSES_AT_RISK: Array<SloStatus> = [
-  SloStatus.AtRisk,
-  SloStatus.BudgetExhausted,
-];
+export { SLO_STATUSES_AT_RISK };
 
 /*
  * The chips that show the SLOs at risk, as the tiles' own chips do: Status on

@@ -103,7 +103,13 @@ jest.mock("../../../UI/Utils/LiveConnection", () => {
 });
 
 const fetchOverviewMock: MockFunction = getJestMockFunction();
-// Each part's read, and each total's, by the name HomeOverviewData gives it.
+/*
+ * Each part's read, and each total's, by the name its read had in
+ * HomeOverviewData before the server read them in one request (#12710): a
+ * request for some parts and totals (fetchHomeOverviewParts) reads each of
+ * them here, so a test counts the reads of a part as it did. The requests
+ * themselves are counted too (partsRequestMock).
+ */
 const partMocks: Record<string, MockFunction> = {
   fetchActiveIncidents: getJestMockFunction(),
   fetchActiveAlerts: getJestMockFunction(),
@@ -113,6 +119,16 @@ const partMocks: Record<string, MockFunction> = {
   fetchTotalMonitors: getJestMockFunction(),
   fetchTotalSlos: getJestMockFunction(),
 };
+const PART_READ_NAMES: Record<string, string> = {
+  activeIncidents: "fetchActiveIncidents",
+  activeAlerts: "fetchActiveAlerts",
+  notOperationalMonitors: "fetchNotOperationalMonitors",
+  ongoingMaintenance: "fetchOngoingMaintenance",
+  slosNeedingAttention: "fetchSlosNeedingAttention",
+  totalMonitors: "fetchTotalMonitors",
+  totalSlos: "fetchTotalSlos",
+};
+const partsRequestMock: MockFunction = getJestMockFunction();
 const getListMock: MockFunction = getJestMockFunction();
 const cacheListMock: MockFunction = getJestMockFunction();
 
@@ -122,26 +138,13 @@ jest.mock(
     const actual: Record<string, unknown> = jest.requireActual(
       "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData",
     ) as Record<string, unknown>;
-    const parts: Record<string, unknown> = {};
-
-    for (const name of [
-      "fetchActiveIncidents",
-      "fetchActiveAlerts",
-      "fetchNotOperationalMonitors",
-      "fetchOngoingMaintenance",
-      "fetchSlosNeedingAttention",
-      "fetchTotalMonitors",
-      "fetchTotalSlos",
-    ]) {
-      parts[name] = (...args: Array<unknown>) => {
-        return partMocks[name]!(...args);
-      };
-    }
 
     return {
       __esModule: true,
       ...actual,
-      ...parts,
+      fetchHomeOverviewParts: (...args: Array<unknown>) => {
+        return partsRequestMock(...args);
+      },
       fetchHomeOverview: (...args: Array<unknown>) => {
         return fetchOverviewMock(...args);
       },
@@ -413,11 +416,34 @@ beforeEach(() => {
       return answerPart(name);
     });
   }
+
+  // One request for the parts and totals it names: each read as before.
+  partsRequestMock.mockImplementation((async (
+    projectId: ObjectID,
+    read: { parts: Array<string>; totals: Array<string> },
+  ): Promise<Record<string, unknown>> => {
+    const names: Array<string> = [...read.parts, ...read.totals];
+    const values: Array<unknown> = await Promise.all(
+      names.map((name: string): Promise<unknown> => {
+        return partMocks[PART_READ_NAMES[name]!]!(
+          projectId,
+        ) as Promise<unknown>;
+      }),
+    );
+    const answer: Record<string, unknown> = {};
+
+    names.forEach((name: string, index: number): void => {
+      answer[name] = values[index];
+    });
+
+    return answer;
+  }) as never);
 });
 
 afterEach(() => {
   cleanup();
   fetchOverviewMock.mockReset();
+  partsRequestMock.mockReset();
   for (const name of Object.keys(partMocks)) {
     partMocks[name]!.mockReset();
   }

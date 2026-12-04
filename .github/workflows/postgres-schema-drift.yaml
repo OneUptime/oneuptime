@@ -2230,6 +2230,7 @@ jobs:
           Tests/Server/API/SsoAwaitedProjectReadsPostgres.test.ts
           Tests/Server/API/ActiveIncidentsAcrossProjectsPostgres.test.ts
           Tests/Server/API/CountByGroupReadsWhatAListReadsPostgres.test.ts
+          Tests/Server/API/DashboardHomeOverviewPostgres.test.ts
           Tests/Server/Utils/DataSecurity/DataSecurityDiscoveryWritesPostgres.test.ts
           Tests/Server/Utils/DataObservability/TableUsageWritesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ReadReplicaRoutingPostgres.test.ts
