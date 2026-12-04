@@ -2340,6 +2340,230 @@ describe("Nginx", () => {
 });
 
 /*
+ * Home's image installed Common and Home in the stage that shipped: the
+ * toolchain's layer, npm's download cache, Common's development packages and
+ * every package any part of OneUptime needs, for a site that loads a fraction
+ * of them. Besides the blog, that was 558 MB to download in 33 layers, 2.9 GB
+ * unpacked. The build stage now installs, type-checks, compiles, builds the
+ * stylesheet and prunes, and the image copies the blog out of the blog stage
+ * and /usr/src out of the build stage and installs nothing: 295 MB in 16
+ * layers, 1.5 GB unpacked (measured with a stand-in blog, #12142).
+ */
+describe("Home", () => {
+  const stages = stagesOf("packages/Home/Dockerfile.tpl", "production");
+  const final = stages[stages.length - 1];
+  const stageNamed = (name) => {
+    return stages.find((stage) => {
+      return stage.name === name;
+    });
+  };
+  const base = stageNamed("base");
+  const blog = stageNamed("blog");
+  const build = stageNamed("build");
+  const TOOLCHAIN = "RUN apk add --no-cache python3 make g++";
+  const TOOLCHAIN_PACKAGES = ["python3", "make", "g++", "gcc"];
+
+  function indexOf(lines, line) {
+    const index = lines.indexOf(line);
+    expect({ line, found: index !== -1 }).toEqual({ line, found: true });
+    return index;
+  }
+
+  test("has a base stage, a blog stage and a build stage, and an image that starts from the base", () => {
+    expect(base).toBeDefined();
+    expect(blog).toBeDefined();
+    expect(build).toBeDefined();
+    expect(blog.from).toBe("base");
+    expect(build.from).toBe("base");
+    expect(final.from).toBe("base");
+    expect(final.name).toBeNull();
+  });
+
+  test("the toolchain for native modules is installed in the build stage only, before its first npm install", () => {
+    const toolchain = indexOf(build.instructions, TOOLCHAIN);
+    const firstInstall = build.instructions.findIndex((line) => {
+      return NPM_INSTALLS.test(line);
+    });
+    expect(firstInstall).toBeGreaterThan(toolchain);
+
+    for (const stage of [base, blog, final]) {
+      const compilers = stage.instructions
+        .filter((line) => {
+          return /\bapk add\b/.test(line);
+        })
+        .flatMap((line) => {
+          return installedPackagesIn(line).filter((name) => {
+            return TOOLCHAIN_PACKAGES.includes(name);
+          });
+        });
+      expect({ stage: stage.name, compilers }).toEqual({
+        stage: stage.name,
+        compilers: [],
+      });
+    }
+  });
+
+  describe("ships only what Home runs", () => {
+    const PRUNE_COPY =
+      "COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js";
+    // Home reaches, through Common, the code that starts Data Security's
+    // names-and-addresses model in a worker thread: see Nginx above.
+    const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
+    const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build/dist`;
+    const SLIM_COPY =
+      "COPY ./Scripts/Docker/FetchDataSecurityModel.js /tmp/FetchDataSecurityModel.js";
+    const SLIM_RUN =
+      "RUN node /tmp/FetchDataSecurityModel.js --runtime /usr/src/Common/node_modules/onnxruntime-web && rm /tmp/FetchDataSecurityModel.js";
+    const INSTALL =
+      "RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline";
+    const COMMON_COPY =
+      "COPY --exclude=Tests ./packages/Common /usr/src/Common";
+    const HOME_COPY =
+      "COPY --chown=1000:1000 --exclude=Tests ./packages/Home /usr/src/app";
+    const PRECOMPILE =
+      "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
+    const STYLESHEET =
+      "RUN --mount=from=blog,source=/usr/src/blog,target=/tmp/blog TAILWIND_BLOG_ROOT=/tmp/blog npm run build:css -- --require-blog";
+    const COMPRESS =
+      "RUN node /usr/src/Common/UI/esbuild-precompress.js --write Static build/tailwind";
+
+    test("the image installs nothing, and takes only the blog and /usr/src from the stages before it", () => {
+      expect(
+        final.instructions.filter((line) => {
+          return NPM_INSTALLS.test(line) || /\bapk add\b/.test(line);
+        }),
+      ).toEqual([]);
+      expect(
+        final.instructions.filter((line) => {
+          return /^(COPY|ADD)\b/.test(line);
+        }),
+      ).toEqual([
+        "COPY --from=blog --chown=1000:1000 /usr/src/blog /usr/src/blog",
+        "COPY --from=build /usr/src /usr/src",
+      ]);
+    });
+
+    test("the build stage installs Common and Home, type-checks, compiles, builds and compresses the stylesheet, then prunes", () => {
+      const lines = build.instructions;
+      const commonInstall = indexOf(lines, INSTALL);
+      expect(lines[commonInstall - 2]).toBe("WORKDIR /usr/src/Common");
+      const homeInstall = lines.indexOf(INSTALL, commonInstall + 1);
+      expect(homeInstall).toBeGreaterThan(commonInstall);
+      expect(lines[homeInstall - 2]).toBe("WORKDIR /usr/src/app");
+      const commonCopy = indexOf(lines, COMMON_COPY);
+      const homeCopy = indexOf(lines, HOME_COPY);
+      const typeCheck = indexOf(lines, "RUN npm run compile");
+      const compile = indexOf(lines, PRECOMPILE);
+      const stylesheet = indexOf(lines, STYLESHEET);
+      const compress = indexOf(lines, COMPRESS);
+      const copy = indexOf(lines, PRUNE_COPY);
+      const prune = indexOf(lines, PRUNE_RUN);
+
+      // Both installs come before the sources, so a change to the sources
+      // installs nothing again.
+      expect(homeInstall).toBeLessThan(commonCopy);
+      expect(commonCopy).toBeLessThan(homeCopy);
+      expect(homeCopy).toBeLessThan(typeCheck);
+      // The JavaScript is compiled once the types are checked, with the
+      // TypeScript and ts-node the prune then takes away, and so is the
+      // stylesheet, with the Tailwind it takes away.
+      expect(typeCheck).toBeLessThan(compile);
+      expect(compile).toBeLessThan(stylesheet);
+      expect(stylesheet).toBeLessThan(compress);
+      expect(compress).toBeLessThan(copy);
+      expect(prune).toBe(copy + 1);
+      expect(prune).toBe(lines.length - 1);
+    });
+
+    test("Home's start command, stylesheet build and type-check use only what the prune takes away once they are done", () => {
+      const homePackage = readJson("packages/Home/package.json");
+      for (const name of ["ts-node", "typescript", "tailwindcss"]) {
+        expect({ name, runtime: name in homePackage.dependencies }).toEqual({
+          name,
+          runtime: false,
+        });
+        expect(homePackage.devDependencies[name]).toBeDefined();
+      }
+      expect(homePackage.scripts.start).toMatch(
+        /exec node --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js$/,
+      );
+      expect(homePackage.scripts["build:css"]).toMatch(/\bts-node\b/);
+    });
+
+    test("the build stage keeps of ONNX Runtime only what the model's thread loads, and fetches none of the model", () => {
+      const lines = build.instructions;
+      const commonInstall = indexOf(lines, INSTALL);
+      const slim = indexOf(lines, SLIM_RUN);
+
+      expect(lines[slim - 1]).toBe(SLIM_COPY);
+      // After the install that puts the package there, before Common's
+      // sources, so a change to them does not slim it again.
+      expect(slim - 1).toBe(commonInstall + 1);
+      expect(slim).toBeLessThan(lines.indexOf(COMMON_COPY));
+      expect(
+        stages
+          .flatMap((stage) => {
+            return stage.instructions;
+          })
+          .filter((line) => {
+            return /NameAddressModel\.json|--manifest|huggingface/.test(line);
+          }),
+      ).toEqual([]);
+    });
+
+    test("every file the prune walks or lets load is where the build stage copies it", () => {
+      const inImage = [
+        ["/usr/src/app/", "packages/Home/"],
+        ["/usr/src/Common/", "packages/Common/"],
+      ];
+      const files = [
+        ...PRUNE_RUN.matchAll(/--(?:entry|entry-loader) (\S+)/g),
+      ].map((match) => {
+        return match[1];
+      });
+
+      expect(files).toHaveLength(4);
+      for (const file of files) {
+        const [prefix, repository] = inImage.find(([candidate]) => {
+          return file.startsWith(candidate);
+        });
+        expect({
+          file,
+          exists: fs.existsSync(
+            path.join(REPO_ROOT, repository, file.slice(prefix.length)),
+          ),
+        }).toEqual({ file, exists: true });
+      }
+    });
+
+    test("the prune walks the TypeScript of the file the image's start command runs, from the folder it runs in", () => {
+      expect(
+        fs.existsSync(path.join(REPO_ROOT, "packages/Home/Index.ts")),
+      ).toBe(true);
+      expect(readJson("packages/Home/package.json").dependencies.Common).toBe(
+        "file:../Common",
+      );
+      expect(final.instructions).toContain("WORKDIR /usr/src/app");
+      expect(final.instructions[final.instructions.length - 1]).toMatch(
+        /exec node --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js" \]$/,
+      );
+    });
+
+    test("the build context lets the prune script and the runtime's slimmer in", () => {
+      for (const script of [
+        "Scripts/Docker/PruneUnreachablePackages.js",
+        "Scripts/Docker/FetchDataSecurityModel.js",
+      ]) {
+        expect({ script, ignored: dockerignored(script) }).toEqual({
+          script,
+          ignored: false,
+        });
+      }
+    });
+  });
+});
+
+/*
  * No image runs its tests, so no image that ships carries them. They were 185
  * MB of Common's 297, and one of Common's fixtures, an SVG data URI with a
  * script in it (Tests/Utils/Markdown/InlineImageDataUri.test.ts), is what ClamAV

@@ -955,37 +955,42 @@ describe("the Home image clones the blog with the script", () => {
     expect(endAt).toBeGreaterThan(elseAt);
   });
 
-  test("production clones the blog in an isolated blog stage as node and copies it in before build:css", () => {
+  test("production clones the blog in an isolated blog stage as node, builds the stylesheet from it, and copies it in before Home", () => {
     const lines = instructions(production);
     const blogStage = lines.indexOf("FROM base AS blog");
     const run = lines.findIndex((line) => {
       return (
-        line.includes("CloneBlog.sh /usr/src/blog") &&
-        line.startsWith("RUN ")
+        line.includes("CloneBlog.sh /usr/src/blog") && line.startsWith("RUN ")
       );
     });
-    const finalStage = lines.indexOf("FROM base", blogStage + 1);
+    const buildStage = lines.indexOf("FROM base AS build");
+    const stylesheet = lines.indexOf(
+      "RUN --mount=from=blog,source=/usr/src/blog,target=/tmp/blog TAILWIND_BLOG_ROOT=/tmp/blog npm run build:css -- --require-blog",
+    );
+    const finalStage = lines.indexOf("FROM base", buildStage + 1);
     const copyBlog = lines.indexOf(
       "COPY --from=blog --chown=1000:1000 /usr/src/blog /usr/src/blog",
     );
-    const sources = lines.indexOf(
-      "COPY --chown=1000:1000 --exclude=Tests ./packages/Home /usr/src/app",
-    );
+    const copyHome = lines.indexOf("COPY --from=build /usr/src /usr/src");
 
     expect(blogStage).toBeGreaterThanOrEqual(0);
     expect(run).toBeGreaterThan(blogStage);
-    expect(finalStage).toBeGreaterThan(run);
     // Cloned as node inside the blog stage so the copied tree is node-owned.
     const blogStageUserNode = lines.indexOf("USER node", blogStage);
     expect(blogStageUserNode).toBeGreaterThan(blogStage);
     expect(blogStageUserNode).toBeLessThan(run);
-    // Copied into the final stage before Home sources (cache-friendly) and
-    // before the Tailwind stylesheet build, which reads the posts.
+    // The build stage's stylesheet reads the posts where it mounts the clone.
+    expect(buildStage).toBeGreaterThan(run);
+    expect(stylesheet).toBeGreaterThan(buildStage);
+    expect(finalStage).toBeGreaterThan(stylesheet);
+    // Copied into the image before Home (cache-friendly), once.
     expect(copyBlog).toBeGreaterThan(finalStage);
-    expect(copyBlog).toBeLessThan(sources);
+    expect(copyHome).toBeGreaterThan(copyBlog);
     expect(
-      lines.indexOf("RUN npm run build:css -- --require-blog"),
-    ).toBeGreaterThan(copyBlog);
+      lines.filter((line) => {
+        return line.includes("/usr/src/blog");
+      }),
+    ).toEqual([lines[run], lines[stylesheet], lines[copyBlog]]);
   });
 
   test("development copies the script in, runs it into /usr/src/blog and removes it", () => {
