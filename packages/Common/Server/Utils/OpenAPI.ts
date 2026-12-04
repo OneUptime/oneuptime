@@ -111,6 +111,104 @@ function sharedField(name: string): ReferenceObject {
 }
 
 /*
+ * THE ERROR ANSWERS, DESCRIBED ONCE (#12677).
+ *
+ * Every endpoint documents the same nine error answers in the same words,
+ * and every one that names a record by its id a 404 too. Written out on
+ * each of about 3,100 endpoints, they were 3.8 MB of the spec, held to a
+ * budget (OpenAPISpecBudget). So each is a response of its own, published
+ * once under components/responses by its name here, that each endpoint
+ * refers to. What an endpoint answers is unchanged: only how the spec says
+ * it.
+ */
+interface SharedErrorResponse {
+  status: string;
+  name: string;
+  description: string;
+}
+
+// In the order every endpoint lists them.
+const GENERIC_ERROR_RESPONSES: ReadonlyArray<SharedErrorResponse> = [
+  {
+    status: "400",
+    name: "BadRequest",
+    description:
+      "Bad request. This response indicates that the request was malformed or contained invalid data.",
+  },
+  {
+    status: "401",
+    name: "Unauthorized",
+    description:
+      "Unauthorized. This response indicates that the request requires user authentication.",
+  },
+  {
+    status: "402",
+    name: "PaymentRequired",
+    description:
+      "Payment Required. This response indicates that the request requires payment or a valid subscription.",
+  },
+  {
+    status: "403",
+    name: "Forbidden",
+    description:
+      "Forbidden. This response indicates that the server understood the request, but refuses to authorize it.",
+  },
+  {
+    status: "408",
+    name: "RequestTimeout",
+    description:
+      "Request Timeout. This response indicates that the server timed out waiting for the request.",
+  },
+  {
+    status: "405",
+    name: "ProjectNotFound",
+    description:
+      "Project not found. This response indicates that the requested project does not exist or is not accessible.",
+  },
+  {
+    status: "415",
+    name: "ServerUnreachable",
+    description:
+      "Unable to reach server. This response indicates that the server is currently unreachable or down.",
+  },
+  {
+    status: "422",
+    name: "NotAuthorized",
+    description:
+      "Not authorized. This response indicates that the user does not have permission to access the requested resource.",
+  },
+  {
+    status: "500",
+    name: "InternalServerError",
+    description:
+      "Internal Server Error. This response indicates that the server encountered an unexpected condition that prevented it from fulfilling the request.",
+  },
+];
+
+// The 404 of an endpoint that names one record by its id.
+const NOT_FOUND_RESPONSE: SharedErrorResponse = {
+  status: "404",
+  name: "NotFound",
+  description:
+    "Not found. The record does not exist, belongs to another project, or is one you may not read - the same answer for each.",
+};
+
+// Each error answer, by its status, as an endpoint refers to it.
+function sharedErrorResponses(
+  responses: ReadonlyArray<SharedErrorResponse>,
+): JSONObject {
+  const byStatus: JSONObject = {};
+
+  for (const response of responses) {
+    byStatus[response.status] = {
+      $ref: `#/components/responses/${response.name}`,
+    };
+  }
+
+  return byStatus;
+}
+
+/*
  * The spec as GET /api/openapi/spec serves it: its JSON, gzipped, with an
  * ETag. See OpenAPIUtil.getOpenAPISpecResponse.
  */
@@ -393,6 +491,13 @@ export default class OpenAPIUtil {
     // Published once; the lists and get-items refer to them.
     for (const [name, schema] of Object.entries(SHARED_FIELD_SCHEMAS)) {
       registry.registerComponent("schemas", name, schema);
+    }
+
+    // Published once; every endpoint refers to them.
+    for (const response of [...GENERIC_ERROR_RESPONSES, NOT_FOUND_RESPONSE]) {
+      registry.registerComponent("responses", response.name, {
+        description: response.description,
+      });
     }
 
     const tags: Array<{
@@ -842,54 +947,14 @@ export default class OpenAPIUtil {
     };
   }
 
+  // The 404 (NOT_FOUND_RESPONSE), described once.
   public static getNotFoundResponseSchema(): JSONObject {
-    return {
-      "404": {
-        description:
-          "Not found. The record does not exist, belongs to another project, or is one you may not read - the same answer for each.",
-      },
-    };
+    return sharedErrorResponses([NOT_FOUND_RESPONSE]);
   }
 
+  // The error answers every endpoint has (GENERIC_ERROR_RESPONSES), described once.
   public static getGenericStatusResponseSchema(): JSONObject {
-    return {
-      "400": {
-        description:
-          "Bad request. This response indicates that the request was malformed or contained invalid data.",
-      },
-      "401": {
-        description:
-          "Unauthorized. This response indicates that the request requires user authentication.",
-      },
-      "402": {
-        description:
-          "Payment Required. This response indicates that the request requires payment or a valid subscription.",
-      },
-      "403": {
-        description:
-          "Forbidden. This response indicates that the server understood the request, but refuses to authorize it.",
-      },
-      "408": {
-        description:
-          "Request Timeout. This response indicates that the server timed out waiting for the request.",
-      },
-      "405": {
-        description:
-          "Project not found. This response indicates that the requested project does not exist or is not accessible.",
-      },
-      "415": {
-        description:
-          "Unable to reach server. This response indicates that the server is currently unreachable or down.",
-      },
-      "422": {
-        description:
-          "Not authorized. This response indicates that the user does not have permission to access the requested resource.",
-      },
-      "500": {
-        description:
-          "Internal Server Error. This response indicates that the server encountered an unexpected condition that prevented it from fulfilling the request.",
-      },
-    };
+    return sharedErrorResponses(GENERIC_ERROR_RESPONSES);
   }
 
   public static generateGetApiSpec(data: {

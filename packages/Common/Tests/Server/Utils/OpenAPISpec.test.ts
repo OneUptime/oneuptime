@@ -554,6 +554,21 @@ describe("OpenAPI specification", () => {
   });
 
   describe("responses", () => {
+    // A response as a generator reads it: the shared one it refers to, if so.
+    const resolved: (response: unknown) => JSONObject | undefined = (
+      response: unknown,
+    ): JSONObject | undefined => {
+      const ref: unknown = (response as JSONObject | undefined)?.["$ref"];
+
+      if (typeof ref !== "string") {
+        return response as JSONObject | undefined;
+      }
+
+      return (
+        ((spec["components"] as JSONObject)["responses"] || {}) as JSONObject
+      )[ref.replace("#/components/responses/", "")] as JSONObject | undefined;
+    };
+
     it("documents responses for every operation", () => {
       const missing: Array<string> = operations
         .filter((entry: { operation: Operation }) => {
@@ -615,9 +630,9 @@ describe("OpenAPI specification", () => {
 
       const missing: Array<string> = byId
         .filter((entry: { operation: Operation }) => {
-          const notFound: JSONObject | undefined = entry.operation.responses?.[
-            "404"
-          ] as JSONObject | undefined;
+          const notFound: JSONObject | undefined = resolved(
+            entry.operation.responses?.["404"],
+          );
 
           return !String(notFound?.["description"] || "").includes(
             "may not read",
@@ -628,6 +643,84 @@ describe("OpenAPI specification", () => {
         });
 
       expect(missing).toEqual([]);
+    });
+
+    /*
+     * The error answers are the same on every endpoint: each is described
+     * once, as a response of its own that each endpoint refers to (#12677),
+     * where its words were written out on each of about 3,100 endpoints.
+     */
+    it("describes each error answer once, as a response every endpoint refers to", () => {
+      const shared: Record<string, string> = {
+        "400": "BadRequest",
+        "401": "Unauthorized",
+        "402": "PaymentRequired",
+        "403": "Forbidden",
+        "404": "NotFound",
+        "405": "ProjectNotFound",
+        "408": "RequestTimeout",
+        "415": "ServerUnreachable",
+        "422": "NotAuthorized",
+        "500": "InternalServerError",
+      };
+      const problems: Array<string> = [];
+      let notFound: number = 0;
+
+      for (const entry of operations) {
+        const responses: JSONObject = entry.operation.responses || {};
+
+        for (const [status, name] of Object.entries(shared)) {
+          // Only an endpoint that names one record by its id answers 404.
+          if (status === "404" && responses[status] === undefined) {
+            continue;
+          }
+
+          if (status === "404") {
+            notFound++;
+          }
+
+          if (
+            JSON.stringify(responses[status]) !==
+            JSON.stringify({ $ref: `#/components/responses/${name}` })
+          ) {
+            problems.push(
+              `${entry.method.toUpperCase()} ${entry.path}: ${status} ${JSON.stringify(responses[status])}`,
+            );
+          }
+        }
+
+        // An error answer of its own would be written out: there is none.
+        for (const status of Object.keys(responses)) {
+          if (Number(status) >= 400 && !shared[status]) {
+            problems.push(
+              `${entry.method.toUpperCase()} ${entry.path}: ${status} is not shared`,
+            );
+          }
+        }
+      }
+
+      expect(problems).toEqual([]);
+      expect(operations.length).toBeGreaterThan(2000);
+      expect(notFound).toBeGreaterThan(300);
+
+      const responses: JSONObject = ((spec["components"] as JSONObject)[
+        "responses"
+      ] || {}) as JSONObject;
+
+      expect(Object.keys(responses).sort()).toEqual(
+        Object.values(shared).sort(),
+      );
+
+      for (const name of Object.values(shared)) {
+        expect(Object.keys(responses[name] as JSONObject)).toEqual([
+          "description",
+        ]);
+      }
+
+      expect(responses["BadRequest"]).toEqual({
+        description:
+          "Bad request. This response indicates that the request was malformed or contained invalid data.",
+      });
     });
 
     it("uses only numeric statuses or 'default' as response keys", () => {

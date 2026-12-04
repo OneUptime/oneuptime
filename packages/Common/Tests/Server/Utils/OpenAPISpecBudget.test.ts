@@ -74,6 +74,14 @@ import { JSONObject, JSONValue } from "../../../Types/JSON";
  * described once too, as schemas of their own every list refers to
  * (OpenAPI.ts, SHARED_FIELD_SCHEMAS), where each was written out on every
  * list (#12677): 24,628,552 bytes. This leaves room for about 1.5% more.
+ *
+ * Kept on 2026-12-04, too, when the error answers were described once
+ * (#12677): the same nine on each of 3,104 endpoints, and a 404 on the
+ * 1,488 that name a record by its id, had their words written out on
+ * each - 3.8 MB. Each is now a response of its own, published once, that
+ * every endpoint refers to (OpenAPI.ts, GENERIC_ERROR_RESPONSES):
+ * 22,426,066 bytes. This leaves room for about 11% more, within
+ * MAX_HEADROOM, so the budget stays.
  */
 const MAX_SPEC_BYTES: number = 25_000_000;
 
@@ -100,6 +108,10 @@ const MAX_SPEC_BYTES: number = 25_000_000;
  * Kept on 2026-12-04: 1,177,331 bytes gzipped, and 1,173,515 with a list's
  * limit, skip, countUpTo and isCountCapped described once (above). This
  * leaves room for about 2.3% more.
+ *
+ * Kept on 2026-12-04, too: 1,148,489 bytes gzipped with the error answers
+ * described once (above) - their words, the same on every endpoint, had
+ * compressed well. This leaves room for about 4.5% more.
  */
 const MAX_SPEC_GZIP_BYTES: number = 1_200_000;
 
