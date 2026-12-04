@@ -25,11 +25,33 @@ export const QUERY_CACHE_MAX_AGE_MS: number = 1000 * 60 * 60 * 24; // 24 hours
  * owner, even across OS process restarts. It also means BOTH the in-memory
  * cache and its persisted AsyncStorage snapshot MUST be cleared when a session
  * ends, which AuthProvider does on both the sign-out and auth-failure paths.
+ *
+ * react-query is told when the app leaves the screen and when the phone loses
+ * its network (api/queryManagers). The defaults below keep every query doing
+ * what it did before it was told:
+ *
+ *   - networkMode "always": a query asks the server whatever NetInfo says. A
+ *     query told it is offline would wait without failing and without
+ *     loading, and a screen that has never loaded would show its empty state -
+ *     "no incidents" - instead of its error. Mutations likewise fail offline
+ *     rather than wait and go through later, unseen.
+ *   - no refetch on coming back to the app, or on the network coming back: a
+ *     return would otherwise refetch every query of every screen still
+ *     mounted, tens of requests each time the app is switched to.
+ *
+ * A query that wants more asks for it: the tab bar's badge waits for the
+ * network and catches up on a return (hooks/useInboxBadgeCount).
  */
 export const queryClient: QueryClient = new QueryClient({
   defaultOptions: {
     queries: {
       gcTime: QUERY_CACHE_MAX_AGE_MS,
+      networkMode: "always",
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    },
+    mutations: {
+      networkMode: "always",
     },
   },
 });

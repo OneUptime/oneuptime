@@ -21,7 +21,35 @@ export interface InboxCategoryCounts {
   security: number;
 }
 
-const BADGE_POLL_INTERVAL_MS: number = 30_000;
+/*
+ * How the badge's two counts stay current. A new incident or alert that
+ * pages this phone arrives as a push, and the push refreshes them at once
+ * (notifications/pushRefresh). Asking the server on a timer is the safety
+ * net for what no push says - someone else resolving one, an incident that
+ * paged nobody here - so it asks once every two minutes: two requests, one
+ * a minute, where it was four a minute.
+ *
+ * Only while the app is on the screen and the phone has a network
+ * (api/queryManagers): the timer asks nothing in the background, and nothing
+ * offline. Coming back to the app, or the network coming back, catches the
+ * badge up when its counts are more than half a minute old.
+ */
+export const BADGE_POLL_INTERVAL_MS: number = 2 * 60 * 1000;
+export const BADGE_STALE_AFTER_MS: number = 30 * 1000;
+
+const BADGE_QUERY_OPTIONS: {
+  staleTime: number;
+  refetchInterval: number;
+  refetchOnWindowFocus: boolean;
+  refetchOnReconnect: boolean;
+  networkMode: "online";
+} = {
+  staleTime: BADGE_STALE_AFTER_MS,
+  refetchInterval: BADGE_POLL_INTERVAL_MS,
+  refetchOnWindowFocus: true,
+  refetchOnReconnect: true,
+  networkMode: "online",
+};
 
 function readOpenSecurityCountFromCache(
   queryClient: QueryClient,
@@ -83,8 +111,7 @@ export function useInboxCategoryCounts(): InboxCategoryCounts {
           unresolvedOnly: true,
         });
       },
-      staleTime: BADGE_POLL_INTERVAL_MS,
-      refetchInterval: BADGE_POLL_INTERVAL_MS,
+      ...BADGE_QUERY_OPTIONS,
     });
 
     setIncidentCount(observer.getCurrentResult().data?.count ?? 0);
@@ -119,8 +146,7 @@ export function useInboxCategoryCounts(): InboxCategoryCounts {
           unresolvedOnly: true,
         });
       },
-      staleTime: BADGE_POLL_INTERVAL_MS,
-      refetchInterval: BADGE_POLL_INTERVAL_MS,
+      ...BADGE_QUERY_OPTIONS,
     });
 
     setAlertCount(observer.getCurrentResult().data?.count ?? 0);
