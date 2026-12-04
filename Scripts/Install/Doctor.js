@@ -20,7 +20,6 @@ const { ingressRequestOf } = require("./FollowIngressPort");
 const {
   CONFIG_FILE,
   dockerFindings,
-  freeDiskBytes,
   hostFindings,
   isIpAddress,
   isValidLetsEncryptEmail,
@@ -31,6 +30,7 @@ const {
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
+const { diskAt } = require("./DataDisk");
 const { runningFindings } = require("./ScaleTiers");
 const { composeEnvOf } = require("./ComposeFiles");
 const { outOfMemoryAdvice } = require("./LowRamProfile");
@@ -1448,8 +1448,8 @@ const certificateFindings = (hostname, certificate, now, sslLog) => {
   ];
 };
 
-// Pure: free disk where Docker keeps its images and volumes.
-const diskFindings = (freeBytes, rootDirectory) => {
+// Pure: free disk where Docker keeps its images and volumes, of a disk of `totalBytes` when df said its size.
+const diskFindings = (freeBytes, rootDirectory, totalBytes) => {
   if (
     freeBytes !== null &&
     freeBytes !== undefined &&
@@ -1464,7 +1464,9 @@ const diskFindings = (freeBytes, rootDirectory) => {
     ];
   }
 
-  return fromPreflight(resourceFindings(0, freeBytes, rootDirectory));
+  return fromPreflight(
+    resourceFindings(0, freeBytes, rootDirectory, null, totalBytes),
+  );
 };
 
 // "1 thing to fix.", "3 things to fix, and 2 worth a look.", "Everything looks right."
@@ -1858,10 +1860,13 @@ const run = async (options) => {
       );
     }
 
+    const rootDiskSpace = diskAt(runInCwd, docker.docker.rootDirectory);
+
     add(
       diskFindings(
-        freeDiskBytes(runInCwd, docker.docker.rootDirectory),
+        rootDiskSpace ? rootDiskSpace.freeBytes : null,
         docker.docker.rootDirectory,
+        rootDiskSpace ? rootDiskSpace.totalBytes : null,
       ),
     );
   }

@@ -57,6 +57,7 @@ const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 const { CHANGED_DEFAULTS } = require("../../Scripts/Install/ChangedDefaults");
+const { DATA_DISK_URL } = require("../../Scripts/Install/DataDisk");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const ROOT_PACKAGE = JSON.parse(
@@ -2230,6 +2231,33 @@ describe("disk", () => {
 
   test("a disk it cannot measure says nothing", () => {
     expect(diskFindings(null, "/var/lib/docker")).toEqual([]);
+  });
+
+  test("less than a fifth of its disk free is worth a look, with the guide's section on a larger disk (#12919)", () => {
+    const gigabytes = 1000 * 1000 * 1000;
+
+    expect(
+      diskFindings(60 * gigabytes, "/var/lib/docker", 400 * gigabytes),
+    ).toEqual([
+      finding(
+        "warn",
+        `Only 60 GB free at /var/lib/docker, 15% of its disk, where Docker keeps its images and data. OneUptime's databases grow with your data: free up space or give them a larger disk (${DATA_DISK_URL}), or OneUptime may stop when the disk fills.`,
+      ),
+    ]);
+    expect(
+      diskFindings(80 * gigabytes, "/var/lib/docker", 400 * gigabytes),
+    ).toEqual([finding("ok", "80 GB free for Docker's images and data.")]);
+  });
+
+  test("npm run doctor reads the size of the disk with what is free on it (#12919)", async () => {
+    // 60 GB free on the fake df's disk of 512 GB: 11%.
+    const result = await runDoctor({
+      docker: { free: 60 * 1000 * 1000 * 1000 },
+    });
+
+    expect(result.output).toContain(
+      "  ! Only 60 GB free at /var/lib/docker, 11% of its disk, where Docker keeps its images and data.",
+    );
   });
 });
 

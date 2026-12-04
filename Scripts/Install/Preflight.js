@@ -22,6 +22,12 @@ const {
 } = require("./MemoryBudget");
 const { startFindings } = require("./ScaleTiers");
 const {
+  DATA_DISK_URL,
+  LOW_FREE_SHARE,
+  dataDiskFindings,
+  diskAt,
+} = require("./DataDisk");
+const {
   composeEnvOf,
   composeFilesOf,
   isFileIn,
@@ -52,9 +58,11 @@ const {
  *   - Docker: installed, running and usable by this user, with the Compose v2
  *     plugin (the `docker compose` command), and started at every boot
  *     where systemd runs it, so OneUptime comes back after a reboot.
- *   - Memory and disk: what Docker has, against what OneUptime needs. On a
- *     server with less than 16 GB, each service's memory limit is sized to
- *     it and written into config.env where config.env has none
+ *   - Memory and disk: what Docker has, against what OneUptime needs, and a
+ *     data root on a small disk while a larger one is mounted
+ *     (Scripts/Install/DataDisk.js says why). On a server with less than
+ *     16 GB, or with the scale overlay, each service's memory limit is sized
+ *     to it and written into config.env where config.env has none
  *     (Scripts/Install/MemoryBudget.js says why and how). Below 8 GB, on a
  *     terminal, the low-RAM profile is offered, and the answer written to
  *     config.env (Scripts/Install/LowRamProfile.js says why).
@@ -1162,28 +1170,12 @@ const dockerFindings = (runCommand, host) => {
  * The space free on the file system at `directory`, in bytes, from
  * `df -Pk` (POSIX output, 1024-byte blocks), or null when it cannot tell:
  * Docker Desktop keeps its data inside a virtual machine, at a path this
- * computer does not have.
+ * computer does not have. DataDisk.js's diskAt says the disk's size too.
  */
 const freeDiskBytes = (runCommand, directory) => {
-  if (!directory) {
-    return null;
-  }
+  const disk = diskAt(runCommand, directory);
 
-  const result = runCommand("df", ["-Pk", directory]);
-
-  if (!result || result.error || result.status !== 0) {
-    return null;
-  }
-
-  const lines = String(result.stdout || "")
-    .trim()
-    .split("\n");
-  const fields = (lines[lines.length - 1] || "").trim().split(/\s+/);
-  const available = Number(fields[3]);
-
-  return Number.isFinite(available) && fields.length >= 4
-    ? available * 1024
-    : null;
+  return disk ? disk.freeBytes : null;
 };
 
 // Whether Docker's memory is known, and less than OneUptime needs.
@@ -1196,9 +1188,17 @@ const isBelowMinimum = (memoryBytes) => {
  * { file, separator, offering }, COMPOSE_FILE and COMPOSE_PATH_SEPARATOR as
  * Compose gets them: below the minimum, the line says the low-RAM profile
  * runs when they name it, or how to turn it on, unless `offering`, when the
- * question that follows asks.
+ * question that follows asks. `totalBytes`, the size of the disk at
+ * `rootDirectory` when df said it: less than a fifth of it free is said
+ * too (#12919).
  */
-const resourceFindings = (memoryBytes, freeBytes, rootDirectory, compose) => {
+const resourceFindings = (
+  memoryBytes,
+  freeBytes,
+  rootDirectory,
+  compose,
+  totalBytes,
+) => {
   const findings = [];
   const given = compose || {};
 
@@ -1220,10 +1220,18 @@ const resourceFindings = (memoryBytes, freeBytes, rootDirectory, compose) => {
   }
 
   if (freeBytes !== null && freeBytes !== undefined) {
+    const freeShare = totalBytes > 0 ? freeBytes / totalBytes : null;
+    const makeRoom = `free up space or give them a larger disk (${DATA_DISK_URL}), or OneUptime may stop when the disk fills.`;
+
     if (freeBytes < MINIMUM_FREE_DISK_BYTES) {
       findings.push({
         level: "warn",
-        message: `Only ${gigabytes(freeBytes)} free at ${rootDirectory}, where Docker keeps its images and data. OneUptime's images take about ${IMAGES_SIZE_GB} GB and its databases grow with your data: free up space, or OneUptime may stop when the disk fills.`,
+        message: `Only ${gigabytes(freeBytes)} free at ${rootDirectory}, where Docker keeps its images and data. OneUptime's images take about ${IMAGES_SIZE_GB} GB and its databases grow with your data: ${makeRoom}`,
+      });
+    } else if (freeShare !== null && freeShare < LOW_FREE_SHARE) {
+      findings.push({
+        level: "warn",
+        message: `Only ${gigabytes(freeBytes)} free at ${rootDirectory}, ${Math.floor(freeShare * 100)}% of its disk, where Docker keeps its images and data. OneUptime's databases grow with your data: ${makeRoom}`,
       });
     } else {
       findings.push({
@@ -1806,13 +1814,19 @@ const run = async (options) => {
       }
     }
 
+    const disk = diskAt(runInCwd, docker.docker.rootDirectory);
+
     report(
       resourceFindings(
         0,
-        freeDiskBytes(runInCwd, docker.docker.rootDirectory),
+        disk ? disk.freeBytes : null,
         docker.docker.rootDirectory,
+        null,
+        disk ? disk.totalBytes : null,
       ),
     );
+    // A data root on a small disk while a larger one is mounted (#12919).
+    report(dataDiskFindings(runInCwd, disk, docker.docker.rootDirectory));
   }
 
   /*

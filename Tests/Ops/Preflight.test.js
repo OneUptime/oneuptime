@@ -63,6 +63,10 @@ const {
   run,
 } = require("../../Scripts/Install/Preflight");
 const {
+  DATA_DISK_URL,
+  LOW_FREE_SHARE,
+} = require("../../Scripts/Install/DataDisk");
+const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 const {
@@ -202,14 +206,17 @@ const answered = (stdout) => {
   return { status: 0, stdout: stdout, stderr: "" };
 };
 
-// Docker 29 with Compose 5, 16 GB, 120 GB free, and the stack it would start.
+/*
+ * Docker 29 with Compose 5, 16 GB, 120 GB free of a 500 GB disk (24%: less
+ * than a fifth free is said, #12919), and the stack it would start.
+ */
 function healthyDocker(overrides) {
   return Object.assign(
     {
       "docker info": answered("29.8.1|16000000000|/var/lib/docker\n"),
       "docker compose version": answered("5.5.1\n"),
       "df -Pk": answered(
-        "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 811000000 600000000 117187500 85% /\n",
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 488281250 371093750 117187500 76% /\n",
       ),
       "docker compose config": answered(JSON.stringify(renderedConfig())),
       "docker compose ps": answered(""),
@@ -1725,18 +1732,51 @@ describe("memory and disk", () => {
     }
   });
 
-  test("below 20 GB free where Docker keeps its data is said", () => {
+  test("below 20 GB free where Docker keeps its data is said, with the guide's section on a larger disk (#12919)", () => {
     expect(resourceFindings(0, 12 * GB, "/var/lib/docker")).toEqual([
       {
         level: "warn",
-        message:
-          "Only 12 GB free at /var/lib/docker, where Docker keeps its images and data. OneUptime's images take about 15 GB and its databases grow with your data: free up space, or OneUptime may stop when the disk fills.",
+        message: `Only 12 GB free at /var/lib/docker, where Docker keeps its images and data. OneUptime's images take about 15 GB and its databases grow with your data: free up space or give them a larger disk (${DATA_DISK_URL}), or OneUptime may stop when the disk fills.`,
       },
     ]);
     expect(resourceFindings(0, 120 * GB, "/var/lib/docker")).toEqual([
       { level: "ok", message: "120 GB free for Docker's images and data." },
     ]);
     expect(MINIMUM_FREE_DISK_BYTES).toBe(20 * GB);
+  });
+
+  test("less than a fifth of the disk free is said too, as ClickHouse's own finding has it (#12919)", () => {
+    expect(LOW_FREE_SHARE).toBe(0.2);
+    // 60 GB of a 400 GB disk: 15%.
+    expect(
+      resourceFindings(0, 60 * GB, "/var/lib/docker", null, 400 * GB),
+    ).toEqual([
+      {
+        level: "warn",
+        message: `Only 60 GB free at /var/lib/docker, 15% of its disk, where Docker keeps its images and data. OneUptime's databases grow with your data: free up space or give them a larger disk (${DATA_DISK_URL}), or OneUptime may stop when the disk fills.`,
+      },
+    ]);
+    // Just under a fifth is said as 19%.
+    expect(
+      resourceFindings(0, 79.6 * GB, "/var/lib/docker", null, 400 * GB)[0]
+        .message,
+    ).toContain(", 19% of its disk,");
+    // A fifth and more passes, and so does a disk whose size df did not say.
+    expect(
+      resourceFindings(0, 80 * GB, "/var/lib/docker", null, 400 * GB),
+    ).toEqual([
+      { level: "ok", message: "80 GB free for Docker's images and data." },
+    ]);
+    expect(resourceFindings(0, 60 * GB, "/var/lib/docker", null, null)).toEqual(
+      [{ level: "ok", message: "60 GB free for Docker's images and data." }],
+    );
+    // Below 20 GB, the line it always was.
+    expect(
+      resourceFindings(0, 12 * GB, "/var/lib/docker", null, 400 * GB)[0]
+        .message,
+    ).toContain(
+      "Only 12 GB free at /var/lib/docker, where Docker keeps its images and data. OneUptime's images take about 15 GB",
+    );
   });
 
   test("what cannot be read is not said", () => {
@@ -1770,6 +1810,68 @@ describe("memory and disk", () => {
     };
 
     expect(freeDiskBytes(real, "/")).toBeGreaterThan(0);
+  });
+});
+
+describe("npm start and the disk Docker keeps OneUptime's data on (#12919)", () => {
+  const HEADER = "Filesystem 1024-blocks Used Available Capacity Mounted on";
+  const mounted = (lines) => {
+    return answered(`${[HEADER].concat(lines).join("\n")}\n`);
+  };
+  // A data root on a 30 GB system disk with 25 GB free, and a 500 GB disk at /data.
+  const ROOT = "/dev/nvme0n1p1 29296875 4882813 24414062 17% /";
+  const DATA = "/dev/nvme1n1 488281250 9765625 478515625 2% /data";
+
+  test("a data root on a small disk while a larger one is mounted: the larger disk and the guide's section are named, and OneUptime starts", async () => {
+    const result = await runWith({
+      config: TEMPLATE,
+      docker: healthyDocker({
+        "df -Pk /var/lib/docker": mounted([ROOT]),
+        "df -Pkl": mounted([ROOT, "tmpfs 3274240 0 3274240 0% /dev/shm", DATA]),
+      }),
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.lines).toContain(
+      "  ✓ 25 GB free for Docker's images and data.",
+    );
+    expect(result.lines).toContain(
+      `  ! Docker keeps its data at /var/lib/docker, on a disk of 30 GB, while /data has 490 GB free. OneUptime's databases grow with your data: give them the larger disk, as the guide says: ${DATA_DISK_URL}`,
+    );
+  });
+
+  test("less than a fifth of a large disk free: said, with the guide's section, and df lists no other disk", async () => {
+    const docker = healthyDocker({
+      // 60 GB free of 500 GB: 12%.
+      "df -Pk /var/lib/docker": mounted([
+        "/dev/vda1 488281250 429687500 58593750 88% /",
+      ]),
+    });
+    const result = await runWith({ config: TEMPLATE, docker: docker });
+
+    expect(result.code).toBe(0);
+    expect(result.lines).toContain(
+      `  ! Only 60 GB free at /var/lib/docker, 12% of its disk, where Docker keeps its images and data. OneUptime's databases grow with your data: free up space or give them a larger disk (${DATA_DISK_URL}), or OneUptime may stop when the disk fills.`,
+    );
+    expect(
+      result.lines.filter((line) => {
+        return line.indexOf("on a disk of") !== -1;
+      }),
+    ).toEqual([]);
+  });
+
+  test("the healthy server of these tests says its disk passes, and df lists no other disk", async () => {
+    const answers = commands(healthyDocker());
+
+    expect(dockerFindings(answers.runCommand).docker.rootDirectory).toBe(
+      "/var/lib/docker",
+    );
+
+    const result = await runWith({ config: TEMPLATE });
+
+    expect(result.lines).toContain(
+      "  ✓ 120 GB free for Docker's images and data.",
+    );
   });
 });
 
@@ -3214,6 +3316,7 @@ describe("run as a script", () => {
       "MemoryBudget.js",
       "ScaleTiers.js",
       "ComposeFiles.js",
+      "DataDisk.js",
       "LowRamProfile.js",
       "EditConfig.js",
     ]) {
@@ -3341,6 +3444,7 @@ describe("npm start", () => {
         "MemoryBudget.js",
         "ScaleTiers.js",
         "ComposeFiles.js",
+        "DataDisk.js",
         "LowRamProfile.js",
         "ChangedDefaults.js",
         "EditConfig.js",
