@@ -342,6 +342,42 @@ directory. Attach this file to support tickets at
 [oneuptime.com/support](https://oneuptime.com/support) so we can help diagnose
 faster.
 
+## Errors in the logs
+
+With `--logs` the report also shows the errors each of OneUptime's pods
+logged in the last hour, as `npm run doctor -- --logs` does on Docker
+Compose: nginx, the app, the workers, ingest, the telemetry writer, the
+probes, PostgreSQL, ClickHouse, Valkey and the migrate Job. It reads every
+replica and every container, init containers too, and for a container that
+restarted, the run before the restart, whose log says why it stopped. Each
+line starts with its pod and its time, and each component shows its last 10
+errors and how many there were:
+
+```console
+./diagnose.sh --logs                     # the last hour
+./diagnose.sh --logs --since 6h          # the last 6 hours (90m, 2d)
+./diagnose.sh --logs --component nginx   # nginx's pods only
+```
+
+A component is what a pod's `app` label names after the release name:
+`app`, `nginx`, `clickhouse`, `migrate`, `probe-one`; `--component probe`
+reads every probe. A line is an error when it says error, fatal, exception,
+panic, failed or unhandled, the words the doctor looks for; a stack trace's
+frames are left out.
+
+Without the script, kubectl reads the same logs, as every pod of OneUptime
+carries the label `appname=oneuptime`:
+
+```console
+kubectl logs -n <namespace> -l appname=oneuptime --all-containers --prefix --timestamps --since=1h --tail=-1 --ignore-errors \
+  | grep -iwE 'error|fatal|exception|panic|failed|unhandled'
+```
+
+With a label, kubectl reads only the last 10 lines of each log unless
+`--tail=-1` says otherwise, and stops at the first pod still starting unless
+`--ignore-errors` says otherwise. The run before a pod's last restart:
+`kubectl logs <pod> -n <namespace> --previous`.
+
 ## Exit codes
 
 It exits the way `npm run doctor` does on Docker Compose, so a pipeline, a
@@ -363,5 +399,6 @@ still exits `2`.
 ./diagnose.sh --no-color          # plain text (for piping/logging)
 ./diagnose.sh --output report.txt # custom report file path to send to OneUptime support
 ./diagnose.sh --context staging   # check the cluster of another kubectl context
+./diagnose.sh --logs              # and the errors each pod logged (--since, --component)
 ./diagnose.sh --exit-zero         # exit 0 whatever it finds
 ```
