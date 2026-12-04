@@ -83,6 +83,37 @@ tests:
       - isNullOrEmpty:
           path: spec.template.spec.containers[0].env[?(@.name == "LETS_ENCRYPT_ACCOUNT_KEY")].value
 
+  # #12983: a project's owners are emailed about its custom domains'
+  # certificates unless letsEncrypt.customDomainCertificateEmails is false.
+  - it: emails a project's owners about its custom domains' certificates by default
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CUSTOM_DOMAIN_CERTIFICATE_EMAILS
+            value: "true"
+
+  - it: sends no such email with letsEncrypt.customDomainCertificateEmails false
+    templates:
+      - templates/worker.yaml
+    set:
+      worker.enabled: true
+      letsEncrypt.customDomainCertificateEmails: false
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CUSTOM_DOMAIN_CERTIFICATE_EMAILS
+            value: "false"
+
   - it: keeps an account key of the operator's own alongside letsEncrypt.enabled
     templates:
       - templates/app.yaml

@@ -69013,5 +69013,8 @@
   "The certificate is not valid yet, so browsers would refuse it. Paste it once its validity has started, or paste one that is valid now.": "The certificate is not valid yet, so browsers would refuse it. Paste it once its validity has started, or paste one that is valid now.",
   "Uploaded certificate expires soon. Upload a renewed one.": "Uploaded certificate expires soon. Upload a renewed one.",
   "Uploaded certificate expired. Upload a renewed one.": "Uploaded certificate expired. Upload a renewed one.",
-  "{{domain}} doesn't open status page {{statusPage}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} doesn't open status page {{statusPage}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate."
+  "{{domain}} doesn't open status page {{statusPage}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} doesn't open status page {{statusPage}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.",
+  "Certificate Notice": "Certificate Notice",
+  "The SSL certificate of {{domain}} has failed to renew for more than a day: {{reason}} Status page {{statusPage}} stops opening over HTTPS on it on {{time}}.": "The SSL certificate of {{domain}} has failed to renew for more than a day: {{reason}} Status page {{statusPage}} stops opening over HTTPS on it on {{time}}.",
+  "{{domain}} no longer points to OneUptime, so its SSL certificate can't be renewed. Point its CNAME record back to OneUptime before {{time}}, when status page {{statusPage}} stops opening over HTTPS on it.": "{{domain}} no longer points to OneUptime, so its SSL certificate can't be renewed. Point its CNAME record back to OneUptime before {{time}}, when status page {{statusPage}} stops opening over HTTPS on it."
 }

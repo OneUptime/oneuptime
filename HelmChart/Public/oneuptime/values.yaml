@@ -2942,6 +2942,11 @@ letsEncrypt:
   # Email address to register with letsencrypt for notifications
   # Example: "hello@yourcompany.com"
   email:
+  # A project's owners are emailed when a certificate of one of its custom
+  # domains - free or uploaded - is about to stop working for a cause only
+  # they can fix, such as a removed DNS record. false sends no such email;
+  # the project's Setup Health says it anyway.
+  customDomainCertificateEmails: true
 
 script:
   workflowScriptTimeoutInMs: 5000

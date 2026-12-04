@@ -32,6 +32,7 @@ import {
   SETUP_HEALTH_RECORD_KINDS_WITH_A_PAGE,
   SETUP_HEALTH_RESPONDER_REASON_ORDER,
   SETUP_HEALTH_WORDS,
+  SetupHealthCertificateEndingReason,
   SetupHealthCertificateReason,
   SetupHealthCheck,
   SetupHealthCollectorResourceFact,
@@ -1976,6 +1977,97 @@ describe("a custom domain's certificate", () => {
         return finding.check;
       }),
     ).toEqual([SetupHealthCheck.StatusPageDomainNotVerified]);
+  });
+
+  /*
+   * #12983: what the daily run found about to stop a free certificate
+   * working, and emailed the project's owners of - at the top of the page,
+   * with the day it stops working, in the reader's way.
+   */
+  test("a domain whose CNAME record was removed, 20 days before its certificate expires, is at the top, with the day", () => {
+    const stopsWorkingAt: string = daysAgo(-20);
+    const findings: Array<SetupHealthFinding> = findingsFor(
+      verified({
+        certificate: { expiresAt: stopsWorkingAt, hasOrderFailed: true },
+        certificateNotice: {
+          reason: SetupHealthCertificateEndingReason.CnameRemoved,
+          why: "We could not renew the certificate of status.acme.com because its CNAME record could not be verified.",
+          stopsWorkingAt: stopsWorkingAt,
+        },
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      check: SetupHealthCheck.StatusPageDomainCertificateEnding,
+      level: SetupHealthLevel.WorthFixing,
+      reason: SetupHealthCertificateEndingReason.CnameRemoved,
+      fix: SetupHealthFix.StatusPageDomains,
+      fixRecordId: STATUS_PAGE,
+      startsAt: stopsWorkingAt,
+    });
+    expect(findings[0]!.sentence).toBe(
+      `status.acme.com no longer points to OneUptime, so its SSL certificate can't be renewed. Point its CNAME record back to OneUptime before ${formatEnglishTime(stopsWorkingAt)}, when status page Acme Status stops opening over HTTPS on it.`,
+    );
+    expect(SETUP_HEALTH_CHECK_ORDER[0]).toBe(
+      SetupHealthCheck.StatusPageDomainCertificateEnding,
+    );
+  });
+
+  test("a renewal failing for a day says Let's Encrypt's reason", () => {
+    const stopsWorkingAt: string = daysAgo(-10);
+    const why: string =
+      "Let's Encrypt refused the certificate for status.acme.com: CAA record for acme.com prevents issuance.";
+
+    const findings: Array<SetupHealthFinding> = findingsFor(
+      verified({
+        certificate: { expiresAt: stopsWorkingAt, hasOrderFailed: true },
+        certificateNotice: {
+          reason: SetupHealthCertificateEndingReason.RenewalFailing,
+          why: why,
+          stopsWorkingAt: stopsWorkingAt,
+        },
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.sentence).toBe(
+      `The SSL certificate of status.acme.com has failed to renew for more than a day: ${why} Status page Acme Status stops opening over HTTPS on it on ${formatEnglishTime(stopsWorkingAt)}.`,
+    );
+  });
+
+  test("a certificate renewed since, one past its date, or an uploaded one is no such finding", () => {
+    const stopsWorkingAt: string = daysAgo(-10);
+    const notice: SetupHealthDomainFact["certificateNotice"] = {
+      reason: SetupHealthCertificateEndingReason.CnameRemoved,
+      why: "We could not renew the certificate of status.acme.com.",
+      stopsWorkingAt: stopsWorkingAt,
+    };
+
+    for (const domain of [
+      verified({
+        certificate: { expiresAt: daysAgo(-89), hasOrderFailed: false },
+        certificateNotice: notice,
+      }),
+      verified({
+        certificate: { expiresAt: daysAgo(1), hasOrderFailed: true },
+        certificateNotice: { ...notice, stopsWorkingAt: daysAgo(1) },
+      }),
+      verified({
+        isCustomCertificate: true,
+        uploadedCertificateExpiresAt: daysAgo(-90),
+        certificate: null,
+        certificateNotice: notice,
+      }),
+    ]) {
+      expect(
+        findingsFor(domain).filter((finding: SetupHealthFinding): boolean => {
+          return (
+            finding.check === SetupHealthCheck.StatusPageDomainCertificateEnding
+          );
+        }),
+      ).toEqual([]);
+    }
   });
 
   test("a domain an hour and more after it was added, or with no date, is past the grace", () => {

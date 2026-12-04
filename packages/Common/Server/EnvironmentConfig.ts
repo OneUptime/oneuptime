@@ -464,6 +464,15 @@ export const CustomDomainCertificatesFromLetsEncrypt: boolean =
     process.env["CUSTOM_DOMAIN_CERTIFICATES"],
   );
 
+/*
+ * CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false: the owners of a project are not
+ * emailed when one of its custom domains' certificates is about to stop
+ * working for a cause of its own (#12983, CustomDomainCertificateNotices).
+ * On unless set to false; the project's Setup health says it either way.
+ */
+export const CustomDomainCertificateEmails: boolean =
+  process.env["CUSTOM_DOMAIN_CERTIFICATE_EMAILS"] !== "false";
+
 export const DatabasePort: Port = new Port(
   process.env["DATABASE_PORT"] || "5432",
 );

@@ -5343,6 +5343,9 @@
                         "string",
                         "null"
                     ]
+                },
+                "customDomainCertificateEmails": {
+                    "type": "boolean"
                 }
             },
             "additionalProperties": false

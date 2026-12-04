@@ -20,6 +20,7 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
+import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
@@ -746,6 +747,34 @@ export default class DashboardDomain extends BaseModel {
     unique: false,
   })
   public customCertificateExpiresAt?: Date = undefined;
+
+  /*
+   * What OneUptime last found about to stop this domain's certificate
+   * working, for a cause only its project can fix, and when the project's
+   * owners were emailed of it (#12983, CustomDomainCertificateNotice): kept
+   * by the daily run that emails them (CustomDomainCertificateNotices), and
+   * read by the project's Setup health. OneUptime's own: never read or
+   * written through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    computed: true,
+    type: TableColumnType.JSON,
+    title: "Certificate Notice",
+    description:
+      "What OneUptime last found about to stop this domain's certificate working, and when the project's owners were emailed of it.",
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public certificateNotice?: JSONObject = undefined;
 
   /*
    * When a reissue of this domain's Let's Encrypt certificate was last

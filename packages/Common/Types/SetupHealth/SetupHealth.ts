@@ -124,6 +124,11 @@ export enum SetupHealthCheck {
   StatusPageShowsNoMonitor = "status_page_shows_no_monitor",
   StatusPageDomainNotVerified = "status_page_domain_not_verified",
   StatusPageDomainCertificateFailed = "status_page_domain_certificate_failed",
+  /*
+   * A custom domain whose certificate is about to stop working, for a cause
+   * only the project can fix (#12983): its owners are emailed of it too.
+   */
+  StatusPageDomainCertificateEnding = "status_page_domain_certificate_ending",
   OneOwner = "one_owner",
   WorkspaceNotUsed = "workspace_not_used",
   TelemetryNotWatched = "telemetry_not_watched",
@@ -154,6 +159,8 @@ export enum SetupHealthCheck {
  * first, then what is checked and shown, then the project.
  */
 export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
+  // At the top of its level: a domain about to stop opening over HTTPS (#12983).
+  SetupHealthCheck.StatusPageDomainCertificateEnding,
   SetupHealthCheck.ServerCannotSend,
   SetupHealthCheck.NoBalance,
   SetupHealthCheck.ChannelOff,
@@ -333,6 +340,18 @@ export enum SetupHealthCertificateReason {
 }
 
 /*
+ * Why a custom domain's free certificate is about to stop working
+ * (StatusPageDomainCertificateEnding's reasons, #12983): what the daily run
+ * found and emailed the project's owners of (CustomDomainCertificateNotice).
+ * Its renewal has failed for a day with under three weeks left, or its
+ * CNAME record no longer points here while the certificate still serves.
+ */
+export enum SetupHealthCertificateEndingReason {
+  RenewalFailing = "renewal_failing",
+  CnameRemoved = "cname_removed",
+}
+
+/*
  * AN OWNER NO CREATED EMAIL REACHES (OwnerNotEmailed's subjects, #9371):
  * what names them, and why the email can't reach them - each with its own
  * record and fix, as the When this goes down card links it:
@@ -440,6 +459,9 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   statusPageDomainNotVerified: string;
   statusPageDomainCertificateFailed: Readonly<
     Record<SetupHealthCertificateReason, string>
+  >;
+  statusPageDomainCertificateEnding: Readonly<
+    Record<SetupHealthCertificateEndingReason, string>
   >;
   oneOwner: string;
   workspaceNotUsed: string;
@@ -600,6 +622,14 @@ export const SETUP_HEALTH_WORDS: Readonly<{
     ),
     [SetupHealthCertificateReason.UploadedExpired]: translationKey(
       "{{domain}} doesn't open status page {{statusPage}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.",
+    ),
+  },
+  statusPageDomainCertificateEnding: {
+    [SetupHealthCertificateEndingReason.RenewalFailing]: translationKey(
+      "The SSL certificate of {{domain}} has failed to renew for more than a day: {{reason}} Status page {{statusPage}} stops opening over HTTPS on it on {{time}}.",
+    ),
+    [SetupHealthCertificateEndingReason.CnameRemoved]: translationKey(
+      "{{domain}} no longer points to OneUptime, so its SSL certificate can't be renewed. Point its CNAME record back to OneUptime before {{time}}, when status page {{statusPage}} stops opening over HTTPS on it.",
     ),
   },
   oneOwner: translationKey(
@@ -895,6 +925,20 @@ export interface SetupHealthDomainFact {
    * issues free certificates. Undefined or null when not read.
    */
   certificate?: SetupHealthDomainCertificateFact | null | undefined;
+  /*
+   * What the daily run found about to stop its free certificate working,
+   * and emailed the project's owners of (#12983); null or left out when
+   * nothing, or by a server from before it was kept.
+   */
+  certificateNotice?: SetupHealthDomainCertificateNoticeFact | null | undefined;
+}
+
+export interface SetupHealthDomainCertificateNoticeFact {
+  reason: SetupHealthCertificateEndingReason;
+  // Why, in English: the words of its last failed order (#12969).
+  why: string;
+  // When its certificate expires, as an ISO date.
+  stopsWorkingAt: string;
 }
 
 export interface SetupHealthDomainCertificateFact {
@@ -2118,6 +2162,78 @@ export function getStatusPageDomainCertificateFindings(
 }
 
 /*
+ * A status page's custom domain whose free certificate is about to stop
+ * working, for a cause only the project can fix (#12983), as the daily run
+ * found it and emailed the project's owners: at the top of the page, so
+ * whoever opens it sees it too, the email or not.
+ */
+export function getStatusPageDomainCertificateEndingFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const now: number = new Date(facts.now).getTime();
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const domain of facts.statusPageDomains) {
+    const notice: SetupHealthDomainCertificateNoticeFact | null | undefined =
+      domain.certificateNotice;
+
+    if (!notice || domain.isCustomCertificate) {
+      continue;
+    }
+
+    const stopsWorkingAt: number = new Date(notice.stopsWorkingAt).getTime();
+    const servedUntil: number = domain.certificate?.expiresAt
+      ? new Date(domain.certificate.expiresAt).getTime()
+      : Number.NaN;
+
+    /*
+     * Past its date, the Custom Domains Status column says it expired; a
+     * certificate renewed since the run found it has put it right.
+     */
+    if (
+      Number.isNaN(stopsWorkingAt) ||
+      stopsWorkingAt <= now ||
+      (!Number.isNaN(servedUntil) && servedUntil !== stopsWorkingAt)
+    ) {
+      continue;
+    }
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.StatusPageDomainCertificateEnding,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.StatusPageDomain,
+          id: domain.id,
+          name: domain.fullDomain,
+        },
+        reason: notice.reason,
+        related: [
+          {
+            kind: SetupHealthRecordKind.StatusPage,
+            id: domain.statusPageId,
+            name: domain.statusPageName,
+          },
+        ],
+        fix: SetupHealthFix.StatusPageDomains,
+        fixRecordId: domain.statusPageId,
+        words:
+          SETUP_HEALTH_WORDS.statusPageDomainCertificateEnding[notice.reason],
+        values: {
+          domain: domain.fullDomain,
+          statusPage: domain.statusPageName,
+          reason: notice.why,
+          time: formatEnglishTime(notice.stopsWorkingAt),
+        },
+        startsAt: notice.stopsWorkingAt,
+      }),
+    );
+  }
+
+  return findings;
+}
+
+/*
  * A project with more than one person and only one owner: nobody else can
  * manage its billing, members and settings while they are away.
  */
@@ -2721,6 +2837,7 @@ export const SETUP_HEALTH_RULES: ReadonlyArray<
   getStatusPageFindings,
   getStatusPageDomainFindings,
   getStatusPageDomainCertificateFindings,
+  getStatusPageDomainCertificateEndingFindings,
   getOwnerFindings,
   getWorkspaceFindings,
   getTelemetryFindings,

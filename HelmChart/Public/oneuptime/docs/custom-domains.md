@@ -16,6 +16,7 @@ gateway itself on ports 80 and 443.
 | `letsEncrypt.enabled`    | Free certificates for custom domains with `ssl.provision: false`.  | `false` |    |
 | `letsEncrypt.accountKey` | Optional: a key of your own instead of the one OneUptime makes. A private key generated via `openssl`, then base64-encoded. | `` |    |
 | `letsEncrypt.email`      | Email address registered with Let's Encrypt for notifications.     | `` | 🚨 |
+| `letsEncrypt.customDomainCertificateEmails` | Email a project's owners when a certificate of one of its custom domains, free or uploaded, is about to stop working for a cause only they can fix. `false` sends no such email; the project's Setup Health says it anyway. | `true` |    |
 
 With none of `ssl.provision`, `letsEncrypt.enabled` and `letsEncrypt.accountKey`,
 OneUptime orders no certificates for custom domains: a domain is live as soon

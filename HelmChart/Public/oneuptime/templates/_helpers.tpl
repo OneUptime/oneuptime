@@ -3535,6 +3535,13 @@ the account key, as it does with ssl.provision.
 - name: CUSTOM_DOMAIN_CERTIFICATES
   value: {{ ternary "letsencrypt" "" (eq (toString (($.Values.letsEncrypt).enabled)) "true") | quote }}
 
+{{- /*
+letsEncrypt.customDomainCertificateEmails: false stops the emails to a
+project's owners about its custom domains' certificates (#12983).
+*/}}
+- name: CUSTOM_DOMAIN_CERTIFICATE_EMAILS
+  value: {{ ternary "false" "true" (eq (toString (($.Values.letsEncrypt).customDomainCertificateEmails)) "false") | quote }}
+
 - name: LETS_ENCRYPT_ACCOUNT_KEY
   {{- $leExistingSecret := include "oneuptime.letsEncrypt.existingSecretName" $ }}
   {{- if $leExistingSecret }}
