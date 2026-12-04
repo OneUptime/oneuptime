@@ -64,6 +64,8 @@ const PAGES: Array<string> = [
   "App/FeatureSet/StatusPage/views/index.ejs",
   "Common/Server/Views/Partials/Head.ejs",
   "App/FeatureSet/Identity/Views/Partials/Head.ejs",
+  // Its right-to-left pages only (App/Tests/FeatureSet/Docs/PersianDocsFont.test.ts).
+  "App/FeatureSet/Docs/Views/Partials/Head.ejs",
 ];
 
 const LOCALE_DIRECTORIES: Array<string> = [

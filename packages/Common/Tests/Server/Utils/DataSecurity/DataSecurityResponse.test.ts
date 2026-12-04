@@ -21,7 +21,10 @@ import {
   DataSecurityResponseUnavailableReason,
 } from "../../../../Types/DataSecurity/DataSecurityApiTypes";
 import { DataSecurityResponseAction } from "../../../../Types/DataSecurity/DataSecurityResponseAction";
-import { DataStoreKind } from "../../../../Types/DataSecurity/DataStoreKind";
+import {
+  DataStoreKind,
+  getDataStoreKindInfo,
+} from "../../../../Types/DataSecurity/DataStoreKind";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
@@ -80,6 +83,15 @@ function storeOf(data: {
   row.region = "eu-west-1";
   row.cloudAccountNumber = "123456789012";
   row.isPublicByDesign = Boolean(data.isPublicByDesign);
+
+  // Its cloud, as discovery writes it from its kind.
+  const provider: string | undefined = getDataStoreKindInfo(
+    data.kind,
+  )?.provider;
+
+  if (provider) {
+    row.provider = provider;
+  }
 
   if (data.connected !== false) {
     row.cloudConnectionId = CONNECTION_ID;
@@ -332,7 +344,7 @@ describe("what a store can take now", () => {
 });
 
 describe("running one", () => {
-  test("Block public access on an S3 bucket: the bucket, its Region and account go to the cloud; the feed says what was done; the connection is read again", async () => {
+  test("Block public access on an S3 bucket: the bucket, its Region and account go to the cloud; the feed says what was done; the connection reads the bucket's account again", async () => {
     const outcome: { changed: boolean; summary: string } =
       await DataSecurityResponse.run({
         projectId: PROJECT_ID,
@@ -360,12 +372,35 @@ describe("running one", () => {
         userId: USER_ID,
       }),
     );
+    /*
+     * Of an AWS organization, the bucket's own account, not every account
+     * of it (#12694).
+     */
     expect(readSpy).toHaveBeenCalledWith({
       projectId: PROJECT_ID,
       cloudConnectionId: CONNECTION_ID,
+      accountIds: ["123456789012"],
     });
     // Run from no issue: no issue's timeline is written.
     expect(issueFeedSpy).not.toHaveBeenCalled();
+  });
+
+  test("a bucket whose account is not known: its whole connection is read again", async () => {
+    store = storeOf({ kind: DataStoreKind.AwsS3Bucket });
+    delete store.cloudAccountNumber;
+
+    await DataSecurityResponse.run({
+      projectId: PROJECT_ID,
+      dataStoreId: STORE_ID,
+      action: DataSecurityResponseAction.BlockPublicAccess,
+    });
+
+    expect(readSpy).toHaveBeenCalledTimes(1);
+    expect(readSpy.mock.calls[0]![0]).toEqual({
+      projectId: PROJECT_ID,
+      cloudConnectionId: CONNECTION_ID,
+    });
+    expect(readSpy.mock.calls[0]![0].accountIds).toBeUndefined();
   });
 
   test("run from an issue, the issue's timeline says what was done and that the store is checked again", async () => {
@@ -447,6 +482,9 @@ describe("running one", () => {
       resourceId: accountId,
     });
     expect(s3Spy).not.toHaveBeenCalled();
+    // Not an AWS store: its whole connection is read again (#12694).
+    expect(readSpy).toHaveBeenCalledTimes(1);
+    expect(readSpy.mock.calls[0]![0].accountIds).toBeUndefined();
   });
 
   test("a bucket marked public by design is refused before any cloud is asked", async () => {

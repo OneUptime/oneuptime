@@ -132,7 +132,8 @@ import { ColumnAccessControl } from "Common/Types/BaseDatabase/AccessControl";
 import Dictionary from "Common/Types/Dictionary";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 
 /*

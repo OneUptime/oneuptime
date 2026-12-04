@@ -46,10 +46,8 @@ import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorized
 import { JSONObject } from "../../../../../Types/JSON";
 import MonitorSecretAccess from "../../../../../Types/Monitor/MonitorSecretAccess";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import UserType from "../../../../../Types/UserType";
 import {
   DatabaseOperation,

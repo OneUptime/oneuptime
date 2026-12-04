@@ -86,7 +86,8 @@ import {
   SiteHealthRollupPolicy,
   getSiteHealthRollupPolicyLabel,
 } from "Common/Types/NetworkSite/SiteHealthRollupPolicy";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { DEFAULT_SYSLOG_RECEIVER_PORT } from "Common/Types/Syslog/SyslogReceiverDefaults";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import TemplateVariablesCatalog, {

@@ -21,6 +21,7 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -59,6 +60,7 @@ import IncidentEpisode from "./IncidentEpisode";
 })
 @CrudApiEndpoint(new Route("/on-call-duty-policy-execution-log-timeline"))
 @OwnedThrough("onCallDutyPolicyId", OnCallDutyPolicy)
+@TimeOrderedIds()
 @Entity({
   name: "OnCallDutyPolicyExecutionLogTimeline",
 })

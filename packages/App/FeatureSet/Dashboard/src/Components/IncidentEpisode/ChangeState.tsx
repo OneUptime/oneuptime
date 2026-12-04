@@ -76,7 +76,21 @@ export interface ComponentProps {
    * shown beside the state actions.
    */
   secondaryActions?: Array<EventPanelAction> | undefined;
+  /*
+   * What the page does after a state action. Awaited: when the page hands
+   * the header its states and timeline, this is the page reading the
+   * timeline again, and the header holds its buttons until it has (#12706).
+   */
   onActionComplete: () => void | Promise<void>;
+  /*
+   * The project's incident states and this episode's state timeline, as the
+   * page read them (#12706, as #12443 did for an incident's header). Handed
+   * down, the header reads neither itself - not as it mounts, not when
+   * refreshToken is bumped, not after its own state actions - only the
+   * episode. Without them, as on its own, it reads all three.
+   */
+  states?: Array<IncidentState> | undefined;
+  stateTimeline?: Array<IncidentEpisodeStateTimeline> | undefined;
   /*
    * Bump to reload the header after the episode changed somewhere else on
    * the page (an edit in the details card, say). The header stays on screen
@@ -126,12 +140,21 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
   const [refreshError, setRefreshError] = useState<string>("");
 
   const [episode, setEpisode] = useState<IncidentEpisode | null>(null);
-  const [incidentStates, setIncidentStates] = useState<Array<IncidentState>>(
+  const [ownIncidentStates, setIncidentStates] = useState<Array<IncidentState>>(
     [],
   );
-  const [episodeStateTimelines, setEpisodeStateTimelines] = useState<
+  const [ownEpisodeStateTimelines, setEpisodeStateTimelines] = useState<
     Array<IncidentEpisodeStateTimeline>
   >([]);
+
+  // The page's, when it hands them down (#12706); else the header's own.
+  const isHandedDown: boolean = Boolean(props.states && props.stateTimeline);
+  const incidentStates: Array<IncidentState> =
+    props.states && props.stateTimeline ? props.states : ownIncidentStates;
+  const episodeStateTimelines: Array<IncidentEpisodeStateTimeline> =
+    props.states && props.stateTimeline
+      ? props.stateTimeline
+      : ownEpisodeStateTimelines;
 
   const [selectedIncidentState, setSelectedIncidentState] = useState<
     IncidentState | undefined
@@ -160,10 +183,15 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
         throw new BadDataException("ProjectId not found.");
       }
 
+      /*
+       * Handed its states and timeline by the page, the header reads the
+       * episode alone: the page reads the timeline again itself, and hands
+       * it down (#12706).
+       */
       const [loadedEpisode, loadedStates, loadedTimelines]: [
         IncidentEpisode | null,
-        ListResult<IncidentState>,
-        ListResult<IncidentEpisodeStateTimeline>,
+        ListResult<IncidentState> | null,
+        ListResult<IncidentEpisodeStateTimeline> | null,
       ] = await Promise.all([
         ModelAPI.getItem<IncidentEpisode>({
           modelType: IncidentEpisode,
@@ -190,45 +218,49 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
             },
           },
         }),
-        ModelAPI.getList<IncidentState>({
-          modelType: IncidentState,
-          query: {
-            projectId: projectId,
-          },
-          limit: 99,
-          skip: 0,
-          select: {
-            _id: true,
-            isResolvedState: true,
-            isAcknowledgedState: true,
-            isCreatedState: true,
-            name: true,
-            color: true,
-            order: true,
-            isArchived: true,
-          },
-          sort: {
-            order: SortOrder.Ascending,
-          },
-          requestOptions: {},
-        }),
-        ModelAPI.getList<IncidentEpisodeStateTimeline>({
-          modelType: IncidentEpisodeStateTimeline,
-          query: {
-            incidentEpisodeId: props.episodeId,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            incidentStateId: true,
-            startsAt: true,
-          },
-          sort: {
-            startsAt: SortOrder.Ascending,
-          },
-          requestOptions: {},
-        }),
+        isHandedDown
+          ? Promise.resolve(null)
+          : ModelAPI.getList<IncidentState>({
+              modelType: IncidentState,
+              query: {
+                projectId: projectId,
+              },
+              limit: 99,
+              skip: 0,
+              select: {
+                _id: true,
+                isResolvedState: true,
+                isAcknowledgedState: true,
+                isCreatedState: true,
+                name: true,
+                color: true,
+                order: true,
+                isArchived: true,
+              },
+              sort: {
+                order: SortOrder.Ascending,
+              },
+              requestOptions: {},
+            }),
+        isHandedDown
+          ? Promise.resolve(null)
+          : ModelAPI.getList<IncidentEpisodeStateTimeline>({
+              modelType: IncidentEpisodeStateTimeline,
+              query: {
+                incidentEpisodeId: props.episodeId,
+              },
+              limit: LIMIT_PER_PROJECT,
+              skip: 0,
+              select: {
+                _id: true,
+                incidentStateId: true,
+                startsAt: true,
+              },
+              sort: {
+                startsAt: SortOrder.Ascending,
+              },
+              requestOptions: {},
+            }),
       ]);
 
       if (requestId !== requestIdRef.current) {
@@ -236,8 +268,14 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
       }
 
       setEpisode(loadedEpisode);
-      setIncidentStates(loadedStates.data);
-      setEpisodeStateTimelines(loadedTimelines.data);
+
+      if (loadedStates) {
+        setIncidentStates(loadedStates.data);
+      }
+
+      if (loadedTimelines) {
+        setEpisodeStateTimelines(loadedTimelines.data);
+      }
       setError("");
       setRefreshError("");
       hasLoadedRef.current = true;
@@ -757,7 +795,11 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
           onSuccess={async (): Promise<void> => {
             setShowModal(false);
 
-            // Reload so the state, duration and actions reflect the change.
+            /*
+             * Read again so the state, duration and actions reflect the
+             * change: the episode here and, handed down, the timeline by the
+             * page (onActionComplete, awaited below).
+             */
             await loadHeader();
 
             await props.onActionComplete();

@@ -40,9 +40,9 @@ import NetworkAlertPolicyScope from "../../../Types/NetworkDevice/NetworkAlertPo
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
   PermissionProps,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
 import {
   readsOfRowsCallerMayWrite,

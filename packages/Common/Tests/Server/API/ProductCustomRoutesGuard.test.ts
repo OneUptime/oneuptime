@@ -298,6 +298,14 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
     products: [ProductKey.OnCall],
     leftAlone: {},
   },
+  "packages/Common/Server/API/OnCallDutyPolicyTimeLogAPI.ts": {
+    products: [ProductKey.OnCall],
+    leftAlone: {
+      // User On-Call Time's minutes on call, by person (#12444).
+      "`${new this.entityType().getCrudApiPath()?.toString()}${ON_CALL_TIME_BY_USER_PATH}`":
+        READ,
+    },
+  },
   "packages/Common/Server/API/OnCallDutyPolicyUserOverrideAPI.ts": {
     products: [ProductKey.OnCall],
     leftAlone: {},
@@ -1467,6 +1475,12 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          */
         "packages/App/FeatureSet/Notification/API/ServerTestSend.ts": 4,
         "packages/App/FeatureSet/Notification/API/CallAndSmsGateway.ts": 1,
+      },
+    ),
+    ...decided(
+      "The server's own, with its cluster key alone (ClusterKeyAuthorization): the ingress reads the TLS certificates nginx serves - the primary host's, and every custom domain's whatever its product - as a POST naming the set, the request the ingress's certificate fetch makes instead of reading PostgreSQL (#12140). It only reads, and no person or product calls it: nginx keeps serving every domain while a product is off, as its database sidecar did.",
+      {
+        "packages/App/API/IngressCertificates.ts": 1,
       },
     ),
     ...decided(

@@ -24,6 +24,7 @@ import {
   onClusterClause,
   toStringLiteral,
 } from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
+import ClickHouseMigrationUtil from "../../DataMigrations/ClickHouseMigrationUtil";
 
 /**
  * A column as it physically exists in ClickHouse (read from
@@ -741,7 +742,7 @@ export default class AnalyticsTableManagement {
   ): Promise<void> {
     const indexedColumns: Array<AnalyticsTableColumn> =
       service.model.tableColumns.filter((column: AnalyticsTableColumn) => {
-        return Boolean(column.skipIndex);
+        return column.getSkipIndexes().length > 0;
       });
 
     if (indexedColumns.length === 0) {
@@ -761,29 +762,32 @@ export default class AnalyticsTableManagement {
     }
 
     for (const column of indexedColumns) {
-      const indexName: string = column.skipIndex!.name;
+      // Each index of the column, so a second one is added like the first.
+      for (const index of column.getSkipIndexes()) {
+        const indexName: string = index.name;
 
-      if (existingIndexNames.has(indexName)) {
-        continue;
-      }
+        if (existingIndexNames.has(indexName)) {
+          continue;
+        }
 
-      const indexStatement: Statement | null =
-        service.statementGenerator.toAddSkipIndexStatement(column);
+        const indexStatement: Statement | null =
+          service.statementGenerator.toAddSkipIndexStatement(column, index);
 
-      if (!indexStatement) {
-        continue;
-      }
+        if (!indexStatement) {
+          continue;
+        }
 
-      try {
-        logger.info(
-          `Skip index ${indexName} is missing on ${service.model.tableName} - adding it.`,
-        );
-        await service.execute(indexStatement, MigrationExecuteOptions);
-      } catch (error) {
-        logger.error({
-          message: `Failed to add missing skip index ${indexName} on ${service.model.tableName}`,
-          error: (error as Error).message,
-        });
+        try {
+          logger.info(
+            `Skip index ${indexName} is missing on ${service.model.tableName} - adding it.`,
+          );
+          await service.execute(indexStatement, MigrationExecuteOptions);
+        } catch (error) {
+          logger.error({
+            message: `Failed to add missing skip index ${indexName} on ${service.model.tableName}`,
+            error: (error as Error).message,
+          });
+        }
       }
     }
   }
@@ -1520,7 +1524,16 @@ export default class AnalyticsTableManagement {
     }
   }
 
-  // The names of the projections the model's storage table has.
+  /*
+   * The names of the projections the model's storage table has: from
+   * system.projections where the server has it, and from the table's
+   * definition where it has not. ClickHouse 24.8 has no system.projections,
+   * and asking it failed on every boot, so boot never added a projection a
+   * release declares there, nor named one a model no longer declares
+   * (#12666). The definition names each projection the table has; the data
+   * migrations read it the same way there
+   * (ClickHouseMigrationUtil.getProjectionNames).
+   */
   private static async getExistingProjectionNames(
     service: AnalyticsDatabaseService<AnalyticsBaseModel>,
     databaseName: string,
@@ -1529,6 +1542,28 @@ export default class AnalyticsTableManagement {
     const escapedTableName: string = this.escapeForQuery(
       getStorageTableName(service.model.tableName),
     );
+
+    if (!(await this.serverListsProjections(service))) {
+      const definitions: Results = await service.executeQuery(
+        `SELECT create_table_query FROM system.tables WHERE database = '${escapedDatabaseName}' AND name = '${escapedTableName}'`,
+        this.getSchemaMetadataQueryOptions(service),
+      );
+
+      const definitionResponse: DbJSONResponse = await definitions.json<{
+        data?: Array<JSONObject>;
+      }>();
+      const table: JSONObject | undefined = definitionResponse.data?.[0] as
+        | JSONObject
+        | undefined;
+
+      return new Set<string>(
+        table?.["create_table_query"] === undefined
+          ? []
+          : ClickHouseMigrationUtil.getProjectionNamesOfDefinition(
+              String(table["create_table_query"]),
+            ),
+      );
+    }
 
     const result: Results = await service.executeQuery(
       `SELECT name FROM system.projections WHERE database = '${escapedDatabaseName}' AND table = '${escapedTableName}'`,
@@ -1546,6 +1581,25 @@ export default class AnalyticsTableManagement {
     }
 
     return names;
+  }
+
+  // Whether the server has system.projections: ClickHouse 24.8 has not.
+  private static async serverListsProjections(
+    service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+  ): Promise<boolean> {
+    const result: Results = await service.executeQuery(
+      "SELECT count() AS found FROM system.tables WHERE database = 'system' AND name = 'projections'",
+      this.getSchemaMetadataQueryOptions(service),
+    );
+
+    const response: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+    const row: JSONObject | undefined = response.data?.[0] as
+      | JSONObject
+      | undefined;
+
+    return Number(row?.["found"] ?? 0) > 0;
   }
 
   public static async doesProjectionExist(

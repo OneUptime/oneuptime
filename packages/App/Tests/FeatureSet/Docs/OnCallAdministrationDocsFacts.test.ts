@@ -115,10 +115,8 @@ import OnCallRuleKind, {
   ON_CALL_RULE_KINDS,
 } from "Common/Types/NotificationRule/OnCallRuleKind";
 import TimeRange from "Common/Types/Time/TimeRange";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import ModelImportExport from "Common/Utils/ModelImportExport";
 import { EVERY_MINUTE, EVERY_WEEK } from "Common/Utils/CronTime";
@@ -3535,12 +3533,21 @@ describe("User On-Call Time", () => {
     const timeInRange: string = readCommonSource(
       "Types/OnCallDutyPolicy/OnCallTimeInRange.ts",
     );
+    // Added up on the server since #12444: the report asks for each person's minutes.
+    const timeByUser: string = readCommonSource(
+      "Types/OnCallDutyPolicy/OnCallTimeByUser.ts",
+    );
+    const timeByUserQuery: string = readCommonSource(
+      "Server/Utils/OnCall/OnCallTimeByUserQuery.ts",
+    );
 
-    expect(report).toContain("getMinutesOnCallInRange({");
-    expect(report).toContain("now: now,");
-    expect(report).toContain(
+    expect(report).toContain("OnCallTimeByUserApi.fetchMinutesByUser({");
+    expect(timeByUser).toContain("minutes: getMinutesOnCallInRange({");
+    expect(timeByUser).toContain("now: this.now,");
+    expect(timeByUserQuery).toContain(
       "const now: Date = OneUptimeDate.getCurrentDate();",
     );
+    expect(timeByUserQuery).toContain("now: now,");
     expect(timeInRange).toContain(
       "// Merge overlapping time periods: time on call through two policies at once counts once.",
     );

@@ -13,6 +13,7 @@ import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -40,6 +41,7 @@ import {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/ai-run-event"))
+@TimeOrderedIds()
 @Entity({
   name: "AIRunEvent",
 })

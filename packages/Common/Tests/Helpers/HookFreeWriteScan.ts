@@ -909,7 +909,9 @@ export class HookFreeWriteScanner {
   /*
    * The columns a *WithoutHooks write sets: the keys of its `data`, `set`
    * and `add`, through spreads, conditionals and a local constant built in
-   * the same function. Null when any of it cannot be read off the code.
+   * the same function - and of each row's `data`, for a write of many rows
+   * (updateManyByIdWithoutHooks' `rows`), when they are written out in an
+   * array. Null when any of it cannot be read off the code.
    */
   private columnsWritten(call: ts.CallExpression): Array<string> | null {
     const argument: ts.Expression | undefined = call.arguments[0]
@@ -931,7 +933,7 @@ export class HookFreeWriteScanner {
           ? property.name.text
           : null;
 
-      if (!name || !["data", "set", "add"].includes(name)) {
+      if (!name || !["data", "set", "add", "rows"].includes(name)) {
         continue;
       }
 
@@ -939,12 +941,69 @@ export class HookFreeWriteScanner {
         ? property.name
         : (property as ts.PropertyAssignment).initializer;
 
-      if (!this.keysOf(value, call, columns, 0)) {
+      const isRead: boolean =
+        name === "rows"
+          ? this.keysOfRows(value, call, columns)
+          : this.keysOf(value, call, columns, 0);
+
+      if (!isRead) {
         isKnown = false;
       }
     }
 
     return isKnown ? Array.from(columns).sort() : null;
+  }
+
+  /*
+   * The keys of each row's `data` in a many-row write's `rows`: an array
+   * written out, of rows written out. Rows built any other way - mapped
+   * from a list, say - cannot be read off the code.
+   */
+  private keysOfRows(
+    expression: ts.Expression,
+    scope: ts.Node,
+    keys: Set<string>,
+  ): boolean {
+    const rows: ts.Expression = unwrap(expression);
+
+    if (!ts.isArrayLiteralExpression(rows)) {
+      return false;
+    }
+
+    let isKnown: boolean = true;
+
+    for (const element of rows.elements) {
+      const row: ts.Expression = unwrap(element);
+
+      if (!ts.isObjectLiteralExpression(row)) {
+        return false;
+      }
+
+      const data: ts.ObjectLiteralElementLike | undefined = row.properties.find(
+        (property: ts.ObjectLiteralElementLike): boolean => {
+          return (
+            (ts.isPropertyAssignment(property) ||
+              ts.isShorthandPropertyAssignment(property)) &&
+            ts.isIdentifier(property.name) &&
+            property.name.text === "data"
+          );
+        },
+      );
+
+      if (!data) {
+        return false;
+      }
+
+      const value: ts.Expression = ts.isShorthandPropertyAssignment(data)
+        ? data.name
+        : (data as ts.PropertyAssignment).initializer;
+
+      if (!this.keysOf(value, scope, keys, 0)) {
+        isKnown = false;
+      }
+    }
+
+    return isKnown;
   }
 
   private keysOf(

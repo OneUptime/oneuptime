@@ -2387,11 +2387,8 @@ import MonitorLogService, {
   Service as MonitorLogServiceType,
 } from "Common/Server/Services/MonitorLogService";
 
-//OnCallDutyPolicyTimeLog
-import OnCallDutyPolicyTimeLog from "Common/Models/DatabaseModels/OnCallDutyPolicyTimeLog";
-import OnCallDutyPolicyTimeLogService, {
-  Service as OnCallDutyPolicyTimeLogServiceType,
-} from "Common/Server/Services/OnCallDutyPolicyTimeLogService";
+//OnCallDutyPolicyTimeLog: its table's routes, and User On-Call Time's (#12444).
+import OnCallDutyPolicyTimeLogAPI from "Common/Server/API/OnCallDutyPolicyTimeLogAPI";
 
 // statu spage announcement templates
 import StatusPageAnnouncementTemplate from "Common/Models/DatabaseModels/StatusPageAnnouncementTemplate";
@@ -2767,13 +2764,10 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
-    // OnCallDutyPolicyTimeLogService
+    // OnCallDutyPolicyTimeLogAPI: the CRUD routes, and minutes on call by person (#12444).
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<OnCallDutyPolicyTimeLog, OnCallDutyPolicyTimeLogServiceType>(
-        OnCallDutyPolicyTimeLog,
-        OnCallDutyPolicyTimeLogService,
-      ).getRouter(),
+      new OnCallDutyPolicyTimeLogAPI().getRouter(),
     );
 
     // on-call policy owner user.

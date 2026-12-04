@@ -247,6 +247,37 @@ describe("BaseModelTable in-search label chips", () => {
       expect((labelsConstraint as Includes).values).toEqual([LABEL_ID]);
     });
 
+    test("the Labels filter is found by its table's name, whatever a minified build calls the Label class (#12419)", async () => {
+      const name: PropertyDescriptor | undefined =
+        Object.getOwnPropertyDescriptor(Label, "name");
+
+      try {
+        Object.defineProperty(Label, "name", {
+          value: "e",
+          configurable: true,
+        });
+
+        TableFilterUrlState.write("monitors-table", "view", {
+          labels: [LABEL_ID],
+        });
+
+        renderTable(WITH_LABEL_FILTERS);
+
+        await waitFor(() => {
+          expect(rowCalls().length).toBeGreaterThan(0);
+        });
+
+        const labelsConstraint: unknown = (
+          rowCalls()[0]?.query as unknown as JSONObject
+        )["labels"];
+
+        expect(labelsConstraint).toBeInstanceOf(Includes);
+        expect((labelsConstraint as Includes).values).toEqual([LABEL_ID]);
+      } finally {
+        Object.defineProperty(Label, "name", name!);
+      }
+    });
+
     test("a chip is rendered for each restored id", async () => {
       TableFilterUrlState.write("monitors-table", "view", {
         labels: [LABEL_ID],

@@ -39,7 +39,7 @@ import {
   isAgentAiSettingsSourceAgent,
 } from "../../Types/AI/AgentAiSettings";
 import { KUBERNETES_AI_ACCESS_ADMIN_PERMISSIONS } from "../../Types/Kubernetes/KubernetesClusterAiAccessPermissions";
-import { PermissionHelper } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import KubernetesClusterFeedService from "./KubernetesClusterFeedService";
 import KubernetesAiAgentService from "./KubernetesAiAgentService";
 import { KubernetesClusterFeedEventType } from "../../Models/DatabaseModels/KubernetesClusterFeed";

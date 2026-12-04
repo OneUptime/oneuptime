@@ -25,7 +25,7 @@ import path from "path";
  *
  * Some docs content cannot be written down: the IP allow-list depends on this
  * instance's configuration, the permission tables are generated from
- * Common/Types/Permission.ts so they can never drift from the product, and
+ * Common/Types/PermissionHelper.ts so they can never drift from the product, and
  * the CLI's resource commands from the models, as the CLI makes them. Pages
  * embed a placeholder and this module fills it in at render time.
  *
@@ -233,7 +233,7 @@ export default class DocsPlaceholders {
   /*
    * `lang` selects the locale for the generated tables' chrome (column
    * headers, yes/no). Permission titles and descriptions themselves come from
-   * Common/Types/Permission.ts and are English in every locale, exactly as
+   * Common/Types/PermissionHelper.ts and are English in every locale, exactly as
    * they appear in the dashboard UI — a reader comparing the docs to their
    * screen sees the same strings.
    */

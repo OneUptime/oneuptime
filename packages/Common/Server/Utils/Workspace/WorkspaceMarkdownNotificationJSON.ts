@@ -51,6 +51,8 @@ export const STORED_WORKSPACE_NOTIFICATION_FIELDS: Readonly<
   appendMessageBlocks: true,
   keepPostsAs: true,
   exceptChannel: true,
+  // An alert its episode or incident moved: posted in its own channels only.
+  onlyRecordChannels: true,
   updateKinds: true,
   alsoWantedUpdateKinds: true,
   notWantedUpdateKinds: true,
@@ -75,6 +77,7 @@ const STRING_FIELDS: ReadonlyArray<WorkspaceNotificationField> = [
 const BOOLEAN_FIELDS: ReadonlyArray<WorkspaceNotificationField> = [
   "sendWorkspaceNotification",
   "mentioning",
+  "onlyRecordChannels",
 ];
 const LIST_FIELDS: ReadonlyArray<WorkspaceNotificationField> = [
   "appendMessageBlocks",

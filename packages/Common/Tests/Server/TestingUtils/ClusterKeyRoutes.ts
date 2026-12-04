@@ -212,9 +212,11 @@ export const CLUSTER_KEY_ROUTE_CALLERS: Array<ClusterKeyRouteCaller> = [
  * an operator runs on the server, which read the key from the installation's
  * own configuration - config.env on a Docker Compose host, the app pod's
  * environment on Kubernetes - and ask the app at an address of that server
- * alone, never at HOST, so the key never leaves it. They call two routes:
- * the doctor's POST, and the one `npm run backup` tells the server it ran
- * with (#7026). ClusterKeyGuard holds each to how it is listed here, and
+ * alone, never at HOST, so the key never leaves it. They call three routes:
+ * the doctor's POST, the one `npm run backup` tells the server it ran with
+ * (#7026), and the one the ingress's certificate fetch asks for the TLS
+ * certificates nginx serves (#12140), at the app's address where the ingress
+ * proxies to it. ClusterKeyGuard holds each to how it is listed here, and
  * fails on any other file outside the product's own code that names the
  * key's header.
  */
@@ -235,7 +237,8 @@ export interface ClusterKeyRouteToolCaller {
   calls: string;
   /*
    * The declarations the address is made of, as the script writes them:
-   * an address of the server itself, and the route's path.
+   * an address of the server itself (the ingress's: of the app, where it
+   * proxies to it), and the route's path.
    */
   address: Array<string>;
   // The route's path on the app: where App/Index.ts mounts its router, then the route's.
@@ -267,9 +270,10 @@ export interface ClusterKeyRouteToolCaller {
    * (#7588). The request is made only in the branch where it is not:
    * `if (... && !<check>(<the key>))`. The scripts on a Docker Compose host
    * share ReplacePlaceholderSecrets' isPlaceholderValue; diagnose.sh's pod
-   * script, which cannot import anything of the repository's, keeps its own
+   * script, which cannot import anything of the repository's, and the
+   * ingress's certificate fetch, which runs without Common, keep their own
    * copy of EnvironmentConfig.isShippedSecretValue, declared as
-   * `checkDeclaration` says, and ClusterKeyGuard runs that copy and the
+   * `checkDeclaration` says, and ClusterKeyGuard runs each copy and the
    * original over the same values.
    */
   check: "isPlaceholderValue" | "isShippedSecretValue";
@@ -298,6 +302,13 @@ export const BACKUP_RUN_ROUTE: ClusterKeyRouteToolCaller["route"] = {
   file: "packages/App/API/AdminHealth.ts",
   method: "POST",
   path: '"/backup-run"',
+};
+
+// The TLS certificates nginx serves, which the ingress asks the app for (#12140).
+export const INGRESS_CERTIFICATES_ROUTE: ClusterKeyRouteToolCaller["route"] = {
+  file: "packages/App/API/IngressCertificates.ts",
+  method: "POST",
+  path: '"/certificates"',
 };
 
 export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
@@ -369,6 +380,30 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
           'const ingressHost = ingress ? ingress.host : "localhost";',
         ],
       },
+    },
+    /*
+     * The ingress's certificate fetch (#12140): in the ingress's container,
+     * with the key it holds, at the app's address where nginx proxies to it,
+     * for the TLS certificates nginx serves.
+     */
+    {
+      route: INGRESS_CERTIFICATES_ROUTE,
+      tool: "packages/Nginx/CertificateFetch.js",
+      script: null,
+      calls: "certificatesUrl",
+      address: [
+        'const appHost = process.env.SERVER_APP_HOSTNAME || "app";',
+        'const appPort = process.env.APP_PORT || "3002";',
+        'const certificatesUrl = "http://" + appHost + ":" + appPort + "/api/ingress/certificates";',
+      ],
+      path: "/api/ingress/certificates",
+      key: 'process.env.ONEUPTIME_SECRET || ""',
+      presents: "encodeURIComponent(secret)",
+      client: "fetch",
+      body: "requestBody",
+      check: "isShippedSecretValue",
+      checkDeclaration:
+        'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return ( trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1 ); };',
     },
   ];
 

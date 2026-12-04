@@ -14,9 +14,9 @@ import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
   PermissionProps,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import RULE_CRITERIA_FIELDS_BY_MODEL from "../../../Types/Rules/RuleCriteriaFieldRegistry";
 import SloMetricType from "../../../Types/ServiceLevelObjective/SloMetricType";
 import { describe, expect, test } from "@jest/globals";

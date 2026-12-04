@@ -318,8 +318,8 @@ describe("Home's one batch", () => {
     expect(entries[2]).toContain("fetchNotOperationalMonitors(");
     expect(entries[3]).toContain("fetchOngoingMaintenance(");
     expect(entries[4]).toContain("fetchSlosNeedingAttention(");
-    expect(entries[5]).toContain("ModelAPI.count<Monitor>");
-    expect(entries[6]).toContain("ModelAPI.count<ServiceLevelObjective>");
+    expect(entries[5]).toContain("fetchTotalMonitors(");
+    expect(entries[6]).toContain("fetchTotalSlos(");
     expect(entries[7]).toContain("fetchProductAttentionSignals(");
   });
 
@@ -327,17 +327,34 @@ describe("Home's one batch", () => {
     const entries: Array<string> = promiseAllEntries(BATCH_BODY);
 
     /*
+     * Each total has a reader of its own, which Home also reads after a
+     * change of its kind (#12439); the batch reads both through them.
+     */
+    expect(entries[5]).toContain("fetchTotalMonitors(projectId)");
+    expect(entries[6]).toContain("fetchTotalSlos(projectId)");
+
+    const monitors: string = arrowFunctionBody(
+      OVERVIEW_DATA_SOURCE,
+      "export const fetchTotalMonitors",
+    );
+    const slos: string = arrowFunctionBody(
+      OVERVIEW_DATA_SOURCE,
+      "export const fetchTotalSlos",
+    );
+
+    expect(monitors).toContain("ModelAPI.count<Monitor>");
+    expect(slos).toContain("ModelAPI.count<ServiceLevelObjective>");
+
+    /*
      * Every monitor that is not archived, whatever its status or whether it
      * is enabled: zero means the project has none in its Monitors list.
      */
-    expect(queryOf(entries[5]!)).toBe(
+    expect(queryOf(monitors)).toBe(
       "{ projectId: projectId, isArchived: false }",
     );
 
     // Archived SLOs are gone from the SLOs list; disabled ones are set up.
-    expect(queryOf(entries[6]!)).toBe(
-      "{ projectId: projectId, isArchived: false }",
-    );
+    expect(queryOf(slos)).toBe("{ projectId: projectId, isArchived: false }");
   });
 
   test("the batch never waits on a state list itself", () => {

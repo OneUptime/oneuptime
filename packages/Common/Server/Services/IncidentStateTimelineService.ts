@@ -661,29 +661,6 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
     } as LogAttributes);
 
     /*
-     * Carry the incident's new state over to its linked alerts, when the
-     * project's linked alert switches say so (acknowledge and/or resolve them
-     * with the incident; both are on for new projects). Only for the incident's current state - a back-dated row has
-     * an endsAt - and after the mutex is released, since it writes alert
-     * timelines. Fire-and-forget: it never fails or delays the state change.
-     */
-    if (!createdItem.endsAt && createdItem.projectId) {
-      IncidentAlertService.cascadeIncidentStateToLinkedAlerts({
-        projectId: createdItem.projectId,
-        incidentId: createdItem.incidentId,
-        incidentStateId: createdItem.incidentStateId,
-      }).catch((error: Error) => {
-        logger.error(
-          `Error while carrying the incident state over to linked alerts: ${error}`,
-          {
-            projectId: createdItem.projectId?.toString(),
-            incidentId: createdItem.incidentId?.toString(),
-          } as LogAttributes,
-        );
-      });
-    }
-
-    /*
      * Whether the incident is resolved in this state, and was in the state
      * before it, by the one rule (Common/Utils/ResolvedState): the project's
      * resolved state, or a state placed after it, flagged or not.
@@ -824,6 +801,36 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
         ? mdText`**[Incident ${incidentNumberDisplay}](${incidentLink})** is resolved. Archiving channel.`.toString()
         : undefined,
     };
+
+    /*
+     * Carry the incident's new state over to its linked alerts, when the
+     * project's linked alert switches say so (acknowledge and/or resolve them
+     * with the incident; both are on for new projects). Only for the
+     * incident's current state - a back-dated row has an endsAt - and after
+     * the mutex is released, since it writes alert timelines. Fire-and-forget:
+     * it never fails or delays the state change. Once they have moved, the
+     * incident's feed says how many did, posted as this change is posted
+     * (#12682).
+     */
+    if (!createdItem.endsAt && createdItem.projectId) {
+      IncidentAlertService.cascadeIncidentStateToLinkedAlerts({
+        projectId: createdItem.projectId,
+        incidentId: createdItem.incidentId,
+        incidentStateId: createdItem.incidentStateId,
+        stateChangePosting: {
+          sendWorkspaceNotification: stateChangePost.sendWorkspaceNotification,
+          updateKinds: stateChangePost.updateKinds,
+        },
+      }).catch((error: Error) => {
+        logger.error(
+          `Error while carrying the incident state over to linked alerts: ${error}`,
+          {
+            projectId: createdItem.projectId?.toString(),
+            incidentId: createdItem.incidentId?.toString(),
+          } as LogAttributes,
+        );
+      });
+    }
 
     /*
      * Made while a monitor's result is evaluated, the monitor's evaluation

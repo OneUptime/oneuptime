@@ -30,6 +30,10 @@ import TelemetryJsonStaging, {
   zstdCodeAtFastestLevel,
 } from "../../Utils/TelemetryJsonStaging";
 import SessionReplayChunkStore from "../../Utils/SessionReplayChunkStore";
+import ProbeIngestScreenshots, {
+  StagedProbeIngestJob,
+  StagedScreenshotsOfJob,
+} from "../../Utils/ProbeIngestScreenshots";
 import IncomingRequestPendingStore, {
   PushedIncomingRequest,
 } from "../../Utils/IncomingRequestPendingStore";
@@ -117,7 +121,15 @@ export type ProbeIngestJobType =
   // A sender's waiting traps, from SnmpTrapPendingStore.
   | "snmp-trap-batch"
   // A sweep-dispatched monitor evaluation fanned out onto QueueName.MonitorIngest (#11746).
-  | "monitor-sweep-evaluation";
+  | "monitor-sweep-evaluation"
+  /*
+   * A probe-response, probe-response-batch or monitor-test job whose
+   * checks' screenshots wait in the job-body store, under its bodyKey
+   * (ProbeIngestScreenshots, #12681). A kind of its own, so a worker of a
+   * release before it hands it back instead of reading the checks without
+   * their screenshots.
+   */
+  | "screenshots-staged";
 
 /*
  * Every kind of probe ingest this release processes. A kind a newer release
@@ -136,6 +148,7 @@ const PROBE_INGEST_JOB_TYPES: Record<ProbeIngestJobType, true> = {
   "network-device-poll": true,
   "snmp-trap-batch": true,
   "monitor-sweep-evaluation": true,
+  "screenshots-staged": true,
 };
 
 export function isKnownProbeIngestJobType(
@@ -325,6 +338,12 @@ export interface ProbeIngestJobData {
         probeMonitorResponses: Array<JSONObject>;
       }
     | undefined;
+  /*
+   * For screenshots-staged: the kind of job it is once its checks'
+   * screenshots are back, and where each of them is in the job's body
+   * (TelemetryIngestJobData.bodyKey, ProbeIngestScreenshots, #12681).
+   */
+  stagedScreenshots?: StagedScreenshotsOfJob | undefined;
   testId?: string | undefined;
   // For incoming-email
   incomingEmail?: IncomingEmailJobData | undefined;
@@ -547,6 +566,8 @@ export interface TelemetryIngestJobData {
    * stored as-is, while producers that hand us an already-parsed
    * object (gRPC, the cloud streams) are serialized to JSON
    * before storage so the worker has a single resolution path.
+   * A probe ingest job of kind screenshots-staged carries the key of
+   * its checks' screenshots (ProbeIngestScreenshots, #12681).
    */
   bodyKey?: string;
   bodyFormat?: OtelPayloadFormat;
@@ -1628,29 +1649,9 @@ export default class TelemetryQueueService {
         ingestionTimestamp: data.receivedAt || OneUptimeDate.getCurrentDate(),
       };
 
-      const jobData: TelemetryIngestJobData = {
-        type: TelemetryType.ProbeIngest,
-        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
-        probeIngest: probeData,
-      };
-
       const jobId: string = `probe-${data.jobType}-${data.testId || "general"}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
-      await Queue.addJob(
-        getQueueNameForTelemetryType(jobData.type),
-        jobId,
-        "ProcessTelemetry",
-        jobData as unknown as JSONObject,
-        {
-          /*
-           * Job ids carry a random UUID suffix and are therefore unique
-           * (the unix-nano prefix alone is millisecond-precision and
-           * collides under concurrency) — skip the duplicate-id
-           * existence check (2 Redis round trips).
-           */
-          skipExistenceCheck: true,
-        },
-      );
+      await this.queueProbeChecksJob({ probeIngest: probeData, jobId: jobId });
 
       logger.debug(`Added probe ingestion job: ${jobId}`);
     } catch (error) {
@@ -1686,23 +1687,9 @@ export default class TelemetryQueueService {
         },
       };
 
-      const jobData: TelemetryIngestJobData = {
-        type: TelemetryType.ProbeIngest,
-        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
-        probeIngest: probeData,
-      };
-
       const jobId: string = `probe-probe-response-batch-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
-      await Queue.addJob(
-        getQueueNameForTelemetryType(jobData.type),
-        jobId,
-        "ProcessTelemetry",
-        jobData as unknown as JSONObject,
-        {
-          skipExistenceCheck: true,
-        },
-      );
+      await this.queueProbeChecksJob({ probeIngest: probeData, jobId: jobId });
 
       logger.debug(
         `Added probe batch ingestion job (${data.probeMonitorResponses.length} responses): ${jobId}`,
@@ -1711,6 +1698,51 @@ export default class TelemetryQueueService {
       logger.error(`Error adding probe batch ingestion job:`);
       logger.error(error);
       throw error;
+    }
+  }
+
+  /*
+   * Queues a job of a probe's checks on MonitorIngest. Their screenshots
+   * wait in the job-body store, not in the job (ProbeIngestScreenshots,
+   * #12681), and a job the queue refuses leaves no body behind.
+   */
+  private static async queueProbeChecksJob(data: {
+    probeIngest: ProbeIngestJobData;
+    jobId: string;
+  }): Promise<void> {
+    const staged: StagedProbeIngestJob | null =
+      await ProbeIngestScreenshots.stageJob(data.probeIngest);
+
+    const jobData: TelemetryIngestJobData = {
+      type: TelemetryType.ProbeIngest,
+      ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+      probeIngest: staged ? staged.probeIngest : data.probeIngest,
+      ...(staged ? { bodyKey: staged.bodyKey } : {}),
+    };
+
+    try {
+      await Queue.addJob(
+        getQueueNameForTelemetryType(jobData.type),
+        data.jobId,
+        "ProcessTelemetry",
+        jobData as unknown as JSONObject,
+        {
+          /*
+           * Job ids carry a random UUID suffix and are therefore unique
+           * (the unix-nano prefix alone is millisecond-precision and
+           * collides under concurrency) — skip the duplicate-id
+           * existence check (2 Redis round trips).
+           */
+          skipExistenceCheck: true,
+        },
+      );
+    } catch (addJobError) {
+      // No job will read the screenshots stored for it.
+      if (staged) {
+        await TelemetryBodyStore.deleteBody(staged.bodyKey);
+      }
+
+      throw addJobError;
     }
   }
 

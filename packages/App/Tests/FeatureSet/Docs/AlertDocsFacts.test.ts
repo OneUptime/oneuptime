@@ -2544,10 +2544,31 @@ describe("alert episodes and grouping rules", () => {
       "every alert in it moves too, except an alert already in that state or past it.",
     );
 
-    // Together, each move in the alert's own feed, posted nowhere (#12329).
+    // Together, each move in the alert's own feed (#12329)...
     expect(episodeService).toContain("await AlertStatesChange.change({");
     expect(page).toContain(
-      "Each alert's move is recorded in its own timeline and feed, and is not posted to Slack or Microsoft Teams: the episode's own state change is.",
+      "Each alert's move is recorded in its own timeline and feed.",
+    );
+
+    // ...the episode's own change counting them, in one message (#12682)...
+    expect(episodeService).toContain(
+      "return result.movedAlertIds.length + result.movedAloneAlertIds.length;",
+    );
+    expect(timeline).toContain(
+      "alertsMoved = await AlertEpisodeService.cascadeStateToMemberAlerts({",
+    );
+    expect(timeline).toContain("}** in it moved to **${data.stateName}** too.");
+    expect(page).toContain(
+      "In Slack and Microsoft Teams, the episode's own state change says how many of its alerts moved with it: one message, not one per alert.",
+    );
+
+    // ...and each alert's move told in its own channel, and in no other.
+    const statesChange: string = readCommonSource(
+      "Server/Utils/Alert/AlertStatesChange.ts",
+    );
+    expect(statesChange).toContain("onlyRecordChannels: true,");
+    expect(page).toContain(
+      "An alert with a channel of its own is also told of its move there, as when it moves on its own. The other channels your alert rules post to are not told, so a channel that should hear of these moves needs an episode rule too.",
     );
   });
 
@@ -3189,7 +3210,8 @@ describe("alert rules and settings", () => {
   });
 
   it("names the roles and the permissions the rules take, as the permissions describe them", () => {
-    const permissions: string = readCommonSource("Types/Permission.ts");
+    // The permission table's rows (Types/PermissionHelper since #12645).
+    const permissions: string = readCommonSource("Types/PermissionHelper.ts");
     // What each permission lets its holder do, apart from its row (#12424).
     const descriptions: string = readCommonSource(
       "Types/PermissionDescriptions.ts",

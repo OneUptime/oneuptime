@@ -1,5 +1,6 @@
 import AnalyticsBaseModel from "Common/Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import ProfileSample from "Common/Models/AnalyticsModels/ProfileSample";
+import ProfileStack from "Common/Models/AnalyticsModels/ProfileStack";
 import Span from "Common/Models/AnalyticsModels/Span";
 import { ClickHouseClientConfigOptions } from "Common/Server/Infrastructure/ClickhouseConfig";
 import ClickhouseDatabase, {
@@ -58,7 +59,10 @@ import {
  *
  * The tables are the models' own columns under a plain MergeTree named
  * like the Distributed tables the reads use; on one server GLOBAL IN and
- * IN agree.
+ * IN agree. The stored stacks' table the reads join (#12234) is there and
+ * empty: every sample here carries its frames, as every sample written
+ * before #12234 does. ProfileStackStoreClickhouse reads samples written
+ * without them.
  *
  * Opt in locally by pointing TEST_CLICKHOUSE_URL at a disposable server:
  *
@@ -554,6 +558,7 @@ integration("The heaviest stacks of a window, ranked by hash first", () => {
 
     await createTable(client, clickhouse, Span);
     await createTable(client, clickhouse, ProfileSample);
+    await createTable(client, clickhouse, ProfileStack);
 
     original = {
       database: ProfileSampleService.database,
@@ -1002,6 +1007,18 @@ integration("The heaviest stacks of a busy hour, ranked by hash first", () => {
       query_params: columns.query_params,
     });
 
+    // The stored stacks the reads join (#12234): none, every sample carries its frames.
+    const stackModel: ProfileStack = new ProfileStack();
+    const stackColumns: Statement = new StatementGenerator<AnalyticsBaseModel>({
+      modelType: ProfileStack,
+      database: clickhouse,
+    }).toColumnsCreateStatement(stackModel.tableColumns);
+
+    await client.command({
+      query: `CREATE TABLE ${scaleDatabase}.${stackModel.tableName} (${stackColumns.query}) ENGINE = MergeTree PARTITION BY (${stackModel.partitionKey}) ORDER BY (${stackModel.sortKeys.join(", ")})`,
+      query_params: stackColumns.query_params,
+    });
+
     original = {
       database: ProfileSampleService.database,
       databaseClient: ProfileSampleService.databaseClient,
@@ -1122,12 +1139,20 @@ integration("The heaviest stacks of a busy hour, ranked by hash first", () => {
      * for each. Measured on 26.7: 601 MB against 101 MB here; 1.2 GB against
      * 136 MB at 200,000 stacks; 1.45 GB against 196 MB at 100,000 stacks of
      * frames three times as long. What it holds no longer grows with the
-     * number of stacks.
+     * number of stacks. With the stored stacks' join (#12234): 598 MB
+     * against 122 MB here.
      */
     expect(afterLog.memoryUsage * 3).toBeLessThan(beforeLog.memoryUsage);
     expect(afterLog.spilled).toBe(0);
-    // Two passes: each sample is read twice, without its frames the first time.
-    expect(afterLog.readRows).toBe(2 * beforeLog.readRows);
+    /*
+     * Two passes: each sample is read twice, without its frames the first
+     * time. The kept hashes are read back from the ranking's array twice
+     * (#12234), a row of system.one each; the stored stacks are none here.
+     */
+    expect(afterLog.readRows - 2 * beforeLog.readRows).toBeGreaterThanOrEqual(
+      0,
+    );
+    expect(afterLog.readRows - 2 * beforeLog.readRows).toBeLessThanOrEqual(2);
   });
 });
 

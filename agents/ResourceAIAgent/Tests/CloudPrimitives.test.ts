@@ -29,8 +29,10 @@ import {
   parseCloudAgentSettings,
 } from "../Executors/Cloud/CloudSettings";
 import {
+  AwsCallerIdentity,
   buildAwsSessionPolicy,
   buildRoleSessionName,
+  getAwsCallerIdentity,
   isAwsReadAction,
   readAwsRegion,
 } from "../Executors/Cloud/AwsCredentials";
@@ -50,6 +52,7 @@ import { readVmPowerState } from "../Executors/Cloud/AzureOperations";
 import { shortRevisionName } from "../Executors/Cloud/GcpOperations";
 import {
   CloudHttpResponse,
+  CloudSender,
   CloudTransportError,
   cloudTransport,
   directHttpTransport,
@@ -57,7 +60,7 @@ import {
   isPlatformHost,
 } from "../Executors/Cloud/CloudHttp";
 import { boundsOf, withArticle } from "../Executors/Cloud/CloudChange";
-import { reply } from "./Helpers/FakeCloud";
+import { jsonReply, reply, xmlReply } from "./Helpers/FakeCloud";
 
 /*
  * The Cloud AI agent's building blocks: SigV4 against AWS's published
@@ -495,6 +498,48 @@ describe("the agent's own cloud settings", () => {
 });
 
 describe("AWS sessions and answers", () => {
+  test("STS caller identity can read the XML response negotiated with AWS", async () => {
+    const account: string = "123456789012";
+    const arn: string = "arn:aws:sts::123456789012:assumed-role/Agent/task";
+
+    const identity: AwsCallerIdentity = await getAwsCallerIdentity({
+      send: async (
+        request: Parameters<CloudSender>[0],
+      ): Promise<CloudHttpResponse> => {
+        const accept: string | null = new Headers(request.headers).get(
+          "accept",
+        );
+
+        if (accept === "application/json") {
+          return jsonReply({
+            GetCallerIdentityResponse: {
+              GetCallerIdentityResult: { Account: account, Arn: arn },
+            },
+          });
+        }
+
+        assert.strictEqual(accept, "application/xml");
+        return xmlReply(
+          `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>${account}</Account><Arn>${arn}</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>`,
+        );
+      },
+      credentials: {
+        accessKeyId: "test-access-key",
+        secretAccessKey: "test-secret-key",
+        sessionToken: null,
+        expiresAtMs: null,
+        source: "the ECS task role",
+      },
+      region: "us-east-2",
+      nowMs: (): number => {
+        return Date.parse("2026-01-01T00:00:00Z");
+      },
+      userAgent: "OneUptime test",
+    });
+
+    assert.deepStrictEqual(identity, { account, arn });
+  });
+
   test("the session policy: changes on the resources, reads on *, deduplicated; nothing allowed is an explicit deny", () => {
     assert.deepStrictEqual(
       JSON.parse(

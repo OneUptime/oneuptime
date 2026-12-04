@@ -150,6 +150,19 @@ const UPDATE_PERMS: Array<Permission> = [
  */
 @Index(["entityType", "_id"], { where: `"source" = 'inventory'` })
 /*
+ * What the prune of what telemetry stopped reporting reads
+ * (InventoryItem:PruneStaleEntities): of every project's discovered items,
+ * one type's last seen before a cutoff a day or more old. It holds
+ * coarseLastSeenAt, lastSeenAt a day at a time, not lastSeenAt itself, so
+ * the entity registry's bump of lastSeenAt - every item telemetry still
+ * reports, every five minutes - changes no indexed column and can be a HOT
+ * update (InventoryLastSeen, #12217). Partial: the prune never takes an
+ * item mirrored from inventory or made by hand.
+ */
+@Index(["entityType", "coarseLastSeenAt"], {
+  where: `"source" = 'discovered'`,
+})
+/*
  * Lookup by entity key alone. Relationships name their ends by key, never by
  * type, so every "what is at the other end" join (the Topology API's callee,
  * placement and drawer lookups) resolves keys without knowing the type. The
@@ -414,7 +427,6 @@ export default class InventoryItem extends DatabaseBaseModel {
   @Column({ type: ColumnType.Date, nullable: true })
   public firstSeenAt?: Date = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: CREATE_PERMS,
     read: READ_PERMS,
@@ -432,6 +444,38 @@ export default class InventoryItem extends DatabaseBaseModel {
   })
   @Column({ type: ColumnType.Date, nullable: true })
   public lastSeenAt?: Date = undefined;
+
+  /*
+   * lastSeenAt, a day at a time: a bump moves it only when lastSeenAt is a
+   * day or more past it (EntityRegistry's reconcileByNaturalKey), so it is
+   * never later than lastSeenAt and never a day behind it. The prune of what
+   * telemetry stopped reporting finds its candidates by this column's index
+   * and checks lastSeenAt on the row (InventoryLastSeen). lastSeenAt itself
+   * is in no index, so a bump that leaves this alone changes no indexed
+   * column and can be a HOT update; this column changes about once a day an
+   * item. A bump writes it whatever the item's source, but only discovered
+   * items are in its index.
+   *
+   * The server's alone: nobody reads or writes it through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Coarse Last Seen At",
+    description:
+      "When this item was last seen, to within a day. Managed by the server, for removing what telemetry stopped reporting.",
+    hideColumnInDocumentation: true,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public coarseLastSeenAt?: Date = undefined;
 
   /**
    * Computed at read time so filters, counts and pagination use the same

@@ -14,6 +14,7 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import IncomingCallStatus from "../../Types/IncomingCall/IncomingCallStatus";
@@ -54,6 +55,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  */
 @OwnedThrough("incomingCallPolicyId", IncomingCallPolicy)
 @CrudApiEndpoint(new Route("/incoming-call-log"))
+@TimeOrderedIds()
 @Entity({
   name: "IncomingCallLog",
 })

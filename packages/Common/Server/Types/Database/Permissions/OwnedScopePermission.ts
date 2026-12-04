@@ -36,10 +36,8 @@ import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import HeldPermissionsUtil from "../../../../Types/HeldPermissions";
 import ObjectID from "../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 import LabelAccess, {
   RecordOwners,
 } from "../../../../Types/LabelAccess/LabelAccess";

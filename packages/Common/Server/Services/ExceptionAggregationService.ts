@@ -21,10 +21,11 @@ import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import {
   primaryEntityTypeIs,
-  primaryEntityTypeIsAnyOf,
   primaryEntityTypeIsService,
 } from "../Utils/Telemetry/PrimaryEntityTypeCondition";
-import { SERVICE_FACET_KEYS } from "../../Types/Telemetry/ResourceEntityFacet";
+import ResourceFacetsRead, {
+  ResourceFacetsReadPlan,
+} from "../Utils/Telemetry/ResourceFacetsRead";
 import TelemetryReadScopeUtil from "../Utils/Telemetry/TelemetryReadScope";
 import { DbJSONResponse, Results } from "./AnalyticsDatabaseService";
 import ServiceType from "../../Types/Telemetry/ServiceType";
@@ -136,12 +137,6 @@ export interface ResourceFacetsRequest extends ExceptionFilters {
   // The most ids each facet answers, the busiest first.
   limit?: number | undefined;
 }
-
-/*
- * The owner type a Service's rows are counted under by the shared read: its
- * rows are typed OpenTelemetry or '', and the read groups both as ''.
- */
-const SERVICES_OWNER_TYPE: string = "";
 
 export class ExceptionAggregationService {
   private static readonly DEFAULT_FACET_LIMIT: number = 500;
@@ -305,24 +300,35 @@ export class ExceptionAggregationService {
    * window again for each: the table is sorted by time, so every type with
    * exceptions all day lies in nearly every granule. On a day of 1.45M
    * exceptions, Services and three types read 5.8M rows that way; this
-   * read reads 1.45M once.
+   * read reads 1.45M once. How it groups: ResourceFacetsRead.
    */
   @CaptureSpan()
   public static async getResourceFacetValues(
     request: ResourceFacetsRequest,
   ): Promise<Record<string, Array<FacetValue>>> {
-    const ownerTypes: Map<string, string> =
-      ExceptionAggregationService.getResourceFacetOwnerTypes(request.facetKeys);
+    const plan: ResourceFacetsReadPlan = ResourceFacetsRead.plan({
+      facetKeys: request.facetKeys,
+      explorer: "Exceptions",
+    });
 
-    if (ownerTypes.size === 0) {
+    if (plan.codes.size === 0) {
       return {};
     }
 
-    const statement: Statement =
-      ExceptionAggregationService.buildResourceFacetsStatement(
-        request,
-        Array.from(new Set(ownerTypes.values())),
-      );
+    const statement: Statement = ResourceFacetsRead.buildStatement({
+      plan,
+      table: ExceptionAggregationService.TABLE_NAME,
+      projectId: request.projectId,
+      startTime: request.startTime,
+      endTime: request.endTime,
+      limit: request.limit ?? ExceptionAggregationService.DEFAULT_FACET_LIMIT,
+      appendFilters: (filtered: Statement): void => {
+        filtered.append(" AND retentionDate >= now()");
+        ExceptionAggregationService.appendCommonFilters(filtered, request);
+      },
+      // As each facet's own read: a stop at the limit throws (timedOutFacets).
+      settings: getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }),
+    });
 
     const dbResult: Results =
       await ExceptionInstanceService.executeQuery(statement);
@@ -330,120 +336,7 @@ export class ExceptionAggregationService {
       data?: Array<JSONObject>;
     }>();
 
-    const rows: Array<JSONObject> = response.data || [];
-
-    // The busiest first: the read's order, kept within each type.
-    const valuesByOwnerType: Map<string, Array<FacetValue>> = new Map();
-
-    for (const row of rows) {
-      const value: string = String(row["val"] || "");
-
-      if (value.length === 0) {
-        continue;
-      }
-
-      const ownerType: string = String(row["ownerType"] ?? "");
-      const values: Array<FacetValue> = valuesByOwnerType.get(ownerType) || [];
-
-      values.push({ value, count: Number(row["cnt"] || 0) });
-      valuesByOwnerType.set(ownerType, values);
-    }
-
-    return Object.fromEntries(
-      Array.from(ownerTypes.entries()).map(
-        ([facetKey, ownerType]: [string, string]): [
-          string,
-          Array<FacetValue>,
-        ] => {
-          return [facetKey, valuesByOwnerType.get(ownerType) || []];
-        },
-      ),
-    );
-  }
-
-  /*
-   * Each resource facet key, in request order, with the owner type its ids
-   * are counted under: SERVICES_OWNER_TYPE for the Services facet, the
-   * catalog's ServiceType for the others. Any other key is no resource facet.
-   */
-  private static getResourceFacetOwnerTypes(
-    facetKeys: Array<string>,
-  ): Map<string, string> {
-    const ownerTypes: Map<string, string> = new Map<string, string>();
-
-    for (const facetKey of facetKeys) {
-      if (SERVICE_FACET_KEYS.includes(facetKey)) {
-        ownerTypes.set(facetKey, SERVICES_OWNER_TYPE);
-        continue;
-      }
-
-      const serviceType: ServiceType | undefined =
-        ExceptionAggregationService.RESOURCE_FACET_KEYS.get(facetKey);
-
-      if (!serviceType) {
-        throw new BadDataException(
-          `The Exceptions explorer has no resource facet named ${facetKey}. Ask for Services or one of the resource types it lists.`,
-        );
-      }
-
-      ownerTypes.set(facetKey, serviceType);
-    }
-
-    return ownerTypes;
-  }
-
-  /*
-   * The rows of the owner types asked for, by type and id. A Service's rows
-   * are typed OpenTelemetry or '', grouped as one. LIMIT BY keeps the
-   * busiest `limit` ids of each type, as each type's own read did.
-   */
-  private static buildResourceFacetsStatement(
-    request: ResourceFacetsRequest,
-    ownerTypes: Array<string>,
-  ): Statement {
-    const limit: number =
-      request.limit ?? ExceptionAggregationService.DEFAULT_FACET_LIMIT;
-
-    const statement: Statement = SQL`SELECT if(assumeNotNull(primaryEntityType) = ${{
-      type: TableColumnType.Text,
-      value: ServiceType.OpenTelemetry,
-    }}, '', assumeNotNull(primaryEntityType)) AS ownerType, toString(primaryEntityId) AS val, count() AS cnt FROM ${ExceptionAggregationService.TABLE_NAME} WHERE projectId = ${{
-      type: TableColumnType.ObjectID,
-      value: request.projectId,
-    }} AND time >= ${{
-      type: TableColumnType.Date,
-      value: request.startTime,
-    }} AND time <= ${{
-      type: TableColumnType.Date,
-      value: request.endTime,
-    }}`;
-
-    // Written so idx_service_type skips the granules of no type asked for.
-    statement.append(" AND ");
-    statement.append(
-      primaryEntityTypeIsAnyOf({
-        services: ownerTypes.includes(SERVICES_OWNER_TYPE),
-        types: ownerTypes.filter((ownerType: string): boolean => {
-          return ownerType !== SERVICES_OWNER_TYPE;
-        }) as Array<ServiceType>,
-      }),
-    );
-
-    statement.append(" AND retentionDate >= now()");
-
-    ExceptionAggregationService.appendCommonFilters(statement, request);
-
-    statement.append(
-      SQL` GROUP BY ownerType, val ORDER BY cnt DESC LIMIT ${{
-        type: TableColumnType.Number,
-        value: limit,
-      }} BY ownerType`,
-    );
-
-    // As each facet's own read: a stop at the limit throws (timedOutFacets).
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
-
-    return statement;
+    return ResourceFacetsRead.toFacetValues(plan, response.data || []);
   }
 
   private static mapEscapedToSeries(raw: unknown): string {

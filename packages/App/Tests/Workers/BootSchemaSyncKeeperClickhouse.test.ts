@@ -52,6 +52,10 @@ import {
  *     npx jest Tests/Workers/BootSchemaSyncKeeperClickhouse.test.ts
  *   docker compose -f Tests/Workers/Fixtures/ClickhouseKeeperCluster/docker-compose.yml down
  *
+ * It passes on ClickHouse 24.8 (the fixture's CLICKHOUSE_IMAGE) as on 26.7.
+ * 24.8 has no system.projections, so there boot and this suite read each
+ * table's projections from its definition (#12666).
+ *
  * The suite creates and drops only its own database, on both replicas.
  * ------------------------------------------------------------------
  */
@@ -94,6 +98,7 @@ import AnalyticsTableColumn, {
 } from "Common/Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "Common/Types/AnalyticsDatabase/TableColumnType";
 import { JSONObject } from "Common/Types/JSON";
+import ClickHouseMigrationUtil from "../../FeatureSet/Workers/DataMigrations/ClickHouseMigrationUtil";
 import AnalyticsTableManagement from "../../FeatureSet/Workers/Utils/AnalyticsDatabase/TableManegement";
 
 const endpoint: string | undefined =
@@ -379,6 +384,43 @@ integration("boot's schema sync on a cluster of two replicas (#12138)", () => {
     });
   }
 
+  /*
+   * The projections each replica's copy of a table declares, as
+   * namesOnEachReplica gives them: from system.projections, or, on a server
+   * without it (ClickHouse 24.8), from each copy's definition, as boot reads
+   * them there (#12666).
+   */
+  async function projectionsOnEachReplica(
+    table: string,
+  ): Promise<Array<string>> {
+    const listsProjections: boolean =
+      Number(
+        (
+          await rows(
+            "SELECT count() AS found FROM system.tables WHERE database = 'system' AND name = 'projections'",
+          )
+        )[0]!["found"],
+      ) > 0;
+
+    if (listsProjections) {
+      return namesOnEachReplica("projections", table);
+    }
+
+    return (
+      await rows(
+        `SELECT hostName() AS host, create_table_query FROM clusterAllReplicas('${CLUSTER}', system.tables) WHERE database = '${database}' AND name = '${table}'`,
+      )
+    )
+      .flatMap((row: JSONObject): Array<string> => {
+        return ClickHouseMigrationUtil.getProjectionNamesOfDefinition(
+          String(row["create_table_query"]),
+        ).map((name: string): string => {
+          return `${String(row["host"])} ${name}`;
+        });
+      })
+      .sort();
+  }
+
   beforeAll(async (): Promise<void> => {
     const url: URL = new URL(endpoint!);
 
@@ -472,7 +514,7 @@ integration("boot's schema sync on a cluster of two replicas (#12138)", () => {
       return (
         JSON.stringify([
           await namesOnEachReplica("data_skipping_indices", LOCAL_TABLE),
-          await namesOnEachReplica("projections", LOCAL_TABLE),
+          await projectionsOnEachReplica(LOCAL_TABLE),
         ]) ===
         JSON.stringify([
           [
@@ -716,20 +758,8 @@ integration("boot's schema sync on a cluster of two replicas (#12138)", () => {
       ]),
     );
 
-    /*
-     * Nothing went wrong. On 24.8, which has no system.projections, boot
-     * also says for each table that it skips projection reconciliation
-     * (#12666): not this test's to hold.
-     */
-    expect(
-      jest
-        .mocked(logger.error)
-        .mock.calls.filter((call: Array<unknown>): boolean => {
-          return !String(
-            (call[0] as JSONObject | undefined)?.["message"],
-          ).startsWith("Failed to read the projections of ");
-        }),
-    ).toEqual([]);
+    // Nothing went wrong, on 24.8 as on 26.7 (#12666).
+    expect(jest.mocked(logger.error).mock.calls).toEqual([]);
   });
 
   test("connect() creates its database ON CLUSTER while some replica lacks it, and sends nothing once every replica has it", async () => {

@@ -24,9 +24,11 @@ import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import QueryHelper from "../Types/Database/QueryHelper";
 import logger, { LogAttributes } from "../Utils/Logger";
+import ProjectsServedAgain from "../Utils/Probe/ProjectsServedAgain";
 import OneUptimeDate from "../../Types/Date";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import TablePermission from "../Types/Database/Permissions/TablePermission";
+import QueryDeepPartialEntity from "../../Types/Database/PartialEntity";
 
 /*
  * What OneUptime staff are told when the payment provider has no invoice by
@@ -347,16 +349,30 @@ export class Service extends DatabaseService<Model> {
 
       // update the project.
 
+      const statuses: QueryDeepPartialEntity<Project> = {
+        paymentProviderSubscriptionStatus: subscriptionState,
+        paymentProviderMeteredSubscriptionStatus: meteredSubscriptionState,
+      };
+
+      /*
+       * Paid: a project whose subscriptions are active again is served
+       * again, and its probe work is made due now (#12697).
+       */
+      const servedBefore: Set<string> | null =
+        await ProjectsServedAgain.readServedBefore([project.id!], statuses);
+
       await ProjectService.updateOneById({
         id: project.id!,
-        data: {
-          paymentProviderSubscriptionStatus: subscriptionState,
-          paymentProviderMeteredSubscriptionStatus: meteredSubscriptionState,
-        },
+        data: statuses,
         props: {
           isRoot: true,
           ignoreHooks: true,
         },
+      });
+
+      await ProjectsServedAgain.resume({
+        projectIds: [project.id!],
+        servedBefore: servedBefore,
       });
 
       if (
@@ -399,17 +415,29 @@ export class Service extends DatabaseService<Model> {
            * first payment confirms, which would otherwise surface a misleading
            * "invoices are unpaid" banner.
            */
+          const activeStatuses: QueryDeepPartialEntity<Project> = {
+            paymentProviderSubscriptionStatus: SubscriptionStatus.Active,
+            paymentProviderMeteredSubscriptionStatus: SubscriptionStatus.Active,
+          };
+
+          const servedBeforeActive: Set<string> | null =
+            await ProjectsServedAgain.readServedBefore(
+              [project.id!],
+              activeStatuses,
+            );
+
           await ProjectService.updateOneById({
             id: project.id!,
-            data: {
-              paymentProviderSubscriptionStatus: SubscriptionStatus.Active,
-              paymentProviderMeteredSubscriptionStatus:
-                SubscriptionStatus.Active,
-            },
+            data: activeStatuses,
             props: {
               isRoot: true,
               ignoreHooks: true,
             },
+          });
+
+          await ProjectsServedAgain.resume({
+            projectIds: [project.id!],
+            servedBefore: servedBeforeActive,
           });
         }
       }

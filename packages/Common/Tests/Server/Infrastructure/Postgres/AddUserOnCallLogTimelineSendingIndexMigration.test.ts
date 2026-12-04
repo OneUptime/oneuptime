@@ -129,10 +129,20 @@ describe("AddUserOnCallLogTimelineSendingIndex1809120200000", () => {
 });
 
 describe("the UserOnCallLogTimeline model says the same", () => {
+  /*
+   * Its partial indexes on the time. Its other partial indexes are one on
+   * each column naming a user's channel, over the rows that name one
+   * (#12212, which KeysToUser.test.ts holds), and none is on the time.
+   */
   function declared(): Array<IndexMetadataArgs> {
     return getMetadataArgsStorage().indices.filter(
       (index: IndexMetadataArgs) => {
-        return index.target === UserOnCallLogTimeline && Boolean(index.where);
+        return (
+          index.target === UserOnCallLogTimeline &&
+          Boolean(index.where) &&
+          Array.isArray(index.columns) &&
+          index.columns.includes("createdAt")
+        );
       },
     );
   }

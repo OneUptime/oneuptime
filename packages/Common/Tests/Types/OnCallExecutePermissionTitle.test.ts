@@ -1,8 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../Types/Permission";
+import Permission, { PermissionProps } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import PermissionDescriptions from "../../Types/PermissionDescriptions";
 import PermissionGate from "../../UI/Utils/PermissionGate";
 import { createTranslator } from "../../UI/Utils/TranslateTemplate";

@@ -1,4 +1,5 @@
 import MeteredReportVisits from "../../../Server/Billing/MeteredReportVisits";
+import CloudMarketplace from "Common/Types/Marketplace/CloudMarketplace";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import {
@@ -22,12 +23,14 @@ import { DataSource } from "typeorm";
  * and shows:
  *
  *   - which projects it finds: usage staged in the window, a monitor that
- *     is not Manual, an active monitor count the project or the payment
+ *     is not Manual or an active monitor count the project still holds -
+ *     of a project that may be billed for them - a count the payment
  *     provider still holds, usage never reported that costs something, no
  *     billing start kept while the project may pay as it goes;
  *   - which it leaves to ClickHouse or passes over: usage staged outside
  *     the window, Manual or deleted monitors, unreported usage that costs
- *     nothing or was deleted, a Free project known to have no card;
+ *     nothing or was deleted, a Free project known to have no card, whatever
+ *     its monitors, until that answer is a week old (#12607);
  *   - it answers only for the projects it is asked about;
  *   - the migration built the usage table's two indexes its reads need,
  *     and Postgres can read through them.
@@ -66,7 +69,19 @@ const PLAN_ENV: Record<string, string> = {
   SUBSCRIPTION_PLAN_2: `Growth,${PAID_PLAN},price_growth_year,22,240,2,14`,
 };
 
-// What a project is set up with: a stamped Free project with no card.
+const DAY_IN_MS: number = 24 * 60 * 60 * 1000;
+
+/*
+ * When the payment provider was last read for a project, against the clock
+ * the statement reads a week back from.
+ */
+const READ_A_DAY_AGO: Date = new Date(Date.now() - DAY_IN_MS);
+const READ_8_DAYS_AGO: Date = new Date(Date.now() - 8 * DAY_IN_MS);
+
+/*
+ * What a project is set up with: a stamped Free project with no card, as
+ * read a day ago.
+ */
 interface ProjectSetup {
   currentActiveMonitorsCount?: number | null;
   paymentProviderActiveMonitorsCount?: number | null;
@@ -74,6 +89,10 @@ interface ProjectSetup {
   paymentProviderCustomerId?: string | null;
   paymentProviderPlanId?: string | null;
   paymentProviderHasPaymentMethod?: boolean | null;
+  paymentProviderPaymentMethodReadAt?: Date | null;
+  billingMarketplace?: CloudMarketplace | null;
+  resellerId?: string | null;
+  resellerPlanId?: string | null;
 }
 
 interface UsageRow {
@@ -130,7 +149,7 @@ describePostgres(
       projects.set(name, id);
 
       await database.query(
-        'INSERT INTO "Project" ("_id", "version", "name", "slug", "currentActiveMonitorsCount", "paymentProviderActiveMonitorsCount", "meteredBillingStartsAt", "paymentProviderCustomerId", "paymentProviderPlanId", "paymentProviderHasPaymentMethod") VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9)',
+        'INSERT INTO "Project" ("_id", "version", "name", "slug", "currentActiveMonitorsCount", "paymentProviderActiveMonitorsCount", "meteredBillingStartsAt", "paymentProviderCustomerId", "paymentProviderPlanId", "paymentProviderHasPaymentMethod", "paymentProviderPaymentMethodReadAt", "billingMarketplace", "resellerId", "resellerPlanId") VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
         [
           id,
           name,
@@ -149,6 +168,12 @@ describePostgres(
           setup.paymentProviderHasPaymentMethod === undefined
             ? false
             : setup.paymentProviderHasPaymentMethod,
+          setup.paymentProviderPaymentMethodReadAt === undefined
+            ? READ_A_DAY_AGO
+            : setup.paymentProviderPaymentMethodReadAt,
+          setup.billingMarketplace ?? null,
+          setup.resellerId ?? null,
+          setup.resellerPlanId ?? null,
         ],
       );
 
@@ -282,12 +307,18 @@ describePostgres(
         deletedAt: new Date("2026-11-30T00:00:00.000Z"),
       });
 
-      // Monitors.
-      await addProject("a website monitor");
+      // Monitors, of projects with a card on file.
+      await addProject("a website monitor", {
+        paymentProviderHasPaymentMethod: true,
+      });
       await addMonitor("a website monitor", MonitorType.Website);
-      await addProject("manual monitors only");
+      await addProject("manual monitors only", {
+        paymentProviderHasPaymentMethod: true,
+      });
       await addMonitor("manual monitors only", MonitorType.Manual);
-      await addProject("a deleted monitor");
+      await addProject("a deleted monitor", {
+        paymentProviderHasPaymentMethod: true,
+      });
       await addMonitor(
         "a deleted monitor",
         MonitorType.Website,
@@ -295,12 +326,71 @@ describePostgres(
       );
       await addProject("a count left on the project", {
         currentActiveMonitorsCount: 3,
+        paymentProviderHasPaymentMethod: true,
       });
       await addProject("a count the payment provider holds", {
         paymentProviderActiveMonitorsCount: 2,
       });
       await addProject("0 told to the payment provider", {
         paymentProviderActiveMonitorsCount: 0,
+      });
+
+      /*
+       * A website monitor and its count, on projects that may or may not be
+       * billed for them (#12607).
+       */
+      const withMonitor: (
+        name: string,
+        setup?: ProjectSetup,
+      ) => Promise<void> = async (
+        name: string,
+        setup: ProjectSetup = {},
+      ): Promise<void> => {
+        await addProject(name, { currentActiveMonitorsCount: 1, ...setup });
+        await addMonitor(name, MonitorType.Website);
+      };
+
+      await withMonitor("Free, no card");
+      await addProject("Free, no card, a count left", {
+        currentActiveMonitorsCount: 2,
+      });
+      await withMonitor("Free, no customer", {
+        paymentProviderCustomerId: null,
+        paymentProviderHasPaymentMethod: null,
+        paymentProviderPaymentMethodReadAt: null,
+      });
+      await withMonitor("Free, a reseller but no reseller plan", {
+        resellerId: ObjectID.generate().toString(),
+      });
+      await withMonitor("Free, a card", {
+        paymentProviderHasPaymentMethod: true,
+      });
+      await withMonitor("Free, a card not read yet", {
+        paymentProviderHasPaymentMethod: null,
+        paymentProviderPaymentMethodReadAt: null,
+      });
+      await withMonitor("Free, no card, read 8 days ago", {
+        paymentProviderPaymentMethodReadAt: READ_8_DAYS_AGO,
+      });
+      await withMonitor("Free, no card, when it was read not kept", {
+        paymentProviderPaymentMethodReadAt: null,
+      });
+      await withMonitor("a paid plan, no card", {
+        paymentProviderPlanId: PAID_PLAN,
+      });
+      await withMonitor("Free, a reseller agreement", {
+        resellerId: ObjectID.generate().toString(),
+        resellerPlanId: ObjectID.generate().toString(),
+      });
+      await withMonitor("a marketplace purchase", {
+        billingMarketplace: CloudMarketplace.AWS,
+        paymentProviderCustomerId: null,
+        paymentProviderPlanId: null,
+        paymentProviderHasPaymentMethod: null,
+        paymentProviderPaymentMethodReadAt: null,
+      });
+      await addProject("Free, no card, a count the payment provider holds", {
+        paymentProviderActiveMonitorsCount: 4,
       });
 
       // Usage never reported.
@@ -434,6 +524,36 @@ describePostgres(
       );
     });
 
+    test("counts the monitors of a project that may be billed for them, and passes over a Free project known to have no card (#12607)", async () => {
+      expect(
+        await select([
+          "Free, no card",
+          "Free, no card, a count left",
+          "Free, no customer",
+          "Free, a reseller but no reseller plan",
+          "Free, a card",
+          "Free, a card not read yet",
+          "Free, no card, read 8 days ago",
+          "Free, no card, when it was read not kept",
+          "a paid plan, no card",
+          "Free, a reseller agreement",
+          "a marketplace purchase",
+          "Free, no card, a count the payment provider holds",
+        ]),
+      ).toEqual(
+        [
+          "Free, a card",
+          "Free, a card not read yet",
+          "Free, no card, read 8 days ago",
+          "Free, no card, when it was read not kept",
+          "a paid plan, no card",
+          "Free, a reseller agreement",
+          "a marketplace purchase",
+          "Free, no card, a count the payment provider holds",
+        ].sort(),
+      );
+    });
+
     test("finds the projects with usage never reported that costs something", async () => {
       expect(
         await select([
@@ -506,6 +626,7 @@ describePostgres(
                 WINDOW.endDate,
                 MonitorType.Manual,
                 [PAID_PLAN],
+                MeteredReportVisits.getNoPaymentMethodRecheckBefore(),
               ],
             );
 

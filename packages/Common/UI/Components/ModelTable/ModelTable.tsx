@@ -144,6 +144,9 @@ import {
 } from "../RuleCriteria/RuleEmptiedLimitsNote";
 import RuleBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/RuleBaseModel";
 
+// The spaces a table's name may have ("Reseller Plan"), which an element's id may not.
+const SPACES: RegExp = /\s+/g;
+
 /**
  * The columns of the fields an Edit form leaves out (doNotShowWhenEditing):
  * a choice made once, when the record is added. The fields it shows may
@@ -224,6 +227,12 @@ const ModelTable: <TBaseModel extends BaseModel>(
 ): ReactElement => {
   const modelAPI: typeof ModelAPI = props.modelAPI || ModelAPI;
   const model: TBaseModel = new props.modelType();
+
+  /*
+   * What the table's forms are named and found by: its table's name, without
+   * spaces. A class's own name is what the bundler left of it (#12419).
+   */
+  const formKey: string = (model.tableName || "").replace(SPACES, "");
 
   /*
    * On a private incident, alert or episode's page, what the reader holds
@@ -963,9 +972,9 @@ const ModelTable: <TBaseModel extends BaseModel>(
                 modelType={props.modelType}
                 formProps={{
                   summary: props.formSummary,
-                  name: `create-${props.modelType.name}-from`,
+                  name: `create-${formKey}-from`,
                   modelType: props.modelType,
-                  id: `create-${props.modelType.name}-from`,
+                  id: `create-${formKey}-from`,
                   fields:
                     props.formFields?.filter(
                       (field: ModelField<TBaseModel>) => {
@@ -1052,9 +1061,9 @@ const ModelTable: <TBaseModel extends BaseModel>(
                 onSuccess={data.onSuccess}
                 modelType={props.modelType}
                 formProps={{
-                  name: `rename-${props.modelType.name}-form`,
+                  name: `rename-${formKey}-form`,
                   modelType: props.modelType,
-                  id: `rename-${props.modelType.name}-form`,
+                  id: `rename-${formKey}-form`,
                   fields: nameField ? [nameField] : [],
                   steps: [],
                   formType: FormType.Update,

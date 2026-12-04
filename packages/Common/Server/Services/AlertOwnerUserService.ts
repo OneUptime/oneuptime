@@ -40,6 +40,14 @@ export class Service extends ProjectReferencesService<Model> {
     return { findBy, carryForward: null };
   }
 
+  /*
+   * The read hook keeps an owner of a private alert to that alert's
+   * owners, by the alert it names. See DatabaseService.
+   */
+  public override getColumnsReadHooksNarrowBy(): Array<string> {
+    return ["alertId"];
+  }
+
   @CaptureSpan()
   public override async countBy(
     countBy: CountBy<Model>,

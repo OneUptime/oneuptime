@@ -238,10 +238,11 @@ export class Service extends ProjectReferencesService<Model> {
    * (AlertStatesChange, #12329): each worded as the alert's own state change
    * words it, written with one INSERT for every few hundred, each with its
    * On Create workflow event, as createAlertFeedItem's create posts it.
-   * None is posted to Slack or Microsoft Teams: what moved them - their
-   * episode, their incident - says so once, in its own channels. Never
-   * throws: entries that cannot be written are logged, as
-   * createAlertFeedItem logs one.
+   * None is posted to Slack or Microsoft Teams here: each alert's own
+   * channels are told of its move afterwards (AlertStatesChange, #12682),
+   * and what moved them - their episode, their incident - says how many
+   * moved, once, where it is posted. Never throws: entries that cannot be
+   * written are logged, as createAlertFeedItem logs one.
    */
   @CaptureSpan()
   public async createStateChangeFeedItems(

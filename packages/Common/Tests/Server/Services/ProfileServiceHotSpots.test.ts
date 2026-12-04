@@ -100,29 +100,39 @@ function echoed(statement: Statement): string {
 }
 
 interface Passes {
+  // The first pass's WHERE, before its GROUP BY.
+  firstWhere: string;
+  // The first pass's ranking and cut, and the array's name.
+  ranking: string;
   // The SELECT around the second pass.
   outer: string;
   // The second pass's WHERE, before the (service, hash) filter.
   secondWhere: string;
-  // The first pass's WHERE, before its GROUP BY.
-  firstWhere: string;
-  // What follows the first pass's WHERE: its ranking and cut, then the rest.
+  // The read of the stored stacks (#12234).
+  stored: string;
+  // The one sort and cut of each service's stacks.
   tail: string;
 }
 
+/*
+ * The statement in its parts. The pattern pins the text around each part,
+ * so a change in the shape fails here.
+ */
 function passesOf(statement: Statement): Passes {
   const text: string = echoed(statement);
   const shape: RegExpMatchArray | null = text.match(
-    /^SELECT serviceId, stackFrames AS stacktrace, frameTypes, totalValue, sampleCount, stacktraceHash FROM \( SELECT primaryEntityId AS serviceId, stacktraceHash, any\(stacktrace\) AS stackFrames, frameTypes, toFloat64\(sum\(value\)\) AS totalValue, count\(\) AS sampleCount FROM ProfileSampleItemV3 WHERE (.+) AND \(primaryEntityId, stacktraceHash\) GLOBAL IN \(SELECT primaryEntityId, stacktraceHash FROM ProfileSampleItemV3 WHERE (.+?) (GROUP BY primaryEntityId, stacktraceHash ORDER BY .*)$/,
+    /^WITH \( SELECT groupArray\(\(primaryEntityId, stacktraceHash\)\) FROM \( SELECT primaryEntityId, stacktraceHash FROM ProfileSampleItemV3 WHERE (.+?) (GROUP BY primaryEntityId, stacktraceHash ORDER BY toFloat64\(sum\(value\)\) DESC, stacktraceHash ASC LIMIT _CAST\(10000, 'Int32'\) BY primaryEntityId \) \) AS heaviestServiceStacks) (SELECT .+?) FROM \( SELECT primaryEntityId AS serviceId, stacktraceHash, anyIf\(stacktrace, notEmpty\(stacktrace\)\) AS stackFrames, frameTypes, toFloat64\(sum\(value\)\) AS totalValue, count\(\) AS sampleCount FROM ProfileSampleItemV3 WHERE (.+) AND \(primaryEntityId, stacktraceHash\) GLOBAL IN \(SELECT tupleElement\(heaviestServiceStack, 1\), tupleElement\(heaviestServiceStack, 2\) FROM \(SELECT arrayJoin\(heaviestServiceStacks\) AS heaviestServiceStack\)\) GROUP BY primaryEntityId, stacktraceHash, frameTypes \) AS sampleStacks LEFT JOIN \((SELECT stacktraceHash, any\(stacktrace\) AS storedFrames FROM ProfileStackV1 WHERE .+? GROUP BY stacktraceHash)\) AS storedStacks USING \(stacktraceHash\) (ORDER BY .*)$/,
   );
 
   expect(shape).not.toBeNull();
 
   return {
-    outer: text.slice(0, text.indexOf(" FROM (")),
-    secondWhere: shape![1]!,
-    firstWhere: shape![2]!,
-    tail: shape![3]!,
+    firstWhere: shape![1]!,
+    ranking: shape![2]!,
+    outer: shape![3]!,
+    secondWhere: shape![4]!,
+    stored: shape![5]!,
+    tail: shape![6]!,
   };
 }
 
@@ -223,12 +233,33 @@ describe("the services' stacks statement", () => {
     );
 
     expect(passes.outer).toBe(
-      "SELECT serviceId, stackFrames AS stacktrace, frameTypes, totalValue, sampleCount, stacktraceHash",
+      "SELECT serviceId, if(empty(sampleStacks.stackFrames), storedStacks.storedFrames, sampleStacks.stackFrames) AS stacktrace, frameTypes, totalValue, sampleCount, stacktraceHash",
     );
     // Stacks of the same value kept, and met, by their hash, then their frame types.
-    expect(passes.tail).toBe(
-      "GROUP BY primaryEntityId, stacktraceHash ORDER BY toFloat64(sum(value)) DESC, stacktraceHash ASC LIMIT _CAST(10000, 'Int32') BY primaryEntityId) GROUP BY primaryEntityId, stacktraceHash, frameTypes ) ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC LIMIT _CAST(10000, 'Int32') BY serviceId",
+    expect(passes.ranking).toBe(
+      "GROUP BY primaryEntityId, stacktraceHash ORDER BY toFloat64(sum(value)) DESC, stacktraceHash ASC LIMIT _CAST(10000, 'Int32') BY primaryEntityId ) ) AS heaviestServiceStacks",
     );
+    expect(passes.tail).toBe(
+      "ORDER BY totalValue DESC, stacktraceHash ASC, frameTypes ASC LIMIT _CAST(10000, 'Int32') BY serviceId",
+    );
+    // Ranked once: the second pass and the stored stacks read the same array.
+    expect(
+      echoed(buildServiceStacksSelect(filters[0]!.request)).match(
+        / AS heaviestServiceStacks\b/g,
+      ),
+    ).toHaveLength(1);
+  });
+
+  test("a stack's frames are any of its samples' that carry them, else the frames stored for it (#12234)", () => {
+    const passes: Passes = passesOf(
+      buildServiceStacksSelect(filters[0]!.request),
+    );
+
+    // Only the project's stored stacks, and only the stacks the read keeps, of every service.
+    expect(passes.stored).toBe(
+      `SELECT stacktraceHash, any(stacktrace) AS storedFrames FROM ProfileStackV1 WHERE projectId = '${projectId.toString()}' AND stacktraceHash GLOBAL IN (SELECT tupleElement(arrayJoin(heaviestServiceStacks), 2)) GROUP BY stacktraceHash`,
+    );
+    expect(passes.stored).not.toContain("retentionDate");
   });
 
   test("is counted into each service's functions, its stacks apart from every other service's", () => {
@@ -258,11 +289,12 @@ describe("the services' stacks statement", () => {
     );
   });
 
-  test("no pass groups the samples by their frames, and every pass groups by service", () => {
+  test("no pass groups the samples by their frames, and both passes group by service", () => {
     const text: string = echoed(buildServiceStacksSelect(filters[0]!.request));
 
     expect(text).not.toMatch(/GROUP BY[^)]*\bstacktrace\b/);
-    expect(text.match(/GROUP BY /g)).toHaveLength(2);
+    // The two passes, and the stored stacks by their hash.
+    expect(text.match(/GROUP BY /g)).toHaveLength(3);
     expect(text).toContain(
       "GROUP BY primaryEntityId, stacktraceHash ORDER BY toFloat64(sum(value)) DESC",
     );
@@ -307,15 +339,22 @@ describe("the services' stacks statement", () => {
     const text: string = echoed(statement);
 
     expect(findAliasShadows(statement.query)).toEqual([]);
-    // The frames are named stacktrace only outside the query that reads the column.
+    // The frames are named stacktrace only outside the queries that read the column.
+    const passes: Passes = passesOf(statement);
+
     expect(text.match(/AS stacktrace\b/g)).toHaveLength(1);
-    expect(text.slice(text.indexOf(" FROM (") + 1)).not.toMatch(
-      /AS stacktrace\b/,
-    );
+    expect(passes.outer).toMatch(/AS stacktrace\b/);
+    for (const inner of [
+      passes.firstWhere,
+      passes.secondWhere,
+      passes.stored,
+    ]) {
+      expect(inner).not.toMatch(/AS stacktrace\b/);
+    }
     expect(text.match(/AS serviceId\b/g)).toHaveLength(1);
   });
 
-  test("reads the project's own samples table, in both passes", () => {
+  test("reads the project's own samples table, in both passes, and its own stored stacks", () => {
     const statement: Statement = buildServiceStacksSelect(filters[0]!.request);
     const values: Array<unknown> = Object.values(decodedQueryParams(statement));
 
@@ -326,9 +365,14 @@ describe("the services' stacks statement", () => {
     ).toHaveLength(2);
     expect(
       values.filter((value: unknown) => {
+        return value === "ProfileStackV1";
+      }),
+    ).toHaveLength(1);
+    expect(
+      values.filter((value: unknown) => {
         return value === projectId.toString();
       }),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
     expect(
       values.filter((value: unknown) => {
         return value === 10000;
@@ -341,7 +385,7 @@ describe("the services' stacks statement", () => {
 function passesOfGroupedStacks(statement: Statement): string {
   const text: string = echoed(statement);
   const shape: RegExpMatchArray | null = text.match(
-    / FROM ProfileSampleItemV3 WHERE (.+) AND stacktraceHash GLOBAL IN \(SELECT stacktraceHash FROM ProfileSampleItemV3 WHERE (.+?) GROUP BY stacktraceHash ORDER BY /,
+    /^WITH \( SELECT groupArray\(stacktraceHash\) FROM \( SELECT stacktraceHash FROM ProfileSampleItemV3 WHERE (.+?) GROUP BY stacktraceHash ORDER BY .+ FROM ProfileSampleItemV3 WHERE (.+) AND stacktraceHash GLOBAL IN \(SELECT arrayJoin\(heaviestStackHashes\)\) GROUP BY stacktraceHash, frameTypes \) /,
   );
 
   expect(shape).not.toBeNull();

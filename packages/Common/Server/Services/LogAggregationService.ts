@@ -39,6 +39,9 @@ import {
   primaryEntityTypeIs,
   primaryEntityTypeIsService,
 } from "../Utils/Telemetry/PrimaryEntityTypeCondition";
+import ResourceFacetsRead, {
+  ResourceFacetsReadPlan,
+} from "../Utils/Telemetry/ResourceFacetsRead";
 import { buildTelemetryFilterCondition } from "../Utils/Telemetry/TelemetryFilterQuerySql";
 import {
   readTelemetryFilterQuery,
@@ -188,6 +191,12 @@ export interface FacetRequest {
    * (HashedAddressSearch, #10418). Set by the server, never sent.
    */
   hashedAddresses?: HashedAddressTokens | undefined;
+}
+
+// Resource facets counted by one read (getResourceFacetValues).
+export interface ResourceFacetsRequest extends Omit<FacetRequest, "facetKey"> {
+  // The Services facet (primaryEntityId, or serviceId), and catalog keys.
+  facetKeys: Array<string>;
 }
 
 export type AnalyticsChartType = "timeseries" | "toplist" | "table";
@@ -606,6 +615,54 @@ export class LogAggregationService {
       .filter((facet: FacetValue): boolean => {
         return facet.value.length > 0;
       });
+  }
+
+  /*
+   * Resource facets - Services and every resource type asked for - counted
+   * by ONE read of the window (#12698), facet key -> its values. Each facet
+   * answers what its own read answers (getFacetValues): the ids of its
+   * rows, at most `limit` of them, the busiest first. The table is sorted
+   * by time, so a type that logs all day lies in nearly every granule, and
+   * each type's own read read the window again. How it groups, and what it
+   * saves: ResourceFacetsRead.
+   */
+  @CaptureSpan()
+  public static async getResourceFacetValues(
+    request: ResourceFacetsRequest,
+  ): Promise<Record<string, Array<FacetValue>>> {
+    const plan: ResourceFacetsReadPlan = ResourceFacetsRead.plan({
+      facetKeys: request.facetKeys,
+      explorer: "Logs",
+    });
+
+    if (plan.codes.size === 0) {
+      return {};
+    }
+
+    const statement: Statement = ResourceFacetsRead.buildStatement({
+      plan,
+      table: LogAggregationService.TABLE_NAME,
+      projectId: request.projectId,
+      startTime: request.startTime,
+      endTime: request.endTime,
+      limit: request.limit ?? LogAggregationService.DEFAULT_FACET_LIMIT,
+      appendFilters: (filtered: Statement): void => {
+        filtered.append(LogAggregationService.RETENTION_FILTER);
+        LogAggregationService.appendCommonFilters(filtered, request);
+      },
+      // As each facet's own read (buildFacetStatement).
+      settings: getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        boundScanMemory: true,
+      }),
+    });
+
+    const dbResult: Results = await LogDatabaseService.executeQuery(statement);
+    const response: DbJSONResponse = await dbResult.json<{
+      data?: Array<JSONObject>;
+    }>();
+
+    return ResourceFacetsRead.toFacetValues(plan, response.data || []);
   }
 
   private static buildHistogramStatement(request: HistogramRequest): Statement {

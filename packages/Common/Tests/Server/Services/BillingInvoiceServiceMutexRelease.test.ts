@@ -3,6 +3,7 @@ import logger from "../../../Server/Utils/Logger";
 import SubscriptionStatus from "../../../Types/Billing/SubscriptionStatus";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
+import ProjectsServedAgain from "../../../Server/Utils/Probe/ProjectsServedAgain";
 import { getJestSpyOn } from "../../Spy";
 import { beforeEach, describe, expect, it } from "@jest/globals";
 
@@ -244,5 +245,101 @@ describe("BillingInvoiceService.refreshSubscriptionStatus mutex", () => {
     await expect(refresh()).rejects.toThrow(BadDataException);
 
     expect(releaseMock).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * A project paid for again is served again: each hook-free write of its
+ * statuses reads which projects were served before it, and resumes the
+ * project after it, so the probe work its probes' claims set aside is made
+ * due now (ProjectsServedAgain, #12697).
+ */
+describe("BillingInvoiceService.refreshSubscriptionStatus: a project served again", () => {
+  let service: BillingInvoiceService;
+  let order: Array<string>;
+  let readServedBefore: jest.SpyInstance;
+  let resume: jest.SpyInstance;
+  const servedBefore: Set<string> = new Set();
+
+  beforeEach(() => {
+    jest.restoreAllMocks();
+    service = new BillingInvoiceService();
+    order = [];
+
+    getJestSpyOn(logger, "error").mockImplementation(() => {
+      return undefined;
+    });
+    getJestSpyOn(logger, "debug").mockImplementation(() => {
+      return undefined;
+    });
+
+    lockMock.mockReset().mockResolvedValue(MUTEX);
+    releaseMock.mockReset().mockResolvedValue(undefined);
+    findOneByIdMock.mockReset().mockResolvedValue({
+      id: PROJECT_ID,
+      paymentProviderCustomerId: "cus_paid_again",
+      paymentProviderSubscriptionId: "sub_plan",
+      paymentProviderMeteredSubscriptionId: "sub_metered",
+    });
+    updateOneByIdMock.mockReset().mockImplementation(async () => {
+      order.push("write");
+    });
+    reactiveSubscriptionMock.mockReset().mockImplementation(async () => {
+      order.push("reactivate");
+    });
+    getInvoicesMock.mockReset().mockResolvedValue([]);
+
+    readServedBefore = jest
+      .spyOn(ProjectsServedAgain, "readServedBefore")
+      .mockImplementation(async (): Promise<Set<string>> => {
+        order.push("read");
+        return servedBefore;
+      });
+    resume = jest
+      .spyOn(ProjectsServedAgain, "resume")
+      .mockImplementation(async (): Promise<void> => {
+        order.push("resume");
+      });
+  });
+
+  it("statuses Stripe reports active: read before the write, resumed after it", async () => {
+    getSubscriptionStatusMock
+      .mockReset()
+      .mockResolvedValue(SubscriptionStatus.Active);
+
+    await service.refreshSubscriptionStatus({ projectId: PROJECT_ID });
+
+    expect(order).toEqual(["read", "write", "resume"]);
+    expect(readServedBefore).toHaveBeenCalledWith([PROJECT_ID], {
+      paymentProviderSubscriptionStatus: SubscriptionStatus.Active,
+      paymentProviderMeteredSubscriptionStatus: SubscriptionStatus.Active,
+    });
+    expect(resume).toHaveBeenCalledWith({
+      projectIds: [PROJECT_ID],
+      servedBefore: servedBefore,
+    });
+  });
+
+  it("every invoice paid on a lapsed subscription: the reactivated statuses are written, and resumed, too", async () => {
+    getSubscriptionStatusMock
+      .mockReset()
+      .mockResolvedValue(SubscriptionStatus.Unpaid);
+
+    await service.refreshSubscriptionStatus({ projectId: PROJECT_ID });
+
+    expect(order).toEqual([
+      "read",
+      "write",
+      "resume",
+      "reactivate",
+      "read",
+      "write",
+      "resume",
+    ]);
+    expect(readServedBefore).toHaveBeenLastCalledWith([PROJECT_ID], {
+      paymentProviderSubscriptionStatus: SubscriptionStatus.Active,
+      paymentProviderMeteredSubscriptionStatus: SubscriptionStatus.Active,
+    });
+    expect(resume).toHaveBeenCalledTimes(2);
   });
 });

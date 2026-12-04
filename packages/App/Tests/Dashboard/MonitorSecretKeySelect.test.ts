@@ -56,7 +56,8 @@ import {
   getReadableMonitorSecretKeySelect,
 } from "../../FeatureSet/Dashboard/src/Utils/MonitorSecretKeySelect";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { ColumnAccessControl } from "Common/Types/BaseDatabase/AccessControl";
 import Dictionary from "Common/Types/Dictionary";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";

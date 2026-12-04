@@ -68949,5 +68949,9 @@
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Added it already? Click Check now.": "ما این رکورد را در ساعت اول هر ۱۵ دقیقه، در روز اول هر ساعت، در ۳۰ روز اول هر روز و پس از آن هر هفته بررسی می‌کنیم. قبلاً اضافه کرده‌اید؟ روی «اکنون بررسی کن» کلیک کنید.",
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we issue a free SSL certificate for this domain. Added it already? Click Check now.": "ما این رکورد را در ساعت اول هر ۱۵ دقیقه، در روز اول هر ساعت، در ۳۰ روز اول هر روز و پس از آن هر هفته بررسی می‌کنیم. به محض فعال شدن آن، یک گواهی SSL رایگان برای این دامنه صادر می‌کنیم. قبلاً اضافه کرده‌اید؟ روی «اکنون بررسی کن» کلیک کنید.",
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "ما این رکورد را در ساعت اول هر ۱۵ دقیقه، در روز اول هر ساعت، در ۳۰ روز اول هر روز و پس از آن هر هفته بررسی می‌کنیم. به محض فعال شدن آن، این دامنه را با گواهی‌ای که بارگذاری کرده‌اید ارائه می‌کنیم. قبلاً اضافه کرده‌اید؟ روی «اکنون بررسی کن» کلیک کنید.",
+  "Each profile stack's frames, stored once a project for the samples written without them.": "فریم‌های هر پشته پروفایل، که برای نمونه‌های نوشته‌شده بدون فریم یک بار در هر پروژه ذخیره می‌شوند.",
+  "Profile Stack": "پشته پروفایل",
+  "Profile Stacks": "پشته‌های پروفایل",
+  "Saved view: {{name}} (unsaved changes)": "نمای ذخیره‌شده: {{name}} (تغییرات ذخیره‌نشده)",
   "Full-screen postmortem": "گزارش پس از حادثه در حالت تمام‌صفحه"
 }

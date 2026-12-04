@@ -27,10 +27,10 @@ import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorized
 import ObjectID from "../../../../../Types/ObjectID";
 import UserType from "../../../../../Types/UserType";
 import Permission, {
-  PermissionHelper,
   PermissionProps,
   UserPermission,
 } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import PermissionDescriptions from "../../../../../Types/PermissionDescriptions";
 import { describe, expect, test } from "@jest/globals";
 

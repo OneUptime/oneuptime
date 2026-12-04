@@ -2,10 +2,10 @@ import Dictionary from "./Dictionary";
 import BadDataException from "./Exception/BadDataException";
 import Permission, {
   PRODUCT_LEVEL_PERMISSIONS,
-  PermissionHelper,
   PermissionProps,
   ProductLevelPermissions,
 } from "./Permission";
+import { PermissionHelper } from "./PermissionHelper";
 import { PRODUCT_TITLES } from "./Product/ProductCatalog";
 
 /*

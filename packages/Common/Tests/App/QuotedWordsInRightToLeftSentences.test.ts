@@ -767,7 +767,7 @@ describe("the sentences #6659 put right", () => {
 
   /*
    * Manage Billing is a permission, which the Dashboard names by its title
-   * (Common/Types/Permission.ts) and translates only when the title is one
+   * (Common/Types/PermissionHelper.ts) and translates only when the title is one
    * of its texts - this one is not, so the page shows it in English, and
    * every sentence naming it in Arabic or Persian names it so. When the
    * page translates it, the guard above holds the quote to its word.

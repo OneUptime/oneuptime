@@ -53,8 +53,23 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
           limit: request.limit,
         };
       },
-      count: async (): Promise<number> => {
-        return rows.length;
+      // The status strip's one grouped count (#12442): the insights by status.
+      countByGroup: async (): Promise<unknown> => {
+        const byStatus: Map<string | null, number> = new Map();
+
+        for (const row of rows as Array<{ status?: string | undefined }>) {
+          const status: string | null = row.status || null;
+          byStatus.set(status, (byStatus.get(status) || 0) + 1);
+        }
+
+        return {
+          groups: Array.from(byStatus.entries()).map(
+            ([status, count]: [string | null, number]) => {
+              return { values: { status: status }, count: count };
+            },
+          ),
+          hasMore: false,
+        };
       },
       getCommonHeaders: (): Record<string, string> => {
         return {};

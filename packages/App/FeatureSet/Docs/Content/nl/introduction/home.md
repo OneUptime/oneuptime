@@ -38,7 +38,7 @@ De regel bovenaan noemt het dringendste dat openstaat, in een bijpassende kleur:
 | Er draaien monitoren en er staat niets open | **Alle systemen operationeel** |
 | Het project heeft nog geen monitoren | **Er wordt nog niets gemonitord** |
 
-Ernaast staat wanneer Start het project voor het laatst heeft gelezen, en **Vernieuwen** leest het opnieuw. Start volgt ook wat het telt terwijl het verandert: wanneer een incident, waarschuwing, monitor, onderhoudsgebeurtenis of SLO wordt aangemaakt, gewijzigd of verwijderd, lopen de regel, de getallen, **Vraagt aandacht** en **Aankomend onderhoud** binnen enkele seconden bij, zonder te vernieuwen. Komt u na een minuut of langer terug op een tabblad met Start, dan vernieuwt Start zich vanzelf.
+Ernaast staat wanneer Start het project voor het laatst heeft gelezen, en **Vernieuwen** leest het opnieuw. Start volgt ook wat het telt terwijl het verandert: wanneer een incident, waarschuwing, monitor, onderhoudsgebeurtenis of SLO wordt aangemaakt, gewijzigd of verwijderd, lopen de regel, de getallen, **Vraagt aandacht** en **Aankomend onderhoud** bij zonder te vernieuwen: binnen enkele seconden na een wijziging, en hooguit een halve minuut achter zolang er wijzigingen blijven binnenkomen. Hoeveel monitoren en SLO's het project heeft, loopt binnen vijf minuten bij, en bij de eerste meteen. Komt u na een minuut of langer terug op een tabblad met Start, dan vernieuwt Start zich vanzelf.
 
 Zolang er nog niets wordt gemonitord, eindigt de regel met de knop **Maak je eerste monitor**, die de begeleide installatie **Weten wanneer mijn website of API plat ligt** opent, tenzij de checklist eronder die stap al aanbiedt. Alleen wie monitoren mag maken, ziet hem.
 

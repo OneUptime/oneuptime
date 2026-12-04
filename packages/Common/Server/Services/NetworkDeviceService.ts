@@ -5117,8 +5117,8 @@ export class Service extends ProjectReferencesService<Model> {
    * Whether an update can turn a device the claim set aside into one it
    * hands out: polling switched on, an address written, or a probe
    * assigned. A Monitor -> Probe switch makes the device due itself
-   * (onUpdateSuccess); a project served again is picked up when its
-   * devices next come due (Utils/Probe/ClaimSetAside).
+   * (onUpdateSuccess); a project served again has its devices made due by
+   * ProjectsServedAgain (#12697).
    */
   public static mayMakePollable(data: unknown): boolean {
     if (!data || typeof data !== "object") {

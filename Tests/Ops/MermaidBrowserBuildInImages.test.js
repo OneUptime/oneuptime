@@ -54,11 +54,40 @@ function stagesOf(template, environment) {
 }
 
 /*
+ * The stages a build of `stage` runs, in buildOrder's order. A last stage
+ * with no name of its own (Home's) has buildOrder's order for the stage it
+ * is built FROM and for each stage it copies out of, then its own steps.
+ */
+function buildOrderOf(stages, stage) {
+  if (stage.name) {
+    return buildOrder(stages, stage.name);
+  }
+
+  const order = buildOrder(stages, stage.from);
+
+  for (const line of stage.instructions) {
+    const match = /^COPY\s+(?:--\S+\s+)*?--from=(\S+)/i.exec(line);
+
+    for (const source of match
+      ? buildOrder(stages, match[1].toLowerCase())
+      : []) {
+      if (!order.includes(source)) {
+        order.push(source);
+      }
+    }
+  }
+
+  return order.concat([stage]);
+}
+
+/*
  * What a build of the template ships, each as the instructions it runs from
  * its first stage to its last: the App's two edition targets, or the last
  * stage. A target is made of the stages it is built FROM and of the build
  * stages it copies /usr/src out of (the App's images start from a runtime
- * stage and copy /usr/src, where the build lands, out of a pruned build).
+ * stage and copy /usr/src, where the build lands, out of a pruned build;
+ * Home's last stage starts from its base and copies /usr/src out of its
+ * build stage).
  */
 function shippedInstructionLists(stages) {
   const targets = stages.filter((stage) => {
@@ -67,7 +96,7 @@ function shippedInstructionLists(stages) {
   const finals = targets.length > 0 ? targets : [stages[stages.length - 1]];
 
   return finals.map((stage) => {
-    const chain = stage.name ? buildOrder(stages, stage.name) : [stage];
+    const chain = buildOrderOf(stages, stage);
 
     return {
       target: stage.name || "(last stage)",

@@ -137,10 +137,8 @@ import {
 } from "Common/Types/Form/FormTemplate";
 import { convertLegacyIncidentForm } from "Common/Types/Form/LegacyIncidentFormConversion";
 import { JSONObject } from "Common/Types/JSON";
-import Permission, {
-  PermissionGroup,
-  PermissionHelper,
-} from "Common/Types/Permission";
+import Permission, { PermissionGroup } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { isProductLevelPermission } from "Common/Types/Product/ProductLevels";
 import {
   neutralizeChatControlSequences,

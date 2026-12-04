@@ -1,10 +1,8 @@
 import { REMOVED_PERMISSIONS as RETIRED_SERVICE_TELEMETRY_LINK_PERMISSIONS } from "../../../Server/Infrastructure/Postgres/SchemaMigrations/1809176500000-RemoveServiceTelemetryLinkPermissions";
 import { REMOVED_PERMISSIONS } from "../../../Server/Infrastructure/Postgres/SchemaMigrations/1809178100000-RemovePermissionsTeamsCannotBeGiven";
 import { REMOVED_PERMISSIONS as PERMISSIONS_THAT_GRANT_NOTHING } from "../../../Server/Infrastructure/Postgres/SchemaMigrations/1809178600000-RemovePermissionsThatGrantNothing";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import {
   getCustomRolePermissionProblem,
   getTenantPermissionProblem,

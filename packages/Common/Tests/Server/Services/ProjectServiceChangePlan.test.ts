@@ -6,6 +6,7 @@ import SubscriptionPlan from "../../../Types/Billing/SubscriptionPlan";
 import SubscriptionStatus from "../../../Types/Billing/SubscriptionStatus";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
+import ProjectsServedAgain from "../../../Server/Utils/Probe/ProjectsServedAgain";
 import logger from "../../../Server/Utils/Logger";
 import Errors from "../../../Server/Utils/Errors";
 import MarketingEventUtil from "../../../Server/Utils/Marketing/MarketingEventUtil";
@@ -964,6 +965,58 @@ describe("ProjectService.changePlan", () => {
           paymentProviderMeteredSubscriptionId: NEW_METERED_SUBSCRIPTION_ID,
         }),
       );
+    });
+  });
+
+  /*
+   * A plan bought for a project whose subscriptions had lapsed serves it
+   * again: which projects were served is read before the hook-free write,
+   * and the project resumed after it, so the probe work its probes' claims
+   * set aside is made due now (ProjectsServedAgain, #12697).
+   */
+  describe("a project the new plan serves again", () => {
+    it("is read before the write and resumed after it", async () => {
+      const spies: ChangePlanSpies = setup();
+      const order: Array<string> = [];
+      const servedBefore: Set<string> = new Set();
+
+      const readServedBefore: jest.SpyInstance = jest
+        .spyOn(ProjectsServedAgain, "readServedBefore")
+        .mockImplementation(async (): Promise<Set<string>> => {
+          order.push("read");
+          return servedBefore;
+        });
+
+      spies.updateOneById.mockImplementation(async (): Promise<void> => {
+        order.push("write");
+      });
+
+      const resume: jest.SpyInstance = jest
+        .spyOn(ProjectsServedAgain, "resume")
+        .mockImplementation(async (): Promise<void> => {
+          order.push("resume");
+        });
+
+      await ProjectService.changePlan({
+        projectId: PROJECT_ID,
+        paymentProviderPlanId: NEW_PLAN_ID,
+      });
+
+      expect(order).toEqual(["read", "write", "resume"]);
+      expect(readServedBefore).toHaveBeenCalledWith(
+        [PROJECT_ID],
+        getUpdatedData(spies),
+      );
+      expect(getUpdatedData(spies)).toEqual(
+        expect.objectContaining({
+          paymentProviderSubscriptionStatus: SubscriptionStatus.Trialing,
+          paymentProviderMeteredSubscriptionStatus: SubscriptionStatus.Trialing,
+        }),
+      );
+      expect(resume).toHaveBeenCalledWith({
+        projectIds: [PROJECT_ID],
+        servedBefore: servedBefore,
+      });
     });
   });
 });

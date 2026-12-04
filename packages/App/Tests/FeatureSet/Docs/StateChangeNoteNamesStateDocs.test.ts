@@ -1,7 +1,8 @@
 import { StateListType } from "Common/Utils/StateOrder";
 import StateChangeNoteMessage from "Common/Types/StatusPage/StateChangeNoteMessage";
 import StateChangePublicNote from "Common/Server/Utils/StatusPage/StateChangePublicNote";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";

@@ -194,59 +194,36 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
-   * Before maps are deleted - by a person, or by the retention purge: the
+   * Before maps are deleted - by a person, or by the retention purges: the
    * JSON each one names, for the delete's success hook to forget once no
-   * map names it. A delete of more than one map by id is held to the rows
-   * read here, so what is forgotten is what the rows it deletes named.
+   * map names it. The maps are read as the delete reads them, and the
+   * delete is held to them (findRowsAndHoldDeleteToThem), so what is
+   * forgotten is what the maps it deletes named.
+   *
+   * They were read with a find of the delete's query as OneUptime, and the
+   * delete held to what that found. A find leaves out soft-deleted rows, so
+   * a hard delete - the purge of soft-deleted rows, the age purge - was
+   * held to none of the soft-deleted maps it was there to purge, and they
+   * were never deleted. And the find did not keep to the project a delete
+   * made as OneUptime or a master admin names (DeletePermission does): its
+   * window could fill with other projects' maps, and the delete, held to
+   * them and then kept to its project, removed fewer maps than it asked.
    */
   @CaptureSpan()
   protected override async onBeforeDelete(
     deleteBy: DeleteBy<Model>,
   ): Promise<OnDelete<Model>> {
-    const rows: Array<Model> = await this.findBy({
-      query: deleteBy.query,
-      select: {
+    const rows: Array<Model> = await this.findRowsAndHoldDeleteToThem(
+      deleteBy,
+      {
         _id: true,
         projectId: true,
         serviceId: true,
         contentHash: true,
       },
-      skip: deleteBy.skip,
-      limit: deleteBy.limit,
-      props: {
-        isRoot: true,
-        ignoreHooks: true,
-      },
-    });
+    );
 
-    const carryForward: Array<StoredSourceMapName> = this.contentNamesOf(rows);
-    const namedId: unknown = deleteBy.query._id;
-
-    // A delete of one map by its id (deleteOneById) deletes the row read.
-    if (typeof namedId === "string" || namedId instanceof ObjectID) {
-      return { deleteBy, carryForward };
-    }
-
-    const ids: Array<ObjectID> = rows
-      .filter((row: Model): boolean => {
-        return Boolean(row.id);
-      })
-      .map((row: Model): ObjectID => {
-        return row.id!;
-      });
-
-    return {
-      deleteBy: {
-        ...deleteBy,
-        query: {
-          ...deleteBy.query,
-          _id: QueryHelper.any(ids),
-        },
-        skip: 0,
-        limit: Math.max(ids.length, 1),
-      },
-      carryForward,
-    };
+    return { deleteBy, carryForward: this.contentNamesOf(rows) };
   }
 
   @CaptureSpan()

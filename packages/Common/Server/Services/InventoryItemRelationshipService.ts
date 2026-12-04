@@ -8,6 +8,12 @@ import { EntityRelationshipEdge } from "../../Utils/Telemetry/EntityRelationship
 import EntitySource from "../../Types/Telemetry/EntitySource";
 import { reconcileByNaturalKey } from "../Utils/Telemetry/EntityRegistry";
 import QueryDeepPartialEntity from "../../Types/Database/PartialEntity";
+import {
+  CoarseLastSeenAtBackfillPage,
+  CoarseLastSeenAtBackfillStatement,
+  buildCoarseLastSeenAtBackfillStatement,
+  readCoarseLastSeenAtBackfillPage,
+} from "../Utils/Telemetry/InventoryLastSeen";
 
 export class InventoryItemRelationshipService extends DatabaseService<Model> {
   public constructor() {
@@ -67,6 +73,8 @@ export class InventoryItemRelationshipService extends DatabaseService<Model> {
         model.source = EntitySource.Discovered;
         model.firstSeenAt = now;
         model.lastSeenAt = now;
+        // The prune's copy of lastSeenAt (InventoryLastSeen): found from the start.
+        model.coarseLastSeenAt = now;
         if (edge.metrics) {
           model.callCount = edge.metrics.callCount;
           model.errorCount = edge.metrics.errorCount;
@@ -92,6 +100,28 @@ export class InventoryItemRelationshipService extends DatabaseService<Model> {
         } as unknown as QueryDeepPartialEntity<Model>;
       },
     });
+  }
+
+  /*
+   * One page of the coarseLastSeenAt backfill, for the data migration
+   * BackfillInventoryCoarseLastSeenAt: see
+   * buildCoarseLastSeenAtBackfillStatement.
+   */
+  @CaptureSpan()
+  public async backfillCoarseLastSeenAtPage(data: {
+    afterId?: string | undefined;
+    limit: number;
+  }): Promise<CoarseLastSeenAtBackfillPage> {
+    const statement: CoarseLastSeenAtBackfillStatement =
+      buildCoarseLastSeenAtBackfillStatement({
+        tableName: "InventoryItemRelationship",
+        afterId: data.afterId,
+        limit: data.limit,
+      });
+
+    return readCoarseLastSeenAtBackfillPage(
+      await this.getRepository().manager.query(statement.sql, statement.params),
+    );
   }
 }
 

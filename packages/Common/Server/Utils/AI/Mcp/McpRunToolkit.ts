@@ -21,7 +21,7 @@ import { AIToolRefusal } from "../../../../Types/AI/AIChatTypes";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
-import { PermissionHelper } from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 import PromptText from "../../../../Utils/AI/PromptText";
 import logger from "../../Logger";
 import CallerPermission from "../../Permission/CallerPermission";

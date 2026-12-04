@@ -90,6 +90,28 @@ export default class CoalescedRefresh {
     }, waitInMs);
   }
 
+  /*
+   * A read made elsewhere stands for a run of this one: the next request
+   * waits the interval from now, as it would after a run. Home's batch reads
+   * the totals its live reads follow, so the first change after the batch
+   * waits rather than reading them again at once (#12439). A refresh already
+   * waiting waits the interval from now too, so the change it holds is
+   * still read.
+   */
+  public restartInterval(): void {
+    if (this.isStopped) {
+      return;
+    }
+
+    this.lastStartedAt = this.timers.now();
+
+    if (this.timer !== null) {
+      this.timers.clearTimeout(this.timer);
+      this.timer = null;
+      this.request();
+    }
+  }
+
   // Nothing runs after this: the page that asked has gone.
   public stop(): void {
     this.isStopped = true;

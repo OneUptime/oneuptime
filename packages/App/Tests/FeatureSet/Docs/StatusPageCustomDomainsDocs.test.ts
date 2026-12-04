@@ -18,7 +18,8 @@ import {
 } from "Common/Types/CustomDomain/DnsRecordCheckWords";
 import { CustomDomainReadinessWords } from "Common/Types/CustomDomain/CustomDomainServerReadiness";
 import { fillTemplate } from "Common/Types/Translator";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 
 /*
  * The English docs for status page custom domains, held to the flow they

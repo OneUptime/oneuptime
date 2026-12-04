@@ -458,6 +458,24 @@ interface ColumnsByIdUpdateStatement {
   params: Array<unknown>;
 }
 
+// A row of updateManyByIdWithoutHooks: its id, and the values it stores.
+interface ManyByIdUpdateRow {
+  id: string;
+  values: ObjectLiteral;
+}
+
+// A column updateManyByIdWithoutHooks writes, and the type its values are cast to.
+interface ManyByIdUpdateColumn {
+  column: ColumnMetadata;
+  type: string;
+}
+
+// One statement of updateManyByIdWithoutHooks (see buildManyByIdUpdateStatements).
+interface ManyByIdUpdateStatement {
+  sql: string;
+  params: Array<unknown>;
+}
+
 export interface CreateManyBy<TBaseModel extends BaseModel> {
   items: Array<TBaseModel>;
   props: DatabaseCommonInteractionProps;
@@ -8157,6 +8175,15 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   public static readonly SET_UPDATE_CHUNK_SIZE: number = 5_000;
 
   /*
+   * Rows per statement of updateManyByIdWithoutHooks, unless Postgres'
+   * limit of bound parameters cuts a chunk of wide rows shorter.
+   */
+  public static readonly UPDATE_MANY_DEFAULT_CHUNK_SIZE: number = 1_000;
+
+  // The most bound parameters one Postgres statement takes.
+  public static readonly POSTGRES_MAX_BIND_PARAMETERS: number = 65_535;
+
+  /*
    * Default batch size for keyset-paginated streaming reads
    * (forEachBatchByKeyset).
    */
@@ -8234,8 +8261,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         createManyBy.props,
       )) as TBaseModel;
 
+      // Time-ordered where the table has such ids (@TimeOrderedIds).
       if (!item._id) {
-        item._id = ObjectID.generate().toString();
+        item._id = item.generateIdForNewRow().toString();
       }
 
       preparedItems.push(item);
@@ -11056,20 +11084,74 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       TableColumnType.BigPositiveNumber,
     ];
 
+  // The reads a service may narrow with methods of its own (canCountByGroup).
+  private static readonly readHooks: ReadonlyArray<string> = [
+    "onBeforeFind",
+    "findBy",
+    "countBy",
+    "onCountSuccess",
+  ];
+
   /*
    * Whether a grouped count (countByGroup) may count this service's
-   * records: only when it reads them as DatabaseService does. A service
+   * records. Yes when it reads them as DatabaseService does. A service
    * with a read hook of its own (onBeforeFind), or a find or a count of its
    * own, may keep some records from some readers - a private incident kept
-   * to its owners - and a grouped count runs none of them (#12436).
+   * to its owners - and a grouped count runs none of them (#12436). Such a
+   * service answers one only where it narrows a grouped count's query as
+   * its count does (narrowGroupedCountQuery, #12442), in the class that
+   * declares those hooks: a class that adds a read hook of its own below it
+   * is refused again.
    */
   public canCountByGroup(): boolean {
-    return (
-      this.onBeforeFind === DatabaseService.prototype.onBeforeFind &&
-      this.findBy === DatabaseService.prototype.findBy &&
-      this.countBy === DatabaseService.prototype.countBy &&
-      this.onCountSuccess === DatabaseService.prototype.onCountSuccess
+    const narrowedIn: unknown = DatabaseService.getDeclaringPrototype(
+      this,
+      "narrowGroupedCountQuery",
     );
+
+    return DatabaseService.readHooks.every((hook: string): boolean => {
+      const declaredIn: unknown = DatabaseService.getDeclaringPrototype(
+        this,
+        hook,
+      );
+
+      return (
+        declaredIn === DatabaseService.prototype ||
+        (narrowedIn !== DatabaseService.prototype && declaredIn === narrowedIn)
+      );
+    });
+  }
+
+  /*
+   * Where a method of a service is declared: the service itself (a function
+   * set on it), or the first class up from its own that declares it.
+   */
+  private static getDeclaringPrototype(
+    service: unknown,
+    method: string,
+  ): unknown {
+    let owner: unknown = service;
+
+    while (owner && !Object.prototype.hasOwnProperty.call(owner, method)) {
+      owner = Object.getPrototypeOf(owner);
+    }
+
+    return owner;
+  }
+
+  /*
+   * A grouped count's query, narrowed as this service's own count narrows
+   * a reader's (#12442): the private incidents a reader does not own left
+   * out, say. A service whose reads narrow by hooks of its own overrides
+   * it with the very narrowing those hooks apply, in the same class, and
+   * so may answer a grouped count (canCountByGroup). As DatabaseService
+   * reads, there is nothing to narrow.
+   */
+  protected async narrowGroupedCountQuery(
+    query: Query<TBaseModel>,
+    _props: DatabaseCommonInteractionProps,
+  ): Promise<Query<TBaseModel>> {
+    return query;
   }
 
   /*
@@ -11114,9 +11196,10 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * (checkReadQueryPermission, tenant scope and label rules), and only by
    * columns the reader may read (its readColumns), as a list read
    * selecting them would be refused. A service that keeps records from
-   * readers by hooks of its own is refused (canCountByGroup). The
-   * expressions are written here from the model's own columns, never from
-   * the request: a name it sends is only looked up.
+   * readers by hooks of its own is refused (canCountByGroup), unless it
+   * narrows the query here as its count does (narrowGroupedCountQuery).
+   * The expressions are written here from the model's own columns, never
+   * from the request: a name it sends is only looked up.
    *
    * The largest COUNT_BY_GROUP_MAX_GROUPS groups are answered; hasMore says
    * there were more.
@@ -11148,9 +11231,15 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       });
     });
 
+    // The records the service's own count would count, and no others.
+    const query: Query<TBaseModel> = await this.narrowGroupedCountQuery(
+      data.query,
+      data.props,
+    );
+
     // A column the model no longer has, read as empty, as countBy reads it.
     const retired: RetiredColumnsQuery<Query<TBaseModel>> =
-      RetiredColumns.readQuery(this.model, data.query);
+      RetiredColumns.readQuery(this.model, query);
 
     if (retired.matchesNothing) {
       return { groups: [], hasMore: false };
@@ -17072,6 +17161,362 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     await this.getRepository().manager.query(sql, statement.params);
 
     await this.afterWriteWithoutHooks(input.data);
+  }
+
+  /*
+   * MANY ROWS BY ID, EACH WITH VALUES OF ITS OWN, IN ONE STATEMENT (#12296).
+   *
+   * updateColumnsByIdWithoutHooks writes one row a statement. A thousand
+   * rows written with it - a dbt upload's node on every table it matched,
+   * the last sighting of every lineage edge a run kept - were a thousand
+   * round trips, one after another, while the caller waited. This writes
+   * them in one:
+   *
+   *   UPDATE "Table" AS "target" SET "column" = "rows"."value0", ...
+   *   FROM (VALUES ($1::uuid, $2::jsonb, ...), ...) AS "rows" (...)
+   *   WHERE "target"."_id" = "rows"."id"
+   *
+   * Each row is written as updateColumnsByIdWithoutHooks writes one: its
+   * presented keys kept as they are kept (withPresentedKeysProtected), its
+   * strings clamped to their columns and its encrypted columns encrypted
+   * (getHookFreeWriteValues), each value through the driver's persist path
+   * and cast to its column's own type, `updatedAt` refreshed unless
+   * skipUpdateDateColumn says not to - and, as there, no hooks, no version
+   * bump and no access checks: for trusted, internal writes only. Then
+   * afterWriteWithoutHooks, with every column a row wrote.
+   *
+   * A column some rows write and others do not is left as it is in the
+   * others, and a row given no values is not written at all. A row named
+   * twice ends as its writes, one after the other, would leave it. A row
+   * that is not there is skipped, as an UPDATE of its id would skip it.
+   *
+   * One statement a chunk of `chunkSize` rows (UPDATE_MANY_DEFAULT_CHUNK_SIZE),
+   * fewer when the rows' values would pass Postgres' limit of bound
+   * parameters, the rows in the order of their ids - so two writers of the
+   * same rows take their locks in one order. A statement that fails writes
+   * none of its rows, and its error is thrown: a caller that must still
+   * write the others writes that chunk's rows one at a time.
+   */
+  @CaptureSpan()
+  public async updateManyByIdWithoutHooks(input: {
+    rows: Array<{ id: ObjectID; data: PartialEntity<TBaseModel> }>;
+    skipUpdateDateColumn?: boolean | undefined;
+    chunkSize?: number | undefined;
+  }): Promise<void> {
+    const methodName: string = "updateManyByIdWithoutHooks";
+
+    // A row named twice: its writes merged in order, the later value of a column kept.
+    const dataById: Map<string, Record<string, unknown>> = new Map<
+      string,
+      Record<string, unknown>
+    >();
+
+    for (const row of input.rows) {
+      if (!row.id) {
+        throw new BadDataException(
+          `${methodName}: a row has no id. Give every row the id of the record it writes.`,
+        );
+      }
+
+      const id: string = row.id.toString();
+
+      dataById.set(id, {
+        ...(dataById.get(id) || {}),
+        ...((row.data || {}) as Record<string, unknown>),
+      });
+    }
+
+    // Every column a row writes, for the caches (afterWriteWithoutHooks).
+    const written: Record<string, unknown> = {};
+    const rows: Array<ManyByIdUpdateRow> = [];
+
+    for (const id of Array.from(dataById.keys()).sort()) {
+      const data: Record<string, unknown> = dataById.get(id)!;
+
+      // As updateColumnsByIdWithoutHooks: nothing to set, nothing written.
+      if (Object.keys(data).length === 0) {
+        continue;
+      }
+
+      for (const [column, value] of Object.entries(data)) {
+        if (value !== undefined) {
+          written[column] = value;
+        }
+      }
+
+      const protectedRow: { data: PartialEntity<TBaseModel> } =
+        await this.withPresentedKeysProtected(
+          { data: data as PartialEntity<TBaseModel> },
+          methodName,
+        );
+
+      rows.push({
+        id: id,
+        values: await this.getHookFreeWriteValues(protectedRow.data),
+      });
+    }
+
+    const statements: Array<ManyByIdUpdateStatement> =
+      this.buildManyByIdUpdateStatements({
+        rows: rows,
+        skipUpdateDateColumn: input.skipUpdateDateColumn,
+        chunkSize: input.chunkSize,
+        methodName: methodName,
+      });
+
+    let hasWritten: boolean = false;
+
+    try {
+      for (const statement of statements) {
+        await this.getRepository().manager.query(
+          statement.sql,
+          statement.params,
+        );
+        hasWritten = true;
+      }
+    } finally {
+      // The chunks written before one that failed are written all the same.
+      if (hasWritten) {
+        await this.afterWriteWithoutHooks(written);
+      }
+    }
+  }
+
+  /*
+   * The statements of updateManyByIdWithoutHooks: an UPDATE ... FROM
+   * (VALUES ...) a chunk of rows, every value a parameter cast to its
+   * column's type - Postgres does not take a VALUES list's types from the
+   * table it is joined to. Column and table names come from the entity
+   * metadata, never from the caller.
+   */
+  private buildManyByIdUpdateStatements(input: {
+    rows: Array<ManyByIdUpdateRow>;
+    skipUpdateDateColumn?: boolean | undefined;
+    chunkSize?: number | undefined;
+    methodName: string;
+  }): Array<ManyByIdUpdateStatement> {
+    const repository: Repository<TBaseModel> = this.getRepository();
+    const metadata: EntityMetadata = repository.metadata;
+    const driver: Driver = repository.manager.connection.driver;
+
+    // Every column written, in the order a row first writes it.
+    const columns: Map<string, ManyByIdUpdateColumn> = new Map<
+      string,
+      ManyByIdUpdateColumn
+    >();
+
+    for (const row of input.rows) {
+      for (const [propertyName, value] of Object.entries(row.values)) {
+        // As updateColumnsByIdWithoutHooks: literals only, each bound as a parameter.
+        if (typeof value === "function") {
+          throw new BadDataException(
+            `${input.methodName}: SQL-expression values are not supported (column "${propertyName}"); pass a literal value.`,
+          );
+        }
+
+        if (columns.has(propertyName)) {
+          continue;
+        }
+
+        const column: ColumnMetadata | undefined =
+          metadata.findColumnWithPropertyName(propertyName);
+
+        if (!column) {
+          throw new BadDataException(
+            `${input.methodName}: unknown column "${propertyName}" on "${metadata.tableName}". Write only the columns of its model.`,
+          );
+        }
+
+        columns.set(propertyName, {
+          column: column,
+          type: this.getParameterTypeOf(column, driver, input.methodName),
+        });
+      }
+    }
+
+    if (columns.size === 0) {
+      return [];
+    }
+
+    const primaryColumn: ColumnMetadata | undefined =
+      metadata.primaryColumns[0];
+    const primaryColumnName: string = primaryColumn?.databaseName || "_id";
+    const primaryType: string = primaryColumn
+      ? this.getParameterTypeOf(primaryColumn, driver, input.methodName)
+      : "uuid";
+
+    // At most, a row binds its id, and a value and a flag for each column.
+    const parametersPerRow: number = 1 + 2 * columns.size;
+    const rowsPerStatement: number = Math.max(
+      1,
+      Math.min(
+        Math.floor(
+          input.chunkSize ?? DatabaseService.UPDATE_MANY_DEFAULT_CHUNK_SIZE,
+        ),
+        Math.floor(
+          DatabaseService.POSTGRES_MAX_BIND_PARAMETERS / parametersPerRow,
+        ),
+      ),
+    );
+    const updateDateColumnName: string | null =
+      metadata.updateDateColumn && !input.skipUpdateDateColumn
+        ? metadata.updateDateColumn.databaseName
+        : null;
+    const statements: Array<ManyByIdUpdateStatement> = [];
+
+    for (
+      let start: number = 0;
+      start < input.rows.length;
+      start += rowsPerStatement
+    ) {
+      statements.push(
+        this.buildManyByIdUpdateStatement({
+          chunk: input.rows.slice(start, start + rowsPerStatement),
+          columns: columns,
+          tableName: metadata.tableName,
+          primaryColumnName: primaryColumnName,
+          primaryType: primaryType,
+          updateDateColumnName: updateDateColumnName,
+          driver: driver,
+        }),
+      );
+    }
+
+    return statements;
+  }
+
+  // One chunk's UPDATE (see buildManyByIdUpdateStatements).
+  private buildManyByIdUpdateStatement(input: {
+    chunk: Array<ManyByIdUpdateRow>;
+    columns: Map<string, ManyByIdUpdateColumn>;
+    tableName: string;
+    primaryColumnName: string;
+    primaryType: string;
+    updateDateColumnName: string | null;
+    driver: Driver;
+  }): ManyByIdUpdateStatement {
+    const writes: (row: ManyByIdUpdateRow, propertyName: string) => boolean = (
+      row: ManyByIdUpdateRow,
+      propertyName: string,
+    ): boolean => {
+      return Object.prototype.hasOwnProperty.call(row.values, propertyName);
+    };
+
+    /*
+     * The chunk's columns: one every row of it writes is set from the rows;
+     * one only some write is set where a row's flag says so, and kept as
+     * it is where not.
+     */
+    const chunkColumns: Array<
+      ManyByIdUpdateColumn & { propertyName: string; isEveryRow: boolean }
+    > = [];
+
+    for (const [propertyName, entry] of input.columns) {
+      const writers: number = input.chunk.filter(
+        (row: ManyByIdUpdateRow): boolean => {
+          return writes(row, propertyName);
+        },
+      ).length;
+
+      if (writers > 0) {
+        chunkColumns.push({
+          ...entry,
+          propertyName: propertyName,
+          isEveryRow: writers === input.chunk.length,
+        });
+      }
+    }
+
+    const aliases: Array<string> = [`"id"`];
+    const setClauses: Array<string> = [];
+
+    chunkColumns.forEach(
+      (
+        entry: ManyByIdUpdateColumn & { isEveryRow: boolean },
+        index: number,
+      ): void => {
+        const columnName: string = entry.column.databaseName;
+
+        aliases.push(`"value${index}"`);
+
+        if (entry.isEveryRow) {
+          setClauses.push(`"${columnName}" = "rows"."value${index}"`);
+          return;
+        }
+
+        aliases.push(`"set${index}"`);
+        setClauses.push(
+          `"${columnName}" = CASE WHEN "rows"."set${index}" THEN "rows"."value${index}" ELSE "target"."${columnName}" END`,
+        );
+      },
+    );
+
+    // The raw path has no entity machinery to touch updateDate - do it here.
+    if (input.updateDateColumnName) {
+      setClauses.push(`"${input.updateDateColumnName}" = CURRENT_TIMESTAMP`);
+    }
+
+    const params: Array<unknown> = [];
+    const tuples: Array<string> = [];
+
+    for (const row of input.chunk) {
+      params.push(row.id);
+
+      const tuple: Array<string> = [`$${params.length}::${input.primaryType}`];
+
+      for (const entry of chunkColumns) {
+        const isWritten: boolean = writes(row, entry.propertyName);
+
+        /*
+         * Through the driver's persist path, as updateColumnsByIdWithoutHooks
+         * binds a value: column transformers, JSON, dates and switches as
+         * save() would write them.
+         */
+        params.push(
+          isWritten
+            ? input.driver.preparePersistentValue(
+                row.values[entry.propertyName],
+                entry.column,
+              )
+            : null,
+        );
+        tuple.push(`$${params.length}::${entry.type}`);
+
+        if (!entry.isEveryRow) {
+          params.push(isWritten);
+          tuple.push(`$${params.length}::boolean`);
+        }
+      }
+
+      tuples.push(`(${tuple.join(", ")})`);
+    }
+
+    return {
+      sql: `UPDATE "${input.tableName}" AS "target" SET ${setClauses.join(", ")} FROM (VALUES ${tuples.join(", ")}) AS "rows" (${aliases.join(", ")}) WHERE "target"."${input.primaryColumnName}" = "rows"."id"`,
+      params: params,
+    };
+  }
+
+  /*
+   * The type a value of `column` is cast to in a VALUES list: the column's
+   * type as TypeORM names it to Postgres, an array's with [] after it. An
+   * enum's type has a name of its own, which this does not read: such a
+   * column is written by updateColumnsByIdWithoutHooks.
+   */
+  private getParameterTypeOf(
+    column: ColumnMetadata,
+    driver: Driver,
+    methodName: string,
+  ): string {
+    const type: string = driver.normalizeType(column);
+
+    if (!type || type === "enum" || type === "simple-enum") {
+      throw new BadDataException(
+        `${methodName}: column "${column.propertyName}" is of a type it cannot write (${type || "none"}); use updateColumnsByIdWithoutHooks.`,
+      );
+    }
+
+    return column.isArray ? `${type}[]` : type;
   }
 
   /*

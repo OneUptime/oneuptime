@@ -44,7 +44,8 @@ import {
 import LogScrubAction from "../../../../Types/Log/LogScrubAction";
 import LogScrubPatternType from "../../../../Types/Log/LogScrubPatternType";
 import ObjectID from "../../../../Types/ObjectID";
-import Permission, { PermissionHelper } from "../../../../Types/Permission";
+import Permission from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 import { SECURITY_ADDRESS_VAULT_RETENTION_IN_DAYS } from "../../../../Types/SecurityEvent/SecurityAddressVaultRetention";
 import { SECURITY_USER_VAULT_RETENTION_IN_DAYS } from "../../../../Types/SecurityEvent/SecurityUserVaultRetention";
 import NotEqual from "../../../../Types/BaseDatabase/NotEqual";

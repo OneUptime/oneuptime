@@ -1,7 +1,11 @@
 import PermissionScope from "../Database/AccessControl/PermissionScope";
 import HeldPermissionsUtil from "../HeldPermissions";
 import ObjectID from "../ObjectID";
-import Permission, { PermissionHelper, UserPermission } from "../Permission";
+import Permission, {
+  UserPermission,
+  isLimitedToLabels,
+  isScopeApplicable,
+} from "../Permission";
 
 /*
  * WHERE A CALLER'S GRANTS LIMITED TO LABELS REACH, AND WHAT A RECORD'S OWN
@@ -264,10 +268,11 @@ export default class LabelAccess {
    * permissions).
    *
    * A row reaches without a label limit when its labels do not narrow it
-   * (PermissionHelper.isLimitedToLabels) and it is not scoped to Owned - an
-   * Owned row of a role that cannot be scoped reaches the whole project,
-   * as the read checks treat it (PermissionHelper
-   * .getNonAccessControlPermissions).
+   * (isLimitedToLabels) and it is not scoped to Owned - an Owned row of a
+   * role that cannot be scoped reaches the whole project, as the read
+   * checks treat it (PermissionHelper.getNonAccessControlPermissions). The
+   * rules are Permission's functions, which load without PermissionHelper's
+   * table (#12645).
    */
   public static readRows(
     rows: ReadonlyArray<UserPermission> | null | undefined,
@@ -293,7 +298,7 @@ export default class LabelAccess {
       }
 
       if (row.scope === PermissionScope.Owned) {
-        if (PermissionHelper.isScopeApplicable(row.permission)) {
+        if (isScopeApplicable(row.permission)) {
           ruleRows.owned.push(row);
         } else if (!ruleRows.unlimited.includes(row.permission)) {
           ruleRows.unlimited.push(row.permission);
@@ -302,7 +307,7 @@ export default class LabelAccess {
         continue;
       }
 
-      if (PermissionHelper.isLimitedToLabels(row)) {
+      if (isLimitedToLabels(row)) {
         ruleRows.limitedToLabels.push(row);
         continue;
       }

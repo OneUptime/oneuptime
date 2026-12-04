@@ -1,4 +1,4 @@
-import HeldPermissionsUtil from "../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../Types/PermissionRefusal";
 import { meetsErrorMessageRule } from "../../Types/Exception/ErrorMessageRule";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -37,7 +37,7 @@ describe("an operation no permission allows", () => {
       "Workspace User Auth Token records cannot be read through the Dashboard or the API: OneUptime keeps them itself.",
     ],
   ])("%s on %s", (operation: string, recordName: string, words: string) => {
-    const refusal: string = HeldPermissionsUtil.getNobodyMayRefusal({
+    const refusal: string = PermissionRefusalUtil.getNobodyMayRefusal({
       recordName: recordName,
       operation: operation,
     });
@@ -48,7 +48,7 @@ describe("an operation no permission allows", () => {
 
   test("a record with no name still reads as a sentence", () => {
     expect(
-      HeldPermissionsUtil.getNobodyMayRefusal({
+      PermissionRefusalUtil.getNobodyMayRefusal({
         recordName: undefined,
         operation: "update",
       }),

@@ -46,7 +46,7 @@ import TeamMemberService from "../../Services/TeamMemberService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import ModelPermission from "../../Types/Database/Permissions/Index";
 import TablePermission from "../../Types/Database/Permissions/TablePermission";
-import { PermissionHelper } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import DatabaseRequestType from "../../Types/BaseDatabase/DatabaseRequestType";
 import logger from "../Logger";
 import ProductBrandingText from "../ProductBrandingText";

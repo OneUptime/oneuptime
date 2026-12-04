@@ -11,6 +11,7 @@ import {
   readFanInWriterOptionsFromEnv,
   DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS,
   DEFAULT_ASYNC_INSERT_MAX_DATA_SIZE_BYTES,
+  TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS,
 } from "../../../../Server/Utils/Telemetry/TelemetryFanInWriter";
 import TelemetryInsertBackpressure from "../../../../Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import { JSONObject } from "../../../../Types/JSON";
@@ -1334,11 +1335,45 @@ describe("readFanInWriterOptionsFromEnv", () => {
         async_insert_max_data_size: "104857600",
         // The name every ClickHouse release knows (an alias from 24.2).
         async_insert_busy_timeout_ms: 1000,
+        // A flush of rows over up to 1,000 days is stored (#12509).
+        max_partitions_per_insert_block: "1000",
       });
       expect(readAsyncInsertBufferSettingsFromEnv()).toEqual(
         options.insertClickhouseSettings,
       );
     });
+  });
+
+  /*
+   * An async insert's settings are its flush's, and a shard's slice of it
+   * is sent with them (#12509): back-filled rows over up to 1,000 days are
+   * stored in the flush they share with other clients' rows, as an insert
+   * made again after a refusal stores them (#12221).
+   */
+  test("every insert allows its flush the partitions an insert made again after a refusal may write: 1,000 days", () => {
+    withEnv({}, () => {
+      expect(TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS).toBe(1000);
+      expect(
+        readAsyncInsertBufferSettingsFromEnv()[
+          "max_partitions_per_insert_block"
+        ],
+      ).toBe(String(TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS));
+    });
+
+    // Whatever else the environment changes: every insert carries the same.
+    withEnv(
+      {
+        TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES: "268435456",
+        TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT: "false",
+      },
+      () => {
+        expect(
+          readAsyncInsertBufferSettingsFromEnv()[
+            "max_partitions_per_insert_block"
+          ],
+        ).toBe("1000");
+      },
+    );
   });
 
   test("the buffer limits can be changed from the environment, and fall back to the defaults on a bad value", () => {
@@ -1351,6 +1386,7 @@ describe("readFanInWriterOptionsFromEnv", () => {
         expect(readAsyncInsertBufferSettingsFromEnv()).toEqual({
           async_insert_max_data_size: "268435456",
           async_insert_busy_timeout_ms: 2000,
+          max_partitions_per_insert_block: "1000",
         });
       },
     );
@@ -1364,6 +1400,7 @@ describe("readFanInWriterOptionsFromEnv", () => {
         expect(readAsyncInsertBufferSettingsFromEnv()).toEqual({
           async_insert_max_data_size: "104857600",
           async_insert_busy_timeout_ms: 1000,
+          max_partitions_per_insert_block: "1000",
         });
       },
     );
@@ -2181,12 +2218,14 @@ describe("coalesced tokened submissions and writer durability settings (#11739)"
       expect(readAsyncInsertBufferSettingsFromEnv()).toEqual({
         async_insert_max_data_size: "104857600",
         async_insert_busy_timeout_ms: 1000,
+        max_partitions_per_insert_block: "1000",
       });
 
       process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"] = "true";
       expect(readAsyncInsertBufferSettingsFromEnv()).toEqual({
         async_insert_max_data_size: "104857600",
         async_insert_busy_timeout_ms: 1000,
+        max_partitions_per_insert_block: "1000",
         wait_for_async_insert: 1,
       });
 
@@ -2194,6 +2233,7 @@ describe("coalesced tokened submissions and writer durability settings (#11739)"
       expect(readAsyncInsertBufferSettingsFromEnv()).toEqual({
         async_insert_max_data_size: "104857600",
         async_insert_busy_timeout_ms: 1000,
+        max_partitions_per_insert_block: "1000",
         wait_for_async_insert: 0,
       });
     } finally {

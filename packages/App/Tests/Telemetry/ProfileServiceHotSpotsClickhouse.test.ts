@@ -1,5 +1,6 @@
 import AnalyticsBaseModel from "Common/Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import ProfileSample from "Common/Models/AnalyticsModels/ProfileSample";
+import ProfileStack from "Common/Models/AnalyticsModels/ProfileStack";
 import { ClickHouseClientConfigOptions } from "Common/Server/Infrastructure/ClickhouseConfig";
 import ClickhouseDatabase, {
   ClickhouseClient,
@@ -346,26 +347,34 @@ function samples(): Array<SampleFixture> {
 
 // ------------------------------------------------------------------
 
+/*
+ * The samples' table, and the stored stacks' the reads join (#12234):
+ * empty, every sample here carries its frames.
+ */
 async function createTable(
   client: ClickhouseClient,
   clickhouse: ClickhouseDatabase,
   databaseName: string,
 ): Promise<void> {
-  const model: AnalyticsBaseModel = new ProfileSample();
-  const generator: StatementGenerator<AnalyticsBaseModel> =
-    new StatementGenerator<AnalyticsBaseModel>({
-      modelType: ProfileSample,
-      database: clickhouse,
+  for (const modelType of [ProfileSample, ProfileStack] as Array<{
+    new (): AnalyticsBaseModel;
+  }>) {
+    const model: AnalyticsBaseModel = new modelType();
+    const generator: StatementGenerator<AnalyticsBaseModel> =
+      new StatementGenerator<AnalyticsBaseModel>({
+        modelType: modelType,
+        database: clickhouse,
+      });
+
+    const columns: Statement = generator.toColumnsCreateStatement(
+      model.tableColumns,
+    );
+
+    await client.command({
+      query: `CREATE TABLE ${databaseName}.${model.tableName} (${columns.query}) ENGINE = MergeTree PARTITION BY (${model.partitionKey}) ORDER BY (${model.sortKeys.join(", ")})`,
+      query_params: columns.query_params,
     });
-
-  const columns: Statement = generator.toColumnsCreateStatement(
-    model.tableColumns,
-  );
-
-  await client.command({
-    query: `CREATE TABLE ${databaseName}.${model.tableName} (${columns.query}) ENGINE = MergeTree PARTITION BY (${model.partitionKey}) ORDER BY (${model.sortKeys.join(", ")})`,
-    query_params: columns.query_params,
-  });
+  }
 }
 
 async function connect(databaseName: string): Promise<{

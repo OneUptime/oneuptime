@@ -7,7 +7,8 @@
  *
  * Used by the images whose programs import part of Common: the ingress's
  * certificate sidecar (packages/Nginx), the Runner (packages/Runner), the
- * probe (packages/Probe) and the App (packages/App, both editions).
+ * probe (packages/Probe), the marketing site (packages/Home) and the App
+ * (packages/App, both editions).
  *
  * The ingress image (packages/Nginx/Dockerfile.tpl) runs one small Node.js
  * program beside nginx, the certificate sidecar (packages/Nginx/Index.ts). It

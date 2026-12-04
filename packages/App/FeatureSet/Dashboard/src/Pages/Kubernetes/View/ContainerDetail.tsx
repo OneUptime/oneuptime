@@ -5,9 +5,7 @@ import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
 import KubernetesContainerModel from "Common/Models/DatabaseModels/KubernetesContainer";
 import Card from "Common/UI/Components/Card/Card";
 import { useCardRuledListClassName } from "Common/UI/Components/Card/CardSurface";
-import MetricQueryConfigData, {
-  ChartSeries,
-} from "Common/Types/Metrics/MetricQueryConfigData";
+import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import React, {
@@ -29,7 +27,6 @@ import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import IconProp from "Common/Types/Icon/IconProp";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
-import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import { Tab } from "Common/UI/Components/Tabs/Tab";
 import {
@@ -45,6 +42,11 @@ import KubernetesResourceUtils from "../Utils/KubernetesResourceUtils";
 import KubernetesCpuUtils, {
   NodeAllocatableCpu,
 } from "../Utils/KubernetesCpuUtils";
+import {
+  CONTAINER_CPU_SERIES_KEYS,
+  CONTAINER_SERIES_KEYS,
+  getContainerSeries,
+} from "../Utils/KubernetesMetricSeries";
 import useNodeAllocatableCpu from "../Utils/useNodeAllocatableCpu";
 import useKubernetesPart, {
   KubernetesPartState,
@@ -208,17 +210,6 @@ const KubernetesClusterContainerDetail: FunctionComponent<
 
   const clusterIdentifier: string = cluster.clusterIdentifier || "";
 
-  const getSeries: (data: AggregateModel) => ChartSeries = (
-    data: AggregateModel,
-  ): ChartSeries => {
-    const attributes: Record<string, unknown> =
-      (data["attributes"] as Record<string, unknown>) || {};
-    const name: string =
-      (attributes["resource.k8s.container.name"] as string) ||
-      "Unknown Container";
-    return { title: name };
-  };
-
   // This container's series: its pod's, when the page knows the pod.
   const metricAttributes: Record<string, string> = {
     "resource.k8s.cluster.name": clusterIdentifier,
@@ -245,11 +236,9 @@ const KubernetesClusterContainerDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: CONTAINER_CPU_SERIES_KEYS,
     },
-    getSeries: getSeries,
+    getSeries: getContainerSeries,
     transformValue: KubernetesCpuUtils.makeCpuPercentTransform(allocatable),
   };
 
@@ -271,11 +260,9 @@ const KubernetesClusterContainerDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: CONTAINER_SERIES_KEYS,
     },
-    getSeries: getSeries,
+    getSeries: getContainerSeries,
     yAxisValueFormatter: KubernetesResourceUtils.formatBytesForChart,
   };
 

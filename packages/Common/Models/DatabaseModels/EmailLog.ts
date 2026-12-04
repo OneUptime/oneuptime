@@ -23,6 +23,7 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Email from "../../Types/Email";
@@ -47,6 +48,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [],
 })
 @CrudApiEndpoint(new Route("/email-log"))
+@TimeOrderedIds()
 @Entity({
   name: "EmailLog",
 })

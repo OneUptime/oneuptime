@@ -132,6 +132,10 @@ import {
 } from "../../Utils/ExceptionsSearchQuery";
 import { ERROR_CLASS_DISPLAY_NAMES } from "../../Utils/ExceptionErrorClassLabels";
 import {
+  EXCEPTION_ERROR_CLASS_GROUP_BY,
+  getErrorClassFacetValues,
+} from "../../Utils/ExceptionErrorClassFacet";
+import {
   SearchQueryValue,
   SearchValuePredicate,
   predicateToQueryValue,
@@ -140,10 +144,11 @@ import Dictionary from "Common/Types/Dictionary";
 import Search from "Common/Types/BaseDatabase/Search";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import NotNull from "Common/Types/BaseDatabase/NotNull";
-import ErrorClass, {
+import {
   NON_ACTIONABLE_ERROR_CLASSES,
   isNonActionableErrorClass,
 } from "Common/Types/Telemetry/ErrorClass";
+import { CountByGroupResult } from "Common/Types/Database/CountByGroup";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import ProjectUtil from "Common/UI/Utils/Project";
 import {
@@ -2517,8 +2522,8 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
    * found" forever. Counting the same Postgres rows the list reads is also
    * the only way these numbers can agree with it.
    *
-   * One count per class — five small indexed COUNTs, issued together, on the
-   * same cadence as the list fetch beside them.
+   * One grouped count of those rows by class, on the same cadence as the
+   * list fetch beside them, where it was a count a class (#12442).
    */
   useEffect(() => {
     if (holdsReads) {
@@ -2529,44 +2534,19 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
 
     const loadErrorClassCounts: () => Promise<void> =
       async (): Promise<void> => {
-        const classes: Array<ErrorClass> = Object.values(ErrorClass);
-
         try {
-          const counts: Array<number> = await Promise.all(
-            classes.map((errorClass: ErrorClass): Promise<number> => {
-              const classQuery: Query<TelemetryException> = {
-                ...errorClassFacetQuery,
-              };
-              (classQuery as Record<string, unknown>)[
-                EXCEPTION_ERROR_CLASS_COLUMN
-              ] = errorClass;
-
-              return ModelAPI.count({
-                modelType: TelemetryException,
-                query: classQuery,
-              });
-            }),
-          );
+          const groups: CountByGroupResult =
+            await ModelAPI.countByGroup<TelemetryException>({
+              modelType: TelemetryException,
+              query: errorClassFacetQuery,
+              groupBy: EXCEPTION_ERROR_CLASS_GROUP_BY,
+            });
 
           if (isCancelled) {
             return;
           }
 
-          const values: Array<FacetValue> = [];
-
-          classes.forEach((errorClass: ErrorClass, index: number): void => {
-            const count: number = counts[index] || 0;
-            // Empty classes are left out, as the server-side facets do.
-            if (count > 0) {
-              values.push({ value: errorClass, count });
-            }
-          });
-
-          values.sort((a: FacetValue, b: FacetValue): number => {
-            return b.count - a.count;
-          });
-
-          setErrorClassFacetValues(values);
+          setErrorClassFacetValues(getErrorClassFacetValues(groups.groups));
         } catch {
           // Facets are non-critical; an empty section beats a broken page.
           if (!isCancelled) {
