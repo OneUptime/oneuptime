@@ -11,6 +11,7 @@ import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
 import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeService";
 import IncidentService from "../../../Server/Services/IncidentService";
 import ProjectService from "../../../Server/Services/ProjectService";
+import TeamMemberService from "../../../Server/Services/TeamMemberService";
 import UserService from "../../../Server/Services/UserService";
 import OwnedByFilter from "../../../Server/Types/Database/OwnedByFilter";
 import OwnerTableRegistry, {
@@ -84,12 +85,18 @@ import { RelationMetadata } from "typeorm/metadata/RelationMetadata";
  *     is never listed, whoever owns it;
  *   - the count the list answers with counts the same records, and pages of
  *     the list hold each record once;
- *   - beside another filter on the records' ids, both hold.
+ *   - beside another filter on the records' ids, both hold;
+ *   - me and my teams (#12702): what the person asking owns, and what the
+ *     teams they are in own, read for each request - the same filter sent
+ *     by Ada and by Bob lists each their own, sent by someone whose team
+ *     owns nothing lists nothing, and an invitation to a team not yet
+ *     accepted adds no team.
  *
  * And for the lists: the subquery reaches the owner tables through their
  * indexes (EXPLAIN with sequential scans off), a member who may read the
- * kind but not its owners is refused, and a filter by owners on a kind
- * without owners is refused rather than listing everything.
+ * kind but not its owners is refused - by me as by a person's id, by my
+ * teams as by a team's - and a filter by owners on a kind without owners
+ * is refused rather than listing everything.
  *
  * Opt in with RUN_POSTGRES_OWNER_FILTER_TESTS=true against a database the
  * registered migrations have been applied to, e.g. from packages/Common:
@@ -290,6 +297,13 @@ describePostgres(
     const sreTeamId: ObjectID = ObjectID.generate();
     const paymentsTeamId: ObjectID = ObjectID.generate();
 
+    // Who sends a request, by the name a test calls them.
+    const PEOPLE: Dictionary<ObjectID> = {
+      Ada: adaId,
+      Bob: bobId,
+      "the member": memberId,
+    };
+
     // Each kind's records, by kind and by who owns them; and one elsewhere.
     const records: Dictionary<Dictionary<string>> = {};
     const otherProjectRecords: Dictionary<string> = {};
@@ -463,22 +477,26 @@ describePostgres(
       return id;
     };
 
-    // The member's team's own permission rows, replaced.
+    // A team's own permission rows - the member's unless named - replaced.
     const setGrants: (
       rows: Array<{ permission: Permission; isBlock?: boolean }>,
+      teamId?: ObjectID,
     ) => Promise<void> = async (
       rows: Array<{ permission: Permission; isBlock?: boolean }>,
+      teamId?: ObjectID,
     ): Promise<void> => {
+      const team: ObjectID = teamId || memberTeamId;
+
       await database.query(
         `DELETE FROM "${schema}"."TeamPermission" WHERE "teamId" = $1`,
-        [memberTeamId.toString()],
+        [team.toString()],
       );
 
       for (const row of rows) {
         await insert("TeamPermission", {
           _id: ObjectID.generate(),
           projectId: projectId,
-          teamId: memberTeamId,
+          teamId: team,
           permission: row.permission,
           isBlockPermission: Boolean(row.isBlock),
           scope: PermissionScope.All,
@@ -489,8 +507,10 @@ describePostgres(
       UserPermissionUtil.clearL1Cache();
     };
 
-    const requestOf: (body: JSONObject) => ExpressRequest = (
+    // A request made as `as`, the member unless named.
+    const requestOf: (body: JSONObject, as?: ObjectID) => ExpressRequest = (
       body: JSONObject,
+      as?: ObjectID,
     ): ExpressRequest => {
       return {
         method: "POST",
@@ -498,7 +518,7 @@ describePostgres(
         query: {},
         cookies: {},
         headers: {
-          authorization: `Bearer ${memberId.toString()}`,
+          authorization: `Bearer ${(as || memberId).toString()}`,
           tenantid: projectId.toString(),
         },
         body: body,
@@ -522,7 +542,8 @@ describePostgres(
 
     /*
      * A kind's list, through its route, as the Dashboard's Owner chip asks for
-     * it: the query serialized the way ModelAPI serializes it.
+     * it: the query serialized the way ModelAPI serializes it, asked by the
+     * member unless `as` names someone else.
      */
     const list: (data: {
       kind: Kind;
@@ -530,12 +551,14 @@ describePostgres(
       query?: Dictionary<unknown>;
       limit?: number;
       skip?: number;
+      as?: ObjectID;
     }) => Promise<Listed> = async (data: {
       kind: Kind;
       owners?: OwnedByData;
       query?: Dictionary<unknown>;
       limit?: number;
       skip?: number;
+      as?: ObjectID;
     }): Promise<Listed> => {
       jest.mocked(Response.sendEntityArrayResponse).mockClear();
       jest.mocked(Response.sendErrorResponse).mockClear();
@@ -556,7 +579,7 @@ describePostgres(
         }),
       );
 
-      const req: ExpressRequest = requestOf(body);
+      const req: ExpressRequest = requestOf(body, data.as);
       const res: ExpressResponse = responseStub();
       const route: (typeof mockRouter.routes)[number] = mockRouter.match(
         "post",
@@ -838,8 +861,9 @@ describePostgres(
         }
       }
 
-      // The member reads every kind and its owners.
+      // The member reads every kind and its owners, and so do Ada and Bob.
       await setGrants([{ permission: Permission.ProjectOwner }]);
+      await setGrants([{ permission: Permission.ProjectOwner }], sreTeamId);
 
       for (const kind of KINDS) {
         const seeded: Dictionary<string> = {};
@@ -1030,6 +1054,78 @@ describePostgres(
         );
       });
 
+      /*
+       * Me and My teams (#12702): one filter, { me } and { myTeams }, read
+       * for whoever sends it - the person the request is made by, and the
+       * teams they have joined - so the same kept filter lists each their own.
+       */
+      test.each([
+        ["Ada", "me: what she owns", { me: true }, ["ada", "adaAndSre"]],
+        [
+          "Ada",
+          "my teams: what the SRE team owns",
+          { myTeams: true },
+          ["sre", "adaAndSre"],
+        ],
+        [
+          "Ada",
+          "me and my teams: what either owns, each once",
+          { me: true, myTeams: true },
+          ["ada", "sre", "adaAndSre"],
+        ],
+        [
+          "Ada",
+          "me and Bob: what either owns",
+          { me: true, userIds: [bobId] },
+          ["ada", "bob", "adaAndSre"],
+        ],
+        ["Bob", "me: what he owns", { me: true }, ["bob"]],
+        [
+          "Bob",
+          "me and my teams: what he or the SRE team owns",
+          { me: true, myTeams: true },
+          ["sre", "bob", "adaAndSre"],
+        ],
+        [
+          "the member",
+          "me and my teams: nothing, as neither they nor their team own a record",
+          { me: true, myTeams: true },
+          [],
+        ],
+      ] as Array<[string, string, OwnedByData, Array<Seeded>]>)(
+        "sent by %s, by %s",
+        async (
+          who: string,
+          _case: string,
+          owners: OwnedByData,
+          expected: Array<Seeded>,
+        ) => {
+          const listed: Listed = await list({
+            kind,
+            owners,
+            as: PEOPLE[who]!,
+          });
+
+          expect(listed.error).toBeUndefined();
+          expect(sorted(listed.ids)).toEqual(idsOf(kind, expected));
+          expect(listed.count).toBe(expected.length);
+        },
+      );
+
+      test("sent by Ada, none of me and my teams (Owner is not): every other record, those without owners included", async () => {
+        const listed: Listed = await list({
+          kind,
+          owners: { match: OwnedByMatch.NoneOf, me: true, myTeams: true },
+          as: adaId,
+        });
+
+        expect(listed.error).toBeUndefined();
+        expect(sorted(listed.ids)).toEqual(
+          idsWithUnownedOf(kind, ["bob", "nobody", "payments", "adaRemoved"]),
+        );
+        expect(listed.count).toBe(4 + unownedFixturesOf(kind).length);
+      });
+
       test("someone (Owner is not empty): every record with an owner", async () => {
         const listed: Listed = await list({
           kind,
@@ -1199,6 +1295,66 @@ describePostgres(
         }
       });
 
+      test("my teams are read as the teams' owners are, and me as the people: such a reader filters by my teams, and not by me", async () => {
+        await setGrants(
+          [
+            { permission: Permission.ReadProjectOnCallDutyPolicySchedule },
+            { permission: Permission.ReadOnCallDutyPolicyScheduleOwnerTeam },
+          ],
+          sreTeamId,
+        );
+
+        try {
+          const byMyTeams: Listed = await list({
+            kind: schedule(),
+            owners: { myTeams: true },
+            as: adaId,
+          });
+
+          expect(byMyTeams.error).toBeUndefined();
+          expect(sorted(byMyTeams.ids)).toEqual(
+            idsOf(schedule(), ["sre", "adaAndSre"]),
+          );
+
+          const byMe: Listed = await list({
+            kind: schedule(),
+            owners: { me: true },
+            as: adaId,
+          });
+
+          expect(byMe.ids).toBeUndefined();
+          expect(byMe.error).toBeInstanceOf(NotAuthorizedException);
+        } finally {
+          await setGrants([{ permission: Permission.ProjectOwner }], sreTeamId);
+        }
+      });
+
+      test("a reader of on-call schedules who may not read their owners is refused by me and by my teams, not shown every schedule", async () => {
+        await setGrants(
+          [{ permission: Permission.ReadProjectOnCallDutyPolicySchedule }],
+          sreTeamId,
+        );
+
+        try {
+          for (const owners of [
+            { me: true },
+            { myTeams: true },
+            { match: OwnedByMatch.NoneOf, me: true },
+          ] as Array<OwnedByData>) {
+            const filtered: Listed = await list({
+              kind: schedule(),
+              owners,
+              as: adaId,
+            });
+
+            expect(filtered.ids).toBeUndefined();
+            expect(filtered.error).toBeInstanceOf(NotAuthorizedException);
+          }
+        } finally {
+          await setGrants([{ permission: Permission.ProjectOwner }], sreTeamId);
+        }
+      });
+
       test("a project member (the default role) filters on-call schedules by owners", async () => {
         await setGrants([{ permission: Permission.ProjectMember }]);
 
@@ -1213,6 +1369,74 @@ describePostgres(
           );
         } finally {
           await setGrants([{ permission: Permission.ProjectOwner }]);
+        }
+      });
+    });
+
+    describe("my teams are the teams the person is in when they ask", () => {
+      test("an invitation to a team not yet accepted adds none; accepted, that team's records join their list, and no one else's", async () => {
+        const kind: Kind = KINDS.find((each: Kind): boolean => {
+          return each.name === "OnCallDutyPolicySchedule";
+        })!;
+        const invitationId: ObjectID = ObjectID.generate();
+
+        // Ada is invited to the Payments team.
+        await insert("TeamMember", {
+          _id: invitationId,
+          projectId: projectId,
+          teamId: paymentsTeamId,
+          userId: adaId,
+          hasAcceptedInvitation: false,
+          version: 1,
+        });
+        TeamMemberService.forgetTeamIdsForUser(adaId, projectId);
+
+        try {
+          const invited: Listed = await list({
+            kind,
+            owners: { myTeams: true },
+            as: adaId,
+          });
+
+          expect(invited.error).toBeUndefined();
+          expect(sorted(invited.ids)).toEqual(
+            idsOf(kind, ["sre", "adaAndSre"]),
+          );
+
+          // She accepts: her teams change, as TeamMemberService forgets them.
+          await database.query(
+            `UPDATE "${schema}"."TeamMember" SET "hasAcceptedInvitation" = true WHERE "_id" = $1`,
+            [invitationId.toString()],
+          );
+          TeamMemberService.forgetTeamIdsForUser(adaId, projectId);
+          UserPermissionUtil.clearL1Cache();
+
+          const joined: Listed = await list({
+            kind,
+            owners: { myTeams: true },
+            as: adaId,
+          });
+
+          expect(joined.error).toBeUndefined();
+          expect(sorted(joined.ids)).toEqual(
+            idsOf(kind, ["sre", "adaAndSre", "payments"]),
+          );
+
+          // Bob was not invited: the same filter, sent by him, is as it was.
+          const bob: Listed = await list({
+            kind,
+            owners: { myTeams: true },
+            as: bobId,
+          });
+
+          expect(sorted(bob.ids)).toEqual(idsOf(kind, ["sre", "adaAndSre"]));
+        } finally {
+          await database.query(
+            `DELETE FROM "${schema}"."TeamMember" WHERE "_id" = $1`,
+            [invitationId.toString()],
+          );
+          TeamMemberService.forgetTeamIdsForUser(adaId, projectId);
+          UserPermissionUtil.clearL1Cache();
         }
       });
     });
