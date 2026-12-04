@@ -438,6 +438,7 @@ import { getEventStartTileText } from "../../../../App/FeatureSet/Dashboard/src/
 import { EventAddOwners } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventPeopleFacts";
 import IncidentMember from "../../../Models/DatabaseModels/IncidentMember";
 import ProjectUtil from "../../../UI/Utils/Project";
+import ModelListCache from "../../../UI/Utils/ModelListCache";
 
 // The project a role is given in: the header's Assign writes it on the row.
 const ASSIGN_PROJECT_ID: string = "10000000-0000-4000-8000-000000000001";
@@ -584,7 +585,10 @@ interface ChangeStateProps {
   aiInvestigationStatus?: AIRunStatus | null;
   aiInvestigationSummary?: string | null;
   aiInvestigationVerdict?: AIRunHumanVerdict | null;
-  onActionComplete: () => void;
+  onActionComplete: () => void | Promise<void>;
+  // What the page read, handed down so the header reads neither (#12443).
+  states?: Array<IncidentState | AlertState>;
+  stateTimeline?: Array<IncidentStateTimeline | AlertStateTimeline>;
 }
 
 /*
@@ -1056,6 +1060,8 @@ function factNamed(
 
 beforeEach(() => {
   currentEventId = EVENT_ID;
+  // The project's states are read through the cache (#12443): each test opens a page afresh.
+  ModelListCache.invalidateAll();
   currentPermissions = [Permission.ProjectMember];
   ownersAnswer = undefined;
   mayAddOwners = true;
@@ -2090,6 +2096,127 @@ describe.each([
       expect(latestProps<MeasurementsProps>("Measurements").refreshKey).toBe(
         key,
       );
+    });
+  });
+
+  /*
+   * #12443: the page reads the project's states once - on a first load,
+   * through the cache - and the timeline once, and hands both to its header,
+   * which reads neither again. A state action reads the timeline again, not
+   * the states, and the header waits for that read.
+   */
+  describe("what it reads, and hands its header", () => {
+    const listReadsOf: (model: unknown) => number = (
+      model: unknown,
+    ): number => {
+      return getListMock.mock.calls.filter((call: Array<unknown>): boolean => {
+        return (call[0] as { modelType: unknown }).modelType === model;
+      }).length;
+    };
+
+    test("opening it reads the states once and the timeline once, and hands both to the header", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+
+      pageCase.renderPage();
+      await waitForPage();
+      await flush();
+
+      expect(listReadsOf(pageCase.stateModel)).toBe(1);
+      expect(listReadsOf(pageCase.timelineModel)).toBe(1);
+
+      const header: ChangeStateProps = latestProps<ChangeStateProps>(
+        pageCase.changeStateKey,
+      );
+      expect(
+        (header.states || []).map(
+          (state: IncidentState | AlertState): string | undefined => {
+            return state.id?.toString();
+          },
+        ),
+      ).toEqual([CREATED_STATE_ID, ACKNOWLEDGED_STATE_ID, RESOLVED_STATE_ID]);
+      expect(header.stateTimeline).toHaveLength(REOPENED_TIMELINE.length);
+    });
+
+    test("a state action reads the timeline again, not the states, and the header waits for that read", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+
+      pageCase.renderPage();
+      await waitForPage();
+      await flush();
+
+      // The timeline's read again answers when the test says.
+      const timelineAgain: Deferred<unknown> = createDeferred<unknown>();
+      const answer: (...args: Array<unknown>) => unknown =
+        getListMock.getMockImplementation() as (
+          ...args: Array<unknown>
+        ) => unknown;
+      getListMock.mockImplementation((...args: Array<unknown>) => {
+        if (
+          (args[0] as { modelType: unknown }).modelType ===
+          pageCase.timelineModel
+        ) {
+          return timelineAgain.promise;
+        }
+        return answer(...args);
+      });
+
+      let isDone: boolean = false;
+      let done: Promise<void> = Promise.resolve();
+
+      act(() => {
+        done = Promise.resolve(
+          latestProps<ChangeStateProps>(
+            pageCase.changeStateKey,
+          ).onActionComplete(),
+        ).then((): void => {
+          isDone = true;
+        });
+      });
+      await flush();
+
+      // Read again, and waited for: the states are not read again.
+      expect(isDone).toBe(false);
+      expect(listReadsOf(pageCase.timelineModel)).toBe(2);
+      expect(listReadsOf(pageCase.stateModel)).toBe(1);
+
+      await act(async () => {
+        timelineAgain.resolve(
+          listResult(
+            pageCase.buildTimeline([
+              ...REOPENED_TIMELINE,
+              [RESOLVED_STATE_ID, 100],
+            ]),
+          ),
+        );
+        await done;
+      });
+
+      expect(isDone).toBe(true);
+      expect(
+        latestProps<ChangeStateProps>(pageCase.changeStateKey).stateTimeline,
+      ).toHaveLength(REOPENED_TIMELINE.length + 1);
+      expect(listReadsOf(pageCase.stateModel)).toBe(1);
+    });
+
+    test("another one opened within the minute reads no states again", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+
+      const view: RenderResult = pageCase.renderPage();
+      await waitForPage();
+      await flush();
+
+      currentEventId = OTHER_EVENT_ID;
+      view.rerender(pageCase.pageElement());
+
+      await waitFor(() => {
+        expect(listReadsOf(pageCase.timelineModel)).toBe(2);
+      });
+      await flush();
+
+      expect(listReadsOf(pageCase.stateModel)).toBe(1);
+      expect(
+        latestProps<ChangeStateProps>(pageCase.changeStateKey).states,
+      ).toHaveLength(3);
     });
   });
 
