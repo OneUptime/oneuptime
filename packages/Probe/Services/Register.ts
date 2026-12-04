@@ -113,7 +113,14 @@ export default class Register {
       ProbeCapabilityCheck.markIcmpHealthy();
     }
 
-    if (!pingMonitoringCheck || !websiteMonitoringCheck) {
+    /*
+     * Only a probe that cannot reach websites or ports reports itself
+     * offline. One that only cannot ping checks ping monitors over TCP port
+     * 80, as the warning above says, and its ICMP self-check shows on its
+     * page and in OneUptime Health: reporting it made OneUptime email
+     * "Probe Offline" at each start of each replica (#12968).
+     */
+    if (!websiteMonitoringCheck || !portMonitoringCheck) {
       // Send an email to the admin.
 
       if (!pingMonitoringCheck) {
@@ -122,6 +129,10 @@ export default class Register {
 
       if (!websiteMonitoringCheck) {
         logger.error("Website monitoring is disabled");
+      }
+
+      if (!portMonitoringCheck) {
+        logger.error("Port monitoring is disabled");
       }
 
       // Send an email to the admin.
