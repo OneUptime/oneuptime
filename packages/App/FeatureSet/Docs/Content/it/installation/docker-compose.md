@@ -102,7 +102,7 @@ curl -fsSL https://oneuptime.com/install.sh | bash
 Se disponi già di Docker con il plugin Compose v2 e vuoi avviare OneUptime senza clonare il repository né installare Node.js sull'host, scarica il file autonomo `compose.quickstart.yml` e avvialo direttamente:
 
 ```bash
-curl -fsSLO https://oneuptime.com/compose.quickstart.yml
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.com/compose.quickstart.seccomp.json
 docker compose -f compose.quickstart.yml up -d
 ```
 

@@ -372,12 +372,21 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
     expect(pgb.healthcheck.test.join(" ")).toContain("6432");
   });
 
-  test("compose.quickstart.yml is self-contained with zero relative host mounts and embedded valid ClickHouse XML configs", () => {
+  test("compose.quickstart.yml needs no clone: zero relative host mounts, the probe's seccomp profile its one other file, and embedded valid ClickHouse XML configs", () => {
     const raw = readText("compose.quickstart.yml");
 
     // No relative bind mounts (e.g., ./Clickhouse/..., ./packages/...) anywhere.
     expect(raw).not.toMatch(/-\s+\.\/[^\s]+:/);
     expect(raw).not.toMatch(/seccomp=\.\/packages\//);
+
+    /*
+     * The one file it reads from its folder is the probe's seccomp profile,
+     * downloaded beside it (#12838; ComposeQuickstartParity.test.js).
+     */
+    expect([...new Set(raw.match(/seccomp=\S+/g))]).toEqual([
+      "seccomp=./compose.quickstart.seccomp.json",
+    ]);
+    expect(raw).not.toMatch(/^\s*(?:file|env_file):/m);
 
     // Embedded ClickHouse configs match the repo's XML drop-ins and parse cleanly.
     const configNames = [

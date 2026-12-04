@@ -99,14 +99,16 @@ curl -fsSL https://oneuptime.com/install.sh | bash
 
 ### Standalone quickstart (no clone, no Node.js)
 
-If you already have Docker with the Compose v2 plugin and want to start OneUptime without cloning the repository or installing Node.js on the host, download the standalone `compose.quickstart.yml` file and start it directly:
+If you already have Docker with the Compose v2 plugin and want to start OneUptime without cloning the repository or installing Node.js on the host, download the standalone `compose.quickstart.yml` file, with the probe's seccomp profile beside it, and start it in that folder:
 
 ```bash
-curl -fsSLO https://oneuptime.com/compose.quickstart.yml
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.com/compose.quickstart.seccomp.json
 docker compose -f compose.quickstart.yml up -d
 ```
 
-On first boot, `init-secrets` generates random 256-bit secrets into persisted Docker volumes so restarts reuse them automatically, and ClickHouse configuration is embedded directly inside the Compose file. To set a custom `HOST`, HTTPS, ports, or your own secrets, place a standard `.env` file beside `compose.quickstart.yml` and run `docker compose -f compose.quickstart.yml up -d` again.
+On first boot, `init-secrets` generates random 256-bit secrets into persisted Docker volumes so restarts reuse them automatically, and ClickHouse configuration is embedded directly inside the Compose file. The probe runs your synthetic monitors' browsers locked down as in the full install, with the seccomp profile in `compose.quickstart.seccomp.json`: keep it in the same folder, or the start stops before it changes anything.
+
+To set a custom `HOST`, HTTPS, ports, email, or your own secrets, place a standard `.env` file beside `compose.quickstart.yml` and run `docker compose -f compose.quickstart.yml up -d` again. Every setting [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) has for the app, the ingress, the probe and the runner works there, with the same default as in the full install. Put a value with a `$` or a `#` in it in single quotes, such as `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`: without them, Compose reads the `$` as the start of a variable and the `#` as the start of a comment.
 
 Then create the admin account with the sign-up link the app writes to its log once it is up: only that link, which holds the server's setup token, can create the first account. This finds it:
 

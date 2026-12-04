@@ -372,6 +372,25 @@ plugin on PATH, every form Preflight stops on (an address with no port after
 it, port 0) is held to what Compose renders, a port left to Docker, and every
 other form to a port of its own.
 
+### `ComposeQuickstartParity.test.js`
+
+`compose.quickstart.yml` runs the full install's settings (#12838). Its app,
+ingress, probe-1 and global-runner take theirs from a block
+`Scripts/Install/GenerateQuickstart.js` writes from `docker-compose.base.yml`,
+each with the default `config.example.env` gives it, never a public
+placeholder; the script's pure parts are tested on their own. With docker's
+compose plugin on PATH, the committed file is what the script writes, and the
+two stacks are rendered: with nothing set, and with every setting those
+services read given a value of its own (in `.env` beside the quickstart, in
+config.env for the full install), each setting is the full install's, but for
+the few the test's allowlist names and explains, such as the secrets the
+quickstart's services read from its volumes. `GLOBAL_EMAIL_*` in `.env`, a
+password with `$` and `#` in single quotes among them, reach the app. probe-1
+drops every capability the full install's drops, sets no new privileges, keeps
+Chromium's sandbox, and reads `compose.quickstart.seccomp.json`, a copy of the
+probe's seccomp profile byte for byte, which init-secrets names too, so a
+folder without it stops the start before any container is replaced.
+
 ### `MergeEnvTemplateNames.test.js`
 
 `npm run update`'s merge reads a setting's name as `WithConfig.sh` hands it to
