@@ -26,6 +26,7 @@ import {
   PROBE_MONITOR_LATE_AFTER_MS,
 } from "../../../Types/InstanceCapacity/InstanceCapacity";
 import ObjectID from "../../../Types/ObjectID";
+import { getServerInstallKind } from "../ServerSetup/ServerInstallKind";
 
 /*
  * WHAT THE SERVER READS TO SAY WHAT IT IS ABOUT TO RUN OUT OF
@@ -493,5 +494,7 @@ export async function readInstanceCapacityFacts(
     isTelemetryWriterShedding: isTelemetryWriterShedding,
     valkeyRefusePercent:
       readTelemetryIngestSheddingSettingsFromEnv().valkeyMemoryLimitPercent,
+    // Each setting is named in this install's words (#12793).
+    installKind: getServerInstallKind(process.env),
   };
 }

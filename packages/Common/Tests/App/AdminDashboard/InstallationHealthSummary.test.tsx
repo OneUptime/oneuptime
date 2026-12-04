@@ -66,6 +66,7 @@ jest.mock("../../../UI/Config", () => {
 import InstallationHealthSummary, {
   INSTALLATION_HEALTH_API_ROUTE,
   INSTALLATION_HEALTH_COPY,
+  INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstallationHealthSummary";
 import HealthIndex from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Index";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
@@ -91,7 +92,9 @@ import {
 import ServerSetupChecklistUtil, {
   SERVER_SETUP_CHECKS,
   SERVER_SETUP_STATUS_WORDS,
+  ServerInstallKind,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../Types/InstallationHealth/InstallKindWords";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import {
   getUnexplainedServerErrorMessage,
@@ -343,6 +346,72 @@ describe("the card", () => {
     expect(command.querySelector("code")).toHaveAttribute("dir", "ltr");
     expect(within(command).getByRole("button")).toHaveAccessibleName("Copy");
     expect(description.textContent).toBe(INSTALLATION_HEALTH_COPY.description);
+  });
+
+  /*
+   * #12793: a Kubernetes install has no npm run doctor; its check is
+   * diagnose.sh. A server that cannot tell names both, each with its install.
+   */
+  test.each([
+    {
+      installKind: ServerInstallKind.Kubernetes as const,
+      commands: ["./diagnose.sh"],
+    },
+    {
+      installKind: ServerInstallKind.Unknown as const,
+      commands: ["npm run doctor", "./diagnose.sh"],
+    },
+  ])(
+    "on $installKind, its description names the check of that install",
+    async ({
+      installKind,
+      commands,
+    }: {
+      installKind: ServerInstallKind.Kubernetes | ServerInstallKind.Unknown;
+      commands: Array<string>;
+    }) => {
+      process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] = installKind;
+
+      try {
+        respond(answerOf(busyFacts()));
+
+        await renderIn("en");
+
+        const description: HTMLElement = screen.getByTestId(
+          "installation-health-description",
+        );
+
+        expect(
+          within(description)
+            .getAllByTestId("error-where-to-look-command")
+            .map((command: HTMLElement): string => {
+              return command.querySelector("code")?.textContent || "";
+            }),
+        ).toEqual(commands);
+        expect(description.textContent).toBe(
+          INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL[installKind],
+        );
+      } finally {
+        delete process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY];
+      }
+    },
+  );
+
+  test("on Docker Compose, its description is as it was", async () => {
+    process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] =
+      ServerInstallKind.DockerCompose;
+
+    try {
+      respond(answerOf(busyFacts()));
+
+      await renderIn("en");
+
+      expect(
+        screen.getByTestId("installation-health-description").textContent,
+      ).toBe(INSTALLATION_HEALTH_COPY.description);
+    } finally {
+      delete process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY];
+    }
   });
 
   test("a step of the server setup checklist, in its own words, sends the admin to Server setup", async () => {

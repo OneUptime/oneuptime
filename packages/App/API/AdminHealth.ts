@@ -72,6 +72,7 @@ import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import { getClickhouseDiskSnapshots } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
 import CustomDomainServerReadiness from "Common/Server/Utils/CustomDomain/CustomDomainServerReadiness";
 import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
+import { getServerInstallKind } from "Common/Server/Utils/ServerSetup/ServerInstallKind";
 import BackupScriptRuns from "Common/Server/Utils/ServerSetup/BackupScriptRuns";
 import ServerProducts from "Common/Server/Utils/ServerProducts/ServerProducts";
 import { ServerProductsAnswer } from "Common/Types/Product/ServerProductsAnswer";
@@ -1953,6 +1954,8 @@ export async function getInstallationHealthFacts(
     },
     serverSetup: serverSetup,
     serverProducts: serverProducts,
+    // Its fixes name this install's steps only (#12793).
+    installKind: getServerInstallKind(process.env),
   };
 }
 

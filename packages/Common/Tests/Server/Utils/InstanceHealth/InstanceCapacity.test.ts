@@ -28,6 +28,7 @@ import {
   PROBE_MONITOR_LATE_AFTER_MS,
 } from "../../../../Types/InstanceCapacity/InstanceCapacity";
 import ObjectID from "../../../../Types/ObjectID";
+import { getServerInstallKind } from "../../../../Server/Utils/ServerSetup/ServerInstallKind";
 import {
   afterEach,
   beforeEach,
@@ -620,6 +621,8 @@ describe("everything the checks read", () => {
       hasGlobalProbes: false,
       isTelemetryWriterShedding: false,
       valkeyRefusePercent: 85,
+      // How the server was installed, which its settings are worded for (#12793).
+      installKind: getServerInstallKind(process.env),
     });
   });
 });

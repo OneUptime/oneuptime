@@ -60,6 +60,7 @@ import {
 } from "../../../Types/ServerSending/ServerSendingStatus";
 import ServerSetupChecklistUtil, {
   SERVER_SETUP_STATUS_WORDS,
+  ServerInstallKind,
   ServerSetupCheckId,
   ServerSetupChecklistAnswer,
   ServerSetupChoiceKind,
@@ -216,6 +217,8 @@ describe("a healthy server", () => {
       products: null,
       addressProof: "nonce.signature",
       checkedAt: EARLIER,
+      // A reader that did not say how the server was installed (#12793).
+      installKind: ServerInstallKind.Unknown,
     });
   });
 });

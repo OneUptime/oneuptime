@@ -40,7 +40,13 @@ import ServerSetupChecklistUtil, {
   ServerSetupChecklistAnswer,
   ServerSetupStatus,
   SERVER_SETUP_ADMIN_PATHS,
+  ServerInstallKind,
 } from "../ServerSetup/ServerSetupChecklist";
+import {
+  InstallKindWords,
+  getInstallKindWords,
+  readServerInstallKind,
+} from "./InstallKindWords";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -244,11 +250,16 @@ export const CLICKHOUSE_PARTITION_PARTS_FIX_LIMIT: number = 250;
 export const TLS_CERT_REPEATED_FAILURE_FIX_COUNT: number = 3;
 export const ENTERPRISE_LICENSE_EXPIRY_WARN_DAYS: number = 14;
 
-// What each finding says: the title, what is wrong and why, and the fix.
+/*
+ * What each finding says: the title, what is wrong and why, and the fix.
+ * `fixOn`: the fix in the words of each install, when its steps differ
+ * between Docker Compose and Kubernetes; `fix` then names both, for a
+ * server that cannot tell (InstallKindWords, #12793).
+ */
 export const INSTALLATION_HEALTH_WORDS: Readonly<
   Record<
     InstallationHealthFindingId,
-    { title: string; words: string; fix: string }
+    { title: string; words: string; fix: string; fixOn?: InstallKindWords }
   >
 > = {
   [InstallationHealthFindingId.Postgres]: {
@@ -340,6 +351,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Enable PgBouncer (pgbouncer.enabled: true in Helm or --profile pgbouncer in Compose), or raise max_connections and lower DATABASE_MAX_OPEN_CONNECTIONS.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Run PgBouncer: start the pgbouncer profile of docker-compose.scale.yml, with DATABASE_HOST=pgbouncer and DATABASE_PORT=6432 in config.env. Or raise POSTGRES_MAX_CONNECTIONS in config.env.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Enable PgBouncer (pgbouncer.enabled: true in your Helm values), or raise PostgreSQL's max_connections and lower deployment.databaseMaxOpenConnections.",
+      ),
+    },
   },
   [InstallationHealthFindingId.PostgresBlockedQueries]: {
     title: translationKey("PostgreSQL lock waits"),
@@ -456,6 +475,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Give the probe more CPU and memory, or let it check more monitors at once: raise its monitoringWorkers in the Helm values. On Docker Compose, raise GLOBAL_PROBE_1_MONITORING_WORKERS in config.env if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_MONITORING_WORKERS if GLOBAL_PROBE_2_NAME is.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Give the probe more CPU and memory, or let it check more monitors at once: raise GLOBAL_PROBE_1_MONITORING_WORKERS in config.env if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_MONITORING_WORKERS if GLOBAL_PROBE_2_NAME is.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Give the probe more CPU and memory, or let it check more monitors at once: raise its monitoringWorkers in the Helm values.",
+      ),
+    },
   },
   [InstallationHealthFindingId.GlobalProbeDevicesBehind]: {
     title: translationKey("Global probes"),
@@ -465,6 +492,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Let the probe poll more devices at once, and give it the CPU to match: raise its networkDevicePollConcurrency in the Helm values. On Docker Compose, raise GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY if GLOBAL_PROBE_2_NAME is.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Let the probe poll more devices at once, and give it the CPU to match: raise GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY if GLOBAL_PROBE_2_NAME is.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Let the probe poll more devices at once, and give it the CPU to match: raise its networkDevicePollConcurrency in the Helm values.",
+      ),
+    },
   },
   [InstallationHealthFindingId.ProbeWorkRefused]: {
     title: translationKey("Probe scheduling"),
@@ -519,6 +554,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Set TRUSTED_PROXY_HOPS to match your proxy chain and preserve client IPs on ingress (externalTrafficPolicy: Local on Kubernetes).",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Set TRUSTED_PROXY_HOPS in config.env to match your proxy chain, and have each proxy pass on the client's IP, then run npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Set trustedProxyHops in your Helm values to match your proxy chain, and preserve client IPs on the ingress (externalTrafficPolicy: Local).",
+      ),
+    },
   },
   [InstallationHealthFindingId.InsecureTlsBypass]: {
     title: translationKey("TLS certificate verification"),
@@ -537,6 +580,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Generate a unique random ENCRYPTION_SECRET in config.env or your Helm values before storing production credentials.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Generate a unique random ENCRYPTION_SECRET in config.env before storing production credentials.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Generate a unique random encryptionSecret in your Helm values before storing production credentials.",
+      ),
+    },
   },
   [InstallationHealthFindingId.InvalidEnvironmentConfig]: {
     title: translationKey("Environment configuration"),
@@ -546,6 +597,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Fix the formatting of those environment variables in config.env or your Helm values and restart OneUptime.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Fix the formatting of those environment variables in config.env, then run npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Fix the formatting of those environment variables in your Helm values, then apply them with helm upgrade.",
+      ),
+    },
   },
   [InstallationHealthFindingId.TlsCertificateExpiry]: {
     title: translationKey("TLS certificate"),
@@ -580,6 +639,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Back up, then update: npm run update on Docker Compose, helm upgrade on Kubernetes.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Back up, then update with npm run update.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Back up, then update with helm repo update and helm upgrade.",
+      ),
+    },
   },
 };
 
@@ -994,6 +1061,12 @@ export interface InstallationHealthFacts {
    * that does not ask.
    */
   serverProducts?: ServerProductsAnswer | null | undefined;
+  /*
+   * How the server was installed (getServerInstallKind): a fix whose steps
+   * differ by install names this one's only (InstallKindWords, #12793).
+   * Left out, or Unknown, each such fix names both.
+   */
+  installKind?: ServerInstallKind | undefined;
 }
 
 // A product, by its key and its English name, for a terminal.
@@ -1056,6 +1129,11 @@ export interface InstallationHealthAnswer {
    */
   addressProof: string | null;
   checkedAt: string;
+  /*
+   * How the server was installed, which its fixes are worded for
+   * (#12793). Left out by a server older than this field.
+   */
+  installKind?: ServerInstallKind | undefined;
 }
 
 const GIGABYTE: number = 1000 * 1000 * 1000;
@@ -1177,6 +1255,10 @@ export default class InstallationHealthUtil {
     return finding;
   }
 
+  /*
+   * A finding of the catalogue. Handed the install kind (facts.installKind),
+   * its fix is this install's when its entry has one (getFix).
+   */
   private static ofCatalogue(data: {
     id: InstallationHealthFindingId;
     level: InstallationHealthLevel;
@@ -1185,6 +1267,7 @@ export default class InstallationHealthUtil {
     times?: Record<string, string> | undefined;
     adminPath?: string | null | undefined;
     guidePath?: string | null | undefined;
+    installKind?: ServerInstallKind | undefined;
   }): InstallationHealthFinding {
     const words: { title: string; words: string; fix: string } =
       INSTALLATION_HEALTH_WORDS[data.id];
@@ -1194,12 +1277,28 @@ export default class InstallationHealthUtil {
       level: data.level,
       title: words.title,
       words: words.words,
-      fix: words.fix,
+      fix: InstallationHealthUtil.getFix(data.id, data.installKind),
       values: data.values,
       plurals: data.plurals,
       times: data.times,
       adminPath: data.adminPath,
       guidePath: data.guidePath,
+    });
+  }
+
+  /*
+   * A finding's fix for this install: its own on Docker Compose or on
+   * Kubernetes when its entry has one (`fixOn`), otherwise the one that
+   * names both (InstallKindWords, #12793).
+   */
+  public static getFix(
+    id: InstallationHealthFindingId,
+    installKind: ServerInstallKind | null | undefined,
+  ): string {
+    return getInstallKindWords({
+      installKind: installKind,
+      both: INSTALLATION_HEALTH_WORDS[id].fix,
+      byInstallKind: INSTALLATION_HEALTH_WORDS[id].fixOn,
     });
   }
 
@@ -1488,6 +1587,7 @@ export default class InstallationHealthUtil {
               percent: String(Math.round(percent)),
             },
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+            installKind: facts.installKind,
           }),
         );
       }
@@ -1830,6 +1930,7 @@ export default class InstallationHealthUtil {
           level: InstallationHealthLevel.Warn,
           values: { ip: facts.sharedVisitorAddresses[0].address },
           adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+          installKind: facts.installKind,
         }),
       );
     }
@@ -1857,6 +1958,7 @@ export default class InstallationHealthUtil {
             id: InstallationHealthFindingId.ShippedEncryptionSecret,
             level: InstallationHealthLevel.Fix,
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.setup,
+            installKind: facts.installKind,
           }),
         );
       }
@@ -1882,6 +1984,7 @@ export default class InstallationHealthUtil {
               level: InstallationHealthLevel.Warn,
               values: { vars: uniqueVars.join(", ") },
               adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+              installKind: facts.installKind,
             }),
           );
         }
@@ -2290,6 +2393,11 @@ export default class InstallationHealthUtil {
               configEnvPrefix: probe.configEnvPrefix,
               work: work,
             });
+        // Its fix in the words of this install (#12793).
+        const installFix: string = InstallationHealthUtil.getFix(
+          findingId,
+          facts.installKind,
+        );
         const sizedFix: InstallationHealthDevicePollFix | null =
           work === ProbeBehindWork.DevicePolls && !isWorkRefused
             ? InstallationHealthUtil.getDevicePollFix(
@@ -2325,7 +2433,7 @@ export default class InstallationHealthUtil {
             ? INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX
             : sizedFix
               ? sizedFix.fix
-              : ownFix || words.fix,
+              : ownFix || installFix,
           values: {
             probe: probe.name,
             ...(hasTime
@@ -2496,6 +2604,7 @@ export default class InstallationHealthUtil {
           latest: facts.version.latest,
         },
         guidePath: INSTALLATION_HEALTH_GUIDES.upgrading,
+        installKind: facts.installKind,
       }),
     ];
   }
@@ -2615,6 +2724,7 @@ export default class InstallationHealthUtil {
       products: InstallationHealthUtil.getProducts(data.facts.serverProducts),
       addressProof: data.addressProof,
       checkedAt: data.checkedAt,
+      installKind: data.facts.installKind || ServerInstallKind.Unknown,
     };
   }
 
@@ -2826,6 +2936,7 @@ export default class InstallationHealthUtil {
       products: InstallationHealthUtil.parseProducts(value["products"]),
       addressProof: readText(value["addressProof"], 200),
       checkedAt: readText(value["checkedAt"], 100) || "",
+      installKind: readServerInstallKind(value["installKind"]),
     };
   }
 

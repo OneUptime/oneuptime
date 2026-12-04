@@ -69003,5 +69003,11 @@
   "Me": "我",
   "Whose holidays these are, for whoever reads it later.": "這些是誰的假日，供日後閱讀的人參考。",
   "Final day": "最後一天",
-  "You are not in any team": "您不在任何團隊中"
+  "You are not in any team": "您不在任何團隊中",
+  "If you run this server, run ./diagnose.sh, OneUptime's check for Kubernetes: it checks every pod and shows the errors in their logs.": "If you run this server, run ./diagnose.sh, OneUptime's check for Kubernetes: it checks every pod and shows the errors in their logs.",
+  "If you run this server, run npm run doctor in its oneuptime folder on Docker Compose, or ./diagnose.sh on Kubernetes: each checks what runs and shows the logs of what failed.": "If you run this server, run npm run doctor in its oneuptime folder on Docker Compose, or ./diagnose.sh on Kubernetes: each checks what runs and shows the logs of what failed.",
+  "To see what failed, look for this reference in the server's logs: on Docker Compose, run npm run doctor -- --logs in its oneuptime folder; on Kubernetes, run kubectl logs -n <namespace> -l appname=oneuptime --prefix --since=1h --tail=-1 | grep <reference>.": "To see what failed, look for this reference in the server's logs: on Docker Compose, run npm run doctor -- --logs in its oneuptime folder; on Kubernetes, run kubectl logs -n <namespace> -l appname=oneuptime --prefix --since=1h --tail=-1 | grep <reference>.",
+  "To see what failed, run ./diagnose.sh, OneUptime's check for Kubernetes: it shows the errors in each pod's log.": "To see what failed, run ./diagnose.sh, OneUptime's check for Kubernetes: it shows the errors in each pod's log.",
+  "To see what failed, run kubectl logs -n <namespace> -l appname=oneuptime --prefix --since=1h --tail=-1 | grep <reference> with OneUptime's namespace and this reference.": "To see what failed, run kubectl logs -n <namespace> -l appname=oneuptime --prefix --since=1h --tail=-1 | grep <reference> with OneUptime's namespace and this reference.",
+  "To see what failed, run npm run doctor -- --logs in the server's oneuptime folder on Docker Compose, or ./diagnose.sh on Kubernetes.": "To see what failed, run npm run doctor -- --logs in the server's oneuptime folder on Docker Compose, or ./diagnose.sh on Kubernetes."
 }

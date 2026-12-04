@@ -11,7 +11,9 @@ import React, { FunctionComponent, ReactElement } from "react";
  * in one box of code that never breaks across lines, left to right in every
  * script (on an Arabic or Persian page too), with a copy button beside it,
  * as ErrorInSentence draws a reference. The words around it are the
- * sentence's own; a sentence with no command in it is drawn as it is.
+ * sentence's own; a sentence with no command in it is drawn as it is, and
+ * one with two - each install's, when the server cannot tell which it is
+ * (#12793) - draws each.
  *
  * ErrorExplanation draws it in its block, and ErrorWhereToLook on the line
  * after a card's own sentence.
@@ -34,12 +36,12 @@ const WhereToLookWords: FunctionComponent<ComponentProps> = (
     <>
       {parts.before}
       <span
-        className="inline-flex items-center gap-1 whitespace-nowrap align-middle"
+        className="inline-flex max-w-full items-center gap-1 whitespace-nowrap align-middle"
         data-testid="error-where-to-look-command"
       >
         <code
           dir="ltr"
-          className="rounded bg-gray-100 px-1 py-0.5 font-mono text-xs text-gray-900"
+          className="min-w-0 overflow-x-auto rounded bg-gray-100 px-1 py-0.5 font-mono text-xs text-gray-900"
         >
           {parts.command}
         </code>
@@ -49,7 +51,7 @@ const WhereToLookWords: FunctionComponent<ComponentProps> = (
           iconOnly={true}
         />
       </span>
-      {parts.after}
+      <WhereToLookWords text={parts.after} />
     </>
   );
 };

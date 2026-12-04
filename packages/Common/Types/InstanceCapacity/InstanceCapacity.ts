@@ -5,6 +5,8 @@ import InstallationHealthUtil, {
 } from "../InstallationHealth/InstallationHealth";
 import { JSONObject } from "../JSON";
 import ProbeBehindUtil, { ProbeBehindBy } from "../Probe/ProbeBehind";
+import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
+import { readServerInstallKind } from "../InstallationHealth/InstallKindWords";
 import { translationKey, Translator } from "../Translator";
 
 /*
@@ -200,6 +202,11 @@ export interface InstanceCapacityFacts {
    * (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT); 0 when it never does.
    */
   valkeyRefusePercent: number;
+  /*
+   * How the server was installed (getServerInstallKind), which each
+   * result's setting is worded for (#12793). Left out: both installs.
+   */
+  installKind?: ServerInstallKind | undefined;
 }
 
 // Whether each check was near its limit when it was last evaluated.
@@ -262,6 +269,12 @@ export interface InstanceCapacityResult {
    * does not measure that Valkey, or it has no maxmemory.
    */
   refusePercent?: number | undefined;
+  /*
+   * The install its setting is worded for (#12793): Docker Compose's
+   * config.env, or the Helm chart's values. Left out, or Unknown, the
+   * setting names both, as it did before.
+   */
+  installKind?: ServerInstallKind | undefined;
 }
 
 // The answer of GET /api/admin/health/capacity.
@@ -373,15 +386,32 @@ export const INSTANCE_CAPACITY_LIMITS: {
   ),
 };
 
+// A setting's sentence, and the names it puts in its slots.
+export interface InstanceCapacitySettingSentence {
+  template: string;
+  slots: Record<string, string>;
+}
+
 /*
- * The setting that gives each check more room, in the words of the Helm
- * chart's values (HelmChart/Public/oneuptime/values.yaml) and, where one
- * value does the same, Docker Compose's config.env.
+ * The setting that gives each check more room. `template` and `slots`
+ * name it in the words of the Helm chart's values
+ * (HelmChart/Public/oneuptime/values.yaml) and, where one value does the
+ * same, Docker Compose's config.env: what a server that cannot tell how it
+ * was installed says. `on` names it for each install only (#12793):
+ * Docker Compose's config.env and the profiles of docker-compose.scale.yml,
+ * never a Helm value; the Helm values, never config.env.
  */
 export const INSTANCE_CAPACITY_SETTINGS: Readonly<
   Record<
     InstanceCapacitySetting,
-    { template: string; slots: Record<string, string> }
+    InstanceCapacitySettingSentence & {
+      on: Readonly<
+        Record<
+          ServerInstallKind.DockerCompose | ServerInstallKind.Kubernetes,
+          InstanceCapacitySettingSentence
+        >
+      >;
+    }
   >
 > = {
   [InstanceCapacitySetting.ValkeyMemory]: {
@@ -394,6 +424,33 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
       compose: "VALKEY_MAX_MEMORY",
       external: "maxmemory",
     },
+    /*
+     * Under the scale overlay (docker-compose.scale.yml) Valkey's
+     * maxmemory is SCALE_VALKEY_MAX_MEMORY, 4gb when it is empty, and
+     * VALKEY_MAX_MEMORY is not read.
+     */
+    on: {
+      [ServerInstallKind.DockerCompose]: {
+        template: translationKey(
+          "Give Valkey more memory: raise {{compose}} in config.env, or {{scale}} when you run the scale overlay (docker-compose.scale.yml). On an external Valkey, raise its {{external}}.",
+        ),
+        slots: {
+          compose: "VALKEY_MAX_MEMORY",
+          scale: "SCALE_VALKEY_MAX_MEMORY",
+          external: "maxmemory",
+        },
+      },
+      [ServerInstallKind.Kubernetes]: {
+        template: translationKey(
+          "Give Valkey more memory: raise {{memoryLimit}}, of which Valkey uses {{share}} ({{persistenceShare}} with persistence), or set {{maxmemory}}. On an external Valkey, raise its {{external}}.",
+        ),
+        slots: {
+          memoryLimit: "valkey.master.resources.limits.memory",
+          maxmemory: "valkey.maxmemory",
+          external: "maxmemory",
+        },
+      },
+    },
   },
   [InstanceCapacitySetting.Workers]: {
     template: translationKey(
@@ -403,6 +460,39 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
       kedaMaxReplicas: "worker.keda.maxReplicas",
       replicaCount: "worker.replicaCount",
     },
+    /*
+     * On Docker Compose the app runs the jobs, unless the worker profile
+     * of docker-compose.scale.yml does: config.env's COMPOSE_FILE and
+     * COMPOSE_PROFILES keep it on through npm start. On Kubernetes the
+     * app pods run them while worker.enabled is false, as it is by
+     * default.
+     */
+    on: {
+      [ServerInstallKind.DockerCompose]: {
+        template: translationKey(
+          "Let more workers run: start the worker profile of docker-compose.scale.yml ({{composeFile}} and {{composeProfiles}} in config.env, with {{disableQueueWorkers}}) and raise {{workerReplicas}}, or let each run more jobs at once with {{workerConcurrency}}.",
+        ),
+        slots: {
+          composeFile:
+            "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
+          composeProfiles: "COMPOSE_PROFILES=worker",
+          disableQueueWorkers: "DISABLE_QUEUE_WORKERS=true",
+          workerReplicas: "WORKER_REPLICAS",
+          workerConcurrency: "WORKER_CONCURRENCY",
+        },
+      },
+      [ServerInstallKind.Kubernetes]: {
+        template: translationKey(
+          "Let more workers run: raise {{kedaMaxReplicas}} with KEDA, or {{replicaCount}}. While {{workerEnabled}} is false, the app pods run the jobs: raise {{appReplicaCount}}, or turn the worker tier on.",
+        ),
+        slots: {
+          kedaMaxReplicas: "worker.keda.maxReplicas",
+          replicaCount: "worker.replicaCount",
+          workerEnabled: "worker.enabled",
+          appReplicaCount: "app.replicaCount",
+        },
+      },
+    },
   },
   [InstanceCapacitySetting.TelemetryWriters]: {
     template: translationKey(
@@ -410,6 +500,24 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
     ),
     slots: {
       replicaCount: "telemetryWriter.replicaCount",
+    },
+    on: {
+      [ServerInstallKind.DockerCompose]: {
+        template: translationKey(
+          "The telemetry writers are turning inserts away: raise {{replicaCount}} in config.env.",
+        ),
+        slots: {
+          replicaCount: "TELEMETRY_WRITER_REPLICAS",
+        },
+      },
+      [ServerInstallKind.Kubernetes]: {
+        template: translationKey(
+          "The telemetry writers are turning inserts away: raise {{replicaCount}}.",
+        ),
+        slots: {
+          replicaCount: "telemetryWriter.replicaCount",
+        },
+      },
     },
   },
   [InstanceCapacitySetting.PgBouncer]: {
@@ -420,6 +528,32 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
       pgbouncer: "pgbouncer.enabled: true",
       maxOpenConnections: "deployment.databaseMaxOpenConnections",
       maxConnections: "max_connections",
+    },
+    // Docker Compose sets no pool size of its own on the app.
+    on: {
+      [ServerInstallKind.DockerCompose]: {
+        template: translationKey(
+          "Turn on PgBouncer: start the pgbouncer profile of docker-compose.scale.yml ({{composeFile}} and {{composeProfiles}} in config.env), with {{databaseHost}} and {{databasePort}}. Or raise PostgreSQL's {{maxConnections}}.",
+        ),
+        slots: {
+          composeFile:
+            "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
+          composeProfiles: "COMPOSE_PROFILES=pgbouncer",
+          databaseHost: "DATABASE_HOST=pgbouncer",
+          databasePort: "DATABASE_PORT=6432",
+          maxConnections: "POSTGRES_MAX_CONNECTIONS",
+        },
+      },
+      [ServerInstallKind.Kubernetes]: {
+        template: translationKey(
+          "Turn on PgBouncer ({{pgbouncer}}), lower {{maxOpenConnections}}, or raise PostgreSQL's {{maxConnections}}.",
+        ),
+        slots: {
+          pgbouncer: "pgbouncer.enabled: true",
+          maxOpenConnections: "deployment.databaseMaxOpenConnections",
+          maxConnections: "max_connections",
+        },
+      },
     },
   },
   /*
@@ -440,6 +574,29 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
       name1: "GLOBAL_PROBE_1_NAME",
       compose2: "GLOBAL_PROBE_2_MONITORING_WORKERS",
       name2: "GLOBAL_PROBE_2_NAME",
+    },
+    on: {
+      [ServerInstallKind.DockerCompose]: {
+        template: translationKey(
+          "Let the probe check more monitors at once, and give it the CPU and memory to match: raise {{compose1}} in config.env if {{name1}} is the probe's name, or {{compose2}} if {{name2}} is.",
+        ),
+        slots: {
+          compose1: "GLOBAL_PROBE_1_MONITORING_WORKERS",
+          name1: "GLOBAL_PROBE_1_NAME",
+          compose2: "GLOBAL_PROBE_2_MONITORING_WORKERS",
+          name2: "GLOBAL_PROBE_2_NAME",
+        },
+      },
+      [ServerInstallKind.Kubernetes]: {
+        template: translationKey(
+          "Run more replicas of the probe, or let it check more monitors at once: raise its {{replicaCount}}, {{monitoringWorkers}} or {{monitorFetchLimit}} in the Helm values.",
+        ),
+        slots: {
+          replicaCount: "replicaCount",
+          monitoringWorkers: "monitoringWorkers",
+          monitorFetchLimit: "monitorFetchLimit",
+        },
+      },
     },
   },
 };
@@ -491,8 +648,9 @@ export default class InstanceCapacityUtil {
     nearLimitBefore?: InstanceCapacityNearLimitBefore | undefined;
   }): Array<InstanceCapacityResult> {
     const before: InstanceCapacityNearLimitBefore = data.nearLimitBefore || {};
+    const installKind: ServerInstallKind | undefined = data.facts.installKind;
 
-    return [
+    const results: Array<InstanceCapacityResult> = [
       InstanceCapacityUtil.evaluateValkey({
         readings: data.facts.valkey,
         refusePercent: data.facts.valkeyRefusePercent,
@@ -515,6 +673,15 @@ export default class InstanceCapacityUtil {
         wasNearLimit: Boolean(before[InstanceCapacityCheck.ProbeBacklog]),
       }),
     ];
+
+    // Each setting in the words of this install (#12793).
+    return installKind
+      ? results.map(
+          (result: InstanceCapacityResult): InstanceCapacityResult => {
+            return { ...result, installKind: installKind };
+          },
+        )
+      : results;
   }
 
   /*
@@ -982,7 +1149,11 @@ export default class InstanceCapacityUtil {
       state: INSTANCE_CAPACITY_STATES[result.state],
       measure: InstanceCapacityUtil.getMeasure(result, translator),
       limits: InstanceCapacityUtil.getLimits(result, translator),
-      setting: InstanceCapacityUtil.getSetting(result.setting, translator),
+      setting: InstanceCapacityUtil.getSetting(
+        result.setting,
+        translator,
+        result.installKind,
+      ),
     };
   }
 
@@ -1208,12 +1379,30 @@ export default class InstanceCapacityUtil {
     }
   }
 
+  /*
+   * A setting's sentence for the install named: its own on Docker Compose
+   * and on Kubernetes, the one that names both otherwise (#12793).
+   */
+  public static getSettingSentence(
+    setting: InstanceCapacitySetting,
+    installKind?: ServerInstallKind | undefined,
+  ): InstanceCapacitySettingSentence {
+    const settings: (typeof INSTANCE_CAPACITY_SETTINGS)[InstanceCapacitySetting] =
+      INSTANCE_CAPACITY_SETTINGS[setting];
+
+    return installKind === ServerInstallKind.DockerCompose ||
+      installKind === ServerInstallKind.Kubernetes
+      ? settings.on[installKind]
+      : { template: settings.template, slots: settings.slots };
+  }
+
   private static getSetting(
     setting: InstanceCapacitySetting,
     translator: Translator,
+    installKind?: ServerInstallKind | undefined,
   ): InstanceCapacitySettingWords {
-    const words: { template: string; slots: Record<string, string> } =
-      INSTANCE_CAPACITY_SETTINGS[setting];
+    const words: InstanceCapacitySettingSentence =
+      InstanceCapacityUtil.getSettingSentence(setting, installKind);
 
     return {
       template: words.template,
@@ -1314,6 +1503,14 @@ export default class InstanceCapacityUtil {
 
     if (value["isNotApplicable"] === true) {
       result.isNotApplicable = true;
+    }
+
+    const installKind: ServerInstallKind | undefined = readServerInstallKind(
+      value["installKind"],
+    );
+
+    if (installKind) {
+      result.installKind = installKind;
     }
 
     const refusePercent: number | null = readCount(value["refusePercent"]);

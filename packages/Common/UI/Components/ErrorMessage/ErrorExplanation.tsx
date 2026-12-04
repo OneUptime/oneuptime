@@ -11,6 +11,7 @@ import {
 } from "../../Utils/OneUptimeHealthLink";
 import { Translator } from "../../Utils/TranslateTemplate";
 import User from "../../Utils/User";
+import { getPageServerInstallKind } from "../../Utils/ServerInstallKind";
 import useTranslator from "../../Utils/UseTranslator";
 import { joinSentences } from "../../Utils/SentenceSeparator";
 import {
@@ -95,6 +96,7 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
     isCloud: BILLING_ENABLED,
     isMasterAdmin: isMasterAdmin,
     isVisitor: isVisitor,
+    installKind: getPageServerInstallKind(),
   });
 
   /*
