@@ -201,6 +201,19 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   running and its claim keeps its data. See
   [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
 
+- **Unreleased (after 18.3.0)** — **A CloudNativePG volume snapshot can be
+  restored through the chart.** `postgresOperator.cnpg.recovery.backupName`
+  (or `volumeSnapshotName`) creates the cluster from one of its snapshots
+  instead of empty. CloudNativePG reads it only when it creates the cluster,
+  so the chart refuses it while the cluster exists:
+  [Restore the CloudNativePG cluster from a volume snapshot](../../../Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)
+  checks the snapshot in a cluster of its own, then deletes the cluster first.
+  The `Backup`s the `ScheduledBackup` takes now belong to nothing
+  (`backupOwnerReference: none`, where it was `self`), so they stay when it is
+  deleted (`backup.enabled: false`, `helm uninstall`): delete the ones you no
+  longer need, with their snapshots. Backups taken before keep the
+  `ScheduledBackup` as their owner.
+
 - **Unreleased (after 18.3.0)** — **`migrate.enabled: false` behind PgBouncer
   in transaction mode is refused.** With `migrate.enabled: false` every pod
   applies the migrations when it starts. Pods that start together now take
