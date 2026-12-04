@@ -43,6 +43,15 @@ import ProbePendingWorkUtil, {
  * asks made at the same moment - two workers, two replicas - can each miss
  * the next runs of the monitors the other's claim was moving, which the
  * other answer has.
+ *
+ * A JOB WOKEN WHEN ITS WORK COMES DUE (#12511). A due time is polled at the
+ * first tick on or after it, so a job that ticks every five minutes - Data
+ * Security's scans, Data Observability's collections, as often as they
+ * polled before hints - gained nothing from one: a scan due a minute after
+ * a tick waited four more. A job that says so when it sets its waker
+ * (`whenDue`) is also woken at the due time the latest hints give, while
+ * they say nothing is waiting: one timer per feature, set again at each
+ * answer. Without hints it ticks as it always did.
  */
 export const DEFAULT_PENDING_WORK_FALLBACK_INTERVAL_MS: number = 5 * 60 * 1000;
 export const INTERACTIVE_PENDING_WORK_FALLBACK_INTERVAL_MS: number = 60 * 1000;
@@ -56,6 +65,13 @@ export const PENDING_WORK_HINT_STALE_AFTER_MS: number = 3 * 60 * 1000;
  * polled only every 10 minutes.
  */
 export const PENDING_WORK_FALLBACK_TOLERANCE_MS: number = 2 * 1000;
+
+/*
+ * How long after its due time a job woken when due is run: a timer may fire
+ * a moment before the clock its due time was set on reaches it, and the
+ * tick must find the due time come (shouldPoll).
+ */
+export const DUE_WAKE_MARGIN_MS: number = 1000;
 
 const INTERACTIVE_FEATURES: ReadonlySet<ProbePendingWorkFeature> = new Set([
   ProbePendingWorkFeature.MonitorTests,
@@ -86,6 +102,12 @@ export default class ProbePendingWorkGate {
   private static lastRefreshAskedAtMs: number = 0;
   // What runs a feature's job now, when its hint turns to "work".
   private static wakers: Map<ProbePendingWorkFeature, () => void> = new Map();
+  // The features whose job is also woken when their work comes due (#12511).
+  private static wakesWhenDue: Set<ProbePendingWorkFeature> = new Set();
+  private static dueWakeTimers: Map<
+    ProbePendingWorkFeature,
+    ReturnType<typeof setTimeout>
+  > = new Map();
   /*
    * Per feature whose answers say what they left (noteAnswer): whether the
    * last one left work waiting, and the soonest due time its answers gave
@@ -105,6 +127,8 @@ export default class ProbePendingWorkGate {
     ProbePendingWorkGate.refreshInMs = null;
     ProbePendingWorkGate.lastRefreshAskedAtMs = 0;
     ProbePendingWorkGate.wakers.clear();
+    ProbePendingWorkGate.clearDueWakes();
+    ProbePendingWorkGate.wakesWhenDue.clear();
     ProbePendingWorkGate.answerLeftWork.clear();
     ProbePendingWorkGate.answerDueAtMs.clear();
   }
@@ -184,6 +208,7 @@ export default class ProbePendingWorkGate {
        */
       ProbePendingWorkGate.lastHints = null;
       ProbePendingWorkGate.lastHintsAtMs = 0;
+      ProbePendingWorkGate.clearDueWakes();
       return null;
     }
 
@@ -221,18 +246,94 @@ export default class ProbePendingWorkGate {
       }
     }
 
+    ProbePendingWorkGate.armDueWakes(nowMs);
+
     return ProbePendingWorkGate.lastHints;
+  }
+
+  /*
+   * For each feature woken when due: a timer at the due time these hints
+   * give, while they say nothing is waiting, in place of the one an earlier
+   * answer set. Its tick, run then, polls: the due time has come since the
+   * last poll (shouldPoll). A due time past the fallback poll is left to a
+   * later answer, which comes before it.
+   */
+  private static armDueWakes(nowMs: number): void {
+    for (const feature of ProbePendingWorkGate.wakesWhenDue) {
+      ProbePendingWorkGate.clearDueWake(feature);
+
+      const dueAtMs: number | undefined =
+        ProbePendingWorkGate.dueAtMs.get(feature);
+
+      if (
+        ProbePendingWorkGate.lastHints?.[feature] !== false ||
+        dueAtMs === undefined
+      ) {
+        continue;
+      }
+
+      const delayMs: number = Math.max(0, dueAtMs - nowMs) + DUE_WAKE_MARGIN_MS;
+
+      if (
+        delayMs > ProbePendingWorkGate.getDefaultFallbackIntervalMs(feature)
+      ) {
+        continue;
+      }
+
+      const timer: ReturnType<typeof setTimeout> = setTimeout((): void => {
+        ProbePendingWorkGate.dueWakeTimers.delete(feature);
+        ProbePendingWorkGate.wake(feature);
+      }, delayMs);
+
+      // A probe shutting down does not wait for its next due time.
+      timer.unref?.();
+
+      ProbePendingWorkGate.dueWakeTimers.set(feature, timer);
+    }
+  }
+
+  private static clearDueWake(feature: ProbePendingWorkFeature): void {
+    const timer: ReturnType<typeof setTimeout> | undefined =
+      ProbePendingWorkGate.dueWakeTimers.get(feature);
+
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      ProbePendingWorkGate.dueWakeTimers.delete(feature);
+    }
+  }
+
+  private static clearDueWakes(): void {
+    for (const feature of [...ProbePendingWorkGate.dueWakeTimers.keys()]) {
+      ProbePendingWorkGate.clearDueWake(feature);
+    }
+  }
+
+  // Whether a timer will wake the feature's job when its work comes due.
+  public static isDueWakeArmed(feature: ProbePendingWorkFeature): boolean {
+    return ProbePendingWorkGate.dueWakeTimers.has(feature);
   }
 
   /*
    * Runs `wake` when the feature's hint turns from "nothing" to "work": the
    * feature's job registers it, to be run now rather than at its next tick.
+   * With `whenDue`, also when the feature's next work comes due, as the
+   * hints say (#12511): for a job that ticks less often than its work
+   * comes due.
    */
   public static setWaker(
     feature: ProbePendingWorkFeature,
     wake: () => void,
+    options?: { whenDue?: boolean | undefined } | undefined,
   ): void {
     ProbePendingWorkGate.wakers.set(feature, wake);
+
+    if (options?.whenDue) {
+      ProbePendingWorkGate.wakesWhenDue.add(feature);
+      return;
+    }
+
+    ProbePendingWorkGate.wakesWhenDue.delete(feature);
+    ProbePendingWorkGate.clearDueWake(feature);
   }
 
   private static wake(feature: ProbePendingWorkFeature): void {

@@ -22,8 +22,19 @@ import OpenStackCloudCheckService from "Common/Server/Services/OpenStackCloudChe
 import DataStoreService from "Common/Server/Services/DataStoreService";
 import DataSecuritySettingService from "Common/Server/Services/DataSecuritySettingService";
 import DataSecurityCustomDataTypeService from "Common/Server/Services/DataSecurityCustomDataTypeService";
-import { claimDueDataStoresForProbe } from "Common/Server/Utils/DataSecurity/DataSecurityProbeClaim";
-import { claimDueTableHealthStoresForProbe } from "Common/Server/Utils/DataObservability/DataObservabilityProbeClaim";
+import {
+  claimDueDataStoresForProbe,
+  getNextContentScanDueAt,
+} from "Common/Server/Utils/DataSecurity/DataSecurityProbeClaim";
+import {
+  claimDueTableHealthStoresForProbe,
+  getNextTableHealthCollectionDueAt,
+} from "Common/Server/Utils/DataObservability/DataObservabilityProbeClaim";
+import {
+  DATA_SECURITY_PROBE_WORK_ROUTE,
+  PROBE_SCANNABLE_KINDS,
+  getProbeClaimableKinds,
+} from "Common/Server/Utils/DataSecurity/DataSecurityProbeScan";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import NetworkDeviceDiscoveryScan from "Common/Models/DatabaseModels/NetworkDeviceDiscoveryScan";
@@ -35,7 +46,6 @@ import {
   ExpressResponse,
   NextFunction,
 } from "Common/Server/Utils/Express";
-import { DATA_SECURITY_PROBE_WORK_ROUTE } from "Common/Server/Utils/DataSecurity/DataSecurityProbeScan";
 import { DATA_OBSERVABILITY_PROBE_WORK_ROUTE } from "Common/Server/Utils/DataObservability/DataObservabilityProbeCollect";
 import { VMWARE_PROBE_COLLECTION_CONCURRENCY } from "Common/Types/VMware/VMwareProbeCollection";
 import { XCP_NG_PROBE_COLLECTION_CONCURRENCY } from "Common/Types/XcpNg/XcpNgProbeCollection";
@@ -319,6 +329,7 @@ jest.mock("Common/Server/Utils/DataSecurity/DataSecurityProbeClaim", () => {
     ...actual,
     __esModule: true,
     claimDueDataStoresForProbe: jest.fn(),
+    getNextContentScanDueAt: jest.fn(),
     isDataStoreContentScannableByProbe: jest.fn(),
   };
 });
@@ -329,6 +340,7 @@ jest.mock(
     return {
       __esModule: true,
       claimDueTableHealthStoresForProbe: jest.fn(),
+      getNextTableHealthCollectionDueAt: jest.fn(),
       buildProbeCollectWork: jest.fn(),
     };
   },
@@ -403,7 +415,7 @@ async function expectEmptyPollWithNextDue(data: {
   readNextDueAt: jest.Mock;
   probeId: ObjectID;
   feature: ProbePendingWorkFeature;
-  nextDueAt: Date;
+  nextDueAt: Date | null;
 }): Promise<void> {
   await flushPromises();
 
@@ -911,7 +923,7 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
     );
   });
 
-  test("DataSecurity (/probe/data-security/work) records false without capability or when empty, and true when claimed", async () => {
+  test("DataSecurity (/probe/data-security/work) records false without capability, false with the next store's due time when empty, and true when claimed", async () => {
     await invokeHandler(DATA_SECURITY_PROBE_WORK_ROUTE, probeId, {
       probeCapabilities: [],
     });
@@ -920,18 +932,42 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       ProbePendingWorkFeature.DataSecurity,
       false,
     );
+    // A probe that cannot scan is told of no store, and none is read for it.
+    expect(getNextContentScanDueAt).not.toHaveBeenCalled();
 
+    const nextDueAt: Date = new Date("2026-12-03T10:07:00.000Z");
     (claimDueDataStoresForProbe as unknown as jest.Mock).mockResolvedValueOnce(
       [] as never,
+    );
+    (getNextContentScanDueAt as unknown as jest.Mock).mockResolvedValueOnce(
+      nextDueAt as never,
     );
     await invokeHandler(DATA_SECURITY_PROBE_WORK_ROUTE, probeId, {
       probeCapabilities: [ProbeCapability.DataSecurityScan],
     });
-    expect(recordSpy).toHaveBeenLastCalledWith(
+    await expectEmptyPollWithNextDue({
+      recordSpy,
+      readNextDueAt: getNextContentScanDueAt as unknown as jest.Mock,
       probeId,
-      ProbePendingWorkFeature.DataSecurity,
-      false,
+      feature: ProbePendingWorkFeature.DataSecurity,
+      nextDueAt,
+    });
+
+    // Read for the kinds the claim was asked for: no search cluster here.
+    const claimedKinds: unknown = (
+      (claimDueDataStoresForProbe as unknown as jest.Mock).mock
+        .calls[0]![0] as { kinds: unknown }
+    ).kinds;
+    expect(claimedKinds).toEqual(
+      getProbeClaimableKinds({ readsSearchClusters: false }),
     );
+    expect(
+      (
+        (getNextContentScanDueAt as unknown as jest.Mock).mock.calls[0]![0] as {
+          kinds: unknown;
+        }
+      ).kinds,
+    ).toBe(claimedKinds);
 
     (claimDueDataStoresForProbe as unknown as jest.Mock).mockResolvedValueOnce([
       { _id: ObjectID.generate() },
@@ -943,10 +979,45 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.DataSecurity,
       true,
+      { pollStartedAt: expect.any(Date) },
     );
+    // A poll that handed stores out reads no due time.
+    expect(getNextContentScanDueAt).toHaveBeenCalledTimes(1);
   });
 
-  test("DataObservability (/probe/data-observability/work) records false without capability or when empty, and true when claimed", async () => {
+  test("DataSecurity (/probe/data-security/work): a probe that reads search clusters is told when its next one comes due too", async () => {
+    (claimDueDataStoresForProbe as unknown as jest.Mock).mockResolvedValueOnce(
+      [] as never,
+    );
+    (getNextContentScanDueAt as unknown as jest.Mock).mockResolvedValueOnce(
+      null as never,
+    );
+    await invokeHandler(DATA_SECURITY_PROBE_WORK_ROUTE, probeId, {
+      probeCapabilities: [
+        ProbeCapability.DataSecurityScan,
+        ProbeCapability.DataSecuritySearchScan,
+      ],
+    });
+    await expectEmptyPollWithNextDue({
+      recordSpy,
+      readNextDueAt: getNextContentScanDueAt as unknown as jest.Mock,
+      probeId,
+      feature: ProbePendingWorkFeature.DataSecurity,
+      nextDueAt: null,
+    });
+
+    const kinds: unknown = (
+      (getNextContentScanDueAt as unknown as jest.Mock).mock.calls[0]![0] as {
+        kinds: unknown;
+      }
+    ).kinds;
+    expect(kinds).toEqual(
+      getProbeClaimableKinds({ readsSearchClusters: true }),
+    );
+    expect(kinds).toEqual([...PROBE_SCANNABLE_KINDS]);
+  });
+
+  test("DataObservability (/probe/data-observability/work) records false without capability, false with the next store's due time when empty, and true when claimed", async () => {
     await invokeHandler(DATA_OBSERVABILITY_PROBE_WORK_ROUTE, probeId, {
       probeCapabilities: [],
     });
@@ -955,18 +1026,25 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       ProbePendingWorkFeature.DataObservability,
       false,
     );
+    expect(getNextTableHealthCollectionDueAt).not.toHaveBeenCalled();
 
+    const nextDueAt: Date = new Date("2026-12-03T10:09:00.000Z");
     (
       claimDueTableHealthStoresForProbe as unknown as jest.Mock
     ).mockResolvedValueOnce([] as never);
+    (
+      getNextTableHealthCollectionDueAt as unknown as jest.Mock
+    ).mockResolvedValueOnce(nextDueAt as never);
     await invokeHandler(DATA_OBSERVABILITY_PROBE_WORK_ROUTE, probeId, {
       probeCapabilities: [ProbeCapability.DataObservabilityCollect],
     });
-    expect(recordSpy).toHaveBeenLastCalledWith(
+    await expectEmptyPollWithNextDue({
+      recordSpy,
+      readNextDueAt: getNextTableHealthCollectionDueAt as unknown as jest.Mock,
       probeId,
-      ProbePendingWorkFeature.DataObservability,
-      false,
-    );
+      feature: ProbePendingWorkFeature.DataObservability,
+      nextDueAt,
+    });
 
     (
       claimDueTableHealthStoresForProbe as unknown as jest.Mock
@@ -978,7 +1056,9 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.DataObservability,
       true,
+      { pollStartedAt: expect.any(Date) },
     );
+    expect(getNextTableHealthCollectionDueAt).toHaveBeenCalledTimes(1);
   });
 
   /*

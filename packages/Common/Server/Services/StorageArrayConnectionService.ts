@@ -311,7 +311,7 @@ export class Service extends ProjectReferencesService<Model> {
         }),
       );
 
-      await this.afterConnectionWrites(
+      const changes: Array<StorageArrayConnectionChange> =
         carryForward.storageArrayConnectionChanges.filter(
           (change: StorageArrayConnectionChange): boolean => {
             return (
@@ -319,11 +319,60 @@ export class Service extends ProjectReferencesService<Model> {
               updatedIds.has(change.storageArrayConnectionId!.toString())
             );
           },
-        ),
+        );
+
+      await this.afterConnectionWrites(changes);
+
+      /*
+       * A connection the write made due at once (StorageArrayConnectionRules.
+       * afterWrite) waits on the probe that collects it now, and that probe
+       * is told within seconds, not at its fallback poll: one it was moved
+       * to may hold no hint of it at all (#12511).
+       */
+      await this.markProbesPendingOf(
+        changes
+          .filter((change: StorageArrayConnectionChange): boolean => {
+            return change.isConnectionChanged;
+          })
+          .map((change: StorageArrayConnectionChange): ObjectID => {
+            return change.storageArrayConnectionId!;
+          }),
       );
     }
 
     return onUpdate;
+  }
+
+  // Marks the storage array work of the probes these connections are on now pending.
+  private async markProbesPendingOf(
+    storageArrayConnectionIds: Array<ObjectID>,
+  ): Promise<void> {
+    if (storageArrayConnectionIds.length === 0) {
+      return;
+    }
+
+    await ProbePendingWorkHints.markProbesPending({
+      features: [ProbePendingWorkFeature.StorageArray],
+      readProbeIds: async (): Promise<Array<ObjectID | undefined>> => {
+        const connections: Array<Model> = await this.findBy({
+          query: {
+            _id: QueryHelper.any(storageArrayConnectionIds),
+          },
+          select: {
+            collectionProbeId: true,
+          },
+          limit: storageArrayConnectionIds.length,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+        return connections.map((connection: Model): ObjectID | undefined => {
+          return connection.collectionProbeId;
+        });
+      },
+    });
   }
 }
 

@@ -31,6 +31,11 @@ import {
   readSetAsideCounts,
   setAsideAfterClaim,
 } from "../Probe/ClaimSetAside";
+import {
+  getClaimNextDueParameters,
+  getClaimNextDueStatement,
+  readClaimNextDue,
+} from "../Probe/ClaimNextDue";
 
 /*
  * HANDING A PROBE THE STORES WHOSE TABLES IT COLLECTS, EACH TO ONE POLL.
@@ -235,6 +240,49 @@ export async function claimDueTableHealthStoresForProbe(data: {
   });
 
   return Array.isArray(rows) ? (rows as Array<ClaimedTableHealthStore>) : [];
+}
+
+/*
+ * When the first store whose tables this probe may be handed comes due
+ * after `after`, by the claim's own rule (getTableHealthCollectableSql);
+ * null when none of the next ones read may be (Utils/Probe/ClaimNextDue).
+ * Read after a claim that handed out nothing, so the probe's pending-work
+ * hints say when to ask again, not only its fallback poll (#12511). Reads
+ * the (scanProbeId, nextTableHealthCollectionAt) index the claim reads.
+ */
+export async function getNextTableHealthCollectionDueAt(data: {
+  probeId: ObjectID;
+  after: Date;
+}): Promise<Date | null> {
+  const rows: unknown = await DataStoreService.getRepository().manager.query(
+    getClaimNextDueStatement({
+      due: `ds."nextTableHealthCollectionAt"`,
+      sources: [
+        {
+          from: `"DataStore" ds
+            INNER JOIN "Project" p ON ds."projectId" = p."_id"
+            INNER JOIN "Probe" pr ON ds."scanProbeId" = pr."_id"`,
+          where: `ds."scanProbeId" = $1`,
+        },
+      ],
+      claimable: getTableHealthCollectableSql({
+        providerParameter: "$4",
+        kindsParameter: "$5",
+        statusesParameter: "$6",
+      }),
+    }),
+    getClaimNextDueParameters({
+      probeId: data.probeId,
+      after: data.after,
+      ruleParameters: [
+        DataStoreProvider.SelfManaged,
+        [...DATA_OBSERVABILITY_KINDS],
+        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+      ],
+    }),
+  );
+
+  return readClaimNextDue(rows);
 }
 
 /*

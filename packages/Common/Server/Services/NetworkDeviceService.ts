@@ -3317,6 +3317,14 @@ export class Service extends ProjectReferencesService<Model> {
                   nextPollAt: OneUptimeDate.getCurrentDate(),
                 },
               });
+
+              // Its probe is told within seconds, not at its fallback poll (#12511).
+              await ProbePendingWorkHints.markProbesPending({
+                features: [ProbePendingWorkFeature.NetworkDevices],
+                readProbeIds: async (): Promise<Array<ObjectID>> => {
+                  return await this.findProbeIdsOfDevices([deviceId]);
+                },
+              });
             } catch (error) {
               /*
                * Bookkeeping, and separable from the re-stamp below: the
@@ -5151,15 +5159,33 @@ export class Service extends ProjectReferencesService<Model> {
       return;
     }
 
-    await this.getRepository().manager.query(
+    const rows: unknown = await this.getRepository().manager.query(
       `
-        UPDATE "NetworkDevice"
-        SET "nextPollAt" = LEAST("nextPollAt", $2::timestamptz)
-        WHERE "_id" = ANY($1::uuid[])
-          AND "deletedAt" IS NULL
+        WITH "madeDue" AS (
+          UPDATE "NetworkDevice"
+          SET "nextPollAt" = LEAST("nextPollAt", $2::timestamptz)
+          WHERE "_id" = ANY($1::uuid[])
+            AND "deletedAt" IS NULL
+          RETURNING "probeId"
+        )
+        SELECT DISTINCT "probeId"::text AS "id"
+        FROM "madeDue"
+        WHERE "probeId" IS NOT NULL
       `,
       [ids, OneUptimeDate.getCurrentDate()],
     );
+
+    /*
+     * Each probe they are on is told within seconds, not at its fallback
+     * poll: one a device was moved to may hold no hint of it at all, or the
+     * due time of its own devices (#12511).
+     */
+    await ProbePendingWorkHints.markProbesPending({
+      features: [ProbePendingWorkFeature.NetworkDevices],
+      readProbeIds: async (): Promise<Array<ObjectID>> => {
+        return Service.readIds(rows);
+      },
+    });
   }
 
   /*

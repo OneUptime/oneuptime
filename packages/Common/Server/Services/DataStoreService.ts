@@ -63,7 +63,10 @@ import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import {
   getMakeDueNowParameters,
   getMakeDueNowStatement,
+  readMadeDueProbeIds,
 } from "../Utils/Probe/ClaimSetAside";
+import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
 
 /*
  * Data stores: most are discovered and written by OneUptime alone
@@ -124,6 +127,14 @@ export const PROBE_STORE_DUE_COLUMNS: ReadonlyArray<string> = [
   "nextTableHealthCollectionAt",
   "nextContentScanAt",
 ];
+
+// The probe work each of those comes due for (#12511).
+export const PROBE_STORE_DUE_COLUMN_FEATURES: Readonly<
+  Record<string, ProbePendingWorkFeature>
+> = {
+  nextTableHealthCollectionAt: ProbePendingWorkFeature.DataObservability,
+  nextContentScanAt: ProbePendingWorkFeature.DataSecurity,
+};
 
 // The most rows one of the bulk statements (markSeen, markConfigurationRead) writes.
 export const STORE_BULK_WRITE_BATCH_SIZE: number = 1000;
@@ -542,15 +553,30 @@ export class Service extends ProjectReferencesService<Model> {
       return;
     }
 
-    await this.getRepository().manager.query(
+    const rows: unknown = await this.getRepository().manager.query(
       getMakeDueNowStatement({
         table: "DataStore",
         dueColumns: dueColumns,
         idColumn: data.idColumn,
         where: `"scanProbeId" IS NOT NULL`,
+        probeColumn: "scanProbeId",
       }),
       parameters,
     );
+
+    /*
+     * Each probe they are on is told within seconds, for each of the two
+     * made due, not at its fallback poll: a store added, or whose scan was
+     * turned on, waited up to five minutes for its first (#12511).
+     */
+    await ProbePendingWorkHints.markProbesPending({
+      features: dueColumns.map((column: string): ProbePendingWorkFeature => {
+        return PROBE_STORE_DUE_COLUMN_FEATURES[column]!;
+      }),
+      readProbeIds: async (): Promise<Array<string>> => {
+        return readMadeDueProbeIds(rows);
+      },
+    });
   }
 
   /*
