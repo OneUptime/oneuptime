@@ -1,6 +1,7 @@
 import { readPage } from "./DocsContentSupport";
 import { escapeRegExp } from "./DocsTranslationChecks";
 import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import { INSTALLATION_HEALTH_GUIDES } from "Common/Types/InstallationHealth/InstallationHealth";
 import StateMoveUtil, { StateMoveRecord } from "Common/Utils/StateMove";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
@@ -43,6 +44,20 @@ const mergeEnvScript: {
     envContents: string,
   ) => { contents: string; carriedOver: Array<string> };
 } = require(path.join(REPO_DIR, "Scripts", "Install", "MergeEnvTemplate.js"));
+
+// The defaults a release changed on purpose, as `npm run update` reads them (#12836).
+interface ChangedDefault {
+  key: string;
+  oldShipped: Array<string>;
+  newDefault: string;
+  lastShippedIn: string;
+  migrate: "auto" | "tell";
+}
+
+const changedDefaultsScript: {
+  KEEP_SETTING: string;
+  CHANGED_DEFAULTS: Array<ChangedDefault>;
+} = require(path.join(REPO_DIR, "Scripts", "Install", "ChangedDefaults.js"));
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
 
 const PLACEHOLDER_SECRET: string = "please-change-this-to-random-value";
@@ -392,6 +407,101 @@ describe("Upgrading: the notes for each version", () => {
 
     expect(page).toContain(
       `- [Upgrading from OneUptime ${newest.from} → ${newest.to}](#${newest.anchor}): The newest major version.`,
+    );
+  });
+});
+
+describe("Upgrading: settings whose default changed, held to the list npm run update reads (#12836)", () => {
+  const page: string = englishPage();
+  const HEADING: string = "### Settings whose default changed";
+
+  // The table's rows: each cell, its inline code read as plain text.
+  const rows: Array<Array<string>> = ((): Array<Array<string>> => {
+    const lines: Array<string> = page.split("\n");
+    const start: number = lines.indexOf(HEADING);
+
+    expect(start).toBeGreaterThan(-1);
+
+    const found: Array<Array<string>> = [];
+
+    for (const line of lines.slice(start + 1)) {
+      if (line.startsWith("#")) {
+        break;
+      }
+
+      if (line.startsWith("| `")) {
+        found.push(
+          line
+            .slice(2, -2)
+            .split(" | ")
+            .map((cell: string): string => {
+              return cell.trim();
+            }),
+        );
+      }
+    }
+
+    return found;
+  })();
+
+  it("lists every default npm run update knows, with its old and new value, the last release of the old one and what the update does", () => {
+    for (const entry of changedDefaultsScript.CHANGED_DEFAULTS) {
+      const row: Array<string> | undefined = rows.find(
+        (cells: Array<string>): boolean => {
+          return cells[0]!.split(", ").includes(`\`${entry.key}\``);
+        },
+      );
+
+      expect({ key: entry.key, listed: row !== undefined }).toEqual({
+        key: entry.key,
+        listed: true,
+      });
+      expect(row![1]).toContain(`\`${entry.oldShipped[0]}\``);
+      expect(row![1]).toContain(`up to ${entry.lastShippedIn}`);
+      expect(row![2]).toBe(
+        entry.newDefault === "" ? "empty" : `\`${entry.newDefault}\``,
+      );
+      expect(row![4]).toMatch(
+        entry.migrate === "auto"
+          ? /^Sets the new default$/
+          : /^Says so, and leaves (it|them)$/,
+      );
+    }
+  });
+
+  it("lists no setting npm run update does not know", () => {
+    const known: Array<string> = changedDefaultsScript.CHANGED_DEFAULTS.map(
+      (entry: ChangedDefault): string => {
+        return `\`${entry.key}\``;
+      },
+    );
+
+    for (const cells of rows) {
+      for (const setting of cells[0]!.split(", ")) {
+        expect({ setting, known: known.includes(setting) }).toEqual({
+          setting,
+          known: true,
+        });
+      }
+    }
+  });
+
+  it("keeps an old default with the setting npm run update and npm run doctor read, for good or for one update", () => {
+    const keep: string = changedDefaultsScript.KEEP_SETTING;
+
+    expect(keep).toBe("ONEUPTIME_KEEP_OLD_DEFAULTS");
+    expect(page).toContain(
+      `To keep an old default, name its setting in \`${keep}\` in \`config.env\``,
+    );
+    expect(page).toContain(`run \`${keep}=true npm run update\`.`);
+    expect(source("Scripts/Install/Update.js")).toContain(
+      `environment.${keep}`,
+    );
+  });
+
+  it("is where OneUptime Health's warning on telemetry writes points", () => {
+    expect(INSTALLATION_HEALTH_GUIDES.changedDefaults).toBe(
+      `/docs/installation/upgrading#${slugifyMarkdownHeading(HEADING.slice(4))}`,
     );
   });
 });

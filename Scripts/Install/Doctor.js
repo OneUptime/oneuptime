@@ -32,6 +32,11 @@ const {
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
 const { runningFindings, hasOverrideFileIn } = require("./ScaleTiers");
+const {
+  changedDefaultFindings,
+  readTemplateSettings,
+  withoutFindingsSaid,
+} = require("./ChangedDefaults");
 
 /*
  * WHY
@@ -52,6 +57,11 @@ const { runningFindings, hasOverrideFileIn } = require("./ScaleTiers");
  *     pick (Preflight's own checks), a secret still at the placeholder
  *     config.example.env ships, and HTTP/2 turned off for HOST
  *     (NGINX_HTTP2=off), which is meant to last only until an upgrade.
+ *   - Settings still at a default a release has since changed on purpose,
+ *     or at a value OneUptime reads as one (ChangedDefaults.js), unless
+ *     ONEUPTIME_KEEP_OLD_DEFAULTS keeps them: not after `npm start`, as they
+ *     are choices to make, not faults. Its line is said in place of the
+ *     server's finding on the same setting.
  *   - Docker, and every service of this install: running and healthy, or
  *     which one is not, with the last lines of its log.
  *   - The scale overlay's tiers config.env hands work to (a worker for
@@ -1740,6 +1750,19 @@ const run = async (options) => {
 
   add(configFindings(settings, interfaces));
 
+  // Settings still at a default a release changed on purpose (ChangedDefaults.js).
+  if (!afterStart) {
+    add(
+      changedDefaultFindings(rawConfig, readTemplateSettings(cwd)).map(
+        (entry) => {
+          return Object.assign(finding(entry.level, entry.message, entry.fix), {
+            covers: entry.covers,
+          });
+        },
+      ),
+    );
+  }
+
   /*
    * Docker, and every service of this install. Not after `npm start`: its
    * preflight checked Docker and the disk, and the status check has just
@@ -1872,7 +1895,7 @@ const run = async (options) => {
       headers: { Host: ingressHost, clusterkey: encodeURIComponent(secret) },
     });
 
-    add(serverFindings(answer, publicUrl));
+    add(serverFindings(withoutFindingsSaid(answer, findings), publicUrl));
 
     if (answer && answer.status === 200 && answer.json) {
       addressProof = answer.json.addressProof || null;

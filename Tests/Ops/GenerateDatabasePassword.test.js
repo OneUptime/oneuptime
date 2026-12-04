@@ -779,13 +779,16 @@ describe("wiring", () => {
       }
       /*
        * The modules the steps require besides one another: the one every
-       * step marks its lines with, the one that sizes the memory limits, and
-       * the one that knows the scale overlay's tiers.
+       * step marks its lines with, the one that sizes the memory limits, the
+       * one that knows the scale overlay's tiers, and the doctor's list of
+       * defaults changed on purpose, with the config.env editor it uses.
        */
       for (const file of [
         "StartOutput.js",
         "MemoryBudget.js",
         "ScaleTiers.js",
+        "ChangedDefaults.js",
+        "EditConfig.js",
       ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),

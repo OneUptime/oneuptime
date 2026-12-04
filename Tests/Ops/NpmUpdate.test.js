@@ -1231,6 +1231,150 @@ describe("merging config.env", () => {
   });
 });
 
+/*
+ * #12836: config.env is a full copy of an older config.example.env, so a
+ * default a release changed on purpose stayed at the old value, as if
+ * someone had chosen it, and nothing said so.
+ */
+describe("defaults a release changed on purpose (#12836)", () => {
+  const TELEMETRY_CHANGED =
+    "  ✓ Changed TELEMETRY_WAIT_FOR_ASYNC_INSERT in config.env from false, the default up to OneUptime 18.0.0, to true: ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost.";
+
+  const contentsIn = (directory) => {
+    return fs.readFileSync(path.join(directory, "config.env"), "utf8");
+  };
+
+  test("--keep-old-defaults, or ONEUPTIME_KEEP_OLD_DEFAULTS, as npm hands Update.js no arguments", () => {
+    expect(parseUpdateFlags(["--keep-old-defaults"], {}).keepOldDefaults).toBe(
+      "true",
+    );
+    expect(
+      parseUpdateFlags([], {
+        ONEUPTIME_KEEP_OLD_DEFAULTS:
+          " LOG_LEVEL,SESSION_REPLAY_ENABLED_BY_DEFAULT ",
+      }).keepOldDefaults,
+    ).toBe("LOG_LEVEL,SESSION_REPLAY_ENABLED_BY_DEFAULT");
+    expect(parseUpdateFlags([], {}).keepOldDefaults).toBe("");
+  });
+
+  test("after the merge, a setting still at an old default moves to the new one, said with the old and new value and why", () => {
+    return inWorkspace(
+      "18.4.0",
+      "HOST=oneuptime.example.com\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=false\n",
+      (directory) => {
+        const out = logger();
+
+        expect(
+          mergeConfig({ cwd: directory, log: out.log, release: "18.4.0" }),
+        ).toBe(true);
+        expect(
+          readSettings(contentsIn(directory)).get(
+            "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
+          ),
+        ).toBe("true");
+        expect(contentsIn(directory)).toContain(
+          "# npm run update to 18.4.0 changed TELEMETRY_WAIT_FOR_ASYNC_INSERT from false:\n",
+        );
+        expect(out.lines.slice(-2)).toEqual([
+          "  ✓ Added the settings config.example.env gained to config.env, with their defaults. Your own values stay.",
+          TELEMETRY_CHANGED,
+        ]);
+      },
+    );
+  });
+
+  test("a config.env with every setting, one at an old default: written, and only that one is said", () => {
+    const config = TEMPLATE.replace(
+      /^TELEMETRY_WAIT_FOR_ASYNC_INSERT=true$/m,
+      "TELEMETRY_WAIT_FOR_ASYNC_INSERT=false",
+    );
+
+    expect(config).not.toBe(TEMPLATE);
+
+    return inWorkspace("18.4.0", config, (directory) => {
+      const out = logger();
+
+      expect(
+        mergeConfig({ cwd: directory, log: out.log, release: "18.4.0" }),
+      ).toBe(true);
+      expect(out.lines).toEqual([TELEMETRY_CHANGED]);
+    });
+  });
+
+  test("a value no release shipped is left as it is, and named where OneUptime reads it as the old default", () => {
+    return inWorkspace(
+      "18.4.0",
+      "HOST=oneuptime.example.com\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=0\n",
+      (directory) => {
+        const out = logger();
+
+        mergeConfig({ cwd: directory, log: out.log, release: "18.4.0" });
+
+        expect(contentsIn(directory)).toContain(
+          "\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=0\n",
+        );
+        expect(contentsIn(directory)).not.toContain("# npm run update");
+        expect(out.lines.slice(-1)).toEqual([
+          "  ! TELEMETRY_WAIT_FOR_ASYNC_INSERT in config.env is 0, which OneUptime reads as false, the default up to OneUptime 18.0.0. OneUptime ships true now: ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost. To take the new default, set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env. To keep 0, add ONEUPTIME_KEEP_OLD_DEFAULTS=TELEMETRY_WAIT_FOR_ASYNC_INSERT to config.env.",
+        ]);
+      },
+    );
+  });
+
+  test("this update's ONEUPTIME_KEEP_OLD_DEFAULTS keeps it, and says how to keep it from now on", () => {
+    return inWorkspace(
+      "18.4.0",
+      "TELEMETRY_WAIT_FOR_ASYNC_INSERT=false\n",
+      (directory) => {
+        const out = logger();
+
+        mergeConfig({
+          cwd: directory,
+          log: out.log,
+          release: "18.4.0",
+          keep: "true",
+        });
+
+        expect(
+          readSettings(contentsIn(directory)).get(
+            "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
+          ),
+        ).toBe("false");
+        expect(out.lines.slice(-1)).toEqual([
+          "  ! Kept TELEMETRY_WAIT_FOR_ASYNC_INSERT at false in config.env for this update, as ONEUPTIME_KEEP_OLD_DEFAULTS asked. OneUptime ships true now: ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost. To keep false from now on, add ONEUPTIME_KEEP_OLD_DEFAULTS=TELEMETRY_WAIT_FOR_ASYNC_INSERT to config.env.",
+        ]);
+      },
+    );
+  });
+
+  test("run names the release the checkout is at, and hands on this update's ONEUPTIME_KEEP_OLD_DEFAULTS", () => {
+    return inWorkspace(
+      "18.3.0",
+      "HOST=oneuptime.example.com\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=false\nDATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}\n",
+      async (directory) => {
+        const result = await runUpdate(directory, {
+          running: "18.3.0",
+          rules: upToDate(),
+          env: {
+            ONEUPTIME_KEEP_OLD_DEFAULTS: "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
+          },
+        });
+        const settings = readSettings(contentsIn(directory));
+
+        expect(result.code).toBe(0);
+        expect(settings.get("TELEMETRY_WAIT_FOR_ASYNC_INSERT")).toBe("false");
+        expect(settings.get("DATABASE_BACKUP_PASSWORD")).toBe("");
+        expect(contentsIn(directory)).toContain(
+          "# npm run update to 18.3.0 changed DATABASE_BACKUP_PASSWORD from",
+        );
+        expect(result.out.text()).toContain(
+          "  ! Kept TELEMETRY_WAIT_FOR_ASYNC_INSERT at false in config.env for this update,",
+        );
+      },
+    );
+  });
+});
+
 // The install steps, a package.json and stubs on PATH, in a folder of its own.
 function scratchInstall(directory, scripts) {
   fs.cpSync(INSTALL_DIR, path.join(directory, "Scripts", "Install"), {

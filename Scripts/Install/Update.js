@@ -18,6 +18,8 @@ const {
   readRunningVersion,
 } = require("./RunningVersion");
 const { setSetting } = require("./EditConfig");
+const { readSettings } = require("./ReplacePlaceholderSecrets");
+const { applyChangedDefaults } = require("./ChangedDefaults");
 
 /*
  * WHY
@@ -56,7 +58,11 @@ const { setSetting } = require("./EditConfig");
  *      hand) stops the update before anything is pulled or restarted.
  *   6. Scripts/Install/MergeEnvTemplate.js: the settings config.example.env
  *      gained are added to config.env, with their defaults; the operator's
- *      own values stay.
+ *      own values stay. Then ChangedDefaults.js: a setting still at a
+ *      default a release has since changed on purpose moves to the new
+ *      default, or is named with what changed and why (#12836), unless
+ *      ONEUPTIME_KEEP_OLD_DEFAULTS (config.env's, this update's, or
+ *      `--keep-old-defaults`) keeps it.
  *
  * npm run update then pulls the images and runs npm start, which checks the
  * server and gives every new placeholder secret its own value.
@@ -95,6 +101,14 @@ const parseUpdateFlags = (argv, env) => {
     runBackup:
       args.indexOf("--run-backup") !== -1 ||
       isTruthy(environment.ONEUPTIME_RUN_BACKUP),
+    /*
+     * The settings to keep at an old default this time (ChangedDefaults.js):
+     * "true" for all of them, or their names.
+     */
+    keepOldDefaults:
+      args.indexOf("--keep-old-defaults") !== -1
+        ? "true"
+        : String(environment.ONEUPTIME_KEEP_OLD_DEFAULTS || "").trim(),
     // The release to move to, instead of the newest on the branch followed.
     updateTo: String(environment.ONEUPTIME_UPDATE_TO || "").trim(),
   };
@@ -771,8 +785,12 @@ const pinAppTag = (options) => {
 };
 
 /*
- * Adds what config.example.env gained to config.env (MergeEnvTemplate.js).
- * Returns whether it wrote config.env.
+ * Adds what config.example.env gained to config.env (MergeEnvTemplate.js),
+ * and moves a setting still at a default a release changed on purpose to
+ * the new one, or names it (ChangedDefaults.js). `release`: the release
+ * being updated to, which the comment above a moved setting names; `keep`:
+ * this update's ONEUPTIME_KEEP_OLD_DEFAULTS. Returns whether it wrote
+ * config.env.
  */
 const mergeConfig = (options) => {
   const fileSystem = options.fileSystem || fs;
@@ -789,10 +807,8 @@ const mergeConfig = (options) => {
   }
 
   const before = fileSystem.readFileSync(configPath, "utf8");
-  const merged = mergeEnvTemplate(
-    fileSystem.readFileSync(templatePath, "utf8"),
-    before,
-  );
+  const template = fileSystem.readFileSync(templatePath, "utf8");
+  const merged = mergeEnvTemplate(template, before);
 
   if (merged.carriedOver.length > 0) {
     log(
@@ -806,18 +822,30 @@ const mergeConfig = (options) => {
     log(describeEnterpriseImageTagChanges(merged.imageTagChanges));
   }
 
-  if (merged.contents === before) {
-    return false;
+  const moved = applyChangedDefaults({
+    contents: merged.contents,
+    templateSettings: readSettings(template),
+    release: options.release,
+    keep: options.keep,
+  });
+
+  if (moved.contents !== before) {
+    fileSystem.writeFileSync(configPath, moved.contents);
   }
 
-  fileSystem.writeFileSync(configPath, merged.contents);
-  log(
-    ok(
-      "Added the settings config.example.env gained to config.env, with their defaults. Your own values stay.",
-    ),
-  );
+  if (merged.contents !== before) {
+    log(
+      ok(
+        "Added the settings config.example.env gained to config.env, with their defaults. Your own values stay.",
+      ),
+    );
+  }
 
-  return true;
+  for (const said of moved.said) {
+    log(said.level === "ok" ? ok(said.text) : warn(said.text));
+  }
+
+  return moved.contents !== before;
 };
 
 /*
@@ -1097,7 +1125,14 @@ const run = async (options) => {
     });
   }
 
-  mergeConfig({ cwd, log, fileSystem: given.fileSystem });
+  mergeConfig({
+    cwd: cwd,
+    log: log,
+    fileSystem: given.fileSystem,
+    // The checkout has moved: its package.json is the release updated to.
+    release: readPackageVersion(cwd, fileSystem) || "",
+    keep: flags.keepOldDefaults,
+  });
 
   return 0;
 };

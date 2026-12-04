@@ -2785,6 +2785,8 @@ describe("npm start", () => {
         "StartOutput.js",
         "MemoryBudget.js",
         "ScaleTiers.js",
+        "ChangedDefaults.js",
+        "EditConfig.js",
       ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
@@ -2914,6 +2916,7 @@ describe("the scripts run on an older Node.js", () => {
   scripts.push("./Scripts/Install/MemoryBudget.js");
   scripts.push("./Scripts/Install/ScaleTiers.js");
   scripts.push("./Scripts/Install/EditConfig.js");
+  scripts.push("./Scripts/Install/ChangedDefaults.js");
 
   // Code without its comments and string literals.
   function codeOf(source) {
