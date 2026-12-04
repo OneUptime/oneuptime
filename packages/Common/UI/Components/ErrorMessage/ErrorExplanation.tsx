@@ -12,7 +12,10 @@ import {
 } from "../../Utils/OneUptimeHealthLink";
 import { Translator } from "../../Utils/TranslateTemplate";
 import User from "../../Utils/User";
-import { getPageServerInstallKind } from "../../Utils/ServerInstallKind";
+import {
+  getPageServerInstallKind,
+  getPageServerInstallSource,
+} from "../../Utils/ServerInstallKind";
 import useTranslator from "../../Utils/UseTranslator";
 import {
   getSentenceSeparator,
@@ -103,6 +106,7 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
     isMasterAdmin: isMasterAdmin,
     isVisitor: isVisitor,
     installKind: getPageServerInstallKind(),
+    installSource: getPageServerInstallSource(),
   });
 
   /*

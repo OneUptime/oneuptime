@@ -72,3 +72,32 @@ export const readServerInstallKind: (
  */
 export const SERVER_INSTALL_KIND_ENVIRONMENT_KEY: string =
   "SERVER_INSTALL_KIND";
+
+/*
+ * Where a Docker Compose install came from, when that changes where to look
+ * (#12818). The standalone quickstart (compose.quickstart.yml) has neither
+ * the repository nor Node.js on the host, so neither npm run doctor nor its
+ * oneuptime folder: its doctor is a service of the compose file, which an
+ * error's where-to-look line names instead.
+ */
+export enum ServerInstallSource {
+  Quickstart = "quickstart",
+}
+
+// An install source read from a page's environment: undefined when it is none.
+export const readServerInstallSource: (
+  value: unknown,
+) => ServerInstallSource | undefined = (
+  value: unknown,
+): ServerInstallSource | undefined => {
+  return (Object.values(ServerInstallSource) as Array<unknown>).includes(value)
+    ? (value as ServerInstallSource)
+    : undefined;
+};
+
+/*
+ * The key of env.js that says where the server's install came from
+ * (FrontendEnvironment): there only on the standalone quickstart.
+ */
+export const SERVER_INSTALL_SOURCE_ENVIRONMENT_KEY: string =
+  "SERVER_INSTALL_SOURCE";

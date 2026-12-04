@@ -130,6 +130,8 @@ const NOT_PASSED = {
     "ENABLED_FEATURES",
     // Given to each container as NODE_ENV.
     "ENVIRONMENT",
+    // compose.quickstart.yml marks its app with it (#12818).
+    "INSTALL_SOURCE",
     "ONEUPTIME_URL",
     "PROBE_INGEST_URL",
     "RECEIVES_INGRESS_TRAFFIC",

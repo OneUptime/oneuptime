@@ -1,6 +1,9 @@
 import { fillTemplate, translationKey } from "../Translator";
 import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
-import { getInstallKindWords } from "../InstallationHealth/InstallKindWords";
+import {
+  ServerInstallSource,
+  getInstallKindWords,
+} from "../InstallationHealth/InstallKindWords";
 
 /*
  * An error nobody explained (#6836): the server failed in a way no message
@@ -331,6 +334,27 @@ export const WHERE_TO_LOOK_ON_INSTALL: Readonly<
 };
 
 /*
+ * Where to look on the standalone quickstart (compose.quickstart.yml,
+ * #12818): Docker Compose, but with neither the repository nor Node.js on
+ * the host, so with no npm run doctor and no oneuptime folder. Its logs are
+ * read with docker compose, and its check is the doctor service the file
+ * has, each run beside it.
+ */
+export const WHERE_TO_LOOK_ON_QUICKSTART: Readonly<
+  Record<keyof typeof WHERE_TO_LOOK_ON_INSTALL, string>
+> = {
+  adminWhereToLookWithReference: translationKey(
+    "To see what failed, look for this reference in the server's logs: run docker compose -f compose.quickstart.yml logs --since 24h | grep <reference> beside compose.quickstart.yml.",
+  ),
+  adminWhereToLook: translationKey(
+    "To see what failed, run docker compose -f compose.quickstart.yml run --rm doctor beside compose.quickstart.yml, and read the app's log with docker compose -f compose.quickstart.yml logs app --since 1h.",
+  ),
+  serverDownWhereToLook: translationKey(
+    "If you run this server, run docker compose -f compose.quickstart.yml run --rm doctor beside compose.quickstart.yml: it checks the databases and the app, and gives the fix for what is wrong.",
+  ),
+};
+
+/*
  * The commands where-to-look names (#7539), drawn as commands: one unbroken
  * box of code, left to right in every script, with a copy button beside it,
  * like the reference. Drawn as words, "npm run doctor -- --logs" broke
@@ -343,12 +367,23 @@ export const WHERE_TO_LOOK_ON_INSTALL: Readonly<
  */
 const LOGS_COMMAND: string = "npm run doctor -- --logs";
 
+// The quickstart's logs, searched for a reference (#12818).
+const QUICKSTART_LOGS_COMMAND: string =
+  "docker compose -f compose.quickstart.yml logs --since 24h | grep <reference>";
+
+// Where a command searches for the reference, until it is filled in.
+const REFERENCE_IN_COMMAND: string = "<reference>";
+
 export const WHERE_TO_LOOK_COMMANDS: ReadonlyArray<string> = [
   LOGS_COMMAND,
   "npm run doctor",
   // Kubernetes (#12793).
   "kubectl logs -n <namespace> -l appname=oneuptime --prefix --since=1h --tail=-1 | grep <reference>",
   "./diagnose.sh",
+  // The standalone quickstart (#12818).
+  QUICKSTART_LOGS_COMMAND,
+  "docker compose -f compose.quickstart.yml logs app --since 1h",
+  "docker compose -f compose.quickstart.yml run --rm doctor",
 ];
 
 export interface WhereToLookParts {
@@ -367,8 +402,9 @@ export interface WhereToLookParts {
  * with it (#12824): `npm run doctor -- --logs --reference 1a2b3c4d` prints
  * the lines every service logged around it, however many lines and newer
  * errors came after, where `npm run doctor -- --logs` alone shows only the
- * last errors of each service. Every locale names the command as English
- * does, so the reference is put in where it is drawn, in any language.
+ * last errors of each service. The quickstart's logs command greps for it
+ * (#12818). Every locale names the command as English does, so the
+ * reference is put in where it is drawn, in any language.
  */
 export const splitAtWhereToLookCommand: (
   text: string | null | undefined,
@@ -398,7 +434,10 @@ export const splitAtWhereToLookCommand: (
     command:
       first.command === LOGS_COMMAND && isErrorReference(reference)
         ? `${first.command} --reference ${reference}`
-        : first.command,
+        : first.command === QUICKSTART_LOGS_COMMAND &&
+            isErrorReference(reference)
+          ? first.command.replace(REFERENCE_IN_COMMAND, reference)
+          : first.command,
     after: sentence.substring(first.at + first.command.length),
   };
 };
@@ -601,16 +640,30 @@ export interface UnexplainedErrorReader {
    * as they did before.
    */
   installKind?: ServerInstallKind | undefined;
+  /*
+   * Where that install came from, as its env.js says (#12818): on the
+   * standalone quickstart, where to look names its doctor and its logs.
+   */
+  installSource?: ServerInstallSource | undefined;
 }
 
 // A where-to-look sentence for the server's install (WHERE_TO_LOOK_ON_INSTALL).
 const whereToLookOnInstall: (
   words: keyof typeof WHERE_TO_LOOK_ON_INSTALL,
   installKind: ServerInstallKind | undefined,
+  installSource?: ServerInstallSource | undefined,
 ) => string = (
   words: keyof typeof WHERE_TO_LOOK_ON_INSTALL,
   installKind: ServerInstallKind | undefined,
+  installSource?: ServerInstallSource | undefined,
 ): string => {
+  if (
+    installKind === ServerInstallKind.DockerCompose &&
+    installSource === ServerInstallSource.Quickstart
+  ) {
+    return WHERE_TO_LOOK_ON_QUICKSTART[words];
+  }
+
   if (!installKind) {
     return UnexplainedErrorWords[words];
   }
@@ -670,6 +723,7 @@ export const getExplanationWords: (
           ? whereToLookOnInstall(
               "adminWhereToLookWithReference",
               data.installKind,
+              data.installSource,
             )
           : null,
       };
@@ -678,7 +732,11 @@ export const getExplanationWords: (
         why: UnexplainedErrorWords.serverWhy,
         next: UnexplainedErrorWords.serverNext,
         whereToLook: isSelfHostedAdmin
-          ? whereToLookOnInstall("adminWhereToLook", data.installKind)
+          ? whereToLookOnInstall(
+              "adminWhereToLook",
+              data.installKind,
+              data.installSource,
+            )
           : null,
       };
     case UnexplainedErrorKind.ServerDown:
@@ -688,7 +746,11 @@ export const getExplanationWords: (
         whereToLook:
           data.isCloud || data.isVisitor
             ? null
-            : whereToLookOnInstall("serverDownWhereToLook", data.installKind),
+            : whereToLookOnInstall(
+                "serverDownWhereToLook",
+                data.installKind,
+                data.installSource,
+              ),
       };
     case UnexplainedErrorKind.Unreachable:
       return {

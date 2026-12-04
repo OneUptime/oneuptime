@@ -17,8 +17,15 @@ import {
   toHelpAndSupportEnvironmentValue,
 } from "../../Types/HelpAndSupport/HelpAndSupport";
 import { toInlineScriptJson } from "../../Utils/InlineScriptJson";
-import { getServerInstallKind } from "./ServerSetup/ServerInstallKind";
-import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../Types/InstallationHealth/InstallKindWords";
+import {
+  getServerInstallKind,
+  getServerInstallSource,
+} from "./ServerSetup/ServerInstallKind";
+import {
+  SERVER_INSTALL_KIND_ENVIRONMENT_KEY,
+  SERVER_INSTALL_SOURCE_ENVIRONMENT_KEY,
+  ServerInstallSource,
+} from "../../Types/InstallationHealth/InstallKindWords";
 
 export const FRONTEND_ENVIRONMENT_CACHE_CONTROL: string =
   "private, no-store, no-cache, must-revalidate";
@@ -115,6 +122,14 @@ export const getFrontendEnvironmentVariables: (
     frontendEnv[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] = getServerInstallKind(
       process.env,
     );
+
+    // The standalone quickstart, whose own doctor where to look names (#12818).
+    const installSource: ServerInstallSource | undefined =
+      getServerInstallSource(process.env);
+
+    if (installSource) {
+      frontendEnv[SERVER_INSTALL_SOURCE_ENVIRONMENT_KEY] = installSource;
+    }
   }
 
   return frontendEnv;

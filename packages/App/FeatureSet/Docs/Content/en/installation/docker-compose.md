@@ -114,6 +114,18 @@ Then create the admin account with the sign-up link the app writes to its log on
 docker compose -f compose.quickstart.yml logs app | grep "Create the admin account at"
 ```
 
+When something does not work, run the quickstart's doctor beside `compose.quickstart.yml`. It runs on OneUptime's own image, on the quickstart's network, so it needs neither the repository nor Node.js:
+
+```bash
+docker compose -f compose.quickstart.yml run --rm doctor
+```
+
+It checks that PostgreSQL, Valkey and ClickHouse answer and that the app is ready, asks OneUptime what it sees of itself, as `npm run doctor` does, and lists what is wrong, worst first, each with its fix. It exits with `1` when something marked ✗ needs fixing, and takes `--json` and `--quiet` as `npm run doctor` does. It does not see the containers themselves, and says to run `docker compose -f compose.quickstart.yml ps` for them, unless you hand it the Docker socket, read-only, for that run:
+
+```bash
+docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
+```
+
 ### Full repository install
 
 :::steps
@@ -747,10 +759,10 @@ npm run --silent doctor -- --json
 | Field | What it holds |
 | --- | --- |
 | `schemaVersion` | `1`. |
-| `tool` | `npm-run-doctor`, or `diagnose-sh` for `diagnose.sh` on Kubernetes. |
+| `tool` | `npm-run-doctor`, `diagnose-sh` for `diagnose.sh` on Kubernetes, or `quickstart-doctor` for the standalone quickstart's doctor. |
 | `version` | The version OneUptime said it runs, or `null` when it did not answer. |
 | `checkedAt` | When the doctor ran, in UTC. |
-| `target` | What it checked: `kind` (`docker-compose` or `kubernetes`), with the folder and `HOST`, or the context, namespace, release and host. |
+| `target` | What it checked: `kind` (`docker-compose`, `docker-compose-quickstart` or `kubernetes`), with the folder and `HOST`, or the context, namespace, release and host. |
 | `findings` | Each finding: its `id`, its `level` (`fix`, `warn`, `note` or `ok`), its `source` (`server` for what OneUptime found of itself, `host` for the doctor's own checks), its `component`, its `title`, its `fix` (or `null`) and its `details`. |
 | `skipped` | Each check that could not run, with why: its `id`, `source`, `component`, `title` and `fix`. |
 | `summary` | The line the doctor ends with. |
@@ -764,7 +776,7 @@ For a cron job that should mail only when something is wrong:
 npm run --silent doctor -- --quiet
 ```
 
-It prints nothing when all is well, and otherwise what needs attention, worst first, each with its fix. `--fix` does not run with `--json` or `--quiet`, as it asks before each fix. On Kubernetes, `diagnose.sh --json` and `diagnose.sh --quiet` do the same.
+It prints nothing when all is well, and otherwise what needs attention, worst first, each with its fix. `--fix` does not run with `--json` or `--quiet`, as it asks before each fix. On Kubernetes, `diagnose.sh --json` and `diagnose.sh --quiet` do the same, and on the standalone quickstart its doctor does, with `-T` so Docker Compose gives it no terminal: `docker compose -f compose.quickstart.yml run --rm -T doctor --json`.
 
 ## Watch OneUptime from outside
 

@@ -210,9 +210,10 @@ export const CLUSTER_KEY_ROUTE_CALLERS: Array<ClusterKeyRouteCaller> = [
 /*
  * The installation's own tools that present the cluster key (#6826): scripts
  * an operator runs on the server, which read the key from the installation's
- * own configuration - config.env on a Docker Compose host, the app pod's
- * environment on Kubernetes - and ask the app at an address of that server
- * alone, never at HOST, so the key never leaves it. They call three routes:
+ * own configuration - config.env on a Docker Compose host, the quickstart's
+ * server-secrets volume, the app pod's environment on Kubernetes - and ask
+ * the app at an address of that server alone, never at HOST, so the key
+ * never leaves it. They call three routes:
  * the doctor's POST, the one `npm run backup` tells the server it ran with
  * (#7026), and the one the ingress's certificate fetch asks for the TLS
  * certificates nginx serves (#12140), at the app's address where the ingress
@@ -270,9 +271,10 @@ export interface ClusterKeyRouteToolCaller {
    * (#7588). The request is made only in the branch where it is not:
    * `if (... && !<check>(<the key>))`. The scripts on a Docker Compose host
    * share ReplacePlaceholderSecrets' isPlaceholderValue; diagnose.sh's pod
-   * script, which cannot import anything of the repository's, and the
-   * ingress's certificate fetch, which runs without Common, keep their own
-   * copy of EnvironmentConfig.isShippedSecretValue, declared as
+   * script, which cannot import anything of the repository's, the
+   * ingress's certificate fetch, which runs without Common, and the
+   * quickstart's doctor keep their own copy of
+   * EnvironmentConfig.isShippedSecretValue, declared as
    * `checkDeclaration` says, and ClusterKeyGuard runs each copy and the
    * original over the same values.
    */
@@ -351,6 +353,31 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
           'const ingressHost = ingress ? ingress.host : "localhost";',
         ],
       },
+    },
+    /*
+     * The quickstart's doctor (#12818): compose.quickstart.yml's doctor
+     * service, on the app's image, with the key init-secrets wrote to the
+     * quickstart's server-secrets volume, at the app's name on the
+     * quickstart's own network. The image has no ReplacePlaceholderSecrets,
+     * so it keeps its own copy of the check, as the certificate fetch does.
+     */
+    {
+      route: DOCTOR_ROUTE,
+      tool: "Scripts/Install/QuickstartDoctor.js",
+      script: null,
+      calls: "doctorUrl",
+      address: [
+        'const appHost = process.env.SERVER_APP_HOSTNAME || "app";',
+        'const appPort = process.env.APP_PORT || "3002";',
+        'const doctorUrl = "http://" + appHost + ":" + appPort + "/api/admin/health/doctor";',
+      ],
+      path: "/api/admin/health/doctor",
+      key: 'secretOf("ONEUPTIME_SECRET")',
+      presents: "encodeURIComponent(secret)",
+      client: "fetch",
+      check: "isShippedSecretValue",
+      checkDeclaration:
+        'const isShippedSecretValue = (value) => { const trimmed = String(value || "").trim(); return ( trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1 ); };',
     },
     /*
      * `npm run backup`: backup.sh, through WithConfig.sh, hands it

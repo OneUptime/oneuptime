@@ -1,5 +1,6 @@
 import Dictionary from "../../../Types/Dictionary";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import { ServerInstallSource } from "../../../Types/InstallationHealth/InstallKindWords";
 import { isRunningInKubernetes } from "../Telemetry/KubernetesResourceAttributes";
 
 /*
@@ -49,4 +50,33 @@ export const getServerInstallKind: (
   }
 
   return ServerInstallKind.Unknown;
+};
+
+/*
+ * The mark compose.quickstart.yml sets on its app beside Docker Compose's
+ * (#12818): the standalone quickstart, which has no npm run doctor.
+ */
+export const QUICKSTART_INSTALL_MARK: { name: string; value: string } = {
+  name: "INSTALL_SOURCE",
+  value: "quickstart",
+};
+
+/*
+ * Where this Docker Compose install came from, when it is the standalone
+ * quickstart: undefined on every other install, and on one that is not
+ * Docker Compose, whatever INSTALL_SOURCE says.
+ */
+export const getServerInstallSource: (
+  env: Dictionary<string | undefined>,
+) => ServerInstallSource | undefined = (
+  env: Dictionary<string | undefined>,
+): ServerInstallSource | undefined => {
+  const isQuickstart: boolean =
+    (env[QUICKSTART_INSTALL_MARK.name] || "").trim().toLowerCase() ===
+    QUICKSTART_INSTALL_MARK.value;
+
+  return isQuickstart &&
+    getServerInstallKind(env) === ServerInstallKind.DockerCompose
+    ? ServerInstallSource.Quickstart
+    : undefined;
 };

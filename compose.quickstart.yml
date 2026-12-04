@@ -5,6 +5,16 @@
 #   curl -fsSLO https://oneuptime.com/compose.quickstart.yml
 #   docker compose -f compose.quickstart.yml up -d
 #
+# When something does not work, run its doctor beside this file. It runs on
+# OneUptime's own image, so it needs neither the repository nor Node.js:
+#   docker compose -f compose.quickstart.yml run --rm doctor
+# It checks PostgreSQL, Valkey, ClickHouse and the app, asks OneUptime what
+# it sees of itself, and gives the fix for each thing it finds (--json and
+# --quiet for a script). To have it read the containers' states too, hand
+# it the Docker socket, read-only, for that run:
+#   docker compose -f compose.quickstart.yml run --rm -u root \
+#     -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
+#
 # Customize with a standard `.env` file beside this file (all values optional):
 #   HOST=oneuptime.example.com
 #   HTTP_PROTOCOL=https
@@ -360,6 +370,8 @@ services:
       PORT: ${APP_PORT:-3002}
       NODE_MAX_HEAP_MB: ${APP_NODE_MAX_HEAP_MB:-}
       INSTALLED_WITH: docker-compose
+      # This file's own mark: where to look names the doctor below (#12818).
+      INSTALL_SOURCE: quickstart
       DISABLE_QUEUE_WORKERS: ${DISABLE_QUEUE_WORKERS:-false}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-5}
       TELEMETRY_CONCURRENCY: ${TELEMETRY_CONCURRENCY:-100}
@@ -583,6 +595,27 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+    logging: *default-logging
+
+  # The doctor (#12818), on the app's image, which has Node.js; its own
+  # profile keeps `up` from starting it. It reaches each service by name on
+  # this network, reads the key init-secrets wrote (read-only), and gets the
+  # Docker socket only when the command hands it over. See the header, and
+  # Scripts/Install/QuickstartDoctor.js in the repository.
+  doctor:
+    image: oneuptime/app:${APP_TAG:-release}
+    profiles:
+      - doctor
+    restart: "no"
+    # Ctrl+C stops it: node as PID 1 would ignore the interrupt.
+    init: true
+    networks:
+      - oneuptime
+    environment:
+      <<: *common-env
+    volumes:
+      - server-secrets:/run/oneuptime-secrets:ro
+    entrypoint: ["node", "/usr/src/Scripts/Install/QuickstartDoctor.js"]
     logging: *default-logging
 
 configs:

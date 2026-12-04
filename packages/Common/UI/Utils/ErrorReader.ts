@@ -2,7 +2,10 @@ import { BILLING_ENABLED } from "../Config";
 import NewVersion, { NewVersionAudience } from "./NewVersion/NewVersion";
 import User from "./User";
 import { setPageErrorReader } from "./ErrorInSentence";
-import { getPageServerInstallKind } from "./ServerInstallKind";
+import {
+  getPageServerInstallKind,
+  getPageServerInstallSource,
+} from "./ServerInstallKind";
 import { UnexplainedErrorReader } from "../../Types/Exception/UnexplainedError";
 
 /*
@@ -24,6 +27,7 @@ export const getErrorReader: () => UnexplainedErrorReader =
       isMasterAdmin: Boolean(User.isMasterAdmin()),
       isVisitor: NewVersion.getAudience() === NewVersionAudience.Visitors,
       installKind: getPageServerInstallKind(),
+      installSource: getPageServerInstallSource(),
     };
   };
 
