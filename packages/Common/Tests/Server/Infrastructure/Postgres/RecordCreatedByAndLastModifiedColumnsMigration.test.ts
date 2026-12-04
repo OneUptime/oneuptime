@@ -271,6 +271,11 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     table: "IncidentPostmortemDocumentEdit",
     migration: "1809188570000-AddIncidentPostmortemDocumentEditLog.ts",
   },
+  // A source map's JSON, kept once for its service and compressed (#12293).
+  {
+    table: "TelemetrySourceMapContent",
+    migration: "1809188900000-AddTelemetrySourceMapContent.ts",
+  },
   // When each blocklist destination was last read back (#12499).
   {
     table: "SecurityBlockDestinationConfirmation",
