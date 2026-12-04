@@ -26,6 +26,8 @@ import WorkspaceNotificationRuleService from "../../../../Server/Services/Worksp
 import AIIncidentPostmortemRunner from "../../../../Server/Utils/AI/SRE/IncidentPostmortemRunner";
 import InvestigationGrader from "../../../../Server/Utils/AI/SRE/InvestigationGrader";
 import IncidentStatesChange, {
+  IncidentMovedTogether,
+  IncidentsMovedWith,
   IncidentStatesChangeResult,
 } from "../../../../Server/Utils/Incident/IncidentStatesChange";
 import FormFollowUp from "../../../../Server/Utils/Form/FormFollowUp";
@@ -45,6 +47,7 @@ import BadDataException from "../../../../Types/Exception/BadDataException";
 import FormTargetType from "../../../../Types/Form/FormTargetType";
 import ObjectID from "../../../../Types/ObjectID";
 import StatusPageSubscriberNotificationStatus from "../../../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
+import NotificationRuleEventType from "../../../../Types/Workspace/NotificationRules/EventType";
 import { NotificationRuleUpdateKind } from "../../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import NotificationRuleWorkspaceChannel from "../../../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 import { WorkspaceLiveMessageAnnouncementRecordType } from "../../../../Types/Workspace/WorkspaceLiveMessageKey";
@@ -2024,6 +2027,12 @@ describe("what only an incident's move does", () => {
         stateChangePosting: {
           sendWorkspaceNotification: false,
           updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+          /*
+           * Nor are the channels the alerts' rules name told of them: each
+           * incident's alerts would be told apart, one message an incident
+           * (#12717).
+           */
+          tellAlertsSharedChannels: false,
         },
       });
     }
@@ -2246,5 +2255,313 @@ describe("what only an incident's move does", () => {
 
     expect(insertedRows[0]![0]!.createdByUserId).toBeUndefined();
     expect(feedItems[0]![0]).not.toHaveProperty("userId");
+  });
+});
+
+/*
+ * THE CHANNELS THAT HEAR OF THE INCIDENTS, BUT NOT OF WHAT MOVED THEM (#12717).
+ *
+ * #incidents - named by incident rules, by no episode rule - heard nothing
+ * when an episode moved its incidents. Now, once the episode has moved them
+ * all, it is told once: of one incident by that incident's own line, of several
+ * in one message that names them.
+ */
+describe("the channels that hear of the incidents, but not of what moved them", () => {
+  const EPISODE_ID: ObjectID = new ObjectID(
+    "12717000-0000-4000-8000-0000000000e1",
+  );
+  const MOVED_WITH: IncidentsMovedWith = {
+    notificationFor: { incidentEpisodeId: EPISODE_ID },
+    displayName: "Episode #12",
+    link: "https://oneuptime.test/episodes/12",
+    postedAs: {
+      updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+    },
+  };
+
+  interface SharedMessage {
+    incident: IncidentMovedTogether;
+    sayTogetherAs: string;
+    notification: {
+      projectId: ObjectID;
+      notificationFor: { incidentId: ObjectID };
+      feedInfoInMarkdown: string;
+      workspaceNotification: {
+        sendWorkspaceNotification: boolean;
+        onlyRecordChannels?: boolean;
+        updateKinds?: Array<NotificationRuleUpdateKind>;
+      };
+    };
+  }
+
+  interface TogetherCall {
+    projectId: ObjectID;
+    notifications: Array<SharedMessage>;
+    getMarkdownOfMany: (notifications: Array<SharedMessage>) => string;
+    sharedChannelsOnly?: boolean;
+    exceptWhereHeard?: unknown;
+    skipRecordsNotAnnounced?: boolean;
+  }
+
+  let hasSharedRules: jest.SpyInstance;
+  let together: jest.SpyInstance;
+
+  beforeEach(() => {
+    hasSharedRules = jest
+      .spyOn(
+        WorkspaceNotificationRuleService,
+        "hasRulesPostingToSharedChannels",
+      )
+      .mockResolvedValue(true as never);
+    together = jest
+      .spyOn(
+        WorkspaceNotificationRuleService,
+        "sendWorkspaceMarkdownNotificationsTogether",
+      )
+      .mockResolvedValue(undefined as never);
+  });
+
+  function movedIncident(
+    n: number,
+    from: IncidentState,
+  ): IncidentMovedTogether {
+    const id: ObjectID = incidentIdOf(n);
+
+    return {
+      incidentId: id,
+      previousStateId: stateIdOf(from),
+      numberDisplay: `INC-${n}`,
+      link: linkOf(id),
+    };
+  }
+
+  async function tell(
+    incidents: Array<IncidentMovedTogether>,
+    movedWith: IncidentsMovedWith = MOVED_WITH,
+  ): Promise<void> {
+    await IncidentStatesChange.tellSharedChannels({
+      projectId: PROJECT_ID,
+      incidentStateId: stateIdOf(RESOLVED),
+      incidents: incidents,
+      movedWith: movedWith,
+    });
+  }
+
+  function sent(): TogetherCall {
+    expect(together).toHaveBeenCalledTimes(1);
+    return together.mock.calls[0]![0] as TogetherCall;
+  }
+
+  test("the moves' result names the incidents moved together, as what is said of their move names them", async () => {
+    const first: ObjectID = addIncident(5, CREATED, {
+      numberWithPrefix: "INC-5",
+    });
+    const second: ObjectID = addIncident(6, ACKNOWLEDGED, {
+      numberWithPrefix: "INC-6",
+    });
+    // No open row: moved on its own, and not named here.
+    const alone: ObjectID = addIncident(7, null);
+
+    const result: IncidentStatesChangeResult = await move(
+      [first, second, alone],
+      RESOLVED,
+    );
+    await result.followUp;
+
+    expect(result.movedIncidents).toEqual([
+      {
+        incidentId: first,
+        previousStateId: stateIdOf(CREATED),
+        numberDisplay: "INC-5",
+        link: linkOf(first),
+      },
+      {
+        incidentId: second,
+        previousStateId: stateIdOf(ACKNOWLEDGED),
+        numberDisplay: "INC-6",
+        link: linkOf(second),
+      },
+    ]);
+  });
+
+  test("REGRESSION: told in the channels their rules name, each by its own line - not where the episode's post goes", async () => {
+    const incidents: Array<IncidentMovedTogether> = [
+      movedIncident(1, ACKNOWLEDGED),
+      movedIncident(2, CREATED),
+    ];
+
+    await tell(incidents);
+
+    expect(hasSharedRules).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      eventType: NotificationRuleEventType.Incident,
+    });
+
+    const call: TogetherCall = sent();
+    expect(call.projectId).toEqual(PROJECT_ID);
+    // Only the channels and chats their rules name: their own are told apart.
+    expect(call.sharedChannelsOnly).toBe(true);
+    // Not where the episode's own post, which counts them, goes.
+    expect(call.exceptWhereHeard).toEqual({
+      notificationFor: { incidentEpisodeId: EPISODE_ID },
+      updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+    });
+    // Of none whose Created message is not out yet.
+    expect(call.skipRecordsNotAnnounced).toBe(true);
+
+    // Each by its own line, as its own move posts it, and the update it is.
+    expect(
+      call.notifications.map((message: SharedMessage): unknown => {
+        return message.notification;
+      }),
+    ).toEqual(
+      incidents.map((incident: IncidentMovedTogether): unknown => {
+        return {
+          projectId: PROJECT_ID,
+          notificationFor: { incidentId: incident.incidentId },
+          feedInfoInMarkdown:
+            IncidentStateTimelineService.getStateChangeFeedText({
+              stateEmoji: "✅",
+              incidentNumberDisplay: incident.numberDisplay,
+              incidentLink: incident.link,
+              stateName: "Resolved",
+              rootCause: undefined,
+            }).feedInfoInMarkdown,
+          workspaceNotification: {
+            sendWorkspaceNotification: true,
+            updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+          },
+        };
+      }),
+    );
+
+    // All said together: a channel that hears of both is sent one message.
+    expect(
+      new Set(
+        call.notifications.map((message: SharedMessage): string => {
+          return message.sayTogetherAs;
+        }),
+      ).size,
+    ).toBe(1);
+    expect(call.getMarkdownOfMany(call.notifications)).toBe(
+      IncidentStatesChange.getMarkdownOfMany({
+        stateEmoji: "✅",
+        stateName: "Resolved",
+        incidents: incidents,
+        movedWith: MOVED_WITH,
+      }),
+    );
+  });
+
+  test("a change that was not posted - the episode's first state - leaves no channel out", async () => {
+    await tell([movedIncident(1, ACKNOWLEDGED)], {
+      ...MOVED_WITH,
+      postedAs: null,
+    });
+
+    expect(sent().exceptWhereHeard).toBeUndefined();
+  });
+
+  test("a project whose incident rules post to no existing channel or chat: nothing is read or sent", async () => {
+    hasSharedRules.mockResolvedValue(false as never);
+    statesRead.mockClear();
+    stateRead.mockClear();
+
+    await tell([movedIncident(1, ACKNOWLEDGED)]);
+
+    expect(together).not.toHaveBeenCalled();
+    expect(statesRead).not.toHaveBeenCalled();
+    expect(stateRead).not.toHaveBeenCalled();
+  });
+
+  test("none moved together: nothing is even asked", async () => {
+    await tell([]);
+
+    expect(hasSharedRules).not.toHaveBeenCalled();
+    expect(together).not.toHaveBeenCalled();
+  });
+
+  test("never throws: what cannot be told is logged", async () => {
+    together.mockRejectedValue(new Error("Slack is down") as never);
+
+    await expect(
+      tell([movedIncident(1, ACKNOWLEDGED)]),
+    ).resolves.toBeUndefined();
+
+    expect(logger.error).toHaveBeenCalled();
+  });
+});
+
+describe("IncidentStatesChange.getMarkdownOfMany", () => {
+  function many(count: number): Array<IncidentMovedTogether> {
+    return Array.from(
+      { length: count },
+      (_value: unknown, index: number): IncidentMovedTogether => {
+        const id: ObjectID = incidentIdOf(index + 1);
+
+        return {
+          incidentId: id,
+          previousStateId: stateIdOf(ACKNOWLEDGED),
+          numberDisplay: `INC-${index + 1}`,
+          link: linkOf(id),
+        };
+      },
+    );
+  }
+
+  const WITH: { displayName: string; link: string } = {
+    displayName: "Episode #12",
+    link: "https://oneuptime.test/episodes/12",
+  };
+
+  test("names each by its number - never its title - with what moved them", () => {
+    const markdown: string = IncidentStatesChange.getMarkdownOfMany({
+      stateEmoji: "✅",
+      stateName: "Resolved",
+      incidents: many(2),
+      movedWith: WITH,
+    });
+
+    expect(markdown).toBe(
+      `✅ Changed the State of **2 Incidents** to **Resolved** with **[Episode #12](https://oneuptime.test/episodes/12)**:\n- [Incident INC-1](${linkOf(incidentIdOf(1))})\n- [Incident INC-2](${linkOf(incidentIdOf(2))})`,
+    );
+  });
+
+  test("one is one incident", () => {
+    expect(
+      IncidentStatesChange.getMarkdownOfMany({
+        stateEmoji: "👀",
+        stateName: "Acknowledged",
+        incidents: many(1),
+        movedWith: WITH,
+      }),
+    ).toContain("**1 Incident** to **Acknowledged**");
+  });
+
+  test("names the first INCIDENTS_NAMED and counts the rest", () => {
+    const markdown: string = IncidentStatesChange.getMarkdownOfMany({
+      stateEmoji: "✅",
+      stateName: "Resolved",
+      incidents: many(1000),
+      movedWith: WITH,
+    });
+
+    expect(IncidentStatesChange.INCIDENTS_NAMED).toBe(20);
+    expect(markdown).toContain("**1000 Incidents**");
+    expect(markdown.match(/^- \[/gm)).toHaveLength(20);
+    expect(markdown).toContain("[Incident INC-20]");
+    expect(markdown).not.toContain("[Incident INC-21]");
+    expect(markdown.endsWith("_And 980 more._")).toBe(true);
+  });
+
+  test("a state named with Markdown is said as text", () => {
+    expect(
+      IncidentStatesChange.getMarkdownOfMany({
+        stateEmoji: "➡️",
+        stateName: "Investigating *now*",
+        incidents: many(1),
+        movedWith: WITH,
+      }),
+    ).toContain("to **Investigating \\*now\\***");
   });
 });

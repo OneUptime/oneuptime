@@ -3,7 +3,7 @@ import { MigrationInterface, QueryRunner } from "typeorm";
 
 /*
  * Generated with npm run generate-postgres-migration with the migration
- * before it (AddHolidayCalendars1809189460000), then renumbered after it,
+ * before it (AddHolidayCalendars1809189480000), then renumbered after it,
  * with its statements on tables that hold data handed to OnlineDdl
  * (Docs/migrations/README.md, "Indexes and foreign keys on existing
  * tables").
@@ -18,8 +18,8 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * would hold their writers for the whole build or check. The columns are
  * new and empty, so each key's check reads nothing to refuse.
  */
-export class AddHolidayCalendarKeys1809189470000 implements MigrationInterface {
-  public name: string = "AddHolidayCalendarKeys1809189470000";
+export class AddHolidayCalendarKeys1809189490000 implements MigrationInterface {
+  public name: string = "AddHolidayCalendarKeys1809189490000";
 
   // CREATE INDEX CONCURRENTLY and VALIDATE CONSTRAINT run outside a transaction.
   public transaction: boolean = false;

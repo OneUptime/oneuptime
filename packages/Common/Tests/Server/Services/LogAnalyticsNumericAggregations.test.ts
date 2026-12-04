@@ -269,8 +269,9 @@ describe("an aggregation of a numeric attribute", () => {
       ),
     );
 
+    // The dimension's alias is written as text: 24.8 refuses one bound (#12724).
     expect(sql).toMatch(
-      /^SELECT sum\(toFloat64OrNull\(attributes\[\{p0:String\}\]\)\) AS cnt, attributes\[\{p1:String\}\] AS \{p2:Identifier\}, toString\(severityText\) AS dim_1_severityText FROM/,
+      /^SELECT sum\(toFloat64OrNull\(attributes\[\{p0:String\}\]\)\) AS cnt, attributes\[\{p1:String\}\] AS dim_0_http_route, toString\(severityText\) AS dim_1_severityText FROM/,
     );
     expect(sql).toContain(
       "GROUP BY dim_0_http_route, dim_1_severityText ORDER BY cnt DESC LIMIT",

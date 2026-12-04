@@ -41,6 +41,36 @@ export const VCENTER_HOST_SERIES_KEYS: Array<string> = [
 // A cluster's hosts, effective and not.
 export const EFFECTIVE_SERIES_KEYS: Array<string> = ["effective"];
 
+/*
+ * A line each scraped endpoint - a RabbitMQ or MySQL node, each exporter
+ * scraped on its own: the address the agent scraped it at (#12723).
+ */
+export const SCRAPED_ENDPOINT_SERIES_KEYS: Array<string> = [
+  "resource.server.address",
+];
+
+// A line each container (#12723).
+export const CONTAINER_NAME_SERIES_KEYS: Array<string> = [
+  "resource.container.name",
+];
+
+// A line each Proxmox node, guest, storage or replication job: its `id` (#12723).
+export const PROXMOX_ID_SERIES_KEYS: Array<string> = ["id"];
+
+// A line each VM, datastore, cluster and resource pool of a vCenter (#12723).
+export const VCENTER_VM_SERIES_KEYS: Array<string> = [
+  "resource.vcenter.vm.name",
+];
+export const VCENTER_DATASTORE_SERIES_KEYS: Array<string> = [
+  "resource.vcenter.datastore.name",
+];
+export const VCENTER_CLUSTER_SERIES_KEYS: Array<string> = [
+  "resource.vcenter.cluster.name",
+];
+export const VCENTER_RESOURCE_POOL_SERIES_KEYS: Array<string> = [
+  "resource.vcenter.resource_pool.inventory_path",
+];
+
 // A cluster's virtual machines, by power state.
 export const POWER_STATE_SERIES_KEYS: Array<string> = ["power_state"];
 

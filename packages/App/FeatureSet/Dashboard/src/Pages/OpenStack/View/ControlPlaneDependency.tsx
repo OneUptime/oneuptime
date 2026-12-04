@@ -57,6 +57,10 @@ import {
   getOpenStackDependencySummaries,
 } from "../Utils/OpenStackControlPlaneHealth";
 import { chartWordsInReadersLanguage } from "../../../Components/Metrics/Utils/ChartWordsInReadersLanguage";
+import {
+  SCRAPED_ENDPOINT_SERIES_KEYS,
+  getSeriesNamedBy,
+} from "../../../Utils/MetricSeriesKeys";
 
 /*
  * One thing the cloud stands on: how it is, what goes with it, each of its machines, and
@@ -346,12 +350,16 @@ const OpenStackCloudControlPlaneDependency: FunctionComponent<
                 aggregateBy: {},
               },
               /*
-               * Still each series' whole map (#12507): with no getSeries this chart
-               * draws every series of the fleet as one line, and what it should draw
-               * instead - a line each, or one total - is #12723.
+               * A line each node, named by the address the agent scraped it at,
+               * as each chart says (#12723). Grouped by each series' whole map
+               * with no getSeries, the chart drew every node as one zig-zag line.
                */
-              groupBy: { attributes: true },
+              groupByAttributeKeys: SCRAPED_ENDPOINT_SERIES_KEYS,
             },
+            getSeries: getSeriesNamedBy(
+              SCRAPED_ENDPOINT_SERIES_KEYS,
+              chart.legend,
+            ),
           };
         },
       )

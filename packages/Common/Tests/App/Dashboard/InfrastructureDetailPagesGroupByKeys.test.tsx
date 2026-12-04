@@ -66,10 +66,13 @@ import {
   makeSeriesKeyFromAttributes,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/CounterRateUtils";
 import {
+  CONTAINER_NAME_SERIES_KEYS,
   DEVICE_DIRECTION_SERIES_KEYS,
   DEVICE_SERIES_KEYS,
   EFFECTIVE_SERIES_KEYS,
   POWER_STATE_SERIES_KEYS,
+  PROXMOX_ID_SERIES_KEYS,
+  VCENTER_CLUSTER_SERIES_KEYS,
   VCENTER_HOST_SERIES_KEYS,
   getSeriesNamedBy,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/MetricSeriesKeys";
@@ -170,6 +173,7 @@ function datapoints(): Array<RawMetricPoint> {
     }
 
     add("pve_cpu_usage_ratio", { ...PROXMOX, id: "qemu/100" }, 0.2 + wave / 20);
+    add("pve_cpu_usage_ratio", { ...PROXMOX, id: "qemu/101" }, 0.6);
     for (const id of ["qemu/100", "qemu/101"]) {
       add("pve_network_receive_bytes", { ...PROXMOX, id }, step * 5e5);
     }
@@ -424,6 +428,27 @@ describe("one object's several series: a line each, from the same points", () =>
       VCENTER_HOST_SERIES_KEYS,
       ["esx-01", "esx-02", "esx-03"],
     ],
+    [
+      "VMware Insights: a vCenter's hosts' CPU, each host (#12723)",
+      "vcenter.host.cpu.utilization",
+      { "resource.vmware.vcenter.name": "prod-vcenter" },
+      VCENTER_HOST_SERIES_KEYS,
+      ["esx-01", "esx-02", "esx-03"],
+    ],
+    [
+      "Proxmox Insights: a cluster's guests' CPU, each id (#12723)",
+      "pve_cpu_usage_ratio",
+      { "resource.proxmox.cluster.name": "pve-prod" },
+      PROXMOX_ID_SERIES_KEYS,
+      ["qemu/100", "qemu/101"],
+    ],
+    [
+      "Docker Swarm Insights: a swarm's containers' processes, each container (#12723)",
+      "container.pids.count",
+      {},
+      CONTAINER_NAME_SERIES_KEYS,
+      ["web", "worker"],
+    ],
   ])(
     "%s",
     async (
@@ -516,6 +541,29 @@ describe("measured: the heaviest pages' reads, before and after", () => {
           clusterIdentity,
           "CPU",
           VCENTER_HOST_SERIES_KEYS,
+        ),
+      ],
+    ],
+    [
+      "VMware Insights (hosts' CPU, clusters' hosts and VMs) (#12723)",
+      [
+        keyed(
+          "vcenter.host.cpu.utilization",
+          { "resource.vmware.vcenter.name": "prod-vcenter" },
+          "CPU",
+          VCENTER_HOST_SERIES_KEYS,
+        ),
+        keyed(
+          "vcenter.cluster.host.count",
+          { "resource.vmware.vcenter.name": "prod-vcenter" },
+          "Hosts",
+          [...VCENTER_CLUSTER_SERIES_KEYS, "effective"],
+        ),
+        keyed(
+          "vcenter.cluster.vm.count",
+          { "resource.vmware.vcenter.name": "prod-vcenter" },
+          "VMs",
+          [...VCENTER_CLUSTER_SERIES_KEYS, "power_state"],
         ),
       ],
     ],
@@ -663,8 +711,8 @@ describe("a chart that names its own lines, or takes a rate per series: by the k
 /*
  * And no Dashboard read groups by a whole map but the ones that say why:
  * counters whose series nothing tells apart, a monitor's and a custom
- * metric's own series, and the fleet-wide charts waiting on #12713 and
- * #12723.
+ * metric's own series, and the Kubernetes cluster charts' counter rates,
+ * each taken per series (#12713).
  */
 describe("what still groups by each series' whole map, and says why", () => {
   const SRC: string = path.resolve(
@@ -694,14 +742,11 @@ describe("what still groups by each series' whole map, and says why", () => {
     "Pages/Database/Utils/DatabaseServerTelemetryQueries.ts": "#12507",
     "Components/Monitor/MonitorMetricQueryConfig.ts": "#12507",
     "Components/Monitor/MonitorCustomMetrics.tsx": "#12507",
-    "Pages/VMware/View/Insights.tsx": "#12723",
-    "Pages/Proxmox/View/Insights.tsx": "#12723",
-    "Pages/Ceph/View/Insights.tsx": "#12723",
-    "Pages/DockerSwarm/View/Insights.tsx": "#12723",
-    "Pages/OpenStack/View/ControlPlaneDependency.tsx": "#12723",
-    // A cluster's Insights page groups each chart by what it draws now (#12713).
-    "Pages/Kubernetes/View/ControlPlane.tsx": "#12713",
-    "Pages/Kubernetes/View/ServiceMesh.tsx": "#12713",
+    /*
+     * A cluster's Insights page groups each chart by what it draws now (#12713).
+     * A counter's rate is taken per series: the cluster charts' counter reads (#12713).
+     */
+    "Pages/Kubernetes/Utils/KubernetesClusterMetricRead.ts": "#12713",
   };
 
   test("only these files, each saying why beside every such read", () => {

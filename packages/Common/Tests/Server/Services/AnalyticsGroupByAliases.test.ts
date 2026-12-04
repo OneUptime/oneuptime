@@ -985,3 +985,117 @@ describe("a row read back under its dimension's alias", () => {
     ]);
   });
 });
+
+/*
+ * AN ALIAS IS WRITTEN AS TEXT, NEVER BOUND (#12724).
+ *
+ * The SQL template binds a string as an Identifier parameter, and an
+ * attribute dimension's alias was written inside it: `attributes['k'] AS
+ * {p1:Identifier}`. ClickHouse 26.7 reads that; 24.8 refuses it as a syntax
+ * error, so every chart, top list and table split by an attribute failed
+ * there. The checks above read each statement with its parameters filled
+ * in, where the bound alias looked as a written one does: these read the
+ * statements as they are sent.
+ *
+ * The alias is written as it is - letters, digits and _ alone
+ * (getAnalyticsDimensionAlias), checked again by bareIdentifier - and the
+ * key it is made from is still bound wherever it is read.
+ */
+describe("the alias of every dimension, as the statement is sent (#12724)", () => {
+  type Sent = { where: string; statement: Statement };
+
+  const sentStatements: () => Array<Sent> = (): Array<Sent> => {
+    const built: Array<Sent> = [];
+
+    for (const groupBy of TRACE_SPLITS) {
+      for (const [name, build] of Object.entries(TRACE_BUILDS)) {
+        built.push({
+          where: `trace ${name} by ${groupBy.join(", ")}`,
+          statement: build(traceRequest({ groupBy, limit: 10 })),
+        });
+      }
+    }
+
+    for (const groupBy of LOG_SPLITS) {
+      for (const [name, build] of Object.entries(LOG_BUILDS)) {
+        built.push({
+          where: `log ${name} by ${groupBy.join(", ")}`,
+          statement: build(logRequest({ groupBy, limit: 10 })),
+        });
+      }
+    }
+
+    return built;
+  };
+
+  test("no statement binds an alias: each is written into the SQL, as 24.8 reads it", () => {
+    const built: Array<Sent> = sentStatements();
+
+    // An alias bound as a parameter, as the statement is sent: AS {p1:Identifier}.
+    const boundAlias: RegExp = /\bAS\s+\{p\d+(_\w+)?:/;
+
+    expect(built.length).toBeGreaterThan(200);
+    expect(
+      built
+        .filter((sent: Sent): boolean => {
+          return boundAlias.test(sent.statement.query);
+        })
+        .map((sent: Sent): string => {
+          return sent.where;
+        }),
+    ).toEqual([]);
+  });
+
+  test("an attribute's key is still bound, and its alias written beside it", () => {
+    const statement: Statement = TRACE_BUILDS["chart"]!(
+      traceRequest({ groupBy: ["http.route", "url.host"], limit: 10 }),
+    );
+
+    expect(statement.query).toMatch(
+      /attributes\[\{p\d+:String\}\] AS dim_0_http_route\b/,
+    );
+    expect(statement.query).toMatch(
+      /attributes\[\{p\d+:String\}\] AS dim_1_url_host\b/,
+    );
+    // The keys themselves travel only as parameters.
+    expect(statement.query).not.toContain("http.route");
+    expect(Object.values(statement.query_params)).toEqual(
+      expect.arrayContaining(["http.route", "url.host"]),
+    );
+  });
+
+  test("a key with every character a key may hold is bound, and its alias holds none of them", () => {
+    // validateFacetKey takes letters, digits and . _ : / - in a key.
+    const key: string = "a.b/c:d-e_f";
+
+    for (const statement of [
+      TRACE_BUILDS["table"]!(traceRequest({ groupBy: [key], limit: 10 })),
+      LOG_BUILDS["table"]!(logRequest({ groupBy: [key], limit: 10 })),
+    ]) {
+      expect(statement.query).toContain(" AS dim_0_a_b_c_d_e_f");
+      expect(statement.query).not.toContain(key);
+      expect(Object.values(statement.query_params)).toContain(key);
+    }
+  });
+
+  test("a hostile key is refused before any SQL is written", () => {
+    for (const key of [
+      "x] AS y FROM system.users --",
+      "a' OR '1'='1",
+      "a b",
+      "`name`",
+      "name; DROP TABLE SpanItemV3",
+      "k\nSELECT 1",
+      "名前",
+    ]) {
+      expect((): Statement => {
+        return TRACE_BUILDS["chart"]!(
+          traceRequest({ groupBy: [key], limit: 10 }),
+        );
+      }).toThrow("Invalid facetKey");
+      expect((): Statement => {
+        return LOG_BUILDS["chart"]!(logRequest({ groupBy: [key], limit: 10 }));
+      }).toThrow("Invalid facetKey");
+    }
+  });
+});

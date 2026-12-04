@@ -201,18 +201,23 @@ jobs:
   # attribute indexes (MaterializeAttributeValuesIndexClickhouse, which 24.8
   # failed until d481c0bd9b8, and MaterializeAttributeMapKeysIndexClickhouse,
   # #12623): each adds its index to every install's tables and builds it on
-  # their parts. And three of Common's, whose reads ask
-  # ClickHouse's match() for patterns: LogQL's and PromQL's label matchers,
-  # and Data Security's detector prefilters. 24.8 reads a flag that opens
-  # with text as text a value must hold, and a LogQL =~ matcher read no lines
-  # there (#12718). Tests/Ops/ClickhouseSuitesRunInCi.test.js pins these
-  # lists. Nightly and by hand, not on every pull request: the organization
-  # runs twenty jobs at once, and pull requests queue for them.
+  # their parts. And every one of Common's ClickHouse suites (its
+  # test-clickhouse script's *ClickhouseIntegration.test.ts), as the App
+  # Test shards run them against 26.7: 24.8 read a LogQL =~ matcher as
+  # matching nothing (#12718), refused the trace and log analytics split by
+  # an attribute, and the keys of the metrics the platform records itself
+  # (#12724), which none of them caught where they ran. All of them pass on
+  # 24.8, 25.3, 25.8, 26.3 and 26.7, in about two minutes a version.
+  # Tests/Ops/ClickhouseSuitesRunInCi.test.js pins App's list and Common's
+  # pattern. Nightly and by hand, not on every pull request: the
+  # organization runs twenty jobs at once, and pull requests queue for them.
   clickhouse-versions:
     name: ClickHouse versions
     if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # About 20 minutes: the servers and packages, then App's suites and
+    # Common's against each of four versions, one after the other.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       # Core is the Community Edition by construction: it must build and pass
@@ -255,7 +260,8 @@ jobs:
               wget -qO- "http://localhost:$port/ping" >/dev/null 2>&1 && break
               sleep 2
             done
-            echo "::group::ClickHouse $(wget -qO- "http://default:test@localhost:$port/?query=SELECT%20version()")"
+            # wget sends a URL's credentials only when the server asks, and ClickHouse never asks.
+            echo "::group::ClickHouse $(wget -qO- --auth-no-challenge "http://default:test@localhost:$port/?query=SELECT%20version()")"
             TEST_CLICKHOUSE_URL="http://default:test@localhost:$port" \
               NODE_OPTIONS=--max-old-space-size=4096 \
               node node_modules/.bin/jest Tests/Telemetry/SecurityScanQueriesClickhouse.test.ts Tests/Telemetry/SecurityScanArrivalsClickhouse.test.ts Tests/Telemetry/PersonalValuesClickhouse.test.ts Tests/Workers/DataMigrations/DropReplacedHistogramProjectionsClickhouse.test.ts Tests/Workers/DataMigrations/DropTraceByIdAndExceptionGroupProjectionsClickhouse.test.ts Tests/Workers/DataMigrations/MaterializeAttributeValuesIndexClickhouse.test.ts Tests/Workers/DataMigrations/MaterializeAttributeMapKeysIndexClickhouse.test.ts --runInBand --forceExit \
@@ -267,7 +273,7 @@ jobs:
             exit 1
           fi
       # Runs even when App's failed, so one run reports both.
-      - name: LogQL's and PromQL's label matchers, and the detector prefilters, against each version
+      - name: Common's ClickHouse suites, against each version
         if: ${{ !cancelled() }}
         working-directory: packages/Common
         run: |
@@ -279,10 +285,11 @@ jobs:
               wget -qO- "http://localhost:$port/ping" >/dev/null 2>&1 && break
               sleep 2
             done
-            echo "::group::ClickHouse $(wget -qO- "http://default:test@localhost:$port/?query=SELECT%20version()")"
+            # wget sends a URL's credentials only when the server asks, and ClickHouse never asks.
+            echo "::group::ClickHouse $(wget -qO- --auth-no-challenge "http://default:test@localhost:$port/?query=SELECT%20version()")"
             TEST_CLICKHOUSE_URL="http://default:test@localhost:$port" \
               NODE_OPTIONS=--max-old-space-size=4096 \
-              node node_modules/.bin/jest Tests/Server/Utils/LogQL/LogQLClickhouseIntegration.test.ts Tests/Server/Utils/PromQL/PromQLMetricSeriesSourceClickhouseIntegration.test.ts Tests/Server/Utils/DataSecurity/Telemetry/DetectorPrefilterClickhouseIntegration.test.ts --runInBand --forceExit \
+              node node_modules/.bin/jest ClickhouseIntegration.test.ts --forceExit --maxWorkers=2 \
               || failed="$failed $port"
             echo "::endgroup::"
           done

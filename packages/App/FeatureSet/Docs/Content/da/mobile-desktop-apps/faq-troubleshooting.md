@@ -20,7 +20,7 @@ iPhones og iPads med iOS eller iPadOS 16.4 eller nyere, og Android-telefoner og 
 :::
 
 :::details Virker den med et selv-hostet OneUptime?
-Ja. Indtast dit OneUptimes `https://`-adresse, når appen starter, eller tryk på **Change Server** på loginskærmen. Som standard sender din server alarmer til telefoner gennem OneUptimes push-relæ, så den behøver ingen konto hos Apple, Google eller Expo: se [Push-notifikationer](/docs/self-hosted/push-notifications).
+Ja. Tryk på **Using self-hosted? Change server** på loginskærmen, og indtast dit OneUptimes `https://`-adresse. Som standard sender din server alarmer til telefoner gennem OneUptimes push-relæ, så den behøver ingen konto hos Apple, Google eller Expo: se [Push-notifikationer](/docs/self-hosted/push-notifications).
 :::
 
 :::details Kan jeg bruge den med flere projekter?

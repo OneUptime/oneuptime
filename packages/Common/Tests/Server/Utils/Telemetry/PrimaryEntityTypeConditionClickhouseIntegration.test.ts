@@ -56,6 +56,11 @@ import ServiceType from "../../../../Types/Telemetry/ServiceType";
  * 18:00 UTC of the day before, so it lies in one day's partition whenever
  * the suite runs.
  *
+ * Older versions read the index otherwise (INDEX_READS_IS_NULL_RIGHT_FROM,
+ * INDEX_READS_PLAIN_COMPARISON_UNTIL): what each version reads is held to
+ * that version, so the suite passes on every version a self-hosted install
+ * may run (#12724).
+ *
  * Opt in against a local ClickHouse server, for example
  *   docker run --rm -p 127.0.0.1:8193:8123 -e CLICKHOUSE_PASSWORD=test clickhouse/clickhouse-server:26.7
  * then TEST_CLICKHOUSE_URL=http://default:test@localhost:8193 npx jest <this file>.
@@ -97,6 +102,33 @@ const POINTS_PER_SERIES: number = 1200;
  */
 const INDEX_BLOCK_ROWS: number = 4 * 8192;
 
+/*
+ * Where the versions a self-hosted install may run read the index apart,
+ * as major * 1000 + minor (#12724), measured on 24.8.14.39, 25.3.14.14,
+ * 25.8.33.6, 26.3.74.3 and 26.7.38.18:
+ *
+ *   - before 25.8, a set index over a Nullable column keeps no NULL, and
+ *     takes `IS NULL` as held by no granule: it skips every one, and the
+ *     read counts none (24.8 and 25.3 counted 0 of 240). No read of the
+ *     product asks IS NULL of primaryEntityType: they read a NULL through
+ *     ifNull(primaryEntityType, '') = '', which every version counts right;
+ *   - before 26.3, the index reads a comparison on the column itself as it
+ *     reads one on assumeNotNull(primaryEntityType), and skips granules for
+ *     both (24.8 to 25.8). From 26.3 on it reads only the latter, which is
+ *     why every read writes assumeNotNull (#12641).
+ */
+const INDEX_READS_IS_NULL_RIGHT_FROM: number = 25008;
+const INDEX_READS_PLAIN_COMPARISON_UNTIL: number = 26003;
+
+// A version as these constants write it: 24.8.14.39 is 24008.
+function versionNumberOf(version: string): number {
+  const [major, minor] = version.split(".").map((part: string): number => {
+    return Number(part);
+  });
+
+  return major! * 1000 + minor!;
+}
+
 const DAY_IN_MS: number = 24 * 60 * 60 * 1000;
 const NOW: Date = new Date(
   Math.floor(Date.now() / DAY_IN_MS) * DAY_IN_MS - 6 * 60 * 60 * 1000,
@@ -134,6 +166,8 @@ async function createTable(
 integration("a read of one owner type, in a real ClickHouse", () => {
   let clickhouse: ClickhouseDatabase;
   let client: ClickhouseClient;
+  // The server's version (versionNumberOf).
+  let serverVersion: number;
   const saved: Array<{ service: WiredService; was: WiredService }> = [];
 
   const logTable: string = new Log().tableName;
@@ -152,10 +186,18 @@ integration("a read of one owner type, in a real ClickHouse", () => {
     return statement;
   }
 
-  async function countOf(from: Statement): Promise<number> {
+  // The rows a read counts; with the skip indexes left out, the rows there are.
+  async function countOf(
+    from: Statement,
+    options: { withoutSkipIndexes?: boolean | undefined } = {},
+  ): Promise<number> {
     const statement: Statement = SQL`SELECT count() AS rows `;
 
     statement.append(from);
+
+    if (options.withoutSkipIndexes) {
+      statement.append(" SETTINGS use_skip_indexes = 0");
+    }
 
     const result: { json: () => Promise<unknown> } = await client.query({
       query: statement.query,
@@ -292,6 +334,19 @@ integration("a read of one owner type, in a real ClickHouse", () => {
 
     clickhouse = new ClickhouseDatabase(testOptions);
     client = await clickhouse.connect(testOptions);
+
+    const versionResult: { json: () => Promise<unknown> } = await client.query({
+      query: "SELECT version() AS version",
+      format: "JSON",
+    });
+    serverVersion = versionNumberOf(
+      String(
+        ((await versionResult.json()) as { data: Array<JSONObject> }).data[0]![
+          "version"
+        ],
+      ),
+    );
+
     await createTable(client, clickhouse, Log);
     await createTable(client, clickhouse, Metric);
 
@@ -395,16 +450,29 @@ integration("a read of one owner type, in a real ClickHouse", () => {
       "LowCardinality(Nullable(String))",
       "LowCardinality(Nullable(String))",
     ]);
-    expect(await countOf(logsWhere("primaryEntityType IS NULL"))).toBe(
-      UNTYPED_LINES,
-    );
+    // The rows there are, whatever the index makes of IS NULL.
+    expect(
+      await countOf(logsWhere("primaryEntityType IS NULL"), {
+        withoutSkipIndexes: true,
+      }),
+    ).toBe(UNTYPED_LINES);
     expect(await countOf(logsWhere("primaryEntityType = ''"))).toBe(
       EMPTY_TYPED_LINES,
     );
   });
 
+  test("IS NULL through the index counts the untyped lines from 25.8 on, and none before it: the product reads them through ifNull", async () => {
+    expect(await countOf(logsWhere("primaryEntityType IS NULL"))).toBe(
+      serverVersion >= INDEX_READS_IS_NULL_RIGHT_FROM ? UNTYPED_LINES : 0,
+    );
+    // As primaryEntityTypeIsServiceOrUntyped reads them, on every version.
+    expect(await countOf(logsWhere("ifNull(primaryEntityType, '') = ''"))).toBe(
+      UNTYPED_LINES + EMPTY_TYPED_LINES,
+    );
+  });
+
   describe("the index", () => {
-    test("reads no plain comparison: every granule it is handed is read", async () => {
+    test("reads no plain comparison from 26.3 on, where every granule it is handed is read; before, it reads it as it reads assumeNotNull", async () => {
       const granules: { kept: number; handed: number } = await granulesOf(
         logsWhere(
           SQL`primaryEntityType = ${{
@@ -415,7 +483,14 @@ integration("a read of one owner type, in a real ClickHouse", () => {
       );
 
       expect(granules.handed).toBeGreaterThan(20);
-      expect(granules.kept).toBe(granules.handed);
+
+      if (serverVersion >= INDEX_READS_PLAIN_COMPARISON_UNTIL) {
+        expect(granules.kept).toBe(granules.handed);
+      } else {
+        // The Host's minute alone, as for primaryEntityTypeIs below.
+        expect(granules.kept).toBeGreaterThan(0);
+        expect(granules.kept).toBeLessThanOrEqual(4);
+      }
     });
 
     test("reads primaryEntityTypeIs: the granules of the Host's minute are read, no others", async () => {
@@ -501,10 +576,15 @@ integration("a read of one owner type, in a real ClickHouse", () => {
       expect(read.query).toContain("assumeNotNull(primaryEntityType) = 'Host'");
       expect(read.rowsRead).toBeGreaterThanOrEqual(HOST_LINES);
       expect(read.rowsRead).toBeLessThanOrEqual(INDEX_BLOCK_ROWS);
-      // Written plainly, the same read reads every line of the window.
-      expect(await rowsReadWrittenPlainly(read)).toBeGreaterThanOrEqual(
-        SERVICE_LINES + HOST_LINES,
-      );
+
+      // Written plainly, the same read reads every line of the window from 26.3 on.
+      const plain: number = await rowsReadWrittenPlainly(read);
+
+      if (serverVersion >= INDEX_READS_PLAIN_COMPARISON_UNTIL) {
+        expect(plain).toBeGreaterThanOrEqual(SERVICE_LINES + HOST_LINES);
+      } else {
+        expect(plain).toBeLessThanOrEqual(INDEX_BLOCK_ROWS);
+      }
     });
 
     test("the Metrics facet counts the Host's points, reading its series' granules", async () => {
@@ -529,10 +609,15 @@ integration("a read of one owner type, in a real ClickHouse", () => {
         HOST_SERIES * POINTS_PER_SERIES,
       );
       expect(read.rowsRead).toBeLessThanOrEqual(INDEX_BLOCK_ROWS);
-      // Written plainly, the same read reads every point of the window.
-      expect(await rowsReadWrittenPlainly(read)).toBe(
-        (SERVICE_SERIES + HOST_SERIES) * POINTS_PER_SERIES,
-      );
+
+      // Written plainly, the same read reads every point of the window from 26.3 on.
+      const plain: number = await rowsReadWrittenPlainly(read);
+
+      if (serverVersion >= INDEX_READS_PLAIN_COMPARISON_UNTIL) {
+        expect(plain).toBe((SERVICE_SERIES + HOST_SERIES) * POINTS_PER_SERIES);
+      } else {
+        expect(plain).toBeLessThanOrEqual(INDEX_BLOCK_ROWS);
+      }
     });
   });
 });

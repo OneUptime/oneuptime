@@ -4,7 +4,7 @@ Installez **OneUptime On-Call** depuis l'App Store sur un iPhone ou un iPad, con
 
 :::cards
 - [Installer l'application](#installer-lapplication): Depuis l'App Store.
-- [Se connecter](#se-connecter): L'adresse de votre OneUptime, puis votre compte.
+- [Se connecter](#se-connecter): OneUptime Cloud ou votre propre OneUptime, puis votre compte.
 - [Vérifier que les alertes atteignent l'appareil](#vérifier-que-les-alertes-atteignent-lappareil): Le trouver dans le tableau de bord et le tester.
 - [Sonner malgré le mode silencieux](#sonner-malgré-le-mode-silencieux): Les alertes critiques, le son d'alarme et son volume.
 - [Dépannage](#dépannage): Problèmes de connexion, de notifications et d'alertes critiques.
@@ -28,24 +28,25 @@ L'App Store tient l'application à jour tant que **Mises à jour des apps** est 
 
 ```mermaid title="Ce que fait l'application quand vous vous connectez"
 flowchart TB
-    Address["Vous saisissez l'adresse<br/>de votre OneUptime"]
-    Check["L'application vérifie que<br/>votre OneUptime répond"]
-    SignIn["Vous vous connectez :<br/>mot de passe,<br/>clé d'accès ou SSO"]
+    Cloud["L'application s'ouvre<br/>sur l'écran de connexion<br/>de OneUptime Cloud"]
+    Server["Auto-hébergé : vous<br/>changez de serveur, et<br/>l'application vérifie que<br/>votre OneUptime répond"]
+    SignIn["Vous vous connectez :<br/>mot de passe, Google,<br/>Microsoft, clé d'accès<br/>ou SSO"]
     Allow["Vous autorisez<br/>les notifications"]
     Register["L'application<br/>enregistre l'appareil<br/>dans chaque projet"]
     Rules["Chaque projet liste<br/>l'appareil, avec les règles<br/>d'astreinte par défaut"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### Saisir l'adresse de votre OneUptime
-Ouvrez l'application. Sur **Connect your workspace**, gardez `https://oneuptime.com` pour OneUptime Cloud, ou saisissez l'adresse de votre propre OneUptime, puis touchez **Connect**. L'application continue dès que `https://<your-oneuptime>/api/status` répond.
+### Connecter l'application à votre OneUptime
+Ouvrez l'application. Elle s'ouvre sur **Welcome back**, l'écran de connexion de OneUptime Cloud, `https://oneuptime.com` : sur OneUptime Cloud, il n'y a rien à changer. Sur un OneUptime auto-hébergé, touchez **Using self-hosted? Change server** en bas, saisissez l'adresse de votre OneUptime sur **Connect your workspace**, puis touchez **Connect**. L'application continue dès que `https://<your-oneuptime>/api/status` répond. L'écran de connexion affiche ensuite votre OneUptime sous **Connected server**.
 
 ### Vous connecter à votre compte
 Utilisez la méthode de connexion de votre compte :
 
 - Votre e-mail et votre mot de passe, puis **Sign In**. **Forgot password?** vous envoie par e-mail un lien pour en définir un nouveau.
 - **Sign in with SSO**, si votre organisation utilise l'authentification unique. Choisissez votre fournisseur, ou saisissez votre e-mail professionnel et touchez **Continue**. Un navigateur sécurisé s'ouvre, et vous revenez dans l'application une fois connecté.
+- **Continue with Google** ou **Sign in with Microsoft**, quand votre OneUptime les propose, comme OneUptime Cloud. Un navigateur sécurisé s'ouvre, et vous revenez dans l'application une fois connecté.
 - **Sign in with a passkey**, une fois que vous en avez ajouté une dans le tableau de bord : voir [Ajouter une clé d'accès](/docs/introduction/your-account#ajouter-une-clé-daccès). Une fenêtre de navigateur s'ouvre pour la confirmer, puis vous ramène.
 
 Si l'authentification à deux facteurs est activée, saisissez le code à six chiffres de votre application d'authentification, ou l'un de vos codes de secours. Une clé de sécurité ne peut pas être utilisée dans l'application. Si votre administrateur exige l'authentification à deux facteurs et que vous ne l'avez pas encore configurée, l'application configure d'abord avec vous une application d'authentification.

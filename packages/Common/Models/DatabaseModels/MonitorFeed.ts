@@ -83,6 +83,16 @@ export enum MonitorFeedEventType {
     "Log of the entire monitor state change. This is a log of all the monitor state changes, public notes, more etc.",
 })
 @Index(["monitorId", "postedAt"]) // Monitor detail page: feed sorted by postedAt
+/*
+ * The daily purge by age (OlderRowsPurge) reads every project's items
+ * written before its cutoff - three years on OneUptime Cloud, a server's
+ * monitor status history length (#12211) - with no projectId to lead an
+ * index. Without one, each run read the whole table, twice once fewer
+ * than a batch of items were due. A BRIN index skips those pages only
+ * until purged space is written again (its ranges never narrow), so this
+ * is a B-tree: new items are appended to its last leaf (#12733).
+ */
+@Index(["createdAt"])
 export default class MonitorFeed extends BaseModel {
   @ColumnAccessControl({
     create: [

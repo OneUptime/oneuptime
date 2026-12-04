@@ -3048,7 +3048,7 @@ describe("Incident Linked Alerts docs", () => {
       }
     });
 
-    it("says the alerts the switches move are told in their own channels only, and the incident counts them in one message", () => {
+    it("says the alerts the switches move are told in their own channels, the incident counts them in one message, and a channel that hears only the alerts is told once", () => {
       // Each alert's move is an entry in its own feed (AlertStatesChange)...
       const statesChange: string = readSource(ALERT_STATES_CHANGE_FILE);
       expect(statesChange).toContain(
@@ -3079,13 +3079,34 @@ describe("Incident Linked Alerts docs", () => {
         "The alert's owners are not sent a state-change notification for it, and the state change is posted only to the alert's own Slack or Microsoft Teams channel, if it has one. Once the alerts have moved, the incident's feed gets one entry that says how many moved and to which state, posted wherever the incident's state changes are posted: one message, not one per alert.",
       );
 
+      /*
+       * A channel the alerts' rules name that does not hear the incident is
+       * told of them once (#12717) - not when the incident's episode moved
+       * it with others, whose alerts would be told one incident at a time.
+       */
+      expect(service).toContain("await this.tellLinkedAlertsSharedChannels({");
+      expect(service).toContain(
+        "if (data.stateChangePosting?.tellAlertsSharedChannels === false) {",
+      );
+      expect(
+        readSource(
+          path.join(
+            REPO_ROOT,
+            "Common/Server/Utils/Incident/IncidentStatesChange.ts",
+          ),
+        ),
+      ).toContain("tellAlertsSharedChannels: false,");
+      expect(readPage(LINKED_ALERTS_PAGE)).toContain(
+        "A channel your alert rules post to that does not hear of the incident is told once of the alerts it moved, in one message that names them, unless the incident's episode moved it.",
+      );
+
       // The workspace pages, whose every later update is posted, say so too.
       for (const page of [
         "workspace-connections/slack",
         "workspace-connections/microsoft-teams",
       ]) {
         expect(readPage(page)).toContain(
-          "An alert or incident moved by its episode, or an alert moved by the incident it is linked to, is the exception: its state change is posted only to its own channel, if it has one, and the episode or incident says in one message how many moved.",
+          "An alert or incident moved by its episode, or an alert moved by the incident it is linked to, is the exception: its state change is posted only to its own channel, if it has one, and the episode or incident says in one message how many moved. A channel your rules post to that hears of those records but not of the episode or incident is told of them once, in one message that names them.",
         );
       }
     });

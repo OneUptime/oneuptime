@@ -1008,11 +1008,25 @@ describe("an episode's state carried over to its incidents", () => {
       "In Slack and Microsoft Teams, the episode's own state change says how many of its incidents moved with it: one message, not one per incident.",
     );
 
-    // ...and each incident's move told in its own channel, and in no other.
+    // ...each incident's move told in its own channel...
     expect(statesChange).toContain("onlyRecordChannels: true,");
     expect(page).toContain(
-      "An incident with a channel of its own is also told of its move there, as when it moves on its own. The other channels your incident rules post to are not told, so a channel that should hear of these moves needs an episode rule too.",
+      "An incident with a channel of its own is also told of its move there, as when it moves on its own.",
     );
+
+    /*
+     * ...and a channel the incidents' rules name that does not hear the
+     * episode told once of them all, once every page has moved (#12717).
+     */
+    expect(statesChange).toContain("sharedChannelsOnly: true,");
+    expect(statesChange).toContain("exceptWhereHeard: {");
+    expect(timeline).toContain(
+      "this.tellIncidentsSharedChannelsInBackground({",
+    );
+    expect(page).toContain(
+      "A channel your incident rules post to that does not hear of the episode is told once of the incidents it moved, in one message that names them.",
+    );
+    expect(page).not.toContain("needs an episode rule too");
   });
 });
 

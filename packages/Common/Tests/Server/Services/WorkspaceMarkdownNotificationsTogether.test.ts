@@ -13,6 +13,7 @@ import WorkspaceMessagePayload, {
   WorkspacePayloadMarkdown,
 } from "../../../Types/Workspace/WorkspaceMessagePayload";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
+import NotificationRuleEventType from "../../../Types/Workspace/NotificationRules/EventType";
 import { NotificationRuleUpdateKind } from "../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import {
   afterEach,
@@ -22,6 +23,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 jest.mock("../../../Server/Utils/Logger");
 
@@ -55,6 +57,12 @@ interface TestNotification extends WorkspaceMarkdownNotificationOfMany {
 
 // Where each record's message goes, by workspace: its channels.
 let channelsOf: Record<string, Partial<Record<WorkspaceType, Array<string>>>>;
+// Where the post of the episode that moved them goes (#12717).
+let heardChannels: Partial<Record<WorkspaceType, Array<string>>>;
+const EPISODE_NAME: string = "EP";
+const EPISODE_ID: ObjectID = new ObjectID(
+  "12330000-0000-4000-8000-0000000000e1",
+);
 let connectedTypes: Array<WorkspaceType>;
 let posted: Array<Array<WorkspaceMessagePayload>>;
 let logged: Array<{
@@ -142,12 +150,18 @@ function postsSent(): Array<string> {
       })
       .join(" ");
 
-    return `${payload.workspaceType}:${[...payload.channelNames].join(",")} <- ${text}`;
+    return `${payload.workspaceType}:${[
+      ...payload.channelNames,
+      ...payload.channelIds.map((channelId: string): string => {
+        return `own:${channelId}`;
+      }),
+    ].join(",")} <- ${text}`;
   });
 }
 
 beforeEach(() => {
   channelsOf = {};
+  heardChannels = {};
   connectedTypes = [WorkspaceType.Slack];
   posted = [];
   logged = [];
@@ -179,29 +193,63 @@ beforeEach(() => {
     )
     .mockResolvedValue([]);
 
+  /*
+   * Each record's channels, by workspace. "own:<id>" is a channel OneUptime
+   * created for the record (by id); "<name>@<kind>" one whose rule wants
+   * only that update. The episode whose post made a change (#12717) goes
+   * to heardChannels.
+   */
   jest
     .spyOn(WorkspaceNotificationRuleService, "getMessageDestinationsWanting")
     .mockImplementation((async (data: {
-      notificationFor: { monitorId: ObjectID };
+      notificationFor: { monitorId?: ObjectID; alertEpisodeId?: ObjectID };
       workspaceType: WorkspaceType;
+      updateKinds?: Array<NotificationRuleUpdateKind>;
+      onlySharedChannels?: boolean;
     }): Promise<Array<WorkspaceMessagePayload>> => {
-      const name: string = nameOf(data.notificationFor.monitorId);
+      const name: string = data.notificationFor.alertEpisodeId
+        ? EPISODE_NAME
+        : nameOf(data.notificationFor.monitorId);
       const channels: Array<string> =
-        channelsOf[name]?.[data.workspaceType] || [];
+        (data.notificationFor.alertEpisodeId
+          ? heardChannels[data.workspaceType]
+          : channelsOf[name]?.[data.workspaceType]) || [];
 
       if (channels.includes("!throw")) {
         throw new Error(`could not read where ${name}'s message goes`);
       }
 
-      return channels.map((channel: string): WorkspaceMessagePayload => {
-        return {
-          _type: "WorkspaceMessagePayload",
-          workspaceType: data.workspaceType,
-          channelNames: [channel],
-          channelIds: [],
-          messageBlocks: [],
-        };
-      });
+      return channels
+        .filter((channel: string): boolean => {
+          const wanted: string | undefined = channel.split("@")[1];
+
+          return (
+            (!wanted ||
+              (data.updateKinds || []).includes(
+                wanted as NotificationRuleUpdateKind,
+              )) &&
+            !(data.onlySharedChannels && channel.startsWith("own:"))
+          );
+        })
+        .map((channel: string): WorkspaceMessagePayload => {
+          const channelName: string = channel.split("@")[0]!;
+
+          return channelName.startsWith("own:")
+            ? {
+                _type: "WorkspaceMessagePayload",
+                workspaceType: data.workspaceType,
+                channelNames: [],
+                channelIds: [channelName.replace("own:", "")],
+                messageBlocks: [],
+              }
+            : {
+                _type: "WorkspaceMessagePayload",
+                workspaceType: data.workspaceType,
+                channelNames: [channelName],
+                channelIds: [],
+                messageBlocks: [],
+              };
+        });
     }) as never);
 
   jest
@@ -465,11 +513,6 @@ describe("sendWorkspaceMarkdownNotificationsTogether", () => {
     };
 
     const cannotBeSaidTogether: Array<TestNotification> = [
-      entryOf("M2", {
-        workspaceNotification: {
-          updateKinds: [NotificationRuleUpdateKind.StateChanges],
-        },
-      }),
       entryOf("M3", {
         markdownByWorkspaceType: { [WorkspaceType.Slack]: "M3 for Slack" },
       }),
@@ -490,12 +533,35 @@ describe("sendWorkspaceMarkdownNotificationsTogether", () => {
       }),
       // Its own channels only (#12682): never a channel it shares.
       entryOf("M9", { workspaceNotification: { onlyRecordChannels: true } }),
+      // One of several ways of saying one change, each for its channels.
+      entryOf("M10", {
+        workspaceNotification: {
+          updateKinds: [NotificationRuleUpdateKind.StateChanges],
+          alsoWantedUpdateKinds: [NotificationRuleUpdateKind.Paging],
+        },
+      }),
     ];
 
-    await sendTogether([entryOf("M1"), ...cannotBeSaidTogether]);
+    // Which updates a message is only says where it goes (#12717).
+    const saidTogether: TestNotification = entryOf("M2", {
+      workspaceNotification: {
+        updateKinds: [NotificationRuleUpdateKind.StateChanges],
+      },
+    });
 
-    expect(sentAlone).toEqual(["M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9"]);
-    expect(postsSent()).toEqual(["Slack:ops <- M1 is down"]);
+    await sendTogether([entryOf("M1"), saidTogether, ...cannotBeSaidTogether]);
+
+    expect(sentAlone).toEqual([
+      "M3",
+      "M4",
+      "M5",
+      "M6",
+      "M7",
+      "M8",
+      "M9",
+      "M10",
+    ]);
+    expect(postsSent()).toEqual(["Slack:ops <- 2 are down: M1, M2"]);
   });
 
   test("a record whose messages wait for its Created message is kept for it, and the others are told without it", async () => {
@@ -624,5 +690,325 @@ describe("sendWorkspaceMarkdownNotificationsTogether", () => {
     expect(opened.mock.invocationCallOrder[0]!).toBeLessThan(
       read.mock.invocationCallOrder[0]!,
     );
+  });
+});
+
+/*
+ * ALERTS THEIR EPISODE OR INCIDENT MOVED (#12717): the channels their rules
+ * name that do not hear the episode's or incident's own post are told of
+ * them once. What that asks of the sender, beyond a monitor's messages:
+ * each record's own update kinds, only the channels its rules name, not
+ * where the episode's post goes, and none of a record not announced yet.
+ */
+describe("sendWorkspaceMarkdownNotificationsTogether, for alerts an episode moved", () => {
+  async function sendMoved(
+    entries: Array<TestNotification>,
+    options?: {
+      sharedChannelsOnly?: boolean;
+      heard?: boolean;
+      skipRecordsNotAnnounced?: boolean;
+    },
+  ): Promise<void> {
+    await WorkspaceNotificationRuleService.sendWorkspaceMarkdownNotificationsTogether<TestNotification>(
+      {
+        projectId: PROJECT_ID,
+        notifications: entries,
+        getMarkdownOfMany: markdownOfMany,
+        ...(options?.sharedChannelsOnly ? { sharedChannelsOnly: true } : {}),
+        ...(options?.heard
+          ? {
+              exceptWhereHeard: {
+                notificationFor: { alertEpisodeId: EPISODE_ID },
+                updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+              },
+            }
+          : {}),
+        ...(options?.skipRecordsNotAnnounced
+          ? { skipRecordsNotAnnounced: true }
+          : {}),
+      },
+    );
+  }
+
+  function resolved(name: string): TestNotification {
+    return entryOf(name, {
+      status: "resolved",
+      workspaceNotification: {
+        updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+      },
+    });
+  }
+
+  test("each record goes where a rule wants the update it is: a channel that wants only resolves hears only the resolve", async () => {
+    channelsOf = {
+      M1: {
+        [WorkspaceType.Slack]: ["ops", "quiet@ResolvedAndReopened"],
+      },
+      M2: {
+        [WorkspaceType.Slack]: ["ops", "quiet@ResolvedAndReopened"],
+      },
+    };
+
+    await sendMoved([
+      entryOf("M1", {
+        status: "resolved",
+        workspaceNotification: {
+          updateKinds: [NotificationRuleUpdateKind.StateChanges],
+        },
+      }),
+      resolved("M2"),
+    ]);
+
+    expect(postsSent()).toEqual([
+      "Slack:ops <- 2 are resolved: M1, M2",
+      "Slack:quiet <- M2 is resolved",
+    ]);
+    expect(sentAlone).toEqual([]);
+
+    // Each record's destinations asked for its own kinds.
+    expect(
+      WorkspaceNotificationRuleService.getMessageDestinationsWanting,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+      }),
+    );
+  });
+
+  test("only the channels the records' rules name: their own channels are left out, and no rule opens one", async () => {
+    channelsOf = {
+      M1: { [WorkspaceType.Slack]: ["alerts", "own:C0M1"] },
+      M2: { [WorkspaceType.Slack]: ["alerts", "own:C0M2"] },
+    };
+
+    await sendMoved([resolved("M1"), resolved("M2")], {
+      sharedChannelsOnly: true,
+    });
+
+    expect(postsSent()).toEqual(["Slack:alerts <- 2 are resolved: M1, M2"]);
+    expect(
+      WorkspaceNotificationRuleService.createChannelsForRulesThatNowMatch,
+    ).not.toHaveBeenCalled();
+    expect(
+      WorkspaceNotificationRuleService.getMessageDestinationsWanting,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({ onlySharedChannels: true }),
+    );
+
+    // A monitor's message still goes to its own channels too, as it did.
+    jest.clearAllMocks();
+    posted = [];
+
+    await sendMoved([resolved("M1"), resolved("M2")]);
+
+    expect(postsSent()).toEqual([
+      "Slack:alerts <- 2 are resolved: M1, M2",
+      "Slack:own:C0M1 <- M1 is resolved",
+      "Slack:own:C0M2 <- M2 is resolved",
+    ]);
+  });
+
+  test("REGRESSION: a channel that hears the episode's own post is not told of its alerts again; one that hears only the alerts is told once", async () => {
+    channelsOf = {
+      M1: { [WorkspaceType.Slack]: ["ops", "alerts"] },
+      M2: { [WorkspaceType.Slack]: ["ops", "alerts"] },
+      M3: { [WorkspaceType.Slack]: ["ops", "alerts"] },
+    };
+    heardChannels = { [WorkspaceType.Slack]: ["ops", "episodes"] };
+
+    await sendMoved([resolved("M1"), resolved("M2"), resolved("M3")], {
+      sharedChannelsOnly: true,
+      heard: true,
+    });
+
+    expect(postsSent()).toEqual(["Slack:alerts <- 3 are resolved: M1, M2, M3"]);
+
+    // Where the episode's post goes, asked once, for the updates it is.
+    const episodeAsked: Array<unknown> = (
+      WorkspaceNotificationRuleService.getMessageDestinationsWanting as jest.Mock
+    ).mock.calls.filter((call: Array<unknown>): boolean => {
+      return Boolean(
+        (call[0] as { notificationFor: { alertEpisodeId?: ObjectID } })
+          .notificationFor.alertEpisodeId,
+      );
+    });
+
+    expect(episodeAsked).toHaveLength(1);
+    expect(episodeAsked[0]).toEqual([
+      expect.objectContaining({
+        notificationFor: { alertEpisodeId: EPISODE_ID },
+        workspaceType: WorkspaceType.Slack,
+        updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+      }),
+    ]);
+  });
+
+  test("ACCEPTANCE: 1,000 records an episode moved are one message in the channel that hears them and not the episode, and none in one that hears both", async () => {
+    const names: Array<string> = Array.from(
+      { length: 1000 },
+      (_value: unknown, index: number): string => {
+        return `M${index + 1}`;
+      },
+    );
+
+    channelsOf = {};
+
+    for (const name of names) {
+      channelsOf[name] = { [WorkspaceType.Slack]: ["ops", "alerts"] };
+    }
+
+    heardChannels = { [WorkspaceType.Slack]: ["ops", "episodes"] };
+
+    await sendMoved(names.map(resolved), {
+      sharedChannelsOnly: true,
+      heard: true,
+      skipRecordsNotAnnounced: true,
+    });
+
+    const sent: Array<string> = postsSent();
+    expect(sent).toHaveLength(1);
+    expect(
+      sent[0]!.startsWith("Slack:alerts <- 1000 are resolved: M1, M2,"),
+    ).toBe(true);
+    expect(sentAlone).toEqual([]);
+  });
+
+  test("where the episode's post goes cannot be read: every channel is told, and that is logged", async () => {
+    channelsOf = {
+      M1: { [WorkspaceType.Slack]: ["ops", "alerts"] },
+      M2: { [WorkspaceType.Slack]: ["ops", "alerts"] },
+    };
+    heardChannels = { [WorkspaceType.Slack]: ["!throw"] };
+
+    await sendMoved([resolved("M1"), resolved("M2")], {
+      sharedChannelsOnly: true,
+      heard: true,
+    });
+
+    expect(postsSent()).toEqual([
+      "Slack:ops <- 2 are resolved: M1, M2",
+      "Slack:alerts <- 2 are resolved: M1, M2",
+    ]);
+  });
+
+  test("a record whose Created message is not out yet is left out - not kept, to be posted alone to every channel after it", async () => {
+    channelsOf = {
+      M1: { [WorkspaceType.Slack]: ["alerts"] },
+      M2: { [WorkspaceType.Slack]: ["alerts"] },
+      M3: { [WorkspaceType.Slack]: ["alerts"] },
+    };
+
+    const keptPosts: Array<() => Promise<void>> = [];
+
+    jest
+      .spyOn(WorkspaceCreatedMessageFirst, "keep")
+      .mockImplementation((async (data: {
+        record: { monitorId: ObjectID };
+        post: () => Promise<void>;
+        stored?: unknown;
+      }): Promise<boolean> => {
+        if (nameOf(data.record.monitorId) === "M2") {
+          // Nothing is stored for another server to post either.
+          expect(data.stored).toBeUndefined();
+          keptPosts.push(data.post);
+          return true;
+        }
+
+        return false;
+      }) as never);
+
+    await sendMoved([resolved("M1"), resolved("M2"), resolved("M3")], {
+      sharedChannelsOnly: true,
+      skipRecordsNotAnnounced: true,
+    });
+
+    expect(postsSent()).toEqual(["Slack:alerts <- 2 are resolved: M1, M3"]);
+
+    // Its turn in its record's line comes, and posts nothing.
+    expect(keptPosts).toHaveLength(1);
+    await keptPosts[0]!();
+    expect(postsSent()).toEqual(["Slack:alerts <- 2 are resolved: M1, M3"]);
+    expect(sentAlone).toEqual([]);
+  });
+});
+
+/*
+ * Asked once before a change tells the channels its records' rules name of
+ * many records (#12717): without such a rule - most projects - none of the
+ * records is read for it.
+ */
+describe("hasRulesPostingToSharedChannels", () => {
+  interface StoredRule {
+    notificationRule: {
+      shouldPostToExistingChannel?: boolean;
+      shouldPostToExistingChat?: boolean;
+      shouldCreateNewChannel?: boolean;
+    };
+  }
+
+  let connected: boolean;
+  let rules: Array<StoredRule>;
+  let rulesRead: SpyInstance<typeof WorkspaceNotificationRuleService.findBy>;
+
+  beforeEach(() => {
+    connected = true;
+    rules = [];
+    jest
+      .spyOn(WorkspaceNotificationRuleService, "hasConnectedWorkspace")
+      .mockImplementation((async (): Promise<boolean> => {
+        return connected;
+      }) as never);
+    rulesRead = jest
+      .spyOn(WorkspaceNotificationRuleService, "findBy")
+      .mockImplementation((async (): Promise<Array<StoredRule>> => {
+        return rules;
+      }) as never);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function ask(): Promise<boolean> {
+    return WorkspaceNotificationRuleService.hasRulesPostingToSharedChannels({
+      projectId: new ObjectID("12717000-0000-4000-8000-0000000000c1"),
+      eventType: NotificationRuleEventType.Alert,
+    });
+  }
+
+  test("a rule that posts to an existing channel, or to a Microsoft Teams chat, says yes", async () => {
+    rules = [{ notificationRule: { shouldPostToExistingChannel: true } }];
+    await expect(ask()).resolves.toBe(true);
+
+    rules = [{ notificationRule: { shouldPostToExistingChat: true } }];
+    await expect(ask()).resolves.toBe(true);
+  });
+
+  test("rules that only open a channel for each record say no: those are told apart", async () => {
+    rules = [
+      { notificationRule: { shouldCreateNewChannel: true } },
+      { notificationRule: {} },
+    ];
+
+    await expect(ask()).resolves.toBe(false);
+  });
+
+  test("reads the project's rules for that kind of record, as OneUptime", async () => {
+    await ask();
+
+    expect(rulesRead).toHaveBeenCalledTimes(1);
+    expect(rulesRead.mock.calls[0]![0]).toMatchObject({
+      query: { eventType: NotificationRuleEventType.Alert },
+      select: { notificationRule: true },
+      props: { isRoot: true },
+    });
+  });
+
+  test("a project with no workspace connected says no, reading no rule", async () => {
+    connected = false;
+    rules = [{ notificationRule: { shouldPostToExistingChannel: true } }];
+
+    await expect(ask()).resolves.toBe(false);
+    expect(rulesRead).not.toHaveBeenCalled();
   });
 });

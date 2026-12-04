@@ -286,7 +286,7 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     (table: string): { table: string; migration: string } => {
       return {
         table,
-        migration: "1809189460000-AddHolidayCalendars.ts",
+        migration: "1809189480000-AddHolidayCalendars.ts",
       };
     },
   ),

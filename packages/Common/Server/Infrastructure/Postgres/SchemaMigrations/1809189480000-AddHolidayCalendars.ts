@@ -4,7 +4,7 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * Generated with npm run generate-postgres-migration, then renumbered after
  * the last registered migration; the index and the keys the same model
  * change declares on tables that hold data are made online by the next
- * migration (AddHolidayCalendarKeys1809189470000).
+ * migration (AddHolidayCalendarKeys1809189490000).
  *
  * Holiday calendars (#12639): a project's holidays, kept once
  * ("HolidayCalendar", its days in "Holiday"), for every schedule layer that
@@ -17,8 +17,8 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * made. The five columns are nullable, with no default: Postgres rewrites no
  * row, and every layer and rule stays on every day, as before.
  */
-export class AddHolidayCalendars1809189460000 implements MigrationInterface {
-  public name: string = "AddHolidayCalendars1809189460000";
+export class AddHolidayCalendars1809189480000 implements MigrationInterface {
+  public name: string = "AddHolidayCalendars1809189480000";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(

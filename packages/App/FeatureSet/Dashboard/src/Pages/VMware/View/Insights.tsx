@@ -31,6 +31,14 @@ import InBetween from "Common/Types/BaseDatabase/InBetween";
 import ValueFormatter from "Common/Utils/ValueFormatter";
 import { TimeRangeZoomScope } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
 import { translateText } from "Common/UI/Utils/TranslateTemplate";
+import {
+  VCENTER_CLUSTER_SERIES_KEYS,
+  VCENTER_DATASTORE_SERIES_KEYS,
+  VCENTER_HOST_SERIES_KEYS,
+  VCENTER_RESOURCE_POOL_SERIES_KEYS,
+  VCENTER_VM_SERIES_KEYS,
+  getSeriesNamedBy,
+} from "../../../Utils/MetricSeriesKeys";
 
 /*
  * Curated MetricView presets sharing one time-range state — explicitly
@@ -56,6 +64,8 @@ interface MetricSpec {
   legendUnit: string;
   metricName: string;
   aggregation: AggregationType;
+  // What tells the chart's lines apart: a line each host, VM, datastore, cluster or pool (#12723).
+  seriesKeys: Array<string>;
   /* Extra datapoint-attribute equality filters (e.g. disk_state=used). */
   attributes?: Record<string, string> | undefined;
   yAxisFormatter?: (value: number) => string;
@@ -90,14 +100,17 @@ function buildQuery(
         aggregateBy: {},
       },
       /*
-       * Still each series' whole map (#12507): with no getSeries this chart
-       * draws every series of the fleet as one line, and what it should draw
-       * instead - a line each, or one total - is #12723.
+       * A line each host, VM, datastore, cluster or pool, named for it, and
+       * MetricView's top 10 of them by default (#12723): grouped by each
+       * series' whole map with no getSeries, the chart drew every one as
+       * one zig-zag line.
        */
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: spec.seriesKeys,
     },
+    getSeries: getSeriesNamedBy(
+      spec.seriesKeys,
+      translateText(spec.legend) || spec.legend,
+    ),
     yAxisValueFormatter: spec.yAxisFormatter,
     transformValue: spec.transformValue,
   };
@@ -139,6 +152,7 @@ function getHostQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "CPU",
         legendUnit: "%",
         metricName: "vcenter.host.cpu.utilization",
+        seriesKeys: VCENTER_HOST_SERIES_KEYS,
         aggregation: AggregationType.Avg,
       },
       vcenter,
@@ -152,6 +166,7 @@ function getHostQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "Memory",
         legendUnit: "%",
         metricName: "vcenter.host.memory.utilization",
+        seriesKeys: VCENTER_HOST_SERIES_KEYS,
         aggregation: AggregationType.Avg,
       },
       vcenter,
@@ -164,6 +179,7 @@ function getHostQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "Memory",
         legendUnit: "",
         metricName: "vcenter.host.memory.usage",
+        seriesKeys: VCENTER_HOST_SERIES_KEYS,
         aggregation: AggregationType.Avg,
         transformValue: mibToBytes,
         yAxisFormatter: formatBytesForChart,
@@ -179,6 +195,7 @@ function getHostQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "Latency",
         legendUnit: "ms",
         metricName: "vcenter.host.disk.latency.max",
+        seriesKeys: VCENTER_HOST_SERIES_KEYS,
         aggregation: AggregationType.Max,
       },
       vcenter,
@@ -199,6 +216,7 @@ function getVirtualMachineQueries(
         legend: "VM CPU",
         legendUnit: "%",
         metricName: "vcenter.vm.cpu.utilization",
+        seriesKeys: VCENTER_VM_SERIES_KEYS,
         aggregation: AggregationType.Avg,
       },
       vcenter,
@@ -212,6 +230,7 @@ function getVirtualMachineQueries(
         legend: "CPU Ready",
         legendUnit: "%",
         metricName: "vcenter.vm.cpu.readiness",
+        seriesKeys: VCENTER_VM_SERIES_KEYS,
         aggregation: AggregationType.Avg,
       },
       vcenter,
@@ -225,6 +244,7 @@ function getVirtualMachineQueries(
         legend: "VM Memory",
         legendUnit: "%",
         metricName: "vcenter.vm.memory.utilization",
+        seriesKeys: VCENTER_VM_SERIES_KEYS,
         aggregation: AggregationType.Avg,
       },
       vcenter,
@@ -238,6 +258,7 @@ function getVirtualMachineQueries(
         legend: "Ballooned",
         legendUnit: "",
         metricName: "vcenter.vm.memory.ballooned",
+        seriesKeys: VCENTER_VM_SERIES_KEYS,
         aggregation: AggregationType.Max,
         transformValue: mibToBytes,
         yAxisFormatter: formatBytesForChart,
@@ -253,6 +274,7 @@ function getVirtualMachineQueries(
         legend: "Swapped",
         legendUnit: "",
         metricName: "vcenter.vm.memory.swapped",
+        seriesKeys: VCENTER_VM_SERIES_KEYS,
         aggregation: AggregationType.Max,
         transformValue: mibToBytes,
         yAxisFormatter: formatBytesForChart,
@@ -273,6 +295,7 @@ function getDatastoreQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "Used",
         legendUnit: "%",
         metricName: "vcenter.datastore.disk.utilization",
+        seriesKeys: VCENTER_DATASTORE_SERIES_KEYS,
         aggregation: AggregationType.Avg,
       },
       vcenter,
@@ -285,6 +308,7 @@ function getDatastoreQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "Used",
         legendUnit: "",
         metricName: "vcenter.datastore.disk.usage",
+        seriesKeys: VCENTER_DATASTORE_SERIES_KEYS,
         aggregation: AggregationType.Avg,
         attributes: { disk_state: "used" },
         yAxisFormatter: formatBytesForChart,
@@ -305,6 +329,7 @@ function getNetworkQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "Network",
         legendUnit: "",
         metricName: "vcenter.host.network.throughput",
+        seriesKeys: [...VCENTER_HOST_SERIES_KEYS, "direction"],
         aggregation: AggregationType.Avg,
         transformValue: kibPerSecToBytesPerSec,
         yAxisFormatter: formatBytesPerSec,
@@ -320,6 +345,7 @@ function getNetworkQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "Errors",
         legendUnit: "/s",
         metricName: "vcenter.host.network.packet.error.rate",
+        seriesKeys: VCENTER_HOST_SERIES_KEYS,
         aggregation: AggregationType.Max,
       },
       vcenter,
@@ -332,6 +358,7 @@ function getNetworkQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "Drops",
         legendUnit: "/s",
         metricName: "vcenter.host.network.packet.drop.rate",
+        seriesKeys: VCENTER_HOST_SERIES_KEYS,
         aggregation: AggregationType.Max,
       },
       vcenter,
@@ -350,6 +377,7 @@ function getClusterQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "Hosts",
         legendUnit: "",
         metricName: "vcenter.cluster.host.count",
+        seriesKeys: [...VCENTER_CLUSTER_SERIES_KEYS, "effective"],
         aggregation: AggregationType.Max,
       },
       vcenter,
@@ -362,6 +390,7 @@ function getClusterQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "VMs",
         legendUnit: "",
         metricName: "vcenter.cluster.vm.count",
+        seriesKeys: [...VCENTER_CLUSTER_SERIES_KEYS, "power_state"],
         aggregation: AggregationType.Max,
       },
       vcenter,
@@ -375,6 +404,7 @@ function getClusterQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "Effective CPU",
         legendUnit: "MHz",
         metricName: "vcenter.cluster.cpu.effective",
+        seriesKeys: VCENTER_CLUSTER_SERIES_KEYS,
         aggregation: AggregationType.Max,
         yAxisFormatter: formatMhzForChart,
       },
@@ -393,6 +423,7 @@ function getResourcePoolQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "CPU",
         legendUnit: "MHz",
         metricName: "vcenter.resource_pool.cpu.usage",
+        seriesKeys: VCENTER_RESOURCE_POOL_SERIES_KEYS,
         aggregation: AggregationType.Avg,
         yAxisFormatter: formatMhzForChart,
       },
@@ -407,6 +438,7 @@ function getResourcePoolQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "Memory",
         legendUnit: "",
         metricName: "vcenter.resource_pool.memory.usage",
+        seriesKeys: VCENTER_RESOURCE_POOL_SERIES_KEYS,
         aggregation: AggregationType.Avg,
         transformValue: mibToBytes,
         yAxisFormatter: formatBytesForChart,
@@ -427,6 +459,7 @@ function getVsanQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "Latency",
         legendUnit: "µs",
         metricName: "vcenter.cluster.vsan.latency.avg",
+        seriesKeys: [...VCENTER_CLUSTER_SERIES_KEYS, "type"],
         aggregation: AggregationType.Avg,
       },
       vcenter,
@@ -440,6 +473,7 @@ function getVsanQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "Throughput",
         legendUnit: "",
         metricName: "vcenter.cluster.vsan.throughput",
+        seriesKeys: [...VCENTER_CLUSTER_SERIES_KEYS, "direction"],
         aggregation: AggregationType.Avg,
         yAxisFormatter: formatBytesPerSec,
       },
@@ -454,6 +488,7 @@ function getVsanQueries(vcenter: string): Array<MetricQueryConfigData> {
         legend: "Congestions",
         legendUnit: "/s",
         metricName: "vcenter.cluster.vsan.congestions",
+        seriesKeys: VCENTER_CLUSTER_SERIES_KEYS,
         aggregation: AggregationType.Max,
       },
       vcenter,
