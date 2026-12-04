@@ -33,3 +33,28 @@ export function granulesWithAnyAttributeKey(
     value: [...keys],
   }}))`;
 }
+
+/*
+ * THE ROWS THAT HOLD AN ATTRIBUTE (#12510): a facet's values, a group by
+ * an attribute. The granules that hold its key, by the index alone
+ * (granulesWithAnyAttributeKey), and of those the rows whose map holds it.
+ *
+ * It was has(attributeKeys, key) AND mapContains(attributes, key): the
+ * same rows, and the same granules skipped, but has() in the WHERE read
+ * and decompressed every kept row's key array beside its map. Where the
+ * key is in every granule, as a route or a method is, that was 48% more
+ * to decompress than the map alone for a span or a log, and 32% more for
+ * a metric or an exception (AttributeFacetPrefilterClickhouseIntegration).
+ */
+export function rowsWithAttribute(key: string): Statement {
+  const statement: Statement = granulesWithAnyAttributeKey([key]);
+
+  statement.append(
+    SQL` AND mapContains(attributes, ${{
+      type: TableColumnType.Text,
+      value: key,
+    }})`,
+  );
+
+  return statement;
+}

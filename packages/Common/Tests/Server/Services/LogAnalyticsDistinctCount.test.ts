@@ -171,14 +171,14 @@ describe("counting rows, and the distinct values of a column, as before", () => 
     );
 
     expect(sqlOf(statement)).toBe(
-      "SELECT attributes[{p0:String}] AS val, count() AS cnt FROM LogItemV3 WHERE projectId = {p1:String} AND time >= {p2:DateTime} AND time <= {p3:DateTime} AND has(attributeKeys, {p4:String}) AND mapContains(attributes, {p5:String}) AND retentionDate >= now() GROUP BY val ORDER BY cnt DESC LIMIT {p6:Int32}",
+      "SELECT attributes[{p0:String}] AS val, count() AS cnt FROM LogItemV3 WHERE projectId = {p1:String} AND time >= {p2:DateTime} AND time <= {p3:DateTime} AND indexHint(hasAny(attributeKeys, {p4:Array(String)})) AND mapContains(attributes, {p5:String}) AND retentionDate >= now() GROUP BY val ORDER BY cnt DESC LIMIT {p6:Int32}",
     );
     expect(statement.query_params).toEqual({
       p0: "http.route",
       p1: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       p2: "2026-03-01 00:00:00",
       p3: "2026-03-12 00:00:00",
-      p4: "http.route",
+      p4: ["http.route"],
       p5: "http.route",
       p6: 10,
     });

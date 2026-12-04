@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
-import { granulesWithAnyAttributeKey } from "../../../../Server/Utils/AnalyticsDatabase/AttributeKeyPrefilter";
+import {
+  granulesWithAnyAttributeKey,
+  rowsWithAttribute,
+} from "../../../../Server/Utils/AnalyticsDatabase/AttributeKeyPrefilter";
 import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
 import { TRACE_JOB_ATTRIBUTES } from "../../../../Server/Utils/DataObservability/TraceJobDiscovery";
 import { STATEMENT_TEXT_ATTRIBUTES } from "../../../../Server/Utils/CodeRepository/ProductionReview/ProductionReviewDataImpact";
@@ -54,5 +57,53 @@ describe("granulesWithAnyAttributeKey", () => {
     (statement.query_params["p0"] as Array<string>).push("changed");
 
     expect(keys).toEqual(["resource.k8s.job.name"]);
+  });
+});
+
+/*
+ * A facet of an attribute, or a group by one, counts the rows that hold it:
+ * the granules holding its key by the index alone, then the rows whose map
+ * holds it (#12510). has(attributeKeys, key) in the WHERE picked the same
+ * rows, but read and decompressed every kept row's whole key array beside
+ * its map.
+ */
+describe("rowsWithAttribute", () => {
+  test("keeps the key's granules by the index alone, then the rows whose map holds it", () => {
+    const statement: Statement = rowsWithAttribute("http.route");
+
+    expect(statement.query).toBe(
+      "indexHint(hasAny(attributeKeys, {p0:Array(String)})) AND mapContains(attributes, {p1:String})",
+    );
+    expect(statement.query_params).toEqual({
+      p0: ["http.route"],
+      p1: "http.route",
+    });
+  });
+
+  test.each(["http.route", "messaging.system", "db.system.name"])(
+    "never tests a row's key array for %s, and names the key as a constant the index prunes by",
+    (key: string) => {
+      const statement: Statement = rowsWithAttribute(key);
+
+      expect(statement.query).not.toMatch(/(^|[^A-Za-z])has\(attributeKeys/);
+      expect(statement.query).not.toContain("unhex");
+      expect(statement.query_params["p0"]).toEqual([key]);
+    },
+  );
+
+  test("numbers its parameters after those of the statement it joins", () => {
+    const statement: Statement = granulesWithAnyAttributeKey(["db.system"]);
+
+    statement.append(" AND ");
+    statement.append(rowsWithAttribute("http.route"));
+
+    expect(statement.query).toBe(
+      "indexHint(hasAny(attributeKeys, {p0:Array(String)})) AND indexHint(hasAny(attributeKeys, {p1:Array(String)})) AND mapContains(attributes, {p2:String})",
+    );
+    expect(statement.query_params).toEqual({
+      p0: ["db.system"],
+      p1: ["http.route"],
+      p2: "http.route",
+    });
   });
 });

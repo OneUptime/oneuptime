@@ -243,12 +243,12 @@ describe("an aggregation of a numeric attribute", () => {
     );
 
     expect(sqlOf(statement)).toBe(
-      "SELECT attributes[{p0:String}] AS val, avg(toFloat64OrNull(attributes[{p1:String}])) AS cnt FROM LogItemV3 WHERE projectId = {p2:String} AND time >= {p3:DateTime} AND time <= {p4:DateTime} AND has(attributeKeys, {p5:String}) AND mapContains(attributes, {p6:String}) AND retentionDate >= now() AND (empty(attributeKeys) OR hasAny(attributeKeys, {p7:Array(String)})) AND isFinite(toFloat64OrNull(attributes[{p8:String}])) GROUP BY val ORDER BY cnt DESC LIMIT {p9:Int32}",
+      "SELECT attributes[{p0:String}] AS val, avg(toFloat64OrNull(attributes[{p1:String}])) AS cnt FROM LogItemV3 WHERE projectId = {p2:String} AND time >= {p3:DateTime} AND time <= {p4:DateTime} AND indexHint(hasAny(attributeKeys, {p5:Array(String)})) AND mapContains(attributes, {p6:String}) AND retentionDate >= now() AND (empty(attributeKeys) OR hasAny(attributeKeys, {p7:Array(String)})) AND isFinite(toFloat64OrNull(attributes[{p8:String}])) GROUP BY val ORDER BY cnt DESC LIMIT {p9:Int32}",
     );
     expect(statement.query_params).toMatchObject({
       p0: "http.route",
       p1: "bytes",
-      p5: "http.route",
+      p5: ["http.route"],
       p6: "http.route",
       p7: ["bytes"],
       p8: "bytes",
