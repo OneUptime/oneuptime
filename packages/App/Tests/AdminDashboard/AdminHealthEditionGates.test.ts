@@ -826,6 +826,8 @@ describe("the Community routes answer on every edition", () => {
       ["valkey-memory", "unknown"],
       ["queue-backlog", "unknown"],
       ["postgres-connections", "unknown"],
+      // ClickHouse's disk is a capacity check on every server (#12783).
+      ["clickhouse-disk", "unknown"],
       ["probe-backlog", "unknown"],
     ]);
     expect(typeof result.body["checkedAt"]).toBe("string");
