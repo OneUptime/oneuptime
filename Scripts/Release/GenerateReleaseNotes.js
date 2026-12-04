@@ -19,6 +19,11 @@
  * out from the newest tag, because a draft has no tag: that is how each
  * release's page came to list the release before it.
  *
+ * A release that moves ClickHouse, PostgreSQL or Valkey to another image says
+ * so above its changes, with the old and the new version (#12892). The images
+ * are read from docker-compose.base.yml and the chart's values.yaml at both
+ * ends of the range, so a bump that lands under Maintenance is listed too.
+ *
  * Usage, here or on a published release whose notes need writing again:
  *
  *   GH_TOKEN=$(gh auth token) node Scripts/Release/GenerateReleaseNotes.js \
@@ -52,6 +57,7 @@ const path = require("path");
 
 const GITHUB_API = "https://api.github.com";
 const UPGRADE_GUIDE = "https://oneuptime.com/docs/installation/upgrading";
+const DATASTORE_GUIDE = `${UPGRADE_GUIDE}#datastore-versions`;
 const DEFAULT_REPOSITORY = "OneUptime/oneuptime";
 const VERSION_FILE = path.join(__dirname, "..", "..", "VERSION");
 
@@ -678,6 +684,344 @@ function renderToolchain(toolchain) {
 }
 
 /*
+ * The datastores a release runs, where each kind of install names its image.
+ * Whether an upgrade can be rolled back on the same data, and which version
+ * an external datastore has to run, turn on these, and a bumped image under
+ * Maintenance said neither (#12892). A datastore's older name comes after
+ * its own: the cache was Redis until 13.0.0.
+ */
+const DATASTORE_FILES = {
+  compose: "docker-compose.base.yml",
+  chart: "HelmChart/Public/oneuptime/values.yaml",
+};
+
+const DATASTORE_IMAGES = [
+  {
+    datastore: "ClickHouse",
+    install: "Docker Compose",
+    file: "compose",
+    paths: [["services", "clickhouse", "image"]],
+  },
+  {
+    datastore: "ClickHouse",
+    install: "Helm",
+    file: "chart",
+    paths: [["clickhouse", "image"]],
+  },
+  {
+    datastore: "ClickHouse",
+    install: "Helm with the Altinity operator",
+    file: "chart",
+    paths: [["clickhouseOperator", "altinity", "image"]],
+  },
+  {
+    datastore: "PostgreSQL",
+    install: "Docker Compose",
+    file: "compose",
+    paths: [["services", "postgres", "image"]],
+  },
+  {
+    datastore: "PostgreSQL",
+    install: "Helm",
+    file: "chart",
+    paths: [["postgresql", "image"]],
+  },
+  {
+    datastore: "PostgreSQL",
+    install: "Helm with CloudNativePG",
+    file: "chart",
+    paths: [["postgresOperator", "cnpg", "imageName"]],
+  },
+  {
+    datastore: "Valkey",
+    install: "Docker Compose",
+    file: "compose",
+    paths: [
+      ["services", "valkey", "image"],
+      ["services", "redis", "image"],
+    ],
+  },
+  {
+    datastore: "Valkey",
+    install: "Helm",
+    file: "chart",
+    paths: [
+      ["valkey", "image"],
+      ["redis", "image"],
+    ],
+  },
+];
+
+// A mapping's key, quoted or not, and what follows its colon.
+const YAML_KEY =
+  /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#"'{}[\],&*!|>%@`:?-][^:#]*?)[ \t]*:(?:[ \t]+(.*))?$/;
+const YAML_ITEM = /^-(?:[ \t]|$)/;
+
+function yamlKeyName(key) {
+  if (key.startsWith('"')) {
+    try {
+      return JSON.parse(key);
+    } catch (_error) {
+      return key;
+    }
+  }
+  return key.startsWith("'") ? key.slice(1, -1).replace(/''/g, "'") : key;
+}
+
+// What follows a key's colon: text, a mapping on the lines below, or neither.
+function readYamlScalar(text) {
+  // An anchor names what follows it, and changes nothing in it.
+  const value = text.replace(/^&\S+[ \t]*/, "");
+
+  if (value === "" || value.startsWith("#")) {
+    return { below: true };
+  }
+  if (value.startsWith('"')) {
+    const quoted = /^("(?:[^"\\]|\\.)*")[ \t]*(?:#.*)?$/.exec(value);
+    try {
+      return quoted ? { text: JSON.parse(quoted[1]) } : {};
+    } catch (_error) {
+      // An escape YAML has and JSON has not.
+      return {};
+    }
+  }
+  if (value.startsWith("'")) {
+    const quoted = /^'((?:[^']|'')*)'[ \t]*(?:#.*)?$/.exec(value);
+    return quoted ? { text: quoted[1].replace(/''/g, "'") } : {};
+  }
+  // A block of text, an alias, a tag, or a list or mapping on one line.
+  if (/^[|>*![{]/.test(value)) {
+    return {};
+  }
+  return { text: value.replace(/[ \t]+#.*$/, "") };
+}
+
+/*
+ * The values of a YAML file's mappings that are written on one line, read
+ * as js-yaml reads them, with their quotes and comments taken off: enough to
+ * find an image in the compose file and the chart's values. The release job
+ * runs this script with no packages installed, so it cannot load js-yaml.
+ * What this does not read, it leaves out rather than reads wrong: a list, a
+ * value on more lines than one, an alias, and what a merge key (<<) brings.
+ */
+function readYamlValues(text) {
+  const root = Object.create(null);
+  // The keys the next line can be under, the innermost last. A key whose
+  // value is below it has no mapping until a key under it is read.
+  const open = [{ indent: -1, node: root }];
+  // Lines deeper than this indent are left out, and at it a list's items.
+  let leftOut = null;
+  // The value read last, which a deeper line that is no key would continue.
+  let last = null;
+
+  const leaveOut = (owner, key, indent, isList) => {
+    delete owner[key];
+    leftOut = { indent, isList };
+    last = null;
+  };
+
+  for (const line of text.split(/\r?\n/)) {
+    const indent = line.search(/\S/);
+    const content = line.slice(Math.max(indent, 0)).trimEnd();
+    if (indent < 0 || content.startsWith("#")) {
+      continue;
+    }
+
+    if (leftOut) {
+      if (
+        indent > leftOut.indent ||
+        (leftOut.isList && indent === leftOut.indent && YAML_ITEM.test(content))
+      ) {
+        continue;
+      }
+      leftOut = null;
+    }
+
+    if (YAML_ITEM.test(content)) {
+      // The list is the value of the key it is under, or beside.
+      while (open.length > 1 && open[open.length - 1].indent > indent) {
+        open.pop();
+      }
+      const list = open[open.length - 1];
+      if (list.node === null) {
+        open.pop();
+        leaveOut(list.owner, list.key, indent, true);
+      } else {
+        leftOut = { indent, isList: true };
+        last = null;
+      }
+      continue;
+    }
+
+    const key = YAML_KEY.exec(content);
+    if (!key) {
+      // No key: the value above goes on over more lines than one.
+      const above = open[open.length - 1];
+      if (last && indent > last.indent) {
+        leaveOut(last.owner, last.key, last.indent, false);
+      } else if (above.node === null && indent > above.indent) {
+        open.pop();
+        leaveOut(above.owner, above.key, above.indent, false);
+      }
+      last = null;
+      continue;
+    }
+
+    while (open.length > 1 && open[open.length - 1].indent >= indent) {
+      open.pop();
+    }
+    const parent = open[open.length - 1];
+    if (parent.node === null) {
+      parent.node = Object.create(null);
+      parent.owner[parent.key] = parent.node;
+    }
+
+    const name = yamlKeyName(key[1]);
+    const value = readYamlScalar(key[2] || "");
+    last = null;
+
+    if (value.below) {
+      parent.node[name] = null;
+      open.push({ indent, owner: parent.node, key: name, node: null });
+    } else if ("text" in value) {
+      parent.node[name] = value.text;
+      last = { owner: parent.node, key: name, indent };
+    } else {
+      leaveOut(parent.node, name, indent, false);
+    }
+  }
+
+  return root;
+}
+
+// An image as a compose file or the chart names it, else null.
+function imageAt(values, keys) {
+  const found = keys.reduce((node, key) => {
+    return node && typeof node === "object" ? node[key] : undefined;
+  }, values);
+
+  if (typeof found === "string") {
+    return found || null;
+  }
+  // The chart names the repository and the tag apart; its templates join them.
+  if (found && typeof found === "object" && found.repository) {
+    return found.tag ? `${found.repository}:${found.tag}` : found.repository;
+  }
+  return null;
+}
+
+// The image of each of DATASTORE_IMAGES in the text of DATASTORE_FILES.
+function datastoreImagesIn(files) {
+  const values = {};
+  for (const [file, text] of Object.entries(files)) {
+    values[file] = readYamlValues(text);
+  }
+
+  return DATASTORE_IMAGES.map((image) => {
+    for (const keys of image.paths) {
+      const found = imageAt(values[image.file], keys);
+      if (found) {
+        return found;
+      }
+    }
+    return null;
+  });
+}
+
+// "registry:5000/repository:tag@digest"; with neither, Docker pulls latest.
+function partsOfImage(image) {
+  const [named, digest] = image.split("@");
+  const colon = named.lastIndexOf(":");
+  if (colon > named.lastIndexOf("/")) {
+    return {
+      repository: named.slice(0, colon),
+      tag: named.slice(colon + 1),
+      digest,
+    };
+  }
+  return { repository: named, tag: digest ? "" : "latest", digest };
+}
+
+function versionOfImage(parts) {
+  return parts.digest ? `${parts.tag}@${parts.digest}` : parts.tag;
+}
+
+function sameImage(left, right) {
+  if (!left || !right) {
+    return left === right;
+  }
+  const [one, other] = [partsOfImage(left), partsOfImage(right)];
+  return (
+    one.repository === other.repository &&
+    versionOfImage(one) === versionOfImage(other)
+  );
+}
+
+// The datastores whose image differs between two lists of datastoreImagesIn.
+function datastoreMoves(before, after) {
+  return DATASTORE_IMAGES.map((image, index) => {
+    return {
+      datastore: image.datastore,
+      install: image.install,
+      from: before[index],
+      to: after[index],
+    };
+  }).filter((move) => {
+    return !sameImage(move.from, move.to);
+  });
+}
+
+function renderMove({ from, to }) {
+  const code = (text) => {
+    return `\`${text.replace(/`/g, "")}\``;
+  };
+
+  if (!from || !to) {
+    return `${from ? code(from) : "none"} → ${to ? code(to) : "none"}`;
+  }
+  const [before, after] = [partsOfImage(from), partsOfImage(to)];
+  return before.repository === after.repository
+    ? `${code(versionOfImage(before))} → ${code(versionOfImage(after))}`
+    : `${code(from)} → ${code(to)}`;
+}
+
+/*
+ * Above the changes, as the first thing a reader of the release has to
+ * know: a datastore on another version may not go back to the old one on
+ * the same data. Nothing when none moved; when the images could not be
+ * compared, that, since saying nothing would read as none moving.
+ */
+function renderDatastores(datastores, previous) {
+  if (!datastores) {
+    return "";
+  }
+
+  const heading = "## 🗄️ Datastore versions";
+  if (datastores.failure) {
+    const before = previous ? `those of ${previous}` : "the release before";
+    return `${heading}\n\nThese notes could not compare this release's datastore images with ${before}, so they cannot say whether it moves ClickHouse, PostgreSQL or Valkey to another version. The [upgrade guide](${DATASTORE_GUIDE}) lists the releases that did.`;
+  }
+  if (datastores.moves.length === 0) {
+    return "";
+  }
+
+  // A move that several kinds of install make is one line.
+  const installsOfMove = new Map();
+  for (const move of datastores.moves) {
+    const line = `**${move.datastore}:** ${renderMove(move)}`;
+    installsOfMove.set(line, [
+      ...(installsOfMove.get(line) || []),
+      move.install,
+    ]);
+  }
+  const lines = [...installsOfMove].map(([line, installs]) => {
+    return `- ${line} (${joinInWords(installs)})`;
+  });
+
+  return `${heading}\n\n${lines.join("\n")}\n\nThe [upgrade guide](${DATASTORE_GUIDE}) says what moving to another version changes, whether an upgrade across it can be rolled back on the same data, and which version an external datastore must run.`;
+}
+
+/*
  * Keeps the notes within what GitHub takes. Maintenance goes first, since
  * nobody reads it for what changed for them; only then are the changes cut,
  * and what closes the notes (the way to the full list) always stays.
@@ -712,6 +1056,7 @@ function renderNotes({
   entries,
   contributors,
   toolchain,
+  datastores = null,
 }) {
   const sectionsWithEntries = SECTIONS.map((section) => {
     return {
@@ -736,6 +1081,7 @@ function renderNotes({
   return assembleNotes({
     changes: [
       renderSummary({ entries, previous, repository }),
+      renderDatastores(datastores, previous),
       ...textsOf(
         rendered.filter((group) => {
           return !group.section.folded;
@@ -770,6 +1116,8 @@ function renderFallbackNotes({ version, previous, repository, toolchain }) {
 
   return [
     `**Full changelog:** ${changes}`,
+    // Nothing was compared: saying nothing would read as nothing moving.
+    renderDatastores({ moves: [], failure: "not read" }, previous),
     renderUpgrade(version),
     renderToolchain(toolchain),
   ]
@@ -948,6 +1296,44 @@ async function findPullRequestsOfCommits(github, repository, commits) {
   return found;
 }
 
+// A file as it was at a ref: GitHub sends it in base64, up to 1 MB.
+async function readFileAtRef(github, repository, file, ref) {
+  const answer = await github.rest(
+    `/repos/${repository}/contents/${file}?ref=${encodeURIComponent(ref)}`,
+  );
+  if (
+    !answer ||
+    answer.encoding !== "base64" ||
+    typeof answer.content !== "string"
+  ) {
+    throw new Error(`GitHub sent no content for ${file} at ${ref}`);
+  }
+  return Buffer.from(answer.content, "base64").toString("utf8");
+}
+
+async function datastoreImagesAtRef(github, repository, ref) {
+  const files = {};
+  for (const [name, file] of Object.entries(DATASTORE_FILES)) {
+    files[name] = await readFileAtRef(github, repository, file, ref);
+  }
+  return datastoreImagesIn(files);
+}
+
+/*
+ * The datastores whose image a release changes. A comparison that fails is
+ * a failure the notes say, not one that holds the release's notes back: the
+ * changes are still worth reading.
+ */
+async function compareDatastores(github, repository, from, to) {
+  try {
+    const before = await datastoreImagesAtRef(github, repository, from);
+    const after = await datastoreImagesAtRef(github, repository, to);
+    return { moves: datastoreMoves(before, after), failure: null };
+  } catch (error) {
+    return { moves: [], failure: error.message };
+  }
+}
+
 async function findStartOfRange(github, repository, version) {
   const previous = findPreviousRelease(
     await github.rest(`/repos/${repository}/releases?per_page=100`),
@@ -974,6 +1360,12 @@ async function generateReleaseNotes({
     commits,
     await findPullRequestsOfCommits(github, repository, commits),
   );
+  const datastores = await compareDatastores(github, repository, previous, to);
+  if (datastores.failure) {
+    console.log(
+      `::warning title=Release notes::The notes of ${version} could not compare its datastore images with those of ${previous}, and say so. ${workflowCommandText(datastores.failure)}`,
+    );
+  }
 
   return renderNotes({
     version,
@@ -982,6 +1374,7 @@ async function generateReleaseNotes({
     entries: buildEntries(changes, repository),
     contributors: findContributors(changes),
     toolchain,
+    datastores,
   });
 }
 
@@ -1110,6 +1503,9 @@ if (require.main === module) {
  * provider's, read and sorted as these are, so they use the same parts.
  */
 module.exports = {
+  DATASTORE_FILES,
+  DATASTORE_GUIDE,
+  DATASTORE_IMAGES,
   MAX_NOTES_LENGTH,
   SECTIONS,
   assembleNotes,
@@ -1117,6 +1513,8 @@ module.exports = {
   buildEntries,
   compareVersions,
   createGitHub,
+  datastoreImagesIn,
+  datastoreMoves,
   escapeMarkdown,
   findContributors,
   findPreviousRelease,
@@ -1127,6 +1525,7 @@ module.exports = {
   parseTitle,
   parseVersion,
   partsOfArea,
+  readYamlValues,
   renderEntries,
   renderFallbackNotes,
   renderNotes,

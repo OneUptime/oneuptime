@@ -68,6 +68,23 @@ const rollbackCheckScript: {
   ROLLING_BACK_URL: string;
   versionOfBackup: (name: string) => string | null;
 } = require(path.join(REPO_DIR, "Scripts", "Install", "RollbackCheck.js"));
+
+// The datastore images the release notes compare, and where they link to (#12892).
+interface DatastoreImage {
+  datastore: string;
+  install: string;
+}
+
+const releaseNotesScript: {
+  DATASTORE_GUIDE: string;
+  DATASTORE_IMAGES: Array<DatastoreImage>;
+  datastoreImagesIn: (files: {
+    compose: string;
+    chart: string;
+  }) => Array<string | null>;
+} = require(
+  path.join(REPO_DIR, "Scripts", "Release", "GenerateReleaseNotes.js"),
+);
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
 
 const PLACEHOLDER_SECRET: string = "please-change-this-to-random-value";
@@ -513,6 +530,233 @@ describe("Upgrading: settings whose default changed, held to the list npm run up
     expect(INSTALLATION_HEALTH_GUIDES.changedDefaults).toBe(
       `/docs/installation/upgrading#${slugifyMarkdownHeading(HEADING.slice(4))}`,
     );
+  });
+});
+
+describe("Upgrading: datastore versions, held to the images each install runs (#12892)", () => {
+  const page: string = englishPage();
+  const HEADING: string = "### Datastore versions";
+  const INSTALLS: Array<string> = [
+    "Docker Compose",
+    "Helm",
+    "Helm with CloudNativePG",
+  ];
+  // A row of the table: "| 17.1.0 | ClickHouse | …".
+  const RELEASE_ROW: RegExp = /^\| \d+\.\d+\.\d+ \|/;
+
+  // Today's image of each of the release notes' datastores, as they read it.
+  const today: Array<string | null> = releaseNotesScript.datastoreImagesIn({
+    compose: source("docker-compose.base.yml"),
+    chart: source(`${CHART}/values.yaml`),
+  });
+
+  const imageOf: (datastore: string, install: string) => string = (
+    datastore: string,
+    install: string,
+  ): string => {
+    const index: number = releaseNotesScript.DATASTORE_IMAGES.findIndex(
+      (image: DatastoreImage): boolean => {
+        return image.datastore === datastore && image.install === install;
+      },
+    );
+
+    expect(index).toBeGreaterThan(-1);
+    expect(today[index]).not.toBeNull();
+
+    return today[index]!;
+  };
+
+  const tagOf: (image: string) => string = (image: string): string => {
+    return image.slice(image.lastIndexOf(":") + 1);
+  };
+
+  // "PostgreSQL, ClickHouse and Redis" and "Docker Compose and Helm" alike.
+  const namesIn: (cell: string) => Array<string> = (
+    cell: string,
+  ): Array<string> => {
+    return cell.split(/, | and /);
+  };
+
+  // The table's rows, newest first: each cell as it is written.
+  const rows: Array<Array<string>> = ((): Array<Array<string>> => {
+    const lines: Array<string> = page.split("\n");
+    const start: number = lines.indexOf(HEADING);
+
+    expect(start).toBeGreaterThan(-1);
+
+    const found: Array<Array<string>> = [];
+
+    for (const line of lines.slice(start + 1)) {
+      if (line.startsWith("#")) {
+        break;
+      }
+
+      if (RELEASE_ROW.test(line)) {
+        found.push(
+          line
+            .slice(2, -2)
+            .split(" | ")
+            .map((cell: string): string => {
+              return cell.trim();
+            }),
+        );
+      }
+    }
+
+    return found;
+  })();
+
+  it("is a section of How to upgrade, where every release's notes link", () => {
+    const lines: Array<string> = page.split("\n");
+
+    expect(
+      lines.filter((line: string): boolean => {
+        return line === HEADING;
+      }),
+    ).toHaveLength(1);
+    expect(
+      lines
+        .slice(0, lines.indexOf(HEADING))
+        .filter((line: string): boolean => {
+          return line.startsWith("## ");
+        })
+        .pop(),
+    ).toBe("## How to upgrade");
+    expect(releaseNotesScript.DATASTORE_GUIDE).toBe(
+      `https://oneuptime.com/docs/installation/upgrading#${slugifyMarkdownHeading(HEADING.slice(4))}`,
+    );
+    expect(page).toContain(
+      "[Datastore versions](#datastore-versions) says which of those moves can go back on the same data.",
+    );
+  });
+
+  it("lists the moves newest first, with the names the release notes give the datastores and the installs", () => {
+    const versions: Array<Array<number>> = rows.map(
+      (cells: Array<string>): Array<number> => {
+        return cells[0]!.split(".").map(Number);
+      },
+    );
+
+    expect(rows.length).toBeGreaterThan(10);
+    versions.slice(1).forEach((version: Array<number>, index: number) => {
+      const newer: Array<number> = versions[index]!;
+      const order: number =
+        newer[0]! - version[0]! ||
+        newer[1]! - version[1]! ||
+        newer[2]! - version[2]!;
+
+      expect({ row: rows[index + 1]![0], newestFirst: order >= 0 }).toEqual({
+        row: rows[index + 1]![0],
+        newestFirst: true,
+      });
+    });
+
+    for (const cells of rows) {
+      expect(cells).toHaveLength(5);
+
+      for (const datastore of namesIn(cells[1]!)) {
+        expect(["PostgreSQL", "ClickHouse", "Valkey", "Redis"]).toContain(
+          datastore,
+        );
+      }
+
+      for (const install of namesIn(cells[2]!)) {
+        expect(INSTALLS).toContain(install);
+      }
+    }
+  });
+
+  it("ends each datastore's moves on each install at the image it runs today", () => {
+    for (const image of releaseNotesScript.DATASTORE_IMAGES) {
+      if (!INSTALLS.includes(image.install)) {
+        continue;
+      }
+
+      const row: Array<string> | undefined = rows.find(
+        (cells: Array<string>): boolean => {
+          return (
+            namesIn(cells[1]!).includes(image.datastore) &&
+            namesIn(cells[2]!).includes(image.install)
+          );
+        },
+      );
+      const running: string = imageOf(image.datastore, image.install);
+
+      expect({ ...image, listed: row !== undefined }).toEqual({
+        ...image,
+        listed: true,
+      });
+      expect([`\`${running}\``, `\`${tagOf(running)}\``]).toContain(row![4]);
+    }
+  });
+
+  it("moves the Altinity operator's ClickHouse with the chart's own", () => {
+    expect(imageOf("ClickHouse", "Helm with the Altinity operator")).toBe(
+      imageOf("ClickHouse", "Helm"),
+    );
+    expect(page).toContain(
+      "On Helm, the Altinity operator's ClickHouse moves with the chart's own:",
+    );
+  });
+
+  it("names today's versions for a datastore of your own, and the chart's settings for one", () => {
+    const line: string | undefined = page.split("\n").find((text: string) => {
+      return text.startsWith("An external PostgreSQL, ClickHouse or Valkey");
+    });
+    const postgres: string = tagOf(imageOf("PostgreSQL", "Docker Compose"));
+    const clickhouse: string = tagOf(imageOf("ClickHouse", "Docker Compose"));
+    const valkey: string = tagOf(imageOf("Valkey", "Docker Compose"));
+
+    expect(line).toBeDefined();
+    expect(tagOf(imageOf("PostgreSQL", "Helm"))).toBe(postgres);
+    expect(line).toContain(`PostgreSQL ${postgres} or newer`);
+    expect(tagOf(imageOf("ClickHouse", "Helm"))).toBe(clickhouse);
+    expect(line).toContain(
+      `ClickHouse \`${clickhouse}\` or a later ${clickhouse.split(".").slice(0, 2).join(".")}`,
+    );
+    expect(tagOf(imageOf("Valkey", "Helm"))).toBe(valkey);
+    expect(line).toContain(`Valkey ${valkey.replace(/-alpine$/, "")},`);
+
+    const values: Record<string, unknown> = yamlOf(`${CHART}/values.yaml`);
+
+    for (const key of [
+      "externalPostgres",
+      "externalClickhouse",
+      "externalValkey",
+    ]) {
+      expect(line).toContain(`\`${key}\``);
+      expect(values[key]).toBeDefined();
+    }
+  });
+
+  it("reads the major version of the chart's PostgreSQL data where the chart keeps it, and keeps it with the values the chart reads", () => {
+    const statefulSet: string = source(
+      `${CHART}/templates/postgresql-statefulset.yaml`,
+    );
+
+    expect(statefulSet).toContain(
+      "kind: StatefulSet\nmetadata:\n  name: {{ .Release.Name }}-postgresql\n",
+    );
+    expect(statefulSet).toContain("      - name: postgresql\n");
+    expect(statefulSet).toContain(
+      '        - name: PGDATA\n          value: "/var/lib/postgresql/data/data"\n',
+    );
+    expect(page).toContain(
+      "```bash\nkubectl exec -n <namespace> my-oneuptime-postgresql-0 -c postgresql -- cat /var/lib/postgresql/data/data/PG_VERSION\n```",
+    );
+    expect(page).toContain(
+      '```yaml\npostgresql:\n  image:\n    tag: "17"\n```',
+    );
+
+    const values: Record<string, unknown> = yamlOf(`${CHART}/values.yaml`);
+
+    expect(objectAt(values, "postgresql", "image")["tag"]).toBe(
+      tagOf(imageOf("PostgreSQL", "Helm")),
+    );
+    expect(objectAt(values, "postgresOperator", "cnpg")["imageName"]).toBe(
+      imageOf("PostgreSQL", "Helm with CloudNativePG"),
+    );
+    expect(page).toContain("and `postgresOperator.cnpg.imageName` keeps it");
   });
 });
 
