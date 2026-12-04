@@ -131,6 +131,8 @@ export interface ServerSetupCheckDefinition {
  */
 export enum ServerInstallKind {
   DockerCompose = "docker-compose",
+  // The standalone compose.quickstart.yml: Docker Compose without the npm scripts (#12839).
+  DockerComposeQuickstart = "docker-compose-quickstart",
   Kubernetes = "kubernetes",
   Unknown = "unknown",
 }
@@ -143,6 +145,7 @@ export enum ServerInstallKind {
 export const SERVER_SETUP_GUIDES: {
   https: string;
   backups: string;
+  backupsOnQuickstart: string;
   backupsOnKubernetes: string;
   updateChecks: string;
   browserPush: string;
@@ -159,6 +162,13 @@ export const SERVER_SETUP_GUIDES: {
    */
   backups: "/docs/installation/docker-compose#back-up-and-restore",
   /*
+   * The standalone quickstart's own steps (#12839): it has no npm run
+   * backup, and its keys live in its Docker volumes, which a backup of it
+   * has to carry.
+   */
+  backupsOnQuickstart:
+    "/docs/installation/docker-compose#back-up-the-quickstart",
+  /*
    * What a Kubernetes install backs up with instead: the Kubernetes and
    * Helm docs page's Back up your data, as the Helm chart's production
    * checklist says it - the cloud's backups of the volumes, or
@@ -174,7 +184,10 @@ export const SERVER_SETUP_GUIDES: {
 
 // A guide to how to back up, for one kind of install.
 export interface ServerSetupBackupGuide {
-  installKind: ServerInstallKind.DockerCompose | ServerInstallKind.Kubernetes;
+  installKind:
+    | ServerInstallKind.DockerCompose
+    | ServerInstallKind.DockerComposeQuickstart
+    | ServerInstallKind.Kubernetes;
   path: string;
 }
 
@@ -199,6 +212,13 @@ export const getServerSetupBackupGuides: (
   switch (installKind) {
     case ServerInstallKind.DockerCompose:
       return [dockerCompose];
+    case ServerInstallKind.DockerComposeQuickstart:
+      return [
+        {
+          installKind: ServerInstallKind.DockerComposeQuickstart,
+          path: SERVER_SETUP_GUIDES.backupsOnQuickstart,
+        },
+      ];
     case ServerInstallKind.Kubernetes:
       return [kubernetes];
     default:

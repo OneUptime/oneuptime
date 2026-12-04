@@ -391,6 +391,17 @@ Chromium's sandbox, and reads `compose.quickstart.seccomp.json`, a copy of the
 probe's seccomp profile byte for byte, which init-secrets names too, so a
 folder without it stops the start before any container is replaced.
 
+### `ComposeQuickstartBackupDocs.test.js`
+
+The Docker Compose guide's "Back up the quickstart" and "Restore the
+quickstart" (#12839) hold to `compose.quickstart.yml`. The backup dumps the
+database as the user and database PostgreSQL was created with, and copies both
+volumes init-secrets writes the keys to, `ENCRYPTION_SECRET` and the probe's
+key among them. The restore puts them back before PostgreSQL is created, which
+takes its password from them, init-secrets keeps a key that is there, and the
+restore waits for PostgreSQL on 127.0.0.1 as its health check does. The file's
+header links the steps, and the update downloads both files.
+
 ### `MergeEnvTemplateNames.test.js`
 
 `npm run update`'s merge reads a setting's name as `WithConfig.sh` hands it to

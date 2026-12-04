@@ -407,6 +407,7 @@ describe("the catalogue", () => {
       }).filter(Boolean),
       ...[
         ServerInstallKind.DockerCompose,
+        ServerInstallKind.DockerComposeQuickstart,
         ServerInstallKind.Kubernetes,
         ServerInstallKind.Unknown,
       ].flatMap((installKind: ServerInstallKind) => {
@@ -1573,6 +1574,38 @@ describe("how to back up, by how the server was installed", () => {
         ServerInstallKind.Kubernetes,
       ]);
     }
+  });
+
+  /*
+   * #12839: the standalone quickstart has no npm run backup, and its keys
+   * are in its Docker volumes: its admin is sent to the quickstart's own
+   * steps, which back up the volumes with the database.
+   */
+  test("the standalone quickstart: the quickstart's own steps, which carry its keys", () => {
+    expect(
+      getServerSetupBackupGuides(ServerInstallKind.DockerComposeQuickstart),
+    ).toEqual([
+      {
+        installKind: ServerInstallKind.DockerComposeQuickstart,
+        path: "/docs/installation/docker-compose#back-up-the-quickstart",
+      },
+    ]);
+
+    const guide: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../App/FeatureSet/Docs/Content/en/installation/docker-compose.md",
+      ),
+      "utf8",
+    );
+    const steps: string = guide
+      .split("\n### Back up the quickstart\n")[1]!
+      .split("\n### ")[0]!;
+
+    expect(steps).toContain("compose.quickstart.yml");
+    expect(steps).toContain("ENCRYPTION_SECRET");
+    expect(steps).toContain("oneuptime-secrets");
+    expect(steps).not.toContain("npm run backup");
   });
 
   test("the chart's checklist says how a Kubernetes install backs up, and never asks for npm run backup", () => {

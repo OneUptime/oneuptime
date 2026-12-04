@@ -11,6 +11,12 @@
 #   docker compose -f compose.quickstart.yml pull
 #   docker compose -f compose.quickstart.yml up -d
 #
+# This file is for trying OneUptime. For a server you rely on, install it
+# with https://oneuptime.com/install.sh, which brings npm run update, backup,
+# restore and doctor. To back this one up and restore it, with the keys in
+# its volumes, see
+# https://oneuptime.com/docs/installation/docker-compose#back-up-the-quickstart
+#
 # Customize with a standard `.env` file beside this file (all values optional).
 # Every setting the full install's app, ingress, probe and runner read from
 # config.env works here too, with the same default (config.example.env in
@@ -673,6 +679,10 @@ services:
         condition: service_healthy
     environment:
       <<: *app-env
+      # How OneUptime tells this install from the full one, whose app says
+      # docker-compose: Server Setup sends its admin to the quickstart's own
+      # backup steps, as it has no npm run backup.
+      INSTALLED_WITH: docker-compose-quickstart
     volumes:
       - server-secrets:/run/oneuptime-secrets:ro
     command:

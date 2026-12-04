@@ -94,6 +94,12 @@ const ALLOWED_DIFFERENCES = {
    * network, and reaches it through the ingress, by its name.
    */
   ONEUPTIME_URL: ["probe-1"],
+  /*
+   * How the server tells the quickstart from the full install (#12839):
+   * Server Setup sends the quickstart's admin to its own backup steps, as
+   * it has no npm run backup (ServerInstallKind).
+   */
+  INSTALLED_WITH: ["app"],
 };
 
 function isAllowedDifference(service, name) {
@@ -408,7 +414,7 @@ describe("compose.quickstart.yml", () => {
     }
   });
 
-  test("its services take the written settings, and set nothing of their own but probe-1's address", () => {
+  test("its services take the written settings, and set nothing of their own but probe-1's address and the app's mark", () => {
     for (const entry of SERVICES) {
       const environment = quickstart.services[entry.service].environment;
       const anchor = quickstart[`x-${entry.anchor}`];
@@ -422,9 +428,17 @@ describe("compose.quickstart.yml", () => {
 
       expect({ service: entry.service, own }).toEqual({
         service: entry.service,
-        own: entry.service === "probe-1" ? ["ONEUPTIME_URL"] : [],
+        own:
+          {
+            app: ["INSTALLED_WITH"],
+            "probe-1": ["ONEUPTIME_URL"],
+          }[entry.service] || [],
       });
     }
+
+    expect(quickstart.services.app.environment.INSTALLED_WITH).toBe(
+      "docker-compose-quickstart",
+    );
   });
 });
 
