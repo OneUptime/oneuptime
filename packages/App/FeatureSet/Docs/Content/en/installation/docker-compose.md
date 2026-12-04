@@ -869,6 +869,26 @@ echo "SELECT pg_terminate_backend(4123);" | sh Scripts/Install/WithConfig.sh sh 
 Never end a session that runs a migration: the finding says when the session holding the lock runs one of OneUptime's, and the queries carry on once it is done.
 :::
 
+:::details OneUptime Health says a PostgreSQL transaction has been open for hours
+OneUptime's own sessions cannot hold a transaction open for long. Another client of its database can: a `psql` left open after `BEGIN`, a long `pg_dump`, a reporting tool, a prepared transaction nobody committed, or a replication slot whose standby or consumer fell behind. Vacuum cannot remove a row such a transaction may still see, so tables and their indexes grow and queries slow down.
+
+**OneUptime Health** names what has held a transaction open for more than an hour: the session, with its process ID, application, user, address and state; the prepared transaction, with its gid; or the replication slot. Past 6 hours, or once it holds vacuum back by more than 100 million transaction IDs, it is something to fix. A backup or a restore, such as `npm run backup`'s `pg_dump`, is said to be one: let it finish unless it is stuck. Never end a session that runs a OneUptime migration.
+
+End a session with the process ID the finding names. Its open transaction is rolled back:
+
+```bash
+echo "SELECT pg_terminate_backend(4123);" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
+```
+
+OneUptime Health also names a table with more than a million dead rows, over a fifth of its live rows, that vacuum has not cleaned for a day. Once nothing holds vacuum back, vacuum the table the finding names:
+
+```bash
+echo 'VACUUM (VERBOSE, ANALYZE) public."MonitorProbe";' | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d "$DATABASE_NAME"'
+```
+
+If it happens again, check that autovacuum is on, for PostgreSQL and for that table.
+:::
+
 :::details You need one service's DEBUG lines
 In the Admin Dashboard, open **OneUptime Health > Diagnostic Logs** and raise the log level of one service: the app, the worker, the telemetry writer, the global probes or the global Runner. Choose a level and for how long: 15 minutes, 1 hour or 4 hours. Nothing restarts, so what you are debugging stays as it is. The app, the worker and the telemetry writer log at that level within 10 seconds; the bundled probes and the global Runner do from their next check-in, within a minute. Each goes back to `LOG_LEVEL` by itself when the time is up, or when you choose **Back to LOG_LEVEL now**. **Instance Logs** records who raised which level, and when it went back. DEBUG lines can hold sensitive data, so raise the level only as long as you need it.
 

@@ -5,16 +5,25 @@ import {
 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrationRunnerLock";
 import {
   MIGRATION_ADVISORY_LOCK_IDS,
+  POSTGRES_BLOATED_TABLE_SQL,
   POSTGRES_CONNECTION_COUNTS_SQL,
   POSTGRES_LOCK_WAITERS_SQL,
+  POSTGRES_VACUUM_HOLDERS_SQL,
   POSTGRES_WRAPAROUND_AGES_SQL,
   PostgresQuery,
   getAdvisoryLockParts,
   getPostgresSessionsSql,
+  readPostgresBloatedTable,
   readPostgresConnectionCounts,
   readPostgresLockWaits,
+  readPostgresVacuumHolders,
   readPostgresWraparoundAges,
 } from "../../../../Server/Utils/InstanceHealth/PostgresReadings";
+import {
+  POSTGRES_BLOAT_DEAD_ROWS,
+  POSTGRES_BLOAT_DEAD_SHARE,
+  POSTGRES_BLOAT_NOT_VACUUMED_SECONDS,
+} from "../../../../Types/InstallationHealth/PostgresFindings";
 import { describe, expect, jest, test } from "@jest/globals";
 import type { Mock } from "jest-mock";
 
@@ -391,5 +400,192 @@ describe("PostgreSQL's lock waits (#12780)", () => {
     expect(getPostgresSessionsSql([101])).toContain(
       "(l.classid::bigint, l.objid::bigint) IN ((1869505762, 2493087745), (1869505762, 2493087746), (1869505762, 2493087747))",
     );
+  });
+});
+
+describe("What holds PostgreSQL's vacuum back (#12771)", () => {
+  test("is read in one statement: the oldest transaction, the oldest snapshot, the oldest prepared transaction and the slot", async () => {
+    const query: Mock<PostgresQuery> = answering([
+      {
+        kind: "transaction",
+        pid: 4123,
+        user_name: "postgres",
+        application_name: "psql",
+        client_address: "10.0.0.5",
+        state: "idle in transaction",
+        transaction_seconds: 3725.5,
+        xmin_age: "812",
+        name: null,
+        is_migration: false,
+      },
+      {
+        kind: "snapshot",
+        pid: 4200,
+        user_name: "reporting",
+        application_name: "",
+        client_address: null,
+        state: null,
+        transaction_seconds: null,
+        xmin_age: 1_000_000,
+        name: null,
+        is_migration: "t",
+      },
+      {
+        kind: "prepared",
+        pid: null,
+        user_name: "postgres",
+        application_name: null,
+        client_address: null,
+        state: null,
+        transaction_seconds: "7200",
+        xmin_age: 20,
+        name: " tx 42 ",
+        is_migration: false,
+      },
+      {
+        kind: "slot",
+        pid: null,
+        user_name: null,
+        application_name: null,
+        client_address: null,
+        state: null,
+        transaction_seconds: null,
+        xmin_age: "150000000",
+        name: "standby_1",
+        is_migration: false,
+      },
+    ]);
+
+    expect(await readPostgresVacuumHolders(query)).toEqual({
+      oldestTransaction: {
+        pid: 4123,
+        user: "postgres",
+        application: "psql",
+        clientAddress: "10.0.0.5",
+        state: "idle in transaction",
+        transactionSeconds: 3725.5,
+        xminAge: 812,
+        isMigration: false,
+      },
+      // What a role without pg_read_all_stats is shown of another's session.
+      oldestSnapshot: {
+        pid: 4200,
+        user: "reporting",
+        application: null,
+        clientAddress: null,
+        state: null,
+        transactionSeconds: null,
+        xminAge: 1_000_000,
+        isMigration: true,
+      },
+      // A gid as it is, which COMMIT PREPARED takes whole.
+      oldestPrepared: { gid: " tx 42 ", preparedSeconds: 7200, xminAge: 20 },
+      oldestSlot: { name: "standby_1", xminAge: 150_000_000 },
+    });
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(String(query.mock.calls[0]![0])).toBe(POSTGRES_VACUUM_HOLDERS_SQL);
+  });
+
+  test("with nothing open, nothing holds vacuum back", async () => {
+    expect(await readPostgresVacuumHolders(answering([]))).toEqual({
+      oldestTransaction: null,
+      oldestSnapshot: null,
+      oldestPrepared: null,
+      oldestSlot: null,
+    });
+    // Rows it cannot read are left out.
+    expect(
+      await readPostgresVacuumHolders(
+        answering([
+          { kind: "transaction", pid: "x" },
+          { kind: "prepared", name: "" },
+          { kind: "slot", name: null },
+          { kind: "other", pid: 1 },
+          null,
+        ]),
+      ),
+    ).toEqual({
+      oldestTransaction: null,
+      oldestSnapshot: null,
+      oldestPrepared: null,
+      oldestSlot: null,
+    });
+  });
+
+  test("throws what the query throws, for the doctor to say it could not read it", async () => {
+    await expect(
+      readPostgresVacuumHolders(
+        jest.fn<PostgresQuery>(async (): Promise<unknown> => {
+          throw new Error("permission denied for view pg_prepared_xacts");
+        }),
+      ),
+    ).rejects.toThrow("permission denied");
+  });
+
+  test("are read of OneUptime's database and the slots, never by a query's text, with pg_locks read once", () => {
+    const sql: string = POSTGRES_VACUUM_HOLDERS_SQL;
+
+    expect(sql).toContain("a.datname = current_database()");
+    expect(sql).toContain("a.pid <> pg_backend_pid()");
+    expect(sql).toContain("ORDER BY a.xact_start");
+    expect(sql).toContain(
+      "GREATEST(age(a.backend_xid), age(a.backend_xmin))::float8",
+    );
+    // Autovacuum's workers have a snapshot too, and no user.
+    expect(sql).toContain("a.usesysid IS NOT NULL");
+    expect(sql).toContain("FROM pg_prepared_xacts p");
+    expect(sql).toContain("p.database = current_database()");
+    expect(sql).toContain("FROM pg_replication_slots s");
+    expect(sql).not.toContain("a.query");
+    expect(sql.split("pg_locks").length - 1).toBe(1);
+  });
+});
+
+describe("A PostgreSQL table vacuum has not cleaned (#12771)", () => {
+  test("is the one with the most dead rows, named as SQL names it", async () => {
+    const query: Mock<PostgresQuery> = answering([
+      {
+        table_name: 'public."MonitorProbe"',
+        dead_rows: "5000000",
+        live_rows: 1_000_000,
+        vacuumed_seconds_ago: null,
+      },
+    ]);
+
+    expect(await readPostgresBloatedTable(query)).toEqual({
+      table: 'public."MonitorProbe"',
+      deadRows: 5_000_000,
+      liveRows: 1_000_000,
+      vacuumedSecondsAgo: null,
+    });
+    expect(String(query.mock.calls[0]![0])).toBe(POSTGRES_BLOATED_TABLE_SQL);
+  });
+
+  test("is none when no table is past the lines", async () => {
+    expect(await readPostgresBloatedTable(answering([]))).toBeNull();
+    expect(
+      await readPostgresBloatedTable(
+        answering([{ table_name: null, dead_rows: 5_000_000 }]),
+      ),
+    ).toBeNull();
+  });
+
+  test("is read from PostgreSQL's statistics, past the lines, leaving a table vacuum is cleaning to it", () => {
+    const sql: string = POSTGRES_BLOATED_TABLE_SQL;
+
+    expect(sql).toContain("FROM pg_stat_user_tables s");
+    expect(sql).toContain(`s.n_dead_tup > ${POSTGRES_BLOAT_DEAD_ROWS}`);
+    expect(sql).toContain(
+      `s.n_dead_tup > s.n_live_tup * ${POSTGRES_BLOAT_DEAD_SHARE}`,
+    );
+    expect(sql).toContain(
+      `interval '${POSTGRES_BLOAT_NOT_VACUUMED_SECONDS} seconds'`,
+    );
+    expect(sql).toContain("'-infinity'::timestamptz");
+    expect(sql).toContain("pg_stat_progress_vacuum");
+    expect(sql).toContain(
+      "quote_ident(s.schemaname) || '.' || quote_ident(s.relname)",
+    );
+    expect(sql).toContain("LIMIT 1");
   });
 });

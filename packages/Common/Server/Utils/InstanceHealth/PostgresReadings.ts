@@ -1,7 +1,15 @@
 import { SCHEMA_MIGRATION_ADVISORY_LOCK_ID } from "../../Infrastructure/Postgres/SchemaMigrationRunnerLock";
 import {
+  InstallationHealthPostgresBloatedTable,
   InstallationHealthPostgresLockWaits,
+  InstallationHealthPostgresPreparedTransaction,
+  InstallationHealthPostgresReplicationSlot,
   InstallationHealthPostgresSession,
+  InstallationHealthPostgresTransactionHolder,
+  InstallationHealthPostgresVacuumHolders,
+  POSTGRES_BLOAT_DEAD_ROWS,
+  POSTGRES_BLOAT_DEAD_SHARE,
+  POSTGRES_BLOAT_NOT_VACUUMED_SECONDS,
   POSTGRES_LOCK_WAIT_COUNTED_AFTER_SECONDS,
   POSTGRES_LOCK_WAIT_WARN_AFTER_SECONDS,
 } from "../../../Types/InstallationHealth/PostgresFindings";
@@ -15,7 +23,8 @@ import {
  * read PostgreSQL's connections and transaction ID age. Each used to count
  * them its own way, and the edition with the overview counted better than
  * the doctor every edition relies on. They all ask these now, so they cannot
- * drift apart again. The doctor reads its lock waits here too (#12780).
+ * drift apart again. The doctor reads its lock waits here too (#12780),
+ * and what holds vacuum back, with the table it has not cleaned (#12771).
  *
  * Each read takes the query to run its statement with: the app's pool, or a
  * connection of its own. It throws what the query throws, for its caller to
@@ -196,20 +205,24 @@ const MIGRATION_ADVISORY_LOCKS_SQL: string = MIGRATION_ADVISORY_LOCK_IDS.map(
  * query, which may hold data. Another role's state, transaction and
  * address are hidden from a role without pg_read_all_stats, and read null.
  */
-const POSTGRES_SESSION_COLUMNS_SQL: string = `a.pid,
-  a.usename AS user_name,
+const POSTGRES_SESSION_FIELDS_SQL: string = `a.pid,
+  a.usename::text AS user_name,
   a.application_name,
   host(a.client_addr) AS client_address,
   a.state,
-  EXTRACT(EPOCH FROM (now() - a.xact_start))::float8 AS transaction_seconds,
-  EXISTS (
-    SELECT 1 FROM pg_locks l
-    WHERE l.pid = a.pid
-      AND l.granted
+  EXTRACT(EPOCH FROM (now() - a.xact_start))::float8 AS transaction_seconds`;
+
+// The sessions that hold one of the migrations' advisory locks: pg_locks is read once.
+const POSTGRES_MIGRATING_PIDS_SQL: string = `SELECT l.pid FROM pg_locks l
+    WHERE l.granted
       AND l.locktype = 'advisory'
       AND l.objsubid = 1
-      AND (l.classid::bigint, l.objid::bigint) IN (${MIGRATION_ADVISORY_LOCKS_SQL})
-  ) AS is_migration`;
+      AND (l.classid::bigint, l.objid::bigint) IN (${MIGRATION_ADVISORY_LOCKS_SQL})`;
+
+const POSTGRES_SESSION_COLUMNS_SQL: string = `${POSTGRES_SESSION_FIELDS_SQL},
+  COALESCE(a.pid IN (
+    ${POSTGRES_MIGRATING_PIDS_SQL}
+  ), false) AS is_migration`;
 
 // At most this many lock waits are read: more says enough.
 export const POSTGRES_LOCK_WAITERS_READ: number = 1000;
@@ -478,5 +491,218 @@ export async function readPostgresLockWaits(
     blocker: sessionOf(blockerPid),
     advisoryWaits: advisory.length,
     advisoryHolder: sessionOf(advisoryHolderPid),
+  };
+}
+
+/*
+ * How many transaction IDs a session holds vacuum back by: the age of its
+ * transaction ID (a transaction that wrote, or asked for one) or of its
+ * snapshot, whichever is older. Both are shown to every role.
+ */
+const POSTGRES_SESSION_XMIN_AGE_SQL: string =
+  "GREATEST(age(a.backend_xid), age(a.backend_xmin))::float8";
+
+/*
+ * What holds back the rows vacuum may remove in OneUptime's database
+ * (#12771), in one statement:
+ *   - the client session whose transaction has been open longest;
+ *   - the client session holding vacuum back by the most transaction IDs:
+ *     the same one, mostly, unless the other's start is hidden from
+ *     OneUptime's role, or it has only read;
+ *   - the prepared transaction open longest;
+ *   - the replication slot holding vacuum back most.
+ * Only OneUptime's database's sessions and prepared transactions hold back
+ * its tables; a slot holds back every database's. Each part is one row at
+ * most, and pg_locks is read once, for those rows' migration locks.
+ */
+export const POSTGRES_VACUUM_HOLDERS_SQL: string = `SELECT
+  h.kind,
+  h.pid,
+  h.user_name,
+  h.application_name,
+  h.client_address,
+  h.state,
+  h.transaction_seconds,
+  h.xmin_age,
+  h.name,
+  COALESCE(h.pid IN (
+    ${POSTGRES_MIGRATING_PIDS_SQL}
+  ), false) AS is_migration
+FROM (
+  (SELECT 'transaction' AS kind,
+    ${POSTGRES_SESSION_FIELDS_SQL},
+    ${POSTGRES_SESSION_XMIN_AGE_SQL} AS xmin_age,
+    NULL::text AS name
+  FROM pg_stat_activity a
+  WHERE a.datname = current_database()
+    AND a.pid <> pg_backend_pid()
+    AND a.backend_type = 'client backend'
+    AND a.xact_start IS NOT NULL
+  ORDER BY a.xact_start
+  LIMIT 1)
+  UNION ALL
+  (SELECT 'snapshot',
+    ${POSTGRES_SESSION_FIELDS_SQL},
+    ${POSTGRES_SESSION_XMIN_AGE_SQL},
+    NULL::text
+  FROM pg_stat_activity a
+  WHERE a.datname = current_database()
+    AND a.pid <> pg_backend_pid()
+    AND a.usesysid IS NOT NULL
+    AND (a.backend_type IS NULL OR a.backend_type = 'client backend')
+    AND (a.backend_xid IS NOT NULL OR a.backend_xmin IS NOT NULL)
+  ORDER BY ${POSTGRES_SESSION_XMIN_AGE_SQL} DESC
+  LIMIT 1)
+  UNION ALL
+  (SELECT 'prepared',
+    NULL::int,
+    p.owner::text,
+    NULL::text,
+    NULL::text,
+    NULL::text,
+    EXTRACT(EPOCH FROM (now() - p.prepared))::float8,
+    age(p.transaction)::float8,
+    p.gid
+  FROM pg_prepared_xacts p
+  WHERE p.database = current_database()
+  ORDER BY p.prepared
+  LIMIT 1)
+  UNION ALL
+  (SELECT 'slot',
+    NULL::int,
+    NULL::text,
+    NULL::text,
+    NULL::text,
+    NULL::text,
+    NULL::float8,
+    GREATEST(age(s.xmin), age(s.catalog_xmin))::float8,
+    s.slot_name::text
+  FROM pg_replication_slots s
+  WHERE s.xmin IS NOT NULL OR s.catalog_xmin IS NOT NULL
+  ORDER BY GREATEST(age(s.xmin), age(s.catalog_xmin)) DESC
+  LIMIT 1)
+) h`;
+
+const toTransactionHolder: (
+  row: PostgresReadRow,
+) => InstallationHealthPostgresTransactionHolder | null = (
+  row: PostgresReadRow,
+): InstallationHealthPostgresTransactionHolder | null => {
+  const session: InstallationHealthPostgresSession | null = toSession(row);
+
+  if (!session) {
+    return null;
+  }
+
+  return { ...session, xminAge: toPostgresNumber(row["xmin_age"]) };
+};
+
+// A prepared transaction's gid, as it is: COMMIT PREPARED needs it whole.
+const toPreparedTransaction: (
+  row: PostgresReadRow,
+) => InstallationHealthPostgresPreparedTransaction | null = (
+  row: PostgresReadRow,
+): InstallationHealthPostgresPreparedTransaction | null => {
+  const gid: unknown = row["name"];
+
+  if (typeof gid !== "string" || !gid) {
+    return null;
+  }
+
+  return {
+    gid: gid,
+    preparedSeconds: toPostgresNumber(row["transaction_seconds"]),
+    xminAge: toPostgresNumber(row["xmin_age"]),
+  };
+};
+
+const toReplicationSlot: (
+  row: PostgresReadRow,
+) => InstallationHealthPostgresReplicationSlot | null = (
+  row: PostgresReadRow,
+): InstallationHealthPostgresReplicationSlot | null => {
+  const name: string | null = toText(row["name"]);
+
+  if (!name) {
+    return null;
+  }
+
+  return { name: name, xminAge: toPostgresNumber(row["xmin_age"]) };
+};
+
+export async function readPostgresVacuumHolders(
+  query: PostgresQuery,
+): Promise<InstallationHealthPostgresVacuumHolders> {
+  const holders: InstallationHealthPostgresVacuumHolders = {
+    oldestTransaction: null,
+    oldestSnapshot: null,
+    oldestPrepared: null,
+    oldestSlot: null,
+  };
+
+  for (const row of postgresRowsOf(await query(POSTGRES_VACUUM_HOLDERS_SQL))) {
+    const kind: string | null = toText(row["kind"]);
+
+    if (kind === "transaction") {
+      holders.oldestTransaction = toTransactionHolder(row);
+    } else if (kind === "snapshot") {
+      holders.oldestSnapshot = toTransactionHolder(row);
+    } else if (kind === "prepared") {
+      holders.oldestPrepared = toPreparedTransaction(row);
+    } else if (kind === "slot") {
+      holders.oldestSlot = toReplicationSlot(row);
+    }
+  }
+
+  return holders;
+}
+
+/*
+ * The table of OneUptime's database with the most dead rows that vacuum
+ * has not cleaned (#12771): more than POSTGRES_BLOAT_DEAD_ROWS, over
+ * POSTGRES_BLOAT_DEAD_SHARE of its live rows, and no vacuum, by hand or
+ * autovacuum, for POSTGRES_BLOAT_NOT_VACUUMED_SECONDS - or none PostgreSQL
+ * has a record of. A table vacuum is cleaning now is left to it. Read from
+ * the statistics PostgreSQL keeps, not from the tables.
+ */
+export const POSTGRES_BLOATED_TABLE_SQL: string = `SELECT
+  quote_ident(s.schemaname) || '.' || quote_ident(s.relname) AS table_name,
+  s.n_dead_tup::float8 AS dead_rows,
+  s.n_live_tup::float8 AS live_rows,
+  EXTRACT(EPOCH FROM (now() - GREATEST(s.last_vacuum, s.last_autovacuum)))::float8 AS vacuumed_seconds_ago
+FROM pg_stat_user_tables s
+WHERE s.n_dead_tup > ${POSTGRES_BLOAT_DEAD_ROWS}
+  AND s.n_dead_tup > s.n_live_tup * ${POSTGRES_BLOAT_DEAD_SHARE}
+  AND COALESCE(GREATEST(s.last_vacuum, s.last_autovacuum), '-infinity'::timestamptz)
+    < now() - interval '${POSTGRES_BLOAT_NOT_VACUUMED_SECONDS} seconds'
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_stat_progress_vacuum v WHERE v.relid = s.relid
+  )
+ORDER BY s.n_dead_tup DESC
+LIMIT 1`;
+
+export async function readPostgresBloatedTable(
+  query: PostgresQuery,
+): Promise<InstallationHealthPostgresBloatedTable | null> {
+  const row: PostgresReadRow | undefined = postgresRowsOf(
+    await query(POSTGRES_BLOATED_TABLE_SQL),
+  )[0];
+
+  if (!row) {
+    return null;
+  }
+
+  const table: string | null = toText(row["table_name"]);
+  const deadRows: number | null = toPostgresNumber(row["dead_rows"]);
+
+  if (!table || deadRows === null) {
+    return null;
+  }
+
+  return {
+    table: table,
+    deadRows: deadRows,
+    liveRows: toPostgresNumber(row["live_rows"]) ?? 0,
+    vacuumedSecondsAgo: toPostgresNumber(row["vacuumed_seconds_ago"]),
   };
 }

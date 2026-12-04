@@ -1664,6 +1664,8 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
         maxConnections: doctorStats?.maxConnections ?? null,
         usableConnections: doctorStats?.usableConnections ?? null,
         lockWaits: doctorStats?.lockWaits ?? null,
+        vacuumHolders: doctorStats?.vacuumHolders ?? null,
+        bloatedTable: doctorStats?.bloatedTable ?? null,
         maxXidAge: doctorStats?.maxXidAge ?? null,
         maxMultiXactIdAge: doctorStats?.maxMultiXactIdAge ?? null,
         readReplica: replicaStatus.configured

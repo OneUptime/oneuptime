@@ -29,11 +29,17 @@ import {
   PostgresConnectionCounts,
   PostgresQuery,
   PostgresWraparoundAges,
+  readPostgresBloatedTable,
   readPostgresConnectionCounts,
   readPostgresLockWaits,
+  readPostgresVacuumHolders,
   readPostgresWraparoundAges,
 } from "Common/Server/Utils/InstanceHealth/PostgresReadings";
-import { InstallationHealthPostgresLockWaits } from "Common/Types/InstallationHealth/PostgresFindings";
+import {
+  InstallationHealthPostgresBloatedTable,
+  InstallationHealthPostgresLockWaits,
+  InstallationHealthPostgresVacuumHolders,
+} from "Common/Types/InstallationHealth/PostgresFindings";
 
 /*
  * ---------------------------------------------------------------------------
@@ -1866,6 +1872,9 @@ export interface PostgresDoctorHealthSnapshot {
   usableConnections: number | null;
   // The lock waits that last, and who they wait for (#12780).
   lockWaits: InstallationHealthPostgresLockWaits | null;
+  // What holds vacuum back, and the table it has not cleaned (#12771).
+  vacuumHolders: InstallationHealthPostgresVacuumHolders | null;
+  bloatedTable: InstallationHealthPostgresBloatedTable | null;
   maxXidAge: number | null;
   // The largest multixact ID age (#12770).
   maxMultiXactIdAge: number | null;
@@ -1878,7 +1887,8 @@ export interface PostgresDoctorHealthSnapshot {
 
 /*
  * Lightweight, bounded PostgreSQL health snapshot for /api/admin/health/doctor:
- * connection saturation, the lock waits that last (#12780), and
+ * connection saturation, the lock waits that last (#12780), what holds
+ * vacuum back and the table it has not cleaned (#12771), and
  * transaction-ID wraparound age in fast queries (no query text or
  * table-size scans). Connections and wraparound are read as Capacity, the
  * master admins' alerts and the Enterprise check read them
@@ -1897,6 +1907,8 @@ export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSna
     maxConnections: null,
     usableConnections: null,
     lockWaits: null,
+    vacuumHolders: null,
+    bloatedTable: null,
     maxXidAge: null,
     maxMultiXactIdAge: null,
     failures: [],
@@ -1933,6 +1945,18 @@ export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSna
     snapshot.lockWaits = await readPostgresLockWaits(query);
   } catch (err) {
     failed("the lock waits", err);
+  }
+
+  try {
+    snapshot.vacuumHolders = await readPostgresVacuumHolders(query);
+  } catch (err) {
+    failed("the open transactions", err);
+  }
+
+  try {
+    snapshot.bloatedTable = await readPostgresBloatedTable(query);
+  } catch (err) {
+    failed("the dead rows", err);
   }
 
   try {

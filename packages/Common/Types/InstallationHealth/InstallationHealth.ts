@@ -127,7 +127,9 @@ import { QueueJobsRunBy } from "../InstanceCapacity/QueueWait";
 import { InstallationHealthAddressMismatch } from "./OpenedAddress";
 import PostgresFindingsUtil, {
   INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS,
+  InstallationHealthPostgresBloatedTable,
   InstallationHealthPostgresLockWaits,
+  InstallationHealthPostgresVacuumHolders,
   POSTGRES_LOCK_WAITS_FIX_COUNT,
   PostgresFindingVerdict,
   PostgresWraparoundVerdict,
@@ -226,6 +228,9 @@ export enum InstallationHealthFindingId {
   ValkeyPersistenceFailed = "valkey-persistence-failed",
   PostgresConnections = "postgres-connections",
   PostgresBlockedQueries = "postgres-blocked-queries",
+  // A transaction held open, and a table vacuum has not cleaned (#12771).
+  PostgresLongTransaction = "postgres-long-transaction",
+  PostgresTableBloat = "postgres-table-bloat",
   PostgresWraparound = "postgres-wraparound",
   PostgresReadReplica = "postgres-read-replica",
   PostgresStartupParamsStripped = "postgres-startup-params-stripped",
@@ -811,6 +816,28 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Find the session holding the lock with pg_blocking_pids(), and end it with pg_terminate_backend() unless it is running a migration: never end a session that runs a migration, let it finish.",
+    ),
+  },
+  /*
+   * A transaction held open, and a table vacuum has not cleaned (#12771):
+   * PostgresFindings, which names what holds vacuum back.
+   */
+  [InstallationHealthFindingId.PostgresLongTransaction]: {
+    title: translationKey("PostgreSQL long transactions"),
+    words: translationKey(
+      "A PostgreSQL transaction has been open for {{open}}, so vacuum cannot remove the rows it may still see.",
+    ),
+    fix: translationKey(
+      "Find it in pg_stat_activity by its xact_start, and end it with pg_terminate_backend() unless it is a backup or a OneUptime migration: let those finish.",
+    ),
+  },
+  [InstallationHealthFindingId.PostgresTableBloat]: {
+    title: translationKey("PostgreSQL table bloat"),
+    words: translationKey(
+      "PostgreSQL table {{table}} holds {{rows}}, more than a fifth of its live rows, and has not been vacuumed for {{since}}.",
+    ),
+    fix: translationKey(
+      "Run VACUUM (VERBOSE, ANALYZE) {{table}} to remove them, and check that autovacuum is on and keeping up.",
     ),
   },
   [InstallationHealthFindingId.PostgresWraparound]: {
@@ -2033,6 +2060,14 @@ export interface InstallationHealthPostgresSnapshot {
    * ones too, are no longer judged.
    */
   lockWaits?: InstallationHealthPostgresLockWaits | null | undefined;
+  /*
+   * What holds back vacuum - the oldest transaction, the oldest snapshot,
+   * the oldest prepared transaction and the slot holding it back most -
+   * and the table with the most dead rows vacuum has not cleaned (#12771).
+   * Left out by an older reader.
+   */
+  vacuumHolders?: InstallationHealthPostgresVacuumHolders | null | undefined;
+  bloatedTable?: InstallationHealthPostgresBloatedTable | null | undefined;
   maxXidAge?: number | null | undefined;
   // The largest multixact ID age, judged as transaction ID age is (#12770).
   maxMultiXactIdAge?: number | null | undefined;
@@ -3002,6 +3037,31 @@ export default class InstallationHealthUtil {
         InstallationHealthUtil.ofPostgresVerdict(
           InstallationHealthFindingId.PostgresBlockedQueries,
           lockWaits,
+        ),
+      );
+    }
+
+    // What holds vacuum back, and a table it has not cleaned (#12771).
+    const longTransaction: PostgresFindingVerdict | null =
+      PostgresFindingsUtil.getLongTransaction(pg.vacuumHolders);
+
+    if (longTransaction) {
+      findings.push(
+        InstallationHealthUtil.ofPostgresVerdict(
+          InstallationHealthFindingId.PostgresLongTransaction,
+          longTransaction,
+        ),
+      );
+    }
+
+    const tableBloat: PostgresFindingVerdict | null =
+      PostgresFindingsUtil.getTableBloat(pg.bloatedTable, pg.vacuumHolders);
+
+    if (tableBloat) {
+      findings.push(
+        InstallationHealthUtil.ofPostgresVerdict(
+          InstallationHealthFindingId.PostgresTableBloat,
+          tableBloat,
         ),
       );
     }

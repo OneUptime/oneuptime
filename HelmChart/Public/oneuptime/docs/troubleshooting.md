@@ -215,6 +215,40 @@ session's own user. Never end a session that runs a migration: the finding says
 when the session holding the lock runs one of OneUptime's, and the queries
 carry on once it is done.
 
+## A PostgreSQL transaction held open, and tables vacuum has not cleaned
+
+OneUptime's own sessions cannot hold a transaction open for long. Another client
+of its database can: a `psql` left open after `BEGIN`, a long `pg_dump`, a
+reporting tool, a prepared transaction nobody committed, or a replication slot
+whose standby or consumer fell behind. Vacuum cannot remove a row such a
+transaction may still see, so tables and their indexes grow and queries slow
+down.
+
+**OneUptime Health** names what has held a transaction open for more than an
+hour: the session, with its process ID, application, user, address and state;
+the prepared transaction, with its gid; or the replication slot. Past 6 hours,
+or once it holds vacuum back by more than 100 million transaction IDs, it is
+something to fix. A backup or a restore is said to be one: let it finish
+unless it is stuck. Never end a session that runs a OneUptime migration.
+
+End a session with the process ID the finding names. Its open transaction is
+rolled back:
+
+```console
+kubectl -n <namespace> exec <release>-postgresql-0 -- psql -U postgres -d oneuptimedb -c "SELECT pg_terminate_backend(4123)"
+```
+
+OneUptime Health also names a table with more than a million dead rows, over a
+fifth of its live rows, that vacuum has not cleaned for a day. Once nothing
+holds vacuum back, vacuum the table the finding names:
+
+```console
+kubectl -n <namespace> exec <release>-postgresql-0 -- psql -U postgres -d oneuptimedb -c 'VACUUM (VERBOSE, ANALYZE) public."MonitorProbe"'
+```
+
+If it happens again, check that autovacuum is on, for PostgreSQL and for that
+table.
+
 ## Run it
 
 ```console

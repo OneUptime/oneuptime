@@ -257,6 +257,8 @@ const TROUBLESHOOTING_COVERAGE = {
     "Detected: probe-1 not running, and the server's probe check (no global probe reporting).",
   "OneUptime Health says PostgreSQL queries wait for a lock":
     "Detected: OneUptime's own check of PostgreSQL's lock waits (#12780), which names the session holding the lock and whether it runs a migration.",
+  "OneUptime Health says a PostgreSQL transaction has been open for hours":
+    "Detected: OneUptime's own check of what holds PostgreSQL's vacuum back (#12771), which names the session, prepared transaction or replication slot, and a table vacuum has not cleaned.",
   "You need one service's DEBUG lines":
     "Not: there is nothing to detect. The Admin Dashboard raises one service's log level for a while, in OneUptime Health > Diagnostic Logs.",
 };
