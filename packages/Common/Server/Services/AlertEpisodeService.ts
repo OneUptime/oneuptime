@@ -128,7 +128,9 @@ import Select from "../Types/Database/Select";
 import Alert from "../../Models/DatabaseModels/Alert";
 import StateMoveCheck from "../Utils/StateMoveCheck";
 import StateMoveUtil, { StateMoveRecord } from "../../Utils/StateMove";
-import AlertStatesChange from "../Utils/Alert/AlertStatesChange";
+import AlertStatesChange, {
+  AlertStatesChangeResult,
+} from "../Utils/Alert/AlertStatesChange";
 import {
   STATE_CHANGED_BY_EPISODE,
   STATE_CHANGED_WITH_EPISODE,
@@ -1928,20 +1930,25 @@ export class Service extends ProjectReferencesService<Model> {
    * Its members are read a page at a time, every one of them, and the
    * alerts of each page that move are moved together, as OneUptime
    * (AlertStatesChange, #12329): a few statements for a few hundred alerts,
-   * each with a row of its timeline and an entry in its feed, posted
-   * nowhere - the episode's own change is posted, once. An alert, or a page
-   * of them, that cannot be moved is logged, and the others go on.
+   * each with a row of its timeline and an entry in its feed, its move
+   * posted to its own channels only. An alert, or a page of them, that
+   * cannot be moved is logged, and the others go on.
+   *
+   * How many moved - together or on their own - is what it returns: the
+   * episode's own change says so, once, wherever it is posted (#12682).
    */
   @CaptureSpan()
   public async cascadeStateToMemberAlerts(data: {
     projectId: ObjectID;
     episodeId: ObjectID;
     alertStateId: ObjectID;
-  }): Promise<void> {
+  }): Promise<number> {
     const { projectId, episodeId, alertStateId } = data;
 
     // The project's list the alerts walk down, read once.
     let alertStates: Array<AlertState> | null = null;
+
+    let moved: number = 0;
 
     await AlertEpisodeMemberService.forEachBatchByKeyset({
       query: {
@@ -1976,7 +1983,7 @@ export class Service extends ProjectReferencesService<Model> {
             },
           }));
 
-        await this.moveMemberAlerts({
+        moved += await this.moveMemberAlerts({
           projectId: projectId,
           episodeId: episodeId,
           alertStateId: alertStateId,
@@ -1985,16 +1992,22 @@ export class Service extends ProjectReferencesService<Model> {
         });
       },
     });
+
+    return moved;
   }
 
-  // A page of the episode's alerts moved into its state (cascadeStateToMemberAlerts).
+  /*
+   * A page of the episode's alerts moved into its state
+   * (cascadeStateToMemberAlerts): how many moved. None when the page could
+   * not be moved, which is logged.
+   */
   private async moveMemberAlerts(data: {
     projectId: ObjectID;
     episodeId: ObjectID;
     alertStateId: ObjectID;
     alertIds: Array<ObjectID>;
     alertStates: Array<AlertState>;
-  }): Promise<void> {
+  }): Promise<number> {
     const { projectId, episodeId, alertStateId } = data;
 
     try {
@@ -2046,19 +2059,22 @@ export class Service extends ProjectReferencesService<Model> {
       }
 
       if (toMove.length === 0) {
-        return;
+        return 0;
       }
 
       /*
        * Held to the rule again under each alert's lock, against its own
-       * timeline. What follows each move - metrics, cards - runs on its own.
+       * timeline. What follows each move - its own channels told, metrics,
+       * cards - runs on its own.
        */
-      await AlertStatesChange.change({
+      const result: AlertStatesChangeResult = await AlertStatesChange.change({
         projectId: projectId,
         alertStateId: alertStateId,
         alertIds: toMove,
         rootCause: STATE_CHANGED_BY_EPISODE,
       });
+
+      return result.movedAlertIds.length + result.movedAloneAlertIds.length;
     } catch (error) {
       logger.error(
         `Failed to cascade the state change of episode ${episodeId.toString()} to ${data.alertIds.length} of its alerts: ${error}`,
@@ -2067,6 +2083,8 @@ export class Service extends ProjectReferencesService<Model> {
           alertEpisodeId: episodeId.toString(),
         } as LogAttributes,
       );
+
+      return 0;
     }
   }
 

@@ -1318,6 +1318,8 @@ import { DropWhoDidItKeysToUser1809189200000 } from "./1809189200000-DropWhoDidI
 import { KeepExceptionsOfADeletedAssignee1809189210000 } from "./1809189210000-KeepExceptionsOfADeletedAssignee";
 import { IndexEveryKeyToUser1809189220000 } from "./1809189220000-IndexEveryKeyToUser";
 import { IndexWhatCrossProjectSweepsRead1809189230000 } from "./1809189230000-IndexWhatCrossProjectSweepsRead";
+import { MarkIncidentEpisodePublicNotesAsTold1809189240000 } from "./1809189240000-MarkIncidentEpisodePublicNotesAsTold";
+import { IndexIncidentEpisodePublicNotesStillToTell1809189250000 } from "./1809189250000-IndexIncidentEpisodePublicNotesStillToTell";
 
 export default [
   InitialMigration,
@@ -2640,4 +2642,6 @@ export default [
   KeepExceptionsOfADeletedAssignee1809189210000,
   IndexEveryKeyToUser1809189220000,
   IndexWhatCrossProjectSweepsRead1809189230000,
+  MarkIncidentEpisodePublicNotesAsTold1809189240000,
+  IndexIncidentEpisodePublicNotesStillToTell1809189250000,
 ];

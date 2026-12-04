@@ -44,15 +44,17 @@ jest.mock("Common/Server/Utils/Logger", () => {
  *
  * `npm run doctor` (Scripts/Install/Doctor.js) and HelmChart/Public/diagnose.sh
  * read ONEUPTIME_SECRET from the installation's own configuration and present
- * it to the doctor's POST (CLUSTER_KEY_ROUTE_TOOL_CALLERS); ClusterKeyGuard
- * holds how each writes that request. Here each runs as it runs on a server,
- * with this machine's node - the doctor as `npm start` ends, in a folder with
- * a config.env, and the script diagnose.sh hands the app pod with the pod's
- * environment - against a server that answers the doctor's POST as the app's
- * check decides: ClusterKeyAuthorization.isAcceptedClusterKey, in a fresh
- * copy of the product loaded with the ONEUPTIME_SECRET the app runs with. So
- * the way the tools present a key and the way the app compares one cannot
- * drift apart.
+ * it to the doctor's POST, `npm run backup`'s report to the backup run's, and
+ * the ingress's certificate fetch (packages/Nginx/CertificateFetch.js, #12140)
+ * to the certificates' (CLUSTER_KEY_ROUTE_TOOL_CALLERS); ClusterKeyGuard holds
+ * how each writes that request. Here each runs as it runs on a server, with
+ * this machine's node - the doctor as `npm start` ends, in a folder with a
+ * config.env, the script diagnose.sh hands the app pod with the pod's
+ * environment, and the certificate fetch with the ingress's - against a
+ * server that answers each route as the app's check decides:
+ * ClusterKeyAuthorization.isAcceptedClusterKey, in a fresh copy of the
+ * product loaded with the ONEUPTIME_SECRET the app runs with. So the way the
+ * tools present a key and the way the app compares one cannot drift apart.
  */
 
 type ClusterKeyAuthorizationClass = typeof ClusterKeyAuthorizationType;
@@ -71,6 +73,16 @@ const DOCTOR_TOOL: string = "Scripts/Install/Doctor.js";
 const DIAGNOSE_TOOL: string = "HelmChart/Public/diagnose.sh";
 // `npm run backup`'s report of how the run went (#7026).
 const BACKUP_TOOL: string = "Scripts/Install/BackupScriptRun.js";
+// The ingress asking the app for the TLS certificates nginx serves (#12140).
+const INGRESS_TOOL: string = "packages/Nginx/CertificateFetch.js";
+
+// The path each tool's route is at on the app.
+const TOOL_PATHS: Record<string, string> = {
+  [DOCTOR_TOOL]: "/api/admin/health/doctor",
+  [DIAGNOSE_TOOL]: "/api/admin/health/doctor",
+  [BACKUP_TOOL]: "/api/admin/health/backup-run",
+  [INGRESS_TOOL]: "/api/ingress/certificates",
+};
 
 // What `npm start` runs Docker Compose through: it exports config.env's settings.
 const WITH_CONFIG: string = path.join(
@@ -332,6 +344,35 @@ const TOOL_RUNS: Record<string, ToolRun> = {
     },
     printed: "OneUptime was told about this backup",
   },
+  [INGRESS_TOOL]: {
+    run: async (
+      port: number,
+      key: string,
+      startApp: (configured: string) => void,
+    ): Promise<string> => {
+      // The ingress and the app run with the same ONEUPTIME_SECRET, as the chart and docker-compose.base.yml hand both.
+      startApp(key);
+
+      /*
+       * In the ingress's container: the app where nginx proxies to it. No
+       * PROVISION_SSL, so it asks for the custom domains' certificates
+       * alone, of which there are none: nothing is written.
+       */
+      return await runProgram(
+        process.execPath,
+        [path.join(REPOSITORY_ROOT, INGRESS_TOOL), "--once"],
+        {
+          env: {
+            SERVER_APP_HOSTNAME: "127.0.0.1",
+            APP_PORT: String(port),
+            ONEUPTIME_SECRET: key,
+          },
+        },
+      );
+    },
+    printed:
+      "Copied the custom domains' certificates from the app: 0 certificates, 0 files written.",
+  },
 };
 
 describe("the key the installation's own tools present is the key the app accepts", () => {
@@ -340,11 +381,31 @@ describe("the key the installation's own tools present is the key the app accept
   let accepts: (presented: unknown) => boolean = (): boolean => {
     return false;
   };
-  // Whether the app accepted each key presented to the doctor's POST.
+  // Whether the app accepted each key presented to a tool's route.
   const answered: Array<boolean> = [];
 
   beforeAll(async () => {
     server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      if (req.method === "POST" && req.url === toolCaller(INGRESS_TOOL).path) {
+        const isAccepted: boolean = accepts(req.headers["clusterkey"]);
+
+        answered.push(isAccepted);
+
+        // As IngressCertificates answers: its lines, then the last one, or the check's refusal.
+        res.writeHead(
+          isAccepted ? 200 : 400,
+          isAccepted
+            ? { "content-type": "application/x-ndjson; charset=utf-8" }
+            : { "content-type": "application/json" },
+        );
+        res.end(
+          isAccepted
+            ? `${JSON.stringify({ end: true, etag: "e0", unchanged: false, count: 0 })}\n`
+            : JSON.stringify({ message: "Invalid cluster key provided" }),
+        );
+        return;
+      }
+
       if (
         req.method === "POST" &&
         (req.url === toolCaller(DOCTOR_TOOL).path ||
@@ -388,7 +449,7 @@ describe("the key the installation's own tools present is the key the app accept
     });
   });
 
-  test("every tool that presents the key is run here, at the doctor's path or the backup run's", () => {
+  test("every tool that presents the key is run here, at its route's path", () => {
     expect(Object.keys(TOOL_RUNS).sort()).toEqual(
       CLUSTER_KEY_ROUTE_TOOL_CALLERS.map(
         (entry: ClusterKeyRouteToolCaller): string => {
@@ -400,10 +461,7 @@ describe("the key the installation's own tools present is the key the app accept
     for (const entry of CLUSTER_KEY_ROUTE_TOOL_CALLERS) {
       expect({ tool: entry.tool, path: entry.path }).toEqual({
         tool: entry.tool,
-        path:
-          entry.tool === BACKUP_TOOL
-            ? "/api/admin/health/backup-run"
-            : toolCaller(DOCTOR_TOOL).path,
+        path: TOOL_PATHS[entry.tool],
       });
     }
   });

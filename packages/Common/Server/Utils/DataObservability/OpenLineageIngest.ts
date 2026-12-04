@@ -30,6 +30,7 @@ import {
 import { JSONArray, JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import ServiceType from "../../../Types/Telemetry/ServiceType";
+import PartialEntity from "../../../Types/Database/PartialEntity";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import DataAssetLineageService from "../../Services/DataAssetLineageService";
 import DataAssetLineageSource from "../../../Types/DataObservability/DataAssetLineageSource";
@@ -204,6 +205,51 @@ export interface LineageEdgeToKeep {
   upstreamDataAssetId: string | null;
   downstreamDataAssetId: string;
   columnMappings?: Array<DataColumnMapping> | undefined;
+}
+
+// An edge no event kept before, under its key.
+interface NewLineageEdge {
+  edgeKey: string;
+  edge: LineageEdgeToKeep;
+}
+
+/*
+ * The most new edges one INSERT creates (#12296): a dbt upload's thousand
+ * edges a call in two statements, well under Postgres' limit of bound
+ * parameters.
+ */
+export const LINEAGE_EDGES_PER_INSERT: number = 500;
+
+// A pipeline's edge as it is first kept: seen first, and last, now.
+export function buildPipelineLineageEdge(data: {
+  projectId: ObjectID;
+  pipelineId: ObjectID;
+  edgeKey: string;
+  edge: LineageEdgeToKeep;
+  at: Date;
+}): DataAssetLineage {
+  const created: DataAssetLineage = new DataAssetLineage();
+  created.projectId = data.projectId;
+
+  if (data.edge.upstreamDataAssetId) {
+    created.upstreamDataAssetId = new ObjectID(data.edge.upstreamDataAssetId);
+  }
+
+  created.downstreamDataAssetId = new ObjectID(data.edge.downstreamDataAssetId);
+  created.dataPipelineId = data.pipelineId;
+  created.source = DataAssetLineageSource.Pipeline;
+  created.edgeKey = data.edgeKey;
+  created.firstSeenAt = data.at;
+  created.lastSeenAt = data.at;
+
+  if (data.edge.columnMappings && data.edge.columnMappings.length > 0) {
+    created.columnMappings = mergeColumnMappings(
+      data.edge.columnMappings,
+      [],
+    ) as unknown as JSONArray;
+  }
+
+  return created;
 }
 
 /*
@@ -793,6 +839,14 @@ export default class OpenLineageIngest {
    * one kept has its last sighting moved, at most hourly and never back -
    * a connector writing a whole schema does not write every edge on every
    * sync.
+   *
+   * Each kind in as few statements as it takes (#12296): the new edges in
+   * one INSERT per LINEAGE_EDGES_PER_INSERT, and the ones moved on in one
+   * UPDATE per thousand (updateManyByIdWithoutHooks) - where each edge was
+   * a statement of its own, thousands on every dbt run of a large project
+   * while its upload waited. The new ones first: they are never refused
+   * (createLineageEdges), and a write moving the others on that fails is
+   * thrown, as it was.
    */
   public static async upsertLineageEdges(data: {
     projectId: ObjectID;
@@ -835,6 +889,13 @@ export default class OpenLineageIngest {
       }
     }
 
+    // The new edges, and the kept ones whose last sighting moves on, in order.
+    const newEdges: Array<NewLineageEdge> = [];
+    const movedOn: Array<{
+      id: ObjectID;
+      data: PartialEntity<DataAssetLineage>;
+    }> = [];
+
     for (const [edgeKey, edge] of byKey) {
       const existing: DataAssetLineage | undefined = keptByKey.get(edgeKey);
 
@@ -856,7 +917,7 @@ export default class OpenLineageIngest {
           data.at.getTime() - lastSeenAt >=
             PIPELINE_EDGE_SEEN_PRECISION_IN_SECONDS * 1000
         ) {
-          await DataAssetLineageService.updateColumnsByIdWithoutHooks({
+          movedOn.push({
             id: existing.id,
             data: {
               lastSeenAt: data.at,
@@ -868,38 +929,82 @@ export default class OpenLineageIngest {
         continue;
       }
 
-      const created: DataAssetLineage = new DataAssetLineage();
-      created.projectId = data.projectId;
-      if (edge.upstreamDataAssetId) {
-        created.upstreamDataAssetId = new ObjectID(edge.upstreamDataAssetId);
-      }
+      newEdges.push({ edgeKey, edge });
+    }
 
-      created.downstreamDataAssetId = new ObjectID(edge.downstreamDataAssetId);
-      created.dataPipelineId = data.pipelineId;
-      created.source = DataAssetLineageSource.Pipeline;
-      created.edgeKey = edgeKey;
-      created.firstSeenAt = data.at;
-      created.lastSeenAt = data.at;
+    await this.createLineageEdges({
+      projectId: data.projectId,
+      pipelineId: data.pipelineId,
+      edges: newEdges,
+      at: data.at,
+    });
 
-      if (edge.columnMappings && edge.columnMappings.length > 0) {
-        created.columnMappings = mergeColumnMappings(
-          edge.columnMappings,
-          [],
-        ) as unknown as JSONArray;
-      }
+    if (movedOn.length > 0) {
+      await DataAssetLineageService.updateManyByIdWithoutHooks({
+        rows: movedOn,
+      });
+    }
+  }
+
+  /*
+   * New edges, in one INSERT per LINEAGE_EDGES_PER_INSERT. Another event of
+   * the run may have kept one first: the key is unique, so that edge's
+   * INSERT is refused, and the rest of its chunk with it. The chunk's edges
+   * are then created one at a time, as each was before, so only that edge
+   * is not - and it is said, as it was. Never throws.
+   */
+  private static async createLineageEdges(data: {
+    projectId: ObjectID;
+    pipelineId: ObjectID;
+    edges: Array<NewLineageEdge>;
+    at: Date;
+  }): Promise<void> {
+    const rowOf: (newEdge: NewLineageEdge) => DataAssetLineage = (
+      newEdge: NewLineageEdge,
+    ): DataAssetLineage => {
+      return buildPipelineLineageEdge({
+        projectId: data.projectId,
+        pipelineId: data.pipelineId,
+        edgeKey: newEdge.edgeKey,
+        edge: newEdge.edge,
+        at: data.at,
+      });
+    };
+
+    for (
+      let start: number = 0;
+      start < data.edges.length;
+      start += LINEAGE_EDGES_PER_INSERT
+    ) {
+      const chunk: Array<NewLineageEdge> = data.edges.slice(
+        start,
+        start + LINEAGE_EDGES_PER_INSERT,
+      );
 
       try {
-        await DataAssetLineageService.create({
-          data: created,
+        await DataAssetLineageService.createMany({
+          items: chunk.map(rowOf),
           props: { isRoot: true },
         });
-      } catch (error) {
-        // Another event of the run kept it first (the key is unique).
-        logger.debug(
-          `Data Observability: lineage edge ${edgeKey} was not created: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
+        continue;
+      } catch {
+        // One at a time, each on a row of its own: createMany prepared these.
+      }
+
+      for (const newEdge of chunk) {
+        try {
+          await DataAssetLineageService.create({
+            data: rowOf(newEdge),
+            props: { isRoot: true },
+          });
+        } catch (error) {
+          // Another event of the run kept it first (the key is unique).
+          logger.debug(
+            `Data Observability: lineage edge ${newEdge.edgeKey} was not created: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
       }
     }
   }

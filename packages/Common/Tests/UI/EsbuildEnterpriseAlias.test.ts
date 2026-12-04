@@ -623,6 +623,9 @@ describe("the real frontends", () => {
   interface ProbedBuild {
     alias: Record<string, string>;
     keys: Array<string>;
+    // The fields of what createConfig returned for the frontend's own call.
+    createdKeys: Array<string> | null;
+    assetNames: string;
     log: Array<string>;
   }
 
@@ -642,10 +645,19 @@ describe("the real frontends", () => {
       console.log = function () {
         log.push(Array.prototype.join.call(arguments, " "));
       };
+      const createConfig = config.createConfig;
+      let createdKeys = null;
+      config.createConfig = function () {
+        const created = createConfig.apply(this, arguments);
+        createdKeys = Object.keys(created);
+        return created;
+      };
       function report(built) {
         originalLog(JSON.stringify({
           alias: built.alias,
           keys: Object.keys(built),
+          createdKeys: createdKeys,
+          assetNames: built.assetNames,
           log: log,
         }));
       }
@@ -663,30 +675,6 @@ describe("the real frontends", () => {
 
     return JSON.parse(output) as ProbedBuild;
   }
-
-  const EXPECTED_CONFIG_KEYS: Array<string> = [
-    "entryPoints",
-    "bundle",
-    "outdir",
-    "format",
-    "platform",
-    "target",
-    "sourcemap",
-    "minify",
-    "keepNames",
-    // Letters outside ASCII written as they are (#8650).
-    "charset",
-    "treeShaking",
-    "splitting",
-    "publicPath",
-    "define",
-    "external",
-    "alias",
-    "plugins",
-    "loader",
-    "resolveExtensions",
-    "metafile",
-  ];
 
   test.each([
     [
@@ -728,8 +716,20 @@ describe("the real frontends", () => {
         expect.arrayContaining(["react", "react-dom", "i18next"]),
       );
 
-      // additionalAlias only: no new top-level config keys.
-      expect([...probed.keys].sort()).toEqual([...EXPECTED_CONFIG_KEYS].sort());
+      /*
+       * additionalAlias only: the frontend builds with exactly the fields
+       * createConfig made for it, and adds none of its own. Which fields
+       * those are is EsbuildConfig.test.ts's to list: a field createConfig
+       * gains (charset for #8650, assetNames for #12421) is not a field this
+       * frontend added.
+       */
+      expect(probed.createdKeys).not.toBeNull();
+      expect([...probed.keys].sort()).toEqual(
+        [...(probed.createdKeys as Array<string>)].sort(),
+      );
+
+      // Among them, an imported image's file is named for its content (#12421).
+      expect(probed.assetNames).toBe("assets/[name]-[hash]");
 
       expect(probed.log).toContain(
         `${name}: building the Community Edition UI (ONEUPTIME_EDITION=community)`,

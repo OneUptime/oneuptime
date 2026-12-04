@@ -16,6 +16,12 @@
  * later, then 10, 20, 40, and every 60 after that, and 5 again once a run
  * has lasted five minutes.
  *
+ * The sidecar copies the certificates from the app (CertificateFetch.js)
+ * first. When that one cannot ask the app, it exits with
+ * SIDECAR_FALL_BACK_STATUS, and run.sh starts the sidecar that copies them
+ * from the database (Index.ts) instead, at once, for as long as the
+ * container runs.
+ *
  * These run run.sh's own functions in bash, with small scripts in place of
  * nginx, the sidecar and the wait before a restart, which records the delay
  * it was asked for and waits 50 ms instead.
@@ -101,12 +107,15 @@ setInterval(() => {
 /*
  * The sidecar: its Nth run follows line N of sidecar-plan: "exit <status>",
  * "killed" (SIGKILL, as the kernel's out-of-memory killer sends), or
- * "run <seconds>" and then exit 1. With no line it runs until SIGTERM.
+ * "run <seconds>" and then exit 1. With no line it runs until SIGTERM. Each
+ * run records which sidecar it was started as, "app" or "database", in
+ * sidecar-kinds, when it was started as one.
  */
 const SIDECAR_STUB = `#!/bin/bash
 log() { echo "$*" >> "$STUB_DIR/log"; }
 run=$(( $(cat "$STUB_DIR/sidecar-runs" 2>/dev/null || echo 0) + 1 ))
 echo "$run" > "$STUB_DIR/sidecar-runs"
+[ -z "$1" ] || echo "$run $1" >> "$STUB_DIR/sidecar-kinds"
 log "sidecar $run started $$"
 trap 'log "sidecar $run TERM"; exit 0' TERM
 plan=$(sed -n "\${run}p" "$STUB_DIR/sidecar-plan" 2>/dev/null)
@@ -535,17 +544,187 @@ test(
   },
 );
 
-test("run.sh ends by running nginx and the sidecar from package.json's start script under run_nginx_and_sidecar", () => {
+/*
+ * The two sidecars (#12140): from the app, CertificateFetch.js, which run.sh
+ * starts first, and from the database, Index.ts through package.json's start
+ * script, which it starts instead once the first exits with
+ * SIDECAR_FALL_BACK_STATUS: it cannot ask the app.
+ */
+const FALL_BACK_STATUS = (() => {
+  const match = /^SIDECAR_FALL_BACK_STATUS=(\d+)$/m.exec(
+    fs.readFileSync(RUN_SCRIPT_PATH, "utf8"),
+  );
+  return match ? match[1] : "SIDECAR_FALL_BACK_STATUS missing in run.sh";
+})();
+
+function startRunShWithBothSidecars(stubs, environment = {}) {
+  const sidecar = path.join(stubs.directory, "sidecar");
+  return startRunSh(stubs, {
+    SIDECAR_START_CMD: `exec '${sidecar}' app`,
+    SIDECAR_FROM_DATABASE_START_CMD: `exec '${sidecar}' database`,
+    SIDECAR_FALL_BACK_STATUS: FALL_BACK_STATUS,
+    ...environment,
+  });
+}
+
+function kindsOf(stubs) {
+  return readLines(stubs, "sidecar-kinds");
+}
+
+const SWITCH_MESSAGE =
+  "run.sh: the certificate sidecar cannot ask the app for the certificates, so it copies them from the database instead, for as long as this container runs.";
+
+function switchesIn(stderr) {
+  return stderr.split("\n").filter((line) => {
+    return line === SWITCH_MESSAGE;
+  }).length;
+}
+
+test(
+  "when the sidecar from the app cannot ask it, the sidecar from the database starts at once, and is the one that starts again from then on",
+  { skip: bashSkipReason },
+  async () => {
+    const stubs = makeStubs([`exit ${FALL_BACK_STATUS}`, "exit 1"]);
+    const run = startRunShWithBothSidecars(stubs);
+    try {
+      await until("nginx, and the sidecar's third run", () => {
+        return started(stubs, 3);
+      });
+
+      assert.deepEqual(kindsOf(stubs), ["1 app", "2 database", "3 database"]);
+      // The database's started without a wait; its exit is restarted as before.
+      assert.deepEqual(
+        delaysOf(stubs).map((delay) => {
+          return delay.seconds;
+        }),
+        ["5"],
+      );
+      assert.equal(switchesIn(run.stderr()), 1);
+      assert.deepEqual(exitStatusesIn(run.stderr()), ["1"]);
+      assert.ok(isRunning(nginxPidOf(stubs)), "nginx is still running");
+      assert.equal(run.child.exitCode, null, "run.sh is still running");
+
+      run.child.kill("SIGTERM");
+      const exit = await exitOf(run);
+      assert.equal(exit.code, 0);
+      assert.ok(logOf(stubs).includes("sidecar 3 TERM"));
+    } finally {
+      cleanUp(stubs, run);
+    }
+  },
+);
+
+test(
+  "when the sidecar from the app exits otherwise, it starts again from the app, as any sidecar starts again",
+  { skip: bashSkipReason },
+  async () => {
+    const stubs = makeStubs(["exit 1", "killed"]);
+    const run = startRunShWithBothSidecars(stubs);
+    try {
+      await until("nginx, and the sidecar's third run", () => {
+        return started(stubs, 3);
+      });
+
+      assert.deepEqual(kindsOf(stubs), ["1 app", "2 app", "3 app"]);
+      assert.deepEqual(
+        delaysOf(stubs).map((delay) => {
+          return delay.seconds;
+        }),
+        ["5", "10"],
+      );
+      assert.equal(switchesIn(run.stderr()), 0);
+    } finally {
+      cleanUp(stubs, run);
+    }
+  },
+);
+
+test(
+  "the sidecar from the database exiting with the fall-back status starts again as after any exit, from the database",
+  { skip: bashSkipReason },
+  async () => {
+    const stubs = makeStubs([
+      `exit ${FALL_BACK_STATUS}`,
+      `exit ${FALL_BACK_STATUS}`,
+    ]);
+    const run = startRunShWithBothSidecars(stubs);
+    try {
+      await until("nginx, and the sidecar's third run", () => {
+        return started(stubs, 3);
+      });
+
+      assert.deepEqual(kindsOf(stubs), ["1 app", "2 database", "3 database"]);
+      assert.deepEqual(
+        delaysOf(stubs).map((delay) => {
+          return delay.seconds;
+        }),
+        ["5"],
+      );
+      assert.equal(switchesIn(run.stderr()), 1);
+      assert.deepEqual(exitStatusesIn(run.stderr()), [FALL_BACK_STATUS]);
+    } finally {
+      cleanUp(stubs, run);
+    }
+  },
+);
+
+test(
+  "on SIGTERM just after the switch, the sidecar from the database gets SIGTERM, and the container exits 0",
+  { skip: bashSkipReason },
+  async () => {
+    const stubs = makeStubs([`exit ${FALL_BACK_STATUS}`]);
+    const run = startRunShWithBothSidecars(stubs);
+    try {
+      await until("nginx, and the sidecar from the database", () => {
+        return started(stubs, 2);
+      });
+      assert.deepEqual(kindsOf(stubs), ["1 app", "2 database"]);
+
+      run.child.kill("SIGTERM");
+      const exit = await exitOf(run);
+      assert.equal(exit.code, 0);
+      const log = logOf(stubs);
+      assert.ok(log.includes("nginx QUIT"), log.join(" | "));
+      assert.ok(log.includes("sidecar 2 TERM"), log.join(" | "));
+    } finally {
+      cleanUp(stubs, run);
+    }
+  },
+);
+
+test("run.sh ends by running nginx and the sidecar, from the app first, and from package.json's start script once CertificateFetch.js exits with its fall-back status", () => {
   const source = fs.readFileSync(RUN_SCRIPT_PATH, "utf8");
   const lines = source.split("\n").filter((line) => {
     return line.trim() && !line.trim().startsWith("#");
   });
-  assert.equal(lines[lines.length - 1], "run_nginx_and_sidecar");
-  assert.equal(
-    lines[lines.length - 2],
-    `SIDECAR_START_CMD=$(node -e 'process.stdout.write(require("./package.json").scripts.start)')`,
+  assert.deepEqual(lines.slice(-5), [
+    'SIDECAR_FROM_APP_START_CMD="exec node CertificateFetch.js"',
+    `SIDECAR_FROM_DATABASE_START_CMD=$(node -e 'process.stdout.write(require("./package.json").scripts.start)')`,
+    `SIDECAR_FALL_BACK_STATUS=${FALL_BACK_STATUS}`,
+    "SIDECAR_START_CMD=$SIDECAR_FROM_APP_START_CMD",
+    "run_nginx_and_sidecar",
+  ]);
+
+  // The status CertificateFetch.js exits with when it cannot ask the app.
+  const CertificateFetch = require(
+    path.join(NGINX_DIRECTORY, "CertificateFetch.js"),
   );
+  assert.equal(
+    String(CertificateFetch.FALL_BACK_EXIT_STATUS),
+    FALL_BACK_STATUS,
+  );
+
   // Outside the function, nothing waits on the children, as `wait -n` did.
   const outside = source.slice(0, source.indexOf("\nstart_sidecar() {"));
   assert.doesNotMatch(outside, /^\s*wait\b/m);
+});
+
+test("the ingress image holds CertificateFetch.js where run.sh starts it: the package's folder, whole", () => {
+  const dockerfile = fs.readFileSync(
+    path.join(NGINX_DIRECTORY, "Dockerfile.tpl"),
+    "utf8",
+  );
+  assert.match(dockerfile, /^COPY \.\/packages\/Nginx \/usr\/src\/app$/m);
+  assert.match(dockerfile, /^WORKDIR \/usr\/src\/app$/m);
+  assert.doesNotMatch(dockerfile, /CertificateFetch/);
 });

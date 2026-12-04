@@ -36,9 +36,13 @@ import { IndexMetadata } from "typeorm/metadata/IndexMetadata";
  *     row ever written - all told but a handful - and a second for every row
  *     the job marked told.
  *
- * The flag no job reads - an episode's public note's, whose owners no job
- * tells of it - loses its full index and gains none: it stays false on every
- * row, so an index of the rows still to tell of would hold every row.
+ * The flag no job read then - an episode's public note's, whose owners no
+ * job told of it - loses its full index and gains none: it stayed false on
+ * every row, so an index of the rows still to tell of would have held every
+ * row. #12667's job reads it now, and IndexIncidentEpisodePublicNotesStillToTell
+ * builds its backlog index once the notes already published are marked told
+ * (MarkIncidentEpisodePublicNotesAsToldMigration): the models below declare
+ * it.
  *
  * Online and outside a transaction (OnlineDdl); down() builds the full ones
  * again as the migrations that first built them did, then drops the partial
@@ -92,8 +96,9 @@ const EXPECTED_FLAGS: ReadonlyArray<[string, string]> = [
 ];
 
 /*
- * The flag the issue names that no job reads: no job tells an episode's
- * owners of its public notes, so it stays false on every row.
+ * The flag the issue names that no job read when this migration was
+ * generated: no job told an episode's owners of its public notes then
+ * (#12667's does now).
  */
 const UNREAD_FLAGS: ReadonlyArray<[string, string]> = [
   ["IncidentEpisodePublicNote", "isOwnerNotified"],
@@ -227,7 +232,7 @@ describe(MIGRATION_NAME, () => {
     );
   });
 
-  test("up() drops the full index of the flag no job reads, and builds nothing in its place", async () => {
+  test("up() drops the full index of the flag no job read then, and builds nothing in its place", async () => {
     const up: Array<string> = await statementsOf(
       (runner: QueryRunner) => {
         return migration.up(runner);
@@ -306,7 +311,7 @@ describe(MIGRATION_NAME, () => {
   });
 });
 
-describe("the models #12215's migration was generated from", () => {
+describe("the models #12215's migration, and #12667's after it, were generated from", () => {
   let metadatas: ReadonlyArray<EntityMetadata> = [];
 
   beforeAll(async () => {
@@ -350,18 +355,11 @@ describe("the models #12215's migration was generated from", () => {
     });
   }
 
-  test.each(UNREAD_FLAGS)(
-    "%s indexes %s not at all: no job reads it",
-    (table: string, flag: string) => {
-      expect(
-        indexesOnFlag(table, flag).map((index: IndexMetadata): string => {
-          return index.name;
-        }),
-      ).toEqual([]);
-    },
-  );
-
-  test.each(EXPECTED_FLAGS)(
+  /*
+   * Every flag, the one no job read then too: #12667's job reads it now,
+   * and a later migration builds its backlog index.
+   */
+  test.each(ALL_FLAGS)(
     "%s indexes %s only as its backlog: the rows still to tell of, in the job's order, under TypeORM's name for it",
     (table: string, flag: string) => {
       const onTheFlag: Array<IndexMetadata> = indexesOnFlag(table, flag);

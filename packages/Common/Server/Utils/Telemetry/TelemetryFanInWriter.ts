@@ -698,6 +698,11 @@ const RETRYABLE_SOCKET_CODES: Set<string> = new Set([
  * TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS partitions (insertGroupWithRetry).
  * Its rows are then stored a part per day they fall on, as the flush would
  * have stored them; rows over more days than even that fail, alone, at once.
+ *
+ * Since #12509 every insert the writer makes allows that many partitions
+ * itself (readAsyncInsertBufferSettingsFromEnv), so a flush is refused only
+ * when its rows fall on more than 1,000 days, and what is above is for that
+ * flush, or for a writer made without those settings.
  */
 const TOO_MANY_PARTITIONS_MESSAGE: RegExp =
   /too many partitions for single insert block/i;
@@ -978,6 +983,43 @@ export function readWriterWaitForAsyncInsertFromEnv(): boolean | undefined {
   return undefined;
 }
 
+/*
+ * BACK-FILLED ROWS STORED IN THE FLUSH THEY ARE MERGED INTO (#12509).
+ *
+ * An async insert's settings are its flush's: ClickHouse merges into one
+ * flush only the inserts whose settings are equal, and writes the flush
+ * with them. So every insert raises max_partitions_per_insert_block from
+ * 100 to TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS (1,000 days, about 2.7
+ * years), the limit an insert made again after a refusal has had since
+ * #12221, and rows a collector back-fills over months are stored in the
+ * flush they share with other clients' rows, a part per day as the insert
+ * made again stored them. Before, ClickHouse refused that whole flush:
+ *
+ *   - waiting for flushes (TELEMETRY_WAIT_FOR_ASYNC_INSERT, the default),
+ *     every insert in it failed and was made again on its own: a part each
+ *     for every client's rows, where the flush writes one;
+ *   - not waiting, nobody heard of it, and every client's rows in it were
+ *     lost;
+ *   - on a cluster of shards, where the rows go through the Distributed
+ *     table, a shard's slice is sent to it later, in the background, with
+ *     these settings. A slice over more than 100 days was refused there,
+ *     out of the writer's sight. Waiting for flushes, the send failed and
+ *     was tried again for good, and every slice queued after it for that
+ *     shard waited behind it. Not waiting, the shard took the slice into
+ *     its own buffer and lost it, the other clients' rows in it with it.
+ *     A slice now carries the same 1,000 days.
+ *
+ * A flush whose rows fall on more than 1,000 days is still refused, and
+ * made again by each writer on its own (TOO MANY PARTITIONS FOR ONE INSERT,
+ * above).
+ */
+export const TELEMETRY_INSERT_MAX_PARTITIONS_SETTINGS: ClickHouseSettings = {
+  // A UInt64 setting, which the client types as a string.
+  max_partitions_per_insert_block: String(
+    TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS,
+  ),
+};
+
 export function readAsyncInsertBufferSettingsFromEnv(): ClickHouseSettings {
   const waitForAsyncInsert: boolean | undefined =
     readWriterWaitForAsyncInsertFromEnv();
@@ -994,6 +1036,7 @@ export function readAsyncInsertBufferSettingsFromEnv(): ClickHouseSettings {
       "TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS",
       DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS,
     ),
+    ...TELEMETRY_INSERT_MAX_PARTITIONS_SETTINGS,
     ...(waitForAsyncInsert !== undefined
       ? { wait_for_async_insert: waitForAsyncInsert ? 1 : 0 }
       : {}),

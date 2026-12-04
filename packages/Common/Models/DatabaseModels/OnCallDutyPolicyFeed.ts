@@ -14,6 +14,7 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -90,6 +91,7 @@ export enum OnCallDutyPolicyFeedEventType {
 })
 @CrudApiEndpoint(new Route("/on-call-duty-policy-feed"))
 @OwnedThrough("onCallDutyPolicyId", OnCallDutyPolicy)
+@TimeOrderedIds()
 @Entity({
   name: "OnCallDutyPolicyFeed",
 })

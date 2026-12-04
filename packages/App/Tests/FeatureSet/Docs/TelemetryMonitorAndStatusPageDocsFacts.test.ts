@@ -2686,8 +2686,16 @@ describe("the Profiles monitor's criteria", () => {
       readSource("Common/Server/Services/ProfileAggregationService.ts"),
     );
 
+    /*
+     * The stacks whose frames match, a sample's own or, written without
+     * them, its stack's stored frames (appendFramesMatch, #12234).
+     */
+    expect(query).toContain("SELECT toFloat64(sumIf(value, `;");
     expect(query).toContain(
-      "toFloat64(sumIf(value, arrayExists(x -> positionCaseInsensitiveUTF8(x, ${{ type: TableColumnType.Text, value: request.frameText, }}) > 0, stacktrace))) AS matchedValue, toFloat64(sum(value)) AS windowTotal,",
+      "framesFilter: SQL`arrayExists(x -> positionCaseInsensitiveUTF8(x, ${{ type: TableColumnType.Text, value: request.frameText, }}) > 0, stacktrace)`, });",
+    );
+    expect(query).toContain(
+      "statement.append(SQL`)) AS matchedValue, toFloat64(sum(value)) AS windowTotal,",
     );
     expect(oneLine(PROFILES)).toContain(
       "**Function Share (in %)** is the share of the window's time, from 0 to 100, that ran through the monitor's function: each stack with a frame that matches `functionName` counts once, whatever its depth, so the function's own code and everything it calls are both in it.",

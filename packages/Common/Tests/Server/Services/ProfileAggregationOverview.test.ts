@@ -715,6 +715,15 @@ describe("ProfileAggregationService.getStackShare", () => {
     );
     expect(values).toContain("parseOrder");
 
+    /*
+     * A sample written without its frames matches by its stack's stored
+     * frames (#12234), looked up for the frameless samples' stacks only.
+     */
+    expect(statement.query).toMatch(
+      /OR \(empty\(stacktrace\) AND stacktraceHash GLOBAL IN \(SELECT stacktraceHash FROM \{p\d+:Identifier\} WHERE projectId = \{p\d+:String\} AND stacktraceHash GLOBAL IN \(SELECT stacktraceHash FROM \{p\d+:Identifier\}/,
+    );
+    expect(values).toContain(AnalyticsTableName.ProfileStack);
+
     // The profiles are the monitor's, read from the Profile table.
     expect(statement.query).toMatch(
       /profileId GLOBAL IN \(SELECT profileId FROM/,
