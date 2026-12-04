@@ -136,7 +136,9 @@ side, and OneUptime emails its master admins when one crosses its threshold:
 - **Valkey's memory runs high.** It refuses new writes at its cap, by design,
   rather than evict queued work (Health > Redis).
 - **ClickHouse's disk fills.** A disk 80% used or more is near its limit,
-  and ClickHouse stops saving telemetry once one is full. Raise
+  and so is one forecast to fill within 14 days at the telemetry it takes a
+  day and keeps (Health > Capacity shows each limit's last 30 days and when
+  it runs out). ClickHouse stops saving telemetry once a disk is full. Raise
   `clickhouse.persistence.size` (a bigger profile does not grow an existing
   volume) or keep less telemetry (Health > ClickHouse).
 - **Pods sit at their limits.** A service at its most pods with its CPU near

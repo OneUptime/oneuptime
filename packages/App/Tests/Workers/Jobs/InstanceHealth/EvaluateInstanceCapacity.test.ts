@@ -9,6 +9,7 @@ import UserService from "Common/Server/Services/UserService";
 import CreateBy from "Common/Server/Types/Database/CreateBy";
 import FindOneBy from "Common/Server/Types/Database/FindOneBy";
 import { readInstanceCapacityFacts } from "Common/Server/Utils/InstanceHealth/InstanceCapacity";
+import * as InstanceCapacitySamples from "Common/Server/Utils/InstanceHealth/InstanceCapacitySamples";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 import Email from "Common/Types/Email";
@@ -22,6 +23,10 @@ import InstanceCapacityUtil, {
   InstanceCapacityState,
   InstanceCapacityValkey,
 } from "Common/Types/InstanceCapacity/InstanceCapacity";
+import {
+  InstanceCapacityForecast,
+  InstanceCapacityForecastBasis,
+} from "Common/Types/InstanceCapacity/InstanceCapacityForecast";
 import ObjectID from "Common/Types/ObjectID";
 import { ServerInstallKind } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
@@ -138,6 +143,35 @@ const clickhouseDiskAt: (
       },
     ],
     clickhouseDiskSettings: { isNotificationOn, nearLimitPercent: 80 },
+  });
+};
+
+// ClickHouse's disk at a share of 100 GB, forecast to fill in `days` (#12799).
+const clickhouseDiskFillingIn: (
+  days: number,
+  percent?: number,
+) => InstanceCapacityFacts = (
+  days: number,
+  percent: number = 40,
+): InstanceCapacityFacts => {
+  const forecast: InstanceCapacityForecast = {
+    state: "days",
+    days,
+    perDay: ((100 - percent) * GB) / days,
+    basis: InstanceCapacityForecastBasis.Partitions,
+    fullAt: new Date(now.getTime() + days * 24 * 60 * MINUTE).toISOString(),
+  };
+
+  return healthyFacts({
+    clickhouseDisks: [
+      {
+        host: "chi-oneuptime-0-0",
+        diskName: "default",
+        usedBytes: percent * GB,
+        totalBytes: 100 * GB,
+        forecast,
+      },
+    ],
   });
 };
 
@@ -418,8 +452,9 @@ describe("a capacity check as the state machine takes it", () => {
     expect(near!.details[1]!.text).toBe(
       "ClickHouse's disk default on chi-oneuptime-0-0 is 81% full: 81 GB of 100 GB used.",
     );
+    // And by when it fills (#12799), which this disk was not forecast to: a count kept with its word.
     expect(near!.details[2]!.text).toBe(
-      "Near the limit from 80%, healthy again below 75%. Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Near the limit from 80%, healthy again below 75%. Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS. Near the limit too once it is forecast to fill within 14\u00A0days; within 3\u00A0days, master admins are emailed again.",
     );
     expect(near!.remediation).toBe(
       "Give ClickHouse more disk: raise clickhouse.persistence.size in the Helm values (clickhouseOperator.altinity.persistence.size with the Altinity operator) and run helm upgrade. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page.",
@@ -437,6 +472,64 @@ describe("a capacity check as the state machine takes it", () => {
     expect(critical!.subject).toContain(
       "ACTION REQUIRED: ClickHouse's disk is almost full (93% used)",
     );
+  });
+
+  test("ClickHouse's disk forecast to fill within two weeks is near its limit however full, and says when (#12799)", () => {
+    const filling: InstanceHealthCheckResult | null = evaluateWith(
+      clickhouseDiskFillingIn(6),
+      InstanceCapacityCheck.ClickhouseDisk,
+    );
+
+    expect(filling!.isBreaching).toBe(true);
+    expect(filling!.isCritical).toBe(false);
+    expect(filling!.subject).toContain(
+      "ACTION REQUIRED: ClickHouse's disk fills in about 6\u00A0days (40% used)",
+    );
+
+    const fillsAround: string = OneUptimeDate.getDateAsLocalDayMonthYearString(
+      new Date(now.getTime() + 6 * 24 * 60 * MINUTE),
+    );
+
+    expect(filling!.details[2]).toEqual({
+      title: "When it runs out: ",
+      text: `At 10\u00A0GB a day, it fills in about 6\u00A0days, around ${fillsAround}.`,
+    });
+    // Its limit and its setting follow, as without a forecast.
+    expect(filling!.details[3]!.title).toBe("Its limit: ");
+    expect(filling!.details[4]!.title).toBe("The setting to change: ");
+    expect(filling!.remediation).toBe(filling!.details[4]!.text);
+    // The log's record keeps English's plain spaces, as stored records do.
+    expect(filling!.breachMessage).toBe(
+      `ClickHouse disk: near the limit. ClickHouse's disk default on chi-oneuptime-0-0 is 40% full: 40\u00A0GB of 100\u00A0GB used. At 10\u00A0GB a day, it fills in about 6 days, around ${fillsAround}.`,
+    );
+
+    // Within three days: critical, so the master admins are told again.
+    const soon: InstanceHealthCheckResult | null = evaluateWith(
+      clickhouseDiskFillingIn(2),
+      InstanceCapacityCheck.ClickhouseDisk,
+    );
+
+    expect(soon!.isCritical).toBe(true);
+    expect(soon!.badgeText).toBe("Capacity Critical");
+    expect(soon!.subject).toContain(
+      "ACTION REQUIRED: ClickHouse's disk fills in about 2\u00A0days (40% used)",
+    );
+
+    // Already critically full: how full it is says more.
+    expect(
+      evaluateWith(
+        clickhouseDiskFillingIn(2, 93),
+        InstanceCapacityCheck.ClickhouseDisk,
+      )!.subject,
+    ).toContain("ACTION REQUIRED: ClickHouse's disk is almost full (93% used)");
+
+    // Three weeks out: healthy.
+    expect(
+      evaluateWith(
+        clickhouseDiskFillingIn(21),
+        InstanceCapacityCheck.ClickhouseDisk,
+      )!.isBreaching,
+    ).toBe(false);
   });
 
   test("ClickHouse's disks that could not be read hold the stream", () => {
@@ -585,9 +678,14 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
   let updateSpy: jest.SpyInstance;
   let userSpy: jest.SpyInstance;
   let mailSpy: jest.SpyInstance;
+  let recordSamplesSpy: jest.SpyInstance;
 
   beforeEach(() => {
     jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(now);
+    // The hourly samples (#12799): kept by their own tests, stood in here.
+    recordSamplesSpy = jest
+      .spyOn(InstanceCapacitySamples, "recordInstanceCapacitySamples")
+      .mockResolvedValue(0);
     jest.spyOn(OneUptimeDate, "getSomeMinutesAfter").mockReturnValue(later);
     jest.spyOn(logger, "error").mockImplementation((): void => {});
     jest.spyOn(logger, "warn").mockImplementation((): void => {});
@@ -809,6 +907,55 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
     expect(createSpy.mock.calls[0][0].data.metadata).toMatchObject({
       notifiedAsCritical: false,
     });
+  });
+
+  test("ClickHouse's disk at 40% forecast to fill in about 6 days emails the master admins, saying when (#12799)", async () => {
+    readFactsMock.mockResolvedValue(clickhouseDiskFillingIn(6));
+    useLatestLogs();
+
+    await evaluateInstanceCapacity();
+
+    expect(statusesCreated(createSpy)).toEqual([
+      [
+        InstanceHealthLogEventType.ClickHouseCapacityNotification,
+        InstanceHealthLogStatus.Running,
+      ],
+    ]);
+    expect(mailSpy).toHaveBeenCalledTimes(1);
+
+    const mail: { subject: string; vars: Record<string, string> } =
+      mailSpy.mock.calls[0][0];
+
+    expect(mail.subject).toContain(
+      "ClickHouse's disk fills in about 6\u00A0days (40% used)",
+    );
+    expect(mail.vars["detail3Title"]).toBe("When it runs out: ");
+    expect(mail.vars["detail3Text"]).toContain("it fills in about 6\u00A0days");
+    expect(mail.vars["badgeType"]).toBe("warning");
+  });
+
+  test("keeps how close each limit is, for its trend and forecast (#12799)", async () => {
+    const facts: InstanceCapacityFacts = healthyFacts();
+
+    readFactsMock.mockResolvedValue(facts);
+    useLatestLogs();
+
+    await evaluateInstanceCapacity();
+
+    expect(recordSamplesSpy).toHaveBeenCalledWith({ facts, now });
+  });
+
+  test("a sample that cannot be kept costs no email", async () => {
+    recordSamplesSpy.mockRejectedValue(new Error("connection terminated"));
+    readFactsMock.mockResolvedValue(clickhouseDiskAt(81));
+    useLatestLogs();
+
+    await evaluateInstanceCapacity();
+
+    expect(mailSpy).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("could not keep the capacity samples"),
+    );
   });
 
   test("near its limit, then critical: told once more, and only once", async () => {

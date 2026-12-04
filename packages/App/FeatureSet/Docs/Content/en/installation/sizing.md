@@ -72,7 +72,7 @@ A fleet of **10 clusters**, each with about 10 nodes and 100 pods logging at INF
 
 Storage scales **linearly with retention**: a 90-day window costs about three times a 30-day one.
 
-Once the server runs, **Admin Dashboard → OneUptime Health → Capacity** shows how full ClickHouse's disk is, and the master admins get an email at 80% and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+Once the server runs, **Admin Dashboard → OneUptime Health → Capacity** shows how full ClickHouse's disk is, its last 30 days and when it fills, and the master admins get an email at 80%, or once it is forecast to fill within 14 days, and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
 
 ### Memory and disk type
 

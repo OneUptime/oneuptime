@@ -53,6 +53,12 @@ import Probe, {
 import DataMigrationsList from "../FeatureSet/Workers/DataMigrations/Index";
 import { getInstanceCapacityAnswer } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 import { InstanceCapacityAnswer } from "Common/Types/InstanceCapacity/InstanceCapacity";
+import {
+  CLICKHOUSE_DISK_OUTLOOKS_DOCTOR_WAIT_MS,
+  ClickhouseDiskOutlook,
+  readClickhouseDiskOutlooks,
+} from "Common/Server/Utils/InstanceHealth/ClickhouseDiskForecasts";
+import { getClickhouseDiskScope } from "Common/Types/InstanceCapacity/InstanceCapacityForecast";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import Express, {
   ExpressRequest,
@@ -1503,7 +1509,17 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   clickhouseDisks: async (): Promise<
     InstallationHealthFacts["clickhouseDisks"]
   > => {
-    return (await getClickhouseDiskSnapshots()).map(
+    const disks: Awaited<ReturnType<typeof getClickhouseDiskSnapshots>> =
+      await getClickhouseDiskSnapshots();
+    // When each fills (#12799): read beside the disks, never in place of them.
+    const outlooks: Map<string, ClickhouseDiskOutlook> =
+      await readClickhouseDiskOutlooks({
+        disks: disks,
+        now: new Date(),
+        waitMs: CLICKHOUSE_DISK_OUTLOOKS_DOCTOR_WAIT_MS,
+      });
+
+    return disks.map(
       (disk: {
         host: string;
         diskName: string;
@@ -1514,6 +1530,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
           name: [disk.host, disk.diskName].filter(Boolean).join(" "),
           freeInBytes: disk.freeInBytes,
           totalInBytes: disk.totalInBytes,
+          forecast:
+            outlooks.get(getClickhouseDiskScope(disk.host, disk.diskName))
+              ?.forecast ?? null,
         };
       },
     );
@@ -2120,6 +2139,8 @@ router.get(
         logs,
         supportBundleLicense,
         doctorAnswer,
+        // Each limit, its last 30 days and when it runs out (#12799).
+        capacityAnswer,
         visitorAddresses,
         globalProbesBehind,
         probeWorkRefusals,
@@ -2152,6 +2173,11 @@ router.get(
           },
           null,
           "doctor diagnostics for support bundle",
+        ),
+        readOr<InstanceCapacityAnswer | null>(
+          getInstanceCapacityAnswer,
+          null,
+          "capacity for support bundle",
         ),
         readOr<JSONObject | null>(
           async (): Promise<JSONObject> => {
@@ -2231,6 +2257,9 @@ router.get(
         configWarnings: getRedactedConfigWarnings(),
         doctor: doctorAnswer
           ? (JSON.parse(JSON.stringify(doctorAnswer)) as JSONObject)
+          : null,
+        capacity: capacityAnswer
+          ? (JSON.parse(JSON.stringify(capacityAnswer)) as JSONObject)
           : null,
         visitorAddresses,
         globalProbesBehind: JSON.parse(

@@ -18,7 +18,10 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
   whose admin turned it off from one whose admin never saved the page. Master
   admins get an email when a ClickHouse disk reaches the page's threshold
   (80% unless changed), another at 90%, and an outage notification by push
-  and SMS at 90%. To stay unnotified, turn the switch off again after the
+  and SMS at 90%. They also get the email when a disk is forecast to fill
+  within 14 days, however full it is, and the second one within 3 days;
+  OneUptime Health > Capacity shows each limit's last 30 days and when it
+  runs out. To stay unnotified, turn the switch off again after the
   upgrade; the disk still shows on OneUptime Health > Capacity. Automatic
   pruning stays off. The new `clickhouseCapacity` values set both for a
   **new** install

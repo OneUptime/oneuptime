@@ -19,6 +19,7 @@ import {
   InstanceCapacityLatestLogs,
   readInstanceCapacity,
 } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
+import { recordInstanceCapacitySamples } from "Common/Server/Utils/InstanceHealth/InstanceCapacitySamples";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
@@ -100,6 +101,23 @@ export async function evaluateInstanceCapacity(): Promise<void> {
         `${INSTANCE_CAPACITY_JOB_NAME}: could not evaluate the ${result.check} check: ${getErrorMessage(error)}`,
       );
     }
+  }
+
+  /*
+   * How close the server was to each limit, kept once an hour for 400 days
+   * (#12799): each limit's trend on OneUptime Health > Capacity, and its
+   * forecast. A sample that cannot be kept costs a point of the trend,
+   * never an email.
+   */
+  try {
+    await recordInstanceCapacitySamples({
+      facts: facts,
+      now: OneUptimeDate.getCurrentDate(),
+    });
+  } catch (error) {
+    logger.error(
+      `${INSTANCE_CAPACITY_JOB_NAME}: could not keep the capacity samples: ${getErrorMessage(error)}`,
+    );
   }
 }
 

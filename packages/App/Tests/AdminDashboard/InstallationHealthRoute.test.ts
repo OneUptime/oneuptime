@@ -1044,6 +1044,8 @@ describe("over HTTP", () => {
       }),
     ).toEqual(EVERY_DATASTORE_DOWN);
 
+    // Each limit, its last 30 days and when it runs out (#12799).
+    expect(body).toHaveProperty("capacity");
     expect(body).toHaveProperty("visitorAddresses");
     expect(body).toHaveProperty("globalProbesBehind");
     expect(body).toHaveProperty("probeWorkRefusals");

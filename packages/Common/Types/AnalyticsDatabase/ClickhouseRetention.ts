@@ -103,7 +103,9 @@ export function readClickhousePartitionId(value: unknown): string | null {
 }
 
 // The day a daily partition holds, at its midnight (UTC); null for any other partition.
-function dayStartOf(partitionId: string): number | null {
+export function getClickhousePartitionDayStart(
+  partitionId: string,
+): number | null {
   const match: RegExpMatchArray | null = partitionId.match(DAILY_PARTITION_ID);
 
   if (!match) {
@@ -131,7 +133,7 @@ function dayStartOf(partitionId: string): number | null {
 export function formatClickhousePartition(partitionId: string): string {
   const daily: RegExpMatchArray | null = partitionId.match(DAILY_PARTITION_ID);
 
-  if (daily && dayStartOf(partitionId) !== null) {
+  if (daily && getClickhousePartitionDayStart(partitionId) !== null) {
     return `${daily[1]}-${daily[2]}-${daily[3]}`;
   }
 
@@ -185,7 +187,9 @@ function expiryOf(
   }
 
   if (bytesWithoutTtl > 0) {
-    const dayStart: number | null = dayStartOf(partition.partitionId);
+    const dayStart: number | null = getClickhousePartitionDayStart(
+      partition.partitionId,
+    );
 
     if (dayStart === null || longestRetention === undefined) {
       return null;
@@ -237,7 +241,9 @@ export function getClickhouseRetentionBacklog(data: {
   const longestRetention: Map<string, number> = new Map();
 
   for (const partition of partitions) {
-    const dayStart: number | null = dayStartOf(partition.partitionId);
+    const dayStart: number | null = getClickhousePartitionDayStart(
+      partition.partitionId,
+    );
     const ttlMax: number | null = timeOf(partition.ttlMax);
 
     if (dayStart === null || ttlMax === null) {

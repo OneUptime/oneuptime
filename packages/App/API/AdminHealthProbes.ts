@@ -25,6 +25,7 @@ import {
   readClickhouseReplicationHealth,
 } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseReplicationReader";
 import { readClickhouseRetentionBacklog } from "Common/Server/Utils/AnalyticsDatabase/ClickhousePartitionFootprint";
+import { addClickhouseDiskOutlooks } from "Common/Server/Utils/InstanceHealth/ClickhouseDiskForecasts";
 import { ClickhouseRetentionBacklog } from "Common/Types/AnalyticsDatabase/ClickhouseRetention";
 
 /*
@@ -240,6 +241,9 @@ export async function getClickhouseStats(): Promise<JSONObject> {
         totalSum += totalInBytes;
         freeSum += freeInBytes;
       }
+
+      // Each disk's forecast and its last 30 days (#12799); left out where unread.
+      await addClickhouseDiskOutlooks(nodes);
 
       result["connected"] = true;
       result["diskByNode"] = nodes;

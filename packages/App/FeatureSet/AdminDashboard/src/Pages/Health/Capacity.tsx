@@ -1,5 +1,6 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap from "../../Utils/RouteMap";
+import CapacityTrend from "./CapacityTrend";
 import HealthPage from "./HealthPage";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -10,6 +11,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import InstanceCapacityUtil, {
   INSTANCE_CAPACITY_STATES,
   InstanceCapacityAnswer,
+  InstanceCapacityCheck,
   InstanceCapacityResult,
   InstanceCapacityState,
   InstanceCapacityWords,
@@ -47,7 +49,9 @@ import React, {
  * Workers' capacity job emails the master admins when one gets near its
  * limit, and this page reads the same answer, with the same hysteresis, so
  * the two never disagree. ClickHouse's disk's emails have a switch, on the
- * ClickHouse page; its line here shows either way.
+ * ClickHouse page; its line here shows either way. Each line also draws its
+ * last 30 days and says when it runs out (#12799, CapacityTrend), from the
+ * samples the job keeps once an hour.
  */
 
 export const INSTANCE_CAPACITY_API_ROUTE: string = "/admin/health/capacity";
@@ -104,6 +108,27 @@ export const readCapacity: () => Promise<CapacityState> =
       return { kind: "failed", message: API.getFriendlyMessage(err) };
     }
   };
+
+// A sample's value in its check's unit, for a limit drawn as values.
+const formatCapacityValue: (
+  check: InstanceCapacityCheck,
+  value: number,
+  translator: Translator,
+) => string = (
+  check: InstanceCapacityCheck,
+  value: number,
+  translator: Translator,
+): string => {
+  switch (check) {
+    case InstanceCapacityCheck.ValkeyMemory:
+    case InstanceCapacityCheck.ClickhouseDisk:
+      return InstanceCapacityUtil.formatBytes(value, translator);
+    case InstanceCapacityCheck.QueueBacklog:
+      return InstanceCapacityUtil.formatDuration(value, translator);
+    default:
+      return translator.formatNumber(value);
+  }
+};
 
 // A setting's name as it is typed: in a values file or a config.env.
 const Setting: FunctionComponent<{ text: string }> = (props: {
@@ -162,6 +187,44 @@ export const CapacityRow: FunctionComponent<{
       <p className="text-gray-700" data-testid="capacity-measure">
         {words.measure}
       </p>
+      {/* Its last 30 days, and when it runs out (#12799). */}
+      {(props.result.trend && props.result.trend.length > 0) ||
+      words.forecast ? (
+        <div
+          className="flex flex-wrap items-start gap-x-4 gap-y-1 pt-1"
+          data-testid="capacity-outlook"
+        >
+          {props.result.trend && props.result.trend.length > 0 ? (
+            <CapacityTrend
+              points={props.result.trend}
+              formatValue={(value: number): string => {
+                return formatCapacityValue(
+                  props.result.check,
+                  value,
+                  translator,
+                );
+              }}
+              formatPercent={(percent: number): string => {
+                return InstanceCapacityUtil.formatPercent(percent, translator);
+              }}
+            />
+          ) : (
+            <></>
+          )}
+          {words.forecast ? (
+            <p
+              className="min-w-0 flex-1 text-gray-700"
+              data-testid="capacity-forecast"
+            >
+              {words.forecast}
+            </p>
+          ) : (
+            <></>
+          )}
+        </div>
+      ) : (
+        <></>
+      )}
       {words.limits.map((limit: string): ReactElement => {
         return (
           <p

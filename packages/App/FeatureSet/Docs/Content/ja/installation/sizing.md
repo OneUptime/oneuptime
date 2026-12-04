@@ -72,7 +72,7 @@ ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days ×
 
 ストレージは **保持期間に比例して** 増えます。90 日の期間は 30 日の約 3 倍のコストになります。
 
-Once the server runs, **Admin Dashboard → OneUptime のヘルス → 容量** shows how full ClickHouse's disk is, and the master admins get an email at 80% and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+Once the server runs, **Admin Dashboard → OneUptime のヘルス → 容量** shows how full ClickHouse's disk is, its last 30 days and when it fills, and the master admins get an email at 80%, or once it is forecast to fill within 14 days, and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
 
 ### メモリとディスクの種類
 

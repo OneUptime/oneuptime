@@ -72,7 +72,7 @@ Una flotta di **10 cluster**, ognuno con circa 10 nodi e 100 pod che scrivono lo
 
 Lo storage cresce **in modo lineare con la conservazione**: una finestra di 90 giorni costa circa il triplo di una di 30.
 
-Once the server runs, **Admin Dashboard → Integrità di OneUptime → Capacità** shows how full ClickHouse's disk is, and the master admins get an email at 80% and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
+Once the server runs, **Admin Dashboard → Integrità di OneUptime → Capacità** shows how full ClickHouse's disk is, its last 30 days and when it fills, and the master admins get an email at 80%, or once it is forecast to fill within 14 days, and again at 90%. See [ClickHouse Disk](/docs/self-hosted/clickhouse-disk).
 
 ### Memoria e tipo di disco
 

@@ -945,6 +945,8 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
       expect(result.status).toBe(200);
       expect(Object.keys(result.body).sort()).toEqual(
         [
+          // Each limit, its last 30 days and when it runs out (#12799).
+          "capacity",
           "clickhouse",
           "clickhouseDiagnostics",
           "clickhouseTelemetryIngestion",

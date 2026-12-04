@@ -46,6 +46,10 @@ import {
 } from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import { ClickhouseRetentionBacklog } from "../../../Types/AnalyticsDatabase/ClickhouseRetention";
 import {
+  InstanceCapacityForecast,
+  InstanceCapacityForecastBasis,
+} from "../../../Types/InstanceCapacity/InstanceCapacityForecast";
+import {
   MarkdownHeading,
   readMarkdownHeadings,
 } from "../../../Server/Types/MarkdownHeadings";
@@ -724,6 +728,230 @@ describe("ClickHouse's disk", () => {
         }),
       ),
     ).toEqual([]);
+  });
+
+  describe("when it fills (#12799)", () => {
+    const FORECAST_NOW: number = Date.parse("2026-12-04T12:00:00.000Z");
+    const DAY: number = 24 * 60 * 60 * 1000;
+
+    // A 100 GB disk with `free` GB free, forecast to fill in `days`.
+    const filling: (data: {
+      name?: string;
+      free: number;
+      days: number;
+    }) => InstallationHealthFacts["clickhouseDisks"][number] = (data: {
+      name?: string;
+      free: number;
+      days: number;
+    }): InstallationHealthFacts["clickhouseDisks"][number] => {
+      return {
+        name: data.name ?? "clickhouse default",
+        freeInBytes: data.free * GB,
+        totalInBytes: 100 * GB,
+        forecast: {
+          state: "days",
+          days: data.days,
+          perDay: (data.free * GB) / data.days,
+          basis: InstanceCapacityForecastBasis.Partitions,
+          fullAt: new Date(FORECAST_NOW + data.days * DAY).toISOString(),
+        },
+      };
+    };
+
+    test("a disk forecast to fill within two weeks is worth a look, however much is free: when, and at what rate", () => {
+      const disk: InstallationHealthFacts["clickhouseDisks"][number] = filling({
+        free: 60,
+        days: 6,
+      });
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({ clickhouseDisks: [disk] }),
+      );
+
+      expect(finding.id).toBe(
+        InstallationHealthFindingId.ClickhouseDiskForecast,
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+      expect(finding.sentence).toBe(
+        `ClickHouse's disk clickhouse default fills in about 6 days, around ${InstallationHealthUtil.formatTime(disk.forecast!.fullAt!)}, at 10\u00A0GB a day: it has 60\u00A0GB free of 100\u00A0GB. When it fills, ClickHouse stops saving telemetry.`,
+      );
+      // The Admin Dashboard writes the days in its reader's plural, and the day on their clock.
+      expect(finding.plurals).toEqual({
+        days: { one: "{{count}} day", other: "{{count}} days", count: 6 },
+      });
+      expect(finding.times).toEqual({ date: disk.forecast!.fullAt });
+      expect(finding.adminPath).toBe(
+        INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+      );
+      expect(finding.guidePath).toBe(
+        INSTALLATION_HEALTH_GUIDES.clickhouseDiskForecast,
+      );
+    });
+
+    test("within three days, or as short of room as the fullest disk's fix, it is something to fix", () => {
+      expect(
+        only(
+          healthyFacts({ clickhouseDisks: [filling({ free: 60, days: 2.5 })] }),
+        ).level,
+      ).toBe(InstallationHealthLevel.Fix);
+      expect(
+        only(
+          healthyFacts({ clickhouseDisks: [filling({ free: 5, days: 10 })] }),
+        ).level,
+      ).toBe(InstallationHealthLevel.Fix);
+      // Less than a day still reads as about a day.
+      expect(
+        only(
+          healthyFacts({ clickhouseDisks: [filling({ free: 1, days: 0.5 })] }),
+        ).sentence,
+      ).toContain("fills in about 1 day,");
+    });
+
+    test("one finding a disk: the fullest disk filling soon says when; another disk filling soon is its own finding", () => {
+      // The fullest disk is the one filling: its forecast alone.
+      expect(
+        ids(
+          InstallationHealthUtil.evaluate(
+            healthyFacts({ clickhouseDisks: [filling({ free: 15, days: 6 })] }),
+          ),
+        ),
+      ).toEqual([InstallationHealthFindingId.ClickhouseDiskForecast]);
+
+      // The fullest is not growing, another fills in six days: both.
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            clickhouseDisks: [
+              {
+                name: "chi-0-0 default",
+                freeInBytes: 15 * GB,
+                totalInBytes: 100 * GB,
+              },
+              filling({ name: "chi-0-1 default", free: 60, days: 6 }),
+            ],
+          }),
+        );
+
+      expect(ids(findings).sort()).toEqual(
+        [
+          InstallationHealthFindingId.ClickhouseDisk,
+          InstallationHealthFindingId.ClickhouseDiskForecast,
+        ].sort(),
+      );
+    });
+
+    test("the disk that fills soonest is named", () => {
+      expect(
+        only(
+          healthyFacts({
+            clickhouseDisks: [
+              filling({ name: "chi-0-0 default", free: 60, days: 10 }),
+              filling({ name: "chi-0-1 default", free: 60, days: 4 }),
+            ],
+          }),
+        ).values["disk"],
+      ).toBe("chi-0-1 default");
+    });
+
+    test("a disk filling later, not growing, too new to tell or not read says nothing", () => {
+      const roomy: InstallationHealthFacts["clickhouseDisks"][number] = {
+        name: "clickhouse default",
+        freeInBytes: 60 * GB,
+        totalInBytes: 100 * GB,
+      };
+
+      for (const forecast of [
+        filling({ free: 60, days: 14 }).forecast,
+        {
+          state: "not-growing",
+          perDay: 0,
+          basis: InstanceCapacityForecastBasis.Samples,
+        },
+        { state: "not-enough-history", perDay: null, basis: null },
+        // Days, with no day it fills on: a server from before it was kept.
+        { state: "days", days: 6, perDay: null, basis: null },
+        null,
+        undefined,
+      ] as Array<InstanceCapacityForecast | null | undefined>) {
+        expect(
+          InstallationHealthUtil.evaluate(
+            healthyFacts({ clickhouseDisks: [{ ...roomy, forecast }] }),
+          ),
+        ).toEqual([]);
+      }
+    });
+
+    test("the fix names the install's resize step, and keeping less telemetry", () => {
+      const fixOn: (installKind: ServerInstallKind | undefined) => string = (
+        installKind: ServerInstallKind | undefined,
+      ): string => {
+        return only(
+          healthyFacts({
+            clickhouseDisks: [filling({ free: 60, days: 6 })],
+            serverSetup: checklist({ installKind }),
+          }),
+        ).fixSentence!;
+      };
+
+      expect(fixOn(ServerInstallKind.Kubernetes)).toBe(
+        INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes,
+      );
+      expect(fixOn(ServerInstallKind.DockerCompose)).toBe(
+        INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerCompose,
+      );
+      // Where the install cannot be told: this finding's own, with retention too.
+      expect(fixOn(undefined)).toBe(
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseDiskForecast
+        ].fix,
+      );
+
+      for (const installKind of [
+        ServerInstallKind.Kubernetes,
+        ServerInstallKind.DockerCompose,
+        undefined,
+      ]) {
+        expect(fixOn(installKind)).toContain("lower its retention");
+        expect(fixOn(installKind)).toContain("automatic pruning");
+      }
+    });
+
+    test("its guide is the section of the ClickHouse Disk page that says how it fills", () => {
+      const [page, anchor]: Array<string> =
+        INSTALLATION_HEALTH_GUIDES.clickhouseDiskForecast.split("#");
+
+      expect(page).toBe("/docs/self-hosted/clickhouse-disk");
+      expect(
+        readMarkdownHeadings(
+          fs.readFileSync(
+            path.join(
+              REPOSITORY_ROOT,
+              "packages/App/FeatureSet/Docs/Content/en/self-hosted/clickhouse-disk.md",
+            ),
+            "utf8",
+          ),
+        ).map((heading: MarkdownHeading): string => {
+          return heading.anchor;
+        }),
+      ).toContain(anchor);
+    });
+
+    test("read back in a browser, the finding keeps its days and its day", () => {
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: healthyFacts({
+            clickhouseDisks: [filling({ free: 60, days: 6 })],
+          }),
+          addressProof: null,
+          checkedAt: "2026-12-04T12:00:00.000Z",
+        },
+      );
+
+      expect(
+        InstallationHealthUtil.parseAnswer(
+          JSON.parse(JSON.stringify(answer)) as unknown,
+        )?.findings,
+      ).toEqual(answer.findings);
+    });
   });
 
   test("bytes as people read a disk", () => {

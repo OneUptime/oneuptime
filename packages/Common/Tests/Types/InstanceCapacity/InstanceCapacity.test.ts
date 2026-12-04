@@ -1051,9 +1051,11 @@ describe("what a check says, in English", () => {
     expect(said.measure).toBe(
       "ClickHouse's disk default on chi-oneuptime-0-0 is 81% full: 81 GB of 100 GB used.",
     );
+    // And when it fills (#12799): days ahead, however full it is.
     expect(said.limits).toEqual([
       "Near the limit from 80%, healthy again below 75%.",
       "Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Near the limit too once it is forecast to fill within 14 days; within 3 days, master admins are emailed again.",
     ]);
     expect(said.setting.slots).toEqual({
       size: "clickhouse.persistence.size",
@@ -1079,6 +1081,7 @@ describe("what a check says, in English", () => {
     expect(words(clickhouseDiskAt(60, false, 95)).limits).toEqual([
       "Near the limit from 95%, healthy again below 90%.",
       "Critical from 95%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Near the limit too once it is forecast to fill within 14 days; within 3 days, master admins are emailed again.",
     ]);
   });
 

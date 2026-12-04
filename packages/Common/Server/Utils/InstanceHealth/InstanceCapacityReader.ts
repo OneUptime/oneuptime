@@ -5,6 +5,10 @@ import InstanceHealthLog, {
 import InstanceHealthLogService from "../../Services/InstanceHealthLogService";
 import logger from "../Logger";
 import { readInstanceCapacityFacts } from "./InstanceCapacity";
+import {
+  readInstanceCapacityTrendsOrNone,
+  withInstanceCapacityOutlook,
+} from "./InstanceCapacitySamples";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../Types/Date";
 import InstanceCapacityUtil, {
@@ -15,6 +19,7 @@ import InstanceCapacityUtil, {
   InstanceCapacityNearLimitBefore,
   InstanceCapacityResult,
 } from "../../../Types/InstanceCapacity/InstanceCapacity";
+import { InstanceCapacityTrendPoint } from "../../../Types/InstanceCapacity/InstanceCapacityForecast";
 
 /*
  * WHAT THIS SERVER IS ABOUT TO RUN OUT OF, AS THE CAPACITY PAGE AND ITS
@@ -191,13 +196,30 @@ export async function readInstanceCapacity(options?: {
   };
 }
 
-// The answer of GET /api/admin/health/capacity.
+/*
+ * The answer of GET /api/admin/health/capacity: each limit with its last
+ * 30 days and when it runs out (#12799), from the hourly samples.
+ */
 export async function getInstanceCapacityAnswer(): Promise<InstanceCapacityAnswer> {
-  const { results }: { results: Array<InstanceCapacityResult> } =
-    await readInstanceCapacity({ isLogOptional: true });
+  const nowMs: number = Date.now();
+  const [{ results }, trends]: [
+    { results: Array<InstanceCapacityResult> },
+    Map<string, Array<InstanceCapacityTrendPoint>>,
+  ] = await Promise.all([
+    readInstanceCapacity({ nowMs: nowMs, isLogOptional: true }),
+    readInstanceCapacityTrendsOrNone({ now: new Date(nowMs) }),
+  ]);
 
   return {
-    results: results,
+    results: results.map(
+      (result: InstanceCapacityResult): InstanceCapacityResult => {
+        return withInstanceCapacityOutlook({
+          result: result,
+          trends: trends,
+          now: new Date(nowMs),
+        });
+      },
+    ),
     checkedAt: OneUptimeDate.getCurrentDate().toISOString(),
   };
 }

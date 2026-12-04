@@ -59,6 +59,11 @@ import {
   formatClickhouseRetentionTables,
   getClickhouseRetentionCommands,
 } from "../AnalyticsDatabase/ClickhouseRetention";
+import {
+  CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS,
+  CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS,
+  InstanceCapacityForecast,
+} from "../InstanceCapacity/InstanceCapacityForecast";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -151,6 +156,8 @@ export enum InstallationHealthFindingId {
   MigrationFailed = "migration-failed",
   MigrationsPending = "migrations-pending",
   ClickhouseDisk = "clickhouse-disk",
+  // A ClickHouse disk forecast to fill within two weeks (#12799).
+  ClickhouseDiskForecast = "clickhouse-disk-forecast",
   QueueBacklog = "queue-backlog",
   /*
    * A global probe that is behind: its finding's id is this and the
@@ -234,12 +241,15 @@ export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
   upgrading: string;
   clickhouseRetention: string;
+  clickhouseDiskForecast: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   upgrading: "/docs/installation/upgrading",
   // Telemetry ClickHouse keeps past its retention (#12779).
   clickhouseRetention:
     "/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention",
+  // When ClickHouse's disk fills, and what the forecast reads (#12799).
+  clickhouseDiskForecast: "/docs/self-hosted/clickhouse-disk#when-it-fills",
 };
 
 /*
@@ -558,6 +568,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Give the disk more space, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseDiskForecast]: {
+    title: translationKey("ClickHouse disk"),
+    words: translationKey(
+      "ClickHouse's disk {{disk}} fills in about {{days}}, around {{date}}, at {{rate}} a day: it has {{free}} free of {{total}}. When it fills, ClickHouse stops saving telemetry.",
+    ),
+    fix: translationKey(
+      "Give the disk more space, or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
     ),
   },
   [InstallationHealthFindingId.QueueBacklog]: {
@@ -1091,6 +1110,11 @@ export interface InstallationHealthFacts {
     name: string;
     freeInBytes: number;
     totalInBytes: number;
+    /*
+     * When it fills (#12799, InstanceCapacityForecast). Null when it could
+     * not be read; left out by a reader that does not ask.
+     */
+    forecast?: InstanceCapacityForecast | null | undefined;
   }>;
   queues: Array<{ name: string; waiting: number }>;
   /*
@@ -2459,10 +2483,19 @@ export default class InstallationHealthUtil {
     ];
   }
 
-  // ClickHouse's fullest disk, when it is short of room.
+  /*
+   * ClickHouse's fullest disk, when it is short of room, and the disk that
+   * fills soonest, within two weeks (#12799): one finding a disk, the
+   * forecast's when it names the fullest.
+   */
   public static diskFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
+    const forecast: InstallationHealthFinding | null =
+      InstallationHealthUtil.diskForecastFinding(facts);
+    const forecastFindings: Array<InstallationHealthFinding> = forecast
+      ? [forecast]
+      : [];
     let fullest: InstallationHealthFacts["clickhouseDisks"][number] | null =
       null;
     let fullestFreePercent: number = 100;
@@ -2480,8 +2513,12 @@ export default class InstallationHealthUtil {
       }
     }
 
-    if (!fullest || fullestFreePercent >= CLICKHOUSE_DISK_WARN_FREE_PERCENT) {
-      return [];
+    if (
+      !fullest ||
+      fullestFreePercent >= CLICKHOUSE_DISK_WARN_FREE_PERCENT ||
+      fullest.name === forecast?.values["disk"]
+    ) {
+      return forecastFindings;
     }
 
     const words: { title: string; words: string; fix: string } =
@@ -2504,7 +2541,97 @@ export default class InstallationHealthUtil {
         },
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
       }),
+      ...forecastFindings,
     ];
+  }
+
+  /*
+   * The ClickHouse disk that fills soonest, when it is forecast to fill
+   * within CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS (#12799): when, and at
+   * what rate. A fix within CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS, or
+   * when the disk is as short of room as the fullest disk's fix.
+   */
+  private static diskForecastFinding(
+    facts: InstallationHealthFacts,
+  ): InstallationHealthFinding | null {
+    let soonest: {
+      disk: InstallationHealthFacts["clickhouseDisks"][number];
+      days: number;
+      fullAt: string;
+    } | null = null;
+
+    for (const disk of facts.clickhouseDisks) {
+      const forecast: InstanceCapacityForecast | null | undefined =
+        disk.forecast;
+
+      if (
+        !forecast ||
+        forecast.state !== "days" ||
+        !forecast.fullAt ||
+        !(forecast.days < CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS) ||
+        !(disk.totalInBytes > 0) ||
+        !(disk.freeInBytes >= 0)
+      ) {
+        continue;
+      }
+
+      if (!soonest || forecast.days < soonest.days) {
+        soonest = { disk: disk, days: forecast.days, fullAt: forecast.fullAt };
+      }
+    }
+
+    if (!soonest) {
+      return null;
+    }
+
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.ClickhouseDiskForecast
+      ];
+    const freePercent: number =
+      (soonest.disk.freeInBytes / soonest.disk.totalInBytes) * 100;
+    // What it grows a day to fill: free, over the days it takes.
+    const perDay: number =
+      soonest.disk.forecast?.perDay && soonest.disk.forecast.perDay > 0
+        ? soonest.disk.forecast.perDay
+        : soonest.disk.freeInBytes / Math.max(soonest.days, 1 / 24);
+    /*
+     * The install's resize step and less telemetry; where the install
+     * cannot be told, this finding's own words, which name retention too.
+     */
+    const installFix: string = InstallationHealthUtil.clickhouseDiskFix(facts);
+    const fix: string =
+      installFix ===
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClickhouseDisk].fix
+        ? words.fix
+        : installFix;
+
+    return InstallationHealthUtil.finding({
+      id: InstallationHealthFindingId.ClickhouseDiskForecast,
+      level:
+        soonest.days < CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS ||
+        freePercent < CLICKHOUSE_DISK_FIX_FREE_PERCENT
+          ? InstallationHealthLevel.Fix
+          : InstallationHealthLevel.Warn,
+      title: words.title,
+      words: words.words,
+      fix: fix,
+      values: {
+        disk: soonest.disk.name,
+        free: InstallationHealthUtil.formatBytes(soonest.disk.freeInBytes),
+        total: InstallationHealthUtil.formatBytes(soonest.disk.totalInBytes),
+        rate: InstallationHealthUtil.formatBytes(perDay),
+      },
+      plurals: {
+        days: {
+          ...INSTALLATION_HEALTH_BEHIND_BY.day,
+          count: Math.max(Math.floor(soonest.days), 1),
+        },
+      },
+      times: { date: soonest.fullAt },
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+      guidePath: INSTALLATION_HEALTH_GUIDES.clickhouseDiskForecast,
+    });
   }
 
   /*

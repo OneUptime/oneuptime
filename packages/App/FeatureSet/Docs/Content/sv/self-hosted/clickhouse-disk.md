@@ -4,6 +4,7 @@ ClickHouse keeps all of a server's telemetry: its logs, metrics, traces, excepti
 
 :::cards
 - [What you are told](#what-you-are-told): An email, then an outage notification.
+- [When it fills](#when-it-fills): The forecast, and each disk's last 30 days.
 - [Change or turn off the notification](#change-or-turn-off-the-notification): One switch on the ClickHouse page.
 - [Give ClickHouse more room](#give-clickhouse-more-room): A bigger disk, or less telemetry.
 - [Automatic pruning](#automatic-pruning): Delete the oldest telemetry to make room.
@@ -14,11 +15,13 @@ ClickHouse keeps all of a server's telemetry: its logs, metrics, traces, excepti
 
 ## What You Are Told
 
-The fullest disk counts: on a cluster, that is the fullest disk of any shard or replica.
+The fullest disk counts: on a cluster, that is the fullest disk of any shard or replica. So does a disk forecast to fill within 14 days, however full it is: see [When it fills](#when-it-fills).
 
 | Disk used | What happens |
 | --- | --- |
 | 80%, the notification threshold | **OneUptime Health > Capacity** shows **ClickHouse disk** as near its limit, with the setting that gives it more room. Every master admin gets an email. |
+| Forecast to fill within 14 days | The same as at the threshold. The email says when the disk fills. |
+| Forecast to fill within 3 days | Every master admin gets the second email, marked critical. |
 | 90% | Every master admin gets a second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
 | 5 points under the threshold (75%) | Healthy again. The next time the disk fills, you are told again. |
 | Under 85% after an outage notification | An outage notification says the disk has room again. |
@@ -26,6 +29,18 @@ The fullest disk counts: on a cluster, that is the fullest disk of any shard or 
 Each email goes out once. An outage notification goes out at most once an hour.
 
 This is on for every server, new or upgraded. A server upgraded from a release that had it off turns it on: see [Upgrading](/docs/installation/upgrading#andra-ändringar-i-18).
+
+## When It Fills
+
+OneUptime forecasts when each ClickHouse disk fills from what ClickHouse already knows: what a day of telemetry takes on the disk, over the last seven complete days, and how long a day of it stays before its retention deletes it. So a disk still filling up to what its retention keeps is not said to fill: telemetry kept 15 days stops growing the disk once its first day is deleted.
+
+- **OneUptime Health > Capacity** and **OneUptime Health > ClickHouse** show each disk's last 30 days, and say when it fills, such as "At 40 GB a day, it fills in about 5 days", or what its retention holds it at, such as "At its retention, it settles at about 480 GB of 500 GB".
+- A disk forecast to fill within 14 days is near its limit, however full it is: every master admin gets the email, which says when it fills, and OneUptime Health shows a **ClickHouse disk** finding with the day. Within 3 days, they get the second email, marked critical, and the finding is one to fix. The outage notification by push and SMS still goes out at 90% used.
+- A new server says there is not enough history yet: the forecast needs three days of telemetry on the disk.
+- Where ClickHouse's parts cannot be read, such as on a node that does not answer, the forecast reads the disk's own samples instead: the median of its changes from one day to the next over the last two weeks.
+- A table that holds telemetry ClickHouse should have deleted is forecast to keep all of it, since its retention is not being applied: see [Telemetry past its retention](#telemetry-past-its-retention).
+
+OneUptime keeps a sample of each disk, and of each other limit on the Capacity page, once an hour, for 400 days. The Workers delete older ones.
 
 ## Change or Turn Off the Notification
 

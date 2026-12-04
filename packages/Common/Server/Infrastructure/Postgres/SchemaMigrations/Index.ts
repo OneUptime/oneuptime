@@ -1332,6 +1332,7 @@ import { AddHolidayCalendarKeys1809189490000 } from "./1809189490000-AddHolidayC
 import { ReplacePurgeBrinIndexesWithBTrees1809189500000 } from "./1809189500000-ReplacePurgeBrinIndexesWithBTrees";
 import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexDataAssetLateTables";
 import { TurnOnClickhouseDiskNotifications1809203000000 } from "./1809203000000-TurnOnClickhouseDiskNotifications";
+import { AddInstanceCapacitySamples1809203010000 } from "./1809203010000-AddInstanceCapacitySamples";
 
 export default [
   InitialMigration,
@@ -2668,4 +2669,5 @@ export default [
   ReplacePurgeBrinIndexesWithBTrees1809189500000,
   IndexDataAssetLateTables1809189510000,
   TurnOnClickhouseDiskNotifications1809203000000,
+  AddInstanceCapacitySamples1809203010000,
 ];

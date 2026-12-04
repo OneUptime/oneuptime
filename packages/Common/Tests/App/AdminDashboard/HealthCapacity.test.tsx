@@ -1,6 +1,13 @@
 import "@testing-library/jest-dom";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { createInstance, i18n } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import fs from "fs";
@@ -61,6 +68,7 @@ import HealthCapacity, {
   CapacityChecks,
   INSTANCE_CAPACITY_API_ROUTE,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Capacity";
+import { CAPACITY_TREND_COPY } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CapacityTrend";
 import HealthSideMenu from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/SideMenu";
 import { EVERY_EDITION_HEALTH_TOOLS } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
@@ -69,7 +77,9 @@ import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
+import OneUptimeDate from "../../../Types/Date";
 import InstanceCapacityUtil, {
+  INSTANCE_CAPACITY_FORECASTS,
   INSTANCE_CAPACITY_LIMITS,
   INSTANCE_CAPACITY_MEASURES,
   INSTANCE_CAPACITY_QUEUES,
@@ -79,9 +89,14 @@ import InstanceCapacityUtil, {
   InstanceCapacityAnswer,
   InstanceCapacityCheck,
   InstanceCapacityFacts,
+  InstanceCapacityResult,
   InstanceCapacityState,
   InstanceCapacityValkey,
 } from "../../../Types/InstanceCapacity/InstanceCapacity";
+import {
+  InstanceCapacityForecastBasis,
+  InstanceCapacityTrendPoint,
+} from "../../../Types/InstanceCapacity/InstanceCapacityForecast";
 import { JSONObject } from "../../../Types/JSON";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
@@ -292,7 +307,122 @@ describe("the capacity checks", () => {
     ).toEqual([
       "Near the limit from 80%, healthy again below 75%.",
       "Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      // And by when it fills (#12799): a page keeps a count with its word.
+      "Near the limit too once it is forecast to fill within 14\u00A0days; within 3\u00A0days, master admins are emailed again.",
     ]);
+  });
+
+  test("each limit draws its last 30 days and says when it runs out (#12799)", async () => {
+    const DAY: number = 24 * 60 * 60 * 1000;
+    const checkedAt: number = Date.parse(CHECKED_AT);
+    // ClickHouse's disk: 10 GB a day for four days, to 40 GB of 100 GB.
+    const trend: Array<InstanceCapacityTrendPoint> = [4, 3, 2, 1, 0].map(
+      (ago: number): InstanceCapacityTrendPoint => {
+        return {
+          time: checkedAt - ago * DAY,
+          value: (40 - ago * 10) * GB,
+          limit: 100 * GB,
+        };
+      },
+    );
+    const fullAt: string = new Date(checkedAt + 6 * DAY).toISOString();
+    const answer: JSONObject = answerOf({
+      ...busyFacts(),
+      clickhouseDisks: [
+        {
+          host: "chi-oneuptime-0-0",
+          diskName: "default",
+          usedBytes: 40 * GB,
+          totalBytes: 100 * GB,
+          forecast: {
+            state: "days",
+            days: 6,
+            perDay: 10 * GB,
+            basis: InstanceCapacityForecastBasis.Partitions,
+            fullAt,
+          },
+        },
+      ],
+    });
+
+    for (const result of answer["results"] as Array<JSONObject>) {
+      if (result["check"] === InstanceCapacityCheck.ClickhouseDisk) {
+        result["trend"] = trend as unknown as Array<JSONObject>;
+      }
+    }
+
+    respond(answer);
+    await renderIn("en");
+
+    const clickhouse: HTMLElement = row(InstanceCapacityCheck.ClickhouseDisk);
+
+    // Near its limit at 40%: it fills within two weeks.
+    expect(clickhouse).toHaveAttribute("data-state", "near-limit");
+    expect(
+      withoutIsolateMarks(
+        within(clickhouse).getByTestId("capacity-forecast").textContent || "",
+      ),
+    ).toBe(
+      `At 10\u00A0GB a day, it fills in about 6\u00A0days, around ${OneUptimeDate.getDateAsLocalDayMonthYearString(fullAt)}.`,
+    );
+
+    // One series, named by its row: its range in words, never its colour alone.
+    const line: HTMLElement = within(clickhouse).getByRole("img");
+
+    expect(withoutIsolateMarks(line.getAttribute("aria-label") || "")).toBe(
+      "Last 30\u00A0days: from 0% to 40% of its limit.",
+    );
+    expect(
+      within(clickhouse).getByTestId("capacity-trend-reading"),
+    ).toHaveTextContent("Last 30 days");
+
+    // The arrow keys read each point: the day before's 30 GB is 30%.
+    fireEvent.keyDown(line, { key: "ArrowLeft" });
+
+    expect(
+      withoutIsolateMarks(
+        within(clickhouse).getByTestId("capacity-trend-reading").textContent ||
+          "",
+      ),
+    ).toBe(
+      `30% on ${OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(new Date(checkedAt - DAY))}`,
+    );
+
+    // A limit with no samples yet and no forecast draws neither.
+    const postgres: HTMLElement = row(
+      InstanceCapacityCheck.PostgresConnections,
+    );
+
+    expect(within(postgres).queryByTestId("capacity-outlook")).toBeNull();
+  });
+
+  test("a limit too new to forecast says so, without a line", async () => {
+    const answer: JSONObject = answerOf(busyFacts());
+    const results: Array<InstanceCapacityResult> = (
+      answer["results"] as unknown as Array<InstanceCapacityResult>
+    ).map((result: InstanceCapacityResult): InstanceCapacityResult => {
+      return result.check === InstanceCapacityCheck.ValkeyMemory
+        ? {
+            ...result,
+            trend: [],
+            forecast: {
+              state: "not-enough-history",
+              perDay: null,
+              basis: null,
+            },
+          }
+        : result;
+    });
+
+    respond({ ...answer, results: results as unknown as Array<JSONObject> });
+    await renderIn("en");
+
+    const valkey: HTMLElement = row(InstanceCapacityCheck.ValkeyMemory);
+
+    expect(within(valkey).queryByTestId("capacity-trend")).toBeNull();
+    expect(within(valkey).getByTestId("capacity-forecast")).toHaveTextContent(
+      "There is not enough history yet to say when it reaches its limit.",
+    );
   });
 
   test("a limit it could not measure says so, and never that it is healthy", async () => {
@@ -512,6 +642,12 @@ const PAGE_WORDS: Array<string> = [
   ...Object.values(INSTANCE_CAPACITY_STATES),
   ...Object.values(INSTANCE_CAPACITY_MEASURES),
   ...Object.values(INSTANCE_CAPACITY_LIMITS),
+  // When each limit runs out, and its last 30 days (#12799).
+  ...Object.values(INSTANCE_CAPACITY_FORECASTS),
+  CAPACITY_TREND_COPY.lastDays.other,
+  CAPACITY_TREND_COPY.rangeOfLimit,
+  CAPACITY_TREND_COPY.range,
+  CAPACITY_TREND_COPY.point,
   ...Object.values(INSTANCE_CAPACITY_SETTINGS).map(
     (setting: { template: string }): string => {
       return setting.template;
