@@ -6,7 +6,7 @@ import DatabaseRequestType from "../Types/BaseDatabase/DatabaseRequestType";
 import ColumnPermissions from "../Types/Database/Permissions/ColumnPermission";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
-import { PermissionHelper } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
 import ObjectID from "../../Types/ObjectID";
 import QueryHelper from "../Types/Database/QueryHelper";

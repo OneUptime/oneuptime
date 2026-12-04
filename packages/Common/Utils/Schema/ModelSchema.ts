@@ -11,7 +11,8 @@ import ObjectID from "../../Types/ObjectID";
 import DatabaseBaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { z as ZodTypes } from "zod";
 import BadDataException from "../../Types/Exception/BadDataException";
-import Permission, { PermissionHelper } from "../../Types/Permission";
+import Permission from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import { ColumnAccessControl } from "../../Types/BaseDatabase/AccessControl";
 import {
   ALWAYS_READABLE_COLUMNS,

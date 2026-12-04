@@ -10,10 +10,10 @@ import MonitorSecretAccess from "../../../../../Types/Monitor/MonitorSecretAcces
 import ObjectID from "../../../../../Types/ObjectID";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
   PermissionProps,
   UserPermission,
 } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import PermissionDescriptions, {
   DescribedPermissionProps,
 } from "../../../../../Types/PermissionDescriptions";

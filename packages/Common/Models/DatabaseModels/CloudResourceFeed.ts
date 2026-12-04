@@ -13,6 +13,7 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -96,6 +97,7 @@ export const CLOUD_APP_FEED_EVENT_TYPES: ReadonlyArray<CloudResourceFeedEventTyp
 })
 @CrudApiEndpoint(new Route("/cloud-resource-feed"))
 @OwnedThrough("cloudResourceId", CloudResource)
+@TimeOrderedIds()
 @Entity({
   name: "CloudResourceFeed",
 })

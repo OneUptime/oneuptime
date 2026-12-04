@@ -77,7 +77,8 @@ import {
 } from "./DocsTranslationChecks";
 import { anchorInLanguage } from "./NetworkDocsLabels";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";

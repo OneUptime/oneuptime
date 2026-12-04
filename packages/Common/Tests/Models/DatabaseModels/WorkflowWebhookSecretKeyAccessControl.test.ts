@@ -8,10 +8,10 @@ import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedExcept
 import ObjectID from "../../../Types/ObjectID";
 import { WORKFLOW_RUN_PERMISSIONS } from "../../../Types/Workflow/WorkflowRunPermissions";
 import Permission, {
-  PermissionHelper,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 
 /*

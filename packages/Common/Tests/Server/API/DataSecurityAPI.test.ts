@@ -159,10 +159,10 @@ import { JSONObject } from "../../../Types/JSON";
 import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import SecuritySeverity from "../../../Types/SecuritySeverity";
 import UserType from "../../../Types/UserType";
 import ComplianceFramework, {
@@ -1565,6 +1565,89 @@ describe("Scan Now and Check Now", () => {
         payload: { projectId: PROJECT_ID.toString() },
       },
     ]);
+  });
+
+  /*
+   * Of an AWS organization, Check Now reads the store's own account, not
+   * every account of the organization: 200 accounts for one bucket in an
+   * organization of 200 (#12694).
+   */
+  test("Check Now on a store in one account of an AWS organization reads that account alone, under a key of its own", async () => {
+    const connectionId: ObjectID = ObjectID.generate();
+    storeRow!.cloudConnectionId = connectionId;
+    storeRow!.cloudAccountNumber = "123456789012";
+
+    await call(DATA_SECURITY_API_ROUTES.checkNow(":id"), {
+      id: STORE_ID.toString(),
+    });
+
+    expect(storeFindOneSpy.mock.calls[0]![0]).toMatchObject({
+      select: {
+        cloudConnectionId: true,
+        provider: true,
+        cloudAccountNumber: true,
+      },
+    });
+    expect(queuedJobs()).toEqual([
+      {
+        jobName: DATA_SECURITY_READ_CONNECTION_JOB,
+        payload: {
+          projectId: PROJECT_ID.toString(),
+          cloudConnectionId: connectionId.toString(),
+          accountIds: "123456789012",
+        },
+      },
+      {
+        jobName: DATA_SECURITY_EVALUATE_PROJECT_JOB,
+        payload: { projectId: PROJECT_ID.toString() },
+      },
+    ]);
+    // Never dropped for a read of another account of the connection waiting.
+    expect(queueSpy.mock.calls[0]![4]).toMatchObject({
+      deduplication: {
+        id: `data-security-read-accounts-${connectionId.toString()}-123456789012`,
+      },
+    });
+  });
+
+  test("Check Now on a store of Azure or Google Cloud, or one whose account is not known, reads its whole connection", async () => {
+    const connectionId: ObjectID = ObjectID.generate();
+    const cases: Array<[DataStoreProvider, string | undefined]> = [
+      [DataStoreProvider.Azure, "d0cfe6b2-9ac0-4464-9919-dccaee2e48c0"],
+      [DataStoreProvider.Gcp, "acme-prod"],
+      [DataStoreProvider.Aws, undefined],
+      [DataStoreProvider.Aws, "arn:aws:iam::123456789012:root"],
+    ];
+
+    for (const [provider, accountNumber] of cases) {
+      queueSpy.mockClear();
+      storeRow = workerStore();
+      storeRow.provider = provider;
+      storeRow.cloudConnectionId = connectionId;
+
+      if (accountNumber !== undefined) {
+        storeRow.cloudAccountNumber = accountNumber;
+      }
+
+      await call(DATA_SECURITY_API_ROUTES.checkNow(":id"), {
+        id: STORE_ID.toString(),
+      });
+
+      expect([provider, accountNumber, queuedJobs()[0]]).toEqual([
+        provider,
+        accountNumber,
+        {
+          jobName: DATA_SECURITY_READ_CONNECTION_JOB,
+          payload: {
+            projectId: PROJECT_ID.toString(),
+            cloudConnectionId: connectionId.toString(),
+          },
+        },
+      ]);
+      expect(queueSpy.mock.calls[0]![4]).toMatchObject({
+        deduplication: { id: `data-security-read-${connectionId.toString()}` },
+      });
+    }
   });
 
   test("Check Now on a store with no cloud connection only evaluates the project", async () => {

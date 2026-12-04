@@ -13,6 +13,7 @@ import {
   LIVE_ROWS_MIN_INTERVAL_IN_MS,
   getLiveRowEventTypes,
 } from "../Components/ModelTable/LiveRows";
+import { getRecordIdText } from "../Components/ObjectID/RecordIdText";
 import { MutableRefObject, useEffect, useMemo, useRef } from "react";
 
 /*
@@ -71,10 +72,29 @@ export interface UseLiveRefreshOptions {
   // Reads again, keeping what is on show while it does.
   refresh: () => Promise<void>;
   /*
+   * Whether a change is one to read again for, asked as it arrives - before
+   * it waits for a hidden tab or the interval. A change it turns away reads
+   * nothing. Unset, every change heard is read for.
+   */
+  isRelevant?: ((change: LiveRefreshChange) => boolean) | undefined;
+  /*
    * How close together two reads may come: LIVE_ROWS_MIN_INTERVAL_IN_MS,
    * unless the part asks for a calmer pace, as Home's summary does (#12439).
    */
   minIntervalInMs?: number | undefined;
+}
+
+// A change the server announced, as isRelevant is told it.
+export interface LiveRefreshChange {
+  // The kind of record.
+  modelType: { new (): BaseModel };
+  /*
+   * Created, changed or deleted. Null for one record's own room (modelId),
+   * which hears every change of the record without saying which.
+   */
+  eventType: ModelEventType | null;
+  // The record, as its id reads: lower case, "" when the event named none.
+  modelId: string;
 }
 
 interface AnnouncedTable {
@@ -129,6 +149,14 @@ const useLiveRefresh: (options: UseLiveRefreshOptions) => void = (
     () => Promise<void>
   >(options.refresh);
   refreshRef.current = options.refresh;
+
+  // And which changes are read for, as the caller weighs them then.
+  const isRelevantRef: MutableRefObject<
+    ((change: LiveRefreshChange) => boolean) | undefined
+  > = useRef<((change: LiveRefreshChange) => boolean) | undefined>(
+    options.isRelevant,
+  );
+  isRelevantRef.current = options.isRelevant;
 
   // The app's live connection, once it has opened one.
   const realtime: typeof Realtime | null = options.isEnabled
@@ -200,6 +228,24 @@ const useLiveRefresh: (options: UseLiveRefreshOptions) => void = (
       refresh.request();
     };
 
+    // A change heard: read for it, unless the caller turns it away.
+    const onHeard: (change: LiveRefreshChange) => void = (
+      change: LiveRefreshChange,
+    ): void => {
+      if (isStopped) {
+        return;
+      }
+
+      const isRelevant: ((change: LiveRefreshChange) => boolean) | undefined =
+        isRelevantRef.current;
+
+      if (isRelevant && !isRelevant(change)) {
+        return;
+      }
+
+      onChange();
+    };
+
     const onVisibilityChange: () => void = (): void => {
       if (isPending && !isPageHidden()) {
         onChange();
@@ -228,8 +274,12 @@ const useLiveRefresh: (options: UseLiveRefreshOptions) => void = (
               tenantId: new ObjectID(tenantId),
               modelId: new ObjectID(recordId),
             },
-            (): void => {
-              onChange();
+            (modelId: unknown): void => {
+              onHeard({
+                modelType: table.modelType,
+                eventType: null,
+                modelId: getRecordIdText(modelId).toLowerCase(),
+              });
             },
           ),
         );
@@ -245,8 +295,12 @@ const useLiveRefresh: (options: UseLiveRefreshOptions) => void = (
               eventType: eventType,
               tenantId: new ObjectID(tenantId),
             },
-            (): void => {
-              onChange();
+            (modelId: unknown): void => {
+              onHeard({
+                modelType: table.modelType,
+                eventType: eventType,
+                modelId: getRecordIdText(modelId).toLowerCase(),
+              });
             },
           ),
         );

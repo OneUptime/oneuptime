@@ -1,10 +1,8 @@
 import AllModelTypes from "../../../Models/DatabaseModels/Index";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 
 /*

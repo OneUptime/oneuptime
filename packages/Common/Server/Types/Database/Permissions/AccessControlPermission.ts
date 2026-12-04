@@ -30,6 +30,7 @@ import LabelAccess, {
 import HeldPermissionsUtil, {
   HeldPermissions,
 } from "../../../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../../../Types/PermissionRefusal";
 import { combineWithPrivacyClause } from "../../../Utils/PrivacyFilterUtil";
 import QueryHelper from "../QueryHelper";
 import QueryUtil from "../QueryUtil";
@@ -159,7 +160,7 @@ export default class AccessControlPermission {
          * keys) and names any blocking team(s) when known.
          */
         const clause: string =
-          HeldPermissionsUtil.formatMultipleBlockRefusalClause({
+          PermissionRefusalUtil.formatMultipleBlockRefusalClause({
             permissions: blockPermissionsBelongToThisModel.map(
               (blockPermission: UserPermission): Permission => {
                 return blockPermission.permission;
@@ -193,7 +194,7 @@ export default class AccessControlPermission {
     );
 
     if (blockOnRecord) {
-      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+      const clause: string = PermissionRefusalUtil.formatBlockRefusalClause({
         permission: blockOnRecord.permission,
         teamName: blockOnRecord.teamName,
       });

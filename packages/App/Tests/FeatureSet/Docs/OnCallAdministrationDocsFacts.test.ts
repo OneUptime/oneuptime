@@ -115,10 +115,8 @@ import OnCallRuleKind, {
   ON_CALL_RULE_KINDS,
 } from "Common/Types/NotificationRule/OnCallRuleKind";
 import TimeRange from "Common/Types/Time/TimeRange";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import ModelImportExport from "Common/Utils/ModelImportExport";
 import { EVERY_MINUTE, EVERY_WEEK } from "Common/Utils/CronTime";

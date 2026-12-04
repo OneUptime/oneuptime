@@ -20,7 +20,8 @@ import PermissionScope from "Common/Types/Database/AccessControl/PermissionScope
 import Dictionary from "Common/Types/Dictionary";
 import ExceptionCode from "Common/Types/Exception/ExceptionCode";
 import ObjectID from "Common/Types/ObjectID";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import UserType from "Common/Types/UserType";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import fs from "fs";

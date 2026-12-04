@@ -532,6 +532,11 @@ describe("reconcileByNaturalKey — select and bump composition", () => {
     item.id = ROW_ID;
     item._id = ROW_ID.toString();
     item.displayName = "old";
+    /*
+     * Its coarse copy of lastSeenAt, from earlier the same day: a bump within
+     * the day leaves it as it is (#12217; InventoryLastSeen.test.ts has the step).
+     */
+    item.coarseLastSeenAt = new Date("2026-09-13T08:00:00.000Z");
     return item;
   }
 
@@ -549,7 +554,7 @@ describe("reconcileByNaturalKey — select and bump composition", () => {
       });
   });
 
-  test("always selects _id and merges caller-supplied columns", async () => {
+  test("always selects _id and the coarse copy of lastSeenAt, and merges caller-supplied columns", async () => {
     await reconcileByNaturalKey<InventoryItem>({
       service: InventoryItemService,
       query: { projectId: PROJECT_ID, entityKey: "k" },
@@ -562,7 +567,12 @@ describe("reconcileByNaturalKey — select and bump composition", () => {
 
     expect(InventoryItemService.findOneBy).toHaveBeenCalledWith({
       query: { projectId: PROJECT_ID, entityKey: "k" },
-      select: { _id: true, displayName: true, descriptiveAttributes: true },
+      select: {
+        _id: true,
+        coarseLastSeenAt: true,
+        displayName: true,
+        descriptiveAttributes: true,
+      },
       props: { isRoot: true },
     });
   });

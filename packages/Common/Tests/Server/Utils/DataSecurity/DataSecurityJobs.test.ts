@@ -5,6 +5,8 @@ import {
   DATA_SECURITY_SCAN_STORE_JOB,
   DATA_SECURITY_SCAN_TELEMETRY_JOB,
   DATA_SECURITY_SUGGEST_FIELD_TYPES_JOB,
+  StoreToRead,
+  getStoreReadAccountIds,
   queueDataSecurityConnectionRead,
   queueDataSecurityConnectionReadForEach,
   queueDataSecurityDiscovery,
@@ -26,6 +28,7 @@ import {
 } from "../../../../Server/Utils/DataSecurity/DataSecurityJobs";
 import Queue, { QueueName } from "../../../../Server/Infrastructure/Queue";
 import logger from "../../../../Server/Utils/Logger";
+import { DataStoreProvider } from "../../../../Types/DataSecurity/DataStoreKind";
 import ObjectID from "../../../../Types/ObjectID";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
@@ -150,7 +153,9 @@ const CASES: Array<{
   },
   /*
    * A read of only the accounts whose changes made it due (#12625): a key of
-   * its own, so it never keeps a read of every account out of the queue.
+   * its own, so it never keeps a read of every account out of the queue -
+   * naming its accounts, so it never keeps a read of other accounts out
+   * either (#12694).
    */
   {
     what: "a read of only some of a connection's accounts",
@@ -162,7 +167,7 @@ const CASES: Array<{
       });
     },
     jobName: "DataSecurity:ReadConnection",
-    key: `data-security-read-accounts-${CONNECTION_ID.toString()}`,
+    key: `data-security-read-accounts-${CONNECTION_ID.toString()}-111111111111-222222222222`,
     payload: {
       projectId: PROJECT_ID.toString(),
       cloudConnectionId: CONNECTION_ID.toString(),
@@ -273,6 +278,81 @@ describe("queueing Data Security's work", () => {
     });
     expect(queued()[0]!.options.deduplication.id).toBe(
       `data-security-read-${CONNECTION_ID.toString()}`,
+    );
+  });
+
+  /*
+   * The queue drops a job whose deduplication id is already waiting: a read
+   * of one account of a connection waiting kept out Check Now's read of
+   * another account of it, which was never read (#12694).
+   */
+  test("reads of other accounts of one connection are kept apart: one waiting never keeps another out", async () => {
+    const readOf: (accountIds: Array<string>) => Promise<string> = async (
+      accountIds: Array<string>,
+    ): Promise<string> => {
+      await queueDataSecurityConnectionRead({
+        projectId: PROJECT_ID,
+        cloudConnectionId: CONNECTION_ID,
+        accountIds: accountIds,
+      });
+
+      return queued()[queued().length - 1]!.options.deduplication.id;
+    };
+
+    const accountA: string = await readOf(["111111111111"]);
+    const accountB: string = await readOf(["222222222222"]);
+
+    expect(accountA).toBe(
+      `data-security-read-accounts-${CONNECTION_ID.toString()}-111111111111`,
+    );
+    expect(accountB).toBe(
+      `data-security-read-accounts-${CONNECTION_ID.toString()}-222222222222`,
+    );
+
+    // The same accounts, however they are asked for, are one read.
+    expect(
+      await readOf([" 222222222222", "111111111111", "222222222222"]),
+    ).toBe(await readOf(["111111111111", "222222222222"]));
+    expect(queued()[queued().length - 1]!.payload).toEqual({
+      projectId: PROJECT_ID.toString(),
+      cloudConnectionId: CONNECTION_ID.toString(),
+      accountIds: "111111111111,222222222222",
+    });
+  });
+
+  test("a read of more than three accounts is named by a hash of them: the same for the same accounts, in any order", async () => {
+    const accounts: Array<string> = [
+      "444444444444",
+      "111111111111",
+      "333333333333",
+      "222222222222",
+    ];
+    const keyOf: (accountIds: Array<string>) => Promise<string> = async (
+      accountIds: Array<string>,
+    ): Promise<string> => {
+      await queueDataSecurityConnectionRead({
+        projectId: PROJECT_ID,
+        cloudConnectionId: CONNECTION_ID,
+        accountIds: accountIds,
+      });
+
+      return queued()[queued().length - 1]!.options.deduplication.id;
+    };
+
+    const key: string = await keyOf(accounts);
+
+    expect(key).toMatch(
+      new RegExp(
+        `^data-security-read-accounts-${CONNECTION_ID.toString()}-[0-9a-f]{32}$`,
+      ),
+    );
+    expect(await keyOf([...accounts].reverse())).toBe(key);
+    expect(await keyOf(accounts.slice(0, 3).concat("555555555555"))).not.toBe(
+      key,
+    );
+    // Every account is still in the job, for the Worker to read.
+    expect(queued()[0]!.payload["accountIds"]).toBe(
+      "111111111111,222222222222,333333333333,444444444444",
     );
   });
 
@@ -574,5 +654,67 @@ describe("the accounts a connection read's payload names", () => {
       "111111111111",
       "222222222222",
     ]);
+  });
+});
+
+/*
+ * Check Now on a store, a response action that changed one, and a fix
+ * watch read the connection of their stores (#12694): of an AWS
+ * organization, only those stores' own accounts - one bucket's Check Now
+ * read every account of the organization, 200 in an organization of 200.
+ */
+describe("the accounts a read of some stores' connection is of", () => {
+  const aws: (accountNumber?: string | undefined) => StoreToRead = (
+    accountNumber?: string | undefined,
+  ): StoreToRead => {
+    return {
+      provider: DataStoreProvider.Aws,
+      cloudAccountNumber: accountNumber,
+    };
+  };
+
+  test("an AWS store's own account", () => {
+    expect(getStoreReadAccountIds([aws("111111111111")])).toEqual([
+      "111111111111",
+    ]);
+    expect(getStoreReadAccountIds([aws(" 111111111111 ")])).toEqual([
+      "111111111111",
+    ]);
+  });
+
+  test("several stores: each of their accounts, once, in order", () => {
+    expect(
+      getStoreReadAccountIds([
+        aws("222222222222"),
+        aws("111111111111"),
+        aws("222222222222"),
+      ]),
+    ).toEqual(["111111111111", "222222222222"]);
+  });
+
+  test("every account, when any store is not an AWS store with an account id", () => {
+    for (const store of [
+      aws(),
+      aws(""),
+      aws("1111-1111-1111"),
+      aws("11111111111"),
+      aws("arn:aws:iam::111111111111:root"),
+      {
+        provider: DataStoreProvider.Azure,
+        cloudAccountNumber: "d0cfe6b2-9ac0-4464-9919-dccaee2e48c0",
+      },
+      { provider: DataStoreProvider.Gcp, cloudAccountNumber: "acme-prod" },
+      { provider: DataStoreProvider.SelfManaged },
+      { cloudAccountNumber: "111111111111" },
+    ]) {
+      expect(getStoreReadAccountIds([store])).toBeUndefined();
+      expect(
+        getStoreReadAccountIds([aws("111111111111"), store]),
+      ).toBeUndefined();
+    }
+  });
+
+  test("no store: every account", () => {
+    expect(getStoreReadAccountIds([])).toBeUndefined();
   });
 });

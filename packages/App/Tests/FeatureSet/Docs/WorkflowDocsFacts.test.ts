@@ -4,7 +4,7 @@ import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBa
 import DatabaseModels from "Common/Models/DatabaseModels/Index";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { RUN_LOG_RETENTION } from "Common/Types/Retention/LogRetention";
 import ComponentMetadata, {
   Argument,

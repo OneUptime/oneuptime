@@ -24,6 +24,7 @@ import { allowStateChanges } from "./StateChangePermission";
 
 const getListMock: MockFunction = getJestMockFunction();
 const countMock: MockFunction = getJestMockFunction();
+const countByGroupMock: MockFunction = getJestMockFunction();
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -34,6 +35,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       count: (...args: Array<unknown>) => {
         return countMock(...args);
+      },
+      countByGroup: (...args: Array<unknown>) => {
+        return countByGroupMock(...args);
       },
     },
   };
@@ -180,6 +184,7 @@ async function flush(): Promise<void> {
 beforeEach(() => {
   getListMock.mockReset();
   countMock.mockReset();
+  countByGroupMock.mockReset();
   allowStateChanges();
 });
 
@@ -491,8 +496,14 @@ describe("the postmortem status cards", () => {
   ];
 
   async function renderCards(): Promise<HTMLElement> {
-    countMock.mockImplementation(() => {
-      return Promise.resolve(3);
+    // Three incidents in each status, in the strip's one grouped count.
+    countByGroupMock.mockImplementation(() => {
+      return Promise.resolve({
+        groups: [OPEN_ID, DRAFT_ID].map((statusId: string) => {
+          return { values: { postmortemStatusId: statusId }, count: 3 };
+        }),
+        hasMore: false,
+      });
     });
 
     render(

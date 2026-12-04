@@ -3,6 +3,7 @@ import WriteCustomCertsToDiskJob from "./Jobs/WriteCustomCertsToDisk";
 import WriteServerCertToDiskJob from "./Jobs/WriteServerCertToDisk";
 import CertificateSync from "./Utils/CertificateSync";
 import NginxHealthCheck from "./Utils/NginxHealthCheck";
+import PostgresConnection from "./Utils/PostgresConnection";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import logger from "Common/Server/Utils/Logger";
@@ -51,8 +52,15 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       },
     });
 
-    // connect to the database.
-    await PostgresAppInstance.connect();
+    /*
+     * Connect to the database, however long it takes to answer: the status
+     * server above keeps answering liveness meanwhile (PostgresConnection).
+     */
+    await PostgresConnection.connectUntilConnected({
+      connect: async (): Promise<void> => {
+        await PostgresAppInstance.connect();
+      },
+    });
 
     AcmeWriteCertificatesJob.init();
     WriteCustomCertsToDiskJob.init();

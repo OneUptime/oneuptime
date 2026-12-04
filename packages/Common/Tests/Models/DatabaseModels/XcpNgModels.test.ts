@@ -17,10 +17,8 @@ import XcpNgPoolOwnerUser from "../../../Models/DatabaseModels/XcpNgPoolOwnerUse
 import XcpNgResource from "../../../Models/DatabaseModels/XcpNgResource";
 import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import ProductKey from "../../../Types/Product/ProductKey";
 import { PRODUCT_OF_TABLE } from "../../../Types/Product/ProductOfTable";
 import { PRODUCT_RECORD_TABLES } from "../../../Types/Product/ProductRecordTables";

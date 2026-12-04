@@ -105,7 +105,7 @@ const SOURCES: Record<string, string> = {
   replayIngest: "packages/App/FeatureSet/Telemetry/API/SessionReplayIngest.ts",
   ingestMiddleware: "packages/Common/Server/Middleware/TelemetryIngest.ts",
   errorRecorder: "packages/App/FeatureSet/BrowserRecorder/src/ErrorRecorder.ts",
-  permissions: "packages/Common/Types/Permission.ts",
+  permissions: "packages/Common/Types/PermissionHelper.ts",
   configExample: "config.example.env",
 };
 
@@ -123,7 +123,7 @@ const FORM_FIELD: RegExp = /field: \{ (\w+): true \},\s*title: "([^"]+)"/g;
 // The same, with the title in a constant: title: SAME_ORIGIN_TITLE,
 const FORM_FIELD_CONSTANT: RegExp =
   /field: \{ (\w+): true \},\s*title: ([A-Z][A-Z_]+),/g;
-// A Permission.ts entry: the enum member, then its title.
+// A row of the permission table (Types/PermissionHelper.ts): the enum member, then its title.
 const PERMISSION_TITLE: RegExp =
   /permission: Permission\.(\w+),\s*title: "([^"]+)"/g;
 // A path through the Dashboard's menus written in italics, as pages used to.
@@ -187,7 +187,7 @@ function formFieldTitles(text: string): Map<string, string> {
   return titles;
 }
 
-// The title Permission.ts gives each permission.
+// The title the permission table (Types/PermissionHelper.ts) gives each permission.
 function permissionTitles(): Map<string, string> {
   return new Map<string, string>(
     Array.from(source("permissions").matchAll(PERMISSION_TITLE)).map(

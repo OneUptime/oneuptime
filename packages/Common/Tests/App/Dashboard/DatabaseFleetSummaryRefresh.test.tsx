@@ -14,7 +14,7 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
  * When the Databases list refreshes the stat strip above it. The strip's
- * nine counts are project-wide, so what the table below is showing — a
+ * counts are project-wide, so what the table below is showing — a
  * page, a sort, a search, a facet — cannot change them: those fetches must
  * not re-run them, and the table's first fetch must not repeat the strip's
  * own first one. What CAN change them does refresh them at once: a

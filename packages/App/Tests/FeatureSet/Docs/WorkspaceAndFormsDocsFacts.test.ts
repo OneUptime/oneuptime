@@ -57,7 +57,8 @@ import WorkspaceActionAuthorization from "Common/Server/Utils/Workspace/Workspac
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { WorkspacePayloadMenu } from "Common/Types/Workspace/WorkspaceMessagePayload";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/EventType";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import WorkspaceNoteReactionUtil, {

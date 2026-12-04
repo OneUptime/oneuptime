@@ -68949,6 +68949,10 @@
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Added it already? Click Check now.": "このレコードは、最初の一時間は 15 分ごと、初日は毎時、最初の 30 日間は毎日、その後は毎週確認されます。すでに追加しましたか？「今すぐ確認」をクリックしてください。",
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we issue a free SSL certificate for this domain. Added it already? Click Check now.": "このレコードは、最初の一時間は 15 分ごと、初日は毎時、最初の 30 日間は毎日、その後は毎週確認されます。有効になると、このドメインの無料 SSL 証明書が発行されます。すでに追加しましたか？「今すぐ確認」をクリックしてください。",
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "このレコードは、最初の一時間は 15 分ごと、初日は毎時、最初の 30 日間は毎日、その後は毎週確認されます。有効になると、アップロードされた証明書でこのドメインが配信されます。すでに追加しましたか？「今すぐ確認」をクリックしてください。",
+  "Each profile stack's frames, stored once a project for the samples written without them.": "各プロファイルスタックのフレーム。フレームなしで書き込まれたサンプルのために、プロジェクトごとに一度だけ保存されます。",
+  "Profile Stack": "プロファイルスタック",
+  "Profile Stacks": "プロファイルスタック",
+  "Saved view: {{name}} (unsaved changes)": "保存済みビュー: {{name}}（未保存の変更）",
   "Me": "自分",
   "You are not in any team": "どのチームにも所属していません"
 }

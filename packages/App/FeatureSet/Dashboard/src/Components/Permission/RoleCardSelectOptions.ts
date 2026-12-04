@@ -1,8 +1,6 @@
 import IconProp from "Common/Types/Icon/IconProp";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import PermissionDescriptions, {
   DescribedPermissionProps,
 } from "Common/Types/PermissionDescriptions";

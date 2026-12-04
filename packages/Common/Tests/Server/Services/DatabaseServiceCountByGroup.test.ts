@@ -1,5 +1,25 @@
-import IncidentService from "../../../Server/Services/IncidentService";
-import MonitorService from "../../../Server/Services/MonitorService";
+import AIInsightService from "../../../Server/Services/AIInsightService";
+import AlertService from "../../../Server/Services/AlertService";
+import DatabaseServerService from "../../../Server/Services/DatabaseServerService";
+import DatabaseService from "../../../Server/Services/DatabaseService";
+import DataSecurityFlowService from "../../../Server/Services/DataSecurityFlowService";
+import ServiceLevelObjectiveService from "../../../Server/Services/ServiceLevelObjectiveService";
+import IncidentService, {
+  Service as IncidentServiceClass,
+} from "../../../Server/Services/IncidentService";
+import MonitorService, {
+  Service as MonitorServiceClass,
+} from "../../../Server/Services/MonitorService";
+import TelemetryExceptionService from "../../../Server/Services/TelemetryExceptionService";
+import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
+import CountBy from "../../../Server/Types/Database/CountBy";
+import FindBy from "../../../Server/Types/Database/FindBy";
+import { OnFind } from "../../../Server/Types/Database/Hooks";
+import Query from "../../../Server/Types/Database/Query";
+import QueryHelper from "../../../Server/Types/Database/QueryHelper";
+import Incident from "../../../Models/DatabaseModels/Incident";
+import PositiveNumber from "../../../Types/PositiveNumber";
+import { FindOperator } from "typeorm";
 import AggregateBy, {
   AggregateRow,
 } from "../../../Server/Types/Database/AggregateBy";
@@ -33,7 +53,13 @@ import type { SpyInstance } from "jest-mock";
  * that gets past every check meets DatabaseNotConnectedException):
  *
  *   - which services may answer one: those that read their records as
- *     DatabaseService does, not those with read hooks of their own;
+ *     DatabaseService does, not those with read hooks of their own -
+ *     unless they narrow a grouped count's query as their count does
+ *     (narrowGroupedCountQuery, #12442), in the class that declares them;
+ *   - that such a service's grouped count reads what its count reads: a
+ *     member's leaves out the private incidents they do not own, and the
+ *     exception groups' leaves out merged ones and keeps to the reader's
+ *     scope;
  *   - which columns may be grouped on: the model's, of a kind with few
  *     values, holding nothing secret, never one a record alone holds;
  *   - that the reader's own read is checked, with the columns grouped on as
@@ -47,14 +73,16 @@ const PROJECT_ID: ObjectID = new ObjectID(
 
 const STATUS_ID: string = "12436000-0000-4000-8000-0000000000b1";
 
-function memberProps(): DatabaseCommonInteractionProps {
+function memberProps(
+  permission: Permission = Permission.ProjectMember,
+): DatabaseCommonInteractionProps {
   const tenantPermission: UserTenantAccessPermission = {
     projectId: PROJECT_ID,
     _type: "UserTenantAccessPermission",
     permissions: [
       {
         _type: "UserPermission",
-        permission: Permission.ProjectMember,
+        permission: permission,
         labelIds: [],
         isBlockPermission: false,
       },
@@ -73,7 +101,11 @@ function memberProps(): DatabaseCommonInteractionProps {
 async function countByGroupError(data: {
   groupBy: Array<string>;
   props?: DatabaseCommonInteractionProps | undefined;
-  service?: typeof MonitorService | typeof IncidentService | undefined;
+  service?:
+    | typeof MonitorService
+    | typeof IncidentService
+    | typeof AlertService
+    | undefined;
 }): Promise<Error> {
   try {
     await (data.service || MonitorService).countByGroup({
@@ -97,19 +129,179 @@ describe("which services answer a grouped count", () => {
     expect(MonitorService.canCountByGroup()).toBe(true);
   });
 
-  it("not one with read hooks of its own, which keep records from some readers: incidents", async () => {
-    // Private incidents are kept to their owners by IncidentService's own reads.
-    expect(IncidentService.canCountByGroup()).toBe(false);
+  it("not one with read hooks of its own, which keep records from some readers: alerts", async () => {
+    // Private alerts are kept to their owners by AlertService's own reads.
+    expect(AlertService.canCountByGroup()).toBe(false);
 
     const error: Error = await countByGroupError({
-      service: IncidentService,
-      groupBy: ["currentIncidentStateId"],
+      service: AlertService,
+      groupBy: ["currentAlertStateId"],
     });
 
     expect(error).toBeInstanceOf(BadDataException);
     expect(error.message).toBe(
-      "Incidents can't be counted by group. Count them with /count, one value at a time.",
+      "Alerts can't be counted by group. Count them with /count, one value at a time.",
     );
+  });
+
+  /*
+   * Before #12442 both were refused: the Postmortems list's tiles and the
+   * exceptions' Error Class facet asked one count a value.
+   */
+  it("one whose read hooks narrow a grouped count as its count does: incidents, exception groups", async () => {
+    expect(IncidentService.canCountByGroup()).toBe(true);
+    expect(TelemetryExceptionService.canCountByGroup()).toBe(true);
+
+    // Past every check: on to the database, which this suite has none of.
+    const error: Error = await countByGroupError({
+      service: IncidentService,
+      groupBy: ["postmortemStatusId"],
+    });
+
+    expect(error).toBeInstanceOf(DatabaseNotConnectedException);
+  });
+
+  /*
+   * The strips that count in one grouped read (#12442), each by the columns
+   * it groups on (their GROUP_BY in the Dashboard): each is answered, past
+   * every check, by aggregateBy - and a reader of its list may read them.
+   */
+  it.each([
+    [
+      "the SLOs' status strip",
+      ServiceLevelObjectiveService,
+      ["isEnabled", "sloStatus"],
+      Permission.ProjectMember,
+    ],
+    [
+      "the Postmortems' tiles",
+      IncidentService,
+      ["postmortemStatusId"],
+      Permission.ProjectMember,
+    ],
+    [
+      "the AI insights' triage strip",
+      AIInsightService,
+      ["status"],
+      Permission.ProjectMember,
+    ],
+    [
+      "the exceptions' Error Class facet",
+      TelemetryExceptionService,
+      ["errorClass"],
+      Permission.ProjectMember,
+    ],
+    [
+      "the Databases' stat strip",
+      DatabaseServerService,
+      ["discoverySource", "otelCollectorStatus"],
+      Permission.ProjectMember,
+    ],
+    [
+      "the Data Flows' kinds",
+      DataSecurityFlowService,
+      ["kind"],
+      Permission.SecurityViewer,
+    ],
+  ])(
+    "%s",
+    async (
+      _strip: string,
+      service: { canCountByGroup: () => boolean },
+      groupBy: Array<string>,
+      readerPermission: Permission,
+    ) => {
+      const counted: {
+        aggregateBy: (...args: Array<unknown>) => Promise<unknown>;
+        countByGroup: (data: {
+          query: Record<string, unknown>;
+          groupBy: Array<string>;
+          props: DatabaseCommonInteractionProps;
+        }) => Promise<CountByGroupResult>;
+      } = service as never;
+
+      expect(service.canCountByGroup()).toBe(true);
+
+      const aggregate: SpyInstance = jest
+        .spyOn(counted, "aggregateBy")
+        .mockResolvedValue([] as never) as unknown as SpyInstance;
+
+      await expect(
+        counted.countByGroup({
+          query: { projectId: PROJECT_ID },
+          groupBy: groupBy,
+          props: { isRoot: true },
+        }),
+      ).resolves.toEqual({ groups: [], hasMore: false });
+      expect(aggregate).toHaveBeenCalledTimes(1);
+
+      // And a reader of the list may read the columns, as a list read selecting them.
+      const readColumns: Record<string, boolean> = {};
+
+      for (const column of groupBy) {
+        readColumns[column] = true;
+      }
+
+      await expect(
+        ModelPermission.checkReadQueryPermission(
+          (service as unknown as { modelType: typeof Monitor }).modelType,
+          { projectId: PROJECT_ID },
+          readColumns as never,
+          memberProps(readerPermission),
+        ),
+      ).resolves.toBeDefined();
+    },
+  );
+
+  it("not a class below one of those that adds a read hook of its own: its narrowing is not known", () => {
+    class IncidentsNarrowedFurther extends IncidentServiceClass {
+      protected override async onBeforeFind(
+        findBy: FindBy<Incident>,
+      ): Promise<OnFind<Incident>> {
+        return await super.onBeforeFind(findBy);
+      }
+    }
+
+    class IncidentsCountedTheirOwnWay extends IncidentServiceClass {
+      public override async countBy(
+        countBy: CountBy<Incident>,
+      ): Promise<PositiveNumber> {
+        return await super.countBy(countBy);
+      }
+    }
+
+    expect(new IncidentsNarrowedFurther().canCountByGroup()).toBe(false);
+    expect(new IncidentsCountedTheirOwnWay().canCountByGroup()).toBe(false);
+    // The class itself still answers.
+    expect(new IncidentServiceClass().canCountByGroup()).toBe(true);
+  });
+
+  it("not a service whose read hook was set on it, rather than declared", () => {
+    const monitors: MonitorServiceClass = new MonitorServiceClass();
+    expect(monitors.canCountByGroup()).toBe(true);
+
+    (
+      monitors as unknown as { countBy: () => Promise<PositiveNumber> }
+    ).countBy = async (): Promise<PositiveNumber> => {
+      return new PositiveNumber(0);
+    };
+
+    expect(monitors.canCountByGroup()).toBe(false);
+
+    // Nor a narrowing set on it: the hooks it narrows are its class's.
+    const incidents: IncidentServiceClass = new IncidentServiceClass();
+
+    (
+      incidents as unknown as {
+        narrowGroupedCountQuery: (query: Query<Incident>) => Promise<unknown>;
+      }
+    ).narrowGroupedCountQuery = async (
+      query: Query<Incident>,
+    ): Promise<unknown> => {
+      return query;
+    };
+
+    expect(incidents.canCountByGroup()).toBe(false);
   });
 });
 
@@ -442,5 +634,275 @@ describe("the read it asks of aggregateBy, and the answer it makes of the rows",
 
     expect(result).toEqual({ groups: [], hasMore: false });
     expect(aggregate).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * WHAT A SERVICE THAT NARROWS ITS READS COUNTS BY GROUP (#12442).
+ *
+ * The query aggregateBy is asked is the one the service's own count hands
+ * DatabaseService.countBy, for each kind of reader: the narrowing is the
+ * count's own, not a copy of it.
+ */
+describe("a grouped count of incidents and of exception groups reads what their count reads", () => {
+  interface QueriesAsked {
+    // What the service's countBy went on to DatabaseService.countBy with.
+    counted: Record<string, unknown>;
+    // What its countByGroup asked aggregateBy.
+    grouped: Record<string, unknown>;
+    asked: AggregateBy<Incident>;
+  }
+
+  async function queriesAsked(data: {
+    service: typeof IncidentService | typeof TelemetryExceptionService;
+    query: () => Record<string, unknown>;
+    groupBy: Array<string>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<QueriesAsked> {
+    const counted: SpyInstance = jest
+      .spyOn(DatabaseService.prototype, "countBy")
+      .mockResolvedValue(
+        new PositiveNumber(0) as never,
+      ) as unknown as SpyInstance;
+    const aggregate: SpyInstance = jest
+      .spyOn(data.service, "aggregateBy")
+      .mockResolvedValue([] as never) as unknown as SpyInstance;
+
+    await data.service.countBy({
+      query: data.query() as never,
+      props: data.props,
+    });
+    await data.service.countByGroup({
+      query: data.query() as never,
+      groupBy: data.groupBy,
+      props: data.props,
+    });
+
+    expect(counted).toHaveBeenCalledTimes(1);
+    expect(aggregate).toHaveBeenCalledTimes(1);
+
+    const asked: AggregateBy<Incident> = aggregate.mock
+      .calls[0]![0] as AggregateBy<Incident>;
+
+    return {
+      counted: (counted.mock.calls[0]![0] as CountBy<Incident>).query as Record<
+        string,
+        unknown
+      >,
+      grouped: asked.query as Record<string, unknown>,
+      asked: asked,
+    };
+  }
+
+  /*
+   * A clause on a private switch, as the database is handed it: its SQL on
+   * the column (its parameter's name is drawn at random each time) and the
+   * values bound to it.
+   */
+  function clauseOf(value: unknown): unknown {
+    if (!(value instanceof FindOperator)) {
+      return value;
+    }
+
+    const operator: FindOperator<unknown> = value as FindOperator<unknown>;
+
+    return {
+      type: operator.type,
+      sql: operator.getSql
+        ? operator
+            .getSql('"Incident"."isPrivate"')
+            .replace(/uidPriv_[A-Za-z0-9]+/g, "uidPriv")
+        : null,
+      values: Object.values(operator.objectLiteralParameters || {}).map(
+        (parameter: unknown): string => {
+          return String(parameter);
+        },
+      ),
+    };
+  }
+
+  // A query as the database is handed it, each clause by its SQL.
+  function queryOf(query: Record<string, unknown>): Record<string, unknown> {
+    const described: Record<string, unknown> = {};
+
+    for (const [column, value] of Object.entries(query)) {
+      described[column] = clauseOf(value);
+    }
+
+    return described;
+  }
+
+  function propsWith(
+    permission: Permission,
+    userId: ObjectID | undefined,
+  ): DatabaseCommonInteractionProps {
+    const props: DatabaseCommonInteractionProps = memberProps();
+    const tenantPermission: UserTenantAccessPermission =
+      props.userTenantAccessPermission![PROJECT_ID.toString()]!;
+
+    tenantPermission.permissions[0]!.permission = permission;
+    props.userId = userId;
+
+    return props;
+  }
+
+  it("a member's leaves out the private incidents they do not own, with the very clause their count carries", async () => {
+    const userId: ObjectID = ObjectID.generate();
+    const { counted, grouped, asked }: QueriesAsked = await queriesAsked({
+      service: IncidentService,
+      query: (): Record<string, unknown> => {
+        return { projectId: PROJECT_ID };
+      },
+      groupBy: ["postmortemStatusId"],
+      props: propsWith(Permission.ProjectMember, userId),
+    });
+
+    expect(grouped["projectId"]).toEqual(PROJECT_ID);
+    expect(grouped["isPrivate"]).toBeInstanceOf(FindOperator);
+    expect(clauseOf(grouped["isPrivate"])).toEqual(
+      clauseOf(counted["isPrivate"]),
+    );
+
+    const clause: { sql: string; values: Array<string> } = clauseOf(
+      grouped["isPrivate"],
+    ) as { sql: string; values: Array<string> };
+
+    // Public incidents, and the private ones the member or their team owns.
+    expect(clause.sql).toContain('"Incident"."isPrivate" = FALSE');
+    expect(clause.sql).toContain('FROM "IncidentOwnerUser"');
+    expect(clause.sql).toContain('FROM "IncidentOwnerTeam"');
+    expect(clause.values).toEqual([userId.toString()]);
+
+    // Grouped on the incidents' own column, as a strip asks.
+    expect(asked.groupBy).toEqual([
+      { expression: '"Incident"."postmortemStatusId"', alias: "group0" },
+    ]);
+  });
+
+  it("a caller who is no person - an API key - counts only public incidents, as their count does", async () => {
+    const { counted, grouped }: QueriesAsked = await queriesAsked({
+      service: IncidentService,
+      query: (): Record<string, unknown> => {
+        return { projectId: PROJECT_ID };
+      },
+      groupBy: ["postmortemStatusId"],
+      props: propsWith(Permission.ProjectMember, undefined),
+    });
+
+    expect(clauseOf(grouped["isPrivate"])).toEqual(
+      clauseOf(counted["isPrivate"]),
+    );
+    expect(
+      (clauseOf(grouped["isPrivate"]) as { sql: string }).sql,
+    ).not.toContain("IncidentOwnerUser");
+  });
+
+  it.each([
+    ["a project admin", Permission.ProjectAdmin],
+    ["a project owner", Permission.ProjectOwner],
+  ])(
+    "%s counts every incident, as their count does",
+    async (_who: string, permission: Permission) => {
+      const { counted, grouped }: QueriesAsked = await queriesAsked({
+        service: IncidentService,
+        query: (): Record<string, unknown> => {
+          return { projectId: PROJECT_ID };
+        },
+        groupBy: ["postmortemStatusId"],
+        props: propsWith(permission, ObjectID.generate()),
+      });
+
+      expect(grouped).toEqual({ projectId: PROJECT_ID });
+      expect(counted).toEqual({ projectId: PROJECT_ID });
+    },
+  );
+
+  it("a private switch the reader filters on keeps their own condition, beside the clause", async () => {
+    const { counted, grouped }: QueriesAsked = await queriesAsked({
+      service: IncidentService,
+      query: (): Record<string, unknown> => {
+        return { projectId: PROJECT_ID, isPrivate: true };
+      },
+      groupBy: ["postmortemStatusId"],
+      props: propsWith(Permission.ProjectMember, ObjectID.generate()),
+    });
+
+    expect(grouped["isPrivate"]).toBeInstanceOf(FindOperator);
+    expect((grouped["isPrivate"] as FindOperator<unknown>).type).toBe("and");
+    expect((counted["isPrivate"] as FindOperator<unknown>).type).toBe("and");
+  });
+
+  it("exception groups: merged ones left out and the reader's scope kept, beside the list's every filter", async () => {
+    const scope: SpyInstance = jest
+      .spyOn(TelemetryExceptionService, "addExceptionScope")
+      .mockImplementation((async (
+        query: Record<string, unknown>,
+        _props: DatabaseCommonInteractionProps,
+        operation: DatabaseRequestType,
+      ): Promise<Record<string, unknown>> => {
+        return { ...query, primaryEntityId: `scoped for ${operation}` };
+      }) as never) as unknown as SpyInstance;
+    const props: DatabaseCommonInteractionProps = memberProps();
+
+    const { counted, grouped, asked }: QueriesAsked = await queriesAsked({
+      service: TelemetryExceptionService,
+      query: (): Record<string, unknown> => {
+        return {
+          projectId: PROJECT_ID,
+          isResolved: false,
+          isArchived: false,
+        };
+      },
+      groupBy: ["errorClass"],
+      props: props,
+    });
+
+    expect(queryOf(grouped)).toEqual(queryOf(counted));
+    expect(queryOf(grouped)).toEqual(
+      queryOf({
+        projectId: PROJECT_ID,
+        isResolved: false,
+        isArchived: false,
+        mergedIntoTelemetryExceptionId: QueryHelper.isNull(),
+        formerFingerprintOfTelemetryExceptionId: QueryHelper.isNull(),
+        primaryEntityId: `scoped for ${DatabaseRequestType.Read}`,
+      }),
+    );
+
+    // Scoped for a read, for this reader, both times.
+    expect(scope).toHaveBeenCalledTimes(2);
+
+    for (const call of scope.mock.calls) {
+      expect(call[1]).toBe(props);
+      expect(call[2]).toBe(DatabaseRequestType.Read);
+    }
+
+    expect(asked.groupBy).toEqual([
+      { expression: '"TelemetryException"."errorClass"', alias: "group0" },
+    ]);
+    expect(asked.readColumns).toEqual({ errorClass: true });
+  });
+
+  it("exception groups named by id are read as asked, merged or not, as their count reads them", async () => {
+    jest
+      .spyOn(TelemetryExceptionService, "addExceptionScope")
+      .mockImplementation((async (
+        query: Record<string, unknown>,
+      ): Promise<Record<string, unknown>> => {
+        return query;
+      }) as never);
+    const id: ObjectID = ObjectID.generate();
+
+    const { counted, grouped }: QueriesAsked = await queriesAsked({
+      service: TelemetryExceptionService,
+      query: (): Record<string, unknown> => {
+        return { projectId: PROJECT_ID, _id: id };
+      },
+      groupBy: ["errorClass"],
+      props: memberProps(),
+    });
+
+    expect(grouped).toEqual(counted);
+    expect(grouped).toEqual({ projectId: PROJECT_ID, _id: id });
   });
 });

@@ -9,10 +9,8 @@ import PermissionScope from "../../Types/Database/AccessControl/PermissionScope"
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../Types/Permission";
+import Permission, { UserPermission } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import DatabaseRequestType from "../Types/BaseDatabase/DatabaseRequestType";
 import CreateBy from "../Types/Database/CreateBy";
 import CreatePermission from "../Types/Database/Permissions/CreatePermission";

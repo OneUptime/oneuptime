@@ -17,7 +17,8 @@ import ServiceUnavailableException from "../../Types/Exception/ServiceUnavailabl
 import TooManyRequestsException from "../../Types/Exception/TooManyRequestsException";
 import ObjectID from "../../Types/ObjectID";
 import { JSONObject } from "../../Types/JSON";
-import Permission, { PermissionHelper } from "../../Types/Permission";
+import Permission from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import RunnerJobOrigin from "../../Types/Runbook/RunnerJobOrigin";
 import RunnerJobStatus from "../../Types/Runbook/RunnerJobStatus";
 import {

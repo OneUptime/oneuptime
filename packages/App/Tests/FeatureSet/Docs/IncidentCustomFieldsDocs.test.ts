@@ -25,7 +25,8 @@ import {
   LEGACY_CUSTOM_FIELD_TEMPLATE_VARIABLE_PREFIX,
 } from "Common/Types/CustomField/CustomFieldVariableKey";
 import { JSONObject } from "Common/Types/JSON";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import StatusPageSubscriberNotificationEventType from "Common/Types/StatusPage/StatusPageSubscriberNotificationEventType";
 import SubscriberNotificationTemplateVariables from "Common/Types/StatusPage/SubscriberNotificationTemplateVariables";
 import {

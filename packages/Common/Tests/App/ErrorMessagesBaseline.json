@@ -571,7 +571,7 @@
   "packages/Common/Types/OnCallDutyPolicy/RestrictionTimes.ts": 2,
   "packages/Common/Types/OnCallDutyPolicy/ScheduleTimeline.ts": 1,
   "packages/Common/Types/OnCallDutyPolicy/UserOverrideAddAccess.ts": 2,
-  "packages/Common/Types/Permission.ts": 1,
+  "packages/Common/Types/PermissionHelper.ts": 1,
   "packages/Common/Types/Phone.ts": 1,
   "packages/Common/Types/PositiveNumber.ts": 3,
   "packages/Common/Types/StatusPage/SubscriberNotificationTemplateVariables.ts": 1,

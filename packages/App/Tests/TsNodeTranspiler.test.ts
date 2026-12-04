@@ -95,8 +95,8 @@ function runApp(nodeEnv: string): RunReport {
     `const Port = require(${JSON.stringify(PORT_MODULE)}).default;`,
     "let portStack = '';",
     "try { new Port(70000); } catch (error) { portStack = error.stack; }",
-    // Real modules of every size: the permission catalogue, workflow templates, the API's response helpers.
-    `require(${JSON.stringify(path.join(COMMON_ROOT, "Types", "Permission.ts"))});`,
+    // Real modules of every size: the permission catalogue (its rows, and the enum they import), workflow templates, the API's response helpers.
+    `require(${JSON.stringify(path.join(COMMON_ROOT, "Types", "PermissionHelper.ts"))});`,
     `require(${JSON.stringify(path.join(COMMON_ROOT, "Types", "Workflow", "Templates.ts"))});`,
     `require(${JSON.stringify(path.join(COMMON_ROOT, "Server", "Utils", "Response.ts"))});`,
     "let codeBytes = 0;",

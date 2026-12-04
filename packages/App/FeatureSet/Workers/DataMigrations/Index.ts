@@ -251,6 +251,7 @@ import DropTraceByIdAndExceptionGroupProjections from "./DropTraceByIdAndExcepti
 import TightenRumSessionIdBloomFilter from "./TightenRumSessionIdBloomFilter";
 import LetLightweightDeletesRebuildProjections from "./LetLightweightDeletesRebuildProjections";
 import SetMeasuredCodecsOnTelemetryColumns from "./SetMeasuredCodecsOnTelemetryColumns";
+import BackfillInventoryCoarseLastSeenAt from "./BackfillInventoryCoarseLastSeenAt";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1994,6 +1995,15 @@ const DataMigrations: Array<DataMigrationBase> = [
    * Before the two slots kept last.
    */
   new SetMeasuredCodecsOnTelemetryColumns(),
+  /*
+   * InventoryItem.coarseLastSeenAt and InventoryItemRelationship.coarseLastSeenAt
+   * (#12217): lastSeenAt copied in for the discovered rows that were seen, so
+   * the prune of what telemetry stopped reporting, which now finds its
+   * candidates by that column, finds the ones telemetry no longer reports.
+   * After the schema migration AddInventoryCoarseLastSeenAt; Postgres only,
+   * paged, and idempotent. Before the two slots kept last.
+   */
+  new BackfillInventoryCoarseLastSeenAt(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

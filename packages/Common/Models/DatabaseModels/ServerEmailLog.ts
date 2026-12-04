@@ -6,6 +6,7 @@ import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import Email from "../../Types/Email";
 import IconProp from "../../Types/Icon/IconProp";
 import MailStatus from "../../Types/Mail/MailStatus";
@@ -50,6 +51,7 @@ import { Column, Entity, Index } from "typeorm";
   tableDescription:
     "Emails this server sent through its own email settings that belong to no project, and the ones of a project that failed. Never the message itself.",
 })
+@TimeOrderedIds()
 @Entity({
   name: "ServerEmailLog",
 })

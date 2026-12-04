@@ -31,10 +31,8 @@ import {
   ALERT_OWNERS_ADDED_ONE_ALERT,
   ALERT_OWNERS_IN_FIELD_ONE_ALERT,
 } from "../../../FeatureSet/Dashboard/src/Components/Incident/AlertOwnersOnDeclare";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import ReminderStopState from "Common/Types/Reminder/ReminderStopState";
 import {
   FEED_OPTIONS_TEXT,
@@ -3050,13 +3048,14 @@ describe("Incident Linked Alerts docs", () => {
       }
     });
 
-    it("says the alerts the switches move are posted nowhere, the incident's own change being what the channels hear", () => {
+    it("says the alerts the switches move are told in their own channels only, and the incident counts them in one message", () => {
       // Each alert's move is an entry in its own feed (AlertStatesChange)...
-      expect(readSource(ALERT_STATES_CHANGE_FILE)).toContain(
+      const statesChange: string = readSource(ALERT_STATES_CHANGE_FILE);
+      expect(statesChange).toContain(
         "await AlertFeedService.createStateChangeFeedItems(items);",
       );
 
-      // ...written without a post to Slack or Microsoft Teams (#12329).
+      // ...written without a post to Slack or Microsoft Teams (#12329)...
       const feedWrite: string = sourceBetween(
         readSource(ALERT_FEED_SERVICE_FILE),
         "public async createStateChangeFeedItems(",
@@ -3066,8 +3065,18 @@ describe("Incident Linked Alerts docs", () => {
       expect(feedWrite).not.toContain("sendWorkspaceNotification");
       expect(feedWrite).not.toContain("postToWorkspace");
 
+      // ...its move told in the alert's own channels, and no others (#12682)...
+      expect(statesChange).toContain("onlyRecordChannels: true,");
+
+      // ...and the incident's one entry counting them, posted as its change is.
+      const service: string = readSource(INCIDENT_ALERT_SERVICE_FILE);
+      expect(service).toContain("await this.createLinkedAlertsMovedFeedItem({");
+      expect(service).toContain(
+        "incidentFeedEventType: IncidentFeedEventType.IncidentStateChanged,",
+      );
+
       expect(readPage(LINKED_ALERTS_PAGE)).toContain(
-        "The alert's owners are not sent a state-change notification for it, and the state change is not posted to Slack or Microsoft Teams: the incident's own state change is.",
+        "The alert's owners are not sent a state-change notification for it, and the state change is posted only to the alert's own Slack or Microsoft Teams channel, if it has one. Once the alerts have moved, the incident's feed gets one entry that says how many moved and to which state, posted wherever the incident's state changes are posted: one message, not one per alert.",
       );
 
       // The workspace pages, whose every later update is posted, say so too.
@@ -3076,7 +3085,7 @@ describe("Incident Linked Alerts docs", () => {
         "workspace-connections/microsoft-teams",
       ]) {
         expect(readPage(page)).toContain(
-          "An alert moved by its episode, or by the incident it is linked to, is the exception: its state change is recorded in its own feed, and the episode's or incident's own state change is what is posted.",
+          "An alert moved by its episode, or by the incident it is linked to, is the exception: its state change is posted only to its own channel, if it has one, and the episode or incident says in one message how many of its alerts moved.",
         );
       }
     });

@@ -13,10 +13,8 @@ import {
   IncomingRequestSignatureScheme,
 } from "Common/Types/Monitor/IncomingMonitor/IncomingRequestSecret";
 import MonitorSecretAccess from "Common/Types/Monitor/MonitorSecretAccess";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import IncomingRequestSignature from "Common/Server/Utils/Monitor/IncomingRequestSignature";
 import {

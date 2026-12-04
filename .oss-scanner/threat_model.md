@@ -132,7 +132,9 @@ transport (REST, MCP, realtime sockets, workers, AI tools, workflows):
    ClickHouse are scoped the same way; files, realtime events and queued jobs
    carry their project.
 2. **Roles inside a project.** What a user may do is the union of their teams'
-   permissions (`packages/Common/Types/Permission.ts`), and API keys carry
+   permissions (`packages/Common/Types/Permission.ts`; each permission's row,
+   and whether a team may be given it, in
+   `packages/Common/Types/PermissionHelper.ts`), and API keys carry
    their own. A grant may be narrowed to resources with certain labels
    (**label scopes**) or to resources the user or their team owns (**owner
    scopes**, `OwnedScopePermission`); owner-only columns and the billing plan

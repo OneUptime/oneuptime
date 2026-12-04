@@ -203,9 +203,6 @@ const KubernetesClusterNodeDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
     },
     transformValue:
       KubernetesCpuUtils.makeScalarCpuPercentTransform(nodeAllocatableCores),
@@ -231,9 +228,6 @@ const KubernetesClusterNodeDetail: FunctionComponent<
         },
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
     yAxisValueFormatter: KubernetesResourceUtils.formatBytesForChart,

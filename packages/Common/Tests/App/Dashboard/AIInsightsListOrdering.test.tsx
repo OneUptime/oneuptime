@@ -38,6 +38,9 @@ interface ListRequest {
 
 let listRequests: Array<ListRequest> = [];
 let countQueries: Array<Record<string, unknown>> = [];
+let countGroupBys: Array<Array<string>> = [];
+// Counts of one bucket each, as the strip asked before #12442.
+let singleCountQueries: Array<Record<string, unknown>> = [];
 let rows: Array<unknown> = [];
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
@@ -53,10 +56,26 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
           limit: request.limit,
         };
       },
+      // The status strip's one grouped count (#12442): the insights by status.
+      countByGroup: async (request: {
+        query: Record<string, unknown>;
+        groupBy: Array<string>;
+      }): Promise<unknown> => {
+        countQueries.push(request.query);
+        countGroupBys.push(request.groupBy);
+
+        return {
+          groups:
+            rows.length > 0
+              ? [{ values: { status: "ActionRequired" }, count: rows.length }]
+              : [],
+          hasMore: false,
+        };
+      },
       count: async (request: {
         query: Record<string, unknown>;
       }): Promise<number> => {
-        countQueries.push(request.query);
+        singleCountQueries.push(request.query);
         return rows.length;
       },
     },
@@ -207,6 +226,8 @@ describe("AI insights list — order and time range", () => {
   beforeEach(() => {
     listRequests = [];
     countQueries = [];
+    countGroupBys = [];
+    singleCountQueries = [];
     rows = [1, 2, 3].map(insightRow);
     setUrl("");
   });
@@ -275,6 +296,34 @@ describe("AI insights list — order and time range", () => {
 
     expect(countQueries.length).toBe(countsBefore);
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+  });
+
+  /*
+   * Every bucket of the strip - All and each status - was a count of its
+   * own: five requests a refresh. It is one grouped count now, of the
+   * insights the filters find, by status (#12442).
+   */
+  test("the status counts are one grouped read a refresh, of the insights the filters find, by status", async () => {
+    await renderPage();
+
+    await waitFor(() => {
+      return expect(countQueries.length).toBe(1);
+    });
+
+    expect(countGroupBys).toEqual([["status"]]);
+    // The filters' query, with no status: the groups are the statuses.
+    expect(countQueries[0]).not.toHaveProperty("status");
+    expect(singleCountQueries).toEqual([]);
+
+    await choose(seenSelect(), "7d");
+
+    await waitFor(() => {
+      return expect(countQueries.length).toBe(2);
+    });
+
+    expect(lastSeenFloor(countQueries[1]!)).not.toBeNull();
+    expect(countQueries[1]).not.toHaveProperty("status");
+    expect(singleCountQueries).toEqual([]);
   });
 
   test("a time range narrows the list AND the status counts to insights seen in it", async () => {

@@ -71,6 +71,12 @@ enum AnalyticsTableName {
   NetworkTrafficUsage = "NetworkTrafficUsageV1",
   Profile = "ProfileItemV3",
   ProfileSample = "ProfileSampleItemV3",
+  /*
+   * Each profile stack's frames, stored once a project (#12234): a sample
+   * row carries its stack's hash, and its frames only until ingest knows
+   * the stack is stored here. See Models/AnalyticsModels/ProfileStack.
+   */
+  ProfileStack = "ProfileStackV1",
   AuditLog = "AuditLogV2",
   KubernetesCostAllocation = "KubernetesCostAllocationV1",
   /*

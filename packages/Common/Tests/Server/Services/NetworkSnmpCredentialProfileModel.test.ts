@@ -23,9 +23,9 @@ import GenericFunction from "../../../Types/GenericFunction";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
   PermissionProps,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 
 /*
  * NetworkSnmpCredentialProfile: the contracts that live in decorator metadata

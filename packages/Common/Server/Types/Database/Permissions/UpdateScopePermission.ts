@@ -13,7 +13,7 @@ import BaseModel, {
 } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Dictionary from "../../../../Types/Dictionary";
-import HeldPermissionsUtil from "../../../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../../../Types/PermissionRefusal";
 import ObjectID from "../../../../Types/ObjectID";
 import { UserPermission } from "../../../../Types/Permission";
 import {
@@ -607,7 +607,7 @@ export default class UpdateScopePermission {
           props: data.props,
         });
 
-        const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+        const clause: string = PermissionRefusalUtil.formatBlockRefusalClause({
           permission: block.permission,
           teamName: block.teamName,
         });

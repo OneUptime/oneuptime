@@ -11,10 +11,8 @@ import ProjectNotificationChannelsCopy, {
   ProjectNotificationChannel,
   ProjectNotificationChannelDefinition,
 } from "../../FeatureSet/Dashboard/src/Components/NotificationMethods/ProjectNotificationChannelsCopy";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import {
   getProjectNotificationChannelOffMessage,
   getWhoCanTurnOnSentence,

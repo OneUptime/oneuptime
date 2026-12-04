@@ -3,6 +3,10 @@ import IncidentService from "../../../Server/Services/IncidentService";
 import AlertService from "../../../Server/Services/AlertService";
 import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeService";
 import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
+import IncidentOwnerUserService from "../../../Server/Services/IncidentOwnerUserService";
+import IncidentOwnerTeamService from "../../../Server/Services/IncidentOwnerTeamService";
+import AlertOwnerUserService from "../../../Server/Services/AlertOwnerUserService";
+import AlertOwnerTeamService from "../../../Server/Services/AlertOwnerTeamService";
 import ServiceLevelObjectiveService from "../../../Server/Services/ServiceLevelObjectiveService";
 import SecurityCaseService from "../../../Server/Services/SecurityCaseService";
 import SecurityCaseTaskService from "../../../Server/Services/SecurityCaseTaskService";
@@ -191,6 +195,11 @@ const SERVICES: Array<DatabaseService<BaseModel>> = [
   AlertService,
   IncidentEpisodeService,
   AlertEpisodeService,
+  // An incident's or an alert's owners, read like it, added or taken off (#12591).
+  IncidentOwnerUserService,
+  IncidentOwnerTeamService,
+  AlertOwnerUserService,
+  AlertOwnerTeamService,
   ServiceLevelObjectiveService,
   SecurityCaseService,
   SecurityCaseTaskService,

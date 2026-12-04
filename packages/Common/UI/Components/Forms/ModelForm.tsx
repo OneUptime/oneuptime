@@ -21,6 +21,8 @@ import {
   CheckboxCategory,
 } from "../CategoryCheckbox/CategoryCheckboxTypes";
 import type { DropdownOption } from "../Dropdown/Dropdown";
+import { ENTITY_DROPDOWN_PAGE_SIZE } from "../EntityDropdown/EntityDropdownPage";
+import DropdownUtil from "../../Utils/Dropdown";
 import Loader, { LoaderType } from "../Loader/Loader";
 import Pill, { PillSize } from "../Pill/Pill";
 import {
@@ -37,7 +39,7 @@ import ChunkLoadRecovery, {
 } from "../NewVersion/ChunkLoadRecovery";
 import { FormErrors, FormProps, FormSummaryConfig } from "./BasicForm";
 import BasicModelForm from "./BasicModelForm";
-import Field from "./Types/Field";
+import Field, { CategoryCheckboxProps } from "./Types/Field";
 import Fields from "./Types/Fields";
 import { FormStep } from "./Types/FormStep";
 import FormFieldSchemaType from "./Types/FormFieldSchemaType";
@@ -59,7 +61,6 @@ import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseMod
 import AccessControlModel from "../../../Models/DatabaseModels/DatabaseBaseModel/AccessControlModel";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import FileModel from "../../../Models/DatabaseModels/DatabaseBaseModel/FileModel";
-import Label from "../../../Models/DatabaseModels/Label";
 import URL from "../../../Types/API/URL";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
@@ -103,6 +104,7 @@ import {
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import useAsyncEffect from "use-async-effect";
+import Includes from "../../../Types/BaseDatabase/Includes";
 import Query from "../../../Types/BaseDatabase/Query";
 import Select from "../../../Types/BaseDatabase/Select";
 import Sort from "../../../Types/BaseDatabase/Sort";
@@ -127,6 +129,105 @@ export const isListRefusedForLackOfPermission: (err: unknown) => boolean = (
   err: unknown,
 ): boolean => {
   return err instanceof HTTPErrorResponse && err.statusCode === 422;
+};
+
+/*
+ * What a model form keeps of its dropdowns' reads (#12413): by the
+ * dropdown's model - its constructor, so two models never share an entry
+ * however they are named - and then by key.
+ */
+type KeptByModel<TValue> = Map<unknown, Dictionary<TValue>>;
+
+const getKept: <TValue>(
+  kept: KeptByModel<TValue>,
+  modelType: unknown,
+  key: string,
+) => TValue | undefined = <TValue,>(
+  kept: KeptByModel<TValue>,
+  modelType: unknown,
+  key: string,
+): TValue | undefined => {
+  return kept.get(modelType)?.[key];
+};
+
+const setKept: <TValue>(
+  kept: KeptByModel<TValue>,
+  modelType: unknown,
+  key: string,
+  value: TValue,
+) => void = <TValue,>(
+  kept: KeptByModel<TValue>,
+  modelType: unknown,
+  key: string,
+  value: TValue,
+): void => {
+  const byKey: Dictionary<TValue> = kept.get(modelType) || {};
+
+  byKey[key] = value;
+
+  kept.set(modelType, byKey);
+};
+
+// Forgets a key: only while it still holds `only`, when that is given.
+const forgetKept: <TValue>(
+  kept: KeptByModel<TValue>,
+  modelType: unknown,
+  key: string,
+  only?: TValue | undefined,
+) => void = <TValue,>(
+  kept: KeptByModel<TValue>,
+  modelType: unknown,
+  key: string,
+  only?: TValue | undefined,
+): void => {
+  const byKey: Dictionary<TValue> | undefined = kept.get(modelType);
+
+  if (!byKey || !(key in byKey)) {
+    return;
+  }
+
+  if (only !== undefined && byKey[key] !== only) {
+    return;
+  }
+
+  delete byKey[key];
+};
+
+/*
+ * The values a form value holds for a dropdown of records, as text: an id
+ * or another value, an ObjectID, an option (by its value), a record (by the
+ * column the field holds), or a list of any of them.
+ */
+const getDropdownValueKeys: (
+  value: unknown,
+  valueField: string,
+) => Array<string> = (value: unknown, valueField: string): Array<string> => {
+  if (Array.isArray(value)) {
+    return value.flatMap((item: unknown): Array<string> => {
+      return Array.isArray(item) ? [] : getDropdownValueKeys(item, valueField);
+    });
+  }
+
+  let held: unknown = value;
+
+  if (held && typeof held === "object" && !(held instanceof ObjectID)) {
+    const record: Record<string, unknown> = held as Record<string, unknown>;
+
+    held =
+      "value" in record && "label" in record
+        ? record["value"]
+        : record[valueField];
+  }
+
+  if (held instanceof ObjectID) {
+    return [held.toString()];
+  }
+
+  if ((typeof held === "string" && held !== "") || typeof held === "number") {
+    return [String(held)];
+  }
+
+  return [];
 };
 
 export { FormType };
@@ -318,8 +419,10 @@ const ModelForm: <TBaseModel extends BaseModel>(
    *    or clear a loading flag the newer run still owns.
    */
   type DropdownOptionsCacheEntry = {
+    // The first page of the dropdown's records, in its order (#12413).
     dropdownOptions: Array<DropdownOption>;
-    selectByAccessControlProps: Field<TBaseModel>["selectByAccessControlProps"];
+    // The reader may not list them: the dropdown is left empty.
+    isRefused: boolean;
   };
 
   /*
@@ -330,6 +433,42 @@ const ModelForm: <TBaseModel extends BaseModel>(
   const dropdownOptionsCache: MutableRefObject<
     Map<unknown, Dictionary<DropdownOptionsCacheEntry>>
   > = useRef<Map<unknown, Dictionary<DropdownOptionsCacheEntry>>>(new Map());
+
+  /*
+   * The reads of the lists above while they are on their way, by the same
+   * keys (#12413): a run that starts while another's read of the same list
+   * is still out - the one an edit starts once its record is read - waits
+   * for that read rather than ask again.
+   */
+  const dropdownReadsInFlight: MutableRefObject<
+    Map<unknown, Dictionary<Promise<DropdownOptionsCacheEntry>>>
+  > = useRef<Map<unknown, Dictionary<Promise<DropdownOptionsCacheEntry>>>>(
+    new Map(),
+  );
+
+  /*
+   * The names of the values the fields hold beyond their first page, read
+   * by id (#12413), by model and then by columns and value: null for a value
+   * no record answered for - one since deleted, or not one the field lists.
+   */
+  const heldOptionsCache: MutableRefObject<
+    Map<unknown, Dictionary<DropdownOption | null>>
+  > = useRef<Map<unknown, Dictionary<DropdownOption | null>>>(new Map());
+
+  // Those reads while they are on their way, by the values they ask for.
+  const heldReadsInFlight: MutableRefObject<
+    Map<unknown, Dictionary<Promise<void>>>
+  > = useRef<Map<unknown, Dictionary<Promise<void>>>>(new Map());
+
+  /*
+   * Each "Select items by Labels" list, read when its link is first pressed
+   * (#12413), by model and columns: pressed again, it is not read again.
+   */
+  const labelledListReads: MutableRefObject<
+    Map<unknown, Dictionary<Promise<CategoryCheckboxProps>>>
+  > = useRef<Map<unknown, Dictionary<Promise<CategoryCheckboxProps>>>>(
+    new Map(),
+  );
 
   const fieldsRunGeneration: MutableRefObject<number> = useRef<number>(0);
 
@@ -731,6 +870,18 @@ const ModelForm: <TBaseModel extends BaseModel>(
   const isAnyFieldDrawnByStoredValues: () => boolean = (): boolean => {
     return props.fields.some((field: ModelField<TBaseModel>): boolean => {
       return typeof field.hasNothingStoredWhenEditing === "function";
+    });
+  };
+
+  /*
+   * Whether a dropdown of records holds a value (#12413): its name is read
+   * by id when its first page does not list it (readHeldOptions).
+   */
+  const holdsDropdownValues: () => boolean = (): boolean => {
+    return props.fields.some((field: ModelField<TBaseModel>): boolean => {
+      return (
+        Boolean(field.dropdownModal?.type) && getHeldKeys(field).length > 0
+      );
     });
   };
 
@@ -1158,31 +1309,15 @@ const ModelForm: <TBaseModel extends BaseModel>(
     generation: number,
   ) => Promise<Fields<TBaseModel>>;
 
-  /*
-   * What a dropdown's options depend on, and nothing else: the model, the
-   * two columns read off it, the order it is listed in, the query that
-   * narrows it and whether each record's labels are read with it
-   * (readsRecordLabels). The request below takes no closure state, so two
-   * fields with the same six always get the same list back - which is what
-   * makes caching them safe.
-   */
-  type GetCachedDropdownOptionsFunction = (
-    dropdownModal: NonNullable<Field<TBaseModel>["dropdownModal"]>,
-    readsLabels: boolean,
-  ) => DropdownOptionsCacheEntry | undefined;
-
-  type SetCachedDropdownOptionsFunction = (
-    dropdownModal: NonNullable<Field<TBaseModel>["dropdownModal"]>,
-    readsLabels: boolean,
-    entry: DropdownOptionsCacheEntry,
-  ) => void;
+  type DropdownModal = NonNullable<Field<TBaseModel>["dropdownModal"]>;
 
   /*
-   * Whether a dropdown's list is read with each record's labels: they make
-   * "Select items by Labels", which only a multi-select draws (FormField).
-   * A single pick read them too (#12413): every record's labels were sent
-   * for nothing, and the join took the list down TypeORM's paginated path,
-   * two queries where one does.
+   * Whether a dropdown offers "Select items by Labels": a multi-select only
+   * draws that link (FormField). Its list - every record, with its labels -
+   * is read when the link is pressed (#12413). A single pick read the
+   * labels too before (#12413): every record's labels were sent for
+   * nothing, and the join took the list down TypeORM's paginated path, two
+   * queries where one does.
    */
   const readsRecordLabels: (field: Field<TBaseModel>) => boolean = (
     field: Field<TBaseModel>,
@@ -1190,12 +1325,16 @@ const ModelForm: <TBaseModel extends BaseModel>(
     return field.fieldType === FormFieldSchemaType.MultiSelectDropdown;
   };
 
-  const getDropdownColumnsKey: (
-    dropdownModal: NonNullable<Field<TBaseModel>["dropdownModal"]>,
-    readsLabels: boolean,
-  ) => string = (
-    dropdownModal: NonNullable<Field<TBaseModel>["dropdownModal"]>,
-    readsLabels: boolean,
+  /*
+   * What a dropdown's first page depends on, and nothing else: the model,
+   * the two columns read off it, the order it is listed in and the query
+   * that narrows it. The read takes no closure state, so two fields with
+   * the same five always get the same page back - which is what makes
+   * caching it safe. A single pick and a multi-select of one model share
+   * it: neither reads the records' labels with it (#12413).
+   */
+  const getDropdownColumnsKey: (dropdownModal: DropdownModal) => string = (
+    dropdownModal: DropdownModal,
   ): string => {
     const sortKey: string = Object.entries(dropdownModal.sort || {})
       .map((entry: [string, string]): string => {
@@ -1205,29 +1344,716 @@ const ModelForm: <TBaseModel extends BaseModel>(
 
     const queryKey: string = JSON.stringify(dropdownModal.query || {});
 
-    return `${dropdownModal.labelField}|${dropdownModal.valueField}|${sortKey}|${queryKey}|${readsLabels ? "labels" : ""}`;
+    return `${dropdownModal.labelField}|${dropdownModal.valueField}|${sortKey}|${queryKey}`;
   };
 
-  const getCachedDropdownOptions: GetCachedDropdownOptionsFunction = (
-    dropdownModal: NonNullable<Field<TBaseModel>["dropdownModal"]>,
-    readsLabels: boolean,
-  ): DropdownOptionsCacheEntry | undefined => {
-    return dropdownOptionsCache.current.get(dropdownModal.type)?.[
-      getDropdownColumnsKey(dropdownModal, readsLabels)
+  /*
+   * The records a dropdown offers: the values that are not archived, for a
+   * model whose values can be (ArchivedValuePicker) - a value a record
+   * already has is still shown, read by its id in the dropdown.
+   */
+  const getDropdownPickerQuery: (
+    dropdownModal: DropdownModal,
+  ) => Record<string, unknown> = (
+    dropdownModal: DropdownModal,
+  ): Record<string, unknown> => {
+    return ArchivedValuePicker.getPickerQuery(
+      dropdownModal.type,
+      dropdownModal.query as Record<string, unknown> | undefined,
+    );
+  };
+
+  /*
+   * The columns a dropdown's records are read with: the name and value, the
+   * colour, what tells records of one name apart, and the columns they are
+   * ordered by.
+   */
+  const getDropdownSelect: (dropdownModal: DropdownModal) => Dictionary<any> = (
+    dropdownModal: DropdownModal,
+  ): Dictionary<any> => {
+    const tempModel: BaseModel = new dropdownModal.type();
+    const select: Dictionary<any> = {
+      [dropdownModal.labelField]: true,
+      [dropdownModal.valueField]: true,
+    };
+
+    const colorColumnName: string | null = tempModel.getFirstColorColumn();
+
+    if (colorColumnName) {
+      select[colorColumnName] = true;
+    }
+
+    /*
+     * A team's, a label's, an on-call policy's or a schedule's description
+     * and when it was made, so records of one name are told apart in the
+     * picker (SharedNameOptions, #10064).
+     */
+    if (dropdownModal.labelField === "name") {
+      Object.assign(select, getSharedNameSelect(tempModel));
+    }
+
+    /*
+     * A sorted column is selected too: with the labels relation of "Select
+     * items by Labels" the list goes down TypeORM's paginated path, which
+     * orders by a column only if it was selected - leaving it out fails the
+     * request.
+     */
+    for (const sortColumnName of Object.keys(dropdownModal.sort || {})) {
+      select[sortColumnName] = true;
+    }
+
+    return select;
+  };
+
+  // A dropdown's records, as its options.
+  const toDropdownOptions: (
+    dropdownModal: DropdownModal,
+    records: Array<BaseModel>,
+  ) => Array<DropdownOption> = (
+    dropdownModal: DropdownModal,
+    records: Array<BaseModel>,
+  ): Array<DropdownOption> => {
+    const colorColumnName: string | null =
+      new dropdownModal.type().getFirstColorColumn();
+    const isListedByName: boolean = dropdownModal.labelField === "name";
+
+    return records.map((item: BaseModel): DropdownOption => {
+      const label: string = (
+        (item as any)[dropdownModal.labelField] ?? ""
+      ).toString();
+
+      const option: DropdownOption = {
+        label: label,
+        value: ((item as any)[dropdownModal.valueField] ?? "").toString(),
+        /*
+         * A record's name, drawn as written - a label named "Network" is
+         * "Network" on a Spanish page, never "Red" - unless it is one of
+         * OneUptime's default names of the record's table, looked up as its
+         * badge is: the default state "Resolved" reads "Resuelto"
+         * (Utils/DefaultRecordNames).
+         */
+        isUserContent: isRecordNameAsWritten(item.tableName, label),
+      };
+
+      if (colorColumnName) {
+        const color: Color = item.getColumnValue(colorColumnName) as Color;
+
+        if (color) {
+          option.color = color;
+        }
+      }
+
+      const sharedName: DropdownOption["sharedName"] = isListedByName
+        ? getSharedNameFacts(item)
+        : undefined;
+
+      if (sharedName) {
+        option.sharedName = sharedName;
+      }
+
+      return option;
+    });
+  };
+
+  /*
+   * A dropdown's first page of records: the page its list opens on, in the
+   * field's order (dropdownModal.sort, else the server's own), of the same
+   * size (ENTITY_DROPDOWN_PAGE_SIZE) - so the form and the open list name
+   * the same records. It used to read up to 10,000 of them, with each one's
+   * labels for a multi-select, before the form drew; typing in the dropdown
+   * finds the rest on the server (#12413). Read once, and once at a time:
+   * a run that asks while another's read is out waits for it. A list the
+   * reader may not read at all is left empty and remembered so (isRefused).
+   */
+  const readFirstPage: (
+    dropdownModal: DropdownModal,
+  ) => Promise<DropdownOptionsCacheEntry> = (
+    dropdownModal: DropdownModal,
+  ): Promise<DropdownOptionsCacheEntry> => {
+    const columnsKey: string = getDropdownColumnsKey(dropdownModal);
+    const cached: DropdownOptionsCacheEntry | undefined = getKept(
+      dropdownOptionsCache.current,
+      dropdownModal.type,
+      columnsKey,
+    );
+
+    if (cached) {
+      return Promise.resolve(cached);
+    }
+
+    const inFlight: Promise<DropdownOptionsCacheEntry> | undefined = getKept(
+      dropdownReadsInFlight.current,
+      dropdownModal.type,
+      columnsKey,
+    );
+
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const reading: Promise<DropdownOptionsCacheEntry> =
+      (async (): Promise<DropdownOptionsCacheEntry> => {
+        let entry: DropdownOptionsCacheEntry;
+
+        try {
+          const listResult: ListResult<BaseModel> =
+            await modelAPI.getList<BaseModel>({
+              modelType: dropdownModal.type,
+              query: getDropdownPickerQuery(dropdownModal) as Query<BaseModel>,
+              limit: ENTITY_DROPDOWN_PAGE_SIZE,
+              skip: 0,
+              select: getDropdownSelect(dropdownModal) as Select<BaseModel>,
+              sort: (dropdownModal.sort || {}) as Sort<BaseModel>,
+            });
+
+          entry = {
+            dropdownOptions: toDropdownOptions(
+              dropdownModal,
+              listResult.data || [],
+            ),
+            isRefused: false,
+          };
+        } catch (err) {
+          if (!isListRefusedForLackOfPermission(err)) {
+            throw err;
+          }
+
+          entry = { dropdownOptions: [], isRefused: true };
+        }
+
+        setKept(
+          dropdownOptionsCache.current,
+          dropdownModal.type,
+          columnsKey,
+          entry,
+        );
+
+        return entry;
+      })();
+
+    setKept(
+      dropdownReadsInFlight.current,
+      dropdownModal.type,
+      columnsKey,
+      reading,
+    );
+
+    const settle: () => void = (): void => {
+      forgetKept(
+        dropdownReadsInFlight.current,
+        dropdownModal.type,
+        columnsKey,
+        reading,
+      );
+    };
+
+    reading.then(settle, settle);
+
+    return reading;
+  };
+
+  /*
+   * What the form holds for a field before anyone picks: what the record
+   * holds on an edit (and the draft laid over it), else the values the form
+   * starts with, else a new record's default for the field.
+   */
+  const getHeldValue: (field: Field<TBaseModel>) => unknown = (
+    field: Field<TBaseModel>,
+  ): unknown => {
+    // The form value the field edits, as BasicForm names it.
+    const key: string | undefined =
+      field.overrideFieldKey ||
+      Object.keys(
+        field.field || (field as ModelField<TBaseModel>).overrideField || {},
+      )[0];
+
+    if (!key) {
+      return undefined;
+    }
+
+    const sources: Array<Record<string, unknown> | null | undefined> = [
+      props.values as Record<string, unknown> | undefined,
+      storedValues.current
+        ? (props.draftValues as Record<string, unknown> | undefined)
+        : undefined,
+      storedValues.current
+        ? (storedValues.current as unknown as Record<string, unknown>)
+        : (props.initialValues as Record<string, unknown> | undefined),
     ];
+
+    for (const source of sources) {
+      const value: unknown = source?.[key];
+
+      if (value !== undefined) {
+        return value;
+      }
+    }
+
+    return props.formType === FormType.Create ? field.defaultValue : undefined;
   };
 
-  const setCachedDropdownOptions: SetCachedDropdownOptionsFunction = (
-    dropdownModal: NonNullable<Field<TBaseModel>["dropdownModal"]>,
-    readsLabels: boolean,
+  /*
+   * The values a dropdown of records holds, as text. A value held by a
+   * record's id that is no id names no record, and would refuse the whole
+   * read it is in (EntityDropdown, #11272): it is left out.
+   */
+  const getHeldKeys: (field: Field<TBaseModel>) => Array<string> = (
+    field: Field<TBaseModel>,
+  ): Array<string> => {
+    if (!field.dropdownModal) {
+      return [];
+    }
+
+    const valueField: string = field.dropdownModal.valueField;
+    const keys: Array<string> = getDropdownValueKeys(
+      getHeldValue(field),
+      valueField,
+    );
+
+    return valueField === "_id"
+      ? keys.filter((key: string): boolean => {
+          return ObjectID.isValidUUID(key);
+        })
+      : keys;
+  };
+
+  /*
+   * The values a field holds that its first page does not name, and that
+   * were not asked for by id yet (#12413). None for a list the reader may
+   * not read, or one whose query already says which values it lists.
+   */
+  const getUnnamedHeldKeys: (
+    field: Field<TBaseModel>,
+    entry: DropdownOptionsCacheEntry,
+  ) => Array<string> = (
+    field: Field<TBaseModel>,
+    entry: DropdownOptionsCacheEntry,
+  ): Array<string> => {
+    const dropdownModal: DropdownModal | undefined = field.dropdownModal;
+
+    if (
+      !dropdownModal ||
+      entry.isRefused ||
+      Object.prototype.hasOwnProperty.call(
+        getDropdownPickerQuery(dropdownModal),
+        dropdownModal.valueField,
+      )
+    ) {
+      return [];
+    }
+
+    const columnsKey: string = getDropdownColumnsKey(dropdownModal);
+    const listed: Set<string> = new Set(
+      entry.dropdownOptions.map((option: DropdownOption): string => {
+        return String(option.value);
+      }),
+    );
+
+    return Array.from(new Set(getHeldKeys(field))).filter(
+      (key: string): boolean => {
+        return (
+          !listed.has(key) &&
+          getKept(
+            heldOptionsCache.current,
+            dropdownModal.type,
+            `${columnsKey}|${key}`,
+          ) === undefined
+        );
+      },
+    );
+  };
+
+  /*
+   * The names of the values a field holds past its first page, read by id
+   * (#12413): the form's summary and folded sections name a value from the
+   * field's options, as the dropdown names it. Read within the field's
+   * query, so a value read is one the dropdown lists. A value no record
+   * answers for - since deleted, archived, or one the field does not list -
+   * and any value of a read that failed is drawn as before, by what it
+   * holds; the dropdown reads it by id itself.
+   */
+  const readHeldOptions: (
+    field: Field<TBaseModel>,
+    entry: DropdownOptionsCacheEntry,
+  ) => Promise<void> = async (
+    field: Field<TBaseModel>,
+    entry: DropdownOptionsCacheEntry,
+  ): Promise<void> => {
+    const dropdownModal: DropdownModal | undefined = field.dropdownModal;
+    const missing: Array<string> = getUnnamedHeldKeys(field, entry);
+
+    if (!dropdownModal || missing.length === 0) {
+      return;
+    }
+
+    const columnsKey: string = getDropdownColumnsKey(dropdownModal);
+    const readKey: string = `${columnsKey}|${[...missing].sort().join(",")}`;
+    const inFlight: Promise<void> | undefined = getKept(
+      heldReadsInFlight.current,
+      dropdownModal.type,
+      readKey,
+    );
+
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const reading: Promise<void> = (async (): Promise<void> => {
+      try {
+        const isIdValue: boolean = dropdownModal.valueField === "_id";
+        const listResult: ListResult<BaseModel> =
+          await modelAPI.getList<BaseModel>({
+            modelType: dropdownModal.type,
+            query: {
+              ...getDropdownPickerQuery(dropdownModal),
+              [dropdownModal.valueField]: new Includes(missing),
+            } as Query<BaseModel>,
+            // A value of another column than the id may name more than one.
+            limit: isIdValue ? missing.length : LIMIT_PER_PROJECT,
+            skip: 0,
+            select: getDropdownSelect(dropdownModal) as Select<BaseModel>,
+            sort: {} as Sort<BaseModel>,
+          });
+
+        for (const option of toDropdownOptions(
+          dropdownModal,
+          listResult.data || [],
+        )) {
+          setKept(
+            heldOptionsCache.current,
+            dropdownModal.type,
+            `${columnsKey}|${String(option.value)}`,
+            option,
+          );
+        }
+      } catch {
+        // Unread, a held value is drawn as it was before: by what it holds.
+      }
+
+      for (const key of missing) {
+        const known: DropdownOption | null | undefined = getKept(
+          heldOptionsCache.current,
+          dropdownModal.type,
+          `${columnsKey}|${key}`,
+        );
+
+        if (known === undefined) {
+          setKept(
+            heldOptionsCache.current,
+            dropdownModal.type,
+            `${columnsKey}|${key}`,
+            null,
+          );
+        }
+      }
+
+      forgetKept(heldReadsInFlight.current, dropdownModal.type, readKey);
+    })();
+
+    setKept(heldReadsInFlight.current, dropdownModal.type, readKey, reading);
+
+    return reading;
+  };
+
+  /*
+   * The records "Select items by Labels" lists under their labels, read
+   * when the link is first pressed (#12413) - every record of the field's
+   * list, with its labels, as the form read them before it drew. Kept for
+   * the next press; a read that failed is asked again then.
+   */
+  const loadLabelledList: (
+    dropdownModal: DropdownModal,
+    accessControlColumnName: string,
+  ) => Promise<CategoryCheckboxProps> = async (
+    dropdownModal: DropdownModal,
+    accessControlColumnName: string,
+  ): Promise<CategoryCheckboxProps> => {
+    const columnsKey: string = getDropdownColumnsKey(dropdownModal);
+
+    let reading: Promise<CategoryCheckboxProps> | undefined = getKept(
+      labelledListReads.current,
+      dropdownModal.type,
+      columnsKey,
+    );
+
+    if (!reading) {
+      reading = (async (): Promise<CategoryCheckboxProps> => {
+        const select: Dictionary<any> = {
+          ...getDropdownSelect(dropdownModal),
+          [accessControlColumnName]: {
+            _id: true,
+            name: true,
+            color: true,
+            /*
+             * When each label was made, which tells two of one name apart
+             * as categories (#10314). A relation's read takes no
+             * description, so a twin is known by its day here.
+             */
+            createdAt: true,
+          },
+        };
+
+        const listResult: ListResult<BaseModel> =
+          await modelAPI.getList<BaseModel>({
+            modelType: dropdownModal.type,
+            query: getDropdownPickerQuery(dropdownModal) as Query<BaseModel>,
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            select: select as Select<BaseModel>,
+            sort: (dropdownModal.sort || {}) as Sort<BaseModel>,
+          });
+
+        return getLabelledList(
+          dropdownModal,
+          accessControlColumnName,
+          listResult.data || [],
+        );
+      })();
+
+      setKept(
+        labelledListReads.current,
+        dropdownModal.type,
+        columnsKey,
+        reading,
+      );
+
+      const forgetFailure: () => void = (): void => {
+        forgetKept(
+          labelledListReads.current,
+          dropdownModal.type,
+          columnsKey,
+          reading,
+        );
+      };
+
+      reading.catch(forgetFailure);
+    }
+
+    try {
+      return await reading;
+    } catch (err) {
+      throw new Error(API.getFriendlyMessage(err));
+    }
+  };
+
+  // The records of a list read with their labels, under their labels.
+  const getLabelledList: (
+    dropdownModal: DropdownModal,
+    accessControlColumnName: string,
+    records: Array<BaseModel>,
+  ) => CategoryCheckboxProps = (
+    dropdownModal: DropdownModal,
+    accessControlColumnName: string,
+    records: Array<BaseModel>,
+  ): CategoryCheckboxProps => {
+    const categories: Array<CheckboxCategory> = [];
+
+    // populate categories.
+
+    let localLabels: Array<AccessControlModel> = [];
+
+    for (const item of records) {
+      const labels: Array<AccessControlModel> =
+        ((item as any)[accessControlColumnName] as Array<AccessControlModel>) ||
+        [];
+
+      for (const label of labels) {
+        if (label && label._id && label.getColumnValue("name")) {
+          // check if this category already exists.
+
+          const existingLabel: AccessControlModel | undefined =
+            localLabels.find((i: AccessControlModel) => {
+              return i._id?.toString() === label._id?.toString();
+            });
+
+          if (!existingLabel) {
+            localLabels.push(label);
+          }
+        }
+      }
+    }
+
+    /*
+     * The labels in natural order by name, as labels are listed everywhere
+     * (Utils/LabelOrder): numbered ones first, by their numbers, then the
+     * others alphabetically.
+     */
+    localLabels = localLabels.sort(
+      (a: AccessControlModel, b: AccessControlModel) => {
+        return compareNaturally(
+          a.getColumnValue("name")?.toString() || "",
+          b.getColumnValue("name")?.toString() || "",
+        );
+      },
+    );
+
+    /*
+     * Labels named alike before names were held to one label each (#10314):
+     * each such category wears its list's pill beside the label, and the day
+     * it was made under it.
+     */
+    const labelMarks: Map<string, SharedNameMark> = getSharedNameMarks(
+      localLabels.map((label: AccessControlModel) => {
+        return {
+          value: label._id?.toString() || "",
+          label: (label.getColumnValue("name") as string) || "",
+          sharedName: getSharedNameFacts(label),
+        };
+      }),
+      translator,
+    );
+
+    // for each of these labels add category.
+
+    for (const label of localLabels) {
+      const labelMark: SharedNameMark | undefined = labelMarks.get(
+        getSharedNameOptionKey(label._id?.toString() || ""),
+      );
+
+      categories.push({
+        id: label._id?.toString() || "",
+        title: labelMark ? (
+          <span className="mb-1 inline-flex flex-col gap-1">
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <Pill
+                size={PillSize.Small}
+                color={(label.getColumnValue("color") as Color) || Black}
+                text={(label.getColumnValue("name") as string) || ""}
+                // A label's name is its owner's, drawn as written.
+                isUserContent={true}
+              />
+              <SharedNamePill mark={labelMark} />
+            </span>
+            <SharedNameDetail
+              mark={labelMark}
+              className="text-xs font-normal text-gray-500"
+            />
+          </span>
+        ) : (
+          <span className="mb-1">
+            <Pill
+              size={PillSize.Small}
+              color={(label.getColumnValue("color") as Color) || Black}
+              text={(label.getColumnValue("name") as string) || ""}
+              // A label's name is its owner's, drawn as written.
+              isUserContent={true}
+            />
+          </span>
+        ),
+      });
+    }
+
+    /*
+     * now populate options: each a record, named by whoever made it, so
+     * drawn as written - a monitor named "Network" is "Network" on a Spanish
+     * page, never "Red" - unless it is one of OneUptime's default names,
+     * looked up as the record's dropdown option is (DropdownUtil,
+     * Utils/DefaultRecordNames).
+     */
+    const options: Array<CategoryCheckboxOption> = [];
+
+    for (const item of records) {
+      const labels: Array<AccessControlModel> =
+        ((item as any)[accessControlColumnName] as Array<AccessControlModel>) ||
+        [];
+      const value: string = item.getColumnValue(
+        dropdownModal.valueField,
+      ) as string;
+      const name: string = item.getColumnValue(
+        dropdownModal.labelField,
+      ) as string;
+      const isUserContent: boolean = isRecordNameAsWritten(
+        item.tableName,
+        name,
+      );
+
+      if (labels.length > 0) {
+        for (const label of labels) {
+          options.push({
+            value: value,
+            label: name,
+            isUserContent: isUserContent,
+            categoryId: label._id?.toString() || "",
+          });
+        }
+      } else {
+        options.push({
+          value: value,
+          label: name,
+          isUserContent: isUserContent,
+          categoryId: "",
+        });
+      }
+    }
+
+    return { categories: categories, options: options };
+  };
+
+  /*
+   * A field's options: its first page, then the values it holds past it
+   * that a read by id named. A multi-select of records with labels offers
+   * "Select items by Labels", whose list is read when it is pressed - when
+   * there is anything to list.
+   */
+  const applyDropdownOptions: (
+    field: Field<TBaseModel>,
+    entry: DropdownOptionsCacheEntry,
+  ) => void = (
+    field: Field<TBaseModel>,
     entry: DropdownOptionsCacheEntry,
   ): void => {
-    const byColumns: Dictionary<DropdownOptionsCacheEntry> =
-      dropdownOptionsCache.current.get(dropdownModal.type) || {};
+    const dropdownModal: DropdownModal | undefined = field.dropdownModal;
 
-    byColumns[getDropdownColumnsKey(dropdownModal, readsLabels)] = entry;
+    if (!dropdownModal) {
+      return;
+    }
 
-    dropdownOptionsCache.current.set(dropdownModal.type, byColumns);
+    const columnsKey: string = getDropdownColumnsKey(dropdownModal);
+    const heldOptions: Array<DropdownOption> = [];
+
+    for (const key of getHeldKeys(field)) {
+      const option: DropdownOption | null | undefined = getKept(
+        heldOptionsCache.current,
+        dropdownModal.type,
+        `${columnsKey}|${key}`,
+      );
+
+      if (option) {
+        heldOptions.push(option);
+      }
+    }
+
+    field.dropdownOptions = DropdownUtil.withMoreOptions(
+      entry.dropdownOptions,
+      heldOptions,
+    );
+
+    /*
+     * The dropdown opens on the order its first page was read in, so the
+     * two are one list: a field that names none was read in the server's
+     * own ({}), which the dropdown asks for as well. Unread, it would open
+     * by name (EntityDropdown's sort).
+     */
+    if (!dropdownModal.sort) {
+      field.dropdownModal = { ...dropdownModal, sort: {} };
+    }
+
+    const tempModel: BaseModel = new dropdownModal.type();
+    const accessControlColumnName: string | null = readsRecordLabels(field)
+      ? tempModel.getAccessControlColumn()
+      : null;
+
+    if (accessControlColumnName && entry.dropdownOptions.length > 0) {
+      field.selectByAccessControlLoader = {
+        accessControlColumnTitle:
+          getColumnTitleKey(
+            tempModel.getTableColumnMetadata(accessControlColumnName),
+          ) || "",
+        loadCategoryCheckboxProps: (): Promise<CategoryCheckboxProps> => {
+          return loadLabelledList(dropdownModal, accessControlColumnName);
+        },
+      };
+    }
   };
 
   const fetchDropdownOptions: FetchDropdownOptionsFunction = async (
@@ -1248,16 +2074,14 @@ const ModelForm: <TBaseModel extends BaseModel>(
         continue;
       }
 
-      const cached: DropdownOptionsCacheEntry | undefined =
-        getCachedDropdownOptions(field.dropdownModal, readsRecordLabels(field));
+      const cached: DropdownOptionsCacheEntry | undefined = getKept(
+        dropdownOptionsCache.current,
+        field.dropdownModal.type,
+        getDropdownColumnsKey(field.dropdownModal),
+      );
 
-      if (cached) {
-        field.dropdownOptions = cached.dropdownOptions;
-
-        if (cached.selectByAccessControlProps) {
-          field.selectByAccessControlProps = cached.selectByAccessControlProps;
-        }
-
+      if (cached && getUnnamedHeldKeys(field, cached).length === 0) {
+        applyDropdownOptions(field, cached);
         continue;
       }
 
@@ -1298,343 +2122,19 @@ const ModelForm: <TBaseModel extends BaseModel>(
     const fetchFieldOptions: FetchFieldOptionsFunction = async (
       field: Field<TBaseModel>,
     ): Promise<unknown> => {
+      if (!field.dropdownModal || !field.dropdownModal.type) {
+        return null;
+      }
+
       try {
-        if (field.dropdownModal && field.dropdownModal.type) {
-          const tempModel: BaseModel = new field.dropdownModal.type();
-          const select: any = {
-            [field.dropdownModal.labelField]: true,
-            [field.dropdownModal.valueField]: true,
-          } as any;
+        const entry: DropdownOptionsCacheEntry = await readFirstPage(
+          field.dropdownModal,
+        );
 
-          let colorColumnName: string | null = null;
-          let shouldSelectColorColumn: boolean = false;
+        await readHeldOptions(field, entry);
 
-          colorColumnName = tempModel.getFirstColorColumn();
-
-          if (colorColumnName) {
-            select[colorColumnName] = true;
-            shouldSelectColorColumn = true;
-          }
-
-          /*
-           * A team's, a label's, an on-call policy's or a schedule's
-           * description and when it was made, so records of one name are
-           * told apart in the picker (SharedNameOptions, #10064).
-           */
-          const isListedByName: boolean =
-            field.dropdownModal.labelField === "name";
-
-          if (isListedByName) {
-            Object.assign(select, getSharedNameSelect(tempModel));
-          }
-
-          /*
-           * A sorted column is selected too: with the labels relation below
-           * the list goes down TypeORM's paginated path, which orders by a
-           * column only if it was selected - leaving it out fails the request.
-           */
-          for (const sortColumnName of Object.keys(
-            field.dropdownModal.sort || {},
-          )) {
-            select[sortColumnName] = true;
-          }
-
-          const accessControlColumnName: string | null = readsRecordLabels(
-            field,
-          )
-            ? tempModel.getAccessControlColumn()
-            : null;
-
-          // also select labels, so they can select resources by labels. This is useful for resources like monitors, etc.
-          if (accessControlColumnName) {
-            select[accessControlColumnName] = {
-              _id: true,
-              name: true,
-              color: true,
-              /*
-               * When each label was made, which tells two of one name apart
-               * as categories (#10314). A relation's read takes no
-               * description, so a twin is known by its day here.
-               */
-              createdAt: true,
-            } as any;
-          }
-
-          const listResult: ListResult<BaseModel> =
-            await modelAPI.getList<BaseModel>({
-              modelType: field.dropdownModal.type,
-              /*
-               * The values that are not archived, for a model whose values
-               * can be (ArchivedValuePicker): a value a record already has
-               * is still shown, read by its id in the dropdown.
-               */
-              query: ArchivedValuePicker.getPickerQuery(
-                field.dropdownModal.type,
-                field.dropdownModal.query,
-              ) as Query<BaseModel>,
-              limit: LIMIT_PER_PROJECT,
-              skip: 0,
-              select: select,
-              sort: (field.dropdownModal.sort || {}) as Sort<BaseModel>,
-            });
-
-          if (listResult.data && listResult.data.length > 0) {
-            const dropdownOptions: Array<DropdownOption> = listResult.data.map(
-              (item: BaseModel) => {
-                if (!field.dropdownModal) {
-                  throw new BadDataException(
-                    "This field's list of choices could not be read. Reload the page, then try again.",
-                  );
-                }
-
-                const label: string = (item as any)[
-                  field.dropdownModal?.labelField
-                ].toString();
-
-                const option: DropdownOption = {
-                  label: label,
-                  value: (item as any)[
-                    field.dropdownModal?.valueField
-                  ].toString(),
-                  /*
-                   * A record's name, drawn as written - a label named
-                   * "Network" is "Network" on a Spanish page, never "Red" -
-                   * unless it is one of OneUptime's default names of the
-                   * record's table, looked up as its badge is: the default
-                   * state "Resolved" reads "Resuelto"
-                   * (Utils/DefaultRecordNames).
-                   */
-                  isUserContent: isRecordNameAsWritten(item.tableName, label),
-                };
-
-                if (colorColumnName && shouldSelectColorColumn) {
-                  const color: Color = item.getColumnValue(
-                    colorColumnName,
-                  ) as Color;
-                  if (color) {
-                    option.color = color;
-                  }
-                }
-
-                const sharedName: DropdownOption["sharedName"] = isListedByName
-                  ? getSharedNameFacts(item)
-                  : undefined;
-
-                if (sharedName) {
-                  option.sharedName = sharedName;
-                }
-
-                if (accessControlColumnName) {
-                  const labelsForItem: Array<AccessControlModel> = (
-                    ((item as any)[
-                      accessControlColumnName
-                    ] as Array<AccessControlModel>) || []
-                  ).filter((label: AccessControlModel | null) => {
-                    return Boolean(label);
-                  }) as Array<AccessControlModel>;
-
-                  if (labelsForItem.length > 0) {
-                    option.labels = labelsForItem as Array<Label>;
-                  }
-                }
-
-                return option;
-              },
-            );
-
-            field.dropdownOptions = dropdownOptions;
-
-            if (accessControlColumnName) {
-              const categories: Array<CheckboxCategory> = [];
-
-              // populate categories.
-
-              let localLabels: Array<AccessControlModel> = [];
-
-              for (const item of listResult.data) {
-                const accessControlColumn: string = accessControlColumnName;
-                const labels: Array<AccessControlModel> =
-                  ((item as any)[
-                    accessControlColumn
-                  ] as Array<AccessControlModel>) || [];
-
-                for (const label of labels) {
-                  if (label && label._id && label.getColumnValue("name")) {
-                    // check if this category already exists.
-
-                    const existingLabel: AccessControlModel | undefined =
-                      localLabels.find((i: AccessControlModel) => {
-                        return i._id?.toString() === label._id?.toString();
-                      });
-
-                    if (!existingLabel) {
-                      localLabels.push(label);
-                    }
-                  }
-                }
-              }
-
-              /*
-               * The labels in natural order by name, as labels are listed
-               * everywhere (Utils/LabelOrder): numbered ones first, by their
-               * numbers, then the others alphabetically.
-               */
-              localLabels = localLabels.sort(
-                (a: AccessControlModel, b: AccessControlModel) => {
-                  return compareNaturally(
-                    a.getColumnValue("name")?.toString() || "",
-                    b.getColumnValue("name")?.toString() || "",
-                  );
-                },
-              );
-
-              /*
-               * Labels named alike before names were held to one label each
-               * (#10314): each such category wears its list's pill beside
-               * the label, and the day it was made under it.
-               */
-              const labelMarks: Map<string, SharedNameMark> =
-                getSharedNameMarks(
-                  localLabels.map((label: AccessControlModel) => {
-                    return {
-                      value: label._id?.toString() || "",
-                      label: (label.getColumnValue("name") as string) || "",
-                      sharedName: getSharedNameFacts(label),
-                    };
-                  }),
-                  translator,
-                );
-
-              // for each of these labels add category.
-
-              for (const label of localLabels) {
-                const labelMark: SharedNameMark | undefined = labelMarks.get(
-                  getSharedNameOptionKey(label._id?.toString() || ""),
-                );
-
-                categories.push({
-                  id: label._id?.toString() || "",
-                  title: labelMark ? (
-                    <span className="mb-1 inline-flex flex-col gap-1">
-                      <span className="inline-flex flex-wrap items-center gap-2">
-                        <Pill
-                          size={PillSize.Small}
-                          color={
-                            (label.getColumnValue("color") as Color) || Black
-                          }
-                          text={(label.getColumnValue("name") as string) || ""}
-                          // A label's name is its owner's, drawn as written.
-                          isUserContent={true}
-                        />
-                        <SharedNamePill mark={labelMark} />
-                      </span>
-                      <SharedNameDetail
-                        mark={labelMark}
-                        className="text-xs font-normal text-gray-500"
-                      />
-                    </span>
-                  ) : (
-                    <span className="mb-1">
-                      <Pill
-                        size={PillSize.Small}
-                        color={
-                          (label.getColumnValue("color") as Color) || Black
-                        }
-                        text={(label.getColumnValue("name") as string) || ""}
-                        // A label's name is its owner's, drawn as written.
-                        isUserContent={true}
-                      />
-                    </span>
-                  ),
-                });
-              }
-
-              /*
-               * now populate options: each a record, named by whoever made
-               * it, so drawn as written - a monitor named "Network" is
-               * "Network" on a Spanish page, never "Red" - unless it is one
-               * of OneUptime's default names, looked up as the record's
-               * dropdown option is (DropdownUtil, Utils/DefaultRecordNames).
-               */
-              const options: Array<CategoryCheckboxOption> = [];
-
-              for (const item of listResult.data) {
-                const accessControlColumn: string = accessControlColumnName;
-                const labels: Array<AccessControlModel> =
-                  ((item as any)[
-                    accessControlColumn
-                  ] as Array<AccessControlModel>) || [];
-                const value: string = item.getColumnValue(
-                  field.dropdownModal.valueField,
-                ) as string;
-                const name: string = item.getColumnValue(
-                  field.dropdownModal.labelField,
-                ) as string;
-                const isUserContent: boolean = isRecordNameAsWritten(
-                  item.tableName,
-                  name,
-                );
-
-                if (labels.length > 0) {
-                  for (const label of labels) {
-                    options.push({
-                      value: value,
-                      label: name,
-                      isUserContent: isUserContent,
-                      categoryId: label._id?.toString() || "",
-                    });
-                  }
-                } else {
-                  options.push({
-                    value: value,
-                    label: name,
-                    isUserContent: isUserContent,
-                    categoryId: "",
-                  });
-                }
-              }
-
-              field.selectByAccessControlProps = {
-                categoryCheckboxProps: {
-                  categories: categories,
-                  options: options,
-                },
-                accessControlColumnTitle:
-                  getColumnTitleKey(
-                    tempModel.getTableColumnMetadata(accessControlColumnName),
-                  ) || "",
-              };
-            }
-          } else {
-            field.dropdownOptions = [];
-          }
-
-          setCachedDropdownOptions(
-            field.dropdownModal,
-            readsRecordLabels(field),
-            {
-              dropdownOptions: (field.dropdownOptions ||
-                []) as Array<DropdownOption>,
-              selectByAccessControlProps: field.selectByAccessControlProps,
-            },
-          );
-        }
+        applyDropdownOptions(field, entry);
       } catch (err) {
-        if (isListRefusedForLackOfPermission(err) && field.dropdownModal) {
-          field.dropdownOptions = [];
-
-          setCachedDropdownOptions(
-            field.dropdownModal,
-            readsRecordLabels(field),
-            {
-              dropdownOptions: [],
-              selectByAccessControlProps: undefined,
-            },
-          );
-
-          return null;
-        }
-
         return err;
       }
 
@@ -1714,9 +2214,15 @@ const ModelForm: <TBaseModel extends BaseModel>(
        * key, asked for only while none is stored, a key read on some
        * records only (#11437) - is drawn again now the record is read,
        * while the form still shows its loader: it never opens drawn for a
-       * record it is not.
+       * record it is not. So is a dropdown holding a value its first page
+       * may not name, which is then read by id (#12413): the form opens
+       * with every value it holds named.
        */
-      if (isAnyFieldDrawnByStoredValues() || hasKeptPerRecordFields()) {
+      if (
+        isAnyFieldDrawnByStoredValues() ||
+        hasKeptPerRecordFields() ||
+        holdsDropdownValues()
+      ) {
         await latestSetFormFields.current();
       }
     } catch (err) {

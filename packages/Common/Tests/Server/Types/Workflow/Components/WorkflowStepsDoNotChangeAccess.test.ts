@@ -47,10 +47,8 @@ import Exception from "../../../../../Types/Exception/Exception";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
 import { JSONObject } from "../../../../../Types/JSON";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import Text from "../../../../../Types/Text";
 import UserType from "../../../../../Types/UserType";
 import { WorkflowRunAs } from "../../../../../Types/Workflow/WorkflowRunAs";

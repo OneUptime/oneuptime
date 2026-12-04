@@ -31,10 +31,12 @@ import { TableColumnMetadata } from "../../../../Types/Database/TableColumn";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
 import ObjectID from "../../../../Types/ObjectID";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
-import Permission, { PermissionHelper } from "../../../../Types/Permission";
+import Permission from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 import HeldPermissionsUtil, {
   HeldPermissions,
 } from "../../../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../../../Types/PermissionRefusal";
 import ArrayUtil from "../../../../Utils/Array";
 import { combineWithPrivacyClause } from "../../../Utils/PrivacyFilterUtil";
 
@@ -1000,7 +1002,7 @@ export default class BasePermission {
     );
 
     if (blocked) {
-      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+      const clause: string = PermissionRefusalUtil.formatBlockRefusalClause({
         permission: blocked,
         teamNames: held.blockedTeamNames?.[blocked],
       });

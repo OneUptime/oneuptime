@@ -978,6 +978,7 @@ jobs:
           RUN_POSTGRES_SERVER_EMAIL_LOG_TESTS: "true"
           RUN_POSTGRES_SHIPPED_KEY_UPGRADE_TESTS: "true"
           RUN_POSTGRES_SHOWN_IMAGES_MISSED_TESTS: "true"
+          RUN_POSTGRES_TIME_ORDERED_IDS_TESTS: "true"
           RUN_POSTGRES_UPDATES_TO_POST_MIGRATION_TESTS: "true"
           RUN_POSTGRES_USED_BY_TESTS: "true"
           RUN_POSTGRES_WHO_WAS_TOLD_TESTS: "true"
@@ -1000,6 +1001,9 @@ jobs:
           SHOWN_IMAGES_MISSED_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SHOWN_IMAGES_MISSED_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SHOWN_IMAGES_MISSED_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          TIME_ORDERED_IDS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          TIME_ORDERED_IDS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          TIME_ORDERED_IDS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           UPDATES_TO_POST_MIGRATION_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           UPDATES_TO_POST_MIGRATION_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           UPDATES_TO_POST_MIGRATION_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1044,6 +1048,7 @@ jobs:
           Tests/Server/Services/MonitorPauseHeldStatusPostgres.test.ts
           Tests/Server/API/FileImageRecordAccessPostgres.test.ts
           Tests/Server/API/ShownImagesMissedDuringUpgradePostgres.test.ts
+          Tests/Server/Services/TimeOrderedIdsPostgres.test.ts
           --forceExit
 
       - name: Test workflow OAuth variables on migrated Postgres
@@ -2139,6 +2144,9 @@ jobs:
           FIND_ALL_BY_KEYSET_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           FIND_ALL_BY_KEYSET_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           FIND_ALL_BY_KEYSET_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          INVENTORY_LAST_SEEN_WRITES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          INVENTORY_LAST_SEEN_WRITES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          INVENTORY_LAST_SEEN_WRITES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           KEYS_TO_USER_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           KEYS_TO_USER_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           KEYS_TO_USER_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2182,6 +2190,7 @@ jobs:
           RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS: "true"
           RUN_POSTGRES_DELETE_WORKFLOW_EVENTS_TESTS: "true"
           RUN_POSTGRES_FIND_ALL_BY_KEYSET_TESTS: "true"
+          RUN_POSTGRES_INVENTORY_LAST_SEEN_WRITES_TESTS: "true"
           RUN_POSTGRES_KEYS_TO_USER_TESTS: "true"
           RUN_POSTGRES_MAINTENANCE_MONITORS_PAUSED_TOGETHER_TESTS: "true"
           RUN_POSTGRES_METRIC_TYPE_UNIQUE_NAME_TESTS: "true"
@@ -2227,6 +2236,7 @@ jobs:
           Tests/Server/Infrastructure/Postgres/MarkIncidentEpisodePublicNotesAsToldPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/KeysToUserPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/CrossProjectSweepIndexesPostgres.test.ts
+          Tests/Server/Services/InventoryLastSeenWritesPostgres.test.ts
           Tests/Server/Services/FindAllByKeysetPostgres.test.ts
           Tests/Server/Services/TelemetryUsageClaimPostgres.test.ts
           Tests/Server/Services/OnCallPoliciesStartPostgres.test.ts

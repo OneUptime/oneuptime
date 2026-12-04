@@ -21,6 +21,7 @@ import Dictionary from "../../../../Types/Dictionary";
 import HeldPermissionsUtil, {
   HeldPermissions,
 } from "../../../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../../../Types/PermissionRefusal";
 import ObjectID from "../../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../../Types/Permission";
 import {
@@ -194,7 +195,7 @@ export default class CreateScopePermission {
           props: data.props,
         });
 
-        const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+        const clause: string = PermissionRefusalUtil.formatBlockRefusalClause({
           permission: block.permission,
           teamName: block.teamName,
         });

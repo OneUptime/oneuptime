@@ -6,6 +6,7 @@ import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import { Column, Entity, Index } from "typeorm";
@@ -79,6 +80,7 @@ const decimalNumberTransformer: {
   tableDescription:
     "Internal log of instance capacity notifications and automatic data-pruning work.",
 })
+@TimeOrderedIds()
 @Entity({
   name: "InstanceHealthLog",
 })

@@ -1,7 +1,5 @@
-import Permission, {
-  PermissionGroup,
-  PermissionHelper,
-} from "../../Types/Permission";
+import Permission, { PermissionGroup } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import PermissionDescriptions, {
   DescribedPermissionProps,
 } from "../../Types/PermissionDescriptions";

@@ -1,4 +1,5 @@
-import { PermissionHelper, PermissionProps } from "Common/Types/Permission";
+import { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { isProductLevelPermission } from "Common/Types/Product/ProductLevels";
 import { drawnDashboardLabel } from "./DocsDashboardLabels";
 import { escapeRegExp } from "./DocsTranslationChecks";

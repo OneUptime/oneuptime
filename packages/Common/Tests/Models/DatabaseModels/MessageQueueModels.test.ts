@@ -41,9 +41,9 @@ import {
 } from "../../../Types/MessageQueue/MessagingSystem";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import PermissionDescriptions, {
   DescribedPermissionProps,
 } from "../../../Types/PermissionDescriptions";

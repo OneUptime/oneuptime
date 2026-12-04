@@ -19,10 +19,8 @@ import {
   WholeProjectRole,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Permission/RoleCatalog";
 import IconProp from "../../../Types/Icon/IconProp";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 
 /*
  * THE ROLE CATALOG (Dashboard/src/Components/Permission/RoleCatalog): every

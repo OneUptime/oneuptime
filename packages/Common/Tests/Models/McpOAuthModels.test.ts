@@ -15,10 +15,8 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import Dictionary from "../../Types/Dictionary";
 import { TableColumnMetadata } from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
-import Permission, {
-  PermissionGroup,
-  PermissionHelper,
-} from "../../Types/Permission";
+import Permission, { PermissionGroup } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import PermissionDescriptions, {
   DescribedPermissionProps,
 } from "../../Types/PermissionDescriptions";

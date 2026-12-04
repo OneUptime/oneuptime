@@ -35,6 +35,13 @@ import ts from "typescript";
  *     rewrite alike: a change to one of them that the other does not repeat
  *     fails here, since the count would then say more, or less, than the
  *     list.
+ *
+ * And a grouped count (#12442): DatabaseService.countByGroup answers for a
+ * service with read hooks of its own only where the service narrows the
+ * grouped count's query (narrowGroupedCountQuery) - a reader's private
+ * incidents they do not own left out of a strip's numbers. That narrowing
+ * is the count's own rewrite, of the query and the caller, or a strip
+ * would count what the list leaves out.
  */
 
 // packages/Common/Tests/Server/Services -> packages/Common/Server/Services.
@@ -56,6 +63,12 @@ interface ServiceClass {
   countRewrites: Array<string> | null;
   // supportsParallelListCount as the class sets it; null where it does not.
   readsAtOnce: boolean | null;
+  /*
+   * The rewrite its narrowGroupedCountQuery returns, written as countBy's
+   * is: undefined where the class has none, null where it does more than
+   * return one.
+   */
+  groupedCountRewrite?: string | null | undefined;
 }
 
 function nameOf(member: ts.ClassElement): string {
@@ -360,6 +373,101 @@ function countRewritesOf(
   return rewrites;
 }
 
+/*
+ * `narrowGroupedCountQuery(query, props) { return <rewrite>; }`: the
+ * rewrite, its two parameters written as countBy's are (`$.query`,
+ * `$.props`), where it reads them only as values and assigns nothing; null
+ * otherwise.
+ */
+function groupedCountRewriteOf(
+  method: ts.MethodDeclaration,
+  sourceFile: ts.SourceFile,
+): string | null {
+  const [queryParameter, propsParameter] = method.parameters;
+  const statements: Array<ts.Statement> = method.body
+    ? Array.from(method.body.statements)
+    : [];
+  const only: ts.Statement | undefined = statements[0];
+
+  if (
+    method.parameters.length !== 2 ||
+    !queryParameter ||
+    !propsParameter ||
+    !ts.isIdentifier(queryParameter.name) ||
+    !ts.isIdentifier(propsParameter.name) ||
+    statements.length !== 1 ||
+    !only ||
+    !ts.isReturnStatement(only) ||
+    !only.expression
+  ) {
+    return null;
+  }
+
+  const written: Map<string, string> = new Map([
+    [queryParameter.name.text, "$.query"],
+    [propsParameter.name.text, "$.props"],
+  ]);
+  const replaced: Array<{ start: number; end: number; text: string }> = [];
+  let isRewrite: boolean = true;
+
+  const visit: (node: ts.Node) => void = (node: ts.Node): void => {
+    if (
+      (ts.isBinaryExpression(node) &&
+        ASSIGNMENT_OPERATORS.includes(node.operatorToken.kind)) ||
+      ts.isDeleteExpression(node) ||
+      ((ts.isPrefixUnaryExpression(node) ||
+        ts.isPostfixUnaryExpression(node)) &&
+        (node.operator === ts.SyntaxKind.PlusPlusToken ||
+          node.operator === ts.SyntaxKind.MinusMinusToken))
+    ) {
+      isRewrite = false;
+    }
+
+    const parent: ts.Node | undefined = node.parent;
+
+    // A property of that name - `countBy.query` - is not the parameter.
+    if (
+      ts.isIdentifier(node) &&
+      written.has(node.text) &&
+      !(
+        parent &&
+        ((ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+          (ts.isPropertyAssignment(parent) && parent.name === node))
+      )
+    ) {
+      replaced.push({
+        start: node.getStart(sourceFile),
+        end: node.end,
+        text: written.get(node.text)!,
+      });
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(only.expression);
+
+  if (!isRewrite) {
+    return null;
+  }
+
+  const start: number = only.expression.getStart(sourceFile);
+  let text: string = sourceFile.text.slice(start, only.expression.end);
+
+  for (const span of [...replaced].sort(
+    (a: { start: number }, b: { start: number }): number => {
+      return b.start - a.start;
+    },
+  )) {
+    text =
+      text.slice(0, span.start - start) +
+      span.text +
+      text.slice(span.end - start);
+  }
+
+  return text.replace(/\s+/g, "").replace(/,\)/g, ")");
+}
+
 function readsAtOnceOf(member: ts.PropertyDeclaration): boolean | null {
   if (!member.initializer) {
     return null;
@@ -477,6 +585,9 @@ function readServices(): Array<ServiceClass> {
           methodNamed("onBeforeFind");
         const countBy: ts.MethodDeclaration | undefined =
           methodNamed("countBy");
+        const groupedCount: ts.MethodDeclaration | undefined = methodNamed(
+          "narrowGroupedCountQuery",
+        );
         const readsAtOnce: ts.PropertyDeclaration | undefined = members.find(
           (member: ts.ClassElement): member is ts.PropertyDeclaration => {
             return (
@@ -492,6 +603,9 @@ function readServices(): Array<ServiceClass> {
           readRewrites: readHook ? readRewritesOf(readHook, sourceFile) : null,
           countRewrites: countBy ? countRewritesOf(countBy, sourceFile) : null,
           readsAtOnce: readsAtOnce ? readsAtOnceOf(readsAtOnce) : null,
+          groupedCountRewrite: groupedCount
+            ? groupedCountRewriteOf(groupedCount, sourceFile)
+            : undefined,
         };
       });
   });
@@ -601,5 +715,93 @@ describe("a list and its count are read at once where the two are narrowed alike
     });
 
     expect(offenders).toEqual([]);
+  });
+});
+
+describe("a grouped count is narrowed as the count is (#12442)", () => {
+  const narrowing: () => Array<ServiceClass> = (): Array<ServiceClass> => {
+    return SERVICES.filter((service: ServiceClass): boolean => {
+      return service.groupedCountRewrite !== undefined;
+    });
+  };
+
+  test("the services that narrow one are read: incidents and exception groups", () => {
+    expect(
+      narrowing()
+        .map((service: ServiceClass): string => {
+          return service.file;
+        })
+        .sort(),
+    ).toEqual(
+      expect.arrayContaining([
+        "IncidentService.ts",
+        "TelemetryExceptionService.ts",
+      ]),
+    );
+
+    // A private incident's own filter, and the exception groups' awaited rewrites.
+    for (const service of narrowing()) {
+      expect([service.file, typeof service.groupedCountRewrite]).toEqual([
+        service.file,
+        "string",
+      ]);
+    }
+  });
+
+  test("a service that narrows a grouped count narrows it as its countBy narrows a count, and as its read hook narrows a list", () => {
+    const offenders: Array<string> = narrowing()
+      .filter((service: ServiceClass): boolean => {
+        return (
+          typeof service.groupedCountRewrite !== "string" ||
+          service.countRewrites === null ||
+          service.countRewrites.length !== 1 ||
+          service.countRewrites[0] !== service.groupedCountRewrite ||
+          !rewritesAlike(service)
+        );
+      })
+      .map((service: ServiceClass): string => {
+        return `${service.file}: narrowGroupedCountQuery ${JSON.stringify(
+          service.groupedCountRewrite,
+        )}, countBy ${JSON.stringify(service.countRewrites)}, onBeforeFind ${JSON.stringify(
+          service.readRewrites,
+        )}`;
+      });
+
+    expect(offenders).toEqual([]);
+  });
+
+  test("a narrowing that is not the count's is told apart", () => {
+    const sourceFile: ts.SourceFile = ts.createSourceFile(
+      "Narrowing.ts",
+      [
+        "class Service extends DatabaseService<Model> {",
+        "  protected override async narrowGroupedCountQuery(query: Query<Model>, props: Props): Promise<Query<Model>> {",
+        "    return applyIncidentSelfPrivacyFilter(query, props);",
+        "  }",
+        "  protected override async narrowGroupedCountQuery(query: Query<Model>, props: Props): Promise<Query<Model>> {",
+        "    query.isPrivate = false;",
+        "    return query;",
+        "  }",
+        "  protected override async narrowGroupedCountQuery(query: Query<Model>, props: Props): Promise<Query<Model>> {",
+        "    return applyIncidentSelfPrivacyFilter((props.isRoot = true) && query, props);",
+        "  }",
+        "}",
+      ].join("\n"),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const methods: Array<ts.MethodDeclaration> = (
+      sourceFile.statements[0] as ts.ClassDeclaration
+    ).members.filter(
+      (member: ts.ClassElement): member is ts.MethodDeclaration => {
+        return ts.isMethodDeclaration(member);
+      },
+    );
+
+    expect(
+      methods.map((method: ts.MethodDeclaration): string | null => {
+        return groupedCountRewriteOf(method, sourceFile);
+      }),
+    ).toEqual(["applyIncidentSelfPrivacyFilter($.query,$.props)", null, null]);
   });
 });

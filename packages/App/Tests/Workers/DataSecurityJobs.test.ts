@@ -760,8 +760,11 @@ describe("Data Security jobs: what each cron queues", () => {
           cloudConnectionId: CONNECTION_ID.toString(),
           accountIds: "111111111111,222222222222",
         },
-        // Kept apart: a read of a few never keeps a read of every account from being queued.
-        `data-security-read-accounts-${CONNECTION_ID.toString()}`,
+        /*
+         * Kept apart: a read of a few never keeps a read of every account
+         * from being queued, nor a read of other accounts (#12694).
+         */
+        `data-security-read-accounts-${CONNECTION_ID.toString()}-111111111111-222222222222`,
       ],
       [
         DATA_SECURITY_READ_CONNECTION_JOB,

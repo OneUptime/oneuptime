@@ -100,12 +100,13 @@ import {
 } from "Common/Types/Database/RequiredUniqueNames";
 import Project from "Common/Models/DatabaseModels/Project";
 import ExceptionCode from "Common/Types/Exception/ExceptionCode";
-import HeldPermissionsUtil from "Common/Types/HeldPermissions";
+import PermissionRefusalUtil from "Common/Types/PermissionRefusal";
 import { JSONObject, ObjectType } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ListData from "Common/Types/ListData";
 import ObjectID from "Common/Types/ObjectID";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import PositiveNumber from "Common/Types/PositiveNumber";
 import SerializableObjectDictionary from "Common/Types/SerializableObjectDictionary";
 import EntitySource from "Common/Types/Telemetry/EntitySource";
@@ -982,7 +983,7 @@ describe("OneUptime API Reference: a request and its answer", () => {
 
     expect(tablePermission).toContain("throw new NotAuthorizedException(");
     expect(tablePermission).toContain(
-      "HeldPermissionsUtil.getMissingPermissionRefusal({",
+      "PermissionRefusalUtil.getMissingPermissionRefusal({",
     );
     expect(rowStartingWith(rows, "`422`")[1]).toContain(
       "the API key has no permission for this kind of record",
@@ -1686,14 +1687,14 @@ describe("OneUptime API Reference: an API key", () => {
       ":::details Every request answers 422 You do not have permission",
     );
     expect(readRepoFile(TABLE_PERMISSION)).toContain(
-      "HeldPermissionsUtil.getMissingPermissionRefusal({",
+      "PermissionRefusalUtil.getMissingPermissionRefusal({",
     );
 
     /*
      * #11058: the refusal the heading quotes names the permissions that
      * would let the request in, and who can give one.
      */
-    const refusal: string = HeldPermissionsUtil.getMissingPermissionRefusal({
+    const refusal: string = PermissionRefusalUtil.getMissingPermissionRefusal({
       operation: "create",
       records: "monitors",
       permissions: [Permission.ProjectOwner, Permission.ProjectAdmin],

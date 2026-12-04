@@ -1,8 +1,6 @@
 import { TranslateFn, makeT } from "./I18n";
-import Permission, {
-  PermissionGroup,
-  PermissionHelper,
-} from "Common/Types/Permission";
+import Permission, { PermissionGroup } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import PermissionDescriptions, {
   DescribedPermissionProps,
 } from "Common/Types/PermissionDescriptions";
@@ -11,7 +9,8 @@ import { markdownTableCell } from "Common/Utils/Markdown/MarkdownTableCell";
 /*
  * Renders the permission reference tables that the docs page embeds.
  *
- * Common/Types/Permission.ts is the ONLY source of permission titles,
+ * The permission table (Common/Types/PermissionHelper.ts, its descriptions
+ * in Types/PermissionDescriptions.ts) is the ONLY source of permission titles,
  * descriptions and groupings — the same list the dashboard's permission
  * picker and the API render from. Nothing here restates a permission; a
  * hand-maintained copy in markdown would drift the moment somebody adds a

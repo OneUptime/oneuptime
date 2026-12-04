@@ -87,6 +87,12 @@ const BOUNDED_DEFAULT_LISTS: Record<string, boolean> = {
   ProfileItemV3: true,
   ProfileSampleItemV3: true,
   /*
+   * Each profile stack's frames, stored once a project (#12234): no _id,
+   * read by the profile reads' own statements alone - nobody may read it
+   * through the generic API - and never listed.
+   */
+  ProfileStackV1: false,
+  /*
    * Product analytics' events (issue #6444, part two): no _id, and only
    * ever read by its own statements, never listed.
    */

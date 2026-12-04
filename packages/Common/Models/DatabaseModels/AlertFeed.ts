@@ -16,6 +16,7 @@ import ColorField from "../../Types/Database/ColorField";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -94,6 +95,7 @@ export enum AlertFeedEventType {
 })
 @CrudApiEndpoint(new Route("/alert-feed"))
 @OwnedThrough("alertId", Alert)
+@TimeOrderedIds()
 @Entity({
   name: "AlertFeed",
 })

@@ -116,7 +116,8 @@ import CloudMarketplace, {
 import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import PermissionScope from "Common/Types/Database/AccessControl/PermissionScope";
 import {
   InviteTeam,

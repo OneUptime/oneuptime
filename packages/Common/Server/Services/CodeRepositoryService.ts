@@ -39,7 +39,8 @@ import DatabaseRequestType from "../Types/BaseDatabase/DatabaseRequestType";
 import TablePermission from "../Types/Database/Permissions/TablePermission";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import HeldPermissionsUtil from "../../Types/HeldPermissions";
-import Permission, { PermissionHelper } from "../../Types/Permission";
+import Permission from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 import {
   getDefaultWorkflowRunnerWorkRefusal,

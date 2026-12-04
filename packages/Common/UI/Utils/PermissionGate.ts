@@ -7,11 +7,11 @@ import HeldPermissionsUtil, {
 } from "../../Types/HeldPermissions";
 import ObjectID from "../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   PermissionProps,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import { isProductLevelPermission } from "../../Types/Product/ProductLevels";
 import { ColumnAccessControl } from "../../Types/BaseDatabase/AccessControl";
 import Select from "../../Types/BaseDatabase/Select";
@@ -502,6 +502,17 @@ export default class PermissionGate {
     return (
       User.isMasterAdmin() || this.isLoaded(this.getHeldPermissions(options))
     );
+  }
+
+  /*
+   * How many projects the server last said the signed-in user belongs to:
+   * the projects of the global snapshot, 0 before it lands. It decides no
+   * permission - what they may do in each project is still asked of check
+   * and holdsAnyOf - it only tells whether a view across projects shows
+   * more than the project open (Active Incidents' All Projects, #12665).
+   */
+  public static countProjectsTheUserBelongsTo(): number {
+    return PermissionUtil.getGlobalPermissions()?.projectIds?.length || 0;
   }
 
   /*
