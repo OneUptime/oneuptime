@@ -12,7 +12,8 @@
 #     then start OneUptime again with `npm start`.
 #   - Make sure the target database (DATABASE_RESTORE_NAME) already exists and
 #     that ENCRYPTION_SECRET in config.env matches the installation that created
-#     the backup.
+#     the backup. The restore checks it before anything is dropped, and stops
+#     when it does not match (Scripts/Install/EncryptionKeyCheck.js).
 #
 # DESTRUCTIVE: pg_restore below runs with --clean --if-exists, so it DROPs every
 # object contained in the dump from DATABASE_RESTORE_NAME before recreating it.
@@ -101,6 +102,54 @@ if [ ! -s "$DUMP_PATH" ]; then
     exit 1
 fi
 
+# Whether ENCRYPTION_SECRET in config.env is the key this backup was
+# encrypted with (#12874), asked before anything is dropped. pg_restore,
+# with no database to connect to, writes the data of the backup's key check
+# (and, for a backup made before it, of a few small tables with credentials)
+# to its standard output; Scripts/Install/EncryptionKeyCheck.js decrypts it
+# with ENCRYPTION_SECRET and answers 0 (it is the key), 3 (it is not) or
+# anything else (it cannot tell). A restore with the wrong key reads every
+# credential as empty, fails every password sign-in, and OneUptime then
+# will not start, so 3 stops here. ALLOW_ENCRYPTION_SECRET_MISMATCH=true
+# restores anyway.
+KEY_CHECK_STATUS=0
+if command -v node >/dev/null 2>&1; then
+    # node's answer is the pipeline's, whatever pg_restore's was.
+    (
+        set +o pipefail
+        docker run --rm \
+            --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
+            postgres:15 /usr/bin/pg_restore --data-only \
+            --table=InstanceEncryptionKeyCheck \
+            --table=GlobalConfig \
+            --table=ProjectSMTPConfig \
+            --table=ProjectCallSMSConfig \
+            --table=Probe \
+            --table=TelemetryIngestionKey \
+            --table=ProjectOIDC \
+            --table=GlobalOIDC \
+            --table=WorkflowVariable \
+            --table=MonitorSecret \
+            "/var/lib/postgresql/data/$DATABASE_RESTORE_FILENAME" 2>/dev/null \
+            | node ./Scripts/Install/EncryptionKeyCheck.js
+    ) || KEY_CHECK_STATUS=$?
+else
+    echo "Node.js is not installed on this server, so this backup's ENCRYPTION_SECRET was not checked."
+    KEY_CHECK_STATUS=2
+fi
+
+if [ "$KEY_CHECK_STATUS" -eq 3 ]; then
+    if [ "${ALLOW_ENCRYPTION_SECRET_MISMATCH:-}" = "true" ]; then
+        echo "ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with, and ALLOW_ENCRYPTION_SECRET_MISMATCH is true: restoring anyway. Its stored credentials will read as empty, password sign-ins will fail, and API, probe and ingestion keys will not match until ENCRYPTION_SECRET is the backup's."
+    else
+        echo "Restore stopped, and nothing was changed: ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with. Restored, its stored credentials would read as empty, password sign-ins would fail, and API, probe and ingestion keys would not match." >&2
+        echo "Set ENCRYPTION_SECRET in config.env to the value it had on the installation that made this backup (your config.env backup, or your secret store), then run npm run restore again. To restore anyway, set ALLOW_ENCRYPTION_SECRET_MISMATCH=true in config.env." >&2
+        exit 3
+    fi
+elif [ "$KEY_CHECK_STATUS" -ne 0 ]; then
+    echo "Could not tell whether ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: make sure it is, before you run npm start."
+fi
+
 echo "Starting restore...."
 
 # No `git pull` here, for the reasons in backup.sh: restoring does not update
@@ -170,4 +219,8 @@ if [ "$WITH_CLICKHOUSE" = "true" ]; then
 fi
 
 echo "Restore Completed"
-echo "Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup, then run npm start."
+if [ "$KEY_CHECK_STATUS" -eq 0 ]; then
+    echo "ENCRYPTION_SECRET in config.env is this backup's key. Run npm start."
+else
+    echo "Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup, then run npm start."
+fi

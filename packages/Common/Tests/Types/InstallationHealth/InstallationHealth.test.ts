@@ -1802,6 +1802,84 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       ).toEqual([]);
     });
 
+    test("ENCRYPTION_SECRET that is not the key the database was encrypted with is a Fix, in the issue's words, with its guide (#12874)", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: { encryptionKeyCheck: "mismatch" },
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.EncryptionSecretMismatch,
+      ]);
+
+      const finding: InstallationHealthFinding = findings[0]!;
+
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.title).toBe("Encryption secret");
+      expect(finding.sentence).toBe(
+        "ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.",
+      );
+      expect(finding.fixSentence).toBe(
+        "Set ENCRYPTION_SECRET back to the value it had when the data was written (your config.env backup, the <release>-secrets Secret, or your secret store).",
+      );
+      expect(finding.guidePath).toBe(
+        INSTALLATION_HEALTH_GUIDES.encryptionSecretMismatch,
+      );
+
+      // In development too: the data is unreadable wherever it runs.
+      expect(
+        ids(
+          InstallationHealthUtil.evaluate(
+            healthyFacts({
+              runtimeConfig: {
+                encryptionKeyCheck: "mismatch",
+                isDevelopment: true,
+              },
+            }),
+          ),
+        ),
+      ).toEqual([InstallationHealthFindingId.EncryptionSecretMismatch]);
+    });
+
+    test("ENCRYPTION_SECRET that matches is no finding; one that could not be checked is a warning while PostgreSQL answers (#12874)", () => {
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: { encryptionKeyCheck: "matches" },
+          }),
+        ),
+      ).toEqual([]);
+
+      const unchecked: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: { encryptionKeyCheck: "unknown" },
+          }),
+        );
+
+      expect(ids(unchecked)).toEqual([
+        InstallationHealthFindingId.EncryptionSecretUnchecked,
+      ]);
+      expect(unchecked[0]!.level).toBe(InstallationHealthLevel.Warn);
+      expect(unchecked[0]!.sentence).toBe(
+        "OneUptime could not check whether ENCRYPTION_SECRET is the key this database was encrypted with.",
+      );
+
+      // PostgreSQL down says so itself; this would only repeat it.
+      expect(
+        ids(
+          InstallationHealthUtil.evaluate(
+            healthyFacts({
+              isPostgresConnected: false,
+              runtimeConfig: { encryptionKeyCheck: "unknown" },
+            }),
+          ),
+        ),
+      ).not.toContain(InstallationHealthFindingId.EncryptionSecretUnchecked);
+    });
+
     test("TLS certificates: expired (Fix), repeated ACME renewal failures (Fix), expiring soon (Warn)", () => {
       const findings: Array<InstallationHealthFinding> =
         InstallationHealthUtil.evaluate(

@@ -1028,3 +1028,136 @@ describe("backup.sh native ClickHouse BACKUP DATABASE mode (#11754)", () => {
     );
   });
 });
+
+/**
+ * restore.sh checks ENCRYPTION_SECRET against the backup before anything is
+ * dropped (#12874). pg_restore, with no database to connect to, writes the
+ * data of the backup's key check, and of a few small tables with
+ * credentials, to its standard output; Scripts/Install/EncryptionKeyCheck.js
+ * decrypts it with ENCRYPTION_SECRET and answers 0 (it is the key), 3 (it is
+ * not) or anything else (it cannot tell). Here `node` is the stub, and
+ * STUB_NODE_EXIT is its answer: Tests/Ops/EncryptionKeyCheck.test.js runs
+ * the real one.
+ */
+describe("restore.sh checks ENCRYPTION_SECRET before anything is dropped (#12874)", () => {
+  const keyCheck = require("../../Scripts/Install/EncryptionKeyCheck");
+  const RESTORE_SETTINGS = [
+    "DATABASE_PASSWORD=notarealpassword",
+    "DATABASE_RESTORE_USERNAME=postgres",
+    "DATABASE_RESTORE_PASSWORD=",
+    "DATABASE_RESTORE_HOST=localhost",
+    "DATABASE_RESTORE_PORT=5432",
+    "DATABASE_RESTORE_NAME=oneuptimedb",
+    "DATABASE_RESTORE_DIRECTORY=./Backups",
+    "DATABASE_RESTORE_FILENAME=db-31.backup",
+  ];
+  const REMINDER =
+    "Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup, then run npm start.";
+
+  // Each `docker` the run ran, one line each.
+  const dockerCalls = (run) => {
+    return run.databaseCommand.split("\n").filter((line) => {
+      return line !== "";
+    });
+  };
+
+  test("reads only the data of the key check and the sample tables, from the backup, with no database to connect to; the right key restores and says so", () => {
+    const run = runScript(RESTORE_PATH, { input: "y\n" });
+    const [extract, restore] = dockerCalls(run);
+
+    expect(dockerCalls(run)).toHaveLength(2);
+    expect(extract).toContain("pg_restore --data-only");
+    expect(extract).toContain(`${CONTAINER_DATA_DIR}/db-31.backup`);
+    expect(extract).not.toContain("--dbname");
+    expect(extract).not.toContain("--clean");
+    expect(
+      run.databaseArguments
+        .filter((argument) => {
+          return argument.startsWith("--table=");
+        })
+        .map((argument) => {
+          return argument.slice("--table=".length);
+        }),
+    ).toEqual([keyCheck.KEY_CHECK_TABLE, ...keyCheck.SAMPLE_TABLES]);
+    expect(run.nodeArguments).toEqual([
+      "./Scripts/Install/EncryptionKeyCheck.js",
+    ]);
+    expect(restore).toMatch(/pg_restore\b[^\n]*--clean\b/);
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "ENCRYPTION_SECRET in config.env is this backup's key. Run npm start.",
+    );
+    expect(run.stdout).not.toContain(REMINDER);
+  });
+
+  test("a backup ENCRYPTION_SECRET is not the key of: stopped with exit code 3 before anything is dropped, naming the value to set", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_NODE_EXIT: "3" },
+    });
+
+    expect(run.status).toBe(3);
+    expect(dockerCalls(run)).toHaveLength(1);
+    expect(run.databaseCommand).not.toMatch(/--clean\b/);
+    expect(run.stdout).not.toContain("Starting restore");
+    expect(run.stdout).not.toContain("Restore Completed");
+    expect(run.stderr).toContain(
+      "Restore stopped, and nothing was changed: ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with.",
+    );
+    expect(run.stderr).toContain(
+      "Set ENCRYPTION_SECRET in config.env to the value it had on the installation that made this backup (your config.env backup, or your secret store), then run npm run restore again.",
+    );
+    expect(run.stderr).toContain(
+      "To restore anyway, set ALLOW_ENCRYPTION_SECRET_MISMATCH=true in config.env.",
+    );
+  });
+
+  test("ALLOW_ENCRYPTION_SECRET_MISMATCH=true in config.env restores anyway, and says what that means", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_NODE_EXIT: "3" },
+      config: [...RESTORE_SETTINGS, "ALLOW_ENCRYPTION_SECRET_MISMATCH=true", ""],
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with, and ALLOW_ENCRYPTION_SECRET_MISMATCH is true: restoring anyway.",
+    );
+    expect(run.databaseCommand).toMatch(/pg_restore\b[^\n]*--clean\b/);
+    expect(run.stdout).toContain("Restore Completed");
+    expect(run.stdout).toContain(REMINDER);
+  });
+
+  test.each([
+    [
+      "a backup it cannot tell about",
+      { env: { STUB_NODE_EXIT: "2" } },
+      "Could not tell whether ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: make sure it is, before you run npm start.",
+    ],
+    [
+      "a server without Node.js",
+      { withoutNode: true },
+      "Node.js is not installed on this server, so this backup's ENCRYPTION_SECRET was not checked.",
+    ],
+  ])("%s: restores, saying so, with the reminder", (_name, options, said) => {
+    const run = runScript(RESTORE_PATH, { input: "y\n", ...options });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(said);
+    expect(run.databaseCommand).toMatch(/pg_restore\b[^\n]*--clean\b/);
+    expect(run.stdout).toContain("Restore Completed");
+    expect(run.stdout).toContain(REMINDER);
+  });
+
+  test("a declined restore, or one without its backup, asks nothing of it", () => {
+    for (const options of [
+      { input: "n\n" },
+      { input: "y\n", skipDumpFixture: true },
+    ]) {
+      const run = runScript(RESTORE_PATH, options);
+
+      expect(run.nodeArguments).toEqual([]);
+      expect(run.databaseCommand).toBe("");
+    }
+  });
+});

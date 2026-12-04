@@ -289,6 +289,47 @@ const heapOutOfMemoryHint = (service, serviceLogs, settings) => {
   return ` Its Node.js heap ran out of memory: raise ${setting} in ${CONFIG_FILE} (${now}), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever ${setting} says.`;
 };
 
+/*
+ * What OneUptime logs, whatever LOG_LEVEL is but OFF, when ENCRYPTION_SECRET
+ * is not the key its database was encrypted with (#12874,
+ * Common/Server/Utils/EncryptionKeyCheck.ts). It then stops at start, rather
+ * than write anything with the wrong key, so the server cannot say it.
+ */
+const ENCRYPTION_SECRET_MISMATCH_LINE =
+  "ENCRYPTION_SECRET is not the key this database was encrypted with";
+
+/*
+ * Pure: one finding when a service that is not running says, in its last
+ * lines, that ENCRYPTION_SECRET is not the key the database was encrypted
+ * with - the app and every service of its image stop at start - or none.
+ */
+const encryptionSecretMismatchFindings = (services, containers, logsOf) => {
+  const stopped = services.filter((service) => {
+    const container = containers.find((entry) => {
+      return entry.Service === service;
+    });
+
+    return (
+      Boolean(container) &&
+      String(container.State || "").toLowerCase() !== "running" &&
+      logsOf(service).join("\n").indexOf(ENCRYPTION_SECRET_MISMATCH_LINE) !==
+        -1
+    );
+  });
+
+  if (stopped.length === 0) {
+    return [];
+  }
+
+  return [
+    finding(
+      "fix",
+      `ENCRYPTION_SECRET in ${CONFIG_FILE} is not the key this database was encrypted with, so ${stopped.join(", ")} stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.`,
+      `Set ENCRYPTION_SECRET in ${CONFIG_FILE} back to the value it had when the data was written (your config.env backup or your secret store), then run npm start. ${GUIDES_ORIGIN}/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database`,
+    ),
+  ];
+};
+
 const isUnexpandedDatabasePassword = (value) => {
   const trimmed = String(value || "").trim();
   return trimmed === "${DATABASE_PASSWORD}" || trimmed === "$DATABASE_PASSWORD";
@@ -1806,6 +1847,22 @@ const run = async (options) => {
           settings,
         ),
       );
+
+      // The cause, when the app stopped at start over ENCRYPTION_SECRET (#12874).
+      add(
+        encryptionSecretMismatchFindings(
+          String(services.stdout || "")
+            .split("\n")
+            .map((line) => {
+              return line.trim();
+            })
+            .filter(Boolean),
+          parsedContainers,
+          (service) => {
+            return logsOf(service);
+          },
+        ),
+      );
     }
 
     add(
@@ -2040,6 +2097,8 @@ module.exports = {
   coreSslLogLinesOf,
   serviceFindings,
   heapOutOfMemoryHint,
+  ENCRYPTION_SECRET_MISMATCH_LINE,
+  encryptionSecretMismatchFindings,
   recentErrorsOf,
   publicUrlOf,
   ingressFindings,

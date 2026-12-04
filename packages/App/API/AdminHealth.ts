@@ -64,6 +64,8 @@ import OneUptimeDate from "Common/Types/Date";
 import PaymentRequiredException from "Common/Types/Exception/PaymentRequiredException";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
+import InstanceEncryptionKeyCheckService from "Common/Server/Services/InstanceEncryptionKeyCheckService";
+import EncryptionKeyCheck from "Common/Server/Utils/EncryptionKeyCheck";
 import InstanceHealthLog from "Common/Models/DatabaseModels/InstanceHealthLog";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Redis from "Common/Server/Infrastructure/Redis";
@@ -1563,6 +1565,10 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     return {
       isTlsVerifyDisabled: process.env["NODE_TLS_REJECT_UNAUTHORIZED"] === "0",
       isEncryptionSecretShipped: IsEncryptionSecretInsecure,
+      // Read live, never throws: a check it cannot read is "unknown" (#12874).
+      encryptionKeyCheck: EncryptionKeyCheck.toHealthAnswer(
+        await InstanceEncryptionKeyCheckService.readForHealth(),
+      ),
       isDevelopment:
         IsDevelopment ||
         IsTest ||

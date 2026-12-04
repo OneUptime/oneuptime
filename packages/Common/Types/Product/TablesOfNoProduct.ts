@@ -220,6 +220,7 @@ export const TABLES_OF_NO_PRODUCT: Readonly<Record<string, string>> =
         "InstanceIngestLossPeriod",
         "InstanceTokenSigningKey",
         "InstanceSamlSigningKey",
+        "InstanceEncryptionKeyCheck",
       ],
     ),
   ]);

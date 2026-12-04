@@ -290,6 +290,11 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
       };
     },
   ),
+  // Which ENCRYPTION_SECRET the database was encrypted with (#12874).
+  {
+    table: "InstanceEncryptionKeyCheck",
+    migration: "1809260000000-AddInstanceEncryptionKeyCheck.ts",
+  },
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

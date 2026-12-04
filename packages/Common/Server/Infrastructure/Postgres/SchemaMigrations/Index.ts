@@ -1331,6 +1331,7 @@ import { AddHolidayCalendars1809189480000 } from "./1809189480000-AddHolidayCale
 import { AddHolidayCalendarKeys1809189490000 } from "./1809189490000-AddHolidayCalendarKeys";
 import { ReplacePurgeBrinIndexesWithBTrees1809189500000 } from "./1809189500000-ReplacePurgeBrinIndexesWithBTrees";
 import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexDataAssetLateTables";
+import { AddInstanceEncryptionKeyCheck1809260000000 } from "./1809260000000-AddInstanceEncryptionKeyCheck";
 
 export default [
   InitialMigration,
@@ -2666,4 +2667,5 @@ export default [
   AddHolidayCalendarKeys1809189490000,
   ReplacePurgeBrinIndexesWithBTrees1809189500000,
   IndexDataAssetLateTables1809189510000,
+  AddInstanceEncryptionKeyCheck1809260000000,
 ];

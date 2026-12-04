@@ -37,6 +37,8 @@ const {
   coreSslLogLinesOf,
   serviceFindings,
   heapOutOfMemoryHint,
+  ENCRYPTION_SECRET_MISMATCH_LINE,
+  encryptionSecretMismatchFindings,
   recentErrorsOf,
   publicUrlOf,
   ingressFindings,
@@ -3189,6 +3191,93 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     expect(collision[0].level).toBe("fix");
     expect(collision[0].fix).toContain("PROBE_SYSLOG_RECEIVER_ENABLED=false");
     expect(collision[0].fix).toContain("PROBE_NETFLOW_RECEIVER_ENABLED=false");
+  });
+
+  /*
+   * What the app logs as it stops at start on a key check its
+   * ENCRYPTION_SECRET does not read (#12874,
+   * Common/Server/Utils/EncryptionKeyCheck.ts): the server cannot say it,
+   * so the doctor finds it in the log of the services that stopped.
+   */
+  const ENCRYPTION_SECRET_MISMATCH_LOG = [
+    "app-1  | ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match. Set ENCRYPTION_SECRET back to the value it had when the data was written (your config.env backup, the <release>-secrets Secret, or your secret store). OneUptime did not start, so nothing is written with the wrong key. To start it with this key anyway, set ALLOW_ENCRYPTION_SECRET_MISMATCH to true.",
+    "app-1  | App Init Failed:",
+    "app-1  | EncryptionSecretMismatchError: ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match. OneUptime did not start.",
+  ];
+
+  test("a service that stopped because ENCRYPTION_SECRET is not the database's key is named, with the value to set back (#12874)", () => {
+    expect(ENCRYPTION_SECRET_MISMATCH_LOG[0]).toContain(
+      ENCRYPTION_SECRET_MISMATCH_LINE,
+    );
+
+    const found = encryptionSecretMismatchFindings(
+      ["app", "worker", "ingress"],
+      [
+        running("app", { State: "restarting" }),
+        running("worker", { State: "exited", ExitCode: 1 }),
+        running("ingress"),
+      ],
+      (service) => {
+        return service === "ingress" ? [] : ENCRYPTION_SECRET_MISMATCH_LOG;
+      },
+    );
+
+    expect(found).toEqual([
+      finding(
+        "fix",
+        "ENCRYPTION_SECRET in config.env is not the key this database was encrypted with, so app, worker stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.",
+        "Set ENCRYPTION_SECRET in config.env back to the value it had when the data was written (your config.env backup or your secret store), then run npm start. https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
+      ),
+    ]);
+  });
+
+  test("a running service that logged it - started anyway with ALLOW_ENCRYPTION_SECRET_MISMATCH - is the server's to say, and a stopped one that did not is not this", () => {
+    expect(
+      encryptionSecretMismatchFindings(
+        ["app"],
+        [running("app")],
+        () => {
+          return ENCRYPTION_SECRET_MISMATCH_LOG;
+        },
+      ),
+    ).toEqual([]);
+    expect(
+      encryptionSecretMismatchFindings(
+        ["app"],
+        [running("app", { State: "exited", ExitCode: 1 })],
+        () => {
+          return ["app-1  | Error: connect ECONNREFUSED 127.0.0.1:5432"];
+        },
+      ),
+    ).toEqual([]);
+    // A service with no container is serviceFindings' to say.
+    expect(
+      encryptionSecretMismatchFindings(["app"], [], () => {
+        return ENCRYPTION_SECRET_MISMATCH_LOG;
+      }),
+    ).toEqual([]);
+  });
+
+  test("npm run doctor says it when the app stopped over ENCRYPTION_SECRET, with the stopped service's log", async () => {
+    const result = await runDoctor({
+      docker: {
+        containers: SERVICES.map((service) => {
+          return service === "app"
+            ? running(service, { State: "restarting" })
+            : running(service);
+        }),
+        logs: { app: `${ENCRYPTION_SECRET_MISMATCH_LOG.join("\n")}\n` },
+      },
+      network: { ready: { error: "ECONNREFUSED" } },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "ENCRYPTION_SECRET in config.env is not the key this database was encrypted with, so app stopped at start",
+    );
+    expect(result.output).toContain(
+      "Set ENCRYPTION_SECRET in config.env back to the value it had when the data was written",
+    );
   });
 
   /*

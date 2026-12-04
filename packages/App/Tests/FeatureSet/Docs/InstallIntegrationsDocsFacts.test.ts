@@ -2259,7 +2259,14 @@ describe("Docker Compose, against the compose files and scripts", () => {
 
   it("the restore asks first, drops what it restores, and restores into a database that exists", () => {
     const restore: string = readSource("restore");
-    const command: string = blockFrom(restore, "/usr/bin/pg_restore", "\n");
+    // The pg_restore that writes into the database, after the one that reads the backup's key check (#12874).
+    const command: string = blocksFrom(
+      restore,
+      "/usr/bin/pg_restore",
+      "\n",
+    ).find((block: string): boolean => {
+      return block.includes("--dbname=");
+    })!;
     const config: Map<string, string> = configExample();
 
     expect(restore).toContain(
@@ -2275,6 +2282,29 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
     expect(page).toContain(
       "`restore.sh` drops every object in the backup from the target database before recreating it. It asks before it starts; check the database name it shows.",
+    );
+  });
+
+  /*
+   * #12874: the restore reads the backup's key check before it drops
+   * anything, and stops when ENCRYPTION_SECRET is not its key. The page
+   * says so, as the script does it.
+   */
+  it("the restore checks ENCRYPTION_SECRET against the backup before it changes anything, and stops when it is not the backup's key", () => {
+    const restore: string = readSource("restore");
+    const check: number = restore.indexOf(
+      "node ./Scripts/Install/EncryptionKeyCheck.js",
+    );
+
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(
+      restore.indexOf("--clean --if-exists --dbname="),
+    );
+    expect(restore).toContain('if [ "$KEY_CHECK_STATUS" -eq 3 ]; then');
+    expect(restore).toContain("exit 3");
+
+    expect(page).toContain(
+      "Before it changes anything, it checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops when it is not: set `ENCRYPTION_SECRET` to the value it had on the installation that made the backup, then run it again.",
     );
   });
 

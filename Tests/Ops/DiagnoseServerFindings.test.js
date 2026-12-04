@@ -612,12 +612,13 @@ describeWithBash("diagnose.sh reads them", () => {
     ]);
   });
 
-  test("the main run asks it right after pod health", () => {
+  test("the main run asks it right after pod health, and the pods' logs of ENCRYPTION_SECRET (#12874)", () => {
     const main = SOURCE.slice(SOURCE.lastIndexOf("\ndiscover\n"));
 
-    expect(main.split("\n").slice(1, 4)).toEqual([
+    expect(main.split("\n").slice(1, 5)).toEqual([
       "discover",
       "check_pod_health",
+      "check_encryption_secret_logs",
       "check_server_findings",
     ]);
   });

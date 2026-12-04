@@ -144,6 +144,13 @@ export enum InstallationHealthFindingId {
   SharedVisitorAddresses = "shared-visitor-addresses",
   InsecureTlsBypass = "insecure-tls-bypass",
   ShippedEncryptionSecret = "shipped-encryption-secret",
+  /*
+   * ENCRYPTION_SECRET is not the key the database was encrypted with
+   * (#12874): its key check, or a sample of its values, does not decrypt.
+   */
+  EncryptionSecretMismatch = "encryption-secret-mismatch",
+  // The key check could not be read: said, never taken for a match.
+  EncryptionSecretUnchecked = "encryption-secret-unchecked",
   InvalidEnvironmentConfig = "invalid-environment-config",
   TlsCertificateExpiry = "tls-certificate-expiry",
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
@@ -203,9 +210,12 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
 export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
   upgrading: string;
+  encryptionSecretMismatch: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   upgrading: "/docs/installation/upgrading",
+  encryptionSecretMismatch:
+    "/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
 };
 
 /*
@@ -536,6 +546,24 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Generate a unique random ENCRYPTION_SECRET in config.env or your Helm values before storing production credentials.",
+    ),
+  },
+  [InstallationHealthFindingId.EncryptionSecretMismatch]: {
+    title: translationKey("Encryption secret"),
+    words: translationKey(
+      "ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.",
+    ),
+    fix: translationKey(
+      "Set ENCRYPTION_SECRET back to the value it had when the data was written (your config.env backup, the <release>-secrets Secret, or your secret store).",
+    ),
+  },
+  [InstallationHealthFindingId.EncryptionSecretUnchecked]: {
+    title: translationKey("Encryption secret"),
+    words: translationKey(
+      "OneUptime could not check whether ENCRYPTION_SECRET is the key this database was encrypted with.",
+    ),
+    fix: translationKey(
+      "Make sure PostgreSQL answers and every migration has run, then open this page again.",
     ),
   },
   [InstallationHealthFindingId.InvalidEnvironmentConfig]: {
@@ -888,6 +916,13 @@ export interface InstallationHealthSharedVisitorAddress {
 export interface InstallationHealthRuntimeConfig {
   isTlsVerifyDisabled?: boolean | undefined;
   isEncryptionSecretShipped?: boolean | undefined;
+  /*
+   * What the database's key check says of ENCRYPTION_SECRET (#12874,
+   * Server/Utils/EncryptionKeyCheck): "matches", "mismatch" (the check, or
+   * with none stored a sample of the values, does not decrypt), or
+   * "unknown" (it could not be read). Left out by a server from before it.
+   */
+  encryptionKeyCheck?: "matches" | "mismatch" | "unknown" | undefined;
   isDevelopment?: boolean | undefined;
   invalidEnvVars?: Array<string> | undefined;
 }
@@ -1857,6 +1892,33 @@ export default class InstallationHealthUtil {
             id: InstallationHealthFindingId.ShippedEncryptionSecret,
             level: InstallationHealthLevel.Fix,
             adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.setup,
+          }),
+        );
+      }
+
+      /*
+       * Every edition, and in development too: a key the data was not
+       * written with breaks it wherever it runs (#12874). Not checked is
+       * said only while PostgreSQL answers; when it does not, its own
+       * finding says so.
+       */
+      if (config.encryptionKeyCheck === "mismatch") {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.EncryptionSecretMismatch,
+            level: InstallationHealthLevel.Fix,
+            guidePath: INSTALLATION_HEALTH_GUIDES.encryptionSecretMismatch,
+          }),
+        );
+      } else if (
+        config.encryptionKeyCheck === "unknown" &&
+        facts.isPostgresConnected
+      ) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.EncryptionSecretUnchecked,
+            level: InstallationHealthLevel.Warn,
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
           }),
         );
       }

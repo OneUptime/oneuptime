@@ -772,6 +772,18 @@ export const EncryptionSecret: ObjectID = new ObjectID(
 );
 
 /*
+ * Start even though the database's key check says ENCRYPTION_SECRET is not
+ * the key the database was encrypted with (#12874, EncryptionKeyCheck).
+ * Without it, OneUptime stops at boot instead. Meant for as long as it takes
+ * to find the right key: meanwhile stored credentials read as empty, and
+ * what OneUptime writes is encrypted with the wrong key.
+ */
+export const AllowEncryptionSecretMismatch: boolean =
+  (process.env["ALLOW_ENCRYPTION_SECRET_MISMATCH"] || "")
+    .trim()
+    .toLowerCase() === "true";
+
+/*
  * The ENCRYPTION_SECRET values that ship in this repository, and are therefore
  * as public as the source tree itself.
  *

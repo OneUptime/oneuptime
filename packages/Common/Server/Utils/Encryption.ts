@@ -1,10 +1,14 @@
 import { EncryptionSecret } from "../EnvironmentConfig";
+import { BACKUP_ENCRYPTION_CHECK_TEXT } from "../../Types/Backup/BackupManifest";
 import {
   ENCRYPTED_VALUE_PREFIX,
   isEncryptedValue,
 } from "../../Types/Database/EncryptedValue";
 import SaltedAES from "./SaltedAES";
 import CaptureSpan from "./Telemetry/CaptureSpan";
+
+// Secrets whose passphrase readsWith keeps: the current and previous keys.
+const MAX_KEPT_PASSPHRASES: number = 4;
 
 /*
  * Every encrypted column of every row read is decrypted here, and workers
@@ -30,6 +34,9 @@ export default class Encryption {
 
   // The passphrase SaltedAES uses, and the secret it was made from.
   private static passphrase: { secret: string; bytes: Buffer } | null = null;
+
+  // The passphrases readsWith made, by the secret each was made from.
+  private static passphrases: Map<string, Buffer> = new Map<string, Buffer>();
 
   /*
    * Whether `value` is ciphertext this class wrote. A column freshly made
@@ -61,6 +68,52 @@ export default class Encryption {
   }
 
   /*
+   * The text a ciphertext holds when `secret` (ENCRYPTION_SECRET unless
+   * given) is the key it was written with, or null when it is not - read
+   * strictly (SaltedAES.decryptStrict), so a wrong key is null where decrypt
+   * mostly reads it as "" (#12874). Null for no ciphertext. Never throws.
+   */
+  public static readsWith(
+    encryptedText: string | null | undefined,
+    secret?: string | undefined,
+  ): string | null {
+    if (!encryptedText || typeof encryptedText !== "string") {
+      return null;
+    }
+
+    try {
+      return SaltedAES.decryptStrict(
+        encryptedText,
+        secret === undefined
+          ? Encryption.getPassphrase()
+          : Encryption.passphraseOf(secret),
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  /*
+   * Whether `secret` (ENCRYPTION_SECRET unless given) is the key a check
+   * value was written with: a known text, encrypted - a backup's
+   * encryptionCheck (BackupManifest), this database's key check
+   * (EncryptionKeyCheck). Null when there is no check value to read.
+   */
+  public static readsCheckValue(data: {
+    checkValue: string | null | undefined;
+    checkText: string;
+    secret?: string | undefined;
+  }): boolean | null {
+    if (!data.checkValue) {
+      return null;
+    }
+
+    return (
+      Encryption.readsWith(data.checkValue, data.secret) === data.checkText
+    );
+  }
+
+  /*
    * The SHA-256 of ENCRYPTION_SECRET, made once: the secret is read when
    * EnvironmentConfig loads, and a different one (a test's) makes it again.
    */
@@ -76,4 +129,39 @@ export default class Encryption {
 
     return Encryption.passphrase.bytes;
   }
+
+  // The passphrase of any secret, kept for the few readsWith is asked about.
+  private static passphraseOf(secret: string): Buffer {
+    const kept: Buffer | undefined = Encryption.passphrases.get(secret);
+
+    if (kept) {
+      return kept;
+    }
+
+    const bytes: Buffer = SaltedAES.passphraseOf(secret);
+
+    if (Encryption.passphrases.size >= MAX_KEPT_PASSPHRASES) {
+      Encryption.passphrases.clear();
+    }
+
+    Encryption.passphrases.set(secret, bytes);
+
+    return bytes;
+  }
+}
+
+/*
+ * Whether this installation's ENCRYPTION_SECRET is the key a backup was
+ * made with: it reads the backup's check value (BackupManifest.
+ * encryptionCheck). Null when the backup carries none. Enterprise's restore
+ * preview reads it; it lives here, beside the database's own key check
+ * (EncryptionKeyCheck), so both editions read a check value one way.
+ */
+export async function readsBackupEncryption(
+  encryptionCheck: string | undefined,
+): Promise<boolean | null> {
+  return Encryption.readsCheckValue({
+    checkValue: encryptionCheck,
+    checkText: BACKUP_ENCRYPTION_CHECK_TEXT,
+  });
 }

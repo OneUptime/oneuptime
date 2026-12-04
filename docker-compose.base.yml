@@ -209,6 +209,9 @@ x-common-runtime-variables: &common-runtime-variables
   REDIS_TLS_SENTINEL_MODE: ${VALKEY_TLS_SENTINEL_MODE:-${REDIS_TLS_SENTINEL_MODE:-}}
 
   ENCRYPTION_SECRET: ${ENCRYPTION_SECRET}
+  # "true" starts OneUptime even when ENCRYPTION_SECRET is not the key its
+  # database was encrypted with, which it otherwise refuses (#12874).
+  ALLOW_ENCRYPTION_SECRET_MISMATCH: ${ALLOW_ENCRYPTION_SECRET_MISMATCH:-}
 
   BILLING_PRIVATE_KEY: ${BILLING_PRIVATE_KEY}
   BILLING_PUBLIC_KEY: ${BILLING_PUBLIC_KEY}
