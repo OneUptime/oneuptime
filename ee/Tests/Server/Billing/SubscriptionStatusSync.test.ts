@@ -12,6 +12,7 @@ import SubscriptionStatusSync, {
 } from "../../../Server/Billing/SubscriptionStatusSync";
 import ProjectService from "Common/Server/Services/ProjectService";
 import logger from "Common/Server/Utils/Logger";
+import ProjectsServedAgain from "Common/Server/Utils/Probe/ProjectsServedAgain";
 import SubscriptionStatus from "Common/Types/Billing/SubscriptionStatus";
 import ObjectID from "Common/Types/ObjectID";
 import type Stripe from "stripe";
@@ -38,6 +39,20 @@ jest.mock("Common/Server/Services/ProjectService", () => {
       findBy: jest.fn(),
       compareAndSetColumnsByIdWithoutHooks: jest.fn(),
       forgetCurrentPlan: jest.fn(),
+    },
+  };
+});
+
+/*
+ * A project whose subscription is active again after an inactive status may
+ * be served again: its probe work is resumed (#12697). What that reads and
+ * writes is ProjectsServedAgain's own suite.
+ */
+jest.mock("Common/Server/Utils/Probe/ProjectsServedAgain", () => {
+  return {
+    __esModule: true,
+    default: {
+      resume: jest.fn(),
     },
   };
 });
@@ -789,11 +804,13 @@ describe("the Project rows", () => {
     ProjectService.compareAndSetColumnsByIdWithoutHooks as unknown as jest.Mock;
   const forgetCurrentPlan: jest.Mock =
     ProjectService.forgetCurrentPlan as unknown as jest.Mock;
+  const resume: jest.Mock = ProjectsServedAgain.resume as unknown as jest.Mock;
 
   beforeEach(() => {
     findBy.mockReset();
     compareAndSet.mockReset();
     forgetCurrentPlan.mockReset();
+    resume.mockReset();
   });
 
   // The values an IN (...) of a QueryHelper.any operator binds.
@@ -985,5 +1002,78 @@ describe("the Project rows", () => {
     ).resolves.toBe(false);
 
     expect(forgetCurrentPlan).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  /*
+   * An inactive status the row held is why the project was not served, so
+   * once an active one is written it is resumed if it is served now: unless
+   * blocked, or its other subscription still lapsed, which resume reads.
+   */
+  it.each([
+    [SubscriptionStatus.Unpaid, SubscriptionStatus.Active],
+    [SubscriptionStatus.Canceled, SubscriptionStatus.Trialing],
+    [SubscriptionStatus.Incomplete, SubscriptionStatus.PastDue],
+  ])(
+    "written active again (%s -> %s), the project is resumed as one not served before",
+    async (stored: SubscriptionStatus, status: SubscriptionStatus) => {
+      compareAndSet.mockResolvedValue(true);
+
+      await ProjectSubscriptionStore.writeStatus({
+        subscription: planSubscription(stored),
+        status: status,
+      });
+
+      expect(resume).toHaveBeenCalledWith({
+        projectIds: [PROJECT_ID],
+        servedBefore: new Set(),
+      });
+    },
+  );
+
+  it.each([
+    [
+      "between two active statuses",
+      SubscriptionStatus.Active,
+      SubscriptionStatus.PastDue,
+    ],
+    [
+      "to an inactive one",
+      SubscriptionStatus.Active,
+      SubscriptionStatus.Unpaid,
+    ],
+    ["from none, which was served", null, SubscriptionStatus.Active],
+    [
+      "between two inactive ones",
+      SubscriptionStatus.Unpaid,
+      SubscriptionStatus.Canceled,
+    ],
+  ])(
+    "a move %s resumes nothing",
+    async (
+      _label: string,
+      stored: SubscriptionStatus | null,
+      status: SubscriptionStatus,
+    ) => {
+      compareAndSet.mockResolvedValue(true);
+
+      await ProjectSubscriptionStore.writeStatus({
+        subscription: planSubscription(stored),
+        status: status,
+      });
+
+      expect(resume).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a lost compare-and-set resumes nothing, even from an inactive status", async () => {
+    compareAndSet.mockResolvedValue(false);
+
+    await ProjectSubscriptionStore.writeStatus({
+      subscription: planSubscription(SubscriptionStatus.Unpaid),
+      status: SubscriptionStatus.Active,
+    });
+
+    expect(resume).not.toHaveBeenCalled();
   });
 });
