@@ -2552,7 +2552,7 @@ describe("alert episodes and grouping rules", () => {
 
     // ...the episode's own change counting them, in one message (#12682)...
     expect(episodeService).toContain(
-      "return result.movedAlertIds.length + result.movedAloneAlertIds.length;",
+      "count: result.movedAlertIds.length + result.movedAloneAlertIds.length,",
     );
     expect(timeline).toContain(
       "alertsMoved = await AlertEpisodeService.cascadeStateToMemberAlerts({",
@@ -2562,14 +2562,26 @@ describe("alert episodes and grouping rules", () => {
       "In Slack and Microsoft Teams, the episode's own state change says how many of its alerts moved with it: one message, not one per alert.",
     );
 
-    // ...and each alert's move told in its own channel, and in no other.
+    // ...each alert's move told in its own channel...
     const statesChange: string = readCommonSource(
       "Server/Utils/Alert/AlertStatesChange.ts",
     );
     expect(statesChange).toContain("onlyRecordChannels: true,");
     expect(page).toContain(
-      "An alert with a channel of its own is also told of its move there, as when it moves on its own. The other channels your alert rules post to are not told, so a channel that should hear of these moves needs an episode rule too.",
+      "An alert with a channel of its own is also told of its move there, as when it moves on its own.",
     );
+
+    /*
+     * ...and a channel the alerts' rules name that does not hear the
+     * episode told once of them all, once every page has moved (#12717).
+     */
+    expect(statesChange).toContain("sharedChannelsOnly: true,");
+    expect(statesChange).toContain("exceptWhereHeard: {");
+    expect(timeline).toContain("this.tellAlertsSharedChannelsInBackground({");
+    expect(page).toContain(
+      "A channel your alert rules post to that does not hear of the episode is told once of the alerts it moved, in one message that names them.",
+    );
+    expect(page).not.toContain("needs an episode rule too");
   });
 
   it("resolves an episode once all its alerts are, after the rule's wait, every minute - without moving the alerts", () => {

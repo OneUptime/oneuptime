@@ -129,12 +129,22 @@ import Alert from "../../Models/DatabaseModels/Alert";
 import StateMoveCheck from "../Utils/StateMoveCheck";
 import StateMoveUtil, { StateMoveRecord } from "../../Utils/StateMove";
 import AlertStatesChange, {
+  AlertMovedTogether,
   AlertStatesChangeResult,
 } from "../Utils/Alert/AlertStatesChange";
 import {
   STATE_CHANGED_BY_EPISODE,
   STATE_CHANGED_WITH_EPISODE,
 } from "../../Utils/Monitor/StatusChangeNotes";
+
+/*
+ * The alerts an episode's state change moved (cascadeStateToMemberAlerts):
+ * how many, together or on their own, and those moved together.
+ */
+export interface MemberAlertsMoved {
+  count: number;
+  together: Array<AlertMovedTogether>;
+}
 
 /*
  * The two names of an episode's state, ID column first. A write may name it
@@ -1936,19 +1946,23 @@ export class Service extends ProjectReferencesService<Model> {
    *
    * How many moved - together or on their own - is what it returns: the
    * episode's own change says so, once, wherever it is posted (#12682).
+   * With the alerts moved together, every page of them: the channels their
+   * rules name that do not hear of the episode are told of them once, when
+   * every page has moved (AlertStatesChange.tellSharedChannels, #12717).
+   * One moved on its own told them itself.
    */
   @CaptureSpan()
   public async cascadeStateToMemberAlerts(data: {
     projectId: ObjectID;
     episodeId: ObjectID;
     alertStateId: ObjectID;
-  }): Promise<number> {
+  }): Promise<MemberAlertsMoved> {
     const { projectId, episodeId, alertStateId } = data;
 
     // The project's list the alerts walk down, read once.
     let alertStates: Array<AlertState> | null = null;
 
-    let moved: number = 0;
+    const moved: MemberAlertsMoved = { count: 0, together: [] };
 
     await AlertEpisodeMemberService.forEachBatchByKeyset({
       query: {
@@ -1983,13 +1997,16 @@ export class Service extends ProjectReferencesService<Model> {
             },
           }));
 
-        moved += await this.moveMemberAlerts({
+        const page: MemberAlertsMoved = await this.moveMemberAlerts({
           projectId: projectId,
           episodeId: episodeId,
           alertStateId: alertStateId,
           alertIds: memberAlertIds,
           alertStates: alertStates,
         });
+
+        moved.count += page.count;
+        moved.together.push(...page.together);
       },
     });
 
@@ -1998,8 +2015,8 @@ export class Service extends ProjectReferencesService<Model> {
 
   /*
    * A page of the episode's alerts moved into its state
-   * (cascadeStateToMemberAlerts): how many moved. None when the page could
-   * not be moved, which is logged.
+   * (cascadeStateToMemberAlerts): how many moved, and those moved
+   * together. None when the page could not be moved, which is logged.
    */
   private async moveMemberAlerts(data: {
     projectId: ObjectID;
@@ -2007,7 +2024,7 @@ export class Service extends ProjectReferencesService<Model> {
     alertStateId: ObjectID;
     alertIds: Array<ObjectID>;
     alertStates: Array<AlertState>;
-  }): Promise<number> {
+  }): Promise<MemberAlertsMoved> {
     const { projectId, episodeId, alertStateId } = data;
 
     try {
@@ -2059,7 +2076,7 @@ export class Service extends ProjectReferencesService<Model> {
       }
 
       if (toMove.length === 0) {
-        return 0;
+        return { count: 0, together: [] };
       }
 
       /*
@@ -2074,7 +2091,10 @@ export class Service extends ProjectReferencesService<Model> {
         rootCause: STATE_CHANGED_BY_EPISODE,
       });
 
-      return result.movedAlertIds.length + result.movedAloneAlertIds.length;
+      return {
+        count: result.movedAlertIds.length + result.movedAloneAlertIds.length,
+        together: result.movedAlerts,
+      };
     } catch (error) {
       logger.error(
         `Failed to cascade the state change of episode ${episodeId.toString()} to ${data.alertIds.length} of its alerts: ${error}`,
@@ -2084,7 +2104,7 @@ export class Service extends ProjectReferencesService<Model> {
         } as LogAttributes,
       );
 
-      return 0;
+      return { count: 0, together: [] };
     }
   }
 

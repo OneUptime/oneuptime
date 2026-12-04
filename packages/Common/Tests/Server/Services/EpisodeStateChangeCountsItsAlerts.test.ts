@@ -3,7 +3,9 @@ import { AlertEpisodeFeedEventType } from "../../../Models/DatabaseModels/AlertE
 import AlertEpisodeStateTimeline from "../../../Models/DatabaseModels/AlertEpisodeStateTimeline";
 import AlertState from "../../../Models/DatabaseModels/AlertState";
 import AlertEpisodeFeedService from "../../../Server/Services/AlertEpisodeFeedService";
-import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
+import AlertEpisodeService, {
+  MemberAlertsMoved,
+} from "../../../Server/Services/AlertEpisodeService";
 import AlertEpisodeStateTimelineService from "../../../Server/Services/AlertEpisodeStateTimelineService";
 import AlertStateService from "../../../Server/Services/AlertStateService";
 import WorkspaceNotificationRuleService from "../../../Server/Services/WorkspaceNotificationRuleService";
@@ -23,6 +25,10 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import AlertStatesChange, {
+  AlertMovedTogether,
+} from "../../../Server/Utils/Alert/AlertStatesChange";
+import logger from "../../../Server/Utils/Logger";
 import type { SpyInstance } from "jest-mock";
 
 jest.mock("../../../Server/Utils/Logger");
@@ -109,11 +115,17 @@ interface EpisodeEntry {
 }
 
 let alertsMoved: number;
+// Those moved together, handed back with the count (#12717).
+let alertsTogether: Array<AlertMovedTogether>;
+let sharedChannelsTold: SpyInstance<
+  typeof AlertStatesChange.tellSharedChannels
+>;
 let cascade: SpyInstance<typeof AlertEpisodeService.cascadeStateToMemberAlerts>;
 let entries: Array<EpisodeEntry>;
 
 beforeEach(() => {
   alertsMoved = 0;
+  alertsTogether = [];
   entries = [];
 
   const service: Record<string, () => Promise<unknown>> =
@@ -160,8 +172,16 @@ beforeEach(() => {
   cascade = jest
     .spyOn(AlertEpisodeService, "cascadeStateToMemberAlerts")
     .mockImplementation((async () => {
-      return alertsMoved;
+      const moved: MemberAlertsMoved = {
+        count: alertsMoved,
+        together: alertsTogether,
+      };
+      return moved;
     }) as never);
+
+  sharedChannelsTold = jest
+    .spyOn(AlertStatesChange, "tellSharedChannels")
+    .mockResolvedValue(undefined as never);
 
   jest.spyOn(StateChangeLock, "giveBackFor").mockResolvedValue(undefined);
   jest
@@ -195,6 +215,8 @@ async function change(data: {
   from: AlertState;
   to: AlertState;
   backDated?: boolean;
+  // The episode's first state: no row before it.
+  isFirstState?: boolean;
 }): Promise<void> {
   const created: AlertEpisodeStateTimeline = row(data.to);
 
@@ -210,7 +232,9 @@ async function change(data: {
     {
       createBy: { data: created, props: { isRoot: true } },
       carryForward: {
-        statusTimelineBeforeThisStatus: row(data.from),
+        statusTimelineBeforeThisStatus: data.isFirstState
+          ? null
+          : row(data.from),
         statusTimelineAfterThisStatus: null,
         mutex: null,
       },
@@ -305,6 +329,108 @@ describe("the episode's state change says how many of its alerts moved with it",
     expect(stateChanges()[0]!.feedInfoInMarkdown).toBe(
       "👀 Changed **Episode #12 State** to **Acknowledged**",
     );
+  });
+});
+
+// The alerts a move took together, as what is said of their move names them.
+function movedTogether(count: number): Array<AlertMovedTogether> {
+  return Array.from(
+    { length: count },
+    (_value: unknown, index: number): AlertMovedTogether => {
+      const id: ObjectID = new ObjectID(
+        `12717000-0000-4000-8000-0000000000a${String(index).padStart(3, "0")}`,
+      );
+
+      return {
+        alertId: id,
+        previousStateId: idOf(ACKNOWLEDGED),
+        numberDisplay: `#${index + 1}`,
+        link: `https://oneuptime.test/alerts/${index + 1}`,
+      };
+    },
+  );
+}
+
+// What the episode's change sets going in the background, done.
+async function settle(): Promise<void> {
+  await new Promise((resolve: (value: unknown) => void) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+/*
+ * A CHANNEL THAT HEARS OF THE ALERTS BUT NOT OF THE EPISODE (#12717):
+ * #alerts, named by alert rules and by no episode rule, heard
+ * nothing when the episode moved its alerts. Now it is told once of the
+ * alerts moved together, after the episode's own change.
+ */
+describe("the channels that hear of its alerts, but not of the episode", () => {
+  test("REGRESSION: resolving it tells them once of the alerts it moved together, except where its own change goes", async () => {
+    alertsMoved = 1000;
+    alertsTogether = movedTogether(998);
+
+    await change({ from: ACKNOWLEDGED, to: RESOLVED });
+    await settle();
+
+    expect(sharedChannelsTold).toHaveBeenCalledTimes(1);
+    expect(sharedChannelsTold).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      alertStateId: idOf(RESOLVED),
+      alerts: alertsTogether,
+      movedWith: {
+        notificationFor: { alertEpisodeId: EPISODE_ID },
+        displayName: "Episode #12",
+        link: "https://oneuptime.test/episodes/12",
+        // A channel that hears the episode's change, which counts them, is left out.
+        postedAs: {
+          updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+        },
+      },
+    });
+  });
+
+  test("acknowledging it tells them as a state change", async () => {
+    alertsMoved = 2;
+    alertsTogether = movedTogether(2);
+
+    await change({ from: CREATED, to: ACKNOWLEDGED });
+    await settle();
+
+    expect(sharedChannelsTold.mock.calls[0]![0].movedWith.postedAs).toEqual({
+      updateKinds: [NotificationRuleUpdateKind.StateChanges],
+    });
+  });
+
+  test("its first state is not posted: no channel is left out", async () => {
+    alertsMoved = 2;
+    alertsTogether = movedTogether(2);
+
+    await change({ from: CREATED, to: ACKNOWLEDGED, isFirstState: true });
+    await settle();
+
+    expect(sharedChannelsTold.mock.calls[0]![0].movedWith.postedAs).toBeNull();
+  });
+
+  test("none moved together - each was there already, or moved on its own - tells nothing", async () => {
+    alertsMoved = 3;
+    alertsTogether = [];
+
+    await change({ from: ACKNOWLEDGED, to: RESOLVED });
+    await settle();
+
+    expect(sharedChannelsTold).not.toHaveBeenCalled();
+  });
+
+  test("telling them fails: logged, never thrown, and the change is still posted", async () => {
+    alertsMoved = 1;
+    alertsTogether = movedTogether(1);
+    sharedChannelsTold.mockRejectedValue(new Error("Slack is down") as never);
+
+    await change({ from: ACKNOWLEDGED, to: RESOLVED });
+    await settle();
+
+    expect(stateChanges()).toHaveLength(1);
+    expect(logger.error).toHaveBeenCalled();
   });
 });
 

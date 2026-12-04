@@ -147,8 +147,19 @@ import {
   STATE_CHANGED_WITH_EPISODE,
 } from "../../Utils/Monitor/StatusChangeNotes";
 import IncidentStatesChange, {
+  IncidentMovedTogether,
   IncidentStatesChangeResult,
 } from "../Utils/Incident/IncidentStatesChange";
+
+/*
+ * The incidents an episode's state change moved
+ * (cascadeStateToMemberIncidents): how many, together or on their own, and
+ * those moved together.
+ */
+export interface MemberIncidentsMoved {
+  count: number;
+  together: Array<IncidentMovedTogether>;
+}
 
 /*
  * The two names of each reference this service reads off a write itself, ID
@@ -2205,20 +2216,24 @@ export class Service extends ProjectReferencesService<Model> {
    * on.
    *
    * How many moved - together or on their own - is what it returns: the
-   * episode's own change says so, once, wherever it is posted.
+   * episode's own change says so, once, wherever it is posted. With the
+   * incidents moved together, every page of them: the channels their rules
+   * name that do not hear of the episode are told of them once, when every
+   * page has moved (IncidentStatesChange.tellSharedChannels, #12717). One
+   * moved on its own told them itself.
    */
   @CaptureSpan()
   public async cascadeStateToMemberIncidents(data: {
     projectId: ObjectID;
     episodeId: ObjectID;
     incidentStateId: ObjectID;
-  }): Promise<number> {
+  }): Promise<MemberIncidentsMoved> {
     const { projectId, episodeId } = data;
 
     // The project's list the incidents walk down, read once.
     let incidentStates: Array<IncidentState> | null = null;
 
-    let moved: number = 0;
+    const moved: MemberIncidentsMoved = { count: 0, together: [] };
 
     await IncidentEpisodeMemberService.forEachBatchByKeyset({
       query: {
@@ -2253,11 +2268,14 @@ export class Service extends ProjectReferencesService<Model> {
             },
           }));
 
-        moved += await this.moveMemberIncidents({
+        const page: MemberIncidentsMoved = await this.moveMemberIncidents({
           ...data,
           incidentIds: memberIncidentIds,
           incidentStates: incidentStates,
         });
+
+        moved.count += page.count;
+        moved.together.push(...page.together);
       },
     });
 
@@ -2266,8 +2284,8 @@ export class Service extends ProjectReferencesService<Model> {
 
   /*
    * A page of the episode's incidents moved into its state
-   * (cascadeStateToMemberIncidents): how many moved. None when the page
-   * could not be moved, which is logged.
+   * (cascadeStateToMemberIncidents): how many moved, and those moved
+   * together. None when the page could not be moved, which is logged.
    */
   private async moveMemberIncidents(data: {
     projectId: ObjectID;
@@ -2275,7 +2293,7 @@ export class Service extends ProjectReferencesService<Model> {
     incidentStateId: ObjectID;
     incidentIds: Array<ObjectID>;
     incidentStates: Array<IncidentState>;
-  }): Promise<number> {
+  }): Promise<MemberIncidentsMoved> {
     const { projectId, episodeId, incidentStateId } = data;
 
     try {
@@ -2327,7 +2345,7 @@ export class Service extends ProjectReferencesService<Model> {
       }
 
       if (toMove.length === 0) {
-        return 0;
+        return { count: 0, together: [] };
       }
 
       /*
@@ -2343,9 +2361,11 @@ export class Service extends ProjectReferencesService<Model> {
           rootCause: STATE_CHANGED_BY_EPISODE,
         });
 
-      return (
-        result.movedIncidentIds.length + result.movedAloneIncidentIds.length
-      );
+      return {
+        count:
+          result.movedIncidentIds.length + result.movedAloneIncidentIds.length,
+        together: result.movedIncidents,
+      };
     } catch (error) {
       logger.error(
         `Failed to cascade the state change of episode ${episodeId.toString()} to ${data.incidentIds.length} of its incidents: ${error}`,
@@ -2355,7 +2375,7 @@ export class Service extends ProjectReferencesService<Model> {
         } as LogAttributes,
       );
 
-      return 0;
+      return { count: 0, together: [] };
     }
   }
 

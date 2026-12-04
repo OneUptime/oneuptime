@@ -12,10 +12,17 @@ import OneUptimeDate from "../../../Types/Date";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import FormTargetType from "../../../Types/Form/FormTargetType";
 import ObjectID from "../../../Types/ObjectID";
-import NotificationRuleUpdates from "../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
+import NotificationRuleEventType from "../../../Types/Workspace/NotificationRules/EventType";
+import NotificationRuleUpdates, {
+  NotificationRuleUpdateKind,
+} from "../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import { WorkspaceLiveMessageAnnouncementRecordType } from "../../../Types/Workspace/WorkspaceLiveMessageKey";
 import AcknowledgedStateUtil from "../../../Utils/AcknowledgedState";
 import ArrayUtil from "../../../Utils/Array";
+import FeedMarkdown, {
+  MarkdownText,
+  mdText,
+} from "../../../Utils/Markdown/FeedMarkdown";
 import ResolvedStateUtil from "../../../Utils/ResolvedState";
 import StateMoveUtil, { StateMoveRecord } from "../../../Utils/StateMove";
 import { StateListType } from "../../../Utils/StateOrder";
@@ -31,7 +38,9 @@ import AlertStateTimelineService from "../../Services/AlertStateTimelineService"
 import FormSubmissionService from "../../Services/FormSubmissionService";
 import WorkspaceLiveMessageService from "../../Services/WorkspaceLiveMessageService";
 import WorkspaceNotificationRuleService, {
+  NotificationFor,
   WorkspaceMarkdownNotification,
+  WorkspaceMarkdownNotificationOfMany,
 } from "../../Services/WorkspaceNotificationRuleService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import InvestigationGrader from "../AI/SRE/InvestigationGrader";
@@ -72,7 +81,9 @@ import WorkspaceRecordAnnouncementCard from "../Workspace/LiveMessages/Workspace
  *     open dashboards, the monitors that raised them);
  *   - one INSERT of their feed entries, worded as an alert's own change
  *     words it, and posted to no channel the alerts share: their episode or
- *     incident says how many moved, once, where it is posted (#12682);
+ *     incident says how many moved, once, where it is posted (#12682), and
+ *     once it has moved them all, a channel their rules name that does not
+ *     hear it is told of them in one message (tellSharedChannels, #12717);
  *   - the on-call policies that page again after an acknowledgement
  *     (OnCallAcknowledgementTimeout): their clocks started or stopped, with
  *     one read of their runs.
@@ -101,9 +112,40 @@ const FOLLOW_UP_CONCURRENCY: number = 5;
 // The lock every change of an alert's state takes (AlertStateTimelineService.onBeforeCreate).
 const ALERT_STATE_CHANGE_LOCK: string = "AlertStateTimeline.create";
 
+// An alert moved together with others, as what is said of its move names it.
+export interface AlertMovedTogether {
+  alertId: ObjectID;
+  // The state it moved from: whether the move resolved it.
+  previousStateId: ObjectID;
+  // "ALR-5", "#5".
+  numberDisplay: string;
+  // Its page in the Dashboard.
+  link: string;
+}
+
+/*
+ * The episode or incident whose state change moved alerts, as the channels
+ * that hear of the alerts but not of it are told (tellSharedChannels).
+ */
+export interface AlertsMovedWith {
+  notificationFor: NotificationFor;
+  // How the message names it: "Episode #12", "Incident INC-42".
+  displayName: string;
+  // Its page in the Dashboard.
+  link: string;
+  /*
+   * How its own post of the change - which counts the alerts it moved - is
+   * posted: a channel or chat it goes to is not told of the alerts again.
+   * Null when it is not posted (its first state): none is left out then.
+   */
+  postedAs: { updateKinds: Array<NotificationRuleUpdateKind> } | null;
+}
+
 export interface AlertStatesChangeResult {
   // The alerts moved together, in the order given.
   movedAlertIds: Array<ObjectID>;
+  // The same alerts, as what is said of their move names them.
+  movedAlerts: Array<AlertMovedTogether>;
   // The alerts moved on their own, in the order given.
   movedAloneAlertIds: Array<ObjectID>;
   // The alerts that could not be moved: each logged.
@@ -137,11 +179,7 @@ interface PlannedMove {
 }
 
 // What the follow-ups need of an alert moved together with the others.
-interface MovedAlert {
-  alertId: ObjectID;
-  previousStateId: ObjectID;
-  numberDisplay: string;
-  link: string;
+interface MovedAlert extends AlertMovedTogether {
   hasOwnChannels: boolean;
 }
 
@@ -156,8 +194,20 @@ interface TakenLock {
   lock: SemaphoreMutex | null;
 }
 
+// An alert's move, as the channels its rules name are told of it together.
+interface SharedChannelsMessage extends WorkspaceMarkdownNotificationOfMany {
+  alert: AlertMovedTogether;
+}
+
 export default class AlertStatesChange {
   public static readonly CHUNK_SIZE: number = CHUNK_SIZE;
+
+  /*
+   * How many alerts a message about several names (getMarkdownOfMany): the
+   * rest it counts. Twenty links fit Slack's 3,000 characters a section,
+   * Teams's card and a phone's screen, as a monitor's message's do.
+   */
+  public static readonly ALERTS_NAMED: number = 20;
 
   /*
    * Moves the alerts into `alertStateId` as OneUptime, with `rootCause` as
@@ -175,6 +225,7 @@ export default class AlertStatesChange {
   }): Promise<AlertStatesChangeResult> {
     const result: AlertStatesChangeResult = {
       movedAlertIds: [],
+      movedAlerts: [],
       movedAloneAlertIds: [],
       failedAlertIds: [],
       followUp: Promise.resolve(),
@@ -210,6 +261,15 @@ export default class AlertStatesChange {
       return alert.alertId;
     });
 
+    result.movedAlerts = moved.map((alert: MovedAlert): AlertMovedTogether => {
+      return {
+        alertId: alert.alertId,
+        previousStateId: alert.previousStateId,
+        numberDisplay: alert.numberDisplay,
+        link: alert.link,
+      };
+    });
+
     if (moved.length > 0) {
       result.followUp = this.followUp({
         projectId: data.projectId,
@@ -224,6 +284,162 @@ export default class AlertStatesChange {
     }
 
     return result;
+  }
+
+  /*
+   * THE CHANNELS THAT HEAR OF THE ALERTS, BUT NOT OF WHAT MOVED THEM
+   * (#12717).
+   *
+   * An episode's or incident's own post counts the alerts its change moved
+   * (#12682), and each alert's own channel hears of its own move
+   * (tellOwnChannels). A channel your alert rules name - #alerts - heard
+   * neither when no episode or incident rule names it too: it heard the
+   * alerts open, and never that they were resolved. Here each such channel
+   * and chat is told once of the alerts it would have heard of
+   * (WorkspaceNotificationRuleService.sendWorkspaceMarkdownNotificationsTogether):
+   * of one alert, by that alert's own line; of several, in one message that
+   * names the first ALERTS_NAMED and counts the rest. Called once the change
+   * has moved every alert it moves - every page of an episode's, every link
+   * of an incident's - so a channel is told once however many there are:
+   *
+   *   - only the channels and chats the alerts' rules name: their own
+   *     channels are told apart, and no rule opens one for this;
+   *   - not one that hears the episode's or incident's own post of the
+   *     change (movedWith.postedAs), which counts the alerts already;
+   *   - each where a rule wants the update it is - resolving them, or any
+   *     other state change - as its own move would be;
+   *   - of no alert whose Created message is not out yet - one of a storm,
+   *     moved before it was announced: that message, posted later, shows it
+   *     as it is by then.
+   *
+   * Asked first, once: whether any of the project's alert rules posts to an
+   * existing channel or a chat. Without one - most projects - no alert is
+   * read for this. Never throws: what cannot be told is logged.
+   */
+  @CaptureSpan()
+  public static async tellSharedChannels(data: {
+    projectId: ObjectID;
+    alertStateId: ObjectID;
+    alerts: Array<AlertMovedTogether>;
+    movedWith: AlertsMovedWith;
+  }): Promise<void> {
+    if (data.alerts.length === 0) {
+      return;
+    }
+
+    try {
+      if (
+        !(await WorkspaceNotificationRuleService.hasRulesPostingToSharedChannels(
+          {
+            projectId: data.projectId,
+            eventType: NotificationRuleEventType.Alert,
+          },
+        ))
+      ) {
+        return;
+      }
+
+      const target: TargetState = await this.readTargetState({
+        projectId: data.projectId,
+        alertStateId: data.alertStateId,
+      });
+
+      await WorkspaceNotificationRuleService.sendWorkspaceMarkdownNotificationsTogether<SharedChannelsMessage>(
+        {
+          projectId: data.projectId,
+          notifications: data.alerts.map(
+            (alert: AlertMovedTogether): SharedChannelsMessage => {
+              return {
+                alert: alert,
+                sayTogetherAs: this.keyOf(target.id),
+                notification: this.getMoveMessage({
+                  projectId: data.projectId,
+                  target: target,
+                  alert: alert,
+                }),
+              };
+            },
+          ),
+          getMarkdownOfMany: (
+            messages: Array<SharedChannelsMessage>,
+          ): string => {
+            return this.getMarkdownOfMany({
+              stateEmoji: target.emoji,
+              stateName: target.name,
+              alerts: messages.map(
+                (message: SharedChannelsMessage): AlertMovedTogether => {
+                  return message.alert;
+                },
+              ),
+              movedWith: data.movedWith,
+            });
+          },
+          sharedChannelsOnly: true,
+          ...(data.movedWith.postedAs
+            ? {
+                exceptWhereHeard: {
+                  notificationFor: data.movedWith.notificationFor,
+                  updateKinds: data.movedWith.postedAs.updateKinds,
+                },
+              }
+            : {}),
+          skipRecordsNotAnnounced: true,
+        },
+      );
+    } catch (error) {
+      logger.error(
+        `Could not tell the channels that hear of ${data.alerts.length} alerts moved together into a new state: ${error}`,
+        { projectId: data.projectId.toString() } as LogAttributes,
+      );
+    }
+  }
+
+  /*
+   * The moves of several alerts one change took into one state, as a
+   * channel that hears of them, and not of what moved them, reads them
+   * (tellSharedChannels), in the order they were moved:
+   *
+   *   ✅ Changed the State of **1000 Alerts** to **Resolved** with
+   *   **[Episode #12](…)**:
+   *   - [Alert #1](…)
+   *   …
+   *   _And 980 more._
+   *
+   * Alerts are named by their numbers, never their titles: a private
+   * alert's title is not posted where its audience may not read.
+   */
+  public static getMarkdownOfMany(data: {
+    stateEmoji: string;
+    stateName: string;
+    alerts: Array<AlertMovedTogether>;
+    movedWith: Pick<AlertsMovedWith, "displayName" | "link">;
+  }): string {
+    const named: Array<AlertMovedTogether> = data.alerts.slice(
+      0,
+      this.ALERTS_NAMED,
+    );
+
+    const links: Array<MarkdownText> = named.map(
+      (alert: AlertMovedTogether): MarkdownText => {
+        return FeedMarkdown.link(`Alert ${alert.numberDisplay}`, alert.link);
+      },
+    );
+
+    let markdown: string =
+      mdText`${data.stateEmoji} Changed the State of **${data.alerts.length} ${
+        data.alerts.length === 1 ? "Alert" : "Alerts"
+      }** to **${data.stateName}** with **${FeedMarkdown.link(
+        data.movedWith.displayName,
+        data.movedWith.link,
+      )}**:\n${FeedMarkdown.bulletList(links)}`.toString();
+
+    const notNamed: number = data.alerts.length - named.length;
+
+    if (notNamed > 0) {
+      markdown += mdText`\n\n_And ${notNamed} more._`.toString();
+    }
+
+    return markdown;
   }
 
   // Each alert once, where it is first named.
@@ -1060,7 +1276,27 @@ export default class AlertStatesChange {
   private static getOwnChannelsMessage(data: {
     projectId: ObjectID;
     target: TargetState;
-    alert: MovedAlert;
+    alert: AlertMovedTogether;
+  }): WorkspaceMarkdownNotification {
+    const message: WorkspaceMarkdownNotification = this.getMoveMessage(data);
+
+    return {
+      ...message,
+      workspaceNotification: {
+        ...message.workspaceNotification,
+        onlyRecordChannels: true,
+      },
+    };
+  }
+
+  /*
+   * An alert's move, as its own move posts it: the line, and the update it
+   * is for the rules that choose their updates.
+   */
+  private static getMoveMessage(data: {
+    projectId: ObjectID;
+    target: TargetState;
+    alert: AlertMovedTogether;
   }): WorkspaceMarkdownNotification {
     return {
       projectId: data.projectId,
@@ -1076,7 +1312,6 @@ export default class AlertStatesChange {
       }).feedInfoInMarkdown,
       workspaceNotification: {
         sendWorkspaceNotification: true,
-        onlyRecordChannels: true,
         updateKinds: [
           NotificationRuleUpdates.getStateChangeKind({
             isResolved: data.target.isResolved,
