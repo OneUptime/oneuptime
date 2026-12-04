@@ -256,6 +256,7 @@ describe("the catalogue", () => {
       };
       const facts: ServerSetupFacts = freshFacts({
         isHttpsSetUp: random(2) === 1,
+        isServedCertificateRefused: random(2) === 1,
         areSignupsClosed: random(2) === 1,
         email: channel(ServerSendingChannel.Email, pick()),
         sms: channel(ServerSendingChannel.SMS, pick()),
@@ -594,6 +595,47 @@ describe("HTTPS and sign-ups", () => {
         .status,
     ).toBe(ServerSetupStatus.Done);
     expect(check(freshFacts(), ServerSetupCheckId.Https).canChoose).toBeNull();
+  });
+
+  /*
+   * #12970: HTTP_PROTOCOL=https with a certificate browsers refuse - the
+   * ingress's temporary one while Let's Encrypt has not issued HOST's, or
+   * an expired one at the operator's proxy - is not done: people get a
+   * warning. One that could not be read from the server says nothing
+   * against it.
+   */
+  test("HTTPS with a certificate browsers refuse is failing, not done", () => {
+    const https: ServerSetupCheckResult = check(
+      freshFacts({ isHttpsSetUp: true, isServedCertificateRefused: true }),
+      ServerSetupCheckId.Https,
+    );
+
+    expect(https.status).toBe(ServerSetupStatus.Failing);
+    expect(https.isFinished).toBe(false);
+    expect(ServerSetupChecklistUtil.getStatusWords(https)).toBe(
+      "Not working: browsers refuse the certificate people get at this server's address. OneUptime Health says why.",
+    );
+  });
+
+  test("HTTPS is done with a valid certificate, or one that could not be read; over plain HTTP it is not set up", () => {
+    for (const refused of [false, undefined]) {
+      expect(
+        check(
+          freshFacts({
+            isHttpsSetUp: true,
+            isServedCertificateRefused: refused,
+          }),
+          ServerSetupCheckId.Https,
+        ).status,
+      ).toBe(ServerSetupStatus.Done);
+    }
+
+    expect(
+      check(
+        freshFacts({ isHttpsSetUp: false, isServedCertificateRefused: true }),
+        ServerSetupCheckId.Https,
+      ).status,
+    ).toBe(ServerSetupStatus.NotSetUp);
   });
 
   test("sign-ups are done once off, or once an admin chose to keep them open", () => {

@@ -63,6 +63,18 @@ export interface TlsCertificateDiagnosticItem {
   lastOrderFailedAt?: Date | undefined;
 }
 
+/*
+ * HOST's first certificate, while no order of it has succeeded and one has
+ * failed (#12970): the ingress serves its temporary certificate meanwhile.
+ */
+export interface TlsCertificateNotIssuedItem {
+  domain: string;
+  recentOrderFailures: number;
+  lastOrderError?: string | undefined;
+  lastOrderCause?: CertificateOrderFailureCause | undefined;
+  lastOrderFailedAt?: Date | undefined;
+}
+
 export interface TlsCertificateExpirySummary {
   checkedAt: Date;
   warningThresholdDays: number;
@@ -74,6 +86,8 @@ export interface TlsCertificateExpirySummary {
   repeatedFailureCount: number;
   primaryHostDomain: string | null;
   primaryHostCertificate: TlsCertificateDiagnosticItem | null;
+  // Null unless PROVISION_SSL=true and HOST's first order failed (#12970).
+  primaryHostNotIssued: TlsCertificateNotIssuedItem | null;
   expiringSoon: Array<TlsCertificateDiagnosticItem>;
   expired: Array<TlsCertificateDiagnosticItem>;
   repeatedFailures: Array<TlsCertificateDiagnosticItem>;
@@ -385,6 +399,7 @@ export default class GreenlockUtil {
     repeatedFailureThreshold?: number | undefined;
     now?: Date | undefined;
     primaryHost?: string | undefined;
+    provisionSsl?: boolean | undefined;
   }): Promise<TlsCertificateExpirySummary> {
     const now: Date = options?.now || OneUptimeDate.getCurrentDate();
     const warningThresholdDays: number = Math.max(
@@ -454,10 +469,27 @@ export default class GreenlockUtil {
     }
 
     const domains: Array<string> = Array.from(latestByDomain.keys());
+    /*
+     * HOST's failed first order too (#12970): it has no row until an order
+     * succeeds, while people get the ingress's temporary certificate.
+     */
+    const hostWithoutCertificate: string | null =
+      (options?.provisionSsl ?? ProvisionSsl) &&
+      primaryHostDomain &&
+      !latestByDomain.has(primaryHostDomain)
+        ? primaryHostDomain
+        : null;
+    const failureDomains: Array<string> = hostWithoutCertificate
+      ? [...domains, hostWithoutCertificate]
+      : domains;
     const failuresByDomain: Map<string, CertificateOrderFailure> =
-      domains.length > 0
-        ? await CertificateOrderFailures.get(domains)
+      failureDomains.length > 0
+        ? await CertificateOrderFailures.get(failureDomains)
         : new Map<string, CertificateOrderFailure>();
+    const hostFailure: CertificateOrderFailure | undefined =
+      hostWithoutCertificate
+        ? failuresByDomain.get(hostWithoutCertificate)
+        : undefined;
 
     const warningWindowMs: number = warningThresholdDays * MS_PER_DAY;
     const items: Array<TlsCertificateDiagnosticItem> = domains
@@ -535,6 +567,22 @@ export default class GreenlockUtil {
       repeatedFailureCount: repeatedFailures.length,
       primaryHostDomain: primaryHostDomain,
       primaryHostCertificate: primaryHostCertificate,
+      primaryHostNotIssued:
+        hostWithoutCertificate && hostFailure
+          ? {
+              domain: hostWithoutCertificate,
+              recentOrderFailures: hostFailure.failures,
+              ...(hostFailure.error
+                ? { lastOrderError: hostFailure.error }
+                : {}),
+              ...(hostFailure.cause
+                ? { lastOrderCause: hostFailure.cause }
+                : {}),
+              ...(hostFailure.failedAt
+                ? { lastOrderFailedAt: hostFailure.failedAt }
+                : {}),
+            }
+          : null,
       expiringSoon: expiringSoon,
       expired: expired,
       repeatedFailures: repeatedFailures,

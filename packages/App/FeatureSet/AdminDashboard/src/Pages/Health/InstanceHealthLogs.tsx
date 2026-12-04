@@ -133,6 +133,10 @@ const EVENT_TYPE_NAMES: Record<string, string> = {
   ProbeBacklogNotification: translationKey(
     "Global Probes Capacity Notification",
   ),
+  // The certificate people get at HOST (#12970).
+  ServedCertificateNotification: translationKey(
+    "HTTPS Certificate Notification",
+  ),
 };
 
 const STATUS_NAMES: Record<string, string> = {

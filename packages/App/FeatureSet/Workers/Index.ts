@@ -381,6 +381,8 @@ import "./Jobs/SecurityAutomaticResponse/AutomaticResponseSweeps";
  */
 import "./Jobs/InstanceHealth/EvaluateClickhouseCapacity";
 import "./Jobs/InstanceHealth/EvaluateInstanceCapacity";
+// The certificate people get at HOST, whoever ends TLS (#12970).
+import "./Jobs/InstanceHealth/EvaluateServedCertificate";
 
 // Derived / recording-rule metrics.
 import "./Jobs/Metrics/ComputeRecordingRules";

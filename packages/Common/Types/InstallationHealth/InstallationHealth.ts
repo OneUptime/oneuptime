@@ -35,6 +35,7 @@ import {
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
+  ServerSetupCheckId,
   ServerSetupCheckResult,
   ServerSetupCheckTier,
   ServerSetupChecklistAnswer,
@@ -45,6 +46,10 @@ import { CertificateOrderFailureCause } from "../CustomDomain/CertificateOrderFa
 import TlsCertificateGroupsUtil, {
   TlsCertificateGroups,
 } from "./TlsCertificateGroups";
+import {
+  ServedCertificateFact,
+  ServedCertificateState,
+} from "./ServedCertificate";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -159,6 +164,12 @@ export enum InstallationHealthFindingId {
   TlsCustomDomainCertificates = "tls-custom-domain-certificates",
   TlsCustomDomainCertificatesServer = "tls-custom-domain-certificates-server",
   /*
+   * The certificate people get at HOST, read from the server itself
+   * (#12970): whoever ends TLS - OneUptime's ingress, a proxy, a load
+   * balancer, cert-manager.
+   */
+  TlsServedCertificate = "tls-served-certificate",
+  /*
    * Certificates projects uploaded for their custom domains that expire
    * within UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS, or have (#12972), by
    * project.
@@ -224,9 +235,12 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
 export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
   upgrading: string;
+  tlsCertificates: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
   upgrading: "/docs/installation/upgrading",
+  // HTTPS, by Let's Encrypt or at a proxy of one's own (#12970).
+  tlsCertificates: "/docs/installation/self-hosting-guide#turn-on-https",
 };
 
 /*
@@ -586,6 +600,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Nothing to change on this server: the domain's Status on its project's Custom Domains page says why, and OneUptime keeps trying by itself.",
     ),
   },
+  [InstallationHealthFindingId.TlsServedCertificate]: {
+    title: translationKey("TLS certificate"),
+    words: translationKey(
+      "People who open https://{{address}} get a certificate browsers do not trust, issued by {{issuer}} ({{reason}}).",
+    ),
+    fix: translationKey(
+      "Serve a certificate from an authority browsers trust, with its whole chain, where TLS ends: OneUptime's ingress, your proxy, load balancer or cert-manager.",
+    ),
+  },
   [InstallationHealthFindingId.TlsCustomDomainCertificatesServer]: {
     title: translationKey("Custom domain certificates"),
     words: translationKey(
@@ -798,6 +821,89 @@ export const INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS: string =
   translationKey(
     "The TLS certificate for {{domain}} expires in {{expiresIn}}, and its last renewal failed: {{reason}}",
   );
+
+/*
+ * HOST's first certificate, which Let's Encrypt has not issued (#12970):
+ * people get the ingress's temporary one meanwhile.
+ */
+export const INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS: string =
+  translationKey(
+    "People who open https://{{domain}} get a temporary certificate: Let's Encrypt has not issued one yet: {{reason}}",
+  );
+export const INSTALLATION_HEALTH_TLS_NOT_ISSUED_WORDS: string = translationKey(
+  "People who open https://{{domain}} get a temporary certificate: Let's Encrypt has not issued one yet.",
+);
+
+const INSTALLATION_HEALTH_SERVED_CERTIFICATE_RENEW_FIX: string = translationKey(
+  "Renew it where it is issued: your proxy, load balancer or cert-manager. OneUptime renews the certificates it orders by itself, and its CoreSSL log lines say why a renewal failed.",
+);
+
+/*
+ * The certificate people get at HOST (#12970), by what the server read:
+ * its words and its fix. A valid one says nothing.
+ */
+export const INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS: Readonly<
+  Record<
+    ServedCertificateState,
+    { level: InstallationHealthLevel; words: string; fix: string } | null
+  >
+> = {
+  [ServedCertificateState.Placeholder]: {
+    level: InstallationHealthLevel.Fix,
+    words: translationKey(
+      "People who open https://{{address}} get a temporary certificate, which browsers refuse: Let's Encrypt has not issued one yet.",
+    ),
+    fix: translationKey(
+      "OneUptime orders one by itself while PROVISION_SSL=true: look for CoreSSL in the app or worker logs for each attempt. If it holds one already, the ingress has not loaded it: look for CoreSSL in the ingress's logs.",
+    ),
+  },
+  [ServedCertificateState.Untrusted]: {
+    level: InstallationHealthLevel.Fix,
+    words: translationKey(
+      "People who open https://{{address}} get a certificate browsers do not trust, issued by {{issuer}} ({{reason}}).",
+    ),
+    fix: translationKey(
+      "Serve a certificate from an authority browsers trust, with its whole chain, where TLS ends: OneUptime's ingress, your proxy, load balancer or cert-manager.",
+    ),
+  },
+  [ServedCertificateState.WrongName]: {
+    level: InstallationHealthLevel.Fix,
+    words: translationKey(
+      "People who open https://{{address}} get a certificate for another name, issued by {{issuer}}, so browsers refuse it.",
+    ),
+    fix: translationKey(
+      "Serve a certificate whose names include {{address}} where TLS ends: OneUptime's ingress, your proxy, load balancer or cert-manager.",
+    ),
+  },
+  [ServedCertificateState.Expired]: {
+    level: InstallationHealthLevel.Fix,
+    words: translationKey(
+      "The certificate people get at {{address}}, issued by {{issuer}}, expired on {{expiresAt}}, so browsers refuse it.",
+    ),
+    fix: INSTALLATION_HEALTH_SERVED_CERTIFICATE_RENEW_FIX,
+  },
+  [ServedCertificateState.ExpiringSoon]: {
+    level: InstallationHealthLevel.Warn,
+    words: translationKey(
+      "The certificate people get at {{address}}, issued by {{issuer}}, expires in {{expiresIn}}, on {{expiresAt}}.",
+    ),
+    fix: INSTALLATION_HEALTH_SERVED_CERTIFICATE_RENEW_FIX,
+  },
+  // Could not be opened from here: said, never as something to fix.
+  [ServedCertificateState.Unreachable]: {
+    level: InstallationHealthLevel.Warn,
+    words: translationKey(
+      "OneUptime could not check the certificate people get at https://{{address}}: this server could not open it ({{reason}}).",
+    ),
+    fix: translationKey(
+      "Nothing to change if https://{{address}} opens in a browser without a warning: hairpin NAT or split DNS can keep a server from opening its own address. To watch its certificate anyway, add an SSL Certificate monitor on https://{{address}} in any project.",
+    ),
+  },
+  [ServedCertificateState.Ok]: null,
+};
+
+// An issuer that does not name itself, as a TLS finding names it.
+const SERVED_CERTIFICATE_UNNAMED_ISSUER: string = "an unnamed issuer";
 
 // How many custom domains a TLS finding groups (#12969).
 export const INSTALLATION_HEALTH_CUSTOM_DOMAINS: InstallationHealthPluralWords =
@@ -1038,7 +1144,8 @@ export interface InstallationHealthRuntimeConfig {
 // An ACME TLS certificate that is expired, expiring soon, or failing renewal.
 export interface InstallationHealthTlsCertificateIssue {
   domain: string;
-  status: "expired" | "expiring_soon" | "healthy";
+  // not_issued: HOST's first certificate, never issued (#12970).
+  status: "expired" | "expiring_soon" | "healthy" | "not_issued";
   daysUntilExpiry: number;
   recentOrderFailures: number;
   lastOrderError?: string | null | undefined;
@@ -1140,6 +1247,12 @@ export interface InstallationHealthFacts {
     | Array<InstallationHealthTlsCertificateIssue>
     | null
     | undefined;
+  /*
+   * The certificate people get at HOST, read from the server itself
+   * (#12970). Null when HTTP_PROTOCOL is not https, or it could not be
+   * read; left out by a reader that does not ask.
+   */
+  servedCertificate?: ServedCertificateFact | null | undefined;
   // By project (#12972). Null when unreadable; left out by a reader that does not ask.
   uploadedCertificatesExpiring?:
     | Array<InstallationHealthUploadedCertificates>
@@ -2112,6 +2225,24 @@ export default class InstallationHealthUtil {
       const links: Array<InstallationHealthLink> =
         InstallationHealthUtil.tlsProjectLinksOf([cert]);
 
+      // HOST's first certificate, never issued (#12970).
+      if (cert.status === "not_issued") {
+        findings.push(
+          InstallationHealthUtil.finding({
+            id: `${InstallationHealthFindingId.TlsCertificateExpiry}-${domain}`,
+            level: InstallationHealthLevel.Fix,
+            title: catalogue.title,
+            words: reason
+              ? INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS
+              : INSTALLATION_HEALTH_TLS_NOT_ISSUED_WORDS,
+            fix: fix,
+            values: values,
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+          }),
+        );
+        continue;
+      }
+
       if (cert.status === "expired") {
         findings.push(
           InstallationHealthUtil.finding({
@@ -2179,6 +2310,89 @@ export default class InstallationHealthUtil {
     );
 
     return findings;
+  }
+
+  /*
+   * The certificate people get at HOST, read from the server itself
+   * (#12970), when browsers refuse it, it expires within two weeks, or it
+   * could not be read from here - never to fix then. One HOST's own
+   * certificate already speaks for (a TLS finding for HOST, with Let's
+   * Encrypt's reason) is not said twice: the ingress's temporary one, or
+   * the same certificate expiring.
+   */
+  public static servedCertificateFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const served: ServedCertificateFact | null | undefined =
+      facts.servedCertificate;
+
+    if (!served) {
+      return [];
+    }
+
+    const variant: {
+      level: InstallationHealthLevel;
+      words: string;
+      fix: string;
+    } | null = INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS[served.state];
+
+    if (!variant) {
+      return [];
+    }
+
+    const hasHostFinding: boolean = (facts.tlsCertificateIssues || []).some(
+      (cert: InstallationHealthTlsCertificateIssue): boolean => {
+        return cert.isPrimaryHost === true;
+      },
+    );
+
+    if (
+      hasHostFinding &&
+      (served.state === ServedCertificateState.Placeholder ||
+        served.state === ServedCertificateState.Expired ||
+        served.state === ServedCertificateState.ExpiringSoon)
+    ) {
+      return [];
+    }
+
+    const values: Record<string, string> = {
+      address: served.address,
+      issuer: served.issuer || SERVED_CERTIFICATE_UNNAMED_ISSUER,
+      reason: served.reason || "",
+    };
+    const times: Record<string, string> = served.expiresAt
+      ? { expiresAt: served.expiresAt }
+      : {};
+
+    if (!served.expiresAt) {
+      values["expiresAt"] = "";
+    }
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.TlsServedCertificate,
+        level: variant.level,
+        title:
+          INSTALLATION_HEALTH_WORDS[
+            InstallationHealthFindingId.TlsServedCertificate
+          ].title,
+        words: variant.words,
+        fix: variant.fix,
+        values: values,
+        plurals:
+          served.state === ServedCertificateState.ExpiringSoon
+            ? {
+                expiresIn: {
+                  count: Math.max(1, Math.floor(served.daysUntilExpiry || 0)),
+                  ...INSTALLATION_HEALTH_BEHIND_BY.day,
+                },
+              }
+            : undefined,
+        times: times,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.host,
+        guidePath: INSTALLATION_HEALTH_GUIDES.tlsCertificates,
+      }),
+    ];
   }
 
   /*
@@ -2907,6 +3121,17 @@ export default class InstallationHealthUtil {
         continue;
       }
 
+      /*
+       * HTTPS on, with a certificate browsers refuse: the TLS finding of
+       * the certificate people get says so, and why (#12970).
+       */
+      if (
+        check.id === ServerSetupCheckId.Https &&
+        check.status === ServerSetupStatus.Failing
+      ) {
+        continue;
+      }
+
       let level: InstallationHealthLevel | null = null;
 
       if (check.tier === ServerSetupCheckTier.Required) {
@@ -2963,6 +3188,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.migrationFindings(facts),
       ...InstallationHealthUtil.diskFindings(facts),
       ...InstallationHealthUtil.tlsCertificateFindings(facts),
+      ...InstallationHealthUtil.servedCertificateFindings(facts),
       ...InstallationHealthUtil.uploadedCertificateFindings(facts),
       ...InstallationHealthUtil.enterpriseLicenseFindings(facts),
       ...InstallationHealthUtil.runtimeConfigFindings(facts),

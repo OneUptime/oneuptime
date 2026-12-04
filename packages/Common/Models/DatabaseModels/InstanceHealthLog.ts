@@ -32,6 +32,11 @@ export enum InstanceHealthLogEventType {
   QueueBacklogNotification = "QueueBacklogNotification",
   PostgresConnectionCapacityNotification = "PostgresConnectionCapacityNotification",
   ProbeBacklogNotification = "ProbeBacklogNotification",
+  /*
+   * Browsers refuse the certificate people get at HOST, or it expires
+   * within two weeks (#12970, Workers' EvaluateServedCertificate).
+   */
+  ServedCertificateNotification = "ServedCertificateNotification",
 }
 
 export enum InstanceHealthLogStatus {

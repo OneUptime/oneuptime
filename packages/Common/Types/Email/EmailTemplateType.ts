@@ -224,6 +224,12 @@ enum EmailTemplateType {
    * master admins, on every edition.
    */
   InstanceCapacityWarning = "InstanceCapacityWarning.hbs",
+  /*
+   * Browsers refuse the certificate people get at the server's address, or
+   * it expires within two weeks, whoever ends TLS (Workers'
+   * EvaluateServedCertificate, #12970), to its master admins.
+   */
+  ServedCertificateWarning = "ServedCertificateWarning.hbs",
   // A backup or a restore of the instance failed (Enterprise, ee/Server/Backup).
   BackupFailed = "BackupFailed.hbs",
   AuditLogExportFailed = "AuditLogExportFailed.hbs",

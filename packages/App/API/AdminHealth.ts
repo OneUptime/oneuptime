@@ -42,6 +42,8 @@ import GreenlockUtil, {
   TlsCertificateExpirySummary,
 } from "Common/Server/Utils/Greenlock/Greenlock";
 import CustomDomainPages from "Common/Server/Utils/CustomDomain/CustomDomainPages";
+import ServedCertificate from "Common/Server/Utils/InstanceHealth/ServedCertificate";
+import { ServedCertificateFact } from "Common/Types/InstallationHealth/ServedCertificate";
 import UploadedCertificateExpiry, {
   UploadedCertificateOfDomain,
   UploadedCertificatesOfProject,
@@ -1149,6 +1151,7 @@ export interface InstallationHealthReaders {
   sharedVisitorAddresses?: () => Promise<Array<InstallationHealthSharedVisitorAddress> | null>;
   runtimeConfig?: () => Promise<InstallationHealthRuntimeConfig | null>;
   tlsCertificateIssues?: () => Promise<Array<InstallationHealthTlsCertificateIssue> | null>;
+  servedCertificate?: () => Promise<ServedCertificateFact | null>;
   uploadedCertificatesExpiring?: () => Promise<Array<InstallationHealthUploadedCertificates> | null>;
   enterpriseLicense?: () => Promise<InstallationHealthEnterpriseLicense | null>;
   extendedSendingChannels?: () => Promise<Array<InstallationHealthExtendedSendingChannel> | null>;
@@ -1265,6 +1268,19 @@ function serializeTlsCertificateSummary(
     primaryHostDomain: summary.primaryHostDomain,
     primaryHostCertificate: summary.primaryHostCertificate
       ? serializeTlsDiagnosticItem(summary.primaryHostCertificate)
+      : null,
+    primaryHostNotIssued: summary.primaryHostNotIssued
+      ? {
+          domain: summary.primaryHostNotIssued.domain,
+          recentOrderFailures: summary.primaryHostNotIssued.recentOrderFailures,
+          lastOrderError: summary.primaryHostNotIssued.lastOrderError
+            ? scrubSecretsFromText(summary.primaryHostNotIssued.lastOrderError)
+            : null,
+          lastOrderCause: summary.primaryHostNotIssued.lastOrderCause || null,
+          lastOrderFailedAt: toIsoOrNull(
+            summary.primaryHostNotIssued.lastOrderFailedAt || null,
+          ),
+        }
       : null,
     expired: summary.expired.map(serializeTlsDiagnosticItem),
     expiringSoon: summary.expiringSoon.map(serializeTlsDiagnosticItem),
@@ -1618,6 +1634,24 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
         });
       }
 
+      // HOST's failed first order: no certificate yet (#12970).
+      if (
+        summary.primaryHostNotIssued &&
+        !byDomain.has(summary.primaryHostNotIssued.domain)
+      ) {
+        byDomain.set(summary.primaryHostNotIssued.domain, {
+          domain: summary.primaryHostNotIssued.domain,
+          status: "not_issued",
+          daysUntilExpiry: 0,
+          recentOrderFailures: summary.primaryHostNotIssued.recentOrderFailures,
+          lastOrderError: summary.primaryHostNotIssued.lastOrderError
+            ? scrubSecretsFromText(summary.primaryHostNotIssued.lastOrderError)
+            : null,
+          isPrimaryHost: true,
+          lastOrderCause: summary.primaryHostNotIssued.lastOrderCause || null,
+        });
+      }
+
       /*
        * The projects of the custom domains, which the finding links
        * (#12969). Not read, they are only not linked.
@@ -1649,6 +1683,13 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
 
       return Array.from(byDomain.values());
     },
+  /*
+   * The certificate people get at HOST, read from this server (#12970):
+   * null over plain HTTP.
+   */
+  servedCertificate: async (): Promise<ServedCertificateFact | null> => {
+    return await ServedCertificate.check();
+  },
   // Uploaded certificates expiring within two weeks, by project (#12972).
   uploadedCertificatesExpiring:
     async (): Promise<Array<InstallationHealthUploadedCertificates> | null> => {
@@ -1837,6 +1878,7 @@ export async function getInstallationHealthFacts(
     sharedVisitorAddresses,
     runtimeConfig,
     tlsCertificateIssues,
+    servedCertificate,
     uploadedCertificatesExpiring,
     enterpriseLicense,
     extendedSendingChannels,
@@ -1941,6 +1983,14 @@ export async function getInstallationHealthFacts(
           "TLS certificates",
         )
       : Promise.resolve(null),
+    // Asks no datastore: read whether PostgreSQL answers or not.
+    readers.servedCertificate
+      ? readOr<ServedCertificateFact | null>(
+          readers.servedCertificate,
+          null,
+          "the certificate people get at HOST",
+        )
+      : Promise.resolve(null),
     isPostgresConnected && readers.uploadedCertificatesExpiring
       ? readOr<Array<InstallationHealthUploadedCertificates> | null>(
           readers.uploadedCertificatesExpiring,
@@ -2015,6 +2065,7 @@ export async function getInstallationHealthFacts(
     sharedVisitorAddresses: sharedVisitorAddresses,
     runtimeConfig: runtimeConfig,
     tlsCertificateIssues: tlsCertificateIssues,
+    servedCertificate: servedCertificate,
     uploadedCertificatesExpiring: uploadedCertificatesExpiring,
     enterpriseLicense: enterpriseLicense,
     extendedSendingChannels: extendedSendingChannels,

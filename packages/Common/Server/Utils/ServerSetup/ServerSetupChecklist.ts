@@ -17,6 +17,7 @@ import {
   getServerTwilioProjectCallVoices,
 } from "../ServerTwilioConfig";
 import { getServerInstallKind } from "./ServerInstallKind";
+import ServedCertificate from "../InstanceHealth/ServedCertificate";
 import { toServerEmailSettings } from "../ServerEmailSettings";
 import ServerSendingStatus from "../ServerSending/ServerSendingStatus";
 import CaptureSpan from "../Telemetry/CaptureSpan";
@@ -46,6 +47,10 @@ import {
   ServerGlobalProbesStatus,
   ServerSendingChannel,
 } from "../../../Types/ServerSending/ServerSendingStatus";
+import {
+  SERVED_CERTIFICATE_FAILING_STATES,
+  ServedCertificateFact,
+} from "../../../Types/InstallationHealth/ServedCertificate";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckId,
   ServerSetupCheckResult,
@@ -277,42 +282,59 @@ export default class ServerSetupChecklist {
       })!;
     };
 
-    const [globalProbes, lastBackup, hasAiProvider, hasSingleSignOn] =
-      await Promise.all([
-        ServerSetupChecklist.orDefault<ServerGlobalProbesStatus | null>(
-          () => {
-            return ServerSendingStatus.getGlobalProbesStatus();
-          },
-          null,
-          "the global probes",
-        ),
-        ServerSetupChecklist.orDefault<ServerSetupFacts["lastBackup"]>(
-          () => {
-            return ServerSetupChecklist.readLastBackup();
-          },
-          null,
-          "the last backup",
-        ),
-        ServerSetupChecklist.orDefault<boolean>(
-          () => {
-            return ServerSetupChecklist.hasAiProvider();
-          },
-          false,
-          "the global LLM providers",
-        ),
-        ServerSetupChecklist.orDefault<boolean>(
-          () => {
-            return ServerSetupChecklist.hasSingleSignOn();
-          },
-          false,
-          "single sign-on",
-        ),
-      ]);
+    const [
+      globalProbes,
+      lastBackup,
+      hasAiProvider,
+      hasSingleSignOn,
+      servedCertificate,
+    ] = await Promise.all([
+      ServerSetupChecklist.orDefault<ServerGlobalProbesStatus | null>(
+        () => {
+          return ServerSendingStatus.getGlobalProbesStatus();
+        },
+        null,
+        "the global probes",
+      ),
+      ServerSetupChecklist.orDefault<ServerSetupFacts["lastBackup"]>(
+        () => {
+          return ServerSetupChecklist.readLastBackup();
+        },
+        null,
+        "the last backup",
+      ),
+      ServerSetupChecklist.orDefault<boolean>(
+        () => {
+          return ServerSetupChecklist.hasAiProvider();
+        },
+        false,
+        "the global LLM providers",
+      ),
+      ServerSetupChecklist.orDefault<boolean>(
+        () => {
+          return ServerSetupChecklist.hasSingleSignOn();
+        },
+        false,
+        "single sign-on",
+      ),
+      // The certificate people get at HOST (#12970): null over HTTP.
+      ServerSetupChecklist.orDefault<ServedCertificateFact | null>(
+        () => {
+          return ServedCertificate.check();
+        },
+        null,
+        "the certificate people get at HOST",
+      ),
+    ]);
 
     const callAndSmsSentThrough: string = getCallAndSmsSentThrough(config);
 
     return {
       isHttpsSetUp: HttpProtocol === Protocol.HTTPS,
+      isServedCertificateRefused: Boolean(
+        servedCertificate &&
+          SERVED_CERTIFICATE_FAILING_STATES.includes(servedCertificate.state),
+      ),
       areSignupsClosed: config?.disableSignup === true,
       email: statusOf(ServerSendingChannel.Email),
       sms: statusOf(ServerSendingChannel.SMS),
