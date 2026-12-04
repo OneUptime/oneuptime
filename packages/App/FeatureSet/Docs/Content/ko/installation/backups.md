@@ -211,6 +211,10 @@ OneUptime이 저장하는 자격 증명(예: 대상의 키)은 `ENCRYPTION_SECRE
 ## 새 서버로 이전
 
 :::steps
+### Set ENCRYPTION_SECRET first
+
+Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+
 ### 새 서버에 OneUptime 설치
 
 백업을 만든 버전이나 그보다 새 버전의 엔터프라이즈 에디션을 설치합니다.

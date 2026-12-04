@@ -57,7 +57,7 @@ flowchart TB
 > [!NOTE]
 > The `valkey` service runs [Valkey](https://valkey.io), the BSD-licensed fork of Redis 7.2, configured through the `VALKEY_*` settings in `config.env`. Any Redis-protocol server works — point `VALKEY_HOST` at a managed Redis if you prefer. These settings were named `REDIS_*` until 13.0.0; the old names are still read, the container still answers to the hostname `redis`, and `npm run update` will not rewrite them, so an older `config.env` needs no edits.
 
-For production at scale, or when you need high availability, use the [Helm chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) on Kubernetes instead: Docker Compose runs one copy of every service on one server.
+For production at scale, or when you need high availability, use the [Helm chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) on Kubernetes instead: Docker Compose runs one copy of every service on one server. See [Move OneUptime](/docs/installation/move) to carry an installation over, with its data and its keys.
 
 ## Requirements
 
@@ -407,7 +407,7 @@ Docker Compose runs one copy of every service on one server, which suits small t
 | **Disk** | Free space is watched. ClickHouse grows with the telemetry you keep (see [Sizing & Capacity Planning](/docs/installation/sizing)); each container's log is capped at 50 MB (3 rotated files). |
 | **Updates** | OneUptime is updated at least once a week. Releases ship often. See [Update OneUptime](#update-oneuptime). |
 | **Outside watch** | Someone outside OneUptime hears when it stops. See [Watch OneUptime from outside](#watch-oneuptime-from-outside). |
-| **High availability** | If you need it, move to the [Helm chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) on Kubernetes. |
+| **High availability** | If you need it, move to the [Helm chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) on Kubernetes. See [Move OneUptime](/docs/installation/move). |
 
 ### Change the database password
 

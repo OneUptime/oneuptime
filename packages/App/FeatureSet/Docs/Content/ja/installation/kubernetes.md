@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [セルフホスティングガイド](/docs/installation/self-hosting-guide): 空のクラスターから、呼び出しを送れるサーバーまで。
 - [アップグレード](/docs/installation/upgrading): アップグレードの前には必ずバックアップを取ります。
 - [バックアップ](/docs/installation/backups): エンタープライズ版のスケジュールバックアップ。
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

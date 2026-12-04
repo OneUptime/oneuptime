@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [Guide för självhosting](/docs/installation/self-hosting-guide): Från ett tomt kluster till en server som larmar dig.
 - [Uppgradering](/docs/installation/upgrading): Säkerhetskopiera före varje uppgradering.
 - [Säkerhetskopior](/docs/installation/backups): Enterprise Editions schemalagda säkerhetskopior.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

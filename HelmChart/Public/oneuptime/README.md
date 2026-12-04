@@ -103,6 +103,7 @@ The docs are split into focused guides:
 | [Sizing](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md) | What each `scale` profile runs, a report of what your configuration runs, and when to move up. |
 | [Troubleshooting](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md) | Diagnose performance and health issues. |
 | [Releases & upgrade notes](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/upgrade-notes.md) | Release cadence, what each major version asks of you, breaking changes, and chart dependencies. |
+| [Move OneUptime](https://oneuptime.com/docs/installation/move) | Move a Docker Compose install or another cluster's release onto this chart, with its data and its keys: `npm run export-helm-values` writes the values from `config.env`. |
 
 ### Database migration runbooks
 

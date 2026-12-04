@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [자체 호스팅 가이드](/docs/installation/self-hosting-guide): 빈 클러스터에서 호출을 보내는 서버까지.
 - [업그레이드](/docs/installation/upgrading): 업그레이드할 때마다 먼저 백업합니다.
 - [백업](/docs/installation/backups): 엔터프라이즈 에디션의 예약 백업.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

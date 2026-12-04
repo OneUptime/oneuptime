@@ -211,6 +211,10 @@ As credenciais que o OneUptime armazena, como a chave de um destino, são cripto
 ## Mudar para um novo servidor
 
 :::steps
+### Set ENCRYPTION_SECRET first
+
+Before the new server starts for the first time, give it the old installation's `ENCRYPTION_SECRET` and its other keys: in `config.env` on Docker Compose, in the chart's values on Kubernetes, as [Move OneUptime](/docs/installation/move) says. A backup restores on either, so this also moves an installation from Docker Compose to the Helm chart. Without the old `ENCRYPTION_SECRET`, the credentials the backup holds cannot be read, password sign-ins fail, and OneUptime may not start on the restored data.
+
 ### Instalar o OneUptime no novo servidor
 
 Instale a Edição Enterprise, na versão que fez os backups ou em uma mais recente.

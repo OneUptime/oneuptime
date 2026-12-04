@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [Handleiding zelf hosten](/docs/installation/self-hosting-guide): Van een leeg cluster naar een server die u oproept.
 - [Upgraden](/docs/installation/upgrading): Maak een back-up vóór elke upgrade.
 - [Back-ups](/docs/installation/backups): De geplande back-ups van de Enterprise Edition.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

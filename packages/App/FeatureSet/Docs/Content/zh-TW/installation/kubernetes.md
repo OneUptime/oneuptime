@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [自架部署指南](/docs/installation/self-hosting-guide): 從一個空叢集到一台能呼叫你的伺服器。
 - [升級](/docs/installation/upgrading): 每次升級前先備份。
 - [備份](/docs/installation/backups): 企業版的排程備份。
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

@@ -110,4 +110,5 @@ Point an HTTP monitor at `https://<host>/status/health` as well. It answers `200
 - [Self-Hosting Guide](/docs/installation/self-hosting-guide): From an empty cluster to a server that pages you.
 - [Upgrading](/docs/installation/upgrading): Back up before every upgrade.
 - [Backups](/docs/installation/backups): The Enterprise Edition's scheduled backups.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

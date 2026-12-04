@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [Guía de autoalojamiento](/docs/installation/self-hosting-guide): De un clúster vacío a un servidor que te avisa.
 - [Actualización](/docs/installation/upgrading): Haz una copia de seguridad antes de cada actualización.
 - [Copias de seguridad](/docs/installation/backups): Las copias de seguridad programadas de la Enterprise Edition.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

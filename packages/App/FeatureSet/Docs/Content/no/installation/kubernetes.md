@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [Selv-hosting-veiledning](/docs/installation/self-hosting-guide): Fra en tom klynge til en server som varsler deg.
 - [Oppgradering](/docs/installation/upgrading): Ta sikkerhetskopi før hver oppgradering.
 - [Sikkerhetskopier](/docs/installation/backups): De planlagte sikkerhetskopiene i Enterprise Edition.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

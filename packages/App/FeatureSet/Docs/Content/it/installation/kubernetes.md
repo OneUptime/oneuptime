@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [Guida al self-hosting](/docs/installation/self-hosting-guide): Da un cluster vuoto a un server che ti avvisa.
 - [Aggiornamento](/docs/installation/upgrading): Fai un backup prima di ogni aggiornamento.
 - [Backup](/docs/installation/backups): I backup pianificati dell'Enterprise Edition.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

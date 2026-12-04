@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [Руководство по самостоятельному хостингу](/docs/installation/self-hosting-guide): От пустого кластера до сервера, который вызывает вас.
 - [Обновление](/docs/installation/upgrading): Делайте резервную копию перед каждым обновлением.
 - [Резервные копии](/docs/installation/backups): Плановые резервные копии Enterprise Edition.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

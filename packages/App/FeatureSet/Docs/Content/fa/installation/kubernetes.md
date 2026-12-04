@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [راهنمای خودمیزبانی](/docs/installation/self-hosting-guide): از یک خوشهٔ خالی تا سروری که شما را فرا می‌خواند.
 - [ارتقا](/docs/installation/upgrading): پیش از هر ارتقا پشتیبان بگیرید.
 - [پشتیبان‌گیری](/docs/installation/backups): پشتیبان‌گیری زمان‌بندی‌شدهٔ نسخه سازمانی.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::
