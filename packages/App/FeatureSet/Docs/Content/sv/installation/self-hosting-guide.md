@@ -143,7 +143,7 @@ Den kontrollerar varje container, `config.env`, att `HOST` når den här servern
 Kör diagrammets diagnosskript mot ditt kluster, som [diagrammets felsökningsguide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) visar. Det läser bara, och slutar med en sammanfattning av vad det hittade, det värsta först.
 :::
 
-**Det fungerade när** doctor slutar med **Everything looks right.** och avslutas med `0`. Den avslutas med `1` när något behöver åtgärdas, och med `2` när den inte kunde köra sina kontroller. På Kubernetes har sammanfattningen inget fynd `CRITICAL`.
+**Det fungerade när** doctor slutar med **Everything looks right.** och avslutas med `0`. Den avslutas med `1` när något behöver åtgärdas, och med `2` när den inte kunde köra sina kontroller. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Övervaka något och bli larmad
 

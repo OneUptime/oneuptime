@@ -143,7 +143,7 @@ Il vérifie chaque conteneur, `config.env`, que `HOST` atteint ce serveur, le ce
 Lancez le script de diagnostic du chart contre votre cluster, comme le montre le [guide de dépannage du chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it). Il ne fait que lire, et se termine par un résumé de ce qu'il a trouvé, le plus grave d'abord.
 :::
 
-**Cela a fonctionné quand** le doctor se termine par **Everything looks right.** et sort avec `0`. Il sort avec `1` quand quelque chose est à corriger, et avec `2` quand il n'a pas pu faire ses vérifications. Sur Kubernetes, le résumé n'a aucun constat `CRITICAL`.
+**Cela a fonctionné quand** le doctor se termine par **Everything looks right.** et sort avec `0`. Il sort avec `1` quand quelque chose est à corriger, et avec `2` quand il n'a pas pu faire ses vérifications. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Surveiller quelque chose et être alerté
 

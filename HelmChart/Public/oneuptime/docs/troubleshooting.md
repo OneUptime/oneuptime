@@ -50,14 +50,30 @@ or Amazon Linux 2. The report's first lines name the bash that ran it.
 ## Output
 
 The script prints findings as it runs and ends with a summary grouped by
-severity (CRITICAL / WARNING / INFO). Each finding includes the affected
+severity (CRITICAL / WARNING / COULD NOT CHECK / INFO). Each finding includes the affected
 component, the symptom, and a specific action — usually the `values.yaml` key to
-change and the `helm upgrade` command to apply it.
+change and the `helm upgrade` command to apply it. COULD NOT CHECK lists the
+checks that did not run, such as one that needs a permission Kubernetes did not
+give you, and why: until they run, the report cannot say those parts are healthy.
 
 A full report is saved to `oneuptime-diagnostic-<timestamp>.txt` in your current
 directory. Attach this file to support tickets at
 [oneuptime.com/support](https://oneuptime.com/support) so we can help diagnose
 faster.
+
+## Exit codes
+
+It exits the way `npm run doctor` does on Docker Compose, so a pipeline, a
+post-sync job or `helm upgrade ... && ./diagnose.sh` can act on the result:
+
+| Code | Meaning |
+|---|---|
+| `0` | Every check ran, and none found anything critical. |
+| `1` | Something needs fixing: at least one finding is `CRITICAL`. |
+| `2` | It could not run its checks, or some of them: there is no `kubectl`, or a check could not run a command in a pod or read the Secret it needs. The summary lists those under COULD NOT CHECK. |
+
+With `--exit-zero` it exits `0` whatever it finds. An option it does not know
+still exits `2`.
 
 ## Options
 
@@ -65,4 +81,5 @@ faster.
 ./diagnose.sh --help              # show all flags
 ./diagnose.sh --no-color          # plain text (for piping/logging)
 ./diagnose.sh --output report.txt # custom report file path to send to OneUptime support
+./diagnose.sh --exit-zero         # exit 0 whatever it finds
 ```

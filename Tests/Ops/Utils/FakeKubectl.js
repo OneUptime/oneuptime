@@ -401,7 +401,7 @@ const healthyCluster = (options) => {
       },
       [`${namespace}/${release}-valkey`]: { "valkey-password": "vk-password" },
     },
-    canI: {},
+    refused: [],
     top: {
       pods: pods
         .filter((entry) => {
@@ -623,8 +623,9 @@ const summaryOf = (report) => {
  * Runs diagnose.sh with `args` against `cluster`. options.userland:
  * "host" (this machine's tools, the default) or "busybox". options.image:
  * run it in that Docker image instead, replaying the answers of a run here
- * with the same arguments, made first. Returns { status, stdout, stderr,
- * report, calls, findings, curl, unanswered, replayedCalls }.
+ * with the same arguments, made first. options.kubectl: false runs it with
+ * no kubectl on its PATH. Returns { status, stdout, stderr, report, calls,
+ * findings, curl, unanswered }, and for an image `here`, the run here.
  */
 const runDiagnose = (cluster, args, options) => {
   const given = options || {};
@@ -654,10 +655,12 @@ const runDiagnose = (cluster, args, options) => {
       fs.symlinkSync(which(tool), path.join(bin, tool));
     }
 
-    writeExecutable(path.join(bin, "kubectl"), [
-      "#!/bin/sh",
-      `exec '${process.execPath}' '${BIN}' '${folder}' "$@"`,
-    ]);
+    if (given.kubectl !== false) {
+      writeExecutable(path.join(bin, "kubectl"), [
+        "#!/bin/sh",
+        `exec '${process.execPath}' '${BIN}' '${folder}' "$@"`,
+      ]);
+    }
     writeExecutable(path.join(bin, "curl"), fakeCurl(folder));
 
     const scriptArgs = [

@@ -18,6 +18,16 @@
 #   ./diagnose.sh -n my-namespace -r my-release  # specify helm release name
 #   ./diagnose.sh --no-color                     # disable color output
 #   ./diagnose.sh --output report.txt            # custom report file
+#   ./diagnose.sh --exit-zero                    # exit 0 whatever it finds
+#
+# Exit codes, the same as npm run doctor's on Docker Compose:
+#   0  every check ran, and none found anything CRITICAL
+#   1  something needs fixing: at least one CRITICAL finding
+#   2  it could not run its checks, or some of them (the summary lists
+#      those under COULD NOT CHECK): no kubectl, no cluster, or a
+#      permission Kubernetes did not give
+# With --exit-zero it exits 0 in each case. An option it does not know
+# still exits 2.
 #
 # Requirements: kubectl with access to the cluster, and bash 3.2 or later:
 # the /bin/bash macOS ships runs it. jq and curl are optional.
@@ -39,6 +49,7 @@ RELEASE=""
 USE_COLOR=1
 REPORT_FILE=""
 LOG_LOOKBACK_LINES=500
+EXIT_ZERO=0
 
 # The comment block at the top of this file, without its "# ".
 usage() {
@@ -60,6 +71,7 @@ while [ $# -gt 0 ]; do
     -r|--release)   option_value "$@"; RELEASE="$2"; shift 2 ;;
     --output)       option_value "$@"; REPORT_FILE="$2"; shift 2 ;;
     --no-color)     USE_COLOR=0; shift ;;
+    --exit-zero)    EXIT_ZERO=1; shift ;;
     -h|--help)      usage ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -88,7 +100,8 @@ fi
 FINDINGS=()
 
 add_finding() {
-  # $1=severity (CRIT|WARN|INFO|OK)  $2=component  $3=message  $4=action
+  # $1=severity (CRIT|WARN|SKIP|INFO|OK)  $2=component  $3=message  $4=action
+  # SKIP is a check that could not run: the run then exits 2, not 0.
   FINDINGS+=("$1|$2|$3|$4")
 }
 
@@ -101,6 +114,7 @@ step()      { printf "%s\n" "$*"; }
 ok()        { printf "  ${C_GRN}OK${C_RST}    %s\n" "$*"; }
 warn()      { printf "  ${C_YEL}WARN${C_RST}  %s\n" "$*"; }
 crit()      { printf "  ${C_RED}CRIT${C_RST}  %s\n" "$*"; }
+skipped()   { printf "  ${C_YEL}SKIP${C_RST}  %s\n" "$*"; }
 info()      { printf "  ${C_DIM}info${C_RST}  %s\n" "$*"; }
 note()      { printf "  ${C_DIM}%s${C_RST}\n" "$*"; }
 
@@ -116,26 +130,53 @@ trap 'echo; echo "Report saved to: $REPORT_FILE"' EXIT
 require_kubectl() {
   if ! command -v kubectl >/dev/null 2>&1; then
     echo "ERROR: kubectl not found on PATH" >&2
-    exit 1
+    finish 2
   fi
   if ! kubectl version --client=true --output=json >/dev/null 2>&1 && \
      ! kubectl version --client >/dev/null 2>&1; then
     echo "ERROR: kubectl is not working" >&2
-    exit 1
+    finish 2
   fi
 }
 
 kc() { kubectl -n "$NAMESPACE" "$@"; }
 
-# Run a command inside a pod, suppress stderr unless it failed. Two calls
-# rather than an optional "-c <container>" array: before bash 4.4 an empty
-# array under set -u stops the script (#12805).
+# What kubectl said on stderr the last time a check kept it, so a check that
+# could not run can say why. start_kube_errors points it at a file of the
+# run's own; until then, and when the tests source this script, it is
+# /dev/null and the checks give no reason.
+KUBE_ERR_FILE=/dev/null
+WORK_DIR=""
+
+start_kube_errors() {
+  WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/oneuptime-diagnose.XXXXXX" 2>/dev/null) || WORK_DIR=""
+  if [ -n "$WORK_DIR" ]; then
+    KUBE_ERR_FILE="$WORK_DIR/kubectl-error"
+    trap 'rm -rf "$WORK_DIR"; echo; echo "Report saved to: $REPORT_FILE"' EXIT
+  fi
+}
+
+# The line of kubectl's last error that says why: its own error rather than
+# the client-go log lines, "Defaulted container" notices and warnings before
+# it, or else the last thing the command in the pod said.
+kube_error() {
+  local said
+  said=$(grep -E '^(Error from server|error: |Unable to connect to the server|The connection to the server)' "$KUBE_ERR_FILE" 2>/dev/null | tail -n 1)
+  if [ -z "$said" ]; then
+    said=$(grep -vE '^[IWEF][0-9]{4} |^Defaulted container|^Warning: |^command terminated with exit code|^[[:space:]]*$' "$KUBE_ERR_FILE" 2>/dev/null | tail -n 1)
+  fi
+  printf '%s' "$said" | cut -c1-300
+}
+
+# Run a command inside a pod; kubectl's stderr is kept for kube_error. Two
+# calls rather than an optional "-c <container>" array: before bash 4.4 an
+# empty array under set -u stops the script (#12805).
 kc_exec() {
   local pod="$1"; shift
   if [ -n "${EXEC_CONTAINER:-}" ]; then
-    kubectl -n "$NAMESPACE" exec "$pod" -c "$EXEC_CONTAINER" -- "$@" 2>/dev/null
+    kubectl -n "$NAMESPACE" exec "$pod" -c "$EXEC_CONTAINER" -- "$@" 2>"$KUBE_ERR_FILE"
   else
-    kubectl -n "$NAMESPACE" exec "$pod" -- "$@" 2>/dev/null
+    kubectl -n "$NAMESPACE" exec "$pod" -- "$@" 2>"$KUBE_ERR_FILE"
   fi
 }
 
@@ -147,13 +188,21 @@ first_ready_pod() {
     2>/dev/null | head -n1
 }
 
-# Get a secret value (b64 decoded) safely.
+# Get a secret value (b64 decoded) safely. Fails, with kubectl's error kept
+# for kube_error, when the Secret could not be read; a Secret without the
+# key reads as empty.
 secret_value() {
   local name="$1" key="$2"
   local encoded
-  encoded=$(kc get secret "$name" -o jsonpath="{.data.$key}" 2>/dev/null)
+  encoded=$(kc get secret "$name" -o jsonpath="{.data.$key}" 2>"$KUBE_ERR_FILE") || return 1
   [ -n "$encoded" ] || return 0
   b64decode "$encoded"
+}
+
+# Whether the Secret secret_value last failed on was not there, rather than
+# refused or out of reach.
+secret_not_found() {
+  kube_error | grep -q 'NotFound'
 }
 
 # Every macOS base64 decodes with --decode, as GNU's does; only macOS 13 and
@@ -182,7 +231,7 @@ discover() {
     if [ -z "$NAMESPACE" ]; then
       echo "ERROR: could not auto-detect OneUptime namespace." >&2
       echo "Pass --namespace <name>." >&2
-      exit 1
+      finish 2
     fi
   fi
   step "namespace    : $NAMESPACE"
@@ -416,15 +465,18 @@ check_postgres() {
   fi
   step "pod: $pod"
 
-  local pw db user
-  pw=$(secret_value "$secret" "$secret_key")
+  local pw db user why=""
+  if ! pw=$(secret_value "$secret" "$secret_key"); then
+    why=$(kube_error)
+    pw=""
+  fi
   db="oneuptimedb"
   user="postgres"
   if [ -z "$pw" ]; then
-    warn "Could not read postgres password from secret ${secret}"
-    add_finding "WARN" "postgresql" \
-      "Could not read postgres password — DB checks skipped" \
-      "Verify secret '${secret}' exists and your kubeconfig can read it."
+    skipped "Could not read postgres password from secret ${secret}${why:+: $why}"
+    add_finding "SKIP" "postgresql" \
+      "Could not read postgres password from Secret ${secret}${why:+ ($why)}, so its connections, queries, size and cache were not checked" \
+      "Verify secret '${secret}' exists, holds ${secret_key}, and your kubeconfig can read it (kubectl auth can-i get secrets -n $NAMESPACE)."
     return
   fi
 
@@ -520,7 +572,21 @@ check_clickhouse() {
   step "pod: $pod"
 
   local pw user db
-  pw=$(secret_value "${RELEASE}-clickhouse" "admin-password")
+  if ! pw=$(secret_value "${RELEASE}-clickhouse" "admin-password"); then
+    pw=""
+    # Not there is a ClickHouse the chart made no Secret for: asked with no
+    # password, as before. Refused or out of reach, its queries cannot run
+    # (Storage / PVCs still checks its disk).
+    if ! secret_not_found; then
+      local why
+      why=$(kube_error)
+      skipped "Could not read ClickHouse's password from secret ${RELEASE}-clickhouse${why:+: $why}"
+      add_finding "SKIP" "clickhouse" \
+        "Could not read ClickHouse's password from Secret ${RELEASE}-clickhouse${why:+ ($why)}, so its queries, tables, slow queries and merges were not checked" \
+        "Run this with a kubeconfig that can read Secrets in $NAMESPACE (kubectl auth can-i get secrets -n $NAMESPACE)."
+      return
+    fi
+  fi
   user="oneuptime"
   db="default"
   local ch_args=(--user "$user" --database "$db")
@@ -656,10 +722,22 @@ check_valkey() {
     cli="redis-cli"
   fi
 
-  local pw
-  pw=$(secret_value "${RELEASE}-valkey" "valkey-password")
+  local pw why=""
+  if ! pw=$(secret_value "${RELEASE}-valkey" "valkey-password"); then
+    pw=""
+    secret_not_found || why=$(kube_error)
+  fi
   if [ -z "$pw" ]; then
     pw=$(secret_value "${RELEASE}-redis" "redis-password")
+  fi
+  # Neither Secret is a cache with no password, asked as before; a refused
+  # one is a password this could not get.
+  if [ -z "$pw" ] && [ -n "$why" ]; then
+    skipped "Could not read the cache's password from secret ${RELEASE}-valkey: $why"
+    add_finding "SKIP" "valkey" \
+      "Could not read the cache's password from Secret ${RELEASE}-valkey ($why), so its memory, evictions and queues were not checked" \
+      "Run this with a kubeconfig that can read Secrets in $NAMESPACE (kubectl auth can-i get secrets -n $NAMESPACE)."
+    return
   fi
   local auth_arg=()
   if [ -n "$pw" ]; then
@@ -1093,12 +1171,21 @@ check_server_findings() {
   local output
   output=$(kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT")
   if [ -z "$output" ]; then
-    info "Could not run node in $pod; skipping OneUptime's own checks."
+    APP_EXEC_ERROR=$(kube_error)
+    APP_EXEC_ERROR="${APP_EXEC_ERROR:-kubectl exec gave no output}"
+    skipped "Could not run node in $pod, so OneUptime's own checks did not run: $APP_EXEC_ERROR"
+    add_finding "SKIP" "app" \
+      "Could not run node in the app pod $pod ($APP_EXEC_ERROR), so OneUptime could not say how its databases, migrations, queues and setup are" \
+      "Run this with a kubeconfig that can exec into pods in $NAMESPACE (kubectl auth can-i create pods --subresource=exec -n $NAMESPACE), or see Admin > OneUptime Health."
     return
   fi
 
   report_server_findings "$output"
 }
+
+# Why check_server_findings could not run node in the app pod, so the
+# address check, which runs node there too, does not say so twice.
+APP_EXEC_ERROR=""
 
 # ---------------------------------------------------------------------------
 # 11. The address people open, and its certificate (#7051)
@@ -1439,7 +1526,17 @@ check_external_address() {
   local output
   output=$(kc_exec "$pod" node -e "$EXTERNAL_ADDRESS_SCRIPT" "$SERVER_ADDRESS_PROOF")
   if [ -z "$output" ]; then
-    info "Could not run node in $pod; skipping the address check."
+    if [ -n "$APP_EXEC_ERROR" ]; then
+      skipped "Could not run node in $pod, so the address was not checked either."
+      return
+    fi
+    local why
+    why=$(kube_error)
+    why="${why:-kubectl exec gave no output}"
+    skipped "Could not run node in $pod, so the address was not checked: $why"
+    add_finding "SKIP" "Address" \
+      "Could not run node in the app pod $pod ($why), so the address people open was not checked" \
+      "Run this with a kubeconfig that can exec into pods in $NAMESPACE (kubectl auth can-i create pods --subresource=exec -n $NAMESPACE)."
     return
   fi
 
@@ -1467,19 +1564,21 @@ print_summary() {
   echo "${C_BOLD}  SUMMARY${C_RST}"
   echo "${C_BOLD}========================================================================${C_RST}"
 
-  local n_crit=0 n_warn=0 n_info=0 n_all=0
+  local n_crit=0 n_warn=0 n_skip=0 n_info=0 n_all=0
   local idx
   for idx in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
     n_all=$((n_all+1))
     case "$idx" in
       CRIT\|*) n_crit=$((n_crit+1)) ;;
       WARN\|*) n_warn=$((n_warn+1)) ;;
+      SKIP\|*) n_skip=$((n_skip+1)) ;;
       INFO\|*) n_info=$((n_info+1)) ;;
     esac
   done
 
   printf "  ${C_RED}critical${C_RST} : %d\n" "$n_crit"
   printf "  ${C_YEL}warning${C_RST}  : %d\n" "$n_warn"
+  printf "  ${C_YEL}skipped${C_RST}  : %d\n" "$n_skip"
   printf "  ${C_DIM}info${C_RST}     : %d\n" "$n_info"
 
   if [ "$n_all" -eq 0 ]; then
@@ -1493,12 +1592,13 @@ print_summary() {
     return
   fi
 
-  local sev_order="CRIT WARN INFO"
+  local sev_order="CRIT WARN SKIP INFO"
   local sev_label
   for sev in $sev_order; do
     case "$sev" in
       CRIT) sev_label="${C_RED}CRITICAL${C_RST}" ;;
       WARN) sev_label="${C_YEL}WARNING${C_RST}"  ;;
+      SKIP) sev_label="${C_YEL}COULD NOT CHECK${C_RST}" ;;
       INFO) sev_label="${C_DIM}INFO${C_RST}"     ;;
     esac
     local n=0
@@ -1535,6 +1635,31 @@ print_summary() {
   echo "     ./diagnose.sh -n ${NAMESPACE} -r ${RELEASE}"
   echo "4. If issues persist, attach ${REPORT_FILE}"
   echo "   to a support ticket at https://oneuptime.com/support"
+  if [ "$n_skip" -gt 0 ]; then
+    echo "5. The checks under ${C_YEL}COULD NOT CHECK${C_RST} did not run, so this report cannot say"
+    echo "   whether those parts are healthy. Each says what stopped it."
+  fi
+}
+
+# npm run doctor's exit codes: 1 when a finding is critical, else 2 when a
+# check could not run, else 0.
+exit_code() {
+  local f code=0
+  for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
+    case "$f" in
+      CRIT\|*) code=1 ;;
+      SKIP\|*) [ "$code" -eq 0 ] && code=2 ;;
+    esac
+  done
+  echo "$code"
+}
+
+# Ends the run with this code, or 0 with --exit-zero.
+finish() {
+  if [ "$EXIT_ZERO" = "1" ]; then
+    exit 0
+  fi
+  exit "$1"
 }
 
 # ---------------------------------------------------------------------------
@@ -1545,6 +1670,8 @@ print_summary() {
 if [ "${DIAGNOSE_SOURCE_ONLY:-}" = "1" ]; then
   return 0 2>/dev/null || exit 0
 fi
+
+start_kube_errors
 
 discover
 check_pod_health
@@ -1559,3 +1686,4 @@ check_logs
 check_autoscaling
 check_ingress
 print_summary
+finish "$(exit_code)"

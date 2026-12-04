@@ -7,6 +7,13 @@
  * it), as kubectl answers from a cluster: jsonpath and tables of the objects
  * there, logs, exec, auth can-i, top, and kubectl's own errors.
  *
+ * cluster.json also says what Kubernetes refuses, as kubectl 1.31 words it:
+ * `refused` lists "<verb> <resource>" (a group after a dot, a subresource
+ * after a slash: "create pods/exec", "get secrets", "list
+ * pods.metrics.k8s.io"), and "<verb> <resource> -A" for a list across every
+ * namespace alone; `contexts` names the contexts --context may name, and
+ * `unreachable` is the error of a cluster that does not answer.
+ *
  * Every call is logged, its first line to <folder>/calls.log, and recorded
  * under <folder>/replay, its arguments' md5 naming its answer, so a kubectl
  * written in bash alone can give the same answers where there is no node: in
@@ -50,6 +57,9 @@ const fail = (message, exit) => {
   stderr += `${message}\n`;
   finish(exit === undefined ? 1 : exit);
 };
+
+// The user kubectl signs in as, in its refusals.
+const USER = "jane@example.com";
 
 // kubectl's flags that take a value, and those that do not.
 const VALUED = [
@@ -139,6 +149,136 @@ const KIND = {
 };
 
 const CLUSTER_SCOPED = ["nodes"];
+
+// How RBAC names each: its resource and API group.
+const RBAC_NAME = {
+  pods: { resource: "pods", group: "" },
+  events: { resource: "events", group: "" },
+  pvcs: { resource: "persistentvolumeclaims", group: "" },
+  nodes: { resource: "nodes", group: "" },
+  hpas: { resource: "horizontalpodautoscalers", group: "autoscaling" },
+  secrets: { resource: "secrets", group: "" },
+};
+
+// "<verb> <resource>.<group>", as `refused` lists it.
+const refusalKey = (verb, resource, group) => {
+  return `${verb} ${resource}${group ? `.${group}` : ""}`;
+};
+
+const isRefused = (key, allNamespaces) => {
+  const refused = cluster.refused || [];
+
+  return (
+    refused.includes(key) || (allNamespaces && refused.includes(`${key} -A`))
+  );
+};
+
+/*
+ * What a call asks RBAC for, or null for what every user may: the client's
+ * own version, its kubeconfig, /version, and auth can-i itself.
+ */
+const accessOf = (request) => {
+  const verb = request.positional[0];
+  const where = { namespace: request.namespace, all: request.allNamespaces };
+
+  if (verb === "get" && request.flags["--raw"]) {
+    const node = /^\/api\/v1\/nodes\/([^/]+)\/proxy\//.exec(
+      request.flags["--raw"],
+    );
+
+    return node
+      ? {
+          verb: "get",
+          resource: "nodes/proxy",
+          group: "",
+          name: node[1],
+          clusterScoped: true,
+        }
+      : null;
+  }
+
+  if (verb === "get" && RESOURCES[request.positional[1]]) {
+    const kind = RESOURCES[request.positional[1]];
+
+    return Object.assign({}, RBAC_NAME[kind], where, {
+      verb: request.positional[2] ? "get" : "list",
+      name: request.positional[2],
+      clusterScoped: CLUSTER_SCOPED.includes(kind),
+    });
+  }
+
+  if (verb === "logs") {
+    return Object.assign({}, where, {
+      verb: "get",
+      resource: "pods/log",
+      group: "",
+      name: request.positional[1],
+    });
+  }
+
+  if (verb === "exec") {
+    return Object.assign({}, where, {
+      verb: "create",
+      resource: "pods/exec",
+      group: "",
+      name: request.positional[1],
+    });
+  }
+
+  if (verb === "top") {
+    const kind = request.positional[1] === "nodes" ? "nodes" : "pods";
+
+    return Object.assign({}, where, {
+      verb: "list",
+      resource: kind,
+      group: "metrics.k8s.io",
+      clusterScoped: kind === "nodes",
+    });
+  }
+
+  return null;
+};
+
+// kubectl's words for a refusal.
+const refusalOf = (access) => {
+  const kind = access.resource.split("/")[0];
+  const what = `${kind}${access.group && !access.resource.includes("/") ? `.${access.group}` : ""}`;
+  const scope =
+    access.clusterScoped || access.all
+      ? "at the cluster scope"
+      : `in the namespace "${access.namespace}"`;
+
+  return `Error from server (Forbidden): ${what}${access.name ? ` "${access.name}"` : ""} is forbidden: User "${USER}" cannot ${access.verb} resource "${access.resource}" in API group "${access.group}" ${scope}`;
+};
+
+// The pod a call names, in its namespace.
+const podNamed = (request, name) => {
+  return (cluster.pods || []).find((pod) => {
+    return (
+      pod.metadata.name === name && pod.metadata.namespace === request.namespace
+    );
+  });
+};
+
+/*
+ * What kubectl prints before running in, or reading the log of, a pod of
+ * more than one container when -c names none: the chart's app, worker and
+ * ClickHouse pods each wait for something in an init container.
+ */
+const defaultedNotice = (request, pod) => {
+  const containers = pod.spec.containers.map((container) => {
+    return container.name;
+  });
+  const inits = (pod.spec.initContainers || []).map((container) => {
+    return `${container.name} (init)`;
+  });
+
+  if (request.container || containers.length + inits.length < 2) {
+    return "";
+  }
+
+  return `Defaulted container "${containers[0]}" out of: ${containers.concat(inits).join(", ")}\n`;
+};
 
 const matchesSelector = (object, selector) => {
   const labels = (object.metadata && object.metadata.labels) || {};
@@ -370,8 +510,17 @@ const get = (request) => {
 const logs = (request) => {
   const pod = request.positional[1];
   const previous = Boolean(request.flags["--previous"] || request.flags["-p"]);
+  const object = podNamed(request, pod);
+
+  if (!object) {
+    return fail(`Error from server (NotFound): pods "${pod}" not found`);
+  }
+
+  stderr += defaultedNotice(request, object);
+
+  const container = request.container || object.spec.containers[0].name;
   const keys = [
-    `${pod}/${request.container}${previous ? ":previous" : ""}`,
+    `${pod}/${container}${previous ? ":previous" : ""}`,
     `${pod}${previous ? ":previous" : ""}`,
   ];
   const text = keys
@@ -385,7 +534,7 @@ const logs = (request) => {
   if (text === undefined) {
     return fail(
       previous
-        ? `Error from server (BadRequest): previous terminated container "${request.container || pod}" in pod "${pod}" not found`
+        ? `Error from server (BadRequest): previous terminated container "${container}" in pod "${pod}" not found`
         : `Error from server (NotFound): pods "${pod}" not found`,
     );
   }
@@ -404,6 +553,14 @@ const logs = (request) => {
 const exec = (request) => {
   const pod = request.positional[1];
   const command = request.command.join(" ");
+  const object = podNamed(request, pod);
+
+  if (!object) {
+    return fail(`Error from server (NotFound): pods "${pod}" not found`);
+  }
+
+  stderr += defaultedNotice(request, object);
+
   const rule = (cluster.exec || []).find((entry) => {
     return (
       new RegExp(entry.pod).test(pod) &&
@@ -444,6 +601,13 @@ const main = () => {
     return finish(0);
   }
 
+  const context = request.flags["--context"];
+  const contexts = cluster.contexts || [cluster.context || "fake-context"];
+
+  if (context !== undefined && !contexts.includes(context)) {
+    return fail(`error: context "${context}" does not exist`);
+  }
+
   if (verb === "config") {
     if (request.positional[1] === "current-context") {
       stdout += `${cluster.context || "fake-context"}\n`;
@@ -464,11 +628,29 @@ const main = () => {
 
   if (verb === "auth" && request.positional[1] === "can-i") {
     const subresource = request.flags["--subresource"];
-    const key = `${request.positional[2]} ${request.positional[3]}${subresource ? `/${subresource}` : ""}${request.allNamespaces ? " -A" : ""}`;
-    const answer = (cluster.canI || {})[key] || "yes";
+    const key = `${request.positional[2]} ${request.positional[3]}${subresource ? `/${subresource}` : ""}`;
+    const refused = isRefused(key, request.allNamespaces);
 
-    stdout += `${answer}\n`;
-    return finish(answer === "yes" ? 0 : 1);
+    stdout += refused ? "no\n" : "yes\n";
+    return finish(refused ? 1 : 0);
+  }
+
+  const access = accessOf(request);
+
+  if (
+    access &&
+    isRefused(
+      refusalKey(access.verb, access.resource, access.group),
+      access.all,
+    )
+  ) {
+    if (verb === "exec" || verb === "logs") {
+      const object = podNamed(request, access.name);
+
+      stderr += object ? defaultedNotice(request, object) : "";
+    }
+
+    return fail(refusalOf(access));
   }
 
   if (verb === "get") {
