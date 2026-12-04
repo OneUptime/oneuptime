@@ -72,6 +72,11 @@ const PUBLIC_FACING_READERS: ReadonlyArray<{ file: string; reads: number }> = [
     file: "App/FeatureSet/Workers/Jobs/IncidentOwners/SendNotePostedNotification.ts",
     reads: 2,
   },
+  // An episode's owners are told of its public notes too (#12667).
+  {
+    file: "App/FeatureSet/Workers/Jobs/IncidentEpisodeOwners/SendNotePostedNotification.ts",
+    reads: 2,
+  },
   {
     file: "App/FeatureSet/Workers/Jobs/ScheduledMaintenanceOwners/SendNotePostedNotification.ts",
     reads: 2,
