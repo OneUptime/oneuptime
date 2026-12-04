@@ -99,6 +99,8 @@ A global Runner that never heartbeated is not said to be offline, since nobody h
 
 To bring one back, start its container again on its host, and read its log for the reason. For the install's own, check the `global-runner` service in Docker Compose, or the `globalRunner` deployment in the Helm chart. Delete a global Runner you added that is gone for good on the **Global Runners** page.
 
+The **Global Runners** page also says each one's release under its status, and when it is older than the server's: pull its image again and restart it.
+
 ## 开始之前
 
 - 你基础设施中的 **一台装有 Docker 的主机** ，能通过 HTTPS 访问你的 OneUptime URL，并能访问步骤要操作的系统。

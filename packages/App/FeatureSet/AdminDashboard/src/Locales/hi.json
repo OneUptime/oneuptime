@@ -2513,6 +2513,8 @@
   "Everything here can be changed during the 14-day trial of an installation with no license, or the 30-day grace period after a license expires. When it ends: The lengths already set still sign people out, and you can still remove them.": "बिना लाइसेंस वाले इंस्टॉलेशन के 14 दिन के परीक्षण के दौरान, या लाइसेंस की अवधि खत्म होने के बाद 30 दिन की छूट अवधि में, यहाँ सब कुछ बदला जा सकता है। उसके खत्म होने पर: पहले से सेट की गई अवधि अब भी लोगों को साइन आउट करती है, और आप उसे अब भी हटा सकते हैं।",
   "Takes no AI code fixes: update it to this server's version.": "AI कोड सुधार नहीं लेता: इसे इस सर्वर के वर्शन पर अपडेट करें।",
   "Takes no AI code fixes: remove {{setting}} from its host and restart it.": "AI कोड सुधार नहीं लेता: इसके होस्ट से {{setting}} हटाएँ और इसे फिर से शुरू करें।",
+  "Release {{version}}": "Release {{version}}",
+  "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.": "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.",
   "Send through Amazon Simple Email Service with an IAM access key.": "IAM एक्सेस कुंजी के साथ Amazon Simple Email Service से भेजें।",
   "Send through Mailgun's API with an API key and a sending domain.": "API कुंजी और भेजने वाले डोमेन के साथ Mailgun के API से भेजें।",
   "Send through Postmark's API with a server API token.": "सर्वर API टोकन के साथ Postmark के API से भेजें।",

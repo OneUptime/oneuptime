@@ -20,6 +20,10 @@ import {
   parseGlobalRunnerSandboxReport,
 } from "Common/Types/Runner/GlobalRunnerSandbox";
 import { getGlobalRunnerDockerCommand } from "Common/Types/Runner/RunnerContainer";
+import {
+  GlobalRunnerRelease,
+  getGlobalRunnerRelease,
+} from "Common/Types/Runner/GlobalRunnerRelease";
 import { ActionButtonPlacement } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import RunnerCodeFixesOffSetting from "Common/UI/Components/Runner/RunnerCodeFixesOffSetting";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
@@ -33,7 +37,7 @@ import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Page from "Common/UI/Components/Page/Page";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import FieldType from "Common/UI/Components/Types/FieldType";
-import { HOST, HTTP_PROTOCOL } from "Common/UI/Config";
+import { AppVersion, HOST, HTTP_PROTOCOL } from "Common/UI/Config";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import Runner from "Common/Models/DatabaseModels/Runner";
@@ -101,6 +105,23 @@ export const GLOBAL_RUNNER_CODE_FIXES_COPY: {
   turnedOff:
     "Takes no AI code fixes: remove {{setting}} from its host and restart it.",
   turnedOffHere: "Takes no AI code fixes: they are turned off for this Runner.",
+};
+
+// The line under a global Runner's status with its release (#12963).
+export const GLOBAL_RUNNER_RELEASE_TEST_ID: string = "global-runner-release";
+
+/*
+ * A global Runner's release, as it said on its heartbeat, under its status
+ * (#12963, Common/Types/Runner/GlobalRunnerRelease): in grey, and in amber
+ * with what to do when it is older than this server's own release.
+ */
+export const GLOBAL_RUNNER_RELEASE_COPY: {
+  release: string;
+  olderRelease: string;
+} = {
+  release: "Release {{version}}",
+  olderRelease:
+    "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.",
 };
 
 /*
@@ -281,19 +302,58 @@ const Settings: FunctionComponent = (): ReactElement => {
     );
   };
 
+  /*
+   * Its release, under its status (#12963): in amber, with what to do, when
+   * it is older than this server's. Nothing for one that never heartbeated,
+   * or has not said its release.
+   */
+  const renderReleaseLine: (item: Runner) => ReactElement | null = (
+    item: Runner,
+  ): ReactElement | null => {
+    const release: GlobalRunnerRelease | null = getGlobalRunnerRelease({
+      agentVersion: item.agentVersion,
+      lastAlive: item.lastAlive,
+      serverVersion: AppVersion,
+    });
+
+    if (!release) {
+      return null;
+    }
+
+    return (
+      <p
+        className={`mt-1 break-words text-xs leading-5 ${
+          release.isOlder ? "text-amber-700" : "text-gray-500"
+        }`}
+        data-testid={GLOBAL_RUNNER_RELEASE_TEST_ID}
+      >
+        {release.isOlder
+          ? translator.translateTemplate(
+              GLOBAL_RUNNER_RELEASE_COPY.olderRelease,
+              { version: release.version, serverVersion: AppVersion },
+            )
+          : translator.translateTemplate(GLOBAL_RUNNER_RELEASE_COPY.release, {
+              version: release.version,
+            })}
+      </p>
+    );
+  };
+
   const renderStatus: (item: Runner) => ReactElement = (
     item: Runner,
   ): ReactElement => {
+    const releaseLine: ReactElement | null = renderReleaseLine(item);
     const codeFixLine: ReactElement | null = renderCodeFixLine(item);
     const sandboxLines: Array<ReactElement> = renderSandboxShortfalls(item);
 
-    if (!codeFixLine && sandboxLines.length === 0) {
+    if (!releaseLine && !codeFixLine && sandboxLines.length === 0) {
       return renderLiveStatus(item);
     }
 
     return (
       <div>
         {renderLiveStatus(item)}
+        {releaseLine}
         {codeFixLine}
         {sandboxLines}
       </div>

@@ -2513,6 +2513,8 @@
   "Everything here can be changed during the 14-day trial of an installation with no license, or the 30-day grace period after a license expires. When it ends: The lengths already set still sign people out, and you can still remove them.": "ライセンスのないインストールの 14 日間の試用期間中、またはライセンス期限切れ後の 30 日間の猶予期間中は、ここですべてを変更できます。期間が終わると、設定済みの長さによるサインアウトは引き続き行われ、削除することもできます。",
   "Takes no AI code fixes: update it to this server's version.": "AI のコード修正を受け付けません。このサーバーのバージョンに更新してください。",
   "Takes no AI code fixes: remove {{setting}} from its host and restart it.": "AI のコード修正を受け付けません。ホストから {{setting}} を外して再起動してください。",
+  "Release {{version}}": "Release {{version}}",
+  "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.": "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.",
   "Send through Amazon Simple Email Service with an IAM access key.": "IAM アクセスキーを使って Amazon Simple Email Service から送信します。",
   "Send through Mailgun's API with an API key and a sending domain.": "API キーと送信ドメインを使って Mailgun の API から送信します。",
   "Send through Postmark's API with a server API token.": "サーバー API トークンを使って Postmark の API から送信します。",

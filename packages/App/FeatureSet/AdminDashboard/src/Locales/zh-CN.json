@@ -2513,6 +2513,8 @@
   "Everything here can be changed during the 14-day trial of an installation with no license, or the 30-day grace period after a license expires. When it ends: The lengths already set still sign people out, and you can still remove them.": "在没有许可证的安装的 14 天试用期内，或许可证过期后的 30 天宽限期内，这里的所有设置都可以更改。结束后：已设置的时长仍会让用户退出登录，您仍可以将其移除。",
   "Takes no AI code fixes: update it to this server's version.": "不接受 AI 代码修复：请将其更新到此服务器的版本。",
   "Takes no AI code fixes: remove {{setting}} from its host and restart it.": "不接受 AI 代码修复：请从它的主机上移除 {{setting}} 并重启它。",
+  "Release {{version}}": "Release {{version}}",
+  "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.": "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.",
   "Send through Amazon Simple Email Service with an IAM access key.": "使用 IAM 访问密钥通过 Amazon Simple Email Service 发送。",
   "Send through Mailgun's API with an API key and a sending domain.": "使用 API 密钥和发送域名通过 Mailgun 的 API 发送。",
   "Send through Postmark's API with a server API token.": "使用服务器 API 令牌通过 Postmark 的 API 发送。",

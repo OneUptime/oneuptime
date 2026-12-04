@@ -2513,6 +2513,8 @@
   "Everything here can be changed during the 14-day trial of an installation with no license, or the 30-day grace period after a license expires. When it ends: The lengths already set still sign people out, and you can still remove them.": "Hier lässt sich alles während des 14-tägigen Testzeitraums einer Installation ohne Lizenz oder während der 30-tägigen Kulanzfrist nach Ablauf einer Lizenz ändern. Danach gilt: Die bereits festgelegten Dauern melden Personen weiterhin ab, und Sie können sie weiterhin entfernen.",
   "Takes no AI code fixes: update it to this server's version.": "Übernimmt keine KI-Codekorrekturen: Aktualisieren Sie ihn auf die Version dieses Servers.",
   "Takes no AI code fixes: remove {{setting}} from its host and restart it.": "Übernimmt keine KI-Codekorrekturen: Entfernen Sie {{setting}} von seinem Host und starten Sie ihn neu.",
+  "Release {{version}}": "Release {{version}}",
+  "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.": "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.",
   "Send through Amazon Simple Email Service with an IAM access key.": "Über Amazon Simple Email Service mit einem IAM-Zugriffsschlüssel senden.",
   "Send through Mailgun's API with an API key and a sending domain.": "Über die API von Mailgun mit einem API-Schlüssel und einer Versanddomäne senden.",
   "Send through Postmark's API with a server API token.": "Über die API von Postmark mit einem Server-API-Token senden.",

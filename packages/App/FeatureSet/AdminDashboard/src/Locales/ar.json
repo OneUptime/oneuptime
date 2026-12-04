@@ -2513,6 +2513,8 @@
   "Everything here can be changed during the 14-day trial of an installation with no license, or the 30-day grace period after a license expires. When it ends: The lengths already set still sign people out, and you can still remove them.": "يمكن تغيير كل ما هنا خلال الفترة التجريبية البالغة 14 يومًا لتثبيت دون ترخيص، أو فترة السماح البالغة 30 يومًا بعد انتهاء صلاحية الترخيص. وعند انتهائها: لا تزال المدد المعيّنة بالفعل تسجّل خروج الأشخاص، ولا يزال بإمكانك إزالتها.",
   "Takes no AI code fixes: update it to this server's version.": "لا يقبل إصلاحات التعليمات البرمجية بالذكاء الاصطناعي: حدّثه إلى إصدار هذا الخادم.",
   "Takes no AI code fixes: remove {{setting}} from its host and restart it.": "لا يقبل إصلاحات التعليمات البرمجية بالذكاء الاصطناعي: أزل {{setting}} من مضيفه وأعد تشغيله.",
+  "Release {{version}}": "Release {{version}}",
+  "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.": "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.",
   "Send through Amazon Simple Email Service with an IAM access key.": "الإرسال عبر Amazon Simple Email Service بمفتاح وصول IAM.",
   "Send through Mailgun's API with an API key and a sending domain.": "الإرسال عبر واجهة Mailgun API بمفتاح API ونطاق إرسال.",
   "Send through Postmark's API with a server API token.": "الإرسال عبر واجهة Postmark API برمز API للخادم.",

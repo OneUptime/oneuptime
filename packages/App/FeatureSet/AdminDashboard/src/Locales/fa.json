@@ -2513,6 +2513,8 @@
   "Everything here can be changed during the 14-day trial of an installation with no license, or the 30-day grace period after a license expires. When it ends: The lengths already set still sign people out, and you can still remove them.": "در دورهٔ آزمایشی ۱۴ روزهٔ یک نصب بدون پروانه، یا دورهٔ مهلت ۳۰ روزه پس از انقضای پروانه، همه‌چیز را اینجا می‌توان تغییر داد. پس از پایان آن: مدت‌هایی که از قبل تعیین شده‌اند همچنان افراد را از حساب خارج می‌کنند و هنوز می‌توانید آن‌ها را حذف کنید.",
   "Takes no AI code fixes: update it to this server's version.": "اصلاح‌های کد هوش مصنوعی را نمی‌پذیرد: آن را به نسخه این سرور به‌روز کنید.",
   "Takes no AI code fixes: remove {{setting}} from its host and restart it.": "اصلاح‌های کد هوش مصنوعی را نمی‌پذیرد: {{setting}} را از میزبان آن بردارید و آن را دوباره راه‌اندازی کنید.",
+  "Release {{version}}": "Release {{version}}",
+  "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.": "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.",
   "Send through Amazon Simple Email Service with an IAM access key.": "ارسال از راه Amazon Simple Email Service با یک کلید دسترسی IAM.",
   "Send through Mailgun's API with an API key and a sending domain.": "ارسال از راه API سرویس Mailgun با یک کلید API و یک دامنه ارسال.",
   "Send through Postmark's API with a server API token.": "ارسال از راه API سرویس Postmark با یک توکن API سرور.",

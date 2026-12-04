@@ -2513,6 +2513,8 @@
   "Everything here can be changed during the 14-day trial of an installation with no license, or the 30-day grace period after a license expires. When it ends: The lengths already set still sign people out, and you can still remove them.": "Alt her kan ændres i prøveperioden på 14 dage for en installation uden licens eller i henstandsperioden på 30 dage, efter at en licens er udløbet. Når den slutter: De længder, der allerede er angivet, logger stadig folk ud, og du kan stadig fjerne dem.",
   "Takes no AI code fixes: update it to this server's version.": "Tager ingen AI-koderettelser: opdater den til denne servers version.",
   "Takes no AI code fixes: remove {{setting}} from its host and restart it.": "Tager ingen AI-koderettelser: fjern {{setting}} fra dens vært, og genstart den.",
+  "Release {{version}}": "Release {{version}}",
+  "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.": "Release {{version}}, older than this server's {{serverVersion}}: pull its image again and restart it.",
   "Send through Amazon Simple Email Service with an IAM access key.": "Send via Amazon Simple Email Service med en IAM-adgangsnøgle.",
   "Send through Mailgun's API with an API key and a sending domain.": "Send via Mailguns API med en API-nøgle og et afsenderdomæne.",
   "Send through Postmark's API with a server API token.": "Send via Postmarks API med et server-API-token.",
