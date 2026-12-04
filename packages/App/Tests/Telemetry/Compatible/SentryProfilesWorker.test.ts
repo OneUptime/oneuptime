@@ -25,6 +25,7 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
 
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import ProfileService from "Common/Server/Services/ProfileService";
+import ProfileStackService from "Common/Server/Services/ProfileStackService";
 import TelemetryFanInWriter from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
 import Dictionary from "Common/Types/Dictionary";
 import { JSONObject } from "Common/Types/JSON";
@@ -114,7 +115,8 @@ beforeAll(() => {
 
       if (args[0] === ProfileService) {
         rows.profiles.push(...written);
-      } else {
+      } else if (args[0] !== ProfileStackService) {
+        // The stacks stored once a project (#12234) are not samples.
         rows.samples.push(...written);
       }
 

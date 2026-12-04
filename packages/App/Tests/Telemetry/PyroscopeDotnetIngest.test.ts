@@ -119,6 +119,7 @@ import {
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import ProfileService from "Common/Server/Services/ProfileService";
+import ProfileStackService from "Common/Server/Services/ProfileStackService";
 import TelemetryFanInWriter from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import Dictionary from "Common/Types/Dictionary";
@@ -784,7 +785,8 @@ beforeAll(async () => {
       const rows: Array<JSONObject> = args[1] as Array<JSONObject>;
       if (args[0] === ProfileService) {
         capturedRows.profiles.push(...rows);
-      } else {
+      } else if (args[0] !== ProfileStackService) {
+        // The stacks stored once a project (#12234) are not samples.
         capturedRows.samples.push(...rows);
       }
       return { flushed: Promise.resolve() };
