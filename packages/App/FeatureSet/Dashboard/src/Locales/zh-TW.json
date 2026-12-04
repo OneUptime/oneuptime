@@ -68798,7 +68798,7 @@
   "The episode opens only once {{count}} matching alerts are ongoing._one": "只有當 {{count}} 個相符的警示正在進行時，事件集才會開啟。",
   "The episode opens only once {{count}} matching incidents are ongoing.": "只有當 {{count}} 個相符的事件正在進行時，事件集才會開啟。",
   "The episode opens only once {{count}} matching incidents are ongoing._one": "只有當 {{count}} 個相符的事件正在進行時，事件集才會開啟。",
-  "Watched Tables": "Watched Tables",
+  "Watched Tables": "受監看的資料表",
   "Watched too. Change Connection changes these.": "Watched too. Change Connection changes these.",
   "a grouping rule you can't see": "您無法檢視的分組規則",
   "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.": "多人共同撰寫事件事後分析所用即時文件的一次編輯的內部記錄，在併入文件之前一直保留。",

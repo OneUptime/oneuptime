@@ -68798,7 +68798,7 @@
   "The episode opens only once {{count}} matching alerts are ongoing._one": "Episoden öppnas först när {{count}} matchande larm pågår.",
   "The episode opens only once {{count}} matching incidents are ongoing.": "Episoden öppnas först när {{count}} matchande incidenter pågår.",
   "The episode opens only once {{count}} matching incidents are ongoing._one": "Episoden öppnas först när {{count}} matchande incident pågår.",
-  "Watched Tables": "Watched Tables",
+  "Watched Tables": "Bevakade tabeller",
   "Watched too. Change Connection changes these.": "Watched too. Change Connection changes these.",
   "a grouping rule you can't see": "en grupperingsregel som du inte kan se",
   "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.": "Intern post för en ändring i livedokumentet där en incidents efteranalys skrivs tillsammans, sparad tills den har sammanfogats med dokumentet.",

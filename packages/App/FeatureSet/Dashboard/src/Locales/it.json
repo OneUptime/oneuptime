@@ -68798,7 +68798,7 @@
   "The episode opens only once {{count}} matching alerts are ongoing._one": "L'episodio si apre solo quando è in corso {{count}} avviso corrispondente.",
   "The episode opens only once {{count}} matching incidents are ongoing.": "L'episodio si apre solo quando sono in corso {{count}} incidenti corrispondenti.",
   "The episode opens only once {{count}} matching incidents are ongoing._one": "L'episodio si apre solo quando è in corso {{count}} incidente corrispondente.",
-  "Watched Tables": "Watched Tables",
+  "Watched Tables": "Tabelle monitorate",
   "Watched too. Change Connection changes these.": "Watched too. Change Connection changes these.",
   "a grouping rule you can't see": "una regola di raggruppamento che non puoi vedere",
   "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.": "Registro interno di una modifica al documento in tempo reale in cui il post-mortem di un incidente viene scritto insieme, conservato finché non viene incorporato nel documento.",

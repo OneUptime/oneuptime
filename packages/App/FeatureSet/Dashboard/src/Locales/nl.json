@@ -68798,7 +68798,7 @@
   "The episode opens only once {{count}} matching alerts are ongoing._one": "De episode wordt pas geopend zodra {{count}} overeenkomende waarschuwing loopt.",
   "The episode opens only once {{count}} matching incidents are ongoing.": "De episode wordt pas geopend zodra {{count}} overeenkomende incidenten lopen.",
   "The episode opens only once {{count}} matching incidents are ongoing._one": "De episode wordt pas geopend zodra {{count}} overeenkomend incident loopt.",
-  "Watched Tables": "Watched Tables",
+  "Watched Tables": "Bewaakte tabellen",
   "Watched too. Change Connection changes these.": "Watched too. Change Connection changes these.",
   "a grouping rule you can't see": "een groeperingsregel die u niet kunt zien",
   "Internal record of an edit to the live document an incident's postmortem is written in together, kept until it is folded into the document.": "Interne registratie van een bewerking van het live document waarin de postmortem van een incident samen wordt geschreven, bewaard tot die in het document is verwerkt.",
