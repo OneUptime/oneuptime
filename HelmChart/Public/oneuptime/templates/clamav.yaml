@@ -62,7 +62,8 @@ spec:
         {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" .Values.clamav.containerSecurityContext "Inherit" false "Indent" 8) }}
         {{- if include "oneuptime.platformPreset" . }}
         # Under platform.preset, as a user other than root: the image's
-        # entrypoint for that, which starts freshclam and clamd as that user.
+        # entrypoint for that, which starts the signature updater and clamd
+        # as that user.
         command: ["/init-unprivileged"]
         {{- end }}
         ports:
@@ -91,8 +92,9 @@ spec:
         - name: signatures
           mountPath: /var/lib/clamav
         {{- if include "oneuptime.platformPreset" . }}
-        # clamd's and freshclam's logs, which the image's own folder keeps for
-        # its clamav user only: OpenShift runs the pod as a user of its own.
+        # The logs of clamd and of the signature updater, which the image's own
+        # folder keeps for its clamav user only: OpenShift runs the pod as a
+        # user of its own.
         - name: logs
           mountPath: /var/log/clamav
         {{- end }}
