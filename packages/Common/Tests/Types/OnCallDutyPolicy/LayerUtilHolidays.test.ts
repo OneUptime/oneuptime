@@ -5,12 +5,12 @@ import { HolidayDates } from "../../../Types/OnCallDutyPolicy/HolidayCalendar";
 import LayerUtil, { LayerProps } from "../../../Types/OnCallDutyPolicy/Layer";
 import OnCallCalendarFeedUtil, {
   CoverageEnvelopeResult,
-  TimeSegment,
 } from "../../../Types/OnCallDutyPolicy/OnCallCalendarFeedUtil";
 import RestrictionTimes from "../../../Types/OnCallDutyPolicy/RestrictionTimes";
 import ScheduleResolution, {
   NextInRotation,
 } from "../../../Types/OnCallDutyPolicy/ScheduleResolution";
+import { TimeSegment } from "../../../Types/OnCallDutyPolicy/ShiftSeamUtil";
 import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import {
   noRestriction,

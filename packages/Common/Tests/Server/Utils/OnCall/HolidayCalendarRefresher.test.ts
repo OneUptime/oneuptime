@@ -105,6 +105,25 @@ function calendar(overrides: Partial<HolidayCalendar> = {}): HolidayCalendar {
   return model;
 }
 
+// A calendar whose holidays are typed in: it follows no link.
+function calendarWithNoLink(): HolidayCalendar {
+  const model: HolidayCalendar = calendar();
+  delete model.calendarUrl;
+  delete model.calendarHost;
+  return model;
+}
+
+// What reading a link's content can go wrong with, as the expansion says it.
+type ExpansionError = Extract<
+  ExternalCalendarExpansionResult,
+  { ok: false }
+>["error"];
+
+const EXPANSION_ERRORS: Array<ExpansionError> = [
+  ExternalCalendarReadError.NotACalendar,
+  ExternalCalendarReadError.TooComplex,
+];
+
 let world: World;
 
 function arrange(overrides: Partial<World> = {}): void {
@@ -339,7 +358,7 @@ describe("a read that works", () => {
 
   test("a calendar with no link is due no more", async () => {
     arrange({
-      calendar: calendar({ calendarUrl: undefined, calendarHost: undefined }),
+      calendar: calendarWithNoLink(),
     });
 
     expect(await HolidayCalendarRefresher.readCalendar(CALENDAR_ID)).toEqual({
@@ -380,12 +399,9 @@ describe("a read that fails keeps the holidays of the last good one", () => {
     },
   );
 
-  test.each([
-    ExternalCalendarReadError.NotACalendar,
-    ExternalCalendarReadError.TooComplex,
-  ])(
+  test.each(EXPANSION_ERRORS)(
     "in what the link holds (%s): says why, and is tried again an hour on",
-    async (error: ExternalCalendarReadError) => {
+    async (error: ExpansionError) => {
       arrange({ expanded: { ok: false, error: error } });
 
       expect(await HolidayCalendarRefresher.readCalendar(CALENDAR_ID)).toEqual(
@@ -589,7 +605,7 @@ describe("Read now", () => {
 
   test("a calendar with no link has nothing to read", async () => {
     arrange({
-      calendar: calendar({ calendarUrl: undefined, calendarHost: undefined }),
+      calendar: calendarWithNoLink(),
     });
 
     await expect(HolidayCalendarRefresher.readNow(CALENDAR_ID)).rejects.toEqual(

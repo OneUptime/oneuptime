@@ -658,9 +658,9 @@ describe("a holiday typed in", () => {
     const calendar: HolidayCalendar = new HolidayCalendar();
     calendar.id = new ObjectID(CALENDAR_ID);
 
-    const holiday: Holiday = newHoliday();
-    holiday.holidayCalendarId = undefined;
-    holiday.holidayCalendar = calendar;
+    // A form posts the relation alone, with no ID column.
+    const holiday: Holiday = newHoliday({ holidayCalendar: calendar });
+    delete holiday.holidayCalendarId;
 
     const error: Error = await refusalOf(
       HolidayService.create({ data: holiday, props: member() }),
