@@ -1695,7 +1695,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       "With none of these, it issues no free certificates.",
     ),
     fact(
-      "Leave `ssl.provision` and `letsEncrypt.enabled` off",
+      "Leave ssl.provision and letsEncrypt.enabled off",
       BRANDING,
       "`CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` in the Helm chart)",
     ),
