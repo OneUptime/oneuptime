@@ -387,6 +387,39 @@ describe("DatastoreWait.connect", () => {
     });
   });
 
+  /*
+   * #12925: ClickhouseReconnect tries a pool one round at a time, every 10
+   * seconds, and says why itself, once.
+   */
+  test("once: one round, and its error as it came, with nothing logged and no wait", async () => {
+    const attempt: ReturnType<typeof failing> = failing(1, refused);
+
+    await expect(
+      DatastoreWait.connect({
+        datastore: Datastore.ClickHouse,
+        target: "clickhouse:8123",
+        attempt: attempt.attempt,
+        once: true,
+      }),
+    ).rejects.toThrow("ECONNREFUSED");
+
+    expect(attempt.calls()).toBe(1);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([]);
+    expect(DatastoreWait.getWaitingFor()).toBeNull();
+
+    await expect(
+      DatastoreWait.connect({
+        datastore: Datastore.ClickHouse,
+        target: "clickhouse:8123",
+        attempt: attempt.attempt,
+        once: true,
+      }),
+    ).resolves.toBe("ok");
+    expect(infos).toEqual([]);
+  });
+
   test("describeDuration", () => {
     expect(DatastoreWait.describeDuration(4_400)).toBe("4 s");
     expect(DatastoreWait.describeDuration(65_000)).toBe("1 min 5 s");

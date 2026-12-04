@@ -53,6 +53,24 @@ exit after a time instead, set `DATASTORE_BOOT_WAIT_TIMEOUT_MS` to that time in
 milliseconds in `extraEnv`. An error that waiting cannot fix, such as a failed
 database migration, still ends the pod after three more tries.
 
+The ingest pods (`ingest.enabled`, on with the `large` and `petabyte` scale
+profiles) do not wait for ClickHouse: they start without it, as they queue
+what they receive in Valkey. They try ClickHouse again every 10 seconds and
+connect as soon as it answers, without a restart. Until then, a request that
+reads or writes ClickHouse, such as the network flows a probe sends, answers
+503 with `Retry-After`, and the probe sends it again. The log says so once as
+the pod starts, and once when it has connected:
+
+```text
+ClickHouse at oneuptime-clickhouse.oneuptime.svc.cluster.local:8123 is not connected: connection refused (ECONNREFUSED). Check that ClickHouse is running, and CLICKHOUSE_HOST and CLICKHOUSE_PORT in config.env (Helm: externalClickhouse.host and externalClickhouse.port). This process (APP_ROLE=ingest) runs on without it: until it connects, its requests that read or write ClickHouse answer 503 with Retry-After. Trying again every 10 s.
+```
+
+To read it:
+
+```console
+kubectl logs deployment/<release>-ingest -n <namespace> | grep "ClickHouse at"
+```
+
 ## Pods that restart after an error in OneUptime's code
 
 An error that OneUptime's code does not catch ends the pod's process, and

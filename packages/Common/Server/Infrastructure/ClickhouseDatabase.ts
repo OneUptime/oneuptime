@@ -21,6 +21,7 @@ import {
   toStringLiteral,
 } from "../Utils/AnalyticsDatabase/ClusterConfig";
 import { JSONObject } from "../../Types/JSON";
+import { markErrorReported } from "../../Types/Telemetry/ErrorClass";
 
 export type ClickhouseClient = ClickHouseClient;
 
@@ -257,6 +258,27 @@ export default class ClickhouseDatabase {
     return await this.connectPromise;
   }
 
+  /*
+   * One round, shared with ensureConnected(): connects, or throws why it
+   * could not, without trying again or logging it. For a caller that tries
+   * again itself and says why once (ClickhouseReconnect, #12925).
+   */
+  public async connectOnce(): Promise<ClickhouseClient> {
+    if (this.dataSource) {
+      return this.dataSource;
+    }
+
+    if (!this.connectPromise) {
+      this.connectPromise = this.connect(this.getDatasourceOptions(), {
+        once: true,
+      }).finally(() => {
+        this.connectPromise = null;
+      });
+    }
+
+    return await this.connectPromise;
+  }
+
   // Where the pool connects, without credentials: "clickhouse:8123".
   public static describeTarget(
     dataSourceOptions: ClickHouseClientConfigOptions,
@@ -277,6 +299,7 @@ export default class ClickhouseDatabase {
   @CaptureSpan()
   public async connect(
     dataSourceOptions: ClickHouseClientConfigOptions,
+    options: { once?: boolean | undefined } = {},
   ): Promise<ClickhouseClient> {
     try {
       /*
@@ -289,6 +312,7 @@ export default class ClickhouseDatabase {
           datastore: Datastore.ClickHouse,
           target: ClickhouseDatabase.describeTarget(dataSourceOptions),
           hintOptions: { isReadReplica: this.isReadReplica },
+          once: options.once,
           attempt: async (): Promise<ClickhouseClient> => {
             /*
              * Skip database-creation DDL on dedicated read replicas: a read
@@ -404,6 +428,15 @@ export default class ClickhouseDatabase {
 
       return client;
     } catch (err) {
+      if (options.once) {
+        /*
+         * Its caller says why, once (connectOnce): not logged here, nor by
+         * CaptureSpan as it leaves this method.
+         */
+        markErrorReported(err);
+        throw err;
+      }
+
       logger.error("Clickhouse Database Connection Failed");
       logger.error(err);
       throw err;

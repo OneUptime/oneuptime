@@ -83,6 +83,11 @@ export interface DatastoreConnectRequest<T> {
    * reconnects by itself, so the wait for it ends as soon as it is ready.
    */
   onWakeUp?: ((wakeUp: () => void) => () => void) | undefined;
+  /*
+   * One round, and nothing logged when it fails: for a caller that tries
+   * again itself and says why (ClickhouseReconnect, #12925).
+   */
+  once?: boolean | undefined;
 }
 
 export default class DatastoreWait {
@@ -138,6 +143,10 @@ export default class DatastoreWait {
   public static async connect<T>(
     request: DatastoreConnectRequest<T>,
   ): Promise<T> {
+    if (request.once) {
+      return await request.attempt();
+    }
+
     const name: string = DatastoreFailures.getName(request.datastore);
     const startedAt: number = Date.now();
     const status: DatastoreWaitStatus = {

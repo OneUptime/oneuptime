@@ -1042,4 +1042,72 @@ describe("ClickhouseDatabase", () => {
       );
     });
   });
+
+  /*
+   * #12925: a pool that did not connect as the App started is tried again
+   * one round at a time (ClickhouseReconnect), which says why itself, once.
+   */
+  describe("connectOnce()", () => {
+    function options(): ClickHouseClientConfigOptions {
+      return {
+        url: httpUrl,
+        username: "default",
+        password: "",
+        database: "oneuptime",
+      };
+    }
+
+    test("one round: throws why it could not connect, without retrying or logging it", async () => {
+      httpBehavior.pingStatus = 500;
+      httpBehavior.pingBody = "Error\n";
+      const db: ClickhouseDatabase = new ClickhouseDatabase(options());
+
+      await expect(db.connectOnce()).rejects.toThrow(
+        "Clickhouse Database is not connected",
+      );
+
+      expect(Sleep.sleep).not.toHaveBeenCalled();
+      expect(
+        httpRequests.filter((request: RecordedRequest) => {
+          return request.pathname === "/ping";
+        }),
+      ).toHaveLength(1);
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(db.isConnected()).toBe(false);
+    });
+
+    test("connects once ClickHouse answers, shares the round with ensureConnected(), and closes on shutdown", async () => {
+      const registerSpy: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(GracefulShutdown, "registerHandler")
+        .mockImplementation(() => {
+          return undefined;
+        });
+      httpBehavior.pingStatus = 500;
+      httpBehavior.pingBody = "Error\n";
+      const db: ClickhouseDatabase = new ClickhouseDatabase(options());
+
+      await expect(db.connectOnce()).rejects.toThrow();
+      expect(registerSpy).not.toHaveBeenCalled();
+
+      httpBehavior.pingStatus = 200;
+      httpBehavior.pingBody = "Ok.\n";
+      const connectSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+        db,
+        "connect",
+      );
+
+      const [first, second]: [ClickhouseClient, ClickhouseClient] =
+        await Promise.all([db.connectOnce(), db.ensureConnected()]);
+
+      expect(first).toBe(second);
+      expect(connectSpy).toHaveBeenCalledTimes(1);
+      expect(db.isConnected()).toBe(true);
+      expect(await db.connectOnce()).toBe(first);
+      expect(connectSpy).toHaveBeenCalledTimes(1);
+      expect(registerSpy).toHaveBeenCalledTimes(1);
+
+      await db.disconnect();
+    });
+  });
 });

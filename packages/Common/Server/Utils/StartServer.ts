@@ -746,6 +746,9 @@ export const expressErrorHandler: (
 
     const status: number = statusOf(exception);
 
+    // A 503 that says when to try again carries Retry-After (#12925).
+    Response.setRetryAfterOf(res, exception);
+
     /*
      * An Exception thrown with no message, or with only "Server Error"
      * (ServerException's default), explains as little as a TypeError.

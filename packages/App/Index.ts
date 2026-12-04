@@ -31,6 +31,7 @@ import {
   ClickhouseIngestInstance,
   ClickhouseMigrationInstance,
 } from "Common/Server/Infrastructure/ClickhouseDatabase";
+import ClickhouseReconnect from "Common/Server/Infrastructure/ClickhouseReconnect";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import { Datastore } from "Common/Server/Infrastructure/DatastoreWait";
 import InstanceTokenSigningKeyService from "Common/Server/Services/InstanceTokenSigningKeyService";
@@ -383,7 +384,8 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * pods, or pods with CLICKHOUSE_CONNECT_NON_FATAL=true) log a warning and
      * continue booting when ClickHouse is unavailable so ingestion keeps
      * buffering into Valkey and status pages stay online during ClickHouse
-     * restarts or maintenance.
+     * restarts or maintenance. They connect it in the background as soon as
+     * it answers (ClickhouseReconnect, #12925).
      */
     try {
       await ClickhouseAppInstance.connect(
@@ -409,11 +411,19 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       );
     } catch (clickhouseErr) {
       if (isClickhouseConnectNonFatal) {
-        logger.warn(
-          `ClickHouse connection failed during startup for APP_ROLE="${APP_ROLE}"; continuing because ClickHouse is non-fatal for this role.`,
-          { service: "api" },
-        );
-        logger.warn(clickhouseErr, { service: "api" });
+        /*
+         * Says once why, and what answers 503 until it connects, then tries
+         * the pools that did not connect every 10 seconds (#12925).
+         */
+        ClickhouseReconnect.start({
+          pools: [
+            ClickhouseAppInstance,
+            ClickhouseIngestInstance,
+            ClickhouseMigrationInstance,
+          ],
+          error: clickhouseErr,
+          role: APP_ROLE,
+        });
       } else {
         throw clickhouseErr;
       }
