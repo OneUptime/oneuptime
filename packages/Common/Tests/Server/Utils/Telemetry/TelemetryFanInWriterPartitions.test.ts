@@ -13,11 +13,13 @@ import {
 import JsonEachRowBody, {
   JsonEachRowLines,
 } from "../../../../Server/Utils/AnalyticsDatabase/JsonEachRowBody";
+import { InsertLines } from "../../../../Server/Utils/AnalyticsDatabase/JsonCompactEachRowBody";
 import AppMetrics from "../../../../Server/Utils/Telemetry/AppMetrics";
 import TelemetryInsertBackpressure from "../../../../Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import {
   WriterInsertDeps,
   WriterInsertOutcome,
+  WriterSubmitOptions,
   handleWriterInsert,
 } from "../../../../Server/Utils/Telemetry/TelemetryWriterServer";
 import { JSONObject } from "../../../../Types/JSON";
@@ -704,5 +706,363 @@ describe("the telemetry writer's answer to a worker whose rows fall in too many 
     );
 
     expect(outcome.statusCode).toBe(503);
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * ROWS OVER MANY DAYS, ON THEIR OWN (#12716).
+ *
+ * A job's rows that fall on more than 100 days - the partitions ClickHouse
+ * lets one insert write by default - are merged with no one else's: they
+ * are inserted on their own, synchronously, under a token, allowed 1,000
+ * partitions, and rows over more days even than that in slices of at most
+ * 1,000 days. So no insert, and no shard's slice of one, holds more
+ * partitions than ClickHouse takes: on a cluster, a slice over too many
+ * days was refused by its shard in the background and held back the slices
+ * queued after it. Other jobs' rows of today merge as before.
+ * ---------------------------------------------------------------------------
+ */
+describe("a job's rows over more than 100 days are inserted on their own (#12716)", () => {
+  // A table partitioned by the day of its rows' `time`, as LogItemV3 is.
+  function partitionedTarget(
+    getWriter: () => TelemetryFanInWriter,
+    refuse: (insert: Insert, attempt: number) => Error | null = (): null => {
+      return null;
+    },
+  ): { target: FanInInsertTarget; inserts: Array<Insert> } {
+    const recorded: { target: FanInInsertTarget; inserts: Array<Insert> } =
+      recordingTarget(getWriter, refuse);
+
+    recorded.target.model = {
+      tableName: "LogItemV3",
+      partitionKey: "toYYYYMMDD(time)",
+    };
+
+    return recorded;
+  }
+
+  // An insert's rows, as ClickHouse would read them.
+  function rowsOf(insert: Insert): Array<JSONObject> {
+    return insert.body
+      .split("\n")
+      .filter((line: string): boolean => {
+        return line.length > 0;
+      })
+      .map((line: string): JSONObject => {
+        return JSON.parse(line) as JSONObject;
+      });
+  }
+
+  // The jobs whose rows an insert holds.
+  function jobsOf(insert: Insert): Array<string> {
+    return Array.from(
+      new Set(
+        rowsOf(insert).map((row: JSONObject): string => {
+          return String(row["job"]);
+        }),
+      ),
+    ).sort();
+  }
+
+  // The days an insert's rows fall on.
+  function daysOf(insert: Insert): number {
+    return new Set(
+      rowsOf(insert).map((row: JSONObject): string => {
+        return String(row["time"]).substring(0, 10);
+      }),
+    ).size;
+  }
+
+  test("a job over 150 days goes in a synchronous insert of its own, under a token, allowed 1,000 partitions; the jobs of today merge without it", async () => {
+    const { writer, sleeps } = makeWriter();
+    const { target, inserts } = partitionedTarget(() => {
+      return writer;
+    });
+
+    const results: Array<FanInSubmitResult> = [
+      await writer.submit(target, rowsOverDays("first", 1)),
+      await writer.submit(target, rowsOverDays("backfill", 150)),
+      await writer.submit(target, rowsOverDays("last", 1)),
+    ];
+    await writer.flushAll();
+
+    for (const result of results) {
+      await expect(result.flushed).resolves.toBeUndefined();
+    }
+
+    expect(inserts).toHaveLength(2);
+
+    const merged: Insert = inserts.find((insert: Insert): boolean => {
+      return jobsOf(insert).includes("first");
+    })!;
+    const alone: Insert = inserts.find((insert: Insert): boolean => {
+      return jobsOf(insert).includes("backfill");
+    })!;
+
+    expect(jobsOf(merged)).toEqual(["first", "last"]);
+    expect(merged.clickhouseSettings?.["async_insert"]).toBe(1);
+
+    expect(jobsOf(alone)).toEqual(["backfill"]);
+    expect(daysOf(alone)).toBe(150);
+    expect(alone.clickhouseSettings).toEqual(
+      expect.objectContaining({
+        async_insert: 0,
+        max_partitions_per_insert_block: "1000",
+      }),
+    );
+    expect(alone.dedupToken).toMatch(/^fanin:LogItemV3:/);
+    expect(alone.dedupToken).not.toBe(merged.dedupToken);
+
+    // Nothing was refused, so nothing made again or waited for.
+    expect(rowsCounted).not.toHaveBeenCalled();
+    expect(sleeps).toEqual([]);
+  });
+
+  test("a job over 1,200 days goes in two slices of at most 1,000 days, each on its own under its own token; its ack waits for both", async () => {
+    const { writer } = makeWriter();
+    const { target, inserts } = partitionedTarget(() => {
+      return writer;
+    });
+
+    const result: FanInSubmitResult = await writer.submit(
+      target,
+      rowsOverDays("backfill", 1200),
+    );
+    await writer.flushAll();
+    await expect(result.flushed).resolves.toBeUndefined();
+
+    expect(inserts).toHaveLength(2);
+    expect(
+      inserts.map((insert: Insert): number => {
+        return daysOf(insert);
+      }),
+    ).toEqual([1000, 200]);
+
+    for (const insert of inserts) {
+      expect(insert.clickhouseSettings).toEqual(
+        expect.objectContaining({
+          async_insert: 0,
+          max_partitions_per_insert_block: "1000",
+        }),
+      );
+    }
+
+    const tokens: Array<string | undefined> = inserts.map(
+      (insert: Insert): string | undefined => {
+        return insert.dedupToken;
+      },
+    );
+    expect(tokens[0]).toMatch(/^fanin:LogItemV3:.+:1\/2$/);
+    expect(tokens[1]).toBe(tokens[0]!.replace(/1\/2$/, "2/2"));
+  });
+
+  test("a slice ClickHouse refuses for good fails the job; the slice stored before stays stored", async () => {
+    const { writer } = makeWriter();
+    const { target, inserts } = partitionedTarget(
+      () => {
+        return writer;
+      },
+      (insert: Insert): Error | null => {
+        // A row of the second slice ClickHouse cannot read.
+        return insert.dedupToken?.endsWith("2/2")
+          ? new ClickHouseError({
+              message: "Cannot parse input: expected '\"' before: 'x'",
+              code: "27",
+              type: "CANNOT_PARSE_INPUT_ASSERTION_FAILED",
+            })
+          : null;
+      },
+    );
+
+    const result: FanInSubmitResult = await writer.submit(
+      target,
+      rowsOverDays("backfill", 1200),
+    );
+    const failed: Promise<Error> = captureRejection(result.flushed);
+    await writer.flushAll();
+
+    expect(await failed).toBeInstanceOf(FanInInsertError);
+    expect(
+      inserts.map((insert: Insert): string | undefined => {
+        return insert.dedupToken?.slice(-3);
+      }),
+    ).toEqual(["1/2", "2/2"]);
+  });
+
+  test("a slice is retried under its token, and held as the job's rows may be", async () => {
+    const { writer, sleeps } = makeWriter();
+    const { target, inserts } = partitionedTarget(
+      () => {
+        return writer;
+      },
+      (_insert: Insert, attempt: number): Error | null => {
+        // ClickHouse overloaded for the first few tries.
+        return attempt <= 4 ? memoryLimit() : null;
+      },
+    );
+
+    const result: FanInSubmitResult = await writer.submit(
+      target,
+      rowsOverDays("backfill", 150),
+      { mayBeHeld: true },
+    );
+    await writer.flushAll();
+    await expect(result.flushed).resolves.toBeUndefined();
+
+    // The same insert each time, under the same token: held, then taken.
+    expect(inserts).toHaveLength(5);
+    expect(
+      new Set(
+        inserts.map((insert: Insert): string | undefined => {
+          return insert.dedupToken;
+        }),
+      ).size,
+    ).toBe(1);
+    expect(sleeps.length).toBeGreaterThanOrEqual(4);
+  });
+
+  test("keeps a token the job was handed, numbering its slices", async () => {
+    const { writer } = makeWriter();
+    const { target, inserts } = partitionedTarget(() => {
+      return writer;
+    });
+
+    const result: FanInSubmitResult = await writer.submit(
+      target,
+      rowsOverDays("costs", 1500),
+      { dedupToken: "k8s-cost:cluster-1:2025" },
+    );
+    await writer.flushAll();
+    await result.flushed;
+
+    expect(
+      inserts.map((insert: Insert): string | undefined => {
+        return insert.dedupToken;
+      }),
+    ).toEqual(["k8s-cost:cluster-1:2025:1/2", "k8s-cost:cluster-1:2025:2/2"]);
+  });
+
+  test("leaves rows over up to 100 days, and a table partitioned by anything else, to merge as before", async () => {
+    const { writer } = makeWriter();
+    const { target, inserts } = partitionedTarget(() => {
+      return writer;
+    });
+    const unpartitioned: { target: FanInInsertTarget; inserts: Array<Insert> } =
+      recordingTarget(
+        () => {
+          return writer;
+        },
+        (): null => {
+          return null;
+        },
+      );
+    unpartitioned.target.model = {
+      tableName: "LogItemV3Rollup",
+      partitionKey: "tuple()",
+    };
+
+    await writer.submit(target, rowsOverDays("hundred", 100));
+    await writer.submit(target, rowsOverDays("today", 1));
+    await writer.submit(unpartitioned.target, rowsOverDays("backfill", 500));
+    await writer.flushAll();
+
+    expect(inserts).toHaveLength(1);
+    expect(jobsOf(inserts[0]!)).toEqual(["hundred", "today"]);
+    expect(inserts[0]!.clickhouseSettings?.["async_insert"]).toBe(1);
+
+    expect(unpartitioned.inserts).toHaveLength(1);
+    expect(unpartitioned.inserts[0]!.clickhouseSettings?.["async_insert"]).toBe(
+      1,
+    );
+  });
+
+  test("through the telemetry writer, a worker's job over 150 days reaches ClickHouse on its own, synchronously, under its token", async () => {
+    // The writer tier: a writer of its own, inserting into the table.
+    const tier: { writer: TelemetryFanInWriter; sleeps: Array<number> } =
+      makeWriter({ maxWaitMs: 10 });
+    const { target, inserts } = partitionedTarget(() => {
+      return tier.writer;
+    });
+    const deps: WriterInsertDeps = {
+      resolveTarget: (): FanInInsertTarget => {
+        return target;
+      },
+      submit: (
+        submitTarget: FanInInsertTarget,
+        rows: Array<JSONObject>,
+        options: WriterSubmitOptions,
+      ): Promise<FanInSubmitResult> => {
+        return tier.writer.submit(submitTarget, rows, options);
+      },
+      submitLines: (
+        submitTarget: FanInInsertTarget,
+        lines: InsertLines,
+        options: WriterSubmitOptions,
+      ): Promise<FanInSubmitResult> => {
+        return tier.writer.submitLines(submitTarget, lines, options);
+      },
+      forwardingEnabled: false,
+      waitForAsyncInsert: true,
+    };
+
+    // A worker, posting its groups to the writer tier.
+    const worker: { writer: TelemetryFanInWriter; sleeps: Array<number> } =
+      makeWriter();
+    worker.writer.setInsertTransport(
+      async (
+        transportTarget: FanInInsertTarget,
+        rows: Array<JSONObject>,
+        options: {
+          dedupToken: string;
+          clickhouseSettings: ClickHouseSettings | undefined;
+        },
+      ): Promise<void> => {
+        const outcome: WriterInsertOutcome = await handleWriterInsert(
+          {
+            tableName: transportTarget.model.tableName,
+            rows: rows,
+            dedupToken: options.dedupToken,
+            ...(options.clickhouseSettings
+              ? {
+                  clickhouseSettings:
+                    options.clickhouseSettings as unknown as JSONObject,
+                }
+              : {}),
+          },
+          deps,
+        );
+
+        if (outcome.statusCode !== 200) {
+          throw new Error(`writer answered ${outcome.statusCode}`);
+        }
+      },
+    );
+
+    const backfill: FanInSubmitResult = await worker.writer.submit(
+      target,
+      rowsOverDays("backfill", 150),
+    );
+    const today: FanInSubmitResult = await worker.writer.submit(
+      target,
+      rowsOverDays("today", 1),
+    );
+    await worker.writer.flushAll();
+    await tier.writer.flushAll();
+    await expect(backfill.flushed).resolves.toBeUndefined();
+    await expect(today.flushed).resolves.toBeUndefined();
+
+    const alone: Insert = inserts.find((insert: Insert): boolean => {
+      return jobsOf(insert).includes("backfill");
+    })!;
+
+    expect(jobsOf(alone)).toEqual(["backfill"]);
+    expect(alone.clickhouseSettings).toEqual(
+      expect.objectContaining({
+        async_insert: 0,
+        max_partitions_per_insert_block: "1000",
+      }),
+    );
+    expect(alone.dedupToken).toMatch(/^fanin:LogItemV3:/);
   });
 });
