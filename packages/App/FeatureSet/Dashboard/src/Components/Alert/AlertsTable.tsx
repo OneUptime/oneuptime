@@ -89,6 +89,7 @@ import {
 import { getRouteWithComposerOpen } from "../EventNotes/EventNotesUtil";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import { ACTIVE_QUEUE_POLL_INTERVAL_IN_MS } from "Common/UI/Components/ModelTable/LiveRows";
+import { ALERTS_LIST_URL_STATE_KEY } from "../../Utils/ListUrlStateKeys";
 
 export interface ComponentProps {
   query?: Query<Alert> | undefined;
@@ -533,7 +534,7 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
    * per-table id for the pages that embed this table without saved views.
    */
   const tableUrlStateKey: string =
-    props.saveFilterProps?.tableId || "alerts-table";
+    props.saveFilterProps?.tableId || ALERTS_LIST_URL_STATE_KEY;
 
   /*
    * One chip per custom field this project has defined, appended after the

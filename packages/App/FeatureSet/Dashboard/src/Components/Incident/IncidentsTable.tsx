@@ -92,6 +92,7 @@ import NoTemplatesYetModal from "../Template/NoTemplatesYetModal";
 import { getRouteWithComposerOpen } from "../EventNotes/EventNotesUtil";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import { ACTIVE_QUEUE_POLL_INTERVAL_IN_MS } from "Common/UI/Components/ModelTable/LiveRows";
+import { INCIDENTS_LIST_URL_STATE_KEY } from "../../Utils/ListUrlStateKeys";
 
 export interface ComponentProps {
   query?: Query<Incident> | undefined;
@@ -424,7 +425,7 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
    * per-table id for the pages that embed this table without saved views.
    */
   const tableUrlStateKey: string =
-    props.saveFilterProps?.tableId || "incidents-table";
+    props.saveFilterProps?.tableId || INCIDENTS_LIST_URL_STATE_KEY;
 
   const {
     getOwnersForResource,
