@@ -1479,9 +1479,32 @@ describe("Session replay storage budget alerts docs", (): void => {
         "App/FeatureSet/Telemetry/Config.ts",
       );
 
-      // parseBatchSize: an empty value is the default, not 0 or NaN.
+      /*
+       * parseBatchSize: an empty value is the default, not 0 or NaN. It reads
+       * by parseIntEnvVar since #12876, which keeps the default for a blank.
+       */
       expect(telemetryConfig).toContain(
-        "if (!value) {\n    return defaultValue;",
+        "return parseIntEnvVar(envKey, defaultValue);",
+      );
+
+      const environmentConfig: string = readRepo(
+        "Common/Server/EnvironmentConfig.ts",
+      );
+      const parseIntStart: number = environmentConfig.indexOf(
+        "export function parseIntEnvVar(",
+      );
+
+      expect(parseIntStart).toBeGreaterThan(-1);
+      expect(
+        environmentConfig.slice(
+          parseIntStart,
+          environmentConfig.indexOf(
+            "const trimmed: string = rawValue.trim();",
+            parseIntStart,
+          ),
+        ),
+      ).toContain(
+        'if (rawValue === undefined || rawValue.trim() === "") {\n    return defaultValue;\n  }',
       );
       expect(telemetryConfig).toContain(
         'parseBatchSize(\n    "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",',

@@ -499,9 +499,10 @@ describe("step 3: point the install inward", () => {
       CHART_HELPERS,
       "- name: DISABLE_UPDATE_CHECK\n  value: {{ default false $.Values.updateCheck.disabled | squote }}",
     );
+    // Read by the shared parser since #12876: true, in any case, turns it off.
     expectFileToSay(
       ENVIRONMENT_CONFIG,
-      'process.env["DISABLE_UPDATE_CHECK"] === "true"',
+      'parseBooleanEnvVar(\n  "DISABLE_UPDATE_CHECK",\n  false,\n);',
     );
     expectFileToSay(UPDATE_CHECK_JOB, "if (DisableUpdateCheck) {");
   });
@@ -511,9 +512,10 @@ describe("step 3: point the install inward", () => {
       CHART_HELPERS,
       "- name: DISABLE_INSTANCE_CHECK_IN\n  value: {{ default false (($.Values.instanceCheckIn).disabled) | squote }}",
     );
+    // Read by the shared parser since #12876: true, in any case, turns it off.
     expectFileToSay(
       ENVIRONMENT_CONFIG,
-      'process.env["DISABLE_INSTANCE_CHECK_IN"] === "true"',
+      'parseBooleanEnvVar(\n  "DISABLE_INSTANCE_CHECK_IN",\n  false,\n);',
     );
     expectFileToSay(CHECK_IN_JOB, "if (DisableInstanceCheckIn) {");
   });
