@@ -2149,6 +2149,9 @@ jobs:
           FIND_ALL_BY_KEYSET_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           FIND_ALL_BY_KEYSET_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           FIND_ALL_BY_KEYSET_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          HOLIDAY_CALENDAR_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          HOLIDAY_CALENDAR_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          HOLIDAY_CALENDAR_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           INVENTORY_LAST_SEEN_WRITES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           INVENTORY_LAST_SEEN_WRITES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           INVENTORY_LAST_SEEN_WRITES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2196,6 +2199,7 @@ jobs:
           RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS: "true"
           RUN_POSTGRES_DELETE_WORKFLOW_EVENTS_TESTS: "true"
           RUN_POSTGRES_FIND_ALL_BY_KEYSET_TESTS: "true"
+          RUN_POSTGRES_HOLIDAY_CALENDAR_TESTS: "true"
           RUN_POSTGRES_INVENTORY_LAST_SEEN_WRITES_TESTS: "true"
           RUN_POSTGRES_KEYS_TO_USER_TESTS: "true"
           RUN_POSTGRES_MAINTENANCE_MONITORS_PAUSED_TOGETHER_TESTS: "true"
@@ -2249,6 +2253,7 @@ jobs:
           Tests/Server/Services/FindAllByKeysetPostgres.test.ts
           Tests/Server/Services/TelemetryUsageClaimPostgres.test.ts
           Tests/Server/Services/OnCallPoliciesStartPostgres.test.ts
+          Tests/Server/Services/HolidayCalendarPostgres.test.ts
           Tests/Server/Services/MonitorStatusChangesAtOncePostgres.test.ts
           Tests/Server/Services/MaintenanceMonitorsPausedTogetherPostgres.test.ts
           Tests/Server/Services/MonitorDeleteCleanUpPostgres.test.ts

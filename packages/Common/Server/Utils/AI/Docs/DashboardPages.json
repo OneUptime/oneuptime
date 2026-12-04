@@ -3227,6 +3227,23 @@
     "kind": "page"
   },
   {
+    "title": "Holiday Calendars",
+    "where": [
+      "On-Call",
+      "Schedules"
+    ],
+    "keywords": [
+      "holidays",
+      "public holidays",
+      "bank holidays",
+      "christmas",
+      "days off",
+      "ics"
+    ],
+    "path": "/dashboard/:projectId/on-call-duty/holiday-calendars",
+    "kind": "page"
+  },
+  {
     "title": "Calendar Feeds",
     "where": [
       "On-Call",

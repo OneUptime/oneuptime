@@ -146,6 +146,12 @@ const READINESS_NOTE: string =
  */
 const ARCHIVED_POLICY_NAME_REFUSAL: string =
   ARCHIVED_ON_CALL_POLICY_NAME_TAKEN_REFUSAL.template;
+/*
+ * Where an on-call rule's working-hours holidays picker sends a reader to
+ * add a calendar (#12639): in Schedules, which starts open.
+ */
+const WORKING_HOURS_HOLIDAYS_HELP: string =
+  "A holiday calendar whose holidays are not working days: what matches this rule on one is paged about on the next working day. Add calendars under On-Call > Holiday Calendars.";
 
 describe("the menu the paths are held to, read from its source", () => {
   test("On-Call: the policies, the incoming call policies among them, and the schedules are open; the rest starts folded", () => {
@@ -168,11 +174,15 @@ describe("the menu the paths are held to, read from its source", () => {
       "Readiness",
       "Incoming Call Policies",
     ]);
-    // User Overrides is in Schedules, beside the timeline (#9701).
+    /*
+     * User Overrides is in Schedules, beside the timeline (#9701), and so are
+     * the holiday calendars the schedules' layers are off on (#12639).
+     */
     expect(section("Schedules").items).toEqual([
       "On-Call Schedules",
       "Schedule Timeline",
       "User Overrides",
+      "Holiday Calendars",
       "Calendar Feeds",
     ]);
   });
@@ -491,6 +501,7 @@ describe("every translation names the path as its language's Dashboard draws it"
         SKIP_DIALOG,
         POLICY_CARD,
         ARCHIVED_POLICY_NAME_REFUSAL,
+        WORKING_HOURS_HOLIDAYS_HELP,
       ].sort(),
     );
 

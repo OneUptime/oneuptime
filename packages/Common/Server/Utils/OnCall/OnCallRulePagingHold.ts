@@ -1,4 +1,5 @@
 import OneUptimeDate from "../../../Types/Date";
+import { HolidayDates } from "../../../Types/OnCallDutyPolicy/HolidayCalendar";
 import { getOnCallPolicyRunWaitingMessage } from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunWait";
 import { getAiHoldTimeInMinutes } from "../../../Types/OnCallDutyPolicy/OnCallPolicyAiHold";
 import OnCallRuleWhenToPage from "../../../Types/OnCallDutyPolicy/OnCallRuleWhenToPage";
@@ -25,6 +26,14 @@ import logger from "../Logger";
  * open - none set, a window that ends where it starts, a time zone OneUptime
  * does not know - hold nothing either: the rule pages right away, and the
  * log says why. A page held for hours that never come is a page lost.
+ *
+ * A working-hours rule can leave out the holidays of a holiday calendar
+ * (workingHoursHolidayCalendarId, #12639): on a holiday it holds its runs for
+ * the first working hours after it. The rule engines read the holidays of
+ * the calendars their rules name each time they run (HolidayService
+ * getHolidaysOfRules) - never from the cache the rules come from, which is
+ * cleared when a rule changes, not when a holiday does - and hand them here.
+ * A rule whose calendar was deleted, or holds no holidays, works every day.
  *
  * A rule set to After OneUptime AI holds its runs for its hold time, while
  * AI works (OnCallPolicyAiHold) - but only for a record the rule engine found
@@ -56,6 +65,7 @@ export interface OnCallRuleWhenToPageSettings {
   whenToPage?: OnCallRuleWhenToPage | string | null | undefined;
   workingHours?: RestrictionTimes | null | undefined;
   workingHoursTimezone?: string | null | undefined;
+  workingHoursHolidayCalendarId?: { toString: () => string } | null | undefined;
   aiHoldTimeInMinutes?: number | null | undefined;
 }
 
@@ -64,13 +74,21 @@ export const ON_CALL_RULE_WHEN_TO_PAGE_SELECT: {
   whenToPage: true;
   workingHours: true;
   workingHoursTimezone: true;
+  workingHoursHolidayCalendarId: true;
   aiHoldTimeInMinutes: true;
 } = {
   whenToPage: true,
   workingHours: true,
   workingHoursTimezone: true,
+  workingHoursHolidayCalendarId: true,
   aiHoldTimeInMinutes: true,
 };
+
+/*
+ * The holidays of the calendars working-hours rules leave out, by the
+ * calendar's id (HolidayService getHolidaysOfRules).
+ */
+export type OnCallRuleHolidays = Map<string, Array<HolidayDates>>;
 
 export default class OnCallRulePagingHoldUtil {
   /*
@@ -83,6 +101,7 @@ export default class OnCallRulePagingHoldUtil {
     rule: OnCallRuleWhenToPageSettings,
     now: Date,
     ai?: OneUptimeAiHoldContext | undefined,
+    holidays?: OnCallRuleHolidays | undefined,
   ): OnCallRulePagingHold | null {
     if (rule.whenToPage === OnCallRuleWhenToPage.AfterOneUptimeAI) {
       return this.getAiHold(rule, now, ai);
@@ -96,6 +115,7 @@ export default class OnCallRulePagingHoldUtil {
       hours: rule.workingHours,
       timezone: rule.workingHoursTimezone,
       at: now,
+      holidays: this.getHolidaysOfRule(rule, holidays),
     });
 
     if (!pagingStartsAt) {
@@ -136,12 +156,31 @@ export default class OnCallRulePagingHoldUtil {
   public static isPagingNow(
     rule: OnCallRuleWhenToPageSettings,
     now: Date,
+    holidays?: OnCallRuleHolidays | undefined,
   ): boolean {
     if (rule.whenToPage === OnCallRuleWhenToPage.AfterOneUptimeAI) {
       return false;
     }
 
-    return this.getHold(rule, now) === null;
+    return this.getHold(rule, now, undefined, holidays) === null;
+  }
+
+  /*
+   * The holidays a working-hours rule leaves out: those of its holiday
+   * calendar, when it names one the engine read. None otherwise.
+   */
+  public static getHolidaysOfRule(
+    rule: OnCallRuleWhenToPageSettings,
+    holidays: OnCallRuleHolidays | undefined,
+  ): Array<HolidayDates> | undefined {
+    const calendarId: string =
+      rule.workingHoursHolidayCalendarId?.toString() || "";
+
+    if (!calendarId || !holidays) {
+      return undefined;
+    }
+
+    return holidays.get(calendarId.toLowerCase());
   }
 
   /*
@@ -202,8 +241,15 @@ export class OnCallRulePagingHolds {
   private readonly holdByPolicyId: Map<string, OnCallRulePagingHold | null> =
     new Map<string, OnCallRulePagingHold | null>();
 
-  public constructor(now?: Date | undefined) {
+  // The holidays the rules' working hours leave out, by calendar id.
+  private readonly holidays: OnCallRuleHolidays | undefined;
+
+  public constructor(
+    now?: Date | undefined,
+    holidays?: OnCallRuleHolidays | undefined,
+  ) {
     this.now = now || OneUptimeDate.getCurrentDate();
+    this.holidays = holidays;
   }
 
   /*
@@ -220,6 +266,7 @@ export class OnCallRulePagingHolds {
       rule,
       this.now,
       ai,
+      this.holidays,
     );
 
     for (const policyId of policyIds) {

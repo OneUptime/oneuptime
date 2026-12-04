@@ -1,4 +1,5 @@
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
+import HolidayCalendar from "Common/Models/DatabaseModels/HolidayCalendar";
 import AlertEpisodeOnCallRuleOwningTeam from "Common/Models/DatabaseModels/AlertEpisodeOnCallRuleOwningTeam";
 import AlertOnCallRuleOwningTeam from "Common/Models/DatabaseModels/AlertOnCallRuleOwningTeam";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -486,6 +487,20 @@ export const canOneUptimeAiRespondFirst: (
 
 export const WORKING_HOURS_TIMEZONE_DESCRIPTION: string = translationKey(
   "The time zone the working hours are in.",
+);
+
+/*
+ * The holidays the working hours leave out (#12639): a record that matches
+ * the rule on one is paged about when the working hours after it begin.
+ */
+export const WORKING_HOURS_HOLIDAYS_TITLE: string = translationKey("Holidays");
+
+export const WORKING_HOURS_HOLIDAYS_DESCRIPTION: string = translationKey(
+  "A holiday calendar whose holidays are not working days: what matches this rule on one is paged about on the next working day. Add calendars under On-Call > Holiday Calendars.",
+);
+
+export const WORKING_HOURS_HOLIDAYS_PLACEHOLDER: string = translationKey(
+  "None: every working day pages",
 );
 
 export const WORKING_HOURS_DESCRIPTION: string = translationKey(
@@ -1013,6 +1028,25 @@ export const getOnCallRuleActionFields: <TEntity>(
       collapsibleSection: moreFields,
       isListedWhileFolded: isNeverListedWhileFolded,
       onChange: keepWorkingHoursOnTheClock,
+    },
+    {
+      field: {
+        workingHoursHolidayCalendar: true,
+      } as unknown as SelectFormFields<TEntity>,
+      title: WORKING_HOURS_HOLIDAYS_TITLE,
+      description: WORKING_HOURS_HOLIDAYS_DESCRIPTION,
+      stepId: "on-call",
+      fieldType: FormFieldSchemaType.Dropdown,
+      dropdownModal: {
+        type: HolidayCalendar,
+        labelField: "name",
+        valueField: "_id",
+      },
+      placeholder: WORKING_HOURS_HOLIDAYS_PLACEHOLDER,
+      required: false,
+      showIf: isWorkingHoursRule,
+      collapsibleSection: moreFields,
+      isListedWhileFolded: isNeverListedWhileFolded,
     },
     // Last under More fields: the teams that alone may change the rule.
     getRuleOwningTeamsFormField<TEntity>({

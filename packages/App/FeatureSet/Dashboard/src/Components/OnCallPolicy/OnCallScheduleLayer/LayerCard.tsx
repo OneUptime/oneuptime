@@ -14,6 +14,12 @@ import {
   describeShiftOverride,
 } from "./OverridePresentation";
 import { OverrideUserInfo } from "./ScheduleOverrides";
+import {
+  HolidayCalendars,
+  getHolidayCalendarName,
+  getHolidaysOfLayer,
+} from "../HolidayCalendar/UseHolidayCalendars";
+import { HolidayDates } from "Common/Types/OnCallDutyPolicy/HolidayCalendar";
 import LayerUser from "./LayerUser";
 import { isEveryoneInLayerAway } from "./LayerUserAway";
 import {
@@ -50,6 +56,11 @@ export interface ComponentProps {
   users: Array<OnCallDutyPolicyScheduleLayerUser>;
   // The schedule's timezone — restriction hours are shown/entered in it (F1/F10).
   timezone?: string | undefined;
+  /*
+   * The project's holiday calendars (#12639): the layer's Holidays menu, and
+   * the holidays its preview leaves out. Left out, there are none.
+   */
+  holidayCalendars?: HolidayCalendars | undefined;
   index: number;
   total: number;
   isExpanded: boolean;
@@ -149,6 +160,18 @@ const LayerCard: FunctionComponent<ComponentProps> = (
     props.timezone,
   );
 
+  // The holidays the layer is off on, those of its calendar (#12639).
+  const layerHolidays: Array<HolidayDates> | undefined = getHolidaysOfLayer(
+    layer.holidayCalendarId,
+    props.holidayCalendars?.holidaysByCalendar,
+  );
+
+  // The calendar's name, for the chip beside the hours; null when it has none.
+  const holidayCalendarName: string | null = getHolidayCalendarName(
+    layer.holidayCalendarId,
+    props.holidayCalendars?.choices,
+  );
+
   /*
    * A cheap client-side rotation preview (using the SAME LayerUtil the server
    * and the calendar use) powers both the collapsed "on call now" line and the
@@ -185,6 +208,9 @@ const LayerCard: FunctionComponent<ComponentProps> = (
       })
       .join(";"),
     props.overridePolicyContextId,
+    // The holidays the layer is off on: another calendar, or its holidays read.
+    layer.holidayCalendarId?.toString() || "",
+    JSON.stringify(layerHolidays || null),
   ].join("|");
 
   const preview: LayerPreviewResult = useMemo(() => {
@@ -195,6 +221,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
       numberOfShifts: 6,
       overrides: props.overrides,
       currentOnCallDutyPolicyId: props.overridePolicyContextId || undefined,
+      holidays: layerHolidays,
     });
   }, [previewKey]);
 
@@ -498,6 +525,18 @@ const LayerCard: FunctionComponent<ComponentProps> = (
             {getAvatarStack()}
             <SummaryChip icon={IconProp.Refresh} text={rotationSummary} />
             <SummaryChip icon={IconProp.Clock} text={restrictionSummary} />
+            {holidayCalendarName !== null && (
+              <Pill
+                text={translator.translateTemplate(
+                  "Off on holidays: {{calendar}}",
+                  { calendar: holidayCalendarName },
+                )}
+                isUserContent={true}
+                tone={PillTone.Neutral}
+                icon={IconProp.Sun}
+                dataTestId="layer-card-holidays"
+              />
+            )}
           </div>
 
           {/*
@@ -721,6 +760,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
             <LayerConfigForm
               layer={layer}
               timezone={props.timezone}
+              holidayCalendars={props.holidayCalendars?.choices || null}
               onLayerChange={props.onLayerChange}
               focusesNameOnOpen={props.focusesNameOnOpen}
               disabled={props.actionsDisabled}

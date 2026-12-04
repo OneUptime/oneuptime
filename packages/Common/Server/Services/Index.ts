@@ -271,6 +271,8 @@ import ProjectOnCallCalendarFeedService from "./ProjectOnCallCalendarFeedService
 // The team's calendar link for scheduled maintenance
 import ScheduledMaintenanceCalendarFeedService from "./ScheduledMaintenanceCalendarFeedService";
 import ScheduledMaintenanceExternalCalendarService from "./ScheduledMaintenanceExternalCalendarService";
+import HolidayCalendarService from "./HolidayCalendarService";
+import HolidayService from "./HolidayService";
 import ScheduledMaintenanceExternalCalendarEventService from "./ScheduledMaintenanceExternalCalendarEventService";
 import UserOnCallShiftReminderService from "./UserOnCallShiftReminderService";
 import UserOnCallShiftReminderLogService from "./UserOnCallShiftReminderLogService";
@@ -1090,6 +1092,8 @@ const services: Array<BaseService> = [
   ScheduledMaintenanceCalendarFeedService,
   ScheduledMaintenanceExternalCalendarService,
   ScheduledMaintenanceExternalCalendarEventService,
+  HolidayCalendarService,
+  HolidayService,
   UserOnCallShiftReminderService,
   UserOnCallShiftReminderLogService,
   OnCallDutyPolicyScheduleLayerService,

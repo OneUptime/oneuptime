@@ -60,6 +60,8 @@ const TABLES_READ: Array<string> = [
   "AlertSeverity",
   "CodeRepository",
   "ExternalMcpServer",
+  // An on-call rule's working-hours holidays (#12639).
+  "HolidayCalendar",
   "IncidentRole",
   "IncidentSeverity",
   "Label",

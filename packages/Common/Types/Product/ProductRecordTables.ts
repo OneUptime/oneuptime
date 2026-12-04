@@ -149,6 +149,9 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "AlertVideoCall",
   ],
   [ProductKey.OnCall]: [
+    // The days a schedule layer is off on, and working hours leave out.
+    "HolidayCalendar",
+    "Holiday",
     "OnCallDutyPolicy",
     "OnCallDutyPolicyCustomField",
     "OnCallDutyPolicyEscalationRule",

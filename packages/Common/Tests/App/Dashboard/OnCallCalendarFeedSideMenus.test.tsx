@@ -135,13 +135,15 @@ describe("On-Call Duty side menu - Calendar Feeds item", () => {
     /*
      * The two views of the schedules come first - the list and the timeline
      * of all of them - then User Overrides, which changes who they page
-     * and which the timeline draws (#9701), and the feeds that export them
-     * follow: set up once, opened far less often.
+     * and which the timeline draws (#9701), then the holiday calendars their
+     * layers are off on (#12639), and the feeds that export them follow:
+     * set up once, opened far less often.
      */
     expect(titles).toEqual([
       "On-Call Schedules",
       "Schedule Timeline",
       "User Overrides",
+      "Holiday Calendars",
       "Calendar Feeds",
     ]);
 

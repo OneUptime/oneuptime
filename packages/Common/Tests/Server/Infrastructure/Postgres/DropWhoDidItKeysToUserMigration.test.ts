@@ -10,6 +10,8 @@ import {
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 import UserAttribution from "../../../../Types/Database/UserAttribution";
 import { beforeAll, describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
 import { DataSource, DefaultNamingStrategy, QueryRunner } from "typeorm";
 import { EntityMetadata } from "typeorm/metadata/EntityMetadata";
 import { RelationMetadata } from "typeorm/metadata/RelationMetadata";
@@ -50,6 +52,28 @@ const KEYS: Array<Key> = TABLES.flatMap((table: string): Array<Key> => {
 function labelOf(key: { table: string; column: string }): string {
   return `${key.table}.${key.column}`;
 }
+
+/*
+ * The tables made after this migration, each by a migration of its own
+ * that makes its columns that say who did something with no key to "User"
+ * from the start: this one has none of theirs to drop.
+ */
+const MADE_WITH_NO_KEY: ReadonlyArray<{
+  table: string;
+  migration: string;
+}> = [
+  // The holiday calendars a schedule layer and a working-hours rule name (#12639).
+  ...["HolidayCalendar", "Holiday"].map(
+    (table: string): { table: string; migration: string } => {
+      return { table, migration: "1809189480000-AddHolidayCalendars.ts" };
+    },
+  ),
+];
+
+const MIGRATIONS_FOLDER: string = path.resolve(
+  __dirname,
+  "../../../../Server/Infrastructure/Postgres/SchemaMigrations",
+);
 
 // The person an event feed's item is about.
 const FEED_ITEM_PERSON: RegExp = /Feed\.userId$/;
@@ -157,7 +181,7 @@ describe("which keys", () => {
     expect(TABLES).toEqual([...TABLES].sort());
   });
 
-  test('each is a relation of a model to "User" that keeps no key now, and every such relation is here - but who last changed a record, which never had one', () => {
+  test('each is a relation of a model to "User" that keeps no key now, and every such relation is here - but who last changed a record, which never had one, and the tables made after it, made with none', () => {
     const lastModifiedBy: Array<string> = relationsToUserWithNoKey().filter(
       (label: string): boolean => {
         return label.endsWith(".lastModifiedByUserId");
@@ -171,13 +195,59 @@ describe("which keys", () => {
       }).length,
     );
 
+    const madeWithNoKey: Array<string> = MADE_WITH_NO_KEY.map(
+      (made: { table: string }): string => {
+        return made.table;
+      },
+    );
+
     expect(
       relationsToUserWithNoKey()
         .filter((label: string): boolean => {
-          return !label.endsWith(".lastModifiedByUserId");
+          return (
+            !label.endsWith(".lastModifiedByUserId") &&
+            !madeWithNoKey.includes(label.split(".")[0]!)
+          );
         })
         .sort(),
     ).toEqual(KEYS.map(labelOf).sort());
+  });
+
+  test('a table made after it is made with no key to "User", by a migration registered after it', () => {
+    const names: Array<string> = SchemaMigrations.map(
+      (migration: { name: string }): string => {
+        return migration.name;
+      },
+    );
+
+    for (const made of MADE_WITH_NO_KEY) {
+      const source: string = fs.readFileSync(
+        path.join(MIGRATIONS_FOLDER, made.migration),
+        "utf8",
+      );
+
+      // Made there, and none of its keys is one this migration drops.
+      expect(source).toContain(`CREATE TABLE "${made.table}"`);
+      expect(TABLES).not.toContain(made.table);
+
+      // Neither its up nor its down gives the table a key to "User".
+      expect(
+        source.split("\n").filter((line: string): boolean => {
+          return (
+            line.includes(`"${made.table}"`) &&
+            line.includes('REFERENCES "User"')
+          );
+        }),
+      ).toEqual([]);
+
+      const className: string = `${made.migration
+        .replace(/^\d+-/, "")
+        .replace(/\.ts$/, "")}${made.migration.split("-")[0]}`;
+
+      expect(names.indexOf(className)).toBeGreaterThan(
+        names.indexOf("DropWhoDidItKeysToUser1809189200000"),
+      );
+    }
   });
 
   test("who did something, the person on each feed's item, and the people on an exception's activity", () => {

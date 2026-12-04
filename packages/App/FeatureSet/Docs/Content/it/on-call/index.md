@@ -87,7 +87,7 @@ Aprite **Reperibilità** dal menu **Prodotti** nella barra superiore. Si apre su
 | Sezione | Pagine |
 | --- | --- |
 | **Policy** | **Policy di reperibilità**, **Prontezza**: chi le vostre policy raggiungono davvero, e **Policy chiamate in entrata**: un numero di telefono che fa squillare chi è reperibile |
-| **Pianificazioni** | **Pianificazioni di reperibilità**, **Cronologia delle reperibilità**, **Sostituzioni utente**: chi sostituisce qualcuno mentre è assente, e **Feed calendario** |
+| **Pianificazioni** | **Pianificazioni di reperibilità**, **Cronologia delle reperibilità**, **Sostituzioni utente**: chi sostituisce qualcuno mentre è assente, **Calendari delle festività**: le festività, registrate una sola volta per i livelli e gli orari di lavoro che le escludono, e **Feed calendario** |
 | **Avanzato** | **Log di esecuzione** e **Policy archiviate** |
 | **Report** | **Tempo di reperibilità dell'utente**: per quanto tempo ogni persona è stata reperibile |
 | **Area di lavoro** | **Slack**, **Microsoft Teams** e **Mattermost**: regole che pubblicano gli eventi di reperibilità in un canale |

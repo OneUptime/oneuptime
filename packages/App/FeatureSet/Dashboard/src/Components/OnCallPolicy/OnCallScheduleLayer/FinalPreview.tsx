@@ -1,4 +1,7 @@
 import LayersPreview from "./LayersPreview";
+import useHolidayCalendars, {
+  HolidayCalendars,
+} from "../HolidayCalendar/UseHolidayCalendars";
 import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import {
   SCHEDULE_FINAL_SCHEDULE_DESCRIPTION,
@@ -43,6 +46,8 @@ const Layers: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const [isLoading, setIsLoading] = React.useState<boolean>(false);
+  // The holidays the layers are off on, drawn as the server pages (#12639).
+  const holidayCalendars: HolidayCalendars = useHolidayCalendars();
 
   const [layers, setLayers] = React.useState<
     Array<OnCallDutyPolicyScheduleLayer>
@@ -104,6 +109,7 @@ const Layers: FunctionComponent<ComponentProps> = (
             onCallDutyPolicyScheduleId: true,
             projectId: true,
             handOffTime: true,
+            holidayCalendarId: true,
           },
           sort: {
             order: SortOrder.Ascending,
@@ -223,6 +229,7 @@ const Layers: FunctionComponent<ComponentProps> = (
             allLayerUsers={layerUsers}
             timezone={scheduleTimezone}
             onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
+            holidaysByCalendar={holidayCalendars.holidaysByCalendar}
           />
         </Card>
       )}

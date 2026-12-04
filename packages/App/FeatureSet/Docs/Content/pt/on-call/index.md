@@ -87,7 +87,7 @@ Abra **Plantão** pelo menu **Produtos** na barra superior. Ele abre em **Polít
 | Seção | Páginas |
 | --- | --- |
 | **Políticas** | **Políticas de plantão**, **Prontidão**: quem suas políticas realmente alcançam, e **Políticas de chamadas recebidas**: um número de telefone que toca para quem está de plantão |
-| **Agendamentos** | **Agendamentos de plantão**, **Linha do tempo de plantões**, **Substituições de usuário**: quem cobre alguém enquanto essa pessoa está ausente, e **Feeds de calendário** |
+| **Agendamentos** | **Agendamentos de plantão**, **Linha do tempo de plantões**, **Substituições de usuário**: quem cobre alguém enquanto essa pessoa está ausente, **Calendários de feriados**: os feriados, guardados uma única vez para as camadas e os horários comerciais que os deixam de fora, e **Feeds de calendário** |
 | **Avançado** | **Registros de execução** e **Políticas arquivadas** |
 | **Relatórios** | **Tempo de plantão do usuário**: quanto tempo cada pessoa ficou de plantão |
 | **Espaço de trabalho** | **Slack**, **Microsoft Teams** e **Mattermost**: regras que publicam eventos de plantão em um canal |
