@@ -496,6 +496,8 @@ export enum InstallationHealthFindingId {
   NetworkTlsFailed = "network-tls-failed",
   NetworkProxyFailed = "network-proxy-failed",
   InsecureTlsBypass = "insecure-tls-bypass",
+  // PostgreSQL reached over TLS without checking its certificate (#12856).
+  DatabaseTlsUnverified = "database-tls-unverified",
   ShippedEncryptionSecret = "shipped-encryption-secret",
   /*
    * What the app says once at boot (#12774): REGISTER_PROBE_KEY or
@@ -1810,6 +1812,23 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Remove NODE_TLS_REJECT_UNAUTHORIZED=0 and configure your custom CA certificate via NODE_EXTRA_CA_CERTS instead.",
     ),
   },
+  [InstallationHealthFindingId.DatabaseTlsUnverified]: {
+    title: translationKey("PostgreSQL TLS certificate"),
+    words: translationKey(
+      "OneUptime connects to PostgreSQL over TLS but does not check its certificate (DATABASE_SSL_REJECT_UNAUTHORIZED is not true), even against a CA it was given: whoever can get between them can pose as the database and read what OneUptime sends it.",
+    ),
+    fix: translationKey(
+      "Have OneUptime check the certificate: DATABASE_SSL_REJECT_UNAUTHORIZED=true in config.env on Docker Compose, externalPostgres.ssl.verify: true in the Helm values on Kubernetes. Give the CA that signed it too, unless a public CA did.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Set DATABASE_SSL_REJECT_UNAUTHORIZED=true in config.env, with the CA that signed the certificate in DATABASE_SSL_CA unless a public CA did, and run npm start.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Set externalPostgres.ssl.verify: true in the Helm values, with the CA that signed the certificate in externalPostgres.ssl.ca unless a public CA did, and run helm upgrade.",
+      ),
+    },
+  },
   [InstallationHealthFindingId.ShippedEncryptionSecret]: {
     title: translationKey("Encryption secret"),
     words: translationKey(
@@ -2770,6 +2789,12 @@ export interface InstallationHealthSharedVisitorAddress {
 // Runtime security and environment variable traps.
 export interface InstallationHealthRuntimeConfig {
   isTlsVerifyDisabled?: boolean | undefined;
+  /*
+   * PostgreSQL reached over TLS without checking its certificate
+   * (DATABASE_SSL_REJECT_UNAUTHORIZED not true, #12856). Left out by a
+   * server from before it.
+   */
+  isDatabaseTlsUnverified?: boolean | undefined;
   isEncryptionSecretShipped?: boolean | undefined;
   /*
    * What the app says once at boot (#12774, Server/Utils/InstanceHealth/
@@ -4307,6 +4332,21 @@ export default class InstallationHealthUtil {
       findings.push(
         ...InstallationHealthUtil.bootWarningFindings(config, facts),
       );
+
+      /*
+       * A warning, not a fix: until the next major version, a CA given
+       * without verification on is not checked by default (#12856).
+       */
+      if (config.isDatabaseTlsUnverified === true) {
+        findings.push(
+          InstallationHealthUtil.ofCatalogue({
+            id: InstallationHealthFindingId.DatabaseTlsUnverified,
+            level: InstallationHealthLevel.Warn,
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
+            installKind: facts.installKind,
+          }),
+        );
+      }
 
       if (config.isTelemetryFireAndForget === true) {
         findings.push(

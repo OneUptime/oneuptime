@@ -28,6 +28,7 @@ import SchemaMigrationWait, {
 import ClickhouseSchemaSyncWait from "./Postgres/ClickhouseSchemaSyncWait";
 import { SchemaMigrationRunnerLockTimeoutError } from "./Postgres/SchemaMigrationRunnerLock";
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
+import PostgresTlsVerification from "./Postgres/PostgresTlsVerification";
 import MigrationRunRecorder from "../Utils/Database/MigrationRunRecorder";
 import { recordSchemaMigrationsRan } from "./Postgres/SchemaMigrationsRanChange";
 import Exception from "../../Types/Exception/Exception";
@@ -434,6 +435,12 @@ export default class Database {
     const runsSchemaMigrations: boolean =
       (dataSourceOptions as { migrationsRun?: boolean }).migrationsRun === true;
 
+    /*
+     * Whether the line that PostgreSQL's certificate did not verify was
+     * said: once, on the first round it failed so (#12856).
+     */
+    let isTlsVerificationFailureLogged: boolean = false;
+
     try {
       /*
        * Each round connects, and applies or waits for the schema migrations;
@@ -522,6 +529,22 @@ export default class Database {
             this.dataSource = dataSource;
             return dataSource;
           } catch (err) {
+            /*
+             * A certificate that did not verify: say that it was TLS
+             * verification that refused it, and what to set (#12856).
+             * DatastoreWait says each round that TLS failed; the App waits
+             * at boot without giving up, so this is said on the first.
+             */
+            const tlsVerificationFailure: string | null =
+              isTlsVerificationFailureLogged
+                ? null
+                : PostgresTlsVerification.describe(err);
+
+            if (tlsVerificationFailure) {
+              logger.error(tlsVerificationFailure);
+              isTlsVerificationFailureLogged = true;
+            }
+
             /*
              * As initialize() did when a migration failed: drop the pool,
              * without letting a failure to close it replace the real error.
