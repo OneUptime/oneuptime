@@ -53,7 +53,7 @@
         "start": "node ./Scripts/Install/Preflight.js && node ./Scripts/Install/GenerateDatabasePassword.js && node ./Scripts/Install/ReplacePlaceholderSecrets.js && node ./Scripts/Install/FollowIngressPort.js && node ./Scripts/Install/CheckIngressPorts.js && sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services && npm run status-check && node ./Scripts/Install/Doctor.js --after-start",
         "doctor": "node ./Scripts/Install/Doctor.js",
         "ps": "sh ./Scripts/Install/WithConfig.sh docker compose ps",
-        "save-logs": "sh ./Scripts/Install/WithConfig.sh docker compose logs --tail=100000 $npm_config_services > logs.txt",
+        "save-logs": "sh ./Scripts/Install/WithConfig.sh docker compose logs --timestamps --tail=100000 $npm_config_services > logs.txt",
         "logs": "sh ./Scripts/Install/WithConfig.sh docker compose logs --tail=100 $npm_config_services",
         "follow-logs": "sh ./Scripts/Install/WithConfig.sh docker compose logs -f --tail=100 $npm_config_services",
         "write-logs": "sh ./Scripts/Install/WithConfig.sh docker compose logs -f $npm_config_services > logs.txt",

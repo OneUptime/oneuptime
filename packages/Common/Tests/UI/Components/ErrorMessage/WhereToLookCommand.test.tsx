@@ -10,6 +10,10 @@ import {
   WHERE_TO_LOOK_COMMANDS,
 } from "../../../../Types/Exception/UnexplainedError";
 import { withoutIsolateMarks } from "../../../Helpers/IsolateMarks";
+import {
+  logsCommandWithReference,
+  withReferenceInCommand,
+} from "../../../Helpers/WhereToLookWithReference";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import fs from "fs";
@@ -51,6 +55,10 @@ import {
  * sentence. Each sentence stays one translation key: every locale writes the
  * command as English does, and the drawn sentence is split at it, its words
  * around it unchanged.
+ *
+ * A failure with a reference draws its logs command with the reference
+ * filled in, and copies it so (#12824): `npm run doctor -- --logs
+ * --reference a1b2c3d4` prints the lines every service logged around it.
  */
 
 jest.mock("../../../../UI/Config", () => {
@@ -227,6 +235,43 @@ describe("the command in a where-to-look sentence", () => {
     expect(splitAtWhereToLookCommand(null)).toBe(null);
   });
 
+  test("given a failure's reference, the logs command is drawn with it, and only the logs command (#12824)", () => {
+    expect(
+      splitAtWhereToLookCommand(
+        UnexplainedErrorWords.adminWhereToLookWithReference,
+        REFERENCE,
+      ),
+    ).toEqual({
+      before: "To see what failed, run ",
+      command: `npm run doctor -- --logs --reference ${REFERENCE}`,
+      after: " in the server's oneuptime folder and look for this reference.",
+    });
+    // The server-down sentence's command looks into no failure's logs.
+    expect(
+      splitAtWhereToLookCommand(
+        UnexplainedErrorWords.serverDownWhereToLook,
+        REFERENCE,
+      )?.command,
+    ).toBe("npm run doctor");
+    // Only a reference: never words of the page put into a command.
+    for (const notAReference of [
+      null,
+      undefined,
+      "",
+      "a1b2c3",
+      "A1B2C3D4",
+      "a1b2c3d4; rm -rf /",
+    ]) {
+      expect(
+        splitAtWhereToLookCommand(
+          UnexplainedErrorWords.adminWhereToLookWithReference,
+          notAReference,
+        )?.command,
+      ).toBe("npm run doctor -- --logs");
+    }
+    expect(splitAtWhereToLookCommand(null, REFERENCE)).toBe(null);
+  });
+
   /*
    * What lets one translation key be split: every locale of every app that
    * carries the sentence writes its command exactly as English does, once
@@ -282,13 +327,14 @@ describe.each(["en", "de", "fa", "ar"])("in %s", (language: string) => {
 
     expect(code.tagName).toBe("CODE");
     expect(code).toHaveAttribute("dir", "ltr");
-    expect(code.textContent).toBe("npm run doctor -- --logs");
+    // With the failure's reference filled in (#12824).
+    expect(code.textContent).toBe(logsCommandWithReference(REFERENCE));
     expect(box).toHaveClass("whitespace-nowrap");
     expect(box).toHaveClass("inline-flex");
     // An icon: its name is heard, not read in the line.
     expect(button.textContent).toBe("");
     expect(withoutIsolateMarks(line.textContent || "")).toBe(
-      `${translated(UnexplainedErrorWords.adminWhereToLookWithReference)} ${translated(UnexplainedErrorWords.openHealth)}`,
+      `${withReferenceInCommand(translated(UnexplainedErrorWords.adminWhereToLookWithReference), REFERENCE)} ${translated(UnexplainedErrorWords.openHealth)}`,
     );
   });
 
@@ -302,11 +348,14 @@ describe.each(["en", "de", "fa", "ar"])("in %s", (language: string) => {
     const { box, code } = commandIn(line);
 
     expect(code).toHaveAttribute("dir", "ltr");
-    expect(code.textContent).toBe("npm run doctor -- --logs");
+    expect(code.textContent).toBe(logsCommandWithReference(REFERENCE));
     expect(box).toHaveClass("whitespace-nowrap");
     expect(result.getByTestId("sentence").lastElementChild).toBe(line);
     expect(withoutIsolateMarks(line.textContent || "")).toContain(
-      translated(UnexplainedErrorWords.adminWhereToLookWithReference),
+      withReferenceInCommand(
+        translated(UnexplainedErrorWords.adminWhereToLookWithReference),
+        REFERENCE,
+      ),
     );
   });
 
@@ -377,7 +426,8 @@ describe("its copy button", () => {
   });
 
   test.each([
-    [WITH_REFERENCE, "npm run doctor -- --logs"],
+    [WITH_REFERENCE, logsCommandWithReference(REFERENCE)],
+    [UNEXPLAINED_ERROR_MESSAGES.server, "npm run doctor -- --logs"],
     [SERVER_DOWN_MESSAGE, "npm run doctor"],
   ])(
     "copies exactly the command (%s)",
@@ -418,7 +468,7 @@ describe("its copy button", () => {
     });
 
     expect(writeText.mock.calls).toEqual([
-      ["npm run doctor -- --logs"],
+      [logsCommandWithReference(REFERENCE)],
       [REFERENCE],
     ]);
   });

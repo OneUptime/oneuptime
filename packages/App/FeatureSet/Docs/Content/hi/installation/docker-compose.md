@@ -639,6 +639,12 @@ When OneUptime is not ready, the doctor asks the app what it sees of itself from
 npm run doctor -- --logs
 ```
 
+It shows the errors of the last hour, each with its time. To read further back, add how far, such as `--since 6h` or `--since 2d`, or a date, such as `--since 2026-12-01`. An error message in OneUptime that gives a reference names the command that finds it, with the reference filled in. It prints each line that names the reference, with the lines its service logged just before and after, from the last 24 hours unless `--since` says otherwise:
+
+```bash
+npm run doctor -- --logs --reference 1a2b3c4d
+```
+
 जब ✗ से चिह्नित किसी चीज़ को ठीक करना हो, तो यह कोड `1` के साथ ख़त्म होता है, ताकि कोई स्क्रिप्ट इसे चला सके। Admin Dashboard **OneUptime स्वास्थ्य** के सबसे ऊपर दिखाता है कि OneUptime अपने बारे में क्या देखता है, और Kubernetes पर `HelmChart/Public/diagnose.sh` इसे छापता है, फिर लोग जो पता खोलते हैं उसे और उसके प्रमाणपत्र को भी जाँचता है।
 
 ## समस्या निवारण

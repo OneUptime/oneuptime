@@ -289,8 +289,10 @@ export const UnexplainedErrorWords: {
  * exactly as it is here (Locales/ARABIC.md), so the translated sentence is
  * split at it. Longest first: one holds the other.
  */
+const LOGS_COMMAND: string = "npm run doctor -- --logs";
+
 export const WHERE_TO_LOOK_COMMANDS: ReadonlyArray<string> = [
-  "npm run doctor -- --logs",
+  LOGS_COMMAND,
   "npm run doctor",
 ];
 
@@ -304,11 +306,20 @@ export interface WhereToLookParts {
  * A where-to-look sentence, in any language, split at the command it names;
  * null when it names none (a proxy's limit, or a locale that wrote the
  * command some other way), which is then drawn as words.
+ *
+ * Given the failure's reference, the logs command is drawn, and copied,
+ * with it (#12824): `npm run doctor -- --logs --reference 1a2b3c4d` prints
+ * the lines every service logged around it, however many lines and newer
+ * errors came after, where `npm run doctor -- --logs` alone shows only the
+ * last errors of each service. Every locale names the command as English
+ * does, so the reference is put in where it is drawn, in any language.
  */
 export const splitAtWhereToLookCommand: (
   text: string | null | undefined,
+  reference?: string | null | undefined,
 ) => WhereToLookParts | null = (
   text: string | null | undefined,
+  reference?: string | null | undefined,
 ): WhereToLookParts | null => {
   const sentence: string = text || "";
 
@@ -318,7 +329,10 @@ export const splitAtWhereToLookCommand: (
     if (at !== -1) {
       return {
         before: sentence.substring(0, at),
-        command: command,
+        command:
+          command === LOGS_COMMAND && isErrorReference(reference)
+            ? `${command} --reference ${reference}`
+            : command,
         after: sentence.substring(at + command.length),
       };
     }

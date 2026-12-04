@@ -23,6 +23,20 @@ const {
   datastoreFindings,
 } = require("./DoctorInContainers");
 const {
+  DEFAULT_REFERENCE_SINCE,
+  DEFAULT_SINCE,
+  ERRORS_PER_SERVICE,
+  LINES_BEFORE_REFERENCE,
+  LOG_READ_TIMEOUT_MS,
+  defaultStreamCommand,
+  logSearchOf,
+  referenceOf,
+  shownLineOf,
+  sinceOf,
+  streamOverRunCommand,
+  windowWordsOf,
+} = require("./DoctorLogs");
+const {
   CONFIG_FILE,
   dockerFindings,
   freeDiskBytes,
@@ -101,7 +115,12 @@ const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
  * something is, 2 when the doctor itself failed.
  *
  *   npm run doctor               the list
- *   npm run doctor -- --logs     and recent errors from every service
+ *   npm run doctor -- --logs     and the errors every service logged in the
+ *                                last hour, each with its time (--since 6h,
+ *                                2d or a date: another window)
+ *   npm run doctor -- --logs --reference 1a2b3c4d
+ *                                and the lines that name the reference an
+ *                                error message gave (DoctorLogs.js, #12824)
  *   npm run doctor -- --all      and what passed, marked ✓
  *
  * `npm start` ends with `--after-start`: the configuration checks and the
@@ -131,10 +150,6 @@ const LOG_LINES = 12;
 // How far back a finding looks for the line that says what failed, and how many frames of a stack trace it shows.
 const ERROR_SEARCH_LINES = 200;
 const STACK_FRAMES_SHOWN = 3;
-// How far back --logs reads each service's log, and how many errors it shows.
-const ERROR_SCAN_LINES = 500;
-const ERRORS_PER_SERVICE = 5;
-
 // A certificate that expires sooner than this is worth a look.
 const CERTIFICATE_WARN_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -1155,44 +1170,164 @@ const withWaitingServices = (findings, waiting) => {
 };
 
 /*
+ * What --logs reads of the logs (DoctorLogs.js): the errors of each
+ * service, a line that reports one and is no stack frame; or, given a
+ * reference, the places that name it.
+ */
+const logSearchFor = (reference) => {
+  return logSearchOf({
+    reference: reference,
+    isErrorLine: (text) => {
+      return ERROR_LINE.test(text) && !STACK_FRAME_LINE.test(text);
+    },
+    isFrame: (text) => {
+      return STACK_FRAME_LINE.test(text);
+    },
+  });
+};
+
+/*
  * Pure: the recent errors of every service, from `docker compose logs`
- * (each line "service-1  | ..."), the last few of each, with the service
- * named. For --logs.
+ * (each line "service-1  | ...", with its time first under --timestamps),
+ * the last few of each, with the service named and each line's time. For
+ * --logs.
  */
 const recentErrorsOf = (output) => {
-  const byService = new Map();
+  const search = logSearchFor(null);
 
   for (const rawLine of String(output || "").split("\n")) {
-    const bar = rawLine.indexOf(" | ");
-
-    if (bar === -1 || bar > 60) {
-      continue;
-    }
-
-    const service = rawLine.slice(0, bar).trim().replace(/-\d+$/, "");
-    const line = rawLine.slice(bar + 3).trimEnd();
-
-    if (!service || !ERROR_LINE.test(line)) {
-      continue;
-    }
-
-    if (!byService.has(service)) {
-      byService.set(service, []);
-    }
-
-    byService.get(service).push(line);
+    search.add(rawLine);
   }
 
-  const errors = [];
+  return search.errors().map((entry) => {
+    return { service: entry.service, lines: entry.lines.map(shownLineOf) };
+  });
+};
 
-  for (const entry of byService.entries()) {
-    errors.push({
-      service: entry[0],
-      lines: entry[1].slice(-ERRORS_PER_SERVICE),
-    });
+/*
+ * A place a reference is named (DoctorLogs.js's places()), as --reference
+ * shows it: the last LINES_BEFORE_REFERENCE lines its container logged
+ * before, then the lines from the first that names it. Each line with its
+ * time; a stack frame without, its run cut to its first few.
+ */
+const referencePlaceLinesOf = (place) => {
+  const lineOf = (entry) => {
+    return STACK_FRAME_LINE.test(entry.text) ? entry.text : shownLineOf(entry);
+  };
+
+  return withFewerFramesOf(place.before.map(lineOf))
+    .slice(-LINES_BEFORE_REFERENCE)
+    .concat(withFewerFramesOf(place.lines.map(lineOf)));
+};
+
+/*
+ * An option's value in argv, "--since 6h" or "--since=6h": undefined when
+ * the option is not there, "" when it is with no value.
+ */
+const optionValueOf = (argv, name) => {
+  for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] === name) {
+      const next = argv[index + 1];
+
+      return next === undefined || next.startsWith("--") ? "" : next;
+    }
+
+    if (argv[index].startsWith(`${name}=`)) {
+      return argv[index].slice(name.length + 1);
+    }
   }
 
-  return errors;
+  return undefined;
+};
+
+/*
+ * What --logs prints after the findings: the errors of every service in
+ * the window, each with its time, or the places that name the reference.
+ * Reads `docker compose logs --timestamps --since <window>` a line at a
+ * time (streamInCwd), so a busy server's long window fills no buffer.
+ */
+const logsSectionOf = async (streamInCwd, since, reference) => {
+  const search = logSearchFor(reference);
+  const window = windowWordsOf(since);
+  const result = await streamInCwd(
+    "docker",
+    ["compose", "logs", "--no-color", "--timestamps", "--since", since],
+    search.add,
+  );
+  const lines = [""];
+  const timedOut = Boolean(
+    result && result.error && result.error.code === "ETIMEDOUT",
+  );
+
+  if (!timedOut && !succeeded(result)) {
+    const said = String((result && result.stderr) || "")
+      .split("\n")
+      .filter((line) => {
+        return line.trim().length > 0;
+      })[0];
+    const reason =
+      said ||
+      (result && result.error && (result.error.code || result.error.message)) ||
+      `exit code ${result ? result.status : "unknown"}`;
+
+    lines.push(`The services' logs could not be read (${reason}).`);
+    return lines;
+  }
+
+  if (reference) {
+    const places = search.places();
+
+    if (places.length === 0) {
+      lines.push(
+        `No service logged a line that names reference ${reference} ${window}.`,
+        `If the error is older, say how far back to look, such as npm run doctor -- --logs --reference ${reference} --since 7d.`,
+      );
+    } else {
+      lines.push(`Lines that name reference ${reference}, ${window}:`);
+
+      for (const place of places) {
+        lines.push(`  ${place.service}`);
+
+        for (const line of referencePlaceLinesOf(place)) {
+          lines.push(`    ${line}`);
+        }
+      }
+
+      const hidden = search.found() - search.shown();
+
+      if (hidden > 0) {
+        lines.push(
+          `${hidden} more ${hidden === 1 ? "line names" : "lines name"} it after these.`,
+        );
+      }
+    }
+  } else {
+    const errors = search.errors();
+
+    if (errors.length === 0) {
+      lines.push(`No service logged an error ${window}.`);
+    } else {
+      lines.push(
+        `Errors ${window}, the last ${ERRORS_PER_SERVICE} of each service:`,
+      );
+
+      for (const entry of errors) {
+        lines.push(`  ${entry.service}`);
+
+        for (const line of entry.lines) {
+          lines.push(`    ${shownLineOf(line)}`);
+        }
+      }
+    }
+  }
+
+  if (timedOut) {
+    lines.push(
+      `Reading the logs took more than ${Math.round(LOG_READ_TIMEOUT_MS / 60000)} minutes, so only part of the window was read: a shorter --since reads less.`,
+    );
+  }
+
+  return lines;
 };
 
 // The address the server is opened at, from HOST and HTTP_PROTOCOL.
@@ -1923,8 +2058,10 @@ const succeeded = (result) => {
  * something is marked ✗, 0 otherwise (always 0 after `npm start`).
  * Options, every effect passed in: cwd, env, log, argv, runCommand
  * (spawnSync's signature; its options may hold `input`, for standard
- * input), request(url, { method, headers }),
- * certificate(hostname, port), interfaces, now.
+ * input), streamCommand(command, args, options, onLine) for the logs
+ * (runCommand's output, a line at a time, when not given),
+ * request(url, { method, headers }), certificate(hostname, port),
+ * interfaces, now.
  */
 const run = async (options) => {
   const given = options || {};
@@ -1940,8 +2077,52 @@ const run = async (options) => {
 
   const afterStart = argv.indexOf("--after-start") !== -1;
   const showAll = argv.indexOf("--all") !== -1;
-  const showLogs = argv.indexOf("--logs") !== -1;
   const shouldFix = argv.indexOf("--fix") !== -1;
+  // --since and --reference read the logs too, as --logs does (#12824).
+  const givenSince = optionValueOf(argv, "--since");
+  const givenReference = optionValueOf(argv, "--reference");
+  const showLogs =
+    argv.indexOf("--logs") !== -1 ||
+    givenSince !== undefined ||
+    givenReference !== undefined;
+  const reference =
+    givenReference === undefined ? null : referenceOf(givenReference);
+  const since =
+    givenSince === undefined
+      ? reference
+        ? DEFAULT_REFERENCE_SINCE
+        : DEFAULT_SINCE
+      : sinceOf(givenSince);
+
+  if (since === null) {
+    log(
+      linesOf(
+        finding(
+          "fix",
+          givenSince
+            ? `--since ${givenSince} is not a time to read the logs from.`
+            : "--since needs how far back to read the logs.",
+          "Give how far back to read, such as --since 30m, --since 6h or --since 2d, or a date, such as --since 2026-12-04.",
+        ),
+      ).join("\n"),
+    );
+    return 2;
+  }
+
+  if (givenReference !== undefined && reference === null) {
+    log(
+      linesOf(
+        finding(
+          "fix",
+          givenReference
+            ? `--reference ${givenReference} is not a reference.`
+            : "--reference needs the reference to look for.",
+          "Give the reference the error message shows, such as --reference 1a2b3c4d.",
+        ),
+      ).join("\n"),
+    );
+    return 2;
+  }
 
   const findings = [];
   const add = (list) => {
@@ -1998,6 +2179,16 @@ const run = async (options) => {
       args,
       Object.assign({ cwd: cwd, env: composeEnv }, extra || {}),
     );
+  };
+  // A command's output a line at a time, for --logs.
+  const streamInCwd = (command, args, onLine) => {
+    const stream =
+      given.streamCommand ||
+      (given.runCommand
+        ? streamOverRunCommand(given.runCommand)
+        : defaultStreamCommand);
+
+    return stream(command, args, { cwd: cwd, env: composeEnv }, onLine);
   };
   // What a finding shows of a service's log (logDetailsOf).
   const logsOf = (service, lines) => {
@@ -2317,31 +2508,8 @@ const run = async (options) => {
   }
 
   if (showLogs && dockerWorks) {
-    const result = runInCwd("docker", [
-      "compose",
-      "logs",
-      "--no-color",
-      "--tail",
-      String(ERROR_SCAN_LINES),
-    ]);
-    const errors = succeeded(result) ? recentErrorsOf(result.stdout) : [];
-
-    log("");
-
-    if (errors.length === 0) {
-      log(
-        `No errors in the last ${ERROR_SCAN_LINES} lines of any service's log.`,
-      );
-    } else {
-      log("Recent errors, by service:");
-
-      for (const entry of errors) {
-        log(`  ${entry.service}`);
-
-        for (const line of entry.lines) {
-          log(`    ${line}`);
-        }
-      }
+    for (const line of await logsSectionOf(streamInCwd, since, reference)) {
+      log(line);
     }
   }
 
@@ -2408,6 +2576,9 @@ module.exports = {
   withWaitingServices,
   heapOutOfMemoryHint,
   recentErrorsOf,
+  referencePlaceLinesOf,
+  optionValueOf,
+  logsSectionOf,
   publicUrlOf,
   ingressFindings,
   serverFixOf,

@@ -44,6 +44,7 @@ const {
   LOG_LINES,
   heapOutOfMemoryHint,
   recentErrorsOf,
+  optionValueOf,
   publicUrlOf,
   ingressFindings,
   serverFixOf,
@@ -425,6 +426,7 @@ const runDoctor = async (options) => {
         lines.push(line);
       },
       runCommand: docker.runCommand,
+      streamCommand: given.streamCommand,
       request: network.request,
       certificate: (hostname, port) => {
         certificates.push(`${hostname}:${port}`);
@@ -1158,6 +1160,253 @@ describe("--logs: recent errors across services", () => {
       "Error number 7",
       "Error number 8",
     ]);
+  });
+});
+
+describe("--logs: each error's time, a window, and the lines of a reference (#12824)", () => {
+  const UNEXPLAINED =
+    "Unexplained error, reference abc123: GET /api/monitor failed with the error logged before this line, and its answer says only that the server ran into a problem.";
+  const FRAMES = Array.from({ length: 14 }, (_value, index) => {
+    return `app-1  | 2026-11-11T22:15:01.000000000Z     at frame${index + 1} (/usr/src/app/Index.js:${index + 1}:5)`;
+  });
+  // What app logged after the failure: 600 requests and 10 newer errors.
+  const LATER = Array.from({ length: 610 }, (_value, index) => {
+    return index % 61 === 60
+      ? `app-1  | 2026-11-12T09:40:00.000000000Z Error: newer failure ${index}`
+      : `app-1  | 2026-11-12T09:40:00.000000000Z GET /api/monitor ${index} 200`;
+  });
+  const logsCallsOf = (result) => {
+    return result.docker.calls.filter((call) => {
+      return call.startsWith("docker compose logs");
+    });
+  };
+
+  test("--logs reads the last hour with Docker's timestamps, and prints each error's time", async () => {
+    const result = await runDoctor({
+      argv: ["--logs"],
+      docker: {
+        allLogs: [
+          "app-1  | 2026-11-12T09:30:00.123456789Z Server started",
+          "app-1  | 2026-11-12T09:31:05.000000000Z Error: connect ECONNREFUSED 10.0.0.2:5432",
+          "app-1  | 2026-11-12T09:31:05.000000000Z     at Object.error (/usr/src/app/node_modules/x/error.js:10:5)",
+          'postgres-1  | 2026-11-12T09:32:00.000000000Z 2026-11-12 09:32:00.000 UTC [27] ERROR:  relation "x" does not exist',
+        ].join("\n"),
+      },
+    });
+
+    expect(logsCallsOf(result)).toEqual([
+      "docker compose logs --no-color --timestamps --since 1h",
+    ]);
+    expect(result.output).toContain(
+      [
+        "Errors in the last hour, the last 5 of each service:",
+        "  app",
+        "    2026-11-12 09:31:05 UTC  Error: connect ECONNREFUSED 10.0.0.2:5432",
+        "  postgres",
+        '    2026-11-12 09:32:00.000 UTC [27] ERROR:  relation "x" does not exist',
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test.each([
+    [["--logs", "--since", "6h"], "6h", "in the last 6 hours"],
+    [["--logs", "--since=2d"], "48h", "in the last 2 days"],
+    [["--logs", "--since", "90m"], "90m", "in the last 90 minutes"],
+    [["--since", "2026-11-01"], "2026-11-01", "since 2026-11-01"],
+  ])("%j reads --since %s", async (argv, since, window) => {
+    const result = await runDoctor({ argv: argv });
+
+    expect(result.code).toBe(0);
+    expect(logsCallsOf(result)).toEqual([
+      `docker compose logs --no-color --timestamps --since ${since}`,
+    ]);
+    expect(result.output).toContain(`No service logged an error ${window}.`);
+  });
+
+  test.each([
+    [
+      ["--logs", "--since", "yesterday"],
+      "--since yesterday is not a time to read the logs from.",
+    ],
+    [["--logs", "--since"], "--since needs how far back to read the logs."],
+    [["--since", "--logs"], "--since needs how far back to read the logs."],
+    [["--logs", "--reference", "abc!"], "--reference abc! is not a reference."],
+    [["--reference"], "--reference needs the reference to look for."],
+  ])(
+    "%j stops before anything runs, and says what to give",
+    async (argv, message) => {
+      const result = await runDoctor({ argv: argv });
+
+      expect(result.code).toBe(2);
+      expect(result.output.split("\n")[0]).toBe(`  ✗ ${message}`);
+      expect(result.output).toContain(
+        argv.join(" ").includes("--reference")
+          ? "Fix: Give the reference the error message shows, such as --reference 1a2b3c4d."
+          : "Fix: Give how far back to read, such as --since 30m, --since 6h or --since 2d, or a date, such as --since 2026-12-04.",
+      );
+      expect(result.docker.calls).toEqual([]);
+      expect(result.network.requests).toEqual([]);
+    },
+  );
+
+  test("--logs --reference prints the error logged with that reference, though more than 500 lines and newer errors came after it", async () => {
+    const result = await runDoctor({
+      argv: ["--logs", "--reference", "abc123"],
+      docker: {
+        allLogs: [
+          "app-1  | 2026-11-11T22:15:00.000000000Z GET /api/project 200",
+          "app-1  | 2026-11-11T22:15:01.000000000Z Error: connect ECONNREFUSED 10.0.0.2:5432",
+        ]
+          .concat(FRAMES, [
+            `app-1  | 2026-11-11T22:15:01.000000000Z ${UNEXPLAINED}`,
+          ])
+          .concat(LATER)
+          .join("\n"),
+      },
+    });
+
+    expect(LATER.length).toBeGreaterThan(500);
+    expect(result.code).toBe(0);
+    // A reference is looked for in the last 24 hours, and in every line of them.
+    expect(logsCallsOf(result)).toEqual([
+      "docker compose logs --no-color --timestamps --since 24h",
+    ]);
+    expect(result.output).toContain(
+      [
+        "Lines that name reference abc123, in the last 24 hours:",
+        "  app",
+        "    2026-11-11 22:15:00 UTC  GET /api/project 200",
+        "    2026-11-11 22:15:01 UTC  Error: connect ECONNREFUSED 10.0.0.2:5432",
+        "        at frame1 (/usr/src/app/Index.js:1:5)",
+        "        at frame2 (/usr/src/app/Index.js:2:5)",
+        "        at frame3 (/usr/src/app/Index.js:3:5)",
+        "        ... 11 more frames",
+        `    2026-11-11 22:15:01 UTC  ${UNEXPLAINED}`,
+        "    2026-11-12 09:40:00 UTC  GET /api/monitor 0 200",
+        "    2026-11-12 09:40:00 UTC  GET /api/monitor 1 200",
+        "",
+      ].join("\n"),
+    );
+    // The reference's lines, not the newer errors.
+    expect(result.output).not.toContain("newer failure");
+    expect(result.output).not.toContain("Errors in the last");
+  });
+
+  test("--reference alone reads the logs as --logs does, and an upper-case reference is the same", async () => {
+    const result = await runDoctor({
+      argv: ["--reference=ABC123"],
+      docker: {
+        allLogs: `app-1  | 2026-11-12T09:00:00.000000000Z ${UNEXPLAINED}`,
+      },
+    });
+
+    expect(result.output).toContain(
+      `Lines that name reference abc123, in the last 24 hours:\n  app\n    2026-11-12 09:00:00 UTC  ${UNEXPLAINED}`,
+    );
+  });
+
+  test("a reference no line names: said, with how to look further back", async () => {
+    const result = await runDoctor({
+      argv: ["--logs", "--reference", "1a2b3c4d", "--since", "6h"],
+      docker: { allLogs: LATER.join("\n") },
+    });
+
+    expect(logsCallsOf(result)).toEqual([
+      "docker compose logs --no-color --timestamps --since 6h",
+    ]);
+    expect(result.output).toContain(
+      [
+        "No service logged a line that names reference 1a2b3c4d in the last 6 hours.",
+        "If the error is older, say how far back to look, such as npm run doctor -- --logs --reference 1a2b3c4d --since 7d.",
+      ].join("\n"),
+    );
+  });
+
+  test("more places than are shown: how many more lines name it", async () => {
+    const lines = [];
+
+    for (let index = 0; index < 12; index += 1) {
+      lines.push(
+        `app-1  | 2026-11-12T09:00:00.000000000Z GET /api/x ${index}: reference abc123`,
+        "app-1  | 2026-11-12T09:00:01.000000000Z a",
+        "app-1  | 2026-11-12T09:00:01.000000000Z b",
+        "app-1  | 2026-11-12T09:00:01.000000000Z c",
+      );
+    }
+
+    const result = await runDoctor({
+      argv: ["--logs", "--reference", "abc123"],
+      docker: { allLogs: lines.join("\n") },
+    });
+
+    expect(result.output).toContain("GET /api/x 9: reference abc123");
+    expect(result.output).not.toContain("GET /api/x 10: reference abc123");
+    expect(result.output).toContain("2 more lines name it after these.");
+  });
+
+  test("logs that could not be read are said, never as a log without errors", async () => {
+    const result = await runDoctor({
+      argv: ["--logs"],
+      streamCommand: () => {
+        return Promise.resolve({
+          status: 1,
+          stderr:
+            "\nError response from daemon: configured logging driver does not support reading\n",
+        });
+      },
+    });
+
+    expect(result.output).toContain(
+      "The services' logs could not be read (Error response from daemon: configured logging driver does not support reading).",
+    );
+    expect(result.output).not.toContain("No service logged an error");
+  });
+
+  test("a read that takes too long shows what it read, and says it read only part of the window", async () => {
+    const calls = [];
+    const result = await runDoctor({
+      argv: ["--logs", "--since", "30d"],
+      streamCommand: (command, args, options, onLine) => {
+        calls.push({ command: command, args: args, cwd: options.cwd });
+        onLine("app-1  | 2026-11-12T09:00:00.000000000Z Error: boom");
+        return Promise.resolve({ error: { code: "ETIMEDOUT" }, stderr: "" });
+      },
+    });
+
+    expect(calls.length).toBe(1);
+    expect(calls[0].args).toEqual([
+      "compose",
+      "logs",
+      "--no-color",
+      "--timestamps",
+      "--since",
+      "720h",
+    ]);
+    expect(result.output).toContain(
+      [
+        "Errors in the last 30 days, the last 5 of each service:",
+        "  app",
+        "    2026-11-12 09:00:00 UTC  Error: boom",
+        "Reading the logs took more than 3 minutes, so only part of the window was read: a shorter --since reads less.",
+      ].join("\n"),
+    );
+  });
+
+  test("an option's value: after it, or after =; none when another option follows", () => {
+    expect(optionValueOf(["--logs", "--since", "6h"], "--since")).toBe("6h");
+    expect(optionValueOf(["--since=6h"], "--since")).toBe("6h");
+    expect(optionValueOf(["--since="], "--since")).toBe("");
+    expect(optionValueOf(["--since"], "--since")).toBe("");
+    expect(optionValueOf(["--since", "--logs"], "--since")).toBe("");
+    expect(optionValueOf(["--logs"], "--since")).toBe(undefined);
+    expect(optionValueOf(["--sincere"], "--since")).toBe(undefined);
+  });
+
+  test("save-logs writes each line's time too", () => {
+    expect(ROOT_PACKAGE.scripts["save-logs"]).toBe(
+      "sh ./Scripts/Install/WithConfig.sh docker compose logs --timestamps --tail=100000 $npm_config_services > logs.txt",
+    );
   });
 });
 
@@ -3489,7 +3738,7 @@ describe("npm run doctor", () => {
     expect(result.code).toBe(0);
     expect(result.output).toContain(
       [
-        "Recent errors, by service:",
+        "Errors in the last hour, the last 5 of each service:",
         "  app",
         "    Error: something broke",
       ].join("\n"),
@@ -3500,7 +3749,7 @@ describe("npm run doctor", () => {
     const result = await runDoctor({ argv: ["--logs"] });
 
     expect(result.output).toContain(
-      "No errors in the last 500 lines of any service's log.",
+      "No service logged an error in the last hour.",
     );
   });
 
@@ -3948,6 +4197,16 @@ describe("the Docker Compose guide", () => {
     expect(check).toContain(
       "whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why",
     );
+    // Each error's time, the window and a reference's lines (#12824).
+    expect(check).toContain(
+      "It shows the errors of the last hour, each with its time. To read further back, add how far, such as `--since 6h` or `--since 2d`",
+    );
+    expect(check).toContain(
+      "```bash\nnpm run doctor -- --logs --reference 1a2b3c4d\n```",
+    );
+    expect(check).toContain(
+      "from the last 24 hours unless `--since` says otherwise",
+    );
     expect(
       guide.slice(guide.indexOf("\n## Troubleshooting\n")).split("\n")[3],
     ).toBe(
@@ -3993,6 +4252,10 @@ describe("the Docker Compose guide", () => {
 
       expect(check).toContain("```bash\nnpm run doctor\n```");
       expect(check).toContain("```bash\nnpm run doctor -- --logs\n```");
+      expect(check).toContain(
+        "```bash\nnpm run doctor -- --logs --reference 1a2b3c4d\n```",
+      );
+      expect(check).toContain("`--since 6h`");
       expect(check).toContain("`1`");
       expect(check).toContain("**Everything looks right.**");
       expect(check).toContain("HelmChart/Public/diagnose.sh");
