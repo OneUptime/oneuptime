@@ -521,6 +521,111 @@ describe("OneUptime API Reference: a request and its answer", () => {
     );
   });
 
+  /*
+   * me and myTeams (#12702): the owners filter names whoever sends it, and
+   * their teams, as words the server reads for each request - so the Owner
+   * chip's Me and My teams, kept in a link or a saved view, list the
+   * records of whoever opens it.
+   */
+  it("names the person who sends a filter and their teams with me and myTeams, read for each request", () => {
+    const sentence: string = lineStartingWith(
+      englishSection(API_REFERENCE, "### Filter, sort and page"),
+      "A filter can also name the person who sends it, and their teams, instead of IDs",
+    );
+    const [me, myTeams, example, followed, userIds, teamIds, noneOf, status] =
+      codeIn(sentence) as Array<string>;
+
+    // The two words, as the API reads them.
+    expect(JSON.parse(`{${me}}`)).toEqual({ me: true });
+    expect(JSON.parse(`{${myTeams}}`)).toEqual({ myTeams: true });
+
+    // The example names nobody by ID: it is read for whoever sends it.
+    const ownedBy: OwnedBy = JSONFunctions.deserialize(
+      JSON.parse(`{${example}}`) as JSONObject,
+    )[OWNED_BY_QUERY_KEY] as OwnedBy;
+
+    expect(ownedBy).toBeInstanceOf(OwnedBy);
+    expect([
+      ownedBy.me,
+      ownedBy.myTeams,
+      ownedBy.userIds,
+      ownedBy.teamIds,
+    ]).toEqual([true, true, [], []]);
+
+    const ada: string = ObjectID.generate().toString();
+    const payments: string = ObjectID.generate().toString();
+    const grace: string = ObjectID.generate().toString();
+    const sre: string = ObjectID.generate().toString();
+    const readForAda: OwnedBy = ownedBy.withReader({
+      userId: ada,
+      teamIds: [payments],
+    });
+
+    expect(readForAda.getOwnerUserIds()).toEqual([ada]);
+    expect(readForAda.getOwnerTeamIds()).toEqual([payments]);
+    expect(sentence).toContain(
+      "finds the records you or one of your teams own.",
+    );
+
+    /*
+     * Kept and sent again by someone else, it finds theirs: it never
+     * carries whom it was read for.
+     */
+    const kept: JSONObject = JSON.parse(
+      JSON.stringify(
+        JSONFunctions.serialize({ [OWNED_BY_QUERY_KEY]: readForAda }),
+      ),
+    ) as JSONObject;
+    const readForGrace: OwnedBy = (
+      JSONFunctions.deserialize(kept)[OWNED_BY_QUERY_KEY] as OwnedBy
+    ).withReader({ userId: grace, teamIds: [sre] });
+
+    expect(JSON.stringify(kept)).not.toContain(ada);
+    expect(JSON.stringify(kept)).not.toContain(payments);
+    expect(readForGrace.getOwnerUserIds()).toEqual([grace]);
+    expect(readForGrace.getOwnerTeamIds()).toEqual([sre]);
+    expect(followed).toBe("myTeams");
+    expect(sentence).toContain(
+      "They are read each time the request is made, so a query kept and sent again by someone else finds their records",
+    );
+
+    // Read before any permission check, on every read, change and delete.
+    expect(
+      readRepoFile(
+        "Common/Server/Types/Database/Permissions/BasePermission.ts",
+      ),
+    ).toContain("query = OwnedByFilter.readForCaller(query, props);");
+    expect(
+      readRepoFile(
+        "Common/Server/Types/Database/Permissions/DeletePermission.ts",
+      ),
+    ).toContain("query = OwnedByFilter.readForCaller(query, props);");
+
+    // They go with IDs, and with NoneOf, as IDs do.
+    expect([userIds, teamIds, noneOf]).toEqual([
+      "userIds",
+      "teamIds",
+      OwnedByMatch.NoneOf,
+    ]);
+    expect(
+      new OwnedBy({ match: OwnedByMatch.NoneOf, userIds: [grace], me: true })
+        .withReader({ userId: ada, teamIds: [] })
+        .getOwnerUserIds(),
+    ).toEqual([grace, ada]);
+
+    // An API key is no person and has no teams: a 400.
+    expect(() => {
+      return ownedBy.withReader({});
+    }).toThrow(BadDataException);
+    expect(() => {
+      return new OwnedBy({ myTeams: true }).withReader({ userId: ada });
+    }).toThrow(BadDataException);
+    expect(status).toBe(String(ExceptionCode.BadDataException));
+    expect(sentence).toContain(
+      "An API key is no person and has no teams: a filter with either, sent with one, is refused with a `400`.",
+    );
+  });
+
   it("runs the worked example: a search and a date comparison, newest first", () => {
     const section: string = englishSection(
       API_REFERENCE,

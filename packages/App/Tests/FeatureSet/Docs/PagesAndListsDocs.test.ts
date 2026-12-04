@@ -24,6 +24,20 @@ import {
   getLeastTableFitStep,
   getNextTableFitStep,
 } from "Common/UI/Components/Table/TableFit";
+import {
+  createTranslator,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import {
+  OWNER_ME_KEY,
+  OWNER_ME_LABEL,
+  OWNER_MY_TEAMS_KEY,
+  OWNER_MY_TEAMS_LABEL,
+  OwnerChipViewer,
+  buildOwnerFacetQuery,
+  getOwnerQuickPickOptions,
+} from "../../../FeatureSet/Dashboard/src/Components/ResourceOwners/OwnerFacetQuery";
+import { FilterChipDropdownOption } from "../../../FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdownTypes";
 import { drawnDashboardLabel } from "./DocsDashboardLabels";
 import { readPage } from "./DocsContentSupport";
 
@@ -222,6 +236,127 @@ describe("Pages and lists, in English", () => {
       "Components/ResourceOwners/FilterChipStyles.ts",
     );
     expect(styles).toContain("[&>*:has([data-filter-chip-set=false])]:hidden");
+  });
+});
+
+/*
+ * Me and My teams lead the Owner filter (#12702): what they find, that a
+ * link or a saved view keeps them as words the server reads for whoever
+ * opens it, and that My teams is offered only to someone in a team - each
+ * read against the chip (OwnerFacetQuery, useResourceOwners) and the server
+ * (BasePermission reads them for each request).
+ */
+describe("Pages and lists says Me and My teams lead the Owner filter", () => {
+  const ENGLISH_TRANSLATOR: Translator = createTranslator(undefined, "en");
+  const ADA: OwnerChipViewer = {
+    userId: "0d4c9b2e-6a3f-4e1d-9b7a-2c5e8f1a3b60",
+    name: "Ada Lovelace",
+    hasProfilePicture: false,
+  };
+
+  // What the chip lists above the people and teams, for a reader with these teams.
+  const quickPicks: (myTeamNames: Array<string>) => Array<string> = (
+    myTeamNames: Array<string>,
+  ): Array<string> => {
+    return getOwnerQuickPickOptions({
+      searchText: "",
+      viewer: ADA,
+      myTeamNames: myTeamNames,
+      pickedKeys: [],
+      translator: ENGLISH_TRANSLATOR,
+    }).map((option: FilterChipDropdownOption): string => {
+      return option.label;
+    });
+  };
+
+  it("in English: what each finds, on every list with owners", () => {
+    expect(SECTION).toContain(
+      "- **Me** and **My teams** come first in the **Owner** filter of every list with owners, such as incidents, alerts, monitors and on-call policies: **Me** finds what you own, and **My teams** what the teams you are a member of own.",
+    );
+
+    // As the chip names them, and the chip itself.
+    expect([OWNER_ME_LABEL, OWNER_MY_TEAMS_LABEL]).toEqual(["Me", "My teams"]);
+    expect(
+      source(DASHBOARD_SRC, "Components/ResourceOwners/useResourceOwners.tsx"),
+    ).toContain('label="Owner"');
+
+    // Me: the reader's own records; My teams: their teams' - never their members'.
+    expect(
+      buildOwnerFacetQuery({
+        operator: "is",
+        ownerKeys: [OWNER_ME_KEY],
+      })!.toJSON(),
+    ).toEqual({
+      _type: "OwnedBy",
+      match: "AnyOf",
+      userIds: [],
+      teamIds: [],
+      me: true,
+    });
+    expect(
+      buildOwnerFacetQuery({
+        operator: "is",
+        ownerKeys: [OWNER_MY_TEAMS_KEY],
+      })!.toJSON(),
+    ).toEqual({
+      _type: "OwnedBy",
+      match: "AnyOf",
+      userIds: [],
+      teamIds: [],
+      myTeams: true,
+    });
+  });
+
+  it("says a link or a saved view keeps them, read for whoever opens it", () => {
+    expect(SECTION).toContain(
+      "A link or a saved view keeps them as they are, so whoever opens it sees their own, and **My teams** follows you as you join and leave teams.",
+    );
+
+    /*
+     * Kept as their words (the chip's picks are what the link and the view
+     * hold), and read by the server for each request - the person asking
+     * and their teams as of that request.
+     */
+    expect([OWNER_ME_KEY, OWNER_MY_TEAMS_KEY]).toEqual(["me", "my-teams"]);
+    expect(
+      source(
+        REPO_ROOT,
+        "Common/Server/Types/Database/Permissions/BasePermission.ts",
+      ),
+    ).toContain("query = OwnedByFilter.readForCaller(query, props);");
+    expect(
+      dense(source(REPO_ROOT, "Common/Server/Types/Database/OwnedByFilter.ts")),
+    ).toContain("teamIds:props.userTeamIds,");
+  });
+
+  it("says My teams is not offered to someone in no team, and both come first", () => {
+    expect(SECTION).toContain(
+      "While you are in no team, **My teams** is not offered.",
+    );
+    expect(quickPicks(["SRE", "Payments"])).toEqual(["Me", "My teams"]);
+    expect(quickPicks([])).toEqual(["Me"]);
+
+    // First: before the people and teams the chip finds.
+    expect(
+      dense(
+        source(
+          DASHBOARD_SRC,
+          "Components/ResourceOwners/useResourceOwners.tsx",
+        ),
+      ),
+    ).toContain("return[...quickPicks,...found");
+  });
+
+  it("sits with the chips, after their phone bullet and before Columns", () => {
+    const chips: number = SECTION.indexOf(
+      "**On a phone, the filter chips fold away**",
+    );
+    const owner: number = SECTION.indexOf("- **Me** and **My teams**");
+    const columns: number = SECTION.indexOf("- **Columns**");
+
+    expect(chips).toBeGreaterThan(-1);
+    expect(owner).toBeGreaterThan(chips);
+    expect(columns).toBeGreaterThan(owner);
   });
 });
 
@@ -539,6 +674,33 @@ describe.each(
     for (const label of ["Filter", "Clear all"]) {
       expect(page).toContain(`**${drawnDashboardLabel(language, label)}**`);
     }
+  });
+
+  it("names Me, My teams and the Owner filter as its dashboard draws them, with the chips", () => {
+    const trail: string = `*${TRAIL.map((step: string): string => {
+      return drawnDashboardLabel(language, step);
+    }).join(" › ")}*`;
+    const rest: string = page.slice(page.indexOf(trail));
+    const section: string = rest.slice(0, rest.indexOf("\n## "));
+
+    for (const label of ["Me", "My teams", "Owner"]) {
+      expect({
+        label,
+        named: section.includes(`**${drawnDashboardLabel(language, label)}**`),
+      }).toEqual({ label, named: true });
+    }
+
+    // After the chips' phone bullet, before Columns, as in English.
+    const me: number = section.indexOf(
+      `**${drawnDashboardLabel(language, "Me")}**`,
+    );
+
+    expect(me).toBeGreaterThan(
+      section.indexOf(`**${drawnDashboardLabel(language, "Clear all")}**`),
+    );
+    expect(me).toBeLessThan(
+      section.indexOf(`**${drawnDashboardLabel(language, "Columns")}**`),
+    );
   });
 
   it("names Columns, the project's default, Compact rows and the two orders as its dashboard draws them", () => {
