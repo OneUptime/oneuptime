@@ -5387,6 +5387,7 @@ describe("GitHub Integration, against the server and Code Repositories", () => {
       });
 
     expect(known).toEqual([
+      "check_suite",
       "installation",
       "installation_repositories",
       "issue_comment",
@@ -5396,6 +5397,7 @@ describe("GitHub Integration, against the server and Code Repositories", () => {
       "pull_request_review_comment",
     ]);
     expect(interactive).toEqual([
+      "Check suite",
       "Issue comment",
       "Issues",
       "Pull request",

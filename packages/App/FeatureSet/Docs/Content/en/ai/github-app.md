@@ -144,6 +144,7 @@ In your GitHub App's **Permissions & events** settings, subscribe to:
 
 | Event | Needed for |
 | --- | --- |
+| **Check suite** | a fix pull request's CI result as soon as its CI finishes. GitHub offers this event only to an app with the **Checks** permission |
 | **Issue comment** | `@mention` commands on issues and pull requests |
 | **Issues** | assigning an issue to the app, and the trigger label |
 | **Pull request** | a review requested from the app, and production reviews of pull requests as they open and change |

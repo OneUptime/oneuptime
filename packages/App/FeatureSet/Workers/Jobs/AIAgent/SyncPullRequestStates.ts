@@ -21,7 +21,10 @@ import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import logger from "Common/Server/Utils/Logger";
 import GitHubInstallationBinding from "Common/Server/Utils/CodeRepository/GitHub/GitHubInstallationBinding";
-import GitHubPullRequestDeliveries from "Common/Server/Utils/CodeRepository/GitHub/GitHubPullRequestDeliveries";
+import GitHubPullRequestDeliveries, {
+  GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES,
+} from "Common/Server/Utils/CodeRepository/GitHub/GitHubPullRequestDeliveries";
+import GitHubCheckSuiteDeliveries from "Common/Server/Utils/CodeRepository/GitHub/GitHubCheckSuiteDeliveries";
 import CodeHostAccess, {
   CodeHostReader,
 } from "Common/Server/Utils/CodeRepository/CodeHost/CodeHostAccess";
@@ -56,7 +59,9 @@ import JobRotation, { JobRotationRun } from "Common/Server/Utils/JobRotation";
  * long as it stayed open. One whose installation's pull request deliveries
  * have not reached this server in 30 days (GitHubPullRequestDeliveries: an
  * App not subscribed to them, a server GitHub cannot reach), or on another
- * host, is read every run, as before.
+ * host, is read every run, as before. Where GitHub's check suite webhook
+ * arrives too (GitHubCheckSuiteDeliveries, #12612), it says when CI
+ * finishes, and one whose CI is running is not read on every run either.
  * When each is read next is on its row (nextSyncAt): a run reads the ones
  * due.
  *
@@ -77,12 +82,10 @@ export const SYNC_PULL_REQUEST_STATES_TIME_LIMIT_MS: number = 10 * 60 * 1000;
 
 /*
  * When a pull request read now is read again (#12368). On GitHub, a day
- * later: its webhook says when it merges, closes or gets new commits. Five
- * minutes short of the day, so the run a day later, at the same time of
- * day, finds it due. A pull request on another host, or one on GitHub whose
- * CI is still running, on the next run.
+ * later (GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES): its webhook says when
+ * it merges, closes or gets new commits. A pull request on another host, or
+ * one on GitHub whose CI is still running, on the next run.
  */
-export const GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES: number = 24 * 60 - 5;
 export const NEXT_RUN_READ_INTERVAL_MINUTES: number = 25;
 
 /*
@@ -98,12 +101,15 @@ export const PENDING_CI_READ_HOURS: number = 6;
  * next run while its CI is running (for six hours from when it was first
  * seen so), else a day later - or on the next run, whatever its CI, when
  * its installation's pull request deliveries do not reach this server.
+ * Where its check suite deliveries do (#12612), running CI is read when a
+ * check suite on it completes (GitHubFixPullRequestEvents): a day later.
  */
 export function nextGitHubReadAt(data: {
   pullRequest: AIAgentTaskPullRequest;
   ci: FixPullRequestCiRead | null;
   now: Date;
   pullRequestEventsArrive: boolean;
+  checkSuiteEventsArrive: boolean;
 }): Date {
   if (!data.pullRequestEventsArrive) {
     return OneUptimeDate.addRemoveMinutes(
@@ -119,6 +125,7 @@ export function nextGitHubReadAt(data: {
       : data.now;
 
   const isSettling: boolean =
+    !data.checkSuiteEventsArrive &&
     data.ci?.conclusion === FixPullRequestCiStatus.Pending &&
     pendingSince !== undefined &&
     OneUptimeDate.isAfter(
@@ -335,6 +342,9 @@ RunCron(
      */
     const pullRequestEventsArriveByInstallationId: Map<string, boolean> =
       new Map();
+    // And its check suite deliveries (#12612), asked once a run for each.
+    const checkSuiteEventsArriveByInstallationId: Map<string, boolean> =
+      new Map();
     const taskTypeByRunId: Map<string, CodeFixTaskType> = new Map();
 
     // A reader per repository on another host, for the sweep.
@@ -495,6 +505,18 @@ RunCron(
           );
         }
 
+        let checkSuiteEventsArrive: boolean | undefined =
+          checkSuiteEventsArriveByInstallationId.get(installationId);
+
+        if (checkSuiteEventsArrive === undefined) {
+          checkSuiteEventsArrive =
+            await GitHubCheckSuiteDeliveries.hasReceived(installationId);
+          checkSuiteEventsArriveByInstallationId.set(
+            installationId,
+            checkSuiteEventsArrive,
+          );
+        }
+
         const now: Date = OneUptimeDate.getCurrentDate();
 
         await FixPullRequestRead.record({
@@ -508,6 +530,7 @@ RunCron(
             ci,
             now,
             pullRequestEventsArrive,
+            checkSuiteEventsArrive,
           }),
           label: `${organizationName}/${repositoryName}#${pullRequest.pullRequestNumber}`,
           taskTypeByRunId: taskTypeByRunId,

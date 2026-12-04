@@ -95,6 +95,7 @@ OneUptime använder två uppsättningar händelser, och de gör olika jobb.
 
 | Händelse | Vad den möjliggör |
 | --- | --- |
+| **Check suite** | att läsa CI-resultatet för en korrigerings pull request så snart dess CI är klar. GitHub erbjuder bara den här händelsen till en app med behörigheten **Checks** |
 | **Issue comment** | `@mention`-kommandon i issues **och** i pull requests |
 | **Issues** | att tilldela appen en issue, och repositoryts utlösaretikett |
 | **Pull request** | att be appen om en granskning, och produktionsgranskningar av pull requests när de öppnas och ändras |

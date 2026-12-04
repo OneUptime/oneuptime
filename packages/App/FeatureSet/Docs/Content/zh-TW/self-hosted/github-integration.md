@@ -95,6 +95,7 @@ OneUptime 使用兩組事件，它們負責不同的工作。
 
 | 事件 | 啟用的功能 |
 | --- | --- |
+| **Check suite** | 修正 pull request 的 CI 一結束就讀取其 CI 結果。GitHub 只向擁有 **Checks** 權限的應用程式提供此事件 |
 | **Issue comment** | 在 issue **和** pull request 上的 `@mention` 指令 |
 | **Issues** | 把 issue 指派給應用程式，以及儲存庫的觸發標籤 |
 | **Pull request** | 請應用程式進行審查，以及拉取請求開啟和變更時的正式環境審查 |

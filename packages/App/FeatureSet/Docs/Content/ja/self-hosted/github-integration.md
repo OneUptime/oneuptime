@@ -95,6 +95,7 @@ OneUptime は 2 種類のイベントを使い、それぞれ役割が異なり�
 
 | イベント | 有効になること |
 | --- | --- |
+| **Check suite** | 修正の pull request の CI が終わりしだい、その CI 結果を読み取ること。GitHub はこのイベントを **Checks** 権限を持つアプリにだけ提供します |
 | **Issue comment** | issue **および** pull request での `@mention` コマンド |
 | **Issues** | issue をアプリに割り当てることと、リポジトリのトリガーラベル |
 | **Pull request** | アプリにレビューを依頼すること、およびプルリクエストの作成時と変更時の本番レビュー |

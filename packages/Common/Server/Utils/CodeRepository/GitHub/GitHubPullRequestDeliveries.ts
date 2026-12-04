@@ -25,6 +25,14 @@ const NAMESPACE: string = "github-pull-request-deliveries";
  */
 export const PULL_REQUEST_DELIVERIES_REMEMBERED_DAYS: number = 30;
 
+/*
+ * When an open pull request on GitHub read now is read again, where its
+ * installation's pull request deliveries arrive: a day later, as its webhook
+ * says when it merges, closes or gets new commits. Five minutes short of the
+ * day, so the run a day later, at the same time of day, finds it due.
+ */
+export const GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES: number = 24 * 60 - 5;
+
 export default class GitHubPullRequestDeliveries {
   // A pull request delivery came from this installation, now.
   public static async markReceived(installationId: string): Promise<void> {

@@ -230,6 +230,8 @@ const EXTERNAL_CONSOLE_LABELS: Record<string, Array<string>> = {
     "Webhook secret",
     "Permissions & events",
     "Repository permissions",
+    "Check suite",
+    "Checks",
     "Issue comment",
     "Issues",
     "Pull request",

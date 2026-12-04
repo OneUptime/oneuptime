@@ -2018,6 +2018,87 @@ describe("GitHubWebhookHandler", () => {
   });
 
   /*
+   * A check suite that completed (#12612): GitHubFixPullRequestEvents reads
+   * the CI of the AI agent's pull request at its commit, if there is one.
+   * It goes through the delivery fence like every event acted on.
+   */
+  describe("a check suite that completes", () => {
+    let checkSuiteEventSpy: jest.SpyInstance;
+
+    function checkSuitePayload(): JSONObject {
+      return {
+        ...webhookEnvelope(),
+        action: "completed",
+        check_suite: {
+          head_sha: "0f1e2d3c4b5a69788796a5b4c3d2e1f009887766",
+          pull_requests: [{ number: PULL_REQUEST_NUMBER }],
+        },
+      };
+    }
+
+    beforeEach(() => {
+      checkSuiteEventSpy = jest
+        .spyOn(GitHubFixPullRequestEvents, "onCheckSuiteEvent")
+        .mockResolvedValue(GitHubFixPullRequestOutcome.CiRead);
+    });
+
+    test.each([
+      [GitHubFixPullRequestOutcome.CiRead, true],
+      [GitHubFixPullRequestOutcome.DueForRead, true],
+      [GitHubFixPullRequestOutcome.NoFixPullRequest, false],
+      [GitHubFixPullRequestOutcome.NotTracked, false],
+    ])(
+      "is handed over, and the delivery says what came of it (%s)",
+      async (outcome: GitHubFixPullRequestOutcome, handled: boolean) => {
+        checkSuiteEventSpy.mockResolvedValue(outcome);
+        const payload: JSONObject = checkSuitePayload();
+
+        const result: GitHubWebhookHandlingResult = await handle({
+          event: "check_suite",
+          payload,
+        });
+
+        expect(checkSuiteEventSpy).toHaveBeenCalledWith(payload);
+        expect(result).toEqual({ handled, outcome });
+        expect(setStringIfNotExistsSpy).toHaveBeenCalledTimes(1);
+        expect(fixPullRequestEventSpy).not.toHaveBeenCalled();
+        expect(authorizeSpy).not.toHaveBeenCalled();
+        expectNoRunAndNoWrites();
+      },
+    );
+
+    test("a redelivered one is dropped before it is handed over", async () => {
+      setStringIfNotExistsSpy.mockResolvedValue(false);
+
+      const result: GitHubWebhookHandlingResult = await handle({
+        event: "check_suite",
+        payload: checkSuitePayload(),
+      });
+
+      expect(result.outcome).toBe("duplicate-delivery");
+      expect(checkSuiteEventSpy).not.toHaveBeenCalled();
+    });
+
+    test("one that cannot be recorded is logged, and GitHub's redelivery of it is let through", async () => {
+      checkSuiteEventSpy.mockRejectedValue(new Error("database is down"));
+      const releaseSpy: jest.SpyInstance = jest
+        .spyOn(GlobalCache, "deleteKey")
+        .mockResolvedValue(undefined);
+
+      const result: GitHubWebhookHandlingResult = await handle({
+        event: "check_suite",
+        payload: checkSuitePayload(),
+      });
+
+      expect(result).toEqual({ handled: false, outcome: "error" });
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('"check_suite"'),
+      );
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  /*
    * "@oneuptime production review": someone who can write to the repository
    * asks for a production review of this pull request - whoever wrote it.
    * The server does it: no agent run, no acknowledgement comment (the
