@@ -482,10 +482,14 @@ OneUptime がプローブに作業を渡していないために、プローブ�
 
 :::details プローブが起動直後に停止する
 ログに足りないものが示されます: `PROBE_KEY is not set`、 `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`、または `PROBE_ID is not set`。3 つとも設定されていても ID とキーがどのプローブとも一致しない場合、プローブは 30 秒間隔で 10 回試してから、 `Unable to register probe after 10 attempts` で停止します。 **ID とキーを表示** で ID とキーをもう一度コピーしてください。
+
+When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
 :::
 
 :::details 誰かがキーをリセットするまでプローブは動いていた
 プローブのページの **プローブキーをリセット** は新しいキーを作り、古いキーはすぐに使えなくなります。 **ID とキーを表示** で新しいキーをコピーし、 `PROBE_KEY` に設定して、プローブを再起動してください。
+
+Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
 :::
 
 :::details A self-hosted global probe shows twice, and the old one stays Disconnected

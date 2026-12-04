@@ -482,10 +482,14 @@ Zolang ze achterloopt met haar apparaten, zegt haar pagina hoeveel ze er per min
 
 :::details De sonde stopt meteen na het starten
 Zijn log noemt wat er ontbreekt: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` of `PROBE_ID is not set`. Zijn alle drie ingesteld maar passen de ID en sleutel bij geen enkele sonde, dan probeert de sonde het 10 keer, met 30 seconden ertussen, en stopt dan met `Unable to register probe after 10 attempts`. Kopieer de ID en sleutel opnieuw met **ID en sleutel tonen**.
+
+When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
 :::
 
 :::details De sonde werkte totdat iemand zijn sleutel opnieuw instelde
 **Sondesleutel opnieuw instellen**, op de pagina van de sonde, maakt een nieuwe sleutel en de oude werkt meteen niet meer. Kopieer de nieuwe sleutel met **ID en sleutel tonen**, stel hem in als `PROBE_KEY` en start de sonde opnieuw.
+
+Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
 :::
 
 :::details A self-hosted global probe shows twice, and the old one stays Disconnected

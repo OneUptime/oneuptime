@@ -482,10 +482,14 @@ Solange sie mit ihren Geräten in Rückstand ist, sagt ihre Seite, wie viele sie
 
 :::details Die Sonde hält gleich nach dem Start an
 Ihr Log nennt, was fehlt: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` oder `PROBE_ID is not set`. Sind alle drei gesetzt, passen ID und Schlüssel aber zu keiner Sonde, versucht es die Sonde 10-mal im Abstand von 30 Sekunden und hält dann mit `Unable to register probe after 10 attempts` an. Kopieren Sie ID und Schlüssel erneut mit **ID und Schlüssel anzeigen**.
+
+When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
 :::
 
 :::details Die Sonde lief, bis jemand ihren Schlüssel zurückgesetzt hat
 **Sonden-Schlüssel zurücksetzen** auf der Seite der Sonde erzeugt einen neuen Schlüssel, und der alte funktioniert sofort nicht mehr. Kopieren Sie den neuen Schlüssel mit **ID und Schlüssel anzeigen**, setzen Sie ihn als `PROBE_KEY` und starten Sie die Sonde neu.
+
+Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
 :::
 
 :::details A self-hosted global probe shows twice, and the old one stays Disconnected

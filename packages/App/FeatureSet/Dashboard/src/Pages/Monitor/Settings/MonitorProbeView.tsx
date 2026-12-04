@@ -26,6 +26,7 @@ import React, {
 import OwnersCard from "../../../Components/Owners/OwnersCard";
 import ResetObjectID from "Common/UI/Components/ResetObjectID/ResetObjectID";
 import ProbeStatusElement from "../../../Components/Probe/ProbeStatus";
+import ProbeKeyRefusalElement from "../../../Components/Probe/ProbeKeyRefusal";
 import ProbeVersionElement from "../../../Components/Probe/ProbeVersion";
 import ProbeAddresses, {
   readProbeAddresses,
@@ -279,12 +280,20 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
               title: "Connection Status",
               fieldType: FieldType.Element,
               getElement: (item: Probe): ReactElement => {
+                /*
+                 * And, when it was refused for its key, why (#12958):
+                 * when, from which address, and whether it still sends the
+                 * key from before Reset Probe Key.
+                 */
                 return (
-                  <ProbeStatusElement
-                    probe={item}
-                    isConnectionOnly={true}
-                    isProjectProbe={true}
-                  />
+                  <div className="space-y-2">
+                    <ProbeStatusElement
+                      probe={item}
+                      isConnectionOnly={true}
+                      isProjectProbe={true}
+                    />
+                    <ProbeKeyRefusalElement probeId={modelId} probe={item} />
+                  </div>
                 );
               },
             },

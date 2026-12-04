@@ -482,10 +482,14 @@ Medan den ligger efter med sina enheter säger dess sida hur många den avfråga
 
 :::details Sonden stannar direkt efter start
 Dess logg nämner vad som saknas: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` eller `PROBE_ID is not set`. När alla tre är satta men ID och nyckel inte matchar någon sond försöker sonden 10 gånger med 30 sekunders mellanrum och stannar sedan med `Unable to register probe after 10 attempts`. Kopiera ID och nyckel igen med **Visa ID och nyckel**.
+
+When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
 :::
 
 :::details Sonden fungerade tills någon återställde dess nyckel
 **Återställ sondnyckel** på sondens sida skapar en ny nyckel, och den gamla slutar fungera direkt. Kopiera den nya nyckeln med **Visa ID och nyckel**, sätt den som `PROBE_KEY` och starta om sonden.
+
+Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
 :::
 
 :::details A self-hosted global probe shows twice, and the old one stays Disconnected

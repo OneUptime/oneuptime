@@ -482,10 +482,14 @@ Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 بر
 
 :::details پراب درست پس از راه‌اندازی متوقف می‌شود
 لاگش می‌گوید چه چیزی کم است: `PROBE_KEY is not set`، `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` یا `PROBE_ID is not set`. وقتی هر سه تنظیم شده‌اند اما شناسه و کلید با هیچ پرابی جور نیستند، پراب ۱۰ بار با فاصلهٔ ۳۰ ثانیه تلاش می‌کند، سپس با `Unable to register probe after 10 attempts` متوقف می‌شود. شناسه و کلید را دوباره با **نمایش شناسه و کلید** کپی کنید.
+
+When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
 :::
 
 :::details پراب کار می‌کرد تا کسی کلیدش را بازنشانی کرد
 **بازنشانی کلید پراب** در صفحهٔ پراب کلید تازه‌ای می‌سازد و کلید قدیمی بی‌درنگ از کار می‌افتد. کلید تازه را با **نمایش شناسه و کلید** کپی کنید، آن را به‌عنوان `PROBE_KEY` بگذارید و پراب را دوباره راه‌اندازی کنید.
+
+Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
 :::
 
 :::details A self-hosted global probe shows twice, and the old one stays Disconnected

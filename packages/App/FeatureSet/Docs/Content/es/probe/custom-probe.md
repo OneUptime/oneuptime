@@ -482,10 +482,14 @@ Mientras va retrasada con sus dispositivos, su página dice cuántos sondea por 
 
 :::details La sonda se detiene justo después de arrancar
 Su registro dice qué falta: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` o `PROBE_ID is not set`. Cuando las tres están definidas pero el ID y la clave no corresponden a ninguna sonda, la sonda lo intenta 10 veces, con 30 segundos entre intentos, y luego se detiene con `Unable to register probe after 10 attempts`. Vuelva a copiar el ID y la clave con **Mostrar ID y clave**.
+
+When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
 :::
 
 :::details La sonda funcionaba hasta que alguien restableció su clave
 **Restablecer clave de sonda**, en la página de la sonda, crea una clave nueva y la anterior deja de funcionar al instante. Copie la clave nueva con **Mostrar ID y clave**, establézcala como `PROBE_KEY` y reinicie la sonda.
+
+Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
 :::
 
 :::details A self-hosted global probe shows twice, and the old one stays Disconnected

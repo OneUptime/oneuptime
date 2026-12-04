@@ -482,10 +482,14 @@ Docker Engine 27 и новее выбирает для сети подсеть I
 
 :::details Зонд останавливается сразу после запуска
 Его журнал называет, чего не хватает: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` или `PROBE_ID is not set`. Если все три заданы, но ID и ключ не подходят ни к одному зонду, зонд пытается 10 раз с интервалом 30 секунд, а затем останавливается с `Unable to register probe after 10 attempts`. Скопируйте ID и ключ заново через **Показать ID и ключ**.
+
+When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
 :::
 
 :::details Зонд работал, пока кто-то не сбросил его ключ
 **Сбросить ключ зонда** на странице зонда создаёт новый ключ, и старый сразу перестаёт работать. Скопируйте новый ключ через **Показать ID и ключ**, задайте его в `PROBE_KEY` и перезапустите зонд.
+
+Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
 :::
 
 :::details A self-hosted global probe shows twice, and the old one stays Disconnected

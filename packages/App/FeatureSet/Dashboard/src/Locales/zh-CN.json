@@ -69020,5 +69020,10 @@
   "Synthetic Browser": "Synthetic Browser",
   "Synthetic monitors may fail or time out on this probe.": "Synthetic monitors may fail or time out on this probe.",
   "Verify Chromium is installed under PLAYWRIGHT_BROWSERS_PATH and ensure /dev/shm is at least 512 MiB.": "Verify Chromium is installed under PLAYWRIGHT_BROWSERS_PATH and ensure /dev/shm is at least 512 MiB.",
-  "What this probe found when it tested itself: whether it can send ICMP pings, and run the browser synthetic monitors use.": "What this probe found when it tested itself: whether it can send ICMP pings, and run the browser synthetic monitors use."
+  "What this probe found when it tested itself: whether it can send ICMP pings, and run the browser synthetic monitors use.": "What this probe found when it tested itself: whether it can send ICMP pings, and run the browser synthetic monitors use.",
+  "Refused at {{time}} from {{address}}: the key it sent is not this probe's key.": "Refused at {{time}} from {{address}}: the key it sent is not this probe's key.",
+  "Refused at {{time}}: the key it sent is not this probe's key.": "Refused at {{time}}: the key it sent is not this probe's key.",
+  "Set the key under Probe Key on this page as PROBE_KEY on the probe, and restart it.": "Set the key under Probe Key on this page as PROBE_KEY on the probe, and restart it.",
+  "The probe said it runs {{version}}.": "The probe said it runs {{version}}.",
+  "This probe's key was reset at {{time}}, and the probe still sends the key it had before.": "This probe's key was reset at {{time}}, and the probe still sends the key it had before."
 }

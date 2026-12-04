@@ -56,6 +56,11 @@ import { ProbeReplicaDiagnostics } from "../../Types/Probe/ProbeReplicaDiagnosti
 import ProbeSelfChecksUtil, {
   PROBE_SELF_CHECKS_ROUTE,
 } from "../../Types/Probe/ProbeSelfChecks";
+import ProbeKeyRefusals from "../Utils/Probe/ProbeKeyRefusals";
+import ProbeKeyRefusalUtil, {
+  PROBE_KEY_REFUSAL_ROUTE,
+  ProbeKeyRefusal,
+} from "../../Types/Probe/ProbeKeyRefusal";
 
 // What a caller that asks for no fields in particular gets back.
 const DEFAULT_GLOBAL_PROBE_SELECT: Select<Probe> = {
@@ -383,6 +388,69 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
             ProbeSelfChecksUtil.toJSON(
               ProbeSelfChecksUtil.fromReplicaDiagnostics(replicas),
             ),
+          );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * The last time a custom probe was refused for a wrong key (#12958,
+     * Types/Probe/ProbeKeyRefusal): when, from which address, the release
+     * it said it runs, and whether it sent the key from before its key was
+     * reset - kept for 24 hours (ProbeKeyRefusals). For the members of the
+     * probe's own project who can read its probes; the probe is read as
+     * they would read it, so another project's probe, or a global probe, is
+     * not answered for. { refusal: null } when it was not refused, or
+     * Valkey could not be read.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/:id${PROBE_KEY_REFUSAL_ROUTE}`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertCanReadTable({
+            modelType: Probe,
+            props,
+            errorMessage:
+              "Why a probe was refused takes a role that can read probes.",
+          });
+
+          const idParam: string = String(req.params["id"] || "").trim();
+
+          if (!ObjectID.isValidUUID(idParam)) {
+            throw new BadDataException("Probe ID is not valid.");
+          }
+
+          const probeId: ObjectID = new ObjectID(idParam);
+
+          const probe: Probe | null = await ProbeService.findOneById({
+            id: probeId,
+            select: {
+              projectId: true,
+            },
+            props,
+          });
+
+          CommonAPI.assertResourceBelongsToProject({
+            resourceProjectId: probe?.projectId,
+            projectId,
+          });
+
+          const refusal: ProbeKeyRefusal | null =
+            await ProbeKeyRefusals.readRefusal(probeId);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            ProbeKeyRefusalUtil.toAnswer(refusal),
           );
         } catch (err) {
           next(err);

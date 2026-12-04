@@ -482,10 +482,14 @@ Syslog 接收器每分鐘最多轉送 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 則�
 
 :::details 探測器啟動後立即停止
 它的記錄會說明缺少什麼：`PROBE_KEY is not set`、`Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` 或 `PROBE_ID is not set`。如果三者都已設定，但 ID 和金鑰與任何探測器都不符合，探測器會每隔 30 秒嘗試一次，共 10 次，然後以 `Unable to register probe after 10 attempts` 停止。請用 **顯示 ID 和金鑰** 重新複製 ID 和金鑰。
+
+When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
 :::
 
 :::details 探測器一直正常，直到有人重設了它的金鑰
 探測器頁面上的 **重設探測器金鑰** 會產生新金鑰，舊金鑰立即失效。用 **顯示 ID 和金鑰** 複製新金鑰，把它設為 `PROBE_KEY`，然後重新啟動探測器。
+
+Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
 :::
 
 :::details A self-hosted global probe shows twice, and the old one stays Disconnected

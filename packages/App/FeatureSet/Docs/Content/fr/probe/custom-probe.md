@@ -482,10 +482,14 @@ Tant qu'elle est en retard sur ses équipements, sa page indique combien elle en
 
 :::details La sonde s'arrête juste après avoir démarré
 Son journal nomme ce qui manque : `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` ou `PROBE_ID is not set`. Si les trois sont définies mais que l'ID et la clé ne correspondent à aucune sonde, la sonde essaie 10 fois, à 30 secondes d'intervalle, puis s'arrête avec `Unable to register probe after 10 attempts`. Copiez de nouveau l'ID et la clé avec **Afficher l'ID et la clé**.
+
+When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
 :::
 
 :::details La sonde fonctionnait jusqu'à ce que quelqu'un réinitialise sa clé
 **Réinitialiser la clé de la sonde**, sur la page de la sonde, crée une nouvelle clé et l'ancienne cesse aussitôt de fonctionner. Copiez la nouvelle clé avec **Afficher l'ID et la clé**, définissez-la comme `PROBE_KEY` et redémarrez la sonde.
+
+Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
 :::
 
 :::details A self-hosted global probe shows twice, and the old one stays Disconnected

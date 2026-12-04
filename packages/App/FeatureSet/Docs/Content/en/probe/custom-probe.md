@@ -482,10 +482,14 @@ While it is behind on its devices, its page says how many it polls a minute, how
 
 :::details The probe stops right after it starts
 Its log names what is missing: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, or `PROBE_ID is not set`. When all three are set but the ID and key do not match a probe, the probe tries 10 times, 30 seconds apart, then stops with `Unable to register probe after 10 attempts`. Copy the ID and key again with **Show ID and Key**.
+
+When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
 :::
 
 :::details The probe was working until someone reset its key
 **Reset Probe Key**, on the probe's page, makes a new key and the old one stops working at once. Copy the new key with **Show ID and Key**, set it as `PROBE_KEY` and restart the probe.
+
+Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
 :::
 
 :::details A self-hosted global probe shows twice, and the old one stays Disconnected

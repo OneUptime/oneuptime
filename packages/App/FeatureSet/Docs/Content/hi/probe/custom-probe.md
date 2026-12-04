@@ -482,10 +482,14 @@ OneUptime सर्वर की तरफ़ भी, जिस प्रोब 
 
 :::details प्रोब शुरू होते ही रुक जाता है
 उसका लॉग बताता है कि क्या छूटा है: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` या `PROBE_ID is not set`। अगर तीनों सेट हैं पर ID और कुंजी किसी प्रोब से मेल नहीं खाते, तो प्रोब 30 सेकंड के अंतर पर 10 बार कोशिश करता है, फिर `Unable to register probe after 10 attempts` के साथ रुक जाता है। **आईडी और कुंजी दिखाएँ** से ID और कुंजी दोबारा कॉपी करें।
+
+When the ID is a probe's and the key is not its key, the probe's page says so too, under its connection status: when the probe was last refused, and from which address, for 24 hours.
 :::
 
 :::details किसी के कुंजी रीसेट करने तक प्रोब चल रहा था
 प्रोब के पेज पर **प्रोब कुंजी रीसेट करें** नई कुंजी बनाता है, और पुरानी तुरंत काम करना बंद कर देती है। **आईडी और कुंजी दिखाएँ** से नई कुंजी कॉपी करें, उसे `PROBE_KEY` के रूप में सेट करें और प्रोब रीस्टार्ट करें।
+
+Until then, the probe's page says so under its connection status: when the probe was last refused, from which address, and that the key it sends is the one it had before the reset.
 :::
 
 :::details A self-hosted global probe shows twice, and the old one stays Disconnected
