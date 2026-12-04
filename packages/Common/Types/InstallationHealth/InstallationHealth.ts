@@ -55,6 +55,14 @@ import {
   TelemetryIngestRefusals,
   TelemetryIngestRefusedProject,
 } from "../Telemetry/TelemetryIngestRefusals";
+import ClockSkewUtil, {
+  CLOCK_SKEW_BEHIND_WORDS,
+  CLOCK_SKEW_SECONDS,
+  CLOCK_SOURCE_NAMES,
+  ClockReading,
+  ClockSkewAmount,
+  ClockSkewVerdict,
+} from "./ClockSkew";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
@@ -80,6 +88,8 @@ import ServerSetupChecklistUtil, {
  *     the last day (#12761, ReceivingHistory);
  *   - it refuses no telemetry now for the telemetry queue's sake: neither
  *     every project's nor one project's flood (#12764, TelemetryRefusals);
+ *   - the clock of the app that checked agrees with each datastore's it
+ *     reaches (#12781, ClockSkew);
  *   - the global probes keep up: none is behind, its monitors checked or
  *     its network devices polled later than their interval (#9488, #9499,
  *     Types/Probe/ProbeBehind), with how far behind (#11543) - and, for one
@@ -172,6 +182,13 @@ export enum InstallationHealthFindingId {
   // What the processes that take telemetry refuse could not be read.
   TelemetryRefusedUnchecked = "telemetry-refused-unchecked",
   /*
+   * The clock of the app that checked and a datastore's, apart by more than
+   * CLOCK_SKEW_WARN_MS (#12781, ClockSkew): the pair furthest apart.
+   */
+  ClockSkew = "clock-skew",
+  // No datastore's clock could be read, so none was compared.
+  ClockSkewUnchecked = "clock-skew-unchecked",
+  /*
    * A global probe that is behind: its finding's id is this and the
    * probe's id ("global-probe-behind-<id>"), one finding a probe.
    */
@@ -214,6 +231,7 @@ export enum InstallationHealthCheck {
   Queues = "queues",
   Receiving = "receiving",
   TelemetryRefusals = "telemetry-refusals",
+  Clocks = "clocks",
   GlobalProbes = "global-probes",
   ProbeFleet = "probe-fleet",
   RuntimeConfig = "runtime-config",
@@ -558,6 +576,25 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("Telemetry refusals"),
     words: translationKey(
       "OneUptime could not read whether it is refusing any project's telemetry, so that was not checked.",
+    ),
+    fix: translationKey(
+      "Read the app's log for the AdminHealth error, then check again.",
+    ),
+  },
+  // Its words say the app's clock is ahead; CLOCK_SKEW_BEHIND_WORDS, behind.
+  [InstallationHealthFindingId.ClockSkew]: {
+    title: translationKey("Clocks disagree"),
+    words: translationKey(
+      "The clock of the OneUptime app that checked is {{amount}} ahead of {{datastore}}'s. OneUptime compares the times both write, so monitors and probes can look late or offline, and charts and monitors can miss data.",
+    ),
+    fix: translationKey(
+      "Turn on time sync, with chrony or systemd-timesyncd, on the host that runs OneUptime on Docker Compose or on every node on Kubernetes, and on {{datastore}}'s host if it runs elsewhere.",
+    ),
+  },
+  [InstallationHealthFindingId.ClockSkewUnchecked]: {
+    title: translationKey("Clock comparison"),
+    words: translationKey(
+      "OneUptime could not read the clocks of its datastores, so it could not check that they agree with its own.",
     ),
     fix: translationKey(
       "Read the app's log for the AdminHealth error, then check again.",
@@ -1085,6 +1122,12 @@ export interface InstallationHealthFacts {
    * Valkey does not answer.
    */
   telemetryIngestRefusals?: TelemetryIngestRefusals | null | undefined;
+  /*
+   * The clock of each datastore that answers against the app's that
+   * checked (#12781, ClockSkew). Null when they could not be read; left out
+   * by a reader that does not ask, and while no datastore answers.
+   */
+  clockReadings?: Array<ClockReading> | null | undefined;
   /*
    * The global probes that are behind - their monitors checked, or their
    * network devices polled, later than their interval (#9488, #9499) - each
@@ -2677,6 +2720,76 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * Whether the clock of the app that checked agrees with each datastore's
+   * it reached (#12781, ClockSkew): the pair furthest apart, by what its
+   * reading proves - never by a slow read - is worth a look past
+   * CLOCK_SKEW_WARN_MS and something to fix past CLOCK_SKEW_FIX_MS, naming
+   * the datastore, which clock is ahead and by how much. Clocks that could
+   * not be read are said, never taken for clocks that agree.
+   */
+  public static clockFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    if (facts.clockReadings === undefined) {
+      return [];
+    }
+
+    const readings: Array<ClockReading> | null = ClockSkewUtil.parseReadings(
+      facts.clockReadings,
+    );
+
+    if (!readings || readings.length === 0) {
+      // While no datastore answers, their own findings say why.
+      const isAnyDatastoreConnected: boolean =
+        facts.isPostgresConnected ||
+        facts.isClickhouseConnected ||
+        facts.isValkeyConnected ||
+        (Boolean(facts.isQueueValkeySeparate) &&
+          facts.isQueueValkeyConnected === true);
+
+      return isAnyDatastoreConnected
+        ? [
+            InstallationHealthUtil.ofCatalogue({
+              id: InstallationHealthFindingId.ClockSkewUnchecked,
+              level: InstallationHealthLevel.Warn,
+            }),
+          ]
+        : [];
+    }
+
+    const verdict: ClockSkewVerdict | null = ClockSkewUtil.getVerdict(readings);
+
+    if (!verdict) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClockSkew];
+    const amount: ClockSkewAmount = ClockSkewUtil.getAmount(verdict.skewMs);
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.ClockSkew,
+        level: verdict.isFix
+          ? InstallationHealthLevel.Fix
+          : InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: verdict.isAppAhead ? catalogue.words : CLOCK_SKEW_BEHIND_WORDS,
+        fix: catalogue.fix,
+        values: { datastore: CLOCK_SOURCE_NAMES[verdict.source] },
+        plurals: {
+          amount: {
+            count: amount.count,
+            ...(amount.unit === "second"
+              ? CLOCK_SKEW_SECONDS
+              : INSTALLATION_HEALTH_BEHIND_BY[amount.unit]),
+          },
+        },
+      }),
+    ];
+  }
+
+  /*
    * Each global probe that is behind, the one behind longest first: worth
    * a look, since its monitors are checked, if less often than set (#9488),
    * and the same of its network devices (#9499), each with its own fix. A
@@ -3025,6 +3138,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.queueFindings(facts),
       ...InstallationHealthUtil.receivingFindings(facts),
       ...InstallationHealthUtil.telemetryRefusedFindings(facts),
+      ...InstallationHealthUtil.clockFindings(facts),
       ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),
       ...InstallationHealthUtil.probeFleetFindings(facts),

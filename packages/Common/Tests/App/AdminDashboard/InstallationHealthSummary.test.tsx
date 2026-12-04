@@ -94,6 +94,10 @@ import {
   TELEMETRY_REFUSED_MORE_PROJECTS,
   VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
 } from "../../../Types/InstallationHealth/TelemetryRefusals";
+import {
+  CLOCK_SKEW_BEHIND_WORDS,
+  CLOCK_SKEW_SECONDS,
+} from "../../../Types/InstallationHealth/ClockSkew";
 import { JSONObject } from "../../../Types/JSON";
 import {
   ServerSendingChannel,
@@ -659,6 +663,9 @@ const CARD_WORDS: Array<string> = [
   ),
   TELEMETRY_REFUSED_LIMIT.other,
   TELEMETRY_REFUSED_MORE_PROJECTS.other,
+  // Whether the clocks OneUptime compares agree (#12781).
+  CLOCK_SKEW_BEHIND_WORDS,
+  CLOCK_SKEW_SECONDS.other,
   ...SERVER_SETUP_CHECKS.map((check: { title: string }): string => {
     return check.title;
   }),

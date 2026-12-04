@@ -60,6 +60,11 @@ import ReceivingHistoryUtil, {
 } from "Common/Types/InstallationHealth/ReceivingHistory";
 import { readTelemetryIngestRefusals } from "Common/Server/Utils/InstanceHealth/TelemetryIngestRefusalsReader";
 import { TelemetryIngestRefusals } from "Common/Types/Telemetry/TelemetryIngestRefusals";
+import { readClockReadings } from "Common/Server/Utils/InstanceHealth/ClockReadings";
+import {
+  ClockReading,
+  ClockSource,
+} from "Common/Types/InstallationHealth/ClockSkew";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import Express, {
   ExpressRequest,
@@ -1199,6 +1204,13 @@ export interface InstallationHealthReaders {
    * queue's sake (#12764), from what each writes to Valkey.
    */
   telemetryIngestRefusals?: () => Promise<TelemetryIngestRefusals | null>;
+  /*
+   * The clocks of the datastores asked for - those that answer - against
+   * this app's (#12781). Null when they could not be read.
+   */
+  clockReadings?: (
+    sources: Array<ClockSource>,
+  ) => Promise<Array<ClockReading> | null>;
   probeFleetDiagnostics?: () => Promise<ProbeFleetDiagnosticsSummary | null>;
   sharedVisitorAddresses?: () => Promise<Array<InstallationHealthSharedVisitorAddress> | null>;
   runtimeConfig?: () => Promise<InstallationHealthRuntimeConfig | null>;
@@ -1598,6 +1610,11 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   telemetryIngestRefusals: (): Promise<TelemetryIngestRefusals | null> => {
     return readTelemetryIngestRefusals();
   },
+  clockReadings: (
+    sources: Array<ClockSource>,
+  ): Promise<Array<ClockReading> | null> => {
+    return readClockReadings({ sources: sources });
+  },
   probeFleetDiagnostics:
     async (): Promise<ProbeFleetDiagnosticsSummary | null> => {
       return await readProbeFleetDiagnostics();
@@ -1842,6 +1859,34 @@ export async function getInstallationHealthFacts(
         )
       : Promise.resolve(undefined);
 
+  /*
+   * The clock of each datastore that answers, against this app's, read
+   * beside the others below (#12781).
+   */
+  const clockSources: Array<ClockSource> = [
+    isPostgresConnected ? ClockSource.Postgres : null,
+    isClickhouseConnected ? ClockSource.Clickhouse : null,
+    isValkeyConnected ? ClockSource.Valkey : null,
+    isQueueValkeySeparate && isQueueValkeyConnected === true
+      ? ClockSource.QueueValkey
+      : null,
+  ].filter((source: ClockSource | null): source is ClockSource => {
+    return source !== null;
+  });
+  const readClocks:
+    | ((sources: Array<ClockSource>) => Promise<Array<ClockReading> | null>)
+    | undefined = readers.clockReadings;
+  const clockReadingsRead: Promise<Array<ClockReading> | null | undefined> =
+    readClocks && clockSources.length > 0
+      ? readOr<Array<ClockReading> | null>(
+          (): Promise<Array<ClockReading> | null> => {
+            return readClocks(clockSources);
+          },
+          null,
+          "the datastores' clocks",
+        )
+      : Promise.resolve(undefined);
+
   const [
     migrations,
     clickhouseDisks,
@@ -2025,6 +2070,7 @@ export async function getInstallationHealthFacts(
       }),
     receivingHistory: await receivingHistoryRead,
     telemetryIngestRefusals: await telemetryIngestRefusalsRead,
+    clockReadings: await clockReadingsRead,
     globalProbesBehind: globalProbesBehind,
     probeWorkRefusals: probeWorkRefusals,
     probeFleetDiagnostics: probeFleetDiagnostics,
