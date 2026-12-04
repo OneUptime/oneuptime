@@ -6034,6 +6034,54 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
+                        },
+                        "verify": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "Whether OneUptime, and PgBouncer in front of it, check PostgreSQL's certificate: DATABASE_SSL_REJECT_UNAUTHORIZED, and server_tls_sslmode verify-full. Empty: checked when no CA, cert or key is given, and not when one is, with a warning."
+                        },
+                        "rejectUnauthorized": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "verify's other name, as DATABASE_SSL_REJECT_UNAUTHORIZED reads it: set one of them."
                         }
                     },
                     "additionalProperties": false
@@ -6148,6 +6196,40 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
                         },
                         "sentinelMode": {
                             "type": "boolean"
@@ -6298,6 +6380,40 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
                         },
                         "sentinelMode": {
                             "type": "boolean"
@@ -6562,6 +6678,40 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "caKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the CA. Empty: no CA from the Secret."
+                                },
+                                "certKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate, set with keyKey. Empty: none."
+                                },
+                                "keyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of existingSecret.name that holds the client certificate's key, set with certKey. Empty: none."
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "A Secret of yours that holds the CA, client certificate and key, instead of ca, cert and key: setting both is refused."
                         }
                     },
                     "additionalProperties": false

@@ -11,6 +11,7 @@ import ReadReplicaRouting, {
 import {
   AppVersion,
   ClickhouseDatabase as ClickhouseDatabaseName,
+  DatabaseRejectUnauthorized,
   DisableUpdateCheck,
   EnvironmentConfigWarning,
   getEnvironmentConfigWarnings,
@@ -21,6 +22,7 @@ import {
   IsDevelopment,
   IsEncryptionSecretInsecure,
   IsTest,
+  ShouldDatabaseSslEnable,
 } from "Common/Server/EnvironmentConfig";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
@@ -1648,6 +1650,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
 
     return {
       isTlsVerifyDisabled: process.env["NODE_TLS_REJECT_UNAUTHORIZED"] === "0",
+      // PostgreSQL over TLS, its certificate not checked (#12856).
+      isDatabaseTlsUnverified:
+        ShouldDatabaseSslEnable && !DatabaseRejectUnauthorized,
       isEncryptionSecretShipped: IsEncryptionSecretInsecure,
       // As the inserts read it: on Docker Compose and on Helm alike.
       isTelemetryFireAndForget: !shouldWaitForAsyncInsert(),

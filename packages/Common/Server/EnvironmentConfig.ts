@@ -499,11 +499,29 @@ export const DatabaseSslKey: string | undefined =
 export const DatabaseSslCert: string | undefined =
   process.env["DATABASE_SSL_CERT"] || undefined;
 
+/*
+ * TLS with no CA, certificate or key (#12856): the server's certificate is
+ * then checked against the public CAs Node.js trusts, which sign many
+ * managed databases'. The Helm chart sets it from externalPostgres.ssl.enabled.
+ */
+export const DatabaseSslEnabled: boolean =
+  process.env["DATABASE_SSL_ENABLED"] === "true";
+
+/*
+ * Whether PostgreSQL's certificate is checked: signed by DATABASE_SSL_CA (or,
+ * without one, a public CA) for DATABASE_HOST. "true" or "false". Unset, it
+ * is checked when TLS has no CA, certificate or key, and not when it has
+ * one, as before (#12856): OneUptime Health says so.
+ */
 export const DatabaseRejectUnauthorized: boolean =
-  process.env["DATABASE_SSL_REJECT_UNAUTHORIZED"] === "true";
+  process.env["DATABASE_SSL_REJECT_UNAUTHORIZED"] === "true" ||
+  (process.env["DATABASE_SSL_REJECT_UNAUTHORIZED"] !== "false" &&
+    !DatabaseSslCa &&
+    !DatabaseSslCert &&
+    !DatabaseSslKey);
 
 export const ShouldDatabaseSslEnable: boolean = Boolean(
-  DatabaseSslCa || (DatabaseSslCert && DatabaseSslKey),
+  DatabaseSslEnabled || DatabaseSslCa || (DatabaseSslCert && DatabaseSslKey),
 );
 
 /*
@@ -1282,8 +1300,16 @@ export const RedisTlsKey: string | undefined = getCacheEnvVar("TLS_KEY");
 export const RedisTlsSentinelMode: boolean =
   getCacheEnvVar("TLS_SENTINEL_MODE") === "true";
 
+/*
+ * TLS with no CA, certificate or key (#12856), checked against the public
+ * CAs Node.js trusts, which sign ElastiCache's and Azure Cache for Redis'
+ * certificates. The Helm chart sets it from externalValkey.tls.enabled.
+ */
+export const RedisTlsEnabled: boolean =
+  getCacheEnvVar("TLS_ENABLED") === "true";
+
 export const ShouldRedisTlsEnable: boolean = Boolean(
-  RedisTlsCa || (RedisTlsCert && RedisTlsKey),
+  RedisTlsEnabled || RedisTlsCa || (RedisTlsCert && RedisTlsKey),
 );
 
 export const RedisIPFamily: number = getCacheEnvVar("IP_FAMILY")
@@ -1657,8 +1683,18 @@ export const ClickhouseTlsKey: string | undefined =
 export const ClickHouseIsHostHttps: boolean =
   process.env["CLICKHOUSE_IS_HOST_HTTPS"] === "true";
 
+/*
+ * TLS (HTTPS) with no CA, certificate or key (#12856), checked against the
+ * public CAs Node.js trusts, which sign ClickHouse Cloud's certificate. The
+ * Helm chart sets it from externalClickhouse.tls.enabled.
+ */
+export const ClickhouseTlsEnabled: boolean =
+  process.env["CLICKHOUSE_TLS_ENABLED"] === "true";
+
 export const ShouldClickhouseSslEnable: boolean = Boolean(
-  ClickhouseTlsCa || (ClickhouseTlsCert && ClickhouseTlsKey),
+  ClickhouseTlsEnabled ||
+    ClickhouseTlsCa ||
+    (ClickhouseTlsCert && ClickhouseTlsKey),
 );
 
 export const MaxClickhouseConnections: number = parseIntEnvVar(

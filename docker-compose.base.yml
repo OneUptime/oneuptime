@@ -183,6 +183,8 @@ x-common-runtime-variables: &common-runtime-variables
   DATABASE_SSL_KEY: ${DATABASE_SSL_KEY}
   DATABASE_SSL_CERT: ${DATABASE_SSL_CERT}
   DATABASE_SSL_REJECT_UNAUTHORIZED: ${DATABASE_SSL_REJECT_UNAUTHORIZED}
+  # TLS with no CA, certificate or key (#12856).
+  DATABASE_SSL_ENABLED: ${DATABASE_SSL_ENABLED:-}
   LETS_ENCRYPT_NOTIFICATION_EMAIL: ${LETS_ENCRYPT_NOTIFICATION_EMAIL}
   LETS_ENCRYPT_ACCOUNT_KEY: ${LETS_ENCRYPT_ACCOUNT_KEY}
 
@@ -196,6 +198,8 @@ x-common-runtime-variables: &common-runtime-variables
   VALKEY_IP_FAMILY: ${VALKEY_IP_FAMILY:-${REDIS_IP_FAMILY:-}}
   VALKEY_TLS_CA: ${VALKEY_TLS_CA:-${REDIS_TLS_CA:-}}
   VALKEY_TLS_SENTINEL_MODE: ${VALKEY_TLS_SENTINEL_MODE:-${REDIS_TLS_SENTINEL_MODE:-}}
+  # TLS with no CA, certificate or key (#12856); no image before it reads it.
+  VALKEY_TLS_ENABLED: ${VALKEY_TLS_ENABLED:-}
 
   # Deprecated mirrors, carrying the identical value. The app reads VALKEY_* and
   # only falls back to these, so they are dead weight for a matching image --

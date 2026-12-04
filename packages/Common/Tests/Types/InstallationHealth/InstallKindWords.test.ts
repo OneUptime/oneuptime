@@ -97,6 +97,8 @@ function facts(
     sharedVisitorAddresses: [{ address: "10.0.0.1", people: 6 }],
     runtimeConfig: {
       isTlsVerifyDisabled: false,
+      // PostgreSQL's certificate not checked (#12856).
+      isDatabaseTlsUnverified: true,
       isEncryptionSecretShipped: true,
       isDevelopment: false,
       invalidEnvVars: ["POSTGRES_PORT"],
@@ -249,6 +251,8 @@ describe("OneUptime Health's fixes", () => {
         // #12889: the migrate Job on Kubernetes, a restart on Docker Compose.
         InstallationHealthFindingId.MigrationFailed,
         InstallationHealthFindingId.MigrationsPending,
+        // #12856: externalPostgres.ssl.verify, or DATABASE_SSL_REJECT_UNAUTHORIZED.
+        InstallationHealthFindingId.DatabaseTlsUnverified,
       ].sort(),
     );
   });

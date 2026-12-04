@@ -1,0 +1,813 @@
+# TLS to a PostgreSQL, ClickHouse or Valkey you run yourself (#12856,
+# templates/_datastore-tls.tpl).
+#
+# - externalPostgres.ssl.enabled, externalClickhouse.tls.enabled and
+#   externalValkey.tls.enabled did nothing on their own: with no CA (or client
+#   certificate and key) the pods got no TLS setting at all, and connected in
+#   plaintext, or failed where the server requires TLS with an error that never
+#   said so. Now they get DATABASE_SSL_ENABLED, CLICKHOUSE_TLS_ENABLED (with
+#   CLICKHOUSE_IS_HOST_HTTPS) or VALKEY_TLS_ENABLED, and check the certificate
+#   against the public CAs.
+# - PostgreSQL's certificate was never checked: the chart had no value for
+#   DATABASE_SSL_REJECT_UNAUTHORIZED, which the app reads as false, and
+#   PgBouncer's sslmode was require. externalPostgres.ssl.verify (or
+#   rejectUnauthorized) now sets both; left empty, a CA is still not checked,
+#   as before, and helm install says so.
+# - The CA, client certificate and key could only sit in the values. They can
+#   come from a Secret of yours: ssl.existingSecret / tls.existingSecret.
+suite: TLS to the databases OneUptime is pointed at
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # ---------------------------------------------------------------------------
+  # enabled turns TLS on, with no CA
+  # ---------------------------------------------------------------------------
+  - it: with ssl.enabled and no CA, PostgreSQL is reached over TLS and its certificate checked against the public CAs
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set: &external
+      postgresql:
+        enabled: false
+      clickhouse:
+        enabled: false
+      valkey:
+        enabled: false
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+      externalClickhouse:
+        host: ch.example.com
+        password: ch-password
+      externalValkey:
+        host: cache.example.com
+        password: cache-password
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_ENABLED
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "true"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_CA
+          any: true
+
+  - it: with tls.enabled and no CA, ClickHouse is reached over HTTPS, even with isHostHttps false
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *external
+      externalClickhouse:
+        host: ch.example.com
+        password: ch-password
+        isHostHttps: false
+        tls:
+          enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_TLS_ENABLED
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_IS_HOST_HTTPS
+            value: "true"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_TLS_CA
+          any: true
+
+  - it: with tls.enabled and no CA, Valkey is reached over TLS, under both names the app reads
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *external
+      externalValkey:
+        host: cache.example.com
+        password: cache-password
+        tls:
+          enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_TLS_ENABLED
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: REDIS_TLS_ENABLED
+            value: "true"
+
+  - it: with TLS off, nothing turns it on, and ClickHouse stays on isHostHttps
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *external
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: false
+          ca: a-ca-left-from-before
+          verify: true
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_ENABLED
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_TLS_ENABLED
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_TLS_ENABLED
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_IS_HOST_HTTPS
+            value: "false"
+
+  - it: the built-in databases get no TLS settings, whatever the external blocks say
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      externalPostgres:
+        ssl:
+          enabled: true
+      externalClickhouse:
+        tls:
+          enabled: true
+      externalValkey:
+        tls:
+          enabled: true
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_ENABLED
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_TLS_ENABLED
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_TLS_ENABLED
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_IS_HOST_HTTPS
+            value: "false"
+
+  # ---------------------------------------------------------------------------
+  # Whether PostgreSQL's certificate is checked
+  # ---------------------------------------------------------------------------
+  - it: with a CA and verify true, the app, the workers and the migrate Job check PostgreSQL's certificate against it
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/migrate-job.yaml
+    set: &ca-verified
+      <<: *external
+      worker:
+        enabled: true
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          ca: |
+            -----BEGIN CERTIFICATE-----
+            -----END CERTIFICATE-----
+          verify: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "true"
+        template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_CA
+            valueFrom:
+              secretKeyRef:
+                name: ou-external-postgres
+                key: ssl-ca
+        template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "true"
+        template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "true"
+        template: templates/migrate-job.yaml
+        documentSelector:
+          path: kind
+          value: Job
+
+  - it: rejectUnauthorized is verify's other name, as DATABASE_SSL_REJECT_UNAUTHORIZED
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *external
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          ca: a-ca
+          rejectUnauthorized: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "true"
+
+  - it: with a CA and verify left empty, the certificate is not checked, as before
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *external
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          ca: a-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "false"
+
+  - it: with a client certificate and key but no CA, and verify left empty, it is not checked, as before
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *external
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          cert: a-client-certificate
+          key: its-key
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "false"
+
+  - it: verify false is not checked, even with no CA
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *external
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          verify: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "false"
+
+  - it: refuses verify and rejectUnauthorized that disagree
+    templates:
+      - templates/nginx.yaml
+    set:
+      <<: *external
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          verify: true
+          rejectUnauthorized: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "externalPostgres.ssl.verify is true, but externalPostgres.ssl.rejectUnauthorized is false: they are two names of one setting, whether OneUptime checks PostgreSQL's certificate. Set one of them."
+
+  - it: verify takes a boolean, as the schema says
+    templates:
+      - templates/app.yaml
+    set:
+      <<: *external
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          verify: "yes"
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/externalPostgres/ssl/verify'"
+
+  # ---------------------------------------------------------------------------
+  # PgBouncer in front of it
+  # ---------------------------------------------------------------------------
+  - it: with verify on, PgBouncer connects with verify-full against the CA, and the migrate Job, which connects directly, checks it too
+    templates:
+      - templates/pgbouncer.yaml
+      - templates/migrate-job.yaml
+    set:
+      <<: *ca-verified
+      pgbouncer:
+        enabled: true
+    asserts:
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^server_tls_sslmode = verify-full$'
+        template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^server_tls_ca_file = /etc/pgbouncer/tls/server-ca.crt$'
+        template: templates/pgbouncer.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "true"
+        template: templates/migrate-job.yaml
+        documentSelector:
+          path: kind
+          value: Job
+
+  - it: behind PgBouncer, the app's pods reach PgBouncer in the cluster, with no TLS settings of their own
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *ca-verified
+      pgbouncer:
+        enabled: true
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_ENABLED
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+          any: true
+
+  - it: with no CA, PgBouncer checks the certificate with verify-full against the CAs its image trusts
+    templates:
+      - templates/pgbouncer.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    set:
+      <<: *external
+      pgbouncer:
+        enabled: true
+    asserts:
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^server_tls_sslmode = verify-full$'
+      - notMatchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: 'server_tls_ca_file'
+
+  - it: with a CA and verify left empty, PgBouncer stays on require, as before
+    templates:
+      - templates/pgbouncer.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    set:
+      <<: *external
+      pgbouncer:
+        enabled: true
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          ca: a-ca
+    asserts:
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^server_tls_sslmode = require$'
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^server_tls_ca_file = /etc/pgbouncer/tls/server-ca.crt$'
+
+  - it: pgbouncer.serverTls.sslmode still wins
+    templates:
+      - templates/pgbouncer.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    set:
+      <<: *ca-verified
+      pgbouncer:
+        enabled: true
+        serverTls:
+          sslmode: verify-ca
+    asserts:
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^server_tls_sslmode = verify-ca$'
+
+  # ---------------------------------------------------------------------------
+  # The CA, client certificate and key from a Secret of yours
+  # ---------------------------------------------------------------------------
+  - it: reads PostgreSQL's CA, client certificate and key from existingSecret
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *external
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          existingSecret:
+            name: postgres-tls
+            certKey: tls.crt
+            keyKey: tls.key
+          verify: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_CA
+            valueFrom:
+              secretKeyRef:
+                name: postgres-tls
+                key: ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_CERT
+            valueFrom:
+              secretKeyRef:
+                name: postgres-tls
+                key: tls.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_KEY
+            valueFrom:
+              secretKeyRef:
+                name: postgres-tls
+                key: tls.key
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "true"
+
+  - it: an empty caKey reads no CA from the Secret, and with verify left empty a client certificate is not checked, as before
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *external
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          existingSecret:
+            name: postgres-tls
+            caKey: ""
+            certKey: tls.crt
+            keyKey: tls.key
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_CA
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_CERT
+            valueFrom:
+              secretKeyRef:
+                name: postgres-tls
+                key: tls.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "false"
+
+  - it: PgBouncer reads the CA from existingSecret too
+    templates:
+      - templates/pgbouncer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *external
+      pgbouncer:
+        enabled: true
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          existingSecret:
+            name: postgres-tls
+            caKey: root.pem
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: server-tls
+            secret:
+              secretName: postgres-tls
+              items:
+                - key: root.pem
+                  path: server-ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: server-tls
+            mountPath: /etc/pgbouncer/tls
+            readOnly: true
+
+  - it: the chart's own Secret holds no TLS material taken from existingSecret
+    templates:
+      - templates/secrets.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-external-postgres
+    set:
+      <<: *external
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          existingSecret:
+            name: postgres-tls
+    asserts:
+      - notExists:
+          path: stringData["ssl-ca"]
+
+  - it: reads ClickHouse's and Valkey's CA from existingSecret
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *external
+      externalClickhouse:
+        host: ch.example.com
+        password: ch-password
+        tls:
+          enabled: true
+          existingSecret:
+            name: clickhouse-tls
+      externalValkey:
+        host: cache.example.com
+        password: cache-password
+        tls:
+          enabled: true
+          existingSecret:
+            name: cache-tls
+            caKey: ca.pem
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_TLS_CA
+            valueFrom:
+              secretKeyRef:
+                name: clickhouse-tls
+                key: ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_TLS_CA
+            valueFrom:
+              secretKeyRef:
+                name: cache-tls
+                key: ca.pem
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: REDIS_TLS_CA
+            valueFrom:
+              secretKeyRef:
+                name: cache-tls
+                key: ca.pem
+
+  - it: refuses existingSecret together with ca, cert or key in the values, and names what to clear
+    templates:
+      - templates/nginx.yaml
+    set:
+      <<: *external
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          ca: a-ca
+          key: a-key
+          existingSecret:
+            name: postgres-tls
+    asserts:
+      - failedTemplate:
+          errorMessage: 'externalPostgres.ssl.existingSecret.name is set, and so are externalPostgres.ssl.ca and externalPostgres.ssl.key. Set one of them: to read the CA, client certificate and key from the Secret postgres-tls, clear them (--set externalPostgres.ssl.ca="" --set externalPostgres.ssl.key="").'
+
+  - it: refuses an existingSecret no key is read from
+    templates:
+      - templates/nginx.yaml
+    set:
+      <<: *external
+      externalValkey:
+        host: cache.example.com
+        password: cache-password
+        tls:
+          enabled: true
+          existingSecret:
+            name: cache-tls
+            caKey: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: "externalValkey.tls.existingSecret.name is set, but caKey, certKey and keyKey are all empty, so nothing would be read from the Secret cache-tls. Set caKey to the key that holds the CA (ca.crt in a Secret cert-manager made), and certKey and keyKey to those of a client certificate and its key."
+
+  - it: refuses a client certificate without its key
+    templates:
+      - templates/nginx.yaml
+    set:
+      <<: *external
+      externalClickhouse:
+        host: ch.example.com
+        password: ch-password
+        tls:
+          enabled: true
+          existingSecret:
+            name: clickhouse-tls
+            certKey: tls.crt
+    asserts:
+      - failedTemplate:
+          errorMessage: "externalClickhouse.tls.existingSecret.certKey and keyKey go together: a client certificate is sent with its key. Set both (tls.crt and tls.key in a Secret of type kubernetes.io/tls), or neither."
+
+  # ---------------------------------------------------------------------------
+  # What helm install says
+  # ---------------------------------------------------------------------------
+  - it: warns when a CA is given and PostgreSQL's certificate is not checked
+    templates:
+      - templates/NOTES.txt
+    set:
+      <<: *external
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          ca: a-ca
+    asserts:
+      - matchRegexRaw:
+          pattern: '\n\nWARNING: OneUptime connects to your PostgreSQL over TLS without checking its certificate: whoever can get between them can pose as the database and read what OneUptime sends it\. The CA you gave is not used\. Set externalPostgres\.ssl\.verify: true, and only a certificate that this CA signed for its host is accepted\.\n'
+
+  - it: with PgBouncer on require too, says that PgBouncer does not check it either
+    templates:
+      - templates/NOTES.txt
+    set:
+      <<: *external
+      pgbouncer:
+        enabled: true
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          verify: false
+    asserts:
+      - matchRegexRaw:
+          pattern: 'WARNING: OneUptime connects to your PostgreSQL over TLS without checking its certificate, and so does PgBouncer \(server_tls_sslmode require\): .* Set externalPostgres\.ssl\.verify: true, and only a certificate that a public CA signed for its host is accepted, by PgBouncer too\.\n'
+
+  - it: says nothing when the certificate is checked
+    templates:
+      - templates/NOTES.txt
+    set:
+      <<: *ca-verified
+      pgbouncer:
+        enabled: true
+    asserts:
+      - notMatchRegexRaw:
+          pattern: 'without checking its certificate|does not check its certificate'
+
+  - it: says nothing of a PostgreSQL the chart runs, or of TLS that is off
+    templates:
+      - templates/NOTES.txt
+    set:
+      externalPostgres:
+        ssl:
+          enabled: true
+          ca: a-ca
+    asserts:
+      - notMatchRegexRaw:
+          pattern: 'without checking its certificate'
+
+  - it: warns when verify is on but pgbouncer.serverTls.sslmode does not check
+    templates:
+      - templates/NOTES.txt
+    set:
+      <<: *ca-verified
+      pgbouncer:
+        enabled: true
+        serverTls:
+          sslmode: require
+    asserts:
+      - matchRegexRaw:
+          pattern: '\n\nWARNING: PgBouncer connects to your PostgreSQL with server_tls_sslmode require \(pgbouncer\.serverTls\.sslmode\), which does not check its certificate, though externalPostgres\.ssl\.verify is true\. OneUptime''s pods connect through PgBouncer, so whoever can get between PgBouncer and PostgreSQL can pose as the database\. Set pgbouncer\.serverTls\.sslmode to verify-full, or leave it empty: with verify on, it is verify-full\.'

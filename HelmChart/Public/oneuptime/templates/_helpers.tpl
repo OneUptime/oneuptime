@@ -3946,6 +3946,9 @@ values are set. Secrets can come from an existing Kubernetes secret.
 - name: CLICKHOUSE_IS_HOST_HTTPS
   {{- if or $chAltinity.enabled $.Values.clickhouse.enabled }}
   value: {{ false | squote }}
+  {{- else if (($.Values.externalClickhouse.tls).enabled) }}
+  {{- /* TLS to ClickHouse is HTTPS: with isHostHttps false, a CA went over plain HTTP, unused (#12856). */}}
+  value: {{ true | squote }}
   {{- else }}
   value: {{ $.Values.externalClickhouse.isHostHttps | squote }}
   {{- end }}
@@ -4072,6 +4075,8 @@ values are set. Secrets can come from an existing Kubernetes secret.
 # do nothing here.
 {{- else }}
 {{- if $.Values.externalClickhouse.tls.enabled }}
+{{- /* TLS with no CA too, and the CA, certificate and key from a Secret of yours (#12856, _datastore-tls.tpl). */}}
+{{ include "oneuptime.datastoreTls.env" (dict "Prefix" "CLICKHOUSE_TLS" "Material" (include "oneuptime.externalClickhouse.tlsMaterial" $ | fromYaml)) }}
 
 {{- if $.Values.externalClickhouse.tls.ca }}
 - name: CLICKHOUSE_TLS_CA
@@ -4155,6 +4160,8 @@ values are set. Secrets can come from an existing Kubernetes secret.
 ## CACHE TLS BLOCK -- only an external cache can carry certificates.
 {{- if not $valkey.enabled }}
 {{- if $externalValkey.tls.enabled }}
+{{- /* TLS with no CA too, and the CA, certificate and key from a Secret of yours (#12856, _datastore-tls.tpl). */}}
+{{ include "oneuptime.datastoreTls.env" (dict "Prefix" (printf "%s_TLS" $name) "Material" (include "oneuptime.externalValkey.tlsMaterial" $ | fromYaml)) }}
 
 {{- if $externalValkey.tls.ca }}
 - name: {{ $name }}_TLS_CA
@@ -4448,6 +4455,10 @@ values are set. Secrets can come from an existing Kubernetes secret.
 # SSL env below so it can talk TLS straight to a managed backend.)
 {{- else }}
 {{- if $.Values.externalPostgres.ssl.enabled }}
+{{- /* TLS with no CA too, the CA, certificate and key from a Secret of yours, and whether the certificate is checked (#12856, _datastore-tls.tpl). */}}
+{{ include "oneuptime.datastoreTls.env" (dict "Prefix" "DATABASE_SSL" "Material" (include "oneuptime.externalPostgres.tlsMaterial" $ | fromYaml)) }}
+- name: DATABASE_SSL_REJECT_UNAUTHORIZED
+  value: {{ include "oneuptime.externalPostgres.sslVerify" $ | quote }}
 
 {{- if $.Values.externalPostgres.ssl.ca }}
 - name: DATABASE_SSL_CA

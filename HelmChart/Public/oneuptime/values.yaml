@@ -1838,10 +1838,12 @@ pgbouncer:
   # HelmChart/Docs/Postgres.md ("Statement timeout behind the pooler").
   ignoreStartupParameters: "extra_float_digits,options,statement_timeout,idle_in_transaction_session_timeout,lock_timeout,idle_session_timeout"
   # TLS from pgbouncer to the Postgres backend. When fronting an externalPostgres
-  # with ssl.enabled, this auto-defaults to "require" and verifies against
-  # externalPostgres.ssl.ca (if provided). Override the mode here: disable |
+  # with ssl.enabled, this auto-defaults to "verify-full" when
+  # externalPostgres.ssl.verify is on, checked against externalPostgres.ssl.ca
+  # (if provided), and to "require", which does not check the certificate,
+  # when it is off. Override the mode here: disable |
   # allow | prefer | require | verify-ca | verify-full. Leave blank to
-  # auto-derive (no TLS for in-cluster backends, require for external+ssl).
+  # auto-derive (no TLS for in-cluster backends).
   serverTls:
     sslmode: ""
   service:
@@ -3401,12 +3403,29 @@ externalPostgres:
     host: ""
     port: ""
   ssl:
+    # TLS to your PostgreSQL. With no CA, its certificate is checked against
+    # the public CAs Node.js trusts, which sign Azure's and Neon's, for example.
     enabled: false
-    # If this is enabled, please set either "ca"
+    # The CA that signed its certificate, when a public CA did not (RDS and
+    # Cloud SQL have their own: see docs/databases.md).
     ca:
-    # (optional)
+    # A client certificate and its key, for a server that asks for one.
     cert:
     key:
+    # Or a Secret of yours that holds them, under these keys (an empty key:
+    # none from it), instead of ca, cert and key: setting both is refused.
+    existingSecret:
+      name:
+      caKey: ca.crt
+      certKey:
+      keyKey:
+    # Whether OneUptime, and PgBouncer in front of it, check its certificate:
+    # signed by the CA above (or, without one, a public CA) for host. Empty:
+    # checked when no CA, cert or key is given, and not when one is, as
+    # before, with a warning from helm install and OneUptime Health. Set true.
+    verify:
+    # verify's other name, as DATABASE_SSL_REJECT_UNAUTHORIZED: set one.
+    rejectUnauthorized:
 
 ## External cache configuration.
 # Set valkey.enabled to false to use this instead of the in-cluster Valkey.
@@ -3449,15 +3468,26 @@ externalValkey:
       name: ""
       passwordKey: sentinel-password
   tls:
+    # TLS to your cache. Its certificate is always checked: with no CA,
+    # against the public CAs Node.js trusts, which sign ElastiCache's and
+    # Azure Cache for Redis', for example.
     enabled: false
     # Set true when Sentinel nodes themselves also require TLS (emits
     # VALKEY_TLS_SENTINEL_MODE / REDIS_TLS_SENTINEL_MODE).
     sentinelMode: false
-    # If this is enabled, please set "ca" certificate.
+    # The CA that signed its certificate, when a public CA did not
+    # (Memorystore has its own: see docs/databases.md).
     ca:
-    # (optional)
+    # A client certificate and its key, for a server that asks for one.
     cert:
     key:
+    # Or a Secret of yours that holds them, under these keys (an empty key:
+    # none from it), instead of ca, cert and key: setting both is refused.
+    existingSecret:
+      name:
+      caKey: ca.crt
+      certKey:
+      keyKey:
   # A separate Valkey/Redis of your own for OneUptime's queues (BullMQ) and the
   # payloads queued jobs read, so they survive what the cache does not: give it
   # persistence (appendonly yes) and maxmemory-policy noeviction. Emits
@@ -3530,12 +3560,22 @@ externalClickhouse:
       name: ""
       passwordKey: ""
   tls:
+    # TLS (HTTPS) to your ClickHouse, whatever isHostHttps says. Its
+    # certificate is always checked: with no CA, against the public CAs
+    # Node.js trusts, which sign ClickHouse Cloud's, for example.
     enabled: false
-    # If this is enabled, please set either "ca"
+    # The CA that signed its certificate, when a public CA did not.
     ca:
-    # (optional)
+    # A client certificate and its key, sent with the CA above.
     cert:
     key:
+    # Or a Secret of yours that holds them, under these keys (an empty key:
+    # none from it), instead of ca, cert and key: setting both is refused.
+    existingSecret:
+      name:
+      caKey: ca.crt
+      certKey:
+      keyKey:
 
 openSourceDeployment:
   # This webhook is called when a new self-hosted open source deployment registers.

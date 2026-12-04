@@ -25,6 +25,7 @@ import SchemaMigrationWait, {
 } from "./Postgres/SchemaMigrationWait";
 import { SchemaMigrationRunnerLockTimeoutError } from "./Postgres/SchemaMigrationRunnerLock";
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
+import PostgresTlsVerification from "./Postgres/PostgresTlsVerification";
 import Exception from "../../Types/Exception/Exception";
 import Sleep from "../../Types/Sleep";
 import { DataSource, DataSourceOptions, QueryRunner } from "typeorm";
@@ -575,6 +576,17 @@ export default class Database {
     } catch (err) {
       logger.error("Postgres Database Connection Failed");
       logger.error(err);
+
+      /*
+       * A certificate that did not verify: say that it was TLS verification
+       * that refused it, and what to set (#12856).
+       */
+      const tlsVerificationFailure: string | null =
+        PostgresTlsVerification.describe(err);
+
+      if (tlsVerificationFailure) {
+        logger.error(tlsVerificationFailure);
+      }
 
       /*
        * When this process runs schema migrations on boot (migrationsRun=true),
