@@ -244,6 +244,8 @@ OneUptime शुरू होते समय वेरिएबल पढ़त
 
 App रेप्लिका के बारे में संदेश उनके नाम बताता है, यह कि वे कितनी देर से प्रोब को उनका काम नहीं दे रहीं, और कितने प्रोब को। वे फिर से काम बाँट रही हैं, यह तभी बताया जाता है जब आधे घंटे तक किसी ने भी मना न किया हो, इसलिए बार-बार रुकने और चलने वाली रेप्लिका के बारे में सिर्फ़ एक बार बताया जाता है। एडमिन डैशबोर्ड का OneUptime स्वास्थ्य उन्हें **प्रोब को काम बाँटना** के नीचे दिखाता है, यह कब शुरू हुआ उसके साथ, आपके टाइम ज़ोन और आपके समय के फ़ॉर्मैट में।
 
+OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+
 ## समस्या निवारण
 
 जो परीक्षण ईमेल नहीं जाता, वह इसकी वजह बताता है। किसी भी दूसरे ईमेल के लिए, **प्रोजेक्ट सेटिंग्स > सूचनाएं > सूचना लॉग** का **ईमेल** टैब खोलें और उसकी पंक्ति पर **स्थिति संदेश देखें** चुनें।

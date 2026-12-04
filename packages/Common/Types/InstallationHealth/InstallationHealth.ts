@@ -25,6 +25,10 @@ import ProbeDevicePollCapacityUtil, {
   ProbeDevicePollCapacity,
   ProbeDevicePollCapacityVerdict,
 } from "../Probe/ProbeDevicePollCapacity";
+import GlobalRunnerHeartbeatsUtil, {
+  GlobalRunnerHeartbeat,
+  GlobalRunnerHeartbeats,
+} from "../Runner/GlobalRunnerHeartbeats";
 import {
   ProbeFleetDiagnosticsSummary,
   ProbeFleetProbeDiagnostics,
@@ -60,6 +64,8 @@ import ServerSetupChecklistUtil, {
  *   - the App replicas hand the probes their work: none answers most probe
  *     requests for it busy (#11323, Types/Probe/ProbeWorkRefusals). While
  *     one does, a probe that is behind is not told to be resized;
+ *   - the global Runners heartbeat: none has been silent for the alive
+ *     window (#12963, Types/Runner/GlobalRunnerHeartbeats);
  *   - the version, against the latest release;
  *   - the server setup checklist (#6824): email, HTTPS, sign-ups, SMS and
  *     calls, probes, backups, update checks. Its words are reused here, so
@@ -133,6 +139,11 @@ export enum InstallationHealthFindingId {
    */
   GlobalProbeDevicesBehind = "global-probe-devices-behind",
   /*
+   * A global Runner that has not heartbeated for the alive window (#12963):
+   * "global-runner-silent-<id>", one finding a Runner.
+   */
+  GlobalRunnerSilent = "global-runner-silent",
+  /*
    * App replicas that answer most of the probes' requests for work busy
    * (#11323): one finding, naming them.
    */
@@ -171,6 +182,8 @@ export enum InstallationHealthCheck {
   Queues = "queues",
   GlobalProbes = "global-probes",
   ProbeFleet = "probe-fleet",
+  // Whether the global Runners heartbeat (#12963): listed only when read.
+  GlobalRunners = "global-runners",
   RuntimeConfig = "runtime-config",
   TlsCertificates = "tls-certificates",
   EnterpriseLicense = "enterprise-license",
@@ -187,6 +200,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   queues: string;
   migrations: string;
   probes: string;
+  globalRunners: string;
   host: string;
   license: string;
   whatsapp: string;
@@ -199,6 +213,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   queues: "/admin/health/queues",
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
+  globalRunners: "/admin/settings/global-runners",
   host: "/admin/settings/host",
   license: "/admin/settings/license",
   whatsapp: "/admin/settings/whatsapp",
@@ -208,10 +223,14 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
 
 export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
+  globalRunners: string;
   upgrading: string;
   changedDefaults: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
+  // What a global Runner that stopped heartbeating means, and its fix (#12963).
+  globalRunners:
+    "/docs/runbooks/agents#when-a-global-runner-stops-heartbeating",
   upgrading: "/docs/installation/upgrading",
   changedDefaults:
     "/docs/installation/upgrading#settings-whose-default-changed",
@@ -520,6 +539,22 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Inspect the probe's CPU, memory and concurrency settings on the Probes page of OneUptime Health.",
     ),
   },
+  /*
+   * A global Runner that has not heartbeated (#12963), while no other one
+   * does; while another does, INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_
+   * OTHERS_WORDS. Named as a probe is: the install's own is called "Global
+   * Runner". The fix is for one a master admin added; the install's own has
+   * INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX.
+   */
+  [InstallationHealthFindingId.GlobalRunnerSilent]: {
+    title: translationKey("Global Runners"),
+    words: translationKey(
+      "{{runner}} has not heartbeated since {{time}}: runbook steps that use global Runners wait and then fail.",
+    ),
+    fix: translationKey(
+      "Start the Runner's container again on its host, and read its log for the reason. If the Runner is gone for good, delete it on the Global Runners page.",
+    ),
+  },
   [InstallationHealthFindingId.SharedVisitorAddresses]: {
     title: translationKey("Shared visitor address"),
     words: translationKey(
@@ -654,6 +689,22 @@ export const INSTALLATION_HEALTH_PROBES: InstallationHealthPluralWords = {
 export const INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX: string =
   translationKey(
     "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.",
+  );
+
+// A silent global Runner's words while another one heartbeats (#12963).
+export const INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS: string =
+  translationKey(
+    "{{runner}} has not heartbeated since {{time}}. Runbook steps that use global Runners run on the others until it is back.",
+  );
+
+/*
+ * The fix of the global Runner the install runs itself (#12963,
+ * BundledGlobalRunner): Docker Compose's service, or the Helm chart's
+ * deployment, and how to run without it.
+ */
+export const INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX: string =
+  translationKey(
+    "Check that the global-runner service is running in Docker Compose, or the globalRunner deployment in the Helm chart, and read its log for the reason. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in config.env, or globalRunner.enabled to false in the Helm values.",
   );
 
 // How many devices a global probe polls a minute, or needs to: "about 190 devices".
@@ -981,6 +1032,13 @@ export interface InstallationHealthFacts {
    * could not be read; left out by a reader that does not ask.
    */
   probeWorkRefusals?: ProbeWorkRefusals | null | undefined;
+  /*
+   * The global Runners, each one's last heartbeat, and when silence starts
+   * (#12963, GlobalRunnerHeartbeats): none while Runbooks and Code are both
+   * switched off. Null when they could not be read; left out by a reader
+   * that does not ask.
+   */
+  globalRunners?: GlobalRunnerHeartbeats | null | undefined;
   /*
    * Per-replica probe self-diagnostics reported on POST /alive (#12026).
    * Null when unreadable; left out by a reader that does not ask.
@@ -2510,6 +2568,45 @@ export default class InstallationHealthUtil {
     ];
   }
 
+  /*
+   * Each global Runner that has not heartbeated for the alive window, in the
+   * time OneUptime was receiving (#12963), the one silent longest first:
+   * something to fix while no global Runner heartbeats, since a runbook step
+   * that uses them waits and then fails; worth a look while another does.
+   * One that never heartbeated is no outage: nobody started it yet.
+   */
+  public static globalRunnerFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.GlobalRunnerSilent];
+    const isAnotherHeartbeating: boolean =
+      GlobalRunnerHeartbeatsUtil.isAnyHeartbeating(facts.globalRunners);
+
+    return GlobalRunnerHeartbeatsUtil.getSilent(facts.globalRunners).map(
+      (runner: GlobalRunnerHeartbeat): InstallationHealthFinding => {
+        return InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.GlobalRunnerSilent}-${runner.id}`,
+          level: isAnotherHeartbeating
+            ? InstallationHealthLevel.Warn
+            : InstallationHealthLevel.Fix,
+          title: words.title,
+          words: isAnotherHeartbeating
+            ? INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS
+            : words.words,
+          fix: GlobalRunnerHeartbeatsUtil.isBundled(runner)
+            ? INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX
+            : words.fix,
+          values: { runner: GlobalRunnerHeartbeatsUtil.getName(runner) },
+          // getSilent keeps only a Runner whose last heartbeat reads.
+          times: { time: runner.lastAlive || "" },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.globalRunners,
+          guidePath: INSTALLATION_HEALTH_GUIDES.globalRunners,
+        });
+      },
+    );
+  }
+
   public static versionFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
@@ -2613,6 +2710,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),
       ...InstallationHealthUtil.probeFleetFindings(facts),
+      ...InstallationHealthUtil.globalRunnerFindings(facts),
       ...InstallationHealthUtil.versionFindings(facts),
     ];
 
@@ -2640,7 +2738,15 @@ export default class InstallationHealthUtil {
   }): InstallationHealthAnswer {
     return {
       findings: InstallationHealthUtil.evaluate(data.facts),
-      checked: Object.values(InstallationHealthCheck),
+      checked: Object.values(InstallationHealthCheck).filter(
+        (check: InstallationHealthCheck): boolean => {
+          // Left out when the global Runners could not be read (#12963).
+          return (
+            check !== InstallationHealthCheck.GlobalRunners ||
+            Boolean(data.facts.globalRunners)
+          );
+        },
+      ),
       version: data.facts.version,
       products: InstallationHealthUtil.getProducts(data.facts.serverProducts),
       addressProof: data.addressProof,

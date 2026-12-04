@@ -244,6 +244,8 @@ Um aviso nunca passa pelo canal que parou, então um aviso sobre o e-mail nunca 
 
 Um aviso sobre as réplicas do App diz quais são, há quanto tempo recusam o trabalho às sondas e a quantas sondas. Só se avisa que voltaram a distribuir o trabalho depois que nenhuma recusou por meia hora, então uma réplica que para e volta sem parar é avisada uma vez só. A Integridade do OneUptime no Painel do administrador as lista em **Distribuição de trabalho às sondas**, com quando começou, no seu fuso horário e no seu formato de hora.
 
+OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+
 ## Solução de problemas
 
 Um e-mail de teste que não é enviado diz o motivo. Para qualquer outro e-mail, abra a aba **E-mail** de **Configurações do projeto > Notificações > Logs de notificação** e selecione **Ver mensagem de status** na linha dele.

@@ -13,6 +13,9 @@ import ProbeWorkRefusalsUtil, {
   ProbeWorkRefusal,
   ProbeWorkRefusals,
 } from "../Probe/ProbeWorkRefusals";
+import GlobalRunnerHeartbeatsUtil, {
+  GlobalRunnersOutage,
+} from "../Runner/GlobalRunnerHeartbeats";
 import ServerSendingStatusUtil, {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -38,6 +41,11 @@ import ServerSendingStatusUtil, {
  *     interval (Types/Probe/ProbeBehind, read by GlobalProbesBehind), and
  *     one behind -> all keeping up again. Said of the reporting probes
  *     only: while none reports, the line above says more.
+ *   - global Runners (#12963): none offline -> one that has not heartbeated
+ *     for the alive window, and none offline again, from the marks Workers
+ *     Runner:UpdateLiveStatus keeps (Types/Runner/GlobalRunnerHeartbeats).
+ *     Said of a global Runner that heartbeated once only, and not in the
+ *     grace after OneUptime's own downtime.
  *   - probe work refused (#11323): App replicas handing the probes their
  *     work -> one answering most probe requests for it busy, and back
  *     (Types/Probe/ProbeWorkRefusals, read by ProbeSchedulingFleetMetrics),
@@ -74,6 +82,8 @@ export enum ServerAlertSubject {
   Email = "email",
   GlobalProbes = "globalProbes",
   GlobalProbesBehind = "globalProbesBehind",
+  // A global Runner that stopped heartbeating (#12963).
+  GlobalRunners = "globalRunners",
   // App replicas refusing the probes their work (#11323).
   ProbeWorkRefused = "probeWorkRefused",
   // Valkey / Queue Valkey under critical memory, eviction, or wrong policy (#12025).
@@ -111,6 +121,8 @@ export interface ServerAlertClickhouseBackpressureSignal {
 export interface ServerAlertClusterSignals {
   valkeyPressure?: ServerAlertValkeySignal | null | undefined;
   postgresConnections?: ServerAlertPostgresConnectionsSignal | null | undefined;
+  // The global Runners marked offline (#12963, GlobalRunnerHeartbeats.getOutage).
+  globalRunners?: GlobalRunnersOutage | null | undefined;
   clickhouseBackpressure?:
     | ServerAlertClickhouseBackpressureSignal
     | null
@@ -234,6 +246,7 @@ const SUBJECTS: ReadonlyArray<ServerAlertSubject> = [
   ServerAlertSubject.Email,
   ServerAlertSubject.GlobalProbes,
   ServerAlertSubject.GlobalProbesBehind,
+  ServerAlertSubject.GlobalRunners,
   ServerAlertSubject.ProbeWorkRefused,
   ServerAlertSubject.ValkeyPressure,
   ServerAlertSubject.PostgresConnections,
@@ -484,6 +497,17 @@ export default class ServerAlertsUtil {
         : ServerAlertCondition.Working;
     }
 
+    // Nothing to say of the global Runners while they were not read (#12963).
+    if (subject === ServerAlertSubject.GlobalRunners) {
+      if (!clusterSignals?.globalRunners) {
+        return null;
+      }
+
+      return clusterSignals.globalRunners.isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
+
     if (subject === ServerAlertSubject.GlobalProbesBehind) {
       const probes: ServerSendingStatusAnswer["globalProbes"] =
         answer.globalProbes;
@@ -728,6 +752,14 @@ export default class ServerAlertsUtil {
         server: server,
         refusals: data.probeWorkRefusals || null,
         now: data.now || new Date(),
+      });
+    }
+
+    if (data.message.subject === ServerAlertSubject.GlobalRunners) {
+      return GlobalRunnerHeartbeatsUtil.getOutageText({
+        isFailing: data.message.condition === ServerAlertCondition.Failing,
+        server: server,
+        outage: data.clusterSignals?.globalRunners || null,
       });
     }
 

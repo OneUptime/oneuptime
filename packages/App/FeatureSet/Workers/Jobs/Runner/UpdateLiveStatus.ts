@@ -54,7 +54,8 @@ import { EVERY_MINUTE } from "Common/Utils/CronTime";
  *      (ProbeService.notifyOwnersOnStatusChange) - are told once that it
  *      went offline, and once that it is back, however often it drops out
  *      and comes back in between. A global Runner has no owners: it is
- *      marked as one is, and nobody is told.
+ *      marked as one is, and the master admins' Outage Notifications read
+ *      the mark (Types/Runner/GlobalRunnerHeartbeats).
  *
  * Nothing is marked offline in the grace after OneUptime's own downtime
  * (ProbeConnectionDowntimeGrace, with the Runners' own keys and the alive

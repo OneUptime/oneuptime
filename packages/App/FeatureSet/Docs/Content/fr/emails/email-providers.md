@@ -244,6 +244,8 @@ Un message ne passe jamais par le canal qui s'est arrêté : un message sur l'e-
 
 Un message sur les réplicas App les nomme, dit depuis combien de temps ils refusent leur travail aux sondes, et à combien de sondes. Il n'est signalé qu'ils distribuent de nouveau le travail qu'une fois qu'aucun n'a refusé pendant une demi-heure, si bien qu'un réplica qui s'arrête et repart sans cesse n'est signalé qu'une fois. Santé OneUptime les liste dans le tableau de bord admin sous **Distribution du travail aux sondes**, avec le moment où cela a commencé, dans votre fuseau horaire et au format horaire de votre choix.
 
+OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+
 ## Dépannage
 
 Un e-mail de test qui ne part pas indique pourquoi. Pour tout autre e-mail, ouvrez l'onglet **E-mail** de **Paramètres du projet > Notifications > Journaux de notification** et sélectionnez **Voir le message de statut** sur sa ligne.

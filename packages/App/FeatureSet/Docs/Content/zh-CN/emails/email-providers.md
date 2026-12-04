@@ -244,6 +244,8 @@ OneUptime 在启动时读取这些变量。如果其中有错误，例如不是�
 
 关于 App 副本的通知会列出它们的名称，说明它们拒绝向探测器分派工作已有多久，以及涉及多少个探测器。只有在半小时内没有任何副本拒绝时，才会通知它们重新分派工作，因此反复停止又恢复的副本只会通知一次。管理员仪表板中的 OneUptime 健康状况会在 **探测器工作分派** 下列出它们，并按你的时区和时间格式显示开始时间。
 
+OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+
 ## 故障排查
 
 测试邮件发送失败时会显示原因。对于其他邮件，请打开 **项目设置 > 通知 > 通知日志** 的 **电子邮件** 选项卡，然后在对应行上选择 **查看状态消息**。

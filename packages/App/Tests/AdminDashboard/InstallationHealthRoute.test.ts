@@ -47,6 +47,7 @@ import logger from "Common/Server/Utils/Logger";
 import Exception from "Common/Types/Exception/Exception";
 import InstallationHealthUtil, {
   InstallationHealthAnswer,
+  InstallationHealthCheck,
   InstallationHealthFacts,
   InstallationHealthFinding,
   InstallationHealthFindingId,
@@ -66,6 +67,7 @@ import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { ProbeBehindWork } from "Common/Types/Probe/ProbeBehind";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
+import { GlobalRunnerHeartbeats } from "Common/Types/Runner/GlobalRunnerHeartbeats";
 import {
   ServerProductsPreset,
   getOffByPreset,
@@ -370,6 +372,78 @@ describe("the facts", () => {
     expect(failed.globalProbesBehind).toBe(null);
     expect(InstallationHealthUtil.evaluate(failed)).toEqual([]);
     expect(logger.error).toHaveBeenCalled();
+  });
+
+  /*
+   * #12963: a global Runner that stopped heartbeating is a finding, read
+   * while PostgreSQL answers; a failed read is none, and the check is then
+   * not said to have been made.
+   */
+  test("a global Runner that stopped heartbeating is a finding; it is read only while PostgreSQL answers, and a failed read is none", async () => {
+    const silent: GlobalRunnerHeartbeats = {
+      runners: [
+        {
+          id: "00000000-0000-0000-0000-000000000002",
+          name: "Global Runner",
+          lastAlive: "2026-11-18T09:00:00.000Z",
+          markedOfflineAt: "2026-11-18T09:05:00.000Z",
+        },
+      ],
+      silentBefore: "2026-11-18T09:55:00.000Z",
+    };
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        globalRunners: async (): Promise<GlobalRunnerHeartbeats | null> => {
+          return silent;
+        },
+      }),
+    );
+
+    expect(facts.globalRunners).toEqual(silent);
+    expect(
+      InstallationHealthUtil.evaluate(facts).map(
+        (finding: InstallationHealthFinding): string => {
+          return `${finding.level} ${finding.id}`;
+        },
+      ),
+    ).toEqual([
+      "fix global-runner-silent-00000000-0000-0000-0000-000000000002",
+    ]);
+
+    let asked: boolean = false;
+    const down: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        globalRunners: async (): Promise<GlobalRunnerHeartbeats | null> => {
+          asked = true;
+          return silent;
+        },
+      }),
+    );
+
+    expect(asked).toBe(false);
+    expect(down.globalRunners).toBe(null);
+
+    const failed: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        globalRunners: async (): Promise<GlobalRunnerHeartbeats | null> => {
+          throw new Error("relation runner does not exist");
+        },
+      }),
+    );
+
+    expect(failed.globalRunners).toBe(null);
+    expect(InstallationHealthUtil.evaluate(failed)).toEqual([]);
+    expect(
+      InstallationHealthUtil.getAnswer({
+        facts: failed,
+        addressProof: null,
+        checkedAt: "2026-11-18T10:00:00.000Z",
+      }).checked,
+    ).not.toContain(InstallationHealthCheck.GlobalRunners);
   });
 
   test("the global probes behind are the connected ones whose late checks span a minute, since the first", async () => {

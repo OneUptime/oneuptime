@@ -406,7 +406,10 @@ describe("the rows of a server that has just started", () => {
         return [target.id, target.tier, target.isFinished];
       }),
     ).toEqual(
-      SERVER_SETUP_CHECKS.map((definition: ServerSetupCheckDefinition) => {
+      SERVER_SETUP_CHECKS.filter((definition: ServerSetupCheckDefinition) => {
+        // Listed only while there is a global Runner (#12963); none here.
+        return definition.id !== ServerSetupCheckId.GlobalRunners;
+      }).map((definition: ServerSetupCheckDefinition) => {
         return [
           definition.id,
           definition.tier,
@@ -470,6 +473,61 @@ describe("the rows of a server that has just started", () => {
       "route | See global probes | /admin/settings/probes",
       "choose | Not needed | secondary",
     ]);
+  });
+
+  /*
+   * #12963: listed, among the optional ones, while there is a global
+   * Runner; while none heartbeats, it opens the Global Runners page.
+   */
+  test("global Runners: listed while there is one, and see them while none heartbeats", () => {
+    const silent: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          globalRunners: {
+            runners: [
+              {
+                id: "runner-1",
+                name: "Global Runner",
+                lastAlive: "2026-11-10T09:00:00.000Z",
+                markedOfflineAt: "2026-11-10T09:05:00.000Z",
+              },
+            ],
+            silentBefore: EARLIER,
+          },
+        }),
+      ),
+      ServerSetupCheckId.GlobalRunners,
+    );
+
+    expect(words(silent.status)).toBe(
+      "No global Runner is heartbeating, so runbook steps that use global Runners wait and then fail.",
+    );
+    expect(actionsOf(silent)).toEqual([
+      "route | See global Runners | /admin/settings/global-runners",
+    ]);
+
+    const heartbeating: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          globalRunners: {
+            runners: [
+              {
+                id: "runner-1",
+                name: "Global Runner",
+                lastAlive: EARLIER,
+                markedOfflineAt: null,
+              },
+            ],
+            silentBefore: "2026-11-10T09:25:00.000Z",
+          },
+        }),
+      ),
+      ServerSetupCheckId.GlobalRunners,
+    );
+
+    expect(heartbeating.isFinished).toBe(true);
+    expect(actionsOf(heartbeating)).toEqual([]);
+    expect(row(rows, ServerSetupCheckId.GlobalRunners)).toBeUndefined();
   });
 
   test("backups on the Community Edition, on an install the server cannot tell: both guides, each named, or confirm", () => {

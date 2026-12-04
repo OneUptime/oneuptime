@@ -244,6 +244,8 @@ OneUptime читает переменные при запуске. Если ка
 
 Сообщение об App-репликах называет их, говорит, как долго они отказывают зондам в работе и скольким зондам. О том, что работа снова раздаётся, сообщается только тогда, когда полчаса ни одна реплика не отказывала, поэтому о реплике, которая то останавливается, то снова работает, сообщается один раз. Состояние OneUptime в панели администратора показывает их в разделе **Раздача работы зондам** с временем начала в вашем часовом поясе и в вашем формате времени.
 
+OneUptime tells them too, the same way, when a global Runner stops heartbeating. The message names the one that went offline, or says how many did, and whether runbook steps still run on another global Runner. A global Runner counts as offline once it has not heartbeated for 5 minutes, never for the minutes OneUptime itself was down, and as back once it heartbeats again, 6 minutes after it went offline at the soonest, so one that keeps stopping and starting is told of once. See [When a global Runner stops heartbeating](/docs/runbooks/agents#when-a-global-runner-stops-heartbeating).
+
 ## Устранение неполадок
 
 Если тестовое письмо не отправлено, вы сразу увидите причину. Для любого другого письма откройте вкладку **Электронная почта** в **Настройки проекта > Уведомления > Журналы уведомлений** и выберите **Просмотреть сообщение о статусе** в его строке.

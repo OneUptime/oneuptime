@@ -12,6 +12,9 @@ import ServerSendingStatusUtil, {
 import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../ServerSending/ServerSetUpProblem";
+import GlobalRunnerHeartbeatsUtil, {
+  GlobalRunnerHeartbeats,
+} from "../Runner/GlobalRunnerHeartbeats";
 
 /*
  * WHAT A NEW SELF-HOSTED SERVER NEEDS, AND WHERE EACH STANDS.
@@ -25,7 +28,8 @@ import ServerSetUpProblem, {
  *   - required:    email, HTTPS, who can sign up;
  *   - recommended: SMS and calls, a probe that reports, backups, update
  *                  checks;
- *   - optional:    browser push, an LLM provider, single sign-on.
+ *   - optional:    a global Runner that heartbeats, while there is one
+ *                  (#12963), browser push, an LLM provider, single sign-on.
  *
  * Whether each is done is worked out from the server's real state on every
  * read (Server/Utils/ServerSetup/ServerSetupChecklist reads the facts and
@@ -51,6 +55,8 @@ export enum ServerSetupCheckId {
   Signups = "signups",
   SmsAndCalls = "sms-and-calls",
   Probes = "probes",
+  // Whether a global Runner heartbeats (#12963): only while there is one.
+  GlobalRunners = "global-runners",
   Backups = "backups",
   UpdateChecks = "update-checks",
   BrowserPush = "browser-push",
@@ -229,6 +235,7 @@ export const SERVER_SETUP_ADMIN_PATHS: {
   authentication: string;
   callAndSms: string;
   probes: string;
+  globalRunners: string;
   backups: string;
   llmProviders: string;
   singleSignOn: string;
@@ -238,6 +245,7 @@ export const SERVER_SETUP_ADMIN_PATHS: {
   authentication: "/admin/settings/authentication",
   callAndSms: "/admin/settings/call-and-sms",
   probes: "/admin/settings/probes",
+  globalRunners: "/admin/settings/global-runners",
   // Scheduled backups are the Enterprise Edition's (ee/AdminDashboard/Backups).
   backups: "/admin/settings/backups",
   llmProviders: "/admin/settings/llm-providers",
@@ -300,6 +308,20 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
     title: translationKey("Update checks"),
     guidePath: SERVER_SETUP_GUIDES.updateChecks,
     choice: ServerSetupChoiceKind.Skipped,
+    tests: [],
+  },
+  /*
+   * Listed only while there is a global Runner, and Runbooks or Code is on
+   * to send it work (#12963): an install that turned its own off has none.
+   * Optional, so OneUptime Health says a silent one once, in its own
+   * finding, and not again as an open step.
+   */
+  {
+    id: ServerSetupCheckId.GlobalRunners,
+    tier: ServerSetupCheckTier.Optional,
+    title: translationKey("Global Runners"),
+    adminPath: SERVER_SETUP_ADMIN_PATHS.globalRunners,
+    choice: null,
     tests: [],
   },
   {
@@ -394,6 +416,14 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
       "A global probe is reporting, so monitors are being checked.",
     ),
     [ServerSetupStatus.Skipped]: translationKey("Marked as not needed."),
+  },
+  [ServerSetupCheckId.GlobalRunners]: {
+    [ServerSetupStatus.NotSetUp]: translationKey(
+      "No global Runner is heartbeating, so runbook steps that use global Runners wait and then fail.",
+    ),
+    [ServerSetupStatus.Done]: translationKey(
+      "A global Runner is heartbeating, so runbook steps that use global Runners run.",
+    ),
   },
   [ServerSetupCheckId.Backups]: {
     [ServerSetupStatus.NotSetUp]: translationKey(
@@ -539,6 +569,12 @@ export interface ServerSetupFacts {
   smsSentThrough: string | null;
   callSentThrough: string | null;
   globalProbes: ServerGlobalProbesStatus | null;
+  /*
+   * The global Runners and their last heartbeats (#12963): none while
+   * Runbooks and Code are both switched off; null when they could not be
+   * read, and left out by an older server - the check is not listed then.
+   */
+  globalRunners?: GlobalRunnerHeartbeats | null | undefined;
   updateChecks: {
     isDisabled: boolean;
     lastCheckedAt: string | null;
@@ -1278,6 +1314,30 @@ export default class ServerSetupChecklistUtil {
     });
   }
 
+  /*
+   * Whether a global Runner heartbeats now (#12963): listed only while
+   * there is one to send work to - none is while Runbooks and Code are both
+   * off, or the install turned its own off - and never when they could not
+   * be read.
+   */
+  private static evaluateGlobalRunners(
+    facts: ServerSetupFacts,
+  ): Array<ServerSetupCheckResult> {
+    if (!facts.globalRunners || facts.globalRunners.runners.length === 0) {
+      return [];
+    }
+
+    return [
+      ServerSetupChecklistUtil.evaluateYesNo({
+        id: ServerSetupCheckId.GlobalRunners,
+        isDone: GlobalRunnerHeartbeatsUtil.isAnyHeartbeating(
+          facts.globalRunners,
+        ),
+        facts: facts,
+      }),
+    ];
+  }
+
   // Every check, in the catalogue's order, as they stand at `now`.
   public static evaluate(
     facts: ServerSetupFacts,
@@ -1303,6 +1363,7 @@ export default class ServerSetupChecklistUtil {
       }),
       ServerSetupChecklistUtil.evaluateBackups(facts, now),
       ServerSetupChecklistUtil.evaluateUpdateChecks(facts),
+      ...ServerSetupChecklistUtil.evaluateGlobalRunners(facts),
       ServerSetupChecklistUtil.evaluatePush(facts),
       ServerSetupChecklistUtil.evaluateYesNo({
         id: ServerSetupCheckId.AiProvider,
