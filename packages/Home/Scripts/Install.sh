@@ -18,6 +18,13 @@
 #
 #   ONEUPTIME_HOST=oneuptime.example.com          the address people open (HOST)
 #   ONEUPTIME_HTTPS_MODE=http|letsencrypt|proxy   HTTPS setup (default: http)
+#   ONEUPTIME_PROXY_ON_THIS_SERVER=true|false     with the proxy mode: true
+#                                                 moves OneUptime to
+#                                                 127.0.0.1:8080 and
+#                                                 127.0.0.1:8443, leaving ports
+#                                                 80 and 443 to the proxy;
+#                                                 false keeps them for a proxy
+#                                                 on another machine
 #   ONEUPTIME_LETS_ENCRYPT_EMAIL=ops@example.com  contact email for Let's Encrypt
 #   ONEUPTIME_PROFILE=full|monitoring-and-status-pages|incident-response
 #                                                 product preset (default: full)
@@ -448,6 +455,51 @@ configure_first_admin() {
     done_line "OneUptime creates the admin account $email as it starts, unless it already has an account. You can then delete ONEUPTIME_FIRST_ADMIN_PASSWORD from config.env."
 }
 
+# Your own reverse proxy in front of OneUptime (#12844), as the Docker
+# Compose guide sets it up. A proxy on this server needs ports 80 and 443
+# itself, so OneUptime moves to 127.0.0.1:8080 and 127.0.0.1:8443, where only
+# this server reaches it, and npm start points the bundled probes there. A
+# proxy on another machine reaches OneUptime on ports 80 and 443, which have
+# to be closed to everyone else: with TRUSTED_PROXY_HOPS=2, anyone who reaches
+# OneUptime around the proxy chooses the address OneUptime counts them by.
+# Asked when there is someone to ask ($1 is "true"), or taken from
+# ONEUPTIME_PROXY_ON_THIS_SERVER (true or false). With neither, the ports
+# stay as they are, as they did before the question, and both ways are said.
+configure_reverse_proxy() {
+    local interactive="$1"
+    local on_this_server="${ONEUPTIME_PROXY_ON_THIS_SERVER:-}"
+    local guide="${DOCS_URL}#use-your-own-reverse-proxy"
+    local around="anyone who reaches OneUptime around the proxy can choose the address OneUptime counts them by"
+    local both_ways="With the proxy on this server, set ONEUPTIME_HTTP_PORT=127.0.0.1:8080 and STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443 in config.env, then run npm start. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your cloud provider's firewall: ${around}. See ${guide}"
+
+    if [ -z "$on_this_server" ] && [ "$interactive" = "true" ]; then
+        say ""
+        say "Does the proxy run on this server?"
+        say "  Yes moves OneUptime to 127.0.0.1:8080 and 127.0.0.1:8443, where only this server reaches it, and leaves ports 80 and 443 to the proxy. No keeps OneUptime on ports 80 and 443, for a proxy on another machine."
+        printf 'Proxy on this server? [Y/n]: '
+        on_this_server=$(read_wizard_line | tr -d '[:space:]')
+        on_this_server="${on_this_server:-yes}"
+    fi
+
+    case "$(printf '%s' "$on_this_server" | tr '[:upper:]' '[:lower:]')" in
+        y | yes | true | 1)
+            set_config_value "ONEUPTIME_HTTP_PORT" "127.0.0.1:8080"
+            set_config_value "STATUS_PAGE_HTTPS_PORT" "127.0.0.1:8443"
+            done_line "OneUptime listens on 127.0.0.1:8080 and 127.0.0.1:8443, where only this server reaches it, leaving ports 80 and 443 to your proxy (ONEUPTIME_HTTP_PORT, STATUS_PAGE_HTTPS_PORT)"
+            say "  Point your proxy at http://127.0.0.1:8080, passing on the host name people open, as the guide shows for Caddy and Nginx: ${guide}"
+            ;;
+        n | no | false | 0)
+            warn "OneUptime stays on ports 80 and 443 for your proxy on another machine. Let only the proxy reach them, with your cloud provider's firewall: ${around}. See ${guide}"
+            ;;
+        "")
+            warn "OneUptime stays on ports 80 and 443. ${both_ways}"
+            ;;
+        *)
+            warn "\"$on_this_server\" is neither yes nor no, so OneUptime stays on ports 80 and 443. ${both_ways}"
+            ;;
+    esac
+}
+
 configure_host() {
     local is_fresh_config="false"
     if [ ! -f config.env ]; then
@@ -556,6 +608,7 @@ configure_host() {
             set_config_value "PROVISION_SSL" "false"
             set_config_value "TRUSTED_PROXY_HOPS" "2"
             done_line "Reverse-proxy HTTPS configured (HTTP_PROTOCOL=https, PROVISION_SSL=false, TRUSTED_PROXY_HOPS=2)"
+            configure_reverse_proxy "$wizard_interactive"
             ;;
         "" | http) ;;
         *)

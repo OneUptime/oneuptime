@@ -26,6 +26,17 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const {
+  ingressPortsAroundProxy,
+  REVERSE_PROXY_DOCS_URL,
+} = require("../../Scripts/Install/CheckIngressPorts");
+const {
+  followIngressPort,
+  ingressRequestOf,
+} = require("../../Scripts/Install/FollowIngressPort");
+const {
+  readSettings,
+} = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = path.join(
@@ -807,6 +818,223 @@ describe("interactive HTTPS and product profile wizard (#11687)", () => {
     expect(result.config).toContain("PROVISION_SSL=false\n");
     expect(result.config).toContain("TRUSTED_PROXY_HOPS=2\n");
     expect(result.config).toContain("SERVER_PRODUCTS=incident-response\n");
+  });
+});
+
+/*
+ * #12844: the reverse-proxy answer did the guide's last steps and skipped its
+ * first. OneUptime stayed on ports 80 and 443 of every address, which a proxy
+ * on the same server needs itself, and with TRUSTED_PROXY_HOPS=2 anyone who
+ * reached it around a proxy elsewhere chose their own address. Now the
+ * installer asks where the proxy runs: on this server, OneUptime moves to
+ * the loopback ports the guide gives; elsewhere, it says to close ports 80
+ * and 443 to all but the proxy.
+ */
+describe("your own reverse proxy (#12844)", () => {
+  const GUIDE = path.join(
+    REPO_ROOT,
+    "packages",
+    "App",
+    "FeatureSet",
+    "Docs",
+    "Content",
+    "en",
+    "installation",
+    "docker-compose.md",
+  );
+  const AROUND =
+    "with your cloud provider's firewall: anyone who reaches OneUptime around the proxy can choose the address OneUptime counts them by";
+
+  function linesOf(config, key) {
+    return config.split("\n").filter((line) => {
+      return line.startsWith(`${key}=`);
+    });
+  }
+
+  test("a proxy on this server, the answer Enter gives: OneUptime moves to 127.0.0.1:8080 and 127.0.0.1:8443, in the template's place, and the proxy is pointed at it", () => {
+    const result = run({
+      answers: ["oneuptime.mycompany.io", "3", "", "", ""].join("\n"),
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("Does the proxy run on this server?");
+    expect(result.output).toContain("Proxy on this server? [Y/n]: ");
+    expect(linesOf(result.config, "ONEUPTIME_HTTP_PORT")).toEqual([
+      "ONEUPTIME_HTTP_PORT=127.0.0.1:8080",
+    ]);
+    expect(linesOf(result.config, "STATUS_PAGE_HTTPS_PORT")).toEqual([
+      "STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443",
+    ]);
+    expect(linesOf(result.config, "TRUSTED_PROXY_HOPS")).toEqual([
+      "TRUSTED_PROXY_HOPS=2",
+    ]);
+    expect(result.config).toContain("HTTP_PROTOCOL=https\n");
+    expect(result.config).toContain("PROVISION_SSL=false\n");
+    expect(result.output).toContain(
+      "Point your proxy at http://127.0.0.1:8080, passing on the host name people open",
+    );
+    expect(result.output).toContain(REVERSE_PROXY_DOCS_URL);
+    expect(result.output).not.toContain(AROUND);
+    // The product profile and the admin are still asked, after it.
+    expect(result.output).toContain(
+      "Which OneUptime products do you want to run?",
+    );
+    expect(result.output).toContain("Create the admin account now?");
+    expect(callsOf(result, "npm")).toEqual(["npm start"]);
+  });
+
+  test("without questions, ONEUPTIME_HTTPS_MODE=proxy with ONEUPTIME_PROXY_ON_THIS_SERVER=true writes the same ports", () => {
+    const result = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "status.mycompany.io",
+        ONEUPTIME_HTTPS_MODE: "proxy",
+        ONEUPTIME_PROXY_ON_THIS_SERVER: "true",
+      },
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.output).not.toContain("Does the proxy run on this server?");
+    expect(linesOf(result.config, "ONEUPTIME_HTTP_PORT")).toEqual([
+      "ONEUPTIME_HTTP_PORT=127.0.0.1:8080",
+    ]);
+    expect(linesOf(result.config, "STATUS_PAGE_HTTPS_PORT")).toEqual([
+      "STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443",
+    ]);
+    expect(result.config).toContain("TRUSTED_PROXY_HOPS=2\n");
+  });
+
+  test("npm start then passes its check of ports around a proxy, points the probes at OneUptime's new port, and checks OneUptime there", () => {
+    const result = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "status.mycompany.io",
+        ONEUPTIME_HTTPS_MODE: "proxy",
+        ONEUPTIME_PROXY_ON_THIS_SERVER: "true",
+      },
+    );
+    const settings = readSettings(result.config);
+    const followed = followIngressPort(result.config);
+
+    // CheckIngressPorts.js says nothing: ports 80 and 443 are left to the proxy.
+    expect(ingressPortsAroundProxy(settings)).toEqual([]);
+    expect(followed.moved).toEqual([
+      "GLOBAL_PROBE_1_ONEUPTIME_URL",
+      "GLOBAL_PROBE_2_ONEUPTIME_URL",
+    ]);
+    expect(followed.url).toBe("http://localhost:8080");
+    expect(ingressRequestOf(settings.get("ONEUPTIME_HTTP_PORT"))).toEqual({
+      url: "http://127.0.0.1:8080",
+      host: "localhost:8080",
+      port: 8080,
+    });
+  });
+
+  test.each([
+    [
+      "the answer n",
+      { answers: ["oneuptime.mycompany.io", "3", "n", "", ""].join("\n") },
+      {},
+    ],
+    [
+      "ONEUPTIME_PROXY_ON_THIS_SERVER=false",
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "status.mycompany.io",
+        ONEUPTIME_HTTPS_MODE: "proxy",
+        ONEUPTIME_PROXY_ON_THIS_SERVER: "false",
+      },
+    ],
+  ])(
+    "a proxy on another machine (%s): OneUptime stays on ports 80 and 443, and only the proxy may reach them",
+    (_name, options, env) => {
+      const result = run(options, env);
+
+      expect(result.status).toBe(0);
+      expect(linesOf(result.config, "ONEUPTIME_HTTP_PORT")).toEqual([
+        "ONEUPTIME_HTTP_PORT=80",
+      ]);
+      expect(linesOf(result.config, "STATUS_PAGE_HTTPS_PORT")).toEqual([
+        "STATUS_PAGE_HTTPS_PORT=443",
+      ]);
+      expect(result.config).toContain("TRUSTED_PROXY_HOPS=2\n");
+      expect(result.output).toContain(
+        `OneUptime stays on ports 80 and 443 for your proxy on another machine. Let only the proxy reach them, ${AROUND}. See ${REVERSE_PROXY_DOCS_URL}`,
+      );
+    },
+  );
+
+  test.each([
+    [
+      "not set, as before the question",
+      undefined,
+      "OneUptime stays on ports 80 and 443.",
+    ],
+    [
+      "neither yes nor no",
+      "maybe",
+      '"maybe" is neither yes nor no, so OneUptime stays on ports 80 and 443.',
+    ],
+  ])(
+    "without questions and ONEUPTIME_PROXY_ON_THIS_SERVER %s, the ports stay as they are and both ways are said",
+    (_name, value, said) => {
+      const env = {
+        ONEUPTIME_HOST: "status.mycompany.io",
+        ONEUPTIME_HTTPS_MODE: "proxy",
+      };
+
+      if (value !== undefined) {
+        env.ONEUPTIME_PROXY_ON_THIS_SERVER = value;
+      }
+
+      const result = run({ answers: null }, env);
+
+      expect(result.status).toBe(0);
+      expect(linesOf(result.config, "ONEUPTIME_HTTP_PORT")).toEqual([
+        "ONEUPTIME_HTTP_PORT=80",
+      ]);
+      expect(linesOf(result.config, "STATUS_PAGE_HTTPS_PORT")).toEqual([
+        "STATUS_PAGE_HTTPS_PORT=443",
+      ]);
+      expect(result.output).toContain(said);
+      expect(result.output).toContain(
+        "With the proxy on this server, set ONEUPTIME_HTTP_PORT=127.0.0.1:8080 and STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443 in config.env, then run npm start.",
+      );
+      expect(result.output).toContain(
+        `With the proxy on another machine, let only the proxy reach ports 80 and 443, ${AROUND}. See ${REVERSE_PROXY_DOCS_URL}`,
+      );
+    },
+  );
+
+  test("Let's Encrypt and plain HTTP are not asked about a proxy", () => {
+    for (const mode of ["1", "2"]) {
+      const result = run({
+        answers: ["oneuptime.mycompany.io", mode, "", "", "", ""].join("\n"),
+      });
+
+      expect(result.status).toBe(0);
+      expect(result.output).not.toContain("Does the proxy run on this server?");
+      expect(linesOf(result.config, "ONEUPTIME_HTTP_PORT")).toEqual([
+        "ONEUPTIME_HTTP_PORT=80",
+      ]);
+    }
+  });
+
+  test("the ports it writes and the link it gives are the guide's", () => {
+    const guide = fs.readFileSync(GUIDE, "utf8");
+    const script = fs.readFileSync(SCRIPT, "utf8");
+
+    expect(guide).toContain("### Use your own reverse proxy\n");
+    expect(REVERSE_PROXY_DOCS_URL).toBe(
+      "https://oneuptime.com/docs/installation/docker-compose#use-your-own-reverse-proxy",
+    );
+    expect(script).toContain(
+      'DOCS_URL="https://oneuptime.com/docs/installation/docker-compose"',
+    );
+    expect(script).toContain('"${DOCS_URL}#use-your-own-reverse-proxy"');
+    expect(guide).toContain(
+      '```ini title="config.env"\nONEUPTIME_HTTP_PORT=127.0.0.1:8080\nSTATUS_PAGE_HTTPS_PORT=127.0.0.1:8443\n```',
+    );
   });
 });
 
