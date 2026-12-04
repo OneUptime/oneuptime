@@ -1844,7 +1844,7 @@ export const INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES: Readonly<
   [NetworkCheckService.MicrosoftTeams]: translationKey("Microsoft Teams"),
   [NetworkCheckService.Certificates]: translationKey("Let's Encrypt"),
   [NetworkCheckService.Updates]: translationKey("Update check"),
-  [NetworkCheckService.Ai]: translationKey("AI provider"),
+  [NetworkCheckService.Ai]: translationKey("LLM provider"),
   [NetworkCheckService.License]: translationKey("License server"),
 };
 

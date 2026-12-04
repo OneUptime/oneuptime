@@ -276,7 +276,7 @@ describe("what the Network check found, on What needs attention", () => {
     const finding: InstallationHealthFinding = onlyFinding(llm);
 
     expect(finding.id).toBe("network-unreachable-ai-llm.internal.example-8443");
-    expect(finding.title).toBe("AI provider");
+    expect(finding.title).toBe("LLM provider");
     expect(finding.sentence).toBe(
       "OneUptime could not connect to llm.internal.example on port 8443 (ERR_SOCKET_CLOSED).",
     );

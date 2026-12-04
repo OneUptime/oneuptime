@@ -5352,7 +5352,6 @@
   "Microsoft Teams": "Microsoft Teams",
   "Let's Encrypt": "Let's Encrypt",
   "Update check": "Update check",
-  "AI provider": "AI provider",
   "License server": "License server",
   "OneUptime could not connect to {{host}} on port {{port}}: the connection was refused.": "OneUptime could not connect to {{host}} on port {{port}}: the connection was refused.",
   "OneUptime could not connect to {{host}} on port {{port}}: nothing answered in time, as when a firewall drops the connection.": "OneUptime could not connect to {{host}} on port {{port}}: nothing answered in time, as when a firewall drops the connection.",
