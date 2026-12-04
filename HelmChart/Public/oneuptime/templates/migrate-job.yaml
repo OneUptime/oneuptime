@@ -276,6 +276,11 @@ spec:
             - name: CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS
               value: {{ .Values.migrate.clickhouseDistributedDdlTaskTimeoutSeconds | squote }}
             {{- end }}
+            {{- /* Lets one upgrade skip a major version (#12864): Common/Server/Utils/Database/MigratedVersion.ts. */ -}}
+            {{- if .Values.migrate.allowMajorSkip }}
+            - name: ONEUPTIME_ALLOW_MAJOR_SKIP
+              value: "true"
+            {{- end }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "Resources" $migrateEffResources) | nindent 12 }}
             {{- if $migrateExtraEnv }}
             {{- $migrateExtraEnv | nindent 12 }}

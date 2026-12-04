@@ -12,6 +12,7 @@ import MigrationProgressLog, {
 } from "Common/Server/Utils/Database/MigrationProgressLog";
 import { PostgresLockTimeoutMs } from "Common/Server/EnvironmentConfig";
 import { withPostgresAdvisoryLock } from "Common/Server/Utils/Database/PostgresAdvisoryLock";
+import MigratedVersion from "Common/Server/Utils/Database/MigratedVersion";
 import logger from "Common/Server/Utils/Logger";
 import DataMigration from "Common/Models/DatabaseModels/DataMigration";
 import { LIMIT_INFINITY } from "Common/Types/Database/LimitMax";
@@ -98,6 +99,8 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
 
   if (pendingMigrations.length === 0) {
     logger.debug("No data migration is pending.", { service: "workers" });
+    // This version's migrations are complete: the next upgrade is checked from it (#12864).
+    await MigratedVersion.record(dataSource);
     return;
   }
 
@@ -260,6 +263,8 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
       `Data migration "${failure.name}" failed; halting the migration chain (every migration after it is skipped until this one succeeds). Underlying error: ${underlying.message}`,
     );
   }
+
+  await MigratedVersion.record(dataSource);
 };
 
 export default RunDatabaseMigrations;

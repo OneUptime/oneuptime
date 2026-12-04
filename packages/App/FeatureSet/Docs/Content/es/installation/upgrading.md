@@ -61,7 +61,7 @@ npm run update
 helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
-Use su propio nombre de release y su propio archivo de valores. El chart ejecuta las migraciones de la base de datos en un Job propio antes de que los pods nuevos atiendan tráfico.
+Use su propio nombre de release y su propio archivo de valores. El chart ejecuta las migraciones de la base de datos en un Job propio antes de que los pods nuevos atiendan tráfico. `helm upgrade` rechaza una actualización que se salta una versión principal, y el Job de migración también: tome por turno el chart más reciente de cada versión principal, con `--version`. Para saltarse una de todos modos, con una copia de seguridad que haya comprobado, establezca `migrate.allowMajorSkip: true` para esa actualización.
 :::
 
 ### Compruebe la nueva versión

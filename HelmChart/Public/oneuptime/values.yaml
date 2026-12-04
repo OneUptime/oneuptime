@@ -39,7 +39,12 @@ httpProtocol: http
 # With argocd:
 #   - a hook Job makes the keys and the database passwords in the cluster
 #     (secrets.generateInCluster below) and never changes one that exists;
-#   - the migrate Job is an Argo CD Sync hook, so a new version syncs.
+#   - the migrate Job is an Argo CD Sync hook, so a new version syncs;
+#   - a hook Job does in the cluster what helm upgrade does from it: grows a
+#     database's disk when you raise its size, makes a database StatefulSet
+#     whose volume template changes (a size, a storage class) again, keeping
+#     its pod and data, and refuses a database-layout change while the data
+#     is on the other side (allowDatabaseLayoutChange below).
 # An application that already runs keeps its keys: the hook marks its Secrets
 # for Argo CD to keep (Prune=false) before they leave the manifest. Leave it
 # empty for helm install / helm upgrade, and for Flux, which installs through
@@ -115,6 +120,19 @@ ssl:
   # Skip TLS certificate verification for outbound HTTPS requests (self-signed certs / internal endpoints).
   # Not safe for production — risk of MITM attacks.
   skipVerification: false
+
+# The version of the chart this values.yaml comes with. Do not set it, and
+# leave it out of a values file you keep: the release pipeline stamps it with
+# the version it publishes the chart as, beside image.tag
+# (.github/workflows/release.yml), and it equals Chart.yaml's version here.
+#
+# After every install and upgrade the chart compares it with its own version.
+# A different or missing one means the release renders with an older chart's
+# defaults - what `helm upgrade --reuse-values` does - and so keeps that
+# chart's image.tag: OneUptime stays on the version it ran. The notes then say
+# so, and print the upgrade that applies this chart's defaults and keeps the
+# values you set (--reset-then-reuse-values, Helm 3.14+).
+chartDefaultsVersion: "0.1.0"
 
 image:
   registry: docker.io
@@ -207,9 +225,24 @@ enterpriseMarketplace:
     # reporting secret, with consumer-id, entitlement-id and reporting-key).
     reportingSecret: ""
 
-# The `helm test` hook pod (templates/tests/test.yaml).
+# `helm test <release> --logs` (templates/tests/test.yaml): checks OneUptime
+# from inside the cluster. It asks an app pod what is wrong - the same checks
+# as diagnose.sh and Admin > OneUptime Health: the databases, the migrations,
+# the queues, the disks - and prints each finding with its fix, then asks the
+# chart's ingress gateway for OneUptime with Host: <host>. A finding to fix
+# fails the test; the server's setup steps still open (email, HTTPS, sign-ups)
+# are listed, and do not.
 testHook:
   enabled: true
+  # Also ask <httpProtocol>://<host>, the address people open, from inside the
+  # cluster, through whatever stands in front of OneUptime (DNS, a load
+  # balancer, an ingress controller, the certificate). Off by default: many
+  # load balancers do not answer a request from inside their own cluster,
+  # however well the address opens from outside it.
+  external: false
+  # The test pod's resources. Empty: requests 50m CPU and 64Mi memory, and a
+  # 256Mi memory limit.
+  resources: {}
 
 # Leave these empty and the chart generates a long random value for each on
 # install, into the `<release>-secrets` Secret, and keeps it across upgrades.
@@ -1560,19 +1593,19 @@ clickhouseOperator:
 # and each waits at boot for the schema migrations its code needs before it
 # starts (migrate.runtimeWaitTimeoutSeconds). See HelmChart/Docs/Postgres.md.
 #
-# KEEP THIS ENABLED. The migration runners take no advisory lock, so this Job
-# is the only thing making one runner the single runner. Setting enabled: false
-# falls back to the legacy model where EVERY pod runs migrations on boot, all
-# at once and unserialized — two replicas can read the same migration as "not
-# executed" and both run it.
+# KEEP THIS ENABLED. Setting enabled: false falls back to the legacy model
+# where EVERY pod runs migrations on boot. Replicas that start together take
+# turns at them (the schema, data and startup migrations each hold a Postgres
+# session-level advisory lock), so each boot waits for the others' migrations,
+# and their DDL runs on the pooled runtime connections. Behind pgbouncer that
+# needs pgbouncer.poolMode: session: the chart refuses enabled: false with
+# transaction pooling, where such a lock does not hold.
 #
 # Behavior: one runner, so no cross-pod race, and no new pod serves until the
 # schema migrations it needs are applied. An init container waits for the
 # database first, so a fresh install does not race the bundled Postgres / CNPG
 # bootstrap; on a very slow first-time cluster bootstrap you may need a longer
 # `helm upgrade --install --timeout`.
-# docker-compose and enabled: false installs run the boot path with no lock at
-# all, so data migrations must be written to tolerate concurrent runs.
 migrate:
   enabled: true
   # Whether the deploy WAITS for migrations:
@@ -1597,6 +1630,16 @@ migrate:
   # those are applied: size --timeout for them. It does not wait for the Job
   # itself (data migrations included) unless you add --wait-for-jobs.
   hook: false
+  # An upgrade that skips a major version (16.x straight to 18.x) is refused, as
+  # `npm run update` refuses it under Docker Compose: each major's data
+  # migrations and setting renames are written against the state the one before
+  # it leaves, so upgrade one major version at a time. The chart refuses it
+  # before it changes anything, from the version the app Deployment runs (where
+  # lookup reads the cluster: helm upgrade, not helm template or Argo CD), and
+  # the migrate Job before it migrates anything, from the version the database
+  # is migrated to. true lets one such upgrade through: have a verified
+  # database backup, and set it back to false afterwards.
+  allowMajorSkip: false
   # GitOps-safe Job naming (for Argo CD / Flux, where `.Release.Revision` is
   # always 1 under `helm template`). When false (default), the Job is named
   # `<release>-migrate-<revision>`. When true, the Job is named from a short
@@ -1701,9 +1744,10 @@ migrate:
 # pool after every transaction, so many mostly-idle client connections share a
 # small set of backend connections — the real connection reduction. This is safe
 # here because OneUptime's runtime traffic uses no session-level Postgres
-# features, and the migration runners no longer take a session-level advisory
-# lock either — so pool mode and migrate.enabled are now independent choices.
-# See HelmChart/Docs/Postgres.md.
+# features. The migrations do take session-level advisory locks: the migrate
+# Job connects to Postgres directly, but with migrate.enabled: false every pod
+# applies them through this pooler, so the chart refuses that with transaction
+# pooling (use poolMode: session with it). See HelmChart/Docs/Postgres.md.
 pgbouncer:
   enabled: false
   image:
@@ -1713,7 +1757,8 @@ pgbouncer:
   replicaCount: 1
   # session | transaction | statement.
   #   transaction (default): biggest connection reduction; requires
-  #     migrate.enabled=true (the default).
+  #     migrate.enabled=true (the default): the chart refuses it with
+  #     migrate.enabled=false.
   #   session: a backend connection is held for the whole client session — less
   #     reduction, but tolerates session-level features; use it with
   #     migrate.enabled=false.

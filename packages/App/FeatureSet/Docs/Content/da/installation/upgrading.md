@@ -61,7 +61,7 @@ npm run update
 helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
-Brug dit eget releasenavn og din egen værdifil. Chartet kører databasemigreringerne i sit eget Job, før de nye pods betjener trafik.
+Brug dit eget releasenavn og din egen værdifil. Chartet kører databasemigreringerne i sit eget Job, før de nye pods betjener trafik. `helm upgrade` afviser en opgradering, der springer en hovedversion over, og det gør migrerings-Jobbet også: tag det nyeste chart for hver hovedversion efter tur, med `--version`. Vil du alligevel springe en over, så tag en backup, du har kontrolleret, og sæt `migrate.allowMajorSkip: true` for den opgradering.
 :::
 
 ### Kontrollér den nye version

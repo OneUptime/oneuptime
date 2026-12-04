@@ -1384,7 +1384,9 @@ explicitly set bigger size grows its existing claims in place instead
 does. A profile's size alone does not grow a volume that exists - a bigger disk
 costs money and cannot be undone - so it applies to new volumes, and NOTES.txt
 says which setting grows the existing one. lookup returns nothing under
-`helm template`, so that renders what the values ask for.
+`helm template`, so that renders what the values ask for; under gitops:
+argocd, templates/storage-sync-job.yaml then grows the claims and has the sync
+make the StatefulSet again, in the cluster (#12861).
 */}}
 {{- define "oneuptime.persistence.state" -}}
 {{- $root := .Root -}}
@@ -4419,10 +4421,11 @@ values are set. Secrets can come from an existing Kubernetes secret.
 {{- end }}
 {{- if and $.Values.migrate.enabled (not $.DirectPostgres) }}
 # A dedicated migrate Job owns schema + data migrations, so runtime pods must
-# NOT run them on boot — this keeps the data-migration session advisory lock
-# off the pooled runtime connection, which is what makes pgbouncer
-# transaction-mode pooling safe. (The migrate Job sets DirectPostgres, so it is
-# excluded here and runs migrations itself.)
+# NOT run them on boot — this keeps the migrations' session advisory locks
+# (schema, data and startup) off the pooled runtime connection, which is what
+# makes pgbouncer transaction-mode pooling safe (migrate-on-boot-guard.yaml).
+# (The migrate Job sets DirectPostgres, so it is excluded here and runs
+# migrations itself.)
 - name: RUN_DATABASE_MIGRATIONS_ON_BOOT
   value: "false"
 # Nor do they start on a schema older than their code: each waits at boot for

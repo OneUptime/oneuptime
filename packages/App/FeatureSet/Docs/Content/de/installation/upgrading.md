@@ -61,7 +61,7 @@ npm run update
 helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
-Verwenden Sie Ihren eigenen Release-Namen und Ihre eigene Wertedatei. Das Chart führt die Datenbankmigrationen in einem eigenen Job aus, bevor die neuen Pods Datenverkehr bedienen.
+Verwenden Sie Ihren eigenen Release-Namen und Ihre eigene Wertedatei. Das Chart führt die Datenbankmigrationen in einem eigenen Job aus, bevor die neuen Pods Datenverkehr bedienen. `helm upgrade` lehnt ein Upgrade ab, das eine Hauptversion überspringt, und der Migrations-Job ebenso: Nehmen Sie nacheinander das neueste Chart jeder Hauptversion, mit `--version`. Um dennoch eine zu überspringen, setzen Sie mit einer geprüften Sicherung für dieses Upgrade `migrate.allowMajorSkip: true`.
 :::
 
 ### Prüfen Sie die neue Version

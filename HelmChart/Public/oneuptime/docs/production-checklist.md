@@ -104,8 +104,10 @@ nothing can replace them, and keep a copy outside the cluster.
 - [ ] **Deploy with Argo CD?** Set `gitops: argocd`. Argo CD renders the chart
   with `helm template`, which cannot read the keys back from the cluster, so
   without it every render makes new ones. With it, a hook Job makes the keys
-  and passwords in the cluster and never changes one, and the migrate Job runs
-  on each sync. With another tool built on `helm template`, set
+  and passwords in the cluster and never changes one, the migrate Job runs
+  on each sync, and growing a database's disk, changing its storage class and
+  the database-layout check work as they do with `helm upgrade`. With another
+  tool built on `helm template`, set
   `secrets.generateInCluster: true` if it runs Helm hooks, or take the step
   above, `globalRunner.key` included. Flux installs through Helm and keeps the
   keys as `helm upgrade` does. See
@@ -141,6 +143,8 @@ So that an upgrade happens only when you choose it:
   With `helm upgrade --reuse-values`, the previous chart's `image.tag` comes
   along and OneUptime stays on the old version: upgrade with
   `--reset-then-reuse-values` (Helm 3.14+) or pass `--set image.tag=<version>`.
+  The upgrade's notes warn when that happened, name the `image.tag` left
+  behind and print the command that fixes it.
 
 - [ ] **Verify your pinned database versions.** The chart pins PostgreSQL
   (`postgresql.image.tag`), ClickHouse (`clickhouse.image.tag`), and Valkey

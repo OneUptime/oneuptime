@@ -223,12 +223,39 @@ gitops: argocd
 - **The migrate Job is an Argo CD `Sync` hook,** which Argo CD deletes and
   creates again on each sync, so a new version syncs without annotations of
   your own (see [Migration Job annotations](#migration-job-annotations)).
+- **Disks grow, and the database-layout check runs, in the cluster.**
+  `helm upgrade` reads the live StatefulSets: it keeps each data volume's
+  template as it is, grows the claims when you raise a size, and refuses to
+  move OneUptime to an operator's empty database while the data is in the
+  built-in one. Under `helm template` it could do none of that: raising
+  `clickhouse.persistence.size` or changing `global.storageClass` failed the
+  sync with "updates to statefulset spec ... are forbidden". A second
+  `PreSync` hook Job, `<release>-storage-sync`, now does it before the sync
+  applies anything:
+  - it fails the sync with the message `helm upgrade` gives when
+    `postgresOperator.cnpg` or `clickhouseOperator.altinity` would be turned
+    on or off while the data is on the other side
+    (`allowDatabaseLayoutChange` lets one sync through);
+  - it grows each claim to the size you set, as
+    [Growing a data volume](databases.md#growing-a-data-volume) describes.
+    When a claim cannot grow, the sync stops before anything changes, and the
+    Job's log says what to do;
+  - when the data volume template of the built-in PostgreSQL, ClickHouse or
+    Valkey StatefulSet changes (its size, its storage class, or Valkey's
+    `persistence.enabled`), it deletes that StatefulSet with
+    `--cascade=orphan`, and the sync creates it again with the new template.
+    Its pod keeps running and its claim keeps its data; a claim that exists
+    keeps its size and storage class, and the new template applies to claims
+    made from then on. It deletes no pod and no claim, and no StatefulSet
+    whose template stays the same.
 
-The Job runs the chart's `kubectl` image (`image.overrides.kubectl` replaces
-it), as a ServiceAccount whose Role reads and patches only these Secrets, by
-name. Kubernetes cannot limit creating to names, so it may also create Secrets
-in their namespace. Argo CD and Helm delete the Job, its ServiceAccount and its
-Role once it succeeds.
+The Jobs run the chart's `kubectl` image (`image.overrides.kubectl` replaces
+it). The keys Job runs as a ServiceAccount whose Role reads and patches only
+these Secrets, by name. Kubernetes cannot limit creating to names, so it may
+also create Secrets in their namespace. The storage Job's Role reads only the
+release's database StatefulSets, their claims and the operators' databases,
+by name, and deletes and patches only those StatefulSets and claims. Argo CD
+and Helm delete each Job, its ServiceAccount and its Role once it succeeds.
 
 **An application that already runs** keeps its keys when you set
 `gitops: argocd`. The chart's Secrets then leave the manifest, and Argo CD

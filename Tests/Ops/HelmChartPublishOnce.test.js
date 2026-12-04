@@ -425,31 +425,24 @@ describe("helm-chart-deploy, for a version OneUptime/helm-chart lacks", () => {
         ),
       );
     }
-    // The kubernetes-agent package is stamped with its version, and the
-    // source beside it keeps the repository's values.yaml.
-    expect(
-      fs.readFileSync(
-        path.join(published, `kubernetes-agent-${VERSION}.tgz`),
-        "utf8",
-      ),
-    ).toContain(`chartDefaultsVersion: "${VERSION}"`);
-    expect(
-      fs.readFileSync(
-        path.join(published, "kubernetes-agent", "values.yaml"),
-        "utf8",
-      ),
-    ).toBe(
-      fs.readFileSync(
-        path.join(
-          REPO_ROOT,
-          "HelmChart",
-          "Public",
-          "kubernetes-agent",
-          "values.yaml",
+    // Each package is stamped with its version (the oneuptime chart's too,
+    // #12863), and the source beside it keeps the repository's values.yaml.
+    for (const chart of CHARTS) {
+      expect(
+        fs.readFileSync(
+          path.join(published, `${chart}-${VERSION}.tgz`),
+          "utf8",
         ),
-        "utf8",
-      ),
-    );
+      ).toContain(`chartDefaultsVersion: "${VERSION}"`);
+      expect(
+        fs.readFileSync(path.join(published, chart, "values.yaml"), "utf8"),
+      ).toBe(
+        fs.readFileSync(
+          path.join(REPO_ROOT, "HelmChart", "Public", chart, "values.yaml"),
+          "utf8",
+        ),
+      );
+    }
     const index = fs.readFileSync(path.join(published, "index.yaml"), "utf8");
     for (const chart of CHARTS) {
       // Newly packaged archives are added to index.yaml...

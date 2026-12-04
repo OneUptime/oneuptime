@@ -1,5 +1,38 @@
 # Troubleshooting Performance Issues
 
+## First, run helm test
+
+```console
+helm test <release> --namespace <namespace> --logs
+```
+
+It starts a pod in the release's namespace that asks OneUptime what is wrong
+with itself, the same checks as the script below: PostgreSQL, ClickHouse and
+Valkey answer, the migrations, the queues, the disks. It prints each finding
+with its fix, then checks that the chart's ingress gateway serves OneUptime
+for your `host`. It asks from inside the cluster, so it needs no `kubectl
+exec` permission, and it fails on anything to fix. The server's setup steps
+still open, such as email and HTTPS, are listed and do not fail it. A test
+that passes looks like:
+
+```console
+Checking OneUptime from inside the cluster: release my-oneuptime, namespace oneuptime.
+  ✓ OneUptime's own checks pass: PostgreSQL, ClickHouse and Valkey answer, the migrations are applied and the queues are moving.
+  ✓ OneUptime 18.4.0 answers.
+  ! Still to set up on this server: Email, HTTPS. These do not fail helm test.
+      Fix: Finish them on the Server Setup page: http://localhost/admin/setup
+  ✓ The ingress gateway my-oneuptime-nginx serves OneUptime for localhost.
+
+OneUptime passed helm test.
+```
+
+It does not ask the address people open, because many load balancers do not
+answer a request from inside their own cluster. To have it ask anyway, set
+`testHook.external: true`; that result is labelled as an external check. Argo
+CD does not run `helm test`.
+
+## The diagnostic script
+
 If your OneUptime deployment is slow or unhealthy, run the bundled diagnostic
 script. It inspects pods, databases (PostgreSQL, ClickHouse, Valkey), storage,
 logs, autoscaling, and the ingress, then prints a ranked list of findings with

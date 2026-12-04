@@ -440,22 +440,18 @@ _ignores_ them (does not forward them to the backend), so the backend applies no
 `statement_timeout` to the app's statements unless one is set there (see
 [Statement timeout behind the pooler](#statement-timeout-behind-the-pooler)).
 
-**Pool mode and migrations are independent.** They did not used to be: the
-data-migration runner held a **session-level `pg_advisory_lock`** across its
-whole run, transaction pooling would have routed those statements to different
-backends, and the chart rejected `poolMode: transaction` unless
-`migrate.enabled: true`. That lock is gone, and so is that rejection — runtime
-traffic uses no session-level Postgres features either, so both pool modes are
-safe with either `migrate.enabled` setting.
-
-**What replaced it is an operational constraint, not a pooling one.** The
-migration runners are no longer serialized at all, so nothing stops two
-replicas running the same data migration concurrently except *not starting two
-of them*. That is exactly what the dedicated migration Job (`migrate.enabled`,
-on by default) does. Keep it enabled. With `migrate.enabled: false` — and under
-docker-compose, which has no Job — every replica of every deployment runs the
-migration loop on boot, unserialized, so data migrations must be written to
-tolerate being run twice at once.
+**Pool mode and migrations.** Runtime traffic uses no session-level Postgres
+features, so either pool mode is safe for it. The migrations do use one. With
+`migrate.enabled: true` (the default) that does not matter: the migrate Job
+connects to Postgres directly, and the runtime pods apply no migrations. With
+`migrate.enabled: false` every replica applies them when it starts, through
+the pooler, and replicas that start together take turns: the schema
+migrations, the startup migrations and the data migrations each hold a
+**session-level** Postgres advisory lock. Transaction pooling runs a client's
+statements on different backends, where such a lock does not hold, so the
+chart refuses `migrate.enabled: false` unless `pgbouncer.poolMode: session`.
+Data migrations are still written to be safe to run twice: one that fails
+partway runs again from the start.
 
 #### Statement timeout behind the pooler
 
@@ -605,10 +601,15 @@ Notes on the migration Job:
 - Set `migrate.enabled: false` to restore the legacy "every pod migrates on
   boot" model, the same path docker-compose uses. Replicas that boot together
   take turns: the schema step, the startup migrations and the data migrations
-  each hold a Postgres advisory lock (`Postgres/SchemaMigrationRunner.ts`,
-  `Workers/Utils/StartupMigration.ts`, `Workers/Utils/DataMigration.ts`). What
-  the Job adds is one runner per release, with its DDL off the pooled runtime
-  connections.
+  each hold a Postgres advisory lock (`Postgres/SchemaMigrationRunnerLock.ts`,
+  `Workers/Utils/StartupMigration.ts`, `Workers/Utils/DataMigration.ts`). A
+  replica that finds the schema step's lock held logs "Waiting for another
+  OneUptime process to finish the schema migrations" every 30 seconds, for at
+  most 15 minutes, then applies whatever is still pending, usually nothing.
+  The lock is a session's, so behind PgBouncer this needs
+  `pgbouncer.poolMode: session`: the chart refuses transaction mode with it.
+  What the Job adds is one runner per release, with its DDL off the pooled
+  runtime connections.
 - Through the pooler the server-side `statement_timeout` GUC is dropped (as in
   session mode); the app's client-side `query_timeout` still applies, and the
   app cancels a statement it stops waiting for - but a cancel cannot reach a

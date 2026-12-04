@@ -1,0 +1,287 @@
+# The upgrade guide says to upgrade one major version at a time, and
+# `npm run update` refuses a jump across several under Docker Compose, but
+# helm upgrade took a 16.x install straight to 18.x (#12864). The chart now
+# refuses that from the version the app Deployment runs, before it changes
+# anything; lets one major at a time, minor and patch upgrades, floating tags
+# and new installs through; and lets migrate.allowMajorSkip through on purpose,
+# which the migrate Job is told as ONEUPTIME_ALLOW_MAJOR_SKIP.
+suite: helm upgrade refuses to skip a major version
+templates:
+  - templates/major-version-guard.yaml
+  - templates/migrate-job.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: refuses 16 to 18, naming the versions in between
+    template: templates/major-version-guard.yaml
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:16.2.0
+    set:
+      image.tag: "18.3.0"
+    asserts:
+      - failedTemplate:
+          errorMessage: "Refusing to skip multiple major versions in one upgrade: this release runs OneUptime 16.2.0 (the image of Deployment ou-app), and this upgrade brings 18.3.0. Upgrade one major version at a time (v16 -> v17 -> v18) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order (v17, v18) with helm upgrade --version, and let its migrate Job finish between steps. Nothing was changed. See https://oneuptime.com/docs/installation/upgrading. To override this safety check anyway, set migrate.allowMajorSkip: true for this one upgrade, with a verified database backup."
+
+  - it: reads the enterprise edition's tags, and finds the app's container among others
+    template: templates/major-version-guard.yaml
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: istio-proxy
+                    image: docker.io/istio/proxyv2:1.20.0
+                  - name: ou-app
+                    image: registry.example.com:5000/oneuptime/app:enterprise-15.0.4
+    set:
+      image.tag: "18.0.0"
+      image.type: enterprise-edition
+    asserts:
+      - failedTemplate:
+          errorMessage: "Refusing to skip multiple major versions in one upgrade: this release runs OneUptime enterprise-15.0.4 (the image of Deployment ou-app), and this upgrade brings enterprise-18.0.0. Upgrade one major version at a time (v15 -> v16 -> v17 -> v18) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order (v16, v17, v18) with helm upgrade --version, and let its migrate Job finish between steps. Nothing was changed. See https://oneuptime.com/docs/installation/upgrading. To override this safety check anyway, set migrate.allowMajorSkip: true for this one upgrade, with a verified database backup."
+
+  - it: lets one major at a time through
+    template: templates/major-version-guard.yaml
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:17.9.2
+    set:
+      image.tag: "18.3.0"
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: lets minor and patch upgrades, and going back, through
+    template: templates/major-version-guard.yaml
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:18.3.0
+    set:
+      image.tag: "16.0.0"
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: lets a floating tag through, on either side - the migrate Job checks those
+    template: templates/major-version-guard.yaml
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:release
+    set:
+      image.tag: "18.3.0"
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: lets an image by digest alone through
+    template: templates/major-version-guard.yaml
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: registry.example.com:5000/oneuptime/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    set:
+      image.tag: "18.3.0"
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: reads the tag of an image pinned by tag and digest
+    template: templates/major-version-guard.yaml
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:v16.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    set:
+      image.tag: "18.3.0"
+    asserts:
+      - failedTemplate:
+          errorMessage: "Refusing to skip multiple major versions in one upgrade: this release runs OneUptime v16.1.0 (the image of Deployment ou-app), and this upgrade brings 18.3.0. Upgrade one major version at a time (v16 -> v17 -> v18) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order (v17, v18) with helm upgrade --version, and let its migrate Job finish between steps. Nothing was changed. See https://oneuptime.com/docs/installation/upgrading. To override this safety check anyway, set migrate.allowMajorSkip: true for this one upgrade, with a verified database backup."
+
+  - it: lets a new install through - there is no app Deployment yet
+    template: templates/major-version-guard.yaml
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects: []
+    set:
+      image.tag: "18.3.0"
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing under helm template, where lookup reads no cluster
+    template: templates/major-version-guard.yaml
+    set:
+      image.tag: "18.3.0"
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: lets the skip through with migrate.allowMajorSkip
+    template: templates/major-version-guard.yaml
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:16.2.0
+    set:
+      image.tag: "18.3.0"
+      migrate.allowMajorSkip: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: tells the migrate Job to let the skip through with migrate.allowMajorSkip
+    template: templates/migrate-job.yaml
+    set:
+      migrate.allowMajorSkip: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_ALLOW_MAJOR_SKIP
+            value: "true"
+
+  - it: tells the migrate Job nothing by default
+    template: templates/migrate-job.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_ALLOW_MAJOR_SKIP
+            value: "true"

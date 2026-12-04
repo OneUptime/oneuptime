@@ -701,9 +701,10 @@ const WorkersFeatureSet: FeatureSet = {
        * Postgres/ClickHouse data migrations are all owned by the dedicated
        * migrate Job whenever one is deployed. Helm sets
        * RUN_DATABASE_MIGRATIONS_ON_BOOT=false on runtime (app/worker) pods so the
-       * Job — not every replica — runs them. That gate is also what serializes
-       * data migrations now that the runner takes no advisory lock of its own
-       * (see Utils/DataMigration.ts). So gate ALL of it behind the same flag.
+       * Job — not every replica — runs them; where every replica does
+       * (migrate.enabled: false, docker compose), the replicas take turns at
+       * the data migrations through the runner's advisory lock (see
+       * Utils/DataMigration.ts). So gate ALL of it behind the same flag.
        *
        * Why schema sync is gated too (not just data migrations): every analytics
        * DDL statement is `ON CLUSTER`. If each booting replica re-issues it, a

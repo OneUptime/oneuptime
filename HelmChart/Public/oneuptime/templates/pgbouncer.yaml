@@ -14,10 +14,12 @@
 # multiplexes their per-process node-postgres pools onto a smaller set of
 # server connections. Fronts WHICHEVER Postgres backend is active — the
 # built-in StatefulSet, the CloudNativePG operator, or an externalPostgres
-# (managed RDS / Cloud SQL / Neon / Azure). Either pool mode is safe for
-# everything OneUptime does: runtime traffic uses no session-level Postgres
-# features, and the migration runners no longer take a session-level advisory
-# lock. See HelmChart/Docs/Postgres.md.
+# (managed RDS / Cloud SQL / Neon / Azure). Either pool mode is safe for the
+# runtime traffic, which uses no session-level Postgres features. The
+# migrations take session-level advisory locks: the migrate Job connects to
+# Postgres directly, and with migrate.enabled: false, where every pod applies
+# them through this pooler, the chart requires poolMode: session
+# (migrate-on-boot-guard.yaml). See HelmChart/Docs/Postgres.md.
 # =============================================================================
 ---
 apiVersion: v1
