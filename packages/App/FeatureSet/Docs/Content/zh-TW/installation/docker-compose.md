@@ -550,9 +550,24 @@ MQTT_INGEST_ENABLED=false
 
 `npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. 記憶體在 16 GB 以上時，它不設定任何值，每個服務保留自己的預設值。使用低記憶體覆寫設定時它也不設定，因為該覆寫設定會自行限制每個容器。在這些設定出現之前安裝的執行個體，在 `config.env` 中有 `VALKEY_MAX_MEMORY=2gb`，`npm start` 會保留它：當它提示上限合計占記憶體過多時，請清空該設定。
 
-`npm start` also writes the memory it sized the limits for into `config.env`, as `ONEUPTIME_MEMORY_SIZED_FOR`. When Docker's memory moves by more than 5%, as when you resize the server, it sizes again each limit that still has the value it wrote. With 16 GB or more it empties them, so each service takes its own default again. It prints each limit it changed. A limit you changed stays as you set it; when it is less than half of what `npm start` would give it, `npm start` says so at every start.
+`npm start` also writes the memory it sized the limits for into `config.env`, as `ONEUPTIME_MEMORY_SIZED_FOR`. When Docker's memory moves by more than 5%, as when you resize the server, it sizes again each limit that still has the value it wrote. With 16 GB or more, and without the scale overlay, it empties them, so each service takes its own default again. It prints each limit it changed. A limit you changed stays as you set it; when it is less than half of what `npm start` would give it, `npm start` says so at every start.
 
-需要超出上限記憶體的 Node.js 服務會在日誌中留下 `JavaScript heap out of memory` 並停止，然後重新啟動。如果它反覆重新啟動，`npm run doctor` 會指出需要調高的設定。ClickHouse 會拒絕會使其超出上限的查詢，已滿的 Valkey 會拒絕寫入，遙測的傳送端會重試這些寫入。擴展覆寫設定中的 `worker` 與 `telemetry-writer` 服務以及 `probe-2` 讀取 `WORKER_NODE_MAX_HEAP_MB`、`TELEMETRY_WRITER_NODE_MAX_HEAP_MB` 與 `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`，`npm start` 不會設定它們，由你自行決定。
+需要超出上限記憶體的 Node.js 服務會在日誌中留下 `JavaScript heap out of memory` 並停止，然後重新啟動。如果它反覆重新啟動，`npm run doctor` 會指出需要調高的設定。ClickHouse 會拒絕會使其超出上限的查詢，已滿的 Valkey 會拒絕寫入，遙測的傳送端會重試這些寫入。 `probe-2` takes `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, which `npm start` leaves to you.
+
+With the scale overlay, `npm start` sizes the limits on every server, 16 GB or more too, and the heaps of the overlay's `worker` and `telemetry-writer` services with them. Its Valkey takes `SCALE_VALKEY_MAX_MEMORY`, 4 GB when empty, instead of `VALKEY_MAX_MEMORY`, and PostgreSQL 1 GB of shared buffers. So the others take smaller shares, a heap once for each replica, and ClickHouse takes what is left of 85% of the memory. No heap gets more than 8096 MB, the images' own default.
+
+| Setting | What it limits | Share of the memory | At least |
+| --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | The Node.js heap of `app`, in MB | 1/8 | 1536 MB |
+| `WORKER_NODE_MAX_HEAP_MB` | The Node.js heap of each `worker`, in MB | 1/28 | 512 MB |
+| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | The Node.js heap of each `telemetry-writer`, in MB | 1/40 | 384 MB |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, in bytes | The rest of 85% | 1024 MB |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | The Node.js heap of `probe-1`, in MB | 1/32 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | All of `probe-1`: its Node.js process and its synthetic checks' browsers | 1/8 | 2048 MB |
+| `INGRESS_NODE_MAX_HEAP_MB` | The Node.js heap of `ingress`, in MB | 1/40 | 384 MB |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | The Node.js heap of each `global-runner`, in MB | 1/40 | 384 MB |
+
+On a 16 GB server with both tiers at their two replicas, the limits come to 85% of the memory. `probe-1` runs one synthetic check at a time on a 16 GB server, two at once on 32 GB, and four on 64 GB. When `WORKER_REPLICAS` or `TELEMETRY_WRITER_REPLICAS` runs more replicas and takes the limits past nine tenths of the memory, `npm start` names the setting to lower. Take the overlay out on a server of 16 GB or more, and `npm start` empties the limits it wrote.
 
 ## 低記憶體與擴展設定檔
 
@@ -602,7 +617,9 @@ Put these in `config.env`, keeping only the profiles you use and their settings 
 
 `worker` 容器只啟動佇列背景工作程式（`APP_ROLE=worker`），`telemetry-writer` 容器只啟動遙測端點（`APP_ROLE=telemetry-writer`）：兩者都不提供 API、介面或文件，也不監聽透過 gRPC 的 OTLP 或 MQTT。如需讓其中之一同時啟動 API、介面與文件，請在 `config.env` 中設定 `WORKER_APP_ROLE=all` 或 `TELEMETRY_WRITER_APP_ROLE=all`。
 
-你也可以透過 `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` 與 `VALKEY_MAX_MEMORY` 在 `config.env` 中直接微調資料存放區上限。
+With the overlay, `npm start` sizes each service's memory limit to the server, the heaps of `worker` and `telemetry-writer` included, as the memory limits section above says.
+
+你也可以透過 `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` 與 `SCALE_VALKEY_MAX_MEMORY` 在 `config.env` 中直接微調資料存放區上限。
 
 ## 更新 OneUptime
 

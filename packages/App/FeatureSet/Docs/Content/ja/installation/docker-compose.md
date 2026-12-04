@@ -550,9 +550,24 @@ Docker のメモリが 16 GB 未満のサーバーでは、`npm start` が各サ
 
 `npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. 16 GB 以上では何も設定せず、各サービスは自身の既定値を使います。低 RAM オーバーレイを使う場合も、オーバーレイ自体が各コンテナを制限するため、何も設定しません。これらの設定より前のインストールでは `VALKEY_MAX_MEMORY=2gb` が `config.env` にあり、`npm start` はこれを残します。上限の合計がメモリに対して大きすぎると表示されたら、この設定を空にしてください。
 
-`npm start` also writes the memory it sized the limits for into `config.env`, as `ONEUPTIME_MEMORY_SIZED_FOR`. When Docker's memory moves by more than 5%, as when you resize the server, it sizes again each limit that still has the value it wrote. With 16 GB or more it empties them, so each service takes its own default again. It prints each limit it changed. A limit you changed stays as you set it; when it is less than half of what `npm start` would give it, `npm start` says so at every start.
+`npm start` also writes the memory it sized the limits for into `config.env`, as `ONEUPTIME_MEMORY_SIZED_FOR`. When Docker's memory moves by more than 5%, as when you resize the server, it sizes again each limit that still has the value it wrote. With 16 GB or more, and without the scale overlay, it empties them, so each service takes its own default again. It prints each limit it changed. A limit you changed stays as you set it; when it is less than half of what `npm start` would give it, `npm start` says so at every start.
 
-上限を超えるメモリを必要とした Node.js サービスは、ログに `JavaScript heap out of memory` を残して停止し、再起動します。再起動を繰り返す場合は、引き上げるべき設定を `npm run doctor` が示します。ClickHouse は上限を超えることになるクエリを拒否し、満杯の Valkey は書き込みを拒否します。テレメトリの送信元はそれを再試行します。スケールオーバーレイの `worker` と `telemetry-writer` サービス、および `probe-2` は、`WORKER_NODE_MAX_HEAP_MB`、`TELEMETRY_WRITER_NODE_MAX_HEAP_MB`、`GLOBAL_PROBE_2_NODE_MAX_HEAP_MB` を読み取ります。これらは `npm start` では設定されないため、必要に応じて自分で設定してください。
+上限を超えるメモリを必要とした Node.js サービスは、ログに `JavaScript heap out of memory` を残して停止し、再起動します。再起動を繰り返す場合は、引き上げるべき設定を `npm run doctor` が示します。ClickHouse は上限を超えることになるクエリを拒否し、満杯の Valkey は書き込みを拒否します。テレメトリの送信元はそれを再試行します。 `probe-2` takes `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, which `npm start` leaves to you.
+
+With the scale overlay, `npm start` sizes the limits on every server, 16 GB or more too, and the heaps of the overlay's `worker` and `telemetry-writer` services with them. Its Valkey takes `SCALE_VALKEY_MAX_MEMORY`, 4 GB when empty, instead of `VALKEY_MAX_MEMORY`, and PostgreSQL 1 GB of shared buffers. So the others take smaller shares, a heap once for each replica, and ClickHouse takes what is left of 85% of the memory. No heap gets more than 8096 MB, the images' own default.
+
+| Setting | What it limits | Share of the memory | At least |
+| --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | The Node.js heap of `app`, in MB | 1/8 | 1536 MB |
+| `WORKER_NODE_MAX_HEAP_MB` | The Node.js heap of each `worker`, in MB | 1/28 | 512 MB |
+| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | The Node.js heap of each `telemetry-writer`, in MB | 1/40 | 384 MB |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, in bytes | The rest of 85% | 1024 MB |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | The Node.js heap of `probe-1`, in MB | 1/32 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | All of `probe-1`: its Node.js process and its synthetic checks' browsers | 1/8 | 2048 MB |
+| `INGRESS_NODE_MAX_HEAP_MB` | The Node.js heap of `ingress`, in MB | 1/40 | 384 MB |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | The Node.js heap of each `global-runner`, in MB | 1/40 | 384 MB |
+
+On a 16 GB server with both tiers at their two replicas, the limits come to 85% of the memory. `probe-1` runs one synthetic check at a time on a 16 GB server, two at once on 32 GB, and four on 64 GB. When `WORKER_REPLICAS` or `TELEMETRY_WRITER_REPLICAS` runs more replicas and takes the limits past nine tenths of the memory, `npm start` names the setting to lower. Take the overlay out on a server of 16 GB or more, and `npm start` empties the limits it wrote.
 
 ## 低 RAM およびスケール向けプロファイル
 
@@ -602,7 +617,9 @@ Put these in `config.env`, keeping only the profiles you use and their settings 
 
 `worker` コンテナーはキューワーカーだけを起動し（`APP_ROLE=worker`）、`telemetry-writer` コンテナーはテレメトリのエンドポイントだけを起動します（`APP_ROLE=telemetry-writer`）。どちらも API、UI、ドキュメントを提供せず、gRPC 経由の OTLP や MQTT も待ち受けません。どちらかで API、UI、ドキュメントも起動するには、`config.env` で `WORKER_APP_ROLE=all` または `TELEMETRY_WRITER_APP_ROLE=all` を設定します。
 
-`POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` および `VALKEY_MAX_MEMORY` を使って、`config.env` からデータストアの上限を直接微調整することもできます。
+With the overlay, `npm start` sizes each service's memory limit to the server, the heaps of `worker` and `telemetry-writer` included, as the memory limits section above says.
+
+`POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` および `SCALE_VALKEY_MAX_MEMORY` を使って、`config.env` からデータストアの上限を直接微調整することもできます。
 
 ## OneUptime をアップデートする
 

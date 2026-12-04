@@ -26,6 +26,10 @@
  * (#12842): sized again when Docker's memory moves by more than 5%, emptied
  * on a server of 16 GB or more, and said; a limit someone changed is never
  * changed, and one far below npm start's is said.
+ *
+ * With the scale overlay (#12918), npm start sizes the limits on every
+ * server, its worker's and telemetry writer's heaps too, each replica
+ * counted, and they come to no more than 85% of the memory.
  */
 
 const fs = require("fs");
@@ -39,11 +43,18 @@ const {
   SIZED_FOR_SETTING,
   RESIZE_BEYOND,
   FAR_BELOW,
+  STOCK,
+  SCALE,
+  SCALE_OVERLAY,
+  SCALE_SHARE,
+  SCALE_BUDGETS,
   UNSET_HEAP_MB,
   BUDGETS,
   NODE_HEAP_SETTINGS,
   isSized,
   usesLowRamOverride,
+  modeOf,
+  runsProfile,
   sizedMbOf,
   budgetFor,
   sizedForOf,
@@ -1427,5 +1438,283 @@ describe("config.env on disk (applyMemoryBudget)", () => {
         },
       ]);
     }
+  });
+});
+
+/*
+ * The scale overlay (#12918): its worker and telemetry-writer tiers run two
+ * replicas each by default, each with the images' 8096 MB heap, beside the
+ * app's, a 4 GB Valkey and 1 GB of PostgreSQL shared buffers. With it, npm
+ * start sizes every limit on every server, each replica counted.
+ */
+describe("the scale overlay (#12918)", () => {
+  const SIXTEEN_GB_SERVER = 16 * GB;
+  const SCALE_COMPOSE_FILE = "docker-compose.yml:docker-compose.scale.yml";
+  const TIERS = "worker,telemetry-writer,pgbouncer";
+  // The limits a 16 GB server gets with the overlay, as config.env holds them.
+  const SIXTEEN_GB_SCALE_LIMITS = {
+    APP_NODE_MAX_HEAP_MB: "1856",
+    WORKER_NODE_MAX_HEAP_MB: "512",
+    TELEMETRY_WRITER_NODE_MAX_HEAP_MB: "384",
+    CLICKHOUSE_MAX_SERVER_MEMORY_USAGE: String(2944 * MEBIBYTE),
+    GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: "448",
+    GLOBAL_PROBE_1_MEMORY_LIMIT: "2048m",
+    INGRESS_NODE_MAX_HEAP_MB: "384",
+    GLOBAL_RUNNER_NODE_MAX_HEAP_MB: "384",
+  };
+
+  const scaled = (contents, memoryBytes) => {
+    return sizeMemoryBudget(contents, memoryBytes, { mode: SCALE });
+  };
+
+  const shareOf = (contents, memoryBytes, profiles) => {
+    return (
+      (limitsTotalMb(readSettings(contents), memoryBytes, SCALE, profiles) *
+        MEBIBYTE) /
+      memoryBytes
+    );
+  };
+
+  test("COMPOSE_FILE that names the overlay sizes for it; any other, for docker-compose.yml alone", () => {
+    expect(SCALE_OVERLAY).toBe("docker-compose.scale.yml");
+    expect(modeOf(SCALE_COMPOSE_FILE)).toBe(SCALE);
+    expect(
+      modeOf(
+        "docker-compose.yml;C:\\oneuptime\\docker-compose.scale.yml;docker-compose.override.yml",
+        ";",
+      ),
+    ).toBe(SCALE);
+    expect(modeOf(undefined)).toBe(STOCK);
+    expect(modeOf("docker-compose.yml")).toBe(STOCK);
+    expect(modeOf("docker-compose.yml:docker-compose.scale.yml.bak")).toBe(
+      STOCK,
+    );
+  });
+
+  test("a 16 GB server with the overlay and its default replicas: every heap sized, the tiers' too, and all the limits together under 90% of the memory", () => {
+    const result = scaled(TEMPLATE, SIXTEEN_GB_SERVER);
+    const share = shareOf(result.contents, SIXTEEN_GB_SERVER, TIERS);
+
+    expect(valuesOf(result.sized)).toEqual(SIXTEEN_GB_SCALE_LIMITS);
+    expect(share).toBeLessThan(MOST_OF_THE_MEMORY);
+    expect(share).toBeLessThanOrEqual(SCALE_SHARE);
+    expect(share).toBeGreaterThan(0.8);
+    // Valkey reads SCALE_VALKEY_MAX_MEMORY under the overlay.
+    expect(readSettings(result.contents).get("VALKEY_MAX_MEMORY")).toBe("");
+  });
+
+  test("before, the same server's ceilings came to several times its memory", () => {
+    expect(shareOf(TEMPLATE, SIXTEEN_GB_SERVER, TIERS)).toBeGreaterThan(3);
+  });
+
+  test("with its default replicas, no more than 85% of the memory on every server from 15 GB to 256 GB, and no heap above the images' 8096 MB", () => {
+    let worst = 0;
+
+    for (let memory = 15 * GB; memory < 256 * GB; memory += 100 * 1000 * 1000) {
+      const result = scaled(TEMPLATE, memory);
+      const settings = readSettings(result.contents);
+
+      worst = Math.max(worst, shareOf(result.contents, memory, TIERS));
+
+      for (const budget of SCALE_BUDGETS) {
+        if (budget.unit === "megabytes") {
+          expect(Number(settings.get(budget.setting))).toBeLessThanOrEqual(
+            UNSET_HEAP_MB,
+          );
+        }
+      }
+    }
+
+    expect(worst).toBeLessThanOrEqual(SCALE_SHARE);
+    expect(worst).toBeGreaterThan(0.8);
+  });
+
+  test("a tier whose profile is off is not counted; one COMPOSE_PROFILES=* runs is", () => {
+    const sized = scaled(TEMPLATE, SIXTEEN_GB_SERVER).contents;
+    const workerHeaps = 2 * 512 * MEBIBYTE;
+    const writerHeaps = 2 * 384 * MEBIBYTE;
+
+    expect(
+      (shareOf(sized, SIXTEEN_GB_SERVER, TIERS) -
+        shareOf(sized, SIXTEEN_GB_SERVER, "")) *
+        SIXTEEN_GB_SERVER,
+    ).toBeCloseTo(workerHeaps + writerHeaps, -3);
+    expect(shareOf(sized, SIXTEEN_GB_SERVER, "*")).toBe(
+      shareOf(sized, SIXTEEN_GB_SERVER, TIERS),
+    );
+    // config.env's COMPOSE_PROFILES when Compose's is not given.
+    expect(
+      shareOf(`${sized}COMPOSE_PROFILES=clamav,worker\n`, SIXTEEN_GB_SERVER),
+    ).toBeCloseTo(
+      shareOf(sized, SIXTEEN_GB_SERVER, "") + workerHeaps / SIXTEEN_GB_SERVER,
+      6,
+    );
+    expect(runsProfile(" worker , clamav", "worker")).toBe(true);
+    expect(runsProfile("workers", "worker")).toBe(false);
+  });
+
+  test("a value someone set is never changed, and the replicas they run are counted", () => {
+    const config = `${TEMPLATE}WORKER_NODE_MAX_HEAP_MB=2048\nWORKER_REPLICAS=3\n`;
+    const result = scaled(config, SIXTEEN_GB_SERVER);
+    const settings = readSettings(result.contents);
+    const totalMb = limitsTotalMb(settings, SIXTEEN_GB_SERVER, SCALE, TIERS);
+
+    expect(settings.get("WORKER_NODE_MAX_HEAP_MB")).toBe("2048");
+    expect(
+      result.kept.map((entry) => {
+        return entry.setting;
+      }),
+    ).toEqual(["WORKER_NODE_MAX_HEAP_MB"]);
+    expect(
+      totalMb -
+        limitsTotalMb(
+          readSettings(scaled(TEMPLATE, SIXTEEN_GB_SERVER).contents),
+          SIXTEEN_GB_SERVER,
+          SCALE,
+          TIERS,
+        ),
+    ).toBe(3 * 2048 - 2 * 512);
+
+    // ...on a bigger server too, and with the overlay taken out again.
+    expect(
+      readSettings(scaled(result.contents, 64 * GB).contents).get(
+        "WORKER_NODE_MAX_HEAP_MB",
+      ),
+    ).toBe("2048");
+    expect(
+      readSettings(sizeMemoryBudget(result.contents, 64 * GB).contents).get(
+        "WORKER_NODE_MAX_HEAP_MB",
+      ),
+    ).toBe("2048");
+  });
+
+  test("more workers or telemetry writers than the overlay's two, past 90% of the memory: said, with the setting to lower", () => {
+    const sized = scaled(TEMPLATE, SIXTEEN_GB_SERVER).contents;
+    const warningFor = (lines, profiles) => {
+      const config = `${sized}${lines.join("\n")}\n`;
+      const result = scaled(config, SIXTEEN_GB_SERVER);
+
+      return budgetFindings(
+        Object.assign({}, result, {
+          memoryBytes: SIXTEEN_GB_SERVER,
+          mode: SCALE,
+          composeProfiles: profiles,
+          settings: readSettings(result.contents),
+          reportTotal: true,
+        }),
+      ).filter((finding) => {
+        return finding.level === "warn";
+      });
+    };
+
+    expect(warningFor(["WORKER_REPLICAS=6"], TIERS)).toEqual([
+      {
+        level: "warn",
+        message:
+          "The memory limits in config.env come to 16 GB, 98% of the 16 GB Docker has, not counting probe-1's synthetic checks, which its own limit holds, so a busy moment can still run the server out of memory. WORKER_REPLICAS=6 runs more workers than the scale overlay's 2, each with a heap of its own: lower it in config.env, or give Docker more memory.",
+      },
+    ]);
+    // One more is still within 90%: nothing said.
+    expect(warningFor(["WORKER_REPLICAS=3"], TIERS)).toEqual([]);
+    // Replicas of a tier whose profile is off run nothing.
+    expect(warningFor(["WORKER_REPLICAS=6"], "telemetry-writer")).toEqual([]);
+  });
+
+  test("the overlay on a server under 16 GB: sized, and said to be too small for it", () => {
+    const result = scaled(TEMPLATE, EIGHT_GB_SERVER);
+    const findings = budgetFindings(
+      Object.assign({}, result, {
+        memoryBytes: EIGHT_GB_SERVER,
+        mode: SCALE,
+        composeProfiles: TIERS,
+        settings: readSettings(result.contents),
+        reportTotal: true,
+      }),
+    );
+
+    expect(findings[1].level).toBe("warn");
+    expect(findings[1].message).toMatch(
+      / The scale overlay is for servers of 16 GB or more, with a 4 GB Valkey and 1 GB of PostgreSQL shared buffers: give Docker more memory, or take docker-compose\.scale\.yml out of COMPOSE_FILE in config\.env\.$/,
+    );
+  });
+
+  test("probe-1's container limit grows with the memory: one synthetic check at a time on a 16 GB server, two at once on 32 GB, four on 64 GB", () => {
+    const limitOn = (memoryBytes) => {
+      return readSettings(scaled(TEMPLATE, memoryBytes).contents).get(
+        "GLOBAL_PROBE_1_MEMORY_LIMIT",
+      );
+    };
+
+    expect(limitOn(SIXTEEN_GB_SERVER)).toBe("2048m");
+    expect(limitOn(32 * GB)).toBe("3776m");
+    expect(limitOn(64 * GB)).toBe("7616m");
+  });
+
+  test("turning the overlay on sizes npm start's limits again for it, and off on a server of 16 GB or more empties them", () => {
+    const stock = sizeMemoryBudget(TEMPLATE, EIGHT_GB_SERVER).contents;
+    const on = scaled(stock, EIGHT_GB_SERVER);
+
+    expect(on.resized).toEqual([
+      { setting: "APP_NODE_MAX_HEAP_MB", from: "1920", to: "1536" },
+      {
+        setting: "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE",
+        from: "2684354560",
+        to: "1073741824",
+      },
+      { setting: "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB", from: "448", to: "384" },
+    ]);
+    expect(valuesOf(on.sized)).toEqual({
+      WORKER_NODE_MAX_HEAP_MB: "512",
+      TELEMETRY_WRITER_NODE_MAX_HEAP_MB: "384",
+    });
+    expect(on.emptied).toEqual([
+      { setting: "VALKEY_MAX_MEMORY", value: "448mb" },
+    ]);
+    // ...and back off on the same server: the stock limits again.
+    expect(sizeMemoryBudget(on.contents, EIGHT_GB_SERVER).contents).toBe(stock);
+
+    const big = scaled(TEMPLATE, 32 * GB).contents;
+    const off = sizeMemoryBudget(big, 32 * GB);
+
+    expect(off.contents).toBe(TEMPLATE);
+    expect(
+      budgetFindings(
+        Object.assign({}, off, {
+          memoryBytes: 32 * GB,
+          settings: readSettings(off.contents),
+          reportTotal: true,
+        }),
+      ),
+    ).toEqual([
+      {
+        level: "ok",
+        message:
+          "Docker has 32 GB, where npm start sizes no memory limit without the scale overlay, so it emptied the ones it had sized in config.env: APP_NODE_MAX_HEAP_MB=3776, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=11676942336, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=896, GLOBAL_PROBE_1_MEMORY_LIMIT=3776m, INGRESS_NODE_MAX_HEAP_MB=704, GLOBAL_RUNNER_NODE_MAX_HEAP_MB=704, WORKER_NODE_MAX_HEAP_MB=1088 and TELEMETRY_WRITER_NODE_MAX_HEAP_MB=704. Each service takes its own default again, as on any server of 16 GB or more.",
+      },
+    ]);
+  });
+
+  test("npm start with the overlay in COMPOSE_FILE: sized, written, and what they come to said, Valkey's memory counted", () => {
+    const fileSystem = memoryFileSystem(TEMPLATE);
+    const result = applyMemoryBudget({
+      fileSystem: fileSystem,
+      path: "config.env",
+      memoryBytes: SIXTEEN_GB_SERVER,
+      composeFile: SCALE_COMPOSE_FILE,
+      composeProfiles: TIERS,
+      reportTotal: true,
+    });
+
+    expect(valuesOf(result.sized)).toEqual(SIXTEEN_GB_SCALE_LIMITS);
+    expect(fileSystem.state.contents).toBe(
+      scaled(TEMPLATE, SIXTEEN_GB_SERVER).contents,
+    );
+    expect(result.findings).toEqual([
+      {
+        level: "ok",
+        message:
+          "Sized each service's memory limit to the 16 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1856, WORKER_NODE_MAX_HEAP_MB=512, TELEMETRY_WRITER_NODE_MAX_HEAP_MB=384, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=3087007744, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With Valkey's memory and PostgreSQL's shared buffers, the limits come to 14 GB, 85% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
+      },
+    ]);
   });
 });

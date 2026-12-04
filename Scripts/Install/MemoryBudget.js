@@ -81,6 +81,15 @@ const { listed, gigabytes } = require("./StartOutput");
  * is said. With no record, as in a config.env from before it, a limit at
  * the value npm start gives the server now is taken as npm start's own.
  *
+ * The scale overlay, docker-compose.scale.yml, is for servers of 16 GB and
+ * more, where npm start sized nothing, and it starts two workers and two
+ * telemetry writers, each with the images' 8096 MB heap, beside the app's,
+ * a 4 GB Valkey and 1 GB of PostgreSQL shared buffers: on a 16 GB server
+ * the ceilings came to several times its memory, and a telemetry flood
+ * ended with the kernel killing ClickHouse or PostgreSQL (#12918). With the
+ * overlay, npm start sizes the limits on every server, the tiers' heaps
+ * too, each replica counted (SCALE_BUDGETS).
+ *
  * CommonJS with no dependencies and no syntax newer than Node.js 12, as the
  * other install scripts.
  */
@@ -118,9 +127,27 @@ const RESIZE_BEYOND = 0.05;
 // A limit someone set below this share of npm start's is said.
 const FAR_BELOW = 0.5;
 
-// The stacks npm start sizes for: docker-compose.yml alone, so far.
+/*
+ * The stacks npm start sizes for: docker-compose.yml alone, and with the
+ * scale overlay (modeOf).
+ */
 const STOCK = "stock";
-const MODES = [STOCK];
+const SCALE = "scale";
+const MODES = [STOCK, SCALE];
+const SCALE_OVERLAY = "docker-compose.scale.yml";
+/*
+ * What the limits npm start sizes with the scale overlay come to, of the
+ * memory, with its Valkey and PostgreSQL's shared buffers: ClickHouse takes
+ * what is left of it.
+ */
+const SCALE_SHARE = 0.85;
+// The overlay's Valkey memory, and its default ("4gb").
+const SCALE_VALKEY_SETTING = "SCALE_VALKEY_MAX_MEMORY";
+const SCALE_UNSET_VALKEY_MB = 4096;
+// PostgreSQL's shared buffers under the overlay when POSTGRES_SHARED_BUFFERS is empty.
+const SCALE_UNSET_POSTGRES_SHARED_BUFFERS_MB = 1024;
+// The Compose profiles that run the overlay's tiers.
+const PROFILES_SETTING = "COMPOSE_PROFILES";
 
 // The heap the images give Node.js with no NODE_MAX_HEAP_MB and no container limit.
 const UNSET_HEAP_MB = 8096;
@@ -227,15 +254,107 @@ const BUDGETS = [
     minimumMb: 384,
     unit: "megabytes",
     unsetMb: UNSET_HEAP_MB,
+    // One heap per replica.
+    replicas: { setting: RUNNER_REPLICAS_SETTING, unset: 1 },
+  },
+];
+
+/*
+ * The limits npm start sizes with the scale overlay (#12918), on every
+ * server. A heap's `replicas` say how many of it run (`unset` when the
+ * setting is empty), its `profile` whether any do; none is sized above the
+ * images' own 8096 MB (`maximumMb`). ClickHouse takes what is left of
+ * SCALE_SHARE of the memory (`remainder`) once every other limit here, at
+ * its default replicas, the overlay's 4 GB Valkey and its 1 GB of shared
+ * buffers have theirs: ClickHouse refuses a query past its limit, where a
+ * Node.js service out of heap restarts. Valkey reads SCALE_VALKEY_MAX_MEMORY
+ * under the overlay, so VALKEY_MAX_MEMORY is not sized. probe-1's container
+ * limit grows with the memory, so a bigger server runs more synthetic
+ * checks at once: one on a 16 GB server, two on 32 GB, four on 64 GB.
+ *
+ * On a 16 GB server, with both tiers: the app's heap 1856 MB, each
+ * worker's 512 MB, each telemetry writer's 384 MB, the probe's 448 MB, the
+ * ingress sidecar's and the Runner's 384 MB each, ClickHouse 2944 MiB -
+ * with Valkey's 4 GB and PostgreSQL's 1 GB, 85% of the memory.
+ */
+const SCALE_BUDGETS = [
+  {
+    setting: "APP_NODE_MAX_HEAP_MB",
+    divisor: 8,
+    minimumMb: 1536,
+    maximumMb: UNSET_HEAP_MB,
+    unit: "megabytes",
+    unsetMb: UNSET_HEAP_MB,
+  },
+  {
+    setting: "WORKER_NODE_MAX_HEAP_MB",
+    divisor: 28,
+    minimumMb: 512,
+    maximumMb: UNSET_HEAP_MB,
+    unit: "megabytes",
+    unsetMb: UNSET_HEAP_MB,
+    replicas: { setting: "WORKER_REPLICAS", unset: 2 },
+    profile: "worker",
+  },
+  {
+    setting: "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
+    divisor: 40,
+    minimumMb: 384,
+    maximumMb: UNSET_HEAP_MB,
+    unit: "megabytes",
+    unsetMb: UNSET_HEAP_MB,
+    replicas: { setting: "TELEMETRY_WRITER_REPLICAS", unset: 2 },
+    profile: "telemetry-writer",
+  },
+  {
+    setting: CLICKHOUSE_SETTING,
+    remainder: true,
+    minimumMb: 1024,
+    unit: "bytes",
+    unsetMb: null,
+  },
+  {
+    setting: "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB",
+    divisor: 32,
+    minimumMb: 384,
+    maximumMb: UNSET_HEAP_MB,
+    unit: "megabytes",
+    unsetMb: UNSET_HEAP_MB,
+  },
+  {
+    setting: PROBE_1_LIMIT_SETTING,
+    divisor: 8,
+    minimumMb: 2048,
+    unit: "container",
+    unsetMb: null,
+    counted: false,
+    heldBy: PROBE_1_SYNTHETIC_SETTINGS,
+  },
+  {
+    setting: "INGRESS_NODE_MAX_HEAP_MB",
+    divisor: 40,
+    minimumMb: 384,
+    maximumMb: UNSET_HEAP_MB,
+    unit: "megabytes",
+    unsetMb: UNSET_HEAP_MB,
+  },
+  {
+    setting: RUNNER_SETTING,
+    divisor: 40,
+    minimumMb: 384,
+    maximumMb: UNSET_HEAP_MB,
+    unit: "megabytes",
+    unsetMb: UNSET_HEAP_MB,
+    replicas: { setting: RUNNER_REPLICAS_SETTING, unset: 1 },
   },
 ];
 
 /*
  * The setting that holds each Node.js service's heap, by its Compose
- * service, for what the doctor says when one runs out of it. probe-2 and
- * docker-compose.scale.yml's worker and telemetry-writer have one too, which
- * npm start does not size: the stock docker-compose.yml runs none of them,
- * and the scale overlay is for servers of 16 GB and more.
+ * service, for what the doctor says when one runs out of it. npm start
+ * sizes docker-compose.scale.yml's worker and telemetry-writer with that
+ * overlay (SCALE_BUDGETS), and probe-2's never: docker-compose.yml does not
+ * run it.
  */
 const NODE_HEAP_SETTINGS = {
   app: "APP_NODE_MAX_HEAP_MB",
@@ -248,8 +367,8 @@ const NODE_HEAP_SETTINGS = {
 };
 
 // The limits npm start sizes for a stack (`mode`, STOCK when none is given).
-const budgetsOf = () => {
-  return BUDGETS;
+const budgetsOf = (mode) => {
+  return mode === SCALE ? SCALE_BUDGETS : BUDGETS;
 };
 
 // The budget of a setting, in a stack's limits.
@@ -283,8 +402,12 @@ const isSized = (memoryBytes) => {
   );
 };
 
-// ...for a stack.
-const isSizedIn = (memoryBytes) => {
+// ...for a stack: with the scale overlay, on every server whose memory Docker said.
+const isSizedIn = (memoryBytes, mode) => {
+  if (mode === SCALE) {
+    return Number.isFinite(memoryBytes) && memoryBytes > 0;
+  }
+
   return isSized(memoryBytes);
 };
 
@@ -317,21 +440,46 @@ const targetOf = (sizedFor, memoryBytes, mode) => {
   return memoryBytes;
 };
 
-/*
- * Whether COMPOSE_FILE (Compose's list of files, ":" between them, or the
- * COMPOSE_PATH_SEPARATOR) names the low-RAM override.
- */
-const usesLowRamOverride = (composeFile, separator) => {
+// Whether COMPOSE_FILE (Compose's list of files, ":" between them, or the COMPOSE_PATH_SEPARATOR) names `name`.
+const namesFile = (composeFile, separator, name) => {
   return String(composeFile || "")
     .split(separator || ":")
     .some((file) => {
-      return (
-        file.trim().replace(/\\/g, "/").split("/").pop() === LOW_RAM_OVERRIDE
-      );
+      return file.trim().replace(/\\/g, "/").split("/").pop() === name;
     });
 };
 
-// The limit `budget` gets on a server with `memoryBytes`, in MB.
+// Whether COMPOSE_FILE names the low-RAM override.
+const usesLowRamOverride = (composeFile, separator) => {
+  return namesFile(composeFile, separator, LOW_RAM_OVERRIDE);
+};
+
+// The stack COMPOSE_FILE, as WithConfig.sh hands it to Compose, starts: SCALE with the scale overlay, else STOCK.
+const modeOf = (composeFile, separator) => {
+  return namesFile(composeFile, separator, SCALE_OVERLAY) ? SCALE : STOCK;
+};
+
+// Whether COMPOSE_PROFILES (a list with "," between its profiles, or "*" for all) runs `profile`.
+const runsProfile = (profiles, profile) => {
+  return String(profiles || "")
+    .split(",")
+    .some((each) => {
+      return each.trim() === profile || each.trim() === "*";
+    });
+};
+
+// How many of `budget`'s service run, as config.env's `settings` say.
+const replicasOf = (budget, settings) => {
+  if (!budget.replicas) {
+    return 1;
+  }
+
+  const text = String(settings.get(budget.replicas.setting) || "").trim();
+
+  return /^\d+$/.test(text) ? Number(text) : budget.replicas.unset;
+};
+
+// The limit `budget` gets on a server with `memoryBytes`, in MB (not a `remainder`'s: see budgetFor).
 const sizedMbOf = (budget, memoryBytes) => {
   if (!budget.divisor) {
     return budget.minimumMb;
@@ -340,7 +488,10 @@ const sizedMbOf = (budget, memoryBytes) => {
   const share =
     Math.floor(memoryBytes / MEBIBYTE / budget.divisor / STEP_MB) * STEP_MB;
 
-  return Math.max(budget.minimumMb, share);
+  return Math.min(
+    budget.maximumMb || Infinity,
+    Math.max(budget.minimumMb, share),
+  );
 };
 
 // A limit in MB, as `budget`'s setting is written.
@@ -371,8 +522,28 @@ const budgetFor = (memoryBytes, mode) => {
     return [];
   }
 
-  return budgetsOf(mode).map((budget) => {
-    const megabytes = sizedMbOf(budget, memoryBytes);
+  const budgets = budgetsOf(mode);
+  const sized = budgets.map((budget) => {
+    return budget.remainder ? null : sizedMbOf(budget, memoryBytes);
+  });
+  // For a `remainder` (the scale overlay's ClickHouse): what the others take, each at its default replicas, with the overlay's Valkey and shared buffers.
+  let othersMb = SCALE_UNSET_VALKEY_MB + SCALE_UNSET_POSTGRES_SHARED_BUFFERS_MB;
+
+  budgets.forEach((budget, index) => {
+    if (!budget.remainder && budget.counted !== false) {
+      othersMb += sized[index] * (budget.replicas ? budget.replicas.unset : 1);
+    }
+  });
+
+  return budgets.map((budget, index) => {
+    const megabytes = budget.remainder
+      ? Math.max(
+          budget.minimumMb,
+          Math.floor(
+            ((memoryBytes / MEBIBYTE) * SCALE_SHARE - othersMb) / STEP_MB,
+          ) * STEP_MB,
+        )
+      : sized[index];
 
     return {
       setting: budget.setting,
@@ -504,8 +675,8 @@ const POSTGRES_UNITS = {
   tb: 1024 * 1024 * MEBIBYTE,
 };
 
-// Pure: POSTGRES_SHARED_BUFFERS in MB, its default when empty or unreadable.
-const sharedBuffersMbOf = (value) => {
+// Pure: POSTGRES_SHARED_BUFFERS in MB, its default (`unsetMb`, 256 MB when not given) when empty or unreadable.
+const sharedBuffersMbOf = (value, unsetMb) => {
   const match = /^(\d+)\s*([a-z]*)$/.exec(
     String(value || "")
       .trim()
@@ -513,7 +684,7 @@ const sharedBuffersMbOf = (value) => {
   );
 
   if (!match || POSTGRES_UNITS[match[2]] === undefined) {
-    return UNSET_POSTGRES_SHARED_BUFFERS_MB;
+    return unsetMb || UNSET_POSTGRES_SHARED_BUFFERS_MB;
   }
 
   return (Number(match[1]) * POSTGRES_UNITS[match[2]]) / MEBIBYTE;
@@ -521,19 +692,39 @@ const sharedBuffersMbOf = (value) => {
 
 /*
  * Pure: what the memory limits in config.env's `settings` come to, in MB,
- * for the services docker-compose.yml runs on a server with `memoryBytes`:
- * each Node.js heap as the images take it (the global Runner's once per
- * replica), ClickHouse's limit (the smaller of
+ * for the services a stack (`mode`, STOCK when none is given) runs on a
+ * server with `memoryBytes`: each Node.js heap as the images take it, once
+ * per replica (the global Runner's, and the scale overlay's tiers' that
+ * COMPOSE_PROFILES, `profiles`, runs), ClickHouse's limit (the smaller of
  * CLICKHOUSE_MAX_SERVER_MEMORY_USAGE and its ratio of the memory), Valkey's,
  * and PostgreSQL's shared buffers. Not probe-1's container limit, whose
- * synthetic checks hold their browsers only while they run.
+ * synthetic checks hold their browsers only while they run. `profiles`:
+ * config.env's COMPOSE_PROFILES when not given.
  */
-const limitsTotalMb = (settings, memoryBytes) => {
+const limitsTotalMb = (settings, memoryBytes, mode, profiles) => {
   const memoryMb = memoryBytes / MEBIBYTE;
-  let total = sharedBuffersMbOf(settings.get(POSTGRES_SHARED_BUFFERS_SETTING));
+  const scale = mode === SCALE;
+  const running =
+    profiles === undefined ? settings.get(PROFILES_SETTING) : profiles;
+  let total = sharedBuffersMbOf(
+    settings.get(POSTGRES_SHARED_BUFFERS_SETTING),
+    scale ? SCALE_UNSET_POSTGRES_SHARED_BUFFERS_MB : undefined,
+  );
 
-  for (const budget of BUDGETS) {
-    if (budget.counted === false) {
+  if (scale) {
+    const valkey = megabytesOf(
+      { unit: "valkey" },
+      settings.get(SCALE_VALKEY_SETTING),
+    );
+
+    total += valkey === null ? SCALE_UNSET_VALKEY_MB : valkey;
+  }
+
+  for (const budget of budgetsOf(mode)) {
+    if (
+      budget.counted === false ||
+      (budget.profile && !runsProfile(running, budget.profile))
+    ) {
       continue;
     }
 
@@ -556,15 +747,7 @@ const limitsTotalMb = (settings, memoryBytes) => {
       megabytes = Math.max(SMALLEST_HEAP_MB, megabytes);
     }
 
-    if (budget.setting === RUNNER_SETTING) {
-      const replicas = String(
-        settings.get(RUNNER_REPLICAS_SETTING) || "",
-      ).trim();
-
-      megabytes *= /^\d+$/.test(replicas) ? Number(replicas) : 1;
-    }
-
-    total += megabytes;
+    total += megabytes * replicasOf(budget, settings);
   }
 
   return total;
@@ -763,9 +946,9 @@ const sizeMemoryBudget = (contents, memoryBytes, options) => {
  * Pure: what to add where npm start says what the limits come to, when
  * probe-1 has a container limit of its own, which they leave out.
  */
-const uncountedOf = (settings) => {
+const uncountedOf = (settings, mode) => {
   const probeLimit = megabytesOf(
-    budgetOf(PROBE_1_LIMIT_SETTING),
+    budgetOf(PROBE_1_LIMIT_SETTING, mode),
     settings.get(PROBE_1_LIMIT_SETTING),
   );
 
@@ -799,21 +982,36 @@ const budgetFindings = (options) => {
   };
 
   if (!isSizedIn(memoryBytes, mode)) {
-    // npm start's own limits, sized for a smaller server, gone.
+    // npm start's own limits gone: sized for a smaller server, or for the scale overlay, now left out.
+    const moved =
+      options.sizedFor &&
+      Math.abs(memoryBytes - options.sizedFor) >
+        options.sizedFor * RESIZE_BEYOND;
+
     if (emptied.length > 0) {
       findings.push({
         level: "ok",
-        message: `Docker has ${gigabytes(memoryBytes)} now, so npm start emptied the memory limits it had sized${options.sizedFor ? ` for ${gigabytes(options.sizedFor)}` : ""} in config.env: ${assignments(emptied)}. Each service takes its own default again, as on any server of 16 GB or more.`,
+        message: `${
+          moved
+            ? `Docker has ${gigabytes(memoryBytes)} now, so npm start emptied the memory limits it had sized for ${gigabytes(options.sizedFor)}`
+            : `Docker has ${gigabytes(memoryBytes)}, where npm start sizes no memory limit without the scale overlay, so it emptied the ones it had sized`
+        } in config.env: ${assignments(emptied)}. Each service takes its own default again, as on any server of 16 GB or more.`,
       });
     }
 
     return findings;
   }
 
-  const totalBytes = limitsTotalMb(options.settings, memoryBytes) * MEBIBYTE;
+  const totalBytes =
+    limitsTotalMb(
+      options.settings,
+      memoryBytes,
+      mode,
+      options.composeProfiles,
+    ) * MEBIBYTE;
   const share = Math.round((totalBytes / memoryBytes) * 100);
   const memory = gigabytes(memoryBytes);
-  const uncounted = uncountedOf(options.settings);
+  const uncounted = uncountedOf(options.settings, mode);
   const overBudget =
     options.reportTotal && totalBytes > memoryBytes * MOST_OF_THE_MEMORY;
   const changes = resized
@@ -843,7 +1041,7 @@ const budgetFindings = (options) => {
           : `Sized each service's memory limit to the ${memory} Docker has, in config.env: `) +
         `${listed(changes)}.` +
         (options.reportTotal && !overBudget
-          ? ` With PostgreSQL's shared buffers, the limits come to ${gigabytes(totalBytes)}, ${share}% of it${uncounted}.`
+          ? ` With ${mode === SCALE ? "Valkey's memory and " : ""}PostgreSQL's shared buffers, the limits come to ${gigabytes(totalBytes)}, ${share}% of it${uncounted}.`
           : "") +
         " npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
     });
@@ -879,18 +1077,51 @@ const budgetFindings = (options) => {
         );
       });
     const one = above.length === 1;
-    const fix =
-      above.length > 0
-        ? `${listed(
-            above.map((entry) => {
-              return `${entry.setting}=${entry.value}`;
-            }),
-          )} ${one ? "is" : "are"} more than npm start gives this server (${listed(
-            above.map((entry) => {
-              return entry.sizedValue;
-            }),
-          )}): empty ${one ? "it" : "them"} in config.env and npm start sizes ${one ? "it" : "them"}, or give Docker more memory.`
+    // The scale overlay's tiers run with more replicas than its default (#12918).
+    const crowded = budgetsOf(mode).filter((budget) => {
+      return (
+        budget.profile &&
+        runsProfile(
+          options.composeProfiles === undefined
+            ? options.settings.get(PROFILES_SETTING)
+            : options.composeProfiles,
+          budget.profile,
+        ) &&
+        replicasOf(budget, options.settings) > budget.replicas.unset
+      );
+    });
+    let fix =
+      mode === SCALE && isSized(memoryBytes)
+        ? "The scale overlay is for servers of 16 GB or more, with a 4 GB Valkey and 1 GB of PostgreSQL shared buffers: give Docker more memory, or take docker-compose.scale.yml out of COMPOSE_FILE in config.env."
         : "Lower the largest of them in config.env, or give Docker more memory.";
+
+    if (above.length > 0) {
+      fix = `${listed(
+        above.map((entry) => {
+          return `${entry.setting}=${entry.value}`;
+        }),
+      )} ${one ? "is" : "are"} more than npm start gives this server (${listed(
+        above.map((entry) => {
+          return entry.sizedValue;
+        }),
+      )}): empty ${one ? "it" : "them"} in config.env and npm start sizes ${one ? "it" : "them"}, or give Docker more memory.`;
+    } else if (crowded.length > 0) {
+      const few = crowded.length === 1;
+
+      fix = `${listed(
+        crowded.map((budget) => {
+          return `${budget.replicas.setting}=${replicasOf(budget, options.settings)}`;
+        }),
+      )} ${few ? "runs" : "run"} more ${listed(
+        crowded.map((budget) => {
+          return budget.profile === "worker" ? "workers" : "telemetry writers";
+        }),
+      )} than the scale overlay's ${listed(
+        crowded.map((budget) => {
+          return String(budget.replicas.unset);
+        }),
+      )}, each with a heap of its own: lower ${few ? "it" : "them"} in config.env, or give Docker more memory.`;
+    }
 
     findings.push({
       level: "warn",
@@ -923,10 +1154,12 @@ const budgetFindings = (options) => {
 /*
  * Sizes the limits in config.env at `path` for a server with `memoryBytes`
  * (sizeMemoryBudget), writes them there when that changed any, and returns
- * { sized, resized, emptied, findings }. Nothing is sized when `composeFile`
- * (COMPOSE_FILE) names the low-RAM override. `reportTotal`: say what the
- * limits come to (Preflight.js does from the 8 GB minimum, under which it
- * says the server is too small already).
+ * { sized, resized, emptied, findings }. `composeFile` (COMPOSE_FILE, as
+ * WithConfig.sh hands it to Compose) says the stack: nothing is sized with
+ * the low-RAM override, and the scale overlay's limits with that one, the
+ * tiers COMPOSE_PROFILES (`composeProfiles`) runs counted. `reportTotal`:
+ * say what the limits come to (Preflight.js does from the 8 GB minimum,
+ * under which it says the server is too small already).
  *
  * Never throws: a config.env it cannot read or write is left as it was and
  * said, and OneUptime starts with the limits it has. `fileSystem` replaces
@@ -934,7 +1167,8 @@ const budgetFindings = (options) => {
  */
 const applyMemoryBudget = (options) => {
   const fileSystem = options.fileSystem || fs;
-  const mode = options.mode || STOCK;
+  const mode =
+    options.mode || modeOf(options.composeFile, options.composePathSeparator);
   let result;
 
   if (usesLowRamOverride(options.composeFile, options.composePathSeparator)) {
@@ -979,6 +1213,7 @@ const applyMemoryBudget = (options) => {
       sizedFor: result.sizedFor,
       target: result.target,
       settings: readSettings(result.contents),
+      composeProfiles: options.composeProfiles,
       reportTotal: options.reportTotal,
     }),
   };
@@ -994,13 +1229,19 @@ module.exports = {
   RESIZE_BEYOND,
   FAR_BELOW,
   STOCK,
+  SCALE,
   MODES,
+  SCALE_OVERLAY,
+  SCALE_SHARE,
+  SCALE_BUDGETS,
   UNSET_HEAP_MB,
   BUDGETS,
   NODE_HEAP_SETTINGS,
   isSized,
   isSizedIn,
   usesLowRamOverride,
+  modeOf,
+  runsProfile,
   sizedMbOf,
   budgetOf,
   budgetFor,

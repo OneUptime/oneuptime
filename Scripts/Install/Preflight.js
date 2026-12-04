@@ -1682,9 +1682,10 @@ const run = async (options) => {
 
   /*
    * Each service's memory limit, sized to the memory Docker has where
-   * config.env sets none, before Compose reads config.env to start them.
-   * Below the minimum the line above already says the server is too small
-   * for the stack, so what the limits come to is not said.
+   * config.env sets none, before Compose reads config.env to start them,
+   * for the stack COMPOSE_FILE starts (MemoryBudget.js). Below the minimum
+   * the line above already says the server is too small for the stack, so
+   * what the limits come to is not said.
    */
   if (docker.docker && settings.size > 0) {
     report(
@@ -1693,6 +1694,7 @@ const run = async (options) => {
         memoryBytes: docker.docker.memoryBytes,
         composeFile: filesEnv.COMPOSE_FILE,
         composePathSeparator: filesEnv.COMPOSE_PATH_SEPARATOR,
+        composeProfiles: filesEnv.COMPOSE_PROFILES,
         reportTotal: docker.docker.memoryBytes >= MINIMUM_MEMORY_BYTES,
       }).findings,
     );

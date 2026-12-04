@@ -142,7 +142,8 @@ services:
       PORT: ${WORKER_PORT:-3002}
       # Its own heap ceiling, in MB, rather than the app's
       # (APP_NODE_MAX_HEAP_MB), which it would take from the app it extends.
-      # Empty: three quarters of a container limit, or 8096 MB.
+      # Empty: three quarters of a container limit, or 8096 MB. npm start
+      # sizes an empty one to the server, each replica counted (#12918).
       NODE_MAX_HEAP_MB: ${WORKER_NODE_MAX_HEAP_MB:-}
       # The queues' consumers alone; "all" starts every feature set (#12135).
       APP_ROLE: ${WORKER_APP_ROLE:-worker}
