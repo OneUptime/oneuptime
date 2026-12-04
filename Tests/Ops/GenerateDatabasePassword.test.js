@@ -769,7 +769,12 @@ describe("wiring", () => {
        * The modules the steps require besides one another: the one every
        * step marks its lines with, and the one that sizes the memory limits.
        */
-      for (const file of ["StartOutput.js", "MemoryBudget.js"]) {
+      for (const file of [
+        "StartOutput.js",
+        "MemoryBudget.js",
+        // The doctor's: the nightly backup it schedules (#12897).
+        "BackupSchedule.js",
+      ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
           path.join(directory, "Scripts", "Install", file),
