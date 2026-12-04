@@ -82,6 +82,7 @@ import ExceptionAggregationService, {
   HistogramRequest as ExceptionHistogramRequest,
   FacetValue as ExceptionFacetValue,
   FacetRequest as ExceptionFacetRequest,
+  ResourceFacetsRequest as ExceptionResourceFacetsRequest,
   SessionCountResult as ExceptionSessionCountResult,
 } from "../Services/ExceptionAggregationService";
 import { getMetricReadPermissions } from "../Utils/Telemetry/MetricReadPermissions";
@@ -3593,8 +3594,11 @@ router.post(
        * gracefully to [] so a slow / failing facet can't block the others.
        * Resource facets answer with the Postgres source-of-truth list
        * (filtered by facetSearchText, enriched with displayName), listed
-       * first so a type with no rows skips its count query. Same flow as the
-       * log facets endpoint, timedOutFacets included.
+       * first so a type with no rows skips its count query. The ones that
+       * listed rows - Services and each resource type - share ONE count
+       * (#12274): every type's exceptions lie all through the window, so a
+       * count per type read the window again for each. Same flow as the log
+       * facets endpoint otherwise, timedOutFacets included.
        */
       const exceptionHashedAddresses: HashedAddressTokens | undefined =
         await hashedAddressesOf(HashedAddressSignal.Exceptions, projectId, {
@@ -3629,6 +3633,24 @@ router.post(
         work: async (): Promise<JSONObject> => {
           const timedOutFacets: TimedOutFacets = new TimedOutFacets();
 
+          // What every count reads: the window, scope and filters.
+          const counted: Omit<ExceptionFacetRequest, "facetKey"> = {
+            projectId,
+            startTime,
+            endTime,
+            limit,
+            ...serviceFilter,
+            exceptionTypes,
+            environments,
+            excludedExceptionTypes,
+            excludedEnvironments,
+            fingerprints,
+            traceIds,
+            escaped,
+            messageSearchText,
+            hashedAddresses: exceptionHashedAddresses,
+          };
+
           const facets: Record<
             string,
             Array<ExceptionFacetValue>
@@ -3641,25 +3663,26 @@ router.post(
             countFacet: (
               facetKey: string,
             ): Promise<Array<ExceptionFacetValue>> => {
-              const request: ExceptionFacetRequest = {
-                projectId,
-                startTime,
-                endTime,
-                facetKey,
-                limit,
-                ...serviceFilter,
-                exceptionTypes,
-                environments,
-                excludedExceptionTypes,
-                excludedEnvironments,
-                fingerprints,
-                traceIds,
-                escaped,
-                messageSearchText,
-                hashedAddresses: exceptionHashedAddresses,
-              };
+              const request: ExceptionFacetRequest = { ...counted, facetKey };
               return timedOutFacets.watch(facetKey, () => {
                 return ExceptionAggregationService.getFacetValues(request);
+              });
+            },
+            /*
+             * One read for every resource facet that listed rows: a stop at
+             * the time limit leaves each of them uncounted, and names each.
+             */
+            countResourceFacets: (
+              resourceFacetKeys: Array<string>,
+            ): Promise<Record<string, Array<ExceptionFacetValue>>> => {
+              const request: ExceptionResourceFacetsRequest = {
+                ...counted,
+                facetKeys: resourceFacetKeys,
+              };
+              return timedOutFacets.watch(resourceFacetKeys, () => {
+                return ExceptionAggregationService.getResourceFacetValues(
+                  request,
+                );
               });
             },
           });

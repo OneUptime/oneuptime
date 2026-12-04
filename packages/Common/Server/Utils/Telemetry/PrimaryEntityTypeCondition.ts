@@ -64,6 +64,46 @@ export function primaryEntityTypeIsService(): Statement {
 }
 
 /*
+ * The rows of any of several owner types, for one read that counts the
+ * facets of several types at once (#12274): a Service's (OpenTelemetry or
+ * '', as primaryEntityTypeIsService reads them) when `services` is set, and
+ * the rows of each of `types`. A NULL is none of them. Neither asked for:
+ * no row. The index skips the granules that hold none of the types, as it
+ * does for one: on ClickHouse 26.7.38.18, a day of 1.45M exceptions read 0
+ * of its 258 granules for two types no row has, with either analyzer.
+ */
+export function primaryEntityTypeIsAnyOf(data: {
+  services: boolean;
+  types: ReadonlyArray<ServiceType>;
+}): Statement {
+  const types: Array<ServiceType> = Array.from(new Set(data.types));
+
+  if (!data.services && types.length === 0) {
+    return SQL`0`;
+  }
+
+  const statement: Statement = SQL`(assumeNotNull(primaryEntityType) IN (`;
+
+  if (data.services) {
+    statement.append(
+      SQL`'', ${{ type: TableColumnType.Text, value: ServiceType.OpenTelemetry }}`,
+    );
+  }
+
+  types.forEach((type: ServiceType, index: number): void => {
+    if (data.services || index > 0) {
+      statement.append(", ");
+    }
+
+    statement.append(SQL`${{ type: TableColumnType.Text, value: type }}`);
+  });
+
+  statement.append(") AND isNotNull(primaryEntityType))");
+
+  return statement;
+}
+
+/*
  * A Service's rows, or rows with no type at all: OpenTelemetry, '' or NULL,
  * as `(ifNull(primaryEntityType, '') = '' OR primaryEntityType =
  * 'OpenTelemetry')` read them.
