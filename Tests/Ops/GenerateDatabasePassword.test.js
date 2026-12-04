@@ -818,6 +818,7 @@ describe("wiring", () => {
         "MemoryBudget.js",
         "ScaleTiers.js",
         "ComposeFiles.js",
+        "LowRamProfile.js",
         "ChangedDefaults.js",
         "EditConfig.js",
       ]) {

@@ -560,13 +560,20 @@ Due file overlay di Compose accompagnano `docker-compose.yml` per dimensionare O
 
 Sovrapponi `docker-compose.low-ram.yml` per limitare la memoria dei container, calibrare PostgreSQL (`shared_buffers=128MB`, `effective_cache_size=384MB`, `max_connections=100`), limitare Valkey (`VALKEY_MAX_MEMORY=256mb`) e le mark cache di ClickHouse (`64 MiB` / `32 MiB`), disattivare l'ingestione della telemetria e saltare `global-runner`:
 
+```ini title="config.env"
+ONEUPTIME_COMPOSE_OVERLAY=low-ram
+SERVER_PRODUCTS=monitoring-and-status-pages
+```
+
 ```bash
-COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+npm start
 ```
 
 L'overlay limita `ingress` a 512 MiB e il suo nginx a due worker invece di uno per core, quindi su un server con più core non gli serve più memoria. Per un altro numero, imposta `NGINX_WORKER_PROCESSES` in `config.env` ed esegui di nuovo il comando qui sopra: ogni worker usa circa 7 MiB, e con quattro `ingress` ha usato 359 MiB sulla release 18.3.0.
 
-That command runs the overlay once: `npm run update` and the next `npm start` leave it out. To keep it, put `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml` in `config.env`, then run `npm start`.
+`npm start`, `npm run update` and the other npm scripts add the overlay while `config.env` names it, with a `docker-compose.override.yml` after it when you keep one. `SERVER_PRODUCTS=monitoring-and-status-pages` gives every project the products the overlay is sized for: monitoring, status pages, incidents and on-call. Telemetry ingestion stays off with the overlay, whatever `SERVER_PRODUCTS` says.
+
+Where Docker has less than 8 GB, the installer asks whether to run this profile, and so does `npm start` in a terminal: the answer goes in `config.env`, and `ONEUPTIME_COMPOSE_OVERLAY=none` keeps a no, so neither asks again. To run the full stack, set `ONEUPTIME_COMPOSE_OVERLAY=none`, and `SERVER_PRODUCTS` to the products you want, then run `npm start`. A `config.env` that names the overlay in `COMPOSE_FILE`, as this guide used to say, keeps working.
 
 ### Overlay di scala e profili opzionali (server da 16+ GB)
 

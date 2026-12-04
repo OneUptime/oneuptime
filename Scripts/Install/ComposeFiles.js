@@ -25,6 +25,14 @@ const path = require("path");
  * Compose refuses it ("compose file "" ... is a directory"), so it is read
  * as unset.
  *
+ * The low-RAM profile is one setting, ONEUPTIME_COMPOSE_OVERLAY=low-ram,
+ * which npm start and the installer write to config.env on a server with
+ * less than 8 GB when asked (#12848): a COMPOSE_FILE typed before npm start
+ * was gone at the next npm start or npm run update, and a small server was
+ * back on the full stack without a word. WithConfig.sh adds the overlay
+ * just after docker-compose.yml, so files COMPOSE_FILE names after it, and
+ * the override, keep their word over it.
+ *
  * The scripts that run Compose themselves hand it the same COMPOSE_FILE
  * (composeEnvOf): a check that read another project would check ports,
  * services or a database volume npm start does not use.
@@ -48,6 +56,17 @@ const OVERRIDE_FILES = [
   "docker-compose.override.yaml",
 ];
 
+/*
+ * The setting that turns an overlay on, the overlays it turns on by the
+ * value it takes, and the value that turns none on: it records too that
+ * the low-RAM profile npm start offers was turned down. Empty turns none on.
+ */
+const OVERLAY_SETTING = "ONEUPTIME_COMPOSE_OVERLAY";
+const OVERLAYS = {
+  "low-ram": "docker-compose.low-ram.yml",
+};
+const NO_OVERLAY = "none";
+
 const textOf = (value) => {
   return value === undefined || value === null ? "" : String(value);
 };
@@ -62,19 +81,53 @@ const entriesOf = (composeFile, separator) => {
   return textOf(composeFile).split(separator);
 };
 
+// The overlay file a value of ONEUPTIME_COMPOSE_OVERLAY turns on, or null.
+const overlayFileOf = (value) => {
+  const name = textOf(value).trim();
+
+  return Object.prototype.hasOwnProperty.call(OVERLAYS, name)
+    ? OVERLAYS[name]
+    : null;
+};
+
+// COMPOSE_FILE with `file` last.
+const withFileLast = (composeFile, separator, file) => {
+  return `${composeFile}${composeFile.endsWith(separator) ? "" : separator}${file}`;
+};
+
+// COMPOSE_FILE with `file` just after the first docker-compose.yml it names, or else last.
+const withFileAfterBase = (composeFile, separator, file) => {
+  const entries = entriesOf(composeFile, separator);
+  const base = entries.map(fileNameOf).indexOf(BASE_COMPOSE_FILE);
+
+  if (base === -1) {
+    return withFileLast(composeFile, separator, file);
+  }
+
+  return entries
+    .slice(0, base + 1)
+    .concat([file], entries.slice(base + 1))
+    .join(separator);
+};
+
 /*
  * Pure: what WithConfig.sh hands Compose, for `values` (config.env's
  * settings over the environment, as it exports them) in a folder where
  * `isFile(name)` says which files are there:
  *
- *   composeFile  the COMPOSE_FILE Compose gets, or null for none, where
- *                Compose reads docker-compose.yml and the first override
- *                itself
- *   override     the override file added at its end, or null
- *   read         the override files Compose reads
- *   named        whether COMPOSE_FILE names them itself
- *   notRead      the override files in the folder that Compose does not
- *                read, as it reads one alone
+ *   composeFile     the COMPOSE_FILE Compose gets, or null for none, where
+ *                   Compose reads docker-compose.yml and the first override
+ *                   itself
+ *   overlay         the overlay ONEUPTIME_COMPOSE_OVERLAY added, or null
+ *   unknownOverlay  ONEUPTIME_COMPOSE_OVERLAY when it names no overlay, or
+ *                   null
+ *   override        the override file added at its end, or null
+ *   read            the override files Compose reads
+ *   named           whether COMPOSE_FILE names them itself
+ *   notRead         the override files in the folder that Compose does not
+ *                   read, as it reads one alone
+ *   notes           the lines it writes to stderr for a docker compose
+ *                   command that reads COMPOSE_FILE
  */
 const composeFilesOf = (values, isFile) => {
   const given = values || {};
@@ -82,13 +135,41 @@ const composeFilesOf = (values, isFile) => {
   const present = OVERRIDE_FILES.filter((name) => {
     return Boolean(isFile && isFile(name));
   });
-  let composeFile =
+  const ownFile =
     textOf(given.COMPOSE_FILE).trim() === ""
       ? null
       : textOf(given.COMPOSE_FILE);
+  const overlayName = textOf(given[OVERLAY_SETTING]).trim();
+  const overlayFile = overlayFileOf(overlayName);
+  const unknownOverlay =
+    overlayFile === null && overlayName !== "" && overlayName !== NO_OVERLAY
+      ? overlayName
+      : null;
+  let composeFile = ownFile;
+  let overlay = null;
   let override = null;
   let named = [];
   let read;
+  const notes = [];
+
+  if (overlayFile !== null) {
+    if (composeFile === null) {
+      composeFile = `${BASE_COMPOSE_FILE}${separator}${overlayFile}`;
+      overlay = overlayFile;
+    } else if (
+      entriesOf(composeFile, separator).map(fileNameOf).indexOf(overlayFile) ===
+      -1
+    ) {
+      composeFile = withFileAfterBase(composeFile, separator, overlayFile);
+      overlay = overlayFile;
+    }
+  }
+
+  if (unknownOverlay !== null) {
+    notes.push(
+      `${OVERLAY_SETTING}=${unknownOverlay} names no overlay, so Compose runs without one: set it to ${Object.keys(OVERLAYS).join(", ")}, or to ${NO_OVERLAY}.`,
+    );
+  }
 
   if (composeFile === null) {
     read = present.slice(0, 1);
@@ -103,8 +184,15 @@ const composeFilesOf = (values, isFile) => {
       read = named;
     } else if (present.length > 0) {
       override = present[0];
-      composeFile = `${composeFile}${composeFile.endsWith(separator) ? "" : separator}${override}`;
+      composeFile = withFileLast(composeFile, separator, override);
       read = [override];
+
+      // Said where it is COMPOSE_FILE's own list that leaves it out.
+      if (ownFile !== null) {
+        notes.push(
+          `${override} is read too, after the files COMPOSE_FILE names.`,
+        );
+      }
     } else {
       read = [];
     }
@@ -112,12 +200,15 @@ const composeFilesOf = (values, isFile) => {
 
   return {
     composeFile: composeFile,
+    overlay: overlay,
+    unknownOverlay: unknownOverlay,
     override: override,
     read: read,
     named: named.length > 0,
     notRead: present.filter((name) => {
       return read.indexOf(name) === -1;
     }),
+    notes: notes,
   };
 };
 
@@ -179,12 +270,34 @@ const overrideFindings = (files) => {
   ];
 };
 
+/*
+ * Pure: npm start's line for an ONEUPTIME_COMPOSE_OVERLAY that names no
+ * overlay, from composeFilesOf. Preflight's findings: { level, message }.
+ */
+const overlayFindings = (files) => {
+  if (!files || files.unknownOverlay === null || !files.unknownOverlay) {
+    return [];
+  }
+
+  return [
+    {
+      level: "warn",
+      message: `${OVERLAY_SETTING}=${files.unknownOverlay} names no overlay, so OneUptime starts without one. Set it in config.env to ${Object.keys(OVERLAYS).join(", ")}, or to ${NO_OVERLAY}.`,
+    },
+  ];
+};
+
 module.exports = {
   BASE_COMPOSE_FILE,
   OVERRIDE_FILES,
+  OVERLAY_SETTING,
+  OVERLAYS,
+  NO_OVERLAY,
   fileNameOf,
+  overlayFileOf,
   composeFilesOf,
   isFileIn,
   composeEnvOf,
   overrideFindings,
+  overlayFindings,
 };

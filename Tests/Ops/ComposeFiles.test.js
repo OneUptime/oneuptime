@@ -22,10 +22,12 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const {
   OVERRIDE_FILES,
+  OVERLAYS,
   composeFilesOf,
   composeEnvOf,
   isFileIn,
   overrideFindings,
+  overlayFindings,
 } = require("../../Scripts/Install/ComposeFiles");
 const {
   readSettings,
@@ -233,6 +235,69 @@ const CASES = [
     },
   ],
   ["no config.env", { config: null, env: { COMPOSE_FILE: LOW_RAM } }],
+  // ONEUPTIME_COMPOSE_OVERLAY, the low-RAM profile as one setting (#12848).
+  [
+    "the low-RAM profile, COMPOSE_FILE unset",
+    { config: "ONEUPTIME_COMPOSE_OVERLAY=low-ram\n" },
+  ],
+  [
+    "the low-RAM profile with docker-compose.override.yml: it goes last, unsaid, as Compose would read it anyway",
+    {
+      config: "ONEUPTIME_COMPOSE_OVERLAY=low-ram\n",
+      files: ["docker-compose.override.yml"],
+    },
+  ],
+  [
+    "the low-RAM profile, with COMPOSE_FILE naming the overlay already",
+    {
+      config: `ONEUPTIME_COMPOSE_OVERLAY=low-ram\nCOMPOSE_FILE=${LOW_RAM}\n`,
+      files: ["docker-compose.override.yml"],
+    },
+  ],
+  [
+    "the low-RAM profile goes just after docker-compose.yml, before the files after it",
+    {
+      config:
+        "ONEUPTIME_COMPOSE_OVERLAY=low-ram\nCOMPOSE_FILE=./docker-compose.yml:mine.yml\n",
+      files: ["docker-compose.override.yml"],
+    },
+  ],
+  [
+    "the low-RAM profile with a COMPOSE_FILE without docker-compose.yml: last",
+    {
+      config: "ONEUPTIME_COMPOSE_OVERLAY=low-ram\nCOMPOSE_FILE=stack.yml:\n",
+    },
+  ],
+  [
+    "the low-RAM profile with another separator",
+    {
+      config:
+        "COMPOSE_PATH_SEPARATOR=;\nONEUPTIME_COMPOSE_OVERLAY= low-ram \nCOMPOSE_FILE=docker-compose.yml;mine.yml;docker-compose.yml\n",
+    },
+  ],
+  [
+    "the low-RAM profile from the environment",
+    {
+      config: "HOST=localhost\n",
+      env: { ONEUPTIME_COMPOSE_OVERLAY: "low-ram" },
+    },
+  ],
+  [
+    "config.env's none over the environment's low-ram",
+    {
+      config: "ONEUPTIME_COMPOSE_OVERLAY=none\n",
+      env: { ONEUPTIME_COMPOSE_OVERLAY: "low-ram" },
+      files: ["docker-compose.override.yml"],
+    },
+  ],
+  [
+    "an overlay that is not one: said, and none added",
+    {
+      config:
+        "ONEUPTIME_COMPOSE_OVERLAY=Low-RAM\nCOMPOSE_FILE=docker-compose.yml\n",
+      files: ["docker-compose.override.yml"],
+    },
+  ],
 ];
 
 describe("the loader and ComposeFiles.js hand Compose the same files", () => {
@@ -252,11 +317,83 @@ describe("the loader and ComposeFiles.js hand Compose the same files", () => {
       expect(run.status).toBe(0);
       expect(run.compose).toBe(expected.composeFile);
       expect(run.stderr).toBe(
-        expected.override
-          ? `${expected.override} is read too, after the files COMPOSE_FILE names.\n`
-          : "",
+        expected.notes
+          .map((note) => {
+            return `${note}\n`;
+          })
+          .join(""),
       );
     });
+  });
+});
+
+describe("the low-RAM profile as one setting (#12848)", () => {
+  test("ONEUPTIME_COMPOSE_OVERLAY=low-ram adds the overlay after docker-compose.yml, and the override after both", () => {
+    expect(
+      throughLoader({
+        config: "ONEUPTIME_COMPOSE_OVERLAY=low-ram\n",
+        files: ["docker-compose.override.yml"],
+      }),
+    ).toEqual({
+      status: 0,
+      stderr: "",
+      compose: `${LOW_RAM}:docker-compose.override.yml`,
+    });
+  });
+
+  test("files COMPOSE_FILE names after docker-compose.yml keep their word over the overlay", () => {
+    expect(
+      throughLoader({
+        config:
+          "ONEUPTIME_COMPOSE_OVERLAY=low-ram\nCOMPOSE_FILE=docker-compose.yml:mine.yml\n",
+      }).compose,
+    ).toBe("docker-compose.yml:docker-compose.low-ram.yml:mine.yml");
+  });
+
+  test("none, empty and config.example.env's line add nothing", () => {
+    for (const value of ["none", "", " none "]) {
+      expect(
+        throughLoader({ config: `ONEUPTIME_COMPOSE_OVERLAY=${value}\n` }),
+      ).toEqual({ status: 0, stderr: "", compose: null });
+    }
+    expect(TEMPLATE).toMatch(/^ONEUPTIME_COMPOSE_OVERLAY=$/m);
+  });
+
+  test("a value that names no overlay is said to a docker compose command alone", () => {
+    const config = "ONEUPTIME_COMPOSE_OVERLAY=lowram\n";
+
+    expect(throughLoader({ config }).stderr).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=lowram names no overlay, so Compose runs without one: set it to low-ram, or to none.\n",
+    );
+    for (const command of [
+      ["docker", "compose", "-f", "docker-compose.yml", "exec", "app", "true"],
+      ["sh", "-c", "true"],
+    ]) {
+      expect(throughLoader({ config, command }).stderr).toBe("");
+    }
+    expect(
+      overlayFindings(composeFilesOf({ ONEUPTIME_COMPOSE_OVERLAY: "lowram" })),
+    ).toEqual([
+      {
+        level: "warn",
+        message:
+          "ONEUPTIME_COMPOSE_OVERLAY=lowram names no overlay, so OneUptime starts without one. Set it in config.env to low-ram, or to none.",
+      },
+    ]);
+    for (const value of ["low-ram", "none", "", undefined]) {
+      expect(
+        overlayFindings(
+          composeFilesOf({ ONEUPTIME_COMPOSE_OVERLAY: value }, () => false),
+        ),
+      ).toEqual([]);
+    }
+  });
+
+  test("the overlays it knows are files in the repository", () => {
+    expect(OVERLAYS).toEqual({ "low-ram": "docker-compose.low-ram.yml" });
+    for (const file of Object.values(OVERLAYS)) {
+      expect(fs.existsSync(path.join(REPO_ROOT, file))).toBe(true);
+    }
   });
 });
 
@@ -461,6 +598,22 @@ describeWithCompose("rendered by Docker Compose", () => {
     expect(stderr).toContain(
       "docker-compose.override.yml is read too, after the files COMPOSE_FILE names.",
     );
+  });
+
+  test("with ONEUPTIME_COMPOSE_OVERLAY=low-ram in config.env, the loader renders the overlay's settings and the override's, unsaid (#12848)", () => {
+    const { config, stderr } = render(
+      "ONEUPTIME_COMPOSE_OVERLAY=low-ram",
+      true,
+    );
+
+    expect(config.services.app.environment.OVERRIDE_PROBE).toBe(
+      "from the override",
+    );
+    expect(String(config.services.app.mem_limit)).toBe(
+      String(2048 * 1024 * 1024),
+    );
+    expect(config.services["global-runner"]).toBeUndefined();
+    expect(stderr).not.toContain("is read too");
   });
 
   test("Compose alone drops the override as soon as COMPOSE_FILE names the files: what the loader makes up for", () => {

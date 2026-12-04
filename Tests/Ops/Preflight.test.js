@@ -276,6 +276,7 @@ async function runWith(options) {
         }),
       interfaces:
         options.interfaces === undefined ? INTERFACES : options.interfaces,
+      ask: options.ask,
     });
 
     return {
@@ -1437,11 +1438,20 @@ describe("Docker and Docker Compose", () => {
 
 describe("memory and disk", () => {
   test("below 8 GB of memory is said, with the low-RAM override that runs in 4 to 8 GB; at or above it is fine", () => {
+    // The one setting that keeps it on, as the guide and the doctor say too (#12848).
     expect(resourceFindings(3.84 * GB, null, "/var/lib/docker")).toEqual([
       {
         level: "warn",
         message:
-          "Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. To run monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry, add COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml to config.env, then run npm start again.",
+          "Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. To run monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry, set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start again.",
+      },
+    ]);
+    // When the question after it asks, the line says the memory alone.
+    expect(resourceFindings(3.84 * GB, null, "", { offering: true })).toEqual([
+      {
+        level: "warn",
+        message:
+          "Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop.",
       },
     ]);
     expect(LOW_RAM_COMPOSE_FILE).toBe(
@@ -1462,12 +1472,14 @@ describe("memory and disk", () => {
         file: "docker-compose.yml;docker-compose.low-ram.yml",
         separator: ";",
       },
+      // Turned on by ONEUPTIME_COMPOSE_OVERLAY: the files the loader hands Compose.
+      { file: LOW_RAM_COMPOSE_FILE, offering: true },
     ]) {
       expect(resourceFindings(3.84 * GB, null, "", compose)).toEqual([
         {
           level: "warn",
           message:
-            "Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. COMPOSE_FILE names docker-compose.low-ram.yml, so OneUptime runs monitoring, status pages, incidents and on-call within it, without telemetry.",
+            "Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. The low-RAM profile (docker-compose.low-ram.yml) is on, so OneUptime runs monitoring, status pages, incidents and on-call within it, without telemetry.",
         },
       ]);
     }
@@ -1476,7 +1488,7 @@ describe("memory and disk", () => {
       resourceFindings(3.84 * GB, null, "", {
         file: "docker-compose.yml:docker-compose.scale.yml",
       })[0].message,
-    ).toContain(`add COMPOSE_FILE=${LOW_RAM_COMPOSE_FILE} to config.env`);
+    ).toContain("set ONEUPTIME_COMPOSE_OVERLAY=low-ram and");
   });
 
   test("the offered COMPOSE_FILE names files the repository has", () => {
@@ -2342,8 +2354,9 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
     });
 
     expect(result.code).toBe(0);
+    // With no one to ask, as under curl | bash or in CI: said, and started as before (#12848).
     expect(result.lines).toContain(
-      `  ! Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. To run monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry, add COMPOSE_FILE=${LOW_RAM_COMPOSE_FILE} to config.env, then run npm start again.`,
+      "  ! Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. To run monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry, set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start again.",
     );
     expect(result.lines).toContain(
       "  ✓ Sized each service's memory limit to the 3.8 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1536, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=1275068416, VALKEY_MAX_MEMORY=256mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=384, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. npm start keeps a value you set there; empty one to have it sized again.",
@@ -2370,7 +2383,7 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
       expect(result.code).toBe(0);
       expect(result.config).toBe(config);
       expect(result.lines).toContain(
-        "  ! Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. COMPOSE_FILE names docker-compose.low-ram.yml, so OneUptime runs monitoring, status pages, incidents and on-call within it, without telemetry.",
+        "  ! Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. The low-RAM profile (docker-compose.low-ram.yml) is on, so OneUptime runs monitoring, status pages, incidents and on-call within it, without telemetry.",
       );
       expect(result.lines.join("\n")).not.toContain("memory limit");
     },
@@ -2386,6 +2399,241 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
 
     expect(result.config).toBe(TEMPLATE);
     expect(result.lines.join("\n")).not.toContain("memory limit");
+  });
+});
+
+/*
+ * Below 8 GB, npm start on a terminal offers the low-RAM profile and writes
+ * the answer to config.env, as one setting every later npm start and npm
+ * run update keep (Scripts/Install/LowRamProfile.js; #12848).
+ */
+describe("the low-RAM profile, offered below 8 GB (#12848)", () => {
+  const SMALL_SERVER = 3840000000;
+  const MEMORY_LINE =
+    "  ! Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop.";
+
+  // An ask that answers `answer` and records the questions it was asked.
+  function answering(answer) {
+    const asked = [];
+
+    return {
+      asked: asked,
+      ask: (question) => {
+        asked.push(question);
+        return Promise.resolve(answer);
+      },
+    };
+  }
+
+  // A Docker with `memoryBytes` whose `docker compose config` records the COMPOSE_FILE it was given.
+  function recordingDockerOf(memoryBytes) {
+    const given = [];
+
+    return {
+      given: given,
+      docker: healthyDocker({
+        "docker info": answered(`29.8.1|${memoryBytes}|/var/lib/docker\n`),
+        "docker compose config": (_line, options) => {
+          given.push(
+            Object.prototype.hasOwnProperty.call(options.env, "COMPOSE_FILE")
+              ? options.env.COMPOSE_FILE
+              : null,
+          );
+          return answered(JSON.stringify(renderedConfig()));
+        },
+      }),
+    };
+  }
+
+  test("yes, or just Enter: the profile and its products written to config.env, the stack rendered with it, and nothing sized", async () => {
+    for (const typed of ["", "y", "Yes"]) {
+      const answer = answering(typed);
+      const recorded = recordingDockerOf(SMALL_SERVER);
+      const result = await runWith({
+        config: TEMPLATE,
+        docker: recorded.docker,
+        ask: answer.ask,
+      });
+      const settings = readSettings(result.config);
+
+      expect(result.code).toBe(0);
+      expect(answer.asked).toEqual([
+        "    Run the low-RAM profile? It runs monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry. [Y/n] ",
+      ]);
+      expect(settings.get("ONEUPTIME_COMPOSE_OVERLAY")).toBe("low-ram");
+      expect(settings.get("SERVER_PRODUCTS")).toBe(
+        "monitoring-and-status-pages",
+      );
+      // In place: the template's lines change, and none is added.
+      expect(result.config.split("\n").length).toBe(
+        TEMPLATE.split("\n").length,
+      );
+      expect(recorded.given).toEqual([LOW_RAM_COMPOSE_FILE]);
+
+      const at = result.lines.indexOf(MEMORY_LINE);
+
+      expect(at).toBeGreaterThan(-1);
+      expect(result.lines[at + 1]).toBe(
+        "  ✓ Turned on the low-RAM profile: ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env. npm start and npm run update keep it. To run the full stack again, set ONEUPTIME_COMPOSE_OVERLAY=none there.",
+      );
+      expect(result.lines[at + 2]).toBe(
+        "  ✓ 120 GB free for Docker's images and data.",
+      );
+      expect(result.lines.join("\n")).not.toContain("memory limit");
+    }
+  });
+
+  test("no: none written, so it is not asked again, and the full stack starts with its limits sized", async () => {
+    const answer = answering("n");
+    const result = await runWith({
+      config: TEMPLATE,
+      docker: healthyDocker({
+        "docker info": answered(`29.8.1|${SMALL_SERVER}|/var/lib/docker\n`),
+      }),
+      ask: answer.ask,
+    });
+    const settings = readSettings(result.config);
+
+    expect(result.code).toBe(0);
+    expect(settings.get("ONEUPTIME_COMPOSE_OVERLAY")).toBe("none");
+    expect(settings.get("SERVER_PRODUCTS")).toBe("everything");
+    expect(settings.get("APP_NODE_MAX_HEAP_MB")).toBe("1536");
+    expect(result.lines).toContain(
+      "  ✓ Kept the full stack: ONEUPTIME_COMPOSE_OVERLAY=none in config.env, so npm start does not ask again. To run the low-RAM profile later, set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages there.",
+    );
+
+    // The next start: not asked, and told how, as without a terminal.
+    const again = answering("y");
+    const next = await runWith({
+      config: result.config,
+      docker: healthyDocker({
+        "docker info": answered(`29.8.1|${SMALL_SERVER}|/var/lib/docker\n`),
+      }),
+      ask: again.ask,
+    });
+
+    expect(again.asked).toEqual([]);
+    expect(next.config).toBe(result.config);
+    expect(next.lines).toContain(
+      `${MEMORY_LINE} To run monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry, set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start again.`,
+    );
+  });
+
+  test("no answer, or one that is not yes or no: config.env keeps its answer unwritten, and the full stack starts", async () => {
+    for (const [typed, said] of [
+      [null, "No answer"],
+      ["maybe", '"maybe" is not yes or no'],
+    ]) {
+      const result = await runWith({
+        config: TEMPLATE,
+        docker: healthyDocker({
+          "docker info": answered(`29.8.1|${SMALL_SERVER}|/var/lib/docker\n`),
+        }),
+        ask: answering(typed).ask,
+      });
+
+      expect(result.code).toBe(0);
+      expect(readSettings(result.config).get("ONEUPTIME_COMPOSE_OVERLAY")).toBe(
+        "",
+      );
+      expect(result.lines).toContain(
+        `  ! ${said}, so config.env did not change and the full stack starts. To run the low-RAM profile, set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages there, then run npm start again.`,
+      );
+    }
+  });
+
+  test("a SERVER_PRODUCTS someone chose stays, beside the profile", async () => {
+    const config = TEMPLATE.replace(
+      /^SERVER_PRODUCTS=everything$/m,
+      "SERVER_PRODUCTS=incident-response",
+    );
+    const result = await runWith({
+      config: config,
+      docker: healthyDocker({
+        "docker info": answered(`29.8.1|${SMALL_SERVER}|/var/lib/docker\n`),
+      }),
+      ask: answering("").ask,
+    });
+
+    expect(config).not.toBe(TEMPLATE);
+    expect(readSettings(result.config).get("SERVER_PRODUCTS")).toBe(
+      "incident-response",
+    );
+    expect(result.lines).toContain(
+      "  ✓ Turned on the low-RAM profile: ONEUPTIME_COMPOSE_OVERLAY=low-ram in config.env. SERVER_PRODUCTS=incident-response stays as you set it. npm start and npm run update keep it. To run the full stack again, set ONEUPTIME_COMPOSE_OVERLAY=none there.",
+    );
+  });
+
+  test.each([
+    ["8 GB or more", 8100000000, TEMPLATE, {}],
+    [
+      "config.env's low-ram",
+      SMALL_SERVER,
+      `${TEMPLATE}ONEUPTIME_COMPOSE_OVERLAY=low-ram\n`,
+      {},
+    ],
+    [
+      "config.env's none",
+      SMALL_SERVER,
+      `${TEMPLATE}ONEUPTIME_COMPOSE_OVERLAY=none\n`,
+      {},
+    ],
+    [
+      "COMPOSE_FILE naming the overlay, as the guide used to say",
+      SMALL_SERVER,
+      `${TEMPLATE}COMPOSE_FILE=${LOW_RAM_COMPOSE_FILE}\n`,
+      {},
+    ],
+    [
+      // A config.env from before the setting: its line would win over the shell's.
+      "the shell's ONEUPTIME_COMPOSE_OVERLAY",
+      SMALL_SERVER,
+      TEMPLATE.replace(/^ONEUPTIME_COMPOSE_OVERLAY=\n/m, ""),
+      { ONEUPTIME_COMPOSE_OVERLAY: "none" },
+    ],
+    ["a Docker that does not say its memory", 0, TEMPLATE, {}],
+  ])("not asked with %s", async (_case, memoryBytes, config, env) => {
+    const answer = answering("y");
+    const result = await runWith({
+      config: config,
+      docker: healthyDocker({
+        "docker info": answered(
+          `29.8.1|${memoryBytes || ""}|/var/lib/docker\n`,
+        ),
+      }),
+      env: Object.assign({ PATH: process.env.PATH }, env),
+      ask: answer.ask,
+    });
+
+    expect(result.code).toBe(0);
+    expect(answer.asked).toEqual([]);
+    expect(readSettings(result.config).get("ONEUPTIME_COMPOSE_OVERLAY")).toBe(
+      readSettings(config).get("ONEUPTIME_COMPOSE_OVERLAY"),
+    );
+  });
+
+  test("config.env's low-ram: the stack rendered with the overlay, and the line says it is on", async () => {
+    const recorded = recordingDockerOf(SMALL_SERVER);
+    const result = await runWith({
+      config: `${TEMPLATE}ONEUPTIME_COMPOSE_OVERLAY=low-ram\n`,
+      docker: recorded.docker,
+    });
+
+    expect(recorded.given).toEqual([LOW_RAM_COMPOSE_FILE]);
+    expect(result.lines).toContain(
+      `${MEMORY_LINE} The low-RAM profile (docker-compose.low-ram.yml) is on, so OneUptime runs monitoring, status pages, incidents and on-call within it, without telemetry.`,
+    );
+  });
+
+  test("an ONEUPTIME_COMPOSE_OVERLAY that names no overlay is said", async () => {
+    const result = await runWith({
+      config: `${TEMPLATE}ONEUPTIME_COMPOSE_OVERLAY=lowram\n`,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.lines).toContain(
+      "  ! ONEUPTIME_COMPOSE_OVERLAY=lowram names no overlay, so OneUptime starts without one. Set it in config.env to low-ram, or to none.",
+    );
   });
 });
 
@@ -2667,6 +2915,8 @@ describe("run as a script", () => {
       "MemoryBudget.js",
       "ScaleTiers.js",
       "ComposeFiles.js",
+      "LowRamProfile.js",
+      "EditConfig.js",
     ]) {
       fs.copyFileSync(
         path.join(REPO_ROOT, "Scripts", "Install", file),
@@ -2792,6 +3042,7 @@ describe("npm start", () => {
         "MemoryBudget.js",
         "ScaleTiers.js",
         "ComposeFiles.js",
+        "LowRamProfile.js",
         "ChangedDefaults.js",
         "EditConfig.js",
       ]) {

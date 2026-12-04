@@ -560,13 +560,20 @@ MQTT_INGEST_ENABLED=false
 
 叠加 `docker-compose.low-ram.yml` 可限制容器内存、调优 PostgreSQL（`shared_buffers=128MB`、`effective_cache_size=384MB`、`max_connections=100`）、限制 Valkey（`VALKEY_MAX_MEMORY=256mb`）与 ClickHouse 标记缓存（`64 MiB` / `32 MiB`）、关闭遥测采集并跳过 `global-runner`：
 
+```ini title="config.env"
+ONEUPTIME_COMPOSE_OVERLAY=low-ram
+SERVER_PRODUCTS=monitoring-and-status-pages
+```
+
 ```bash
-COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+npm start
 ```
 
 该覆盖配置把 `ingress` 限制在 512 MiB，并把其中的 nginx 限制为两个 worker，而不是每个核心一个，因此在核心更多的服务器上也不需要更多内存。如需其他数量，请在 `config.env` 中设置 `NGINX_WORKER_PROCESSES`，然后再次运行上面的命令：每个 worker 约占 7 MiB，在 18.3.0 版本上使用四个 worker 时，`ingress` 用了 359 MiB。
 
-That command runs the overlay once: `npm run update` and the next `npm start` leave it out. To keep it, put `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml` in `config.env`, then run `npm start`.
+`npm start`, `npm run update` and the other npm scripts add the overlay while `config.env` names it, with a `docker-compose.override.yml` after it when you keep one. `SERVER_PRODUCTS=monitoring-and-status-pages` gives every project the products the overlay is sized for: monitoring, status pages, incidents and on-call. Telemetry ingestion stays off with the overlay, whatever `SERVER_PRODUCTS` says.
+
+Where Docker has less than 8 GB, the installer asks whether to run this profile, and so does `npm start` in a terminal: the answer goes in `config.env`, and `ONEUPTIME_COMPOSE_OVERLAY=none` keeps a no, so neither asks again. To run the full stack, set `ONEUPTIME_COMPOSE_OVERLAY=none`, and `SERVER_PRODUCTS` to the products you want, then run `npm start`. A `config.env` that names the overlay in `COMPOSE_FILE`, as this guide used to say, keeps working.
 
 ### 扩展覆盖配置与可选配置档（16+ GB 服务器）
 

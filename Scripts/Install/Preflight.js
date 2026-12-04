@@ -25,8 +25,16 @@ const {
   composeEnvOf,
   composeFilesOf,
   isFileIn,
+  overlayFindings,
   overrideFindings,
 } = require("./ComposeFiles");
+const {
+  askOnTerminal,
+  belowMinimumAdvice,
+  isTerminal,
+  isUndecided,
+  offerLowRamProfile,
+} = require("./LowRamProfile");
 
 /*
  * WHY
@@ -46,7 +54,9 @@ const {
  *   - Memory and disk: what Docker has, against what OneUptime needs. On a
  *     server with less than 16 GB, each service's memory limit is sized to
  *     it and written into config.env where config.env has none
- *     (Scripts/Install/MemoryBudget.js says why and how).
+ *     (Scripts/Install/MemoryBudget.js says why and how). Below 8 GB, on a
+ *     terminal, the low-RAM profile is offered, and the answer written to
+ *     config.env (Scripts/Install/LowRamProfile.js says why).
  *   - Ports: every port the stack publishes, as Compose renders it (overrides
  *     and --services included), is free or held by this install's own
  *     containers, and the ingress's are not left to Docker to pick
@@ -101,9 +111,10 @@ const MINIMUM_MEMORY_BYTES = 7 * 1000 * 1000 * 1000;
  * Below the minimum, the docker-compose.low-ram.yml override runs
  * OneUptime's monitoring, status pages, incidents and on-call in 4 to 8 GB:
  * it caps every container's memory and leaves out telemetry ingestion and
- * the global Runner. Named in COMPOSE_FILE in config.env, it stays on for
- * npm start, npm run update and every other npm script that runs Compose
- * through WithConfig.sh, which exports config.env.
+ * the global Runner. ONEUPTIME_COMPOSE_OVERLAY=low-ram in config.env turns
+ * it on (LowRamProfile.js), and so does this COMPOSE_FILE, which config.env
+ * files from before it name: either stays on for npm start, npm run update
+ * and every other npm script that runs Compose through WithConfig.sh.
  */
 const LOW_RAM_COMPOSE_FILE = `docker-compose.yml:${LOW_RAM_OVERRIDE}`;
 
@@ -1041,25 +1052,30 @@ const freeDiskBytes = (runCommand, directory) => {
     : null;
 };
 
+// Whether Docker's memory is known, and less than OneUptime needs.
+const isBelowMinimum = (memoryBytes) => {
+  return memoryBytes > 0 && memoryBytes < MINIMUM_MEMORY_BYTES;
+};
+
 /*
  * Pure: what to say about Docker's memory and free disk space. `compose` is
- * { file, separator }, COMPOSE_FILE and COMPOSE_PATH_SEPARATOR as Compose
- * gets them: below the minimum, the low-RAM override is offered unless they
- * name it already.
+ * { file, separator, offering }, COMPOSE_FILE and COMPOSE_PATH_SEPARATOR as
+ * Compose gets them: below the minimum, the line says the low-RAM profile
+ * runs when they name it, or how to turn it on, unless `offering`, when the
+ * question that follows asks.
  */
 const resourceFindings = (memoryBytes, freeBytes, rootDirectory, compose) => {
   const findings = [];
   const given = compose || {};
 
   if (memoryBytes > 0) {
-    if (memoryBytes < MINIMUM_MEMORY_BYTES) {
-      const lowRam = usesLowRamOverride(given.file, given.separator)
-        ? `COMPOSE_FILE names ${LOW_RAM_OVERRIDE}, so OneUptime runs monitoring, status pages, incidents and on-call within it, without telemetry.`
-        : `To run monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry, add COMPOSE_FILE=${LOW_RAM_COMPOSE_FILE} to config.env, then run npm start again.`;
+    if (isBelowMinimum(memoryBytes)) {
+      const on = usesLowRamOverride(given.file, given.separator);
+      const lowRam = given.offering && !on ? "" : ` ${belowMinimumAdvice(on)}`;
 
       findings.push({
         level: "warn",
-        message: `Docker has ${gigabytes(memoryBytes)} of memory. OneUptime needs at least ${MINIMUM_MEMORY_GB} GB, and without it may run slowly or stop. ${lowRam}`,
+        message: `Docker has ${gigabytes(memoryBytes)} of memory. OneUptime needs at least ${MINIMUM_MEMORY_GB} GB, and without it may run slowly or stop.${lowRam}`,
       });
     } else {
       findings.push({
@@ -1559,7 +1575,8 @@ const lineOf = (finding) => {
  * exit code: 1 when something stops OneUptime from starting, 0 otherwise.
  * Every effect is passed in, so the tests run it without Docker, a network
  * or a terminal: cwd, env, log, runCommand (spawnSync's signature),
- * isPortInUse, lookupHost, interfaces.
+ * isPortInUse, lookupHost, interfaces, and ask (LowRamProfile.js's
+ * askOnTerminal: without it, nothing is asked).
  */
 const run = async (options) => {
   const given = options || {};
@@ -1599,14 +1616,15 @@ const run = async (options) => {
     report([config.finding]);
   }
 
-  const settings = config.settings;
+  let settings = config.settings;
   // Compose gets config.env's settings over the shell's, as npm start exports them.
-  const composeEnv = Object.assign({}, env, Object.fromEntries(settings));
+  let composeEnv = Object.assign({}, env, Object.fromEntries(settings));
   /*
-   * ...with the files WithConfig.sh hands it: the override at the end of a
-   * COMPOSE_FILE that leaves it out (ComposeFiles.js).
+   * ...with the files WithConfig.sh hands it: the overlay config.env turns
+   * on, and the override at the end of a COMPOSE_FILE that leaves it out
+   * (ComposeFiles.js).
    */
-  const filesEnv = composeEnvOf(composeEnv, cwd);
+  let filesEnv = composeEnvOf(composeEnv, cwd);
 
   const docker = dockerFindings(runInCwd);
   report(docker.findings);
@@ -1618,15 +1636,46 @@ const run = async (options) => {
     });
 
   if (docker.docker) {
+    const memoryBytes = docker.docker.memoryBytes;
+    // Below the minimum, the low-RAM profile, until config.env answers (LowRamProfile.js).
+    const offering =
+      typeof given.ask === "function" &&
+      settings.size > 0 &&
+      isBelowMinimum(memoryBytes) &&
+      isUndecided(
+        composeEnv,
+        filesEnv.COMPOSE_FILE,
+        filesEnv.COMPOSE_PATH_SEPARATOR,
+      );
+
+    report(
+      resourceFindings(memoryBytes, null, docker.docker.rootDirectory, {
+        file: filesEnv.COMPOSE_FILE,
+        separator: filesEnv.COMPOSE_PATH_SEPARATOR,
+        offering: offering,
+      }),
+    );
+
+    if (offering) {
+      const offer = await offerLowRamProfile({
+        path: path.join(cwd, CONFIG_FILE),
+        ask: given.ask,
+      });
+
+      report(offer.findings);
+
+      if (offer.settings) {
+        settings = offer.settings;
+        composeEnv = Object.assign({}, env, Object.fromEntries(settings));
+        filesEnv = composeEnvOf(composeEnv, cwd);
+      }
+    }
+
     report(
       resourceFindings(
-        docker.docker.memoryBytes,
+        0,
         freeDiskBytes(runInCwd, docker.docker.rootDirectory),
         docker.docker.rootDirectory,
-        {
-          file: filesEnv.COMPOSE_FILE,
-          separator: filesEnv.COMPOSE_PATH_SEPARATOR,
-        },
       ),
     );
   }
@@ -1649,8 +1698,11 @@ const run = async (options) => {
     );
   }
 
-  // An override file Compose would leave out (ComposeFiles.js).
-  report(overrideFindings(composeFilesOf(composeEnv, isFileIn(cwd))));
+  // An overlay setting that names no overlay, and an override file Compose would leave out (ComposeFiles.js).
+  const composeFiles = composeFilesOf(composeEnv, isFileIn(cwd));
+
+  report(overlayFindings(composeFiles));
+  report(overrideFindings(composeFiles));
 
   if (dockerWorks && settings.size > 0) {
     const composeConfig = renderedComposeConfig(runInCwd, filesEnv);
@@ -1700,7 +1752,7 @@ const run = async (options) => {
  * functions. A fault of its own is said and never stops the start.
  */
 if (require.main === module) {
-  run()
+  run({ ask: isTerminal() ? askOnTerminal : undefined })
     .then((code) => {
       process.exitCode = code;
     })

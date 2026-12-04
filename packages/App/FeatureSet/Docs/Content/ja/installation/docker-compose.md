@@ -560,13 +560,20 @@ Docker のメモリが 16 GB 未満のサーバーでは、`npm start` が各サ
 
 `docker-compose.low-ram.yml` を重ねると、コンテナメモリの上限設定、PostgreSQL の調整（`shared_buffers=128MB`、`effective_cache_size=384MB`、`max_connections=100`）、Valkey（`VALKEY_MAX_MEMORY=256mb`）と ClickHouse のマークキャッシュ（`64 MiB` / `32 MiB`）の上限設定、テレメトリ取り込みの無効化、および `global-runner` の省略が行われます。
 
+```ini title="config.env"
+ONEUPTIME_COMPOSE_OVERLAY=low-ram
+SERVER_PRODUCTS=monitoring-and-status-pages
+```
+
 ```bash
-COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+npm start
 ```
 
 このオーバーレイは `ingress` を 512 MiB に、その中の nginx をコアごとに 1 つではなく 2 つの worker に制限するため、コア数の多いサーバーでも必要なメモリは増えません。別の数にするには、`config.env` で `NGINX_WORKER_PROCESSES` を設定し、上のコマンドをもう一度実行します。worker 1 つあたり約 7 MiB を使い、4 つの場合、リリース 18.3.0 で `ingress` が使ったのは 359 MiB でした。
 
-That command runs the overlay once: `npm run update` and the next `npm start` leave it out. To keep it, put `COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml` in `config.env`, then run `npm start`.
+`npm start`, `npm run update` and the other npm scripts add the overlay while `config.env` names it, with a `docker-compose.override.yml` after it when you keep one. `SERVER_PRODUCTS=monitoring-and-status-pages` gives every project the products the overlay is sized for: monitoring, status pages, incidents and on-call. Telemetry ingestion stays off with the overlay, whatever `SERVER_PRODUCTS` says.
+
+Where Docker has less than 8 GB, the installer asks whether to run this profile, and so does `npm start` in a terminal: the answer goes in `config.env`, and `ONEUPTIME_COMPOSE_OVERLAY=none` keeps a no, so neither asks again. To run the full stack, set `ONEUPTIME_COMPOSE_OVERLAY=none`, and `SERVER_PRODUCTS` to the products you want, then run `npm start`. A `config.env` that names the overlay in `COMPOSE_FILE`, as this guide used to say, keeps working.
 
 ### スケールオーバーレイと任意プロファイル（16+ GB サーバー）
 

@@ -85,6 +85,8 @@ function writeStub(directory, name, body) {
  *   existing      "clone" (an earlier install), "folder" (not a clone) or null
  *   osId          the ID /etc/os-release gives ("ubuntu", "rocky", ...)
  *   systemctl     "ok", or "fails" as it does where systemd does not run
+ *   memory        the bytes `docker info --format {{.MemTotal}}` prints, or
+ *                 null for nothing
  */
 function sandbox(options) {
   const given = Object.assign(
@@ -99,6 +101,7 @@ function sandbox(options) {
       existingHost: "oneuptime.example.com",
       osId: "ubuntu",
       systemctl: "ok",
+      memory: null,
     },
     options || {},
   );
@@ -182,6 +185,10 @@ function sandbox(options) {
     writeStub(bin, given.manager, managerBody);
   }
 
+  // What `docker info` prints when it answers: the memory, when asked for it.
+  const memoryLine = given.memory
+    ? `if [ "$2" = "--format" ] && [ "$3" = "{{.MemTotal}}" ]; then echo ${given.memory}; fi;`
+    : "";
   const dockerBody = [
     record,
     'case "$1" in',
@@ -192,11 +199,10 @@ function sandbox(options) {
       : "    echo 'Docker Compose version v2.29.7'; exit 0 ;;",
     "  info)",
     {
-      permission:
-        '    if [ -n "$SUDO_USER" ] || [ -n "$IN_DOCKER_GROUP" ]; then exit 0; fi; echo "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock" >&2; exit 1 ;;',
+      permission: `    if [ -n "$SUDO_USER" ] || [ -n "$IN_DOCKER_GROUP" ]; then ${memoryLine} exit 0; fi; echo "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock" >&2; exit 1 ;;`,
       "not-running":
         '    echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1 ;;',
-    }[given.docker] || "    exit 0 ;;",
+    }[given.docker] || `    ${memoryLine} exit 0 ;;`,
     "esac",
   ].join("\n");
 
@@ -740,6 +746,128 @@ describe("interactive HTTPS and product profile wizard (#11687)", () => {
     expect(result.config).toContain("PROVISION_SSL=false\n");
     expect(result.config).toContain("TRUSTED_PROXY_HOPS=2\n");
     expect(result.config).toContain("SERVER_PRODUCTS=incident-response\n");
+  });
+});
+
+/*
+ * #12848: where Docker has less memory than OneUptime needs to run
+ * everything, the installer asks about the low-RAM profile before the
+ * products, and keeps the answer in config.env, where npm start, npm run
+ * update and the other npm scripts read it.
+ */
+describe("the low-RAM profile (#12848)", () => {
+  const FOUR_GB = 4100000000;
+  const QUESTION =
+    "This server has 4.1 GB of memory for Docker, and OneUptime needs 8 GB to run everything.";
+  const PRODUCTS_QUESTION = "Which OneUptime products do you want to run?";
+
+  function settingOf(config, key) {
+    return config
+      .split("\n")
+      .filter((line) => {
+        return line.startsWith(`${key}=`);
+      })
+      .pop();
+  }
+
+  test("on a 4 GB server, yes (just Enter): the profile and its products in config.env, and the products not asked", () => {
+    // The address, HTTP, the low-RAM profile, no admin account.
+    const result = run({ memory: FOUR_GB, answers: "203.0.113.5\n\n\n\n" });
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(QUESTION);
+    expect(result.output).toContain("Run the low-RAM profile? [Y/n]: ");
+    expect(result.output).not.toContain(PRODUCTS_QUESTION);
+    expect(settingOf(result.config, "ONEUPTIME_COMPOSE_OVERLAY")).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=low-ram",
+    );
+    expect(settingOf(result.config, "SERVER_PRODUCTS")).toBe(
+      "SERVER_PRODUCTS=monitoring-and-status-pages",
+    );
+    // In place: config.example.env's own line.
+    expect(result.config.match(/^ONEUPTIME_COMPOSE_OVERLAY=/gm)).toHaveLength(
+      1,
+    );
+    expect(callsOf(result, "npm")).toContain("npm start");
+  });
+
+  test("no: none in config.env, so npm start does not ask again, and the products asked as before", () => {
+    const result = run({ memory: FOUR_GB, answers: "203.0.113.5\n\nn\n3\n\n" });
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(PRODUCTS_QUESTION);
+    expect(settingOf(result.config, "ONEUPTIME_COMPOSE_OVERLAY")).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=none",
+    );
+    expect(settingOf(result.config, "SERVER_PRODUCTS")).toBe(
+      "SERVER_PRODUCTS=incident-response",
+    );
+  });
+
+  test("asked through sg too, for a user just added to the docker group", () => {
+    const result = run({
+      docker: "permission",
+      memory: FOUR_GB,
+      answers: "203.0.113.5\n\n\n\n",
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(QUESTION);
+    expect(settingOf(result.config, "ONEUPTIME_COMPOSE_OVERLAY")).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=low-ram",
+    );
+  });
+
+  test.each([
+    ["8 GB or more", { memory: 8100000000, answers: "203.0.113.5\n\n1\n\n" }],
+    ["a Docker that does not say", { answers: "203.0.113.5\n\n1\n\n" }],
+    ["nobody to ask", { memory: FOUR_GB, answers: null }],
+  ])("not asked with %s: config.env's line stays empty", (_case, options) => {
+    const result = run(options);
+
+    expect(result.status).toBe(0);
+    expect(result.output).not.toContain("low-RAM");
+    expect(settingOf(result.config, "ONEUPTIME_COMPOSE_OVERLAY")).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=",
+    );
+  });
+
+  test("ONEUPTIME_COMPOSE_OVERLAY answers without a question", () => {
+    const on = run(
+      { memory: FOUR_GB, answers: null },
+      { ONEUPTIME_HOST: "203.0.113.5", ONEUPTIME_COMPOSE_OVERLAY: "low-ram" },
+    );
+
+    expect(on.status).toBe(0);
+    expect(on.output).not.toContain(QUESTION);
+    expect(settingOf(on.config, "ONEUPTIME_COMPOSE_OVERLAY")).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=low-ram",
+    );
+    expect(settingOf(on.config, "SERVER_PRODUCTS")).toBe(
+      "SERVER_PRODUCTS=monitoring-and-status-pages",
+    );
+
+    const off = run(
+      { memory: FOUR_GB, answers: "should-not-be-read\n" },
+      { ONEUPTIME_HOST: "203.0.113.5", ONEUPTIME_COMPOSE_OVERLAY: "none" },
+    );
+
+    expect(off.status).toBe(0);
+    expect(settingOf(off.config, "ONEUPTIME_COMPOSE_OVERLAY")).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=none",
+    );
+    expect(settingOf(off.config, "SERVER_PRODUCTS")).toBe(
+      "SERVER_PRODUCTS=everything",
+    );
+  });
+
+  test("its line is npm start's: the same 8 GB minimum, and a profile WithConfig.sh knows", () => {
+    const { MINIMUM_MEMORY_BYTES } = require("../../Scripts/Install/Preflight");
+    const { OVERLAYS } = require("../../Scripts/Install/ComposeFiles");
+    const script = fs.readFileSync(SCRIPT, "utf8");
+
+    expect(script).toContain(`MINIMUM_MEMORY_BYTES=${MINIMUM_MEMORY_BYTES}\n`);
+    expect(Object.keys(OVERLAYS)).toContain("low-ram");
   });
 });
 

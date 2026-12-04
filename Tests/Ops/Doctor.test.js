@@ -3347,7 +3347,29 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
 
     expect(oom[0].level).toBe("fix");
     expect(oom[0].message).toContain("OOMKilled");
-    expect(oom[0].fix).toContain("docker-compose.low-ram.yml");
+    // The low-RAM profile as config.env keeps it, as npm start and the guide say (#12848).
+    expect(oom[0].fix).toBe(
+      "Give Docker more RAM, or turn on the low-RAM profile, which runs monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
+    );
+
+    // With the profile on already, by the setting or by COMPOSE_FILE: the container's own limit.
+    for (const line of [
+      "ONEUPTIME_COMPOSE_OVERLAY=low-ram",
+      "COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml",
+    ]) {
+      expect(
+        serviceFindings(
+          ["app"],
+          [running("app", { State: "exited", ExitCode: 137, OOMKilled: true })],
+          () => {
+            return ["Killed"];
+          },
+          readSettings(`${line}\n`),
+        )[0].fix,
+      ).toBe(
+        "Give Docker more RAM. The low-RAM profile is on, and holds each container to a memory limit of its own: to raise this one's, set its mem_limit in docker-compose.override.yml, which npm start reads after the profile, then run npm start.",
+      );
+    }
 
     const collision = serviceFindings(
       ["probe-1"],

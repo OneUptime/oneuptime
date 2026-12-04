@@ -21,6 +21,11 @@
 #   ONEUPTIME_LETS_ENCRYPT_EMAIL=ops@example.com  contact email for Let's Encrypt
 #   ONEUPTIME_PROFILE=full|monitoring-and-status-pages|incident-response
 #                                                 product preset (default: full)
+#   ONEUPTIME_COMPOSE_OVERLAY=low-ram|none        the low-RAM profile, for a
+#                                                 server with 4 to 8 GB, or
+#                                                 not; asked on a terminal
+#                                                 where Docker has less than
+#                                                 8 GB (default: none)
 #   ONEUPTIME_FIRST_ADMIN_EMAIL=you@example.com   the admin account, which
 #   ONEUPTIME_FIRST_ADMIN_PASSWORD=...            OneUptime creates as it starts
 #                                                 (a password of 15 characters
@@ -46,6 +51,10 @@ DOCS_URL="https://oneuptime.com/docs/installation/docker-compose"
 
 # The oldest Node.js npm start's scripts run on.
 MINIMUM_NODE_MAJOR=14
+
+# The memory OneUptime needs to run everything, as npm start draws the line
+# (Scripts/Install/Preflight.js): an 8 GB server reports a little less.
+MINIMUM_MEMORY_BYTES=7000000000
 
 # Colors, only on a terminal.
 if [ -t 1 ]; then
@@ -273,6 +282,33 @@ ensure_docker_access() {
         warn "Sign out and back in once OneUptime is up: until then, only this installer's own commands can use Docker without sudo."
     else
         fail "Added $(id -un) to the docker group. Sign out and back in, then run this again."
+    fi
+}
+
+# The memory Docker has, in bytes, or "" when it does not say.
+docker_memory_bytes() {
+    local bytes
+
+    if [ "$DOCKER_ACCESS" = "sg" ]; then
+        bytes=$(sg docker -c "docker info --format '{{.MemTotal}}'" 2>/dev/null || true)
+    else
+        bytes=$(docker info --format '{{.MemTotal}}' 2>/dev/null || true)
+    fi
+
+    case "$bytes" in
+        "" | *[!0-9]*) ;;
+        *) printf '%s' "$bytes" ;;
+    esac
+}
+
+# An amount of memory below 10 GB as npm start says it: 3.8 GB, 4 GB.
+gigabytes_of() {
+    local tenths=$((($1 + 50000000) / 100000000))
+
+    if [ $((tenths % 10)) -eq 0 ]; then
+        printf '%s GB' $((tenths / 10))
+    else
+        printf '%s.%s GB' $((tenths / 10)) $((tenths % 10))
     fi
 }
 
@@ -563,6 +599,49 @@ configure_host() {
 
     # Q3: Product profile (default full keeps SERVER_PRODUCTS=everything).
     local profile="${ONEUPTIME_PROFILE:-}"
+
+    # The low-RAM profile (#12848), asked first where Docker has less memory
+    # than OneUptime needs to run everything: it runs monitoring, status
+    # pages, incidents and on-call, the products of the profile it then sets.
+    # The answer goes in config.env, where npm start, npm run update and the
+    # other npm scripts read it (Scripts/Install/WithConfig.sh), and none
+    # keeps npm start from asking again.
+    local overlay="${ONEUPTIME_COMPOSE_OVERLAY:-}"
+
+    if [ -z "$overlay" ] && [ "$wizard_interactive" = "true" ]; then
+        local memory
+        memory=$(docker_memory_bytes)
+
+        if [ -n "$memory" ] && [ "$memory" -lt "$MINIMUM_MEMORY_BYTES" ]; then
+            say ""
+            say "This server has $(gigabytes_of "$memory") of memory for Docker, and OneUptime needs 8 GB to run everything."
+            say "  The low-RAM profile runs monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry."
+            printf 'Run the low-RAM profile? [Y/n]: '
+
+            local overlay_answer
+            overlay_answer=$(read_wizard_line | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+            case "$overlay_answer" in
+                n | no) overlay="none" ;;
+                *) overlay="low-ram" ;;
+            esac
+        fi
+    fi
+
+    case "$(printf '%s' "$overlay" | tr '[:upper:]' '[:lower:]')" in
+        low-ram)
+            set_config_value "ONEUPTIME_COMPOSE_OVERLAY" "low-ram"
+            profile="${profile:-monitoring-and-status-pages}"
+            done_line "ONEUPTIME_COMPOSE_OVERLAY=low-ram in config.env: OneUptime runs the low-RAM profile"
+            ;;
+        none)
+            set_config_value "ONEUPTIME_COMPOSE_OVERLAY" "none"
+            done_line "ONEUPTIME_COMPOSE_OVERLAY=none in config.env: npm start runs the full stack, and does not ask again"
+            ;;
+        "") ;;
+        *)
+            warn "Unknown ONEUPTIME_COMPOSE_OVERLAY=\"$overlay\" — running without an overlay."
+            ;;
+    esac
 
     if [ -z "$profile" ] && [ "$wizard_interactive" = "true" ]; then
         say ""

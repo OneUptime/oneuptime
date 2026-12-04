@@ -33,6 +33,7 @@ const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
 const { runningFindings } = require("./ScaleTiers");
 const { composeEnvOf } = require("./ComposeFiles");
+const { outOfMemoryAdvice } = require("./LowRamProfile");
 const {
   changedDefaultFindings,
   readTemplateSettings,
@@ -864,7 +865,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
         finding(
           "fix",
           `The ${service} service was killed by the out-of-memory killer (OOMKilled). Its last lines:`,
-          `Give Docker more RAM, or run OneUptime with the low-RAM override (COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start) or set SERVER_PRODUCTS=monitoring-and-status-pages in ${CONFIG_FILE}.`,
+          outOfMemoryAdvice(settings),
           serviceLogs,
         ),
       );
