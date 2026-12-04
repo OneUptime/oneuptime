@@ -136,6 +136,9 @@ IronBank/**/*.deb
 config.env
 config.env.tmp
 config.env.temp
+# What npm run doctor -- --fix keeps of config.env, and a write it did not finish (Scripts/Install/WriteConfig.js).
+config.env.bak-*
+config.env.tmp-*
 logs.txt
 
 */Cert.crt

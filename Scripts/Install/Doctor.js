@@ -41,6 +41,16 @@ const {
   windowWordsOf,
 } = require("./DoctorLogs");
 const {
+  NEVER_CHANGED_BY_FIX,
+  changedSettingsOf,
+  defaultAsk,
+  fixesOf,
+  makeFixes,
+  probeUrlFindings,
+  withLinesKept,
+} = require("./DoctorFixes");
+const { rewriteConfig } = require("./WriteConfig");
+const {
   CONFIG_FILE,
   dockerFindings,
   freeDiskBytes,
@@ -128,6 +138,11 @@ const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
  *                                and the lines that name the reference an
  *                                error message gave (DoctorLogs.js, #12824)
  *   npm run doctor -- --all      and what passed, marked ✓
+ *   npm run doctor -- --fix      and fixes config.env's placeholders
+ *                                (WriteConfig.js keeps a copy, and writes
+ *                                it whole or not at all), then offers each
+ *                                fix it can make, made on a yes: --yes says
+ *                                yes to all (DoctorFixes.js, #12826)
  *
  * `npm start` ends with `--after-start`: the configuration checks and the
  * server's answer (its preflight checked Docker and the disk, and the
@@ -346,7 +361,10 @@ const isUnexpandedDatabasePassword = (value) => {
  *     when HOST is a real non-loopback domain.
  *
  * Deliberately NEVER rotates DATABASE_PASSWORD or ENCRYPTION_SECRET, which
- * would break access to an existing database or existing encrypted rows.
+ * would break access to an existing database or existing encrypted rows,
+ * nor ONEUPTIME_SECRET, which every service has to take together: npm start
+ * gives it a value of its own and recreates them all with it. Nor any other
+ * of NEVER_CHANGED_BY_FIX (DoctorFixes.js, #12826).
  */
 const applySafeConfigFixes = (contents, options) => {
   const given = options || {};
@@ -355,12 +373,19 @@ const applySafeConfigFixes = (contents, options) => {
     given.makeSecret,
     given.makeLetsEncryptKey,
   );
-  let nextContents = secretResult.contents;
+  let nextContents = withLinesKept(
+    contents,
+    secretResult.contents,
+    NEVER_CHANGED_BY_FIX,
+  );
+  const replaced = secretResult.replaced.filter((name) => {
+    return NEVER_CHANGED_BY_FIX.indexOf(name) === -1;
+  });
   const fixes = [];
 
-  if (secretResult.replaced.length > 0) {
+  if (replaced.length > 0) {
     fixes.push(
-      `Generated values for ${secretResult.replaced.join(", ")} in ${CONFIG_FILE}.`,
+      `Generated values for ${replaced.join(", ")} in ${CONFIG_FILE}.`,
     );
   }
 
@@ -439,6 +464,33 @@ const applySafeConfigFixes = (contents, options) => {
     contents: nextContents,
     fixes: fixes,
   };
+};
+
+/*
+ * What --fix says when it could not write config.env, which is then as it
+ * was (WriteConfig.js, #12826): why, in words, and what to do.
+ */
+const configNotWrittenFinding = (error) => {
+  const code = String((error && error.code) || "");
+  const why = {
+    ENOSPC: "the disk it is on is full",
+    EDQUOT: "the disk quota of this user is used up",
+    EACCES: "this user may not write it",
+    EPERM: "this user may not write it",
+    EROFS: "it is on a file system that is read-only",
+  }[code];
+  const fix =
+    code === "ENOSPC" || code === "EDQUOT"
+      ? "Free up space on that disk, then run npm run doctor -- --fix again."
+      : code === "EACCES" || code === "EPERM"
+        ? `Run npm run doctor -- --fix again as the user that owns ${CONFIG_FILE} and its folder.`
+        : `Make ${CONFIG_FILE} writable, then run npm run doctor -- --fix again.`;
+
+  return finding(
+    "fix",
+    `${CONFIG_FILE} could not be changed, so it is as it was: ${why || String((error && error.message) || error)}${why ? ` (${code})` : ""}.`,
+    fix,
+  );
 };
 
 /*
@@ -1924,7 +1976,8 @@ const defaultRunCommand = (command, args, options) => {
     encoding: "utf8",
     input: input,
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-    timeout: COMMAND_TIMEOUT_MS,
+    // A fix's command may wait longer (DoctorFixes.js).
+    timeout: (options && options.timeout) || COMMAND_TIMEOUT_MS,
     maxBuffer: 64 * 1024 * 1024,
   });
 };
@@ -2067,7 +2120,8 @@ const succeeded = (result) => {
  * input), streamCommand(command, args, options, onLine) for the logs
  * (runCommand's output, a line at a time, when not given),
  * request(url, { method, headers }), certificate(hostname, port),
- * interfaces, now.
+ * interfaces, now, and for --fix: ask(question) (resolves the answer, or
+ * null when no one can answer), fileSystem (config.env's writes).
  */
 const run = async (options) => {
   const given = options || {};
@@ -2084,6 +2138,8 @@ const run = async (options) => {
   const afterStart = argv.indexOf("--after-start") !== -1;
   const showAll = argv.indexOf("--all") !== -1;
   const shouldFix = argv.indexOf("--fix") !== -1;
+  // Yes to every fix --fix offers, without asking: for scripts (#12826).
+  const answerYes = argv.indexOf("--yes") !== -1;
   // --since and --reference read the logs too, as --logs does (#12824).
   const givenSince = optionValueOf(argv, "--since");
   const givenReference = optionValueOf(argv, "--reference");
@@ -2153,6 +2209,8 @@ const run = async (options) => {
   }
 
   let rawConfig = fs.readFileSync(configPath, "utf8");
+  // What --fix changed in config.env, for the services that use it (DoctorFixes.js).
+  let configChanges = [];
 
   if (shouldFix) {
     const fixed = applySafeConfigFixes(rawConfig, {
@@ -2161,14 +2219,34 @@ const run = async (options) => {
     });
 
     if (fixed.fixes.length > 0) {
-      fs.writeFileSync(configPath, fixed.contents);
-      rawConfig = fixed.contents;
-      for (const summaryLine of fixed.fixes) {
-        log(`  ${MARKS.ok} Fixed: ${summaryLine}`);
+      /*
+       * A copy first, then the new text whole or not at all: never a
+       * config.env cut short on a full disk (WriteConfig.js, #12826).
+       */
+      let written = null;
+
+      try {
+        written = rewriteConfig(configPath, fixed.contents, {
+          fileSystem: given.fileSystem,
+          now: now,
+        });
+      } catch (error) {
+        add([configNotWrittenFinding(error)]);
       }
-      log(
-        `  ${MARKS.note} Run npm start so running containers pick up the updated ${CONFIG_FILE}.`,
-      );
+
+      if (written) {
+        configChanges = changedSettingsOf(rawConfig, fixed.contents);
+        rawConfig = fixed.contents;
+        for (const summaryLine of fixed.fixes) {
+          log(`  ${MARKS.ok} Fixed: ${summaryLine}`);
+        }
+        log(
+          `  ${NOTE_MARK} Kept ${CONFIG_FILE} as it was in ${path.basename(written.backupPath)}: copy it back to undo this.`,
+        );
+        log(
+          `  ${NOTE_MARK} Run npm start so running containers pick up the updated ${CONFIG_FILE}.`,
+        );
+      }
     } else {
       log(
         `  ${MARKS.ok} No safe automatic fixes were needed in ${CONFIG_FILE}.`,
@@ -2233,6 +2311,10 @@ const run = async (options) => {
   let serviceNames = [];
   let runningServices = [];
   let healthyServices = [];
+  // For --fix (DoctorFixes.js): the containers, who waits for whom, and whether a disk is nearly full.
+  let containersSeen = [];
+  let waitingSeen = {};
+  let diskIsLow = false;
 
   if (dockerWorks) {
     const services = runInCwd("docker", ["compose", "config", "--services"]);
@@ -2315,6 +2397,9 @@ const run = async (options) => {
         return names.concat(waiting[service]);
       }, []);
 
+      containersSeen = parsedContainers;
+      waitingSeen = waiting;
+
       add(
         withWaitingServices(
           serviceFindings(
@@ -2330,29 +2415,34 @@ const run = async (options) => {
           waiting,
         ),
       );
+      // The bundled probes' URL in config.env, and where the ingress is (#12826).
+      add(probeUrlFindings(rawConfig, parsedContainers, finding));
     }
 
-    add(
-      diskFindings(
-        freeDiskBytes(runInCwd, docker.docker.rootDirectory),
-        docker.docker.rootDirectory,
-      ),
+    const rootDisk = diskFindings(
+      freeDiskBytes(runInCwd, docker.docker.rootDirectory),
+      docker.docker.rootDirectory,
     );
+
+    add(rootDisk);
 
     // The disk each database's volume is on, read inside its container (#12825).
     const rootDf = docker.docker.rootDirectory
       ? runInCwd("df", ["-Pk", docker.docker.rootDirectory])
       : null;
 
-    add(
-      volumeDiskFindings(
-        succeeded(rootDf) ? diskOf(rootDf.stdout) : null,
-        docker.docker.rootDirectory,
-        volumeDisksOf(runInCwd, runningServices),
-        MINIMUM_FREE_DISK_TO_RUN_BYTES,
-        finding,
-      ),
+    const volumeDisks = volumeDiskFindings(
+      succeeded(rootDf) ? diskOf(rootDf.stdout) : null,
+      docker.docker.rootDirectory,
+      volumeDisksOf(runInCwd, runningServices),
+      MINIMUM_FREE_DISK_TO_RUN_BYTES,
+      finding,
     );
+
+    add(volumeDisks);
+    diskIsLow = rootDisk.concat(volumeDisks).some((entry) => {
+      return entry.level === "fix";
+    });
   }
 
   /*
@@ -2544,6 +2634,33 @@ const run = async (options) => {
 
   if (problems.length > 0) {
     log(`The Docker Compose guide has more: ${DOCS_URL}#troubleshooting`);
+  }
+
+  // Each fix --fix can make besides config.env's, named, and made on a yes (#12826).
+  if (shouldFix && dockerWorks) {
+    await makeFixes(
+      fixesOf({
+        cwd: cwd,
+        env: composeEnv,
+        run: runInCwd,
+        settings: settings,
+        rawConfig: rawConfig,
+        configPath: configPath,
+        fileSystem: given.fileSystem,
+        now: now,
+        serviceNames: serviceNames,
+        containers: containersSeen,
+        waiting: waitingSeen,
+        configChanges: configChanges,
+        diskIsLow: diskIsLow,
+      }),
+      {
+        run: runInCwd,
+        ask: given.ask || defaultAsk,
+        yes: answerYes,
+        log: log,
+      },
+    );
   }
 
   return problems.some((entry) => {

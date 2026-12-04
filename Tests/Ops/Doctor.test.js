@@ -165,13 +165,17 @@ const running = (service, extra) => {
  * A fake `docker`: { containers, logs: { service: text }, free (bytes),
  * dockerFails, exec: { service: result, or (args, options) => result },
  * volumeDisks: { service: result of df on its volume, inside its
- * container; the disk at Docker's root unless given } } ->
+ * container; the disk at Docker's root unless given }, rendered (what
+ * `docker compose config --format json` renders), composeUp (its result),
+ * images (`docker image ls`'s lines), imagesInUse (`docker ps --all`'s) } ->
  * runCommand(command, args, options), recording each call, and what each
- * was given on standard input (null for nothing) in `inputs`.
+ * was given on standard input (null for nothing) in `inputs`, and the
+ * options of each in `options`.
  */
 const fakeDocker = (state) => {
   const calls = [];
   const inputs = [];
+  const optionsGiven = [];
   const given = state || {};
   const containers =
     given.containers ||
@@ -184,12 +188,36 @@ const fakeDocker = (state) => {
     return `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 500000000 100000000 ${Math.round((given.free === undefined ? 200 * 1000 * 1000 * 1000 : given.free) / 1024)} 20% /`;
   };
 
-  const runCommand = (command, args, options) => {
-    calls.push([command].concat(args).join(" "));
+  const runCommand = (command, givenArgs, options) => {
+    calls.push([command].concat(givenArgs).join(" "));
     inputs.push(options && options.input !== undefined ? options.input : null);
+    optionsGiven.push(options || {});
     const ok = (stdout) => {
       return { status: 0, stdout: stdout, stderr: "" };
     };
+    // Without the -f options --fix names the containers' Compose files with (#12826).
+    const args = givenArgs.filter((arg, index) => {
+      return (
+        givenArgs[0] !== "compose" ||
+        (arg !== "-f" && givenArgs[index - 1] !== "-f")
+      );
+    });
+
+    if (args[0] === "compose" && args[1] === "up") {
+      return given.composeUp === undefined ? ok("") : given.composeUp;
+    }
+
+    if (args[0] === "image" && args[1] === "ls") {
+      return ok(given.images || "");
+    }
+
+    if (args[0] === "image" && args[1] === "rm") {
+      return ok("");
+    }
+
+    if (args[0] === "ps") {
+      return ok(given.imagesInUse || "");
+    }
 
     // df inside a database's container, on its volume (#12825).
     if (args[0] === "compose" && args[1] === "exec" && args[4] === "df") {
@@ -236,7 +264,11 @@ const fakeDocker = (state) => {
       args[1] === "config" &&
       args.indexOf("--format") !== -1
     ) {
-      return ok(JSON.stringify(RENDERED_DEPENDS_ON));
+      return ok(
+        JSON.stringify(
+          given.rendered === undefined ? RENDERED_DEPENDS_ON : given.rendered,
+        ),
+      );
     }
 
     if (args[0] === "compose" && args[1] === "config") {
@@ -267,7 +299,12 @@ const fakeDocker = (state) => {
     return { status: 1, stdout: "", stderr: `unexpected ${command}` };
   };
 
-  return { runCommand: runCommand, calls: calls, inputs: inputs };
+  return {
+    runCommand: runCommand,
+    calls: calls,
+    inputs: inputs,
+    options: optionsGiven,
+  };
 };
 
 // The server's answer: a healthy one, or with these findings.
@@ -417,8 +454,10 @@ const VALID_CERTIFICATE = {
 };
 
 /*
- * Runs the doctor with stubs; { code, output, docker, network, certificates },
- * the last the "hostname:port" of each certificate it asked for.
+ * Runs the doctor with stubs; { code, output, docker, network, certificates,
+ * files }, certificates the "hostname:port" of each certificate it asked
+ * for, files what the folder holds after it: { name: contents }. ask(question,
+ * { output, calls }) is given what was said and run before each question.
  */
 const runDoctor = async (options) => {
   const given = options || {};
@@ -440,6 +479,17 @@ const runDoctor = async (options) => {
       },
       runCommand: docker.runCommand,
       streamCommand: given.streamCommand,
+      ask: given.ask
+        ? (question) => {
+            return given.ask(question, {
+              output: lines.join("\n"),
+              calls: docker.calls.slice(),
+            });
+          }
+        : () => {
+            return Promise.resolve(null);
+          },
+      fileSystem: given.fileSystem,
       request: network.request,
       certificate: (hostname, port) => {
         certificates.push(`${hostname}:${port}`);
@@ -454,12 +504,19 @@ const runDoctor = async (options) => {
       now: NOW,
     });
 
+    const files = {};
+
+    for (const name of fs.readdirSync(directory)) {
+      files[name] = fs.readFileSync(path.join(directory, name), "utf8");
+    }
+
     return {
       code: code,
       output: lines.join("\n"),
       docker: docker,
       network: network,
       certificates: certificates,
+      files: files,
     };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -4352,6 +4409,20 @@ describe("the Docker Compose guide", () => {
     expect(check).toContain(
       "whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why",
     );
+    // What --fix makes, on a yes, and what it never does (#12826).
+    expect(check).toContain("```bash\nnpm run doctor -- --fix\n```");
+    expect(check).toContain(
+      "It keeps the old file as `config.env.bak-<date>-<time>` and writes the new one whole or not at all",
+    );
+    expect(check).toContain(
+      "- start a service that stopped, or has no container;",
+    );
+    expect(check).toContain(
+      "In a script, `npm run doctor -- --fix --yes` makes them all without asking.",
+    );
+    expect(check).toContain(
+      "`--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data",
+    );
     // The disk each database's volume is on, and the fix that keeps volumes (#12825).
     expect(check).toContain(
       "Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on",
@@ -4419,6 +4490,8 @@ describe("the Docker Compose guide", () => {
       );
       expect(check).toContain("`--since 6h`");
       expect(check).toContain("from inside each database's container");
+      expect(check).toContain("npm run doctor -- --fix --yes");
+      expect(check).toContain("`config.env.bak-<date>-<time>`");
       expect(check).toContain("`1`");
       expect(check).toContain("**Everything looks right.**");
       expect(check).toContain("HelmChart/Public/diagnose.sh");
@@ -4433,6 +4506,479 @@ describe("the Docker Compose guide", () => {
       ).toContain("`npm run doctor`");
     },
   );
+});
+
+/*
+ * npm run doctor -- --fix (#12826): config.env kept in a copy and written
+ * whole or not at all, three secrets it never changes, and each other fix
+ * named with its command and made only on a yes - or with --yes.
+ */
+describe("npm run doctor -- --fix: a copy of config.env, whole writes, and fixes made on a yes (#12826)", () => {
+  const PLACEHOLDER = "please-change-this-to-random-value";
+  const BACKUP = "config.env.bak-20261112-100000";
+  // config.env as npm start leaves it, but with `keys` at the placeholder.
+  const configWithPlaceholders = (keys) => {
+    return healthyConfig()
+      .split("\n")
+      .map((line) => {
+        const key = line.split("=")[0];
+
+        return keys.indexOf(key) === -1 ? line : `${key}=${PLACEHOLDER}`;
+      })
+      .join("\n");
+  };
+  const lineOf = (config, key) => {
+    return config.split("\n").find((line) => {
+      return line.indexOf(`${key}=`) === 0;
+    });
+  };
+  const STOPPED_RUNNER = SERVICES.map((service) => {
+    return service === "global-runner"
+      ? running(service, { State: "exited", ExitCode: 0 })
+      : running(service);
+  });
+  const START = "docker compose up -d --no-recreate global-runner";
+  const answering = (answer, asked) => {
+    return (question, sofar) => {
+      asked.push(Object.assign({ question: question }, sofar));
+
+      return Promise.resolve(answer);
+    };
+  };
+
+  test("config.env is kept as it was in a copy, then written whole with the fix", async () => {
+    const config = configWithPlaceholders(["REGISTER_PROBE_KEY"]);
+    const result = await runDoctor({ argv: ["--fix"], config: config });
+
+    expect(Object.keys(result.files).sort()).toEqual(["config.env", BACKUP]);
+    expect(result.files[BACKUP]).toBe(config);
+    expect(lineOf(result.files["config.env"], "REGISTER_PROBE_KEY")).toMatch(
+      /^REGISTER_PROBE_KEY=[0-9a-f]{64}$/,
+    );
+    expect(result.output).toContain(
+      [
+        "  ✓ Fixed: Generated values for REGISTER_PROBE_KEY in config.env.",
+        `  • Kept config.env as it was in ${BACKUP}: copy it back to undo this.`,
+        "  • Run npm start so running containers pick up the updated config.env.",
+      ].join("\n"),
+    );
+    // The mark of a note, which StartOutput's MARKS has none of.
+    expect(result.output).not.toContain("undefined");
+  });
+
+  test("on a full disk config.env is left whole as it was, with no copy or temporary file, and the doctor says so", async () => {
+    const config = configWithPlaceholders(["REGISTER_PROBE_KEY"]);
+    // Writing the new config.env stops halfway, as on a full disk.
+    const fileSystem = Object.assign({}, fs, {
+      writeFileSync: (target, contents) => {
+        if (typeof target !== "number") {
+          return fs.writeFileSync(target, contents);
+        }
+
+        fs.writeSync(target, String(contents).slice(0, 40));
+        throw Object.assign(
+          new Error("ENOSPC: no space left on device, write"),
+          { code: "ENOSPC" },
+        );
+      },
+    });
+    const result = await runDoctor({
+      argv: ["--fix"],
+      config: config,
+      fileSystem: fileSystem,
+    });
+
+    expect(result.files).toEqual({ "config.env": config });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      [
+        "  ✗ config.env could not be changed, so it is as it was: the disk it is on is full (ENOSPC).",
+        "      Fix: Free up space on that disk, then run npm run doctor -- --fix again.",
+      ].join("\n"),
+    );
+    expect(result.output).not.toContain("Fixed:");
+  });
+
+  test("--fix --yes never changes DATABASE_PASSWORD, ENCRYPTION_SECRET or ONEUPTIME_SECRET of an install whose database exists", async () => {
+    const kept = ["DATABASE_PASSWORD", "ENCRYPTION_SECRET", "ONEUPTIME_SECRET"];
+    const config = configWithPlaceholders(kept.concat(["REGISTER_PROBE_KEY"]));
+    // PostgreSQL runs, its database made long ago.
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      config: config,
+    });
+    const written = result.files["config.env"];
+
+    for (const key of kept) {
+      expect(lineOf(written, key)).toBe(`${key}=${PLACEHOLDER}`);
+    }
+
+    expect(lineOf(written, "REGISTER_PROBE_KEY")).not.toBe(
+      `REGISTER_PROBE_KEY=${PLACEHOLDER}`,
+    );
+    // What is left is said, with who changes it.
+    expect(result.output).toContain(
+      "ONEUPTIME_SECRET in config.env is still the placeholder config.example.env ships",
+    );
+    expect(result.output).toContain(
+      "DATABASE_PASSWORD in config.env is still the placeholder config.example.env ships",
+    );
+  });
+
+  test("a stopped service is started only after it is named with its command, and a yes", async () => {
+    const asked = [];
+    const result = await runDoctor({
+      argv: ["--fix"],
+      docker: { containers: STOPPED_RUNNER },
+      ask: answering("y", asked),
+    });
+
+    expect(asked).toHaveLength(1);
+    expect(asked[0].question).toBe("  Start it? [y/N] ");
+    // Named, with the command, before it is asked; started only after.
+    expect(asked[0].output).toContain(
+      [
+        "What --fix can make now, each only when you say yes:",
+        "  Start the global-runner service, which is stopped:",
+        `      ${START}`,
+      ].join("\n"),
+    );
+    expect(asked[0].calls).not.toContain(START);
+    expect(result.docker.calls).toContain(START);
+    expect(
+      result.docker.options[result.docker.calls.indexOf(START)].timeout,
+    ).toBe(10 * 60 * 1000);
+    expect(result.output).toContain(
+      [
+        "  ✓ Started the global-runner service.",
+        "Run npm run doctor again to see what is left.",
+      ].join("\n"),
+    );
+    // What it found is said as before, and counted.
+    expect(result.output).toContain(
+      "  ✗ The global-runner service stopped (exit code 0).",
+    );
+    expect(result.code).toBe(1);
+  });
+
+  test("a no, or no answer, starts nothing", async () => {
+    for (const answer of ["n", "", "maybe"]) {
+      const result = await runDoctor({
+        argv: ["--fix"],
+        docker: { containers: STOPPED_RUNNER },
+        ask: answering(answer, []),
+      });
+
+      expect(result.docker.calls).not.toContain(START);
+      expect(result.output).toContain("  • Left as it is.");
+      expect(result.output).not.toContain("Run npm run doctor again");
+    }
+  });
+
+  test("--fix --yes starts it without asking", async () => {
+    const ask = jest.fn();
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      docker: { containers: STOPPED_RUNNER },
+      ask: ask,
+    });
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(result.docker.calls).toContain(START);
+    expect(result.output).toContain(
+      [
+        "What --fix makes now, as --yes says:",
+        "  Start the global-runner service, which is stopped:",
+        `      ${START}`,
+        "  ✓ Started the global-runner service.",
+      ].join("\n"),
+    );
+  });
+
+  test("where no one can answer, and without --yes, each fix is only named", async () => {
+    const result = await runDoctor({
+      argv: ["--fix"],
+      docker: { containers: STOPPED_RUNNER },
+    });
+
+    expect(result.docker.calls).not.toContain(START);
+    expect(result.output).toContain(
+      [
+        "  Start the global-runner service, which is stopped:",
+        `      ${START}`,
+        "No one can answer here, so none was made: run npm run doctor -- --fix --yes to make them.",
+      ].join("\n"),
+    );
+  });
+
+  test("without --fix nothing is offered, asked or run", async () => {
+    const ask = jest.fn();
+    const result = await runDoctor({
+      argv: ["--yes"],
+      docker: { containers: STOPPED_RUNNER },
+      ask: ask,
+    });
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(result.docker.calls).not.toContain(START);
+    expect(result.output).not.toContain("What --fix");
+  });
+
+  test("a start that fails says what Docker said", async () => {
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      docker: {
+        containers: STOPPED_RUNNER,
+        composeUp: {
+          status: 1,
+          stdout: "",
+          stderr:
+            " Container oneuptime-global-runner-1  Starting\nError response from daemon: driver failed programming external connectivity",
+        },
+      },
+    });
+
+    expect(result.output).toContain(
+      "  ✗ It could not be started: Error response from daemon: driver failed programming external connectivity.",
+    );
+    expect(result.output).not.toContain("Run npm run doctor again");
+  });
+
+  test("a service with no container is started, and one killed for memory or restarting is not", async () => {
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      docker: {
+        containers: SERVICES.filter((service) => {
+          return service !== "global-runner";
+        }).map((service) => {
+          if (service === "probe-1") {
+            return running(service, {
+              State: "exited",
+              ExitCode: 137,
+              OOMKilled: true,
+            });
+          }
+
+          return service === "ingress"
+            ? running(service, { State: "restarting" })
+            : running(service);
+        }),
+      },
+    });
+    const starts = result.docker.calls.filter((call) => {
+      return call.indexOf("docker compose up") === 0;
+    });
+
+    expect(result.output).toContain(
+      "  ✗ The global-runner service is not running: it has no container.",
+    );
+    expect(starts).toEqual([
+      "docker compose up -d --no-recreate global-runner",
+    ]);
+    expect(result.output).toContain(
+      "  Start the global-runner service, which has no container:",
+    );
+  });
+
+  test("a service the others wait for is started with them", async () => {
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      docker: {
+        containers: SERVICES.map((service) => {
+          if (service === "app") {
+            return running(service, { State: "exited", ExitCode: 1 });
+          }
+
+          return ["ingress", "probe-1", "global-runner"].indexOf(service) !== -1
+            ? running(service, { State: "created" })
+            : running(service);
+        }),
+      },
+    });
+    const starts = result.docker.calls.filter((call) => {
+      return call.indexOf("docker compose up") === 0;
+    });
+
+    expect(starts).toHaveLength(1);
+    expect(starts[0].split(" ").slice(5).sort()).toEqual(
+      ["app", "global-runner", "ingress", "probe-1"].sort(),
+    );
+    expect(starts[0].split(" ")[5]).toBe("app");
+  });
+
+  test("the containers' Compose files are named, so a fix keeps the install on the low-RAM overlay", async () => {
+    const labels =
+      "com.docker.compose.config-hash=4c1b,com.docker.compose.project=oneuptime,com.docker.compose.project.config_files=/srv/oneuptime/docker-compose.yml,/srv/oneuptime/docker-compose.low-ram.yml,com.docker.compose.service=app";
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      docker: {
+        containers: STOPPED_RUNNER.map((container) => {
+          return Object.assign({}, container, { Labels: labels });
+        }),
+      },
+    });
+
+    expect(result.docker.calls).toContain(
+      "docker compose -f /srv/oneuptime/docker-compose.yml -f /srv/oneuptime/docker-compose.low-ram.yml up -d --no-recreate global-runner",
+    );
+  });
+
+  test("the services that use what --fix changed in config.env are offered a recreate", async () => {
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      config: configWithPlaceholders(["REGISTER_PROBE_KEY"]),
+      docker: {
+        rendered: {
+          services: {
+            app: { environment: { REGISTER_PROBE_KEY: "anything" } },
+            ingress: { environment: { ONEUPTIME_HTTP_PORT: "80" } },
+          },
+        },
+      },
+    });
+
+    expect(result.docker.calls).toContain("docker compose up -d --no-deps app");
+    expect(result.output).toContain(
+      [
+        "  Recreate the app service, which uses what --fix changed in config.env, so it runs with it:",
+        "      docker compose up -d --no-deps app",
+        "  ✓ Recreated the app service.",
+      ].join("\n"),
+    );
+  });
+
+  describe("the bundled probes and the ingress's port", () => {
+    const MOVED = healthyConfig([
+      "ONEUPTIME_HTTP_PORT=8080",
+      "GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost",
+    ]);
+    const ingressOn = (port) => {
+      return SERVICES.map((service) => {
+        return service === "ingress"
+          ? running(service, {
+              Publishers: [
+                {
+                  URL: "0.0.0.0",
+                  TargetPort: 7849,
+                  PublishedPort: port,
+                  Protocol: "tcp",
+                },
+              ],
+            })
+          : running(service);
+      });
+    };
+
+    test("a probe calling where the ingress is not is something to fix, and --fix points it there and recreates it", async () => {
+      const result = await runDoctor({
+        argv: ["--fix", "--yes"],
+        config: MOVED,
+        docker: { containers: ingressOn(8080) },
+      });
+
+      expect(result.output).toContain(
+        [
+          "  ✗ The bundled probe calls OneUptime where the ingress is not (GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost in config.env): ONEUPTIME_HTTP_PORT publishes the ingress at http://localhost:8080. It reaches nothing there, so it shows Disconnected and runs no monitor.",
+          "      Fix: Run npm run doctor -- --fix to point it at the ingress, or npm start.",
+        ].join("\n"),
+      );
+      expect(result.output).toContain(
+        [
+          "  Point the bundled probe at the ingress: GLOBAL_PROBE_1_ONEUPTIME_URL becomes http://localhost:8080 in config.env, and the probe-1 service is recreated with it:",
+          "      GLOBAL_PROBE_1_ONEUPTIME_URL becomes http://localhost:8080 in config.env, then docker compose up -d --no-deps probe-1",
+          "  ✓ Pointed the bundled probe at the ingress, at http://localhost:8080.",
+        ].join("\n"),
+      );
+      expect(
+        lineOf(result.files["config.env"], "GLOBAL_PROBE_1_ONEUPTIME_URL"),
+      ).toBe("GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost:8080");
+      expect(result.files[BACKUP]).toBe(MOVED);
+      expect(result.docker.calls).toContain(
+        "docker compose up -d --no-deps probe-1",
+      );
+    });
+
+    test("while the ingress still runs where it was, npm start moves both, and --fix offers nothing", async () => {
+      const result = await runDoctor({
+        argv: ["--fix", "--yes"],
+        config: MOVED,
+        docker: { containers: ingressOn(80) },
+      });
+
+      expect(result.output).toContain(
+        [
+          "  ! The bundled probe calls OneUptime where the ingress is not (GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost in config.env): ONEUPTIME_HTTP_PORT publishes the ingress at http://localhost:8080. Started with these settings, it would reach nothing there.",
+          "      Fix: Run npm start: it publishes the ingress where ONEUPTIME_HTTP_PORT says, and points the probe at it.",
+        ].join("\n"),
+      );
+      expect(result.output).not.toContain("Point the bundled probe");
+      expect(result.files["config.env"]).toBe(MOVED);
+    });
+
+    test("a probe npm start pointed at the ingress says nothing", async () => {
+      const result = await runDoctor({
+        config: healthyConfig([
+          "ONEUPTIME_HTTP_PORT=8080",
+          "GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost:8080",
+        ]),
+        docker: { containers: ingressOn(8080) },
+      });
+
+      expect(result.output).not.toContain("The bundled probe");
+    });
+  });
+
+  test("on a nearly full disk, --fix removes the images of earlier OneUptime versions no container uses", async () => {
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      docker: {
+        free: 1000 * 1000 * 1000,
+        images: [
+          "aaaaaaaaaaaa oneuptime/app:release",
+          "bbbbbbbbbbbb oneuptime/app:<none>",
+          "cccccccccccc oneuptime/probe:9.1.0",
+          "dddddddddddd oneuptime/probe:release",
+          "eeeeeeeeeeee oneuptime/app:<none>",
+        ].join("\n"),
+        // A container made before an update pulled the new release: by its image's ID.
+        imagesInUse: [
+          "oneuptime/app:release",
+          "oneuptime/probe:release",
+          "eeeeeeeeeeee",
+          "postgres:15",
+        ].join("\n"),
+      },
+    });
+
+    expect(result.docker.calls).toContain(
+      "docker image ls --filter reference=oneuptime/* --format {{.ID}} {{.Repository}}:{{.Tag}}",
+    );
+    expect(result.docker.calls).toContain(
+      "docker image rm bbbbbbbbbbbb oneuptime/probe:9.1.0",
+    );
+    expect(result.output).toContain(
+      "  Remove the 2 images of earlier OneUptime versions that no container uses, to free up disk:",
+    );
+    // Never a volume.
+    expect(
+      result.docker.calls.filter((call) => {
+        return call.indexOf("volume") !== -1 || call.indexOf("prune") !== -1;
+      }),
+    ).toEqual([]);
+  });
+
+  test("a disk with room offers no image removal", async () => {
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      docker: { images: "bbbbbbbbbbbb oneuptime/app:<none>" },
+    });
+
+    expect(
+      result.docker.calls.filter((call) => {
+        return call.indexOf("docker image") === 0;
+      }),
+    ).toEqual([]);
+  });
 });
 
 describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687)", () => {
@@ -4605,13 +5151,14 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     expect(killed[0].fix).not.toContain("APP_NODE_MAX_HEAP_MB");
   });
 
-  test("applySafeConfigFixes repairs placeholders, blank ACME key, CNAME records, and backup passwords while leaving DATABASE_PASSWORD and ENCRYPTION_SECRET untouched", () => {
+  test("applySafeConfigFixes repairs placeholders, blank ACME key, CNAME records, and backup passwords while leaving DATABASE_PASSWORD, ENCRYPTION_SECRET and ONEUPTIME_SECRET untouched", () => {
     const input = [
       "HOST=oneuptime.mycompany.io",
       "HTTP_PROTOCOL=https",
       "PROVISION_SSL=true",
       "LETS_ENCRYPT_ACCOUNT_KEY=",
       "ONEUPTIME_SECRET=please-change-this-to-random-value",
+      "REGISTER_PROBE_KEY=please-change-this-to-random-value",
       "DATABASE_PASSWORD=please-change-this-to-random-value",
       "ENCRYPTION_SECRET=please-change-this-to-random-value",
       "STATUS_PAGE_CNAME_RECORD=oneuptime.yourcompany.com",
@@ -4631,8 +5178,15 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     });
 
     expect(fixed.fixes.length).toBe(3);
+    expect(fixed.fixes[0]).toBe(
+      "Generated values for LETS_ENCRYPT_ACCOUNT_KEY, REGISTER_PROBE_KEY in config.env.",
+    );
     const updated = readSettings(fixed.contents);
-    expect(updated.get("ONEUPTIME_SECRET")).toBe("9".repeat(64));
+    expect(updated.get("REGISTER_PROBE_KEY")).toBe("9".repeat(64));
+    // Every service takes a new cluster key together: npm start's to give (#12826).
+    expect(updated.get("ONEUPTIME_SECRET")).toBe(
+      "please-change-this-to-random-value",
+    );
     expect(updated.get("LETS_ENCRYPT_ACCOUNT_KEY")).toBe(VALID_ACME_KEY);
     expect(updated.get("STATUS_PAGE_CNAME_RECORD")).toBe(
       "oneuptime.mycompany.io",
