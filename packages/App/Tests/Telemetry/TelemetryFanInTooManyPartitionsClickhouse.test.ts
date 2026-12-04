@@ -17,6 +17,7 @@ import {
   TelemetryFanInWriter,
   isStorageRefusal,
   isTooManyPartitionsError,
+  readAsyncInsertBufferSettingsFromEnv,
   type ClickHouseSettings,
 } from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
 import { JSONObject } from "Common/Types/JSON";
@@ -49,7 +50,12 @@ import {
  *   - a job's rows over 1,200 days - more than the 1,000 an insert made
  *     again may write - fail alone and at once, the others' stored;
  *   - and the parts a back-fill of 30 days adds: at most one a day each
- *     insert holds - the bound, with merges stopped.
+ *     insert holds - the bound, with merges stopped;
+ *   - with the settings every writer inserts with (#12509), a back-fill
+ *     over 150 days and another pod's rows of today are stored in the
+ *     flush they share, nothing refused or made again, whether the insert
+ *     waits for the flush or not; without them, a flush ClickHouse refused
+ *     while nobody waited lost both pods' rows, unheard.
  *
  * Opt in locally by pointing TEST_CLICKHOUSE_URL at a disposable server:
  *
@@ -427,6 +433,180 @@ integration(
       expect(backfilling.sleeps).toEqual([]);
       expect(live.sleeps).toEqual([]);
       expect(live.writer.getHeldInsertCounts()).toEqual({});
+    });
+
+    /*
+     * Two pods' writers with the settings every writer inserts with
+     * (readAsyncInsertBufferSettingsFromEnv), the flush made long enough
+     * for both pods' inserts to share it.
+     */
+    function sharedFlushSettings(
+      base: ClickHouseSettings,
+    ): Partial<FanInWriterOptions> {
+      return {
+        // Settings ClickHouse knows, if not this client's typings.
+        insertClickhouseSettings: {
+          ...base,
+          async_insert_busy_timeout_ms: 2000,
+          async_insert_busy_timeout_min_ms: 2000,
+          async_insert_use_adaptive_busy_timeout: 0,
+        } as ClickHouseSettings,
+      };
+    }
+
+    // The flushes ClickHouse made of the table's async inserts, and how each went.
+    async function flushesOf(
+      tableName: string,
+    ): Promise<{ flushes: number; statuses: Array<string> }> {
+      await client.command({ query: "SYSTEM FLUSH LOGS" });
+
+      const result: {
+        json: () => Promise<
+          Array<{ flushes: string; statuses: Array<string> }>
+        >;
+      } = (await client.query({
+        query: `SELECT uniqExact(flush_query_id) AS flushes, groupUniqArray(toString(status)) AS statuses FROM system.asynchronous_insert_log WHERE database = {database:String} AND table = {table:String}`,
+        query_params: { database, table: tableName },
+        format: "JSONEachRow",
+      })) as unknown as {
+        json: () => Promise<
+          Array<{ flushes: string; statuses: Array<string> }>
+        >;
+      };
+      const row: { flushes: string; statuses: Array<string> } = (
+        await result.json()
+      )[0]!;
+
+      return { flushes: Number(row.flushes), statuses: row.statuses };
+    }
+
+    // A back-fill's pod and a live pod, submitting together.
+    async function backfillBesideLiveRows(
+      table: string,
+      settings: Partial<FanInWriterOptions>,
+    ): Promise<{
+      backfill: FanInSubmitResult;
+      today: FanInSubmitResult;
+      sleeps: Array<number>;
+    }> {
+      const backfilling: {
+        writer: TelemetryFanInWriter;
+        sleeps: Array<number>;
+      } = makeWriter(settings);
+      const live: { writer: TelemetryFanInWriter; sleeps: Array<number> } =
+        makeWriter(settings);
+
+      const backfill: FanInSubmitResult = await backfilling.writer.submit(
+        logServiceFor(table),
+        rowsOverDays("backfill", BACKFILL_FROM, 150),
+        { mayBeHeld: true },
+      );
+      const today: FanInSubmitResult = await live.writer.submit(
+        logServiceFor(table),
+        rowsOfToday("live", 5),
+        { mayBeHeld: true },
+      );
+      await Promise.all([
+        backfilling.writer.flushAll(),
+        live.writer.flushAll(),
+      ]);
+
+      return {
+        backfill,
+        today,
+        sleeps: [...backfilling.sleeps, ...live.sleeps],
+      };
+    }
+
+    test("with the settings every writer inserts with, a back-fill over 150 days and another pod's rows of today are stored in the flush they share: nothing refused or made again (#12509)", async () => {
+      const table: string = "LogItemV3_sharedFlush";
+      await createLogTable(table);
+
+      const sent: {
+        backfill: FanInSubmitResult;
+        today: FanInSubmitResult;
+        sleeps: Array<number>;
+      } = await backfillBesideLiveRows(
+        table,
+        sharedFlushSettings(readAsyncInsertBufferSettingsFromEnv()),
+      );
+
+      await expect(sent.backfill.flushed).resolves.toBeUndefined();
+      await expect(sent.today.flushed).resolves.toBeUndefined();
+
+      expect(await storedOf(table, "backfill")).toBe(150);
+      expect(await storedOf(table, "live")).toBe(5);
+      // One flush of both pods' inserts, which ClickHouse stored.
+      expect(await flushesOf(table)).toEqual({ flushes: 1, statuses: ["Ok"] });
+      // A part a day, as the flush's rows fall: 150 days and today.
+      expect(await activeParts(table)).toEqual({
+        parts: 151,
+        partitions: 151,
+      });
+      // Nothing refused, so nothing made again or held.
+      expect(rowsCounted).toEqual([]);
+      expect(sent.sleeps).toEqual([]);
+    });
+
+    describe("an insert that does not wait for its flush (TELEMETRY_WAIT_FOR_ASYNC_INSERT=false)", () => {
+      beforeEach(() => {
+        process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"] = "false";
+      });
+
+      afterEach(() => {
+        delete process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"];
+      });
+
+      // Every flush ClickHouse still has buffered, made now.
+      async function flushBuffers(): Promise<void> {
+        await client.command({ query: "SYSTEM FLUSH ASYNC INSERT QUEUE" });
+      }
+
+      test("stores a back-fill over 150 days and another pod's rows of today, flushed together, with the settings every writer inserts with (#12509)", async () => {
+        const table: string = "LogItemV3_sharedFlushNoWait";
+        await createLogTable(table);
+
+        const sent: {
+          backfill: FanInSubmitResult;
+          today: FanInSubmitResult;
+          sleeps: Array<number>;
+        } = await backfillBesideLiveRows(
+          table,
+          sharedFlushSettings(readAsyncInsertBufferSettingsFromEnv()),
+        );
+        await expect(sent.backfill.flushed).resolves.toBeUndefined();
+        await expect(sent.today.flushed).resolves.toBeUndefined();
+        await flushBuffers();
+
+        expect(await storedOf(table, "backfill")).toBe(150);
+        expect(await storedOf(table, "live")).toBe(5);
+        expect(await flushesOf(table)).toEqual({
+          flushes: 1,
+          statuses: ["Ok"],
+        });
+      });
+
+      test("without them, the flush ClickHouse refused lost both pods' rows, though both were acknowledged", async () => {
+        const table: string = "LogItemV3_refusedNoWait";
+        await createLogTable(table);
+
+        const sent: {
+          backfill: FanInSubmitResult;
+          today: FanInSubmitResult;
+          sleeps: Array<number>;
+        } = await backfillBesideLiveRows(table, sharedFlushSettings({}));
+        // Acknowledged once buffered: nobody hears what the flush did.
+        await expect(sent.backfill.flushed).resolves.toBeUndefined();
+        await expect(sent.today.flushed).resolves.toBeUndefined();
+        await flushBuffers();
+
+        expect(await storedCount(table)).toBe(0);
+        expect(await flushesOf(table)).toEqual({
+          flushes: 1,
+          statuses: ["FlushError"],
+        });
+        expect(rowsCounted).toEqual([]);
+      });
     });
 
     test("a job's rows over 1,200 days fail alone and at once, never held; the jobs merged with it are stored", async () => {
