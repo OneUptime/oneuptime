@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import InstallationHealthUtil, {
   INSTALLATION_HEALTH_ADMIN_PATHS,
   INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX,
+  INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
   INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS,
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_WORDS,
@@ -18,6 +19,7 @@ import {
   GlobalRunnerHeartbeats,
 } from "../../../Types/Runner/GlobalRunnerHeartbeats";
 import { RUNNER_ALIVE_WINDOW_IN_MINUTES } from "../../../Types/Runner/RunnerLiveStatus";
+import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { fillTemplate } from "../../../Types/Translator";
 
 /*
@@ -131,6 +133,52 @@ describe("a global Runner that stopped heartbeating", () => {
       INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.GlobalRunnerSilent]
         .fix,
     );
+  });
+
+  /*
+   * The install's own Runner's fix names this install's steps only (#12793):
+   * a Docker Compose admin is never told a Helm value, a Kubernetes admin
+   * never config.env; a server that cannot tell names both.
+   */
+  test("the install's own names this install's steps only", () => {
+    const fixOn: (installKind: ServerInstallKind | undefined) => string = (
+      installKind: ServerInstallKind | undefined,
+    ): string => {
+      return InstallationHealthUtil.globalRunnerFindings({
+        ...facts({ runners: [BUNDLED_SILENT], silentBefore: SILENT_BEFORE }),
+        installKind: installKind,
+      })[0]!.fix!;
+    };
+
+    expect(fixOn(ServerInstallKind.DockerCompose)).toBe(
+      INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON[
+        ServerInstallKind.DockerCompose
+      ],
+    );
+    expect(fixOn(ServerInstallKind.DockerCompose)).toContain(
+      "GLOBAL_RUNNER_REPLICAS=0 in config.env",
+    );
+    expect(fixOn(ServerInstallKind.DockerCompose)).not.toMatch(
+      /Helm|helm|kubectl|globalRunner\b/,
+    );
+
+    expect(fixOn(ServerInstallKind.Kubernetes)).toBe(
+      INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON[
+        ServerInstallKind.Kubernetes
+      ],
+    );
+    expect(fixOn(ServerInstallKind.Kubernetes)).toContain(
+      "globalRunner.enabled to false in your Helm values",
+    );
+    expect(fixOn(ServerInstallKind.Kubernetes)).not.toMatch(
+      /config\.env|npm (run|start)|docker-compose|Docker Compose/,
+    );
+
+    for (const installKind of [ServerInstallKind.Unknown, undefined]) {
+      expect(fixOn(installKind)).toBe(
+        INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX,
+      );
+    }
   });
 
   test("is worth a look while another global Runner heartbeats: the steps run there", () => {

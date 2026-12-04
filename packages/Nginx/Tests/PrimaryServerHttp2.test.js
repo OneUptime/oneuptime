@@ -53,6 +53,7 @@ const {
   readTemplate,
   stripComments,
 } = require("./NginxConfigParser");
+const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
 
 const { after, before, describe } = test;
@@ -480,8 +481,8 @@ function nginxTest(defaultConf) {
     fs.writeFileSync(path.join(prefix, "nginx.conf"), mainConfIn(prefix));
     fs.writeFileSync(
       path.join(prefix, "conf.d", "default.conf"),
-      // The template's own access_log lines name the image's log folder too.
-      defaultConf.replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`),
+      // The template's own access_log and cache lines name the image's folders too.
+      defaultConfInPrefix(defaultConf, prefix),
     );
 
     const result = spawnSync(
@@ -932,25 +933,27 @@ async function startIngress(setting) {
   );
   const [httpPort, tlsPort] = await reservePorts(2);
 
-  const rendered = renderModelled(setting, {
-    certificate: primary.certificate,
-    key: primary.key,
-    overrides: {
-      APP_PORT: String(app.port),
-      HOME_PORT: String(app.port),
-      NGINX_LISTEN_ADDRESS: "127.0.0.1:",
-      NGINX_RESOLVER: "127.0.0.1",
-      SERVER_APP_HOSTNAME: "127.0.0.1",
-      SERVER_HOME_HOSTNAME: "127.0.0.1",
-    },
-  })
-    .replace(/\b127\.0\.0\.1:7849\b/g, `127.0.0.1:${httpPort}`)
-    .replace(/\b127\.0\.0\.1:7850\b/g, `127.0.0.1:${tlsPort}`)
-    .replace(
-      /\/etc\/nginx\/certs\/StatusPageCerts\//g,
-      `${statusPageCertificates}/`,
-    )
-    .replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`);
+  const rendered = defaultConfInPrefix(
+    renderModelled(setting, {
+      certificate: primary.certificate,
+      key: primary.key,
+      overrides: {
+        APP_PORT: String(app.port),
+        HOME_PORT: String(app.port),
+        NGINX_LISTEN_ADDRESS: "127.0.0.1:",
+        NGINX_RESOLVER: "127.0.0.1",
+        SERVER_APP_HOSTNAME: "127.0.0.1",
+        SERVER_HOME_HOSTNAME: "127.0.0.1",
+      },
+    })
+      .replace(/\b127\.0\.0\.1:7849\b/g, `127.0.0.1:${httpPort}`)
+      .replace(/\b127\.0\.0\.1:7850\b/g, `127.0.0.1:${tlsPort}`)
+      .replace(
+        /\/etc\/nginx\/certs\/StatusPageCerts\//g,
+        `${statusPageCertificates}/`,
+      ),
+    prefix,
+  );
 
   fs.writeFileSync(path.join(prefix, "nginx.conf"), mainConfIn(prefix));
   fs.writeFileSync(path.join(prefix, "conf.d", "default.conf"), rendered);

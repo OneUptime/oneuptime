@@ -17,8 +17,10 @@
 #      byte as the chart's defaults do, with no GLOBAL_TWILIO_ variable.
 #   2. With the account in the values, every workload that runs the server's
 #      env helper gets all six variables, each holding its value, and no other
-#      workload gets any; the auth token is written nowhere else: no Secret,
-#      ConfigMap or annotation of the chart holds a copy.
+#      workload gets any; the auth token is kept in the Secret
+#      oneuptime-integrations, which each of them reads it from (#12865), and
+#      written nowhere else: no pod spec, other Secret, ConfigMap or annotation
+#      of the chart holds a copy.
 #   3. With twilio.existingSecret, exactly the same workloads read the auth
 #      token from that Secret, and none as a plain value.
 #   4. A block nothing would read, an account without its auth token, and a
@@ -227,6 +229,34 @@ entries_other_than() {
     done
 }
 
+# The documents of a render that hold <text>, one "<kind>@<metadata.name>" per
+# line: where a credential set in the values ends up (#12865).
+documents_holding() {
+    # documents_holding <manifest> <text>
+    awk -v want="$2" '
+        /^---[[:space:]]*$/ { flush(); next }
+        { doc = doc $0 "\n" }
+        END { flush() }
+        function flush(   kind, name, n, i, lines, line) {
+            if (doc == "" || index(doc, want) == 0) { doc = ""; return }
+            kind = ""; name = ""
+            n = split(doc, lines, "\n")
+            for (i = 1; i <= n; i++) {
+                line = lines[i]
+                if (kind == "" && line ~ /^kind:[[:space:]]/) {
+                    sub(/^kind:[[:space:]]*/, "", line); kind = line
+                }
+                else if (name == "" && line ~ /^  name:[[:space:]]/) {
+                    sub(/^  name:[[:space:]]*/, "", line); name = line
+                }
+            }
+            gsub(/["\047]/, "", name)
+            print kind "@" name
+            doc = ""
+        }
+    ' "$1"
+}
+
 # ---------------------------------------------------------------------------
 # 1. Nothing changes for an install that leaves twilio.accountSid empty.
 # ---------------------------------------------------------------------------
@@ -262,7 +292,7 @@ check_layout() {
     local label="$1"
     shift
     local plain_dir="${WORK_DIR}/${label}-plain.d" secret_dir="${WORK_DIR}/${label}-secret.d"
-    local expected missing workload index name with entries copies secret_entries
+    local expected missing workload index name with copies secret_entries held
 
     render_all_on "${WORK_DIR}/${label}-plain.yaml" "$@" "${ACCOUNT_SETTINGS[@]}" --set "twilio.authToken=${TOKEN}"
     render_all_on "${WORK_DIR}/${label}-secret.yaml" "$@" "${ACCOUNT_SETTINGS[@]}" --set "twilio.existingSecret.name=${SECRET_NAME}"
@@ -283,21 +313,29 @@ check_layout() {
         done
         assert_eq "[${label}] every workload known to run the server's env helper gets ${name}" "" "$missing"
         assert_eq "[${label}] no other workload gets ${name} (a new one must be added to EXPECTED_WORKLOADS on purpose)" "$expected" "$with"
-        assert_eq "[${label}] every ${name} entry holds its value" "" "$(entries_other_than "$plain_dir" "$name" "value=${ENV_VALUES[$index]}")"
+        # The auth token, set in the values, is kept in oneuptime-integrations,
+        # which every entry reads it from (#12865).
+        held="value=${ENV_VALUES[$index]}"
+        if [ "$name" = GLOBAL_TWILIO_AUTH_TOKEN ]; then
+            held="secret=oneuptime-integrations/GLOBAL_TWILIO_AUTH_TOKEN"
+        fi
+        assert_eq "[${label}] every ${name} entry holds its value" "" "$(entries_other_than "$plain_dir" "$name" "$held")"
     done
 
-    # The token appears once per entry, and nowhere else in the whole render.
-    entries="$(grep -c -- "- name: GLOBAL_TWILIO_AUTH_TOKEN" "${WORK_DIR}/${label}-plain.yaml" || true)"
+    # The token is in that Secret once, and nowhere else in the whole render.
     copies="$(grep -c -F -- "$TOKEN" "${WORK_DIR}/${label}-plain.yaml" || true)"
-    assert_eq "[${label}] the auth token is written only into GLOBAL_TWILIO_AUTH_TOKEN entries, never copied into a Secret, ConfigMap or annotation" "$entries" "$copies"
+    assert_eq "[${label}] the auth token is written once" "1" "$copies"
+    assert_eq "[${label}] the auth token is written only into the Secret oneuptime-integrations, never into a pod spec, ConfigMap or annotation" "Secret@oneuptime-integrations" "$(documents_holding "${WORK_DIR}/${label}-plain.yaml" "$TOKEN")"
+    assert_absent "[${label}] with twilio.authToken, no workload renders the auth token as a plain value" "$(entries_other_than "$plain_dir" GLOBAL_TWILIO_AUTH_TOKEN "every-entry-is-listed")" ":value="
 
     assert_eq "[${label}] with twilio.existingSecret, exactly the same workloads get GLOBAL_TWILIO_AUTH_TOKEN" "$(workloads_with "$plain_dir" GLOBAL_TWILIO_AUTH_TOKEN)" "$(workloads_with "$secret_dir" GLOBAL_TWILIO_AUTH_TOKEN)"
     assert_eq "[${label}] with twilio.existingSecret, every entry reads the operator's Secret, under authToken" "" "$(entries_other_than "$secret_dir" GLOBAL_TWILIO_AUTH_TOKEN "secret=${SECRET_NAME}/authToken")"
     secret_entries="$(entries_other_than "$secret_dir" GLOBAL_TWILIO_AUTH_TOKEN "every-entry-is-listed")"
     assert_absent "[${label}] with twilio.existingSecret, no workload renders the auth token as a plain value" "$secret_entries" ":value="
     assert_absent "[${label}] with twilio.existingSecret, no workload renders a plain value beside the Secret" "$secret_entries" ":both"
-    # Sanity for the two lines above: the entry reader does see plain values.
-    assert_present "[${label}] (the entry reader sees the plain values it is meant to refuse)" "$(entries_other_than "$plain_dir" GLOBAL_TWILIO_AUTH_TOKEN "every-entry-is-listed")" ":value=${TOKEN}"
+    # Sanity for the lines above: the entry reader does see plain values, as
+    # the account SID's.
+    assert_present "[${label}] (the entry reader sees the plain values it is meant to refuse)" "$(entries_other_than "$plain_dir" GLOBAL_TWILIO_ACCOUNT_SID "every-entry-is-listed")" ":value=${SID}"
     # The rest of the account stays in the values beside the Secret.
     assert_eq "[${label}] with twilio.existingSecret, the account SID stays a plain value" "" "$(entries_other_than "$secret_dir" GLOBAL_TWILIO_ACCOUNT_SID "value=${SID}")"
 }

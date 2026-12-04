@@ -1,0 +1,677 @@
+# gatewayApi.enabled routes people to OneUptime through a Gateway of yours,
+# with Gateway API routes (#12867), and sets up the rest of the chart for it
+# as ingress.enabled does for an ingress controller:
+#
+#   - <release>-http, an HTTPRoute for host without its port (or
+#     gatewayApi.hostnames) to the gateway, or to the app with nginx.enabled
+#     false; <release>-custom-domains, without names, for status pages and
+#     dashboards on custom domains (gatewayApi.customDomains);
+#   - <release>-otlp-grpc, a GRPCRoute for the four OTLP services, to the
+#     ingest tier or the app (gatewayApi.grpcRoute). A Gateway may refuse one
+#     of an HTTPRoute and a GRPCRoute that share a name on a listener, keeping
+#     the older, and that can be the HTTPRoute: so the GRPCRoute needs a name
+#     or a listener of its own, and the chart refuses one that could meet the
+#     HTTPRoute;
+#   - a new install's gateway Service is internal, and TRUSTED_PROXY_HOPS is
+#     2: one for the Gateway, one for the gateway, and gatewayApi.extraProxyHops
+#     more. While the gateway's own Service takes visitors from outside the
+#     cluster, it stays 1 (an upgrade keeps it as it is: the upgrade suite,
+#     ingress-fronted-gateway-upgrade_test.yaml);
+#   - the notes say what is in effect.
+#
+# With gatewayApi.enabled false nothing renders and nothing changes.
+suite: gateway api routes
+release:
+  name: oneuptime
+  namespace: oneuptime
+set:
+  host: oneuptime.example.com
+  gatewayApi.parentRefs:
+    - name: eg
+      namespace: envoy-gateway-system
+tests:
+  # ---------------------------------------------------------------------------
+  # The routes
+  # ---------------------------------------------------------------------------
+  - it: renders no route while gatewayApi.enabled is false
+    templates:
+      - templates/gateway-api-routes.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: routes host, without its port and in lower case, to the gateway through the Gateway named
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      host: OneUptime.Example.com:8080
+      gatewayApi.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: HTTPRoute
+      - isAPIVersion:
+          of: gateway.networking.k8s.io/v1
+      - equal:
+          path: metadata.name
+          value: oneuptime-http
+      - equal:
+          path: spec.parentRefs
+          value:
+            - name: eg
+              namespace: envoy-gateway-system
+      - equal:
+          path: spec.hostnames
+          value:
+            - oneuptime.example.com
+      - equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path:
+                    type: PathPrefix
+                    value: /
+              backendRefs:
+                - name: oneuptime-nginx
+                  port: 80
+
+  - it: answers the names gatewayApi.hostnames gives instead
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.hostnames:
+        - OneUptime.Example.org
+        - "*.oneuptime.example.org"
+    asserts:
+      - equal:
+          path: spec.hostnames
+          value:
+            - oneuptime.example.org
+            - "*.oneuptime.example.org"
+
+  - it: answers every name the listener takes when host is an IP address
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      host: 192.0.2.10
+      gatewayApi.enabled: true
+    asserts:
+      - isKind:
+          of: HTTPRoute
+      - notExists:
+          path: spec.hostnames
+
+  - it: routes to the app itself with nginx.enabled false
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      nginx.enabled: false
+      gatewayApi.enabled: true
+    asserts:
+      - equal:
+          path: spec.rules[0].backendRefs
+          value:
+            - name: oneuptime-app
+              port: 3002
+
+  - it: follows nginx.ports.http
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      nginx.ports.http: 8080
+      gatewayApi.enabled: true
+    asserts:
+      - equal:
+          path: spec.rules[0].backendRefs[0].port
+          value: 8080
+
+  - it: carries the timeouts and annotations you set
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.timeouts:
+        request: 300s
+      gatewayApi.annotations:
+        example.com/team: sre
+    asserts:
+      - equal:
+          path: spec.rules[0].timeouts
+          value:
+            request: 300s
+      - equal:
+          path: metadata.annotations
+          value:
+            example.com/team: sre
+
+  - it: sets no timeout of its own, which some Gateways refuse
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      gatewayApi.enabled: true
+    asserts:
+      - isKind:
+          of: HTTPRoute
+      - notExists:
+          path: spec.rules[0].timeouts
+      - notExists:
+          path: metadata.annotations
+
+  - it: adds a route without names for custom domains
+    templates:
+      - templates/gateway-api-routes.yaml
+    documentSelector:
+      path: metadata.name
+      value: oneuptime-custom-domains
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.customDomains: true
+    asserts:
+      - isKind:
+          of: HTTPRoute
+      - notExists:
+          path: spec.hostnames
+      - equal:
+          path: spec.parentRefs
+          value:
+            - name: eg
+              namespace: envoy-gateway-system
+      - equal:
+          path: spec.rules[0].backendRefs
+          value:
+            - name: oneuptime-nginx
+              port: 80
+
+  - it: keeps the route for host beside it
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.customDomains: true
+    asserts:
+      - hasDocuments:
+          count: 2
+      - containsDocument:
+          kind: HTTPRoute
+          apiVersion: gateway.networking.k8s.io/v1
+          name: oneuptime-http
+          namespace: oneuptime
+          any: true
+
+  - it: renders nothing with deployment.disableDeployments
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.customDomains: true
+      deployment.disableDeployments: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: asks which Gateway to attach to
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs: []
+    asserts:
+      - failedTemplate:
+          errorMessage: 'gatewayApi.enabled is true, and gatewayApi.parentRefs names no Gateway for OneUptime''s routes to attach to. Set it to your Gateway: its name, and its namespace when that is not oneuptime (kubectl get gateways --all-namespaces lists them). See "Use Gateway API" in the chart''s docs/configuration.md.'
+
+  # ---------------------------------------------------------------------------
+  # OTLP over gRPC
+  # ---------------------------------------------------------------------------
+  - it: renders no GRPCRoute unless gatewayApi.grpcRoute.enabled
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      gatewayApi.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: HTTPRoute
+
+  - it: routes the four OTLP services to the app on a name of its own
+    templates:
+      - templates/gateway-api-routes.yaml
+    documentSelector:
+      path: metadata.name
+      value: oneuptime-otlp-grpc
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.grpcRoute.enabled: true
+      gatewayApi.grpcRoute.hostnames:
+        - OTLP.example.com
+    asserts:
+      - isKind:
+          of: GRPCRoute
+      - isAPIVersion:
+          of: gateway.networking.k8s.io/v1
+      - equal:
+          path: spec.parentRefs
+          value:
+            - name: eg
+              namespace: envoy-gateway-system
+      - equal:
+          path: spec.hostnames
+          value:
+            - otlp.example.com
+      - equal:
+          path: spec.rules
+          value:
+            - matches:
+                - method:
+                    type: Exact
+                    service: opentelemetry.proto.collector.trace.v1.TraceService
+                    method: Export
+                - method:
+                    type: Exact
+                    service: opentelemetry.proto.collector.metrics.v1.MetricsService
+                    method: Export
+                - method:
+                    type: Exact
+                    service: opentelemetry.proto.collector.logs.v1.LogsService
+                    method: Export
+                - method:
+                    type: Exact
+                    service: opentelemetry.proto.collector.profiles.v1development.ProfilesService
+                    method: Export
+              backendRefs:
+                - name: oneuptime-app
+                  port: 4317
+
+  - it: routes them to the ingest tier when it runs
+    templates:
+      - templates/gateway-api-routes.yaml
+    documentSelector:
+      path: metadata.name
+      value: oneuptime-otlp-grpc
+    set:
+      ingest.enabled: true
+      gatewayApi.enabled: true
+      gatewayApi.grpcRoute.enabled: true
+      gatewayApi.grpcRoute.hostnames:
+        - otlp.example.com
+    asserts:
+      - equal:
+          path: spec.rules[0].backendRefs
+          value:
+            - name: oneuptime-ingest
+              port: 4317
+
+  - it: keeps host's name on a listener of its own
+    templates:
+      - templates/gateway-api-routes.yaml
+    documentSelector:
+      path: metadata.name
+      value: oneuptime-otlp-grpc
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.customDomains: true
+      gatewayApi.parentRefs:
+        - name: eg
+          namespace: envoy-gateway-system
+          sectionName: https
+      gatewayApi.grpcRoute.enabled: true
+      gatewayApi.grpcRoute.parentRefs:
+        - name: eg
+          namespace: envoy-gateway-system
+          sectionName: otlp-grpc
+    asserts:
+      - equal:
+          path: spec.parentRefs
+          value:
+            - name: eg
+              namespace: envoy-gateway-system
+              sectionName: otlp-grpc
+      - equal:
+          path: spec.hostnames
+          value:
+            - oneuptime.example.com
+
+  - it: tells listeners apart by port too
+    templates:
+      - templates/gateway-api-routes.yaml
+    documentSelector:
+      path: metadata.name
+      value: oneuptime-otlp-grpc
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs:
+        - name: eg
+          namespace: envoy-gateway-system
+          port: 443
+      gatewayApi.grpcRoute.enabled: true
+      gatewayApi.grpcRoute.parentRefs:
+        - name: eg
+          namespace: envoy-gateway-system
+          port: 4317
+    asserts:
+      - equal:
+          path: spec.parentRefs[0].port
+          value: 4317
+
+  - it: takes a Gateway of its own
+    templates:
+      - templates/gateway-api-routes.yaml
+    documentSelector:
+      path: metadata.name
+      value: oneuptime-otlp-grpc
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.grpcRoute.enabled: true
+      gatewayApi.grpcRoute.parentRefs:
+        - name: otlp
+          namespace: envoy-gateway-system
+    asserts:
+      - equal:
+          path: spec.parentRefs
+          value:
+            - name: otlp
+              namespace: envoy-gateway-system
+
+  - it: refuses a GRPCRoute with neither a name nor a listener of its own
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.grpcRoute.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: 'gatewayApi.grpcRoute.enabled is true, and the GRPCRoute would share the HTTPRoute''s listeners and names: gatewayApi.grpcRoute sets neither hostnames nor parentRefs of its own. A Gateway may refuse one of an HTTPRoute and a GRPCRoute that share a name on a listener, keeping the older, and that can be the HTTPRoute people reach OneUptime through. Give the GRPCRoute a name of its own in gatewayApi.grpcRoute.hostnames, such as otlp.example.com, or a listener of its own: the sectionName of one listener in gatewayApi.grpcRoute.parentRefs, such as one on port 4317, and of another in gatewayApi.parentRefs. See "Use Gateway API" in the chart''s docs/configuration.md.'
+
+  - it: refuses one that names host on the same listener
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.grpcRoute.enabled: true
+      gatewayApi.grpcRoute.hostnames:
+        - oneuptime.example.com
+    asserts:
+      - failedTemplate:
+          errorMessage: 'gatewayApi.grpcRoute.enabled is true, and the GRPCRoute''s name oneuptime.example.com and the HTTPRoute''s oneuptime.example.com take the same host, and the GRPCRoute can share a listener of your Gateway eg with that HTTPRoute. A Gateway may refuse one of an HTTPRoute and a GRPCRoute that share a name on a listener, keeping the older, and that can be the HTTPRoute people reach OneUptime through. Give the GRPCRoute a name of its own in gatewayApi.grpcRoute.hostnames, such as otlp.example.com, or a listener of its own: the sectionName of one listener in gatewayApi.grpcRoute.parentRefs, such as one on port 4317, and of another in gatewayApi.parentRefs. See "Use Gateway API" in the chart''s docs/configuration.md.'
+
+  - it: refuses a name under a wildcard the HTTPRoute has
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.hostnames:
+        - "*.example.com"
+      gatewayApi.grpcRoute.enabled: true
+      gatewayApi.grpcRoute.hostnames:
+        - otlp.example.com
+    asserts:
+      - failedTemplate:
+          errorMessage: 'gatewayApi.grpcRoute.enabled is true, and the GRPCRoute''s name otlp.example.com and the HTTPRoute''s *.example.com take the same host, and the GRPCRoute can share a listener of your Gateway eg with that HTTPRoute. A Gateway may refuse one of an HTTPRoute and a GRPCRoute that share a name on a listener, keeping the older, and that can be the HTTPRoute people reach OneUptime through. Give the GRPCRoute a name of its own in gatewayApi.grpcRoute.hostnames, such as otlp.example.com, or a listener of its own: the sectionName of one listener in gatewayApi.grpcRoute.parentRefs, such as one on port 4317, and of another in gatewayApi.parentRefs. See "Use Gateway API" in the chart''s docs/configuration.md.'
+
+  - it: refuses a name of its own on the listener of the route for custom domains, which has every name
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.customDomains: true
+      gatewayApi.grpcRoute.enabled: true
+      gatewayApi.grpcRoute.hostnames:
+        - otlp.example.com
+    asserts:
+      - failedTemplate:
+          errorMessage: 'gatewayApi.grpcRoute.enabled is true, and the GRPCRoute can share a listener of your Gateway eg with the HTTPRoute that gatewayApi.customDomains gives every name. A Gateway may refuse one of an HTTPRoute and a GRPCRoute that share a name on a listener, keeping the older, and that can be the HTTPRoute people reach OneUptime through. Give the GRPCRoute a listener of its own: the sectionName of one listener in gatewayApi.grpcRoute.parentRefs, such as one on port 4317, and of another in gatewayApi.parentRefs. See "Use Gateway API" in the chart''s docs/configuration.md.'
+
+  - it: refuses one beside the route for an IP address, which has every name
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      host: 192.0.2.10
+      gatewayApi.enabled: true
+      gatewayApi.grpcRoute.enabled: true
+      gatewayApi.grpcRoute.hostnames:
+        - otlp.example.com
+    asserts:
+      - failedTemplate:
+          errorMessage: 'gatewayApi.grpcRoute.enabled is true, and the GRPCRoute can share a listener of your Gateway eg with the HTTPRoute for host, and host is an IP address, which a route cannot name, so they have every name. A Gateway may refuse one of an HTTPRoute and a GRPCRoute that share a name on a listener, keeping the older, and that can be the HTTPRoute people reach OneUptime through. Give the GRPCRoute a listener of its own: the sectionName of one listener in gatewayApi.grpcRoute.parentRefs, such as one on port 4317, and of another in gatewayApi.parentRefs. See "Use Gateway API" in the chart''s docs/configuration.md.'
+
+  - it: refuses a listener of its own while the HTTPRoute takes every listener
+    templates:
+      - templates/gateway-api-routes.yaml
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.grpcRoute.enabled: true
+      gatewayApi.grpcRoute.parentRefs:
+        - name: eg
+          namespace: envoy-gateway-system
+          sectionName: otlp-grpc
+    asserts:
+      - failedTemplate:
+          errorMessage: 'gatewayApi.grpcRoute.enabled is true, and the GRPCRoute''s name oneuptime.example.com and the HTTPRoute''s oneuptime.example.com take the same host, and the GRPCRoute can share a listener of your Gateway eg with that HTTPRoute. A Gateway may refuse one of an HTTPRoute and a GRPCRoute that share a name on a listener, keeping the older, and that can be the HTTPRoute people reach OneUptime through. Give the GRPCRoute a name of its own in gatewayApi.grpcRoute.hostnames, such as otlp.example.com, or a listener of its own: the sectionName of one listener in gatewayApi.grpcRoute.parentRefs, such as one on port 4317, and of another in gatewayApi.parentRefs. See "Use Gateway API" in the chart''s docs/configuration.md.'
+
+  # ---------------------------------------------------------------------------
+  # The gateway's Service and TRUSTED_PROXY_HOPS
+  # ---------------------------------------------------------------------------
+  - it: makes the gateway internal on a new install behind a Gateway
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      gatewayApi.enabled: true
+    asserts:
+      - equal:
+          path: spec.type
+          value: ClusterIP
+
+  - it: reads the address two proxies in behind a Gateway and the gateway
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      gatewayApi.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "2"
+
+  - it: adds the proxies in front of the Gateway
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.extraProxyHops: 1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "3"
+
+  - it: counts no gateway when the routes go to the app itself
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.enabled: false
+      gatewayApi.enabled: true
+      gatewayApi.extraProxyHops: 1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "2"
+
+  - it: keeps 1 while the gateway's own LoadBalancer takes visitors around the Gateway
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      gatewayApi.enabled: true
+      nginx.service.type: LoadBalancer
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "1"
+
+  - it: sets the count an Ingress beside the routes agrees on
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      gatewayApi.enabled: true
+      ingress.enabled: true
+      ingress.className: traefik
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "2"
+
+  - it: asks for trustedProxyHops when an Ingress beside the routes needs another count
+    templates:
+      - templates/nginx.yaml
+    set:
+      gatewayApi.enabled: true
+      ingress.enabled: true
+      ingress.className: gce
+    asserts:
+      - failedTemplate:
+          errorMessage: 'ingress.enabled and gatewayApi.enabled are both on, and the two ways in need a different trustedProxyHops: 3 through your ingress controller (ingress class gce), and 2 through your Gateway. OneUptime reads one count for everyone, so set trustedProxyHops yourself: 2, the lower, keeps everyone from choosing the address OneUptime sees, while those who come in the other way show at one of your proxies'' addresses. See "Use Gateway API" in the chart''s docs/configuration.md.'
+
+  - it: renders them once trustedProxyHops says
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      gatewayApi.enabled: true
+      ingress.enabled: true
+      ingress.className: gce
+      trustedProxyHops: 2
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TRUSTED_PROXY_HOPS
+            value: "2"
+
+  # ---------------------------------------------------------------------------
+  # What helm install and helm upgrade say
+  # ---------------------------------------------------------------------------
+  - it: says what is in effect behind a Gateway
+    templates:
+      - templates/NOTES.txt
+    set:
+      gatewayApi.enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: 'People reach OneUptime through your Gateway \(envoy-gateway-system/eg\), and the gateway''s Service, oneuptime-nginx, is internal \(ClusterIP\)\. trustedProxyHops is 2, which the chart set for a Gateway\.'
+      - notMatchRegexRaw:
+          pattern: "OneUptime sees visitors at a node's address"
+      - notMatchRegexRaw:
+          pattern: "ACTION REQUIRED"
+      - notMatchRegexRaw:
+          pattern: "WARNING"
+
+  - it: names gatewayApi.extraProxyHops when it counts
+    templates:
+      - templates/NOTES.txt
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.extraProxyHops: 1
+    asserts:
+      - matchRegexRaw:
+          pattern: 'trustedProxyHops is 3, which the chart set for a Gateway and gatewayApi\.extraProxyHops\.'
+
+  - it: says the gateway's own LoadBalancer is a second way in around the Gateway
+    templates:
+      - templates/NOTES.txt
+    set:
+      gatewayApi.enabled: true
+      nginx.service.type: LoadBalancer
+    asserts:
+      - matchRegexRaw:
+          pattern: 'ACTION REQUIRED -- oneuptime-nginx is a second way in to OneUptime, around your Gateway\.'
+      - matchRegexRaw:
+          pattern: 'takes visitors from outside the cluster too: around your Gateway''s TLS and any firewall in front of it\. With trustedProxyHops at 1, where the chart keeps it while that Service is open, OneUptime sees everyone who comes through your Gateway at one address: the 2 your Gateway needs would let whoever comes in through that Service choose the address OneUptime sees\.'
+      - matchRegexRaw:
+          pattern: 'To close it, first point everything that still uses that address at your Gateway: DNS records, the CNAME records of status pages and dashboards on custom domains, probes and OpenTelemetry exporters\. Then run helm upgrade with nginx\.service\.type=ClusterIP: the chart then sets trustedProxyHops to 2\.'
+
+  - it: warns when trustedProxyHops is below what the Gateway needs
+    templates:
+      - templates/NOTES.txt
+    set:
+      gatewayApi.enabled: true
+      trustedProxyHops: 1
+    asserts:
+      - matchRegexRaw:
+          pattern: 'WARNING -- trustedProxyHops is 1, below the 2 your Gateway needs, so OneUptime sees everyone who comes through it at one address\.'
+      - matchRegexRaw:
+          pattern: 'Your Gateway adds each visitor''s address to X-Forwarded-For, and the chart''s gateway then adds your Gateway''s\.'
+
+  - it: says how custom domains come in through the Gateway
+    templates:
+      - templates/NOTES.txt
+    set:
+      gatewayApi.enabled: true
+      statusPage.cnameRecord: status.example.com
+    asserts:
+      - matchRegexRaw:
+          pattern: 'Status pages and dashboards on custom domains reach OneUptime through your Gateway only with a route for their names: set gatewayApi\.customDomains: true, and give your Gateway a listener that takes those names, with their certificates for HTTPS\.'
+      - notMatchRegexRaw:
+          pattern: "through the Ingress only with a rule for their names"
+
+  - it: says nothing about custom domains once a route takes every name
+    templates:
+      - templates/NOTES.txt
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.customDomains: true
+      statusPage.cnameRecord: status.example.com
+    asserts:
+      - matchRegexRaw:
+          pattern: "People reach OneUptime through your Gateway"
+      - notMatchRegexRaw:
+          pattern: "Status pages and dashboards on custom domains reach OneUptime"
+
+  - it: points host at the Gateway when it is localhost
+    templates:
+      - templates/NOTES.txt
+    set:
+      host: localhost
+      gatewayApi.enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: 'point that name at your Gateway, whose address this shows once it has one:\s+kubectl get gateway --namespace envoy-gateway-system eg'
+
+  - it: names both ways in beside an Ingress
+    templates:
+      - templates/NOTES.txt
+    set:
+      gatewayApi.enabled: true
+      ingress.enabled: true
+      ingress.className: nginx
+    asserts:
+      - matchRegexRaw:
+          pattern: 'People reach OneUptime through your ingress controller \(ingress class nginx\) and your Gateway \(envoy-gateway-system/eg\), and the gateway''s Service, oneuptime-nginx, is internal \(ClusterIP\)\. trustedProxyHops is 2, which the chart set for that class and a Gateway\.'

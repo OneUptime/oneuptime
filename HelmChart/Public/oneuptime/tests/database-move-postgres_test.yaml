@@ -1,0 +1,895 @@
+# Moving a running install's Postgres from the built-in StatefulSet onto
+# CloudNativePG took a 368-line runbook of hand-run steps (#12854). Now it is
+# two upgrades: postgresOperator.cnpg.migrateFrom: standalone installs the
+# operator and keeps OneUptime on the StatefulSet; migrateStep: cutover as well
+# has a pre-upgrade hook copy the data into a new Cluster (bootstrap
+# initdb.import), check the rows, and switch OneUptime over. The StatefulSet
+# stays rendered while migrateFrom is set, and the hook-created Cluster joins
+# the release in the upgrade after. The kubernetesProvider stands in for a
+# real cluster where lookup matters.
+suite: PostgreSQL moves onto CloudNativePG with chart values
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/postgresql-cnpg-move.yaml
+  - templates/postgresql-cnpg-cluster.yaml
+  - templates/postgresql-cnpg-scheduledbackup.yaml
+  - templates/postgresql-statefulset.yaml
+  - templates/postgresql-service.yaml
+  - templates/postgresql-primary-configmap.yaml
+  - templates/postgresql-primary-hba-configmap.yaml
+  - templates/secrets.yaml
+  - templates/app.yaml
+  - templates/pgbouncer.yaml
+  - templates/database-layout-guard.yaml
+  - templates/NOTES.txt
+tests:
+  # ---------------------------------------------------------------------------
+  # Without migrateFrom nothing changes.
+  # ---------------------------------------------------------------------------
+  - it: renders no move Job by default, nor with the operator on and no move
+    set:
+      postgresOperator.cnpg.enabled: true
+    template: templates/postgresql-cnpg-move.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the Cluster and not the StatefulSet with the operator on and no move, as before
+    set:
+      postgresOperator.cnpg.enabled: true
+    asserts:
+      - template: templates/postgresql-cnpg-cluster.yaml
+        containsDocument:
+          kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          name: ou-postgresql-cnpg
+      - template: templates/postgresql-statefulset.yaml
+        hasDocuments:
+          count: 0
+
+  # ---------------------------------------------------------------------------
+  # Step 1: migrateFrom alone.
+  # ---------------------------------------------------------------------------
+  - it: keeps the StatefulSet, its Services and ConfigMaps while migrateFrom is set
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+    asserts:
+      - template: templates/postgresql-statefulset.yaml
+        containsDocument:
+          kind: StatefulSet
+          apiVersion: apps/v1
+          name: ou-postgresql
+      - template: templates/postgresql-service.yaml
+        containsDocument:
+          kind: Service
+          apiVersion: v1
+          name: ou-postgresql
+          any: true
+      - template: templates/postgresql-primary-configmap.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/postgresql-primary-hba-configmap.yaml
+        hasDocuments:
+          count: 1
+
+  - it: keeps both Secrets while migrateFrom is set, the StatefulSet's and the new cluster's superuser
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+    template: templates/secrets.yaml
+    asserts:
+      - containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: ou-postgresql
+          any: true
+      - containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: ou-postgresql-cnpg-superuser
+          any: true
+
+  - it: creates no Cluster before the cutover
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+    template: templates/postgresql-cnpg-cluster.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: creates no Cluster before the cutover, even on a cluster that does not serve CloudNativePG yet
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+    template: templates/postgresql-cnpg-cluster.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: keeps OneUptime on the StatefulSet before the cutover
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_HOST
+            value: ou-postgresql.oneuptime.svc.cluster.local
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: ou-postgresql
+                key: postgres-password
+
+  - it: keeps PgBouncer pointed at the StatefulSet before the cutover
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      pgbouncer.enabled: true
+    template: templates/pgbouncer.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: "host=ou-postgresql\\.oneuptime\\.svc\\.cluster\\.local port=5432"
+
+  - it: runs the Job after the upgrade and after a rollback to this step, with no Cluster to create
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+    template: templates/postgresql-cnpg-move.yaml
+    asserts:
+      - containsDocument:
+          kind: ConfigMap
+          apiVersion: v1
+          name: ou-postgresql-move
+        not: true
+      - documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-install,post-upgrade,post-rollback
+      - documentSelector:
+          path: kind
+          value: Job
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MODE
+            value: prepare
+
+  - it: says what the next step is
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+    template: templates/NOTES.txt
+    asserts:
+      - matchRegexRaw:
+          pattern: "NEXT STEP -- copy OneUptime's PostgreSQL data into CloudNativePG\\."
+      - matchRegexRaw:
+          pattern: "helm upgrade ou oneuptime/oneuptime --namespace oneuptime --reset-then-reuse-values --set postgresOperator\\.cnpg\\.migrateStep=cutover --timeout 2h"
+
+  # ---------------------------------------------------------------------------
+  # Step 2: migrateStep: cutover.
+  # ---------------------------------------------------------------------------
+  - it: copies before the upgrade applies anything, ahead of the migrate hook
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+    template: templates/postgresql-cnpg-move.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-install,pre-upgrade
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-10"
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation
+      - equal:
+          path: spec.backoffLimit
+          value: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MODE
+            value: cutover
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: STORAGE_BYTES
+            value: "26843545600"
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "ALTER DATABASE :\"db\" SET default_transaction_read_only = on;"
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "count\\(\\*\\) AS c FROM ONLY %I\\.%I"
+      # The built-in PostgreSQL's database sorts names by its own collation,
+      # CloudNativePG's by C: the counts are listed, and compared, in byte order.
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "ORDER BY format\\('%I\\.%I', n\\.nspname, c\\.relname\\) COLLATE \"C\";"
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "LC_ALL=C sort /work/source\\.txt > /work/source\\.sorted\\n\\s*LC_ALL=C sort /work/target\\.txt > /work/target\\.sorted\\n\\s*if \\[ \"\\$\\(cat /work/source\\.sorted\\)\" != \"\\$\\(cat /work/target\\.sorted\\)\" \\]"
+
+  - it: gives the Job only what the copy needs, in its own namespace
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+    template: templates/postgresql-cnpg-move.yaml
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["pods"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: [""]
+              resources: ["pods/exec"]
+              verbs: ["get", "create"]
+            - apiGroups: [""]
+              resources: ["pods/log"]
+              verbs: ["get"]
+            - apiGroups: ["postgresql.cnpg.io"]
+              resources: ["clusters"]
+              verbs: ["get", "list", "watch", "create", "patch", "delete"]
+
+  - it: hands the Job a Cluster that imports the StatefulSet's database, with Helm's ownership on it
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+    template: templates/postgresql-cnpg-move.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["cluster.yaml"]
+          pattern: "kind: Cluster\\n"
+      - matchRegex:
+          path: data["cluster.yaml"]
+          pattern: "    initdb:\\n      database: oneuptimedb\\n      import:\\n        databases:\\n        - oneuptimedb\\n        source:\\n          externalCluster: standalone\\n        type: microservice\\n      owner: oneuptime\\n"
+      - matchRegex:
+          path: data["cluster.yaml"]
+          pattern: "  externalClusters:\\n  - connectionParameters:\\n      dbname: oneuptimedb\\n      host: ou-postgresql\\.oneuptime\\.svc\\.cluster\\.local\\n      port: \"5432\"\\n      user: postgres\\n    name: standalone\\n    password:\\n      key: postgres-password\\n      name: ou-postgresql\\n"
+      - matchRegex:
+          path: data["cluster.yaml"]
+          pattern: "meta\\.helm\\.sh/release-name: ou\\n"
+      - matchRegex:
+          path: data["cluster.yaml"]
+          pattern: "app\\.kubernetes\\.io/managed-by: Helm\\n"
+      - matchRegex:
+          path: data["cluster.yaml"]
+          pattern: "helm\\.sh/resource-policy: keep\\n"
+      - matchRegex:
+          path: data["cluster.yaml"]
+          pattern: "oneuptime\\.com/move-state: copying\\n"
+
+  - it: copies across major versions into the PostgreSQL the operator runs, and into its own database name
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+      postgresOperator.cnpg.imageName: ghcr.io/cloudnative-pg/postgresql:17.6
+      postgresOperator.cnpg.database: appdb
+    asserts:
+      - template: templates/postgresql-cnpg-move.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+        matchRegex:
+          path: data["cluster.yaml"]
+          pattern: "imageName: ghcr\\.io/cloudnative-pg/postgresql:17\\.6\\n"
+      - template: templates/postgresql-cnpg-move.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+        matchRegex:
+          path: data["cluster.yaml"]
+          pattern: "      database: appdb\\n      import:\\n        databases:\\n        - oneuptimedb\\n"
+      - template: templates/postgresql-cnpg-move.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TARGET_DATABASE
+            value: appdb
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_NAME
+            value: appdb
+
+  - it: reads the StatefulSet's password from postgresql.auth.existingSecret when that is set
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+      postgresql.auth.existingSecret.name: my-postgres
+      postgresql.auth.existingSecret.passwordKey: pw
+    template: templates/postgresql-cnpg-move.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["cluster.yaml"]
+          pattern: "    password:\\n      key: pw\\n      name: my-postgres\\n"
+
+  - it: sizes the volume the copy goes to as the Cluster's
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+      postgresOperator.cnpg.persistence.size: 100Gi
+    template: templates/postgresql-cnpg-move.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: STORAGE_SIZE
+            value: 100Gi
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: STORAGE_BYTES
+            value: "107374182400"
+
+  - it: points OneUptime at the CloudNativePG cluster in the cutover
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_HOST
+            value: ou-postgresql-cnpg-rw.oneuptime.svc.cluster.local
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: ou-postgresql-cnpg-superuser
+                key: password
+
+  - it: keeps the StatefulSet in the cutover, and leaves the Cluster to the hook while the API server has none
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+    asserts:
+      - template: templates/postgresql-statefulset.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/postgresql-cnpg-cluster.yaml
+        hasDocuments:
+          count: 0
+
+  - it: takes the Cluster the hook created into the release in the upgrade after
+    kubernetesProvider:
+      scheme:
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: done
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+    template: templates/postgresql-cnpg-cluster.yaml
+    asserts:
+      - containsDocument:
+          kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          name: ou-postgresql-cnpg
+
+  - it: renders the ScheduledBackup in the cutover, for the Cluster the hook creates
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+      postgresOperator.cnpg.backup.enabled: true
+    template: templates/postgresql-cnpg-scheduledbackup.yaml
+    asserts:
+      - containsDocument:
+          kind: ScheduledBackup
+          apiVersion: postgresql.cnpg.io/v1
+          name: ou-postgresql-cnpg-backup
+
+  - it: renders no ScheduledBackup before the cutover
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.backup.enabled: true
+    template: templates/postgresql-cnpg-scheduledbackup.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: says how to finish, and how to go back
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+    template: templates/NOTES.txt
+    asserts:
+      - matchRegexRaw:
+          pattern: "NEXT STEP -- finish moving OneUptime's PostgreSQL data onto CloudNativePG\\."
+      - matchRegexRaw:
+          pattern: "remove postgresOperator\\.cnpg\\.migrateFrom and migrateStep"
+      - matchRegexRaw:
+          pattern: "helm rollback ou to the\\nrevision with migrateFrom alone"
+      - notMatchRegexRaw:
+          pattern: "NEXT STEP -- copy OneUptime's PostgreSQL"
+
+  # ---------------------------------------------------------------------------
+  # Step 3: migrateFrom removed.
+  # ---------------------------------------------------------------------------
+  - it: stops rendering the StatefulSet once migrateFrom is removed, and says to delete its volume
+    kubernetesProvider:
+      scheme:
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-postgresql-0
+            namespace: oneuptime
+    set:
+      postgresOperator.cnpg.enabled: true
+    asserts:
+      - template: templates/postgresql-statefulset.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "kubectl delete pvc data-ou-postgresql-0 --namespace oneuptime"
+
+  # ---------------------------------------------------------------------------
+  # Values that cannot work.
+  # ---------------------------------------------------------------------------
+  - it: refuses migrateFrom without the operator
+    set:
+      postgresOperator.cnpg.migrateFrom: standalone
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.migrateFrom is standalone, but postgresOperator.cnpg.enabled is false: migrateFrom moves the built-in PostgreSQL's data onto CloudNativePG. Set postgresOperator.cnpg.enabled: true as well, or remove migrateFrom."
+
+  - it: refuses migrateStep without migrateFrom
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateStep: cutover
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.migrateStep is cutover, but postgresOperator.cnpg.migrateFrom is empty: the cutover copies the data of the built-in PostgreSQL that migrateFrom: standalone names. Set postgresOperator.cnpg.migrateFrom: standalone as well, or remove migrateStep."
+
+  - it: refuses migrateFrom with the built-in PostgreSQL turned off
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.migrateFrom is standalone, but postgresql.enabled is false, which removes the built-in PostgreSQL the data is copied from. Keep postgresql.enabled: true until the move is done; once migrateFrom is removed, the chart stops running it anyway."
+
+  - it: refuses the cutover on a cluster that does not serve CloudNativePG yet
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.migrateStep is cutover, but this Kubernetes cluster does not serve CloudNativePG's API yet, so nothing could run the cluster the data is copied into. Run this upgrade without migrateStep first: it installs the operator and keeps OneUptime on the built-in PostgreSQL. Then run it again with migrateStep: cutover."
+
+  - it: takes the cutover in one upgrade where CloudNativePG is served already
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+    template: templates/postgresql-cnpg-move.yaml
+    asserts:
+      - containsDocument:
+          kind: Job
+          apiVersion: batch/v1
+          name: ou-postgresql-move
+          any: true
+
+  - it: refuses a migrateFrom it does not know
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: external
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/postgresOperator/cnpg/migrateFrom': value must be one of '', 'standalone'
+
+  - it: refuses a migrateStep it does not know
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: copy
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/postgresOperator/cnpg/migrateStep': value must be one of '', 'cutover'
+
+  # ---------------------------------------------------------------------------
+  # The layout guard while the data moves.
+  # ---------------------------------------------------------------------------
+  - it: lets migrateFrom through while the data is still in the StatefulSet
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-postgresql
+            namespace: oneuptime
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses to go back before the cutover once OneUptime runs on the copy
+    kubernetesProvider:
+      scheme:
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: done
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.migrateStep is empty, but the cutover already copied this install's Postgres data into the CloudNativePG cluster ou-postgresql-cnpg, and OneUptime may have written there since. This upgrade would point OneUptime back at the built-in PostgreSQL, which misses all of that. Keep migrateStep: cutover, or remove migrateFrom as well to finish the move. To go back anyway, set allowDatabaseLayoutChange: true for that one upgrade."
+
+  - it: goes back anyway with allowDatabaseLayoutChange
+    kubernetesProvider:
+      scheme:
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: done
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      allowDatabaseLayoutChange: true
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: picks up a copy an earlier cutover left
+    kubernetesProvider:
+      scheme:
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: copying
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: never copies into a cluster this move did not make, allowDatabaseLayoutChange or not
+    kubernetesProvider:
+      scheme:
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+      allowDatabaseLayoutChange: true
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.migrateStep is cutover, but a CloudNativePG cluster ou-postgresql-cnpg already exists that this move did not make, and it may hold data. The cutover copies the built-in PostgreSQL's data into a new cluster of that name: once nothing in that one is needed, delete it (kubectl delete cluster ou-postgresql-cnpg -n oneuptime) and run this upgrade again."
+
+  - it: never copies over a cluster OneUptime went back from
+    kubernetesProvider:
+      scheme:
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: abandoned
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.migrateStep is cutover, but the CloudNativePG cluster ou-postgresql-cnpg is left from an earlier move that OneUptime went back from, and it holds what OneUptime wrote while it ran there. The cutover copies the built-in PostgreSQL's data into a new cluster of that name: once nothing in the old one is needed, delete it (kubectl delete cluster ou-postgresql-cnpg -n oneuptime) and run this upgrade again."
+
+  - it: refuses to finish on a copy that did not finish
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-postgresql
+            namespace: oneuptime
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: copying
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresOperator.cnpg.enabled: true
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.migrateFrom is empty, but the copy of this install's Postgres data into the CloudNativePG cluster ou-postgresql-cnpg did not finish, so it may miss some of it. Set postgresOperator.cnpg.migrateFrom: standalone and migrateStep: cutover again to finish the copy, then remove them. Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade."
+
+  - it: refuses to finish on a copy OneUptime went back from
+    kubernetesProvider:
+      scheme:
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: abandoned
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresOperator.cnpg.enabled: true
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.migrateFrom is empty, but OneUptime went back to the built-in PostgreSQL after its data was copied into the CloudNativePG cluster ou-postgresql-cnpg, so that cluster misses what OneUptime wrote since. Move the data again: delete that cluster once nothing in it is needed (kubectl delete cluster ou-postgresql-cnpg -n oneuptime), then set postgresOperator.cnpg.migrateFrom: standalone. Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade."
+
+  - it: lets the finish through once the copy is done, with the StatefulSet still there
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-postgresql
+            namespace: oneuptime
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: done
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresOperator.cnpg.enabled: true
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - hasDocuments:
+          count: 0

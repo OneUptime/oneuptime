@@ -98,6 +98,7 @@ import IncidentInternalNote from "Common/Models/DatabaseModels/IncidentInternalN
 import IncidentPublicNote from "Common/Models/DatabaseModels/IncidentPublicNote";
 import PostmortemVersionKind from "Common/Types/Incident/PostmortemVersionKind";
 import { createLiveDocument } from "./LiveDocument";
+import { countByGroupOf } from "../../SuiteHelpers/CountByGroupAnswers";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
@@ -822,6 +823,19 @@ ModelAPI.count = async (options) => {
   ).length;
 };
 ModelAPI.getCount = ModelAPI.count;
+
+/*
+ * The status tiles' numbers, in one grouped count (#12442), from the records
+ * a count reads (SuiteHelpers/CountByGroupAnswers.js).
+ */
+ModelAPI.countByGroup = async (options) => {
+  return countByGroupOf({
+    records: (TABLES[tableName(options.modelType)] || []).filter((item) => {
+      return matchesQuery(item, options.query);
+    }),
+    groupBy: options.groupBy,
+  });
+};
 
 ModelAPI.getItem = async (options) => {
   const table = TABLES[tableName(options.modelType)] || [];

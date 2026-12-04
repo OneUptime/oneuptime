@@ -98,6 +98,9 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     SERVER_LOG,
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationRunner.ts":
     SERVER_LOG,
+  // That a process waits for its turn at the schema migrations (#12890).
+  "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationRunnerLock.ts":
+    SERVER_LOG,
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationWait.ts":
     SERVER_LOG,
   // That a process reads from the primary for a while: Valkey did not answer for the marks of recent writes (#12186).

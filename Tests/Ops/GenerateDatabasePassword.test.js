@@ -40,6 +40,7 @@ const {
   bundledDatabaseState,
   run,
 } = require("../../Scripts/Install/GenerateDatabasePassword");
+const { installModulesRequiredBy } = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT_PATH = "./Scripts/Install/GenerateDatabasePassword.js";
@@ -541,6 +542,28 @@ describe("ENCRYPTION_SECRET", () => {
     },
   );
 
+  test("a placeholder OneUptime does not use, as ENCRYPTION_SECRET_FILE names its key's file, is left alone, and Docker is not asked (#12881)", () => {
+    const settings = settingsOf([
+      "DATABASE_HOST=postgres",
+      `DATABASE_PASSWORD=my-own-password`,
+      `ENCRYPTION_SECRET=${PLACEHOLDER}`,
+      "ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret",
+    ]);
+
+    expect(decideEncryptionSecret(settings, DATABASE_STATE.NOT_CREATED)).toBe(
+      "nothing",
+    );
+    expect(needsDatabaseState(settings)).toBe(false);
+
+    const config = `${withPassword("my-own-password")}\nENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret\n`;
+    const docker = dockerAnswering(DATABASE_STATE.NOT_CREATED);
+    const result = runIn(config, { runDocker: docker.runDocker });
+
+    expect(result.config).toBe(config);
+    expect(result.logged).toEqual([]);
+    expect(docker.calls).toEqual([]);
+  });
+
   test("an install whose database exists keeps its ENCRYPTION_SECRET, placeholder or not, and the start says nothing of it", () => {
     const config = withPassword("my-own-password");
     const result = runIn(config, {
@@ -713,10 +736,10 @@ describe("wiring", () => {
     const rest = start.split(" && ").slice(leading.length);
 
     expect(leading).toContain(`node ${SCRIPT_PATH}`);
-    // Compose starts next, with config.env's settings (WithConfig.sh).
+    // Compose starts next, with config.env's settings (WithConfig.sh), and the doctor when it fails (DoctorOnFailure.sh).
     expect(
       rest[0].startsWith(
-        "sh ./Scripts/Install/WithConfig.sh docker compose up ",
+        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
       ),
     ).toBe(true);
     expect(start.split(SCRIPT_PATH)).toHaveLength(2);
@@ -779,17 +802,12 @@ describe("wiring", () => {
       }
       /*
        * The modules the steps require besides one another: the one every
-       * step marks its lines with, the one that sizes the memory limits, the
-       * one that knows the scale overlay's tiers, and the doctor's list of
-       * defaults changed on purpose, with the config.env editor it uses.
+       * step marks its lines with, the one that sizes the memory limits, and
+       * those npm run doctor reads the log with (Utils/InstallModules.js).
        */
-      for (const file of [
-        "StartOutput.js",
-        "MemoryBudget.js",
-        "ScaleTiers.js",
-        "ChangedDefaults.js",
-        "EditConfig.js",
-      ]) {
+      for (const file of installModulesRequiredBy(
+        fs.readdirSync(path.join(directory, "Scripts", "Install")),
+      )) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
           path.join(directory, "Scripts", "Install", file),

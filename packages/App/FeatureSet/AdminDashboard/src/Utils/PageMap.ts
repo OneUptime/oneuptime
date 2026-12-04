@@ -6,6 +6,7 @@ enum PageMap {
   // What people told this server about how things went (#6832).
   FEEDBACK = "FEEDBACK",
   HEALTH = "HEALTH",
+  HEALTH_HISTORY = "HEALTH_HISTORY",
   HEALTH_CAPACITY = "HEALTH_CAPACITY",
   HEALTH_QUEUES = "HEALTH_QUEUES",
   HEALTH_INSTANCE_LOGS = "HEALTH_INSTANCE_LOGS",

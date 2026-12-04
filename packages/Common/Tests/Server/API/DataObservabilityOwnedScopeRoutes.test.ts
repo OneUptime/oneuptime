@@ -174,6 +174,8 @@ function table(tableId: string, storeId: string, key: string): DataAsset {
 
 let scope: DataObservabilityScope;
 let assetQueries: Array<Record<string, unknown>>;
+// The columns each read of tables asked for, in the same order.
+let assetSelects: Array<Record<string, unknown>>;
 // The queries tables were counted with, by database (#12739).
 let assetAggregates: Array<Record<string, unknown>>;
 let feedQueries: Array<Record<string, unknown>>;
@@ -194,6 +196,7 @@ function tablesFor(query: Record<string, unknown>): Array<DataAsset> {
 function stubSources(): void {
   scope = NARROWED;
   assetQueries = [];
+  assetSelects = [];
   assetAggregates = [];
   feedQueries = [];
 
@@ -217,23 +220,43 @@ function stubSources(): void {
 
   jest.spyOn(DataAssetService, "findBy").mockImplementation((async (findBy: {
     query: Record<string, unknown>;
+    select: Record<string, unknown>;
   }) => {
     assetQueries.push(findBy.query);
+    assetSelects.push(findBy.select);
     return tablesFor(findBy.query);
   }) as never);
 
-  // The tables counted by database, as the database groups them: both tables are late.
+  /*
+   * The tables counted as the database counts them: by database when
+   * grouped (both tables are late), and the Overview's figures when not
+   * (#12987) - neither table dropped or unused.
+   */
   jest
     .spyOn(DataAssetService, "aggregateBy")
     .mockImplementation((async (aggregateBy: {
       query: Record<string, unknown>;
+      groupBy?: Array<unknown> | undefined;
     }) => {
       assetAggregates.push(aggregateBy.query);
 
+      const found: Array<DataAsset> = tablesFor(aggregateBy.query);
+
+      if (!aggregateBy.groupBy) {
+        return [
+          {
+            assetCount: String(found.length),
+            droppedAssetCount: "0",
+            unusedAssetCount: "0",
+            unusedSizeInBytes: "0",
+          },
+        ];
+      }
+
       const counts: Map<string, number> = new Map();
 
-      for (const found of tablesFor(aggregateBy.query)) {
-        const storeId: string = found.dataStoreId!.toString();
+      for (const table of found) {
+        const storeId: string = table.dataStoreId!.toString();
         counts.set(storeId, (counts.get(storeId) || 0) + 1);
       }
 
@@ -560,11 +583,17 @@ describe("the Overview", () => {
     const overview: DataObservabilityOverview =
       await DataObservabilityAPI.getOverview(PROJECT, READER);
 
-    // The late tables by their lateAt, and every table for its figures: both the caller's (#12739).
+    // The late tables by their lateAt (#12739), and the ids of their tables for their schema changes: the caller's.
     expect(lateTablesReads()).toHaveLength(1);
     expectLateTablesRead(lateTablesReads()[0], NARROWED.assetQuery);
     expect(otherTablesReads()).toEqual([NARROWED.assetQuery]);
-    expect(assetAggregates).toEqual([NARROWED.assetQuery]);
+    expect(
+      assetSelects.filter((select: Record<string, unknown>): boolean => {
+        return !select["lateAt"] && !select["assetKey"];
+      }),
+    ).toEqual([{ _id: true }]);
+    // Counted with the same query, never read: the databases holding a table of theirs, and the figures (#12987).
+    expect(assetAggregates).toEqual([NARROWED.assetQuery, NARROWED.assetQuery]);
     expect(overview.assetCount).toBe(1);
     expect(overview.lateAssetCount).toBe(1);
     expect(
@@ -624,9 +653,10 @@ describe("the Overview", () => {
 
     expect(lateTablesReads()).toHaveLength(1);
     expectLateTablesRead(lateTablesReads()[0], { projectId: PROJECT });
-    expect(otherTablesReads()).toEqual([{ projectId: PROJECT }]);
-    // Every database is theirs to see: none is asked for by its tables.
-    expect(assetAggregates).toEqual([]);
+    // No other table read: the whole project's schema changes need no ids (#12987).
+    expect(otherTablesReads()).toEqual([]);
+    // Every database is theirs to see: only the figures are counted.
+    expect(assetAggregates).toEqual([{ projectId: PROJECT }]);
     expect(overview.assetCount).toBe(2);
     expect(overview.lateAssetCount).toBe(2);
     expect(

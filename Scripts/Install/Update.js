@@ -9,6 +9,8 @@ const { spawnSync } = require("child_process");
 const {
   mergeEnvTemplate,
   describeEnterpriseImageTagChanges,
+  describeAddedSettings,
+  describeNoLongerRead,
   ENTERPRISE_TAG_PREFIX,
 } = require("./MergeEnvTemplate");
 const { ok, warn, stop, listed } = require("./StartOutput");
@@ -16,10 +18,20 @@ const {
   parseVersion,
   compareVersions,
   readRunningVersion,
+  previousVersion,
+  writeRunningVersion,
 } = require("./RunningVersion");
 const { setSetting } = require("./EditConfig");
 const { readSettings } = require("./ReplacePlaceholderSecrets");
 const { applyChangedDefaults } = require("./ChangedDefaults");
+const {
+  ROLLING_BACK_URL,
+  checkGoingBack,
+  backupsFolderOf,
+  backupsMadeBy,
+  refusalLines,
+} = require("./RollbackCheck");
+const { PRIVATE_MODE } = require("./ConfigFileAccess");
 
 /*
  * WHY
@@ -47,6 +59,16 @@ const { applyChangedDefaults } = require("./ChangedDefaults");
  *      version in turn, unless `--allow-major-skip` /
  *      `ONEUPTIME_ALLOW_MAJOR_SKIP=true` is set; going up one major version,
  *      it warns, with the link to that version's notes.
+ *
+ *      Going back to an older release is a rollback, which no guard stops
+ *      (#12887). It leaves the database as the newer release left it, so
+ *      the schema migrations since the older release are read first
+ *      (RollbackCheck.js): one that drops or changes what the older release
+ *      uses stops the update, naming the backup that release made to go
+ *      back with instead (npm run rollback). APP_TAG set back by hand to a
+ *      release older than the one that runs - the upgrade guide's way back
+ *      before npm run rollback - goes back to it as ONEUPTIME_UPDATE_TO
+ *      would, with its files as well as its images.
  *   4. A pre-update backup prompt/reminder, so operators do not pull new
  *      images and run their migrations without a PostgreSQL + config.env
  *      backup.
@@ -572,6 +594,15 @@ const planCheckout = (options) => {
   const localVersion = options.localVersion || null;
 
   if (!succeeded(runGit(["rev-parse", "--is-inside-work-tree"], { cwd }))) {
+    if (options.pinnedBack) {
+      log(
+        stop(
+          `This folder is not a git checkout, so its files cannot go back to ${options.updateTo}'s with the images, and nothing was updated or restarted. Put ${options.updateTo}'s files in this folder, keeping config.env, then run npm run update again.`,
+        ),
+      );
+      return { stopped: true };
+    }
+
     if (options.updateTo) {
       log(
         stop(
@@ -744,7 +775,8 @@ const moveCheckout = (plan, options) => {
 /*
  * Sets APP_TAG in config.env to the release ONEUPTIME_UPDATE_TO picked, so
  * npm start runs its images. Without config.env, makes it from the release's
- * config.example.env first, as npm start would.
+ * config.example.env first, as npm start would: private, mode 600, as it
+ * holds every password and key (ConfigFileAccess.js).
  */
 const pinAppTag = (options) => {
   const fileSystem = options.fileSystem || fs;
@@ -760,6 +792,7 @@ const pinAppTag = (options) => {
     fileSystem.writeFileSync(
       configPath,
       fileSystem.readFileSync(templatePath, "utf8"),
+      { mode: PRIVATE_MODE },
     );
     log(
       ok(
@@ -808,7 +841,9 @@ const mergeConfig = (options) => {
 
   const before = fileSystem.readFileSync(configPath, "utf8");
   const template = fileSystem.readFileSync(templatePath, "utf8");
-  const merged = mergeEnvTemplate(template, before);
+  const merged = mergeEnvTemplate(template, before, {
+    release: options.release,
+  });
 
   if (merged.carriedOver.length > 0) {
     log(
@@ -833,12 +868,14 @@ const mergeConfig = (options) => {
     fileSystem.writeFileSync(configPath, moved.contents);
   }
 
-  if (merged.contents !== before) {
-    log(
-      ok(
-        "Added the settings config.example.env gained to config.env, with their defaults. Your own values stay.",
-      ),
-    );
+  // Each setting added, by name: it sits under the template's comment.
+  if (merged.added.length > 0) {
+    log(ok(describeAddedSettings(merged.added)));
+  }
+
+  // A setting a release removed: said, and its line left to the operator.
+  for (const removed of merged.noLongerRead) {
+    log(ok(describeNoLongerRead(removed)));
   }
 
   for (const said of moved.said) {
@@ -981,10 +1018,171 @@ const startingPointOf = (running, appTag, checkoutVersion) => {
 };
 
 /*
+ * The release APP_TAG pins when it is older than the one that runs here and
+ * the checkout is not at it: set back by hand to go back to it, as the
+ * upgrade guide once said to (#12887). null otherwise.
+ */
+const pinnedBackTo = (running, appTag, checkoutVersion) => {
+  const pinned = parseVersion(appTag);
+
+  if (
+    !pinned ||
+    !running.version ||
+    compareVersions(pinned, running.version) >= 0
+  ) {
+    return null;
+  }
+
+  return parseVersion(checkoutVersion) &&
+    compareVersions(pinned, checkoutVersion) === 0
+    ? null
+    : pinned;
+};
+
+// A folder as the lines npm run update prints name it: relative to the checkout when inside it.
+const shownFolder = (cwd, folder) => {
+  const relative = path.relative(cwd, folder);
+
+  return relative && !relative.startsWith("..") && !path.isAbsolute(relative)
+    ? relative
+    : folder;
+};
+
+/*
+ * The newest backup `version` made, as ONEUPTIME_ROLLBACK_RESTORE takes it:
+ * its name, in the folder restore.sh reads (DATABASE_RESTORE_DIRECTORY), or
+ * its path, in the one backup.sh writes to; null when neither has one.
+ * `folder` is the one to name when there is none.
+ */
+const newestBackupBy = (cwd, version, fileSystem) => {
+  const restoreFolder = backupsFolderOf(
+    cwd,
+    readConfigSetting(cwd, "DATABASE_RESTORE_DIRECTORY", fileSystem),
+    fileSystem,
+  );
+  const backupFolder = backupsFolderOf(
+    cwd,
+    readConfigSetting(cwd, "DATABASE_BACKUP_DIRECTORY", fileSystem),
+    fileSystem,
+  );
+  const restorable = backupsMadeBy(restoreFolder, version, fileSystem);
+
+  if (restorable.length > 0) {
+    return { backup: restorable[0], folder: restoreFolder };
+  }
+
+  const written =
+    backupFolder === restoreFolder
+      ? []
+      : backupsMadeBy(backupFolder, version, fileSystem);
+
+  return {
+    backup:
+      written.length > 0
+        ? shownFolder(cwd, path.join(backupFolder, written[0]))
+        : null,
+    folder: restoreFolder,
+  };
+};
+
+/*
+ * What going back from `from` to the older release `target` says, and
+ * whether it may go on (#12887). The database stays as the newer release
+ * left it, so the schema migrations since `target` are read: one that
+ * breaks it stops the update, with the backup to go back with instead.
+ * Going back on a backup `target` made (`restoring`, npm run rollback with
+ * ONEUPTIME_ROLLBACK_RESTORE) needs no check: the backup has its schema.
+ */
+const goingBack = (options) => {
+  const log = options.log;
+  const from = options.from;
+  const target = options.target;
+  const plan = options.plan;
+
+  if (options.restoring) {
+    log(
+      ok(
+        `${target} is older than ${from}, which runs here. The backup ${options.restoring}, which ${target} made, takes the database's place before ${target} starts, so ${from}'s schema migrations go, with what was written since that backup.`,
+      ),
+    );
+    return true;
+  }
+
+  /*
+   * The newest release that ran on this database: an earlier rollback that
+   * restored nothing left its schema migrations there too.
+   */
+  const before = previousVersion(options.cwd, options.fileSystem);
+  const newest = before && compareVersions(before, from) > 0 ? before : from;
+  const isCheckout = plan.kind !== "not-a-checkout";
+  const check = checkGoingBack({
+    runGit: options.runGit,
+    cwd: options.cwd,
+    from: {
+      version: newest,
+      ref: !isCheckout
+        ? null
+        : parseVersion(options.checkoutVersion) &&
+            compareVersions(newest, options.checkoutVersion) === 0
+          ? "HEAD"
+          : newest,
+    },
+    to: { version: target, ref: isCheckout ? plan.move || "HEAD" : null },
+    unreadable: "this folder is not a git checkout",
+  });
+
+  if (!check.checked) {
+    log(
+      warn(
+        `${target} is older than ${from}, which runs here. Going back does not undo ${from}'s database migrations, and whether ${target} runs on them could not be checked (${check.reason}): if OneUptime does not start, restore the backup you took before upgrading to ${from}. How to roll back: ${ROLLING_BACK_URL}`,
+      ),
+    );
+    return true;
+  }
+
+  if (check.breaking.length === 0) {
+    log(
+      ok(
+        check.since === 0
+          ? `${target} is older than ${from}, which runs here, and no schema migration came after it: going back leaves the database as it is, with what was written since.`
+          : `${target} is older than ${from}, which runs here. Going back leaves the database as ${newest} left it, with what was written since: none of the ${check.since} schema migrations since ${target} removes or changes what ${target} uses.`,
+      ),
+    );
+    return true;
+  }
+
+  const found = newestBackupBy(options.cwd, target, options.fileSystem);
+
+  log(
+    stop(
+      `Going back to ${target} would leave it on a database it cannot use, so nothing was updated or restarted, and the checkout is where it was.`,
+    ),
+  );
+
+  for (const line of refusalLines({
+    target: target,
+    from: from,
+    check: check,
+    backup: found.backup,
+    folder: shownFolder(options.cwd, found.folder),
+  })) {
+    log(line);
+  }
+
+  return false;
+};
+
+/*
  * Reads what runs, plans the checkout's move, runs the major-version guard
- * and the pre-update backup, then moves the checkout and merges config.env.
- * Resolves to 1 when any of them stops the update, so npm run update stops
- * before pulling images or restarting anything.
+ * (or, going back, the rollback check) and the pre-update backup, then moves
+ * the checkout and merges config.env. Resolves to 1 when any of them stops
+ * the update, so npm run update stops before pulling images or restarting
+ * anything.
+ *
+ * `rollback`, from npm run rollback (Rollback.js), which says what it does
+ * itself: { backup, restore }. restore() puts the backup that `backup` names
+ * in the database's place once every check has passed, and returns false,
+ * having said why, when it did not.
  */
 const run = async (options) => {
   const given = options || {};
@@ -1006,14 +1204,32 @@ const run = async (options) => {
       ? ENTERPRISE_TAG_PREFIX
       : "";
 
-  log("Updating OneUptime:");
+  const rollback = given.rollback || null;
+  const restoring = rollback && rollback.restore ? rollback.backup : null;
+
+  if (!rollback) {
+    log("Updating OneUptime:");
+  }
 
   const running = await runningVersionOf(given, cwd, env);
+  const pinnedBack = flags.updateTo
+    ? null
+    : pinnedBackTo(running, appTag, checkoutVersion);
+
+  if (pinnedBack) {
+    log(
+      warn(
+        `APP_TAG in config.env is ${appTag}, older than ${running.version}, which runs here, so this update goes back to ${pinnedBack}, with ${pinnedBack}'s files as well as its images.`,
+      ),
+    );
+  }
+
   const plan = planCheckout({
     cwd: cwd,
     log: log,
     runGit: runGit,
-    updateTo: flags.updateTo,
+    updateTo: flags.updateTo || pinnedBack || "",
+    pinnedBack: Boolean(pinnedBack),
     localVersion: checkoutVersion,
   });
 
@@ -1086,11 +1302,21 @@ const run = async (options) => {
     parseVersion(targetVersion) &&
     compareVersions(targetVersion, from.version) < 0
   ) {
-    log(
-      warn(
-        `${targetVersion} is older than ${from.version}, which runs here. Going back does not undo ${from.version}'s database migrations: if OneUptime does not start, restore the backup you took before upgrading to ${from.version}.`,
-      ),
-    );
+    if (
+      !goingBack({
+        cwd: cwd,
+        log: log,
+        runGit: runGit,
+        fileSystem: given.fileSystem,
+        from: from.version,
+        target: parseVersion(targetVersion),
+        checkoutVersion: checkoutVersion,
+        plan: plan,
+        restoring: restoring,
+      })
+    ) {
+      return 1;
+    }
   } else if (
     from.version &&
     parseVersion(targetVersion) &&
@@ -1112,7 +1338,17 @@ const run = async (options) => {
     return 1;
   }
 
+  if (restoring && !rollback.restore()) {
+    return 1;
+  }
+
   if (!moveCheckout(plan, { cwd: cwd, log: log, runGit: runGit })) {
+    if (restoring) {
+      log(
+        `    The database is the backup ${restoring} now, and OneUptime is stopped. Once git can check out ${plan.tag} (git status shows what is in the way), start ${plan.tag} on it: git checkout ${plan.tag} && ${PIN_COMMAND} ${tagPrefix}${plan.tag} && npm start`,
+      );
+    }
+
     return 1;
   }
 
@@ -1133,6 +1369,20 @@ const run = async (options) => {
     release: readPackageVersion(cwd, fileSystem) || "",
     keep: flags.keepOldDefaults,
   });
+
+  /*
+   * The release that ran until now, as read from it: npm start moves it to
+   * .oneuptime/previous-version once it records the one it starts, for
+   * npm run rollback to go back to - also when the release that ran was one
+   * whose npm start recorded nothing (#12887).
+   */
+  if (running.version && running.source !== "recorded") {
+    try {
+      writeRunningVersion(cwd, running.version, fileSystem);
+    } catch (_error) {
+      // npm start still records the release it starts.
+    }
+  }
 
   return 0;
 };
@@ -1171,6 +1421,7 @@ module.exports = {
   describeUpgradeSteps,
   handlePreUpdateBackup,
   newestReleaseOf,
+  runningVersionOf,
   planCheckout,
   moveCheckout,
   pinAppTag,

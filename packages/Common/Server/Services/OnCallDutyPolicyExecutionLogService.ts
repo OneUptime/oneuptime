@@ -2200,6 +2200,102 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * HOLDS A RUN THAT REACHED NOBODY UNTIL A SCHEDULE'S ON-CALL HOURS BEGIN
+   * (#12654).
+   *
+   * A run that went through its levels and reached nobody, because a
+   * schedule of its policy is in its off hours - nobody is meant to be on
+   * call in it now - used to end having notified nobody: a page at 22:00 to
+   * a team on call 08:00 to 16:00 was never sent. It waits instead, as a
+   * run held for working hours does (OnCallDutyPolicyRunWait): Waiting, its
+   * moment the moment the schedule's on-call hours begin, its message
+   * "Waiting for on-call hours. Paging starts Mon 08:00 (Europe/Copenhagen)."
+   * The worker starts it again from its first level then
+   * (ExecutePendingExecutions, startWaitingRun) - or ends it, unpaged, if
+   * its record was acknowledged or resolved meanwhile. Its place in the
+   * levels is cleared, so it starts as a run that waited from the start
+   * does; its pass is kept, so it repeats no more than its policy says.
+   *
+   * Held with one atomic conditional UPDATE from Executing, so a run that
+   * ended meanwhile - its record acknowledged - is left as it is. Its
+   * record's feed and its Slack and Microsoft Teams message say it waits,
+   * for whom and until when. Returns whether this call held it.
+   */
+  @CaptureSpan()
+  public async holdRunForOnCallHours(data: {
+    run: Model;
+    // When the schedule's on-call hours begin: when paging starts again.
+    pagingStartsAt: Date;
+    // The schedule in its off hours, and the zone its hours are told in.
+    scheduleName?: string | undefined;
+    timezone?: string | undefined;
+    now: Date;
+  }): Promise<boolean> {
+    const run: Model = data.run;
+
+    const statusMessage: string = getOnCallPolicyRunWaitingMessage({
+      pagingStartsAt: data.pagingStartsAt,
+      timezone: data.timezone,
+      now: data.now,
+      isWaitingForWorkingHours: false,
+      isWaitingForOnCallHours: true,
+    });
+
+    const result: UpdateResult = await this.getRepository().update(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      {
+        _id: run.id!.toString(),
+        status: OnCallDutyPolicyStatus.Executing,
+      } as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      {
+        status: OnCallDutyPolicyStatus.Waiting,
+        statusMessage: statusMessage,
+        pagingStartsAt: data.pagingStartsAt,
+        lastExecutedEscalationRuleId: null,
+        lastExecutedEscalationRuleOrder: null,
+        lastEscalationRuleExecutedAt: null,
+        executeNextEscalationRuleInMinutes: 0,
+      } as any,
+    );
+
+    if ((result.affected || 0) === 0) {
+      return false;
+    }
+
+    OnCallPolicyRunMessage.refresh(run.id);
+
+    // Nothing about the feed may undo the hold: the run pages when it ends.
+    try {
+      const policyLink: MarkdownText | null = this.isTriggeredByRecord(run)
+        ? await this.getPolicyLink(run)
+        : null;
+
+      if (policyLink) {
+        await this.addToRecordFeed({
+          run: run,
+          feedInfoInMarkdown: OnCallFeedText.getRunHeldForOnCallHoursMarkdown({
+            policyLink: policyLink,
+            scheduleName: data.scheduleName,
+            waitingMessage: statusMessage,
+          }),
+          displayColor: this.getDisplayColorByStatus(
+            OnCallDutyPolicyStatus.Waiting,
+          ),
+        });
+      }
+    } catch (err) {
+      logger.error(
+        `Could not say in the feed that on-call execution log ${run.id!.toString()} waits for on-call hours; it waits all the same.`,
+        { projectId: run.projectId?.toString() } as LogAttributes,
+      );
+      logger.error(err as Error);
+    }
+
+    return true;
+  }
+
+  /*
    * HANDS A RUN WHOSE START FAILED TO ITS ESCALATION (issue #8167).
    *
    * Starting a run that waited is claimed by moving it from Waiting to

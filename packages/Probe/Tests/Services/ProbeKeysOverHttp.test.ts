@@ -750,8 +750,18 @@ describe.each([
         "Error reporting the collection of cloud",
       );
       expect(printed.join("\n")).toContain("/probe/vmware/collection");
-      // The request is logged with its headers, the key's among them.
-      expect(printed.join("\n")).toContain("x-oneuptime-probe-key");
+      /*
+       * The request is logged with its headers, the key's among them: whole
+       * in the recent logs, as console prints an object a few levels deep.
+       */
+      expect(
+        probe.logger
+          .getRecentLogs()
+          .map((entry: { message: string }): string => {
+            return entry.message;
+          })
+          .join("\n"),
+      ).toContain("x-oneuptime-probe-key");
       expectNoKeyIn(probe);
 
       for (const form of [probeKey, encodeURIComponent(probeKey)]) {

@@ -35,7 +35,9 @@ import React, {
  * many there are now), ClickHouse's telemetry - and what is lost; it backs
  * the current data up first unless that is unticked (and says what that
  * costs); it says what OneUptime does while it restores; and the Restore
- * button waits for "restore" to be typed.
+ * button waits for "restore" to be typed - and, for a backup made with
+ * another ENCRYPTION_SECRET, for the box that says what that means to be
+ * ticked (#12874).
  *
  * What it says comes from the server's own check of the backup (POST
  * /backup/restore-preview), read again when what is chosen changes; a
@@ -60,6 +62,14 @@ export const RESTORE_PROBLEMS_FOR_THE_WHOLE_BACKUP: ReadonlySet<string> =
     "manifest-unreadable",
     "newer-version",
   ]);
+
+/*
+ * The warning the master admin ticks before Restore unlocks (#12874), as
+ * the server asks (RestorePreview's RESTORE_WARNINGS_TO_ACKNOWLEDGE): a
+ * backup made with another ENCRYPTION_SECRET.
+ */
+export const RESTORE_WARNING_TO_ACKNOWLEDGE: string =
+  "encryption-secret-differs";
 
 export interface ComponentProps {
   backup: BackupRun;
@@ -191,6 +201,8 @@ const RestoreBackupModal: FunctionComponent<ComponentProps> = (
   const [includesClickhouse, setIncludesClickhouse] =
     useState<boolean>(backupHasClickhouse);
   const [takeBackupFirst, setTakeBackupFirst] = useState<boolean>(true);
+  const [isEncryptionSecretAcknowledged, setIsEncryptionSecretAcknowledged] =
+    useState<boolean>(false);
   const [typed, setTyped] = useState<string>("");
   const [preview, setPreview] = useState<RestorePreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -270,12 +282,19 @@ const RestoreBackupModal: FunctionComponent<ComponentProps> = (
     typed,
     name: RESTORE_CONFIRMATION_WORD,
   });
+  // A backup made with another ENCRYPTION_SECRET restores only once ticked.
+  const needsEncryptionSecretAcknowledged: boolean = warnings.some(
+    (issue: RestoreIssue): boolean => {
+      return issue.code === RESTORE_WARNING_TO_ACKNOWLEDGE;
+    },
+  );
   const canRestore: boolean =
     hasChoice &&
     !isChecking &&
     !previewError &&
     Boolean(preview) &&
     problems.length === 0 &&
+    (!needsEncryptionSecretAcknowledged || isEncryptionSecretAcknowledged) &&
     isConfirmed &&
     !isStarting;
 
@@ -339,6 +358,9 @@ const RestoreBackupModal: FunctionComponent<ComponentProps> = (
         includesClickhouse,
         takeBackupFirst,
         confirmation: typed.trim(),
+        ...(needsEncryptionSecretAcknowledged
+          ? { acknowledgedWarnings: [RESTORE_WARNING_TO_ACKNOWLEDGE] }
+          : {}),
       });
 
       setIsStarting(false);
@@ -505,6 +527,25 @@ const RestoreBackupModal: FunctionComponent<ComponentProps> = (
                 </div>
               )}
             </div>
+
+            {needsEncryptionSecretAcknowledged ? (
+              <div
+                className="rounded-lg border border-amber-300 bg-amber-50/40 px-4 py-3"
+                data-testid="restore-backup-encryption-secret"
+              >
+                <CheckboxElement
+                  title={BackupsCopy.restoreAcknowledgeEncryptionSecretTitle}
+                  description={
+                    BackupsCopy.restoreAcknowledgeEncryptionSecretText
+                  }
+                  value={isEncryptionSecretAcknowledged}
+                  dataTestId="restore-backup-encryption-secret-checkbox"
+                  onChange={setIsEncryptionSecretAcknowledged}
+                />
+              </div>
+            ) : (
+              <></>
+            )}
 
             <div className="rounded-lg bg-gray-50 px-4 py-3 text-sm text-gray-600">
               <div className="font-medium text-gray-900">

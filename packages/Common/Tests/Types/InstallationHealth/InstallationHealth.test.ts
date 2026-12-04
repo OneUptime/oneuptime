@@ -10,6 +10,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+  INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
   INSTALLATION_HEALTH_POSTGRES_REPLICA_FALLBACK_WORDS,
   INSTALLATION_HEALTH_SETUP_FIX,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
@@ -35,6 +36,10 @@ import InstallationHealthUtil, {
   VALKEY_MEMORY_WARN_PERCENT,
   VALKEY_REJECTED_CONNECTIONS_FIX_COUNT,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import InstallationHealthSetupReason, {
+  INSTALLATION_HEALTH_SETUP_REASON_WORDS,
+  MAX_INSTALLATION_HEALTH_SETUP_REASON_LENGTH,
+} from "../../../Types/InstallationHealth/InstallationHealthSetupReason";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
 import {
   ProbeFleetDiagnosticsSummary,
@@ -60,12 +65,18 @@ import {
 } from "../../../Types/ServerSending/ServerSendingStatus";
 import ServerSetupChecklistUtil, {
   SERVER_SETUP_STATUS_WORDS,
+  ServerInstallKind,
   ServerSetupCheckId,
   ServerSetupChecklistAnswer,
   ServerSetupChoiceKind,
   ServerSetupFacts,
+  ServerSetupStatus,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import {
+  BackupScriptOffsiteOutcome,
+  BackupScriptRefusal,
+} from "../../../Types/Backup/BackupScriptRun";
 import path from "path";
 
 /*
@@ -169,7 +180,9 @@ function healthyFacts(
         totalInBytes: 100 * GB,
       },
     ],
-    queues: [{ name: "Worker", waiting: 3 }],
+    // A server works it, and its scheduled jobs are on time (#12927).
+    queues: [{ name: "Worker", waiting: 3, workers: 2, overdue: 0 }],
+    ownChecks: { alertsLateSince: null, capacityLateSince: null },
     version: {
       current: "14.0.108",
       latest: "14.0.108",
@@ -228,7 +241,35 @@ describe("a healthy server", () => {
       products: null,
       addressProof: "nonce.signature",
       checkedAt: EARLIER,
+      // A reader that did not say how the server was installed (#12793).
+      installKind: ServerInstallKind.Unknown,
     });
+  });
+
+  // #12897: for npm start, which schedules npm run backup unless they are on.
+  test("its answer says whether the Enterprise Edition's scheduled backups are on, when it was asked", () => {
+    for (const isOn of [true, false, null]) {
+      expect(
+        InstallationHealthUtil.getAnswer({
+          facts: healthyFacts({ areScheduledBackupsOn: isOn }),
+          addressProof: null,
+          checkedAt: EARLIER,
+        }).areScheduledBackupsOn,
+      ).toBe(isOn);
+    }
+
+    expect(
+      "areScheduledBackupsOn" in
+        JSON.parse(
+          JSON.stringify(
+            InstallationHealthUtil.getAnswer({
+              facts: healthyFacts(),
+              addressProof: null,
+              checkedAt: EARLIER,
+            }),
+          ),
+        ),
+    ).toBe(false);
   });
 });
 
@@ -1015,7 +1056,7 @@ describe("the server setup checklist, in its own words", () => {
     );
   });
 
-  test("a failing channel says since when", () => {
+  test("a failing channel says since when, and what its provider said (#12942)", () => {
     const finding: InstallationHealthFinding = only(
       healthyFacts({
         serverSetup: checklist({
@@ -1028,9 +1069,108 @@ describe("the server setup checklist, in its own words", () => {
     );
 
     expect(finding.id).toBe("setup-email");
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
     expect(finding.sentence).toBe(
-      "Failing: emails have not gone out since 2026-11-10 09:30 UTC.",
+      "Failing: emails have not gone out since 2026-11-10 09:30 UTC. smtp.example.com said: 535 Authentication failed",
     );
+  });
+
+  // #12897: a run backup.sh refused for want of room says so, as Server Setup does.
+  test("a backup refused for lack of disk space says so, and since when", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          lastBackup: null,
+          lastScriptBackup: {
+            at: EARLIER,
+            succeeded: false,
+            sizeInBytes: null,
+            refused: BackupScriptRefusal.NoRoom,
+          },
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-backups");
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.sentence).toBe(
+      "Failing: the last backup failed on 2026-11-10 09:30 UTC for lack of disk space.",
+    );
+  });
+
+  // #12899: a backup whose copy off the server failed says that, not that the backup failed.
+  test("a backup that was not copied off the server says so, and since when; one that was says nothing", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          lastBackup: null,
+          lastScriptBackup: {
+            at: EARLIER,
+            succeeded: true,
+            sizeInBytes: 2048,
+            offsite: BackupScriptOffsiteOutcome.Failed,
+          },
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-backups");
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.sentence).toBe(
+      "Failing: the last backup, on 2026-11-10 09:30 UTC, was not copied off the server.",
+    );
+
+    // A run that just finished, so that it is not out of date either.
+    const justNow: string = new Date().toISOString();
+
+    for (const offsite of [
+      BackupScriptOffsiteOutcome.Ok,
+      BackupScriptOffsiteOutcome.Skipped,
+    ]) {
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            serverSetup: checklist({
+              lastBackup: null,
+              lastScriptBackup: {
+                at: justNow,
+                succeeded: true,
+                sizeInBytes: 2048,
+                offsite: offsite,
+              },
+            }),
+          }),
+        ).filter((entry: InstallationHealthFinding) => {
+          return entry.id === "setup-backups";
+        }),
+      ).toEqual([]);
+    }
+  });
+
+  test("a failing channel that says no why, or not whom it was sent through, says since when alone", () => {
+    for (const facts of [
+      { lastFailure: null, sentThrough: "smtp.example.com" },
+      { lastFailure: "535 Authentication failed", sentThrough: null },
+    ]) {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          serverSetup: checklist({
+            email: {
+              ...channel(
+                ServerSendingChannel.Email,
+                ServerSendingState.Failing,
+              ),
+              lastFailure: facts.lastFailure,
+            },
+            emailSentThrough: facts.sentThrough,
+          }),
+        }),
+      );
+
+      expect(finding.sentence).toBe(
+        "Failing: emails have not gone out since 2026-11-10 09:30 UTC.",
+      );
+    }
   });
 
   test("a step an admin chose to do without is finished: nothing to say", () => {
@@ -1057,6 +1197,208 @@ describe("the server setup checklist, in its own words", () => {
         }),
       ),
     ).toEqual([]);
+  });
+});
+
+/*
+ * #12942: a failing channel says why - what its provider said - in Admin
+ * Health, `npm run doctor` and the support bundle, as the Setup page says
+ * it; and SMS, calls or push that was set up and now fails is something to
+ * fix, so `npm run doctor` exits 1 for it.
+ */
+describe("a failing channel says why, and one that pages people is to fix", () => {
+  const TWILIO_SAID: string = "Authenticate";
+
+  function failing(
+    name: ServerSendingChannel,
+    lastFailure: string,
+    more: Partial<ServerChannelStatus> = {},
+  ): ServerChannelStatus {
+    return {
+      ...channel(name, ServerSendingState.Failing),
+      lastFailure: lastFailure,
+      ...more,
+    };
+  }
+
+  test("SMS that Twilio refuses: to fix, with what Twilio said", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          sms: failing(ServerSendingChannel.SMS, TWILIO_SAID),
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-sms-and-calls");
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
+    expect(finding.words).toBe(
+      INSTALLATION_HEALTH_SETUP_REASON_WORDS.smsAndCalls,
+    );
+    expect(finding.sentence).toBe(
+      "Failing: SMS or calls have not gone out since 2026-11-10 09:30 UTC. Twilio said: Authenticate",
+    );
+    expect(finding.values).toEqual({
+      time: "2026-11-10 09:30 UTC",
+      reason: TWILIO_SAID,
+      sentThrough: "Twilio",
+    });
+  });
+
+  test("SMS the carriers did not deliver: says they were not delivered, and why", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          sms: failing(
+            ServerSendingChannel.SMS,
+            "Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
+            { isUndelivered: true },
+          ),
+        }),
+      }),
+    );
+
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
+    expect(finding.words).toBe(
+      INSTALLATION_HEALTH_SETUP_REASON_WORDS.smsAndCallsUndelivered,
+    );
+    expect(finding.sentence).toBe(
+      "Failing: SMS or calls sent since 2026-11-10 09:30 UTC were not delivered. Twilio said: Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
+    );
+  });
+
+  test("push that fails: to fix, with what was answered", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          push: failing(
+            ServerSendingChannel.Push,
+            "Request failed to https://oneuptime.com/api/notification/push-relay/send. Connection refused",
+          ),
+        }),
+      }),
+    );
+
+    expect(finding.id).toBe("setup-browser-push");
+    expect(finding.level).toBe(InstallationHealthLevel.Fix);
+    expect(finding.sentence).toBe(
+      "Failing: push notifications have not gone out since 2026-11-10 09:30 UTC. The push service said: Request failed to https://oneuptime.com/api/notification/push-relay/send. Connection refused",
+    );
+  });
+
+  test("SMS not set up, or set up and not tried yet: worth a look, as before", () => {
+    for (const state of [
+      ServerSendingState.NotSetUp,
+      ServerSendingState.Untested,
+    ]) {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          serverSetup: checklist({
+            sms: channel(ServerSendingChannel.SMS, state),
+            call: channel(
+              ServerSendingChannel.Call,
+              ServerSendingState.NotSetUp,
+            ),
+          }),
+        }),
+      );
+
+      expect({ state, level: finding.level }).toEqual({
+        state,
+        level: InstallationHealthLevel.Warn,
+      });
+      expect(finding.values["reason"]).toBeUndefined();
+    }
+  });
+
+  test("a reason as long as a page is cut to what a line shows, on one line", () => {
+    const finding: InstallationHealthFinding = only(
+      healthyFacts({
+        serverSetup: checklist({
+          sms: failing(
+            ServerSendingChannel.SMS,
+            `Refused:\n${"x".repeat(1000)}`,
+          ),
+        }),
+      }),
+    );
+
+    expect(finding.values["reason"]!.length).toBe(
+      MAX_INSTALLATION_HEALTH_SETUP_REASON_LENGTH,
+    );
+    expect(finding.values["reason"]!.startsWith("Refused: x")).toBe(true);
+    expect(finding.values["reason"]!.endsWith("…")).toBe(true);
+  });
+
+  test("npm run doctor prints the SMS finding with Twilio's words, as something to fix", () => {
+    const doctor: {
+      serverFindings: (
+        response: unknown,
+        publicUrl: string,
+      ) => Array<{ level: string; message: string; fix: string | null }>;
+    } = requireScript("Scripts/Install/Doctor.js");
+
+    const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer({
+      facts: healthyFacts({
+        serverSetup: checklist({
+          sms: failing(ServerSendingChannel.SMS, TWILIO_SAID),
+        }),
+      }),
+      addressProof: null,
+      checkedAt: EARLIER,
+    });
+
+    const printed: Array<{
+      level: string;
+      message: string;
+      fix: string | null;
+    }> = doctor.serverFindings(
+      { status: 200, json: JSON.parse(JSON.stringify(answer)) },
+      "https://oneuptime.example.com",
+    );
+
+    // Worst first, and the only one to fix: the doctor exits 1 for it.
+    expect(printed[0]).toEqual(
+      expect.objectContaining({
+        level: "fix",
+        message:
+          "SMS and calls: Failing: SMS or calls have not gone out since 2026-11-10 09:30 UTC. Twilio said: Authenticate",
+      }),
+    );
+    expect(
+      printed.filter((line: { level: string }): boolean => {
+        return line.level === "fix";
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("what each provider said is scrubbed where the facts are read, the checks' and their channels'", () => {
+    const answer: ServerSetupChecklistAnswer = checklist({
+      sms: failing(ServerSendingChannel.SMS, "Refused: Bearer abc.def.ghi"),
+    });
+
+    const scrubbed: ServerSetupChecklistAnswer =
+      InstallationHealthSetupReason.withScrubbedReasons(
+        answer,
+        (text: string): string => {
+          return text.replace(/Bearer \S+/g, "Bearer ***REDACTED***");
+        },
+      );
+
+    expect(JSON.stringify(scrubbed)).not.toContain("abc.def.ghi");
+    expect(
+      ServerSetupChecklistUtil.getCheck(
+        scrubbed,
+        ServerSetupCheckId.SmsAndCalls,
+      )!.reason,
+    ).toBe("Refused: Bearer ***REDACTED***");
+    // Nothing else changes.
+    expect(
+      ServerSetupChecklistUtil.getCheck(
+        scrubbed,
+        ServerSetupCheckId.SmsAndCalls,
+      )!.status,
+    ).toBe(ServerSetupStatus.Failing);
   });
 });
 
@@ -1798,6 +2140,13 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(findings[0]!.level).toBe(InstallationHealthLevel.Fix);
       expect(findings[0]!.fixSentence).toContain("NODE_EXTRA_CA_CERTS");
       expect(findings[1]!.level).toBe(InstallationHealthLevel.Fix);
+      /*
+       * On a running install, a new value alone makes every stored
+       * credential unreadable: the fix names the rotation (#12875).
+       */
+      expect(findings[1]!.fixSentence).toBe(
+        "On an install that already stores credentials, rotate it with npm run rotate-encryption-secret (Docker Compose) or the rotation Job (Kubernetes): changing the value alone makes stored credentials unreadable.",
+      );
       expect(findings[2]!.level).toBe(InstallationHealthLevel.Warn);
       expect(findings[2]!.sentence).toContain("POSTGRES_PORT, REDIS_PORT");
 
@@ -1855,6 +2204,84 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
           ),
         ).toEqual([]);
       }
+    });
+
+    test("ENCRYPTION_SECRET that is not the key the database was encrypted with is a Fix, in the issue's words, with its guide (#12874)", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: { encryptionKeyCheck: "mismatch" },
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.EncryptionSecretMismatch,
+      ]);
+
+      const finding: InstallationHealthFinding = findings[0]!;
+
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.title).toBe("Encryption secret");
+      expect(finding.sentence).toBe(
+        "ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.",
+      );
+      expect(finding.fixSentence).toBe(
+        "Set ENCRYPTION_SECRET back to the value it had when the data was written (your config.env backup, the <release>-secrets Secret, or your secret store).",
+      );
+      expect(finding.guidePath).toBe(
+        INSTALLATION_HEALTH_GUIDES.encryptionSecretMismatch,
+      );
+
+      // In development too: the data is unreadable wherever it runs.
+      expect(
+        ids(
+          InstallationHealthUtil.evaluate(
+            healthyFacts({
+              runtimeConfig: {
+                encryptionKeyCheck: "mismatch",
+                isDevelopment: true,
+              },
+            }),
+          ),
+        ),
+      ).toEqual([InstallationHealthFindingId.EncryptionSecretMismatch]);
+    });
+
+    test("ENCRYPTION_SECRET that matches is no finding; one that could not be checked is a warning while PostgreSQL answers (#12874)", () => {
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: { encryptionKeyCheck: "matches" },
+          }),
+        ),
+      ).toEqual([]);
+
+      const unchecked: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            runtimeConfig: { encryptionKeyCheck: "unknown" },
+          }),
+        );
+
+      expect(ids(unchecked)).toEqual([
+        InstallationHealthFindingId.EncryptionSecretUnchecked,
+      ]);
+      expect(unchecked[0]!.level).toBe(InstallationHealthLevel.Warn);
+      expect(unchecked[0]!.sentence).toBe(
+        "OneUptime could not check whether ENCRYPTION_SECRET is the key this database was encrypted with.",
+      );
+
+      // PostgreSQL down says so itself; this would only repeat it.
+      expect(
+        ids(
+          InstallationHealthUtil.evaluate(
+            healthyFacts({
+              isPostgresConnected: false,
+              runtimeConfig: { encryptionKeyCheck: "unknown" },
+            }),
+          ),
+        ),
+      ).not.toContain(InstallationHealthFindingId.EncryptionSecretUnchecked);
     });
 
     test("TLS certificates: expired (Fix), repeated ACME renewal failures (Fix), expiring soon (Warn)", () => {
@@ -2021,6 +2448,74 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(findings[1]!.adminPath).toBe(
         INSTALLATION_HEALTH_ADMIN_PATHS.telegram,
       );
+    });
+
+    test("a failing messaging channel says since when, in the reader's zone, when the server says (#12951)", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          extendedSendingChannels: [
+            {
+              channel: "telegram",
+              state: ServerSendingState.Failing,
+              lastFailure: "Unauthorized",
+              failingSince: EARLIER,
+            },
+          ],
+        }),
+      );
+
+      expect(finding.words).toBe(
+        INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
+      );
+      expect(finding.times).toEqual({ since: EARLIER });
+      expect(finding.sentence).toBe(
+        "Telegram notifications have been failing since 2026-11-10 09:30 UTC: Unauthorized",
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+
+      // An older server, or a time that is none: said as before, without it.
+      for (const failingSince of [undefined, null, "not a time"]) {
+        const older: InstallationHealthFinding = only(
+          healthyFacts({
+            extendedSendingChannels: [
+              {
+                channel: "telegram",
+                state: ServerSendingState.Failing,
+                lastFailure: "Unauthorized",
+                failingSince: failingSince,
+              },
+            ],
+          }),
+        );
+
+        expect(older.words).not.toBe(
+          INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
+        );
+        expect(older.times).toBeUndefined();
+        expect(older.sentence).toContain("Unauthorized");
+      }
+
+      // And it survives the trip to the doctor and back.
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: healthyFacts({
+            extendedSendingChannels: [
+              {
+                channel: "whatsapp",
+                state: ServerSendingState.Failing,
+                lastFailure: "Invalid token",
+                failingSince: EARLIER,
+              },
+            ],
+          }),
+          addressProof: null,
+          checkedAt: EARLIER,
+        },
+      );
+
+      expect(
+        InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer))),
+      ).toEqual(answer);
     });
 
     test("getAnswer records all new checks and parseAnswer round-trips every Day 2 finding", () => {

@@ -1,5 +1,5 @@
+{{- define "oneuptime.altinity.installation" }}
 {{- $altinity := .Values.clickhouseOperator.altinity }}
-{{- if $altinity.enabled }}
 {{- /* The user the app connects as (its CLICKHOUSE_USER, which oneuptime.envValue writes without the whitespace around it). */}}
 {{- $username := $altinity.auth.username | default "oneuptime" | toString | trim }}
 {{- $altEffResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "clickhouse" "Configured" $altinity.resources) | fromYaml }}
@@ -20,7 +20,7 @@
 {{- end }}
 {{- $altStorageEnv := "" }}
 {{- if ($altinity.storage).enabled }}
-{{- $altStorageEnv = include "oneuptime.clickhouse.tieredStorageEnv" (dict "Storage" $altinity.storage) | trim }}
+{{- $altStorageEnv = include "oneuptime.clickhouse.tieredStorageEnv" (dict "Storage" $altinity.storage "Release" .Release "KeyPrefix" "clickhouse-altinity-storage" "ValuePrefix" "clickhouseOperator.altinity.storage") | trim }}
 {{- end }}
 apiVersion: clickhouse.altinity.com/v1
 kind: ClickHouseInstallation
@@ -41,6 +41,12 @@ metadata:
     # (kubectl delete chi <release>-clickhouse-altinity). Its volumes are
     # Retain below, so even that keeps the data until the claims are deleted.
     helm.sh/resource-policy: keep
+    # Helm's ownership, which Helm also sets itself: written here so that the
+    # installation the cutover of clickhouseOperator.altinity.migrateFrom
+    # creates from a hook (templates/clickhouse-altinity-move.yaml) is one the
+    # next upgrade can take over.
+    meta.helm.sh/release-name: {{ .Release.Name }}
+    meta.helm.sh/release-namespace: {{ .Release.Namespace }}
 spec:
   defaults:
     templates:
@@ -243,6 +249,19 @@ spec:
           resources:
             requests:
               storage: {{ include "oneuptime.effectivePersistenceSize" (dict "Values" .Values "Service" "clickhouse" "Configured" ($altinity.persistence.size | default "25Gi") "StockDefault" "25Gi") | quote }}
+{{- end }}
+{{- /*
+  While clickhouseOperator.altinity.migrateFrom switches an existing install
+  over, the cutover's hook creates the installation and waits for it to run
+  before OneUptime switches (templates/clickhouse-altinity-move.yaml), and the
+  release takes it over in the next upgrade
+  (oneuptime.altinity.installationRendered).
+*/}}
+{{- if include "oneuptime.altinity.installationRendered" . }}
+{{- include "oneuptime.altinity.installation" . }}
+{{- end }}
+{{- if include "oneuptime.clickhouse.onAltinity" . }}
+{{- $altinity := .Values.clickhouseOperator.altinity }}
 {{- $altPdb := $altinity.podDisruptionBudget | default dict }}
 {{- $altReplicas := int (include "oneuptime.altinity.replicas" .) }}
 {{- $altPdbEnabled := gt $altReplicas 1 }}

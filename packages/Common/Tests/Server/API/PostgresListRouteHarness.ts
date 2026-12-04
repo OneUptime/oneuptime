@@ -19,6 +19,8 @@ import Response from "../../../Server/Utils/Response";
 import Entities from "../../../Models/DatabaseModels/Index";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { DASHBOARD_HOME_OVERVIEW_ROUTE } from "../../../Types/Dashboard/DashboardHomeOverview";
 import Dictionary from "../../../Types/Dictionary";
 import NotFoundException from "../../../Types/Exception/NotFoundException";
 import { JSONObject } from "../../../Types/JSON";
@@ -143,6 +145,12 @@ export default class PostgresListRouteHarness {
   private dataSource: DataSource | null = null;
   // The headers the last answer set (res.set), by name.
   private lastAnswerHeaders: Dictionary<string> = {};
+  /*
+   * The dashboard's reads routed through the server (routeModelAPIReads,
+   * routeHomeOverviewPosts), in the order they were sent: each waits for the
+   * one before it, answered or refused.
+   */
+  private readsInLine: Promise<unknown> = Promise.resolve();
 
   public constructor(data: { schemaPrefix: string; tables: Array<string> }) {
     this.schema = `${data.schemaPrefix}_${ObjectID.generate()
@@ -853,7 +861,6 @@ export default class PostgresListRouteHarness {
     projectId: ObjectID;
   }): Array<ListRequest> {
     const reads: Array<ListRequest> = [];
-    let previous: Promise<unknown> = Promise.resolve();
 
     getJestSpyOn(ModelAPI, "getList").mockImplementation((async (options: {
       modelType: { new (): BaseModel };
@@ -877,16 +884,9 @@ export default class PostgresListRouteHarness {
 
       reads.push(request);
 
-      const answered: Promise<ListedPage> = previous.then(() => {
+      const page: ListedPage = await this.inLine((): Promise<ListedPage> => {
         return this.list(request);
       });
-
-      // The next read waits for this one, answered or refused.
-      previous = answered.catch(() => {
-        return undefined;
-      });
-
-      const page: ListedPage = await answered;
 
       return {
         data: page.rows,
@@ -897,6 +897,73 @@ export default class PostgresListRouteHarness {
     }) as never);
 
     return reads;
+  }
+
+  /*
+   * Home's one request (#12710), as the Dashboard's own code sends it: every
+   * API.post to /dashboard/home-overview answered by postJsonObject, as the
+   * member, in one line with the reads routeModelAPIReads answers, so Home's
+   * read code runs as it runs in the browser. A route that refuses it throws
+   * the server's own error at the Dashboard, as a refused list read does.
+   * Any other POST is refused. Restored with the other mocks (tearDown). The
+   * bodies are kept, in order, as the server got them.
+   */
+  public routeHomeOverviewPosts(data: {
+    userId: ObjectID;
+    projectId: ObjectID;
+  }): Array<JSONObject> {
+    const bodies: Array<JSONObject> = [];
+
+    getJestSpyOn(API, "post").mockImplementation((async (options: {
+      url?: unknown;
+      data?: unknown;
+    }): Promise<HTTPResponse<JSONObject>> => {
+      const url: string = String(options.url || "");
+
+      if (!url.includes(DASHBOARD_HOME_OVERVIEW_ROUTE)) {
+        throw new Error(`No route here answers POST ${url}.`);
+      }
+
+      // Through JSON, as the browser sends it.
+      const body: JSONObject = JSON.parse(
+        JSON.stringify(options.data || {}),
+      ) as JSONObject;
+
+      bodies.push(body);
+
+      const answer: JSONObject = await this.inLine((): Promise<JSONObject> => {
+        return this.postJsonObject({
+          uri: DASHBOARD_HOME_OVERVIEW_ROUTE,
+          body: body,
+          userId: data.userId,
+          projectId: data.projectId,
+        });
+      });
+
+      return new HTTPResponse<JSONObject>(200, answer, {});
+    }) as never);
+
+    return bodies;
+  }
+
+  /*
+   * Once every routed read sent so far is answered or refused: a page whose
+   * batch was refused part way still sends the reads it had started.
+   */
+  public async readsSettled(): Promise<void> {
+    await this.readsInLine;
+  }
+
+  // A routed read, sent once every read sent before it is answered or refused.
+  private inLine<T>(read: () => Promise<T>): Promise<T> {
+    const answered: Promise<T> = this.readsInLine.then(read);
+
+    // The next read waits for this one, answered or refused.
+    this.readsInLine = answered.catch(() => {
+      return undefined;
+    });
+
+    return answered;
   }
 
   /*

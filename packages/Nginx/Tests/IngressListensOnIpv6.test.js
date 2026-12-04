@@ -40,6 +40,7 @@ const {
   readNginxConf,
   readTemplate,
 } = require("./NginxConfigParser");
+const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
 
 const template = readTemplate();
@@ -270,11 +271,11 @@ function mainConfIn(prefix) {
     });
 }
 
-// The rendered server config, with the log folder its access_log lines name moved too.
+// The rendered server config, with the folders of its logs and caches moved too.
 function writeServerConf(prefix, rendered) {
   fs.writeFileSync(
     path.join(prefix, "conf.d", "default.conf"),
-    rendered.replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`),
+    defaultConfInPrefix(rendered, prefix),
   );
 }
 

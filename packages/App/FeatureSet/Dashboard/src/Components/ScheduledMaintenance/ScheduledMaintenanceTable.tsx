@@ -89,6 +89,7 @@ import ScheduledMaintenanceExternalCalendar from "Common/Models/DatabaseModels/S
 import CardMoreMenu from "Common/UI/Components/Card/CardMoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { SCHEDULED_MAINTENANCE_LIST_URL_STATE_KEY } from "../../Utils/ListUrlStateKeys";
 
 export interface ComponentProps {
   query?: Query<ScheduledMaintenance> | undefined;
@@ -270,7 +271,7 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
    * per-table id for the pages that embed this table without saved views.
    */
   const tableUrlStateKey: string =
-    props.saveFilterProps?.tableId || "scheduled-maintenance-table";
+    props.saveFilterProps?.tableId || SCHEDULED_MAINTENANCE_LIST_URL_STATE_KEY;
 
   /*
    * One chip per custom field this project has defined, appended after the
