@@ -22,6 +22,7 @@ import InBetween from "Common/Types/BaseDatabase/InBetween";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import PositiveNumber from "Common/Types/PositiveNumber";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { ClickHouseClientConfigOptions } from "Common/Server/Infrastructure/ClickhouseConfig";
 import ClickhouseDatabase, {
   ClickhouseClient,
@@ -68,8 +69,10 @@ import crypto from "crypto";
  * check's window, more than one read may name - beside two open ones. The
  * check, the day before it, its windows over a range and the rule preview
  * each count exactly what a read of the open ones alone counts; the window's
- * new exceptions and distinct sessions are those of the open ones; and no
- * statement any of them sends carries a resolved fingerprint.
+ * new exceptions and distinct sessions are those of the open ones; the
+ * monitor form's list of matching exceptions loads and lists the open ones
+ * alone (#12661); and no statement any of them sends carries a resolved
+ * fingerprint.
  *
  * Opt in locally by pointing TEST_CLICKHOUSE_URL at a disposable server:
  *
@@ -686,6 +689,99 @@ integration(
       );
 
       expectNothingResolvedSent();
+    });
+
+    /*
+     * #12661: the form's list sent the resolved ones' fingerprints in its
+     * query itself, and past about 1,800 ClickHouse refused it. The server
+     * leaves them out now, as the check does.
+     */
+    test("the form's list of matching exceptions loads, and lists the open ones alone", async () => {
+      const scope: TelemetryReadScope = { readableIds: null, blockedIds: [] };
+      const listed: Array<ExceptionInstance> =
+        await TelemetryRulePreviewService.listExceptions({
+          projectId,
+          exceptionMonitor: configOf(),
+          query: countQueryOf(),
+          select: { fingerprint: true, time: true },
+          sort: { time: SortOrder.Ascending },
+          skip: 0,
+          limit: 50,
+          scope,
+        });
+
+      const open: number = fixture.filter((row: Row): boolean => {
+        return (
+          OPEN.includes(row.fingerprint) &&
+          row.at >= windowStart &&
+          row.at < anchor
+        );
+      }).length;
+
+      // More resolved in the window than one read names, and older than the open ones.
+      expect(RESOLVED_IN_WINDOW).toBeGreaterThan(WINDOW_FINGERPRINT_LIST_LIMIT);
+      expect(open).toBeGreaterThan(7);
+      expect(listed).toHaveLength(open);
+
+      for (const row of listed) {
+        expect(OPEN).toContain(row.fingerprint);
+      }
+
+      expectNothingResolvedSent();
+    });
+
+    test("with fewer resolved in the window than one read names, the form's list leaves them out by name", async () => {
+      // A thousand of them resolved: the oldest of them the window holds.
+      const fewer: Array<string> = RESOLVED.slice(0, 1000);
+
+      resolvedFingerprints.mockReset().mockResolvedValue(fewer as never);
+
+      const scope: TelemetryReadScope = { readableIds: null, blockedIds: [] };
+      const listed: Array<ExceptionInstance> =
+        await TelemetryRulePreviewService.listExceptions({
+          projectId,
+          exceptionMonitor: configOf(),
+          query: countQueryOf(),
+          select: { fingerprint: true, time: true },
+          sort: { time: SortOrder.Ascending },
+          skip: 0,
+          limit: 50,
+          scope,
+        });
+
+      // The oldest of what is left, the one after the thousand among them.
+      expect(listed).toHaveLength(50);
+      expect(
+        listed.map((row: ExceptionInstance): string | undefined => {
+          return row.fingerprint;
+        }),
+      ).toContain(RESOLVED[1000]);
+
+      for (const row of listed) {
+        expect(fewer).not.toContain(row.fingerprint);
+      }
+
+      /*
+       * No parameter names more fingerprints than one read takes: the
+       * 128 KiB ClickHouse takes is a parameter's. (The page's read sends
+       * its list twice, in two parameters.)
+       */
+      for (const statement of sent) {
+        const values: Array<string> =
+          statement instanceof Statement
+            ? Object.values(statement.query_params).map(
+                (value: unknown): string => {
+                  return JSON.stringify(value);
+                },
+              )
+            : [statement];
+
+        for (const value of values) {
+          expect(
+            (value.match(/[0-9a-f]{64}/g) || []).length,
+          ).toBeLessThanOrEqual(WINDOW_FINGERPRINT_LIST_LIMIT);
+        }
+      }
     });
 
     test("an entity filter's new exceptions are counted among the open ones from those entities", async () => {

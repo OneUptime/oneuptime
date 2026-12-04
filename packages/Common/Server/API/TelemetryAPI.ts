@@ -120,7 +120,13 @@ import { ProfileFunctionShareReading } from "../../Types/Monitor/ProfileMonitor/
 import ProfileMonitorShare from "../Utils/Profile/ProfileMonitorShare";
 import Query from "../../Types/BaseDatabase/Query";
 import PositiveNumber from "../../Types/PositiveNumber";
-import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
+import {
+  DEFAULT_LIMIT,
+  LIMIT_PER_PROJECT,
+} from "../../Types/Database/LimitMax";
+import JSONFunctions from "../../Types/JSONFunctions";
+import AnalyticsSelect from "../Types/AnalyticsDatabase/Select";
+import AnalyticsSort from "../Types/AnalyticsDatabase/Sort";
 import PprofEncoder, {
   PprofProfile,
   PprofSample,
@@ -6510,6 +6516,109 @@ router.post(
       );
     },
   ),
+);
+
+/*
+ * THE EXCEPTIONS AN EXCEPTIONS MONITOR'S FILTERS MATCH, a page at a time:
+ * the list under its form's "Matching exceptions" (#12661). The form's
+ * table reads it as it reads any list of exceptions - the query, select
+ * and sort in the body, limit and skip as parameters (AnalyticsModelAPI
+ * .getList) - with the monitor's settings beside them (exceptionMonitor).
+ * The exceptions the monitor does not count are left out here, as its
+ * check leaves them out (TelemetryRulePreviewService.listExceptions): the
+ * form used to send their fingerprints in the query, up to 5,000, and
+ * ClickHouse refuses a parameter over 128 KiB, so past about 1,800 the
+ * list failed to load. Answered as the list of exceptions answers (one
+ * row past the page read, to say whether there is another).
+ */
+router.post(
+  "/telemetry/exceptions/monitor-preview/list",
+  ...requireExceptionReadAccess,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const databaseProps: DatabaseCommonInteractionProps =
+        await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+      if (!databaseProps?.tenantId) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            "This request names no project. Send the project's ID in the tenantid header.",
+          ),
+        );
+      }
+
+      const skip: number = req.query["skip"]
+        ? new PositiveNumber(req.query["skip"] as string).toNumber()
+        : 0;
+      const limit: number = req.query["limit"]
+        ? new PositiveNumber(req.query["limit"] as string).toNumber()
+        : DEFAULT_LIMIT;
+
+      if (limit > LIMIT_PER_PROJECT) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            `A page holds at most ${LIMIT_PER_PROJECT} exceptions.`,
+          ),
+        );
+      }
+
+      const body: JSONObject = (req.body || {}) as JSONObject;
+      const readObject: (value: unknown) => JSONObject = (
+        value: unknown,
+      ): JSONObject => {
+        return value && typeof value === "object" && !Array.isArray(value)
+          ? (JSONFunctions.deserialize(value as JSONObject) as JSONObject)
+          : {};
+      };
+      const settings: unknown = body["exceptionMonitor"];
+
+      const list: Array<ExceptionInstance> =
+        await TelemetryRulePreviewService.listExceptions({
+          projectId: databaseProps.tenantId,
+          exceptionMonitor: MonitorStepExceptionMonitorUtil.fromJSON(
+            settings && typeof settings === "object" && !Array.isArray(settings)
+              ? (settings as JSONObject)
+              : {},
+          ),
+          query: readObject(body["query"]) as Query<ExceptionInstance>,
+          select: readObject(
+            body["select"],
+          ) as AnalyticsSelect<ExceptionInstance>,
+          sort: readObject(body["sort"]) as AnalyticsSort<ExceptionInstance>,
+          skip,
+          limit: limit + 1,
+          scope: await TelemetryReadAccess.getScope(
+            ExceptionInstance,
+            databaseProps,
+          ),
+        });
+
+      const hasMore: boolean = list.length > limit;
+
+      if (hasMore) {
+        list.length = limit;
+      }
+
+      return Response.sendEntityArrayResponse(
+        req,
+        res,
+        list,
+        new PositiveNumber(skip + list.length + (hasMore ? 1 : 0)),
+        ExceptionInstance,
+        { hasMore },
+      );
+    } catch (err: unknown) {
+      next(err);
+    }
+  },
 );
 
 // --- Profile Trace Presence Endpoint ---
