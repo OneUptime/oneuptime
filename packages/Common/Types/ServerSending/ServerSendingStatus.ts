@@ -46,6 +46,9 @@
 import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "./ServerSetUpProblem";
+import ServerDeliveryHealth, {
+  ServerDeliveryFailure,
+} from "./ServerDeliveryHealth";
 
 export enum ServerSendingChannel {
   Email = "email",
@@ -161,6 +164,17 @@ export interface ServerSendingHealthEntry {
    * written before there was one, and by push.
    */
   settingsFingerprint?: string | undefined;
+  /*
+   * What was said after the provider took the server's messages (#12936,
+   * ServerDeliveryHealth): the failures lately, newest first; since when
+   * the messages it took have failed to arrive - failing whatever it
+   * accepts meanwhile, until one is delivered - and why the last did not.
+   * Left out while there are none, and by entries written before.
+   */
+  deliveryFailures?: Array<ServerDeliveryFailure> | undefined;
+  deliveryFailingSince?: string | undefined;
+  lastDeliveryFailure?: string | undefined;
+  lastDeliveryFailedAt?: string | undefined;
 }
 
 export type ServerSendingHealth = Partial<
@@ -204,6 +218,21 @@ export interface ServerChannelStatus {
    * reason for the banner. Left out when there are none.
    */
   recipientRefusals?: Array<ServerSendingRecipientRefusal> | undefined;
+  /*
+   * Failing because messages the provider took were not delivered
+   * (#12936): they went out, and did not arrive, which the words say
+   * rather than that nothing has gone out. Left out otherwise, and by an
+   * older server.
+   */
+  isUndelivered?: boolean | undefined;
+}
+
+// Since when a channel fails, and why (ServerSendingStatusUtil.getFailure).
+export interface ServerChannelFailure {
+  failingSince: string | null;
+  lastFailure: string | null;
+  // The messages the provider took were not delivered (#12936).
+  isUndelivered: boolean;
 }
 
 /*
@@ -410,6 +439,9 @@ export default class ServerSendingStatusUtil {
       entry.recipientRefusals = refusals;
     }
 
+    // What was said after the provider took its messages (#12936).
+    Object.assign(entry, ServerDeliveryHealth.readFields(value));
+
     return entry;
   }
 
@@ -489,7 +521,8 @@ export default class ServerSendingStatusUtil {
 
   /*
    * Where a channel stands: not set up whatever it remembers, then failing
-   * while its sends fail, working once one went out, and untested before.
+   * while its sends fail - or while the messages it sent are not delivered
+   * (#12936) - working once one went out, and untested before.
    */
   public static getState(data: {
     isSetUp: boolean;
@@ -499,7 +532,7 @@ export default class ServerSendingStatusUtil {
       return ServerSendingState.NotSetUp;
     }
 
-    if (data.entry.failingSince) {
+    if (data.entry.failingSince || data.entry.deliveryFailingSince) {
       return ServerSendingState.Failing;
     }
 
@@ -510,6 +543,30 @@ export default class ServerSendingStatusUtil {
     return ServerSendingState.Untested;
   }
 
+  /*
+   * Since when a channel fails, and why: its sends, refused - or, while
+   * they go out, the messages they sent not delivered (#12936), which the
+   * words tell apart (isUndelivered). A send refused says more, and is
+   * said first.
+   */
+  public static getFailure(
+    entry: ServerSendingHealthEntry,
+  ): ServerChannelFailure {
+    if (entry.failingSince || !entry.deliveryFailingSince) {
+      return {
+        failingSince: entry.failingSince,
+        lastFailure: entry.lastFailure,
+        isUndelivered: false,
+      };
+    }
+
+    return {
+      failingSince: entry.deliveryFailingSince,
+      lastFailure: entry.lastDeliveryFailure || null,
+      isUndelivered: true,
+    };
+  }
+
   public static getStatus(data: {
     channel: ServerSendingChannel;
     setUpProblem: string | null;
@@ -517,6 +574,9 @@ export default class ServerSendingStatusUtil {
     entry: ServerSendingHealthEntry;
   }): ServerChannelStatus {
     const isSetUp: boolean = !data.setUpProblem;
+    const failure: ServerChannelFailure = ServerSendingStatusUtil.getFailure(
+      data.entry,
+    );
 
     const status: ServerChannelStatus = {
       channel: data.channel,
@@ -526,13 +586,17 @@ export default class ServerSendingStatusUtil {
       }),
       hasWorked: Boolean(data.entry.lastSucceededAt),
       lastWorkedAt: data.entry.lastSucceededAt,
-      failingSince: data.entry.failingSince,
-      lastFailure: data.entry.lastFailure,
+      failingSince: failure.failingSince,
+      lastFailure: failure.lastFailure,
       setUpProblem: data.setUpProblem,
     };
 
     if (!isSetUp && data.setUpProblemWords) {
       status.setUpProblemWords = data.setUpProblemWords;
+    }
+
+    if (status.state === ServerSendingState.Failing && failure.isUndelivered) {
+      status.isUndelivered = true;
     }
 
     if (isSetUp && data.entry.recipientRefusals?.length) {
@@ -888,6 +952,14 @@ export default class ServerSendingStatusUtil {
 
       if (refusals.length > 0) {
         status.recipientRefusals = refusals;
+      }
+
+      // Not delivered (#12936): only of a channel that fails.
+      if (
+        status.state === ServerSendingState.Failing &&
+        row["isUndelivered"] === true
+      ) {
+        status.isUndelivered = true;
       }
 
       channels.push(status);

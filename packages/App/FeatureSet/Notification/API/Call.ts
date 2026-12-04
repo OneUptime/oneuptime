@@ -23,6 +23,7 @@ import {
 } from "Common/Server/Utils/TwilioWebhookSignature";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
+import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
 import { recordProviderReport } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import UserOnCallLogTimelineService from "Common/Server/Services/UserOnCallLogTimelineService";
 import UserOnCallLogTimeline from "Common/Models/DatabaseModels/UserOnCallLogTimeline";
@@ -36,6 +37,7 @@ import {
 import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import CallStatus, {
   isCallStatusBeforeAnOutcome,
@@ -110,6 +112,35 @@ function recordCallEnd(data: {
         data.callLog.createdAt,
       ),
     }),
+  });
+}
+
+/*
+ * How a call of the server's own Twilio account ended, for whether its
+ * calls get through (#12936): never one of a project's own account, whose
+ * calls are the project's to look into. Told where its end is counted, so
+ * once a call.
+ */
+async function recordServerCallEnd(data: {
+  query: unknown;
+  body: unknown;
+  outcome: CallOutcome;
+}): Promise<void> {
+  if (
+    getProviderConfigOfCallback(data.query) !==
+    NotificationProviderConfig.Global
+  ) {
+    return;
+  }
+
+  const body: JSONObject =
+    data.body && typeof data.body === "object" ? (data.body as JSONObject) : {};
+
+  await ServerDeliveryReports.recordCall({
+    outcome: data.outcome,
+    errorCode: body["ErrorCode"],
+    from: body["From"],
+    to: body["To"],
   });
 }
 
@@ -328,6 +359,12 @@ router.post(
          * the callback that wrote it gets here (notification.delivery.count).
          */
         recordCallEnd({ query: req.query, callLog: callLog, outcome: outcome });
+
+        await recordServerCallEnd({
+          query: req.query,
+          body: req.body,
+          outcome: outcome,
+        });
       }
 
       /*
@@ -679,6 +716,13 @@ router.post(
        */
       if (!written.wasEndCounted) {
         recordCallEnd({ query: req.query, callLog: callLog, outcome: outcome });
+
+        // A machine answered it: it got through (#12936).
+        await recordServerCallEnd({
+          query: req.query,
+          body: req.body,
+          outcome: outcome,
+        });
       }
 
       // Not Answered, while the notification is only sent.

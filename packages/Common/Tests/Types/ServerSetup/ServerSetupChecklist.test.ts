@@ -2167,3 +2167,109 @@ describe("what is missing, in words a page says in its reader's language", () =>
     ).toBeUndefined();
   });
 });
+
+/*
+ * #12936: a channel can fail with every message going out - Twilio takes
+ * each SMS, and the carriers refuse it (30034); Expo takes each push, and
+ * Apple refuses the app's credentials. Its row says what was sent was not
+ * delivered, since when and why, rather than that nothing went out.
+ */
+describe("a row whose messages went out and were not delivered", () => {
+  const A2P: string =
+    "Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.";
+
+  const CREDENTIALS: string =
+    "Apple or Google refused the push credentials of the OneUptime push relay (InvalidCredentials). Contact OneUptime support.";
+
+  test("SMS: failing, since when and why, in words that say they were not delivered", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Failing, {
+          lastFailure: A2P,
+          isUndelivered: true,
+        }),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.status).toBe(ServerSetupStatus.Failing);
+    expect(sms.time).toBe(EARLIER);
+    expect(sms.reason).toBe(A2P);
+    expect(sms.isUndelivered).toBe(true);
+    expect(ServerSetupChecklistUtil.getStatusWords(sms)).toBe(
+      "Failing: SMS or calls sent since {{time}} were not delivered.",
+    );
+  });
+
+  test("push: the same, for push notifications", () => {
+    const push: ServerSetupCheckResult = check(
+      freshFacts({
+        isBrowserPushSetUp: true,
+        push: channel(ServerSendingChannel.Push, ServerSendingState.Failing, {
+          lastFailure: CREDENTIALS,
+          isUndelivered: true,
+        }),
+      }),
+      ServerSetupCheckId.BrowserPush,
+    );
+
+    expect(push.status).toBe(ServerSetupStatus.Failing);
+    expect(push.reason).toBe(CREDENTIALS);
+    expect(ServerSetupChecklistUtil.getStatusWords(push)).toBe(
+      "Failing: push notifications sent since {{time}} were not delivered.",
+    );
+  });
+
+  test("a channel whose sends are refused keeps the words it had", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Failing),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.isUndelivered).toBeUndefined();
+    expect(ServerSetupChecklistUtil.getStatusWords(sms)).toBe(
+      "Failing: SMS or calls have not gone out since {{time}}.",
+    );
+  });
+
+  test("a browser reads it back as it was said; on a row that does not fail, it is not read", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Failing, {
+          lastFailure: A2P,
+          isUndelivered: true,
+        }),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [sms] })),
+      );
+
+    expect(read!.checks[0]!.isUndelivered).toBe(true);
+    expect(ServerSetupChecklistUtil.getStatusWords(read!.checks[0]!)).toBe(
+      "Failing: SMS or calls sent since {{time}} were not delivered.",
+    );
+
+    const done: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(
+          JSON.stringify({
+            checks: [
+              {
+                ...check(finishedFacts(), ServerSetupCheckId.SmsAndCalls),
+                isUndelivered: true,
+              },
+            ],
+          }),
+        ),
+      );
+
+    expect(done!.checks[0]!.status).toBe(ServerSetupStatus.Done);
+    expect(done!.checks[0]!.isUndelivered).toBeUndefined();
+  });
+});

@@ -5,6 +5,7 @@ import TwilioSendFailure, {
   readTwilioCode,
 } from "../../../Types/CallAndSMS/TwilioSendFailure";
 import { ServerSendingFailureScope } from "../../../Types/ServerSending/ServerSendingStatus";
+import { ServerDeliveryFailureKind } from "../../../Types/ServerSending/ServerDeliveryHealth";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -189,4 +190,37 @@ describe("what the server keeps of a refusal", () => {
       `To ${HIDDEN_PHONE_NUMBER} and ${HIDDEN_PHONE_NUMBER} from ${HIDDEN_PHONE_NUMBER}.`,
     );
   });
+});
+
+/*
+ * Whose it is that an SMS or a call Twilio took was then not delivered
+ * (#12936), by the code its status callback reported.
+ */
+describe("whose an SMS not delivered is, by Twilio's code", () => {
+  test.each(["30003", "30004", "30005", "30006", "21610", "21614", 21211])(
+    "%s: that number's",
+    (code: string | number) => {
+      expect(TwilioSendFailure.getDeliveryKind(code)).toBe(
+        ServerDeliveryFailureKind.Recipient,
+      );
+    },
+  );
+
+  test.each(["30001", "30002", "30032", "30034", 30034, "20003", "21606"])(
+    "%s: the sending number's or the account's",
+    (code: string | number) => {
+      expect(TwilioSendFailure.getDeliveryKind(code)).toBe(
+        ServerDeliveryFailureKind.Sender,
+      );
+    },
+  );
+
+  test.each(["30007", "30008", "39999", "", null, undefined, "not a code"])(
+    "%s: unclear - only a pattern across numbers says it is the server's",
+    (code: unknown) => {
+      expect(TwilioSendFailure.getDeliveryKind(code)).toBe(
+        ServerDeliveryFailureKind.Unclear,
+      );
+    },
+  );
 });

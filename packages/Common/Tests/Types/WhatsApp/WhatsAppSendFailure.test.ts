@@ -3,6 +3,7 @@ import WhatsAppSendFailure, {
   readWhatsAppCode,
 } from "../../../Types/WhatsApp/WhatsAppSendFailure";
 import { ServerSendingFailureScope } from "../../../Types/ServerSending/ServerSendingStatus";
+import { ServerDeliveryFailureKind } from "../../../Types/ServerSending/ServerDeliveryHealth";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -83,6 +84,51 @@ describe("what a refusal says", () => {
     ).toBe("Something went wrong (Meta error 131000)");
     expect(WhatsAppSendFailure.describe({ code: null, message: "" })).toBe(
       "Meta refused the WhatsApp message.",
+    );
+  });
+});
+
+/*
+ * Whose it is that a message Meta took was then not delivered (#12936), by
+ * the code its status webhook reported.
+ */
+describe("whose a message not delivered is, by Meta's code", () => {
+  test.each(["131026", 131047])("%s: that number's", (code: unknown) => {
+    expect(WhatsAppSendFailure.getDeliveryKind(code)).toBe(
+      ServerDeliveryFailureKind.Recipient,
+    );
+  });
+
+  test.each(["190", "368", 131031, "131042"])(
+    "%s: the account's - one is enough",
+    (code: unknown) => {
+      expect(WhatsAppSendFailure.getDeliveryKind(code)).toBe(
+        ServerDeliveryFailureKind.Account,
+      );
+    },
+  );
+
+  test.each(["130429", 131056])(
+    "%s: Meta asking the account to slow down",
+    (code: unknown) => {
+      expect(WhatsAppSendFailure.getDeliveryKind(code)).toBe(
+        ServerDeliveryFailureKind.Sender,
+      );
+    },
+  );
+
+  test.each(["131000", "131049", null, undefined, "x"])(
+    "%s: unclear",
+    (code: unknown) => {
+      expect(WhatsAppSendFailure.getDeliveryKind(code)).toBe(
+        ServerDeliveryFailureKind.Unclear,
+      );
+    },
+  );
+
+  test("368 is said in OneUptime's words", () => {
+    expect(WhatsAppSendFailure.describe({ code: 368, message: "x" })).toBe(
+      "Meta error 368: Meta has blocked the WhatsApp Business account for a while for going against its policies.",
     );
   });
 });

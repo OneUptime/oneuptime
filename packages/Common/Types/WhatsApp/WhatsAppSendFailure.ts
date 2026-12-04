@@ -1,4 +1,5 @@
 import { ServerSendingFailureScope } from "../ServerSending/ServerSendingStatus";
+import { ServerDeliveryFailureKind } from "../ServerSending/ServerDeliveryHealth";
 
 /*
  * WHOSE A REFUSAL OF META'S WHATSAPP CLOUD API IS (#12941, #12936).
@@ -40,11 +41,26 @@ export const WHATSAPP_SERVER_CODES: ReadonlyArray<string> = [
 ];
 
 /*
+ * Meta's codes for a message it took and then could not deliver because of
+ * the account (#12936): one says WhatsApp fails, as every message of the
+ * account fails - a token Meta does not accept (190), the account locked
+ * (131031) or blocked for its policies (368), a payment problem (131042).
+ */
+const WHATSAPP_DELIVERY_ACCOUNT_CODES: ReadonlyArray<string> = [
+  "190",
+  "368",
+  "131031",
+  "131042",
+];
+
+/*
  * What a code means, in OneUptime's words: what a recipient's refusal is
  * kept with, and what a message Meta took and could not deliver says.
  */
 const WHATSAPP_CODE_MEANINGS: Readonly<Record<string, string>> = {
   "190": "Meta did not accept the WhatsApp access token.",
+  "368":
+    "Meta has blocked the WhatsApp Business account for a while for going against its policies.",
   "131026":
     "Meta could not deliver the message to this number, for example because it does not use WhatsApp.",
   "131031": "Meta has locked the WhatsApp Business account.",
@@ -86,6 +102,36 @@ export default class WhatsAppSendFailure {
     }
 
     return ServerSendingFailureScope.Server;
+  }
+
+  /*
+   * Whose it is that a message Meta took was then not delivered, by the
+   * code its status reported (#12936): one number's (131026, 131047); the
+   * account's, which one is enough to say (WHATSAPP_DELIVERY_ACCOUNT_CODES);
+   * Meta asking the account to slow down, which five within the hour say;
+   * or unclear - any other code, or none - which only a pattern across
+   * recipients makes the server's.
+   */
+  public static getDeliveryKind(code: unknown): ServerDeliveryFailureKind {
+    const read: string | null = readWhatsAppCode(code);
+
+    if (!read) {
+      return ServerDeliveryFailureKind.Unclear;
+    }
+
+    if (WHATSAPP_RECIPIENT_CODES.includes(read)) {
+      return ServerDeliveryFailureKind.Recipient;
+    }
+
+    if (WHATSAPP_DELIVERY_ACCOUNT_CODES.includes(read)) {
+      return ServerDeliveryFailureKind.Account;
+    }
+
+    if (WHATSAPP_THROTTLED_CODES.includes(read)) {
+      return ServerDeliveryFailureKind.Sender;
+    }
+
+    return ServerDeliveryFailureKind.Unclear;
   }
 
   // What a code means in OneUptime's words, or null for one it has none for.

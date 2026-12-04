@@ -64,6 +64,7 @@ import {
   TwilioMessageKind,
 } from "Common/Utils/Project/TwilioAccount";
 import TwilioSendError, { TwilioSendKind } from "../Utils/TwilioSendError";
+import type { TwilioAcceptedSms } from "../Utils/ServerTestSmsDelivery";
 import { TwilioSendFailureOutcome } from "Common/Types/CallAndSMS/TwilioSendFailure";
 import { withProviderConfig } from "../Utils/StatusCallbackProviderConfig";
 import { withRetryOnServerError } from "../Utils/StatusCallbackRetry";
@@ -110,6 +111,14 @@ export default class SmsService {
        * sent; everyone else keeps the quiet return.
        */
       failIfNotSent?: boolean | undefined;
+      /*
+       * Told what Twilio took, once it took it (#12936): the message, the
+       * number it went out from, and a way to read how it stands. The
+       * server's test SMS waits on it for how the SMS ended
+       * (ServerTestSmsDelivery): an SMS with no project has no log for a
+       * status callback to write.
+       */
+      onAccepted?: ((accepted: TwilioAcceptedSms) => void) | undefined;
     },
   ): Promise<void> {
     // How it went, for the platform's operator (NotificationDeliveryMetrics).
@@ -172,6 +181,7 @@ export default class SmsService {
       onCallScheduleId?: ObjectID | undefined;
       teamId?: ObjectID | undefined;
       failIfNotSent?: boolean | undefined;
+      onAccepted?: ((accepted: TwilioAcceptedSms) => void) | undefined;
     },
     dispatch: NotificationDispatch,
   ): Promise<string | null> {
@@ -706,6 +716,30 @@ export default class SmsService {
           dispatch.markFailed();
         } else {
           dispatch.markSucceeded();
+
+          // What Twilio took, for whoever waits on how it ends (#12936).
+          if (options.onAccepted) {
+            const messageSid: string = twillioMessage.sid;
+            const twilioClient: Twilio.Twilio = client;
+
+            options.onAccepted({
+              sid: messageSid,
+              from: fromNumber.toString(),
+              readStanding: async (): Promise<{
+                status: string;
+                errorCode: number | null;
+              }> => {
+                const standing: MessageInstance = await twilioClient
+                  .messages(messageSid)
+                  .fetch();
+
+                return {
+                  status: standing.status,
+                  errorCode: standing.errorCode ?? null,
+                };
+              },
+            });
+          }
 
           // The server's own Twilio account took it (ServerSendingStatus), to this number too.
           if (!customTwilioConfig) {

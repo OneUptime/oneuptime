@@ -1,4 +1,5 @@
 import { ServerSendingFailureScope } from "../ServerSending/ServerSendingStatus";
+import { ServerDeliveryFailureKind } from "../ServerSending/ServerDeliveryHealth";
 import { getTwilioErrorCodeMeaning } from "./TwilioErrorCode";
 
 /*
@@ -82,6 +83,35 @@ export const TWILIO_SERVER_CODES: ReadonlyArray<string> = [
   "21606",
   // "'From' is not a Twilio phone number or Sender ID".
   "21659",
+];
+
+/*
+ * Twilio's codes for an SMS it took and then could not deliver to one
+ * number (#12936): a phone that is off or out of reach (30003), a number
+ * blocked from the SMS (30004), unknown (30005) or unable to take SMS, a
+ * landline (30006). Each is kept with its number, as a refusal at send
+ * time is - and so is any code of TWILIO_RECIPIENT_CODES a status reports.
+ */
+const TWILIO_DELIVERY_RECIPIENT_CODES: ReadonlyArray<string> = [
+  "30003",
+  "30004",
+  "30005",
+  "30006",
+];
+
+/*
+ * Twilio's codes for an SMS it took and then could not deliver because of
+ * the sending number or the account (#12936): a queue that overflowed
+ * (30001), an account suspended (30002), a toll-free number not verified
+ * (30032), a number not registered for A2P 10DLC (30034) - and any code of
+ * TWILIO_SERVER_CODES a status reports. Five within the hour say the
+ * channel fails (ServerDeliveryHealth).
+ */
+const TWILIO_DELIVERY_SENDER_CODES: ReadonlyArray<string> = [
+  "30001",
+  "30002",
+  "30032",
+  "30034",
 ];
 
 /*
@@ -188,6 +218,37 @@ export default class TwilioSendFailure {
     }
 
     return words ? `Twilio error ${code}: ${words}` : `Twilio error ${code}`;
+  }
+
+  /*
+   * Whose it is that an SMS or a call Twilio took was then not delivered,
+   * by the code its status reported (#12936): one number's, the sending
+   * number's or the account's - or unclear, which only a pattern across
+   * recipients makes the server's: 30007 (filtered), 30008 (unknown), a
+   * code not listed, or none at all.
+   */
+  public static getDeliveryKind(code: unknown): ServerDeliveryFailureKind {
+    const read: string | null = readTwilioCode(code);
+
+    if (!read) {
+      return ServerDeliveryFailureKind.Unclear;
+    }
+
+    if (
+      TWILIO_DELIVERY_RECIPIENT_CODES.includes(read) ||
+      TWILIO_RECIPIENT_CODES.includes(read)
+    ) {
+      return ServerDeliveryFailureKind.Recipient;
+    }
+
+    if (
+      TWILIO_DELIVERY_SENDER_CODES.includes(read) ||
+      TWILIO_SERVER_CODES.includes(read)
+    ) {
+      return ServerDeliveryFailureKind.Sender;
+    }
+
+    return ServerDeliveryFailureKind.Unclear;
   }
 
   /*
