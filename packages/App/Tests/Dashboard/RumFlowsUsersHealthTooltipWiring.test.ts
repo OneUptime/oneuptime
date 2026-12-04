@@ -143,6 +143,9 @@ const RUM_SESSION_MODEL: string = fs.readFileSync(
 const INGEST_SERVICE: string = read(
   "App/FeatureSet/Telemetry/Services/SessionReplayIngestService.ts",
 );
+const RATE_LIMITER: string = read(
+  "App/FeatureSet/Telemetry/Utils/SessionReplayRateLimiter.ts",
+);
 const INGEST_ROUTE: string = read(
   "App/FeatureSet/Telemetry/API/SessionReplayIngest.ts",
 );
@@ -1248,8 +1251,12 @@ describe("Replay Health texts match the ingest-status sources", () => {
     );
     expect(USAGE).toContain("return new Date().toISOString().substring(0, 7);");
     expect(INGEST_ROUTE).toContain("payloadBytes: stagedBody.length,");
+    // The chunk's counters, charged in one call (#12294): the day with the body's bytes.
     expect(squash(INGEST_SERVICE)).toContain(
-      "await SessionReplayRateLimiter.consumeByteBudget({ projectId: data.projectId, bytes: data.payloadBytes, });",
+      "await SessionReplayRateLimiter.consumeChunk({ projectId: data.projectId, chunkCount: Math.max(1, data.chunkCount), bytes: data.payloadBytes, monthly: monthly, });",
+    );
+    expect(squash(RATE_LIMITER)).toContain(
+      "this.dailyBytesCounter(data.projectId, data.bytes),",
     );
     // gzip where the browser has CompressionStream, raw where it does not.
     expect(TRANSPORT).toContain(
@@ -1271,17 +1278,25 @@ describe("Replay Health texts match the ingest-status sources", () => {
   });
 
   test("the application's monthly counter only moves while a budget is set", () => {
+    const declared: number = indexOfOrFail(
+      INGEST_SERVICE,
+      "let monthly: SessionReplayMonthlyBudget | null = null;",
+    );
     const guard: number = indexOfOrFail(
       INGEST_SERVICE,
       "if (policy.monthlyBudgetInGB !== null && policy.monthlyBudgetInGB > 0) {",
     );
-    const consume: number = indexOfOrFail(
-      INGEST_SERVICE,
-      "SessionReplayRateLimiter.consumeApplicationMonthlyBudget({",
-    );
+    const budget: number = indexOfOrFail(INGEST_SERVICE, "monthly = {");
 
-    expect(consume).toBeGreaterThan(guard);
-    expect(countOf(INGEST_SERVICE, "consumeApplicationMonthlyBudget(")).toBe(1);
+    // The chunk is handed a month only inside the guard, and only there.
+    expect(declared).toBeLessThan(guard);
+    expect(budget).toBeGreaterThan(guard);
+    expect(countOf(INGEST_SERVICE, "monthly = {")).toBe(1);
+    expect(countOf(INGEST_SERVICE, "SessionReplayRateLimiter.consume")).toBe(1);
+    // And the limiter charges a month only when it is handed one.
+    expect(squash(RATE_LIMITER)).toContain(
+      "if (data.monthly) { counters.push( this.monthlyBytesCounter({",
+    );
     expect(
       RUM_RECORDING_HEALTH_METRIC_DESCRIPTIONS.applicationBytesThisMonth,
     ).toContain("Only counted while a budget is set, so with none it reads 0");
