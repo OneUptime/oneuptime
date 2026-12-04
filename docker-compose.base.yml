@@ -305,6 +305,16 @@ x-common-runtime-variables: &common-runtime-variables
   HELP_AND_SUPPORT_MOBILE_APP: ${HELP_AND_SUPPORT_MOBILE_APP:-}
   HELP_AND_SUPPORT_INVITE_MESSAGE: ${HELP_AND_SUPPORT_INVITE_MESSAGE:-}
 
+  # ClickHouse's disk (#12783): each sets the ClickHouse page of OneUptime
+  # Health once, when the server is new, and the page holds the settings
+  # from then on. Unset in a config.env from before them, every setting
+  # stays on OneUptime's default: notifications on, pruning off.
+  CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED: ${CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED:-}
+  CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT: ${CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT:-}
+  CLICKHOUSE_DATA_PRUNING_ENABLED: ${CLICKHOUSE_DATA_PRUNING_ENABLED:-}
+  CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT: ${CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT:-}
+  CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT: ${CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT:-}
+
   # Defaulted, unlike its siblings: this one gates outbound traffic, and an
   # existing config.env upgraded in place will not have the key.
   DISABLE_UPDATE_CHECK: ${DISABLE_UPDATE_CHECK:-false}

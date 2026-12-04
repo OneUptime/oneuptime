@@ -123,6 +123,27 @@ import WorkspaceAppHealthUtil, {
   WorkspaceAppProblem,
 } from "../Workspace/WorkspaceAppHealth";
 import {
+  ClickhouseDistributionQueueState,
+  ClickhouseInsertRefusal,
+  ClickhouseInsertRefusalCode,
+  ClickhouseInsertRefusalGroup,
+  ClickhouseKeeperState,
+  ClickhouseReplicasState,
+  formatClickhouseTableList,
+  groupClickhouseInsertRefusals,
+  isClickhouseKeeperUnreachable,
+} from "../AnalyticsDatabase/ClickhouseReplicationHealth";
+import {
+  ClickhouseRetentionBacklog,
+  formatClickhouseRetentionTables,
+  getClickhouseRetentionCommands,
+} from "../AnalyticsDatabase/ClickhouseRetention";
+import {
+  CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS,
+  CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS,
+  InstanceCapacityForecast,
+} from "../InstanceCapacity/InstanceCapacityForecast";
+import {
   InstallKindWords,
   getInstallKindWords,
   readServerInstallKind,
@@ -257,9 +278,23 @@ export enum InstallationHealthFindingId {
   ClickhouseInsertBackpressure = "clickhouse-insert-backpressure",
   ClickhouseFailedMutations = "clickhouse-failed-mutations",
   ClickhouseTooManyParts = "clickhouse-too-many-parts",
+  // Read-only tables, Keeper and the distributed insert queue (#12765).
+  ClickhouseReplicasReadOnly = "clickhouse-replicas-read-only",
+  ClickhouseKeeperUnreachable = "clickhouse-keeper-unreachable",
+  ClickhouseDistributionQueue = "clickhouse-distribution-queue",
+  /*
+   * Inserts ClickHouse refused for a reason no retry gets past (#12765):
+   * its finding's id is this and the refusal's code
+   * ("clickhouse-inserts-refused-242"), one finding a reason.
+   */
+  ClickhouseInsertsRefused = "clickhouse-inserts-refused",
+  // Telemetry ClickHouse keeps past its retention (#12779).
+  RetentionNotApplied = "retention-not-applied",
   MigrationFailed = "migration-failed",
   MigrationsPending = "migrations-pending",
   ClickhouseDisk = "clickhouse-disk",
+  // A ClickHouse disk forecast to fill within two weeks (#12799).
+  ClickhouseDiskForecast = "clickhouse-disk-forecast",
   QueueBacklog = "queue-backlog",
   // A queue whose jobs keep failing: ten failures or more in the last 15 minutes (#12932).
   BackgroundJobsFailing = "background-jobs-failing",
@@ -707,6 +742,8 @@ export const INSTALLATION_HEALTH_GUIDES: {
   globalRunners: string;
   upgrading: string;
   tlsCertificates: string;
+  clickhouseRetention: string;
+  clickhouseDiskForecast: string;
   changedDefaults: string;
   queueWorkers: string;
   scheduledJobs: string;
@@ -726,6 +763,11 @@ export const INSTALLATION_HEALTH_GUIDES: {
   upgrading: "/docs/installation/upgrading",
   // HTTPS, by Let's Encrypt or at a proxy of one's own (#12970).
   tlsCertificates: "/docs/installation/self-hosting-guide#turn-on-https",
+  // Telemetry ClickHouse keeps past its retention (#12779).
+  clickhouseRetention:
+    "/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention",
+  // When ClickHouse's disk fills, and what the forecast reads (#12799).
+  clickhouseDiskForecast: "/docs/self-hosted/clickhouse-disk#when-it-fills",
   changedDefaults:
     "/docs/installation/upgrading#settings-whose-default-changed",
   // Who works the queues on each install, and what to do when none does (#12927).
@@ -762,6 +804,67 @@ export const INSTALLATION_HEALTH_GUIDES: {
  */
 export const CLICKHOUSE_DISK_FIX_FREE_PERCENT: number = 10;
 export const CLICKHOUSE_DISK_WARN_FREE_PERCENT: number = 20;
+
+/*
+ * ClickHouse's disk's fix on a server that says how it was installed
+ * (#12783): the Helm value that sizes its volume, or the Docker Compose
+ * server's own disk. A server that cannot tell keeps the catalogue's fix.
+ */
+export const INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX: Readonly<{
+  kubernetes: string;
+  dockerCompose: string;
+}> = {
+  kubernetes: translationKey(
+    "Raise clickhouse.persistence.size in the Helm values (clickhouseOperator.altinity.persistence.size with the Altinity operator) and run helm upgrade. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+  ),
+  dockerCompose: translationKey(
+    "Grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+  ),
+};
+
+/*
+ * ClickHouse's read-only tables (#12765): how many, in the reader's plural
+ * ("{{readOnly}}"), and the words when they lost their Keeper session.
+ */
+export const INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} ClickHouse table is read-only"),
+    other: translationKey("{{count}} ClickHouse tables are read-only"),
+  };
+
+export const INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS: string =
+  translationKey(
+    "{{readOnly}} ({{tables}}) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+  );
+
+// The files ClickHouse holds for its shards ("{{files}}").
+export const INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} file"),
+    other: translationKey("{{count}} files"),
+  };
+
+/*
+ * A refused insert's fix when ClickHouse no longer takes OneUptime's
+ * password (AUTHENTICATION_FAILED). Each other refusal's fix is the fix of
+ * what causes it: a full disk's, by how the server was installed; a
+ * read-only table's; Keeper's.
+ */
+export const INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX: string =
+  translationKey(
+    "ClickHouse no longer takes OneUptime's user name and password. Set CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env, or the ClickHouse user and password in the Helm values, to the ones ClickHouse has, and restart OneUptime.",
+  );
+
+// The same, for this install only (InstallKindWords, #12793).
+export const INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON: InstallKindWords =
+  {
+    [ServerInstallKind.DockerCompose]: translationKey(
+      "ClickHouse no longer takes OneUptime's user name and password. Set CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env to the ones ClickHouse has, and run npm start.",
+    ),
+    [ServerInstallKind.Kubernetes]: translationKey(
+      "ClickHouse no longer takes OneUptime's user name and password. Set the ClickHouse user and password in the Helm values to the ones ClickHouse has, and run helm upgrade.",
+    ),
+  };
 
 /*
  * A queue with more jobs than this waiting is behind. BullMQ keeps the last
@@ -964,6 +1067,51 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Enable telemetry batching or fan-in writes, or give ClickHouse more CPU and disk I/O for merges.",
     ),
   },
+  [InstallationHealthFindingId.ClickhouseReplicasReadOnly]: {
+    title: translationKey("ClickHouse read-only tables"),
+    words: translationKey(
+      "{{readOnly}} ({{tables}}). ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+    ),
+    fix: translationKey(
+      "Free ClickHouse's disk if it is full, and check that Keeper is running: on a single server it runs inside ClickHouse. Then run SYSTEM RESTART REPLICA on each read-only table in clickhouse-client (SELECT database, table FROM system.replicas WHERE is_readonly lists them). If ClickHouse says a table's metadata in Keeper is lost, run SYSTEM RESTORE REPLICA on it.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseKeeperUnreachable]: {
+    title: translationKey("ClickHouse Keeper"),
+    words: translationKey(
+      "ClickHouse cannot reach Keeper, so its tables turn read-only and it refuses every telemetry insert.",
+    ),
+    fix: translationKey(
+      "Check that Keeper is running and has room on its disk: on a single server it runs inside ClickHouse and keeps its log on ClickHouse's disk. Read ClickHouse's log for the Keeper error.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseDistributionQueue]: {
+    title: translationKey("ClickHouse distributed inserts"),
+    words: translationKey(
+      "ClickHouse holds {{files}} of telemetry for {{table}} that it could not pass on to its shards, after {{errors}} failed tries. That telemetry is not saved until they go through.",
+    ),
+    fix: translationKey(
+      "Read last_exception in system.distribution_queue for the reason, and fix what it names: a shard that is down, a read-only table, a full disk. ClickHouse then sends the files by itself; SYSTEM FLUSH DISTRIBUTED on the table sends them at once.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseInsertsRefused]: {
+    title: translationKey("ClickHouse refused inserts"),
+    words: translationKey(
+      "ClickHouse refused inserts into {{tables}}: {{error}}, most recently at {{time}}. That telemetry was not saved.",
+    ),
+    fix: translationKey(
+      "Read ClickHouse's log for the error, and fix what it names.",
+    ),
+  },
+  [InstallationHealthFindingId.RetentionNotApplied]: {
+    title: translationKey("Telemetry past its retention"),
+    words: translationKey(
+      "ClickHouse still keeps {{bytes}} of telemetry it should have deleted at least two days ago, in these tables and partitions: {{tables}}. Its disk fills faster than the retention settings allow.",
+    ),
+    fix: translationKey(
+      "ClickHouse deletes expired telemetry in its background merges, which a nearly full disk or a failed mutation stops: fix those first. Then have ClickHouse apply the retention to each partition past it, oldest first, in clickhouse-client, and follow that in system.mutations: {{materialize}}. To free the room at once, drop the partition instead: {{drop}}.",
+    ),
+  },
   [InstallationHealthFindingId.MigrationFailed]: {
     title: translationKey("Database migrations"),
     words: translationKey(
@@ -1006,6 +1154,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Give the disk more space, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseDiskForecast]: {
+    title: translationKey("ClickHouse disk"),
+    words: translationKey(
+      "ClickHouse's disk {{disk}} fills in about {{days}}, around {{date}}, at {{rate}} a day: it has {{free}} free of {{total}}. When it fills, ClickHouse stops saving telemetry.",
+    ),
+    fix: translationKey(
+      "Give the disk more space, or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
     ),
   },
   [InstallationHealthFindingId.QueueBacklog]: {
@@ -2263,6 +2420,22 @@ export interface InstallationHealthClickhouseSnapshot {
     | undefined;
   // The parts of it that could not be read, and why (#12759): those checks did not run.
   unread?: Array<string> | undefined;
+  /*
+   * Read-only tables, the distributed insert queue and the Keeper session
+   * (#12765, Types/AnalyticsDatabase/ClickhouseReplicationHealth). Null
+   * when it could not be read; left out by a server from before them.
+   */
+  replicas?: ClickhouseReplicasState | null | undefined;
+  distributionQueue?: ClickhouseDistributionQueueState | null | undefined;
+  keeper?: ClickhouseKeeperState | null | undefined;
+  // The inserts ClickHouse refused of late, by table (Server/Utils/Telemetry/TelemetryInsertRefusals).
+  insertRefusals?: Array<ClickhouseInsertRefusal> | null | undefined;
+  /*
+   * The telemetry kept past its retention (#12779,
+   * Types/AnalyticsDatabase/ClickhouseRetention). Null when it could not be
+   * read; left out by a server from before it.
+   */
+  retention?: ClickhouseRetentionBacklog | null | undefined;
 }
 
 // A private proxy IP shared by multiple signed-in users.
@@ -2367,6 +2540,11 @@ export interface InstallationHealthFacts {
     name: string;
     freeInBytes: number;
     totalInBytes: number;
+    /*
+     * When it fills (#12799, InstanceCapacityForecast). Null when it could
+     * not be read; left out by a reader that does not ask.
+     */
+    forecast?: InstanceCapacityForecast | null | undefined;
   }>;
   // Each queue's waiting jobs, and whether a server works it (#12927).
   queues: Array<InstallationHealthQueue>;
@@ -3368,7 +3546,163 @@ export default class InstallationHealthUtil {
       );
     }
 
+    // Read-only tables, Keeper and the distributed insert queue (#12765).
+    const replicas: ClickhouseReplicasState | null | undefined = ch.replicas;
+
+    if (replicas && replicas.readOnlyTables > 0) {
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseReplicasReadOnly
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.ClickhouseReplicasReadOnly,
+          level: InstallationHealthLevel.Fix,
+          title: words.title,
+          words:
+            replicas.sessionExpiredTables > 0
+              ? INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS
+              : words.words,
+          fix: words.fix,
+          values: {
+            tables: formatClickhouseTableList({
+              names: replicas.readOnlyTableNames,
+              count: replicas.readOnlyTables,
+            }),
+          },
+          plurals: {
+            readOnly: {
+              ...INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
+              count: replicas.readOnlyTables,
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    if (
+      isClickhouseKeeperUnreachable({ keeper: ch.keeper, replicas: replicas })
+    ) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ClickhouseKeeperUnreachable,
+          level: InstallationHealthLevel.Fix,
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    const queue: ClickhouseDistributionQueueState | null | undefined =
+      ch.distributionQueue;
+
+    if (queue && queue.failingFiles > 0) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ClickhouseDistributionQueue,
+          level: InstallationHealthLevel.Warn,
+          values: {
+            table: queue.failingTable || "unknown",
+            errors: String(queue.maxErrorCount),
+          },
+          plurals: {
+            files: {
+              ...INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
+              count: queue.failingFiles,
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    // The inserts ClickHouse refused of late, a finding a reason.
+    for (const group of groupClickhouseInsertRefusals(
+      ch.insertRefusals || [],
+    )) {
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseInsertsRefused
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.ClickhouseInsertsRefused}-${group.code}`,
+          level: InstallationHealthLevel.Fix,
+          title: words.title,
+          words: words.words,
+          fix: InstallationHealthUtil.clickhouseInsertRefusalFix(facts, group),
+          values: { tables: group.tables.join(", "), error: group.name },
+          times: { time: group.lastAt },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    // Telemetry kept past its retention: what retention should have freed (#12779).
+    const retention: ClickhouseRetentionBacklog | null | undefined =
+      ch.retention;
+    const retentionCommands: { drop: string; materialize: string } | null =
+      retention && retention.bytes > 0
+        ? getClickhouseRetentionCommands(retention)
+        : null;
+
+    if (retention && retentionCommands) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.RetentionNotApplied,
+          level: InstallationHealthLevel.Warn,
+          values: {
+            bytes: InstallationHealthUtil.formatBytes(retention.bytes),
+            tables: formatClickhouseRetentionTables({
+              backlog: retention,
+              formatBytes: InstallationHealthUtil.formatBytes,
+            }),
+            drop: retentionCommands.drop,
+            materialize: retentionCommands.materialize,
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+          guidePath: INSTALLATION_HEALTH_GUIDES.clickhouseRetention,
+        }),
+      );
+    }
+
     return findings;
+  }
+
+  /*
+   * A refused insert's fix (#12765): the fix of what causes it - a full
+   * disk's, by how the server was installed; a read-only table's; Keeper's
+   * - or, for a password ClickHouse no longer takes, what to set.
+   */
+  private static clickhouseInsertRefusalFix(
+    facts: InstallationHealthFacts,
+    group: ClickhouseInsertRefusalGroup,
+  ): string {
+    switch (group.code) {
+      case ClickhouseInsertRefusalCode.NotEnoughSpace:
+        return InstallationHealthUtil.clickhouseDiskFix(facts);
+      case ClickhouseInsertRefusalCode.TableIsReadOnly:
+        return INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseReplicasReadOnly
+        ].fix;
+      case ClickhouseInsertRefusalCode.KeeperException:
+      case ClickhouseInsertRefusalCode.NoZookeeper:
+        return INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseKeeperUnreachable
+        ].fix;
+      case ClickhouseInsertRefusalCode.AuthenticationFailed:
+        return getInstallKindWords({
+          installKind: facts.installKind,
+          both: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+          byInstallKind: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
+        });
+      default:
+        return INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseInsertsRefused
+        ].fix;
+    }
   }
 
   public static probeFleetFindings(
@@ -4574,10 +4908,19 @@ export default class InstallationHealthUtil {
     ];
   }
 
-  // ClickHouse's fullest disk, when it is short of room.
+  /*
+   * ClickHouse's fullest disk, when it is short of room, and the disk that
+   * fills soonest, within two weeks (#12799): one finding a disk, the
+   * forecast's when it names the fullest.
+   */
   public static diskFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
+    const forecast: InstallationHealthFinding | null =
+      InstallationHealthUtil.diskForecastFinding(facts);
+    const forecastFindings: Array<InstallationHealthFinding> = forecast
+      ? [forecast]
+      : [];
     let fullest: InstallationHealthFacts["clickhouseDisks"][number] | null =
       null;
     let fullestFreePercent: number = 100;
@@ -4595,17 +4938,27 @@ export default class InstallationHealthUtil {
       }
     }
 
-    if (!fullest || fullestFreePercent >= CLICKHOUSE_DISK_WARN_FREE_PERCENT) {
-      return [];
+    if (
+      !fullest ||
+      fullestFreePercent >= CLICKHOUSE_DISK_WARN_FREE_PERCENT ||
+      fullest.name === forecast?.values["disk"]
+    ) {
+      return forecastFindings;
     }
 
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClickhouseDisk];
+
     return [
-      InstallationHealthUtil.ofCatalogue({
+      InstallationHealthUtil.finding({
         id: InstallationHealthFindingId.ClickhouseDisk,
         level:
           fullestFreePercent < CLICKHOUSE_DISK_FIX_FREE_PERCENT
             ? InstallationHealthLevel.Fix
             : InstallationHealthLevel.Warn,
+        title: words.title,
+        words: words.words,
+        fix: InstallationHealthUtil.clickhouseDiskFix(facts),
         values: {
           disk: fullest.name,
           free: InstallationHealthUtil.formatBytes(fullest.freeInBytes),
@@ -4613,7 +4966,124 @@ export default class InstallationHealthUtil {
         },
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
       }),
+      ...forecastFindings,
     ];
+  }
+
+  /*
+   * The ClickHouse disk that fills soonest, when it is forecast to fill
+   * within CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS (#12799): when, and at
+   * what rate. A fix within CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS, or
+   * when the disk is as short of room as the fullest disk's fix.
+   */
+  private static diskForecastFinding(
+    facts: InstallationHealthFacts,
+  ): InstallationHealthFinding | null {
+    let soonest: {
+      disk: InstallationHealthFacts["clickhouseDisks"][number];
+      days: number;
+      fullAt: string;
+    } | null = null;
+
+    for (const disk of facts.clickhouseDisks) {
+      const forecast: InstanceCapacityForecast | null | undefined =
+        disk.forecast;
+
+      if (
+        !forecast ||
+        forecast.state !== "days" ||
+        !forecast.fullAt ||
+        !(forecast.days < CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS) ||
+        !(disk.totalInBytes > 0) ||
+        !(disk.freeInBytes >= 0)
+      ) {
+        continue;
+      }
+
+      if (!soonest || forecast.days < soonest.days) {
+        soonest = { disk: disk, days: forecast.days, fullAt: forecast.fullAt };
+      }
+    }
+
+    if (!soonest) {
+      return null;
+    }
+
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.ClickhouseDiskForecast
+      ];
+    const freePercent: number =
+      (soonest.disk.freeInBytes / soonest.disk.totalInBytes) * 100;
+    // What it grows a day to fill: free, over the days it takes.
+    const perDay: number =
+      soonest.disk.forecast?.perDay && soonest.disk.forecast.perDay > 0
+        ? soonest.disk.forecast.perDay
+        : soonest.disk.freeInBytes / Math.max(soonest.days, 1 / 24);
+    /*
+     * The install's resize step and less telemetry; where the install
+     * cannot be told, this finding's own words, which name retention too.
+     */
+    const installFix: string = InstallationHealthUtil.clickhouseDiskFix(facts);
+    const fix: string =
+      installFix ===
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClickhouseDisk].fix
+        ? words.fix
+        : installFix;
+
+    return InstallationHealthUtil.finding({
+      id: InstallationHealthFindingId.ClickhouseDiskForecast,
+      level:
+        soonest.days < CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS ||
+        freePercent < CLICKHOUSE_DISK_FIX_FREE_PERCENT
+          ? InstallationHealthLevel.Fix
+          : InstallationHealthLevel.Warn,
+      title: words.title,
+      words: words.words,
+      fix: fix,
+      values: {
+        disk: soonest.disk.name,
+        free: InstallationHealthUtil.formatBytes(soonest.disk.freeInBytes),
+        total: InstallationHealthUtil.formatBytes(soonest.disk.totalInBytes),
+        rate: InstallationHealthUtil.formatBytes(perDay),
+      },
+      plurals: {
+        days: {
+          ...INSTALLATION_HEALTH_BEHIND_BY.day,
+          count: Math.max(Math.floor(soonest.days), 1),
+        },
+      },
+      times: { date: soonest.fullAt },
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+      guidePath: INSTALLATION_HEALTH_GUIDES.clickhouseDiskForecast,
+    });
+  }
+
+  /*
+   * ClickHouse's disk's fix (#12783): the Helm value that sizes its volume,
+   * or the Docker Compose server's own disk, as the server was installed
+   * (facts.installKind, #12793) or, where that is not told, as the server's
+   * Backups check says; the catalogue's when neither can tell.
+   */
+  private static clickhouseDiskFix(facts: InstallationHealthFacts): string {
+    const installKind: ServerInstallKind | undefined =
+      facts.installKind === ServerInstallKind.Kubernetes ||
+      facts.installKind === ServerInstallKind.DockerCompose
+        ? facts.installKind
+        : facts.serverSetup?.checks.find((check: ServerSetupCheckResult) => {
+            return check.id === ServerSetupCheckId.Backups;
+          })?.installKind;
+
+    if (installKind === ServerInstallKind.Kubernetes) {
+      return INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes;
+    }
+
+    if (installKind === ServerInstallKind.DockerCompose) {
+      return INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerCompose;
+    }
+
+    return INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClickhouseDisk]
+      .fix;
   }
 
   /*

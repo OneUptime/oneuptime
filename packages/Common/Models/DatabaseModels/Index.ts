@@ -172,6 +172,7 @@ import File from "./File";
 import ShownImage from "./ShownImage";
 import GlobalConfig from "./GlobalConfig";
 import InstanceHealthLog from "./InstanceHealthLog";
+import InstanceCapacitySample from "./InstanceCapacitySample";
 import InstanceHealthFindingPeriod from "./InstanceHealthFindingPeriod";
 import InstanceHealthCheckRun from "./InstanceHealthCheckRun";
 import InstanceChangeEvent from "./InstanceChangeEvent";
@@ -1192,6 +1193,7 @@ const AllModelTypes: Array<{
 
   GlobalConfig,
   InstanceHealthLog,
+  InstanceCapacitySample,
   InstanceHealthFindingPeriod,
   InstanceHealthCheckRun,
   InstanceChangeEvent,

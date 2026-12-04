@@ -1635,10 +1635,16 @@ describe("the checks that could not run", () => {
 
     expect(getDataSource).not.toHaveBeenCalled();
     expect(isConnected).not.toHaveBeenCalled();
+    // Replication, refused inserts and retention (#12765, #12779): unread too.
     expect(snapshot).toEqual({
       isInsertBackpressureActive: false,
       failedMutations: null,
       maxPartsPerPartition: null,
+      replicas: null,
+      distributionQueue: null,
+      keeper: null,
+      insertRefusals: null,
+      retention: null,
     });
   });
 });
@@ -1890,8 +1896,12 @@ describe("every read within its deadline", () => {
       controller.signal,
     );
 
-    // Two of the disks, two of ClickHouse's health.
-    expect(asked).toHaveLength(4);
+    /*
+     * Two of the disks, and of ClickHouse's health two, three of its
+     * replication (#12765) and one of the telemetry past its retention
+     * (#12779).
+     */
+    expect(asked).toHaveLength(8);
     expect(
       asked.every((args: Asked): boolean => {
         return args.abort_signal === controller.signal;
@@ -2293,6 +2303,8 @@ describe("over HTTP", () => {
       }),
     ).toEqual(EVERY_DATASTORE_DOWN);
 
+    // Each limit, its last 30 days and when it runs out (#12799).
+    expect(body).toHaveProperty("capacity");
     expect(body).toHaveProperty("visitorAddresses");
     expect(body).toHaveProperty("globalProbesBehind");
     expect(body).toHaveProperty("probeWorkRefusals");

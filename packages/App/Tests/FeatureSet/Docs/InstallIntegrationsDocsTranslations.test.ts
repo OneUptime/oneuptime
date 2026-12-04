@@ -311,6 +311,8 @@ const ADMIN_KEYS: Record<string, string> = {
   Disconnected: "common.disconnected",
   // The Health page, which says when several people sign in from one address.
   "OneUptime Health": "OneUptime Health",
+  // Its Capacity page, which shows how full ClickHouse's disk is (#12783).
+  Capacity: "Capacity",
   // Its Diagnostic Logs page raises one service's log level for a while (#12835).
   "Diagnostic Logs": "Diagnostic Logs",
   "Back to LOG_LEVEL now": "Back to LOG_LEVEL now",
@@ -368,6 +370,7 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
   [SIZING]: [
     "Keep for at most",
     "Admin Dashboard → Settings → Server → Data Retention",
+    "Admin Dashboard → OneUptime Health → Capacity",
   ],
   // Where the server says its Slack or Teams app stopped working (#12944).
   [SLACK]: ["OneUptime Health", "Server Setup"],

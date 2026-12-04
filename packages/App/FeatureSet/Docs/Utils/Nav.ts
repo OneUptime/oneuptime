@@ -1934,6 +1934,11 @@ const DocsNav: NavGroup[] = [
         title: "Help and Support",
         url: "/docs/self-hosted/help-and-support",
       },
+      // ClickHouse's disk: what master admins are told as it fills, and pruning (#12783).
+      {
+        title: "ClickHouse Disk",
+        url: "/docs/self-hosted/clickhouse-disk",
+      },
       // What the daily update and security advisory check sends, and how to turn it off.
       {
         title: "Update and Security Checks",

@@ -1880,6 +1880,37 @@ helpAndSupport:
   gitHub: hidden
 ```
 
+## ClickHouse disk
+
+Whether the master admins are told that a ClickHouse disk is filling, and
+whether OneUptime deletes the oldest telemetry to make room, is set in Admin
+Dashboard > OneUptime Health > ClickHouse. These values set it once, when the
+server is new, so a GitOps install needs no clicks after it starts. From then
+on the page holds the settings: a value changed here later is not applied,
+and the page is where it changes. Each value is checked as the page checks
+it; one that would be refused is left out, and the server's log says why.
+See [ClickHouse Disk](https://oneuptime.com/docs/self-hosted/clickhouse-disk).
+
+| Parameter                                         | Description                                                                                      | Default |
+|---------------------------------------------------|--------------------------------------------------------------------------------------------------|---------|
+| `clickhouseCapacity.notifications.enabled`        | Email the master admins when a ClickHouse disk reaches `thresholdPercent`, again at 90%, and send an outage notification by push and SMS at 90%: `true` or `false`. | `""` (on) |
+| `clickhouseCapacity.notifications.thresholdPercent` | The share of a disk used that the first email goes out at: a whole percent from 1 to 100.    | `""` (80) |
+| `clickhouseCapacity.pruning.enabled`              | Permanently delete the oldest telemetry partitions once a disk reaches the pruning trigger: `true` or `false`. | `""` (off) |
+| `clickhouseCapacity.pruning.thresholdPercent`     | The pruning trigger: a whole percent from 1 to 100.                                              | `""` (90) |
+| `clickhouseCapacity.pruning.targetPercent`        | What pruning deletes down to: a whole percent from 1 to 100, lower than the trigger.             | `""` (80) |
+
+```yaml
+clickhouseCapacity:
+  pruning:
+    enabled: true
+    thresholdPercent: 90
+    targetPercent: 80
+```
+
+To give ClickHouse more room instead, raise `clickhouse.persistence.size` (or
+`clickhouseOperator.altinity.persistence.size`) and run `helm upgrade`: see
+[Growing a data volume](databases.md#growing-a-data-volume).
+
 ## OneUptime's own telemetry
 
 OneUptime can send its own traces, metrics and logs to a OneUptime project, or

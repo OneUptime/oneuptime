@@ -53,6 +53,8 @@ import {
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
 import { InstallationHealthSelfHeartbeat } from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
+import TelemetryInsertRefusals from "Common/Server/Utils/Telemetry/TelemetryInsertRefusals";
+import { ClickhouseInsertRefusal } from "Common/Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 import GreenlockUtil, {
   TlsCertificateDiagnosticItem,
@@ -77,6 +79,12 @@ import Probe, {
 import DataMigrationsList from "../FeatureSet/Workers/DataMigrations/Index";
 import { getInstanceCapacityAnswer } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 import { InstanceCapacityAnswer } from "Common/Types/InstanceCapacity/InstanceCapacity";
+import {
+  CLICKHOUSE_DISK_OUTLOOKS_DOCTOR_WAIT_MS,
+  ClickhouseDiskOutlook,
+  readClickhouseDiskOutlooks,
+} from "Common/Server/Utils/InstanceHealth/ClickhouseDiskForecasts";
+import { getClickhouseDiskScope } from "Common/Types/InstanceCapacity/InstanceCapacityForecast";
 import { readReceivingHistory } from "Common/Server/Utils/InstanceHealth/ReceivingHistory";
 import ReceivingHistoryUtil, {
   RECEIVING_FINDING_DAYS,
@@ -1781,9 +1789,10 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     answering?: InstallationHealthClickhouseHealthAnswering,
     signal?: AbortSignal,
   ): Promise<InstallationHealthClickhouseSnapshot | null> => {
-    const [doctorStats, isBackpressureActive]: [
+    const [doctorStats, isBackpressureActive, insertRefusals]: [
       ClickhouseDoctorHealthSnapshot | null,
       boolean,
+      Array<ClickhouseInsertRefusal> | null,
     ] = await Promise.all([
       answering?.isClickhouseConnected !== false &&
       ClickhouseAppInstance.getDataSource()
@@ -1792,6 +1801,10 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
       answering?.isValkeyConnected !== false && Redis.isConnected()
         ? TelemetryInsertBackpressure.isActive()
         : Promise.resolve(false),
+      // The inserts ClickHouse refused, as the writers met them (#12765).
+      answering?.isValkeyConnected !== false
+        ? TelemetryInsertRefusals.read()
+        : Promise.resolve(null),
     ]);
 
     return {
@@ -1802,6 +1815,12 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
       isInsertBackpressureActive: isBackpressureActive,
       failedMutations: doctorStats?.failedMutations ?? null,
       maxPartsPerPartition: doctorStats?.maxPartsPerPartition ?? null,
+      replicas: doctorStats?.replication?.replicas ?? null,
+      distributionQueue: doctorStats?.replication?.distributionQueue ?? null,
+      keeper: doctorStats?.replication?.keeper ?? null,
+      insertRefusals: insertRefusals,
+      // The telemetry kept past its retention (#12779).
+      retention: doctorStats?.retention ?? null,
     };
   },
   migrations: (): Promise<JSONObject> => {
@@ -1814,6 +1833,13 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     const read: ClickhouseAnsweringDiskSnapshots =
       await getClickhouseDiskSnapshotsOfAnsweringReplicas({
         abortSignal: signal,
+      });
+    // When each fills (#12799): read beside the disks, never in place of them.
+    const outlooks: Map<string, ClickhouseDiskOutlook> =
+      await readClickhouseDiskOutlooks({
+        disks: read.disks,
+        now: new Date(),
+        waitMs: CLICKHOUSE_DISK_OUTLOOKS_DOCTOR_WAIT_MS,
       });
 
     return {
@@ -1828,6 +1854,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
             name: [disk.host, disk.diskName].filter(Boolean).join(" "),
             freeInBytes: disk.freeInBytes,
             totalInBytes: disk.totalInBytes,
+            forecast:
+              outlooks.get(getClickhouseDiskScope(disk.host, disk.diskName))
+                ?.forecast ?? null,
           };
         },
       ),
@@ -3087,6 +3116,8 @@ router.get(
         logs,
         supportBundleLicense,
         doctorAnswer,
+        // Each limit, its last 30 days and when it runs out (#12799).
+        capacityAnswer,
         visitorAddresses,
         globalProbesBehind,
         probeWorkRefusals,
@@ -3136,6 +3167,11 @@ router.get(
           },
           null,
           "doctor diagnostics for support bundle",
+        ),
+        readOr<InstanceCapacityAnswer | null>(
+          getInstanceCapacityAnswer,
+          null,
+          "capacity for support bundle",
         ),
         readOr<JSONObject | null>(
           async (): Promise<JSONObject> => {
@@ -3234,6 +3270,9 @@ router.get(
         configWarnings: getRedactedConfigWarnings(),
         doctor: doctorAnswer
           ? (JSON.parse(JSON.stringify(doctorAnswer)) as JSONObject)
+          : null,
+        capacity: capacityAnswer
+          ? (JSON.parse(JSON.stringify(capacityAnswer)) as JSONObject)
           : null,
         doctorHistory: doctorHistory
           ? (JSON.parse(JSON.stringify(doctorHistory)) as JSONObject)

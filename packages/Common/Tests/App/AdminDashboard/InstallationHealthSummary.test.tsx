@@ -108,6 +108,12 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS,
   INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS,
   INSTALLATION_HEALTH_TLS_NOT_ISSUED_WORDS,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
+  INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_MESSAGING_CHANNEL_FAILING_SINCE_WORDS,
@@ -147,6 +153,7 @@ import {
 } from "../../../Types/InstallationHealth/ClockSkew";
 import { INSTALLATION_HEALTH_SETUP_REASON_WORDS } from "../../../Types/InstallationHealth/InstallationHealthSetupReason";
 import { JSONObject } from "../../../Types/JSON";
+import { ClickhouseInsertRefusalCode } from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import {
   ServerSendingChannel,
   ServerSendingState,
@@ -608,7 +615,10 @@ describe("the card", () => {
         ],
         scheduledJobs: { notRunning: [], failing: [], skipped: [] },
         // No global Runner (#12963): read, so its check ran.
-        globalRunners: { runners: [], silentBefore: "2026-01-01T00:00:00.000Z" },
+        globalRunners: {
+          runners: [],
+          silentBefore: "2026-01-01T00:00:00.000Z",
+        },
         ownChecks: { alertsLateSince: null, capacityLateSince: null },
       }),
     );
@@ -1045,6 +1055,42 @@ describe("the card", () => {
     expect(
       within(row).getByRole("link", { name: "status1.acme.com" }),
     ).toHaveAttribute("href", "/admin/projects/project-1");
+  });
+
+  /*
+   * #12765: ClickHouse refused the logs' inserts - a read-only table - and
+   * still answered a ping, so the card said "Everything looks right." The
+   * refusal the writers kept is on the card at the next check.
+   */
+  test("an insert ClickHouse refused is on the card at the next check, which table and why", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        clickhouseHealth: {
+          insertRefusals: [
+            {
+              table: "LogItemV3",
+              code: ClickhouseInsertRefusalCode.TableIsReadOnly,
+              at: EARLIER,
+            },
+          ],
+        },
+      }),
+    );
+
+    await renderIn("en");
+
+    const row: HTMLElement = screen.getByTestId(
+      "installation-health-clickhouse-inserts-refused-242",
+    );
+
+    expect(row).toHaveAttribute("data-level", "fix");
+    expect(withoutIsolateMarks(row.textContent || "")).toContain(
+      "ClickHouse refused inserts into Log: TABLE_IS_READ_ONLY, most recently at",
+    );
+    expect(
+      within(row).getByRole("link", { name: "ClickHouse refused inserts" }),
+    ).toHaveAttribute("href", "/admin/health/clickhouse");
   });
 
   /*
@@ -1779,6 +1825,13 @@ const CARD_WORDS: Array<string> = [
   ...Object.values(INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE),
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
+  ...Object.values(INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX),
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES.other,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
+  INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES.other,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+  // The same fix for each install (#12793).
+  ...Object.values(INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON),
   // Whether a server works the queues, and its fix for the install (#12927).
   ...Object.values(INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS),
   ...Object.values(INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX),
