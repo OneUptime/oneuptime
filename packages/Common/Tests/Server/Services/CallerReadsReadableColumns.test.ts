@@ -128,6 +128,12 @@ const ALLOWED_NARROW_READS: Record<string, string> = {
     PROJECT_PROBE_ADDRESSES_AS_READ,
   "packages/Common/Server/Utils/Probe/OneUptimeProbeAddresses.ts#query#Probe.interfaceIpAddresses":
     PROJECT_PROBE_ADDRESSES_AS_READ,
+  /*
+   * A map's JSON, kept once for its service since #12293, put back on a
+   * read that selects it (TelemetrySourceMapService.putBackContent).
+   */
+  "packages/Common/Server/Services/TelemetrySourceMapService.ts#select#TelemetrySourceMap.contentHash":
+    "putBackContent runs only for a read that selected content, and contentHash has exactly content's column access control (Project Owner, Project Admin, Read Telemetry Source Map): a reader the hash leaves out was refused the content first, and never makes this read. It reads as the caller on purpose: a map whose JSON a grant that reaches only some maps leaves out of their read has its hash left out too, and gets no JSON back, where a read as OneUptime would put the JSON back on maps their own read left it out of.",
 };
 
 /*
