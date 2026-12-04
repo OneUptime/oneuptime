@@ -308,7 +308,13 @@ describe("Admin Health: is this instance healthy, first", () => {
     ]);
   });
 
+  /*
+   * Global Probes, which five kinds of finding link, and the Health log,
+   * named as its card is, are in Overview (#12795).
+   */
   test.each([
+    [PageMap.HEALTH_PROBES, "Overview", "Global Probes"],
+    [PageMap.HEALTH_INSTANCE_LOGS, "Overview", "Health log"],
     [PageMap.HEALTH_LOGS, "Diagnostics", "Diagnostic Logs"],
     [PageMap.HEALTH_MIGRATIONS, "Maintenance", "Migrations"],
   ])(

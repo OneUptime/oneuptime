@@ -2,6 +2,7 @@ import { getProviderDeliveryStatusMessage } from "Common/Types/OnCallDutyPolicy/
 import SmsService from "../Services/SmsService";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
+import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
 import {
   findTwilioAccountThatSigned,
   TwilioSignatureCheck,
@@ -16,6 +17,7 @@ import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import TwilioConfigJSON from "Common/Types/CallAndSMS/TwilioConfigJSON";
@@ -343,6 +345,23 @@ router.post(
             current.createdAt,
           ),
         });
+
+        /*
+         * Whether the server's own SMS arrive (#12936): only an SMS of its
+         * own Twilio account says so - a project's own account's are the
+         * project's - and once, here, as the metric is counted.
+         */
+        if (
+          getProviderConfigOfCallback(req.query) ===
+          NotificationProviderConfig.Global
+        ) {
+          await ServerDeliveryReports.recordSms({
+            status: mappedStatus,
+            errorCode: errorCode,
+            from: req.body["From"],
+            to: req.body["To"],
+          });
+        }
       }
 
       /*

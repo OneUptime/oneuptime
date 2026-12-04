@@ -15,12 +15,16 @@ import CallService from "./CallService";
 import DataMigrationService from "./DataMigrationService";
 import MigrationFailureService from "./MigrationFailureService";
 import InstanceHealthLogService from "./InstanceHealthLogService";
+import InstanceHealthFindingPeriodService from "./InstanceHealthFindingPeriodService";
+import InstanceHealthCheckRunService from "./InstanceHealthCheckRunService";
+import InstanceChangeEventService from "./InstanceChangeEventService";
 import ServerEmailLogService from "./ServerEmailLogService";
 import ProductFeedbackService from "./ProductFeedbackService";
 import InstanceReceivingPeriodService from "./InstanceReceivingPeriodService";
 import InstanceIngestLossPeriodService from "./InstanceIngestLossPeriodService";
 import InstanceTokenSigningKeyService from "./InstanceTokenSigningKeyService";
 import InstanceSamlSigningKeyService from "./InstanceSamlSigningKeyService";
+import InstanceEncryptionKeyCheckService from "./InstanceEncryptionKeyCheckService";
 import DomainService from "./DomainService";
 import EmailLogService from "./EmailLogService";
 import EmailVerificationTokenService from "./EmailVerificationTokenService";
@@ -735,12 +739,16 @@ const services: Array<BaseService> = [
   DataMigrationService,
   MigrationFailureService,
   InstanceHealthLogService,
+  InstanceHealthFindingPeriodService,
+  InstanceHealthCheckRunService,
+  InstanceChangeEventService,
   ServerEmailLogService,
   ProductFeedbackService,
   InstanceReceivingPeriodService,
   InstanceIngestLossPeriodService,
   InstanceTokenSigningKeyService,
   InstanceSamlSigningKeyService,
+  InstanceEncryptionKeyCheckService,
   DomainService,
 
   EmailLogService,

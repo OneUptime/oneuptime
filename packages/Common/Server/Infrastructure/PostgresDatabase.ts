@@ -23,7 +23,9 @@ import SchemaMigrationRunner, {
 import SchemaMigrationWait, {
   SchemaMigrationWaitTimeoutError,
 } from "./Postgres/SchemaMigrationWait";
+import { SchemaMigrationRunnerLockTimeoutError } from "./Postgres/SchemaMigrationRunnerLock";
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
+import { recordSchemaMigrationsRan } from "./Postgres/SchemaMigrationsRanChange";
 import Exception from "../../Types/Exception/Exception";
 import Sleep from "../../Types/Sleep";
 import { DataSource, DataSourceOptions, QueryRunner } from "typeorm";
@@ -434,16 +436,27 @@ export default class Database {
             } as DataSourceOptions).initialize();
 
             if (runsSchemaMigrations) {
-              await SchemaMigrationRunner.runPendingMigrations(
-                dataSourceOptions,
-                SCHEMA_MIGRATION_LOCK_POLICY,
-                /*
-                 * This pool sees whether a migration that runs long waits
-                 * for a lock: the migrations' own connection is busy with
-                 * it (#12884).
-                 */
-                { observer: dataSource },
-              );
+              const appliedMigrations: Array<string> =
+                await SchemaMigrationRunner.runPendingMigrations(
+                  dataSourceOptions,
+                  SCHEMA_MIGRATION_LOCK_POLICY,
+                  /*
+                   * This pool sees whether a migration that runs long waits
+                   * for a lock: the migrations' own connection is busy with
+                   * it (#12884).
+                   */
+                  { observer: dataSource },
+                );
+
+              /*
+               * The migrations that ran, for OneUptime Health's record of
+               * what changed on the server (#12800): none when another
+               * process applied them in its turn. Never throws.
+               */
+              await recordSchemaMigrationsRan({
+                queryable: dataSource,
+                migrations: appliedMigrations,
+              });
             } else {
               /*
                * Someone else applies them - in the Helm chart the migrate
@@ -476,13 +489,15 @@ export default class Database {
 
             /*
              * The runner already spent its whole retry window on a lock, or
-             * the wait its whole timeout; three more rounds of either would
-             * only hold the deploy longer.
+             * the wait its whole timeout - for the migrate Job, or for its
+             * turn while another process applied the migrations; three more
+             * rounds of either would only hold the deploy longer.
              */
             if (
               retry < 3 &&
               !(err instanceof SchemaMigrationLockTimeoutError) &&
-              !(err instanceof SchemaMigrationWaitTimeoutError)
+              !(err instanceof SchemaMigrationWaitTimeoutError) &&
+              !(err instanceof SchemaMigrationRunnerLockTimeoutError)
             ) {
               logger.debug(
                 "Cannot connect to Postgres. Retrying again in 5 seconds",

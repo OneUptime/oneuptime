@@ -88,34 +88,31 @@ func TestWhatOneUptimeKeepsIsDeclaredOnTheResourcesFields(t *testing.T) {
 	}
 }
 
-// The fields #9985 names.
+// The fields #9985 names. The evaluation times, which every evaluation
+// moves, are no fields of the resource since #12475 (volatile in the spec):
+// the Terraform resource leaves them out, and so the kind, so no reconcile
+// reads or compares them. The monitor's data source reads them still.
 func TestAMonitorsStatusAndEvaluationTimesAreOneUptimes(t *testing.T) {
-	want := map[string]string{
-		"current_monitor_status_id":         ServerOwnedAfterCreate,
-		"telemetry_monitor_last_monitor_at": ServerOwnedAlways,
-		"telemetry_monitor_next_monitor_at": ServerOwnedAlways,
-	}
 	got := ServerOwned("oneuptime_monitor")
-	for field, kind := range want {
-		if got[field] != kind {
-			t.Errorf("oneuptime_monitor.%s: %q, want %q", field, got[field], kind)
+	if got["current_monitor_status_id"] != ServerOwnedAfterCreate {
+		t.Errorf("oneuptime_monitor.current_monitor_status_id: %q, want %q", got["current_monitor_status_id"], ServerOwnedAfterCreate)
+	}
+	for _, field := range []string{"telemetry_monitor_last_monitor_at", "telemetry_monitor_next_monitor_at"} {
+		if kind, ok := got[field]; ok {
+			t.Errorf("oneuptime_monitor.%s: %q, a field every evaluation moves", field, kind)
 		}
 	}
 
-	// The kind: the times are in status.atProvider alone, and the status
-	// is a field a manifest may start the monitor in.
+	// The kind: the times are in none of it, and the status is a field a
+	// manifest may start the monitor in.
 	parameters := reflect.TypeOf(v1alpha1.MonitorParameters{})
 	initParameters := reflect.TypeOf(v1alpha1.MonitorInitParameters{})
 	observation := reflect.TypeOf(v1alpha1.MonitorObservation{})
 	for _, field := range []string{"TelemetryMonitorLastMonitorAt", "TelemetryMonitorNextMonitorAt"} {
-		if _, ok := parameters.FieldByName(field); ok {
-			t.Errorf("spec.forProvider has %s", field)
-		}
-		if _, ok := initParameters.FieldByName(field); ok {
-			t.Errorf("spec.initProvider has %s", field)
-		}
-		if _, ok := observation.FieldByName(field); !ok {
-			t.Errorf("status.atProvider has no %s", field)
+		for _, typ := range []reflect.Type{parameters, initParameters, observation} {
+			if _, ok := typ.FieldByName(field); ok {
+				t.Errorf("%s has %s, which every evaluation moves", typ.Name(), field)
+			}
 		}
 	}
 	for _, typ := range []reflect.Type{parameters, initParameters, observation} {

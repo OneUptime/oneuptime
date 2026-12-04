@@ -37,6 +37,7 @@ import {
   ClickhouseMigrationInstance,
 } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
+import InstanceEncryptionKeyCheckService from "Common/Server/Services/InstanceEncryptionKeyCheckService";
 import InstanceTokenSigningKeyService from "Common/Server/Services/InstanceTokenSigningKeyService";
 import Queue from "Common/Server/Infrastructure/Queue";
 import QueueHandover from "Common/Server/Infrastructure/QueueHandover";
@@ -64,6 +65,7 @@ import App from "Common/Server/Utils/StartServer";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import Profiling from "Common/Server/Utils/Profiling";
 import StartupGate from "Common/Server/Utils/StartupGate";
+import InstanceChangeRecorder from "Common/Server/Utils/InstanceHealth/InstanceChangeRecorder";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
 import InstanceReceivingHeartbeat from "Common/Server/Utils/Telemetry/InstanceReceivingHeartbeat";
 import WorkspaceCreatedMessageFirst from "Common/Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
@@ -202,6 +204,16 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 
     // Connect to Postgres database
     await PostgresAppInstance.connect();
+
+    /*
+     * Before anything reads or writes a stored credential: whether
+     * ENCRYPTION_SECRET is the key this database was encrypted with (#12874,
+     * EncryptionKeyCheck) - one query and one decrypt. When the database's
+     * key check says it is not, the boot stops here with a line naming
+     * ENCRYPTION_SECRET, unless ALLOW_ENCRYPTION_SECRET_MISMATCH=true, so
+     * nothing is written with the wrong key.
+     */
+    await InstanceEncryptionKeyCheckService.checkAtBoot();
 
     /*
      * Before anything signs or checks a token: an installation whose
@@ -644,6 +656,14 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 
     // Every route is mounted: serve requests, and say so to readiness.
     StartupGate.open();
+
+    /*
+     * That this process started, with its role, host and version, and that
+     * the version changed when it runs another than the last one recorded:
+     * OneUptime Health shows them beside what needed attention (#12800).
+     * Never throws, and nothing waits for it.
+     */
+    void InstanceChangeRecorder.recordProcessStarted({ role: APP_ROLE });
 
     /*
      * Connected to every datastore, with the schema this code needs, and

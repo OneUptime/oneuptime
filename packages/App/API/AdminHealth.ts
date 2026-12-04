@@ -16,6 +16,7 @@ import {
   getEnvironmentConfigWarnings,
   GitSha,
   Host,
+  HttpProtocol,
   IsBillingEnabled,
   IsDevelopment,
   IsEncryptionSecretInsecure,
@@ -60,6 +61,20 @@ import Probe, {
 import DataMigrationsList from "../FeatureSet/Workers/DataMigrations/Index";
 import { getInstanceCapacityAnswer } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 import { InstanceCapacityAnswer } from "Common/Types/InstanceCapacity/InstanceCapacity";
+import { readReceivingHistory } from "Common/Server/Utils/InstanceHealth/ReceivingHistory";
+import ReceivingHistoryUtil, {
+  RECEIVING_FINDING_DAYS,
+  RECEIVING_HISTORY_BUNDLE_DAYS,
+  RECEIVING_HISTORY_CARD_DAYS,
+  ReceivingHistory,
+} from "Common/Types/InstallationHealth/ReceivingHistory";
+import { readTelemetryIngestRefusals } from "Common/Server/Utils/InstanceHealth/TelemetryIngestRefusalsReader";
+import { TelemetryIngestRefusals } from "Common/Types/Telemetry/TelemetryIngestRefusals";
+import { readClockReadings } from "Common/Server/Utils/InstanceHealth/ClockReadings";
+import {
+  ClockReading,
+  ClockSource,
+} from "Common/Types/InstallationHealth/ClockSkew";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import Express, {
   ExpressRequest,
@@ -73,6 +88,8 @@ import OneUptimeDate from "Common/Types/Date";
 import PaymentRequiredException from "Common/Types/Exception/PaymentRequiredException";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
+import InstanceEncryptionKeyCheckService from "Common/Server/Services/InstanceEncryptionKeyCheckService";
+import EncryptionKeyCheck from "Common/Server/Utils/EncryptionKeyCheck";
 import InstanceHealthLog from "Common/Models/DatabaseModels/InstanceHealthLog";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Redis from "Common/Server/Infrastructure/Redis";
@@ -87,8 +104,24 @@ import InstallationHealthReads, {
 } from "./AdminHealthReads";
 import { shouldWaitForAsyncInsert } from "Common/Server/Services/AnalyticsDatabaseService";
 import CustomDomainServerReadiness from "Common/Server/Utils/CustomDomain/CustomDomainServerReadiness";
+import { getInstallationHealthAnswerForReader } from "Common/Server/Utils/InstanceHealth/StoredInstallationHealthAnswer";
+import { readInstallationHealthHistory } from "Common/Server/Utils/InstanceHealth/InstallationHealthHistory";
+import {
+  InstallationHealthHistoryAnswer,
+  INSTALLATION_HEALTH_HISTORY_DEFAULT_DAYS,
+} from "Common/Types/InstallationHealth/InstallationHealthHistory";
 import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
+import { getServerInstallKind } from "Common/Server/Utils/ServerSetup/ServerInstallKind";
+import { getMigrateJob } from "Common/Server/Utils/ServerSetup/MigrateJob";
+import { readQueueWaits } from "Common/Server/Utils/InstanceHealth/InstanceCapacity";
+import { readQueueJobsRunBy } from "Common/Types/InstanceCapacity/QueueWait";
+import { QueueWaitReading } from "Common/Types/InstallationHealth/QueueBacklog";
+import OpenedAddressUtil, {
+  InstallationHealthAddressMismatch,
+} from "Common/Types/InstallationHealth/OpenedAddress";
+import Protocol from "Common/Types/API/Protocol";
 import BackupScriptRuns from "Common/Server/Utils/ServerSetup/BackupScriptRuns";
+import EnterpriseBackupSchedule from "Common/Server/Utils/Backup/EnterpriseBackupSchedule";
 import ServerProducts from "Common/Server/Utils/ServerProducts/ServerProducts";
 import { ServerProductsAnswer } from "Common/Types/Product/ServerProductsAnswer";
 import {
@@ -114,10 +147,16 @@ import InstallationHealthUtil, {
   InstallationHealthTlsCertificateIssue,
   InstallationHealthValkeySnapshot,
 } from "Common/Types/InstallationHealth/InstallationHealth";
+import InstallationHealthSetupReason from "Common/Types/InstallationHealth/InstallationHealthSetupReason";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
 import { ProbeFleetDiagnosticsSummary } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
+import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConnectionErrors";
+import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
+import NetworkCheckStore from "Common/Server/Utils/Network/NetworkCheckStore";
+import { NetworkCheckResult } from "Common/Types/InstallationHealth/NetworkCheck";
+import { answerNetworkCheck } from "./AdminHealthNetwork";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
   ClickhouseDoctorHealthSnapshot,
@@ -138,6 +177,7 @@ import {
   PostgresDoctorHealthSnapshot,
   redactDdlSecrets,
   scrubSecretsFromText,
+  SUPPORT_QUEUE_NAMES,
   toIsoOrNull,
   toNumberOrNull,
 } from "./AdminHealthProbes";
@@ -974,6 +1014,48 @@ router.get(
 );
 
 /*
+ * When OneUptime was not receiving, and the telemetry it accepted and then
+ * lost, with why, over the last `days` (7 unless asked, 90 at most): what
+ * the Health page's "Downtime and lost telemetry" card shows (#12761,
+ * Common/Types/InstallationHealth/ReceivingHistory). Every edition: the
+ * operator who has to explain a missing hour needs it on any. `checked` is
+ * false while PostgreSQL, which keeps both records, is not there.
+ *
+ * A master admin's session only, as /capacity: the routes the master API
+ * key opens are each documented in the API reference, and the support
+ * bundle, which it opens, holds the last month of both.
+ */
+router.get(
+  "/receiving",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const days: number = ReceivingHistoryUtil.readDays(
+        req.query["days"],
+        RECEIVING_HISTORY_CARD_DAYS,
+      );
+      const history: ReceivingHistory | null = await readReceivingHistory({
+        days: days,
+      });
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        history
+          ? ReceivingHistoryUtil.toJSON(history)
+          : ReceivingHistoryUtil.uncheckedJSON(days),
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * The instance health log: every capacity notification and automatic
  * ClickHouse pruning run this instance recorded (plus the Postgres and Valkey
  * notifications on the Enterprise Edition). Available on every edition, because
@@ -1180,6 +1262,11 @@ export interface InstallationHealthReaders {
     | InstallationHealthClickhouseDisks
   >;
   queues: () => Promise<JSONArray>;
+  /*
+   * When OneUptime was not receiving, and the telemetry it lost, over the
+   * last day (#12761): both records are in PostgreSQL.
+   */
+  receivingHistory?: () => Promise<ReceivingHistory | null>;
   // Who works the queues on this install, for the fixes (#12927).
   queueWorkers?: () => InstallationHealthQueueWorkers;
   // OneUptime's own checks that are late (#12927); null when their runs could not be read.
@@ -1189,10 +1276,17 @@ export interface InstallationHealthReaders {
    * sends none, or while it could not be read.
    */
   selfHeartbeat?: () => Promise<InstallationHealthSelfHeartbeat | null>;
+  // How long each queue's oldest job has waited, every queue (#12931).
+  queueWaits?: () => Promise<Array<QueueWaitReading>>;
   latestVersion: () => Promise<string | null>;
   serverSetup: () => Promise<ServerSetupChecklistAnswer>;
   // Which products the server switches off (#7481): what Settings > Products reads.
   serverProducts: () => Promise<ServerProductsAnswer>;
+  /*
+   * Whether the Enterprise Edition's scheduled backups are on (#12897), so
+   * `npm start` schedules no `npm run backup` beside them.
+   */
+  areScheduledBackupsOn?: () => Promise<boolean>;
   /*
    * The global probes that are behind (#9488, #9499): what Health > Global
    * Probes reads.
@@ -1204,6 +1298,29 @@ export interface InstallationHealthReaders {
    * could not be read.
    */
   probeWorkRefusals: () => Promise<ProbeWorkRefusals | null>;
+  /*
+   * The telemetry the processes that take it refuse now for the telemetry
+   * queue's sake (#12764), from what each writes to Valkey.
+   */
+  telemetryIngestRefusals?: () => Promise<TelemetryIngestRefusals | null>;
+  /*
+   * The clocks of the datastores asked for - those that answer - against
+   * this app's (#12781). Null when they could not be read.
+   */
+  clockReadings?: (
+    sources: Array<ClockSource>,
+  ) => Promise<Array<ClockReading> | null>;
+  /*
+   * The live updates connections every App server refused in the last hour
+   * (#12776), from the counts each writes to Valkey; null when they could
+   * not be read.
+   */
+  realtimeConnectionErrors?: () => Promise<RealtimeConnectionErrorCounts | null>;
+  /*
+   * What the last Network check found, while it is fresh (#12778): never a
+   * new check. Null when none ran in the last day.
+   */
+  networkCheck?: () => Promise<NetworkCheckResult | null>;
   probeFleetDiagnostics?: () => Promise<ProbeFleetDiagnosticsSummary | null>;
   sharedVisitorAddresses?: () => Promise<Array<InstallationHealthSharedVisitorAddress> | null>;
   runtimeConfig?: () => Promise<InstallationHealthRuntimeConfig | null>;
@@ -1596,6 +1713,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   queues: (): Promise<JSONArray> => {
     return getQueueStats();
   },
+  receivingHistory: (): Promise<ReceivingHistory | null> => {
+    return readReceivingHistory({ days: RECEIVING_FINDING_DAYS });
+  },
   queueWorkers: (): InstallationHealthQueueWorkers => {
     return readQueueWorkersContext();
   },
@@ -1604,6 +1724,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   },
   selfHeartbeat: (): Promise<InstallationHealthSelfHeartbeat | null> => {
     return SelfHeartbeat.getSelfHeartbeat();
+  },
+  queueWaits: (): Promise<Array<QueueWaitReading>> => {
+    return readQueueWaits(Date.now(), SUPPORT_QUEUE_NAMES);
   },
   latestVersion: async (): Promise<string | null> => {
     const config: GlobalConfig | null = await GlobalConfigService.findOneById({
@@ -1614,17 +1737,42 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
 
     return config?.latestReleaseVersion || null;
   },
-  serverSetup: (): Promise<ServerSetupChecklistAnswer> => {
-    return ServerSetupChecklist.getAnswer();
+  serverSetup: async (): Promise<ServerSetupChecklistAnswer> => {
+    /*
+     * What each provider said reaches Admin Health, `npm run doctor` and
+     * the support bundle scrubbed, as everything in the bundle is (#12942).
+     */
+    return InstallationHealthSetupReason.withScrubbedReasons(
+      await ServerSetupChecklist.getAnswer(),
+      scrubSecretsFromText,
+    );
   },
   serverProducts: (): Promise<ServerProductsAnswer> => {
     return ServerProducts.getAnswer();
+  },
+  areScheduledBackupsOn: (): Promise<boolean> => {
+    return EnterpriseBackupSchedule.isOn();
   },
   globalProbesBehind: (): Promise<Array<InstallationHealthProbeBehind>> => {
     return readGlobalProbesBehind();
   },
   probeWorkRefusals: (): Promise<ProbeWorkRefusals | null> => {
     return ProbeSchedulingFleetMetrics.readWorkRefusals();
+  },
+  telemetryIngestRefusals: (): Promise<TelemetryIngestRefusals | null> => {
+    return readTelemetryIngestRefusals();
+  },
+  clockReadings: (
+    sources: Array<ClockSource>,
+  ): Promise<Array<ClockReading> | null> => {
+    return readClockReadings({ sources: sources });
+  },
+  realtimeConnectionErrors:
+    (): Promise<RealtimeConnectionErrorCounts | null> => {
+      return RealtimeConnectionErrors.read();
+    },
+  networkCheck: (): Promise<NetworkCheckResult | null> => {
+    return NetworkCheckStore.read();
   },
   probeFleetDiagnostics:
     async (): Promise<ProbeFleetDiagnosticsSummary | null> => {
@@ -1660,6 +1808,10 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
       isEncryptionSecretShipped: IsEncryptionSecretInsecure,
       // As the inserts read it: on Docker Compose and on Helm alike.
       isTelemetryFireAndForget: !shouldWaitForAsyncInsert(),
+      // Read live, never throws: a check it cannot read is "unknown" (#12874).
+      encryptionKeyCheck: EncryptionKeyCheck.toHealthAnswer(
+        await InstanceEncryptionKeyCheckService.readForHealth(),
+      ),
       isDevelopment:
         IsDevelopment ||
         IsTest ||
@@ -1751,6 +1903,8 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
             lastFailure: entry.lastFailure
               ? scrubSecretsFromText(entry.lastFailure)
               : null,
+            // Since when it fails, for Admin Health and the doctor (#12951).
+            failingSince: entry.failingSince,
           };
         },
       );
@@ -1883,6 +2037,84 @@ export async function getInstallationHealthFacts(
     ? { check: InstallationHealthCheck.QueueValkey, isAnswering: canReadQueues }
     : valkey;
 
+  /*
+   * Read beside the others below; null says it could not be read (#12761),
+   * as when it did not answer within the read deadline (#12760).
+   */
+  const receivingHistoryRead: Promise<ReceivingHistory | null | undefined> =
+    isPostgresConnected && readers.receivingHistory
+      ? reads.fact<ReceivingHistory | null>({
+          what: "when OneUptime was not receiving and lost telemetry",
+          read: readers.receivingHistory,
+          fallback: null,
+        })
+      : Promise.resolve(undefined);
+
+  // Every process that takes telemetry writes what it refuses in Valkey (#12764).
+  const telemetryIngestRefusalsRead: Promise<
+    TelemetryIngestRefusals | null | undefined
+  > =
+    isValkeyConnected && readers.telemetryIngestRefusals
+      ? reads.fact<TelemetryIngestRefusals | null>({
+          what: "the telemetry OneUptime refuses",
+          read: readers.telemetryIngestRefusals,
+          fallback: null,
+        })
+      : Promise.resolve(undefined);
+
+  /*
+   * The clock of each datastore that answers, against this app's, read
+   * beside the others below (#12781).
+   */
+  const clockSources: Array<ClockSource> = [
+    isPostgresConnected ? ClockSource.Postgres : null,
+    isClickhouseConnected ? ClockSource.Clickhouse : null,
+    isValkeyConnected ? ClockSource.Valkey : null,
+    isQueueValkeySeparate && isQueueValkeyConnected === true
+      ? ClockSource.QueueValkey
+      : null,
+  ].filter((source: ClockSource | null): source is ClockSource => {
+    return source !== null;
+  });
+  const readClocks:
+    | ((sources: Array<ClockSource>) => Promise<Array<ClockReading> | null>)
+    | undefined = readers.clockReadings;
+  const clockReadingsRead: Promise<Array<ClockReading> | null | undefined> =
+    readClocks && clockSources.length > 0
+      ? reads.fact<Array<ClockReading> | null>({
+          what: "the datastores' clocks",
+          read: (): Promise<Array<ClockReading> | null> => {
+            return readClocks(clockSources);
+          },
+          fallback: null,
+        })
+      : Promise.resolve(undefined);
+
+  /*
+   * Every App server counts them in Valkey (#12776); read beside the rest,
+   * within the read deadline, and named as not checked when they could not
+   * be read (#12759, #12760).
+   */
+  const realtimeConnectionErrorsRead: Promise<RealtimeConnectionErrorCounts | null> =
+    reads.ask<RealtimeConnectionErrorCounts | null>({
+      check: InstallationHealthCheck.RealtimeConnections,
+      what: "the live updates connections refused",
+      read: readers.realtimeConnectionErrors,
+      fallback: null,
+      needs: [valkey],
+    });
+
+  /*
+   * What the last Network check found (#12778), kept in Valkey or this
+   * process: a fact, within the read deadline too (#12760).
+   */
+  const networkCheckRead: Promise<NetworkCheckResult | null> =
+    reads.fact<NetworkCheckResult | null>({
+      what: "the last Network check",
+      read: readers.networkCheck,
+      fallback: null,
+    });
+
   const [
     migrations,
     clickhouseDisksRead,
@@ -1890,6 +2122,7 @@ export async function getInstallationHealthFacts(
     latestVersion,
     serverSetup,
     serverProducts,
+    areScheduledBackupsOn,
     globalProbesBehind,
     probeWorkRefusals,
     valkeyHealth,
@@ -1904,6 +2137,7 @@ export async function getInstallationHealthFacts(
     extendedSendingChannels,
     ownChecks,
     selfHeartbeat,
+    queueWaits,
   ] = await Promise.all([
     reads.ask<JSONObject | null>({
       check: InstallationHealthCheck.Migrations,
@@ -1949,6 +2183,14 @@ export async function getInstallationHealthFacts(
         reads.fact<ServerProductsAnswer | null>({
           what: "the products switched off on this server",
           read: readers.serverProducts,
+          fallback: null,
+        })
+      : Promise.resolve(null),
+    // And the Enterprise Edition's backup settings (#12897), a fact as well.
+    isPostgresConnected
+      ? reads.fact<boolean | null>({
+          what: "whether scheduled backups are on",
+          read: readers.areScheduledBackupsOn,
           fallback: null,
         })
       : Promise.resolve(null),
@@ -2067,6 +2309,14 @@ export async function getInstallationHealthFacts(
       fallback: null,
       needs: [valkey],
     }),
+    // Where the queues are read, how long each one's oldest job has waited (#12931).
+    canReadQueues
+      ? reads.fact<Array<QueueWaitReading> | null>({
+          what: "how long the queues' oldest jobs have waited",
+          read: readers.queueWaits,
+          fallback: null,
+        })
+      : Promise.resolve(null),
   ]);
 
   /*
@@ -2215,12 +2465,19 @@ export async function getInstallationHealthFacts(
       .filter((queue: { name: string }): boolean => {
         return Boolean(queue.name);
       }),
+    receivingHistory: await receivingHistoryRead,
+    telemetryIngestRefusals: await telemetryIngestRefusalsRead,
+    clockReadings: await clockReadingsRead,
     queueWorkers: queueWorkers,
     ownChecks: ownChecks,
     // Only on a server that sends one: facts without it are as before.
     ...(selfHeartbeat ? { selfHeartbeat: selfHeartbeat } : {}),
+    // What the QueueBacklog finding judges each queue by (#12931).
+    queueWaits: queueWaits,
     globalProbesBehind: globalProbesBehind,
     probeWorkRefusals: probeWorkRefusals,
+    realtimeConnectionErrors: await realtimeConnectionErrorsRead,
+    networkCheck: await networkCheckRead,
     probeFleetDiagnostics: probeFleetDiagnostics,
     sharedVisitorAddresses: sharedVisitorAddresses,
     runtimeConfig: runtimeConfig,
@@ -2238,7 +2495,17 @@ export async function getInstallationHealthFacts(
     },
     serverSetup: serverSetup,
     serverProducts: serverProducts,
-    // The checks that could not run, and why (#12759).
+    areScheduledBackupsOn: areScheduledBackupsOn,
+    // Its fixes name this install's steps only (#12793).
+    installKind: getServerInstallKind(process.env),
+    // A failed migration runs again in the chart's migrate Job (#12889).
+    migrateJob: getMigrateJob(process.env),
+    // The workers' setting is the app's or theirs, by who runs the jobs (#12931).
+    queueJobsRunBy: readQueueJobsRunBy(process.env),
+    /*
+     * The checks that could not run, and why (#12759): last, once every
+     * read above has answered, the live updates connections' too.
+     */
     unchecked: reads.getUnchecked(),
     // The datastores that took too long to answer their ping (#12760).
     ...(reads.getSlowPings().length > 0
@@ -2254,14 +2521,38 @@ type InstallationHealthHandler = (
 ) => Promise<void>;
 
 /*
+ * Where the Admin Dashboard that asks was opened (its `openedAt`, the
+ * browser's window.location.origin), when HOST and HTTP_PROTOCOL make the
+ * links OneUptime builds point elsewhere (#12777, OpenedAddress), with the
+ * fix for how this server was installed. Null when they agree, and when no
+ * address, or no address that reads as one, was sent.
+ */
+export const getOpenedAddressMismatch: (
+  openedAt: unknown,
+) => InstallationHealthAddressMismatch | null = (
+  openedAt: unknown,
+): InstallationHealthAddressMismatch | null => {
+  return OpenedAddressUtil.getMismatch({
+    openedAt: openedAt,
+    host: Host,
+    httpProtocol: HttpProtocol === Protocol.HTTPS ? "https" : "http",
+    installKind: getServerInstallKind(process.env),
+  });
+};
+
+/*
  * Both routes answer the same findings. Only the doctor's answer carries the
  * address proof: the doctor asks HOST for it from outside the containers, to
- * tell this OneUptime from another server at that address.
+ * tell this OneUptime from another server at that address. Only the Admin
+ * Dashboard's GET says where it was opened: the doctor's POST, made from
+ * the server, never compares an address.
  */
 const answerInstallationHealth: (options: {
   withAddressProof: boolean;
+  withOpenedAddress: boolean;
 }) => InstallationHealthHandler = (options: {
   withAddressProof: boolean;
+  withOpenedAddress: boolean;
 }): InstallationHealthHandler => {
   return async (
     req: ExpressRequest,
@@ -2269,15 +2560,41 @@ const answerInstallationHealth: (options: {
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
-        {
-          facts: await getInstallationHealthFacts(),
-          addressProof: options.withAddressProof
-            ? CustomDomainServerReadiness.createProof()
-            : null,
-          checkedAt: OneUptimeDate.getCurrentDate().toISOString(),
-        },
-      );
+      const checkLive: () => Promise<InstallationHealthAnswer> =
+        async (): Promise<InstallationHealthAnswer> => {
+          return InstallationHealthUtil.getAnswer({
+            facts: await getInstallationHealthFacts(),
+            addressProof: options.withAddressProof
+              ? CustomDomainServerReadiness.createProof()
+              : null,
+            checkedAt: OneUptimeDate.getCurrentDate().toISOString(),
+          });
+        };
+
+      /*
+       * The Admin Dashboard's GET is served the answer the Workers kept
+       * while it is younger than 5 minutes, and ?live=true checks again
+       * (#12786). The POST of npm run doctor and diagnose.sh always checks
+       * live.
+       */
+      const kept: InstallationHealthAnswer = options.withAddressProof
+        ? await checkLive()
+        : await getInstallationHealthAnswerForReader({
+            isLiveAsked: req.query["live"] === "true",
+            checkLive: checkLive,
+          });
+
+      /*
+       * Where the Admin Dashboard was opened (#12777) is this request's
+       * alone: its finding joins the answer served, never the answer kept
+       * for the next reader, who may have opened it elsewhere.
+       */
+      const answer: InstallationHealthAnswer = options.withOpenedAddress
+        ? InstallationHealthUtil.withAddressMismatch({
+            answer: kept,
+            mismatch: getOpenedAddressMismatch(req.query["openedAt"]),
+          })
+        : kept;
 
       return Response.sendJsonObjectResponse(
         req,
@@ -2294,14 +2611,73 @@ const answerInstallationHealth: (options: {
 router.get(
   "/doctor",
   MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
-  answerInstallationHealth({ withAddressProof: false }),
+  answerInstallationHealth({
+    withAddressProof: false,
+    withOpenedAddress: true,
+  }),
 );
 
 // `npm run doctor` and HelmChart/Public/diagnose.sh, with the cluster key.
 router.post(
   "/doctor",
   ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
-  answerInstallationHealth({ withAddressProof: true }),
+  answerInstallationHealth({
+    withAddressProof: true,
+    withOpenedAddress: false,
+  }),
+);
+
+/*
+ * The Health page's Network check (#12778, AdminHealthNetwork): what the
+ * last one found, kept for a day, and a new one when the admin asks for
+ * it - only the POST runs one, never loading the page. A master admin's
+ * session only.
+ */
+router.get(
+  "/network",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  answerNetworkCheck({ runsCheck: false }),
+);
+
+router.post(
+  "/network",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  answerNetworkCheck({ runsCheck: true }),
+);
+
+/*
+ * What needed attention, and when (#12786): the record the Workers keep
+ * every 5 minutes (InstanceHealth:RecordFindings) - each finding's periods,
+ * each day's score, the stretches no check ran, and whether the Workers
+ * still record. ?days= (1 to 90, 30 by default) and ?timezone= (an IANA
+ * zone, UTC otherwise), which the days are counted in. Every edition.
+ * With what changed on the server in that time (#12800): process starts,
+ * version changes, settings saved and migrations run.
+ */
+router.get(
+  "/findings-history",
+  MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const history: InstallationHealthHistoryAnswer =
+        await readInstallationHealthHistory({
+          days: req.query["days"],
+          timezone: req.query["timezone"],
+        });
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(history)) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
 );
 
 /*
@@ -2319,8 +2695,10 @@ router.post(
  * as backed up (the router hands the route ClusterKeyAuthorization's check,
  * which refuses a missing, wrong or shipped key, and the key in a URL). The
  * server keeps when it was told, whether it succeeded, the dump's size and
- * how its ClickHouse part went (`clickhouse`, #12910)
- * (GlobalConfig.backupScriptLastRun), and nothing else the body holds.
+ * how its ClickHouse part went (`clickhouse`, #12910), why it was refused
+ * (`refused`, #12897) and how its copy off the server went (`offsite`,
+ * #12899) (GlobalConfig.backupScriptLastRun), and nothing else the body
+ * holds.
  *
  * An older server answers the newer script with a 404, which the script
  * says and lets the backup be; an older script never calls it, and the
@@ -2383,6 +2761,15 @@ router.get(
   ): Promise<void> => {
     try {
       const generatedAt: string = OneUptimeDate.getCurrentDate().toISOString();
+      // What the last Network check found (#12778): the bundle runs none.
+      const networkCheckRead: Promise<NetworkCheckResult | null> =
+        readOr<NetworkCheckResult | null>(
+          (): Promise<NetworkCheckResult | null> => {
+            return NetworkCheckStore.read();
+          },
+          null,
+          "the last Network check for support bundle",
+        );
       const [
         migrations,
         postgresSchema,
@@ -2397,6 +2784,7 @@ router.get(
         postgresClusterHealth,
         clickhouseDiagnostics,
         clickhouseTelemetryIngestion,
+        receivingHistory,
         logs,
         supportBundleLicense,
         doctorAnswer,
@@ -2420,6 +2808,23 @@ router.get(
         getPostgresClusterHealth(),
         getClickhouseDiagnostics(),
         getClickhouseTelemetryIngestion(),
+        readOr<JSONObject | null>(
+          async (): Promise<JSONObject> => {
+            const history: ReceivingHistory | null = await readReceivingHistory(
+              {
+                days: RECEIVING_HISTORY_BUNDLE_DAYS,
+              },
+            );
+
+            return history
+              ? ReceivingHistoryUtil.toJSON(history)
+              : ReceivingHistoryUtil.uncheckedJSON(
+                  RECEIVING_HISTORY_BUNDLE_DAYS,
+                );
+          },
+          null,
+          "when OneUptime was not receiving and lost telemetry for support bundle",
+        ),
         getDiagnosticLogs(),
         getSupportBundleLicense(),
         readOr<InstallationHealthAnswer | null>(
@@ -2495,6 +2900,25 @@ router.get(
         ),
       ]);
 
+      /*
+       * What needed attention over the last 30 days, and when (#12786): the
+       * record the Workers keep, its days counted in UTC. With what changed
+       * on the server (#12800), whoever saved settings named by their id
+       * alone: the bundle leaves the server.
+       */
+      const doctorHistory: InstallationHealthHistoryAnswer | null =
+        await readOr<InstallationHealthHistoryAnswer | null>(
+          (): Promise<InstallationHealthHistoryAnswer> => {
+            return readInstallationHealthHistory({
+              days: INSTALLATION_HEALTH_HISTORY_DEFAULT_DAYS,
+              timezone: "UTC",
+              withActorNames: false,
+            });
+          },
+          null,
+          "the history of what needed attention for support bundle",
+        );
+
       const bundle: JSONObject = {
         generatedAt: generatedAt,
         instance: {
@@ -2512,6 +2936,12 @@ router.get(
         doctor: doctorAnswer
           ? (JSON.parse(JSON.stringify(doctorAnswer)) as JSONObject)
           : null,
+        doctorHistory: doctorHistory
+          ? (JSON.parse(JSON.stringify(doctorHistory)) as JSONObject)
+          : null,
+        network: JSON.parse(
+          JSON.stringify(await networkCheckRead),
+        ) as JSONObject | null,
         visitorAddresses,
         globalProbesBehind: JSON.parse(
           JSON.stringify(globalProbesBehind),
@@ -2544,6 +2974,8 @@ router.get(
         postgresClusterHealth,
         clickhouseDiagnostics,
         clickhouseTelemetryIngestion,
+        // When OneUptime was not receiving, and the telemetry it lost, over the last month (#12761).
+        receivingHistory,
         logs,
         postgres: postgresSchema,
         clickhouse: clickhouseSchema,

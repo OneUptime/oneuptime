@@ -1,6 +1,23 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { UncheckedRows, UncheckedSummary } from "./UncheckedChecks";
+import {
+  FINDINGS_HISTORY_COPY,
+  FindingsHistoryState,
+  formatHistoryDuration,
+  formatHistoryMoment,
+  readFindingsHistory,
+} from "./FindingsHistoryData";
+import HistoryPeriodRow from "./HistoryPeriodRow";
+import { ChangedShortlyBefore } from "./InstanceChangeWords";
+import { InstallationHealthFindingsState } from "../../Utils/InstallationHealthFindings";
+import { VisitorAddressesInFinding } from "./VisitorAddressesSummary";
+import {
+  getAddressFindings,
+  getOpenedAt,
+  withBrowserFindings,
+} from "./BrowserHealthFindings";
+import { useLiveUpdatesCheck } from "./UseLiveUpdatesCheck";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -11,9 +28,22 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_ALL_RIGHT,
   InstallationHealthAnswer,
   InstallationHealthFinding,
+  InstallationHealthFindingId,
   InstallationHealthLevel,
   InstallationHealthPlural,
 } from "Common/Types/InstallationHealth/InstallationHealth";
+import {
+  countInstallationHealthEarlierPeriods,
+  getInstallationHealthClearedRecently,
+  getInstallationHealthOpenPeriod,
+  InstallationHealthHistoryAnswer,
+  InstallationHealthHistoryPeriod,
+  INSTALLATION_HEALTH_ALSO_SEEN_DAYS,
+} from "Common/Types/InstallationHealth/InstallationHealthHistory";
+import {
+  getInstanceChangesShortlyBefore,
+  InstanceChange,
+} from "Common/Types/InstallationHealth/InstanceChanges";
 import SelfHeartbeatHealthUtil, {
   InstallationHealthSelfHeartbeat,
 } from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
@@ -29,17 +59,19 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import WhereToLookWords from "Common/UI/Components/ErrorMessage/WhereToLookWords";
 import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
-import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
-import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { getPageServerInstallKind } from "Common/UI/Utils/ServerInstallKind";
+import { getInstallKindWords } from "Common/Types/InstallationHealth/InstallKindWords";
+import { ServerInstallKind } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useMemo,
   useState,
 } from "react";
 
@@ -61,6 +93,19 @@ import React, {
  * A finding's counts and times are written the reader's way here
  * (getReaderValues): "behind by 11 hours" in their language, "since" in
  * their zone and on their clock. The terminals read the server's English.
+ *
+ * The answer is the one the Workers checked in the last 5 minutes, and
+ * Re-check asks for a live one (#12786). The Workers' record says since
+ * when each finding has been there, how often it was there in the last 7
+ * days, and what cleared in the last 24 hours, so a finding that came and
+ * went overnight is still on the page in the morning.
+ *
+ * Beside the server's findings, the ones only this browser can make
+ * (BrowserHealthFindings): where the page was opened, against HOST and
+ * HTTP_PROTOCOL (#12777), and, on the Health page, whether live updates
+ * reach this browser through the proxies in front of OneUptime (#12776,
+ * UseLiveUpdatesCheck). They are said even when the server's answer could
+ * not be read, which they often explain.
  */
 
 export const INSTALLATION_HEALTH_API_ROUTE: string = "/admin/health/doctor";
@@ -74,12 +119,12 @@ export const INSTALLATION_HEALTH_COPY: {
   readTheGuide: string;
   recheck: string;
   checkedAt: string;
-  fixCount: { one: string; other: string };
-  warnCount: { one: string; other: string };
+  needFixing: { one: string; other: string };
+  toWatch: { one: string; other: string };
 } = {
   title: translationKey("What needs attention"),
   description: translationKey(
-    "Checked just now, worst first. On the server, npm run doctor also checks the containers, the address and the certificate.",
+    "Checked every 5 minutes, worst first. On the server, npm run doctor also checks the containers, the address and the certificate.",
   ),
   allRight: INSTALLATION_HEALTH_ALL_RIGHT,
   // What a page that is not the doctor's answer (a proxy's, say) is said as.
@@ -91,8 +136,54 @@ export const INSTALLATION_HEALTH_COPY: {
   readTheGuide: translationKey("Read the guide"),
   recheck: translationKey("Re-check"),
   checkedAt: translationKey("Checked {{time}}"),
-  fixCount: { one: "{{count}} fix", other: "{{count}} fixes" },
-  warnCount: { one: "{{count}} warning", other: "{{count}} warnings" },
+  /*
+   * The verdict, the card's first line when something is listed (#12795):
+   * "2 need fixing · 1 to watch".
+   */
+  needFixing: {
+    one: "{{count}} needs fixing",
+    other: "{{count}} need fixing",
+  },
+  toWatch: { one: "{{count}} to watch", other: "{{count}} to watch" },
+};
+
+/*
+ * The description on an install that has no npm run doctor (#12793): on
+ * Kubernetes, OneUptime's check is diagnose.sh; a server that cannot tell
+ * how it was installed names both. Docker Compose's is the description
+ * above.
+ */
+export const INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL: Readonly<
+  Record<ServerInstallKind.Kubernetes | ServerInstallKind.Unknown, string>
+> = {
+  [ServerInstallKind.Kubernetes]: translationKey(
+    "Checked every 5 minutes, worst first. On Kubernetes, ./diagnose.sh also checks the pods, the address and the certificate.",
+  ),
+  [ServerInstallKind.Unknown]: translationKey(
+    "Checked every 5 minutes, worst first. On the server, npm run doctor (Docker Compose) or ./diagnose.sh (Kubernetes) also checks the containers, the address and the certificate.",
+  ),
+};
+
+// The description for the install the page's server says it is; undefined: Docker Compose's.
+export const getInstallationHealthDescription: (
+  installKind: ServerInstallKind | undefined,
+) => string = (installKind: ServerInstallKind | undefined): string => {
+  return installKind
+    ? getInstallKindWords({
+        installKind: installKind,
+        both: INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL[
+          ServerInstallKind.Unknown
+        ],
+        byInstallKind: {
+          [ServerInstallKind.DockerCompose]:
+            INSTALLATION_HEALTH_COPY.description,
+          [ServerInstallKind.Kubernetes]:
+            INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL[
+              ServerInstallKind.Kubernetes
+            ],
+        },
+      })
+    : INSTALLATION_HEALTH_COPY.description;
 };
 
 /*
@@ -106,30 +197,51 @@ export type InstallationHealthState =
   | { kind: "answer"; answer: InstallationHealthAnswer }
   | { kind: "failed"; message: string };
 
-export const readInstallationHealth: () => Promise<InstallationHealthState> =
-  async (): Promise<InstallationHealthState> => {
-    try {
-      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-        await API.get<JSONObject>({
-          url: URL.fromString(APP_API_URL.toString()).addRoute(
-            INSTALLATION_HEALTH_API_ROUTE,
-          ),
-        });
+/*
+ * The doctor's answer: the one the Workers checked in the last 5 minutes,
+ * and with `live` a new one (Re-check), unless an answer is only seconds
+ * old (#12786). `openedAt`, where this page was opened, lets the server say
+ * an address mismatch with the fix for how it was installed (#12777).
+ */
+export const readInstallationHealth: (options?: {
+  openedAt?: string | null | undefined;
+  live?: boolean | undefined;
+}) => Promise<InstallationHealthState> = async (options?: {
+  openedAt?: string | null | undefined;
+  live?: boolean | undefined;
+}): Promise<InstallationHealthState> => {
+  try {
+    const url: URL = URL.fromString(APP_API_URL.toString()).addRoute(
+      INSTALLATION_HEALTH_API_ROUTE,
+    );
 
-      if (response instanceof HTTPErrorResponse) {
-        return { kind: "failed", message: API.getFriendlyMessage(response) };
-      }
-
-      const answer: InstallationHealthAnswer | null =
-        InstallationHealthUtil.parseAnswer(response.data);
-
-      return answer
-        ? { kind: "answer", answer: answer }
-        : { kind: "failed", message: INSTALLATION_HEALTH_COPY.loadError };
-    } catch (err) {
-      return { kind: "failed", message: API.getFriendlyMessage(err) };
+    if (options?.openedAt) {
+      url.addQueryParam("openedAt", options.openedAt, true);
     }
-  };
+
+    if (options?.live) {
+      url.addQueryParam("live", "true");
+    }
+
+    const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+      await API.get<JSONObject>({
+        url: url,
+      });
+
+    if (response instanceof HTTPErrorResponse) {
+      return { kind: "failed", message: API.getFriendlyMessage(response) };
+    }
+
+    const answer: InstallationHealthAnswer | null =
+      InstallationHealthUtil.parseAnswer(response.data);
+
+    return answer
+      ? { kind: "answer", answer: answer }
+      : { kind: "failed", message: INSTALLATION_HEALTH_COPY.loadError };
+  } catch (err) {
+    return { kind: "failed", message: API.getFriendlyMessage(err) };
+  }
+};
 
 // A step of the server setup checklist: fixed on its page.
 export const isServerSetupFinding: (
@@ -170,9 +282,69 @@ export const getReaderValues: (
   return values;
 };
 
+/*
+ * What the Workers' record says of a finding listed now (#12786): since
+ * when it has been there, and how many other times it was there in the
+ * last 7 days. And what changed on the server in the 2 hours before it
+ * began (#12800): the version, the server settings, the migrations.
+ */
+export interface FindingRowHistory {
+  openedAt: string;
+  seconds: number;
+  alsoSeenCount: number;
+  changesBefore: Array<InstanceChange>;
+}
+
+export const getFindingRowHistory: (data: {
+  history: InstallationHealthHistoryAnswer | null;
+  findingKey: string;
+  now: Date;
+}) => FindingRowHistory | null = (data: {
+  history: InstallationHealthHistoryAnswer | null;
+  findingKey: string;
+  now: Date;
+}): FindingRowHistory | null => {
+  if (!data.history) {
+    return null;
+  }
+
+  const period: InstallationHealthHistoryPeriod | null =
+    getInstallationHealthOpenPeriod({
+      history: data.history,
+      findingKey: data.findingKey,
+    });
+
+  if (!period) {
+    return null;
+  }
+
+  return {
+    openedAt: period.openedAt,
+    // Seen now: it lasts until now, whatever the record's last check said.
+    seconds: Math.max(
+      0,
+      Math.floor((data.now.getTime() - Date.parse(period.openedAt)) / 1000),
+    ),
+    alsoSeenCount: countInstallationHealthEarlierPeriods({
+      history: data.history,
+      findingKey: data.findingKey,
+      now: data.now,
+      days: INSTALLATION_HEALTH_ALSO_SEEN_DAYS,
+    }),
+    changesBefore: getInstanceChangesShortlyBefore({
+      changes: data.history.changes,
+      at: period.openedAt,
+    }),
+  };
+};
+
 export const FindingRow: FunctionComponent<{
   finding: InstallationHealthFinding;
-}> = (props: { finding: InstallationHealthFinding }): ReactElement => {
+  history?: FindingRowHistory | null | undefined;
+}> = (props: {
+  finding: InstallationHealthFinding;
+  history?: FindingRowHistory | null | undefined;
+}): ReactElement => {
   const translator: Translator = useTranslator();
   const finding: InstallationHealthFinding = props.finding;
   const isFix: boolean = finding.level === InstallationHealthLevel.Fix;
@@ -215,6 +387,30 @@ export const FindingRow: FunctionComponent<{
             title
           )}
         </p>
+        {props.history ? (
+          <p
+            className="text-xs text-gray-500"
+            data-testid="installation-health-finding-since"
+          >
+            {translator.translateTemplate(FINDINGS_HISTORY_COPY.since, {
+              time: formatHistoryMoment(props.history.openedAt),
+              duration: formatHistoryDuration(props.history.seconds),
+            })}
+            {props.history.alsoSeenCount > 0 ? (
+              <span data-testid="installation-health-finding-also-seen">
+                {" · "}
+                {translator.translatePlural(
+                  FINDINGS_HISTORY_COPY.alsoSeen,
+                  props.history.alsoSeenCount,
+                )}
+              </span>
+            ) : (
+              <></>
+            )}
+          </p>
+        ) : (
+          <></>
+        )}
         <p
           className="text-gray-700"
           data-testid="installation-health-finding-words"
@@ -230,6 +426,16 @@ export const FindingRow: FunctionComponent<{
           >
             {fix}
           </Link>
+        ) : finding.id ===
+          InstallationHealthFindingId.SharedVisitorAddresses ? (
+          /*
+           * Its addresses and what to set, as the card that steps aside
+           * while it is listed said them (#12795); its own fix until they
+           * are read.
+           */
+          <VisitorAddressesInFinding>
+            {fix ? <p className="text-gray-600">{fix}</p> : <></>}
+          </VisitorAddressesInFinding>
         ) : fix ? (
           <p className="text-gray-600">{fix}</p>
         ) : (
@@ -245,6 +451,11 @@ export const FindingRow: FunctionComponent<{
               INSTALLATION_HEALTH_COPY.readTheGuide,
             )}
           </Link>
+        ) : (
+          <></>
+        )}
+        {props.history ? (
+          <ChangedShortlyBefore changes={props.history.changesBefore} />
         ) : (
           <></>
         )}
@@ -286,19 +497,81 @@ export const SelfHeartbeatLine: FunctionComponent<{
   );
 };
 
-const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
+/*
+ * Findings, worst first, one row each, with what the Workers' record says
+ * of each (#12786) when it was read. Then `after`: the checks that could
+ * not run (#12759), in the same list.
+ */
+export const FindingList: FunctionComponent<{
+  findings: Array<InstallationHealthFinding>;
+  history?: InstallationHealthHistoryAnswer | null | undefined;
+  now?: Date | undefined;
+  after?: ReactElement | undefined;
+}> = (props: {
+  findings: Array<InstallationHealthFinding>;
+  history?: InstallationHealthHistoryAnswer | null | undefined;
+  now?: Date | undefined;
+  after?: ReactElement | undefined;
+}): ReactElement => {
+  const now: Date = props.now || OneUptimeDate.getCurrentDate();
+
+  return (
+    <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
+      {props.findings.map(
+        (finding: InstallationHealthFinding): ReactElement => {
+          return (
+            <FindingRow
+              key={finding.id}
+              finding={finding}
+              history={getFindingRowHistory({
+                history: props.history || null,
+                findingKey: finding.id,
+                now: now,
+              })}
+            />
+          );
+        },
+      )}
+      {props.after}
+    </ul>
+  );
+};
+
+export interface InstallationHealthSummaryProps {
+  /*
+   * Test live updates from this browser too (#12776): a connection held
+   * open for about a minute, which the Health page's card opens.
+   */
+  checkLiveUpdates?: boolean | undefined;
+  /*
+   * What it found, for the cards under it on the landing page (#12795):
+   * told on every answer, and when a read fails.
+   */
+  onFindings?: ((state: InstallationHealthFindingsState) => void) | undefined;
+}
+
+const InstallationHealthSummary: FunctionComponent<
+  InstallationHealthSummaryProps
+> = (props: InstallationHealthSummaryProps): ReactElement => {
   const translator: Translator = useTranslator();
   const [state, setState] = useState<InstallationHealthState>({
     kind: "loading",
   });
   const [isRechecking, setIsRechecking] = useState<boolean>(false);
-  // Bumped by Re-check or Try again: the card reads the answer again in place.
+  // Bumped by Re-check or Try again: the card checks again, live, in place.
   const [attempt, setAttempt] = useState<number>(0);
+  /*
+   * The Workers' record of the last 7 days (#12786): read once, as Re-check
+   * records nothing. A record that cannot be read leaves the card as it was.
+   */
+  const [history, setHistory] = useState<FindingsHistoryState>({
+    kind: "loading",
+  });
 
   useEffect(() => {
     let isCurrent: boolean = true;
 
-    readInstallationHealth()
+    readInstallationHealth({ openedAt: getOpenedAt(), live: attempt > 0 })
       .then((next: InstallationHealthState): void => {
         if (isCurrent) {
           setState(next);
@@ -317,6 +590,60 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
     };
   }, [attempt]);
 
+  useEffect(() => {
+    let isCurrent: boolean = true;
+
+    // Today and the 7 days before it: a whole 7 times 24 hours back.
+    readFindingsHistory(INSTALLATION_HEALTH_ALSO_SEEN_DAYS + 1)
+      .then((next: FindingsHistoryState): void => {
+        if (isCurrent) {
+          setHistory(next);
+        }
+      })
+      .catch((err: unknown): void => {
+        if (isCurrent) {
+          setHistory({ kind: "failed", message: API.getFriendlyMessage(err) });
+        }
+      });
+
+    return (): void => {
+      isCurrent = false;
+    };
+  }, []);
+
+  // Tested again at each Re-check, as the server's findings are read again.
+  const liveUpdatesFindings: Array<InstallationHealthFinding> =
+    useLiveUpdatesCheck(attempt, props.checkLiveUpdates === true);
+
+  // The server's findings and this browser's own, worst first.
+  const findings: Array<InstallationHealthFinding> =
+    useMemo((): Array<InstallationHealthFinding> => {
+      return withBrowserFindings(
+        state.kind === "answer" ? state.answer.findings : [],
+        [...getAddressFindings(), ...liveUpdatesFindings],
+      );
+    }, [state, liveUpdatesFindings]);
+
+  const onFindings:
+    | ((state: InstallationHealthFindingsState) => void)
+    | undefined = props.onFindings;
+
+  useEffect(() => {
+    if (!onFindings) {
+      return;
+    }
+
+    /*
+     * What the card lists, this browser's findings too. A Re-check keeps
+     * the answer it replaces until the new one comes.
+     */
+    if (state.kind === "answer") {
+      onFindings({ kind: "answer", findings: findings });
+    } else if (state.kind === "failed") {
+      onFindings({ kind: "failed" });
+    }
+  }, [state, findings, onFindings]);
+
   const handleRecheck: () => void = (): void => {
     setIsRechecking(true);
     setAttempt((count: number): number => {
@@ -324,22 +651,62 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
     });
   };
 
-  const fixCount: number =
-    state.kind === "answer"
-      ? state.answer.findings.filter(
-          (finding: InstallationHealthFinding): boolean => {
-            return finding.level === InstallationHealthLevel.Fix;
+  const fixCount: number = findings.filter(
+    (finding: InstallationHealthFinding): boolean => {
+      return finding.level === InstallationHealthLevel.Fix;
+    },
+  ).length;
+  const warnCount: number = findings.filter(
+    (finding: InstallationHealthFinding): boolean => {
+      return finding.level === InstallationHealthLevel.Warn;
+    },
+  ).length;
+  const now: Date = OneUptimeDate.getCurrentDate();
+  const record: InstallationHealthHistoryAnswer | null =
+    history.kind === "answer" ? history.history : null;
+  // What was there in the last 24 hours and is not now: newest end first.
+  const clearedRecently: Array<InstallationHealthHistoryPeriod> =
+    record && state.kind === "answer"
+      ? getInstallationHealthClearedRecently({
+          history: record,
+          listedKeys: findings.map(
+            (finding: InstallationHealthFinding): string => {
+              return finding.id;
+            },
+          ),
+          now: now,
+        })
+      : [];
+  // The Workers stopped recording: say since when, never an old all-clear.
+  const notRecordedSince: string | null =
+    record && !record.isRecording && record.lastCheckAt
+      ? record.lastCheckAt
+      : null;
+  /*
+   * Since when something has needed attention: the first of the listed
+   * findings the record saw open (#12786), for the verdict (#12795).
+   */
+  const firstOpenedAt: string | null =
+    state.kind === "answer" && record
+      ? findings.reduce(
+          (
+            first: string | null,
+            finding: InstallationHealthFinding,
+          ): string | null => {
+            const openedAt: string | undefined = getFindingRowHistory({
+              history: record,
+              findingKey: finding.id,
+              now: now,
+            })?.openedAt;
+
+            return openedAt &&
+              (!first || Date.parse(openedAt) < Date.parse(first))
+              ? openedAt
+              : first;
           },
-        ).length
-      : 0;
-  const warnCount: number =
-    state.kind === "answer"
-      ? state.answer.findings.filter(
-          (finding: InstallationHealthFinding): boolean => {
-            return finding.level === InstallationHealthLevel.Warn;
-          },
-        ).length
-      : 0;
+          null,
+        )
+      : null;
   const checkedAtText: string | null =
     state.kind === "answer" &&
     state.answer.checkedAt &&
@@ -360,7 +727,7 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
         <p data-testid="installation-health-description">
           <WhereToLookWords
             text={translator.translateTemplate(
-              INSTALLATION_HEALTH_COPY.description,
+              getInstallationHealthDescription(getPageServerInstallKind()),
             )}
           />
         </p>
@@ -385,16 +752,20 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
           /*
            * What failed, then the server's own answer: why and what to do,
            * and for a failure nobody explained, its reference and where to
-           * look. Try again reads it again.
+           * look. Try again reads it again. Below it, what this browser
+           * found itself, which is often why.
            */
-          <ErrorMessage
-            message={state.message}
-            whatFailed={translator.translateTemplate(
-              INSTALLATION_HEALTH_COPY.loadFailed,
-            )}
-            onRefreshClick={handleRecheck}
-          />
-        ) : state.answer.findings.length === 0 &&
+          <div className="space-y-3">
+            <ErrorMessage
+              message={state.message}
+              whatFailed={translator.translateTemplate(
+                INSTALLATION_HEALTH_COPY.loadFailed,
+              )}
+              onRefreshClick={handleRecheck}
+            />
+            {findings.length > 0 ? <FindingList findings={findings} /> : <></>}
+          </div>
+        ) : findings.length === 0 &&
           (state.answer.unchecked || []).length === 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div
@@ -427,40 +798,84 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
         ) : (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
+              {/*
+               * The verdict, in one line (#12795): how many need fixing and
+               * how many to watch, red while anything needs fixing, and
+               * since when something has.
+               */}
+              <div
+                className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm"
+                data-testid="installation-health-verdict"
+                data-level={
+                  fixCount > 0
+                    ? InstallationHealthLevel.Fix
+                    : InstallationHealthLevel.Warn
+                }
+              >
                 {/* Nothing found, and some checks could not run (#12759). */}
                 {fixCount + warnCount === 0 ? (
                   <UncheckedSummary answer={state.answer} />
                 ) : (
-                  <></>
+                  <Icon
+                    icon={
+                      fixCount > 0
+                        ? IconProp.CircleClose
+                        : IconProp.ExclaimationCircle
+                    }
+                    size={SizeProp.Regular}
+                    className={`h-5 w-5 flex-shrink-0 ${fixCount > 0 ? "text-red-500" : "text-amber-500"}`}
+                  />
                 )}
                 {fixCount > 0 ? (
-                  <Pill
-                    tone={PillTone.Danger}
-                    isDotHidden={true}
-                    isUserContent={true}
-                    size={PillSize.Small}
-                    dataTestId="installation-health-fix-count"
-                    text={translator.translatePlural(
-                      INSTALLATION_HEALTH_COPY.fixCount,
+                  <span
+                    className="font-semibold text-red-700"
+                    data-testid="installation-health-fix-count"
+                  >
+                    {translator.translatePlural(
+                      INSTALLATION_HEALTH_COPY.needFixing,
                       fixCount,
                     )}
-                  />
+                  </span>
+                ) : (
+                  <></>
+                )}
+                {fixCount > 0 && warnCount > 0 ? (
+                  <span aria-hidden="true" className="text-gray-400">
+                    ·
+                  </span>
                 ) : (
                   <></>
                 )}
                 {warnCount > 0 ? (
-                  <Pill
-                    tone={PillTone.Warning}
-                    isDotHidden={true}
-                    isUserContent={true}
-                    size={PillSize.Small}
-                    dataTestId="installation-health-warn-count"
-                    text={translator.translatePlural(
-                      INSTALLATION_HEALTH_COPY.warnCount,
+                  <span
+                    className="font-semibold text-amber-700"
+                    data-testid="installation-health-warn-count"
+                  >
+                    {translator.translatePlural(
+                      INSTALLATION_HEALTH_COPY.toWatch,
                       warnCount,
                     )}
-                  />
+                  </span>
+                ) : (
+                  <></>
+                )}
+                {firstOpenedAt ? (
+                  <span
+                    className="text-xs text-gray-500"
+                    data-testid="installation-health-verdict-since"
+                  >
+                    {translator.translateTemplate(FINDINGS_HISTORY_COPY.since, {
+                      time: formatHistoryMoment(firstOpenedAt),
+                      duration: formatHistoryDuration(
+                        Math.max(
+                          0,
+                          Math.floor(
+                            (now.getTime() - Date.parse(firstOpenedAt)) / 1000,
+                          ),
+                        ),
+                      ),
+                    })}
+                  </span>
                 ) : (
                   <></>
                 )}
@@ -481,18 +896,87 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
                 <></>
               )}
             </div>
-            <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
-              {state.answer.findings.map(
-                (finding: InstallationHealthFinding): ReactElement => {
-                  return <FindingRow key={finding.id} finding={finding} />;
-                },
-              )}
-              <UncheckedRows answer={state.answer} />
-            </ul>
+            <FindingList
+              findings={findings}
+              history={record}
+              now={now}
+              after={<UncheckedRows answer={state.answer} />}
+            />
           </div>
         )}
         {state.kind === "answer" && state.answer.selfHeartbeat ? (
           <SelfHeartbeatLine heartbeat={state.answer.selfHeartbeat} />
+        ) : (
+          <></>
+        )}
+        {clearedRecently.length > 0 ? (
+          <div
+            className="mt-4 space-y-2 border-t border-gray-100 pt-4"
+            data-testid="installation-health-cleared"
+          >
+            <h3 className="text-sm font-semibold text-gray-900">
+              {translator.translateTemplate(
+                FINDINGS_HISTORY_COPY.clearedRecently,
+              )}
+            </h3>
+            <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
+              {clearedRecently.map(
+                (period: InstallationHealthHistoryPeriod): ReactElement => {
+                  return (
+                    <HistoryPeriodRow
+                      key={`${period.findingKey}-${period.openedAt}`}
+                      period={period}
+                      now={now}
+                      words={translator.translateTemplate(
+                        period.worstFinding.words,
+                        getReaderValues(period.worstFinding),
+                      )}
+                      dataTestId="installation-health-cleared-period"
+                    >
+                      <ChangedShortlyBefore
+                        changes={
+                          record
+                            ? getInstanceChangesShortlyBefore({
+                                changes: record.changes,
+                                at: period.openedAt,
+                              })
+                            : []
+                        }
+                      />
+                    </HistoryPeriodRow>
+                  );
+                },
+              )}
+            </ul>
+          </div>
+        ) : (
+          <></>
+        )}
+        {state.kind === "answer" ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+            {notRecordedSince ? (
+              <p
+                className="text-xs text-amber-700"
+                data-testid="installation-health-not-recorded"
+              >
+                {translator.translateTemplate(
+                  FINDINGS_HISTORY_COPY.notRecordedSince,
+                  { time: formatHistoryMoment(notRecordedSince) },
+                )}
+              </p>
+            ) : (
+              <span />
+            )}
+            <Link
+              to={RouteUtil.populateRouteParams(
+                RouteMap[PageMap.HEALTH_HISTORY] as Route,
+              )}
+              className="text-sm text-indigo-600 hover:underline"
+              dataTestId="installation-health-see-history"
+            >
+              {translator.translateTemplate(FINDINGS_HISTORY_COPY.seeHistory)}
+            </Link>
+          </div>
         ) : (
           <></>
         )}

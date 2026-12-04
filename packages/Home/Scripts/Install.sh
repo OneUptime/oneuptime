@@ -452,6 +452,8 @@ configure_host() {
     local is_fresh_config="false"
     if [ ! -f config.env ]; then
         cp config.example.env config.env
+        # It holds every password and key: readable by this user alone, as npm start makes it.
+        chmod 600 config.env
         is_fresh_config="true"
         done_line "Created config.env from config.example.env"
     fi
@@ -604,18 +606,47 @@ configure_host() {
 
     if [ "$is_fresh_config" = "true" ]; then
         say ""
-        say "Tip: schedule daily backups with 'npm run backup' (and back up config.env / ENCRYPTION_SECRET separately)."
+        say "Tip: npm start schedules 'npm run backup' every night into ./Backups (BACKUP_SCHEDULE and BACKUP_AT in config.env). Set BACKUP_OFFSITE_DESTINATION in config.env to copy each backup off this server, and keep a copy of config.env (ENCRYPTION_SECRET) off it too."
     fi
 }
 
 start_oneuptime() {
     step "Starting OneUptime. The first start downloads the images and takes a few minutes."
 
+    local status=0
+
     if [ "$DOCKER_ACCESS" = "sg" ]; then
-        sg docker -c "npm start"
+        sg docker -c "npm start" || status=$?
     else
-        npm start
+        npm start || status=$?
     fi
+
+    if [ "$status" -ne 0 ]; then
+        start_failed "$status"
+    fi
+}
+
+# When npm start fails: the exact command that says what is wrong, in the
+# folder OneUptime is in (#12806), then npm start's own exit status. npm start
+# has run the doctor itself when Compose or its status check failed; this is
+# how to run it again, from whichever folder the person is in.
+start_failed() {
+    local doctor="npm run doctor"
+    local start="npm start"
+
+    # A user just added to the docker group has it only through sg until they sign in again.
+    if [ "$DOCKER_ACCESS" = "sg" ]; then
+        doctor="sg docker -c \"npm run doctor\""
+        start="sg docker -c \"npm start\""
+    fi
+
+    say "" >&2
+    say "${RED}✗${NC} OneUptime did not start. To see what is wrong and how to fix it, run the doctor in the folder it is in:" >&2
+    say "" >&2
+    printf '    %s\n' "cd $(printf '%q' "$(pwd)") && $doctor" >&2
+    say "" >&2
+    say "  Fix what it names, then run $start in that folder, or this installer again." >&2
+    exit "$1"
 }
 
 main() {

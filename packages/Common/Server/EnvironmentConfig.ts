@@ -36,6 +36,29 @@ import ConfigLogFormat, {
   parseConfigLogFormat,
 } from "./Types/ConfigLogFormat";
 import { formatPlainLogLine } from "./Utils/LogLine";
+import {
+  SecretFileRead,
+  describeSecretFileRead,
+  readSecretsFromFiles,
+} from "./Utils/SecretFiles";
+
+/*
+ * Each secret can come from a file (#12881): with ENCRYPTION_SECRET_FILE set,
+ * ENCRYPTION_SECRET is that file's contents (Utils/SecretFiles). Read before
+ * every setting below, so they and every other read of process.env in this
+ * process get the file's value. Said as the process starts, whatever
+ * LOG_LEVEL is, as Logger cannot be imported here: in the shape of every
+ * other line, as LOG_FORMAT says (#12829).
+ */
+export const SecretFileReads: ReadonlyArray<SecretFileRead> =
+  readSecretsFromFiles(process.env);
+
+for (const secretFileRead of SecretFileReads) {
+  // eslint-disable-next-line no-console
+  console.log(
+    formatPlainLogLine("INFO", describeSecretFileRead(secretFileRead)),
+  );
+}
 
 export const getAllEnvVars: () => JSONObject = (): JSONObject => {
   return process.env;
@@ -613,6 +636,10 @@ export const PostgresMigrationLockRetryTimeoutMs: number = parseIntEnvVar(
  *
  * 0 does not wait: the process logs which migrations are missing and starts
  * on the schema it finds, as it did before this setting existed.
+ *
+ * A process that applies them itself waits as long for its turn while
+ * another one applies them (Postgres/SchemaMigrationRunnerLock.ts); there 0
+ * means the 15 minutes, as it cannot start without them.
  */
 export const PostgresMigrationWaitTimeoutMs: number =
   parseNonNegativeIntegerFromEnv(
@@ -782,6 +809,32 @@ export const EncryptionSecret: ObjectID = new ObjectID(
 );
 
 /*
+ * Start even though the database's key check says ENCRYPTION_SECRET is not
+ * the key the database was encrypted with (#12874, EncryptionKeyCheck).
+ * Without it, OneUptime stops at boot instead. Meant for as long as it takes
+ * to find the right key: meanwhile stored credentials read as empty, and
+ * what OneUptime writes is encrypted with the wrong key.
+ */
+export const AllowEncryptionSecretMismatch: boolean =
+  (process.env["ALLOW_ENCRYPTION_SECRET_MISMATCH"] || "")
+    .trim()
+    .toLowerCase() === "true";
+
+/*
+ * The ENCRYPTION_SECRET a rotation replaces (#12875), while it is under way:
+ * OneUptime reads what either key encrypted, finds a hash either key made,
+ * and writes with ENCRYPTION_SECRET only. Null when unset or empty
+ * (Encryption.getPreviousSecret also takes one equal to ENCRYPTION_SECRET for
+ * none). Set by npm run rotate-encryption-secret, or the Helm chart's
+ * encryptionSecretRotation.previousSecret.
+ */
+export const EncryptionSecretPrevious: ObjectID | null = process.env[
+  "ENCRYPTION_SECRET_PREVIOUS"
+]
+  ? new ObjectID(process.env["ENCRYPTION_SECRET_PREVIOUS"])
+  : null;
+
+/*
  * The ENCRYPTION_SECRET values that ship in this repository, and are therefore
  * as public as the source tree itself.
  *
@@ -853,7 +906,7 @@ export const IsEncryptionSecretInsecure: boolean = ((): boolean => {
  * exported and the process entrypoint emits it.
  */
 export const EncryptionSecretWarning: string | null = IsEncryptionSecretInsecure
-  ? 'ENCRYPTION_SECRET is unset or still one of the placeholder values shipped in this repository ("secret", or the "please-change-this-to-random-value" that config.example.env sets). Every encrypted database column (integration tokens, SMTP credentials, on-call calendar feed tokens) is protected only by a key that is public in the OneUptime repository. Set ENCRYPTION_SECRET to a long random value in config.env (or the Helm chart) before storing anything sensitive. Note that changing it later makes values encrypted with the old key unreadable. Sign-in and other tokens are not signed with it: until it is set, OneUptime signs them with a random key it generated for this installation and keeps in the database.'
+  ? 'ENCRYPTION_SECRET is unset or still one of the placeholder values shipped in this repository ("secret", or the "please-change-this-to-random-value" that config.example.env sets). Every encrypted database column (integration tokens, SMTP credentials, on-call calendar feed tokens) is protected only by a key that is public in the OneUptime repository. Set ENCRYPTION_SECRET to a long random value in config.env (or the Helm chart) before storing anything sensitive. Once anything is stored, rotate it with npm run rotate-encryption-secret (Docker Compose) or the rotation Job (Kubernetes): changing the value alone makes values encrypted with the old key unreadable. Sign-in and other tokens are not signed with it: until it is set, OneUptime signs them with a random key it generated for this installation and keeps in the database.'
   : null;
 
 export const OpenSourceDeploymentWebhookUrl: string =
@@ -1424,9 +1477,8 @@ export const DatabaseMaxQueueJobConnections: number =
  * When "false", this process does NOT run schema or data migrations on boot.
  * Set on runtime pods (app/worker/nginx) when a dedicated one-shot migrate Job
  * (App/Migrate.ts) owns migrations instead, so the fleet's many replicas never
- * run them — which keeps boot DDL off pooled connections and, since the data
- * migration runner no longer takes an advisory lock, is also what keeps two
- * replicas from running the same migration concurrently.
+ * run them — which keeps boot DDL off pooled connections, and the migrations'
+ * session-level advisory locks with it.
  *
  * Such a process still does not start on a schema older than its code: it
  * waits, in PostgresDatabase.connect(), for the schema migrations it knows to
@@ -1434,8 +1486,9 @@ export const DatabaseMaxQueueJobConnections: number =
  *
  * Default true preserves the original self-migrating-on-boot behavior used by
  * docker-compose and any deploy that does not run the migrate Job. Those
- * deployments DO run several unserialized runners, so data migrations must be
- * written to tolerate it (see Workers/Utils/DataMigration.ts).
+ * deployments can run several runners, which take turns: the schema, data and
+ * startup migrations each hold an advisory lock
+ * (Postgres/SchemaMigrationRunnerLock.ts, Workers/Utils/DataMigration.ts).
  */
 export const RunDatabaseMigrationsOnBoot: boolean =
   process.env["RUN_DATABASE_MIGRATIONS_ON_BOOT"] !== "false";

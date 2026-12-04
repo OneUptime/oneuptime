@@ -60,6 +60,7 @@ const {
   SHIPPED_FALLBACK,
   PLACEHOLDER_MARK,
   isPlaceholderValue,
+  isConfigValueUnused,
   readSettings,
   datastorePasswordDecisions,
   replacePlaceholderSecrets,
@@ -1243,5 +1244,53 @@ describe("auto-generating LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true", () 
 
     expect(result.replaced).toEqual([]);
     expect(result.contents).toBe(input);
+  });
+});
+
+describe("a secret OneUptime reads from a file instead (#12881)", () => {
+  test("is ENCRYPTION_SECRET or the ACME account key, with NAME_FILE naming a file", () => {
+    const settings = readSettings(
+      [
+        "ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret",
+        "LETS_ENCRYPT_ACCOUNT_KEY_FILE= ",
+        "ONEUPTIME_SECRET_FILE=/run/secrets/oneuptime_secret",
+        "CLICKHOUSE_PASSWORD_FILE=/run/secrets/clickhouse_password",
+      ].join("\n"),
+    );
+
+    expect(isConfigValueUnused(settings, "ENCRYPTION_SECRET")).toBe(true);
+    // Blank names no file.
+    expect(isConfigValueUnused(settings, "LETS_ENCRYPT_ACCOUNT_KEY")).toBe(
+      false,
+    );
+    // Other containers read these from config.env: the ingress, ClickHouse.
+    expect(isConfigValueUnused(settings, "ONEUPTIME_SECRET")).toBe(false);
+    expect(isConfigValueUnused(settings, "CLICKHOUSE_PASSWORD")).toBe(false);
+  });
+
+  test("no ACME account key is made for config.env when OneUptime reads it from a file", () => {
+    const input = [
+      "PROVISION_SSL=true",
+      "LETS_ENCRYPT_ACCOUNT_KEY=",
+      "LETS_ENCRYPT_ACCOUNT_KEY_FILE=/run/secrets/acme_account_key",
+      "",
+    ].join("\n");
+    const result = replacePlaceholderSecrets(input, fakeSecret, () => {
+      throw new Error("should not generate a key OneUptime reads from a file");
+    });
+
+    expect(result.replaced).toEqual([]);
+    expect(result.contents).toBe(input);
+  });
+
+  test("the keys and passwords other containers read from config.env still get values of their own, file or not", () => {
+    const input = `${TEMPLATE}\nONEUPTIME_SECRET_FILE=/run/secrets/oneuptime_secret\nCLICKHOUSE_PASSWORD_FILE=/run/secrets/clickhouse_password\n`;
+    const result = replacePlaceholderSecrets(input, fakeSecret);
+
+    expect(result.replaced).toContain("ONEUPTIME_SECRET");
+    expect(result.replaced).toContain("CLICKHOUSE_PASSWORD");
+    expect(
+      isPlaceholderValue(valueOf(result.contents, "ONEUPTIME_SECRET")),
+    ).toBe(false);
   });
 });

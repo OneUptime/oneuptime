@@ -8,6 +8,7 @@ import logger, { OPERATOR_NOTICE } from "../../Utils/Logger";
 import SchemaMigrationList from "./SchemaMigrationList";
 import SchemaMigrationProgress from "./SchemaMigrationProgress";
 import Sleep from "../../../Types/Sleep";
+import SchemaMigrationRunnerLock from "./SchemaMigrationRunnerLock";
 import {
   DataSource,
   DataSourceOptions,
@@ -265,7 +266,19 @@ export default class SchemaMigrationRunner {
 
     try {
       await this.applySessionLockTimeout(dataSource, policy);
-      return await this.applyPendingMigrations(dataSource, policy, runOptions);
+      /*
+       * In this process's turn: processes that start together take turns,
+       * so two never apply the same migration (SchemaMigrationRunnerLock).
+       */
+      return await SchemaMigrationRunnerLock.applyInTurn({
+        options: this.getDataSourceOptions(migrating, policy),
+        readPending: (): Promise<Array<string> | null> => {
+          return this.getPendingMigrationNames(dataSource);
+        },
+        apply: (): Promise<Array<string>> => {
+          return this.applyPendingMigrations(dataSource, policy, runOptions);
+        },
+      });
     } finally {
       // A failure to close must not replace the migration's own outcome.
       await dataSource.destroy().catch((error: unknown) => {

@@ -28,6 +28,8 @@ import {
   PROBE_MONITOR_LATE_AFTER_MS,
 } from "../../../../Types/InstanceCapacity/InstanceCapacity";
 import ObjectID from "../../../../Types/ObjectID";
+import { getServerInstallKind } from "../../../../Server/Utils/ServerSetup/ServerInstallKind";
+import { readQueueJobsRunBy } from "../../../../Types/InstanceCapacity/QueueWait";
 import {
   afterEach,
   beforeEach,
@@ -313,6 +315,26 @@ describe("the queues", () => {
       { queue: "WorkerNotifications", oldestWaitingMs: 0 },
     ]);
     expect(getQueue).toHaveBeenCalledTimes(INSTANCE_CAPACITY_QUEUES.length);
+  });
+
+  // OneUptime Health's doctor reads every queue, not only Capacity's (#12931).
+  test("are read for the queues named", async () => {
+    const getQueue: SpyInstance<typeof Queue.getQueue> = useQueues({
+      [QueueName.Runbook]: fakeQueue({
+        ids: [["r"]],
+        hashes: {
+          "bull:Test:r": { timestamp: String(NOW - 15 * MINUTE), opts: "{}" },
+        },
+      }),
+    });
+
+    expect(
+      await readQueueWaits(NOW, [QueueName.Runbook, QueueName.Workflow]),
+    ).toEqual([
+      { queue: "Runbook", oldestWaitingMs: 15 * MINUTE },
+      { queue: "Workflow", oldestWaitingMs: 0 },
+    ]);
+    expect(getQueue).toHaveBeenCalledTimes(2);
   });
 
   test("are not read at all while the queues' Valkey is away, so no read waits on its reconnect", async () => {
@@ -620,6 +642,10 @@ describe("everything the checks read", () => {
       hasGlobalProbes: false,
       isTelemetryWriterShedding: false,
       valkeyRefusePercent: 85,
+      // How the server was installed, which its settings are worded for (#12793).
+      installKind: getServerInstallKind(process.env),
+      // And who runs the background jobs, which the workers' is (#12931).
+      queueJobsRunBy: readQueueJobsRunBy(process.env),
     });
   });
 });
