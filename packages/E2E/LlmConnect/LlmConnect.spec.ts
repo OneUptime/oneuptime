@@ -848,9 +848,13 @@ test.describe("the list of connections", () => {
     await expect(page.getByTestId("llm-connection-error")).toContainText(
       "AuthorizationFailed",
     );
-    // A permission failure, in the words a test uses for it.
+    /*
+     * A permission failure, in the words a test uses for it: an Azure
+     * connection's are Azure's own, which say what the app registration
+     * may not read (#12581).
+     */
     await expect(page.getByTestId("llm-connection-error-words")).toContainText(
-      "The credential works, but it may not read what this connection needs.",
+      "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.",
     );
     await shoot(page, "connect-last-error");
   });
@@ -1017,12 +1021,16 @@ test.describe("the setup check", () => {
     const foundry: Locator = accounts.getByTestId(
       "llm-setup-check-connection-20000000-0000-4000-8000-000000000002",
     );
-    // What failed in the product's words, and what to do - not Azure's JSON.
+    /*
+     * What failed in the product's words, and what to do - not Azure's
+     * JSON. An Azure permission failure names the role to give, and where
+     * (#12581).
+     */
     await expect(foundry).toContainText(
-      "The credential works, but it may not read what this connection needs.",
+      "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.",
     );
     await expect(foundry).toContainText(
-      "Give it the role or scope the setup guide names, then test again.",
+      "Give the app registration the Monitoring Reader role on the subscription, or on the resource groups, that hold them. Then test again.",
     );
     await expect(foundry).not.toContainText("AuthorizationFailed");
     await expect(
