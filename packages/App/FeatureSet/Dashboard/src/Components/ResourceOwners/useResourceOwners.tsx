@@ -44,7 +44,14 @@ import FilterChipDropdown, {
 } from "./FilterChipDropdown";
 import FilterChipDateRange from "./FilterChipDateRange";
 import FilterChipValueInput from "./FilterChipValueInput";
-import { Translator, translateText } from "Common/UI/Utils/TranslateTemplate";
+import {
+  Translator,
+  getGlobalTranslator,
+  translateText,
+} from "Common/UI/Utils/TranslateTemplate";
+import UserUtil from "Common/UI/Utils/User";
+import { fetchMyTeams } from "../OwnersOnCreate/useMyTeams";
+import { MyTeam } from "../OwnersOnCreate/OwnersOnCreateRules";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { CUSTOM_FIELD_FACET_KEY_PREFIX } from "../CustomFields/CustomFieldFacets";
 import { ResourceFacet } from "./ResourceFacet";
@@ -67,7 +74,11 @@ import {
 } from "./FacetSelectionState";
 import {
   OwnerChipCandidate,
+  OwnerChipViewer,
+  PickedOwners,
+  getOwnerChipKnownOptions,
   getOwnerChipOption,
+  getOwnerQuickPickOptions,
   getPickedOwners,
   getResolvedOwnerChipOptions,
   mergeOwnerFacetIntoQuery,
@@ -108,6 +119,53 @@ const OWNER_PICKER_KINDS: Array<PeoplePickerKind> = [
   PeoplePickerKind.User,
   PeoplePickerKind.Team,
 ];
+
+/*
+ * One detail of the person signed in as the browser keeps it (UserUtil reads
+ * cookies and local storage - an email it keeps is checked as it is read),
+ * or `fallback` when it cannot be read: every list with owners draws this
+ * chip, and a detail of Me never stops one from drawing.
+ */
+const readViewerDetail: <T>(read: () => T, fallback: T) => T = <T,>(
+  read: () => T,
+  fallback: T,
+): T => {
+  try {
+    return read();
+  } catch {
+    return fallback;
+  }
+};
+
+/*
+ * The person signed in, as the Owner chip draws Me (#12702): named and
+ * pictured as the Owners column names and pictures them. Null for nobody
+ * signed in, or no one it can read.
+ */
+const getOwnerChipViewer: () => OwnerChipViewer | null =
+  (): OwnerChipViewer | null => {
+    const userId: string = readViewerDetail((): string => {
+      return UserUtil.getUserId()?.toString() || "";
+    }, "");
+
+    if (!userId) {
+      return null;
+    }
+
+    return {
+      userId: userId,
+      name: readViewerDetail((): string => {
+        return (
+          UserUtil.getName()?.toString() ||
+          UserUtil.getEmail()?.toString() ||
+          ""
+        );
+      }, ""),
+      hasProfilePicture: readViewerDetail((): boolean => {
+        return Boolean(UserUtil.getProfilePicId());
+      }, false),
+    };
+  };
 
 // A person or a team the owners picker found, as the Owner chip reads it.
 const toOwnerChipCandidate: (
@@ -409,6 +467,10 @@ const useResourceOwners: <TResource extends BaseModel>(
   const [selectedOwnerKeys, setSelectedOwnerKeys] = useState<Array<string>>(
     initialFacetState.selectedOwnerKeys,
   );
+  // The Owner chip's picks as they are now, for its list to read (loadOwners).
+  const selectedOwnerKeysRef: React.MutableRefObject<Array<string>> =
+    React.useRef<Array<string>>(selectedOwnerKeys);
+  selectedOwnerKeysRef.current = selectedOwnerKeys;
   const [selectedLabelIds, setSelectedLabelIds] = useState<Array<string>>(
     initialFacetState.selectedLabelIds,
   );
@@ -1123,13 +1185,53 @@ const useResourceOwners: <TResource extends BaseModel>(
     setFacetOperators({});
   }, []);
 
+  // The person signed in, as the Owner chip draws Me.
+  const ownerChipViewer: OwnerChipViewer | null =
+    useMemo((): OwnerChipViewer | null => {
+      return getOwnerChipViewer();
+    }, []);
+
+  // Me and My teams, which a picked chip names and draws without a read.
+  const ownerChipKnownOptions: Array<FilterChipDropdownOption> =
+    useMemo((): Array<FilterChipDropdownOption> => {
+      return getOwnerChipKnownOptions(ownerChipViewer);
+    }, [ownerChipViewer]);
+
+  /*
+   * The teams of the person signed in, by name (fetchMyTeams, as "Your
+   * teams" under an owners picker reads them): read once while the list is
+   * open, the first time the Owner chip lists its options - never with the
+   * list's own reads - for My teams, listed when they are in a team, with
+   * the teams' names under it. Null when they cannot be read, which is tried
+   * again the next time the chip asks.
+   */
+  const myTeamsReadRef: React.MutableRefObject<Promise<Array<MyTeam>> | null> =
+    React.useRef<Promise<Array<MyTeam>> | null>(null);
+
+  const readMyTeams: () => Promise<Array<MyTeam> | null> =
+    useCallback(async (): Promise<Array<MyTeam> | null> => {
+      if (!myTeamsReadRef.current) {
+        myTeamsReadRef.current = fetchMyTeams();
+      }
+
+      try {
+        return await myTeamsReadRef.current;
+      } catch {
+        myTeamsReadRef.current = null;
+        return null;
+      }
+    }, []);
+
   /*
    * The Owner chip's people and teams, as the owners picker finds them
    * (PeoplePickerKinds): people among the project's team members by name or
    * email, listed once each and in name order, teams by name - up to 50 of
-   * each - with what their avatars need. A read that fails reaches the chip,
-   * which says so and offers to try again, rather than an empty list that
-   * read as though the project had nobody in it.
+   * each - with what their avatars need. Above them Me and, for someone in
+   * a team, My teams (#12702), the person reading and their teams, which
+   * the server reads for whoever opens the list. A read of the people or
+   * teams that fails reaches the chip, which says so and offers to try
+   * again, rather than an empty list that read as though the project had
+   * nobody in it.
    */
   const loadOwners: (
     searchTerm: string,
@@ -1140,31 +1242,55 @@ const useResourceOwners: <TResource extends BaseModel>(
         return [];
       }
 
-      const found: Array<Array<PeoplePickerOption>> = await Promise.all(
-        OWNER_PICKER_KINDS.map(
-          (kind: PeoplePickerKind): Promise<Array<PeoplePickerOption>> => {
-            return getPeoplePickerKindDefinition(kind).search({
-              projectId: projectId,
-              searchText: searchTerm,
-              limit: PICKER_PAGE_SIZE,
-            });
-          },
+      const [found, myTeams]: [
+        Array<Array<PeoplePickerOption>>,
+        Array<MyTeam> | null,
+      ] = await Promise.all([
+        Promise.all(
+          OWNER_PICKER_KINDS.map(
+            (kind: PeoplePickerKind): Promise<Array<PeoplePickerOption>> => {
+              return getPeoplePickerKindDefinition(kind).search({
+                projectId: projectId,
+                searchText: searchTerm,
+                limit: PICKER_PAGE_SIZE,
+              });
+            },
+          ),
         ),
-      );
+        // Nobody signed in has no teams to read.
+        ownerChipViewer ? readMyTeams() : Promise.resolve(null),
+      ]);
 
-      return found
-        .flat()
-        .map((option: PeoplePickerOption): FilterChipDropdownOption => {
-          return getOwnerChipOption(toOwnerChipCandidate(option));
+      const quickPicks: Array<FilterChipDropdownOption> =
+        getOwnerQuickPickOptions({
+          searchText: searchTerm,
+          viewer: ownerChipViewer,
+          myTeamNames: myTeams
+            ? myTeams.map((team: MyTeam): string => {
+                return team.name;
+              })
+            : null,
+          pickedKeys: selectedOwnerKeysRef.current,
+          translator: getGlobalTranslator(),
         });
+
+      return [
+        ...quickPicks,
+        ...found
+          .flat()
+          .map((option: PeoplePickerOption): FilterChipDropdownOption => {
+            return getOwnerChipOption(toOwnerChipCandidate(option));
+          }),
+      ];
     },
-    [],
+    [ownerChipViewer, readMyTeams],
   );
 
   /*
    * The people and teams a link or a saved view picked, by their keys, for
    * the chip to name them. Keys that name nobody are left out
-   * (getPickedOwners), and the chip shows what it cannot name as it was.
+   * (getPickedOwners), and the chip shows what it cannot name as it was. Me
+   * and My teams need no read: the chip knows them (ownerChipKnownOptions).
    */
   const resolveOwners: (
     keys: Array<string>,
@@ -1175,8 +1301,17 @@ const useResourceOwners: <TResource extends BaseModel>(
         return [];
       }
 
-      const picked: { userIds: Array<string>; teamIds: Array<string> } =
-        getPickedOwners(keys);
+      const picked: PickedOwners = getPickedOwners(keys);
+      const known: Array<FilterChipDropdownOption> =
+        ownerChipKnownOptions.filter(
+          (option: FilterChipDropdownOption): boolean => {
+            return keys.includes(option.value);
+          },
+        );
+
+      if (picked.userIds.length === 0 && picked.teamIds.length === 0) {
+        return known;
+      }
 
       const found: Array<Array<PeoplePickerOption>> = await Promise.all(
         OWNER_PICKER_KINDS.map(
@@ -1197,22 +1332,27 @@ const useResourceOwners: <TResource extends BaseModel>(
       );
 
       // Picks no longer in the project are named as the owners picker names them.
-      return getResolvedOwnerChipOptions({
-        picked: picked,
-        found: found.flat().map(toOwnerChipCandidate),
-        unknownNames: {
-          user:
-            translateText(
-              getPeoplePickerKindDefinition(PeoplePickerKind.User).unknownName,
-            ) || "",
-          team:
-            translateText(
-              getPeoplePickerKindDefinition(PeoplePickerKind.Team).unknownName,
-            ) || "",
-        },
-      });
+      return [
+        ...known,
+        ...getResolvedOwnerChipOptions({
+          picked: picked,
+          found: found.flat().map(toOwnerChipCandidate),
+          unknownNames: {
+            user:
+              translateText(
+                getPeoplePickerKindDefinition(PeoplePickerKind.User)
+                  .unknownName,
+              ) || "",
+            team:
+              translateText(
+                getPeoplePickerKindDefinition(PeoplePickerKind.Team)
+                  .unknownName,
+              ) || "",
+          },
+        }),
+      ];
     },
-    [],
+    [ownerChipKnownOptions],
   );
 
   /**
@@ -1344,6 +1484,7 @@ const useResourceOwners: <TResource extends BaseModel>(
             emptyIcon={IconProp.User}
             loadOptions={loadOwners}
             resolveOptions={resolveOwners}
+            knownOptions={ownerChipKnownOptions}
             isMultiSelect={true}
             value={selectedOwnerKeys}
             searchPlaceholder="Search people and teams..."
@@ -1511,6 +1652,7 @@ const useResourceOwners: <TResource extends BaseModel>(
   }, [
     loadOwners,
     resolveOwners,
+    ownerChipKnownOptions,
     loadLabelsForChip,
     resolveLabelsForChip,
     selectedOwnerKeys,

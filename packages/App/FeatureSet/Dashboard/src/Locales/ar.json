@@ -68954,5 +68954,7 @@
   "Profile Stacks": "مكدسات ملفات التعريف",
   "Saved view: {{name}} (unsaved changes)": "طريقة العرض المحفوظة: {{name}} (تغييرات غير محفوظة)",
   "Full-screen postmortem": "تقرير ما بعد الحادثة بملء الشاشة",
-  "Monitor Status History Retention (Days)": "مدة الاحتفاظ بسجل حالة المراقبات (بالأيام)"
+  "Monitor Status History Retention (Days)": "مدة الاحتفاظ بسجل حالة المراقبات (بالأيام)",
+  "Me": "أنا",
+  "You are not in any team": "لست في أي فريق"
 }

@@ -68954,5 +68954,7 @@
   "Profile Stacks": "Stacks de profil",
   "Saved view: {{name}} (unsaved changes)": "Vue enregistrée : {{name}} (modifications non enregistrées)",
   "Full-screen postmortem": "Post-mortem en plein écran",
-  "Monitor Status History Retention (Days)": "Rétention de l'historique de statut des moniteurs (jours)"
+  "Monitor Status History Retention (Days)": "Rétention de l'historique de statut des moniteurs (jours)",
+  "Me": "Moi",
+  "You are not in any team": "Vous n'êtes dans aucune équipe"
 }

@@ -68954,5 +68954,7 @@
   "Profile Stacks": "Profilstacks",
   "Saved view: {{name}} (unsaved changes)": "Gemt visning: {{name}} (ikke-gemte ændringer)",
   "Full-screen postmortem": "Postmortem i fuld skærm",
-  "Monitor Status History Retention (Days)": "Opbevaring af statushistorik for monitorer (dage)"
+  "Monitor Status History Retention (Days)": "Opbevaring af statushistorik for monitorer (dage)",
+  "Me": "Mig",
+  "You are not in any team": "Du er ikke med i noget team"
 }
