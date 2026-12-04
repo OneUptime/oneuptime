@@ -18,6 +18,10 @@ import { act, cleanup, renderHook } from "@testing-library/react";
  *
  * - Every read - the first, Refresh, a part read after a change, the batch
  *   a tab reads when it is looked at again - carries the filter on show.
+ * - Who owns a record decides whether it counts, so an owner added to or
+ *   taken off an incident or an alert - whose owner tables announce it
+ *   (#12591) - reads that part as a change of the record does, at the same
+ *   pace. Only while Home is filtered: unfiltered, owners count for nothing.
  * - The two totals stay the project's: they say whether the project has
  *   monitors and SLOs at all, whoever owns them.
  * - Another filter is another page: what was counted for the last one
@@ -81,6 +85,7 @@ jest.mock("../../../UI/Utils/LiveConnection", () => {
 });
 
 import useHomeOverview, {
+  HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS,
   HOME_OVERVIEW_STALE_AFTER_MS,
   UseHomeOverviewResult,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/UseHomeOverview";
@@ -546,6 +551,161 @@ describe("filtered by owner, a change reads its part narrowed to the filter", ()
     );
     expect(sentAfter(mark)).toHaveLength(2);
     expect(shown(mounted).totalMonitors).toBe(1);
+  });
+});
+
+// The owner tables that announce an owner added or taken off, and their part.
+const OWNER_TABLES: ReadonlyArray<[string, Part]> = [
+  ["IncidentOwnerUser", "Incident"],
+  ["IncidentOwnerTeam", "Incident"],
+  ["AlertOwnerUser", "Alert"],
+  ["AlertOwnerTeam", "Alert"],
+];
+
+// The tables Home listens to now, each once.
+function listenedTo(): Array<string> {
+  return [
+    ...new Set(
+      subscriptions
+        .filter((subscription: Subscription): boolean => {
+          return !subscription.isStopped;
+        })
+        .map((subscription: Subscription): string => {
+          return subscription.modelName;
+        }),
+    ),
+  ].sort();
+}
+
+describe("filtered by owner, an owner added or taken off reads its part", () => {
+  test.each(
+    OWNER_TABLES.flatMap(
+      ([table, part]: [string, Part]): Array<[string, string, Part]> => {
+        return [
+          [table, "Create", part],
+          [table, "Delete", part],
+        ];
+      },
+    ),
+  )(
+    "%s %s: one read of the %s, with the filter, and the filter's number on screen",
+    async (table: string, eventType: string, part: Part) => {
+      const mounted: Mounted = await mountHome(SRE);
+
+      // The team now owns one more of them, or one fewer; the record did not change.
+      countsFor(SRE)[part] += eventType === "Create" ? 1 : -1;
+      const mark: number = requests.length;
+
+      await announce(table, eventType);
+
+      expect(sentAfter(mark)).toEqual([
+        { table: part, kind: "list", owners: SRE.toString() },
+      ]);
+      expect(numbersShown(mounted)).toEqual(countsFor(SRE));
+      expect(mounted.result.current.isRefreshing).toBe(false);
+    },
+  );
+
+  test("only the owner tables that announce their changes are listened to, beside the five kinds", async () => {
+    await mountHome(SRE);
+
+    expect(listenedTo()).toEqual(
+      [
+        ...PARTS,
+        ...OWNER_TABLES.map(([table]: [string, Part]): string => {
+          return table;
+        }),
+      ].sort(),
+    );
+  });
+
+  test("an incident and its owners changing together read the part at once, then once more at the part's pace", async () => {
+    const mounted: Mounted = await mountHome(SRE);
+
+    // Opened, then given the team as its owner a moment later.
+    const mark: number = requests.length;
+    await announce("Incident", "Create");
+    countsFor(SRE).Incident += 1;
+    await announce("IncidentOwnerTeam", "Create");
+
+    expect(sentAfter(mark)).toEqual([
+      { table: "Incident", kind: "list", owners: SRE.toString() },
+    ]);
+
+    await advance(HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS);
+
+    expect(sentAfter(mark)).toEqual([
+      { table: "Incident", kind: "list", owners: SRE.toString() },
+      { table: "Incident", kind: "list", owners: SRE.toString() },
+    ]);
+    expect(numbersShown(mounted).Incident).toBe(countsFor(SRE).Incident);
+  });
+
+  test("not filtered, owners are not listened to: an owner added or taken off reads nothing", async () => {
+    await mountHome(null);
+
+    expect(listenedTo()).toEqual([...PARTS].sort());
+
+    const mark: number = requests.length;
+
+    for (const [table] of OWNER_TABLES) {
+      await announce(table, "Create");
+      await announce(table, "Delete");
+    }
+
+    expect(sentAfter(mark)).toEqual([]);
+  });
+
+  test("a filter set starts listening to owners, and Clear all stops it", async () => {
+    const mounted: Mounted = await mountHome(null);
+
+    await mounted.rerender({ filter: SRE });
+
+    expect(listenedTo()).toEqual(
+      [
+        ...PARTS,
+        ...OWNER_TABLES.map(([table]: [string, Part]): string => {
+          return table;
+        }),
+      ].sort(),
+    );
+
+    countsFor(SRE).Alert += 1;
+    const filtered: number = requests.length;
+    await announce("AlertOwnerUser", "Create");
+
+    expect(sentAfter(filtered)).toEqual([
+      { table: "Alert", kind: "list", owners: SRE.toString() },
+    ]);
+    expect(numbersShown(mounted).Alert).toBe(countsFor(SRE).Alert);
+
+    await mounted.rerender({ filter: null });
+
+    expect(listenedTo()).toEqual([...PARTS].sort());
+
+    const cleared: number = requests.length;
+    await announce("AlertOwnerUser", "Delete");
+    await advance(HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS);
+
+    expect(sentAfter(cleared)).toEqual([]);
+  });
+
+  test("another filter keeps listening to owners, and reads for the filter on show", async () => {
+    const mounted: Mounted = await mountHome(SRE);
+    const listened: Array<string> = listenedTo();
+
+    await mounted.rerender({ filter: PAYMENTS });
+
+    expect(listenedTo()).toEqual(listened);
+
+    countsFor(PAYMENTS).Incident += 2;
+    const mark: number = requests.length;
+    await announce("IncidentOwnerUser", "Create");
+
+    expect(sentAfter(mark)).toEqual([
+      { table: "Incident", kind: "list", owners: PAYMENTS.toString() },
+    ]);
+    expect(numbersShown(mounted)).toEqual(countsFor(PAYMENTS));
   });
 });
 

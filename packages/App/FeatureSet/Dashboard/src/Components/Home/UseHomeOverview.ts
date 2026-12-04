@@ -20,7 +20,11 @@ import CoalescedRefresh from "Common/UI/Utils/CoalescedRefresh";
 import useLiveRefresh from "Common/UI/Utils/UseLiveRefresh";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Alert from "Common/Models/DatabaseModels/Alert";
+import AlertOwnerTeam from "Common/Models/DatabaseModels/AlertOwnerTeam";
+import AlertOwnerUser from "Common/Models/DatabaseModels/AlertOwnerUser";
 import Incident from "Common/Models/DatabaseModels/Incident";
+import IncidentOwnerTeam from "Common/Models/DatabaseModels/IncidentOwnerTeam";
+import IncidentOwnerUser from "Common/Models/DatabaseModels/IncidentOwnerUser";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
@@ -73,7 +77,10 @@ import {
  *   products' own open work, which has no owners, is not read; the totals
  *   stay the project's. Another filter is another page: what was counted for
  *   the last one leaves the screen at once, and an answer for it that
- *   arrives late is dropped.
+ *   arrives late is dropped. Who owns a record then decides whether it
+ *   counts, so an owner added to or taken off an incident or an alert - the
+ *   owner tables that announce theirs (#12591) - reads its part as a change
+ *   of the record does, at the same pace.
  */
 
 export const HOME_OVERVIEW_STALE_AFTER_MS: number = 60 * 1000;
@@ -118,6 +125,12 @@ const TOTALS: ReadonlyArray<HomeOverviewTotal> = ["totalMonitors", "totalSlos"];
 export interface HomeOverviewSection {
   modelType: { new (): BaseModel };
   /*
+   * The kind's owner tables, where they announce their changes (#12591):
+   * while Home is filtered by owner, an owner added or taken off moves the
+   * part as a change of the record does (#12701).
+   */
+  ownerModelTypes?: ReadonlyArray<{ new (): BaseModel }> | undefined;
+  /*
    * Reads the part alone, as the batch reads it: narrowed to the owner
    * filter on show, if any (#12701).
    */
@@ -131,6 +144,7 @@ export interface HomeOverviewSection {
 
 const INCIDENTS_SECTION: HomeOverviewSection = {
   modelType: Incident,
+  ownerModelTypes: [IncidentOwnerUser, IncidentOwnerTeam],
   read: async (
     projectId: ObjectID,
     ownedBy: OwnedBy | null,
@@ -141,6 +155,7 @@ const INCIDENTS_SECTION: HomeOverviewSection = {
 
 const ALERTS_SECTION: HomeOverviewSection = {
   modelType: Alert,
+  ownerModelTypes: [AlertOwnerUser, AlertOwnerTeam],
   read: async (
     projectId: ObjectID,
     ownedBy: OwnedBy | null,
@@ -208,19 +223,26 @@ const isPageHidden: () => boolean = (): boolean => {
 /*
  * One part following the changes of its kind in the project on show: read
  * alone, at once for the first change, then at most once every
- * HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS however many follow.
+ * HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS however many follow. Filtered by
+ * owner, its owner tables' changes are its changes too, at the same pace.
  */
 const useSectionFollowsChanges: (data: {
   section: HomeOverviewSection;
   projectIdString: string | null;
+  isFilteredByOwner: boolean;
   readAfterChange: (section: HomeOverviewSection) => Promise<void>;
 }) => void = (data: {
   section: HomeOverviewSection;
   projectIdString: string | null;
+  isFilteredByOwner: boolean;
   readAfterChange: (section: HomeOverviewSection) => Promise<void>;
 }): void => {
+  const modelTypes: Array<{ new (): BaseModel }> = data.isFilteredByOwner
+    ? [data.section.modelType, ...(data.section.ownerModelTypes || [])]
+    : [data.section.modelType];
+
   useLiveRefresh({
-    modelTypes: [data.section.modelType],
+    modelTypes: modelTypes,
     isEnabled: Boolean(data.projectIdString),
     getTenantId: (): ObjectID | null => {
       return data.projectIdString ? new ObjectID(data.projectIdString) : null;
@@ -275,6 +297,7 @@ const useHomeOverview: (
    * must not re-fire the batch.
    */
   const ownerFilterKey: string = ownedBy ? ownedBy.toString() : "";
+  const isFilteredByOwner: boolean = ownerFilterKey !== "";
 
   /*
    * Keep only the active products that produce Home attention signals, in
@@ -666,26 +689,31 @@ const useHomeOverview: (
   useSectionFollowsChanges({
     section: INCIDENTS_SECTION,
     projectIdString,
+    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
   useSectionFollowsChanges({
     section: ALERTS_SECTION,
     projectIdString,
+    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
   useSectionFollowsChanges({
     section: MONITORS_SECTION,
     projectIdString,
+    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
   useSectionFollowsChanges({
     section: MAINTENANCE_SECTION,
     projectIdString,
+    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
   useSectionFollowsChanges({
     section: SLOS_SECTION,
     projectIdString,
+    isFilteredByOwner,
     readAfterChange: readSectionAfterChange,
   });
 
