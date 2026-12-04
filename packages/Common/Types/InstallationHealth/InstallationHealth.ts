@@ -32,6 +32,16 @@ import {
   ProbeReplicaIssueKind,
   readProbeConfigEnvPrefix,
 } from "../Probe/ProbeReplicaDiagnostics";
+import ReceivingHistoryUtil, {
+  NOT_RECEIVING_TIMES,
+  NOT_RECEIVING_WORDS,
+  NotReceivingVerdict,
+  RECEIVING_HISTORY_GUIDE,
+  ReceivingHistory,
+  TELEMETRY_LOST_WORDS,
+  TelemetryLostVerdict,
+} from "./ReceivingHistory";
+import { TelemetryIngestLossReason } from "../Telemetry/TelemetryIngestLossReason";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
@@ -53,6 +63,8 @@ import ServerSetupChecklistUtil, {
  *   - the database migrations have all run, and none failed;
  *   - ClickHouse's disks have room;
  *   - the background queues are moving;
+ *   - no telemetry OneUptime accepted was lost, and it was receiving, in
+ *     the last day (#12761, ReceivingHistory);
  *   - the global probes keep up: none is behind, its monitors checked or
  *     its network devices polled later than their interval (#9488, #9499,
  *     Types/Probe/ProbeBehind), with how far behind (#11543) - and, for one
@@ -123,6 +135,16 @@ export enum InstallationHealthFindingId {
   ClickhouseDisk = "clickhouse-disk",
   QueueBacklog = "queue-backlog",
   /*
+   * Telemetry OneUptime accepted and then lost in the last day (#12761):
+   * "telemetry-lost-<reason>" (TelemetryIngestLossReason), one finding a
+   * reason; "telemetry-lost" for a loss recorded before the reasons were.
+   */
+  TelemetryLost = "telemetry-lost",
+  // A time OneUptime was not receiving in the last day, or one going on (#12761).
+  NotReceiving = "not-receiving",
+  // The record of both could not be read, so neither was checked.
+  ReceivingUnchecked = "receiving-unchecked",
+  /*
    * A global probe that is behind: its finding's id is this and the
    * probe's id ("global-probe-behind-<id>"), one finding a probe.
    */
@@ -163,6 +185,7 @@ export enum InstallationHealthCheck {
   Migrations = "migrations",
   ClickhouseDisk = "clickhouse-disk",
   Queues = "queues",
+  Receiving = "receiving",
   GlobalProbes = "global-probes",
   ProbeFleet = "probe-fleet",
   RuntimeConfig = "runtime-config",
@@ -438,6 +461,41 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Give the workers more memory and CPU, and read the app's log for jobs that keep failing.",
+    ),
+  },
+  /*
+   * A loss recorded before the reasons were kept. One whose reason is known
+   * says it, with its own fix (TELEMETRY_LOST_WORDS).
+   */
+  [InstallationHealthFindingId.TelemetryLost]: {
+    title: translationKey("Lost telemetry"),
+    words: translationKey(
+      "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored.",
+    ),
+    fix: translationKey(
+      "Read the other findings here and the app's log from that time for the reason.",
+    ),
+  },
+  /*
+   * One time that ended. Several, and one going on now, are said by
+   * NOT_RECEIVING_WORDS.
+   */
+  [InstallationHealthFindingId.NotReceiving]: {
+    title: translationKey("Not receiving"),
+    words: translationKey(
+      "OneUptime was not receiving data from {{from}} to {{to}}, for {{duration}}: no process could take it in and store it, as during a restart or an upgrade.",
+    ),
+    fix: translationKey(
+      "Nothing needs to change if it was a restart or an upgrade. Otherwise read the app's log and the datastores' logs from that time.",
+    ),
+  },
+  [InstallationHealthFindingId.ReceivingUnchecked]: {
+    title: translationKey("Downtime and lost telemetry"),
+    words: translationKey(
+      "OneUptime could not read its record of when it was not receiving and when it lost telemetry, so neither was checked.",
+    ),
+    fix: translationKey(
+      "Read the app's log for the AdminHealth error, then check again.",
     ),
   },
   /*
@@ -948,6 +1006,13 @@ export interface InstallationHealthFacts {
     totalInBytes: number;
   }>;
   queues: Array<{ name: string; waiting: number }>;
+  /*
+   * When OneUptime was not receiving, and the telemetry it accepted and
+   * lost, over the last day (#12761, ReceivingHistory). Null when it could
+   * not be read; left out by a reader that does not ask, and while
+   * PostgreSQL does not answer.
+   */
+  receivingHistory?: ReceivingHistory | null | undefined;
   /*
    * The global probes that are behind - their monitors checked, or their
    * network devices polled, later than their interval (#9488, #9499) - each
@@ -2234,6 +2299,168 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * Telemetry OneUptime accepted and then lost in the last day, one finding
+   * a reason, each with its fix and the page it is fixed on: something to
+   * fix while the latest loss is under half an hour old, worth a look until
+   * a day after it (#12761). Then when OneUptime was not receiving: a time
+   * going on now is something to fix, naming the datastores that do not
+   * answer; those that ended in the last day are worth a look. A record
+   * that could not be read says so, never nothing: an empty one has no
+   * finding.
+   */
+  public static receivingFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const history: ReceivingHistory | null | undefined = facts.receivingHistory;
+
+    if (history === undefined) {
+      return [];
+    }
+
+    if (history === null) {
+      // While PostgreSQL does not answer, its own finding says why.
+      return facts.isPostgresConnected
+        ? [
+            InstallationHealthUtil.ofCatalogue({
+              id: InstallationHealthFindingId.ReceivingUnchecked,
+              level: InstallationHealthLevel.Warn,
+              guidePath: RECEIVING_HISTORY_GUIDE,
+            }),
+          ]
+        : [];
+    }
+
+    const findings: Array<InstallationHealthFinding> =
+      ReceivingHistoryUtil.getTelemetryLost(history).map(
+        (verdict: TelemetryLostVerdict): InstallationHealthFinding => {
+          return InstallationHealthUtil.telemetryLostFinding(verdict);
+        },
+      );
+
+    const notReceiving: NotReceivingVerdict | null =
+      ReceivingHistoryUtil.getNotReceiving(history);
+
+    if (notReceiving) {
+      findings.push(
+        InstallationHealthUtil.notReceivingFinding(facts, notReceiving),
+      );
+    }
+
+    return findings;
+  }
+
+  private static telemetryLostFinding(
+    verdict: TelemetryLostVerdict,
+  ): InstallationHealthFinding {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.TelemetryLost];
+    const words: { words: string; fix: string } = verdict.reason
+      ? TELEMETRY_LOST_WORDS[verdict.reason]
+      : catalogue;
+
+    return InstallationHealthUtil.finding({
+      id: verdict.reason
+        ? `${InstallationHealthFindingId.TelemetryLost}-${verdict.reason}`
+        : InstallationHealthFindingId.TelemetryLost,
+      level: verdict.isRecent
+        ? InstallationHealthLevel.Fix
+        : InstallationHealthLevel.Warn,
+      title: catalogue.title,
+      words: words.words,
+      fix: words.fix,
+      times: {
+        from: verdict.startsAt.toISOString(),
+        to: verdict.endsAt.toISOString(),
+      },
+      adminPath: InstallationHealthUtil.getTelemetryLostPage(verdict.reason),
+      guidePath: RECEIVING_HISTORY_GUIDE,
+    });
+  }
+
+  // Where a loss is fixed: the datastore its reason is about.
+  public static getTelemetryLostPage(
+    reason: TelemetryIngestLossReason | null,
+  ): string | null {
+    switch (reason) {
+      case TelemetryIngestLossReason.StorageRefused:
+        return INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse;
+      case TelemetryIngestLossReason.QueueLost:
+        return INSTALLATION_HEALTH_ADMIN_PATHS.redis;
+      case TelemetryIngestLossReason.BodyExpired:
+        return INSTALLATION_HEALTH_ADMIN_PATHS.queues;
+      case TelemetryIngestLossReason.ScrubRulesUnreadable:
+        return INSTALLATION_HEALTH_ADMIN_PATHS.postgres;
+      default:
+        return null;
+    }
+  }
+
+  private static notReceivingFinding(
+    facts: InstallationHealthFacts,
+    verdict: NotReceivingVerdict,
+  ): InstallationHealthFinding {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.NotReceiving];
+    const behindBy: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
+      verdict.totalMs,
+    );
+    const duration: InstallationHealthPlural = {
+      count: behindBy.count,
+      ...INSTALLATION_HEALTH_BEHIND_BY[behindBy.unit],
+    };
+
+    if (verdict.isOngoing) {
+      // What does not answer now: a process records that it receives only while each does.
+      const datastores: Array<string> = [
+        !facts.isPostgresConnected ? "PostgreSQL" : null,
+        !facts.isClickhouseConnected ? "ClickHouse" : null,
+        !facts.isValkeyConnected ? "Valkey" : null,
+        facts.isQueueValkeySeparate && facts.isQueueValkeyConnected === false
+          ? "Queue Valkey"
+          : null,
+      ].filter((name: string | null): name is string => {
+        return Boolean(name);
+      });
+
+      return InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.NotReceiving,
+        level: InstallationHealthLevel.Fix,
+        title: catalogue.title,
+        words: NOT_RECEIVING_WORDS.ongoing,
+        fix:
+          datastores.length > 0
+            ? NOT_RECEIVING_WORDS.ongoingDatastoresFix
+            : NOT_RECEIVING_WORDS.ongoingFix,
+        values:
+          datastores.length > 0 ? { datastores: datastores.join(", ") } : {},
+        plurals: { duration: duration },
+        times: { from: verdict.startsAt.toISOString() },
+        guidePath: RECEIVING_HISTORY_GUIDE,
+      });
+    }
+
+    return InstallationHealthUtil.finding({
+      id: InstallationHealthFindingId.NotReceiving,
+      level: InstallationHealthLevel.Warn,
+      title: catalogue.title,
+      words: verdict.count > 1 ? NOT_RECEIVING_WORDS.several : catalogue.words,
+      fix: catalogue.fix,
+      plurals:
+        verdict.count > 1
+          ? {
+              times: { count: verdict.count, ...NOT_RECEIVING_TIMES },
+              duration: duration,
+            }
+          : { duration: duration },
+      times: {
+        from: verdict.startsAt.toISOString(),
+        to: verdict.endsAt.toISOString(),
+      },
+      guidePath: RECEIVING_HISTORY_GUIDE,
+    });
+  }
+
+  /*
    * Each global probe that is behind, the one behind longest first: worth
    * a look, since its monitors are checked, if less often than set (#9488),
    * and the same of its network devices (#9499), each with its own fix. A
@@ -2580,6 +2807,7 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
+      ...InstallationHealthUtil.receivingFindings(facts),
       ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),
       ...InstallationHealthUtil.probeFleetFindings(facts),

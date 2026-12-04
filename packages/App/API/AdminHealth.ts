@@ -51,6 +51,13 @@ import Probe, {
 import DataMigrationsList from "../FeatureSet/Workers/DataMigrations/Index";
 import { getInstanceCapacityAnswer } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 import { InstanceCapacityAnswer } from "Common/Types/InstanceCapacity/InstanceCapacity";
+import { readReceivingHistory } from "Common/Server/Utils/InstanceHealth/ReceivingHistory";
+import ReceivingHistoryUtil, {
+  RECEIVING_FINDING_DAYS,
+  RECEIVING_HISTORY_BUNDLE_DAYS,
+  RECEIVING_HISTORY_CARD_DAYS,
+  ReceivingHistory,
+} from "Common/Types/InstallationHealth/ReceivingHistory";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import Express, {
   ExpressRequest,
@@ -949,6 +956,48 @@ router.get(
 );
 
 /*
+ * When OneUptime was not receiving, and the telemetry it accepted and then
+ * lost, with why, over the last `days` (7 unless asked, 90 at most): what
+ * the Health page's "Downtime and lost telemetry" card shows (#12761,
+ * Common/Types/InstallationHealth/ReceivingHistory). Every edition: the
+ * operator who has to explain a missing hour needs it on any. `checked` is
+ * false while PostgreSQL, which keeps both records, is not there.
+ *
+ * A master admin's session only, as /capacity: the routes the master API
+ * key opens are each documented in the API reference, and the support
+ * bundle, which it opens, holds the last month of both.
+ */
+router.get(
+  "/receiving",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const days: number = ReceivingHistoryUtil.readDays(
+        req.query["days"],
+        RECEIVING_HISTORY_CARD_DAYS,
+      );
+      const history: ReceivingHistory | null = await readReceivingHistory({
+        days: days,
+      });
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        history
+          ? ReceivingHistoryUtil.toJSON(history)
+          : ReceivingHistoryUtil.uncheckedJSON(days),
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * The instance health log: every capacity notification and automatic
  * ClickHouse pruning run this instance recorded (plus the Postgres and Valkey
  * notifications on the Enterprise Edition). Available on every edition, because
@@ -1123,6 +1172,11 @@ export interface InstallationHealthReaders {
   migrations: () => Promise<JSONObject>;
   clickhouseDisks: () => Promise<InstallationHealthFacts["clickhouseDisks"]>;
   queues: () => Promise<JSONArray>;
+  /*
+   * When OneUptime was not receiving, and the telemetry it lost, over the
+   * last day (#12761): both records are in PostgreSQL.
+   */
+  receivingHistory?: () => Promise<ReceivingHistory | null>;
   latestVersion: () => Promise<string | null>;
   serverSetup: () => Promise<ServerSetupChecklistAnswer>;
   // Which products the server switches off (#7481): what Settings > Products reads.
@@ -1510,6 +1564,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   queues: (): Promise<JSONArray> => {
     return getQueueStats();
   },
+  receivingHistory: (): Promise<ReceivingHistory | null> => {
+    return readReceivingHistory({ days: RECEIVING_FINDING_DAYS });
+  },
   latestVersion: async (): Promise<string | null> => {
     const config: GlobalConfig | null = await GlobalConfigService.findOneById({
       id: ObjectID.getZeroObjectID(),
@@ -1753,6 +1810,16 @@ export async function getInstallationHealthFacts(
     ? isQueueValkeyConnected === true
     : isValkeyConnected;
 
+  // Read beside the others below; null says it could not be read (#12761).
+  const receivingHistoryRead: Promise<ReceivingHistory | null | undefined> =
+    isPostgresConnected && readers.receivingHistory
+      ? readOr<ReceivingHistory | null>(
+          readers.receivingHistory,
+          null,
+          "when OneUptime was not receiving and lost telemetry",
+        )
+      : Promise.resolve(undefined);
+
   const [
     migrations,
     clickhouseDisks,
@@ -1934,6 +2001,7 @@ export async function getInstallationHealthFacts(
       .filter((queue: { name: string }): boolean => {
         return Boolean(queue.name);
       }),
+    receivingHistory: await receivingHistoryRead,
     globalProbesBehind: globalProbesBehind,
     probeWorkRefusals: probeWorkRefusals,
     probeFleetDiagnostics: probeFleetDiagnostics,
@@ -2106,6 +2174,7 @@ router.get(
         postgresClusterHealth,
         clickhouseDiagnostics,
         clickhouseTelemetryIngestion,
+        receivingHistory,
         logs,
         supportBundleLicense,
         doctorAnswer,
@@ -2129,6 +2198,23 @@ router.get(
         getPostgresClusterHealth(),
         getClickhouseDiagnostics(),
         getClickhouseTelemetryIngestion(),
+        readOr<JSONObject | null>(
+          async (): Promise<JSONObject> => {
+            const history: ReceivingHistory | null = await readReceivingHistory(
+              {
+                days: RECEIVING_HISTORY_BUNDLE_DAYS,
+              },
+            );
+
+            return history
+              ? ReceivingHistoryUtil.toJSON(history)
+              : ReceivingHistoryUtil.uncheckedJSON(
+                  RECEIVING_HISTORY_BUNDLE_DAYS,
+                );
+          },
+          null,
+          "when OneUptime was not receiving and lost telemetry for support bundle",
+        ),
         getDiagnosticLogs(),
         getSupportBundleLicense(),
         readOr<InstallationHealthAnswer | null>(
@@ -2253,6 +2339,8 @@ router.get(
         postgresClusterHealth,
         clickhouseDiagnostics,
         clickhouseTelemetryIngestion,
+        // When OneUptime was not receiving, and the telemetry it lost, over the last month (#12761).
+        receivingHistory,
         logs,
         postgres: postgresSchema,
         clickhouse: clickhouseSchema,

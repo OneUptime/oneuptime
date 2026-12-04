@@ -83,6 +83,11 @@ import InstallationHealthUtil, {
   InstallationHealthFacts,
   InstallationHealthFindingId,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import {
+  NOT_RECEIVING_TIMES,
+  NOT_RECEIVING_WORDS,
+  TELEMETRY_LOST_WORDS,
+} from "../../../Types/InstallationHealth/ReceivingHistory";
 import { JSONObject } from "../../../Types/JSON";
 import {
   ServerSendingChannel,
@@ -631,6 +636,14 @@ const CARD_WORDS: Array<string> = [
       return [words.title, words.words, words.fix];
     },
   ),
+  // Lost telemetry, by why, and the times OneUptime was not receiving (#12761).
+  ...Object.values(TELEMETRY_LOST_WORDS).flatMap(
+    (words: { words: string; fix: string }): Array<string> => {
+      return [words.words, words.fix];
+    },
+  ),
+  ...Object.values(NOT_RECEIVING_WORDS),
+  NOT_RECEIVING_TIMES.other,
   ...SERVER_SETUP_CHECKS.map((check: { title: string }): string => {
     return check.title;
   }),

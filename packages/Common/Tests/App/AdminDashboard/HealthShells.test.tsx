@@ -543,10 +543,13 @@ describe("Health > Overview (the landing page)", () => {
 
     await screen.findByText("Available on every edition");
     await waitFor(() => {
-      expect(apiGet).toHaveBeenCalledTimes(3);
+      expect(apiGet).toHaveBeenCalledTimes(4);
     });
 
-    // What needs attention (#6826), ClickHouse capacity, and where people sign in from.
+    /*
+     * What needs attention (#6826), ClickHouse capacity, downtime and lost
+     * telemetry (#12761), and where people sign in from.
+     */
     const routes: Array<string> = apiGet.mock.calls
       .map((call: Array<unknown>): string => {
         const pathname: string = new URL(
@@ -560,6 +563,7 @@ describe("Health > Overview (the landing page)", () => {
     expect(routes).toEqual([
       "/admin/health/clickhouse-capacity",
       "/admin/health/doctor",
+      "/admin/health/receiving",
       "/admin/health/visitor-addresses",
     ]);
   });
@@ -572,8 +576,9 @@ describe("Health > Overview (the landing page)", () => {
     render(<HealthLanding />);
 
     /*
-     * The capacity card says it - and so does What needs attention above
-     * it, whose read failed the same way and says the server's answer too.
+     * The capacity card says it - and so do What needs attention above it
+     * and Downtime and lost telemetry below it, whose reads failed the same
+     * way and say the server's answer too.
      */
     const shown: Array<HTMLElement> = await screen.findAllByText(
       "ClickHouse capacity is unavailable",
@@ -581,10 +586,14 @@ describe("Health > Overview (the landing page)", () => {
     const whatNeedsAttention: HTMLElement = await screen.findByTestId(
       "installation-health",
     );
+    const downtime: HTMLElement =
+      await screen.findByTestId("receiving-history");
 
     expect(
       shown.filter((element: HTMLElement): boolean => {
-        return !whatNeedsAttention.contains(element);
+        return (
+          !whatNeedsAttention.contains(element) && !downtime.contains(element)
+        );
       }),
     ).toHaveLength(1);
   });

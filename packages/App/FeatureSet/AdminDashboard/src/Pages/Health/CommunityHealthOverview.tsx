@@ -1,6 +1,7 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import ClickhouseCapacitySummary from "./ClickhouseCapacitySummary";
+import ReceivingHistorySummary from "./ReceivingHistorySummary";
 import VisitorAddressesSummary from "./VisitorAddressesSummary";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -68,7 +69,9 @@ export const EVERY_EDITION_HEALTH_TOOLS: ReadonlyArray<HealthTool> = [
 
 /*
  * The part of the Health landing page every edition gets: ClickHouse capacity
- * at a glance and the tools that need no Enterprise license. On the Community
+ * at a glance, when OneUptime was not receiving and the telemetry it lost in
+ * the last week (ReceivingHistorySummary, #12761), and the tools that need no
+ * Enterprise license. On the Community
  * Edition it is the landing page (under a short Enterprise note); on the
  * Enterprise Edition it sits under the live cluster-health overview. Above
  * them, only when OneUptime sees several people at one private address, the
@@ -86,6 +89,8 @@ const CommunityHealthOverview: FunctionComponent = (): ReactElement => {
       <VisitorAddressesSummary />
 
       <ClickhouseCapacitySummary />
+
+      <ReceivingHistorySummary />
 
       <Card
         title="Available on every edition"
