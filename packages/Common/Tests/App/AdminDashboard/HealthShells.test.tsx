@@ -28,7 +28,8 @@ import React, { FunctionComponent, ReactElement } from "react";
  *     decided from the edition the server runs (env.js), never from a
  *     per-page flag;
  *   - ClickHouse capacity and its settings, ClickHouse's mutations and
- *     merges (#12791), the Health log, the diagnostic logs (#12830),
+ *     merges (#12791), PostgreSQL's lock waits and why jobs failed
+ *     (#12785), the Health log, the diagnostic logs (#12830),
  *     migrations and the support bundle render on every edition;
  *   - the landing page is useful on the Community Edition (what needs
  *     attention, capacity), with a quiet line about the Enterprise Edition at
@@ -132,6 +133,42 @@ jest.mock(
       default: (): ReactElement => {
         return react.createElement("div", {
           "data-testid": "clickhouse-mutations-card",
+        });
+      },
+    };
+  },
+);
+
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/PostgresLockWaits",
+  () => {
+    const react: typeof import("react") = jest.requireActual(
+      "react",
+    ) as typeof import("react");
+
+    return {
+      __esModule: true,
+      default: (): ReactElement => {
+        return react.createElement("div", {
+          "data-testid": "postgres-lock-waits-card",
+        });
+      },
+    };
+  },
+);
+
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/QueueFailures",
+  () => {
+    const react: typeof import("react") = jest.requireActual(
+      "react",
+    ) as typeof import("react");
+
+    return {
+      __esModule: true,
+      default: (): ReactElement => {
+        return react.createElement("div", {
+          "data-testid": "queue-failures-card",
         });
       },
     };
@@ -413,6 +450,85 @@ describe.each(GATED_PAGES)("Health > $label", (page: GatedPage) => {
     expect(
       screen.getByRole("heading", { name: page.featureName }),
     ).toBeInTheDocument();
+  });
+});
+
+/*
+ * The lock-wait and backlog findings send the admin to these pages on
+ * every edition (#12785): each draws what they need above the
+ * Enterprise Edition's dashboard, or the upsell in its place. The Valkey
+ * page draws nothing of its own, so no finding links it on the
+ * Community Edition (FindingLink).
+ */
+describe.each([
+  {
+    label: "PostgreSQL",
+    Page: HealthPostgres,
+    pluginKey: "HealthPostgres" as PagePluginKey,
+    card: "postgres-lock-waits-card",
+    featureName: "PostgreSQL cluster health",
+  },
+  {
+    label: "Background Queues",
+    Page: HealthQueues,
+    pluginKey: "HealthQueues" as PagePluginKey,
+    card: "queue-failures-card",
+    featureName: "Background queue health",
+  },
+])(
+  "Health > $label on every edition",
+  (page: {
+    label: string;
+    Page: FunctionComponent;
+    pluginKey: PagePluginKey;
+    card: string;
+    featureName: string;
+  }) => {
+    test("the Community Edition draws its card above the upsell", () => {
+      enterpriseEditionForTest = false;
+      installPlugin(page.pluginKey);
+
+      render(<page.Page />);
+
+      const card: HTMLElement = screen.getByTestId(page.card);
+      const upsell: HTMLElement = screen.getByRole("heading", {
+        name: page.featureName,
+      });
+
+      expect(
+        card.compareDocumentPosition(upsell) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    test("the Enterprise Edition draws its card above the dashboard", async () => {
+      enterpriseEditionForTest = true;
+      const testId: string = installPlugin(page.pluginKey);
+
+      render(<page.Page />);
+
+      const dashboard: HTMLElement = await screen.findByTestId(testId);
+
+      expect(
+        screen.getByTestId(page.card).compareDocumentPosition(dashboard) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+  },
+);
+
+describe("Health > Valkey", () => {
+  test("draws the dashboard or its upsell, and no card of its own", () => {
+    enterpriseEditionForTest = false;
+
+    render(<HealthRedis />);
+
+    expect(
+      screen.getByRole("heading", { name: "Valkey health" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("postgres-lock-waits-card"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("queue-failures-card")).not.toBeInTheDocument();
   });
 });
 

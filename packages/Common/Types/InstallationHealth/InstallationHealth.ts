@@ -622,7 +622,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "PostgreSQL queries blocked waiting on locks: {{count}}. Lock waits can stall requests and background jobs.",
     ),
     fix: translationKey(
-      "Open PostgreSQL activity on the PostgreSQL page of OneUptime Health to identify and end the blocking query.",
+      "Under Lock waits on the PostgreSQL page of OneUptime Health, find the query that holds the lock, and end it with the statement shown there.",
     ),
   },
   [InstallationHealthFindingId.PostgresWraparound]: {

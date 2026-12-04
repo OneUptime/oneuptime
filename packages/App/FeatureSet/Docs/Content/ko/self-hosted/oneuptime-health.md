@@ -148,6 +148,8 @@ Set `pgbouncer.enabled: true` in your Helm values. Or raise PostgreSQL's `max_co
 
 Queries are waiting for locks other queries hold. Requests and background jobs that need the same rows wait with them. The usual cause is one long transaction, or a query left running by a process that stopped.
 
+The **PostgreSQL** page of OneUptime Health lists them under **Lock waits**, on every edition: each query that waits, the query that holds its lock, and the statements that end that one. Run them with `psql`, as below: the first cancels the query, and the second ends its connection, which ends a transaction left open too.
+
 :::tabs
 @tab Docker Compose
 List each waiting query, the query that blocks it, and how long it has waited:
@@ -176,8 +178,6 @@ echo "SELECT pg_cancel_backend(<blocking_pid>);" | kubectl exec -i my-oneuptime-
 echo "SELECT pg_terminate_backend(<blocking_pid>);" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 :::
-
-On the Enterprise Edition, the **PostgreSQL** page of OneUptime Health lists the same queries.
 
 ### PostgreSQL transaction ID age
 

@@ -54,7 +54,7 @@ flowchart TB
 | [Пользовательские каналы уведомлений](/docs/self-hosted/custom-notification-channels): вызов людей через ваш собственный сервис, например приложение вашей компании | Нет | Да | Неприменимо |
 | [Длительность сеанса](/docs/self-hosted/session-length): как долго пользователи остаются в системе, в том числе без работы в OneUptime | Нет | Да | Неприменимо |
 | Обзор ёмкости ClickHouse, оповещения о ёмкости и автоматическая очистка диска | Да | Да | Неприменимо |
-| Migration status, support bundle, global probes, what needed attention and when, and what changed on the server, in the Admin Dashboard | Да | Да | Неприменимо |
+| Migration status, support bundle, diagnostic logs, global probes, PostgreSQL lock waits, why background jobs failed, what needed attention and when, and what changed on the server, in the Admin Dashboard | Да | Да | Неприменимо |
 | Управление лицензией Enterprise, местами и экземплярами | Нет | Да | Неприменимо |
 
 Единый вход включает «Require SSO to sign in» для проектов, частных страниц статуса и всего экземпляра, в обеих редакциях.

@@ -2,16 +2,24 @@ import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import ts from "typescript";
+import {
+  ENTERPRISE_HEALTH_PAGES,
+  EnterpriseHealthPage,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/FindingLink";
+import { INSTALLATION_HEALTH_ADMIN_PATHS } from "../../../Types/InstallationHealth/InstallationHealth";
 
 /*
  * A FIX THAT SENDS THE ADMIN TO A PAGE NAMES WHAT TO READ THERE, AND THE
- * PAGE DRAWS IT ON EVERY EDITION (#12791).
+ * PAGE DRAWS IT ON EVERY EDITION (#12791, #12785).
  *
  * Three fixes sent the admin to look at something on a page that did not
  * show it: active merges and insert concurrency, and system.mutations, on
  * the ClickHouse page, and a probe's CPU, memory and concurrency on the
  * Probes page, which showed three columns. The admin found nothing, and
- * fell back to docker exec and SQL.
+ * fell back to docker exec and SQL. Three more sent a Community admin to
+ * the PostgreSQL and Background Queues pages, which drew only an upsell
+ * there: they name the lock waits and why jobs failed now, which those
+ * pages draw on every edition.
  *
  * So each sentence the Health types write that names "the <page> page" of
  * OneUptime Health names a page the Admin Dashboard has, and says where on
@@ -52,24 +60,11 @@ const OTHER_PAGES: ReadonlyMap<string, string> = new Map([
   ["Server Setup", path.join(ADMIN_DASHBOARD, "Pages/Setup/Index.tsx")],
 ]);
 
-/*
- * Sentences that name a page and no section on it, or a page that is not
- * there, each until the issue that rewrites it. Each is still written
- * (below), so one rewritten is taken off.
- */
-const UNTIL_REWRITTEN: ReadonlyMap<string, string> = new Map([
-  [
-    "Open PostgreSQL activity on the PostgreSQL page of OneUptime Health to identify and end the blocking query.",
-    "#12785: the PostgreSQL page is the Enterprise Edition's",
-  ],
-  [
-    "Give the workers that store telemetry more CPU and memory, or more replicas, and read the Queues page of OneUptime Health for the backlog and the jobs that keep failing.",
-    "#12785: the page is Background Queues, and the Enterprise Edition's",
-  ],
-  [
-    "Check that PostgreSQL answers and keeps up: read the PostgreSQL findings here, the PostgreSQL page of OneUptime Health and PostgreSQL's log.",
-    "#12785: the PostgreSQL page is the Enterprise Edition's",
-  ],
+// The pages the Enterprise Edition's dashboards are drawn on, and their titles.
+const DASHBOARD_PAGES: ReadonlyMap<string, string> = new Map([
+  [INSTALLATION_HEALTH_ADMIN_PATHS.postgres, "PostgreSQL"],
+  [INSTALLATION_HEALTH_ADMIN_PATHS.redis, "Valkey"],
+  [INSTALLATION_HEALTH_ADMIN_PATHS.queues, "Background Queues"],
 ]);
 
 const PAGE_NAMED: RegExp = /\b[Tt]he ((?:[A-Z][A-Za-z]*\s+)+)page\b/g;
@@ -389,6 +384,12 @@ describe("the pages and sections a fix names", () => {
     expect(Array.from(sectionsOfPage("Global Probes"))).toContain(
       "Probe replicas",
     );
+    expect(Array.from(sectionsOfPage("PostgreSQL"))).toEqual(["Lock waits"]);
+    expect(Array.from(sectionsOfPage("Background Queues"))).toEqual([
+      "Why jobs failed",
+    ]);
+    // The Enterprise Edition's dashboard, or its upsell, is all the Valkey page draws.
+    expect(Array.from(sectionsOfPage("Valkey"))).toEqual([]);
 
     // The menu names every page, and is no section of any.
     expect(Array.from(sectionsOfPage("ClickHouse"))).not.toContain(
@@ -437,10 +438,6 @@ describe("the pages and sections a fix names", () => {
     expect(sentences.length).toBeGreaterThan(5);
 
     for (const { where, sentence } of sentences) {
-      if (UNTIL_REWRITTEN.has(sentence)) {
-        continue;
-      }
-
       expect({ where, sentence, problems: problemsOf(sentence) }).toEqual({
         where,
         sentence,
@@ -449,19 +446,30 @@ describe("the pages and sections a fix names", () => {
     }
   });
 
-  test("each sentence let off until it is rewritten is still written, and still needs it", () => {
-    const sentences: Array<string> = sentencesNamingPages().map(
-      (entry: { sentence: string }): string => {
-        return entry.sentence;
-      },
-    );
+  /*
+   * On the Community Edition a finding's title links a dashboard's page
+   * only for the findings it draws there (FindingLink): so a page that is
+   * linked draws a section on every edition, and one that draws none is
+   * linked for none.
+   */
+  test("a dashboard's page is linked on the Community Edition only where it draws a section there", () => {
+    expect(
+      ENTERPRISE_HEALTH_PAGES.map((page: EnterpriseHealthPage): string => {
+        return page.path;
+      }),
+    ).toEqual(Array.from(DASHBOARD_PAGES.keys()));
 
-    for (const sentence of UNTIL_REWRITTEN.keys()) {
-      expect({ sentence, isWritten: sentences.includes(sentence) }).toEqual({
-        sentence,
-        isWritten: true,
+    for (const page of ENTERPRISE_HEALTH_PAGES) {
+      const title: string = DASHBOARD_PAGES.get(page.path) as string;
+
+      expect(PAGES.has(title)).toBe(true);
+      expect({
+        title,
+        isLinkedOnCommunity: page.drawnOnEveryEdition.length > 0,
+      }).toEqual({
+        title,
+        isLinkedOnCommunity: sectionsOfPage(title).size > 0,
       });
-      expect(problemsOf(sentence).length).toBeGreaterThan(0);
     }
   });
 });

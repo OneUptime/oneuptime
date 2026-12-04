@@ -219,7 +219,10 @@ const ENTERPRISE_ROUTES: Array<string> = [
  * (ClickHouse's unfinished and failed mutations and its merges) and
  * /probe-replicas (each copy of each probe), where the mutation, insert
  * and probe findings send the admin (#12791), take a master admin's
- * session only too.
+ * session only too. So do /postgres-lock-waits (each query waiting on a
+ * lock, with the statements' text, as /postgres-activity) and
+ * /queue-failures (why each queue's jobs failed), where the lock-wait and
+ * backlog findings send the admin on every edition (#12785).
  */
 const COMMUNITY_ROUTES: Array<string> = [
   "/capacity",
@@ -231,7 +234,9 @@ const COMMUNITY_ROUTES: Array<string> = [
   "/logs",
   "/migrations",
   "/network",
+  "/postgres-lock-waits",
   "/probe-replicas",
+  "/queue-failures",
   "/receiving",
   "/support-bundle",
   "/visitor-addresses",
@@ -901,6 +906,45 @@ describe("the Community routes answer on every edition", () => {
     expect(result.body["checked"]).toBe(false);
     expect(result.body["addresses"]).toEqual([]);
     expect(result.body["windowDays"]).toBe(30);
+  });
+
+  /*
+   * PostgreSQL's lock waits (#12785), where the lock-wait finding sends
+   * the admin on every edition. Each statement's text can hold the values
+   * of rows: a master admin's session only, as /postgres-activity, never
+   * the master API key.
+   */
+  test("PostgreSQL's lock waits are read on the Community Edition, for a master admin's session only", async () => {
+    const result: HttpResult = await get("/postgres-lock-waits");
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({ checked: false, waits: [] });
+
+    const layer: RouteLayer | undefined = routeLayers().find(
+      (candidate: RouteLayer): boolean => {
+        return (
+          candidate.route?.path === "/postgres-lock-waits" &&
+          Boolean(candidate.route?.methods["get"])
+        );
+      },
+    );
+
+    expect(layer?.route?.stack[0]?.handle).toBe(
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+    );
+  });
+
+  // Why jobs failed (#12785), where the backlog finding sends the admin.
+  test("why jobs failed is read on the Community Edition, and claims nothing while Valkey is away", async () => {
+    const result: HttpResult = await get("/queue-failures");
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      checked: false,
+      queues: [],
+      unreadQueues: [],
+    });
+    expect(Queue.getQueueStats).not.toHaveBeenCalled();
   });
 });
 

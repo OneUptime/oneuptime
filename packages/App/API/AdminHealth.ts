@@ -176,6 +176,8 @@ import {
   toNumberOrNull,
 } from "./AdminHealthProbes";
 import { getClickhouseMutations } from "./AdminHealthClickhouseMutations";
+import { getPostgresLockWaits } from "./AdminHealthPostgresLockWaits";
+import { getQueueFailures } from "./AdminHealthQueueFailures";
 
 /*
  * The OneUptime Health API that ships with every edition: ClickHouse
@@ -1029,6 +1031,64 @@ router.get(
         req,
         res,
         JSON.parse(JSON.stringify(getProbeReplicasAnswer(fleet))) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * Each query waiting on a PostgreSQL lock, with the query that holds it
+ * (#12785, Common/Types/InstallationHealth/PostgresLockWaits): what the
+ * PostgreSQL page's "Lock waits" card shows on every edition, and where
+ * the lock-wait finding sends the admin. It holds the first characters
+ * of each statement, which can hold the values of rows: a master admin's
+ * session only, never the master API key, as /postgres-activity, and
+ * the support bundle never carries them.
+ */
+router.get(
+  "/postgres-lock-waits",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(await getPostgresLockWaits())) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * Each queue with failed jobs: how many failed and wait, and the reasons
+ * its latest failed jobs gave, grouped (#12785,
+ * Common/Types/InstallationHealth/QueueFailures). What the Background
+ * Queues page's "Why jobs failed" card shows on every edition, and where
+ * the backlog finding sends the admin. Only the reasons, never a job's
+ * data. A master admin's session only, as /capacity: the page is this
+ * route's reader, and the support bundle carries the same.
+ */
+router.get(
+  "/queue-failures",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(await getQueueFailures())) as JSONObject,
       );
     } catch (err) {
       return next(err);
