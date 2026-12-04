@@ -244,6 +244,8 @@ La seule chose que ce mécanisme ne peut pas dire, c'est jusqu'où un script est
 
 Si l'agent choisi est hors ligne quand l'étape s'exécute, la tâche attend en `Pending` jusqu'à l'expiration du délai de prise en charge, puis l'étape échoue avec "No runbook agent picked up this step before the wait window expired." La page **Agents de runbook** est l'endroit où vérifier la couverture avant d'exécuter un runbook en situation réelle. Une étape sur un agent Runbook global échoue plutôt avec "No global Runner picked up this step before the wait window expired."
 
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+
 ### Plafond de sortie
 
 stdout et stderr réunis sont plafonnés à **50 Ko** par étape. Une sortie plus longue est coupée avec un marqueur. Si vous avez besoin d'un journal complet, écrivez-le depuis le script dans votre stockage de journaux ou un stockage objet et affichez l'URL avec `echo`.

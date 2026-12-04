@@ -244,6 +244,8 @@ sequenceDiagram
 
 Если выбранный Runner не в сети, когда выполняется шаг, задание ждёт в `Pending`, пока не пройдёт claim timeout, а затем шаг завершается сбоем с «No runbook agent picked up this step before the wait window expired.» Страница **Runner-ы** — место, где проверяют покрытие перед тем, как запускать runbook по-настоящему. Шаг на глобальном Runner-е вместо этого завершается сбоем с «No global Runner picked up this step before the wait window expired.»
 
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+
 ### Ограничение вывода
 
 stdout и stderr вместе ограничены **50 КБ** на шаг. Более длинный вывод обрезается с пометкой. Если нужен полный лог, запишите его из скрипта в хранилище логов или объектное хранилище и выведите URL через `echo`.

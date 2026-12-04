@@ -244,6 +244,8 @@ sequenceDiagram
 
 अगर चरण चलते समय चुना गया Runner ऑफ़लाइन है, तो जॉब claim timeout बीतने तक `Pending` के रूप में प्रतीक्षा करता है, और फिर चरण "No runbook agent picked up this step before the wait window expired." के साथ विफल हो जाता है। किसी Runbook को असल में चलाने से पहले कवरेज जाँचने की जगह **Runbook एजेंट** पेज है। ग्लोबल Runner पर चरण इसके बजाय "No global Runner picked up this step before the wait window expired." के साथ विफल होता है।
 
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+
 ### आउटपुट की सीमा
 
 stdout और stderr मिलाकर हर चरण के लिए **50 KB** तक सीमित हैं। इससे लंबा आउटपुट एक मार्कर के साथ काट दिया जाता है। पूरा लॉग चाहिए तो उसे स्क्रिप्ट से अपने लॉग स्टोर या ऑब्जेक्ट स्टोर में लिखें और `echo` से URL दिखाएँ।

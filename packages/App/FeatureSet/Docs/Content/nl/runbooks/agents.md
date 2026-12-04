@@ -244,6 +244,8 @@ Het enige wat dit u niet kan vertellen, is hoe ver een script kwam voordat de Wo
 
 Is de gekozen Runner offline wanneer de stap loopt, dan wacht de taak als `Pending` tot de claim timeout verstrijkt, en mislukt de stap vervolgens met "No runbook agent picked up this step before the wait window expired." Op de pagina **Runbook-agenten** controleert u de dekking voordat u een runbook in een echte situatie uitvoert. Een stap op een globale Runner mislukt in plaats daarvan met "No global Runner picked up this step before the wait window expired."
 
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+
 ### Uitvoerlimiet
 
 stdout en stderr samen zijn per stap beperkt tot **50 KB**. Langere uitvoer wordt afgekapt met een markering. Hebt u een volledig log nodig, schrijf het dan vanuit het script naar uw logopslag of objectopslag en geef de URL weer met `echo`.

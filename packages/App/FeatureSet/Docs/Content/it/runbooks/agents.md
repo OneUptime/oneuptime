@@ -244,6 +244,8 @@ L'unica cosa che questo non può dirti è fin dove è arrivato uno script prima 
 
 Se il Runner scelto è offline quando il passaggio viene eseguito, il lavoro attende come `Pending` finché non scade il claim timeout, e poi il passaggio fallisce con "No runbook agent picked up this step before the wait window expired." La pagina **Agenti di runbook** è il posto dove verificare la copertura prima di eseguire un runbook in una situazione reale. Un passaggio su un Runner globale fallisce invece con "No global Runner picked up this step before the wait window expired."
 
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+
 ### Limite di output
 
 stdout e stderr insieme sono limitati a **50 KB** per passaggio. L'output più lungo viene troncato con un marcatore. Se ti serve un log completo, scrivilo dallo script nel tuo sistema di log o in uno storage di oggetti e stampa l'URL con `echo`.

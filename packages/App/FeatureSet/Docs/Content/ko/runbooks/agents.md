@@ -244,6 +244,8 @@ Runbook 실행은 처음부터 끝까지 하나의 Worker에서 실행되므로,
 
 단계가 실행될 때 선택한 Runner가 오프라인이면, 작업은 claim timeout이 지날 때까지 `Pending`으로 기다린 뒤 "No runbook agent picked up this step before the wait window expired."와 함께 단계가 실패합니다. 실제로 Runbook을 실행하기 전에 **Runbook 에이전트** 페이지에서 커버리지를 확인하세요. 글로벌 Runner의 단계는 대신 "No global Runner picked up this step before the wait window expired."와 함께 실패합니다.
 
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+
 ### 출력 한도
 
 stdout과 stderr를 합쳐 단계당 **50 KB**로 제한됩니다. 더 긴 출력은 표시와 함께 잘립니다. 전체 로그가 필요하면 스크립트에서 로그 저장소나 객체 저장소에 쓰고 `echo`로 URL을 출력하세요.

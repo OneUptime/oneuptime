@@ -69005,5 +69005,8 @@
   "Final day": "Último día",
   "You are not in any team": "No estás en ningún equipo",
   "This probe runs {{probeVersion}}, newer than this OneUptime ({{serverVersion}}). Update OneUptime, or start the probe again from {{image}}.": "This probe runs {{probeVersion}}, newer than this OneUptime ({{serverVersion}}). Update OneUptime, or start the probe again from {{image}}.",
-  "To update it, start it again from {{image}} with the same ID and key. If install.sh installed it, run update.sh in the folder install.sh made.": "To update it, start it again from {{image}} with the same ID and key. If install.sh installed it, run update.sh in the folder install.sh made."
+  "To update it, start it again from {{image}} with the same ID and key. If install.sh installed it, run update.sh in the folder install.sh made.": "To update it, start it again from {{image}} with the same ID and key. If install.sh installed it, run update.sh in the folder install.sh made.",
+  "A Runner you own goes offline, after five minutes without a heartbeat, and comes back. Sent once each time.": "A Runner you own goes offline, after five minutes without a heartbeat, and comes back. Sent once each time.",
+  "Marked Offline At": "Marked Offline At",
+  "Runner status changed": "Runner status changed"
 }

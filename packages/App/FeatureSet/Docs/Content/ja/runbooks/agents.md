@@ -244,6 +244,8 @@ Runbook の実行は最初から最後まで 1 つの Worker で動くため、�
 
 ステップの実行時に選んだ Runner がオフラインだと、ジョブは取得のタイムアウトが過ぎるまで `Pending` で待ち、その後ステップは「No runbook agent picked up this step before the wait window expired.」で失敗します。本番で Runbook を実行する前に、 **Runner** ページで対応範囲を確認してください。 グローバル Runner のステップは、代わりに「No global Runner picked up this step before the wait window expired.」で失敗します。
 
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+
 ### 出力の上限
 
 stdout と stderr は合わせてステップごとに **50 KB** までです。それより長い出力はマーカー付きで切り詰められます。完全なログが必要な場合は、スクリプトからログストアやオブジェクトストアに書き込み、`echo` で URL を出力します。

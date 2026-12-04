@@ -53,6 +53,11 @@ enum EmailTemplateType {
    */
   XcpNgApiTokenExpiring = "XcpNgApiTokenExpiring.hbs",
   AIAgentConnectionStatusChange = "AIAgentConnectionStatusChange.hbs",
+  /*
+   * A Runner went offline, or is back (#12963; Workers
+   * Runner:UpdateLiveStatus, Server/Utils/Runner/RunnerConnectionNotification).
+   */
+  RunnerConnectionStatusChange = "RunnerConnectionStatusChange.hbs",
   AIAgentOwnerAdded = "AIAgentOwnerAdded.hbs",
   ConfirmStatusPageSubscription = "ConfirmStatusPageSubscription.hbs",
   EmailVerified = "EmailVerified.hbs",

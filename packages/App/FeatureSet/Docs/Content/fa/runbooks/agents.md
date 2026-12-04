@@ -244,6 +244,8 @@ sequenceDiagram
 
 اگر Runner انتخاب‌شده هنگام اجرای گام آفلاین باشد، کار تا گذشتن claim timeout به‌صورت `Pending` منتظر می‌ماند و سپس گام با «No runbook agent picked up this step before the wait window expired.» شکست می‌خورد. صفحه **Runnerها** جایی است که پیش از اجرای جدی یک رانبوک پوشش را بررسی می‌کنید. گامی روی یک Runner سراسری به‌جای آن با «No global Runner picked up this step before the wait window expired.» شکست می‌خورد.
 
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+
 ### محدودیت خروجی
 
 stdout و stderr روی هم برای هر گام به **۵۰ KB** محدودند. خروجی طولانی‌تر با یک نشانگر بریده می‌شود. اگر به لاگ کامل نیاز دارید، آن را از اسکریپت در انبار لاگ یا انبار اشیای خودتان بنویسید و URL را با `echo` چاپ کنید.

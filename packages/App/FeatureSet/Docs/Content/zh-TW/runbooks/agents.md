@@ -244,6 +244,8 @@ Runner 認領工作時會取得一個短租約（預設 30 秒）。步驟執行
 
 如果步驟執行時所選的 Runner 離線，工作會以 `Pending` 等待到 claim timeout 結束，然後步驟失敗，訊息為「No runbook agent picked up this step before the wait window expired.」在正式執行 Runbook 之前，可以在 **Runner** 頁面上檢查涵蓋範圍。 全域 Runner 上的步驟則會失敗，訊息為「No global Runner picked up this step before the wait window expired.」
 
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+
 ### 輸出上限
 
 stdout 和 stderr 合計每個步驟上限為 **50 KB** 。更長的輸出會被截斷並加上標記。如果需要完整的記錄，請在指令碼中把它寫入記錄儲存區或物件儲存區，並用 `echo` 輸出其 URL。

@@ -244,6 +244,8 @@ The one thing this cannot tell you is how far a script got before the Worker van
 
 If the selected Runner is offline when the step runs, the job waits as `Pending` until the claim timeout elapses, and then the step fails with "No runbook agent picked up this step before the wait window expired." The **Runners** page is where you confirm coverage before running a runbook in anger. A step on a global Runner fails with "No global Runner picked up this step before the wait window expired." instead.
 
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+
 ### Output cap
 
 Combined stdout and stderr are capped at **50 KB** per step. Longer output is cut off with a marker. If you need a full log, write it to your log store or object storage inside the script and `echo` the URL.

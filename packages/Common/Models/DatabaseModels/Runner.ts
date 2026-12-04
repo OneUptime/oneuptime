@@ -452,6 +452,43 @@ export default class Runner extends BaseModel {
   public connectionStatus?: RunnerConnectionStatus = undefined;
 
   /*
+   * While the Runner is offline - silent for the alive window of the time
+   * OneUptime was receiving - when Workers Runner:UpdateLiveStatus last found
+   * it so (#12963, Types/Runner/RunnerOfflineEpisode): set when it goes
+   * offline (and its owners are told), moved on when it is silent again
+   * after a heartbeat, and cleared once it is back (and they are told so).
+   * Null while it is online. Only OneUptime writes it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.RunbookAdmin,
+      Permission.RunbookMember,
+      Permission.RunbookViewer,
+      Permission.ReadRunner,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    required: false,
+    type: TableColumnType.Date,
+    title: "Marked Offline At",
+    description:
+      "While the Runner is offline, when OneUptime last found it silent. Empty while it is online.",
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public markedOfflineAt?: Date = undefined;
+
+  /*
    * Capabilities this Runner is allowed to serve. They mirror the
    * ONEUPTIME_RUNNER_ENABLE_* toggles the container runs with: the
    * container decides what it polls for, and these columns tell the

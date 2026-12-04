@@ -244,6 +244,8 @@ Det enda detta inte kan berätta är hur långt ett skript kom innan Workern fö
 
 Om den valda Runnern är offline när steget körs väntar jobbet som `Pending` tills claim timeout har gått, och sedan misslyckas steget med "No runbook agent picked up this step before the wait window expired." Sidan **Runbook-agenter** är där du kontrollerar täckningen innan du kör ett runbook på riktigt. Ett steg på en global Runner misslyckas i stället med "No global Runner picked up this step before the wait window expired."
 
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+
 ### Gräns för output
 
 stdout och stderr tillsammans är begränsade till **50 KB** per steg. Längre output klipps av med en markör. Behöver du en fullständig logg skriver du den från skriptet till ditt logglager eller objektlager och visar URL:en med `echo`.

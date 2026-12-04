@@ -244,6 +244,8 @@ Lo único que esto no puede decirte es hasta dónde llegó un script antes de qu
 
 Si el Runner elegido está desconectado cuando se ejecuta el paso, el trabajo espera como `Pending` hasta que vence el tiempo de reclamación, y entonces el paso falla con "No runbook agent picked up this step before the wait window expired." La página **Agentes de runbook** es donde confirmas la cobertura antes de ejecutar un runbook en una situación real. Un paso en un Runner global falla en cambio con "No global Runner picked up this step before the wait window expired."
 
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+
 ### Límite de salida
 
 stdout y stderr juntos tienen un límite de **50 KB** por paso. La salida más larga se corta con una marca. Si necesitas un registro completo, escríbelo desde el script en tu almacén de logs o en un almacenamiento de objetos y muestra la URL con `echo`.

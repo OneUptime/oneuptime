@@ -51,6 +51,7 @@ const DESTINATION_KEYS: ReadonlyArray<string> = [
   "viewAIAgentsLink",
   "viewProbeLink",
   "viewProbesLink",
+  "viewRunnerLink",
   "viewMonitorsLink",
   "sloViewLink",
   "tableViewLink",
@@ -467,6 +468,13 @@ const SINGLE_ACTION_CONTRACTS: Array<
     "viewProbesLink",
   ],
   ["ProbeOwnerAdded", "viewProbeLink", "View on Dashboard", "viewProbeLink"],
+  // A Runner went offline, or is back (#12963).
+  [
+    "RunnerConnectionStatusChange",
+    "viewRunnerLink",
+    "View Runner",
+    "viewRunnerLink",
+  ],
   [
     "ProjectSubscriptionOverdue",
     "dashboardLink",

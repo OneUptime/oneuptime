@@ -299,6 +299,12 @@ import "./Jobs/Probe/UpdateConnectionStatus";
 import "./Jobs/Probe/UpdateBehind";
 import "./Jobs/Probe/NotifyMajorReleaseBehind";
 
+/*
+ * Runners: connectionStatus aged out, and their owners told once when one
+ * goes offline and once when it is back (#12963).
+ */
+import "./Jobs/Runner/UpdateLiveStatus";
+
 // Probe Status monitors: one incident when a probe a project watches goes offline.
 import "./Jobs/ProbeStatusMonitor/CheckProbeStatus";
 

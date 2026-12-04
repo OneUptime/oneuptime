@@ -244,6 +244,8 @@ Runner 领取作业时会获得一个短租约（默认 30 秒）。步骤运行
 
 如果步骤运行时所选 Runner 处于离线状态，作业会以 `Pending` 等待到 claim timeout 结束，然后步骤失败，消息为“No runbook agent picked up this step before the wait window expired.”在正式运行 Runbook 之前，可以在 **Runbook 代理** 页面上检查覆盖情况。 全局 Runner 上的步骤则会失败，消息为“No global Runner picked up this step before the wait window expired.”
 
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
+
 ### 输出上限
 
 stdout 和 stderr 合计每个步骤上限为 **50 KB** 。更长的输出会被截断并加上标记。如果需要完整日志，请在脚本中把它写入日志存储或对象存储，并用 `echo` 输出其 URL。
