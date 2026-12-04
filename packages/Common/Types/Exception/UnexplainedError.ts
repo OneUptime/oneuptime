@@ -1,4 +1,6 @@
 import { fillTemplate, translationKey } from "../Translator";
+import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
+import { getInstallKindWords } from "../InstallationHealth/InstallKindWords";
 
 /*
  * An error nobody explained (#6836): the server failed in a way no message
@@ -279,6 +281,48 @@ export const UnexplainedErrorWords: {
 };
 
 /*
+ * Where to look on a server installed some other way than with Docker
+ * Compose (#12793). The words above name `npm run doctor` in the server's
+ * oneuptime folder, which a Kubernetes install has neither of: there, the
+ * logs are read with kubectl, and OneUptime's check is diagnose.sh
+ * (HelmChart/Public/diagnose.sh). A server that cannot tell how it was
+ * installed names both, each with its install.
+ */
+export const WHERE_TO_LOOK_ON_INSTALL: Readonly<
+  Record<
+    | "adminWhereToLookWithReference"
+    | "adminWhereToLook"
+    | "serverDownWhereToLook",
+    Record<ServerInstallKind.Kubernetes | ServerInstallKind.Unknown, string>
+  >
+> = {
+  adminWhereToLookWithReference: {
+    [ServerInstallKind.Kubernetes]: translationKey(
+      "To see what failed, run kubectl logs -n <namespace> -l appname=oneuptime --prefix --since=1h --tail=-1 | grep <reference> with OneUptime's namespace and this reference.",
+    ),
+    [ServerInstallKind.Unknown]: translationKey(
+      "To see what failed, look for this reference in the server's logs: on Docker Compose, run npm run doctor -- --logs in its oneuptime folder; on Kubernetes, run kubectl logs -n <namespace> -l appname=oneuptime --prefix --since=1h --tail=-1 | grep <reference>.",
+    ),
+  },
+  adminWhereToLook: {
+    [ServerInstallKind.Kubernetes]: translationKey(
+      "To see what failed, run ./diagnose.sh, OneUptime's check for Kubernetes: it shows the errors in each pod's log.",
+    ),
+    [ServerInstallKind.Unknown]: translationKey(
+      "To see what failed, run npm run doctor -- --logs in the server's oneuptime folder on Docker Compose, or ./diagnose.sh on Kubernetes.",
+    ),
+  },
+  serverDownWhereToLook: {
+    [ServerInstallKind.Kubernetes]: translationKey(
+      "If you run this server, run ./diagnose.sh, OneUptime's check for Kubernetes: it checks every pod and shows the errors in their logs.",
+    ),
+    [ServerInstallKind.Unknown]: translationKey(
+      "If you run this server, run npm run doctor in its oneuptime folder on Docker Compose, or ./diagnose.sh on Kubernetes: each checks what runs and shows the logs of what failed.",
+    ),
+  },
+};
+
+/*
  * The commands where-to-look names (#7539), drawn as commands: one unbroken
  * box of code, left to right in every script, with a copy button beside it,
  * like the reference. Drawn as words, "npm run doctor -- --logs" broke
@@ -294,6 +338,9 @@ const LOGS_COMMAND: string = "npm run doctor -- --logs";
 export const WHERE_TO_LOOK_COMMANDS: ReadonlyArray<string> = [
   LOGS_COMMAND,
   "npm run doctor",
+  // Kubernetes (#12793).
+  "kubectl logs -n <namespace> -l appname=oneuptime --prefix --since=1h --tail=-1 | grep <reference>",
+  "./diagnose.sh",
 ];
 
 export interface WhereToLookParts {
@@ -303,9 +350,10 @@ export interface WhereToLookParts {
 }
 
 /*
- * A where-to-look sentence, in any language, split at the command it names;
- * null when it names none (a proxy's limit, or a locale that wrote the
- * command some other way), which is then drawn as words.
+ * A where-to-look sentence, in any language, split at the first command it
+ * names; null when it names none (a proxy's limit, or a locale that wrote
+ * the command some other way), which is then drawn as words. A sentence
+ * that names two, one for each install, is split again after the first.
  *
  * Given the failure's reference, the logs command is drawn, and copied,
  * with it (#12824): `npm run doctor -- --logs --reference 1a2b3c4d` prints
@@ -322,23 +370,29 @@ export const splitAtWhereToLookCommand: (
   reference?: string | null | undefined,
 ): WhereToLookParts | null => {
   const sentence: string = text || "";
+  let first: { at: number; command: string } | null = null;
 
   for (const command of WHERE_TO_LOOK_COMMANDS) {
     const at: number = sentence.indexOf(command);
 
-    if (at !== -1) {
-      return {
-        before: sentence.substring(0, at),
-        command:
-          command === LOGS_COMMAND && isErrorReference(reference)
-            ? `${command} --reference ${reference}`
-            : command,
-        after: sentence.substring(at + command.length),
-      };
+    // The earliest; at the same place, the longest, which comes first.
+    if (at !== -1 && (!first || at < first.at)) {
+      first = { at: at, command: command };
     }
   }
 
-  return null;
+  if (!first) {
+    return null;
+  }
+
+  return {
+    before: sentence.substring(0, first.at),
+    command:
+      first.command === LOGS_COMMAND && isErrorReference(reference)
+        ? `${first.command} --reference ${reference}`
+        : first.command,
+    after: sentence.substring(first.at + first.command.length),
+  };
 };
 
 // The server's answer for a failure it could not explain, in English.
@@ -452,7 +506,36 @@ export interface UnexplainedErrorReader {
   // A master admin, who on a self-hosted server can read its logs.
   isMasterAdmin: boolean;
   isVisitor?: boolean | undefined;
+  /*
+   * How the server was installed, as its env.js says (#12793): where to
+   * look names its own commands. Left out, the words name Docker Compose's,
+   * as they did before.
+   */
+  installKind?: ServerInstallKind | undefined;
 }
+
+// A where-to-look sentence for the server's install (WHERE_TO_LOOK_ON_INSTALL).
+const whereToLookOnInstall: (
+  words: keyof typeof WHERE_TO_LOOK_ON_INSTALL,
+  installKind: ServerInstallKind | undefined,
+) => string = (
+  words: keyof typeof WHERE_TO_LOOK_ON_INSTALL,
+  installKind: ServerInstallKind | undefined,
+): string => {
+  if (!installKind) {
+    return UnexplainedErrorWords[words];
+  }
+
+  return getInstallKindWords({
+    installKind: installKind,
+    both: WHERE_TO_LOOK_ON_INSTALL[words][ServerInstallKind.Unknown],
+    byInstallKind: {
+      [ServerInstallKind.DockerCompose]: UnexplainedErrorWords[words],
+      [ServerInstallKind.Kubernetes]:
+        WHERE_TO_LOOK_ON_INSTALL[words][ServerInstallKind.Kubernetes],
+    },
+  });
+};
 
 // Why it failed, what to do next and, for some readers, where to look.
 export interface UnexplainedErrorExplanation {
@@ -489,7 +572,10 @@ export const getExplanationWords: (
             ? UnexplainedErrorWords.serverNextWithReferenceCloud
             : UnexplainedErrorWords.serverNextWithReferenceSelfHosted,
         whereToLook: isSelfHostedAdmin
-          ? UnexplainedErrorWords.adminWhereToLookWithReference
+          ? whereToLookOnInstall(
+              "adminWhereToLookWithReference",
+              data.installKind,
+            )
           : null,
       };
     case UnexplainedErrorKind.Server:
@@ -497,7 +583,7 @@ export const getExplanationWords: (
         why: UnexplainedErrorWords.serverWhy,
         next: UnexplainedErrorWords.serverNext,
         whereToLook: isSelfHostedAdmin
-          ? UnexplainedErrorWords.adminWhereToLook
+          ? whereToLookOnInstall("adminWhereToLook", data.installKind)
           : null,
       };
     case UnexplainedErrorKind.ServerDown:
@@ -507,7 +593,7 @@ export const getExplanationWords: (
         whereToLook:
           data.isCloud || data.isVisitor
             ? null
-            : UnexplainedErrorWords.serverDownWhereToLook,
+            : whereToLookOnInstall("serverDownWhereToLook", data.installKind),
       };
     case UnexplainedErrorKind.Unreachable:
       return {

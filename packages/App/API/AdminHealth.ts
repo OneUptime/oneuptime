@@ -84,6 +84,11 @@ import { getClickhouseDiskSnapshots } from "Common/Server/Utils/AnalyticsDatabas
 import { shouldWaitForAsyncInsert } from "Common/Server/Services/AnalyticsDatabaseService";
 import CustomDomainServerReadiness from "Common/Server/Utils/CustomDomain/CustomDomainServerReadiness";
 import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
+import { getServerInstallKind } from "Common/Server/Utils/ServerSetup/ServerInstallKind";
+import { getMigrateJob } from "Common/Server/Utils/ServerSetup/MigrateJob";
+import { readQueueWaits } from "Common/Server/Utils/InstanceHealth/InstanceCapacity";
+import { readQueueJobsRunBy } from "Common/Types/InstanceCapacity/QueueWait";
+import { QueueWaitReading } from "Common/Types/InstallationHealth/QueueBacklog";
 import BackupScriptRuns from "Common/Server/Utils/ServerSetup/BackupScriptRuns";
 import EnterpriseBackupSchedule from "Common/Server/Utils/Backup/EnterpriseBackupSchedule";
 import ServerProducts from "Common/Server/Utils/ServerProducts/ServerProducts";
@@ -134,6 +139,7 @@ import {
   PostgresDoctorHealthSnapshot,
   redactDdlSecrets,
   scrubSecretsFromText,
+  SUPPORT_QUEUE_NAMES,
   toIsoOrNull,
   toNumberOrNull,
 } from "./AdminHealthProbes";
@@ -1145,6 +1151,8 @@ export interface InstallationHealthReaders {
    * sends none, or while it could not be read.
    */
   selfHeartbeat?: () => Promise<InstallationHealthSelfHeartbeat | null>;
+  // How long each queue's oldest job has waited, every queue (#12931).
+  queueWaits?: () => Promise<Array<QueueWaitReading>>;
   latestVersion: () => Promise<string | null>;
   serverSetup: () => Promise<ServerSetupChecklistAnswer>;
   // Which products the server switches off (#7481): what Settings > Products reads.
@@ -1546,6 +1554,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   selfHeartbeat: (): Promise<InstallationHealthSelfHeartbeat | null> => {
     return SelfHeartbeat.getSelfHeartbeat();
   },
+  queueWaits: (): Promise<Array<QueueWaitReading>> => {
+    return readQueueWaits(Date.now(), SUPPORT_QUEUE_NAMES);
+  },
   latestVersion: async (): Promise<string | null> => {
     const config: GlobalConfig | null = await GlobalConfigService.findOneById({
       id: ObjectID.getZeroObjectID(),
@@ -1818,6 +1829,7 @@ export async function getInstallationHealthFacts(
     tlsCertificateIssues,
     enterpriseLicense,
     extendedSendingChannels,
+    queueWaits,
   ] = await Promise.all([
     isPostgresConnected
       ? readOr<JSONObject | null>(readers.migrations, null, "migrations")
@@ -1941,6 +1953,14 @@ export async function getInstallationHealthFacts(
           "extended sending channels",
         )
       : Promise.resolve(null),
+    // Where the queues are read, how long each one's oldest job has waited (#12931).
+    canReadQueues && readers.queueWaits
+      ? readOr<Array<QueueWaitReading> | null>(
+          readers.queueWaits,
+          null,
+          "how long the queues' oldest jobs have waited",
+        )
+      : Promise.resolve(null),
   ]);
 
   /*
@@ -2031,6 +2051,8 @@ export async function getInstallationHealthFacts(
     ownChecks: ownChecks,
     // Only on a server that sends one: facts without it are as before.
     ...(selfHeartbeat ? { selfHeartbeat: selfHeartbeat } : {}),
+    // What the QueueBacklog finding judges each queue by (#12931).
+    queueWaits: queueWaits,
     globalProbesBehind: globalProbesBehind,
     probeWorkRefusals: probeWorkRefusals,
     probeFleetDiagnostics: probeFleetDiagnostics,
@@ -2051,6 +2073,12 @@ export async function getInstallationHealthFacts(
     serverSetup: serverSetup,
     serverProducts: serverProducts,
     areScheduledBackupsOn: areScheduledBackupsOn,
+    // Its fixes name this install's steps only (#12793).
+    installKind: getServerInstallKind(process.env),
+    // A failed migration runs again in the chart's migrate Job (#12889).
+    migrateJob: getMigrateJob(process.env),
+    // The workers' setting is the app's or theirs, by who runs the jobs (#12931).
+    queueJobsRunBy: readQueueJobsRunBy(process.env),
   };
 }
 

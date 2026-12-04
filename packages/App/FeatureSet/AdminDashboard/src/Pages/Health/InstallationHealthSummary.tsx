@@ -35,6 +35,9 @@ import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { getPageServerInstallKind } from "Common/UI/Utils/ServerInstallKind";
+import { getInstallKindWords } from "Common/Types/InstallationHealth/InstallKindWords";
+import { ServerInstallKind } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -92,6 +95,45 @@ export const INSTALLATION_HEALTH_COPY: {
   checkedAt: translationKey("Checked {{time}}"),
   fixCount: { one: "{{count}} fix", other: "{{count}} fixes" },
   warnCount: { one: "{{count}} warning", other: "{{count}} warnings" },
+};
+
+/*
+ * The description on an install that has no npm run doctor (#12793): on
+ * Kubernetes, OneUptime's check is diagnose.sh; a server that cannot tell
+ * how it was installed names both. Docker Compose's is the description
+ * above.
+ */
+export const INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL: Readonly<
+  Record<ServerInstallKind.Kubernetes | ServerInstallKind.Unknown, string>
+> = {
+  [ServerInstallKind.Kubernetes]: translationKey(
+    "Checked just now, worst first. On Kubernetes, ./diagnose.sh also checks the pods, the address and the certificate.",
+  ),
+  [ServerInstallKind.Unknown]: translationKey(
+    "Checked just now, worst first. On the server, npm run doctor (Docker Compose) or ./diagnose.sh (Kubernetes) also checks the containers, the address and the certificate.",
+  ),
+};
+
+// The description for the install the page's server says it is; undefined: Docker Compose's.
+export const getInstallationHealthDescription: (
+  installKind: ServerInstallKind | undefined,
+) => string = (installKind: ServerInstallKind | undefined): string => {
+  return installKind
+    ? getInstallKindWords({
+        installKind: installKind,
+        both: INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL[
+          ServerInstallKind.Unknown
+        ],
+        byInstallKind: {
+          [ServerInstallKind.DockerCompose]:
+            INSTALLATION_HEALTH_COPY.description,
+          [ServerInstallKind.Kubernetes]:
+            INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL[
+              ServerInstallKind.Kubernetes
+            ],
+        },
+      })
+    : INSTALLATION_HEALTH_COPY.description;
 };
 
 /*
@@ -359,7 +401,7 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
         <p data-testid="installation-health-description">
           <WhereToLookWords
             text={translator.translateTemplate(
-              INSTALLATION_HEALTH_COPY.description,
+              getInstallationHealthDescription(getPageServerInstallKind()),
             )}
           />
         </p>
