@@ -44,6 +44,8 @@ npm start
 ```
 
 **うまくいったかどうか:** `npm start` が **OneUptime is up!** と開くべきアドレスを表示して終われば完了です。初回の起動は、Docker がイメージをダウンロードするため数分かかります。`npm start` がその前に止まった場合は、何を変えればよいかを表示します。詳しくは [Docker Compose](/docs/installation/docker-compose) を参照してください。
+
+OneUptime を試すだけなら、[スタンドアロン・クイックスタート](/docs/installation/docker-compose#スタンドアロンクイックスタートクローン不要nodejs-不要)が 1 つのファイルから起動します。クローンも Node.js も不要ですが、アップデート、バックアップ、チェックを行うスクリプトはありません。
 @tab Kubernetes
 ドメイン名または IP アドレスを `http://` なしで書いた `values.yaml` を作成します:
 

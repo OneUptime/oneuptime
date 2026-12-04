@@ -73,7 +73,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Con esta programación se hace una copia de seguridad de PostgreSQL cada día a las 03:00. CloudNativePG no borra las instantáneas de volumen antiguas, así que borra tú las que ya no necesites.
 
-OneUptime no ve las copias de seguridad que se hacen fuera de él. Cuando las tuyas estén en marcha, haz clic en **Este servidor tiene copias de seguridad** en el elemento Copias de seguridad de la página **Configuración del servidor** del Admin Dashboard.
+OneUptime no ve las copias de seguridad que se hacen fuera de él. Cuando las tuyas estén en marcha, haz clic en **Este servidor tiene copias de seguridad** en el elemento Copias de seguridad de la página **Configuración del servidor** del Admin Dashboard. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## Guardar tus claves
 
@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [Guía de autoalojamiento](/docs/installation/self-hosting-guide): De un clúster vacío a un servidor que te avisa.
 - [Actualización](/docs/installation/upgrading): Haz una copia de seguridad antes de cada actualización.
 - [Copias de seguridad](/docs/installation/backups): Las copias de seguridad programadas de la Enterprise Edition.
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

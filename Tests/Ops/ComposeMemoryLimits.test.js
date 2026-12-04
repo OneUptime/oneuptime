@@ -23,6 +23,8 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const {
   BUDGETS,
+  SCALE_BUDGETS,
+  SCALE_SHARE,
   NODE_HEAP_SETTINGS,
   sizeMemoryBudget,
 } = require("../../Scripts/Install/MemoryBudget");
@@ -582,17 +584,26 @@ describe("the Docker Compose guide", () => {
     });
   };
 
-  // The rows of the table whose first column names APP_NODE_MAX_HEAP_MB, as cells.
-  const limitsTableOf = (language) => {
+  /*
+   * The rows of the table whose first column names APP_NODE_MAX_HEAP_MB, as
+   * cells: the first such table, or the one after it (`nth` 1), the scale
+   * overlay's.
+   */
+  const limitsTableOf = (language, nth) => {
     const lines = fs
       .readFileSync(
         path.join(DOCS_ROOT, language, "installation", "docker-compose.md"),
         "utf8",
       )
       .split("\n");
-    const first = lines.findIndex((line) => {
-      return line.startsWith("| `APP_NODE_MAX_HEAP_MB` |");
-    });
+    const starts = lines
+      .map((line, index) => {
+        return line.startsWith("| `APP_NODE_MAX_HEAP_MB` |") ? index : -1;
+      })
+      .filter((index) => {
+        return index >= 0;
+      });
+    const first = starts.length > (nth || 0) ? starts[nth || 0] : -1;
     const rows = [];
 
     for (
@@ -634,6 +645,24 @@ describe("the Docker Compose guide", () => {
             expect.any(String),
             // A limit that is the same on every server: no share.
             budget.divisor ? `1/${budget.divisor}` : "—",
+            expect.stringMatching(new RegExp(`^${budget.minimumMb}\\s?\\S+$`)),
+          ];
+        }),
+      );
+    },
+  );
+
+  test.each(languages)(
+    "%s: the scale overlay's table names each limit npm start sizes with it, with its share of the memory and its least (#12918)",
+    (language) => {
+      expect(SCALE_SHARE).toBe(0.85);
+      expect(limitsTableOf(language, 1)).toEqual(
+        SCALE_BUDGETS.map((budget) => {
+          return [
+            `\`${budget.setting}\``,
+            expect.any(String),
+            // ClickHouse takes what the others leave of 85%.
+            budget.remainder ? "The rest of 85%" : `1/${budget.divisor}`,
             expect.stringMatching(new RegExp(`^${budget.minimumMb}\\s?\\S+$`)),
           ];
         }),

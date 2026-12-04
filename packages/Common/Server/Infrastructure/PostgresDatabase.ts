@@ -21,10 +21,13 @@ import SchemaMigrationRunner, {
   SchemaMigrationLockTimeoutError,
 } from "./Postgres/SchemaMigrationRunner";
 import SchemaMigrationWait, {
+  SCHEMA_MIGRATION_WAIT_POLICY,
   SchemaMigrationWaitTimeoutError,
 } from "./Postgres/SchemaMigrationWait";
+import ClickhouseSchemaSyncWait from "./Postgres/ClickhouseSchemaSyncWait";
 import { SchemaMigrationRunnerLockTimeoutError } from "./Postgres/SchemaMigrationRunnerLock";
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
+import MigrationRunRecorder from "../Utils/Database/MigrationRunRecorder";
 import { recordSchemaMigrationsRan } from "./Postgres/SchemaMigrationsRanChange";
 import Exception from "../../Types/Exception/Exception";
 import DatastoreWait, { Datastore } from "./DatastoreWait";
@@ -470,9 +473,10 @@ export default class Database {
                   /*
                    * This pool sees whether a migration that runs long waits
                    * for a lock: the migrations' own connection is busy with
-                   * it (#12884).
+                   * it (#12884). And the run's row is written through it, for
+                   * every build to read (#12883).
                    */
-                  { observer: dataSource },
+                  { observer: dataSource, recorder: MigrationRunRecorder },
                 );
 
               /*
@@ -494,7 +498,23 @@ export default class Database {
                * The pool is not handed out meanwhile, so the process is not
                * connected, not started and not ready.
                */
+              const waitStartedAt: number = Date.now();
+
               await SchemaMigrationWait.waitForPendingMigrations(dataSource);
+
+              /*
+               * Then for the ClickHouse schema of this release, which the Job
+               * syncs right after (#12891): within what is left of the same
+               * timeout, and never failing the start.
+               */
+              await ClickhouseSchemaSyncWait.waitForSync(dataSource, {
+                ...SCHEMA_MIGRATION_WAIT_POLICY,
+                timeoutInMs: Math.max(
+                  0,
+                  SCHEMA_MIGRATION_WAIT_POLICY.timeoutInMs -
+                    (Date.now() - waitStartedAt),
+                ),
+              });
             }
 
             logger.debug("Postgres Database Connected");

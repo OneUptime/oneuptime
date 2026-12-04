@@ -71,6 +71,23 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — ClickHouse's disk tells the master admins
+  when it is filling, on every install, **existing ones too**: the upgrade
+  turns **Notify on high capacity** (Admin Dashboard > OneUptime Health >
+  ClickHouse) on where it was off, since OneUptime cannot tell an install
+  whose admin turned it off from one whose admin never saved the page. Master
+  admins get an email when a ClickHouse disk reaches the page's threshold
+  (80% unless changed), another at 90%, and an outage notification by push
+  and SMS at 90%. They also get the email when a disk is forecast to fill
+  within 14 days, however full it is, and the second one within 3 days;
+  OneUptime Health > Capacity shows each limit's last 30 days and when it
+  runs out. To stay unnotified, turn the switch off again after the
+  upgrade; the disk still shows on OneUptime Health > Capacity. Automatic
+  pruning stays off. The new `clickhouseCapacity` values set both for a
+  **new** install
+  ([Configuration](configuration.md#clickhouse-disk)); on an existing one they
+  change nothing: use the page.
+
 - **Unreleased (after 18.3.0)** — **Session replay is off unless you turn it
   on.** The chart had no session replay values, so a Helm install ran with
   replay on, while Docker Compose ships it off. Both are off now: recordings
@@ -230,6 +247,19 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   with `--cascade=orphan`, so the sync creates it again: its pod keeps
   running and its claim keeps its data. See
   [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
+
+- **Unreleased (after 18.3.0)** — **A CloudNativePG volume snapshot can be
+  restored through the chart.** `postgresOperator.cnpg.recovery.backupName`
+  (or `volumeSnapshotName`) creates the cluster from one of its snapshots
+  instead of empty. CloudNativePG reads it only when it creates the cluster,
+  so the chart refuses it while the cluster exists:
+  [Restore the CloudNativePG cluster from a volume snapshot](../../../Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)
+  checks the snapshot in a cluster of its own, then deletes the cluster first.
+  The `Backup`s the `ScheduledBackup` takes now belong to nothing
+  (`backupOwnerReference: none`, where it was `self`), so they stay when it is
+  deleted (`backup.enabled: false`, `helm uninstall`): delete the ones you no
+  longer need, with their snapshots. Backups taken before keep the
+  `ScheduledBackup` as their owner.
 
 - **Unreleased (after 18.3.0)** — **`migrate.enabled: false` behind PgBouncer
   in transaction mode is refused.** With `migrate.enabled: false` every pod

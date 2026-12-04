@@ -1880,24 +1880,95 @@ helpAndSupport:
   gitHub: hidden
 ```
 
+## ClickHouse disk
+
+Whether the master admins are told that a ClickHouse disk is filling, and
+whether OneUptime deletes the oldest telemetry to make room, is set in Admin
+Dashboard > OneUptime Health > ClickHouse. These values set it once, when the
+server is new, so a GitOps install needs no clicks after it starts. From then
+on the page holds the settings: a value changed here later is not applied,
+and the page is where it changes. Each value is checked as the page checks
+it; one that would be refused is left out, and the server's log says why.
+See [ClickHouse Disk](https://oneuptime.com/docs/self-hosted/clickhouse-disk).
+
+| Parameter                                         | Description                                                                                      | Default |
+|---------------------------------------------------|--------------------------------------------------------------------------------------------------|---------|
+| `clickhouseCapacity.notifications.enabled`        | Email the master admins when a ClickHouse disk reaches `thresholdPercent`, again at 90%, and send an outage notification by push and SMS at 90%: `true` or `false`. | `""` (on) |
+| `clickhouseCapacity.notifications.thresholdPercent` | The share of a disk used that the first email goes out at: a whole percent from 1 to 100.    | `""` (80) |
+| `clickhouseCapacity.pruning.enabled`              | Permanently delete the oldest telemetry partitions once a disk reaches the pruning trigger: `true` or `false`. | `""` (off) |
+| `clickhouseCapacity.pruning.thresholdPercent`     | The pruning trigger: a whole percent from 1 to 100.                                              | `""` (90) |
+| `clickhouseCapacity.pruning.targetPercent`        | What pruning deletes down to: a whole percent from 1 to 100, lower than the trigger.             | `""` (80) |
+
+```yaml
+clickhouseCapacity:
+  pruning:
+    enabled: true
+    thresholdPercent: 90
+    targetPercent: 80
+```
+
+To give ClickHouse more room instead, raise `clickhouse.persistence.size` (or
+`clickhouseOperator.altinity.persistence.size`) and run `helm upgrade`: see
+[Growing a data volume](databases.md#growing-a-data-volume).
+
 ## OneUptime's own telemetry
 
 OneUptime can send its own traces, metrics and logs to a OneUptime project, or
 to any backend that takes OTLP over HTTP. Every workload that sends them (the
 app, the worker, the probes, the global Runner and the rest) gets these
-settings. See
+settings.
+[Monitor OneUptime](https://oneuptime.com/docs/self-hosted/monitor-oneuptime)
+says where to send them, lists every metric, and gives the alerts to start
+from; the notification metrics are described in
 [Notification Delivery Metrics](https://oneuptime.com/docs/self-hosted/notification-delivery-metrics).
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `openTelemetryExporter.endpoint` | The OTLP endpoint, such as `https://oneuptime.example.com/otlp`. OneUptime adds `/v1/traces`, `/v1/metrics` and `/v1/logs` itself. | `nil` |
-| `openTelemetryExporter.headers` | The headers it is sent with, each `name=value`, separated by `;`, or by `,` as in `OTEL_EXPORTER_OTLP_HEADERS`, such as `x-oneuptime-token=<a Server ingestion key>`. A signal is sent only with a header: one set here, or one set in `OTEL_EXPORTER_OTLP_HEADERS` or that signal's `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (with `extraEnv`), which the exporters send as well. | `nil` |
+| `openTelemetryExporter.headers` | The headers it is sent with, each `name=value`, separated by `;`, or by `,` as in `OTEL_EXPORTER_OTLP_HEADERS`, such as `x-oneuptime-token=<a Server ingestion key>`. A signal is sent only with a header: one set here, or one set in `OTEL_EXPORTER_OTLP_HEADERS` or that signal's `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (with `extraEnv`), which the exporters send as well. For a collector that asks for no header, such as an OpenTelemetry Collector, the Datadog Agent's or Prometheus's OTLP receiver, set it to `none` to send without one. | `nil` |
 | `openTelemetryExporter.existingSecret.name` | A Secret of yours that holds the headers, under `existingSecret.headersKey` (empty: `headers`), so the token they carry is not in the values Helm stores either. Takes the place of `headers`, which are otherwise kept in the Secret `<release>-integrations`, in no pod spec. | `nil` |
 | `openTelemetryExporter.metricsTemporality` | How its counters and histograms are sent: empty, the OpenTelemetry default, for running totals; `delta` for what happened since the last point, which a OneUptime project reads exactly. Sets `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`. Keep it empty for a backend that reads running totals itself, such as Prometheus. | `nil` |
 | `openTelemetryExporter.tracesSampleRatio` | The share of its own requests, jobs and cron runs whose traces are sent, from `0` to `1` (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`). Empty sends them all. A trace is sent whole or not at all, decided alike in every pod; a job is traced when the request that queued it was, and OneUptime AI's own calls are always sent. Lower it on a busy installation to spend less CPU and memory on tracing; errors are still logged and counted. `OTEL_TRACES_SAMPLER`, set with `extraEnv`, replaces both ratios. | `nil` (`1`) |
 | `openTelemetryExporter.ingestTracesSampleRatio` | The share of telemetry ingest requests (OTLP, logs, the compatible endpoints, uploads, probe collections) whose traces are sent, from `0` to `1` (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`). Empty sends one in ten: they are most of the requests, and all alike. | `nil` (`0.1`) |
 | `openTelemetryExporter.kubernetesClusterName` | Reported as `k8s.cluster.name`, so its pods group under this cluster in Topology. | `nil` |
 | `openTelemetryExporter.captureAiMessageContent` | Record what OneUptime AI's own calls said, prompts and answers included (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`). | `false` |
+
+### Prometheus and Grafana
+
+A Prometheus can scrape the same metrics, beside the export above or without
+it. Each part is off by default.
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `metrics.prometheus.enabled` | Serve the metrics in Prometheus's text format at `/metrics` on `metrics.prometheus.port` (`OPENTELEMETRY_PROMETHEUS_PORT`), in the app, worker, telemetry-writer, ingest and probe pods, each through a ClusterIP Service of its own, `<release>-<workload>-metrics`. No ingress, Gateway route or LoadBalancer serves them. A workload whose `disableTelemetryCollection` is `true` records no metric and serves none. Counters and histograms are running totals, whatever `openTelemetryExporter.metricsTemporality` says. | `false` |
+| `metrics.prometheus.port` | The port they are served on. | `9464` |
+| `metrics.serviceMonitor.enabled` | A Prometheus Operator ServiceMonitor, `<release>-metrics`, that scrapes those Services; it turns `metrics.prometheus` on too. Rendered only where the cluster has the `monitoring.coreos.com/v1` ServiceMonitor CRD, which kube-prometheus-stack installs; elsewhere the install succeeds, and its notes say it was left out. | `false` |
+| `metrics.serviceMonitor.interval`, `metrics.serviceMonitor.scrapeTimeout` | How often it scrapes, and how long it waits for an answer. Empty: your Prometheus's own. | `30s`, `nil` |
+| `metrics.serviceMonitor.labels` | Labels your Prometheus selects ServiceMonitors by, such as `release: kube-prometheus-stack`. | `{}` |
+| `metrics.prometheusRule.enabled` | A PrometheusRule, `<release>-metrics`, of alerts on these metrics: a job of the queue on-call paging runs on keeps failing, a scheduled job keeps failing, a queue's backlog keeps growing, event-loop lag over 500 ms, queries waiting for a database connection, over 5% of requests answered with a 5xx error, and a pod Prometheus cannot scrape. They read what the ServiceMonitor scrapes. Rendered only where the cluster has the PrometheusRule CRD. | `false` |
+| `metrics.prometheusRule.labels` | Labels your Prometheus selects rules by. | `{}` |
+| `metrics.grafanaDashboard.enabled` | A ConfigMap, `<release>-grafana-dashboard`, holding a Grafana dashboard of these metrics, labelled `grafana_dashboard: "1"` for the Grafana sidecar to load, as kube-prometheus-stack's does. | `false` |
+| `metrics.grafanaDashboard.namespace` | The ConfigMap's namespace. Empty: the release's. | `nil` |
+| `metrics.grafanaDashboard.annotations`, `metrics.grafanaDashboard.labels` | Its annotations, such as `grafana_folder: OneUptime`, and labels, which win over the chart's. | `{}` |
+
+With kube-prometheus-stack, whose Prometheus selects by its release's name:
+
+```yaml
+metrics:
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+  prometheusRule:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+  grafanaDashboard:
+    enabled: true
+```
+
+What each metric and alert means is in
+[Monitor OneUptime](https://oneuptime.com/docs/self-hosted/monitor-oneuptime).
 
 ## Integration credentials
 

@@ -103,6 +103,9 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     SERVER_LOG,
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationWait.ts":
     SERVER_LOG,
+  // That a new pod waits for its release's ClickHouse schema sync, or gave up waiting (#12891).
+  "packages/Common/Server/Infrastructure/Postgres/ClickhouseSchemaSyncWait.ts":
+    SERVER_LOG,
   // That a process waits for PostgreSQL, Valkey or ClickHouse as it starts: npm run doctor and diagnose.sh read the line as written (#12920).
   "packages/Common/Server/Infrastructure/DatastoreWait.ts": SERVER_LOG,
   // That a pod which started without ClickHouse waits for it, and when it connected (#12925).

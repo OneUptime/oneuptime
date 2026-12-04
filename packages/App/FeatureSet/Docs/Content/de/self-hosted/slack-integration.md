@@ -149,6 +149,7 @@ Das Manifest richtet diese Funktionen ein. Jede erreicht Ihren Server über die 
 | Ereignisse | Erwähnungen, Nachrichten, Reaktionen und Pins, zum Beispiel um eine Nachricht als Notiz zu speichern | `POST /api/slack/events` |
 | Der Tab **Home** der App | Ihre Bereitschaftsschichten und die offenen Vorfälle und Warnungen, mit Schaltflächen, um einen Vorfall zu melden, eine Wartung zu planen, jemanden zu alarmieren und zu sehen, wer Bereitschaft hat | `POST /api/slack/events` und `POST /api/slack/interactive` |
 | Eine Begrüßung in jedem Kanal, zu dem die App hinzugefügt wird | Wie man OneUptime AI eine Frage stellt und wo man eine Benachrichtigungsregel hinzufügt | `POST /api/slack/events` |
+| Hearing that the app was uninstalled | The project's Slack card says **Funktioniert nicht** at once, and the Projektinhaber and Projektadministrator are emailed | `POST /api/slack/events` |
 
 ### Bilder in Nachrichten
 
@@ -171,6 +172,8 @@ Eine App, die vor `/oneuptime page` erstellt wurde, braucht dieselbe Aktualisier
 Eine App, die vor dem Tab **Home** erstellt wurde, braucht dieselbe Aktualisierung: Bis sie sie hat, zeigt Slack für die App keinen Tab **Home**, und die App postet keine Begrüßung in einem Kanal, zu dem sie hinzugefügt wird. Die Aktualisierung schaltet den Tab ein und abonniert für die App die Ereignisse `app_home_opened` und `member_joined_channel`. Sie fügt keinen Scope hinzu, daher muss nichts erneut verbunden werden.
 
 Eine App, die für eine ganze Organisation in Slack Enterprise Grid installiert ist, braucht dieselbe Aktualisierung, um zu erfahren, wenn ein Administrator OneUptime einem Workspace der Organisation hinzufügt oder daraus entfernt. Die Aktualisierung abonniert für die App die Ereignisse `team_access_granted` und `team_access_revoked`, und OneUptime liest die Workspaces dann sofort neu ein. Bis dahin liest es sie neu ein, wenn sie gebraucht werden und zuletzt vor mehr als 10 Minuten gelesen wurden, oder wenn jemand auf der Karte **Slack-Arbeitsbereiche** auf **Aktualisieren** klickt. Sie fügt keinen Scope hinzu, daher muss nichts erneut verbunden werden.
+
+An app created before OneUptime heard about its own uninstall needs the same update to say so at once. The update subscribes the app to the `app_uninstalled` and `tokens_revoked` events: when the app is uninstalled from a workspace, or its bot's token is revoked, the Slack card of each project connected to it says **Funktioniert nicht**, and the Projektinhaber and Projektadministrator are emailed. Until then, OneUptime finds out at the first post Slack refuses. It adds no scope, so nothing needs connecting again.
 
 ## Netzwerkzugriff für selbst gehostete Installationen
 
@@ -249,6 +252,18 @@ Wenn Slack Sie zurückschickt und die Verbindung nicht zustande gekommen ist, ze
 | **"Die Verbindung wurde abgebrochen, daher wurde nichts geändert."** | Die Anfrage wurde in Slack nicht zugelassen. Beginnen Sie erneut und lassen Sie sie zu. |
 | **"Slack ist auf diesem OneUptime-Server nicht eingerichtet."** | Setzen Sie `SLACK_APP_CLIENT_ID` und `SLACK_APP_CLIENT_SECRET` (siehe [Umgebungsvariablen](#umgebungsvariablen)) und starten Sie OneUptime neu. |
 | **"OneUptime konnte die Verbindung nicht abschließen. Bitte versuchen Sie es erneut."** | Slack hat mit einem Fehler geantwortet, oder eine Anfrage oder ein Schreibvorgang ist beim Abschließen fehlgeschlagen. Das Log des OneUptime-Servers sagt, was davon. Versuchen Sie es erneut; passiert es weiterhin, prüfen Sie das Log und die Einstellungen der Slack-App. |
+
+### When OneUptime Health says the Slack app does not work
+
+The Slack app's settings are the server's, so when they stop working, Slack stops working in every project at once. OneUptime checks them as Slack is used, and **OneUptime-Zustand** and **Server-Einrichtung** in the Admin Dashboard say what is wrong, with the fix. `npm run doctor` prints the same finding.
+
+| OneUptime Health says | What to do |
+| --- | --- |
+| OneUptime has refused Slack's requests: their signature does not match `SLACK_APP_SIGNING_SECRET` | Slack's requests have been refused for 10 minutes or more, and none was accepted since, so buttons, slash commands and events do nothing. Copy the **Signing Secret** from the app's **Basic Information** page again, set `SLACK_APP_SIGNING_SECRET`, and [apply the configuration](#die-konfiguration-anwenden). The finding clears at the next request from Slack that matches. |
+| Slack has refused the Slack app's client ID or secret | Slack answered a connection with `invalid_client_id` or `bad_client_secret`, so no project can connect Slack and nobody can sign in with it. Copy the **Client ID** and **Client Secret** again (the new one, if you regenerated it), set `SLACK_APP_CLIENT_ID` and `SLACK_APP_CLIENT_SECRET`, and apply the configuration. The finding clears at the next connection that finishes. |
+| The Slack app is only partly set up | Some of the three settings are set and some are not. Set all three, as in [Environment variables](#umgebungsvariablen). |
+
+Until Slack sends the server a request, such as a button press, Server Setup says the app is not checked yet, and changing its settings starts the check again. A request with a missing, malformed or stale signature is refused as before and never counted.
 
 ### Weitere Probleme
 

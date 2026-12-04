@@ -4567,6 +4567,27 @@ project's owners about its custom domains' certificates (#12983).
 - name: HELP_AND_SUPPORT_INVITE_MESSAGE
   value: {{ include "oneuptime.envValue" $helpAndSupport.inviteMessage }}
 
+{{- /*
+  ClickHouse's disk (#12783): each sets the ClickHouse page of OneUptime
+  Health once, when the server is new - its notifications, on unless set to
+  false, and automatic pruning, off unless set to true - checked as the page
+  checks it. The page holds the settings from then on. Empty keeps a setting
+  on OneUptime's default.
+*/}}
+{{- $clickhouseCapacity := ($.Values.clickhouseCapacity | default dict) }}
+{{- $clickhouseCapacityNotifications := ($clickhouseCapacity.notifications | default dict) }}
+{{- $clickhouseCapacityPruning := ($clickhouseCapacity.pruning | default dict) }}
+- name: CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityNotifications.enabled }}
+- name: CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityNotifications.thresholdPercent }}
+- name: CLICKHOUSE_DATA_PRUNING_ENABLED
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityPruning.enabled }}
+- name: CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityPruning.thresholdPercent }}
+- name: CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT
+  value: {{ include "oneuptime.envValue" $clickhouseCapacityPruning.targetPercent }}
+
 - name: DISABLE_UPDATE_CHECK
   value: {{ default false $.Values.updateCheck.disabled | squote }}
 

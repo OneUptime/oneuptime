@@ -19,6 +19,10 @@ const {
 } = require("./ReplacePlaceholderSecrets");
 const { ingressRequestOf } = require("./FollowIngressPort");
 const {
+  SHIPPED_CNAME_PLACEHOLDER,
+  pointCnameRecordsAtHost,
+} = require("./PointCnameRecordsAtHost");
+const {
   APP_SERVICE,
   FREE_DISK_FIX,
   askTheApp,
@@ -54,7 +58,6 @@ const { rewriteConfig } = require("./WriteConfig");
 const {
   CONFIG_FILE,
   dockerFindings,
-  freeDiskBytes,
   hostFindings,
   isIpAddress,
   isValidLetsEncryptEmail,
@@ -65,11 +68,14 @@ const {
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
 const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
+const { diskAt } = require("./DataDisk");
 const {
   datastoreWaitFindingOf,
   linesSinceDatastoreWait,
 } = require("./DatastoreWaitLine");
-const { runningFindings, hasOverrideFileIn } = require("./ScaleTiers");
+const { runningFindings } = require("./ScaleTiers");
+const { composeEnvOf } = require("./ComposeFiles");
+const { outOfMemoryAdvice } = require("./LowRamProfile");
 const {
   changedDefaultFindings,
   readTemplateSettings,
@@ -258,7 +264,7 @@ const TROUBLESHOOTING_COVERAGE = {
   "You need one service's DEBUG lines":
     "Not: there is nothing to detect. The Admin Dashboard raises one service's log level for a while, in OneUptime Health > Diagnostic Logs.",
   "An error message gives a reference":
-    "Not: there is nothing to detect. The reference names one request, which a search of the ingress's and the app's logs for it finds (#12828).",
+    "Not a fault to detect, but a lookup the doctor makes: npm run doctor -- --logs --reference 1a2b3c4d shows every service's lines that name the reference (DoctorLogs.js, #12824), as the entry's search of the app's and the ingress's logs does by hand (#12828).",
 };
 
 /*
@@ -360,7 +366,12 @@ const http2Findings = (settings) => {
   return [];
 };
 
-const FROM_PREFLIGHT_LEVEL = { stop: "fix", warn: "warn", ok: "ok" };
+const FROM_PREFLIGHT_LEVEL = {
+  stop: "fix",
+  warn: "warn",
+  ok: "ok",
+  note: "note",
+};
 
 const fromPreflight = (list) => {
   return list.map((entry) => {
@@ -368,7 +379,6 @@ const fromPreflight = (list) => {
   });
 };
 
-const SHIPPED_CNAME_PLACEHOLDER = "oneuptime.yourcompany.com";
 const PROBE_PASSIVE_PORT_PATTERN =
   /EADDRINUSE[^\n]*\b(5140|2055|4739|6343)\b|\b(5140|2055|4739|6343)\b[^\n]*EADDRINUSE/i;
 
@@ -470,7 +480,8 @@ const isUnexpandedDatabasePassword = (value) => {
  *     restore.sh inherit DATABASE_PASSWORD cleanly;
  *   - replaces the shipped placeholder `oneuptime.yourcompany.com` in
  *     STATUS_PAGE_CNAME_RECORD / DASHBOARD_CNAME_RECORD with HOST's hostname
- *     when HOST is a real non-loopback domain.
+ *     when HOST is a real non-loopback domain, as npm start does
+ *     (PointCnameRecordsAtHost.js).
  *
  * Deliberately NEVER rotates DATABASE_PASSWORD or ENCRYPTION_SECRET, which
  * would break access to an existing database or existing encrypted rows,
@@ -501,18 +512,7 @@ const applySafeConfigFixes = (contents, options) => {
     );
   }
 
-  const settings = readSettings(nextContents);
-  const host = String(settings.get("HOST") || "").trim();
-  const hostname = splitHost(host).hostname;
-  const hostIsRealDomain =
-    Boolean(hostname) &&
-    hostname.toLowerCase() !== "localhost" &&
-    hostname !== "127.0.0.1" &&
-    hostname !== "::1" &&
-    !isIpAddress(hostname);
-
   const clearedBackupKeys = [];
-  const updatedCnameKeys = [];
 
   const updatedLines = nextContents.split("\n").map((line) => {
     const key = assignedKeyOf(line);
@@ -543,22 +543,12 @@ const applySafeConfigFixes = (contents, options) => {
       return `${body.slice(0, eqIndex + 1)}${lineEnding}`;
     }
 
-    if (
-      hostIsRealDomain &&
-      (key === "STATUS_PAGE_CNAME_RECORD" ||
-        key === "DASHBOARD_CNAME_RECORD") &&
-      unquoted.toLowerCase() === SHIPPED_CNAME_PLACEHOLDER
-    ) {
-      if (updatedCnameKeys.indexOf(key) === -1) {
-        updatedCnameKeys.push(key);
-      }
-      return `${body.slice(0, eqIndex + 1)}${hostname}${lineEnding}`;
-    }
-
     return line;
   });
 
-  nextContents = updatedLines.join("\n");
+  const cnameResult = pointCnameRecordsAtHost(updatedLines.join("\n"));
+
+  nextContents = cnameResult.contents;
 
   if (clearedBackupKeys.length > 0) {
     fixes.push(
@@ -566,9 +556,9 @@ const applySafeConfigFixes = (contents, options) => {
     );
   }
 
-  if (updatedCnameKeys.length > 0) {
+  if (cnameResult.pointed.length > 0) {
     fixes.push(
-      `Updated ${updatedCnameKeys.join(", ")} from ${SHIPPED_CNAME_PLACEHOLDER} to ${hostname}.`,
+      `Updated ${cnameResult.pointed.join(", ")} from ${SHIPPED_CNAME_PLACEHOLDER} to ${cnameResult.target}.`,
     );
   }
 
@@ -1184,7 +1174,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
         finding(
           "fix",
           `The ${service} service was killed by the out-of-memory killer (OOMKilled). Its last lines:`,
-          `Give Docker more RAM, or run OneUptime with the low-RAM override (COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start) or set SERVER_PRODUCTS=monitoring-and-status-pages in ${CONFIG_FILE}.`,
+          outOfMemoryAdvice(settings),
           serviceLogs,
         ),
       );
@@ -2149,8 +2139,8 @@ const certificateFindings = (hostname, certificate, now, sslLog) => {
   ];
 };
 
-// Pure: free disk where Docker keeps its images and volumes.
-const diskFindings = (freeBytes, rootDirectory) => {
+// Pure: free disk where Docker keeps its images and volumes, of a disk of `totalBytes` when df said its size.
+const diskFindings = (freeBytes, rootDirectory, totalBytes) => {
   if (
     freeBytes !== null &&
     freeBytes !== undefined &&
@@ -2165,7 +2155,9 @@ const diskFindings = (freeBytes, rootDirectory) => {
     ];
   }
 
-  return fromPreflight(resourceFindings(0, freeBytes, rootDirectory));
+  return fromPreflight(
+    resourceFindings(0, freeBytes, rootDirectory, null, totalBytes),
+  );
 };
 
 // "1 thing to fix.", "3 things to fix, and 2 worth a look.", "Everything looks right."
@@ -2385,7 +2377,8 @@ const succeeded = (result) => {
  * interfaces, now, backupSchedule (BackupSchedule.js's scheduleBackups'
  * signature), offsiteCheck (BackupOffsiteCheck.js's checkOffsite's), and
  * for --fix: ask(question) (resolves the answer, or null when no one can
- * answer), fileSystem (config.env's writes).
+ * answer), fileSystem (config.env's writes), host (this machine, as
+ * Preflight.js's dockerBootFindings takes it).
  */
 const run = async (options) => {
   const given = options || {};
@@ -2546,11 +2539,13 @@ const run = async (options) => {
   const settings = readSettings(rawConfig);
   // Compose gets config.env's settings over the shell's, as npm start exports them.
   const composeEnv = Object.assign({}, env, Object.fromEntries(settings));
+  // ...and the files WithConfig.sh hands it (ComposeFiles.js).
+  const filesEnv = composeEnvOf(composeEnv, cwd);
   const runInCwd = (command, args, extra) => {
     return (given.runCommand || defaultRunCommand)(
       command,
       args,
-      Object.assign({ cwd: cwd, env: composeEnv }, extra || {}),
+      Object.assign({ cwd: cwd, env: filesEnv }, extra || {}),
     );
   };
   // A command's output a line at a time, for --logs.
@@ -2561,7 +2556,7 @@ const run = async (options) => {
         ? streamOverRunCommand(given.runCommand)
         : defaultStreamCommand);
 
-    return stream(command, args, { cwd: cwd, env: composeEnv }, onLine);
+    return stream(command, args, { cwd: cwd, env: filesEnv }, onLine);
   };
   // What a finding shows of a service's log (logDetailsOf).
   const logsOf = (service, lines) => {
@@ -2617,7 +2612,7 @@ const run = async (options) => {
    */
   const docker = afterStart
     ? { findings: [], docker: null }
-    : dockerFindings(runInCwd);
+    : dockerFindings(runInCwd, Object.assign({ untold: true }, given.host));
   add(fromPreflight(docker.findings));
 
   const dockerWorks =
@@ -2751,7 +2746,6 @@ const run = async (options) => {
           containers: parsedContainers,
           runCommand: runInCwd,
           cwd: cwd,
-          hasOverrideFile: hasOverrideFileIn(cwd, fs),
         }).map((entry) => {
           return finding(entry.level, entry.message, entry.fix);
         }),
@@ -2777,9 +2771,11 @@ const run = async (options) => {
       add(probeUrlFindings(rawConfig, parsedContainers, finding));
     }
 
+    const rootDiskSpace = diskAt(runInCwd, docker.docker.rootDirectory);
     const rootDisk = diskFindings(
-      freeDiskBytes(runInCwd, docker.docker.rootDirectory),
+      rootDiskSpace ? rootDiskSpace.freeBytes : null,
       docker.docker.rootDirectory,
+      rootDiskSpace ? rootDiskSpace.totalBytes : null,
     );
 
     add(rootDisk);

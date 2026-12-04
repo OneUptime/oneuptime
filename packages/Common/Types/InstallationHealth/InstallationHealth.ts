@@ -25,6 +25,10 @@ import ProbeDevicePollCapacityUtil, {
   ProbeDevicePollCapacity,
   ProbeDevicePollCapacityVerdict,
 } from "../Probe/ProbeDevicePollCapacity";
+import GlobalRunnerHeartbeatsUtil, {
+  GlobalRunnerHeartbeat,
+  GlobalRunnerHeartbeats,
+} from "../Runner/GlobalRunnerHeartbeats";
 import {
   ProbeFleetDiagnosticsSummary,
   ProbeFleetProbeDiagnostics,
@@ -64,6 +68,9 @@ import ClockSkewUtil, {
   ClockSkewVerdict,
 } from "./ClockSkew";
 import { ServerSendingState } from "../ServerSending/ServerSendingStatus";
+import CustomChannelHealthUtil, {
+  CustomChannelHealthFact,
+} from "../CustomNotificationChannel/CustomChannelHealth";
 import QueueWorkersHealthUtil, {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
@@ -74,11 +81,31 @@ import QueueWorkersHealthUtil, {
   InstallationHealthQueueWorkers,
   QueueWorkersVerdict,
 } from "./QueueWorkersHealth";
+import QueueJobFailuresHealthUtil, {
+  INSTALLATION_HEALTH_BACKGROUND_JOBS_FAILING_WORDS,
+  QueueJobFailureFindingWords,
+} from "./QueueJobFailuresHealth";
+import ScheduledJobsHealthUtil, {
+  INSTALLATION_HEALTH_SCHEDULED_JOB_FAILING_WORDS,
+  INSTALLATION_HEALTH_SCHEDULED_JOB_NOT_RUNNING_WORDS,
+  INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS,
+  InstallationHealthScheduledJobs,
+  ScheduledJobFindingWords,
+} from "./ScheduledJobsHealth";
 import SelfHeartbeatHealthUtil, {
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
   InstallationHealthSelfHeartbeat,
   SelfHeartbeatAttempt,
 } from "./SelfHeartbeatHealth";
+import UpgradeHealthUtil, {
+  InstallationHealthUpgrade,
+  UpgradeHealthSentence,
+} from "./UpgradeHealth";
+import MigrationStepsHealthUtil, {
+  ClickhouseSchemaSentence,
+  InstallationHealthClickhouseSchema,
+  InstallationHealthStartupMigrationFailure,
+} from "./MigrationStepsHealth";
 import ServerSetupChecklistUtil, {
   ServerInstallKind,
   ServerSetupCheckDefinition,
@@ -98,6 +125,33 @@ import {
   ServedCertificateFact,
   ServedCertificateState,
 } from "./ServedCertificate";
+import WorkspaceAppHealthUtil, {
+  WORKSPACE_APP_PROBLEM_WORDS,
+  WORKSPACE_APPS_TITLE,
+  WorkspaceAppFinding,
+  WorkspaceAppProblem,
+} from "../Workspace/WorkspaceAppHealth";
+import {
+  ClickhouseDistributionQueueState,
+  ClickhouseInsertRefusal,
+  ClickhouseInsertRefusalCode,
+  ClickhouseInsertRefusalGroup,
+  ClickhouseKeeperState,
+  ClickhouseReplicasState,
+  formatClickhouseTableList,
+  groupClickhouseInsertRefusals,
+  isClickhouseKeeperUnreachable,
+} from "../AnalyticsDatabase/ClickhouseReplicationHealth";
+import {
+  ClickhouseRetentionBacklog,
+  formatClickhouseRetentionTables,
+  getClickhouseRetentionCommands,
+} from "../AnalyticsDatabase/ClickhouseRetention";
+import {
+  CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS,
+  CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS,
+  InstanceCapacityForecast,
+} from "../InstanceCapacity/InstanceCapacityForecast";
 import {
   InstallKindWords,
   getInstallKindWords,
@@ -152,6 +206,10 @@ import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
  *     scheduled jobs are on time, and OneUptime's own checks - master
  *     admins' alerts, the capacity emails - ran lately (#12927,
  *     QueueWorkersHealth);
+ *   - each scheduled job runs, and its runs do not keep failing or being
+ *     skipped (#12929, ScheduledJobsHealth);
+ *   - no queue's jobs keep failing: ten failures in the last 15 minutes,
+ *     counted by job name (#12932, QueueJobFailuresHealth);
  *   - the heartbeat someone outside watches, where one is set up, reached
  *     its URL (#12784, SelfHeartbeatHealth);
  *   - no telemetry OneUptime accepted was lost, and it was receiving, in
@@ -167,10 +225,14 @@ import InstallationHealthSetupReason from "./InstallationHealthSetupReason";
  *   - the App replicas hand the probes their work: none answers most probe
  *     requests for it busy (#11323, Types/Probe/ProbeWorkRefusals). While
  *     one does, a probe that is behind is not told to be resized;
+ *   - the global Runners heartbeat: none has been silent for the alive
+ *     window (#12963, Types/Runner/GlobalRunnerHeartbeats);
  *   - the version, against the latest release;
  *   - the server setup checklist (#6824): email, HTTPS, sign-ups, SMS and
  *     calls, probes, backups, update checks. Its words are reused here, so
- *     the checklist and this list never say a thing two ways.
+ *     the checklist and this list never say a thing two ways;
+ *   - the Slack and Microsoft Teams apps the server runs with (#12944,
+ *     Types/Workspace/WorkspaceAppHealth): each problem, with its fix.
  *
  * Beside the findings, the answer says which products the server switches
  * off (#7481): facts a terminal prints, not faults.
@@ -225,10 +287,47 @@ export enum InstallationHealthFindingId {
   ClickhouseInsertBackpressure = "clickhouse-insert-backpressure",
   ClickhouseFailedMutations = "clickhouse-failed-mutations",
   ClickhouseTooManyParts = "clickhouse-too-many-parts",
+  // Read-only tables, Keeper and the distributed insert queue (#12765).
+  ClickhouseReplicasReadOnly = "clickhouse-replicas-read-only",
+  ClickhouseKeeperUnreachable = "clickhouse-keeper-unreachable",
+  ClickhouseDistributionQueue = "clickhouse-distribution-queue",
+  /*
+   * Inserts ClickHouse refused for a reason no retry gets past (#12765):
+   * its finding's id is this and the refusal's code
+   * ("clickhouse-inserts-refused-242"), one finding a reason.
+   */
+  ClickhouseInsertsRefused = "clickhouse-inserts-refused",
+  // Telemetry ClickHouse keeps past its retention (#12779).
+  RetentionNotApplied = "retention-not-applied",
   MigrationFailed = "migration-failed",
   MigrationsPending = "migrations-pending",
+  /*
+   * An upgrade to a newer release than this server runs that stopped
+   * (#12883): a migration of it failed, and this release serves meanwhile.
+   */
+  UpgradeStuck = "upgrade-stuck",
+  /*
+   * An upgrade to a newer release whose migrations are being applied
+   * (#12883): which one, its place, and how long it has run.
+   */
+  UpgradeInProgress = "upgrade-in-progress",
+  /*
+   * What the latest ClickHouse schema sync could not do (#12891): a column
+   * whose type differs from the model, a view it left out or could not
+   * create.
+   */
+  ClickhouseSchemaDrift = "clickhouse-schema-drift",
+  /*
+   * A startup migration that failed and has not run since (#12891): what it
+   * applies from the environment did not apply.
+   */
+  StartupMigrationFailed = "startup-migration-failed",
   ClickhouseDisk = "clickhouse-disk",
+  // A ClickHouse disk forecast to fill within two weeks (#12799).
+  ClickhouseDiskForecast = "clickhouse-disk-forecast",
   QueueBacklog = "queue-backlog",
+  // A queue whose jobs keep failing: ten failures or more in the last 15 minutes (#12932).
+  BackgroundJobsFailing = "background-jobs-failing",
   /*
    * Queues no server takes jobs from (#12927): one finding naming them,
    * something to fix when paging or notifications stop.
@@ -236,6 +335,12 @@ export enum InstallationHealthFindingId {
   NoQueueWorkers = "no-queue-workers",
   // Scheduled jobs overdue in a queue a server may still be connected to (#12927).
   ScheduledJobsOverdue = "scheduled-jobs-overdue",
+  // Scheduled jobs that have not started for three of their intervals (#12929).
+  ScheduledJobNotRunning = "scheduled-job-not-running",
+  // Scheduled jobs whose last runs failed in a row (#12929).
+  ScheduledJobFailing = "scheduled-job-failing",
+  // Scheduled jobs whose last runs were skipped in a row, their previous run still going (#12929).
+  ScheduledJobSkipped = "scheduled-job-skipped",
   // OneUptime's own checks - master admins' alerts, capacity emails - have not run lately (#12927).
   OwnChecksNotRunning = "own-checks-not-running",
   // The heartbeat URL did not take the last heartbeat (#12784).
@@ -279,6 +384,11 @@ export enum InstallationHealthFindingId {
    * "global-probe-devices-behind-<id>", beside its monitors' finding.
    */
   GlobalProbeDevicesBehind = "global-probe-devices-behind",
+  /*
+   * A global Runner that has not heartbeated for the alive window (#12963):
+   * "global-runner-silent-<id>", one finding a Runner.
+   */
+  GlobalRunnerSilent = "global-runner-silent",
   /*
    * App replicas that answer most of the probes' requests for work busy
    * (#11323): one finding, naming them.
@@ -356,6 +466,17 @@ export enum InstallationHealthFindingId {
   UploadedCertificatesExpiring = "uploaded-certificates-expiring",
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
   ExtendedSendingChannelFailing = "extended-sending-channel-failing",
+  /*
+   * A custom notification channel whose pages fail (#12943):
+   * "custom-channel-failing-<id>", one finding a channel.
+   */
+  CustomChannelFailing = "custom-channel-failing",
+  /*
+   * The Slack or Microsoft Teams app the server runs with, refused or set
+   * up in part (#12944): "workspace-app-failing-<app>-<problem>", one
+   * finding a problem.
+   */
+  WorkspaceAppFailing = "workspace-app-failing",
   UpdateAvailable = "update-available",
   /*
    * A check whose own read failed, so it could not run (#12759): its
@@ -383,6 +504,16 @@ export enum InstallationHealthCheck {
    * they are not where Valkey refuses CLIENT LIST.
    */
   QueueWorkers = "queue-workers",
+  /*
+   * Whether each scheduled job runs, and how its runs end (#12929): listed
+   * only when the records of their runs were read.
+   */
+  ScheduledJobs = "scheduled-jobs",
+  /*
+   * Whether any queue's jobs keep failing (#12932): listed only when each
+   * queue's failures were read.
+   */
+  QueueJobFailures = "queue-job-failures",
   // Whether OneUptime's own checks ran lately (#12927): listed only when read.
   OwnChecks = "own-checks",
   // Whether the heartbeat someone outside watches was taken (#12784), where one is sent.
@@ -396,10 +527,13 @@ export enum InstallationHealthCheck {
   ProbeFleet = "probe-fleet",
   // Whether people sign in from one private proxy address (TRUSTED_PROXY_HOPS).
   SharedVisitorAddresses = "shared-visitor-addresses",
+  // Whether the global Runners heartbeat (#12963): listed only when read.
+  GlobalRunners = "global-runners",
   RuntimeConfig = "runtime-config",
   TlsCertificates = "tls-certificates",
   EnterpriseLicense = "enterprise-license",
   ExtendedSendingChannels = "extended-sending-channels",
+  CustomChannels = "custom-channels",
   Version = "version",
   ServerSetup = "server-setup",
 }
@@ -423,6 +557,14 @@ export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
   [InstallationHealthCheck.ClickhouseDisk]: translationKey("ClickHouse disk"),
   [InstallationHealthCheck.Queues]: translationKey("Background jobs"),
   [InstallationHealthCheck.QueueWorkers]: translationKey("Queue workers"),
+  [InstallationHealthCheck.ScheduledJobs]: translationKey("Scheduled jobs"),
+  /*
+   * Not its finding's "Background jobs", which names the Queues check: the
+   * title of the card that lists the jobs that failed (#12932).
+   */
+  [InstallationHealthCheck.QueueJobFailures]: translationKey(
+    "Background jobs that failed",
+  ),
   [InstallationHealthCheck.OwnChecks]: translationKey("OneUptime's own checks"),
   [InstallationHealthCheck.SelfHeartbeat]: translationKey("Heartbeat"),
   [InstallationHealthCheck.RealtimeConnections]: translationKey("Live updates"),
@@ -437,6 +579,7 @@ export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
   [InstallationHealthCheck.SharedVisitorAddresses]: translationKey(
     "Shared visitor address",
   ),
+  [InstallationHealthCheck.GlobalRunners]: translationKey("Global Runners"),
   [InstallationHealthCheck.RuntimeConfig]: translationKey(
     "Environment configuration",
   ),
@@ -445,6 +588,7 @@ export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
     translationKey("Enterprise license"),
   [InstallationHealthCheck.ExtendedSendingChannels]:
     translationKey("Messaging channel"),
+  [InstallationHealthCheck.CustomChannels]: translationKey("Custom channel"),
   [InstallationHealthCheck.Version]: translationKey("Version"),
   [InstallationHealthCheck.ServerSetup]: translationKey("Server setup"),
 };
@@ -561,27 +705,43 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   redis: string;
   clickhouse: string;
   queues: string;
+  overview: string;
+  capacity: string;
+  scheduledJobs: string;
   migrations: string;
   probes: string;
+  globalRunners: string;
   host: string;
   projects: string;
   license: string;
   whatsapp: string;
   telegram: string;
+  customChannels: string;
   setup: string;
 } = {
   postgres: "/admin/health/postgres",
   redis: "/admin/health/redis",
   clickhouse: "/admin/health/clickhouse",
   queues: "/admin/health/queues",
+  /*
+   * Where a queue's findings link on the Community Edition, which has no
+   * Background Queues page (#12932): the overview lists the jobs that
+   * failed, Capacity how long jobs wait.
+   */
+  overview: "/admin/health",
+  capacity: "/admin/health/capacity",
+  // Every scheduled job and how its runs went, on every edition (#12929).
+  scheduledJobs: "/admin/health/scheduled-jobs",
   migrations: "/admin/health/migrations",
   probes: "/admin/health/probes",
+  globalRunners: "/admin/settings/global-runners",
   host: "/admin/settings/host",
   // A project's page is "/admin/projects/<id>".
   projects: "/admin/projects",
   license: "/admin/settings/license",
   whatsapp: "/admin/settings/whatsapp",
   telegram: "/admin/settings/telegram",
+  customChannels: "/admin/settings/custom-channels",
   setup: SERVER_SETUP_ADMIN_PATHS.setup,
 };
 
@@ -609,10 +769,15 @@ const INSTALLATION_HEALTH_CHECK_ADMIN_PATHS: Readonly<
 
 export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
+  globalRunners: string;
   upgrading: string;
   tlsCertificates: string;
+  clickhouseRetention: string;
+  clickhouseDiskForecast: string;
   changedDefaults: string;
   queueWorkers: string;
+  scheduledJobs: string;
+  backgroundJobsFailing: string;
   selfHeartbeat: string;
   selfHeartbeatOnKubernetes: string;
   encryptionSecretMismatch: string;
@@ -622,14 +787,28 @@ export const INSTALLATION_HEALTH_GUIDES: {
   network: string;
 } = {
   probeBehind: "/docs/probe/custom-probe#a-probe-is-behind",
+  // What a global Runner that stopped heartbeating means, and its fix (#12963).
+  globalRunners:
+    "/docs/runbooks/agents#when-a-global-runner-stops-heartbeating",
   upgrading: "/docs/installation/upgrading",
   // HTTPS, by Let's Encrypt or at a proxy of one's own (#12970).
   tlsCertificates: "/docs/installation/self-hosting-guide#turn-on-https",
+  // Telemetry ClickHouse keeps past its retention (#12779).
+  clickhouseRetention:
+    "/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention",
+  // When ClickHouse's disk fills, and what the forecast reads (#12799).
+  clickhouseDiskForecast: "/docs/self-hosted/clickhouse-disk#when-it-fills",
   changedDefaults:
     "/docs/installation/upgrading#settings-whose-default-changed",
   // Who works the queues on each install, and what to do when none does (#12927).
   queueWorkers:
     "/docs/self-hosted/architecture#when-no-server-works-the-queues",
+  // A scheduled job that stops, or keeps failing (#12929).
+  scheduledJobs:
+    "/docs/self-hosted/architecture#when-a-scheduled-job-stops-or-keeps-failing",
+  // A queue whose jobs keep failing (#12932).
+  backgroundJobsFailing:
+    "/docs/self-hosted/architecture#when-background-jobs-keep-failing",
   // Watching OneUptime from outside, and its heartbeat (#12784), on Docker Compose and on Kubernetes.
   selfHeartbeat:
     "/docs/installation/docker-compose#watch-oneuptime-from-outside",
@@ -655,6 +834,67 @@ export const INSTALLATION_HEALTH_GUIDES: {
  */
 export const CLICKHOUSE_DISK_FIX_FREE_PERCENT: number = 10;
 export const CLICKHOUSE_DISK_WARN_FREE_PERCENT: number = 20;
+
+/*
+ * ClickHouse's disk's fix on a server that says how it was installed
+ * (#12783): the Helm value that sizes its volume, or the Docker Compose
+ * server's own disk. A server that cannot tell keeps the catalogue's fix.
+ */
+export const INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX: Readonly<{
+  kubernetes: string;
+  dockerCompose: string;
+}> = {
+  kubernetes: translationKey(
+    "Raise clickhouse.persistence.size in the Helm values (clickhouseOperator.altinity.persistence.size with the Altinity operator) and run helm upgrade. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+  ),
+  dockerCompose: translationKey(
+    "Grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+  ),
+};
+
+/*
+ * ClickHouse's read-only tables (#12765): how many, in the reader's plural
+ * ("{{readOnly}}"), and the words when they lost their Keeper session.
+ */
+export const INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} ClickHouse table is read-only"),
+    other: translationKey("{{count}} ClickHouse tables are read-only"),
+  };
+
+export const INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS: string =
+  translationKey(
+    "{{readOnly}} ({{tables}}) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+  );
+
+// The files ClickHouse holds for its shards ("{{files}}").
+export const INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES: InstallationHealthPluralWords =
+  {
+    one: translationKey("{{count}} file"),
+    other: translationKey("{{count}} files"),
+  };
+
+/*
+ * A refused insert's fix when ClickHouse no longer takes OneUptime's
+ * password (AUTHENTICATION_FAILED). Each other refusal's fix is the fix of
+ * what causes it: a full disk's, by how the server was installed; a
+ * read-only table's; Keeper's.
+ */
+export const INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX: string =
+  translationKey(
+    "ClickHouse no longer takes OneUptime's user name and password. Set CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env, or the ClickHouse user and password in the Helm values, to the ones ClickHouse has, and restart OneUptime.",
+  );
+
+// The same, for this install only (InstallKindWords, #12793).
+export const INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON: InstallKindWords =
+  {
+    [ServerInstallKind.DockerCompose]: translationKey(
+      "ClickHouse no longer takes OneUptime's user name and password. Set CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env to the ones ClickHouse has, and run npm start.",
+    ),
+    [ServerInstallKind.Kubernetes]: translationKey(
+      "ClickHouse no longer takes OneUptime's user name and password. Set the ClickHouse user and password in the Helm values to the ones ClickHouse has, and run helm upgrade.",
+    ),
+  };
 
 /*
  * A queue with more jobs than this waiting is behind. BullMQ keeps the last
@@ -857,6 +1097,51 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Enable telemetry batching or fan-in writes, or give ClickHouse more CPU and disk I/O for merges.",
     ),
   },
+  [InstallationHealthFindingId.ClickhouseReplicasReadOnly]: {
+    title: translationKey("ClickHouse read-only tables"),
+    words: translationKey(
+      "{{readOnly}} ({{tables}}). ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+    ),
+    fix: translationKey(
+      "Free ClickHouse's disk if it is full, and check that Keeper is running: on a single server it runs inside ClickHouse. Then run SYSTEM RESTART REPLICA on each read-only table in clickhouse-client (SELECT database, table FROM system.replicas WHERE is_readonly lists them). If ClickHouse says a table's metadata in Keeper is lost, run SYSTEM RESTORE REPLICA on it.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseKeeperUnreachable]: {
+    title: translationKey("ClickHouse Keeper"),
+    words: translationKey(
+      "ClickHouse cannot reach Keeper, so its tables turn read-only and it refuses every telemetry insert.",
+    ),
+    fix: translationKey(
+      "Check that Keeper is running and has room on its disk: on a single server it runs inside ClickHouse and keeps its log on ClickHouse's disk. Read ClickHouse's log for the Keeper error.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseDistributionQueue]: {
+    title: translationKey("ClickHouse distributed inserts"),
+    words: translationKey(
+      "ClickHouse holds {{files}} of telemetry for {{table}} that it could not pass on to its shards, after {{errors}} failed tries. That telemetry is not saved until they go through.",
+    ),
+    fix: translationKey(
+      "Read last_exception in system.distribution_queue for the reason, and fix what it names: a shard that is down, a read-only table, a full disk. ClickHouse then sends the files by itself; SYSTEM FLUSH DISTRIBUTED on the table sends them at once.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseInsertsRefused]: {
+    title: translationKey("ClickHouse refused inserts"),
+    words: translationKey(
+      "ClickHouse refused inserts into {{tables}}: {{error}}, most recently at {{time}}. That telemetry was not saved.",
+    ),
+    fix: translationKey(
+      "Read ClickHouse's log for the error, and fix what it names.",
+    ),
+  },
+  [InstallationHealthFindingId.RetentionNotApplied]: {
+    title: translationKey("Telemetry past its retention"),
+    words: translationKey(
+      "ClickHouse still keeps {{bytes}} of telemetry it should have deleted at least two days ago, in these tables and partitions: {{tables}}. Its disk fills faster than the retention settings allow.",
+    ),
+    fix: translationKey(
+      "ClickHouse deletes expired telemetry in its background merges, which a nearly full disk or a failed mutation stops: fix those first. Then have ClickHouse apply the retention to each partition past it, oldest first, in clickhouse-client, and follow that in system.mutations: {{materialize}}. To free the room at once, drop the partition instead: {{drop}}.",
+    ),
+  },
   [InstallationHealthFindingId.MigrationFailed]: {
     title: translationKey("Database migrations"),
     words: translationKey(
@@ -892,6 +1177,42 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
     },
   },
+  [InstallationHealthFindingId.UpgradeStuck]: {
+    title: translationKey("Upgrade"),
+    words: translationKey(
+      "The upgrade to {{target}} stopped: its database migration {{name}} failed on {{time}}, so OneUptime still runs {{current}}. The error: {{reason}}",
+    ),
+    fix: translationKey(
+      "Fix what the error names, then run the upgrade again: on Kubernetes, delete the failed migrate Job and run helm upgrade; on Docker Compose, run npm run update.",
+    ),
+  },
+  [InstallationHealthFindingId.UpgradeInProgress]: {
+    title: translationKey("Upgrade"),
+    words: translationKey(
+      "Upgrading to {{target}}: migration {{index}} of {{total}} ({{name}}) has run for {{elapsed}}. OneUptime keeps serving on {{current}} until it finishes.",
+    ),
+    fix: translationKey(
+      "Nothing to do while it runs: OneUptime moves to {{target}} once its migrations are applied. Follow it on the Migrations page.",
+    ),
+  },
+  [InstallationHealthFindingId.ClickhouseSchemaDrift]: {
+    title: translationKey("ClickHouse schema"),
+    words: translationKey(
+      "ClickHouse's {{table}}.{{column}} is {{actual}}, where the model of {{version}} has {{expected}}. The ClickHouse schema sync adds what is missing but never changes a column's type, so it stays so until a data migration changes it.",
+    ),
+    fix: translationKey(
+      "No data migration of {{version}} is left to change it. Open an issue on OneUptime's GitHub with what the Migrations page lists: changing a ClickHouse column, or rebuilding a view, is a data migration's job.",
+    ),
+  },
+  [InstallationHealthFindingId.StartupMigrationFailed]: {
+    title: translationKey("Startup migration"),
+    words: translationKey(
+      "The startup migration {{name}} failed on {{time}}, so what it applies from the environment did not apply. The error: {{reason}}",
+    ),
+    fix: translationKey(
+      "Fix what the error names, in config.env on Docker Compose or in your values on Kubernetes for a setting, then start OneUptime again: it runs its startup migrations each time it starts.",
+    ),
+  },
   [InstallationHealthFindingId.ClickhouseDisk]: {
     title: translationKey("ClickHouse disk"),
     words: translationKey(
@@ -901,6 +1222,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Give the disk more space, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
     ),
   },
+  [InstallationHealthFindingId.ClickhouseDiskForecast]: {
+    title: translationKey("ClickHouse disk"),
+    words: translationKey(
+      "ClickHouse's disk {{disk}} fills in about {{days}}, around {{date}}, at {{rate}} a day: it has {{free}} free of {{total}}. When it fills, ClickHouse stops saving telemetry.",
+    ),
+    fix: translationKey(
+      "Give the disk more space, or keep less telemetry: lower its retention, or turn on automatic pruning on the ClickHouse page of OneUptime Health.",
+    ),
+  },
   [InstallationHealthFindingId.QueueBacklog]: {
     title: translationKey("Background jobs"),
     words: translationKey(
@@ -908,6 +1238,17 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Give the workers more memory and CPU, and read the app's log for jobs that keep failing.",
+    ),
+  },
+  /*
+   * A queue whose jobs keep failing (#12932). These are the words for one
+   * queue; those for several are QueueJobFailuresHealth's.
+   */
+  [InstallationHealthFindingId.BackgroundJobsFailing]: {
+    title: translationKey("Background jobs"),
+    words: INSTALLATION_HEALTH_BACKGROUND_JOBS_FAILING_WORDS.one,
+    fix: translationKey(
+      'Read why the jobs fail on OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as "Queue job failed". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.',
     ),
   },
   /*
@@ -929,6 +1270,30 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       'Restart the servers that work the queues, the app or the worker containers or pods, and read their log for "Queue worker error".',
     ),
+  },
+  /*
+   * Scheduled jobs that do not run, keep failing, or are skipped (#12929).
+   * These are the words for one job; those for several are
+   * ScheduledJobsHealth's.
+   */
+  [InstallationHealthFindingId.ScheduledJobNotRunning]: {
+    title: translationKey("Scheduled jobs"),
+    words: INSTALLATION_HEALTH_SCHEDULED_JOB_NOT_RUNNING_WORDS.one,
+    fix: translationKey(
+      "Restart the servers that work the queues, the app or the worker containers or pods: each puts the schedules back as it starts. If a job still does not run, read their log for its name.",
+    ),
+  },
+  [InstallationHealthFindingId.ScheduledJobFailing]: {
+    title: translationKey("Scheduled jobs"),
+    words: INSTALLATION_HEALTH_SCHEDULED_JOB_FAILING_WORDS.one,
+    fix: translationKey(
+      "Read the log of the servers that work the queues for the job's name: each failed run logs its error. Fix what the error names, and the job's next run tries again.",
+    ),
+  },
+  [InstallationHealthFindingId.ScheduledJobSkipped]: {
+    title: translationKey("Scheduled jobs"),
+    words: INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS.one,
+    fix: INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS.fix,
   },
   /*
    * OneUptime's own checks that have not run lately (#12927): master
@@ -1134,6 +1499,22 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Inspect the probe's CPU, memory and concurrency settings on the Probes page of OneUptime Health.",
+    ),
+  },
+  /*
+   * A global Runner that has not heartbeated (#12963), while no other one
+   * does; while another does, INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_
+   * OTHERS_WORDS. Named as a probe is: the install's own is called "Global
+   * Runner". The fix is for one a master admin added; the install's own has
+   * INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX.
+   */
+  [InstallationHealthFindingId.GlobalRunnerSilent]: {
+    title: translationKey("Global Runners"),
+    words: translationKey(
+      "{{runner}} has not heartbeated since {{time}}: runbook steps that use global Runners wait and then fail.",
+    ),
+    fix: translationKey(
+      "Start the Runner's container again on its host, and read its log for the reason. If the Runner is gone for good, delete it on the Global Runners page.",
     ),
   },
   [InstallationHealthFindingId.SharedVisitorAddresses]: {
@@ -1387,6 +1768,23 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Verify the {{channel}} credentials and configuration in the Admin Dashboard under Settings.",
     ),
   },
+  [InstallationHealthFindingId.CustomChannelFailing]: {
+    title: translationKey("Custom channel"),
+    words: translationKey(
+      "Pages through custom channel {{name}} have failed since {{since}} ({{reason}}), so they don't arrive.",
+    ),
+    fix: translationKey(
+      "Check the service at the channel's URL, then select Send test on the Custom Channels page in the Admin Dashboard, under Settings.",
+    ),
+  },
+  /*
+   * Each problem has words and a fix of its own (WORKSPACE_APP_PROBLEM_WORDS),
+   * which its finding says: these are the words of one set up in part.
+   */
+  [InstallationHealthFindingId.WorkspaceAppFailing]: {
+    title: WORKSPACE_APPS_TITLE,
+    ...WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.SettingMissing],
+  },
   [InstallationHealthFindingId.UpdateAvailable]: {
     title: translationKey("Version"),
     words: translationKey(
@@ -1507,6 +1905,33 @@ export const INSTALLATION_HEALTH_PROBE_WORK_REFUSED_FIX: string =
   translationKey(
     "Nothing on the probe needs to change: the App replicas are not handing it its work (see Probe scheduling above), and it catches up once they do.",
   );
+
+// A silent global Runner's words while another one heartbeats (#12963).
+export const INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS: string =
+  translationKey(
+    "{{runner}} has not heartbeated since {{time}}. Runbook steps that use global Runners run on the others until it is back.",
+  );
+
+/*
+ * The fix of the global Runner the install runs itself (#12963,
+ * BundledGlobalRunner): Docker Compose's service, or the Helm chart's
+ * deployment, and how to run without it.
+ */
+export const INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX: string =
+  translationKey(
+    "Check that the global-runner service is running in Docker Compose, or the globalRunner deployment in the Helm chart, and read its log for the reason. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in config.env, or globalRunner.enabled to false in the Helm values.",
+  );
+
+// The same fix in the words of each install (InstallKindWords, #12793).
+export const INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON: InstallKindWords =
+  {
+    [ServerInstallKind.DockerCompose]: translationKey(
+      "Check that the global-runner service is running, and read its log for the reason. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in config.env, then run npm start.",
+    ),
+    [ServerInstallKind.Kubernetes]: translationKey(
+      "Check that the globalRunner deployment is running, and read its log for the reason. To run without it, set globalRunner.enabled to false in your Helm values, then run helm upgrade.",
+    ),
+  };
 
 // How many devices a global probe polls a minute, or needs to: "about 190 devices".
 export const INSTALLATION_HEALTH_ABOUT_DEVICES: InstallationHealthPluralWords =
@@ -1894,6 +2319,16 @@ export const INSTALLATION_HEALTH_NETWORK_WORDS: Readonly<{
 };
 
 /*
+ * Variant wording for a failing custom channel that pages everyone
+ * (#12943): every member's on-call rules page through it, and it is the
+ * fallback, so on-call pages may reach nobody - something to fix.
+ */
+export const INSTALLATION_HEALTH_CUSTOM_CHANNEL_PAGES_EVERYONE_WORDS: string =
+  translationKey(
+    "Custom channel {{name}} pages everyone, and its pages have failed since {{since}} ({{reason}}), so on-call pages may reach nobody.",
+  );
+
+/*
  * A count's two English sentences, as a PluralTemplate holds them: `other`
  * is the translation key, and `one` is read for the counts a language calls
  * one. {{count}} is the count.
@@ -2051,6 +2486,22 @@ export interface InstallationHealthClickhouseSnapshot {
     | undefined;
   // The parts of it that could not be read, and why (#12759): those checks did not run.
   unread?: Array<string> | undefined;
+  /*
+   * Read-only tables, the distributed insert queue and the Keeper session
+   * (#12765, Types/AnalyticsDatabase/ClickhouseReplicationHealth). Null
+   * when it could not be read; left out by a server from before them.
+   */
+  replicas?: ClickhouseReplicasState | null | undefined;
+  distributionQueue?: ClickhouseDistributionQueueState | null | undefined;
+  keeper?: ClickhouseKeeperState | null | undefined;
+  // The inserts ClickHouse refused of late, by table (Server/Utils/Telemetry/TelemetryInsertRefusals).
+  insertRefusals?: Array<ClickhouseInsertRefusal> | null | undefined;
+  /*
+   * The telemetry kept past its retention (#12779,
+   * Types/AnalyticsDatabase/ClickhouseRetention). Null when it could not be
+   * read; left out by a server from before it.
+   */
+  retention?: ClickhouseRetentionBacklog | null | undefined;
 }
 
 // A private proxy IP shared by multiple signed-in users.
@@ -2151,10 +2602,32 @@ export interface InstallationHealthFacts {
       at: string | null;
     } | null;
   } | null;
+  /*
+   * An upgrade to a newer release than this server runs that has not
+   * finished (#12883), from what that release's migrations recorded: being
+   * applied, stopped, or failed. Null or left out when there is none, and
+   * by a reader that does not ask.
+   */
+  upgrade?: InstallationHealthUpgrade | null | undefined;
+  /*
+   * What the latest ClickHouse schema sync could not do, and the startup
+   * migrations that failed and have not run since (#12891), read with the
+   * migrations. Left out when there is nothing to say, and by a reader that
+   * does not ask.
+   */
+  clickhouseSchema?: InstallationHealthClickhouseSchema | null | undefined;
+  startupMigrationFailures?:
+    | Array<InstallationHealthStartupMigrationFailure>
+    | undefined;
   clickhouseDisks: Array<{
     name: string;
     freeInBytes: number;
     totalInBytes: number;
+    /*
+     * When it fills (#12799, InstanceCapacityForecast). Null when it could
+     * not be read; left out by a reader that does not ask.
+     */
+    forecast?: InstanceCapacityForecast | null | undefined;
   }>;
   // Each queue's waiting jobs, and whether a server works it (#12927).
   queues: Array<InstallationHealthQueue>;
@@ -2164,10 +2637,22 @@ export interface InstallationHealthFacts {
    */
   queueWorkers?: InstallationHealthQueueWorkers | null | undefined;
   /*
+   * Whether the server runs the Enterprise Edition, whose OneUptime Health
+   * has the Background Queues page the queues' findings link to (#12932).
+   * Left out by a reader that does not ask: they link to it then.
+   */
+  isEnterpriseEdition?: boolean | undefined;
+  /*
    * OneUptime's own checks that are late (#12927). Null when they could not
    * be read; left out by a reader that does not ask.
    */
   ownChecks?: InstallationHealthOwnChecks | null | undefined;
+  /*
+   * The scheduled jobs that do not run, keep failing or are skipped
+   * (#12929, ScheduledJobsHealth). Null when the records of their runs
+   * could not be read; left out by a reader that does not ask.
+   */
+  scheduledJobs?: InstallationHealthScheduledJobs | null | undefined;
   /*
    * The heartbeat someone outside watches (#12784): null on a server that
    * sends none, or while it could not be read; left out by a reader that
@@ -2221,6 +2706,13 @@ export interface InstallationHealthFacts {
    */
   probeWorkRefusals?: ProbeWorkRefusals | null | undefined;
   /*
+   * The global Runners, each one's last heartbeat, and when silence starts
+   * (#12963, GlobalRunnerHeartbeats): none while Runbooks and Code are both
+   * switched off. Null when they could not be read; left out by a reader
+   * that does not ask.
+   */
+  globalRunners?: GlobalRunnerHeartbeats | null | undefined;
+  /*
    * Per-replica probe self-diagnostics reported on POST /alive (#12026).
    * Null when unreadable; left out by a reader that does not ask.
    */
@@ -2268,6 +2760,13 @@ export interface InstallationHealthFacts {
     | Array<InstallationHealthExtendedSendingChannel>
     | null
     | undefined;
+  /*
+   * The custom notification channels that are on, and how their pages go
+   * (#12943, CustomChannelHealthReader): null while custom channels are
+   * not active, or when they could not be read; left out by a reader that
+   * does not ask.
+   */
+  customChannels?: Array<CustomChannelHealthFact> | null | undefined;
   version: {
     current: string;
     latest: string | null;
@@ -3130,7 +3629,163 @@ export default class InstallationHealthUtil {
       );
     }
 
+    // Read-only tables, Keeper and the distributed insert queue (#12765).
+    const replicas: ClickhouseReplicasState | null | undefined = ch.replicas;
+
+    if (replicas && replicas.readOnlyTables > 0) {
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseReplicasReadOnly
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: InstallationHealthFindingId.ClickhouseReplicasReadOnly,
+          level: InstallationHealthLevel.Fix,
+          title: words.title,
+          words:
+            replicas.sessionExpiredTables > 0
+              ? INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS
+              : words.words,
+          fix: words.fix,
+          values: {
+            tables: formatClickhouseTableList({
+              names: replicas.readOnlyTableNames,
+              count: replicas.readOnlyTables,
+            }),
+          },
+          plurals: {
+            readOnly: {
+              ...INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
+              count: replicas.readOnlyTables,
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    if (
+      isClickhouseKeeperUnreachable({ keeper: ch.keeper, replicas: replicas })
+    ) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ClickhouseKeeperUnreachable,
+          level: InstallationHealthLevel.Fix,
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    const queue: ClickhouseDistributionQueueState | null | undefined =
+      ch.distributionQueue;
+
+    if (queue && queue.failingFiles > 0) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.ClickhouseDistributionQueue,
+          level: InstallationHealthLevel.Warn,
+          values: {
+            table: queue.failingTable || "unknown",
+            errors: String(queue.maxErrorCount),
+          },
+          plurals: {
+            files: {
+              ...INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
+              count: queue.failingFiles,
+            },
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    // The inserts ClickHouse refused of late, a finding a reason.
+    for (const group of groupClickhouseInsertRefusals(
+      ch.insertRefusals || [],
+    )) {
+      const words: { title: string; words: string; fix: string } =
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseInsertsRefused
+        ];
+
+      findings.push(
+        InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.ClickhouseInsertsRefused}-${group.code}`,
+          level: InstallationHealthLevel.Fix,
+          title: words.title,
+          words: words.words,
+          fix: InstallationHealthUtil.clickhouseInsertRefusalFix(facts, group),
+          values: { tables: group.tables.join(", "), error: group.name },
+          times: { time: group.lastAt },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+        }),
+      );
+    }
+
+    // Telemetry kept past its retention: what retention should have freed (#12779).
+    const retention: ClickhouseRetentionBacklog | null | undefined =
+      ch.retention;
+    const retentionCommands: { drop: string; materialize: string } | null =
+      retention && retention.bytes > 0
+        ? getClickhouseRetentionCommands(retention)
+        : null;
+
+    if (retention && retentionCommands) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.RetentionNotApplied,
+          level: InstallationHealthLevel.Warn,
+          values: {
+            bytes: InstallationHealthUtil.formatBytes(retention.bytes),
+            tables: formatClickhouseRetentionTables({
+              backlog: retention,
+              formatBytes: InstallationHealthUtil.formatBytes,
+            }),
+            drop: retentionCommands.drop,
+            materialize: retentionCommands.materialize,
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+          guidePath: INSTALLATION_HEALTH_GUIDES.clickhouseRetention,
+        }),
+      );
+    }
+
     return findings;
+  }
+
+  /*
+   * A refused insert's fix (#12765): the fix of what causes it - a full
+   * disk's, by how the server was installed; a read-only table's; Keeper's
+   * - or, for a password ClickHouse no longer takes, what to set.
+   */
+  private static clickhouseInsertRefusalFix(
+    facts: InstallationHealthFacts,
+    group: ClickhouseInsertRefusalGroup,
+  ): string {
+    switch (group.code) {
+      case ClickhouseInsertRefusalCode.NotEnoughSpace:
+        return InstallationHealthUtil.clickhouseDiskFix(facts);
+      case ClickhouseInsertRefusalCode.TableIsReadOnly:
+        return INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseReplicasReadOnly
+        ].fix;
+      case ClickhouseInsertRefusalCode.KeeperException:
+      case ClickhouseInsertRefusalCode.NoZookeeper:
+        return INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseKeeperUnreachable
+        ].fix;
+      case ClickhouseInsertRefusalCode.AuthenticationFailed:
+        return getInstallKindWords({
+          installKind: facts.installKind,
+          both: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+          byInstallKind: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
+        });
+      default:
+        return INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseInsertsRefused
+        ].fix;
+    }
   }
 
   public static probeFleetFindings(
@@ -4212,6 +4867,80 @@ export default class InstallationHealthUtil {
   }
 
   /*
+   * A custom notification channel whose pages fail (#12943), since when
+   * and why: something to fix when it pages everyone - everybody's rules
+   * page through it, and it is the fallback - and worth a look when people
+   * add it themselves. Fixed on the Custom Channels page.
+   */
+  public static customChannelFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.CustomChannelFailing
+      ];
+
+    return CustomChannelHealthUtil.getFailing(facts.customChannels).map(
+      (channel: CustomChannelHealthFact): InstallationHealthFinding => {
+        return InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.CustomChannelFailing}-${channel.id}`,
+          level: channel.pagesEveryone
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn,
+          title: catalogue.title,
+          words: channel.pagesEveryone
+            ? INSTALLATION_HEALTH_CUSTOM_CHANNEL_PAGES_EVERYONE_WORDS
+            : catalogue.words,
+          fix: catalogue.fix,
+          values: {
+            name: channel.name,
+            reason: channel.reason || "no answer",
+          },
+          times: channel.failingSince
+            ? { since: channel.failingSince }
+            : undefined,
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.customChannels,
+        });
+      },
+    );
+  }
+
+  /*
+   * The Slack or Microsoft Teams app the server runs with, when it does not
+   * work (#12944): each problem in its own words, with since when, its fix
+   * and the app's guide - an expired Teams client secret, with Entra's
+   * code; a Slack signing secret Slack's requests do not match. Read from
+   * the server setup checklist's Slack and Microsoft Teams check, which says
+   * the same under its row. Worth a look, not something to fix: they are
+   * optional, and OneUptime works without them.
+   */
+  public static workspaceAppFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const check: ServerSetupCheckResult | null = facts.serverSetup
+      ? ServerSetupChecklistUtil.getCheck(
+          facts.serverSetup,
+          ServerSetupCheckId.SlackAndMicrosoftTeams,
+        )
+      : null;
+
+    return WorkspaceAppHealthUtil.getFindings(check?.workspaceApps).map(
+      (finding: WorkspaceAppFinding): InstallationHealthFinding => {
+        return InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.WorkspaceAppFailing}-${finding.app}-${finding.problem}`,
+          level: InstallationHealthLevel.Warn,
+          title: finding.title,
+          words: finding.words,
+          fix: finding.fix,
+          values: finding.values,
+          times: finding.times,
+          guidePath: finding.guidePath,
+        });
+      },
+    );
+  }
+
+  /*
    * The migrations: one that failed and is still pending is something to
    * fix; pending ones alone are worth a look (they run while the app
    * starts).
@@ -4262,10 +4991,159 @@ export default class InstallationHealthUtil {
     ];
   }
 
-  // ClickHouse's fullest disk, when it is short of room.
+  /*
+   * An upgrade to a newer release that has not finished (#12883): one that
+   * stopped - a migration failed, or what applied them went silent - is
+   * something to fix, since this release serves until its migrations run;
+   * one whose migrations are being applied is worth a look, with the
+   * migration it is on and how long it has run. The words and the fix are
+   * UpgradeHealthUtil.describe's, the fix the install's own.
+   */
+  public static upgradeFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const upgrade: InstallationHealthUpgrade | null = facts.upgrade || null;
+
+    if (!upgrade) {
+      return [];
+    }
+
+    const sentence: UpgradeHealthSentence = UpgradeHealthUtil.describe({
+      upgrade: upgrade,
+      currentVersion: facts.version.current,
+      // How the queue workers read it was installed, or the server (#12793).
+      installKind: facts.queueWorkers?.installKind ?? facts.installKind,
+      // The chart's migrate Job, whose commands the fix names (#12889).
+      migrateJob: facts.migrateJob,
+    });
+    const id: InstallationHealthFindingId = sentence.isStuck
+      ? InstallationHealthFindingId.UpgradeStuck
+      : InstallationHealthFindingId.UpgradeInProgress;
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[id];
+    const words: string = sentence.words || catalogue.words;
+    const plurals: Record<string, InstallationHealthPlural> = {};
+
+    // How long, in the reader's plural: "has run for 9 minutes".
+    for (const [key, ms] of Object.entries(sentence.durations)) {
+      const amount: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(ms);
+
+      plurals[key] = {
+        count: amount.count,
+        ...INSTALLATION_HEALTH_BEHIND_BY[amount.unit],
+      };
+    }
+
+    return [
+      InstallationHealthUtil.finding({
+        id: id,
+        level: sentence.isStuck
+          ? InstallationHealthLevel.Fix
+          : InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: words,
+        fix: sentence.fix || catalogue.fix,
+        values: {
+          ...sentence.values,
+          // A failure whose time is not known says so, in words.
+          ...(words.includes("{{time}}") && !sentence.times["time"]
+            ? { time: InstallationHealthUtil.formatTime(null) }
+            : {}),
+        },
+        plurals: Object.keys(plurals).length > 0 ? plurals : undefined,
+        times:
+          Object.keys(sentence.times).length > 0 ? sentence.times : undefined,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+      }),
+    ];
+  }
+
+  /*
+   * What the latest ClickHouse schema sync could not do (#12891), worth a
+   * look: the view it left out, whose telemetry stops filling, first, then
+   * what an error kept from being done, then a column whose type differs.
+   * The Migrations page lists everything it found.
+   */
+  public static clickhouseSchemaFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const schema: InstallationHealthClickhouseSchema | null =
+      facts.clickhouseSchema || null;
+
+    if (!schema) {
+      return [];
+    }
+
+    const sentence: ClickhouseSchemaSentence | null =
+      MigrationStepsHealthUtil.describeClickhouseSchema(schema);
+
+    if (!sentence) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.ClickhouseSchemaDrift
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.ClickhouseSchemaDrift,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: sentence.words || catalogue.words,
+        fix: sentence.fix || catalogue.fix,
+        values: sentence.values,
+        times:
+          Object.keys(sentence.times).length > 0 ? sentence.times : undefined,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+      }),
+    ];
+  }
+
+  /*
+   * A startup migration that failed and has not run since (#12891): to
+   * fix, since what it applies from the environment did not apply. The
+   * latest failure is named; the Migrations page lists each.
+   */
+  public static startupMigrationFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const failure: InstallationHealthStartupMigrationFailure | undefined =
+      facts.startupMigrationFailures?.[0];
+
+    if (!failure) {
+      return [];
+    }
+
+    return [
+      InstallationHealthUtil.ofCatalogue({
+        id: InstallationHealthFindingId.StartupMigrationFailed,
+        level: InstallationHealthLevel.Fix,
+        values: {
+          name: failure.migrationName,
+          time: InstallationHealthUtil.formatTime(failure.attemptedAt),
+          reason: failure.errorMessage,
+        },
+        times: failure.attemptedAt ? { time: failure.attemptedAt } : undefined,
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+      }),
+    ];
+  }
+
+  /*
+   * ClickHouse's fullest disk, when it is short of room, and the disk that
+   * fills soonest, within two weeks (#12799): one finding a disk, the
+   * forecast's when it names the fullest.
+   */
   public static diskFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
+    const forecast: InstallationHealthFinding | null =
+      InstallationHealthUtil.diskForecastFinding(facts);
+    const forecastFindings: Array<InstallationHealthFinding> = forecast
+      ? [forecast]
+      : [];
     let fullest: InstallationHealthFacts["clickhouseDisks"][number] | null =
       null;
     let fullestFreePercent: number = 100;
@@ -4283,17 +5161,27 @@ export default class InstallationHealthUtil {
       }
     }
 
-    if (!fullest || fullestFreePercent >= CLICKHOUSE_DISK_WARN_FREE_PERCENT) {
-      return [];
+    if (
+      !fullest ||
+      fullestFreePercent >= CLICKHOUSE_DISK_WARN_FREE_PERCENT ||
+      fullest.name === forecast?.values["disk"]
+    ) {
+      return forecastFindings;
     }
 
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClickhouseDisk];
+
     return [
-      InstallationHealthUtil.ofCatalogue({
+      InstallationHealthUtil.finding({
         id: InstallationHealthFindingId.ClickhouseDisk,
         level:
           fullestFreePercent < CLICKHOUSE_DISK_FIX_FREE_PERCENT
             ? InstallationHealthLevel.Fix
             : InstallationHealthLevel.Warn,
+        title: words.title,
+        words: words.words,
+        fix: InstallationHealthUtil.clickhouseDiskFix(facts),
         values: {
           disk: fullest.name,
           free: InstallationHealthUtil.formatBytes(fullest.freeInBytes),
@@ -4301,7 +5189,124 @@ export default class InstallationHealthUtil {
         },
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
       }),
+      ...forecastFindings,
     ];
+  }
+
+  /*
+   * The ClickHouse disk that fills soonest, when it is forecast to fill
+   * within CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS (#12799): when, and at
+   * what rate. A fix within CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS, or
+   * when the disk is as short of room as the fullest disk's fix.
+   */
+  private static diskForecastFinding(
+    facts: InstallationHealthFacts,
+  ): InstallationHealthFinding | null {
+    let soonest: {
+      disk: InstallationHealthFacts["clickhouseDisks"][number];
+      days: number;
+      fullAt: string;
+    } | null = null;
+
+    for (const disk of facts.clickhouseDisks) {
+      const forecast: InstanceCapacityForecast | null | undefined =
+        disk.forecast;
+
+      if (
+        !forecast ||
+        forecast.state !== "days" ||
+        !forecast.fullAt ||
+        !(forecast.days < CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS) ||
+        !(disk.totalInBytes > 0) ||
+        !(disk.freeInBytes >= 0)
+      ) {
+        continue;
+      }
+
+      if (!soonest || forecast.days < soonest.days) {
+        soonest = { disk: disk, days: forecast.days, fullAt: forecast.fullAt };
+      }
+    }
+
+    if (!soonest) {
+      return null;
+    }
+
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.ClickhouseDiskForecast
+      ];
+    const freePercent: number =
+      (soonest.disk.freeInBytes / soonest.disk.totalInBytes) * 100;
+    // What it grows a day to fill: free, over the days it takes.
+    const perDay: number =
+      soonest.disk.forecast?.perDay && soonest.disk.forecast.perDay > 0
+        ? soonest.disk.forecast.perDay
+        : soonest.disk.freeInBytes / Math.max(soonest.days, 1 / 24);
+    /*
+     * The install's resize step and less telemetry; where the install
+     * cannot be told, this finding's own words, which name retention too.
+     */
+    const installFix: string = InstallationHealthUtil.clickhouseDiskFix(facts);
+    const fix: string =
+      installFix ===
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClickhouseDisk].fix
+        ? words.fix
+        : installFix;
+
+    return InstallationHealthUtil.finding({
+      id: InstallationHealthFindingId.ClickhouseDiskForecast,
+      level:
+        soonest.days < CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS ||
+        freePercent < CLICKHOUSE_DISK_FIX_FREE_PERCENT
+          ? InstallationHealthLevel.Fix
+          : InstallationHealthLevel.Warn,
+      title: words.title,
+      words: words.words,
+      fix: fix,
+      values: {
+        disk: soonest.disk.name,
+        free: InstallationHealthUtil.formatBytes(soonest.disk.freeInBytes),
+        total: InstallationHealthUtil.formatBytes(soonest.disk.totalInBytes),
+        rate: InstallationHealthUtil.formatBytes(perDay),
+      },
+      plurals: {
+        days: {
+          ...INSTALLATION_HEALTH_BEHIND_BY.day,
+          count: Math.max(Math.floor(soonest.days), 1),
+        },
+      },
+      times: { date: soonest.fullAt },
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+      guidePath: INSTALLATION_HEALTH_GUIDES.clickhouseDiskForecast,
+    });
+  }
+
+  /*
+   * ClickHouse's disk's fix (#12783): the Helm value that sizes its volume,
+   * or the Docker Compose server's own disk, as the server was installed
+   * (facts.installKind, #12793) or, where that is not told, as the server's
+   * Backups check says; the catalogue's when neither can tell.
+   */
+  private static clickhouseDiskFix(facts: InstallationHealthFacts): string {
+    const installKind: ServerInstallKind | undefined =
+      facts.installKind === ServerInstallKind.Kubernetes ||
+      facts.installKind === ServerInstallKind.DockerCompose
+        ? facts.installKind
+        : facts.serverSetup?.checks.find((check: ServerSetupCheckResult) => {
+            return check.id === ServerSetupCheckId.Backups;
+          })?.installKind;
+
+    if (installKind === ServerInstallKind.Kubernetes) {
+      return INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes;
+    }
+
+    if (installKind === ServerInstallKind.DockerCompose) {
+      return INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerCompose;
+    }
+
+    return INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClickhouseDisk]
+      .fix;
   }
 
   /*
@@ -4349,8 +5354,68 @@ export default class InstallationHealthUtil {
             behind.name,
           ) || catalogue.fix,
         values: { count: String(behind.waiting), queue: behind.name },
-        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
+        // How long jobs wait, on the Community Edition (#12932).
+        adminPath: InstallationHealthUtil.getQueuesAdminPath(
+          facts,
+          INSTALLATION_HEALTH_ADMIN_PATHS.capacity,
+        ),
         guidePath: INSTALLATION_HEALTH_GUIDES.queueWorkers,
+      }),
+    ];
+  }
+
+  /*
+   * The page a queue's finding links to: the Background Queues page, which
+   * only the Enterprise Edition has, or the given page of every edition on
+   * the Community Edition (#12932).
+   */
+  public static getQueuesAdminPath(
+    facts: InstallationHealthFacts,
+    communityPath: string,
+  ): string {
+    return facts.isEnterpriseEdition === false
+      ? communityPath
+      : INSTALLATION_HEALTH_ADMIN_PATHS.queues;
+  }
+
+  /*
+   * The queue whose jobs keep failing now - ten failures or more in the
+   * last 15 minutes, counted by job name, the jobs that remove themselves
+   * when done too (#12932) - with the job that failed last and why, and
+   * the other queues failing now. Worth a look: OneUptime works, but what
+   * those jobs do does not happen. A queue whose failures could not be
+   * read is never said to be failing.
+   */
+  public static queueJobFailureFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const words: QueueJobFailureFindingWords | null =
+      QueueJobFailuresHealthUtil.getFailingWords(facts.queues);
+
+    if (!words) {
+      return [];
+    }
+
+    const catalogue: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.BackgroundJobsFailing
+      ];
+
+    return [
+      InstallationHealthUtil.finding({
+        id: InstallationHealthFindingId.BackgroundJobsFailing,
+        level: InstallationHealthLevel.Warn,
+        title: catalogue.title,
+        words: words.words,
+        fix: catalogue.fix,
+        values: words.values,
+        plurals: words.plurals,
+        // The jobs that failed, on the overview of the Community Edition.
+        adminPath: InstallationHealthUtil.getQueuesAdminPath(
+          facts,
+          INSTALLATION_HEALTH_ADMIN_PATHS.overview,
+        ),
+        guidePath: INSTALLATION_HEALTH_GUIDES.backgroundJobsFailing,
       }),
     ];
   }
@@ -4423,6 +5488,91 @@ export default class InstallationHealthUtil {
     }
 
     return findings;
+  }
+
+  /*
+   * The scheduled jobs that have not run for three of their intervals,
+   * those whose last runs failed, and those whose last runs were skipped
+   * (#12929): beside the queues' findings. The first two are something to
+   * fix when a critical job - paging, escalations, heartbeat checks - is
+   * among them. A job that does not run on a queue no server works, or
+   * whose scheduled jobs are all late, is left out: the queue's finding
+   * says so, and why.
+   */
+  public static scheduledJobFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    if (!facts.scheduledJobs) {
+      return [];
+    }
+
+    const stalledQueues: Array<string> = facts.queues
+      .filter((queue: InstallationHealthQueue): boolean => {
+        return (
+          queue.workers === 0 ||
+          (typeof queue.overdue === "number" && queue.overdue > 0)
+        );
+      })
+      .map((queue: InstallationHealthQueue): string => {
+        return queue.name;
+      });
+
+    const found: Array<{
+      id: InstallationHealthFindingId;
+      words: ScheduledJobFindingWords | null;
+    }> = [
+      {
+        id: InstallationHealthFindingId.ScheduledJobNotRunning,
+        words: ScheduledJobsHealthUtil.getNotRunningWords(
+          facts.scheduledJobs,
+          stalledQueues,
+        ),
+      },
+      {
+        id: InstallationHealthFindingId.ScheduledJobFailing,
+        words: ScheduledJobsHealthUtil.getFailingWords(facts.scheduledJobs),
+      },
+      {
+        id: InstallationHealthFindingId.ScheduledJobSkipped,
+        words: ScheduledJobsHealthUtil.getSkippedWords(facts.scheduledJobs),
+      },
+    ];
+
+    return found
+      .filter(
+        (entry: {
+          words: ScheduledJobFindingWords | null;
+        }): entry is {
+          id: InstallationHealthFindingId;
+          words: ScheduledJobFindingWords;
+        } => {
+          return Boolean(entry.words);
+        },
+      )
+      .map(
+        (entry: {
+          id: InstallationHealthFindingId;
+          words: ScheduledJobFindingWords;
+        }): InstallationHealthFinding => {
+          const catalogue: { title: string; words: string; fix: string } =
+            INSTALLATION_HEALTH_WORDS[entry.id];
+
+          return InstallationHealthUtil.finding({
+            id: entry.id,
+            level: entry.words.isFix
+              ? InstallationHealthLevel.Fix
+              : InstallationHealthLevel.Warn,
+            title: catalogue.title,
+            words: entry.words.words,
+            fix: catalogue.fix,
+            values: entry.words.values,
+            plurals: entry.words.plurals,
+            times: entry.words.times,
+            adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.scheduledJobs,
+            guidePath: INSTALLATION_HEALTH_GUIDES.scheduledJobs,
+          });
+        },
+      );
   }
 
   /*
@@ -5275,10 +6425,62 @@ export default class InstallationHealthUtil {
     ];
   }
 
+  /*
+   * Each global Runner that has not heartbeated for the alive window, in the
+   * time OneUptime was receiving (#12963), the one silent longest first:
+   * something to fix while no global Runner heartbeats, since a runbook step
+   * that uses them waits and then fails; worth a look while another does.
+   * One that never heartbeated is no outage: nobody started it yet.
+   */
+  public static globalRunnerFindings(
+    facts: InstallationHealthFacts,
+  ): Array<InstallationHealthFinding> {
+    const words: { title: string; words: string; fix: string } =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.GlobalRunnerSilent];
+    const isAnotherHeartbeating: boolean =
+      GlobalRunnerHeartbeatsUtil.isAnyHeartbeating(facts.globalRunners);
+
+    return GlobalRunnerHeartbeatsUtil.getSilent(facts.globalRunners).map(
+      (runner: GlobalRunnerHeartbeat): InstallationHealthFinding => {
+        return InstallationHealthUtil.finding({
+          id: `${InstallationHealthFindingId.GlobalRunnerSilent}-${runner.id}`,
+          level: isAnotherHeartbeating
+            ? InstallationHealthLevel.Warn
+            : InstallationHealthLevel.Fix,
+          title: words.title,
+          words: isAnotherHeartbeating
+            ? INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS
+            : words.words,
+          // The install's own: this install's steps only (#12793).
+          fix: GlobalRunnerHeartbeatsUtil.isBundled(runner)
+            ? getInstallKindWords({
+                installKind: facts.installKind,
+                both: INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX,
+                byInstallKind: INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
+              })
+            : words.fix,
+          values: { runner: GlobalRunnerHeartbeatsUtil.getName(runner) },
+          // getSilent keeps only a Runner whose last heartbeat reads.
+          times: { time: runner.lastAlive || "" },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.globalRunners,
+          guidePath: INSTALLATION_HEALTH_GUIDES.globalRunners,
+        });
+      },
+    );
+  }
+
   public static versionFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
     if (!facts.version.isUpdateAvailable || !facts.version.latest) {
+      return [];
+    }
+
+    // An upgrade to it that stopped says so, with its own fix (#12883).
+    if (
+      facts.upgrade &&
+      UpgradeHealthUtil.reaches(facts.upgrade, facts.version.latest)
+    ) {
       return [];
     }
 
@@ -5323,6 +6525,11 @@ export default class InstallationHealthUtil {
         check.id === ServerSetupCheckId.Https &&
         check.status === ServerSetupStatus.Failing
       ) {
+        continue;
+      }
+
+      // Said problem by problem, in its own words (workspaceAppFindings).
+      if (check.id === ServerSetupCheckId.SlackAndMicrosoftTeams) {
         continue;
       }
 
@@ -5393,7 +6600,11 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.postgresHealthFindings(facts),
       ...InstallationHealthUtil.clickhouseHealthFindings(facts),
       ...InstallationHealthUtil.migrationFindings(facts),
+      ...InstallationHealthUtil.upgradeFindings(facts),
+      ...InstallationHealthUtil.clickhouseSchemaFindings(facts),
+      ...InstallationHealthUtil.startupMigrationFindings(facts),
       ...InstallationHealthUtil.queueWorkerFindings(facts),
+      ...InstallationHealthUtil.scheduledJobFindings(facts),
       ...InstallationHealthUtil.ownCheckFindings(facts),
       ...InstallationHealthUtil.selfHeartbeatFindings(facts),
       ...InstallationHealthUtil.diskFindings(facts),
@@ -5407,13 +6618,17 @@ export default class InstallationHealthUtil {
       ...InstallationHealthUtil.networkFindings(facts),
       ...InstallationHealthUtil.setupFindings(facts),
       ...InstallationHealthUtil.extendedSendingChannelFindings(facts),
+      ...InstallationHealthUtil.customChannelFindings(facts),
+      ...InstallationHealthUtil.workspaceAppFindings(facts),
       ...InstallationHealthUtil.queueFindings(facts),
+      ...InstallationHealthUtil.queueJobFailureFindings(facts),
       ...InstallationHealthUtil.receivingFindings(facts),
       ...InstallationHealthUtil.telemetryRefusedFindings(facts),
       ...InstallationHealthUtil.clockFindings(facts),
       ...InstallationHealthUtil.probeWorkFindings(facts),
       ...InstallationHealthUtil.probeFindings(facts),
       ...InstallationHealthUtil.probeFleetFindings(facts),
+      ...InstallationHealthUtil.globalRunnerFindings(facts),
       ...InstallationHealthUtil.versionFindings(facts),
     ];
 
@@ -5461,8 +6676,15 @@ export default class InstallationHealthUtil {
         switch (check) {
           case InstallationHealthCheck.QueueWorkers:
             return QueueWorkersHealthUtil.isChecked(facts.queues);
+          case InstallationHealthCheck.ScheduledJobs:
+            return Boolean(facts.scheduledJobs);
+          case InstallationHealthCheck.QueueJobFailures:
+            return QueueJobFailuresHealthUtil.isChecked(facts.queues);
           case InstallationHealthCheck.OwnChecks:
             return Boolean(facts.ownChecks);
+          // Left out when the global Runners could not be read (#12963).
+          case InstallationHealthCheck.GlobalRunners:
+            return Boolean(facts.globalRunners);
           default:
             return true;
         }

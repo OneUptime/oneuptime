@@ -82,6 +82,7 @@ import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { ProbeBehindWork } from "Common/Types/Probe/ProbeBehind";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
+import { GlobalRunnerHeartbeats } from "Common/Types/Runner/GlobalRunnerHeartbeats";
 import {
   ServerProductsPreset,
   getOffByPreset,
@@ -111,6 +112,7 @@ import {
   InstallationHealthOwnChecks,
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
+import { InstallationHealthScheduledJobs } from "Common/Types/InstallationHealth/ScheduledJobsHealth";
 import { QueueWaitReading } from "Common/Types/InstallationHealth/QueueBacklog";
 import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
 import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
@@ -120,6 +122,11 @@ import {
   ServerSendingState,
 } from "Common/Types/ServerSending/ServerSendingStatus";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import {
+  CustomChannelFailure,
+  CustomChannelHealthFact,
+  CustomChannelHealthState,
+} from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -432,6 +439,97 @@ describe("the facts", () => {
     });
   });
 
+  /*
+   * #12929: each scheduled job's runs, read from the record each leaves in
+   * Valkey: one that keeps failing is named with its last error; records
+   * that could not be read leave the answer as it was, and are not asked
+   * for while Valkey does not answer.
+   */
+  test("a scheduled job that keeps failing is named with its last error, and records unread name the check as one that could not run", async () => {
+    const failing: InstallationHealthScheduledJobs = {
+      notRunning: [],
+      failing: [
+        {
+          name: "DataRetention:DeleteOldLogs",
+          queue: "Worker",
+          isCritical: false,
+          runs: 3,
+          error: "connect ECONNREFUSED 10.0.0.4:5432",
+        },
+      ],
+      skipped: [],
+    };
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        scheduledJobs: async (): Promise<InstallationHealthScheduledJobs> => {
+          return failing;
+        },
+      }),
+    );
+
+    expect(facts.scheduledJobs).toEqual(failing);
+    expect(
+      InstallationHealthUtil.evaluate(facts).map(
+        (finding: InstallationHealthFinding): [string, string, string] => {
+          return [finding.id, finding.level, finding.sentence];
+        },
+      ),
+    ).toEqual([
+      [
+        InstallationHealthFindingId.ScheduledJobFailing,
+        InstallationHealthLevel.Warn,
+        "The scheduled job DataRetention:DeleteOldLogs failed its last 3 runs. The last error: connect ECONNREFUSED 10.0.0.4:5432",
+      ],
+    ]);
+
+    const unread: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        scheduledJobs: async (): Promise<InstallationHealthScheduledJobs> => {
+          throw new Error("ETIMEDOUT");
+        },
+      }),
+    );
+
+    expect(unread.scheduledJobs).toBe(null);
+    // Nothing is said of the jobs: the check is named, with why (#12759).
+    expect(
+      InstallationHealthUtil.evaluate(unread).map(
+        (
+          finding: InstallationHealthFinding,
+        ): [string, string, string, string | undefined] => {
+          return [finding.id, finding.level, finding.sentence, finding.title];
+        },
+      ),
+    ).toEqual([
+      [
+        `${InstallationHealthFindingId.Unchecked}-${InstallationHealthCheck.ScheduledJobs}`,
+        InstallationHealthLevel.Warn,
+        "Could not be checked: ETIMEDOUT",
+        "Scheduled jobs",
+      ],
+    ]);
+
+    const scheduledJobs: Mock<
+      () => Promise<InstallationHealthScheduledJobs | null>
+    > = jest.fn(async (): Promise<InstallationHealthScheduledJobs | null> => {
+      return failing;
+    });
+
+    const withoutValkey: InstallationHealthFacts =
+      await getInstallationHealthFacts(
+        readers({
+          isValkeyConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          scheduledJobs: scheduledJobs,
+        }),
+      );
+
+    expect(scheduledJobs).not.toHaveBeenCalled();
+    expect(withoutValkey.scheduledJobs).toBe(null);
+  });
+
   test("the products switched off on the server are read, and are no finding: a choice is not a fault (#7481)", async () => {
     const facts: InstallationHealthFacts =
       await getInstallationHealthFacts(readers());
@@ -655,6 +753,78 @@ describe("the facts", () => {
       "Could not be checked: column does not exist",
     );
     expect(logger.error).toHaveBeenCalled();
+  });
+
+  /*
+   * #12963: a global Runner that stopped heartbeating is a finding, read
+   * while PostgreSQL answers; a failed read is none, and the check is then
+   * not said to have been made.
+   */
+  test("a global Runner that stopped heartbeating is a finding; it is read only while PostgreSQL answers, and a failed read is none", async () => {
+    const silent: GlobalRunnerHeartbeats = {
+      runners: [
+        {
+          id: "00000000-0000-0000-0000-000000000002",
+          name: "Global Runner",
+          lastAlive: "2026-11-18T09:00:00.000Z",
+          markedOfflineAt: "2026-11-18T09:05:00.000Z",
+        },
+      ],
+      silentBefore: "2026-11-18T09:55:00.000Z",
+    };
+
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        globalRunners: async (): Promise<GlobalRunnerHeartbeats | null> => {
+          return silent;
+        },
+      }),
+    );
+
+    expect(facts.globalRunners).toEqual(silent);
+    expect(
+      InstallationHealthUtil.evaluate(facts).map(
+        (finding: InstallationHealthFinding): string => {
+          return `${finding.level} ${finding.id}`;
+        },
+      ),
+    ).toEqual([
+      "fix global-runner-silent-00000000-0000-0000-0000-000000000002",
+    ]);
+
+    let asked: boolean = false;
+    const down: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        globalRunners: async (): Promise<GlobalRunnerHeartbeats | null> => {
+          asked = true;
+          return silent;
+        },
+      }),
+    );
+
+    expect(asked).toBe(false);
+    expect(down.globalRunners).toBe(null);
+
+    const failed: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        globalRunners: async (): Promise<GlobalRunnerHeartbeats | null> => {
+          throw new Error("relation runner does not exist");
+        },
+      }),
+    );
+
+    expect(failed.globalRunners).toBe(null);
+    expect(InstallationHealthUtil.evaluate(failed)).toEqual([]);
+    expect(
+      InstallationHealthUtil.getAnswer({
+        facts: failed,
+        addressProof: null,
+        checkedAt: "2026-11-18T10:00:00.000Z",
+      }).checked,
+    ).not.toContain(InstallationHealthCheck.GlobalRunners);
   });
 
   test("the global probes behind are the connected ones whose late checks span a minute, since the first", async () => {
@@ -1465,10 +1635,16 @@ describe("the checks that could not run", () => {
 
     expect(getDataSource).not.toHaveBeenCalled();
     expect(isConnected).not.toHaveBeenCalled();
+    // Replication, refused inserts and retention (#12765, #12779): unread too.
     expect(snapshot).toEqual({
       isInsertBackpressureActive: false,
       failedMutations: null,
       maxPartsPerPartition: null,
+      replicas: null,
+      distributionQueue: null,
+      keeper: null,
+      insertRefusals: null,
+      retention: null,
     });
   });
 });
@@ -1720,8 +1896,12 @@ describe("every read within its deadline", () => {
       controller.signal,
     );
 
-    // Two of the disks, two of ClickHouse's health.
-    expect(asked).toHaveLength(4);
+    /*
+     * Two of the disks, and of ClickHouse's health two, three of its
+     * replication (#12765) and one of the telemetry past its retention
+     * (#12779).
+     */
+    expect(asked).toHaveLength(8);
     expect(
       asked.every((args: Asked): boolean => {
         return args.abort_signal === controller.signal;
@@ -2123,6 +2303,8 @@ describe("over HTTP", () => {
       }),
     ).toEqual(EVERY_DATASTORE_DOWN);
 
+    // Each limit, its last 30 days and when it runs out (#12799).
+    expect(body).toHaveProperty("capacity");
     expect(body).toHaveProperty("visitorAddresses");
     expect(body).toHaveProperty("globalProbesBehind");
     expect(body).toHaveProperty("probeWorkRefusals");
@@ -2676,6 +2858,78 @@ describe("Day 2 readers & secret scrubbing (#12025)", () => {
       expect(facts.tlsCertificateIssues).toBe(null);
       expect(facts.enterpriseLicense).toBe(null);
       expect(facts.extendedSendingChannels).toBe(null);
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+
+  test("the custom channels that are on are read while PostgreSQL answers; null when it does not, or the read fails (#12943)", async () => {
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+
+    try {
+      let calls: number = 0;
+      const failing: CustomChannelHealthFact = {
+        id: "c4a10000-0000-4000-8000-000000000001",
+        name: "CorpoApp",
+        pagesEveryone: true,
+        state: CustomChannelHealthState.Failing,
+        lastDeliveredAt: null,
+        failingSince: "2026-12-04T08:12:00.000Z",
+        failure: CustomChannelFailure.HttpStatus,
+        statusCode: 503,
+        reason: "HTTP 503",
+      };
+      const customChannels: NonNullable<
+        InstallationHealthReaders["customChannels"]
+      > = async () => {
+        calls += 1;
+        return [failing];
+      };
+
+      const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({ customChannels: customChannels }),
+      );
+
+      expect(facts.customChannels).toEqual([failing]);
+      expect(
+        InstallationHealthUtil.evaluate(facts).some(
+          (finding: { id: string }): boolean => {
+            return finding.id === `custom-channel-failing-${failing.id}`;
+          },
+        ),
+      ).toBe(true);
+
+      calls = 0;
+
+      const down: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({
+          isPostgresConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          customChannels: customChannels,
+        }),
+      );
+
+      expect(calls).toBe(0);
+      expect(down.customChannels).toBeNull();
+
+      const broken: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({
+          customChannels: async (): Promise<never> => {
+            throw new Error("reader exploded");
+          },
+        }),
+      );
+
+      expect(broken.customChannels).toBeNull();
+      expect(broken.isPostgresConnected).toBe(true);
+
+      // A reader that does not ask says nothing of them.
+      expect(
+        (await getInstallationHealthFacts(readers())).customChannels,
+      ).toBeNull();
     } finally {
       jest.restoreAllMocks();
     }

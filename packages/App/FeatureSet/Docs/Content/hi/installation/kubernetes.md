@@ -73,7 +73,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 ऊपर का शेड्यूल हर दिन 03:00 बजे PostgreSQL का बैकअप लेता है। CloudNativePG पुराने वॉल्यूम स्नैपशॉट नहीं हटाता, इसलिए जिनकी अब ज़रूरत नहीं, उन्हें खुद हटाएँ।
 
-OneUptime अपने बाहर बने बैकअप नहीं देख सकता। जब आपके बैकअप चलने लगें, तो Admin Dashboard के **सर्वर सेटअप** पेज पर बैकअप वाले आइटम में **इस सर्वर का बैकअप होता है** पर क्लिक करें।
+OneUptime अपने बाहर बने बैकअप नहीं देख सकता। जब आपके बैकअप चलने लगें, तो Admin Dashboard के **सर्वर सेटअप** पेज पर बैकअप वाले आइटम में **इस सर्वर का बैकअप होता है** पर क्लिक करें। [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## अपनी कुंजियाँ सँभालकर रखें
 
@@ -90,4 +90,5 @@ encryptionSecret: <random string>
 - [स्व-होस्टिंग गाइड](/docs/installation/self-hosting-guide): खाली क्लस्टर से ऐसे सर्वर तक जो आपको पेज करे।
 - [अपग्रेड करना](/docs/installation/upgrading): हर अपग्रेड से पहले बैकअप लें।
 - [बैकअप](/docs/installation/backups): एंटरप्राइज़ संस्करण के शेड्यूल किए गए बैकअप।
+- [Move OneUptime](/docs/installation/move): From Docker Compose or another cluster, with your data and your keys.
 :::

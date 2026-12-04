@@ -44,6 +44,8 @@ npm start
 ```
 
 **已生效的标志：** `npm start` 以 **OneUptime is up!** 和要打开的地址结束。第一次启动需要几分钟，因为 Docker 要下载镜像。如果 `npm start` 在此之前停下，它会说明需要修改什么。[Docker Compose](/docs/installation/docker-compose) 中有全部细节。
+
+如果只是想试用 OneUptime，[独立快速开始](/docs/installation/docker-compose#独立快速开始无需克隆无需-nodejs)可以用一个文件启动它，无需克隆，也无需 Node.js，但没有用于更新、备份和检查它的脚本。
 @tab Kubernetes
 创建一个 `values.yaml`，写上你的域名或 IP 地址，不要带 `http://`：
 

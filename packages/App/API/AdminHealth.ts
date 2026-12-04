@@ -37,6 +37,13 @@ import {
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import OwnCheckRuns from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
+import {
+  getScheduledJobsAnswer,
+  readScheduledJobsVerdict,
+} from "./AdminHealthScheduledJobs";
+import { InstallationHealthScheduledJobs } from "Common/Types/InstallationHealth/ScheduledJobsHealth";
+import { getJobFailuresAnswer } from "./AdminHealthJobFailures";
+import QueueJobFailuresHealthUtil from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { readQueueWorkersContext } from "Common/Server/Utils/InstanceHealth/QueueWorkersContext";
 import SelfHeartbeat from "Common/Server/Utils/InstanceHealth/SelfHeartbeat";
 import {
@@ -45,7 +52,20 @@ import {
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
 import { InstallationHealthSelfHeartbeat } from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
+import UpgradeHealthUtil, {
+  InstallationHealthUpgrade,
+} from "Common/Types/InstallationHealth/UpgradeHealth";
+import MigrationRunReader from "Common/Server/Utils/Database/MigrationRunReader";
+import { MigrationRunSnapshot } from "Common/Types/Database/MigrationRun";
+import ClickhouseSchemaSyncLog from "Common/Server/Utils/Database/ClickhouseSchemaSyncLog";
+import { ClickhouseSchemaSyncSnapshot } from "Common/Types/Database/ClickhouseSchemaSync";
+import MigrationStepsHealthUtil, {
+  InstallationHealthClickhouseSchema,
+  InstallationHealthStartupMigrationFailure,
+} from "Common/Types/InstallationHealth/MigrationStepsHealth";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
+import TelemetryInsertRefusals from "Common/Server/Utils/Telemetry/TelemetryInsertRefusals";
+import { ClickhouseInsertRefusal } from "Common/Types/AnalyticsDatabase/ClickhouseReplicationHealth";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 import GreenlockUtil, {
   TlsCertificateDiagnosticItem,
@@ -61,6 +81,8 @@ import UploadedCertificateExpiry, {
 import ServerSendingStatus, {
   ServerExtendedChannelHealthStatus,
 } from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
+import { CustomChannelHealthFact } from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 import ProbeService from "Common/Server/Services/ProbeService";
 import Probe, {
   ProbeConnectionStatus,
@@ -68,6 +90,12 @@ import Probe, {
 import DataMigrationsList from "../FeatureSet/Workers/DataMigrations/Index";
 import { getInstanceCapacityAnswer } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 import { InstanceCapacityAnswer } from "Common/Types/InstanceCapacity/InstanceCapacity";
+import {
+  CLICKHOUSE_DISK_OUTLOOKS_DOCTOR_WAIT_MS,
+  ClickhouseDiskOutlook,
+  readClickhouseDiskOutlooks,
+} from "Common/Server/Utils/InstanceHealth/ClickhouseDiskForecasts";
+import { getClickhouseDiskScope } from "Common/Types/InstanceCapacity/InstanceCapacityForecast";
 import { readReceivingHistory } from "Common/Server/Utils/InstanceHealth/ReceivingHistory";
 import ReceivingHistoryUtil, {
   RECEIVING_FINDING_DAYS,
@@ -160,6 +188,8 @@ import InstallationHealthUtil, {
 import InstallationHealthSetupReason from "Common/Types/InstallationHealth/InstallationHealthSetupReason";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
+import GlobalRunnerHeartbeatsReader from "Common/Server/Utils/Runner/GlobalRunnerHeartbeatsReader";
+import { GlobalRunnerHeartbeats } from "Common/Types/Runner/GlobalRunnerHeartbeats";
 import { ProbeFleetDiagnosticsSummary } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
 import RealtimeConnectionErrors from "Common/Server/Utils/Realtime/RealtimeConnectionErrors";
@@ -362,6 +392,26 @@ async function getMigrationFailures(
 }
 
 /*
+ * The failed attempts, each with whether the database has applied its
+ * migration since (#12883): a newer release's failed migration that it has
+ * not is an upgrade that stopped (Common/Types/InstallationHealth/
+ * UpgradeHealth), which this release's own list cannot tell.
+ */
+function withWhetherApplied(
+  failures: JSONArray,
+  appliedNames: Set<string>,
+): JSONArray {
+  return failures.map((failure: unknown): JSONObject => {
+    const row: JSONObject = (failure || {}) as JSONObject;
+
+    return {
+      ...row,
+      isApplied: appliedNames.has(String(row["migrationName"] || "")),
+    };
+  });
+}
+
+/*
  * Postgres (TypeORM) schema migration status: compare the migrations shipped
  * in this build against the rows recorded in the `migrations` table so an
  * operator can tell at a glance whether the schema is fully migrated.
@@ -452,7 +502,7 @@ async function getPostgresMigrationStatus(): Promise<JSONObject> {
       dataSource,
       "PostgresSchema",
     );
-    result["recentFailures"] = failures;
+    result["recentFailures"] = withWhetherApplied(failures, appliedNames);
     result["lastFailedAt"] =
       failures.length > 0 ? (failures[0] as JSONObject)["attemptedAt"] : null;
   } catch (err) {
@@ -543,7 +593,15 @@ async function getDataMigrationStatus(): Promise<JSONObject> {
       dataSource,
       "DataMigration",
     );
-    result["recentFailures"] = failures;
+    // Any executed row: a newer release's own data migrations too (#12883).
+    result["recentFailures"] = withWhetherApplied(
+      failures,
+      new Set(
+        rows.map((row: AppliedDataMigrationRow): string => {
+          return row.name;
+        }),
+      ),
+    );
     result["lastFailedAt"] =
       failures.length > 0 ? (failures[0] as JSONObject)["attemptedAt"] : null;
   } catch (err) {
@@ -564,9 +622,52 @@ async function getMigrationStatus(): Promise<JSONObject> {
     getDataMigrationStatus(),
   ]);
 
+  /*
+   * The latest runs of the migrations, newest first, with one indexed query
+   * (#12883): null before MigrationRun exists.
+   */
+  const runs: Array<MigrationRunSnapshot> | null =
+    await MigrationRunReader.readLatest(PostgresAppInstance.getDataSource());
+
+  /*
+   * An upgrade to a newer release that has not finished (#12883): while it
+   * is under way, or stuck, this older release answers. Its latest run says
+   * how it goes; without one, the failures its migrations recorded say
+   * whether it stopped.
+   */
+  const upgrade: InstallationHealthUpgrade | null = UpgradeHealthUtil.fromRuns({
+    currentVersion: AppVersion,
+    runs: runs || [],
+    failures: [
+      ...UpgradeHealthUtil.readFailures(postgres["recentFailures"]),
+      ...UpgradeHealthUtil.readFailures(dataMigrations["recentFailures"]),
+    ],
+    nowMs: OneUptimeDate.getCurrentDate().getTime(),
+  });
+
+  /*
+   * What the latest ClickHouse schema sync could not do, and the startup
+   * migrations that failed and have not run since (#12891): each step
+   * reported to the log alone.
+   */
+  const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
+    PostgresAppInstance.getDataSource();
+  const clickhouseSchema: ClickhouseSchemaSyncSnapshot | null =
+    await ClickhouseSchemaSyncLog.readLatest(dataSource);
+  const startupMigrationFailures: JSONArray = dataSource
+    ? await getMigrationFailures(dataSource, "StartupMigration")
+    : [];
+
   return {
     postgres,
     dataMigrations,
+    upgrade: upgrade ? (upgrade as unknown as JSONObject) : null,
+    // The latest run, of any release, for the Migrations page.
+    run: runs && runs[0] ? (runs[0] as unknown as JSONObject) : null,
+    clickhouseSchema: clickhouseSchema
+      ? (clickhouseSchema as unknown as JSONObject)
+      : null,
+    startupMigrations: { recentFailures: startupMigrationFailures },
   };
 }
 
@@ -1169,6 +1270,67 @@ router.get(
 );
 
 /*
+ * Every scheduled job, with its schedule, its last run, how that ended and
+ * how many runs in a row failed (#12929, AdminHealthScheduledJobs): read
+ * from the record each run leaves in Valkey, so it needs no OpenTelemetry
+ * exporter. Every edition: "is retention running?" and "why was nobody
+ * escalated?" are every operator's questions. A master admin's session
+ * only, as /capacity: the Scheduled Jobs page is its reader.
+ */
+router.get(
+  "/scheduled-jobs",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(
+          JSON.stringify(await getScheduledJobsAnswer()),
+        ) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * The background jobs that failed in the last hour, by queue and name, with
+ * when each first and last failed and why it last did (#12932,
+ * AdminHealthJobFailures) - the jobs that remove themselves when done too.
+ * Every edition: the Community Edition has no Background Queues page, and
+ * "which job keeps failing, and why?" is every operator's question. Never
+ * a job's data. A master admin's session only, as /scheduled-jobs: the
+ * Health overview is its reader.
+ */
+router.get(
+  "/job-failures",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(
+          JSON.stringify(await getJobFailuresAnswer(SUPPORT_QUEUE_NAMES)),
+        ) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
  * Whether OneUptime tells the people who sign in apart: the private network
  * addresses several different people signed in from in the last 30 days
  * (Common/Server/Utils/InstanceHealth/SharedVisitorAddresses). The Health
@@ -1288,8 +1450,18 @@ export interface InstallationHealthReaders {
   receivingHistory?: () => Promise<ReceivingHistory | null>;
   // Who works the queues on this install, for the fixes (#12927).
   queueWorkers?: () => InstallationHealthQueueWorkers;
+  /*
+   * Whether this is the Enterprise Edition, whose Health has the Background
+   * Queues page the queues' findings link to (#12932).
+   */
+  isEnterpriseEdition?: () => boolean;
   // OneUptime's own checks that are late (#12927); null when their runs could not be read.
   ownChecks?: () => Promise<InstallationHealthOwnChecks | null>;
+  /*
+   * The scheduled jobs that do not run, keep failing or are skipped
+   * (#12929); null when the records of their runs could not be read.
+   */
+  scheduledJobs?: () => Promise<InstallationHealthScheduledJobs | null>;
   /*
    * The heartbeat someone outside watches (#12784); null on a server that
    * sends none, or while it could not be read.
@@ -1311,6 +1483,11 @@ export interface InstallationHealthReaders {
    * Probes reads.
    */
   globalProbesBehind: () => Promise<Array<InstallationHealthProbeBehind>>;
+  /*
+   * The global Runners, each one's last heartbeat, and when silence starts
+   * (#12963): what Settings > Global Runners lists.
+   */
+  globalRunners?: () => Promise<GlobalRunnerHeartbeats | null>;
   /*
    * The App replicas in an episode of refusing the probes their work
    * (#11323), from the view every replica writes to Valkey; null when it
@@ -1348,6 +1525,8 @@ export interface InstallationHealthReaders {
   uploadedCertificatesExpiring?: () => Promise<Array<InstallationHealthUploadedCertificates> | null>;
   enterpriseLicense?: () => Promise<InstallationHealthEnterpriseLicense | null>;
   extendedSendingChannels?: () => Promise<Array<InstallationHealthExtendedSendingChannel> | null>;
+  // The custom notification channels that are on, and how their pages go (#12943).
+  customChannels?: () => Promise<Array<CustomChannelHealthFact> | null>;
 }
 
 const MAX_FLEET_PROBES_FOR_DIAGNOSTICS: number = 200;
@@ -1692,9 +1871,10 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     answering?: InstallationHealthClickhouseHealthAnswering,
     signal?: AbortSignal,
   ): Promise<InstallationHealthClickhouseSnapshot | null> => {
-    const [doctorStats, isBackpressureActive]: [
+    const [doctorStats, isBackpressureActive, insertRefusals]: [
       ClickhouseDoctorHealthSnapshot | null,
       boolean,
+      Array<ClickhouseInsertRefusal> | null,
     ] = await Promise.all([
       answering?.isClickhouseConnected !== false &&
       ClickhouseAppInstance.getDataSource()
@@ -1703,6 +1883,10 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
       answering?.isValkeyConnected !== false && Redis.isConnected()
         ? TelemetryInsertBackpressure.isActive()
         : Promise.resolve(false),
+      // The inserts ClickHouse refused, as the writers met them (#12765).
+      answering?.isValkeyConnected !== false
+        ? TelemetryInsertRefusals.read()
+        : Promise.resolve(null),
     ]);
 
     return {
@@ -1713,6 +1897,12 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
       isInsertBackpressureActive: isBackpressureActive,
       failedMutations: doctorStats?.failedMutations ?? null,
       maxPartsPerPartition: doctorStats?.maxPartsPerPartition ?? null,
+      replicas: doctorStats?.replication?.replicas ?? null,
+      distributionQueue: doctorStats?.replication?.distributionQueue ?? null,
+      keeper: doctorStats?.replication?.keeper ?? null,
+      insertRefusals: insertRefusals,
+      // The telemetry kept past its retention (#12779).
+      retention: doctorStats?.retention ?? null,
     };
   },
   migrations: (): Promise<JSONObject> => {
@@ -1725,6 +1915,13 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
     const read: ClickhouseAnsweringDiskSnapshots =
       await getClickhouseDiskSnapshotsOfAnsweringReplicas({
         abortSignal: signal,
+      });
+    // When each fills (#12799): read beside the disks, never in place of them.
+    const outlooks: Map<string, ClickhouseDiskOutlook> =
+      await readClickhouseDiskOutlooks({
+        disks: read.disks,
+        now: new Date(),
+        waitMs: CLICKHOUSE_DISK_OUTLOOKS_DOCTOR_WAIT_MS,
       });
 
     return {
@@ -1739,6 +1936,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
             name: [disk.host, disk.diskName].filter(Boolean).join(" "),
             freeInBytes: disk.freeInBytes,
             totalInBytes: disk.totalInBytes,
+            forecast:
+              outlooks.get(getClickhouseDiskScope(disk.host, disk.diskName))
+                ?.forecast ?? null,
           };
         },
       ),
@@ -1754,8 +1954,15 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   queueWorkers: (): InstallationHealthQueueWorkers => {
     return readQueueWorkersContext();
   },
+  // As the Admin Dashboard is told: whether the Enterprise module loaded.
+  isEnterpriseEdition: (): boolean => {
+    return EnterpriseEdition.isLoaded();
+  },
   ownChecks: (): Promise<InstallationHealthOwnChecks | null> => {
     return OwnCheckRuns.getOwnChecks();
+  },
+  scheduledJobs: (): Promise<InstallationHealthScheduledJobs | null> => {
+    return readScheduledJobsVerdict();
   },
   selfHeartbeat: (): Promise<InstallationHealthSelfHeartbeat | null> => {
     return SelfHeartbeat.getSelfHeartbeat();
@@ -1790,6 +1997,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   },
   globalProbesBehind: (): Promise<Array<InstallationHealthProbeBehind>> => {
     return readGlobalProbesBehind();
+  },
+  globalRunners: (): Promise<GlobalRunnerHeartbeats | null> => {
+    return GlobalRunnerHeartbeatsReader.read();
   },
   probeWorkRefusals: (): Promise<ProbeWorkRefusals | null> => {
     return ProbeSchedulingFleetMetrics.readWorkRefusals();
@@ -2027,6 +2237,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
         },
       );
     },
+  customChannels: async (): Promise<Array<CustomChannelHealthFact> | null> => {
+    return await CustomChannelHealthReader.readChannelsThatAreOn();
+  },
 };
 
 // A reader that fails answers its fallback: one datastore down must not hide the rest.
@@ -2132,6 +2345,16 @@ export async function getInstallationHealthFacts(
         })
       : Promise.resolve(null),
   ]);
+
+  // Whether the global Runners heartbeat (#12963), in PostgreSQL; read beside the rest.
+  const globalRunnersRead: Promise<GlobalRunnerHeartbeats | null> =
+    isPostgresConnected && readers.globalRunners
+      ? readOr<GlobalRunnerHeartbeats | null>(
+          readers.globalRunners,
+          null,
+          "whether the global Runners heartbeat",
+        )
+      : Promise.resolve(null);
 
   const canReadQueues: boolean = isQueueValkeySeparate
     ? isQueueValkeyConnected === true
@@ -2257,6 +2480,8 @@ export async function getInstallationHealthFacts(
     extendedSendingChannels,
     ownChecks,
     selfHeartbeat,
+    scheduledJobs,
+    customChannels,
     queueWaits,
   ] = await Promise.all([
     reads.ask<JSONObject | null>({
@@ -2446,6 +2671,22 @@ export async function getInstallationHealthFacts(
       fallback: null,
       needs: [valkey],
     }),
+    // How each scheduled job's runs went, which is in Valkey too (#12929).
+    reads.ask<InstallationHealthScheduledJobs | null>({
+      check: InstallationHealthCheck.ScheduledJobs,
+      what: "how the scheduled jobs last ran",
+      read: readers.scheduledJobs,
+      fallback: null,
+      needs: [valkey],
+    }),
+    // The custom notification channels that are on, and how their pages go (#12943).
+    reads.ask<Array<CustomChannelHealthFact> | null>({
+      check: InstallationHealthCheck.CustomChannels,
+      what: "custom channels",
+      read: readers.customChannels,
+      fallback: null,
+      needs: [postgres],
+    }),
     // Where the queues are read, how long each one's oldest job has waited (#12931).
     canReadQueues
       ? reads.fact<Array<QueueWaitReading> | null>({
@@ -2535,6 +2776,22 @@ export async function getInstallationHealthFacts(
     }
   }
 
+  /*
+   * Whether the queues' findings can link to the Background Queues page
+   * (#12932). When it cannot be read, they link to pages every edition has.
+   */
+  let isEnterpriseEdition: boolean | undefined = undefined;
+
+  if (readers.isEnterpriseEdition) {
+    try {
+      isEnterpriseEdition = readers.isEnterpriseEdition();
+    } catch (err) {
+      isEnterpriseEdition = false;
+      logger.error("AdminHealth: could not read the edition for the doctor");
+      logger.error(err);
+    }
+  }
+
   const postgresMigrations: JSONObject | undefined = migrations?.[
     "postgres"
   ] as JSONObject | undefined;
@@ -2548,6 +2805,26 @@ export async function getInstallationHealthFacts(
       ? toNumberOrNull(status["totalPending"]) || 0
       : 0;
   };
+  // An upgrade to a newer release that stopped, read with the migrations (#12883).
+  const upgrade: InstallationHealthUpgrade | null = UpgradeHealthUtil.read(
+    migrations?.["upgrade"],
+  );
+  /*
+   * What the ClickHouse schema sync could not do, with whether data
+   * migrations are left that may change it, and the startup migrations that
+   * failed (#12891), read with the migrations.
+   */
+  const clickhouseSchema: InstallationHealthClickhouseSchema | null =
+    MigrationStepsHealthUtil.readClickhouseSchema(
+      migrations?.["clickhouseSchema"],
+      pendingOf(dataMigrations),
+    );
+  const startupMigrationFailures: Array<InstallationHealthStartupMigrationFailure> =
+    MigrationStepsHealthUtil.readStartupMigrationFailures(
+      (migrations?.["startupMigrations"] as JSONObject | undefined)?.[
+        "recentFailures"
+      ],
+    );
 
   for (const [status, runner] of [
     [postgresMigrations, "schema migrations"],
@@ -2586,6 +2863,12 @@ export async function getInstallationHealthFacts(
             getPendingMigrationFailure(dataMigrations),
         }
       : null,
+    // Only while there is one: facts without it are as before.
+    ...(upgrade ? { upgrade: upgrade } : {}),
+    ...(clickhouseSchema ? { clickhouseSchema: clickhouseSchema } : {}),
+    ...(startupMigrationFailures.length > 0
+      ? { startupMigrationFailures: startupMigrationFailures }
+      : {}),
     clickhouseDisks: clickhouseDisks,
     queues: queues
       .map((queue: unknown): InstallationHealthQueue => {
@@ -2597,6 +2880,14 @@ export async function getInstallationHealthFacts(
           // Null when Valkey would not say (#12927): never read as none.
           workers: toNumberOrNull(row["workers"]),
           overdue: toNumberOrNull(row["overdue"]),
+          // Its jobs that failed lately (#12932): null when unread, left out when not asked.
+          ...(row["recentFailures"] !== undefined
+            ? {
+                failures: QueueJobFailuresHealthUtil.toQueueFailures(
+                  row["recentFailures"],
+                ),
+              }
+            : {}),
         };
       })
       .filter((queue: { name: string }): boolean => {
@@ -2606,12 +2897,17 @@ export async function getInstallationHealthFacts(
     telemetryIngestRefusals: await telemetryIngestRefusalsRead,
     clockReadings: await clockReadingsRead,
     queueWorkers: queueWorkers,
+    ...(isEnterpriseEdition !== undefined
+      ? { isEnterpriseEdition: isEnterpriseEdition }
+      : {}),
     ownChecks: ownChecks,
+    scheduledJobs: scheduledJobs,
     // Only on a server that sends one: facts without it are as before.
     ...(selfHeartbeat ? { selfHeartbeat: selfHeartbeat } : {}),
     // What the QueueBacklog finding judges each queue by (#12931).
     queueWaits: queueWaits,
     globalProbesBehind: globalProbesBehind,
+    globalRunners: await globalRunnersRead,
     probeWorkRefusals: probeWorkRefusals,
     realtimeConnectionErrors: await realtimeConnectionErrorsRead,
     networkCheck: await networkCheckRead,
@@ -2623,6 +2919,7 @@ export async function getInstallationHealthFacts(
     uploadedCertificatesExpiring: uploadedCertificatesExpiring,
     enterpriseLicense: enterpriseLicense,
     extendedSendingChannels: extendedSendingChannels,
+    customChannels: customChannels,
     version: {
       current: AppVersion,
       latest: latestVersion,
@@ -2927,6 +3224,8 @@ router.get(
         logs,
         supportBundleLicense,
         doctorAnswer,
+        // Each limit, its last 30 days and when it runs out (#12799).
+        capacityAnswer,
         visitorAddresses,
         globalProbesBehind,
         probeWorkRefusals,
@@ -2976,6 +3275,11 @@ router.get(
           },
           null,
           "doctor diagnostics for support bundle",
+        ),
+        readOr<InstanceCapacityAnswer | null>(
+          getInstanceCapacityAnswer,
+          null,
+          "capacity for support bundle",
         ),
         readOr<JSONObject | null>(
           async (): Promise<JSONObject> => {
@@ -3074,6 +3378,9 @@ router.get(
         configWarnings: getRedactedConfigWarnings(),
         doctor: doctorAnswer
           ? (JSON.parse(JSON.stringify(doctorAnswer)) as JSONObject)
+          : null,
+        capacity: capacityAnswer
+          ? (JSON.parse(JSON.stringify(capacityAnswer)) as JSONObject)
           : null,
         doctorHistory: doctorHistory
           ? (JSON.parse(JSON.stringify(doctorHistory)) as JSONObject)

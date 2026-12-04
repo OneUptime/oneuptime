@@ -67,6 +67,7 @@ const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 const { CHANGED_DEFAULTS } = require("../../Scripts/Install/ChangedDefaults");
+const { DATA_DISK_URL } = require("../../Scripts/Install/DataDisk");
 const {
   APP_ANSWER_MARK,
   POSTGRES_MARK,
@@ -177,14 +178,19 @@ const running = (service, extra) => {
  * its volume, inside its container; the disk at Docker's root unless
  * given }, rendered (what `docker compose config --format json` renders),
  * composeUp (its result), images (`docker image ls`'s lines), imagesInUse
- * (`docker ps --all`'s) } -> runCommand(command, args, options), recording
- * each call, and what each was given on standard input (null for nothing)
- * in `inputs`, and the options of each in `options`.
+ * (`docker ps --all`'s), dockerName (the server `docker info` names) and
+ * dockerUnit (what `systemctl show` says of docker.service) } ->
+ * runCommand(command, args, options), recording each call, and what each
+ * was given on standard input (null for nothing) in `inputs`, the options
+ * of each in `options`, and the COMPOSE_FILE each `docker compose` call was
+ * given, null for none, in `composeFiles`.
  */
 const fakeDocker = (state) => {
   const calls = [];
   const inputs = [];
   const optionsGiven = [];
+  // The COMPOSE_FILE each `docker compose` call was given, null for none.
+  const composeFiles = [];
   const given = state || {};
   const containers =
     given.containers ||
@@ -201,6 +207,15 @@ const fakeDocker = (state) => {
     calls.push([command].concat(givenArgs).join(" "));
     inputs.push(options && options.input !== undefined ? options.input : null);
     optionsGiven.push(options || {});
+    if (givenArgs[0] === "compose") {
+      const env = (options && options.env) || {};
+
+      composeFiles.push(
+        Object.prototype.hasOwnProperty.call(env, "COMPOSE_FILE")
+          ? env.COMPOSE_FILE
+          : null,
+      );
+    }
     const ok = (stdout) => {
       return { status: 0, stdout: stdout, stderr: "" };
     };
@@ -247,6 +262,17 @@ const fakeDocker = (state) => {
       if (exec !== undefined) {
         return exec;
       }
+    }
+
+    // Whether Docker starts at boot (#12846).
+    if (command === "systemctl" && given.dockerUnit !== undefined) {
+      return ok(given.dockerUnit);
+    }
+
+    if (args[0] === "info" && given.dockerName) {
+      return ok(
+        `29.0.1|16000000000|/var/lib/docker|${given.dockerName}|[name=seccomp,profile=builtin]`,
+      );
     }
 
     if (command === "df") {
@@ -318,6 +344,7 @@ const fakeDocker = (state) => {
     calls: calls,
     inputs: inputs,
     options: optionsGiven,
+    composeFiles: composeFiles,
   };
 };
 
@@ -535,6 +562,7 @@ const runDoctor = async (options) => {
       },
       interfaces: {},
       now: NOW,
+      host: given.host,
       backupSchedule: given.backupSchedule,
       offsiteCheck: given.offsiteCheck,
     });
@@ -1027,6 +1055,38 @@ describe("the services", () => {
     ].join("\n");
 
     expect(logLinesOf(log, 2)).toEqual(["second", "Error: third | with a bar"]);
+  });
+});
+
+/*
+ * The files npm start hands Compose (#12841): WithConfig.sh adds
+ * docker-compose.override.yml to a COMPOSE_FILE that leaves it out, so the
+ * doctor's own Compose commands read it too, and check the services and
+ * containers npm start runs.
+ */
+describe("the files Compose reads", () => {
+  test("with COMPOSE_FILE in config.env, every Compose command of the doctor reads docker-compose.override.yml last, as npm start does", async () => {
+    const result = await runDoctor({
+      config: healthyConfig([
+        "COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml",
+      ]),
+      files: { "docker-compose.override.yml": "services: {}\n" },
+    });
+
+    expect(result.docker.composeFiles.length).toBeGreaterThan(0);
+    expect(new Set(result.docker.composeFiles)).toEqual(
+      new Set([
+        "docker-compose.yml:docker-compose.low-ram.yml:docker-compose.override.yml",
+      ]),
+    );
+  });
+
+  test("with no COMPOSE_FILE, Compose picks the files itself, as before", async () => {
+    const result = await runDoctor({
+      files: { "docker-compose.override.yml": "services: {}\n" },
+    });
+
+    expect(new Set(result.docker.composeFiles)).toEqual(new Set([null]));
   });
 });
 
@@ -3791,6 +3851,33 @@ describe("disk", () => {
   test("a disk it cannot measure says nothing", () => {
     expect(diskFindings(null, "/var/lib/docker")).toEqual([]);
   });
+
+  test("less than a fifth of its disk free is worth a look, with the guide's section on a larger disk (#12919)", () => {
+    const gigabytes = 1000 * 1000 * 1000;
+
+    expect(
+      diskFindings(60 * gigabytes, "/var/lib/docker", 400 * gigabytes),
+    ).toEqual([
+      finding(
+        "warn",
+        `Only 60 GB free at /var/lib/docker, 15% of its disk, where Docker keeps its images and data. OneUptime's databases grow with your data: free up space or give them a larger disk (${DATA_DISK_URL}), or OneUptime may stop when the disk fills.`,
+      ),
+    ]);
+    expect(
+      diskFindings(80 * gigabytes, "/var/lib/docker", 400 * gigabytes),
+    ).toEqual([finding("ok", "80 GB free for Docker's images and data.")]);
+  });
+
+  test("npm run doctor reads the size of the disk with what is free on it (#12919)", async () => {
+    // 60 GB free on the fake df's disk of 512 GB: 11%.
+    const result = await runDoctor({
+      docker: { free: 60 * 1000 * 1000 * 1000 },
+    });
+
+    expect(result.output).toContain(
+      "  ! Only 60 GB free at /var/lib/docker, 11% of its disk, where Docker keeps its images and data.",
+    );
+  });
 });
 
 describe("the disk each database's volume is on, read inside its container (#12825)", () => {
@@ -4509,6 +4596,52 @@ describe("npm run doctor", () => {
     expect(
       result.docker.calls.some((call) => call.indexOf("compose ps") !== -1),
     ).toBe(false);
+  });
+
+  // A Linux server started by systemd, named server-1, whose Docker answers.
+  const SERVER_1 = { platform: "linux", hostname: "server-1", systemd: true };
+
+  test("a Docker that does not start at boot: a warning that names sudo systemctl enable docker (#12846)", async () => {
+    const result = await runDoctor({
+      docker: {
+        dockerName: "server-1",
+        dockerUnit: "ActiveState=active\nUnitFileState=disabled\n",
+      },
+      host: SERVER_1,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toContain(
+      "  ! Docker does not start at boot (docker.service is disabled), so OneUptime will not come back after a reboot: run sudo systemctl enable docker.",
+    );
+    expect(result.docker.calls).toContain(
+      "systemctl show docker.service --property=ActiveState --property=UnitFileState",
+    );
+  });
+
+  test("a Docker that starts at boot says nothing; one systemd does not run is a note that the doctor could not tell (#12846)", async () => {
+    const enabled = await runDoctor({
+      docker: {
+        dockerName: "server-1",
+        dockerUnit: "ActiveState=active\nUnitFileState=enabled\n",
+      },
+      host: SERVER_1,
+    });
+
+    expect(enabled.output).not.toContain("at boot");
+
+    const snap = await runDoctor({
+      docker: {
+        dockerName: "server-1",
+        dockerUnit: "ActiveState=inactive\nUnitFileState=\n",
+      },
+      host: SERVER_1,
+    });
+
+    expect(snap.code).toBe(0);
+    expect(snap.output).toContain(
+      "  • Could not tell whether Docker starts at boot: systemd does not run it as docker.service. OneUptime comes back after a reboot only if Docker does, so make sure it starts at every boot.",
+    );
   });
 
   test("--logs shows the recent errors of every service, with the service named", async () => {
@@ -6226,7 +6359,29 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
 
     expect(oom[0].level).toBe("fix");
     expect(oom[0].message).toContain("OOMKilled");
-    expect(oom[0].fix).toContain("docker-compose.low-ram.yml");
+    // The low-RAM profile as config.env keeps it, as npm start and the guide say (#12848).
+    expect(oom[0].fix).toBe(
+      "Give Docker more RAM, or turn on the low-RAM profile, which runs monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
+    );
+
+    // With the profile on already, by the setting or by COMPOSE_FILE: the container's own limit.
+    for (const line of [
+      "ONEUPTIME_COMPOSE_OVERLAY=low-ram",
+      "COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml",
+    ]) {
+      expect(
+        serviceFindings(
+          ["app"],
+          [running("app", { State: "exited", ExitCode: 137, OOMKilled: true })],
+          () => {
+            return ["Killed"];
+          },
+          readSettings(`${line}\n`),
+        )[0].fix,
+      ).toBe(
+        "Give Docker more RAM. The low-RAM profile is on, and holds each container to a memory limit of its own: to raise this one's, set its mem_limit in docker-compose.override.yml, which npm start reads after the profile, then run npm start.",
+      );
+    }
 
     const collision = serviceFindings(
       ["probe-1"],

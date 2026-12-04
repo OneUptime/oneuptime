@@ -338,7 +338,7 @@ describe("GET /global-config/setup-checklist", () => {
     const read: ServerSetupChecklistAnswer | null =
       ServerSetupChecklistUtil.parseAnswer(result.body);
 
-    expect(read?.checks).toHaveLength(10);
+    expect(read?.checks).toHaveLength(11);
     expect(read?.openRequired).toEqual([
       ServerSetupCheckId.Email,
       ServerSetupCheckId.Https,

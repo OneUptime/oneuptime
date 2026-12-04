@@ -245,9 +245,14 @@ const ADMIN_LABELS: Record<string, Record<string, string>> = {
   [ENTERPRISE_PAGE]: {
     "Refresh license": "Refresh license",
   },
-  // Where the page sends a self-hosted admin to see the queues' workers (#12927).
+  /*
+   * Where the page sends a self-hosted admin to see the queues' workers
+   * (#12927), and the check OneUptime Health names when it cannot count
+   * them (#12759), a flat English key of the Admin locales.
+   */
   [ARCHITECTURE_PAGE]: {
     "OneUptime Health": "OneUptime Health",
+    "Queue workers": "Queue workers",
   },
 };
 
@@ -280,6 +285,12 @@ const ADMIN_PATHS: Record<string, Record<string, Array<string | null>>> = {
       null,
       "OneUptime Health",
       "Background Queues",
+    ],
+    // Each scheduled job's last run, on every edition (#12929).
+    "Admin Dashboard > OneUptime Health > Scheduled Jobs": [
+      null,
+      "OneUptime Health",
+      "Scheduled Jobs",
     ],
   },
 };

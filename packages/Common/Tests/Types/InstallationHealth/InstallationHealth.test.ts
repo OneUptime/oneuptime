@@ -9,6 +9,10 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_ADMIN_PATHS,
   INSTALLATION_HEALTH_CHECK_TITLES,
   INSTALLATION_HEALTH_SECONDS,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
@@ -22,6 +26,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_WORDS,
   InstallationHealthAnswer,
   InstallationHealthCheck,
+  InstallationHealthClickhouseSnapshot,
   InstallationHealthFacts,
   InstallationHealthFinding,
   InstallationHealthFindingId,
@@ -42,6 +47,19 @@ import InstallationHealthUtil, {
   VALKEY_MEMORY_WARN_PERCENT,
   VALKEY_REJECTED_CONNECTIONS_FIX_COUNT,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import {
+  ClickhouseInsertRefusalCode,
+  ClickhouseReplicasState,
+} from "../../../Types/AnalyticsDatabase/ClickhouseReplicationHealth";
+import { ClickhouseRetentionBacklog } from "../../../Types/AnalyticsDatabase/ClickhouseRetention";
+import {
+  InstanceCapacityForecast,
+  InstanceCapacityForecastBasis,
+} from "../../../Types/InstanceCapacity/InstanceCapacityForecast";
+import {
+  MarkdownHeading,
+  readMarkdownHeadings,
+} from "../../../Server/Types/MarkdownHeadings";
 import InstallationHealthSetupReason, {
   INSTALLATION_HEALTH_SETUP_REASON_WORDS,
   MAX_INSTALLATION_HEALTH_SETUP_REASON_LENGTH,
@@ -79,6 +97,7 @@ import ServerSetupChecklistUtil, {
   ServerSetupStatus,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import fs from "fs";
 import {
   BackupScriptOffsiteOutcome,
   BackupScriptRefusal,
@@ -186,9 +205,28 @@ function healthyFacts(
         totalInBytes: 100 * GB,
       },
     ],
-    // A server works it, and its scheduled jobs are on time (#12927).
-    queues: [{ name: "Worker", waiting: 3, workers: 2, overdue: 0 }],
+    /*
+     * A server works it, and its scheduled jobs are on time (#12927); none
+     * of its jobs failed in the last hour (#12932).
+     */
+    queues: [
+      {
+        name: "Worker",
+        waiting: 3,
+        workers: 2,
+        overdue: 0,
+        failures: {
+          lastFifteenMinutes: 0,
+          lastHour: 0,
+          lastAt: null,
+          job: null,
+          reason: null,
+        },
+      },
+    ],
     ownChecks: { alertsLateSince: null, capacityLateSince: null },
+    // Each scheduled job runs, and none keeps failing (#12929).
+    scheduledJobs: { notRunning: [], failing: [], skipped: [] },
     version: {
       current: "14.0.108",
       latest: "14.0.108",
@@ -196,6 +234,18 @@ function healthyFacts(
       isUpdateCheckDisabled: false,
     },
     serverSetup: checklist(),
+    // Its global Runner heartbeated a minute before the look (#12963).
+    globalRunners: {
+      runners: [
+        {
+          id: "runner-1",
+          name: "Global Runner",
+          lastAlive: EARLIER,
+          markedOfflineAt: null,
+        },
+      ],
+      silentBefore: "2026-11-10T09:26:00.000Z",
+    },
     ...overrides,
   };
 }
@@ -799,6 +849,40 @@ describe("ClickHouse's disk", () => {
     expect(only(withFree(5)).level).toBe(InstallationHealthLevel.Fix);
   });
 
+  test("the fix names the Helm value on Kubernetes, the server's disk on Docker Compose, and both ways when the server cannot tell (#12783)", () => {
+    const fixOn: (installKind: ServerInstallKind | undefined) => string = (
+      installKind: ServerInstallKind | undefined,
+    ): string => {
+      return only({
+        ...withFree(5),
+        serverSetup: checklist({ installKind }),
+      }).fixSentence!;
+    };
+
+    expect(fixOn(ServerInstallKind.Kubernetes)).toBe(
+      INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes,
+    );
+    expect(fixOn(ServerInstallKind.Kubernetes)).toContain(
+      "clickhouse.persistence.size",
+    );
+    expect(fixOn(ServerInstallKind.DockerCompose)).toBe(
+      INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerCompose,
+    );
+    expect(fixOn(ServerInstallKind.DockerCompose)).toContain(
+      "the server Docker Compose runs on",
+    );
+
+    const catalogue: string =
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClickhouseDisk].fix;
+
+    expect(fixOn(ServerInstallKind.Unknown)).toBe(catalogue);
+    expect(fixOn(undefined)).toBe(catalogue);
+    // A server whose setup checklist could not be read keeps it too.
+    expect(only({ ...withFree(5), serverSetup: null }).fixSentence).toBe(
+      catalogue,
+    );
+  });
+
   test("a disk with no size is left out", () => {
     expect(
       InstallationHealthUtil.evaluate(
@@ -807,6 +891,230 @@ describe("ClickHouse's disk", () => {
         }),
       ),
     ).toEqual([]);
+  });
+
+  describe("when it fills (#12799)", () => {
+    const FORECAST_NOW: number = Date.parse("2026-12-04T12:00:00.000Z");
+    const DAY: number = 24 * 60 * 60 * 1000;
+
+    // A 100 GB disk with `free` GB free, forecast to fill in `days`.
+    const filling: (data: {
+      name?: string;
+      free: number;
+      days: number;
+    }) => InstallationHealthFacts["clickhouseDisks"][number] = (data: {
+      name?: string;
+      free: number;
+      days: number;
+    }): InstallationHealthFacts["clickhouseDisks"][number] => {
+      return {
+        name: data.name ?? "clickhouse default",
+        freeInBytes: data.free * GB,
+        totalInBytes: 100 * GB,
+        forecast: {
+          state: "days",
+          days: data.days,
+          perDay: (data.free * GB) / data.days,
+          basis: InstanceCapacityForecastBasis.Partitions,
+          fullAt: new Date(FORECAST_NOW + data.days * DAY).toISOString(),
+        },
+      };
+    };
+
+    test("a disk forecast to fill within two weeks is worth a look, however much is free: when, and at what rate", () => {
+      const disk: InstallationHealthFacts["clickhouseDisks"][number] = filling({
+        free: 60,
+        days: 6,
+      });
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({ clickhouseDisks: [disk] }),
+      );
+
+      expect(finding.id).toBe(
+        InstallationHealthFindingId.ClickhouseDiskForecast,
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+      expect(finding.sentence).toBe(
+        `ClickHouse's disk clickhouse default fills in about 6 days, around ${InstallationHealthUtil.formatTime(disk.forecast!.fullAt!)}, at 10\u00A0GB a day: it has 60\u00A0GB free of 100\u00A0GB. When it fills, ClickHouse stops saving telemetry.`,
+      );
+      // The Admin Dashboard writes the days in its reader's plural, and the day on their clock.
+      expect(finding.plurals).toEqual({
+        days: { one: "{{count}} day", other: "{{count}} days", count: 6 },
+      });
+      expect(finding.times).toEqual({ date: disk.forecast!.fullAt });
+      expect(finding.adminPath).toBe(
+        INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+      );
+      expect(finding.guidePath).toBe(
+        INSTALLATION_HEALTH_GUIDES.clickhouseDiskForecast,
+      );
+    });
+
+    test("within three days, or as short of room as the fullest disk's fix, it is something to fix", () => {
+      expect(
+        only(
+          healthyFacts({ clickhouseDisks: [filling({ free: 60, days: 2.5 })] }),
+        ).level,
+      ).toBe(InstallationHealthLevel.Fix);
+      expect(
+        only(
+          healthyFacts({ clickhouseDisks: [filling({ free: 5, days: 10 })] }),
+        ).level,
+      ).toBe(InstallationHealthLevel.Fix);
+      // Less than a day still reads as about a day.
+      expect(
+        only(
+          healthyFacts({ clickhouseDisks: [filling({ free: 1, days: 0.5 })] }),
+        ).sentence,
+      ).toContain("fills in about 1 day,");
+    });
+
+    test("one finding a disk: the fullest disk filling soon says when; another disk filling soon is its own finding", () => {
+      // The fullest disk is the one filling: its forecast alone.
+      expect(
+        ids(
+          InstallationHealthUtil.evaluate(
+            healthyFacts({ clickhouseDisks: [filling({ free: 15, days: 6 })] }),
+          ),
+        ),
+      ).toEqual([InstallationHealthFindingId.ClickhouseDiskForecast]);
+
+      // The fullest is not growing, another fills in six days: both.
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            clickhouseDisks: [
+              {
+                name: "chi-0-0 default",
+                freeInBytes: 15 * GB,
+                totalInBytes: 100 * GB,
+              },
+              filling({ name: "chi-0-1 default", free: 60, days: 6 }),
+            ],
+          }),
+        );
+
+      expect(ids(findings).sort()).toEqual(
+        [
+          InstallationHealthFindingId.ClickhouseDisk,
+          InstallationHealthFindingId.ClickhouseDiskForecast,
+        ].sort(),
+      );
+    });
+
+    test("the disk that fills soonest is named", () => {
+      expect(
+        only(
+          healthyFacts({
+            clickhouseDisks: [
+              filling({ name: "chi-0-0 default", free: 60, days: 10 }),
+              filling({ name: "chi-0-1 default", free: 60, days: 4 }),
+            ],
+          }),
+        ).values["disk"],
+      ).toBe("chi-0-1 default");
+    });
+
+    test("a disk filling later, not growing, too new to tell or not read says nothing", () => {
+      const roomy: InstallationHealthFacts["clickhouseDisks"][number] = {
+        name: "clickhouse default",
+        freeInBytes: 60 * GB,
+        totalInBytes: 100 * GB,
+      };
+
+      for (const forecast of [
+        filling({ free: 60, days: 14 }).forecast,
+        {
+          state: "not-growing",
+          perDay: 0,
+          basis: InstanceCapacityForecastBasis.Samples,
+        },
+        { state: "not-enough-history", perDay: null, basis: null },
+        // Days, with no day it fills on: a server from before it was kept.
+        { state: "days", days: 6, perDay: null, basis: null },
+        null,
+        undefined,
+      ] as Array<InstanceCapacityForecast | null | undefined>) {
+        expect(
+          InstallationHealthUtil.evaluate(
+            healthyFacts({ clickhouseDisks: [{ ...roomy, forecast }] }),
+          ),
+        ).toEqual([]);
+      }
+    });
+
+    test("the fix names the install's resize step, and keeping less telemetry", () => {
+      const fixOn: (installKind: ServerInstallKind | undefined) => string = (
+        installKind: ServerInstallKind | undefined,
+      ): string => {
+        return only(
+          healthyFacts({
+            clickhouseDisks: [filling({ free: 60, days: 6 })],
+            serverSetup: checklist({ installKind }),
+          }),
+        ).fixSentence!;
+      };
+
+      expect(fixOn(ServerInstallKind.Kubernetes)).toBe(
+        INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes,
+      );
+      expect(fixOn(ServerInstallKind.DockerCompose)).toBe(
+        INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerCompose,
+      );
+      // Where the install cannot be told: this finding's own, with retention too.
+      expect(fixOn(undefined)).toBe(
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseDiskForecast
+        ].fix,
+      );
+
+      for (const installKind of [
+        ServerInstallKind.Kubernetes,
+        ServerInstallKind.DockerCompose,
+        undefined,
+      ]) {
+        expect(fixOn(installKind)).toContain("lower its retention");
+        expect(fixOn(installKind)).toContain("automatic pruning");
+      }
+    });
+
+    test("its guide is the section of the ClickHouse Disk page that says how it fills", () => {
+      const [page, anchor]: Array<string> =
+        INSTALLATION_HEALTH_GUIDES.clickhouseDiskForecast.split("#");
+
+      expect(page).toBe("/docs/self-hosted/clickhouse-disk");
+      expect(
+        readMarkdownHeadings(
+          fs.readFileSync(
+            path.join(
+              REPOSITORY_ROOT,
+              "packages/App/FeatureSet/Docs/Content/en/self-hosted/clickhouse-disk.md",
+            ),
+            "utf8",
+          ),
+        ).map((heading: MarkdownHeading): string => {
+          return heading.anchor;
+        }),
+      ).toContain(anchor);
+    });
+
+    test("read back in a browser, the finding keeps its days and its day", () => {
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: healthyFacts({
+            clickhouseDisks: [filling({ free: 60, days: 6 })],
+          }),
+          addressProof: null,
+          checkedAt: "2026-12-04T12:00:00.000Z",
+        },
+      );
+
+      expect(
+        InstallationHealthUtil.parseAnswer(
+          JSON.parse(JSON.stringify(answer)) as unknown,
+        )?.findings,
+      ).toEqual(answer.findings);
+    });
   });
 
   test("bytes as people read a disk", () => {
@@ -1514,6 +1822,17 @@ describe("worst first", () => {
   });
 });
 
+/*
+ * The values a fix says and its words do not, each filled wherever the
+ * finding is: the commands that free the telemetry past its retention
+ * (#12779), whose tables and partitions the words name.
+ */
+const FIX_ONLY_VALUES: Partial<
+  Record<InstallationHealthFindingId, Array<string>>
+> = {
+  [InstallationHealthFindingId.RetentionNotApplied]: ["materialize", "drop"],
+};
+
 describe("the words", () => {
   test("every finding's words, fix and title are filled from its own values, with no placeholder left", () => {
     for (const id of Object.values(InstallationHealthFindingId)) {
@@ -1521,9 +1840,11 @@ describe("the words", () => {
         INSTALLATION_HEALTH_WORDS[id];
       const placeholders: Array<string> = getTemplatePlaceholders(words.words);
 
-      // The fix uses no value the words do not.
+      // The fix uses no value the words do not, but the commands only it gives.
       for (const placeholder of getTemplatePlaceholders(words.fix)) {
-        expect(placeholders).toContain(placeholder);
+        expect([...placeholders, ...(FIX_ONLY_VALUES[id] || [])]).toContain(
+          placeholder,
+        );
       }
 
       expect(words.title.length).toBeGreaterThan(0);
@@ -2525,6 +2846,423 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
         }),
       );
       expect(partsFix.level).toBe(InstallationHealthLevel.Fix);
+    });
+  });
+
+  /*
+   * #12765: a ClickHouse table whose Keeper session expired - Keeper down,
+   * its disk full - turns read-only and ClickHouse refuses every insert
+   * into it, while it still answers a ping.
+   */
+  describe("ClickHouse tables that refuse inserts (#12765)", () => {
+    const AT: string = "2026-12-04T10:00:00.000Z";
+
+    function replicas(
+      overrides: Partial<ClickhouseReplicasState> = {},
+    ): ClickhouseReplicasState {
+      return {
+        tables: 38,
+        readOnlyTables: 0,
+        sessionExpiredTables: 0,
+        maxDelaySeconds: 0,
+        missingReplicas: 0,
+        readOnlyTableNames: [],
+        ...overrides,
+      };
+    }
+
+    // A healthy single node, as the doctor reads it.
+    function healthyClickhouse(
+      overrides: Partial<InstallationHealthClickhouseSnapshot> = {},
+    ): InstallationHealthClickhouseSnapshot {
+      return {
+        isInsertBackpressureActive: false,
+        failedMutations: 0,
+        maxPartsPerPartition: null,
+        replicas: replicas(),
+        distributionQueue: {
+          files: 0,
+          failingFiles: 0,
+          maxErrorCount: 0,
+          failingTable: null,
+        },
+        keeper: { sessions: 1, expiredSessions: 0, errorCode: null },
+        insertRefusals: [],
+        ...overrides,
+      };
+    }
+
+    test("a healthy single node says nothing, nor one whose replication could not be read", () => {
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({ clickhouseHealth: healthyClickhouse() }),
+        ),
+      ).toEqual([]);
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              replicas: null,
+              distributionQueue: null,
+              keeper: null,
+              insertRefusals: null,
+            }),
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("a read-only table is something to fix, named, with the commands that bring it back", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          clickhouseHealth: healthyClickhouse({
+            replicas: replicas({
+              readOnlyTables: 1,
+              readOnlyTableNames: ["oneuptime.LogItemV3Local"],
+            }),
+          }),
+        }),
+      );
+
+      expect(finding.id).toBe(
+        InstallationHealthFindingId.ClickhouseReplicasReadOnly,
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.sentence).toBe(
+        "1 ClickHouse table is read-only (oneuptime.LogItemV3Local). ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+      );
+      expect(finding.plurals).toEqual({
+        readOnly: {
+          ...INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
+          count: 1,
+        },
+      });
+      expect(finding.fixSentence).toContain("Free ClickHouse's disk");
+      expect(finding.fixSentence).toContain("SYSTEM RESTART REPLICA");
+      expect(finding.fixSentence).toContain("SYSTEM RESTORE REPLICA");
+      expect(finding.adminPath).toBe(
+        INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+      );
+    });
+
+    test("tables read-only since Keeper's session expired say so, and that ClickHouse cannot reach Keeper", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              replicas: replicas({
+                readOnlyTables: 7,
+                sessionExpiredTables: 7,
+                readOnlyTableNames: [
+                  "oneuptime.ExceptionItemV3Local",
+                  "oneuptime.LogItemV3Local",
+                  "oneuptime.MetricItemV3Local",
+                  "oneuptime.MonitorLogV4Local",
+                  "oneuptime.SpanItemV3Local",
+                ],
+              }),
+              keeper: { sessions: 1, expiredSessions: 1, errorCode: null },
+            }),
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        InstallationHealthFindingId.ClickhouseReplicasReadOnly,
+        InstallationHealthFindingId.ClickhouseKeeperUnreachable,
+      ]);
+      expect(findings[0]!.words).toBe(
+        INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
+      );
+      expect(findings[0]!.sentence).toBe(
+        "7 ClickHouse tables are read-only (oneuptime.ExceptionItemV3Local, oneuptime.LogItemV3Local, oneuptime.MetricItemV3Local, oneuptime.MonitorLogV4Local, oneuptime.SpanItemV3Local, …) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+      );
+      expect(findings[1]!.level).toBe(InstallationHealthLevel.Fix);
+      expect(findings[1]!.sentence).toBe(
+        "ClickHouse cannot reach Keeper, so its tables turn read-only and it refuses every telemetry insert.",
+      );
+    });
+
+    test("a ClickHouse that answers with a Keeper error cannot reach Keeper", () => {
+      expect(
+        only(
+          healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              keeper: { sessions: 0, expiredSessions: 0, errorCode: "999" },
+            }),
+          }),
+        ).id,
+      ).toBe(InstallationHealthFindingId.ClickhouseKeeperUnreachable);
+    });
+
+    test("files stuck in the distributed insert queue are worth a look; files on their way are not", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          clickhouseHealth: healthyClickhouse({
+            distributionQueue: {
+              files: 130,
+              failingFiles: 120,
+              maxErrorCount: 57,
+              failingTable: "LogItemV3",
+            },
+          }),
+        }),
+      );
+
+      expect(finding.id).toBe(
+        InstallationHealthFindingId.ClickhouseDistributionQueue,
+      );
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+      expect(finding.sentence).toBe(
+        "ClickHouse holds 120 files of telemetry for LogItemV3 that it could not pass on to its shards, after 57 failed tries. That telemetry is not saved until they go through.",
+      );
+      expect(finding.fixSentence).toContain("SYSTEM FLUSH DISTRIBUTED");
+
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              distributionQueue: {
+                files: 40,
+                failingFiles: 0,
+                maxErrorCount: 0,
+                failingTable: null,
+              },
+            }),
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("an insert refused with TABLE_IS_READ_ONLY: which table, why and when, and the read-only fix", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({
+          clickhouseHealth: healthyClickhouse({
+            insertRefusals: [
+              {
+                table: "LogItemV3",
+                code: ClickhouseInsertRefusalCode.TableIsReadOnly,
+                at: AT,
+              },
+            ],
+          }),
+        }),
+      );
+
+      expect(finding.id).toBe("clickhouse-inserts-refused-242");
+      expect(finding.level).toBe(InstallationHealthLevel.Fix);
+      expect(finding.sentence).toBe(
+        "ClickHouse refused inserts into Log: TABLE_IS_READ_ONLY, most recently at 2026-12-04 10:00 UTC. That telemetry was not saved.",
+      );
+      expect(finding.times).toEqual({ time: AT });
+      expect(finding.fix).toBe(
+        INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseReplicasReadOnly
+        ].fix,
+      );
+    });
+
+    test("each reason its own finding and fix: a full disk's for how the server was installed, Keeper's, a password's", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            serverSetup: checklist({
+              installKind: ServerInstallKind.Kubernetes,
+            }),
+            clickhouseHealth: healthyClickhouse({
+              insertRefusals: [
+                {
+                  table: "SpanItemV3",
+                  code: ClickhouseInsertRefusalCode.AuthenticationFailed,
+                  at: AT,
+                },
+                {
+                  table: "MetricItemV3",
+                  code: ClickhouseInsertRefusalCode.KeeperException,
+                  at: AT,
+                },
+                {
+                  table: "LogItemV3",
+                  code: ClickhouseInsertRefusalCode.NotEnoughSpace,
+                  at: AT,
+                },
+                {
+                  table: "SpanItemV3",
+                  code: ClickhouseInsertRefusalCode.NotEnoughSpace,
+                  at: "2026-12-04T09:59:00.000Z",
+                },
+              ],
+            }),
+          }),
+        );
+
+      expect(
+        findings.map(
+          (finding: InstallationHealthFinding): [string, string | null] => {
+            return [finding.id, finding.fix];
+          },
+        ),
+      ).toEqual([
+        [
+          "clickhouse-inserts-refused-243",
+          INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes,
+        ],
+        [
+          "clickhouse-inserts-refused-999",
+          INSTALLATION_HEALTH_WORDS[
+            InstallationHealthFindingId.ClickhouseKeeperUnreachable
+          ].fix,
+        ],
+        [
+          "clickhouse-inserts-refused-516",
+          INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+        ],
+      ]);
+      expect(findings[0]!.sentence).toBe(
+        "ClickHouse refused inserts into Log, Span: NOT_ENOUGH_SPACE, most recently at 2026-12-04 10:00 UTC. That telemetry was not saved.",
+      );
+    });
+
+    test("read back in a browser, a refusal keeps its time to write the reader's way, and a count its plural", () => {
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: healthyFacts({
+            clickhouseHealth: healthyClickhouse({
+              replicas: replicas({
+                readOnlyTables: 2,
+                readOnlyTableNames: [
+                  "oneuptime.LogItemV3Local",
+                  "oneuptime.SpanItemV3Local",
+                ],
+              }),
+              insertRefusals: [
+                {
+                  table: "LogItemV3",
+                  code: ClickhouseInsertRefusalCode.TableIsReadOnly,
+                  at: AT,
+                },
+              ],
+            }),
+          }),
+          addressProof: null,
+          checkedAt: AT,
+        },
+      );
+
+      expect(
+        InstallationHealthUtil.parseAnswer(
+          JSON.parse(JSON.stringify(answer)) as unknown,
+        )?.findings,
+      ).toEqual(answer.findings);
+    });
+  });
+
+  describe("Telemetry ClickHouse keeps past its retention (#12779)", () => {
+    const BACKLOG: ClickhouseRetentionBacklog = {
+      bytes: 212 * GB,
+      tables: [
+        {
+          table: "LogItemV3Local",
+          bytes: 202 * GB,
+          partitions: 6,
+          oldestPartitionId: "20261112",
+          newestPartitionId: "20261117",
+        },
+        {
+          table: "SpanItemV3Local",
+          bytes: 10 * GB,
+          partitions: 1,
+          oldestPartitionId: "20261120",
+          newestPartitionId: "20261120",
+        },
+      ],
+      tableCount: 2,
+      database: "oneuptime",
+      cluster: "oneuptime",
+    };
+
+    function clickhouse(
+      retention: ClickhouseRetentionBacklog | null | undefined,
+    ): InstallationHealthClickhouseSnapshot {
+      return {
+        isInsertBackpressureActive: false,
+        failedMutations: 0,
+        maxPartsPerPartition: null,
+        retention: retention,
+      };
+    }
+
+    test("telemetry past its retention: a warning naming the tables, their days and the size, with the commands that free the oldest", () => {
+      const finding: InstallationHealthFinding = only(
+        healthyFacts({ clickhouseHealth: clickhouse(BACKLOG) }),
+      );
+
+      expect(finding.id).toBe("retention-not-applied");
+      expect(finding.id).toBe(InstallationHealthFindingId.RetentionNotApplied);
+      expect(finding.level).toBe(InstallationHealthLevel.Warn);
+      expect(finding.title).toBe("Telemetry past its retention");
+      expect(finding.sentence).toBe(
+        "ClickHouse still keeps 212\u00A0GB of telemetry it should have deleted at least two days ago, in these tables and partitions: Log 202\u00A0GB, 2026-11-12 – 2026-11-17; Span 10\u00A0GB, 2026-11-20. Its disk fills faster than the retention settings allow.",
+      );
+      expect(finding.fixSentence).toBe(
+        "ClickHouse deletes expired telemetry in its background merges, which a nearly full disk or a failed mutation stops: fix those first. Then have ClickHouse apply the retention to each partition past it, oldest first, in clickhouse-client, and follow that in system.mutations: ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' MATERIALIZE TTL IN PARTITION ID '20261112'. To free the room at once, drop the partition instead: ALTER TABLE oneuptime.LogItemV3Local ON CLUSTER 'oneuptime' DROP PARTITION ID '20261112' SETTINGS max_partition_size_to_drop = 0.",
+      );
+      expect(finding.adminPath).toBe(
+        INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+      );
+      expect(finding.guidePath).toBe(
+        INSTALLATION_HEALTH_GUIDES.clickhouseRetention,
+      );
+    });
+
+    test("retention applied on time, unread, or not read by a server from before it, says nothing", () => {
+      for (const retention of [
+        { ...BACKLOG, bytes: 0, tables: [], tableCount: 0 },
+        null,
+        undefined,
+      ]) {
+        expect(
+          InstallationHealthUtil.evaluate(
+            healthyFacts({ clickhouseHealth: clickhouse(retention) }),
+          ),
+        ).toEqual([]);
+      }
+    });
+
+    test("its guide is the section of the ClickHouse Disk page that says how to free it", () => {
+      const [page, anchor]: Array<string> =
+        INSTALLATION_HEALTH_GUIDES.clickhouseRetention.split("#");
+
+      expect(page).toBe("/docs/self-hosted/clickhouse-disk");
+      expect(
+        readMarkdownHeadings(
+          fs.readFileSync(
+            path.join(
+              REPOSITORY_ROOT,
+              "packages/App/FeatureSet/Docs/Content/en/self-hosted/clickhouse-disk.md",
+            ),
+            "utf8",
+          ),
+        ).map((heading: MarkdownHeading): string => {
+          return heading.anchor;
+        }),
+      ).toContain(anchor);
+    });
+
+    test("read back in a browser, the finding keeps its words, its commands and its guide", () => {
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: healthyFacts({ clickhouseHealth: clickhouse(BACKLOG) }),
+          addressProof: null,
+          checkedAt: "2026-12-04T10:00:00.000Z",
+        },
+      );
+
+      expect(answer.findings).toHaveLength(1);
+      expect(
+        InstallationHealthUtil.parseAnswer(
+          JSON.parse(JSON.stringify(answer)) as unknown,
+        )?.findings,
+      ).toEqual(answer.findings);
     });
   });
 

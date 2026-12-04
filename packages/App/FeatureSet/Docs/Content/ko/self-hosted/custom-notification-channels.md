@@ -187,6 +187,14 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 각 시도의 결과는 채널 이름과 서비스가 응답한 상태와 함께 그 사람의 온콜 로그에 남으며, URL은 남지 않습니다. 전달되지 않은 호출이 온콜 정책을 멈추지는 않습니다. 아무도 확인하지 않으면 평소처럼 에스컬레이션됩니다. 서비스가 사람들에게 연락하는 유일한 방법이라면 규칙 뒤쪽에 이메일이나 SMS 규칙을 남겨 두세요.
 
+### When a Channel Stops Delivering
+
+On the **사용자 지정 채널** page, each channel's **상태** says how its pages go. **실패 중** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+
+While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#이메일이나-프로브가-멈추면-알림-받기), and once more when the channels deliver again.
+
+The next page or **테스트 보내기** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+
 ## 테스트 요청
 
 Admin Dashboard의 페이지나 각자의 알림 방법에 있는 **테스트 보내기**는 `event`를 `test`로, 버튼을 누른 사람을 `user`로, `notificationId`, `record`, `actions`를 `null`로 설정한 요청을 보냅니다. 실제 호출이 오기 전에 서비스를 시험해 보는 데 사용하세요.

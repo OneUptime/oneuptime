@@ -115,6 +115,23 @@ jest.mock(
   },
 );
 
+// The background jobs that failed (#12932) are read from the server too.
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/BackgroundJobFailuresSummary",
+  () => {
+    const react: typeof React = jest.requireActual("react") as typeof React;
+
+    return {
+      __esModule: true,
+      default: () => {
+        return react.createElement("div", {
+          "data-testid": "background-job-failures-summary",
+        });
+      },
+    };
+  },
+);
+
 jest.mock(
   "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ReceivingHistorySummary",
   () => {

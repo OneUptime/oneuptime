@@ -9,6 +9,8 @@ import QueueLiveness, {
   QueueLivenessAnswer,
   QueueWorkerRelease,
 } from "Common/Server/Infrastructure/QueueLiveness";
+import QueueJobFailures from "Common/Server/Utils/InstanceHealth/QueueJobFailures";
+import { InstallationHealthQueueFailures } from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { ClickhouseDatabase as ClickhouseDatabaseName } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
@@ -25,6 +27,13 @@ import {
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import { getTelemetryIngestionBySignal } from "Common/Server/Utils/InstanceHealth/TelemetryIngestion";
+import {
+  ClickhouseReplicationReading,
+  readClickhouseReplicationHealth,
+} from "Common/Server/Utils/AnalyticsDatabase/ClickhouseReplicationReader";
+import { readClickhouseRetentionBacklog } from "Common/Server/Utils/AnalyticsDatabase/ClickhousePartitionFootprint";
+import { addClickhouseDiskOutlooks } from "Common/Server/Utils/InstanceHealth/ClickhouseDiskForecasts";
+import { ClickhouseRetentionBacklog } from "Common/Types/AnalyticsDatabase/ClickhouseRetention";
 
 /*
  * ---------------------------------------------------------------------------
@@ -164,6 +173,8 @@ export async function getClickhouseStats(): Promise<JSONObject> {
     diskByNode: [],
     // The replicas that did not answer, whose disks are not listed (#12759).
     unansweredReplicas: [],
+    // The telemetry kept past its retention on every disk (#12779); null when unread.
+    pastRetentionInBytes: null,
     topTables: [],
     localTableSizesByShard: [],
   };
@@ -247,6 +258,9 @@ export async function getClickhouseStats(): Promise<JSONObject> {
         freeSum += freeInBytes;
       }
 
+      // Each disk's forecast and its last 30 days (#12799); left out where unread.
+      await addClickhouseDiskOutlooks(nodes);
+
       result["connected"] = true;
       result["diskByNode"] = nodes;
       result["unansweredReplicas"] = read.unansweredReplicas;
@@ -254,6 +268,24 @@ export async function getClickhouseStats(): Promise<JSONObject> {
       result["diskFreeInBytes"] = nodes.length > 0 ? freeSum : null;
     } catch (err) {
       logger.error("AdminHealth: failed to read ClickHouse disk capacity");
+      logger.error(err);
+    }
+
+    /*
+     * What of the disks is telemetry ClickHouse should have deleted at least
+     * two days ago (#12779): every replica's copy, as the disks hold them.
+     * Unknown when the cluster could not be asked.
+     */
+    try {
+      const retention: ClickhouseRetentionBacklog | null =
+        await readClickhouseRetentionBacklog(client);
+
+      result["connected"] = true;
+      result["pastRetentionInBytes"] = retention ? retention.bytes : null;
+    } catch (err) {
+      logger.error(
+        "AdminHealth: failed to read the ClickHouse telemetry past its retention",
+      );
       logger.error(err);
     }
 
@@ -406,6 +438,11 @@ export async function getQueueRedisStats(): Promise<JSONObject | null> {
  * the release each runs, and its scheduled jobs overdue by more than five
  * minutes (QueueLiveness). A queue whose counts could not be read is
  * { name, error: true, errorMessage }, with what was read of its workers.
+ *
+ * And its jobs that failed in the last hour, counted by name (#12932,
+ * QueueJobFailures): recentFailures, with the latest failure's job and
+ * reason - secrets taken out - or null when they could not be read. Read
+ * for every queue in one round trip.
  */
 export async function getQueueStats(): Promise<JSONArray> {
   const stats: JSONArray = [];
@@ -413,6 +450,9 @@ export async function getQueueStats(): Promise<JSONArray> {
   const liveness: Array<QueueLivenessAnswer> = await QueueLiveness.read({
     queueNames: SUPPORT_QUEUE_NAMES,
   });
+
+  const recentFailures: Map<string, InstallationHealthQueueFailures> | null =
+    await QueueJobFailures.readQueues(SUPPORT_QUEUE_NAMES);
 
   for (const [index, queueName] of SUPPORT_QUEUE_NAMES.entries()) {
     const read: QueueLivenessAnswer | undefined = liveness[index];
@@ -424,6 +464,16 @@ export async function getQueueStats(): Promise<JSONArray> {
         },
       ),
       overdue: read ? read.overdue : null,
+    };
+    const failed: InstallationHealthQueueFailures | undefined =
+      recentFailures?.get(queueName);
+    const failures: JSONObject = {
+      recentFailures: failed
+        ? {
+            ...failed,
+            reason: failed.reason ? scrubSecretsFromText(failed.reason) : null,
+          }
+        : null,
     };
 
     try {
@@ -439,6 +489,7 @@ export async function getQueueStats(): Promise<JSONArray> {
         repeatable: queueStats.repeatable,
         total: queueStats.total,
         ...workers,
+        ...failures,
         error: false,
       });
     } catch (err) {
@@ -447,6 +498,7 @@ export async function getQueueStats(): Promise<JSONArray> {
       stats.push({
         name: queueName,
         ...workers,
+        ...failures,
         error: true,
         // Why, for OneUptime Health's doctor (#12759).
         errorMessage: scrubSecretsFromText(
@@ -1956,11 +2008,18 @@ export interface ClickhouseDoctorHealthSnapshot {
    * run, and the doctor says so (#12759).
    */
   failures: Array<string>;
+  // Read-only tables, the distributed insert queue and Keeper (#12765).
+  replication: ClickhouseReplicationReading | null;
+  // The telemetry kept past its retention (#12779); null when unread.
+  retention: ClickhouseRetentionBacklog | null;
 }
 
 /*
  * Lightweight, bounded ClickHouse health snapshot for /api/admin/health/doctor:
  * failed mutations and the highest active part count in any single partition.
+ * And read-only tables, the distributed insert queue and the Keeper session
+ * (#12765): three small aggregates, each of which fails alone. And the
+ * telemetry kept past its retention (#12779): one read of system.parts.
  * The doctor's signal aborts its queries at the read's deadline (#12760):
  * one left running would hold a socket for up to 58 s.
  */
@@ -1978,6 +2037,8 @@ export async function getClickhouseDoctorHealth(options?: {
     failedMutations: null,
     maxPartsPerPartition: null,
     failures: [],
+    replication: null,
+    retention: null,
   };
 
   try {
@@ -2042,6 +2103,39 @@ export async function getClickhouseDoctorHealth(options?: {
       `the active parts: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
     );
   }
+
+  if (options?.abortSignal?.aborted) {
+    return snapshot;
+  }
+
+  const [replication, retention]: [
+    ClickhouseReplicationReading,
+    ClickhouseRetentionBacklog | null,
+  ] = await Promise.all([
+    // A part that could not be read is named: its check did not run (#12759).
+    readClickhouseReplicationHealth(client, {
+      onFailure: (what: string, err: unknown): void => {
+        snapshot.failures.push(
+          `${what}: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
+        );
+      },
+      abortSignal: options?.abortSignal,
+    }),
+    // One read of system.parts; unread is unknown, never "on time" (#12779).
+    readClickhouseRetentionBacklog(client, new Date(), {
+      abortSignal: options?.abortSignal,
+    }).catch((err: unknown): ClickhouseRetentionBacklog | null => {
+      logger.debug("AdminHealth: clickhouse doctor retention probe failed");
+      logger.debug(err);
+      snapshot.failures.push(
+        `the telemetry past its retention: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
+      );
+      return null;
+    }),
+  ]);
+
+  snapshot.replication = replication;
+  snapshot.retention = retention;
 
   return snapshot;
 }
