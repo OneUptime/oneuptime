@@ -77,6 +77,7 @@ import { isEmptyErrorPhrase } from "../../Types/Exception/ErrorMessageRule";
 import Exception from "../../Types/Exception/Exception";
 import NotFoundException from "../../Types/Exception/NotFoundException";
 import { sendUnexplainedError } from "./UnexplainedServerError";
+import { withServerErrorReference } from "./ServerErrorReference";
 import {
   RequestBodyRefusal,
   readRequestBodyRefusal,
@@ -604,6 +605,27 @@ const statusOf: (exception: Exception) => number = (
   return StatusCode.isValidStatusCode(exception.code) ? exception.code : 500;
 };
 
+/*
+ * A refusal of what the client sent - a route's next(err) with a
+ * BadDataException, a NotAuthenticatedException and the rest of the 4xx
+ * that say the fault is the client's - is logged at debug and counted by
+ * its route, as Response.sendErrorResponse logs one (#10768): it comes from
+ * anyone. Everything else, every 5xx, is logged at error, with the
+ * request's attributes: its line carries the request's reference, which
+ * the answer names (#12828).
+ */
+const logHandledError: (req: ExpressRequest, err: unknown) => void = (
+  req: ExpressRequest,
+  err: unknown,
+): void => {
+  if (err instanceof Exception && isClientRefusal(err, statusOf(err))) {
+    ClientRefusalLog.log(req, err, statusOf(err));
+    return;
+  }
+
+  logger.error(err, getLogAttributesFromRequest(req as OneUptimeRequest));
+};
+
 /**
  * The last-resort error handler: whatever it writes is what the browser reads,
  * so its job is to preserve the diagnosis rather than flatten it.
@@ -651,17 +673,17 @@ export const expressErrorHandler: (
   }
 
   /*
-   * A refusal of what the client sent - a route's next(err) with a
-   * BadDataException, a NotAuthenticatedException and the rest of the 4xx
-   * that say the fault is the client's - is logged at debug and counted by
-   * its route, as Response.sendErrorResponse logs one (#10768): it comes
-   * from anyone. Everything else, every 5xx, is logged at error.
+   * A promise is logged once it settles, as what it was rejected with
+   * (below): logged as it was handed on, its line held no error and no
+   * stack to find by the answer's reference (#12828).
    */
-  if (err instanceof Exception && isClientRefusal(err, statusOf(err))) {
-    ClientRefusalLog.log(_req, err, statusOf(err));
-  } else {
-    logger.error(err, getLogAttributesFromRequest(_req as OneUptimeRequest));
+  if (!(err instanceof Promise)) {
+    logHandledError(_req, err);
   }
+
+  // The id of the request, whose reference a 5xx answer names (#12828).
+  const requestId: string | undefined = (_req as OneUptimeRequest | undefined)
+    ?.requestId;
 
   /*
    * Deliberately does NOT record the exception on a span.
@@ -690,16 +712,23 @@ export const expressErrorHandler: (
 
   if (err instanceof Promise) {
     err.catch((exception: Exception) => {
+      logHandledError(_req, exception);
+
       const isStatus: boolean = StatusCode.isValidStatusCode(
         (exception as Exception)?.code,
       );
 
       if (isStatus && !isEmptyErrorPhrase((exception as Exception)?.message)) {
         res.status((exception as Exception).code);
-        res.send({
-          ...getErrorDetails(exception),
-          error: (exception as Exception).message,
-        });
+        res.send(
+          withServerErrorReference(
+            {
+              ...getErrorDetails(exception),
+              error: (exception as Exception).message,
+            },
+            { status: (exception as Exception).code, requestId: requestId },
+          ),
+        );
       } else {
         sendUnexplainedError(_req, res, {
           status: isStatus ? (exception as Exception).code : 500,
@@ -715,7 +744,8 @@ export const expressErrorHandler: (
     /*
      * Another service's answer is passed on as it came - with its own
      * reference, when it could not explain itself either - unless it says
-     * nothing at all.
+     * nothing at all. A failure's answer that names no reference names
+     * this request's, whose line above logged it (#12828).
      */
     if (isEmptyErrorPhrase(err.message)) {
       sendUnexplainedError(_req, res, {
@@ -730,7 +760,12 @@ export const expressErrorHandler: (
     };
 
     res.status(errorStatusCode);
-    res.send(payload);
+    res.send(
+      withServerErrorReference(payload, {
+        status: errorStatusCode,
+        requestId: requestId,
+      }),
+    );
   } else if (err instanceof Exception) {
     /*
      * ExceptionCode is not a status-code enum: NotImplementedException is 0,
@@ -760,10 +795,16 @@ export const expressErrorHandler: (
      * Anything the exception adds goes beside its message, never over it,
      * as Response.sendErrorResponse sends it: a refusal's code, which a
      * program reads where the sentence may be reworded (NameTakenException,
-     * #9855), reaches a client through a route's next(err) too.
+     * #9855), reaches a client through a route's next(err) too. A failure's
+     * answer names the request's reference beside them (#12828).
      */
     res.status(status);
-    res.send({ ...getErrorDetails(exception), error: exception.message });
+    res.send(
+      withServerErrorReference(
+        { ...getErrorDetails(exception), error: exception.message },
+        { status: status, requestId: requestId },
+      ),
+    );
   } else {
     /*
      * Not one of OneUptime's exceptions: a TypeError, a lost database
