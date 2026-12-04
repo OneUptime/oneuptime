@@ -68951,5 +68951,6 @@
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "हम इस रिकॉर्ड की जाँच पहले घंटे में हर 15 मिनट, पहले दिन में हर घंटे, पहले 30 दिनों में हर दिन और उसके बाद हर हफ़्ते करते हैं। इसके सक्रिय होते ही हम इस डोमेन को आपके अपलोड किए गए प्रमाणपत्र के साथ दिखाते हैं। पहले ही जोड़ दिया? अभी जाँचें पर क्लिक करें।",
   "Each profile stack's frames, stored once a project for the samples written without them.": "हर प्रोफ़ाइल स्टैक के फ़्रेम, जो फ़्रेम के बिना लिखे गए सैंपल के लिए हर प्रोजेक्ट में एक बार सहेजे जाते हैं।",
   "Profile Stack": "प्रोफ़ाइल स्टैक",
-  "Profile Stacks": "प्रोफ़ाइल स्टैक"
+  "Profile Stacks": "प्रोफ़ाइल स्टैक",
+  "Saved view: {{name}} (unsaved changes)": "सहेजा गया व्यू: {{name}} (सहेजे नहीं गए बदलाव)"
 }

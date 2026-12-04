@@ -68951,5 +68951,6 @@
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "이 레코드는 처음 한 시간 동안은 15분마다, 첫날에는 매시간, 처음 30일 동안은 매일, 그 이후에는 매주 확인됩니다. 활성화되면 업로드한 인증서로 이 도메인을 제공합니다. 이미 추가하셨나요? 지금 확인을 클릭하세요.",
   "Each profile stack's frames, stored once a project for the samples written without them.": "각 프로파일 스택의 프레임입니다. 프레임 없이 기록된 샘플을 위해 프로젝트마다 한 번 저장됩니다.",
   "Profile Stack": "프로파일 스택",
-  "Profile Stacks": "프로파일 스택"
+  "Profile Stacks": "프로파일 스택",
+  "Saved view: {{name}} (unsaved changes)": "저장된 보기: {{name}} (저장되지 않은 변경 사항)"
 }

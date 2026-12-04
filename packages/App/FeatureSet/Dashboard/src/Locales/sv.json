@@ -68951,5 +68951,6 @@
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "Vi kontrollerar den här posten var 15:e minut den första timmen, varje timme det första dygnet, dagligen de första 30 dagarna och varje vecka därefter. Så snart den är aktiv visar vi den här domänen med certifikatet du laddade upp. Redan tillagd? Klicka på Kontrollera nu.",
   "Each profile stack's frames, stored once a project for the samples written without them.": "Frames för varje profilstack, lagrade en gång per projekt för de samples som skrivs utan dem.",
   "Profile Stack": "Profilstack",
-  "Profile Stacks": "Profilstackar"
+  "Profile Stacks": "Profilstackar",
+  "Saved view: {{name}} (unsaved changes)": "Sparad vy: {{name}} (osparade ändringar)"
 }

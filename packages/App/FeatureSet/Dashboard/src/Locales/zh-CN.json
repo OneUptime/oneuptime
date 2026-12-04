@@ -68951,5 +68951,6 @@
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "我们会在第一个小时内每 15 分钟检查一次此记录，第一天内每小时一次，前 30 天内每天一次，之后每周一次。一旦生效，就会使用您上传的证书为此域名提供服务。已经添加了？请点击“立即检查”。",
   "Each profile stack's frames, stored once a project for the samples written without them.": "每个性能剖析堆栈的帧，每个项目只存储一次，供写入时不含帧的样本使用。",
   "Profile Stack": "性能剖析堆栈",
-  "Profile Stacks": "性能剖析堆栈"
+  "Profile Stacks": "性能剖析堆栈",
+  "Saved view: {{name}} (unsaved changes)": "已保存的视图：{{name}}（未保存的更改）"
 }

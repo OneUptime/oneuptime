@@ -68951,5 +68951,6 @@
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "Controlliamo questo record ogni 15 minuti per la prima ora, ogni ora per il primo giorno, ogni giorno per i primi 30 giorni e poi ogni settimana. Non appena è attivo, serviamo questo dominio con il certificato che hai caricato. L'hai già aggiunto? Fai clic su Verifica ora.",
   "Each profile stack's frames, stored once a project for the samples written without them.": "I frame di ogni stack del profilo, salvati una volta per progetto per i campioni scritti senza di essi.",
   "Profile Stack": "Stack del profilo",
-  "Profile Stacks": "Stack dei profili"
+  "Profile Stacks": "Stack dei profili",
+  "Saved view: {{name}} (unsaved changes)": "Vista salvata: {{name}} (modifiche non salvate)"
 }

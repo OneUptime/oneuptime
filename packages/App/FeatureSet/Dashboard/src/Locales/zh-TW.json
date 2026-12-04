@@ -68951,5 +68951,6 @@
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "我們會在第一個小時內每 15 分鐘檢查一次此記錄，第一天內每小時一次，前 30 天內每天一次，之後每週一次。一旦生效，就會使用您上傳的憑證提供此網域。已經新增了嗎？請按一下「立即檢查」。",
   "Each profile stack's frames, stored once a project for the samples written without them.": "每個效能剖析堆疊的框，每個專案只儲存一次，供寫入時不含框的樣本使用。",
   "Profile Stack": "效能剖析堆疊",
-  "Profile Stacks": "效能剖析堆疊"
+  "Profile Stacks": "效能剖析堆疊",
+  "Saved view: {{name}} (unsaved changes)": "已儲存的檢視：{{name}}（未儲存的變更）"
 }

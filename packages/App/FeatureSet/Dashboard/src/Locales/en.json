@@ -68951,5 +68951,6 @@
   "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.": "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.",
   "Each profile stack's frames, stored once a project for the samples written without them.": "Each profile stack's frames, stored once a project for the samples written without them.",
   "Profile Stack": "Profile Stack",
-  "Profile Stacks": "Profile Stacks"
+  "Profile Stacks": "Profile Stacks",
+  "Saved view: {{name}} (unsaved changes)": "Saved view: {{name}} (unsaved changes)"
 }
