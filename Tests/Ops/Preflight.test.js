@@ -70,6 +70,7 @@ const {
   hasDockerCompose,
   renderCompose,
 } = require("./Utils/ComposePorts");
+const { installModulesRequiredBy } = require("./Utils/InstallModules");
 
 const SCRIPT_PATH = "./Scripts/Install/Preflight.js";
 const TEMPLATE = fs.readFileSync(
@@ -2780,14 +2781,10 @@ describe("npm start", () => {
           );
         }
       }
-      // The modules the steps require besides one another.
-      for (const file of [
-        "StartOutput.js",
-        "MemoryBudget.js",
-        "ScaleTiers.js",
-        "ChangedDefaults.js",
-        "EditConfig.js",
-      ]) {
+      // The modules the steps require besides one another (Utils/InstallModules.js).
+      for (const file of installModulesRequiredBy(
+        fs.readdirSync(path.join(directory, "Scripts", "Install")),
+      )) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
           path.join(directory, "Scripts", "Install", file),
@@ -2914,9 +2911,10 @@ describe("the scripts run on an older Node.js", () => {
   scripts.push("./Scripts/Install/StartOutput.js");
   scripts.push("./Scripts/Install/MergeEnvTemplate.js");
   scripts.push("./Scripts/Install/MemoryBudget.js");
-  scripts.push("./Scripts/Install/ScaleTiers.js");
-  scripts.push("./Scripts/Install/EditConfig.js");
-  scripts.push("./Scripts/Install/ChangedDefaults.js");
+  // And the others the steps require, npm run doctor's among them.
+  for (const file of installModulesRequiredBy(scripts)) {
+    scripts.push(`./Scripts/Install/${file}`);
+  }
 
   // Code without its comments and string literals.
   function codeOf(source) {

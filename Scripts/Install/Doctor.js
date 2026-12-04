@@ -37,6 +37,12 @@ const {
   readTemplateSettings,
   withoutFindingsSaid,
 } = require("./ChangedDefaults");
+const { logLevelFindings } = require("./LogLevel");
+const { readableLogLine } = require("./LogLineText");
+const {
+  migrationInProgressOf,
+  migrationInProgressFinding,
+} = require("./MigrationProgress");
 
 /*
  * WHY
@@ -62,8 +68,13 @@ const {
  *     ONEUPTIME_KEEP_OLD_DEFAULTS keeps them: not after `npm start`, as they
  *     are choices to make, not faults. Its line is said in place of the
  *     server's finding on the same setting.
+ *   - LOG_LEVEL in config.env at ERROR or OFF, which keeps warnings, or
+ *     every line, out of the logs: a note (LogLevel.js, #12762).
  *   - Docker, and every service of this install: running and healthy, or
  *     which one is not, with the last lines of its log.
+ *   - A service starting, or failing its health check, while it applies a
+ *     database migration: which one, and to let it finish
+ *     (MigrationProgress.js, #12884).
  *   - The scale overlay's tiers config.env hands work to (a worker for
  *     DISABLE_QUEUE_WORKERS=true, ...): in the Compose project COMPOSE_FILE
  *     and COMPOSE_PROFILES make, or at least running (ScaleTiers.js).
@@ -168,6 +179,8 @@ const TROUBLESHOOTING_COVERAGE = {
     "Detected: the certificate HOST presents, and the app's CoreSSL lines when it is not issued.",
   "The bundled probe shows Disconnected after you moved the ingress port":
     "Detected: probe-1 not running, and the server's probe check (no global probe reporting).",
+  "You need one service's DEBUG lines":
+    "Not: there is nothing to detect. The Admin Dashboard raises one service's log level for a while, in OneUptime Health > Diagnostic Logs.",
 };
 
 /*
@@ -596,7 +609,8 @@ const configFindings = (settings, interfaces) => {
 
   return findings
     .concat(http2Findings(settings))
-    .concat(day2ConfigFindings(settings));
+    .concat(day2ConfigFindings(settings))
+    .concat(logLevelFindings(settings, finding));
 };
 
 const LOOPBACK_HOSTNAMES = ["localhost", "127.0.0.1", "::1"];
@@ -774,14 +788,17 @@ const containersOf = (output) => {
 
 /*
  * A log's lines without Compose's "service-1  | " prefix and without the
- * blank ones: what a finding shows under it.
+ * blank ones: what a finding shows under it. A JSON line (LOG_FORMAT=json)
+ * reads as the text format prints it (LogLineText.js, #12829).
  */
 const logLinesOf = (output, limit) => {
   const lines = String(output || "")
     .split("\n")
     .map((line) => {
       const bar = line.indexOf(" | ");
-      return (bar !== -1 && bar < 60 ? line.slice(bar + 3) : line).trimEnd();
+      return readableLogLine(
+        (bar !== -1 && bar < 60 ? line.slice(bar + 3) : line).trimEnd(),
+      );
     })
     .filter((line) => {
       return line.trim().length > 0;
@@ -822,6 +839,15 @@ const coreSslLogLinesOf = (output, limit) => {
 const serviceFindings = (services, containers, logsOf, settings) => {
   const findings = [];
   const healthy = [];
+  // Each service's log is read once, however many checks look at it.
+  const readLogsOf = logsOf;
+  const logsRead = new Map();
+  logsOf = (service) => {
+    if (!logsRead.has(service)) {
+      logsRead.set(service, readLogsOf(service));
+    }
+    return logsRead.get(service);
+  };
 
   for (const service of services) {
     const container = containers.find((entry) => {
@@ -895,6 +921,14 @@ const serviceFindings = (services, containers, logsOf, settings) => {
           serviceLogs,
         ),
       );
+    } else if (
+      (health === "starting" || health === "unhealthy") &&
+      migrationInProgressOf(logsOf(service))
+    ) {
+      // Busy with a migration, not hung: restarting it would start it over.
+      findings.push(
+        migrationInProgressFinding(service, logsOf(service), finding),
+      );
     } else if (health === "unhealthy") {
       const serviceLogs = logsOf(service);
       findings.push(
@@ -943,7 +977,8 @@ const recentErrorsOf = (output) => {
     }
 
     const service = rawLine.slice(0, bar).trim().replace(/-\d+$/, "");
-    const line = rawLine.slice(bar + 3).trimEnd();
+    // A JSON line's level and message, never its keys (#12829).
+    const line = readableLogLine(rawLine.slice(bar + 3).trimEnd());
 
     if (!service || !ERROR_LINE.test(line)) {
       continue;

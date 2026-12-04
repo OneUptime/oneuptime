@@ -40,6 +40,7 @@ const {
   bundledDatabaseState,
   run,
 } = require("../../Scripts/Install/GenerateDatabasePassword");
+const { installModulesRequiredBy } = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT_PATH = "./Scripts/Install/GenerateDatabasePassword.js";
@@ -779,17 +780,12 @@ describe("wiring", () => {
       }
       /*
        * The modules the steps require besides one another: the one every
-       * step marks its lines with, the one that sizes the memory limits, the
-       * one that knows the scale overlay's tiers, and the doctor's list of
-       * defaults changed on purpose, with the config.env editor it uses.
+       * step marks its lines with, the one that sizes the memory limits, and
+       * those npm run doctor reads the log with (Utils/InstallModules.js).
        */
-      for (const file of [
-        "StartOutput.js",
-        "MemoryBudget.js",
-        "ScaleTiers.js",
-        "ChangedDefaults.js",
-        "EditConfig.js",
-      ]) {
+      for (const file of installModulesRequiredBy(
+        fs.readdirSync(path.join(directory, "Scripts", "Install")),
+      )) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
           path.join(directory, "Scripts", "Install", file),

@@ -162,8 +162,11 @@ spec:
           env:
             - name: BILLING_ENABLED
               value: {{ $.Values.billing.enabled | squote }}
+            # Its own, or the chart-wide one (#12835).
             - name: LOG_LEVEL
-              value: {{ include "oneuptime.envValue" $.Values.logLevel }}
+              value: {{ include "oneuptime.envValue" ($val.logLevel | default $.Values.logLevel) }}
+            - name: LOG_FORMAT
+              value: {{ include "oneuptime.envValue" $.Values.logFormat }}
             - name: PORT
               {{- if and $val.ports $val.ports.http }}
               value: {{ $val.ports.http | squote }}

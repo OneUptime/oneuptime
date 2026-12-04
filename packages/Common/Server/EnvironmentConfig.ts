@@ -27,7 +27,15 @@ import LIMIT_MAX from "../Types/Database/LimitMax";
 import ObjectID from "../Types/ObjectID";
 import Port from "../Types/Port";
 import Hostname from "../Types/API/Hostname";
-import ConfigLogLevel from "./Types/ConfigLogLevel";
+import ConfigLogLevel, {
+  CONFIG_LOG_LEVELS,
+  parseConfigLogLevel,
+} from "./Types/ConfigLogLevel";
+import ConfigLogFormat, {
+  CONFIG_LOG_FORMATS,
+  parseConfigLogFormat,
+} from "./Types/ConfigLogFormat";
+import { formatPlainLogLine } from "./Utils/LogLine";
 
 export const getAllEnvVars: () => JSONObject = (): JSONObject => {
   return process.env;
@@ -177,7 +185,8 @@ export const getFrontendEnvVars: () => JSONObject = (): JSONObject => {
 export interface EnvironmentConfigWarning {
   envVar: string;
   rawValue: string;
-  fallbackValue: number | null;
+  // What is used instead: a number, a word such as LOG_LEVEL's INFO, or nothing.
+  fallbackValue: number | string | null;
   reason: string;
   message: string;
 }
@@ -224,8 +233,9 @@ function recordEnvironmentConfigWarning(
      * StartServer also replays getEnvironmentConfigWarnings() through Logger
      * at boot.
      */
+    // In the shape of every other line: LOG_FORMAT's (#12829).
     // eslint-disable-next-line no-console
-    console.warn(warning.message);
+    console.warn(formatPlainLogLine("WARN", warning.message));
   }
 }
 
@@ -1682,8 +1692,82 @@ export const GitSha: string = process.env["GIT_SHA"] || "unknown";
 
 export const AppVersion: string = process.env["APP_VERSION"] || "unknown";
 
-export const LogLevel: ConfigLogLevel =
-  (process.env["LOG_LEVEL"] as ConfigLogLevel) || ConfigLogLevel.INFO;
+/*
+ * LOG_LEVEL as people write it (#12873): `debug`, `Info`, ` WARN ` and
+ * `warning` name DEBUG, INFO, WARN and WARN. Unset or empty is INFO. Any
+ * other value is INFO too, and says so: once at boot, when StartServer
+ * replays the warnings (so the line is not printed here as well), and under
+ * Environment configuration on the Health page. Read as it was written,
+ * such a value matched no level and turned off every line, crashes
+ * included.
+ */
+const readLogLevel: () => ConfigLogLevel = (): ConfigLogLevel => {
+  const rawValue: string | undefined = process.env["LOG_LEVEL"];
+
+  if (rawValue === undefined || rawValue.trim() === "") {
+    return ConfigLogLevel.INFO;
+  }
+
+  const level: ConfigLogLevel | null = parseConfigLogLevel(rawValue);
+
+  if (level) {
+    return level;
+  }
+
+  const reason: string = `expected one of ${CONFIG_LOG_LEVELS.join(", ")}`;
+
+  recordEnvironmentConfigWarning(
+    {
+      envVar: "LOG_LEVEL",
+      rawValue,
+      fallbackValue: ConfigLogLevel.INFO,
+      reason,
+      message: `Invalid environment variable LOG_LEVEL="${rawValue}" (${reason}, in any case). Logging at INFO instead.`,
+    },
+    { logWarning: false },
+  );
+
+  return ConfigLogLevel.INFO;
+};
+
+export const LogLevel: ConfigLogLevel = readLogLevel();
+
+/*
+ * LOG_FORMAT (#12829): `text`, the default, or `json`, in any case and with
+ * any space around it. Unset or empty is text. Any other value is text too,
+ * and says so as LOG_LEVEL's does: once at boot, and under Environment
+ * configuration on the Health page.
+ */
+const readLogFormat: () => ConfigLogFormat = (): ConfigLogFormat => {
+  const rawValue: string | undefined = process.env["LOG_FORMAT"];
+
+  if (rawValue === undefined || rawValue.trim() === "") {
+    return ConfigLogFormat.TEXT;
+  }
+
+  const format: ConfigLogFormat | null = parseConfigLogFormat(rawValue);
+
+  if (format) {
+    return format;
+  }
+
+  const reason: string = `expected one of ${CONFIG_LOG_FORMATS.join(", ")}`;
+
+  recordEnvironmentConfigWarning(
+    {
+      envVar: "LOG_FORMAT",
+      rawValue,
+      fallbackValue: ConfigLogFormat.TEXT,
+      reason,
+      message: `Invalid environment variable LOG_FORMAT="${rawValue}" (${reason}, in any case). Logging as text instead.`,
+    },
+    { logWarning: false },
+  );
+
+  return ConfigLogFormat.TEXT;
+};
+
+export const LogFormat: ConfigLogFormat = readLogFormat();
 
 export const HttpProtocol: Protocol =
   process.env["HTTP_PROTOCOL"] === "https" ? Protocol.HTTPS : Protocol.HTTP;

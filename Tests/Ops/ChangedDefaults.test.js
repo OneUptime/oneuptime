@@ -287,7 +287,7 @@ describe("npm run update", () => {
     const result = update(
       [
         "# npm run update to 18.4.0 changed LOG_LEVEL from ERROR: ...",
-        "LOG_LEVEL=WARN",
+        "LOG_LEVEL=INFO",
         "TELEMETRY_WAIT_FOR_ASYNC_INSERT=false",
       ].join("\n"),
     );
@@ -410,7 +410,7 @@ describe("npm run doctor", () => {
         [
           "DATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}",
           "TELEMETRY_WAIT_FOR_ASYNC_INSERT=true",
-          "LOG_LEVEL=WARN",
+          "LOG_LEVEL=INFO",
           "SESSION_REPLAY_ENABLED_BY_DEFAULT=false",
         ].join("\n"),
         SHIPPED,

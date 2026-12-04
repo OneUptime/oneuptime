@@ -25,6 +25,7 @@ import OnCallPageLinks from "../../../Server/Utils/OnCall/OnCallPageLinks";
 import OnCallPageLinkToken from "../../../Server/Utils/OnCall/OnCallPageLinkToken";
 import OnCallPagePassOn from "../../../Server/Utils/OnCall/OnCallPagePassOn";
 import Response from "../../../Server/Utils/Response";
+import TwilioCallbackRefusalLog from "../../../Server/Utils/TwilioCallbackRefusalLog";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import ProjectCallSMSConfig from "../../../Models/DatabaseModels/ProjectCallSMSConfig";
 import UserOnCallLogTimeline from "../../../Models/DatabaseModels/UserOnCallLogTimeline";
@@ -357,6 +358,8 @@ beforeAll(() => {
 
 beforeEach(() => {
   jest.restoreAllMocks();
+  // Each refused keypad press is its kind's first: logged as its line.
+  TwilioCallbackRefusalLog.counter.clear();
   (Response.sendErrorResponse as unknown as jest.Mock).mockClear();
   (Response.sendXmlResponse as unknown as jest.Mock).mockClear();
 

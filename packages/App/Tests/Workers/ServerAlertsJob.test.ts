@@ -15,7 +15,7 @@ import UserPushService from "Common/Server/Services/UserPushService";
 import UserService from "Common/Server/Services/UserService";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
-import logger from "Common/Server/Utils/Logger";
+import logger, { OPERATOR_NOTICE } from "Common/Server/Utils/Logger";
 import {
   PROBE_ALARM_ATTRIBUTE_KEY,
   PROBE_ALARM_LOG_PREFIX,
@@ -460,6 +460,32 @@ describe("email that stops working", () => {
       standing({ [ServerSendingChannel.Email]: ServerSendingState.Failing }),
     );
     expect(sent).toHaveLength(2);
+  });
+
+  test("when every channel refuses, the server log says so at every LOG_LEVEL but OFF (#12762)", async () => {
+    await runAt(NOW, standing());
+    refusing.add("push");
+    refusing.add("sms");
+    (logger.warn as unknown as jest.Mock).mockClear();
+
+    await runAt(
+      later(5),
+      standing({ [ServerSendingChannel.Email]: ServerSendingState.Failing }),
+    );
+
+    const lines: Array<Array<unknown>> = (
+      logger.warn as unknown as jest.Mock
+    ).mock.calls.filter((call: Array<unknown>): boolean => {
+      return String(call[0]).includes("no channel took the message");
+    });
+
+    expect(lines).toHaveLength(1);
+    expect(String(lines[0]![0])).toContain(
+      "Master admins could not be told that",
+    );
+    // The only trace that an outage reached nobody: never below the level.
+    expect(lines[0]![1]).toBe(OPERATOR_NOTICE);
+    expect(OPERATOR_NOTICE).toEqual({ "oneuptime.log.notice": true });
   });
 });
 

@@ -2543,6 +2543,10 @@ probes:
       name:
       passwordKey:
     replicaCount: 1
+    # LOG_LEVEL of these pods alone: DEBUG, INFO, WARN, ERROR or OFF. Empty
+    # follows logLevel. To log more for a while without a rollout, raise it
+    # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
+    logLevel:
     # Probes do not call the Kubernetes API. Keep cluster credentials out of
     # the pod—and therefore out of synthetic browser processes—by default.
     automountServiceAccountToken: false
@@ -2866,8 +2870,8 @@ openTelemetryExporter:
   # oneuptime.com/pod-logs: "false". It tells the OneUptime Kubernetes agent
   # not to collect their stdout and stderr: every line OneUptime logs already
   # goes out here, with its trace, project and request, at its own severity.
-  # The agent's copy of the same line would come without them, under the
-  # Deployment's name, with every stderr line an ERROR. Output that never
+  # The agent's copy of the same line would come a second time, without its
+  # trace and project, under the Deployment's name. Output that never
   # reaches OneUptime's logger, such as Node.js running out of memory, is
   # then only in `kubectl logs`; the agent still reports the restart and its
   # reason. Set false to have the agent collect these pods' logs too, for
@@ -2966,7 +2970,19 @@ dnsConfig:
 
 # This can be one of the following: DEBUG, INFO, WARN, ERROR, OFF
 # Please do not set this to DEBUG in production. This is only for development / debugging purposes.
+# app.logLevel, worker.logLevel, telemetryWriter.logLevel, ingest.logLevel,
+# globalRunner.logLevel and each probe's logLevel set one service's own. To
+# log more for a while without a rollout, raise a service's level in the
+# Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
 logLevel: INFO
+
+# What each line a OneUptime pod prints looks like (#12829): text or json.
+# text, the default: the time (UTC), the level and, for a line written while
+# answering a request, that request's reference - the one an error message
+# shows - then the message. json: one JSON object a line, with the request's
+# ids and an Error's stack trace as fields, for a log collector that would
+# split a stack into a record a line. The OTLP export is the same with either.
+logFormat: text
 
 # Ack mode for telemetry ClickHouse inserts (applies to every pod that
 # inserts telemetry: app, worker, telemetry-writer). Default true: an insert
@@ -3292,6 +3308,10 @@ home:
 app:
   enabled: true
   replicaCount: 1
+  # LOG_LEVEL of these pods alone: DEBUG, INFO, WARN, ERROR or OFF. Empty
+  # follows logLevel. To log more for a while without a rollout, raise it
+  # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
+  logLevel:
   # Optional App role for feature-set splitting: "all" (default, mounts every
   # feature set), "ingest", "telemetry-writer", "status-page", or "worker".
   role: "all"
@@ -3474,6 +3494,10 @@ app:
 worker:
   enabled: false
   replicaCount: 1
+  # LOG_LEVEL of these pods alone: DEBUG, INFO, WARN, ERROR or OFF. Empty
+  # follows logLevel. To log more for a while without a rollout, raise it
+  # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
+  logLevel:
   # App role of these pods (APP_ROLE, #12135). "worker" (the default) starts
   # the queues' consumers alone: no API, UI, docs or MCP routes, and no gRPC
   # or MQTT listener, none of which anything reaches here. "all" starts every
@@ -3627,6 +3651,10 @@ telemetryWriter:
   # Fixed size — scale by capacity math, not autoscaling. 2 gives you rolling
   # restarts and one-pod-failure headroom at 8 total concurrent inserts.
   replicaCount: 2
+  # LOG_LEVEL of these pods alone: DEBUG, INFO, WARN, ERROR or OFF. Empty
+  # follows logLevel. To log more for a while without a rollout, raise it
+  # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
+  logLevel:
   # App role of these pods (APP_ROLE, #12135). "telemetry-writer" (the
   # default) starts the Telemetry feature set alone, which mounts the insert
   # endpoint. "all" starts every feature set, as these pods did up to 18.3.0.
@@ -3752,6 +3780,11 @@ ingest:
   # large/petabyte). Set explicit true or false to override.
   enabled: null
   replicaCount: 2
+  # LOG_LEVEL of these pods alone: DEBUG, INFO, WARN, ERROR or OFF. Empty
+  # follows logLevel. To log more for a while without a rollout, raise it
+  # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
+  # Raising the app's level there raises these pods' too.
+  logLevel:
   # App role mounted by this tier (default: "ingest").
   role: "ingest"
   # Optional comma-separated list of FeatureSet names (overrides role).
@@ -3826,6 +3859,10 @@ ingest:
 globalRunner:
   enabled: true
   replicaCount: 1
+  # LOG_LEVEL of these pods alone: DEBUG, INFO, WARN, ERROR or OFF. Empty
+  # follows logLevel. To log more for a while without a rollout, raise it
+  # in the Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
+  logLevel:
   # How many steps each replica runs at the same time. A project runs at most
   # three of its steps on global Runners at once, whatever this says.
   concurrency: 4

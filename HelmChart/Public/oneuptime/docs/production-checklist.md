@@ -205,7 +205,10 @@ PostgreSQL, Valkey or the worker pods stop, nothing inside it can tell anyone.
   ```
 
   New pods that restart every 15 minutes mean the Job has not finished: read
-  its logs with `kubectl logs -l app.kubernetes.io/component=migrate`. See
+  its logs with `kubectl logs -l app.kubernetes.io/component=migrate`. They
+  say each migration as it starts and is done, and every 30 seconds while
+  one runs longer, whether it waits for a lock and which session holds it,
+  whatever `logLevel` says. See
   [New pods and pending schema migrations](../../../Docs/Postgres.md#new-pods-and-pending-schema-migrations).
 
 ## 2. Stay up through failures

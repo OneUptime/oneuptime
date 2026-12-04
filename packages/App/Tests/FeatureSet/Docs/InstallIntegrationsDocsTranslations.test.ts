@@ -305,6 +305,10 @@ const ADMIN_KEYS: Record<string, string> = {
   Disconnected: "common.disconnected",
   // The Health page, which says when several people sign in from one address.
   "OneUptime Health": "OneUptime Health",
+  // Its Diagnostic Logs page raises one service's log level for a while (#12835).
+  "Diagnostic Logs": "Diagnostic Logs",
+  "Back to LOG_LEVEL now": "Back to LOG_LEVEL now",
+  "Instance Logs": "Instance Logs",
   // Settings > Products: the products every project on the server offers (#6815).
   Products: "sideMenu.settingsProducts",
   "Monitoring and status pages": "Monitoring and status pages",
@@ -335,6 +339,9 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Settings > Notifications > Emails",
     "Settings > Shared with All Projects > Global Probes",
     "OneUptime Health",
+    "OneUptime Health > Diagnostic Logs",
+    "Back to LOG_LEVEL now",
+    "Instance Logs",
     "Settings > Products",
     "Monitoring and status pages",
     "Incident response",

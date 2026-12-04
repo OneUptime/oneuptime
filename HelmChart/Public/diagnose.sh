@@ -781,6 +781,17 @@ check_storage() {
 # 7. Logs scan (app, worker, probe)
 # ---------------------------------------------------------------------------
 
+# A OneUptime log line without what makes each one unique (#12829): the time
+# and request reference LOG_FORMAT=text puts before the message, or, from a
+# LOG_FORMAT=json line, all but its level and message (whose keys, such as
+# error.class, are no words of the line). The same error repeated is then one
+# pattern. Any other line is printed as it is.
+strip_log_prefix() {
+  sed -E \
+    -e 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z (TRACE|DEBUG|INFO|WARN|ERROR|FATAL)( \[ref [0-9a-f]{8}\])? /\2 /' \
+    -e 's/^\{"time":"[^"]*","level":"([A-Z]+)",("service":"[^"]*",)?"message":"(([^"\\]|\\.)*)".*$/\1 \3/'
+}
+
 check_logs() {
   section "Application logs (last ${LOG_LOOKBACK_LINES} lines)"
   local components="app worker probe global-runner home"
@@ -797,6 +808,7 @@ check_logs() {
 
     local errs
     errs=$(kc logs "$pod" --tail="$LOG_LOOKBACK_LINES" 2>/dev/null \
+      | strip_log_prefix \
       | grep -iE "error|timeout|econnrefused|slow query|stalled|out of memory" \
       | grep -viE "no error|errorhandler|errorboundary" \
       | sort | uniq -c | sort -rn | head -n 5 || true)

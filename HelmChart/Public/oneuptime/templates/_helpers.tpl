@@ -2554,8 +2554,16 @@ the button when it is set; the secret is in oneuptime.env.runtime.
   value: {{ $.Values.billing.watchedTables.volumePricePerTableInUSD | quote }}
 - name: WATCHED_TABLE_STRIPE_PRICE_ID
   value: {{ $.Values.billing.watchedTables.stripePriceId | default "" | quote }}
+{{- /*
+The service's own LOG_LEVEL (app.logLevel, worker.logLevel and the like, which
+its template passes as LogLevel), or the chart-wide logLevel: one LOG_LEVEL
+entry either way, where a LOG_LEVEL in a service's extraEnv adds a second one
+(#12835).
+*/}}
 - name: LOG_LEVEL
-  value: {{ include "oneuptime.envValue" $.Values.logLevel }}
+  value: {{ include "oneuptime.envValue" (.LogLevel | default $.Values.logLevel) }}
+- name: LOG_FORMAT
+  value: {{ include "oneuptime.envValue" $.Values.logFormat }}
 - name: HTTP_PROTOCOL
   value: {{ include "oneuptime.envValue" $.Values.httpProtocol }}
 - name: NODE_ENV

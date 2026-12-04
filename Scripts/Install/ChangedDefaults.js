@@ -98,10 +98,13 @@ const CHANGED_DEFAULTS = [
   {
     key: "LOG_LEVEL",
     oldShipped: ["ERROR"],
-    newDefault: "WARN",
+    // As the Helm chart logs (#12762).
+    newDefault: "INFO",
     lastShippedIn: "18.4.0",
     why: "OneUptime's warnings reach its log too, such as telemetry it could not store or a setting it could not read",
     migrate: "auto",
+    saidBy:
+      "LogLevel.js logLevelFindings: LOG_LEVEL at ERROR, and what it keeps out of the logs",
   },
   {
     key: "DATABASE_BACKUP_PASSWORD",
