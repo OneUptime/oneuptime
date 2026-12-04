@@ -236,7 +236,13 @@ describe.each(CREATED_ARCHIVABLE_LATER)(
       );
     });
 
-    test("the model's archivedByUser relation is cleared when the user goes", () => {
+    /*
+     * The key this table was created with is dropped since
+     * (DropWhoDidItKeysToUser1809189200000, #12212): a value keeps naming
+     * who archived it after their account goes, as every record keeps
+     * naming who did what (KeysToUser.test.ts holds every model to it).
+     */
+    test("the model's archivedByUser relation keeps naming who archived it when the user goes: no key to User", () => {
       const relation: RelationMetadataArgs | undefined =
         getMetadataArgsStorage().relations.find(
           (candidate: RelationMetadataArgs): boolean => {
@@ -248,7 +254,8 @@ describe.each(CREATED_ARCHIVABLE_LATER)(
         );
 
       expect(relation).toBeDefined();
-      expect(relation!.options.onDelete).toBe("SET NULL");
+      expect(relation!.options.createForeignKeyConstraints).toBe(false);
+      expect(relation!.options.onDelete).toBeUndefined();
     });
   },
 );
@@ -303,7 +310,13 @@ describe.each(TABLES)("$table", ({ table, modelType }: ValueTable) => {
     );
   });
 
-  test("the model's archivedByUser relation is cleared when the user goes", () => {
+  /*
+   * The key the archive migrations added is dropped since
+   * (DropWhoDidItKeysToUser1809189200000, #12212): a value keeps naming who
+   * archived it after their account goes, as every record keeps naming who
+   * did what (KeysToUser.test.ts holds every model to it).
+   */
+  test("the model's archivedByUser relation keeps naming who archived it when the user goes: no key to User", () => {
     const relation: RelationMetadataArgs | undefined =
       getMetadataArgsStorage().relations.find(
         (candidate: RelationMetadataArgs): boolean => {
@@ -315,7 +328,8 @@ describe.each(TABLES)("$table", ({ table, modelType }: ValueTable) => {
       );
 
     expect(relation).toBeDefined();
-    expect(relation!.options.onDelete).toBe("SET NULL");
+    expect(relation!.options.createForeignKeyConstraints).toBe(false);
+    expect(relation!.options.onDelete).toBeUndefined();
   });
 });
 
