@@ -138,6 +138,8 @@ So that an upgrade happens only when you choose it:
   With `helm upgrade --reuse-values`, the previous chart's `image.tag` comes
   along and OneUptime stays on the old version: upgrade with
   `--reset-then-reuse-values` (Helm 3.14+) or pass `--set image.tag=<version>`.
+  The upgrade's notes warn when that happened, name the `image.tag` left
+  behind and print the command that fixes it.
 
 - [ ] **Verify your pinned database versions.** The chart pins PostgreSQL
   (`postgresql.image.tag`), ClickHouse (`clickhouse.image.tag`), and Valkey

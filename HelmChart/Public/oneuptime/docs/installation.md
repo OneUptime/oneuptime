@@ -159,6 +159,12 @@ helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
+Upgrade with your values file, or with `--reset-then-reuse-values` (Helm
+3.14+) if you set values with `--set`. Not with `--reuse-values`: it keeps the
+previous chart's defaults, its `image.tag` among them, so OneUptime stays on
+the version it ran. When that happens, the upgrade's notes warn, name the
+`image.tag` left behind and print the command that fixes it.
+
 We release frequently — often several times a day — and upgrades are usually
 safe. Always read the [release notes](https://github.com/OneUptime/oneuptime/releases)
 and the [Upgrade notes](upgrade-notes.md) before upgrading, since breaking

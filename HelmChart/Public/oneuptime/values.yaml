@@ -93,6 +93,19 @@ ssl:
   # Not safe for production — risk of MITM attacks.
   skipVerification: false
 
+# The version of the chart this values.yaml comes with. Do not set it, and
+# leave it out of a values file you keep: the release pipeline stamps it with
+# the version it publishes the chart as, beside image.tag
+# (.github/workflows/release.yml), and it equals Chart.yaml's version here.
+#
+# After every install and upgrade the chart compares it with its own version.
+# A different or missing one means the release renders with an older chart's
+# defaults - what `helm upgrade --reuse-values` does - and so keeps that
+# chart's image.tag: OneUptime stays on the version it ran. The notes then say
+# so, and print the upgrade that applies this chart's defaults and keeps the
+# values you set (--reset-then-reuse-values, Helm 3.14+).
+chartDefaultsVersion: "0.1.0"
+
 image:
   registry: docker.io
   repository: oneuptime

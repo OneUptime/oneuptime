@@ -3106,6 +3106,10 @@
             "additionalProperties": false,
             "description": "The in-cluster cache and BullMQ queue backend (Valkey, the BSD-licensed fork of Redis 7.2). Renamed from `redis:` in 13.0.0; the old key still works and is layered on top of whatever is set here."
         },
+        "chartDefaultsVersion": {
+            "type": "string",
+            "description": "The version of the chart this values.yaml comes with, stamped by the release pipeline. Do not set it: the notes compare it with the chart's version to tell an upgrade that kept an older chart's defaults, and its image.tag (helm upgrade --reuse-values)."
+        },
         "image": {
             "type": "object",
             "properties": {
