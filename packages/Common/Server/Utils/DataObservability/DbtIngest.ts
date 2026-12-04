@@ -67,6 +67,23 @@ export const MAX_DBT_LINEAGE_EDGES: number = 10_000;
  */
 export const DBT_LINEAGE_EDGES_PER_UPSERT: number = 1000;
 
+/*
+ * The most tables one statement writes the dbt nodes of (#12296): a
+ * thousand-model project's nodes in one UPDATE, where each was one.
+ */
+export const DBT_NODES_PER_WRITE: number = 1000;
+
+// A matched table whose dbt node an upload writes.
+interface DbtNodeToWrite {
+  uniqueId: string;
+  asset: UsageAsset;
+}
+
+// What an upload writes of a matched table.
+interface DbtNodeWrite extends DbtNodeToWrite {
+  data: { dbtNode: DataAssetDbtNode; description?: string };
+}
+
 export interface DbtIngestSummary {
   projectName: string;
   tables: number;
@@ -365,6 +382,16 @@ export default class DbtIngest {
       }
     }
 
+    const written: Set<string> = await this.writeNodes({
+      projectId: data.projectId,
+      manifest: data.manifest,
+      projectName: data.projectName,
+      matched: data.matched,
+      results: data.results,
+      described,
+      now: data.now,
+    });
+
     /*
      * The upload's lineage, kept once its tables are written: read back and
      * written DBT_LINEAGE_EDGES_PER_UPSERT edges at a time (#12296). It was
@@ -378,54 +405,37 @@ export default class DbtIngest {
     for (const [uniqueId, asset] of data.matched) {
       const table: DbtTable = data.manifest.tables.get(uniqueId)!;
 
-      try {
-        await DataAssetService.updateColumnsByIdWithoutHooks({
-          id: new ObjectID(asset.dataAssetId),
-          data: {
-            dbtNode: buildDataAssetDbtNode({
-              table,
-              projectName: data.projectName,
-              result: data.results.get(uniqueId),
-              readAt: data.now,
-            }),
-            ...(table.description && !described.has(asset.dataAssetId)
-              ? { description: table.description }
-              : {}),
-          } as never,
+      /*
+       * None for a table whose node could not be written; and a source is
+       * read by the project, never written by it.
+       */
+      if (
+        !written.has(uniqueId) ||
+        !DBT_TABLE_RESOURCE_TYPES.includes(table.resourceType)
+      ) {
+        continue;
+      }
+
+      const upstreams: Array<string | null> = [null];
+
+      for (const dependency of table.dependsOn) {
+        const upstream: UsageAsset | undefined = data.matched.get(dependency);
+
+        if (upstream && upstream.dataAssetId !== asset.dataAssetId) {
+          upstreams.push(upstream.dataAssetId);
+        }
+      }
+
+      for (const upstreamDataAssetId of upstreams) {
+        if (edges.length >= MAX_DBT_LINEAGE_EDGES) {
+          break;
+        }
+
+        edges.push({
+          upstreamDataAssetId,
+          downstreamDataAssetId: asset.dataAssetId,
         });
-        described.add(asset.dataAssetId);
-
-        // A source is read by the project, never written by it.
-        if (!DBT_TABLE_RESOURCE_TYPES.includes(table.resourceType)) {
-          continue;
-        }
-
-        const upstreams: Array<string | null> = [null];
-
-        for (const dependency of table.dependsOn) {
-          const upstream: UsageAsset | undefined = data.matched.get(dependency);
-
-          if (upstream && upstream.dataAssetId !== asset.dataAssetId) {
-            upstreams.push(upstream.dataAssetId);
-          }
-        }
-
-        for (const upstreamDataAssetId of upstreams) {
-          if (edges.length >= MAX_DBT_LINEAGE_EDGES) {
-            break;
-          }
-
-          edges.push({
-            upstreamDataAssetId,
-            downstreamDataAssetId: asset.dataAssetId,
-          });
-          edgeTables.push(uniqueId);
-        }
-      } catch (error) {
-        logger.error(
-          `Data Observability: could not record dbt node ${uniqueId} of project ${data.projectId.toString()}`,
-        );
-        logger.error(error);
+        edgeTables.push(uniqueId);
       }
     }
 
@@ -452,6 +462,137 @@ export default class DbtIngest {
         logger.error(error);
       }
     }
+  }
+
+  /*
+   * Each matched table's dbt node, and dbt's description of it where none
+   * is written (`described`, which this adds each table it writes to):
+   * DBT_NODES_PER_WRITE tables a statement (updateManyByIdWithoutHooks),
+   * in the order they matched, where each table was a statement of its own
+   * (#12296).
+   *
+   * Written as they were one at a time. A statement holds a table once:
+   * two of dbt's nodes matched to one table - a model, and a source over
+   * what it builds - are written one after the other, the later's node
+   * kept and only the first's description. A statement that fails is
+   * written again a table at a time, so only a table that cannot be
+   * written is not, and it is said, as it was. Answers the unique ids of
+   * the nodes written.
+   */
+  private static async writeNodes(data: {
+    projectId: ObjectID;
+    manifest: DbtManifest;
+    projectName: string;
+    matched: Map<string, UsageAsset>;
+    results: Map<string, DbtNodeResult>;
+    described: Set<string>;
+    now: Date;
+  }): Promise<Set<string>> {
+    const chunks: Array<Array<DbtNodeToWrite>> = [];
+    let tablesOfChunk: Set<string> = new Set();
+
+    for (const [uniqueId, asset] of data.matched) {
+      const chunk: Array<DbtNodeToWrite> | undefined =
+        chunks[chunks.length - 1];
+
+      if (
+        !chunk ||
+        chunk.length >= DBT_NODES_PER_WRITE ||
+        tablesOfChunk.has(asset.dataAssetId)
+      ) {
+        chunks.push([{ uniqueId, asset }]);
+        tablesOfChunk = new Set([asset.dataAssetId]);
+        continue;
+      }
+
+      chunk.push({ uniqueId, asset });
+      tablesOfChunk.add(asset.dataAssetId);
+    }
+
+    const written: Set<string> = new Set();
+
+    const wrote: (write: DbtNodeWrite) => void = (
+      write: DbtNodeWrite,
+    ): void => {
+      data.described.add(write.asset.dataAssetId);
+      written.add(write.uniqueId);
+    };
+
+    const notWritten: (uniqueId: string, error: unknown) => void = (
+      uniqueId: string,
+      error: unknown,
+    ): void => {
+      logger.error(
+        `Data Observability: could not record dbt node ${uniqueId} of project ${data.projectId.toString()}`,
+      );
+      logger.error(error);
+    };
+
+    for (const chunk of chunks) {
+      // What each table is written, as the chunks before it left `described`.
+      const writes: Array<DbtNodeWrite> = [];
+
+      for (const node of chunk) {
+        try {
+          const table: DbtTable = data.manifest.tables.get(node.uniqueId)!;
+
+          writes.push({
+            ...node,
+            data: {
+              dbtNode: buildDataAssetDbtNode({
+                table,
+                projectName: data.projectName,
+                result: data.results.get(node.uniqueId),
+                readAt: data.now,
+              }),
+              ...(table.description &&
+              !data.described.has(node.asset.dataAssetId)
+                ? { description: table.description }
+                : {}),
+            },
+          });
+        } catch (error) {
+          notWritten(node.uniqueId, error);
+        }
+      }
+
+      if (writes.length === 0) {
+        continue;
+      }
+
+      try {
+        await DataAssetService.updateManyByIdWithoutHooks({
+          rows: writes.map((write: DbtNodeWrite) => {
+            return {
+              id: new ObjectID(write.asset.dataAssetId),
+              data: write.data as never,
+            };
+          }),
+        });
+        writes.forEach(wrote);
+        continue;
+      } catch (error) {
+        logger.debug(
+          `Data Observability: could not record ${writes.length} dbt node(s) of project ${data.projectId.toString()} in one write, so each is written alone: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+
+      for (const write of writes) {
+        try {
+          await DataAssetService.updateColumnsByIdWithoutHooks({
+            id: new ObjectID(write.asset.dataAssetId),
+            data: write.data as never,
+          });
+          wrote(write);
+        } catch (error) {
+          notWritten(write.uniqueId, error);
+        }
+      }
+    }
+
+    return written;
   }
 
   private static async recordTests(data: {

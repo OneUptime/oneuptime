@@ -729,8 +729,12 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Utils/DataObservability/DataProductCheck.ts": {
     "DataProductCheck.checkProduct DataProduct": Why.Reported,
   },
+  /*
+   * What a dbt upload says of each table it matched: its node, and dbt's
+   * description where nobody wrote one - many tables a statement (#12296).
+   */
   "packages/Common/Server/Utils/DataObservability/DbtIngest.ts": {
-    "DbtIngest.recordTables DataAsset": Why.Reported,
+    "DbtIngest.writeNodes DataAsset": Why.Reported,
     "DbtIngest.upsertTestCheck DataCheck": Why.Reported,
   },
   "packages/Common/Server/Utils/DataObservability/TableHealthIngest.ts": {
