@@ -276,6 +276,10 @@ For development, Twilio's [webhook testing guide](https://www.twilio.com/docs/us
 4. Confirm SMS delivery status in OneUptime's [Notification Logs](/docs/notifications/notification-logs) and Twilio's message logs. An accepted send is not proof of delivery; [Twilio reports later status changes through callbacks](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status).
 :::
 
+For the installation-wide account, the test SMS on the Admin Dashboard's Server setup page waits up to 20 seconds for Twilio to say how the SMS ended. It says the SMS was delivered, or that it was not and why: for example, Twilio error 30034 when the sending number is not registered for A2P 10DLC, which US carriers require. When Twilio says nothing in that time, it says Twilio accepted the SMS, as before.
+
+The Admin Dashboard also follows what Twilio's callbacks say of the installation-wide account's SMS and calls after Twilio accepted them. It says SMS is failing when five of them end undelivered within an hour for a reason of the sending number or the account, such as 30034, or when they end undelivered for no clear reason to three or more numbers. The reason gives Twilio's error code and what it means: for 30034, register the sending number for A2P 10DLC in the Twilio Console. One phone that is off or cannot receive SMS doesn't count. SMS reads as working again once an SMS from that number is delivered: SMS that Twilio keeps accepting don't end it. SMS and calls through a project's own Twilio configuration never change what the Admin Dashboard says.
+
 | Symptom | Where to look |
 | --- | --- |
 | Nothing is sent | Credentials, the number's capabilities, account restrictions and outbound connectivity. |

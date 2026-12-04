@@ -14,8 +14,9 @@ import logger from "Common/Server/Utils/Logger";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
 import { getClickhouseClusterName } from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
 import {
-  getClickhouseDiskSnapshots,
+  getClickhouseDiskSnapshotsOfAnsweringReplicas,
   getClickhouseLocalTableSizes,
+  ClickhouseAnsweringDiskSnapshots,
   ClickhouseLocalTableSize,
 } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
 import {
@@ -161,6 +162,8 @@ export async function getClickhouseStats(): Promise<JSONObject> {
     diskFreeInBytes: null,
     diskTotalInBytes: null,
     diskByNode: [],
+    // The replicas that did not answer, whose disks are not listed (#12759).
+    unansweredReplicas: [],
     topTables: [],
     localTableSizesByShard: [],
   };
@@ -220,7 +223,14 @@ export async function getClickhouseStats(): Promise<JSONObject> {
       let totalSum: number = 0;
       let freeSum: number = 0;
 
-      for (const disk of await getClickhouseDiskSnapshots()) {
+      /*
+       * The replicas that answer, so one that does not hides only its own
+       * disks, and is named (#12759).
+       */
+      const read: ClickhouseAnsweringDiskSnapshots =
+        await getClickhouseDiskSnapshotsOfAnsweringReplicas();
+
+      for (const disk of read.disks) {
         const totalInBytes: number = disk.totalInBytes;
         const freeInBytes: number = disk.freeInBytes;
         nodes.push({
@@ -239,6 +249,7 @@ export async function getClickhouseStats(): Promise<JSONObject> {
 
       result["connected"] = true;
       result["diskByNode"] = nodes;
+      result["unansweredReplicas"] = read.unansweredReplicas;
       result["diskTotalInBytes"] = nodes.length > 0 ? totalSum : null;
       result["diskFreeInBytes"] = nodes.length > 0 ? freeSum : null;
     } catch (err) {
@@ -394,7 +405,7 @@ export async function getQueueRedisStats(): Promise<JSONObject | null> {
  * - null when Valkey would not say, as where CLIENT LIST is refused - with
  * the release each runs, and its scheduled jobs overdue by more than five
  * minutes (QueueLiveness). A queue whose counts could not be read is
- * { name, error: true }, with what was read of its workers.
+ * { name, error: true, errorMessage }, with what was read of its workers.
  */
 export async function getQueueStats(): Promise<JSONArray> {
   const stats: JSONArray = [];
@@ -433,7 +444,15 @@ export async function getQueueStats(): Promise<JSONArray> {
     } catch (err) {
       logger.error(`AdminHealth: failed to read queue stats for ${queueName}`);
       logger.error(err);
-      stats.push({ name: queueName, ...workers, error: true });
+      stats.push({
+        name: queueName,
+        ...workers,
+        error: true,
+        // Why, for OneUptime Health's doctor (#12759).
+        errorMessage: scrubSecretsFromText(
+          err instanceof Error ? err.message : String(err),
+        ),
+      });
     }
   }
 
@@ -1837,6 +1856,11 @@ export interface PostgresDoctorHealthSnapshot {
   blockedQueries: number | null;
   waitingOnLock: number | null;
   maxXidAge: number | null;
+  /*
+   * The queries that failed, each with why: the checks they feed did not
+   * run, and the doctor says so (#12759).
+   */
+  failures: Array<string>;
 }
 
 /*
@@ -1859,6 +1883,7 @@ export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSna
     blockedQueries: null,
     waitingOnLock: null,
     maxXidAge: null,
+    failures: [],
   };
 
   try {
@@ -1891,6 +1916,9 @@ export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSna
   } catch (err) {
     logger.debug("AdminHealth: postgres doctor connection probe failed");
     logger.debug(err);
+    snapshot.failures.push(
+      `the connections and lock waits: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
+    );
   }
 
   try {
@@ -1908,6 +1936,9 @@ export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSna
   } catch (err) {
     logger.debug("AdminHealth: postgres doctor wraparound probe failed");
     logger.debug(err);
+    snapshot.failures.push(
+      `the transaction ID age: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
+    );
   }
 
   return snapshot;
@@ -1920,13 +1951,22 @@ export interface ClickhouseDoctorHealthSnapshot {
     partition: string;
     parts: number;
   } | null;
+  /*
+   * The queries that failed, each with why: the checks they feed did not
+   * run, and the doctor says so (#12759).
+   */
+  failures: Array<string>;
 }
 
 /*
  * Lightweight, bounded ClickHouse health snapshot for /api/admin/health/doctor:
  * failed mutations and the highest active part count in any single partition.
+ * The doctor's signal aborts its queries at the read's deadline (#12760):
+ * one left running would hold a socket for up to 58 s.
  */
-export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealthSnapshot | null> {
+export async function getClickhouseDoctorHealth(options?: {
+  abortSignal?: AbortSignal | undefined;
+}): Promise<ClickhouseDoctorHealthSnapshot | null> {
   const client: ReturnType<typeof ClickhouseAppInstance.getDataSource> =
     ClickhouseAppInstance.getDataSource();
 
@@ -1937,6 +1977,7 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
   const snapshot: ClickhouseDoctorHealthSnapshot = {
     failedMutations: null,
     maxPartsPerPartition: null,
+    failures: [],
   };
 
   try {
@@ -1946,6 +1987,7 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
           "SELECT countIf(latest_fail_reason != '') AS failed FROM system.mutations" +
           CH_DIAG_QUERY_SETTINGS,
         format: "JSON",
+        ...(options?.abortSignal ? { abort_signal: options.abortSignal } : {}),
       })
     ).json()) as ClickhouseJsonResult;
 
@@ -1955,6 +1997,14 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
   } catch (err) {
     logger.debug("AdminHealth: clickhouse doctor mutations probe failed");
     logger.debug(err);
+    snapshot.failures.push(
+      `the failed mutations: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
+    );
+  }
+
+  // The doctor gave up: a query sent now would not be aborted, and is not sent.
+  if (options?.abortSignal?.aborted) {
+    return snapshot;
   }
 
   try {
@@ -1968,6 +2018,7 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
           `SELECT table, partition, count() AS parts FROM system.parts WHERE active AND database = '${databaseNameLiteral}' GROUP BY table, partition ORDER BY parts DESC LIMIT 1` +
           CH_DIAG_QUERY_SETTINGS,
         format: "JSON",
+        ...(options?.abortSignal ? { abort_signal: options.abortSignal } : {}),
       })
     ).json()) as ClickhouseJsonResult;
 
@@ -1987,6 +2038,9 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
   } catch (err) {
     logger.debug("AdminHealth: clickhouse doctor partition parts probe failed");
     logger.debug(err);
+    snapshot.failures.push(
+      `the active parts: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
+    );
   }
 
   return snapshot;

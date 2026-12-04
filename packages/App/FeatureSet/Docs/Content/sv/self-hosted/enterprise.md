@@ -47,14 +47,14 @@ Den här sidan beskriver vad varje utgåva innehåller, hur du kör Enterprise E
 | IP-tillåtelselistor för statussidor, offentliga instrumentpaneler och formulär | Nej | Ja | Planen Scale och högre |
 | Åtkomstkontroller för statussidor: hur länge läsare av en privat statussida förblir inloggade, och vem som kan prenumerera | Nej | Ja | Planen Scale och högre |
 | Dölja "Powered by OneUptime" på statussidor | Nej | Ja | Planen Scale och högre |
-| Administrationens **Health**-instrumentpaneler: översikt över instansen, bakgrundsköer, instansloggar, PostgreSQL, Valkey, ClickHouse-kluster, diagnostikloggar och telemetriinmatning | Nej | Ja | Inte tillämpligt |
+| Administrationens **Health**-instrumentpaneler: översikt över instansen, bakgrundsköer, PostgreSQL, Valkey, ClickHouse-kluster, diagnostikloggar och telemetriinmatning | Nej | Ja | Inte tillämpligt |
 | Administrationens **Query Console** | Nej | Ja | Inte tillgängligt |
 | Hälsolarm för PostgreSQL och Valkey (Redis) | Nej | Ja | Inte tillämpligt |
 | [Säkerhetskopior](/docs/installation/backups) av PostgreSQL och ClickHouse till din egen lagring, enligt ett schema, med återställning | Nej | Ja | Inte tillämpligt |
 | [Anpassade aviseringskanaler](/docs/self-hosted/custom-notification-channels): larma personer via din egen tjänst, till exempel ditt företags app | Nej | Ja | Inte tillämpligt |
 | [Sessionslängd](/docs/self-hosted/session-length): hur länge personer förblir inloggade, och hur länge utan att använda OneUptime | Nej | Ja | Inte tillämpligt |
 | Kapacitetsvy för ClickHouse, kapacitetslarm och automatisk rensning av disken | Ja | Ja | Inte tillämpligt |
-| Migreringsstatus, supportpaket och globala sonder i administratörspanelen | Ja | Ja | Inte tillämpligt |
+| Migration status, support bundle, global probes, what needed attention and when, and what changed on the server, in the Admin Dashboard | Ja | Ja | Inte tillämpligt |
 | Hantering av Enterprise-licens, platser och instanser | Nej | Ja | Inte tillämpligt |
 
 Enkel inloggning omfattar "Require SSO to sign in" för projekt, privata statussidor och hela instansen, i båda utgåvorna.

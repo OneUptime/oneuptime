@@ -80,10 +80,11 @@ Argo CD renders with, cannot read the copies the cluster keeps (#12853).
   see oneuptime.clickhouse.tieredStorageInline in templates/_helpers.tpl.
 */ -}}
 {{- $coldTiers := list -}}
-{{- if and .Values.clickhouse.enabled (not .Values.clickhouseOperator.altinity.enabled) (.Values.clickhouse.tieredStorage | default dict).enabled -}}
+{{- /* With the StatefulSet, and with the installation, whenever each renders (templates/_database-operators.tpl). */ -}}
+{{- if and (include "oneuptime.clickhouse.standalone" .) (.Values.clickhouse.tieredStorage | default dict).enabled -}}
 {{- $coldTiers = append $coldTiers (dict "Storage" .Values.clickhouse.tieredStorage "KeyPrefix" "clickhouse-tiered-storage" "ValuePrefix" "clickhouse.tieredStorage") -}}
 {{- end -}}
-{{- if and .Values.clickhouseOperator.altinity.enabled (.Values.clickhouseOperator.altinity.storage | default dict).enabled -}}
+{{- if and (include "oneuptime.altinity.on" .) (.Values.clickhouseOperator.altinity.storage | default dict).enabled -}}
 {{- $coldTiers = append $coldTiers (dict "Storage" .Values.clickhouseOperator.altinity.storage "KeyPrefix" "clickhouse-altinity-storage" "ValuePrefix" "clickhouseOperator.altinity.storage") -}}
 {{- end -}}
 {{- range $coldTier := $coldTiers -}}
@@ -119,7 +120,7 @@ Argo CD renders with, cannot read the copies the cluster keeps (#12853).
 {{- end -}}
 
 {{- /* The built-in PostgreSQL's password. */ -}}
-{{- if and .Values.postgresql.enabled (not .Values.postgresOperator.cnpg.enabled) (not (include "oneuptime.postgresql.existingSecretName" .)) -}}
+{{- if and (include "oneuptime.postgres.standalone" .) (not (include "oneuptime.postgresql.existingSecretName" .)) -}}
 {{- $entry := dict "key" "postgres-password" "setting" "postgresql.auth.postgresPassword" -}}
 {{- $password := .Values.postgresql.auth.postgresPassword | default .Values.postgresql.auth.password -}}
 {{- if $password -}}
@@ -131,7 +132,7 @@ Argo CD renders with, cannot read the copies the cluster keeps (#12853).
 
 {{- /* The superuser of the CloudNativePG cluster (postgresOperator.cnpg). */ -}}
 {{- $cnpg := .Values.postgresOperator.cnpg -}}
-{{- if $cnpg.enabled -}}
+{{- if include "oneuptime.cnpg.on" . -}}
 {{- $entry := dict "key" "password" "setting" "postgresOperator.cnpg.postgresPassword" -}}
 {{- if $cnpg.postgresPassword -}}
 {{- $_ := set $entry "value" (toString $cnpg.postgresPassword) -}}
@@ -142,7 +143,7 @@ Argo CD renders with, cannot read the copies the cluster keeps (#12853).
 
 {{- /* The built-in ClickHouse's password. */ -}}
 {{- $altinity := .Values.clickhouseOperator.altinity -}}
-{{- if and .Values.clickhouse.enabled (not .Values.clickhouse.auth.existingSecret.name) (not $altinity.enabled) -}}
+{{- if and (include "oneuptime.clickhouse.standalone" .) (not .Values.clickhouse.auth.existingSecret.name) -}}
 {{- $entry := dict "key" "admin-password" "setting" "clickhouse.auth.password" -}}
 {{- if .Values.clickhouse.auth.password -}}
 {{- $_ := set $entry "value" (toString .Values.clickhouse.auth.password) -}}
@@ -153,14 +154,18 @@ Argo CD renders with, cannot read the copies the cluster keeps (#12853).
 {{- $secrets = append $secrets (dict "name" (printf "%s-clickhouse" $release) "namespace" $namespace "type" "Opaque" "labels" $labels "fixed" dict "keys" (list $entry)) -}}
 {{- end -}}
 
-{{- /* The ClickHouse installation the Altinity operator runs, and the operator's own user. */ -}}
-{{- if $altinity.enabled -}}
+{{- /* The ClickHouse installation the Altinity operator runs. */ -}}
+{{- if include "oneuptime.altinity.on" . -}}
 {{- $entry := dict "key" "admin-password" "setting" "clickhouseOperator.altinity.auth.password" -}}
 {{- if ($altinity.auth).password -}}
 {{- $_ := set $entry "value" (toString $altinity.auth.password) -}}
 {{- end -}}
 {{- $labels := dict "app.kubernetes.io/name" "clickhouse" "app.kubernetes.io/instance" $release "app.kubernetes.io/component" "clickhouse" "app.kubernetes.io/part-of" "oneuptime" "app.kubernetes.io/managed-by" .Release.Service -}}
 {{- $secrets = append $secrets (dict "name" (printf "%s-clickhouse-altinity" $release) "namespace" $namespace "type" "Opaque" "labels" $labels "fixed" dict "keys" (list $entry)) -}}
+{{- end -}}
+
+{{- /* The Altinity operator's own user, when the release installs the operator. */ -}}
+{{- if include "oneuptime.altinity.operatorInstalled" . -}}
 {{- /*
   The operator reads its own user's credentials when it starts and gives them
   to every installation it reconciles, so the Secret it reads them from is

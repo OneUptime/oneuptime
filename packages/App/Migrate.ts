@@ -11,6 +11,7 @@ import RunStartupMigrations from "./FeatureSet/Workers/Utils/StartupMigration";
 import AnalyticsTableManagement from "./FeatureSet/Workers/Utils/AnalyticsDatabase/TableManegement";
 import ClickhouseSchemaSync from "./FeatureSet/Workers/Utils/AnalyticsDatabase/ClickhouseSchemaSync";
 import logger from "Common/Server/Utils/Logger";
+import MigratedVersion from "Common/Server/Utils/Database/MigratedVersion";
 import MigrationRunRecorder from "Common/Server/Utils/Database/MigrationRunRecorder";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import { MigrationRunPhase } from "Common/Types/Database/MigrationRun";
@@ -24,7 +25,9 @@ import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
  * which keeps boot DDL off the pooled runtime connections. Runners that do
  * start together take turns: the schema step, the startup migrations and the
  * data migrations each hold a Postgres advisory lock (see
- * Workers/Utils/DataMigration.ts).
+ * Common/Server/Infrastructure/Postgres/SchemaMigrationRunnerLock.ts and
+ * Workers/Utils/DataMigration.ts). The schema step's is taken only while it
+ * applies migrations, and given up before the data migrations.
  *
  * Connect to the backend DIRECTLY (the chart points this Job at the real
  * database, bypassing PgBouncer) so migrations never depend on the pooler.
@@ -38,10 +41,22 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
   });
 
   /*
+   * One major version at a time (#12864): refuse an upgrade that skips one
+   * from the version this database is migrated to, before anything is
+   * migrated, unless ONEUPTIME_ALLOW_MAJOR_SKIP (migrate.allowMajorSkip) is
+   * set. The old pods keep running meanwhile; the new ones wait for the
+   * schema migrations this refuses.
+   */
+  await MigratedVersion.refuseMajorVersionSkip({
+    options: PostgresAppInstance.getDatasourceOptions(),
+  });
+
+  /*
    * One run in MigrationRun for every step below, kept up to date while it
    * goes, with a heartbeat (#12883): while the new release's pods wait for
    * this Job, the old release's pods answer OneUptime Health, and read
-   * there which migration it is on, or why it stopped.
+   * there which migration it is on, or why it stopped. A refusal above
+   * begins none: nothing was migrated, and the Job's log says why.
    */
   MigrationRunRecorder.beginJob();
 

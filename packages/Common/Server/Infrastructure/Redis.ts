@@ -28,7 +28,7 @@ import {
   ShouldRedisTlsEnable,
 } from "../EnvironmentConfig";
 import logger from "../Utils/Logger";
-import Sleep from "../../Types/Sleep";
+import DatastoreWait, { Datastore } from "./DatastoreWait";
 import { Redis as RedisClient, RedisOptions } from "ioredis";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import Telemetry from "../Utils/Telemetry";
@@ -450,16 +450,29 @@ export default abstract class Redis {
 
   @CaptureSpan()
   public static async connect(): Promise<RedisClient> {
-    let retry: number = 0;
-
     try {
       this.client = new RedisClient(this.getRedisOptions());
+
+      /*
+       * Until the client is first ready, connect() below says why each round
+       * failed, once a round (DatastoreWait): ioredis retries every few
+       * seconds by itself and would say it every time. The last error it
+       * reported is that round's reason - a wrong password is reported
+       * here, and connect() itself only says the connection closed.
+       */
+      let hasBeenReady: boolean = false;
+      let lastConnectError: Error | null = null;
 
       // A CLIENT span for each command a traced request or job sends.
       RedisCommandSpans.instrument(this.client);
 
       // Listen to 'error' events to the Redis connection
       this.client.on("error", (error: Error) => {
+        if (!hasBeenReady) {
+          lastConnectError = error;
+          return;
+        }
+
         if ((error as any).code === "ECONNRESET") {
           logger.error("Connection to Valkey Session Store timed out.");
         } else if ((error as any).code === "ECONNREFUSED") {
@@ -472,6 +485,11 @@ export default abstract class Redis {
       // Listen to 'reconnecting' event to Redis
       this.client.on("reconnecting", (delay: number) => {
         this.recordReconnect("primary");
+
+        if (!hasBeenReady) {
+          return;
+        }
+
         if (this.client?.status === "reconnecting") {
           logger.warn(
             `Reconnecting to Valkey Session Store (delay: ${delay}ms)...`,
@@ -489,15 +507,20 @@ export default abstract class Redis {
       });
 
       this.client.on("ready", () => {
+        hasBeenReady = true;
         logger.debug("Valkey Session Store connection ready.");
       });
 
       this.client.on("close", () => {
-        logger.warn("Valkey Session Store connection closed.");
+        if (hasBeenReady) {
+          logger.warn("Valkey Session Store connection closed.");
+        }
       });
 
       this.client.on("end", () => {
-        logger.warn("Valkey Session Store connection ended.");
+        if (hasBeenReady) {
+          logger.warn("Valkey Session Store connection ended.");
+        }
       });
 
       if (typeof AppMetrics.registerRedisConnectionGauge === "function") {
@@ -527,58 +550,71 @@ export default abstract class Redis {
         });
       }
 
-      type ConnectToDatabaseFunction = (client: RedisClient) => Promise<void>;
+      const client: RedisClient = this.client;
 
-      const connectToDatabase: ConnectToDatabaseFunction = async (
-        client: RedisClient,
-      ): Promise<void> => {
-        // A previous attempt (or ioredis' background reconnect) already succeeded.
-        if (client.status === "ready") {
-          return;
-        }
-
-        /*
-         * The client is created with lazyConnect, so it starts in the "wait" state
-         * and only opens when we call connect(). If the first attempt fails, ioredis
-         * begins auto-reconnecting in the background (status "connecting" /
-         * "reconnecting"), and calling connect() again in that state throws
-         * "Redis is already connecting/connected" — which previously propagated out
-         * of init() and crashlooped the process. So only issue connect() when the
-         * client is idle; when a (re)connect is already in flight, skip the call and
-         * wait for it to settle on the next iteration.
-         */
-        const isIdle: boolean =
-          client.status === "wait" ||
-          client.status === "end" ||
-          client.status === "close";
-
-        try {
-          if (isIdle) {
-            await client.connect();
+      await DatastoreWait.connect<void>({
+        datastore: Datastore.Valkey,
+        target: this.getTargetDescription(),
+        hintOptions: {
+          isSentinel: RedisSentinels.length > 0 && Boolean(RedisSentinelName),
+        },
+        attempt: async (): Promise<void> => {
+          // A previous attempt (or ioredis' background reconnect) already succeeded.
+          if (client.status === "ready") {
             return;
           }
-        } catch (err) {
-          if (retry >= 3) {
-            throw err;
+
+          /*
+           * The client is created with lazyConnect, so it starts in the
+           * "wait" state and only opens when we call connect(). If the first
+           * attempt fails, ioredis begins auto-reconnecting in the background
+           * (status "connecting" / "reconnecting"), and calling connect()
+           * again in that state throws "Redis is already
+           * connecting/connected" — which previously propagated out of init()
+           * and crashlooped the process. So only issue connect() when the
+           * client is idle; when a (re)connect is already in flight, this
+           * round fails with the reason ioredis last reported, and the next
+           * one looks again.
+           */
+          const isIdle: boolean =
+            client.status === "wait" ||
+            client.status === "end" ||
+            client.status === "close";
+
+          if (isIdle) {
+            try {
+              await client.connect();
+              return;
+            } catch (err) {
+              throw lastConnectError || err;
+            }
           }
-        }
 
-        if (retry >= 3) {
-          throw new Error(
-            `Unable to connect to Redis at ${this.getTargetDescription()} (status: ${client.status})`,
+          throw (
+            lastConnectError ||
+            new Error(
+              `Unable to connect to Valkey at ${this.getTargetDescription()} (status: ${client.status})`,
+            )
           );
-        }
+        },
+        // The pause ends as soon as ioredis' own reconnect succeeds.
+        onWakeUp: (wakeUp: () => void): (() => void) => {
+          if (
+            typeof client.once !== "function" ||
+            typeof client.removeListener !== "function"
+          ) {
+            return () => {
+              return undefined;
+            };
+          }
 
-        logger.debug("Cannot connect to Valkey. Retrying again in 5 seconds");
-        // sleep for 5 seconds.
+          client.once("ready", wakeUp);
 
-        await Sleep.sleep(5000);
-
-        retry++;
-        return await connectToDatabase(client);
-      };
-
-      await connectToDatabase(this.client);
+          return () => {
+            client.removeListener("ready", wakeUp);
+          };
+        },
+      });
 
       logger.debug(`Redis connected on ${this.getTargetDescription()}`);
 

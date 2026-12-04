@@ -1,5 +1,41 @@
 # Troubleshooting Performance Issues
 
+## First, run helm test
+
+```console
+helm test <release> --namespace <namespace> --logs
+```
+
+It starts a pod in the release's namespace that asks OneUptime what is wrong
+with itself, the same checks as the script below: PostgreSQL, ClickHouse and
+Valkey answer, the migrations, the queues, the disks. It prints each finding
+with its fix, then checks that the chart's ingress gateway serves OneUptime
+for your `host`. It asks from inside the cluster, so it needs no `kubectl
+exec` permission, and it fails on anything to fix. The server's setup steps
+still open, such as email and HTTPS, are listed and do not fail it. So are
+OneUptime's checks that could not run, such as whether a server takes jobs
+from the queues where Valkey does not list its connections: while one could
+not run, it says how many found nothing instead of that they pass. A test
+that passes looks like:
+
+```console
+Checking OneUptime from inside the cluster: release my-oneuptime, namespace oneuptime.
+  ✓ OneUptime's own checks pass: PostgreSQL, ClickHouse and Valkey answer, the migrations are applied and the queues are moving.
+  ✓ OneUptime 18.4.0 answers.
+  ! Still to set up on this server: Email, HTTPS. These do not fail helm test.
+      Fix: Finish them on the Server Setup page: http://localhost/admin/setup
+  ✓ The ingress gateway my-oneuptime-nginx serves OneUptime for localhost.
+
+OneUptime passed helm test.
+```
+
+It does not ask the address people open, because many load balancers do not
+answer a request from inside their own cluster. To have it ask anyway, set
+`testHook.external: true`; that result is labelled as an external check. Argo
+CD does not run `helm test`.
+
+## The diagnostic script
+
 If your OneUptime deployment is slow or unhealthy, run the bundled diagnostic
 script. It inspects pods, databases (PostgreSQL, ClickHouse, Valkey), storage,
 logs, autoscaling, and the ingress, then prints a ranked list of findings with
@@ -32,9 +68,33 @@ of the release that still serves.
 
 It also prints what OneUptime says is wrong with itself, asked from inside the
 app pod: PostgreSQL, ClickHouse and Valkey answer, the migrations, ClickHouse's
-disks, the queues, the version, and the server's setup steps such as email and
-probes. These are the same findings `npm run doctor` prints on Docker Compose
-and the Admin Dashboard shows at the top of **OneUptime Health**.
+disks, the queues, telemetry it accepted and then lost and the times it was not
+receiving in the last day, telemetry it refuses now because too much waits in
+its queue, whether the clocks of PostgreSQL, ClickHouse and Valkey agree with
+its own, the version, and the server's setup steps such as email and probes. These are the same findings `npm run doctor` prints on Docker Compose
+and the Admin Dashboard shows at the top of **OneUptime Health**. A check
+OneUptime could not run, such as a query that ran out of time or a ClickHouse
+replica that did not answer, is named with why and never counted as passing:
+the line that says the datastores answer is printed only when every check ran.
+Each check gets a few seconds, so OneUptime answers within about 10: a
+datastore that takes connections but does not answer in time is named as too
+slow. When the app does not answer within 20 seconds, as when a datastore
+hangs, the script says so and goes on, and it stops its `kubectl exec` into the
+app pod after 30.
+
+OneUptime's background jobs check them every 5 minutes and keep what they
+find for 90 days. **OneUptime Health > History** in the Admin Dashboard shows
+the last 30 days: when each problem began, when it cleared, and each day's
+share of checks that found nothing to fix. If the last check is more than 15
+minutes old, the page says so: check that the app pods, or the worker pods if
+you run them apart, are running. The script always checks right away.
+
+The History also shows what changed on the server: each pod that started,
+with the version it runs, each version change, each save of the server
+settings and each migration run. A save is kept with the names of the
+settings it changed and who saved them, never their values. A problem that
+began within 2 hours after an upgrade, a settings change or a migration run
+is shown with it, on the History and at the top of **OneUptime Health**.
 
 When `encryptionSecret` is not the key the database was encrypted with - after
 a reinstall that made a new `<release>-secrets` Secret, for example - the app,
@@ -62,6 +122,87 @@ renew the certificate.
 
 The script is **read-only** — it only runs `SELECT` queries and
 `kubectl get/logs/exec` commands. It does not modify any cluster state.
+
+## Pods that wait for PostgreSQL, Valkey or ClickHouse
+
+As it starts, each app, worker, telemetry-writer and ingest pod connects to
+PostgreSQL, Valkey and ClickHouse. It waits for each one until it answers, so
+Kubernetes does not restart it: `/status/live` answers, and `/status/ready`
+answers 503 with the one it waits for and why. Its log says the same each time
+it tries again, after 5, 10 and 20 seconds, then every 30 seconds:
+
+```text
+Waiting for Valkey at oneuptime-valkey.oneuptime.svc.cluster.local:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
+```
+
+`diagnose.sh` prints that cause and what to check. To read it yourself:
+
+```console
+kubectl logs deployment/<release>-app -n <namespace> | grep "Waiting for"
+```
+
+Fix what the line names in your values, then run `helm upgrade`. To have a pod
+exit after a time instead, set `DATASTORE_BOOT_WAIT_TIMEOUT_MS` to that time in
+milliseconds in `extraEnv`. An error that waiting cannot fix, such as a failed
+database migration, still ends the pod after three more tries.
+
+The ingest pods (`ingest.enabled`, on with the `large` and `petabyte` scale
+profiles) do not wait for ClickHouse: they start without it, as they queue
+what they receive in Valkey. They try ClickHouse again every 10 seconds and
+connect as soon as it answers, without a restart. Until then, a request that
+reads or writes ClickHouse, such as the network flows a probe sends, answers
+503 with `Retry-After`, and the probe sends it again. The log says so once as
+the pod starts, and once when it has connected:
+
+```text
+ClickHouse at oneuptime-clickhouse.oneuptime.svc.cluster.local:8123 is not connected: connection refused (ECONNREFUSED). Check that ClickHouse is running, and CLICKHOUSE_HOST and CLICKHOUSE_PORT in config.env (Helm: externalClickhouse.host and externalClickhouse.port). This process (APP_ROLE=ingest) runs on without it: until it connects, its requests that read or write ClickHouse answer 503 with Retry-After. Trying again every 10 s.
+```
+
+To read it:
+
+```console
+kubectl logs deployment/<release>-ingest -n <namespace> | grep "ClickHouse at"
+```
+
+## Pods that restart after an error in OneUptime's code
+
+An error that OneUptime's code does not catch ends the pod's process, and
+Kubernetes starts it again: the process cannot know what the error left half
+done. Before it exits with code 1, it takes up to 10 seconds to finish its
+queue jobs and save the data it holds. Its log has the error, the pod's role,
+the version and where in the code the error happened:
+
+```text
+Uncaught exception in api (APP_ROLE=worker), version 18.3.1. Exiting with code 1 so Docker or Kubernetes starts it again, after up to 10 s finishing its work and saving its data. Set EXIT_ON_UNCAUGHT_EXCEPTION=false to keep it running instead. TypeError: Cannot read properties of undefined (reading 'id')
+    at ...
+```
+
+`kubectl get pods -n <namespace>` shows how often each pod restarted. The log
+of the container that exited stays until the next restart:
+
+```console
+kubectl logs <pod> -n <namespace> --previous | grep -A 20 "Uncaught exception"
+```
+
+Send that log with your bug report. To keep pods running after such an error
+until it is fixed, set this in your values and run `helm upgrade`:
+
+```yaml
+extraEnv:
+  - name: EXIT_ON_UNCAUGHT_EXCEPTION
+    value: "false"
+```
+
+A connection's error that nothing listened for, such as `ECONNRESET`, ends that
+connection only: it is logged, and the pod keeps running. A promise rejection
+that nothing handled is logged with its stack, on a line that starts with
+`Unhandled promise rejection`, and the pod keeps running. To have it exit then
+too, set `EXIT_ON_UNHANDLED_REJECTION` to `"true"` in `extraEnv`. The support
+bundle in the Admin Dashboard counts both since the pod started.
+
+A queue worker that stops taking jobs while nothing stopped it makes
+`/status/live` fail, so Kubernetes restarts that pod too. Its log says which
+queue: `Queue worker for <queue> stopped taking jobs`.
 
 ## Run it
 

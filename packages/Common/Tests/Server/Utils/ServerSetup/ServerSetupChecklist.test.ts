@@ -541,6 +541,21 @@ describe("what it reads", () => {
     expect(find(answer, ServerSetupCheckId.AiProvider).status).toBe(
       ServerSetupStatus.NotSetUp,
     );
+    // Named, so OneUptime Health says the checklist was not all read (#12759).
+    expect(answer.unreadable).toEqual([
+      "the global probes",
+      "the last backup",
+      "the global LLM providers",
+      "single sign-on",
+    ]);
+  });
+
+  test("every fact read: nothing named as unread", async () => {
+    storedConfig = { ...SMTP };
+
+    expect(await ServerSetupChecklist.getAnswer()).not.toHaveProperty(
+      "unreadable",
+    );
   });
 });
 

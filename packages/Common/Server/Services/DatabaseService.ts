@@ -11592,9 +11592,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
        * Fast path for root unordered batch purges (e.g. OlderRowsPurge,
        * SoftDeletedRowsPurge) on tables with no delete hooks, cascades, files,
        * rule limits, or cache invalidations requiring pre-fetched rows (#11747):
-       * issues one `DELETE FROM "Table" WHERE "_id" IN (SELECT "_id" FROM
-       * "Table" WHERE ... LIMIT $limit)` with no ORDER BY instead of a sorted
-       * pre-fetch SELECT plus a 1000-UUID DELETE.
+       * issues one `DELETE FROM "Table" WHERE "_id" = ANY(ARRAY(SELECT "_id"
+       * FROM "Table" WHERE ... LIMIT $limit))` with no ORDER BY instead of a
+       * sorted pre-fetch SELECT plus a 1000-UUID DELETE.
        */
       const directDeleteResult: number | null =
         await this.tryDirectHardDeleteFastPath({
@@ -11921,6 +11921,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       .setFindOptions({ where: serializedQuery as any })
       .limit(limit);
 
+    /*
+     * = ANY(ARRAY(...)), not IN (...): the batch's keys are read once, by
+     * the subquery's own plan, and each row is then found by its primary key.
+     * Given IN, Postgres may hash the keys and scan the whole table for them,
+     * as it does whenever it expects the batch to be large beside the table:
+     * the prune of stale inventory relationships read every row of the table
+     * on each batch (#12217).
+     */
     const deleteQueryBuilder: ReturnType<
       ReturnType<Repository<TBaseModel>["createQueryBuilder"]>["delete"]
     > = repository
@@ -11928,7 +11936,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       .delete()
       .from(this.modelType)
       .where(
-        `"${primaryColumn.databaseName}" IN (${subQueryBuilder.getQuery()})`,
+        `"${primaryColumn.databaseName}" = ANY(ARRAY(${subQueryBuilder.getQuery()}))`,
       )
       .setParameters(subQueryBuilder.getParameters());
 

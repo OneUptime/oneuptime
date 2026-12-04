@@ -170,17 +170,23 @@ export default class ServerSetupChecklist {
     });
   }
 
-  // A read that fails answers as nothing there: one check, not the page.
+  /*
+   * A read that fails answers as nothing there: one check, not the page.
+   * What it could not read is added to `unreadable`, when given, so
+   * OneUptime Health says the checklist was not all read (#12759).
+   */
   private static async orDefault<T>(
     read: () => Promise<T>,
     fallback: T,
     what: string,
+    unreadable?: Array<string> | undefined,
   ): Promise<T> {
     try {
       return await read();
     } catch (err) {
       logger.warn(`Server setup checklist could not read ${what}.`);
       logger.warn(err);
+      unreadable?.push(what);
       return fallback;
     }
   }
@@ -261,10 +267,14 @@ export default class ServerSetupChecklist {
     return sso.toNumber() + oidc.toNumber() > 0;
   }
 
-  // Every fact, from a settings row read with readConfig.
+  /*
+   * Every fact, from a settings row read with readConfig. The facts that
+   * could not be read are added to `unreadable`, when given (#12759).
+   */
   @CaptureSpan()
   public static async readFacts(
     config: GlobalConfig | null,
+    unreadable?: Array<string> | undefined,
   ): Promise<ServerSetupFacts> {
     const statuses: Array<ServerChannelStatus> =
       ServerSendingStatus.getStatusesFrom(config);
@@ -285,6 +295,7 @@ export default class ServerSetupChecklist {
           },
           null,
           "the global probes",
+          unreadable,
         ),
         ServerSetupChecklist.orDefault<ServerSetupFacts["lastBackup"]>(
           () => {
@@ -292,6 +303,7 @@ export default class ServerSetupChecklist {
           },
           null,
           "the last backup",
+          unreadable,
         ),
         ServerSetupChecklist.orDefault<boolean>(
           () => {
@@ -299,6 +311,7 @@ export default class ServerSetupChecklist {
           },
           false,
           "the global LLM providers",
+          unreadable,
         ),
         ServerSetupChecklist.orDefault<boolean>(
           () => {
@@ -306,6 +319,7 @@ export default class ServerSetupChecklist {
           },
           false,
           "single sign-on",
+          unreadable,
         ),
       ]);
 
@@ -399,14 +413,21 @@ export default class ServerSetupChecklist {
     readerUserId?: ObjectID | null | undefined;
   }): Promise<ServerSetupChecklistAnswer> {
     const config: GlobalConfig | null = await ServerSetupChecklist.readConfig();
-    const facts: ServerSetupFacts =
-      await ServerSetupChecklist.readFacts(config);
+    const unreadable: Array<string> = [];
+    const facts: ServerSetupFacts = await ServerSetupChecklist.readFacts(
+      config,
+      unreadable,
+    );
 
     const answer: ServerSetupChecklistAnswer =
       ServerSetupChecklistUtil.getAnswer({
         facts: facts,
         readerUserId: data?.readerUserId ? data.readerUserId.toString() : null,
       });
+
+    if (unreadable.length > 0) {
+      answer.unreadable = unreadable;
+    }
 
     await ServerSetupChecklist.orDefault<void>(
       () => {

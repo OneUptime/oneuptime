@@ -290,6 +290,20 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
       };
     },
   ),
+  // OneUptime Health's record of what needed attention, and when (#12786).
+  ...["InstanceHealthFindingPeriod", "InstanceHealthCheckRun"].map(
+    (table: string): { table: string; migration: string } => {
+      return {
+        table,
+        migration: "1809210000000-AddInstanceHealthFindingHistory.ts",
+      };
+    },
+  ),
+  // And of what changed on the server beside it (#12800).
+  {
+    table: "InstanceChangeEvent",
+    migration: "1809210010000-AddInstanceChangeEvent.ts",
+  },
   // Which ENCRYPTION_SECRET the database was encrypted with (#12874).
   {
     table: "InstanceEncryptionKeyCheck",

@@ -177,7 +177,7 @@ describe("the note and the guide are true to the install", () => {
     expect(check).toBeLessThan(
       commands.findIndex((command: string): boolean => {
         return command.startsWith(
-          "sh ./Scripts/Install/WithConfig.sh docker compose up ",
+          "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
         );
       }),
     );

@@ -113,6 +113,23 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     ],
   },
   {
+    id: "admin-health-history",
+    page: PageMap.HEALTH_HISTORY,
+    title: "History",
+    category: "Health",
+    breadcrumb: ["OneUptime Health"],
+    icon: IconProp.Timeline,
+    iconColor: "emerald",
+    keywords: [
+      "history",
+      "timeline",
+      "findings",
+      "what needed attention",
+      "health score",
+      "incidents overnight",
+    ],
+  },
+  {
     id: "admin-health-capacity",
     page: PageMap.HEALTH_CAPACITY,
     title: "Capacity",
@@ -144,12 +161,20 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
   {
     id: "admin-health-instance-logs",
     page: PageMap.HEALTH_INSTANCE_LOGS,
-    title: "Instance Logs",
+    // Found by its old name too (#12795).
+    title: "Health log",
     category: "Health",
     breadcrumb: ["OneUptime Health"],
     icon: IconProp.Logs,
     iconColor: "emerald",
-    keywords: ["instance logs", "server logs", "stdout", "stderr"],
+    keywords: [
+      "instance logs",
+      "server logs",
+      "stdout",
+      "stderr",
+      "capacity notifications",
+      "pruning",
+    ],
   },
   {
     id: "admin-health-postgres",

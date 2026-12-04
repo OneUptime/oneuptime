@@ -35,7 +35,11 @@ import {
 } from "Common/Utils/Project/NotificationChannels";
 import { REDACTED, redactLogString } from "Common/Server/Utils/LogRedaction";
 import ServerSendingOutcomes from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
-import { ServerExtendedSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
+import {
+  ServerExtendedSendingChannel,
+  ServerSendingFailureScope,
+} from "Common/Types/ServerSending/ServerSendingStatus";
+import TelegramSendFailure from "Common/Types/Telegram/TelegramSendFailure";
 import Project from "Common/Models/DatabaseModels/Project";
 import TelegramLog from "Common/Models/DatabaseModels/TelegramLog";
 import API from "Common/Utils/API";
@@ -126,6 +130,9 @@ export default class TelegramService {
     let sendError: Error | null = null;
     let botTokenForRedaction: string | undefined = undefined;
     let hasReachedProvider: boolean = false;
+    // Whose the Bot API's refusal is, by its status (#12941): the server's unless it said.
+    let failureScope: ServerSendingFailureScope =
+      ServerSendingFailureScope.Server;
     const telegramLog: TelegramLog = new TelegramLog();
 
     try {
@@ -438,6 +445,11 @@ export default class TelegramService {
           `Failed to send Telegram message (HTTP ${response.statusCode}): ${safeDescription}`,
         );
 
+        failureScope = TelegramSendFailure.getScope({
+          statusCode: response.statusCode,
+          description: description,
+        });
+
         throw new BadDataException(safeDescription);
       }
 
@@ -448,6 +460,12 @@ export default class TelegramService {
           (responseData["description"] as string) || "Telegram API Error.",
           botTokenForRedaction,
         );
+
+        failureScope = TelegramSendFailure.getScope({
+          statusCode: responseData["error_code"] as number | undefined,
+          description: description,
+        });
+
         throw new BadDataException(description);
       }
 
@@ -509,10 +527,22 @@ export default class TelegramService {
 
       telegramLog.statusMessage = safeErrorMessage;
 
+      /*
+       * A chat that blocked the bot, or that it cannot find, is that
+       * chat's: kept with it, and never says the server's Telegram fails
+       * (#12941).
+       */
       if (hasReachedProvider) {
         await ServerSendingOutcomes.recordFailed(
           ServerExtendedSendingChannel.Telegram,
           safeErrorMessage,
+          {
+            scope: failureScope,
+            recipient:
+              failureScope === ServerSendingFailureScope.Recipient
+                ? message.to
+                : undefined,
+          },
         );
       }
 

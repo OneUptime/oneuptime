@@ -16,13 +16,26 @@ import AdminHealthRouter, {
   getInstallationHealthFacts,
   getPendingMigrationFailure,
   getRedactedConfigWarnings,
+  InstallationHealthClickhouseHealthAnswering,
   InstallationHealthReaders,
   readGlobalProbesBehind,
 } from "../../API/AdminHealth";
+import {
+  INSTALLATION_HEALTH_PING_DEADLINE_IN_MS,
+  INSTALLATION_HEALTH_READ_DEADLINE_IN_MS,
+} from "../../API/AdminHealthReads";
 import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import Queue from "Common/Server/Infrastructure/Queue";
 import Redis from "Common/Server/Infrastructure/Redis";
+import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
+import InstanceHealthCheckRunService from "Common/Server/Services/InstanceHealthCheckRunService";
+import InstanceHealthFindingPeriodService from "Common/Server/Services/InstanceHealthFindingPeriodService";
+import InstanceChangeEventService, {
+  InstanceChangeEventRead,
+} from "Common/Server/Services/InstanceChangeEventService";
+import UserService from "Common/Server/Services/UserService";
+import User from "Common/Models/DatabaseModels/User";
 import ClusterKeyAuthorization, {
   CLUSTER_KEY_IN_URL_MESSAGE,
   CLUSTER_KEY_NOT_FOUND_MESSAGE,
@@ -47,11 +60,14 @@ import logger from "Common/Server/Utils/Logger";
 import Exception from "Common/Types/Exception/Exception";
 import InstallationHealthUtil, {
   InstallationHealthAnswer,
+  InstallationHealthCheck,
   InstallationHealthFacts,
   InstallationHealthFinding,
   InstallationHealthFindingId,
   InstallationHealthLevel,
   InstallationHealthProbeBehind,
+  InstallationHealthUnchecked,
+  InstallationHealthUncheckedReason,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import ProbeService from "Common/Server/Services/ProbeService";
 import ProbeDevicePollCapacityReader from "Common/Server/Utils/Probe/ProbeDevicePollCapacityReader";
@@ -77,12 +93,33 @@ import {
 import {
   ServerInstallKind,
   ServerSetupChecklistAnswer,
+  ServerSetupCheckId,
+  ServerSetupCheckTier,
+  ServerSetupStatus,
 } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import {
+  InstallationHealthHistoryAnswer,
+  InstallationHealthHistoryPeriod,
+  parseInstallationHealthHistoryAnswer,
+} from "Common/Types/InstallationHealth/InstallationHealthHistory";
+import {
+  InstanceChange,
+  InstanceChangeKind,
+} from "Common/Types/InstallationHealth/InstanceChanges";
 import {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
   InstallationHealthOwnChecks,
   InstallationHealthQueueWorkers,
 } from "Common/Types/InstallationHealth/QueueWorkersHealth";
+import { QueueWaitReading } from "Common/Types/InstallationHealth/QueueBacklog";
+import { RealtimeConnectionErrorCounts } from "Common/Types/Realtime/RealtimeConnectionErrors";
+import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
+import {
+  ServerExtendedSendingChannel,
+  ServerSendingChannel,
+  ServerSendingState,
+} from "Common/Types/ServerSending/ServerSendingStatus";
+import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 
 /*
  * /api/admin/health/doctor (#6826): what is wrong with this installation,
@@ -156,7 +193,7 @@ const readers: (
     queues: async (): Promise<JSONArray> => {
       return [
         { name: "Worker", waiting: 2, failed: 100 },
-        { name: "Telemetry", error: true },
+        { name: "Telemetry", waiting: 0 },
       ];
     },
     latestVersion: async (): Promise<string | null> => {
@@ -178,6 +215,17 @@ const readers: (
     },
     ...overrides,
   };
+};
+
+// The ids of what OneUptime Health finds in these facts, worst first.
+const findingIdsOf: (facts: InstallationHealthFacts) => Array<string> = (
+  facts: InstallationHealthFacts,
+): Array<string> => {
+  return InstallationHealthUtil.evaluate(facts).map(
+    (finding: InstallationHealthFinding): string => {
+      return finding.id;
+    },
+  );
 };
 
 // A server an admin set to Monitoring and status pages on Settings > Products (#7481).
@@ -337,7 +385,7 @@ describe("the facts", () => {
     ]);
   });
 
-  test("who works the queues and OneUptime's own checks, unread, leave the answer as it was", async () => {
+  test("who works the queues, unread, leaves the answer as it was; OneUptime's own checks, unread, are named as not checked (#12759)", async () => {
     const facts: InstallationHealthFacts = await getInstallationHealthFacts(
       readers({
         queueWorkers: (): InstallationHealthQueueWorkers => {
@@ -351,7 +399,13 @@ describe("the facts", () => {
 
     expect(facts.queueWorkers).toBe(null);
     expect(facts.ownChecks).toBe(null);
-    expect(InstallationHealthUtil.evaluate(facts)).toEqual([]);
+    // Never read as all right (#12759): named, with why.
+    expect(facts.unchecked).toContainEqual({
+      check: InstallationHealthCheck.OwnChecks,
+      reason: InstallationHealthUncheckedReason.Failed,
+      error: "ETIMEDOUT",
+    });
+    expect(findingIdsOf(facts)).toEqual(["unchecked-own-checks"]);
 
     // With Valkey down, its runs are not asked for.
     const ownChecks: Mock<() => Promise<InstallationHealthOwnChecks | null>> =
@@ -371,6 +425,11 @@ describe("the facts", () => {
 
     expect(ownChecks).not.toHaveBeenCalled();
     expect(withoutValkey.ownChecks).toBe(null);
+    expect(withoutValkey.unchecked).toContainEqual({
+      check: InstallationHealthCheck.OwnChecks,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Valkey,
+    });
   });
 
   test("the products switched off on the server are read, and are no finding: a choice is not a fault (#7481)", async () => {
@@ -406,6 +465,117 @@ describe("the facts", () => {
     expect(facts.serverProducts).toBe(null);
     expect(facts.serverSetup).toEqual(EMPTY_CHECKLIST);
     expect(logger.error).toHaveBeenCalled();
+  });
+
+  /*
+   * #12897: whether the Enterprise Edition's scheduled backups are on, for
+   * npm start, which then schedules no npm run backup beside them. A fact
+   * the doctor's answer carries, never a finding.
+   */
+  test("whether scheduled backups are on is read while PostgreSQL answers, carried in the answer, and is no finding", async () => {
+    for (const isOn of [true, false]) {
+      const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+        readers({
+          areScheduledBackupsOn: async (): Promise<boolean> => {
+            return isOn;
+          },
+        }),
+      );
+
+      expect(facts.areScheduledBackupsOn).toBe(isOn);
+      expect(InstallationHealthUtil.evaluate(facts)).toEqual([]);
+      expect(
+        InstallationHealthUtil.getAnswer({
+          facts: facts,
+          addressProof: null,
+          checkedAt: "2026-11-18T10:00:00.000Z",
+        }).areScheduledBackupsOn,
+      ).toBe(isOn);
+    }
+  });
+
+  test("whether scheduled backups are on is not asked while PostgreSQL is down, and a failed read is none", async () => {
+    const asked: Array<string> = [];
+    const down: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        areScheduledBackupsOn: async (): Promise<boolean> => {
+          asked.push("areScheduledBackupsOn");
+          return true;
+        },
+      }),
+    );
+
+    expect(asked).toEqual([]);
+    expect(down.areScheduledBackupsOn).toBe(null);
+
+    const failed: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        areScheduledBackupsOn: async (): Promise<boolean> => {
+          throw new Error("relation does not exist");
+        },
+      }),
+    );
+
+    expect(failed.areScheduledBackupsOn).toBe(null);
+    expect(InstallationHealthUtil.evaluate(failed)).toEqual([]);
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("each queue is judged by how long its oldest job has waited, not by how many wait (#12931)", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        queues: async (): Promise<JSONArray> => {
+          return [
+            { name: "Runbook", waiting: 50 },
+            { name: "Telemetry", waiting: 1500 },
+          ];
+        },
+        queueWaits: async (): Promise<Array<QueueWaitReading>> => {
+          return [
+            { queue: "Runbook", oldestWaitingMs: 15 * 60 * 1000 },
+            { queue: "Telemetry", oldestWaitingMs: 40 * 1000 },
+          ];
+        },
+      }),
+    );
+
+    expect(
+      InstallationHealthUtil.evaluate(facts).map(
+        (finding: InstallationHealthFinding): Array<string> => {
+          return [finding.id, finding.sentence];
+        },
+      ),
+    ).toEqual([
+      [
+        `${InstallationHealthFindingId.QueueBacklog}-Runbook`,
+        "The oldest job in the Runbook queue has waited 15 minutes (50 waiting), so the workers are behind.",
+      ],
+    ]);
+  });
+
+  test("waits that could not be read leave the count to judge the queues, as before (#12931)", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        queues: async (): Promise<JSONArray> => {
+          return [{ name: "Telemetry", waiting: 1500 }];
+        },
+        queueWaits: async (): Promise<Array<QueueWaitReading>> => {
+          throw new Error("NOSCRIPT");
+        },
+      }),
+    );
+
+    expect(facts.queueWaits).toBe(null);
+    expect(
+      InstallationHealthUtil.evaluate(facts).map(
+        (finding: InstallationHealthFinding): string => {
+          return finding.id;
+        },
+      ),
+    ).toEqual([InstallationHealthFindingId.QueueBacklog]);
   });
 
   test("a global probe that is behind is a finding to look at, with when it fell behind and where to fix it (#9488)", async () => {
@@ -445,7 +615,7 @@ describe("the facts", () => {
     expect(findings[0]!.adminPath).toBe("/admin/health/probes");
   });
 
-  test("whether the global probes are behind is read only while PostgreSQL answers, and a failed read is none", async () => {
+  test("whether the global probes are behind is read only while PostgreSQL answers, and a failed read is named as not checked (#12759)", async () => {
     let asked: boolean = false;
     const down: InstallationHealthFacts = await getInstallationHealthFacts(
       readers({
@@ -463,6 +633,11 @@ describe("the facts", () => {
 
     expect(asked).toBe(false);
     expect(down.globalProbesBehind).toBe(null);
+    expect(down.unchecked).toContainEqual({
+      check: InstallationHealthCheck.GlobalProbes,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Postgres,
+    });
 
     const failed: InstallationHealthFacts = await getInstallationHealthFacts(
       readers({
@@ -475,7 +650,10 @@ describe("the facts", () => {
     );
 
     expect(failed.globalProbesBehind).toBe(null);
-    expect(InstallationHealthUtil.evaluate(failed)).toEqual([]);
+    expect(findingIdsOf(failed)).toEqual(["unchecked-global-probes"]);
+    expect(InstallationHealthUtil.evaluate(failed)[0]!.sentence).toBe(
+      "Could not be checked: column does not exist",
+    );
     expect(logger.error).toHaveBeenCalled();
   });
 
@@ -694,7 +872,7 @@ describe("the facts", () => {
     );
   });
 
-  test("whether the App replicas hand out the probes' work is read only while Valkey answers, and a failed read is none", async () => {
+  test("whether the App replicas hand out the probes' work is read only while Valkey answers, and a failed read is named as not checked (#12759)", async () => {
     let asked: boolean = false;
     const down: InstallationHealthFacts = await getInstallationHealthFacts(
       readers({
@@ -710,6 +888,11 @@ describe("the facts", () => {
 
     expect(asked).toBe(false);
     expect(down.probeWorkRefusals).toBe(null);
+    expect(down.unchecked).toContainEqual({
+      check: InstallationHealthCheck.GlobalProbes,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Valkey,
+    });
 
     const failed: InstallationHealthFacts = await getInstallationHealthFacts(
       readers({
@@ -721,7 +904,10 @@ describe("the facts", () => {
 
     expect(failed.probeWorkRefusals).toBe(null);
     expect(logger.error).toHaveBeenCalled();
-    expect(InstallationHealthUtil.evaluate(failed)).toEqual([]);
+    expect(findingIdsOf(failed)).toEqual(["unchecked-global-probes"]);
+    expect(InstallationHealthUtil.evaluate(failed)[0]!.sentence).toBe(
+      "Could not be checked: Valkey is unreachable",
+    );
 
     const healthy: InstallationHealthFacts =
       await getInstallationHealthFacts(readers());
@@ -864,6 +1050,700 @@ describe("the facts", () => {
       await getInstallationHealthFacts(readers());
 
     expect(unknown.version.isUpdateAvailable).toBe(false);
+  });
+});
+
+/*
+ * #12759: a reader that fails answers its fallback, which says nothing. So
+ * its check is named as one that could not run, with the first line of
+ * why, and left out of what was looked at: no reader says everything looks
+ * right while one is.
+ */
+describe("the checks that could not run", () => {
+  beforeEach(() => {
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const answerOf: (
+    facts: InstallationHealthFacts,
+  ) => InstallationHealthAnswer = (
+    facts: InstallationHealthFacts,
+  ): InstallationHealthAnswer => {
+    return InstallationHealthUtil.getAnswer({
+      facts: facts,
+      addressProof: null,
+      checkedAt: "2026-11-18T10:00:00.000Z",
+    });
+  };
+
+  const uncheckedOf: (
+    answer: InstallationHealthAnswer,
+    check: InstallationHealthCheck,
+  ) => InstallationHealthUnchecked | undefined = (
+    answer: InstallationHealthAnswer,
+    check: InstallationHealthCheck,
+  ): InstallationHealthUnchecked | undefined => {
+    return (answer.unchecked || []).find(
+      (entry: InstallationHealthUnchecked): boolean => {
+        return entry.check === check;
+      },
+    );
+  };
+
+  test("ClickHouse's disks, unread: named with the first line of why, not looked at, and worth a look", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        clickhouseDisks: async (): Promise<
+          InstallationHealthFacts["clickhouseDisks"]
+        > => {
+          throw new Error(
+            "Timeout error.\n    at ClickHouseClient.query (client.js:10:5)",
+          );
+        },
+      }),
+    );
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(facts.clickhouseDisks).toEqual([]);
+    expect(answer.checked).not.toContain(
+      InstallationHealthCheck.ClickhouseDisk,
+    );
+    expect(
+      uncheckedOf(answer, InstallationHealthCheck.ClickhouseDisk)?.sentence,
+    ).toBe("Could not be checked: Timeout error.");
+    expect(findingIdsOf(facts)).toEqual(["unchecked-clickhouse-disk"]);
+    expect(answer.findings[0]!.title).toBe("ClickHouse disk");
+    expect(answer.findings[0]!.adminPath).toBe("/admin/health/clickhouse");
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("why is said without a secret it held", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        migrations: async (): Promise<JSONObject> => {
+          throw new Error(
+            "connect ECONNREFUSED postgres://oneuptime:hunter2@postgres:5432/oneuptimedb",
+          );
+        },
+      }),
+    );
+    const answer: InstallationHealthAnswer = answerOf(facts);
+    const sentence: string =
+      uncheckedOf(answer, InstallationHealthCheck.Migrations)?.sentence || "";
+
+    expect(sentence).toContain("Could not be checked: connect ECONNREFUSED");
+    expect(sentence).not.toContain("hunter2");
+    expect(JSON.stringify(answer)).not.toContain("hunter2");
+  });
+
+  /*
+   * The live updates connections every App server refused (#12776) are read
+   * from Valkey as every other check is: a read that fails is a check that
+   * could not run, named, and never a finding about the connections; while
+   * Valkey does not answer, they are not asked, and named with Valkey.
+   */
+  test("the live updates connections refused: a read that fails could not be checked, and while Valkey does not answer they are not asked", async () => {
+    const failed: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        realtimeConnectionErrors:
+          async (): Promise<RealtimeConnectionErrorCounts | null> => {
+            throw new Error("Connection is closed.");
+          },
+      }),
+    );
+    const answer: InstallationHealthAnswer = answerOf(failed);
+
+    expect(failed.realtimeConnectionErrors).toBeNull();
+    expect(answer.checked).not.toContain(
+      InstallationHealthCheck.RealtimeConnections,
+    );
+    expect(
+      uncheckedOf(answer, InstallationHealthCheck.RealtimeConnections)
+        ?.sentence,
+    ).toBe("Could not be checked: Connection is closed.");
+    expect(findingIdsOf(failed)).toEqual(["unchecked-realtime-connections"]);
+    expect(answer.findings[0]!.title).toBe("Live updates");
+
+    const asked: Array<string> = [];
+    const down: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isValkeyConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        realtimeConnectionErrors:
+          async (): Promise<RealtimeConnectionErrorCounts | null> => {
+            asked.push("realtimeConnectionErrors");
+            return null;
+          },
+      }),
+    );
+
+    expect(asked).toEqual([]);
+    expect(down.unchecked).toContainEqual({
+      check: InstallationHealthCheck.RealtimeConnections,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Valkey,
+    });
+  });
+
+  test("checks that need a datastore that does not answer are named with it, and are no finding of their own", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isPostgresConnected: async (): Promise<boolean> => {
+          return false;
+        },
+      }),
+    );
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(findingIdsOf(facts)).toEqual([InstallationHealthFindingId.Postgres]);
+
+    for (const check of [
+      InstallationHealthCheck.Migrations,
+      InstallationHealthCheck.Version,
+      InstallationHealthCheck.ServerSetup,
+      InstallationHealthCheck.GlobalProbes,
+    ]) {
+      expect(answer.checked).not.toContain(check);
+      expect(uncheckedOf(answer, check)?.sentence).toBe(
+        "Could not be checked, as PostgreSQL does not answer.",
+      );
+    }
+
+    // What needs only ClickHouse is still looked at.
+    expect(answer.checked).toContain(InstallationHealthCheck.ClickhouseDisk);
+  });
+
+  test("PostgreSQL's and ClickHouse's health, whose queries failed: named with why, while what was read is still judged", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        postgresHealth: async () => {
+          return {
+            unread: [
+              "the transaction ID age: permission denied for table pg_database",
+            ],
+            totalConnections: 95,
+            maxConnections: 100,
+          };
+        },
+        clickhouseHealth: async () => {
+          return {
+            unread: ["the failed mutations: Timeout error."],
+            isInsertBackpressureActive: false,
+          };
+        },
+      }),
+    );
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(findingIdsOf(facts)).toEqual([
+      InstallationHealthFindingId.PostgresConnections,
+      "unchecked-postgres-health",
+      "unchecked-clickhouse-health",
+    ]);
+    expect(
+      uncheckedOf(answer, InstallationHealthCheck.PostgresHealth)?.sentence,
+    ).toBe(
+      "Could not be checked: the transaction ID age: permission denied for table pg_database",
+    );
+    expect(
+      uncheckedOf(answer, InstallationHealthCheck.ClickhouseHealth)?.sentence,
+    ).toBe("Could not be checked: the failed mutations: Timeout error.");
+    expect(answer.checked).not.toContain(
+      InstallationHealthCheck.PostgresHealth,
+    );
+  });
+
+  test("ClickHouse replicas that did not answer: their disks named as not checked, while those that answered are judged", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        clickhouseDisks: async () => {
+          return {
+            disks: [
+              {
+                name: "clickhouse-1 default",
+                freeInBytes: 5,
+                totalInBytes: 100,
+              },
+            ],
+            unansweredReplicas: ["clickhouse-2"],
+          };
+        },
+      }),
+    );
+
+    expect(facts.clickhouseDisks).toEqual([
+      { name: "clickhouse-1 default", freeInBytes: 5, totalInBytes: 100 },
+    ]);
+    expect(facts.unchecked).toContainEqual({
+      check: InstallationHealthCheck.ClickhouseDisk,
+      reason: InstallationHealthUncheckedReason.ReplicasUnanswered,
+      replicas: ["clickhouse-2"],
+    });
+    expect(findingIdsOf(facts)).toEqual([
+      InstallationHealthFindingId.ClickhouseDisk,
+      "unchecked-clickhouse-disk",
+    ]);
+    expect(InstallationHealthUtil.evaluate(facts)[1]!.sentence).toBe(
+      "Could not be checked on clickhouse-2, which did not answer.",
+    );
+  });
+
+  test("a queue whose counts could not be read is named, never read as nothing waiting, and so is who works the queues", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        queues: async (): Promise<JSONArray> => {
+          return [
+            { name: "Worker", waiting: 2, workers: 1, overdue: 0 },
+            {
+              name: "Telemetry",
+              workers: 1,
+              overdue: 0,
+              error: true,
+              errorMessage: "Connection is closed.",
+            },
+          ];
+        },
+      }),
+    );
+    const answer: InstallationHealthAnswer = answerOf(facts);
+
+    expect(facts.unchecked).toContainEqual({
+      check: InstallationHealthCheck.Queues,
+      reason: InstallationHealthUncheckedReason.Failed,
+      error: "Connection is closed. (Telemetry)",
+    });
+    expect(findingIdsOf(facts)).toEqual(["unchecked-queues"]);
+    expect(answer.checked).not.toContain(InstallationHealthCheck.Queues);
+    expect(uncheckedOf(answer, InstallationHealthCheck.Queues)?.sentence).toBe(
+      "Could not be checked: Connection is closed. (Telemetry)",
+    );
+  });
+
+  test("a migration runner whose status could not be read is named, never read as none pending", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        migrations: async (): Promise<JSONObject> => {
+          return {
+            postgres: {
+              connected: false,
+              totalPending: 0,
+              pendingMigrations: [],
+              error: 'relation "migrations" does not exist',
+            },
+            dataMigrations: {
+              connected: true,
+              totalPending: 0,
+              pendingMigrations: [],
+            },
+          };
+        },
+      }),
+    );
+
+    expect(facts.migrations).toEqual({ pending: 0, failure: null });
+    expect(facts.unchecked).toContainEqual({
+      check: InstallationHealthCheck.Migrations,
+      reason: InstallationHealthUncheckedReason.Failed,
+      error: 'relation "migrations" does not exist (schema migrations)',
+    });
+    expect(findingIdsOf(facts)).toEqual(["unchecked-migrations"]);
+  });
+
+  test("the setup checklist's facts that could not be read are named", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        serverSetup: async (): Promise<ServerSetupChecklistAnswer> => {
+          return {
+            ...EMPTY_CHECKLIST,
+            unreadable: ["the last backup", "whether sign-ups are closed"],
+          };
+        },
+      }),
+    );
+
+    expect(facts.unchecked).toContainEqual({
+      check: InstallationHealthCheck.ServerSetup,
+      reason: InstallationHealthUncheckedReason.Failed,
+      error: "the last backup, whether sign-ups are closed could not be read",
+    });
+    expect(findingIdsOf(facts)).toEqual(["unchecked-server-setup"]);
+  });
+
+  test("the heartbeat last sent, unread, is named and not looked at", async () => {
+    const facts: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        selfHeartbeat: async () => {
+          throw new Error(
+            "WRONGTYPE Operation against a key holding the wrong kind of value",
+          );
+        },
+      }),
+    );
+
+    expect(facts.selfHeartbeat).toBeUndefined();
+    expect(answerOf(facts).checked).not.toContain(
+      InstallationHealthCheck.SelfHeartbeat,
+    );
+    expect(findingIdsOf(facts)).toEqual(["unchecked-self-heartbeat"]);
+  });
+
+  test("ClickHouse's health: its ClickHouse half is asked only while ClickHouse answers, and what was not asked is named", async () => {
+    const asked: Array<
+      InstallationHealthClickhouseHealthAnswering | undefined
+    > = [];
+    const clickhouseHealth: NonNullable<
+      InstallationHealthReaders["clickhouseHealth"]
+    > = async (answering?: InstallationHealthClickhouseHealthAnswering) => {
+      asked.push(answering);
+      return { isInsertBackpressureActive: false };
+    };
+
+    const clickhouseDown: InstallationHealthFacts =
+      await getInstallationHealthFacts(
+        readers({
+          isClickhouseConnected: async (): Promise<boolean> => {
+            return false;
+          },
+          clickhouseHealth: clickhouseHealth,
+        }),
+      );
+
+    // Asked for whether inserts are held back, which is in Valkey.
+    expect(asked).toEqual([
+      { isClickhouseConnected: false, isValkeyConnected: true },
+    ]);
+    expect(clickhouseDown.unchecked).toContainEqual({
+      check: InstallationHealthCheck.ClickhouseHealth,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Clickhouse,
+    });
+
+    asked.length = 0;
+
+    const bothDown: InstallationHealthFacts = await getInstallationHealthFacts(
+      readers({
+        isClickhouseConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        isValkeyConnected: async (): Promise<boolean> => {
+          return false;
+        },
+        clickhouseHealth: clickhouseHealth,
+      }),
+    );
+
+    expect(asked).toEqual([]);
+    expect(bothDown.unchecked).toContainEqual({
+      check: InstallationHealthCheck.ClickhouseHealth,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Clickhouse,
+    });
+  });
+
+  test("the ClickHouse health reader leaves ClickHouse alone while it does not answer, and Valkey while it does not", async () => {
+    const getDataSource: SpyInstance<
+      typeof ClickhouseAppInstance.getDataSource
+    > = jest.spyOn(ClickhouseAppInstance, "getDataSource");
+    const isConnected: SpyInstance<typeof Redis.isConnected> = jest.spyOn(
+      Redis,
+      "isConnected",
+    );
+
+    const snapshot: Awaited<
+      ReturnType<NonNullable<InstallationHealthReaders["clickhouseHealth"]>>
+    > = await DEFAULT_INSTALLATION_HEALTH_READERS.clickhouseHealth!({
+      isClickhouseConnected: false,
+      isValkeyConnected: false,
+    });
+
+    expect(getDataSource).not.toHaveBeenCalled();
+    expect(isConnected).not.toHaveBeenCalled();
+    expect(snapshot).toEqual({
+      isInsertBackpressureActive: false,
+      failedMutations: null,
+      maxPartsPerPartition: null,
+    });
+  });
+});
+
+/*
+ * #12760: every read within its deadline. A datastore that takes
+ * connections but does not answer held its reads - ClickHouse's for 58
+ * seconds a query - and the answer came minutes later, after
+ * `npm run doctor` had given up at 10 and said nothing was wrong.
+ */
+describe("every read within its deadline", () => {
+  // Promises go on, timers wait for the clock: setImmediate runs once every promise has.
+  const settle: () => Promise<void> = (): Promise<void> => {
+    return new Promise<void>((resolve: () => void) => {
+      setImmediate(resolve);
+    });
+  };
+
+  // A read that never answers, as one of a datastore that takes connections and hangs.
+  const never: <T>() => Promise<T> = <T>(): Promise<T> => {
+    return new Promise<T>(() => {
+      // Never settles.
+    });
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers({
+      doNotFake: [
+        "performance",
+        "hrtime",
+        "nextTick",
+        "queueMicrotask",
+        "setImmediate",
+        "clearImmediate",
+      ],
+    });
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  test("a reader that never answers is named as not checked, no answer within 6 seconds, and the answer comes all the same", async () => {
+    const read: { facts?: InstallationHealthFacts } = {};
+    const asked: Promise<void> = getInstallationHealthFacts(
+      readers({ queues: never }),
+    ).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    await settle();
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_READ_DEADLINE_IN_MS - 1);
+    await settle();
+    expect(read.facts).toBeUndefined();
+
+    jest.advanceTimersByTime(1);
+    await asked;
+
+    expect(read.facts!.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.Queues,
+        reason: InstallationHealthUncheckedReason.TimedOut,
+        seconds: 6,
+      },
+    ]);
+    expect(findingIdsOf(read.facts!)).toEqual(["unchecked-queues"]);
+
+    const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer({
+      facts: read.facts!,
+      addressProof: null,
+      checkedAt: "2026-12-04T10:00:00.000Z",
+    });
+
+    expect(answer.findings[0]!.sentence).toBe(
+      "Could not be checked: no answer within 6 seconds.",
+    );
+    expect(answer.checked).not.toContain(InstallationHealthCheck.Queues);
+    // The rest was read.
+    expect(answer.checked).toContain(InstallationHealthCheck.ClickhouseDisk);
+  });
+
+  test("the products switched off, a fact and no check, are read within the deadline too: none, and no check is named", async () => {
+    const read: { facts?: InstallationHealthFacts } = {};
+    const asked: Promise<void> = getInstallationHealthFacts(
+      readers({ serverProducts: never }),
+    ).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    await settle();
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_READ_DEADLINE_IN_MS);
+    await asked;
+
+    expect(read.facts!.serverProducts).toBe(null);
+    expect(read.facts!.unchecked).toEqual([]);
+  });
+
+  /*
+   * When OneUptime was not receiving (#12761), the telemetry it refuses
+   * (#12764) and the datastores' clocks (#12781) each say themselves when
+   * their read fails, with a finding of their own: read within the read
+   * deadline, one that hangs is one that could not be read, said by that
+   * finding, and named nowhere else.
+   */
+  test("when OneUptime was not receiving, the telemetry it refuses and the clocks are read within the deadline too: each that hangs says it could not be read", async () => {
+    const read: { facts?: InstallationHealthFacts } = {};
+    const asked: Promise<void> = getInstallationHealthFacts(
+      readers({
+        receivingHistory: never,
+        telemetryIngestRefusals: never,
+        clockReadings: never,
+      }),
+    ).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    await settle();
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_READ_DEADLINE_IN_MS);
+    await asked;
+
+    expect(read.facts!.receivingHistory).toBeNull();
+    expect(read.facts!.telemetryIngestRefusals).toBeNull();
+    expect(read.facts!.clockReadings).toBeNull();
+    expect(read.facts!.unchecked).toEqual([]);
+    expect(findingIdsOf(read.facts!)).toEqual(
+      expect.arrayContaining([
+        InstallationHealthFindingId.ReceivingUnchecked,
+        InstallationHealthFindingId.TelemetryRefusedUnchecked,
+        InstallationHealthFindingId.ClockSkewUnchecked,
+      ]),
+    );
+  });
+
+  test("a datastore that does not answer its ping in time does not answer: said as too slow, and what needs it is not asked", async () => {
+    const read: { facts?: InstallationHealthFacts; disksAsked?: boolean } = {};
+    const asked: Promise<void> = getInstallationHealthFacts(
+      readers({
+        isClickhouseConnected: never,
+        clickhouseDisks: async (): Promise<
+          InstallationHealthFacts["clickhouseDisks"]
+        > => {
+          read.disksAsked = true;
+          return [];
+        },
+      }),
+    ).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_PING_DEADLINE_IN_MS);
+    await asked;
+
+    expect(read.facts!.isClickhouseConnected).toBe(false);
+    expect(read.facts!.slowPings).toEqual([
+      { check: InstallationHealthCheck.Clickhouse, seconds: 3 },
+    ]);
+    expect(read.disksAsked).toBeUndefined();
+    expect(read.facts!.unchecked).toContainEqual({
+      check: InstallationHealthCheck.ClickhouseDisk,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Clickhouse,
+    });
+
+    const clickhouse: InstallationHealthFinding | undefined =
+      InstallationHealthUtil.evaluate(read.facts!).find(
+        (finding: InstallationHealthFinding): boolean => {
+          return finding.id === InstallationHealthFindingId.Clickhouse;
+        },
+      );
+
+    expect(clickhouse?.level).toBe(InstallationHealthLevel.Fix);
+    expect(clickhouse?.sentence).toBe(
+      "ClickHouse took more than 3 seconds to answer a ping.",
+    );
+  });
+
+  test("ClickHouse's readers are handed a signal that aborts at the read deadline", async () => {
+    const seen: {
+      disks?: AbortSignal | undefined;
+      health?: AbortSignal | undefined;
+    } = {};
+    const asked: Promise<InstallationHealthFacts> = getInstallationHealthFacts(
+      readers({
+        clickhouseDisks: (
+          signal?: AbortSignal,
+        ): Promise<InstallationHealthFacts["clickhouseDisks"]> => {
+          seen.disks = signal;
+          return never<InstallationHealthFacts["clickhouseDisks"]>();
+        },
+        clickhouseHealth: (
+          _answering?: InstallationHealthClickhouseHealthAnswering,
+          signal?: AbortSignal,
+        ): Promise<null> => {
+          seen.health = signal;
+          return never<null>();
+        },
+      }),
+    );
+
+    await settle();
+    expect(seen.disks?.aborted).toBe(false);
+    expect(seen.health?.aborted).toBe(false);
+
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_READ_DEADLINE_IN_MS);
+    const facts: InstallationHealthFacts = await asked;
+
+    expect(seen.disks?.aborted).toBe(true);
+    expect(seen.health?.aborted).toBe(true);
+    expect(facts.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.ClickhouseDisk,
+        reason: InstallationHealthUncheckedReason.TimedOut,
+        seconds: 6,
+      },
+      {
+        check: InstallationHealthCheck.ClickhouseHealth,
+        reason: InstallationHealthUncheckedReason.TimedOut,
+        seconds: 6,
+      },
+    ]);
+  });
+
+  test("the default ClickHouse readers hand that signal to their queries, and ask nothing more once it aborts", async () => {
+    type Asked = { query: string; abort_signal?: AbortSignal };
+    const asked: Array<Asked> = [];
+    const controller: AbortController = new AbortController();
+
+    jest.spyOn(ClickhouseAppInstance, "getDataSource").mockReturnValue({
+      query: async (args: Asked): Promise<{ json: () => Promise<unknown> }> => {
+        asked.push(args);
+
+        return {
+          json: async (): Promise<unknown> => {
+            return { data: [] };
+          },
+        };
+      },
+    } as unknown as ReturnType<typeof ClickhouseAppInstance.getDataSource>);
+
+    await DEFAULT_INSTALLATION_HEALTH_READERS.clickhouseDisks(
+      controller.signal,
+    );
+    await DEFAULT_INSTALLATION_HEALTH_READERS.clickhouseHealth!(
+      { isClickhouseConnected: true, isValkeyConnected: false },
+      controller.signal,
+    );
+
+    // Two of the disks, two of ClickHouse's health.
+    expect(asked).toHaveLength(4);
+    expect(
+      asked.every((args: Asked): boolean => {
+        return args.abort_signal === controller.signal;
+      }),
+    ).toBe(true);
+
+    // Aborted while its first query ran: the second is not sent.
+    asked.length = 0;
+    jest.spyOn(ClickhouseAppInstance, "getDataSource").mockReturnValue({
+      query: async (args: Asked): Promise<never> => {
+        asked.push(args);
+        controller.abort();
+        throw new Error("The user aborted a request.");
+      },
+    } as unknown as ReturnType<typeof ClickhouseAppInstance.getDataSource>);
+
+    await DEFAULT_INSTALLATION_HEALTH_READERS.clickhouseHealth!(
+      { isClickhouseConnected: true, isValkeyConnected: false },
+      controller.signal,
+    );
+
+    expect(asked).toHaveLength(1);
   });
 });
 
@@ -1062,6 +1942,42 @@ describe("over HTTP", () => {
     expect(createProof).not.toHaveBeenCalled();
   });
 
+  /*
+   * #12760: a reader that never answers no longer holds the answer: it
+   * comes within the 10 seconds `npm run doctor` waits, that check named
+   * as not checked.
+   */
+  test("GET, with a reader that never answers: answered within 10 seconds, that check named as not checked", async () => {
+    signInAs(session(true));
+    jest
+      .spyOn(
+        DEFAULT_INSTALLATION_HEALTH_READERS as Required<InstallationHealthReaders>,
+        "runtimeConfig",
+      )
+      .mockImplementation((): Promise<never> => {
+        return new Promise<never>(() => {
+          // Never settles.
+        });
+      });
+
+    const startedAt: number = Date.now();
+    const result: Asked = await ask("GET", {});
+
+    expect(Date.now() - startedAt).toBeLessThan(10 * 1000);
+    expect(result.status).toBe(200);
+    expect(findingIds(result.answer)).toEqual([
+      ...EVERY_DATASTORE_DOWN,
+      "unchecked-runtime-config",
+    ]);
+    expect(
+      result.answer!.unchecked!.find(
+        (entry: InstallationHealthUnchecked): boolean => {
+          return entry.check === InstallationHealthCheck.RuntimeConfig;
+        },
+      )?.sentence,
+    ).toBe("Could not be checked: no answer within 6 seconds.");
+  });
+
   test("GET, with the master API key: the same findings, and no proof", async () => {
     const result: Asked = await ask("GET", { apikey: MASTER_API_KEY });
 
@@ -1216,6 +2132,373 @@ describe("over HTTP", () => {
     expect(body).toHaveProperty("tlsCertificates");
     expect(body).toHaveProperty("configWarnings");
     expect(Array.isArray(body["configWarnings"])).toBe(true);
+    // PostgreSQL does not answer: the record cannot be read, and says so.
+    expect(body).toHaveProperty("doctorHistory", null);
+  });
+
+  /*
+   * THE ANSWER THE WORKERS KEPT, AND THE RECORD OF WHAT NEEDED ATTENTION
+   * (#12786). A GET is served the answer the Workers checked in the last 5
+   * minutes, so loading OneUptime Health asks no datastore; Re-check
+   * (?live=true) and an older answer check again. A POST - `npm run doctor`,
+   * diagnose.sh - always checks live.
+   */
+  describe("the answer the Workers kept", () => {
+    const kept: (secondsAgo: number) => string = (
+      secondsAgo: number,
+    ): string => {
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: {
+            isPostgresConnected: true,
+            isClickhouseConnected: true,
+            isValkeyConnected: true,
+            migrations: { pending: 0, failure: null },
+            clickhouseDisks: [],
+            queues: [],
+            globalProbesBehind: [],
+            version: {
+              current: "18.1.0",
+              latest: "18.2.0",
+              isUpdateAvailable: true,
+              isUpdateCheckDisabled: false,
+            },
+            serverSetup: null,
+          },
+          addressProof: null,
+          checkedAt: new Date(Date.now() - secondsAgo * 1000).toISOString(),
+        },
+      );
+
+      return JSON.stringify(answer);
+    };
+
+    let setString: SpyInstance<typeof GlobalCache.setString>;
+
+    beforeEach(() => {
+      setString = jest
+        .spyOn(GlobalCache, "setString")
+        .mockResolvedValue(undefined);
+    });
+
+    test("GET is served the answer kept in the last 5 minutes, and asks no datastore again", async () => {
+      signInAs(session(true));
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(60));
+
+      const result: Asked = await ask("GET", {});
+
+      expect(result.status).toBe(200);
+      expect(findingIds(result.answer)).toEqual([
+        InstallationHealthFindingId.UpdateAvailable,
+      ]);
+      expect(setString).not.toHaveBeenCalled();
+    });
+
+    test("an answer kept more than 5 minutes ago is not served: the Workers stopped, and it checks live", async () => {
+      signInAs(session(true));
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(6 * 60));
+
+      const result: Asked = await ask("GET", {});
+
+      expect(findingIds(result.answer)).toEqual(EVERY_DATASTORE_DOWN);
+      // Kept for the next reader, without a proof.
+      expect(setString).toHaveBeenCalledTimes(1);
+      expect(
+        JSON.parse(setString.mock.calls[0]![2] as string)["addressProof"],
+      ).toBe(null);
+    });
+
+    test("Re-check (?live=true) checks again, unless the answer is seconds old", async () => {
+      signInAs(session(true));
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(60));
+
+      expect(findingIds((await ask("GET", {}, "?live=true")).answer)).toEqual(
+        EVERY_DATASTORE_DOWN,
+      );
+
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(5));
+
+      expect(findingIds((await ask("GET", {}, "?live=true")).answer)).toEqual([
+        InstallationHealthFindingId.UpdateAvailable,
+      ]);
+    });
+
+    test("where the Admin Dashboard was opened (#12777) is said on the answer kept too, and never kept with it", async () => {
+      signInAs(session(true));
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(60));
+      const openedAt: string = `?openedAt=${encodeURIComponent(
+        "https://elsewhere.example.com:8443",
+      )}`;
+
+      expect(findingIds((await ask("GET", {}, openedAt)).answer)).toEqual([
+        InstallationHealthFindingId.UpdateAvailable,
+        InstallationHealthFindingId.AddressMismatch,
+      ]);
+      expect(setString).not.toHaveBeenCalled();
+
+      // Checked live, it is kept for the next reader, who may have opened it elsewhere, without it.
+      expect(
+        findingIds((await ask("GET", {}, `${openedAt}&live=true`)).answer),
+      ).toEqual([
+        ...EVERY_DATASTORE_DOWN,
+        InstallationHealthFindingId.AddressMismatch,
+      ]);
+      expect(setString).toHaveBeenCalledTimes(1);
+      expect(
+        findingIds(
+          InstallationHealthUtil.parseAnswer(
+            JSON.parse(setString.mock.calls[0]![2] as string) as JSONObject,
+          ),
+        ),
+      ).toEqual(EVERY_DATASTORE_DOWN);
+    });
+
+    test("POST always checks live, with its proof, whatever was kept", async () => {
+      jest.spyOn(GlobalCache, "getString").mockResolvedValue(kept(5));
+
+      const result: Asked = await ask(
+        "POST",
+        ClusterKeyAuthorization.getClusterKeyHeaders(),
+      );
+
+      expect(findingIds(result.answer)).toEqual(EVERY_DATASTORE_DOWN);
+      expect(result.answer!.addressProof).toBe("nonce.signature");
+    });
+  });
+
+  describe("GET /findings-history", () => {
+    const PERIOD: InstallationHealthHistoryPeriod = {
+      findingKey: "queue-backlog",
+      kind: "queue-backlog",
+      level: InstallationHealthLevel.Fix,
+      lastLevel: InstallationHealthLevel.Fix,
+      openedAt: new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString(),
+      lastSeenAt: new Date(Date.now() - 6.8 * 60 * 60 * 1000).toISOString(),
+      clearedAt: new Date(Date.now() - 6.7 * 60 * 60 * 1000).toISOString(),
+      closedAt: new Date(Date.now() - 6.7 * 60 * 60 * 1000).toISOString(),
+      checkCount: 4,
+      finding: {
+        id: "queue-backlog",
+        level: InstallationHealthLevel.Fix,
+        title: "Background jobs",
+        words: "Jobs are waiting.",
+        fix: null,
+        values: {},
+        adminPath: null,
+        guidePath: null,
+        sentence: "Jobs are waiting.",
+        fixSentence: null,
+      },
+      worstFinding: {
+        id: "queue-backlog",
+        level: InstallationHealthLevel.Fix,
+        title: "Background jobs",
+        words: "Jobs are waiting.",
+        fix: null,
+        values: {},
+        adminPath: null,
+        guidePath: null,
+        sentence: "Jobs are waiting.",
+        fixSentence: null,
+      },
+    };
+
+    // What changed on the server (#12800): a settings save, and an upgrade.
+    const ADMIN_ID: string = ObjectID.generate().toString();
+    const CHANGES: Array<InstanceChangeEventRead> = [
+      {
+        id: "change-2",
+        kind: InstanceChangeKind.SettingsChanged,
+        occurredAt: new Date(Date.now() - 7.5 * 60 * 60 * 1000),
+        appVersion: "18.2.0",
+        actorUserId: ADMIN_ID,
+        summary: "Server settings saved: smtpHost.",
+        metadata: { fields: [{ name: "smtpHost", title: "SMTP Host" }] },
+      },
+      {
+        id: "change-1",
+        kind: InstanceChangeKind.VersionChanged,
+        occurredAt: new Date(Date.now() - 8 * 60 * 60 * 1000),
+        appVersion: "18.2.0",
+        actorUserId: null,
+        summary: "The version changed from 18.1.0 to 18.2.0.",
+        metadata: { fromVersion: "18.1.0" },
+      },
+    ];
+
+    let readEvents: SpyInstance<typeof InstanceChangeEventService.readEvents>;
+    let findUsers: SpyInstance<typeof UserService.findBy>;
+
+    const askHistory: (
+      headers: Record<string, string>,
+      query?: string,
+    ) => Promise<{ status: number; body: JSONObject }> = async (
+      headers: Record<string, string>,
+      query: string = "",
+    ): Promise<{ status: number; body: JSONObject }> => {
+      const response: globalThis.Response = await fetch(
+        `${baseUrl}/api/admin/health/findings-history${query}`,
+        { method: "GET", headers },
+      );
+
+      return {
+        status: response.status,
+        body: (await response.json()) as JSONObject,
+      };
+    };
+
+    beforeEach(() => {
+      jest
+        .spyOn(InstanceHealthFindingPeriodService, "readPeriods")
+        .mockResolvedValue([PERIOD]);
+      jest.spyOn(InstanceHealthCheckRunService, "readRuns").mockResolvedValue({
+        samples: [
+          {
+            checkedAt: new Date(Date.now() - 2 * 60 * 1000),
+            fixCount: 0,
+            warnCount: 0,
+            isComplete: true,
+          },
+        ],
+        firstCheckAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000),
+        lastCheckAt: new Date(Date.now() - 2 * 60 * 1000),
+      });
+      readEvents = jest
+        .spyOn(InstanceChangeEventService, "readEvents")
+        .mockResolvedValue(CHANGES);
+      findUsers = jest
+        .spyOn(UserService, "findBy")
+        .mockResolvedValue([
+          Object.assign(new User(), { _id: ADMIN_ID, name: "Ada Admin" }),
+        ]);
+    });
+
+    test("as a master admin: the record of the days asked, counted in the reader's zone", async () => {
+      signInAs(session(true));
+
+      const result: { status: number; body: JSONObject } = await askHistory(
+        {},
+        "?days=7&timezone=Asia%2FKolkata",
+      );
+
+      expect(result.status).toBe(200);
+
+      const history: InstallationHealthHistoryAnswer | null =
+        parseInstallationHealthHistoryAnswer(result.body);
+
+      expect(history).not.toBeNull();
+      expect(history!.timezone).toBe("Asia/Kolkata");
+      expect(history!.days).toHaveLength(7);
+      expect(history!.isRecording).toBe(true);
+      expect(history!.periods).toEqual([PERIOD]);
+    });
+
+    test("with what changed on the server, and the 2 hours before, whoever saved settings named (#12800)", async () => {
+      signInAs(session(true));
+
+      const result: { status: number; body: JSONObject } = await askHistory(
+        {},
+        "?days=7",
+      );
+      const history: InstallationHealthHistoryAnswer | null =
+        parseInstallationHealthHistoryAnswer(result.body);
+
+      expect(
+        history!.changes.map((change: InstanceChange): Array<unknown> => {
+          return [change.id, change.kind, change.actorName];
+        }),
+      ).toEqual([
+        ["change-2", InstanceChangeKind.SettingsChanged, "Ada Admin"],
+        ["change-1", InstanceChangeKind.VersionChanged, null],
+      ]);
+      expect(history!.changes[0]!.actorUserId).toBe(ADMIN_ID);
+      expect(history!.changes[0]!.fields).toEqual([
+        { name: "smtpHost", title: "SMTP Host" },
+      ]);
+      expect(history!.changes[1]!.fromVersion).toBe("18.1.0");
+
+      // Read from 2 hours before the first day asked.
+      const asked: { from: Date; to: Date } = readEvents.mock.calls[0]![0];
+
+      expect(new Date(history!.from).getTime() - asked.from.getTime()).toBe(
+        2 * 60 * 60 * 1000,
+      );
+    });
+
+    test("what changed that cannot be read leaves the rest of the record", async () => {
+      signInAs(session(true));
+      readEvents.mockRejectedValue(new Error("relation does not exist"));
+      jest.spyOn(logger, "warn").mockImplementation(() => {
+        return undefined as never;
+      });
+
+      const result: { status: number; body: JSONObject } = await askHistory({});
+      const history: InstallationHealthHistoryAnswer | null =
+        parseInstallationHealthHistoryAnswer(result.body);
+
+      expect(result.status).toBe(200);
+      expect(history!.periods).toEqual([PERIOD]);
+      expect(history!.changes).toEqual([]);
+    });
+
+    test("with the master API key too; 30 days and UTC unless asked", async () => {
+      const result: { status: number; body: JSONObject } = await askHistory({
+        apikey: MASTER_API_KEY,
+      });
+
+      expect(result.status).toBe(200);
+      expect(result.body["timezone"]).toBe("UTC");
+      expect((result.body["days"] as JSONArray).length).toBe(30);
+    });
+
+    test("is refused to anyone who is not a master admin", async () => {
+      signInAs(session(false));
+
+      expect((await askHistory({})).status).toBe(422);
+      expect(
+        (await askHistory(ClusterKeyAuthorization.getClusterKeyHeaders()))
+          .status,
+      ).toBe(422);
+    });
+
+    test("the support bundle carries the last 30 days of it, in UTC (#12796)", async () => {
+      signInAs(session(true));
+      jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+      jest.spyOn(Queue, "getQueueStats").mockResolvedValue({
+        waiting: 0,
+        active: 0,
+        completed: 0,
+        failed: 0,
+        delayed: 0,
+        repeatable: 0,
+        total: 0,
+      });
+      jest.spyOn(Queue, "getFailedJobsWithDetails").mockResolvedValue([]);
+
+      const response: globalThis.Response = await fetch(
+        `${baseUrl}/api/admin/health/support-bundle`,
+        { method: "GET" },
+      );
+      const body: JSONObject = (await response.json()) as JSONObject;
+      const history: InstallationHealthHistoryAnswer | null =
+        parseInstallationHealthHistoryAnswer(body["doctorHistory"]);
+
+      expect(history).not.toBeNull();
+      expect(history!.timezone).toBe("UTC");
+      expect(history!.days).toHaveLength(30);
+      expect(history!.periods).toEqual([PERIOD]);
+
+      // What changed too, whoever saved settings by their id alone: the bundle leaves the server (#12800).
+      expect(
+        history!.changes.map((change: InstanceChange): Array<unknown> => {
+          return [change.id, change.actorUserId, change.actorName];
+        }),
+      ).toEqual([
+        ["change-2", ADMIN_ID, null],
+        ["change-1", null, null],
+      ]);
+      expect(findUsers).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -1426,5 +2709,113 @@ describe("Day 2 readers & secret scrubbing (#12025)", () => {
     expect(second["envVar"]).toBe("DATABASE_PORT");
     expect(String(second["rawValue"])).not.toContain("leaked-pass");
     expect(String(second["message"])).not.toContain("leaked-pass");
+  });
+});
+
+/*
+ * What each provider said, as Admin Health, `npm run doctor` and the
+ * support bundle read it (#12942): scrubbed of what looks like a secret
+ * where the server reads it.
+ */
+describe("what each provider said, where the doctor reads it (#12942)", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("the setup checklist's reasons come scrubbed: a check's and its channels'", async () => {
+    const leaked: string =
+      "Connection refused by smtps://ops:hunter2@smtp.example.com:465";
+
+    jest.spyOn(ServerSetupChecklist, "getAnswer").mockResolvedValue({
+      checks: [
+        {
+          id: ServerSetupCheckId.Email,
+          tier: ServerSetupCheckTier.Required,
+          status: ServerSetupStatus.Failing,
+          isFinished: false,
+          time: "2026-11-10T09:30:00.000Z",
+          sentThrough: "smtp.example.com",
+          reason: leaked,
+          channels: [
+            {
+              channel: ServerSendingChannel.Email,
+              state: ServerSendingState.Failing,
+              hasWorked: true,
+              lastWorkedAt: null,
+              failingSince: "2026-11-10T09:30:00.000Z",
+              lastFailure: leaked,
+              setUpProblem: null,
+              sentThrough: "smtp.example.com",
+            },
+          ],
+          choice: null,
+          canChoose: null,
+          tests: [ServerSendingChannel.Email],
+        },
+      ],
+      openRequired: [ServerSetupCheckId.Email],
+      isHiddenForReader: false,
+    });
+
+    const answer: ServerSetupChecklistAnswer =
+      await DEFAULT_INSTALLATION_HEALTH_READERS.serverSetup();
+
+    expect(JSON.stringify(answer)).not.toContain("hunter2");
+    expect(answer.checks[0]!.reason).toContain("Connection refused by");
+    expect(answer.checks[0]!.channels[0]!.lastFailure).toContain(
+      "Connection refused by",
+    );
+    // Nothing else changes.
+    expect(answer.checks[0]!.status).toBe(ServerSetupStatus.Failing);
+    expect(answer.openRequired).toEqual([ServerSetupCheckId.Email]);
+  });
+});
+
+// Since when a messaging channel fails, as the doctor reads it (#12951).
+describe("a messaging channel's since when, where the doctor reads it (#12951)", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("is read beside what it answered", async () => {
+    jest
+      .spyOn(ServerSendingStatus, "getExtendedChannelStatuses")
+      .mockResolvedValue([
+        {
+          channel: ServerExtendedSendingChannel.Telegram,
+          state: ServerSendingState.Failing,
+          hasWorked: true,
+          lastWorkedAt: "2026-11-09T09:30:00.000Z",
+          failingSince: "2026-11-10T09:30:00.000Z",
+          lastFailure: "Unauthorized",
+          setUpProblem: null,
+        },
+        {
+          channel: ServerExtendedSendingChannel.WhatsApp,
+          state: ServerSendingState.NotSetUp,
+          hasWorked: false,
+          lastWorkedAt: null,
+          failingSince: null,
+          lastFailure: null,
+          setUpProblem: "Meta WhatsApp access token is not configured.",
+        },
+      ]);
+
+    expect(
+      await DEFAULT_INSTALLATION_HEALTH_READERS.extendedSendingChannels!(),
+    ).toEqual([
+      {
+        channel: ServerExtendedSendingChannel.Telegram,
+        state: ServerSendingState.Failing,
+        lastFailure: "Unauthorized",
+        failingSince: "2026-11-10T09:30:00.000Z",
+      },
+      {
+        channel: ServerExtendedSendingChannel.WhatsApp,
+        state: ServerSendingState.NotSetUp,
+        lastFailure: null,
+        failingSince: null,
+      },
+    ]);
   });
 });

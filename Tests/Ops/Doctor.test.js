@@ -34,12 +34,19 @@ const {
   configFindings,
   containersOf,
   logLinesOf,
+  withFewerFramesOf,
+  logDetailsOf,
   coreSslLogLinesOf,
   serviceFindings,
+  dependsOnOf,
+  waitingServicesOf,
+  withWaitingServices,
+  LOG_LINES,
   heapOutOfMemoryHint,
   ENCRYPTION_SECRET_MISMATCH_LINE,
   encryptionSecretMismatchFindings,
   recentErrorsOf,
+  optionValueOf,
   publicUrlOf,
   ingressFindings,
   serverFixOf,
@@ -59,6 +66,16 @@ const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 const { CHANGED_DEFAULTS } = require("../../Scripts/Install/ChangedDefaults");
+const {
+  APP_ANSWER_MARK,
+  POSTGRES_MARK,
+  VALKEY_MARK,
+  CLICKHOUSE_MARK,
+  POSTGRES_CHECK_SCRIPT,
+  CHANGE_PASSWORD_DOCS_URL,
+  FREE_DISK_FIX,
+} = require("../../Scripts/Install/DoctorInContainers");
+const { installModulesRequiredBy } = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const ROOT_PACKAGE = JSON.parse(
@@ -84,6 +101,26 @@ const SERVICES = [
 const settingsOf = (lines) => {
   return readSettings(lines.join("\n"));
 };
+
+/*
+ * docker-compose.yml's services with what each depends on, as `docker
+ * compose config --format json` renders them: ingress, probe-1 and
+ * global-runner wait for app, and every service for the datastores.
+ */
+const RENDERED_DEPENDS_ON = (() => {
+  const compose = require("js-yaml").load(
+    fs.readFileSync(path.join(REPO_ROOT, "docker-compose.yml"), "utf8"),
+  );
+  const services = {};
+
+  for (const service of SERVICES) {
+    services[service] = {
+      depends_on: (compose.services[service] || {}).depends_on || {},
+    };
+  }
+
+  return { services: services };
+})();
 
 const VALID_ACME_KEY = Buffer.from(
   "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtest\n-----END PRIVATE KEY-----\n",
@@ -114,8 +151,11 @@ const healthyConfig = (overrides) => {
 const workspace = (config) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "doctor-"));
 
+  // Readable by its owner alone, as npm start makes it (#12881).
   if (config !== null) {
-    fs.writeFileSync(path.join(directory, "config.env"), config);
+    fs.writeFileSync(path.join(directory, "config.env"), config, {
+      mode: 0o600,
+    });
   }
 
   return directory;
@@ -131,11 +171,19 @@ const running = (service, extra) => {
 /*
  * A fake `docker`: { containers, logs: { service: text }, free (bytes),
  * dockerFails, services (the project's, SERVICES by default), labelled
- * (what `docker ps` finds by Compose's labels) } -> runCommand(command,
- * args), recording each call.
+ * (what `docker ps` finds by Compose's labels), exec: { service: result,
+ * or (args, options) => result }, volumeDisks: { service: result of df on
+ * its volume, inside its container; the disk at Docker's root unless
+ * given }, rendered (what `docker compose config --format json` renders),
+ * composeUp (its result), images (`docker image ls`'s lines), imagesInUse
+ * (`docker ps --all`'s) } -> runCommand(command, args, options), recording
+ * each call, and what each was given on standard input (null for nothing)
+ * in `inputs`, and the options of each in `options`.
  */
 const fakeDocker = (state) => {
   const calls = [];
+  const inputs = [];
+  const optionsGiven = [];
   const given = state || {};
   const containers =
     given.containers ||
@@ -143,16 +191,65 @@ const fakeDocker = (state) => {
       return running(service);
     });
 
-  const runCommand = (command, args) => {
-    calls.push([command].concat(args).join(" "));
+  // df's answer for the disk at Docker's root directory.
+  const rootDf = () => {
+    return `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 500000000 100000000 ${Math.round((given.free === undefined ? 200 * 1000 * 1000 * 1000 : given.free) / 1024)} 20% /`;
+  };
+
+  const runCommand = (command, givenArgs, options) => {
+    calls.push([command].concat(givenArgs).join(" "));
+    inputs.push(options && options.input !== undefined ? options.input : null);
+    optionsGiven.push(options || {});
     const ok = (stdout) => {
       return { status: 0, stdout: stdout, stderr: "" };
     };
+    // Without the -f options --fix names the containers' Compose files with (#12826).
+    const args = givenArgs.filter((arg, index) => {
+      return (
+        givenArgs[0] !== "compose" ||
+        (arg !== "-f" && givenArgs[index - 1] !== "-f")
+      );
+    });
+
+    if (args[0] === "compose" && args[1] === "up") {
+      return given.composeUp === undefined ? ok("") : given.composeUp;
+    }
+
+    if (args[0] === "image" && args[1] === "ls") {
+      return ok(given.images || "");
+    }
+
+    if (args[0] === "image" && args[1] === "rm") {
+      return ok("");
+    }
+
+    // The images containers use (`docker ps --all --format {{.Image}}`).
+    if (args[0] === "ps" && args.indexOf("--all") !== -1) {
+      return ok(given.imagesInUse || "");
+    }
+
+    // df inside a database's container, on its volume (#12825).
+    if (args[0] === "compose" && args[1] === "exec" && args[4] === "df") {
+      const disk = (given.volumeDisks || {})[args[3]];
+
+      return disk === undefined ? ok(rootDf()) : disk;
+    }
+
+    // docker compose exec -T <service> <command...>
+    if (args[0] === "compose" && args[1] === "exec") {
+      const exec = (given.exec || {})[args[3]];
+
+      if (typeof exec === "function") {
+        return exec(args.slice(4), options || {});
+      }
+
+      if (exec !== undefined) {
+        return exec;
+      }
+    }
 
     if (command === "df") {
-      return ok(
-        `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 500000000 100000000 ${Math.round((given.free === undefined ? 200 * 1000 * 1000 * 1000 : given.free) / 1024)} 20% /`,
-      );
+      return given.rootDf === undefined ? ok(rootDf()) : given.rootDf;
     }
 
     if (args[0] === "info") {
@@ -168,6 +265,19 @@ const fakeDocker = (state) => {
 
     if (args[0] === "compose" && args[1] === "version") {
       return ok("2.29.7");
+    }
+
+    // What each service depends on, as Compose renders docker-compose.yml (#12823).
+    if (
+      args[0] === "compose" &&
+      args[1] === "config" &&
+      args.indexOf("--format") !== -1
+    ) {
+      return ok(
+        JSON.stringify(
+          given.rendered === undefined ? RENDERED_DEPENDS_ON : given.rendered,
+        ),
+      );
     }
 
     if (args[0] === "compose" && args[1] === "config") {
@@ -202,8 +312,17 @@ const fakeDocker = (state) => {
     return { status: 1, stdout: "", stderr: `unexpected ${command}` };
   };
 
-  return { runCommand: runCommand, calls: calls };
+  return {
+    runCommand: runCommand,
+    calls: calls,
+    inputs: inputs,
+    options: optionsGiven,
+  };
 };
+
+// Why who works the queues could not be checked, where Valkey does not list its connections (#12759).
+const UNLISTED_CONNECTIONS =
+  "Could not be checked: Valkey did not list its connections (CLIENT LIST), so whether a server takes jobs from each queue is not known. Some managed Valkey and Redis services never list them.";
 
 // The server's answer: a healthy one, or with these findings.
 const serverAnswer = (findings, extra) => {
@@ -264,6 +383,30 @@ const GET_OF_THE_DOCTORS_PATH = {
   status: 401,
   body: JSON.stringify({ message: "Unauthorized: Access token is required." }),
   json: { message: "Unauthorized: Access token is required." },
+};
+
+/*
+ * What a container printed for a check of DoctorInContainers.js (#12808):
+ * the app's answer to the doctor's question, or a datastore check's mark,
+ * then what the datastore said.
+ */
+const appAnswered = (status, answer) => {
+  return {
+    status: 0,
+    stdout: `${APP_ANSWER_MARK}${JSON.stringify({
+      status: status,
+      body: typeof answer === "string" ? answer : JSON.stringify(answer),
+    })}\n`,
+    stderr: "",
+  };
+};
+
+const checkSaid = (mark, word, lines) => {
+  return {
+    status: 0,
+    stdout: `${[`${mark}${word}`].concat(lines || []).join("\n")}\n`,
+    stderr: "",
+  };
 };
 
 /*
@@ -329,8 +472,11 @@ const VALID_CERTIFICATE = {
 };
 
 /*
- * Runs the doctor with stubs; { code, output, docker, network, certificates },
- * the last the "hostname:port" of each certificate it asked for.
+ * Runs the doctor with stubs; { code, output, docker, network, certificates,
+ * files, configMode }, certificates the "hostname:port" of each certificate
+ * it asked for, files what the folder holds after it: { name: contents },
+ * configMode config.env's mode after it (#12881). ask(question,
+ * { output, calls }) is given what was said and run before each question.
  */
 const runDoctor = async (options) => {
   const given = options || {};
@@ -341,6 +487,13 @@ const runDoctor = async (options) => {
   // Files beside config.env, such as config.example.env: { name: contents }.
   for (const name of Object.keys(given.files || {})) {
     fs.writeFileSync(path.join(directory, name), given.files[name]);
+  }
+
+  const configPath = path.join(directory, "config.env");
+
+  // config.env's mode, when the test is of who can read it (#12881).
+  if (given.configMode !== undefined) {
+    fs.chmodSync(configPath, given.configMode);
   }
 
   const docker = fakeDocker(given.docker);
@@ -357,6 +510,18 @@ const runDoctor = async (options) => {
         lines.push(line);
       },
       runCommand: docker.runCommand,
+      streamCommand: given.streamCommand,
+      ask: given.ask
+        ? (question) => {
+            return given.ask(question, {
+              output: lines.join("\n"),
+              calls: docker.calls.slice(),
+            });
+          }
+        : () => {
+            return Promise.resolve(null);
+          },
+      fileSystem: given.fileSystem,
       request: network.request,
       certificate: (hostname, port) => {
         certificates.push(`${hostname}:${port}`);
@@ -369,7 +534,25 @@ const runDoctor = async (options) => {
       },
       interfaces: {},
       now: NOW,
+      backupSchedule: given.backupSchedule,
+      offsiteCheck: given.offsiteCheck,
     });
+
+    // config.env's mode as the doctor left it (#12881), read before `files` reads it.
+    const configMode = fs.existsSync(configPath)
+      ? fs.statSync(configPath).mode & 0o777
+      : null;
+
+    if (configMode !== null && (configMode & 0o400) === 0) {
+      // One the test made unreadable, readable again for `files` below.
+      fs.chmodSync(configPath, configMode | 0o600);
+    }
+
+    const files = {};
+
+    for (const name of fs.readdirSync(directory)) {
+      files[name] = fs.readFileSync(path.join(directory, name), "utf8");
+    }
 
     return {
       code: code,
@@ -378,6 +561,8 @@ const runDoctor = async (options) => {
       network: network,
       certificates: certificates,
       cwd: directory,
+      files: files,
+      configMode: configMode,
     };
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -619,6 +804,114 @@ describe("config.env", () => {
       "ONEUPTIME_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
     );
   });
+
+  test("ENCRYPTION_SECRET and the ACME account key OneUptime reads from files, NAME_FILE, are the files': what config.env holds for them says nothing (#12881)", () => {
+    const findings = configFindings(
+      settingsOf(
+        healthyConfig([
+          "ENCRYPTION_SECRET=please-change-this-to-random-value",
+          "ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret",
+          "LETS_ENCRYPT_ACCOUNT_KEY=",
+          "LETS_ENCRYPT_ACCOUNT_KEY_FILE=/run/secrets/acme_account_key",
+        ]).split("\n"),
+      ),
+      {},
+    );
+
+    expect(findings).toEqual([]);
+  });
+
+  test("a secret other containers read from config.env is still said, file or not: the ingress reads ONEUPTIME_SECRET there", () => {
+    const messages = configFindings(
+      settingsOf(
+        healthyConfig([
+          "ONEUPTIME_SECRET=please-change-this-to-random-value",
+          "ONEUPTIME_SECRET_FILE=/run/secrets/oneuptime_secret",
+        ]).split("\n"),
+      ),
+      {},
+    ).map((entry) => {
+      return entry.message;
+    });
+
+    expect(messages).toContain(
+      "ONEUPTIME_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
+    );
+  });
+
+  test("the same placeholders, with no file named, are still said", () => {
+    const messages = configFindings(
+      settingsOf(
+        healthyConfig([
+          "ENCRYPTION_SECRET=please-change-this-to-random-value",
+          "LETS_ENCRYPT_ACCOUNT_KEY=",
+        ]).split("\n"),
+      ),
+      {},
+    ).map((entry) => {
+      return entry.message;
+    });
+
+    expect(messages).toContain(
+      "ENCRYPTION_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
+    );
+    expect(messages).toContain(
+      "PROVISION_SSL=true, but LETS_ENCRYPT_ACCOUNT_KEY in config.env is empty, so Let's Encrypt certificate orders cannot reuse a pinned account key across restarts.",
+    );
+  });
+});
+
+describe("who can read config.env (#12881)", () => {
+  test("one other users of this server can read is worth a look, and is left as it is", async () => {
+    const result = await runDoctor({ configMode: 0o644 });
+
+    expect(result.output).toContain(
+      "  ! Other users of this server can read config.env (mode 644), and it holds OneUptime's passwords and keys.",
+    );
+    expect(result.output).toContain(
+      "      Fix: Run chmod 600 config.env, or npm run doctor -- --fix, so only you can.",
+    );
+    expect(result.configMode).toBe(0o644);
+  });
+
+  test("one only its owner can read says nothing", async () => {
+    const result = await runDoctor({});
+
+    expect(result.output).not.toContain("config.env (mode");
+    expect(result.configMode).toBe(0o600);
+  });
+
+  test("--fix makes it its owner's alone, says so, and leaves its settings as they were", async () => {
+    const result = await runDoctor({ argv: ["--fix"], configMode: 0o664 });
+
+    expect(result.output).toMatch(
+      /  ✓ Fixed: Made config\.env private: only .+ can read and change it now \(mode 600\)\./,
+    );
+    expect(result.output).not.toContain("No safe automatic fixes");
+    expect(result.output).not.toContain("Other users of this server");
+    expect(result.configMode).toBe(0o600);
+    expect(result.output).toContain("Everything looks right.");
+  });
+
+  const runsAsRoot =
+    typeof process.getuid === "function" && process.getuid() === 0;
+
+  // Root reads every file, so only another user can run this.
+  (runsAsRoot ? test.skip : test)(
+    "one this user cannot read stops the check, saying what to run",
+    async () => {
+      const result = await runDoctor({ configMode: 0o000 });
+
+      expect(result.code).toBe(1);
+      expect(result.output).toBe(
+        [
+          "  ✗ config.env is here, but its mode, 000, lets nobody read it.",
+          "      Fix: Run chmod 600 config.env: then only you can.",
+        ].join("\n"),
+      );
+      expect(result.docker.calls).toEqual([]);
+    },
+  );
 });
 
 describe("the services", () => {
@@ -852,6 +1145,342 @@ describe("the scale overlay's tiers", () => {
   });
 });
 
+describe("a crash's error line, and the services that wait for one that fails (#12823)", () => {
+  const frames = (count) => {
+    const lines = [];
+
+    for (let index = 1; index <= count; index += 1) {
+      lines.push(`    at frame${index} (/usr/src/app/Index.js:${index}:5)`);
+    }
+
+    return lines;
+  };
+  // How a Node.js process that crashed ends its log.
+  const CRASH = ["Server is starting"]
+    .concat([
+      "/usr/src/app/node_modules/pg/lib/client.js:132",
+      "Error: connect ECONNREFUSED 172.18.0.2:5432",
+    ])
+    .concat(frames(14))
+    .concat(["", "Node.js v26.1.1"]);
+
+  test("a crash whose last lines are all stack frames still shows its error line, and three frames", () => {
+    const lines = CRASH.filter(Boolean);
+
+    // The tail alone is frames and the version: the error is above it.
+    expect(
+      lines.slice(-LOG_LINES).some((line) => {
+        return line.indexOf("Error:") !== -1;
+      }),
+    ).toBe(false);
+    expect(logDetailsOf(lines)).toEqual([
+      "Server is starting",
+      "/usr/src/app/node_modules/pg/lib/client.js:132",
+      "Error: connect ECONNREFUSED 172.18.0.2:5432",
+      "    at frame1 (/usr/src/app/Index.js:1:5)",
+      "    at frame2 (/usr/src/app/Index.js:2:5)",
+      "    at frame3 (/usr/src/app/Index.js:3:5)",
+      "    ... 11 more frames",
+      "Node.js v26.1.1",
+    ]);
+  });
+
+  test("an error with more than a finding's lines after it: the error and the two lines after it, then the last lines", () => {
+    const after = [];
+
+    for (let index = 1; index <= 20; index += 1) {
+      after.push(`shutting down ${index}`);
+    }
+
+    const details = logDetailsOf(
+      ["started", "Error: boom", "    at here (a.js:1:1)", "cause: x"].concat(
+        after,
+      ),
+    );
+
+    expect(details).toEqual(
+      ["Error: boom", "    at here (a.js:1:1)", "cause: x", "..."].concat(
+        after.slice(-LOG_LINES),
+      ),
+    );
+  });
+
+  test("an error just above the last lines leaves no gap and says no line twice", () => {
+    const tail = [];
+
+    for (let index = 1; index <= LOG_LINES; index += 1) {
+      tail.push(`line ${index}`);
+    }
+
+    expect(logDetailsOf(["Error: boom", "next"].concat(tail))).toEqual(
+      ["Error: boom", "next"].concat(tail),
+    );
+  });
+
+  test("a log without an error, or whose error is among its last lines, shows its last lines", () => {
+    const quiet = [];
+
+    for (let index = 1; index <= 30; index += 1) {
+      quiet.push(`line ${index}`);
+    }
+
+    expect(logDetailsOf(quiet)).toEqual(quiet.slice(-LOG_LINES));
+    expect(logDetailsOf(["a", "Error: boom", "b"])).toEqual([
+      "a",
+      "Error: boom",
+      "b",
+    ]);
+    expect(logDetailsOf([])).toEqual([]);
+  });
+
+  test("a frame is no error line, whatever its file is called", () => {
+    const lines = ["Error: the real one"]
+      .concat(frames(2))
+      .concat(["    at handler (/usr/src/app/node_modules/x/error.js:1:1)"])
+      .concat(frames(12));
+
+    expect(logDetailsOf(lines)[0]).toBe("Error: the real one");
+  });
+
+  test("each run of frames is cut to three, with how many more there were", () => {
+    expect(
+      withFewerFramesOf(
+        ["Error: one"]
+          .concat(frames(4))
+          .concat(["Error: two"])
+          .concat(frames(3)),
+      ),
+    ).toEqual(
+      ["Error: one"]
+        .concat(frames(3))
+        .concat(["    ... 1 more frame", "Error: two"])
+        .concat(frames(3)),
+    );
+  });
+
+  test("npm run doctor shows a crash-looping app's error line", async () => {
+    const result = await runDoctor({
+      docker: {
+        containers: SERVICES.map((service) => {
+          return running(
+            service,
+            service === "app" ? { State: "restarting" } : {},
+          );
+        }),
+        logs: {
+          app: CRASH.map((line) => {
+            return `app-1  | ${line}`;
+          }).join("\n"),
+        },
+      },
+    });
+
+    expect(result.output).toContain(
+      "        Error: connect ECONNREFUSED 172.18.0.2:5432",
+    );
+    expect(result.output).toContain("        ... 11 more frames");
+  });
+
+  test("what each service depends on, as Compose renders it", () => {
+    expect(dependsOnOf(JSON.stringify(RENDERED_DEPENDS_ON))).toEqual({
+      postgres: [],
+      valkey: [],
+      clickhouse: [],
+      app: ["postgres", "valkey", "clickhouse"],
+      "probe-1": ["postgres", "valkey", "clickhouse", "app", "ingress"],
+      "global-runner": ["postgres", "valkey", "clickhouse", "app"],
+      ingress: ["postgres", "valkey", "clickhouse", "app"],
+    });
+    expect(
+      dependsOnOf(JSON.stringify({ services: { a: { depends_on: ["b"] } } })),
+    ).toEqual({ a: ["b"] });
+    expect(dependsOnOf("not json")).toEqual({});
+  });
+
+  const DEPENDS_ON = dependsOnOf(JSON.stringify(RENDERED_DEPENDS_ON));
+  const APP_CRASHING = running("app", { State: "restarting" });
+  const created = (service) => {
+    return running(service, { State: "created" });
+  };
+
+  test("ingress, probe-1 and global-runner, created or with no container, wait for an app that keeps restarting", () => {
+    const containers = [
+      running("postgres"),
+      running("valkey"),
+      running("clickhouse"),
+      APP_CRASHING,
+      created("probe-1"),
+      created("ingress"),
+    ];
+
+    expect(
+      waitingServicesOf(SERVICES, containers, () => {
+        return DEPENDS_ON;
+      }),
+    ).toEqual({ app: ["probe-1", "global-runner", "ingress"] });
+  });
+
+  test("a service waits through one that waits in turn, and every service for a datastore that fails", () => {
+    const containers = [
+      running("postgres", { Health: "unhealthy" }),
+      running("valkey"),
+      running("clickhouse"),
+      created("app"),
+      created("probe-1"),
+      created("global-runner"),
+      created("ingress"),
+    ];
+
+    expect(
+      waitingServicesOf(SERVICES, containers, () => {
+        return DEPENDS_ON;
+      }),
+    ).toEqual({
+      postgres: ["app", "probe-1", "global-runner", "ingress"],
+    });
+  });
+
+  test("a service that has not started while all it depends on run waits for nothing: it is said on its own", () => {
+    // global-runner has no container; ingress, which it does not depend on, keeps restarting.
+    const containers = SERVICES.filter((service) => {
+      return service !== "global-runner";
+    }).map((service) => {
+      return running(
+        service,
+        service === "ingress" ? { State: "restarting" } : {},
+      );
+    });
+
+    expect(
+      waitingServicesOf(SERVICES, containers, () => {
+        return DEPENDS_ON;
+      }),
+    ).toEqual({});
+  });
+
+  test("what each service depends on is read only when a service has not started while another fails", () => {
+    let read = 0;
+    const readDependsOn = () => {
+      read += 1;
+      return DEPENDS_ON;
+    };
+
+    waitingServicesOf(
+      SERVICES,
+      SERVICES.map((service) => {
+        return running(service);
+      }),
+      readDependsOn,
+    );
+    waitingServicesOf(
+      SERVICES,
+      SERVICES.map((service) => {
+        return service === "app" ? APP_CRASHING : running(service);
+      }),
+      readDependsOn,
+    );
+    waitingServicesOf(["app", "ingress"], [created("ingress")], readDependsOn);
+
+    expect(read).toBe(0);
+  });
+
+  test("services that depend on each other end the search", () => {
+    expect(
+      waitingServicesOf(
+        ["a", "b", "c"],
+        [created("a"), created("b"), running("c", { State: "exited" })],
+        () => {
+          return { a: ["b"], b: ["a"] };
+        },
+      ),
+    ).toEqual({});
+  });
+
+  test("the finding of the service others wait for names them, before its last lines", () => {
+    const findings = [
+      finding(
+        "fix",
+        "The app service keeps restarting, so it never stays up. Its last lines:",
+        "Read the lines above. For more, run npm run logs --services=app.",
+        ["Error: boom"],
+      ),
+      finding(
+        "warn",
+        "The clickhouse service is still starting.",
+        "Wait a minute, then run npm run doctor again.",
+      ),
+    ];
+
+    expect(
+      withWaitingServices(findings, {
+        app: ["probe-1", "global-runner", "ingress"],
+        clickhouse: ["app"],
+      }),
+    ).toEqual([
+      finding(
+        "fix",
+        "The app service keeps restarting, so it never stays up. The probe-1, global-runner and ingress services wait for it, so they have not started. Its last lines:",
+        "Read the lines above. For more, run npm run logs --services=app.",
+        ["Error: boom"],
+      ),
+      finding(
+        "warn",
+        "The clickhouse service is still starting. The app service waits for it, so it has not started.",
+        "Wait a minute, then run npm run doctor again.",
+      ),
+    ]);
+  });
+
+  test("with app crash-looping, one finding to fix for app names the services waiting for it, and they have none of their own", async () => {
+    const result = await runDoctor({
+      network: { ready: { status: 502, body: "" } },
+      docker: {
+        containers: [
+          running("postgres"),
+          running("valkey"),
+          running("clickhouse"),
+          APP_CRASHING,
+          created("probe-1"),
+          created("ingress"),
+        ],
+        logs: {
+          app: CRASH.map((line) => {
+            return `app-1  | ${line}`;
+          }).join("\n"),
+        },
+      },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "  ✗ The app service keeps restarting, so it never stays up. The probe-1, global-runner and ingress services wait for it, so they have not started. Its last lines:",
+    );
+    expect(
+      result.output.match(/The (probe-1|global-runner|ingress) service /g),
+    ).toBeNull();
+    expect(result.output).not.toContain("npm start to start");
+    // Their logs, empty while they wait, are not read.
+    expect(
+      result.docker.calls.filter((call) => {
+        return call.indexOf("docker compose logs") === 0;
+      }),
+    ).toEqual([`docker compose logs --no-color --tail 200 app`]);
+  });
+
+  test("a healthy install reads nothing more", async () => {
+    const result = await runDoctor({});
+
+    expect(
+      result.docker.calls.some((call) => {
+        return (
+          call.indexOf("--format json") !== -1 &&
+          call.indexOf(" config ") !== -1
+        );
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("--logs: recent errors across services", () => {
   test("only the lines that report an error, the last few of each service, with the service named", () => {
     const log = [
@@ -893,6 +1522,253 @@ describe("--logs: recent errors across services", () => {
   });
 });
 
+describe("--logs: each error's time, a window, and the lines of a reference (#12824)", () => {
+  const UNEXPLAINED =
+    "Unexplained error, reference abc123: GET /api/monitor failed with the error logged before this line, and its answer says only that the server ran into a problem.";
+  const FRAMES = Array.from({ length: 14 }, (_value, index) => {
+    return `app-1  | 2026-11-11T22:15:01.000000000Z     at frame${index + 1} (/usr/src/app/Index.js:${index + 1}:5)`;
+  });
+  // What app logged after the failure: 600 requests and 10 newer errors.
+  const LATER = Array.from({ length: 610 }, (_value, index) => {
+    return index % 61 === 60
+      ? `app-1  | 2026-11-12T09:40:00.000000000Z Error: newer failure ${index}`
+      : `app-1  | 2026-11-12T09:40:00.000000000Z GET /api/monitor ${index} 200`;
+  });
+  const logsCallsOf = (result) => {
+    return result.docker.calls.filter((call) => {
+      return call.startsWith("docker compose logs");
+    });
+  };
+
+  test("--logs reads the last hour with Docker's timestamps, and prints each error's time", async () => {
+    const result = await runDoctor({
+      argv: ["--logs"],
+      docker: {
+        allLogs: [
+          "app-1  | 2026-11-12T09:30:00.123456789Z Server started",
+          "app-1  | 2026-11-12T09:31:05.000000000Z Error: connect ECONNREFUSED 10.0.0.2:5432",
+          "app-1  | 2026-11-12T09:31:05.000000000Z     at Object.error (/usr/src/app/node_modules/x/error.js:10:5)",
+          'postgres-1  | 2026-11-12T09:32:00.000000000Z 2026-11-12 09:32:00.000 UTC [27] ERROR:  relation "x" does not exist',
+        ].join("\n"),
+      },
+    });
+
+    expect(logsCallsOf(result)).toEqual([
+      "docker compose logs --no-color --timestamps --since 1h",
+    ]);
+    expect(result.output).toContain(
+      [
+        "Errors in the last hour, the last 5 of each service:",
+        "  app",
+        "    2026-11-12 09:31:05 UTC  Error: connect ECONNREFUSED 10.0.0.2:5432",
+        "  postgres",
+        '    2026-11-12 09:32:00.000 UTC [27] ERROR:  relation "x" does not exist',
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test.each([
+    [["--logs", "--since", "6h"], "6h", "in the last 6 hours"],
+    [["--logs", "--since=2d"], "48h", "in the last 2 days"],
+    [["--logs", "--since", "90m"], "90m", "in the last 90 minutes"],
+    [["--since", "2026-11-01"], "2026-11-01", "since 2026-11-01"],
+  ])("%j reads --since %s", async (argv, since, window) => {
+    const result = await runDoctor({ argv: argv });
+
+    expect(result.code).toBe(0);
+    expect(logsCallsOf(result)).toEqual([
+      `docker compose logs --no-color --timestamps --since ${since}`,
+    ]);
+    expect(result.output).toContain(`No service logged an error ${window}.`);
+  });
+
+  test.each([
+    [
+      ["--logs", "--since", "yesterday"],
+      "--since yesterday is not a time to read the logs from.",
+    ],
+    [["--logs", "--since"], "--since needs how far back to read the logs."],
+    [["--since", "--logs"], "--since needs how far back to read the logs."],
+    [["--logs", "--reference", "abc!"], "--reference abc! is not a reference."],
+    [["--reference"], "--reference needs the reference to look for."],
+  ])(
+    "%j stops before anything runs, and says what to give",
+    async (argv, message) => {
+      const result = await runDoctor({ argv: argv });
+
+      expect(result.code).toBe(2);
+      expect(result.output.split("\n")[0]).toBe(`  ✗ ${message}`);
+      expect(result.output).toContain(
+        argv.join(" ").includes("--reference")
+          ? "Fix: Give the reference the error message shows, such as --reference 1a2b3c4d."
+          : "Fix: Give how far back to read, such as --since 30m, --since 6h or --since 2d, or a date, such as --since 2026-12-04.",
+      );
+      expect(result.docker.calls).toEqual([]);
+      expect(result.network.requests).toEqual([]);
+    },
+  );
+
+  test("--logs --reference prints the error logged with that reference, though more than 500 lines and newer errors came after it", async () => {
+    const result = await runDoctor({
+      argv: ["--logs", "--reference", "abc123"],
+      docker: {
+        allLogs: [
+          "app-1  | 2026-11-11T22:15:00.000000000Z GET /api/project 200",
+          "app-1  | 2026-11-11T22:15:01.000000000Z Error: connect ECONNREFUSED 10.0.0.2:5432",
+        ]
+          .concat(FRAMES, [
+            `app-1  | 2026-11-11T22:15:01.000000000Z ${UNEXPLAINED}`,
+          ])
+          .concat(LATER)
+          .join("\n"),
+      },
+    });
+
+    expect(LATER.length).toBeGreaterThan(500);
+    expect(result.code).toBe(0);
+    // A reference is looked for in the last 24 hours, and in every line of them.
+    expect(logsCallsOf(result)).toEqual([
+      "docker compose logs --no-color --timestamps --since 24h",
+    ]);
+    expect(result.output).toContain(
+      [
+        "Lines that name reference abc123, in the last 24 hours:",
+        "  app",
+        "    2026-11-11 22:15:00 UTC  GET /api/project 200",
+        "    2026-11-11 22:15:01 UTC  Error: connect ECONNREFUSED 10.0.0.2:5432",
+        "        at frame1 (/usr/src/app/Index.js:1:5)",
+        "        at frame2 (/usr/src/app/Index.js:2:5)",
+        "        at frame3 (/usr/src/app/Index.js:3:5)",
+        "        ... 11 more frames",
+        `    2026-11-11 22:15:01 UTC  ${UNEXPLAINED}`,
+        "    2026-11-12 09:40:00 UTC  GET /api/monitor 0 200",
+        "    2026-11-12 09:40:00 UTC  GET /api/monitor 1 200",
+        "",
+      ].join("\n"),
+    );
+    // The reference's lines, not the newer errors.
+    expect(result.output).not.toContain("newer failure");
+    expect(result.output).not.toContain("Errors in the last");
+  });
+
+  test("--reference alone reads the logs as --logs does, and an upper-case reference is the same", async () => {
+    const result = await runDoctor({
+      argv: ["--reference=ABC123"],
+      docker: {
+        allLogs: `app-1  | 2026-11-12T09:00:00.000000000Z ${UNEXPLAINED}`,
+      },
+    });
+
+    expect(result.output).toContain(
+      `Lines that name reference abc123, in the last 24 hours:\n  app\n    2026-11-12 09:00:00 UTC  ${UNEXPLAINED}`,
+    );
+  });
+
+  test("a reference no line names: said, with how to look further back", async () => {
+    const result = await runDoctor({
+      argv: ["--logs", "--reference", "1a2b3c4d", "--since", "6h"],
+      docker: { allLogs: LATER.join("\n") },
+    });
+
+    expect(logsCallsOf(result)).toEqual([
+      "docker compose logs --no-color --timestamps --since 6h",
+    ]);
+    expect(result.output).toContain(
+      [
+        "No service logged a line that names reference 1a2b3c4d in the last 6 hours.",
+        "If the error is older, say how far back to look, such as npm run doctor -- --logs --reference 1a2b3c4d --since 7d.",
+      ].join("\n"),
+    );
+  });
+
+  test("more places than are shown: how many more lines name it", async () => {
+    const lines = [];
+
+    for (let index = 0; index < 12; index += 1) {
+      lines.push(
+        `app-1  | 2026-11-12T09:00:00.000000000Z GET /api/x ${index}: reference abc123`,
+        "app-1  | 2026-11-12T09:00:01.000000000Z a",
+        "app-1  | 2026-11-12T09:00:01.000000000Z b",
+        "app-1  | 2026-11-12T09:00:01.000000000Z c",
+      );
+    }
+
+    const result = await runDoctor({
+      argv: ["--logs", "--reference", "abc123"],
+      docker: { allLogs: lines.join("\n") },
+    });
+
+    expect(result.output).toContain("GET /api/x 9: reference abc123");
+    expect(result.output).not.toContain("GET /api/x 10: reference abc123");
+    expect(result.output).toContain("2 more lines name it after these.");
+  });
+
+  test("logs that could not be read are said, never as a log without errors", async () => {
+    const result = await runDoctor({
+      argv: ["--logs"],
+      streamCommand: () => {
+        return Promise.resolve({
+          status: 1,
+          stderr:
+            "\nError response from daemon: configured logging driver does not support reading\n",
+        });
+      },
+    });
+
+    expect(result.output).toContain(
+      "The services' logs could not be read (Error response from daemon: configured logging driver does not support reading).",
+    );
+    expect(result.output).not.toContain("No service logged an error");
+  });
+
+  test("a read that takes too long shows what it read, and says it read only part of the window", async () => {
+    const calls = [];
+    const result = await runDoctor({
+      argv: ["--logs", "--since", "30d"],
+      streamCommand: (command, args, options, onLine) => {
+        calls.push({ command: command, args: args, cwd: options.cwd });
+        onLine("app-1  | 2026-11-12T09:00:00.000000000Z Error: boom");
+        return Promise.resolve({ error: { code: "ETIMEDOUT" }, stderr: "" });
+      },
+    });
+
+    expect(calls.length).toBe(1);
+    expect(calls[0].args).toEqual([
+      "compose",
+      "logs",
+      "--no-color",
+      "--timestamps",
+      "--since",
+      "720h",
+    ]);
+    expect(result.output).toContain(
+      [
+        "Errors in the last 30 days, the last 5 of each service:",
+        "  app",
+        "    2026-11-12 09:00:00 UTC  Error: boom",
+        "Reading the logs took more than 3 minutes, so only part of the window was read: a shorter --since reads less.",
+      ].join("\n"),
+    );
+  });
+
+  test("an option's value: after it, or after =; none when another option follows", () => {
+    expect(optionValueOf(["--logs", "--since", "6h"], "--since")).toBe("6h");
+    expect(optionValueOf(["--since=6h"], "--since")).toBe("6h");
+    expect(optionValueOf(["--since="], "--since")).toBe("");
+    expect(optionValueOf(["--since"], "--since")).toBe("");
+    expect(optionValueOf(["--since", "--logs"], "--since")).toBe("");
+    expect(optionValueOf(["--logs"], "--since")).toBe(undefined);
+    expect(optionValueOf(["--sincere"], "--since")).toBe(undefined);
+  });
+
+  test("save-logs writes each line's time too", () => {
+    expect(ROOT_PACKAGE.scripts["save-logs"]).toBe(
+      "sh ./Scripts/Install/WithConfig.sh docker compose logs --timestamps --tail=100000 $npm_config_services > logs.txt",
+    );
+  });
+});
+
 describe("OneUptime at the ingress", () => {
   test("ready is one passing line", () => {
     expect(ingressFindings("http://localhost", { status: 200 })).toEqual([
@@ -911,6 +1787,460 @@ describe("OneUptime at the ingress", () => {
       "OneUptime does not answer at http://localhost:8080 on this server (connection refused), so nobody can use it.",
     );
     expect(failing.message).toContain("(HTTP 502)");
+  });
+
+  test("an app that is not ready names the check that failed, and it is said (#12808)", () => {
+    const answer = (status, message) => {
+      return {
+        status: status,
+        body: JSON.stringify({ message: message }),
+        json: { message: message },
+      };
+    };
+
+    expect(
+      ingressFindings(
+        "http://localhost",
+        answer(500, "Postgres is not connected"),
+      )[0].message,
+    ).toBe(
+      "OneUptime is not ready at http://localhost on this server (HTTP 500: Postgres is not connected), so nobody can use it.",
+    );
+    expect(
+      ingressFindings(
+        "http://localhost",
+        answer(503, "  Server is\n shutting down. "),
+      )[0].message,
+    ).toBe(
+      "OneUptime is not ready at http://localhost on this server (HTTP 503: Server is shutting down), so nobody can use it.",
+    );
+    // The ingress's own error page, or a body without a message, says nothing more.
+    expect(
+      ingressFindings("http://localhost", {
+        status: 502,
+        body: "<html>502 Bad Gateway</html>",
+        json: null,
+      })[0].message,
+    ).toBe(
+      "OneUptime does not answer at http://localhost on this server (HTTP 502), so nobody can use it.",
+    );
+    expect(
+      ingressFindings("http://localhost", answer(503, ""))[0].message,
+    ).toBe(
+      "OneUptime does not answer at http://localhost on this server (HTTP 503), so nobody can use it.",
+    );
+  });
+});
+
+describe("when OneUptime is not ready at the ingress, asked inside the containers (#12808)", () => {
+  const POSTGRES_DOES_NOT_ANSWER = {
+    id: "postgres",
+    level: "fix",
+    title: "PostgreSQL",
+    words:
+      "PostgreSQL does not answer, so OneUptime cannot read or save anything.",
+    fix: "Check that PostgreSQL is running, and read its log for the reason.",
+    values: {},
+    adminPath: "/admin/health/postgres",
+    guidePath: null,
+    sentence:
+      "PostgreSQL does not answer, so OneUptime cannot read or save anything.",
+    fixSentence:
+      "Check that PostgreSQL is running, and read its log for the reason.",
+  };
+  // What /status/ready answers while PostgreSQL is away (Common/Server/Infrastructure/Status.ts).
+  const POSTGRES_NOT_CONNECTED = {
+    status: 500,
+    body: JSON.stringify({ message: "Postgres is not connected" }),
+    json: { message: "Postgres is not connected" },
+  };
+  const NO_INGRESS = { error: "ECONNREFUSED" };
+  const BAD_GATEWAY = { status: 502, body: "<html>502 Bad Gateway</html>" };
+
+  const containersWith = (changes) => {
+    return SERVICES.map((service) => {
+      return changes[service] || running(service);
+    });
+  };
+  const APP_CRASHING = {
+    Service: "app",
+    State: "restarting",
+    Health: "",
+    ExitCode: 1,
+  };
+  const PASSWORD_REFUSED = checkSaid(POSTGRES_MARK, "refused", [
+    'psql: error: connection to server at "postgres" (172.18.0.2), port 5432 failed: FATAL:  password authentication failed for user "postgres"',
+  ]);
+  const PASSWORD_ACCEPTED = checkSaid(POSTGRES_MARK, "accepted");
+  const VALKEY_ANSWERS = checkSaid(VALKEY_MARK, "answered", [
+    "# Memory",
+    "used_memory:1048576",
+    "used_memory_human:1.00M",
+    "maxmemory:2147483648",
+    "maxmemory_human:2.00G",
+  ]);
+  const CLICKHOUSE_ANSWERS = checkSaid(CLICKHOUSE_MARK, "answered", ["Ok."]);
+  const DATASTORES_ANSWER = {
+    postgres: PASSWORD_ACCEPTED,
+    valkey: VALKEY_ANSWERS,
+    clickhouse: CLICKHOUSE_ANSWERS,
+  };
+
+  // What was asked inside a service's container, but df on its volume (#12825).
+  const execsIn = (result, service) => {
+    return result.docker.calls.filter((call) => {
+      return (
+        call.indexOf(`docker compose exec -T ${service} `) === 0 &&
+        call.indexOf(`docker compose exec -T ${service} df `) !== 0
+      );
+    });
+  };
+
+  test("PostgreSQL stopped after boot: readiness says so, and the server's own PostgreSQL finding is asked inside the app container", async () => {
+    const result = await runDoctor({
+      network: { ready: POSTGRES_NOT_CONNECTED },
+      docker: {
+        containers: containersWith({
+          postgres: {
+            Service: "postgres",
+            State: "exited",
+            Health: "",
+            ExitCode: 0,
+          },
+          app: running("app", { Health: "unhealthy" }),
+        }),
+        logs: {
+          postgres: "postgres-1  | LOG:  database system is shut down",
+          app: "app-1  | Ready check: failed",
+        },
+        exec: {
+          app: appAnswered(200, serverAnswer([POSTGRES_DOES_NOT_ANSWER])),
+        },
+      },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "✗ OneUptime is not ready at http://localhost on this server (HTTP 500: Postgres is not connected), so nobody can use it.",
+    );
+    expect(result.output).toContain(
+      [
+        "  ✗ PostgreSQL: PostgreSQL does not answer, so OneUptime cannot read or save anything.",
+        "      Fix: Check that PostgreSQL is running, and read its log for the reason. https://oneuptime.example.com/admin/health/postgres",
+      ].join("\n"),
+    );
+    expect(execsIn(result, "app")).toHaveLength(1);
+    expect(execsIn(result, "app")[0]).toContain(
+      "docker compose exec -T app node -e ",
+    );
+    expect(
+      result.network.requests.some((entry) => entry.url.endsWith(DOCTOR_PATH)),
+    ).toBe(false);
+    // The server said how its datastores are: they are not asked as well.
+    for (const datastore of ["postgres", "valkey", "clickhouse"]) {
+      expect(execsIn(result, datastore)).toEqual([]);
+    }
+  });
+
+  test("the ingress stopped and the app healthy: the server's findings are still said, and HOST is not asked for its proof", async () => {
+    const result = await runDoctor({
+      network: { ready: NO_INGRESS },
+      docker: {
+        containers: containersWith({
+          ingress: {
+            Service: "ingress",
+            State: "exited",
+            Health: "",
+            ExitCode: 1,
+          },
+        }),
+        logs: {
+          ingress:
+            "ingress-1  | nginx: [emerg] bind() to 0.0.0.0:80 failed (98: Address in use)",
+        },
+        exec: {
+          app: appAnswered(
+            200,
+            serverAnswer([EMAIL_NOT_SET_UP, PROBES_NOT_REPORTING]),
+          ),
+        },
+      },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "✗ The ingress service stopped (exit code 1). Its last lines:",
+    );
+    expect(result.output).toContain(
+      "✗ OneUptime does not answer at http://localhost on this server (connection refused), so nobody can use it.",
+    );
+    expect(result.output).toContain(
+      "✗ Email: Not set up yet: OneUptime cannot send invitations, password resets or alerts by email.",
+    );
+    expect(result.output).toContain(
+      "! Probes: No global probe is reporting, so monitors that run on global probes are not checked.",
+    );
+    expect(
+      result.network.requests.map((entry) => {
+        return entry.url;
+      }),
+    ).toEqual([`http://localhost${READY_PATH}`]);
+  });
+
+  test("the app container not running: it says PostgreSQL refuses config.env's DATABASE_PASSWORD, which reaches psql on standard input only", async () => {
+    const result = await runDoctor({
+      network: { ready: BAD_GATEWAY },
+      docker: {
+        containers: containersWith({ app: APP_CRASHING }),
+        logs: {
+          app: 'app-1  | error: password authentication failed for user "postgres"',
+        },
+        exec: Object.assign({}, DATASTORES_ANSWER, {
+          postgres: PASSWORD_REFUSED,
+        }),
+      },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      [
+        "  ✗ PostgreSQL refuses the DATABASE_PASSWORD in config.env, so OneUptime cannot use its database.",
+        '        connection to server at "postgres" (172.18.0.2), port 5432 failed: FATAL: password authentication failed for user "postgres"',
+        `      Fix: PostgreSQL keeps the password it was created with: put that one back in DATABASE_PASSWORD, or change it in PostgreSQL and in config.env together, as ${CHANGE_PASSWORD_DOCS_URL} shows. Then run npm start.`,
+      ].join("\n"),
+    );
+    // The app does not run: it is not asked.
+    expect(execsIn(result, "app")).toEqual([]);
+
+    // config.env's connection as arguments; its password on standard input, and on no command line.
+    const at = result.docker.calls.indexOf(execsIn(result, "postgres")[0]);
+
+    expect(result.docker.calls[at]).toBe(
+      [
+        "docker",
+        "compose",
+        "exec",
+        "-T",
+        "postgres",
+        "sh",
+        "-c",
+        POSTGRES_CHECK_SCRIPT,
+        "oneuptime-doctor",
+        "postgres",
+        "5432",
+        "postgres",
+        "oneuptimedb",
+      ].join(" "),
+    );
+    expect(result.docker.inputs[at]).toBe(`${"c".repeat(64)}\n`);
+    for (const call of result.docker.calls) {
+      expect(call).not.toContain("c".repeat(64));
+    }
+  });
+
+  test("the app container not running and PostgreSQL taking the password: a note, so it is said either way; what passed, with --all", async () => {
+    const options = {
+      network: { ready: BAD_GATEWAY },
+      docker: {
+        containers: containersWith({
+          app: { Service: "app", State: "exited", Health: "", ExitCode: 1 },
+        }),
+        exec: DATASTORES_ANSWER,
+      },
+    };
+    const result = await runDoctor(options);
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "  • PostgreSQL accepts the DATABASE_PASSWORD in config.env, so the app can sign in to its database.",
+    );
+    expect(result.output).not.toContain("Valkey answers");
+
+    const all = await runDoctor(Object.assign({ argv: ["--all"] }, options));
+
+    expect(all.output).toContain(
+      "  ✓ Valkey answers, and holds 1.00M of the 2.00G it may use.",
+    );
+    expect(all.output).toContain("  ✓ ClickHouse answers.");
+  });
+
+  test("the cluster key never leaves the app container: on no command line, on no standard input, and not through the ingress", async () => {
+    const asked = [];
+    const result = await runDoctor({
+      network: { ready: POSTGRES_NOT_CONNECTED },
+      docker: {
+        exec: {
+          app: (args, options) => {
+            asked.push({ args: args, input: options.input });
+            return appAnswered(200, serverAnswer([]));
+          },
+        },
+      },
+    });
+
+    expect(asked).toHaveLength(1);
+    expect(asked[0].args[0]).toBe("node");
+    // The script reads the key the container runs with.
+    expect(asked[0].args[2]).toContain("process.env.ONEUPTIME_SECRET");
+    expect(asked[0].input).toBeUndefined();
+    for (const call of result.docker.calls) {
+      expect(call).not.toContain(SECRET);
+      expect(call).not.toContain(encodeURIComponent(SECRET));
+    }
+    expect(
+      result.docker.inputs.filter((input) => {
+        return input !== null && input.indexOf(SECRET) !== -1;
+      }),
+    ).toEqual([]);
+    for (const entry of result.network.requests) {
+      expect(entry.headers.clusterkey).toBeUndefined();
+    }
+  });
+
+  test("an app that runs with a key it refuses from everyone: said as a key it did not accept, and the datastores are checked", async () => {
+    const result = await runDoctor({
+      network: { ready: POSTGRES_NOT_CONNECTED },
+      docker: {
+        exec: Object.assign({}, DATASTORES_ANSWER, {
+          app: {
+            status: 0,
+            stdout: `${APP_ANSWER_MARK}${JSON.stringify({ skipped: true })}\n`,
+            stderr: "",
+          },
+        }),
+      },
+    });
+
+    expect(result.output).toContain(
+      "! OneUptime did not accept ONEUPTIME_SECRET from config.env, so it runs with another one and the doctor cannot ask it how it is.",
+    );
+    expect(result.output).toContain(
+      "• PostgreSQL accepts the DATABASE_PASSWORD in config.env",
+    );
+  });
+
+  test("an app too old to have the doctor's endpoint: the update advice, and the datastores are checked", async () => {
+    const result = await runDoctor({
+      network: { ready: POSTGRES_NOT_CONNECTED },
+      docker: {
+        exec: Object.assign({}, DATASTORES_ANSWER, {
+          app: appAnswered(404, "Not Found"),
+        }),
+      },
+    });
+
+    expect(result.output).toContain(
+      "! This version of OneUptime cannot tell the doctor how its databases, migrations, queues and setup are.",
+    );
+    expect(execsIn(result, "postgres")).toHaveLength(1);
+  });
+
+  test("an app that does not answer inside its container either: the datastores are checked", async () => {
+    const result = await runDoctor({
+      network: { ready: BAD_GATEWAY },
+      docker: {
+        containers: containersWith({
+          app: running("app", { Health: "starting" }),
+        }),
+        exec: Object.assign({}, DATASTORES_ANSWER, {
+          app: {
+            status: 0,
+            stdout: `${APP_ANSWER_MARK}${JSON.stringify({ error: "ECONNREFUSED" })}\n`,
+            stderr: "",
+          },
+          postgres: PASSWORD_REFUSED,
+        }),
+      },
+    });
+
+    expect(execsIn(result, "app")).toHaveLength(1);
+    expect(result.output).toContain("! The app service is still starting.");
+    expect(result.output).toContain(
+      "✗ PostgreSQL refuses the DATABASE_PASSWORD in config.env, so OneUptime cannot use its database.",
+    );
+  });
+
+  test("a datastore that fails its health check is left to the services check, with its log", async () => {
+    const result = await runDoctor({
+      network: { ready: BAD_GATEWAY },
+      docker: {
+        containers: containersWith({
+          app: APP_CRASHING,
+          postgres: running("postgres", { Health: "unhealthy" }),
+        }),
+        logs: { postgres: "postgres-1  | FATAL:  could not open file" },
+        exec: DATASTORES_ANSWER,
+      },
+    });
+
+    expect(result.output).toContain(
+      "✗ The postgres service runs, but fails its health check. Its last lines:",
+    );
+    expect(execsIn(result, "postgres")).toEqual([]);
+    expect(execsIn(result, "valkey")).toHaveLength(1);
+    expect(result.output).not.toContain("accepts the DATABASE_PASSWORD");
+  });
+
+  test("a datastore check that cannot run says so, and never that all is well", async () => {
+    const result = await runDoctor({
+      network: { ready: BAD_GATEWAY },
+      docker: {
+        containers: containersWith({ app: APP_CRASHING }),
+        exec: Object.assign({}, DATASTORES_ANSWER, {
+          postgres: {
+            status: 1,
+            stdout: "",
+            stderr: 'service "postgres" is not running\n',
+          },
+        }),
+      },
+    });
+
+    expect(result.output).toContain(
+      '• The doctor could not check whether PostgreSQL accepts the DATABASE_PASSWORD in config.env: service "postgres" is not running.',
+    );
+    expect(result.output).not.toContain(
+      "accepts the DATABASE_PASSWORD in config.env, so",
+    );
+  });
+
+  test("a placeholder ONEUPTIME_SECRET: the app is not asked, and the datastores are", async () => {
+    const result = await runDoctor({
+      config: healthyConfig([
+        "ONEUPTIME_SECRET=please-change-this-to-random-value",
+      ]),
+      network: { ready: POSTGRES_NOT_CONNECTED },
+      docker: { exec: DATASTORES_ANSWER },
+    });
+
+    expect(execsIn(result, "app")).toEqual([]);
+    expect(execsIn(result, "postgres")).toHaveLength(1);
+  });
+
+  test("OneUptime ready at the ingress: nothing is asked inside the containers but the free disk of each database's volume", async () => {
+    const result = await runDoctor({ docker: { exec: DATASTORES_ANSWER } });
+
+    expect(result.code).toBe(0);
+    expect(
+      result.docker.calls.filter((call) => {
+        return call.indexOf("docker compose exec ") === 0;
+      }),
+    ).toEqual([
+      "docker compose exec -T postgres df -Pk /var/lib/postgresql/data",
+      "docker compose exec -T clickhouse df -Pk /var/lib/clickhouse",
+      "docker compose exec -T valkey df -Pk /data",
+    ]);
+  });
+
+  test("after npm start, which uses no Docker, nothing is asked inside the containers either", async () => {
+    const result = await runDoctor({
+      argv: ["--after-start"],
+      network: { ready: POSTGRES_NOT_CONNECTED },
+      docker: { exec: DATASTORES_ANSWER },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.docker.calls).toEqual([]);
   });
 });
 
@@ -963,6 +2293,103 @@ describe("what the server says of itself", () => {
         "https://oneuptime.example.com",
       ),
     ).toEqual(unread);
+  });
+
+  /*
+   * #12759: a check of the server's that could not run is never read as a
+   * pass. One whose own read failed is the server's finding, worth a look;
+   * the rest are a note for each reason, naming its checks, and the
+   * passing line is not said.
+   */
+  test("checks that could not run: a note for each reason, naming them, and no passing line", () => {
+    const findings = serverFindings(
+      ok([], {
+        checked: ["postgres", "clickhouse", "valkey", "queues"],
+        unchecked: [
+          {
+            check: "queue-workers",
+            title: "Queue workers",
+            sentence: UNLISTED_CONNECTIONS,
+          },
+          {
+            check: "clickhouse-disk",
+            title: "ClickHouse disk",
+            sentence: "Could not be checked, as ClickHouse does not answer.",
+          },
+          {
+            check: "clickhouse-health",
+            title: "ClickHouse health",
+            sentence: "Could not be checked, as ClickHouse does not answer.",
+          },
+        ],
+      }),
+      null,
+    );
+
+    expect(
+      findings.map((entry) => {
+        return [entry.level, entry.message];
+      }),
+    ).toEqual([
+      ["note", `Queue workers: ${UNLISTED_CONNECTIONS}`],
+      [
+        "note",
+        "ClickHouse disk, ClickHouse health: Could not be checked, as ClickHouse does not answer.",
+      ],
+      ["ok", "OneUptime 14.0.108, the latest release."],
+    ]);
+    expect(summaryOf(findings)).toBe(
+      "Nothing wrong found in 4 of the server's 7 checks; 3 could not run.",
+    );
+  });
+
+  test("a check whose own read failed is the server's finding, worth a look, and said once", () => {
+    const findings = serverFindings(
+      ok(
+        [
+          {
+            id: "unchecked-clickhouse-disk",
+            level: "warn",
+            title: "ClickHouse disk",
+            sentence: "Could not be checked: Timeout error.",
+            fixSentence: "Read the app's log for the reason, then check again.",
+            adminPath: "/admin/health/clickhouse",
+          },
+        ],
+        {
+          unchecked: [
+            {
+              check: "clickhouse-disk",
+              title: "ClickHouse disk",
+              sentence: "Could not be checked: Timeout error.",
+            },
+          ],
+        },
+      ),
+      "https://oneuptime.example.com",
+    );
+
+    expect(
+      findings.map((entry) => {
+        return [entry.level, entry.message];
+      }),
+    ).toEqual([
+      ["warn", "ClickHouse disk: Could not be checked: Timeout error."],
+      ["ok", "OneUptime 14.0.108, the latest release."],
+    ]);
+    expect(findings[0].fix).toBe(
+      "Read the app's log for the reason, then check again. https://oneuptime.example.com/admin/health/clickhouse",
+    );
+    expect(summaryOf(findings)).toBe("Nothing to fix. 1 thing worth a look.");
+  });
+
+  test("every check ran: the passing line, as from a server older than the list", () => {
+    expect(
+      serverFindings(
+        ok([], { unchecked: [] }),
+        "https://oneuptime.example.com",
+      ),
+    ).toEqual(serverFindings(ok([]), "https://oneuptime.example.com"));
   });
 
   test("each finding keeps its level, its title and its words, and a setup step says where to set it up", () => {
@@ -1082,8 +2509,46 @@ describe("what the server says of itself", () => {
     expect(findings[0].fix).toContain("npm run logs --services=app");
   });
 
-  test("no answer at all says nothing: the ingress check already does", () => {
-    expect(serverFindings({ error: "ECONNREFUSED" }, null)).toEqual([]);
+  /*
+   * #12760: the doctor asks the server only once /status/ready answered
+   * 200, so a question that fails or gets no answer in time is OneUptime
+   * up but not saying how it is, as when a datastore hangs: something to
+   * fix, never nothing found, which ended in "Everything looks right."
+   */
+  test("no answer in time, once the ready check passed, is something to fix: a datastore may be hanging", () => {
+    const findings = serverFindings({ error: "ETIMEDOUT" }, null);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0].level).toBe("fix");
+    expect(findings[0].message).toBe(
+      "OneUptime did not answer its own health check within 10 seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.",
+    );
+    expect(findings[0].fix).toBe(
+      "Read the app's log with npm run logs --services=app, then run npm run doctor again.",
+    );
+  });
+
+  test("any other failed question is something to fix too, saying what came back", () => {
+    const findings = serverFindings({ error: "ECONNRESET" }, null);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0].level).toBe("fix");
+    expect(findings[0].message).toBe(
+      "OneUptime did not answer its own health check (the connection was closed), so the doctor could not tell how its databases, migrations, queues and setup are.",
+    );
+    expect(serverFindings(null, null)[0].level).toBe("fix");
+  });
+
+  test("npm run doctor whose health check gets no answer in time exits 1, and never says everything looks right", async () => {
+    const result = await runDoctor({
+      network: { doctor: { error: "ETIMEDOUT" } },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "OneUptime did not answer its own health check within 10 seconds",
+    );
+    expect(result.output).not.toContain("Everything looks right.");
   });
 });
 
@@ -2229,8 +3694,142 @@ describe("disk", () => {
     expect(full.fix).toContain("docker system prune");
   });
 
+  /*
+   * #12825: `docker system prune` without -a removes only the images no tag
+   * names, so earlier OneUptime versions' images, which fill the disk after
+   * updates, stayed. The fix names commands that remove every image no
+   * container uses, and never a volume.
+   */
+  test("nearly full: the fix removes the images no container uses, not only untagged ones, and never a volume", () => {
+    const full = diskFindings(
+      MINIMUM_FREE_DISK_TO_RUN_BYTES - 1,
+      "/var/lib/docker",
+    )[0];
+    const commands = full.fix.match(/docker [a-z]+ prune[^,:.]*/g);
+
+    expect(commands).toEqual([
+      "docker image prune -a --filter until=168h removes the images no container uses that are more than a week old",
+      "docker system prune -a removes every image",
+    ]);
+    expect(full.fix).toContain(
+      "Neither removes a volume, where OneUptime keeps its data: never add --volumes.",
+    );
+    expect(full.fix.split("--volumes").length - 1).toBe(1);
+  });
+
   test("a disk it cannot measure says nothing", () => {
     expect(diskFindings(null, "/var/lib/docker")).toEqual([]);
+  });
+});
+
+describe("the disk each database's volume is on, read inside its container (#12825)", () => {
+  const LOW = "1500000";
+  const dfSaid = (filesystem, totalKilobytes, freeKilobytes) => {
+    return {
+      status: 0,
+      stdout: `Filesystem     1024-blocks      Used Available Capacity Mounted on\n${filesystem} ${totalKilobytes} 0 ${freeKilobytes} 50% /var/lib/postgresql/data\n`,
+      stderr: "",
+    };
+  };
+  const DOCKER_DESKTOP = {
+    status: 1,
+    stdout: "",
+    stderr: "df: /var/lib/docker: No such file or directory",
+  };
+  const allVolumesOn = (result) => {
+    return { postgres: result, clickhouse: result, valkey: result };
+  };
+
+  test("on Docker Desktop, whose disk this computer cannot read, the disk its volumes are on is read inside the databases", async () => {
+    const result = await runDoctor({
+      argv: ["--all"],
+      docker: {
+        rootDf: DOCKER_DESKTOP,
+        volumeDisks: allVolumesOn(dfSaid("/dev/vda1", "61255492", "41000000")),
+      },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toContain(
+      "  ✓ 42 GB free on the disk the postgres, clickhouse and valkey volumes are on.",
+    );
+    expect(result.output).not.toContain("Free disk could not be checked");
+  });
+
+  test("on Docker Desktop, a nearly full disk is something to fix, with where Docker Desktop sets its size", async () => {
+    const result = await runDoctor({
+      docker: {
+        rootDf: DOCKER_DESKTOP,
+        volumeDisks: allVolumesOn(dfSaid("/dev/vda1", "61255492", LOW)),
+      },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      [
+        "  ✗ The disk the postgres, clickhouse and valkey volumes are on is nearly full: 1536 MB free. The databases stop when it fills.",
+        `      Fix: ${FREE_DISK_FIX} On Docker Desktop, Settings > Resources sets how much disk Docker may use.`,
+      ].join("\n"),
+    );
+  });
+
+  test("on Docker Desktop with no database running to read it from, it says it could not check", async () => {
+    const result = await runDoctor({
+      docker: {
+        rootDf: DOCKER_DESKTOP,
+        containers: SERVICES.filter((service) => {
+          return ["postgres", "clickhouse", "valkey"].indexOf(service) === -1;
+        }).map((service) => {
+          return running(service);
+        }),
+      },
+    });
+
+    expect(result.output).toContain(
+      "  • Free disk could not be checked: Docker keeps its images and data at /var/lib/docker this computer cannot read, as Docker Desktop does inside its virtual machine, and no OneUptime database runs to read it from. On Docker Desktop, Settings > Resources shows how much disk Docker may use.",
+    );
+    expect(
+      result.docker.calls.filter((call) => {
+        return call.indexOf(" df -Pk ") !== -1;
+      }),
+    ).toEqual([]);
+  });
+
+  test("a volume on another disk, such as a bind mount, is checked as Docker's own disk is", async () => {
+    const result = await runDoctor({
+      docker: {
+        volumeDisks: { postgres: dfSaid("/dev/sdb1", "103081248", LOW) },
+      },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      [
+        "  ✗ The disk the postgres volume is on is nearly full: 1536 MB free. The databases stop when it fills.",
+        `      Fix: ${FREE_DISK_FIX}`,
+      ].join("\n"),
+    );
+    // The disk at Docker's root has room, and is not said twice.
+    expect(result.output).not.toContain("/var/lib/docker");
+  });
+
+  test("volumes on Docker's own disk are not said again, and a database df cannot answer in is left out", async () => {
+    const result = await runDoctor({
+      argv: ["--all"],
+      docker: {
+        volumeDisks: {
+          valkey: { status: 1, stdout: "", stderr: "df: not found" },
+        },
+      },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toContain(
+      "  ✓ 200 GB free for Docker's images and data.",
+    );
+    expect(result.output).not.toContain("volume is on");
+    expect(result.output).not.toContain("volumes are on");
+    expect(result.output).not.toContain("Free disk could not be checked");
   });
 });
 
@@ -2250,6 +3849,24 @@ describe("the output", () => {
       "Nothing to fix. 2 things worth a look.",
     );
     expect(summaryOf([warn])).toBe("Nothing to fix. 1 thing worth a look.");
+  });
+
+  test("the summary line while checks of the server's could not run: never all right (#12759)", () => {
+    const unchecked = Object.assign(
+      finding("note", "Queue workers: Could not be checked."),
+      { uncheckedCount: 2, serverCheckedCount: 22 },
+    );
+
+    expect(summaryOf([unchecked, finding("ok", "z")])).toBe(
+      "Nothing wrong found in 22 of the server's 24 checks; 2 could not run.",
+    );
+    expect(summaryOf([unchecked, finding("warn", "y")])).toBe(
+      "Nothing to fix. 1 thing worth a look.",
+    );
+    // A note of another kind is no check that could not run.
+    expect(summaryOf([finding("note", "Logs are switched off.")])).toBe(
+      "Everything looks right.",
+    );
   });
 
   test("a finding is its mark and what is wrong, its log lines indented, then its fix", () => {
@@ -2312,6 +3929,32 @@ describe("npm run doctor", () => {
     expect(result.code).toBe(0);
     expect(result.output).toBe(
       ["Checking this OneUptime:", "", "Everything looks right."].join("\n"),
+    );
+  });
+
+  test("a check of the server's that could not run is named, and it never says everything looks right (#12759)", async () => {
+    const answer = serverAnswer([], {
+      checked: ["postgres", "clickhouse", "valkey"],
+      unchecked: [
+        {
+          check: "queue-workers",
+          title: "Queue workers",
+          sentence: UNLISTED_CONNECTIONS,
+        },
+      ],
+    });
+    const result = await runDoctor({
+      network: { doctor: { status: 200, json: answer } },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      [
+        "Checking this OneUptime:",
+        `  • Queue workers: ${UNLISTED_CONNECTIONS}`,
+        "",
+        "Nothing wrong found in 3 of the server's 4 checks; 1 could not run.",
+      ].join("\n"),
     );
   });
 
@@ -2767,14 +4410,20 @@ describe("npm run doctor", () => {
     expect(result.code).toBe(1);
   });
 
-  test("OneUptime not answering at the ingress is something to fix, and the server is not asked", async () => {
+  test("OneUptime not answering at the ingress is something to fix, and the server is asked inside the app container, never through the ingress (#12808)", async () => {
     const result = await runDoctor({
       network: { ready: { error: "ECONNREFUSED" } },
+      docker: {
+        exec: { app: appAnswered(200, serverAnswer([EMAIL_NOT_SET_UP])) },
+      },
     });
 
     expect(result.code).toBe(1);
     expect(result.output).toContain(
       "✗ OneUptime does not answer at http://localhost on this server (connection refused)",
+    );
+    expect(result.output).toContain(
+      "✗ Email: Not set up yet: OneUptime cannot send invitations, password resets or alerts by email.",
     );
     expect(
       result.network.requests.some((entry) => entry.url.endsWith(DOCTOR_PATH)),
@@ -2804,7 +4453,7 @@ describe("npm run doctor", () => {
     expect(result.code).toBe(0);
     expect(result.output).toContain(
       [
-        "Recent errors, by service:",
+        "Errors in the last hour, the last 5 of each service:",
         "  app",
         "    Error: something broke",
       ].join("\n"),
@@ -2815,7 +4464,7 @@ describe("npm run doctor", () => {
     const result = await runDoctor({ argv: ["--logs"] });
 
     expect(result.output).toContain(
-      "No errors in the last 500 lines of any service's log.",
+      "No service logged an error in the last hour.",
     );
   });
 
@@ -2834,7 +4483,10 @@ describe("after npm start", () => {
     expect(steps[steps.length - 1]).toBe(
       "node ./Scripts/Install/Doctor.js --after-start",
     );
-    expect(steps[steps.length - 2]).toBe("npm run status-check");
+    // Its full run when the check fails (#12806).
+    expect(steps[steps.length - 2]).toBe(
+      "sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check",
+    );
     expect(ROOT_PACKAGE.scripts.doctor).toBe(
       "node ./Scripts/Install/Doctor.js",
     );
@@ -2864,6 +4516,31 @@ describe("after npm start", () => {
     ]);
   });
 
+  test("a check of the server's that could not run is said with a note's mark, never a pass (#12759)", async () => {
+    const answer = serverAnswer([], {
+      checked: ["postgres", "clickhouse", "valkey"],
+      unchecked: [
+        {
+          check: "queue-workers",
+          title: "Queue workers",
+          sentence: UNLISTED_CONNECTIONS,
+        },
+      ],
+    });
+    const result = await runDoctor({
+      argv: ["--after-start"],
+      network: { doctor: { status: 200, json: answer } },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      [
+        "• Nothing wrong found in 3 of the server's 4 checks; 1 could not run.",
+        `  • Queue workers: ${UNLISTED_CONNECTIONS}`,
+      ].join("\n"),
+    );
+  });
+
   test("it leaves Docker alone: the preflight and the status check have just looked", async () => {
     const result = await runDoctor({ argv: ["--after-start"] });
 
@@ -2874,6 +4551,571 @@ describe("after npm start", () => {
     const result = await runDoctor({ argv: ["--after-start"], config: null });
 
     expect(result.code).toBe(0);
+  });
+});
+
+/*
+ * When a step of npm start fails (#12806): `docker compose up` and the
+ * status check run through DoctorOnFailure.sh, which runs the doctor with
+ * --after-failure when the step fails, then exits with the step's own
+ * status. npm start used to end with the doctor's quiet run only, which ran
+ * only when OneUptime was already up.
+ */
+describe("when a step of npm start fails (#12806)", () => {
+  const WRAPPER = "sh ./Scripts/Install/DoctorOnFailure.sh ";
+
+  test("npm start runs Compose and the status check through DoctorOnFailure.sh, and nothing else does", () => {
+    const steps = ROOT_PACKAGE.scripts.start.split(" && ");
+
+    expect(
+      steps
+        .filter((step) => {
+          return step.indexOf(WRAPPER) === 0;
+        })
+        .map((step) => {
+          return step.slice(WRAPPER.length);
+        }),
+    ).toEqual([
+      "sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services",
+      "npm run status-check",
+    ]);
+    // The quiet run still ends a start that worked.
+    expect(steps[steps.length - 1]).toBe(
+      "node ./Scripts/Install/Doctor.js --after-start",
+    );
+    // npm run update ends with npm start, so its start runs the doctor too.
+    expect(ROOT_PACKAGE.scripts.update).toMatch(/&& npm run start$/);
+    for (const [name, command] of Object.entries(ROOT_PACKAGE.scripts)) {
+      expect({
+        name,
+        runsIt:
+          name !== "start" && command.indexOf("DoctorOnFailure.sh") !== -1,
+      }).toEqual({ name, runsIt: false });
+    }
+  });
+
+  /*
+   * DoctorOnFailure.sh in a throwaway folder, beside a Doctor.js that says
+   * what it was run with and in which folder, and exits with `doctorExit`.
+   */
+  const wrapperRun = (step, doctorExit) => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "doctor-on-failure-"),
+    );
+
+    try {
+      fs.mkdirSync(path.join(directory, "Scripts", "Install"), {
+        recursive: true,
+      });
+      fs.copyFileSync(
+        path.join(REPO_ROOT, "Scripts", "Install", "DoctorOnFailure.sh"),
+        path.join(directory, "Scripts", "Install", "DoctorOnFailure.sh"),
+      );
+      fs.writeFileSync(
+        path.join(directory, "Scripts", "Install", "Doctor.js"),
+        [
+          'console.log(`doctor ${process.argv.slice(2).join(" ")} in ${process.cwd()}`);',
+          `process.exitCode = ${doctorExit || 0};`,
+          "",
+        ].join("\n"),
+      );
+
+      const result = spawnSync(
+        "sh",
+        ["./Scripts/Install/DoctorOnFailure.sh"].concat(step),
+        { cwd: directory, encoding: "utf8", timeout: 30 * 1000 },
+      );
+
+      return {
+        status: result.status,
+        output: `${result.stdout || ""}${result.stderr || ""}`,
+        folder: fs.realpathSync(directory),
+      };
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  };
+
+  test("a step that works runs alone, with its own status", () => {
+    const result = wrapperRun(["sh", "-c", "echo started"]);
+
+    expect(result.status).toBe(0);
+    expect(result.output).toBe("started\n");
+  });
+
+  test("a step that fails: the doctor runs after what the step printed, in the same folder, and the step's status is kept", () => {
+    const result = wrapperRun([
+      "sh",
+      "-c",
+      "echo 'dependency failed to start'; exit 3",
+    ]);
+
+    expect(result.status).toBe(3);
+    expect(result.output).toBe(
+      `dependency failed to start\n\ndoctor --after-failure in ${result.folder}\n`,
+    );
+  });
+
+  test.each([1, 2])(
+    "a doctor that exits %i changes nothing: the status is the step's",
+    (doctorExit) => {
+      const result = wrapperRun(["sh", "-c", "exit 4"], doctorExit);
+
+      expect(result.status).toBe(4);
+      expect(result.output).toContain("doctor --after-failure");
+    },
+  );
+
+  test("a step a signal stopped gets no doctor: the person stopped it", () => {
+    const result = wrapperRun(["sh", "-c", "exit 130"]);
+
+    expect(result.status).toBe(130);
+    expect(result.output).toBe("");
+  });
+
+  test("Ctrl-C gets no doctor, even when the step then fails as a step would", () => {
+    // The interrupt reaches this script as Ctrl-C would; the step exits 1.
+    const result = wrapperRun(["sh", "-c", 'kill -INT "$PPID"; exit 1']);
+
+    expect(result.status).toBe(1);
+    expect(result.output).toBe("");
+  });
+
+  test("without a step it says how to run it", () => {
+    const result = wrapperRun([]);
+
+    expect(result.status).toBe(64);
+    expect(result.output).toBe(
+      "Usage: sh Scripts/Install/DoctorOnFailure.sh <command> [arguments...]\n",
+    );
+  });
+
+  const STOPPED_RUNNER = SERVICES.map((service) => {
+    return service === "global-runner"
+      ? running(service, { State: "exited", ExitCode: 1 })
+      : running(service);
+  });
+
+  test("the doctor says first that it looks for why, then what is wrong, worst first, and what to do next", async () => {
+    const result = await runDoctor({
+      argv: ["--after-failure"],
+      docker: {
+        containers: STOPPED_RUNNER,
+        logs: {
+          "global-runner": "Error: connect ECONNREFUSED 172.18.0.5:3002",
+        },
+      },
+    });
+    const lines = result.output.split("\n");
+
+    expect(result.code).toBe(1);
+    expect(lines[0]).toBe(
+      "npm start did not finish. Running npm run doctor to see why:",
+    );
+    expect(lines[1]).toBe(
+      "  ✗ The global-runner service stopped (exit code 1). Its last lines:",
+    );
+    expect(result.output).toContain(
+      "Error: connect ECONNREFUSED 172.18.0.5:3002",
+    );
+    expect(result.output).not.toContain("Checking this OneUptime:");
+    expect(lines.slice(-3)).toEqual([
+      "1 thing to fix.",
+      "The Docker Compose guide has more: https://oneuptime.com/docs/installation/docker-compose#troubleshooting",
+      "Fix what is marked ✗, then run npm start again.",
+    ]);
+    // Every check, Docker's among them, unlike after a start that worked.
+    expect(result.docker.calls).toContain(
+      "docker compose ps --all --format json",
+    );
+  });
+
+  test("on a server that looks right by now, it says OneUptime may only have needed more time, and leaves out the notes", async () => {
+    const result = await runDoctor({
+      argv: ["--after-failure"],
+      config: healthyConfig(["NGINX_HTTP2=off"]),
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      [
+        "npm start did not finish. Running npm run doctor to see why:",
+        "",
+        "Everything looks right.",
+        "Nothing marked ✗ is in the way now: OneUptime may only have needed more time to start. Run npm start again.",
+      ].join("\n"),
+    );
+  });
+
+  /*
+   * npm itself runs the root package's start script in a throwaway copy of
+   * the repository's layout - its steps, the modules they require, and
+   * config.example.env as config.env - with a `docker` on PATH that records
+   * its calls and answers as below, after `composeUp` (a branch of its
+   * `case "$*"`), and `statusCheck` as the status check. postgres fails its
+   * health check, for want of disk, and app waits for it.
+   */
+  const npmStart = (composeUp, statusCheck) => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "doctor-npm-start-"),
+    );
+    const calls = path.join(directory, "docker-calls.log");
+    const containers = [
+      {
+        Service: "postgres",
+        Name: "oneuptime-postgres-1",
+        State: "running",
+        Health: "unhealthy",
+        ExitCode: 0,
+      },
+      {
+        Service: "app",
+        Name: "oneuptime-app-1",
+        State: "created",
+        Health: "",
+        ExitCode: 0,
+      },
+    ];
+    const rendered = {
+      services: {
+        postgres: {},
+        app: { depends_on: { postgres: { condition: "service_healthy" } } },
+      },
+    };
+
+    try {
+      fs.mkdirSync(path.join(directory, "Scripts", "Install"), {
+        recursive: true,
+      });
+      for (const match of ROOT_PACKAGE.scripts.start.matchAll(
+        /(?:node|sh) (\.\/Scripts\/Install\/[\w.-]+\.(?:js|sh))/g,
+      )) {
+        fs.copyFileSync(
+          path.join(REPO_ROOT, match[1]),
+          path.join(directory, match[1]),
+        );
+      }
+      // The modules the steps require besides one another (Utils/InstallModules.js).
+      for (const file of installModulesRequiredBy(
+        fs.readdirSync(path.join(directory, "Scripts", "Install")),
+      )) {
+        fs.copyFileSync(
+          path.join(REPO_ROOT, "Scripts", "Install", file),
+          path.join(directory, "Scripts", "Install", file),
+        );
+      }
+      fs.writeFileSync(path.join(directory, "config.env"), TEMPLATE);
+      fs.writeFileSync(
+        path.join(directory, "package.json"),
+        JSON.stringify({
+          name: "npm-start-doctor-on-failure",
+          version: "1.0.0",
+          private: true,
+          scripts: {
+            start: ROOT_PACKAGE.scripts.start,
+            "status-check": statusCheck,
+          },
+        }),
+      );
+      fs.mkdirSync(path.join(directory, "bin"));
+      fs.writeFileSync(
+        path.join(directory, "bin", "docker"),
+        [
+          "#!/bin/sh",
+          `echo "$*" >> "${calls}"`,
+          'case "$*" in',
+          composeUp,
+          `  "info "*) echo "29.0.1|16000000000|${directory}" ;;`,
+          '  "compose version"*) echo 2.29.7 ;;',
+          '  "compose run "*) echo oneuptime-database:created ;;',
+          "  \"compose config --services\") printf 'postgres\\napp\\n' ;;",
+          `  "compose config --format json") echo '${JSON.stringify(rendered)}' ;;`,
+          `  "compose ps --all --format json") printf '%s\\n' ${containers
+            .map((container) => {
+              return `'${JSON.stringify(container)}'`;
+            })
+            .join(" ")} ;;`,
+          '  "compose logs "*) echo \'postgres-1  | 2026-12-04 10:00:00.000 UTC [1] FATAL:  could not write to file "pg_wal/xlogtemp.1": No space left on device\' ;;',
+          '  "compose exec "* | "inspect "*) exit 1 ;;',
+          "esac",
+          "exit 0",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      const env = {};
+      for (const [key, value] of Object.entries(process.env)) {
+        if (!key.toLowerCase().startsWith("npm_")) {
+          env[key] = value;
+        }
+      }
+      env.PATH = `${path.join(directory, "bin")}${path.delimiter}${process.env.PATH}`;
+      env.npm_config_update_notifier = "false";
+      // The checks of the server have suites of their own (Preflight.test.js).
+      env.ONEUPTIME_SKIP_PREFLIGHT = "true";
+
+      const result = spawnSync("npm", ["start"], {
+        cwd: directory,
+        env,
+        encoding: "utf8",
+        timeout: 120 * 1000,
+      });
+
+      return {
+        status: result.status,
+        stdout: result.stdout || "",
+        output: `${result.stdout || ""}${result.stderr || ""}`,
+        calls: fs.existsSync(calls)
+          ? fs.readFileSync(calls, "utf8").trim().split("\n")
+          : [],
+      };
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  };
+
+  test("Compose cannot start a container: the doctor's findings are printed before npm start exits non-zero, and the status check never runs", () => {
+    const result = npmStart(
+      '  "compose up "*) echo "dependency failed to start: container oneuptime-postgres-1 is unhealthy" >&2; exit 1 ;;',
+      "echo status-check >> docker-calls.log",
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain(
+      "dependency failed to start: container oneuptime-postgres-1 is unhealthy",
+    );
+    expect(result.stdout).toContain(
+      "npm start did not finish. Running npm run doctor to see why:",
+    );
+    expect(result.stdout).toContain(
+      "  ✗ The postgres service runs, but fails its health check. The app service waits for it, so it has not started. Its last lines:",
+    );
+    expect(result.stdout).toContain("No space left on device");
+    expect(result.stdout).toContain(
+      "Fix what is marked ✗, then run npm start again.",
+    );
+    expect(result.calls).toContain("compose up --remove-orphans -d");
+    expect(result.calls).not.toContain("status-check");
+    // Not the quiet run that ends a start that worked.
+    expect(result.stdout).not.toContain(
+      "Run npm run doctor at any time to check again.",
+    );
+  });
+
+  test("the status check gives up: the doctor runs after its message, and npm start still exits non-zero", () => {
+    const result = npmStart(
+      "",
+      "echo status-check >> docker-calls.log && echo '❌ Error: Maximum retries reached, App still not returning HTTP 200.' && exit 1",
+    );
+    const gaveUp = result.stdout.indexOf("❌ Error: Maximum retries reached");
+
+    expect(result.status).not.toBe(0);
+    expect(result.calls).toContain("compose up --remove-orphans -d");
+    expect(result.calls).toContain("status-check");
+    expect(gaveUp).toBeGreaterThan(-1);
+    expect(
+      result.stdout.indexOf(
+        "npm start did not finish. Running npm run doctor to see why:",
+      ),
+    ).toBeGreaterThan(gaveUp);
+    expect(result.stdout).toContain(
+      "  ✗ The postgres service runs, but fails its health check. The app service waits for it, so it has not started. Its last lines:",
+    );
+    expect(result.stdout).not.toContain(
+      "Run npm run doctor at any time to check again.",
+    );
+  });
+});
+
+/*
+ * #12897: npm start schedules the nightly `npm run backup`, and the doctor
+ * says what is missing (BackupSchedule.js, tested in BackupSchedule.test.js).
+ * Here: what the doctor hands it and does with its answer.
+ */
+describe("the nightly backup", () => {
+  const scheduleThat = (answer) => {
+    const calls = [];
+
+    return {
+      calls: calls,
+      backupSchedule: (given) => {
+        calls.push(given);
+        return answer || { lines: [], findings: [] };
+      },
+    };
+  };
+
+  test("after npm start it is put in place, and what changed is said before the summary", async () => {
+    const schedule = scheduleThat({
+      lines: ["  ✓ Backups: npm run backup now runs every day at 03:00."],
+      findings: [finding("ok", "npm run backup runs every day at 03:00.")],
+    });
+    const result = await runDoctor({
+      argv: ["--after-start"],
+      backupSchedule: schedule.backupSchedule,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toBe(
+      "  ✓ Backups: npm run backup now runs every day at 03:00.\n✓ Everything looks right.",
+    );
+    expect(schedule.calls).toHaveLength(1);
+    expect(schedule.calls[0].apply).toBe(true);
+    expect(schedule.calls[0].settings.get("HOST")).toBe(
+      "oneuptime.example.com",
+    );
+    // The folder npm start ran in, where config.env is.
+    expect(path.basename(schedule.calls[0].folder)).toMatch(/^doctor-/);
+  });
+
+  test("npm run doctor only checks it, and says what is missing among what needs attention", async () => {
+    const schedule = scheduleThat({
+      lines: [],
+      findings: [
+        finding(
+          "warn",
+          "Nothing runs npm run backup on this server, so it is not backed up.",
+          "Run npm run doctor -- --fix (or npm start) to run it every day at 03:00, this server's time.",
+        ),
+      ],
+    });
+    const result = await runDoctor({ backupSchedule: schedule.backupSchedule });
+
+    expect(schedule.calls[0].apply).toBe(false);
+    expect(result.output).toContain(
+      "Nothing runs npm run backup on this server, so it is not backed up.",
+    );
+    // Worth a look: the doctor still exits 0.
+    expect(result.code).toBe(0);
+  });
+
+  test("npm run doctor -- --fix puts it in place", async () => {
+    const schedule = scheduleThat();
+
+    await runDoctor({
+      argv: ["--fix"],
+      backupSchedule: schedule.backupSchedule,
+    });
+
+    expect(schedule.calls[0].apply).toBe(true);
+  });
+
+  test("whether the Enterprise Edition's scheduled backups are on comes from the server's answer, and is undefined when it did not say", async () => {
+    for (const [answer, expected] of [
+      [serverAnswer([], { areScheduledBackupsOn: true }), true],
+      [serverAnswer([], { areScheduledBackupsOn: false }), false],
+      [serverAnswer([], { areScheduledBackupsOn: null }), null],
+      [serverAnswer(), undefined],
+    ]) {
+      const schedule = scheduleThat();
+
+      await runDoctor({
+        argv: ["--after-start"],
+        network: { doctor: { status: 200, json: answer } },
+        backupSchedule: schedule.backupSchedule,
+      });
+
+      expect(schedule.calls[0].areScheduledBackupsOn).toBe(expected);
+    }
+
+    const unanswered = scheduleThat();
+
+    await runDoctor({
+      argv: ["--after-start"],
+      network: { doctor: { status: 503, json: null } },
+      backupSchedule: unanswered.backupSchedule,
+    });
+
+    expect(unanswered.calls[0].areScheduledBackupsOn).toBe(undefined);
+  });
+
+  test("a folder without backup.sh, as these tests' are, is left alone by the real schedule", async () => {
+    const result = await runDoctor({ argv: ["--after-start"] });
+
+    expect(result.output).toBe("✓ Everything looks right.");
+  });
+});
+
+/*
+ * #12899: npm run doctor tries BACKUP_OFFSITE_DESTINATION before a night's
+ * copy does (BackupOffsiteCheck.js, tested in BackupOffsiteCheck.test.js).
+ * Here: when the doctor asks it, with what, and what it does with its answer.
+ */
+describe("the copy of each backup off the server", () => {
+  const DESTINATION = ["BACKUP_OFFSITE_DESTINATION=s3://my-bucket/oneuptime"];
+
+  const checkThat = (answer) => {
+    const calls = [];
+
+    return {
+      calls: calls,
+      offsiteCheck: (given) => {
+        calls.push(given);
+        return answer || { findings: [] };
+      },
+    };
+  };
+
+  test("npm run doctor tries it, in the folder, with config.env's settings, and says what it found among what needs attention", async () => {
+    const check = checkThat({
+      findings: [
+        finding(
+          "warn",
+          "npm run backup cannot copy backups off this server, to BACKUP_OFFSITE_DESTINATION: each backup stays on this server only, and each run ends with an error.",
+          "Check BACKUP_OFFSITE_DESTINATION and the BACKUP_OFFSITE_* settings beside it in config.env, as the test says above, then run npm run doctor again.",
+        ),
+      ],
+    });
+    const result = await runDoctor({
+      config: healthyConfig(DESTINATION),
+      offsiteCheck: check.offsiteCheck,
+    });
+
+    expect(check.calls).toHaveLength(1);
+    expect(path.basename(check.calls[0].folder)).toMatch(/^doctor-/);
+    expect(check.calls[0].settings.get("BACKUP_OFFSITE_DESTINATION")).toBe(
+      "s3://my-bucket/oneuptime",
+    );
+    expect(check.calls[0].env.BACKUP_OFFSITE_DESTINATION).toBe(
+      "s3://my-bucket/oneuptime",
+    );
+    expect(result.output).toContain(
+      "npm run backup cannot copy backups off this server, to BACKUP_OFFSITE_DESTINATION",
+    );
+    // Worth a look: the doctor still exits 0.
+    expect(result.code).toBe(0);
+  });
+
+  test("not after npm start, which does not wait on the destination", async () => {
+    const check = checkThat();
+
+    await runDoctor({
+      argv: ["--after-start"],
+      config: healthyConfig(DESTINATION),
+      offsiteCheck: check.offsiteCheck,
+    });
+
+    expect(check.calls).toEqual([]);
+  });
+
+  test("not while Docker does not work, which the doctor says first", async () => {
+    const check = checkThat();
+
+    await runDoctor({
+      config: healthyConfig(DESTINATION),
+      docker: { dockerFails: true },
+      offsiteCheck: check.offsiteCheck,
+    });
+
+    expect(check.calls).toEqual([]);
+  });
+
+  test("with the setting empty, as it ships, the real check says nothing", async () => {
+    const result = await runDoctor();
+
+    expect(result.output).not.toContain("off this server");
+    expect(result.output).not.toContain("BACKUP_OFFSITE_DESTINATION");
   });
 });
 
@@ -3256,11 +5498,76 @@ describe("the Docker Compose guide", () => {
     expect(check).toContain(
       "`HelmChart/Public/diagnose.sh` prints it, then checks the address people open and its certificate.",
     );
+    // Asked inside the containers when OneUptime is not ready (#12808).
+    expect(check).toContain(
+      "When OneUptime is not ready, the doctor asks the app what it sees of itself from inside its container",
+    );
+    expect(check).toContain(
+      "whether PostgreSQL accepts the `DATABASE_PASSWORD` in `config.env`, and if not why",
+    );
+    // What --fix makes, on a yes, and what it never does (#12826).
+    expect(check).toContain("```bash\nnpm run doctor -- --fix\n```");
+    expect(check).toContain(
+      "It keeps the old file as `config.env.bak-<date>-<time>` and writes the new one whole or not at all",
+    );
+    expect(check).toContain(
+      "- start a service that stopped, or has no container;",
+    );
+    expect(check).toContain(
+      "In a script, `npm run doctor -- --fix --yes` makes them all without asking.",
+    );
+    expect(check).toContain(
+      "`--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data",
+    );
+    // The disk each database's volume is on, and the fix that keeps volumes (#12825).
+    expect(check).toContain(
+      "Free disk is checked where Docker keeps its images and, from inside each database's container, on the disk its volume is on",
+    );
+    expect(check).toContain(
+      "the fix removes the images no container uses, such as those of earlier OneUptime versions, and never a volume.",
+    );
+    // Each error's time, the window and a reference's lines (#12824).
+    expect(check).toContain(
+      "It shows the errors of the last hour, each with its time. To read further back, add how far, such as `--since 6h` or `--since 2d`",
+    );
+    expect(check).toContain(
+      "```bash\nnpm run doctor -- --logs --reference 1a2b3c4d\n```",
+    );
+    expect(check).toContain(
+      "from the last 24 hours unless `--since` says otherwise",
+    );
     expect(
       guide.slice(guide.indexOf("\n## Troubleshooting\n")).split("\n")[3],
     ).toBe(
       "Start with `npm run doctor`: it names most of the problems below, with their fixes.",
     );
+    // npm start runs it when a start fails, and still fails (#12806).
+    expect(check).toContain(
+      "When a start fails, because Docker Compose could not start a container or OneUptime did not answer in time, `npm start` runs the doctor before it stops",
+    );
+    expect(check).toContain(
+      "It still ends with an error, so a script that runs `npm start` stops too.",
+    );
+  });
+
+  // The entry for the status check's "Maximum retries reached": npm run doctor first (#12806).
+  const retriesEntryOf = (page) => {
+    const entry = page.slice(
+      page.search(/^:::details .*"Maximum retries reached"/m),
+    );
+
+    return entry.slice(0, entry.indexOf("\n:::\n"));
+  };
+
+  test('the "Maximum retries reached" entry names npm run doctor first, which npm start has just run', () => {
+    const entry = retriesEntryOf(guide);
+    const doctor = entry.indexOf("```bash\nnpm run doctor\n```");
+
+    expect(entry.split("\n")[1]).toBe(
+      "`npm start` runs the doctor when it ends this way, and prints what it finds below the message: the service that is not ready, the last lines of its log, and the fix. To run it again, in the `oneuptime` folder:",
+    );
+    expect(doctor).toBeGreaterThan(-1);
+    expect(doctor).toBeLessThan(entry.indexOf("npm run ps"));
   });
 
   test.each([
@@ -3301,6 +5608,13 @@ describe("the Docker Compose guide", () => {
 
       expect(check).toContain("```bash\nnpm run doctor\n```");
       expect(check).toContain("```bash\nnpm run doctor -- --logs\n```");
+      expect(check).toContain(
+        "```bash\nnpm run doctor -- --logs --reference 1a2b3c4d\n```",
+      );
+      expect(check).toContain("`--since 6h`");
+      expect(check).toContain("from inside each database's container");
+      expect(check).toContain("npm run doctor -- --fix --yes");
+      expect(check).toContain("`config.env.bak-<date>-<time>`");
       expect(check).toContain("`1`");
       expect(check).toContain("**Everything looks right.**");
       expect(check).toContain("HelmChart/Public/diagnose.sh");
@@ -3313,8 +5627,488 @@ describe("the Docker Compose guide", () => {
           .slice(page.indexOf(`\n${headings[headings.length - 2]}\n`))
           .split("\n")[3],
       ).toContain("`npm run doctor`");
+      // npm start runs it when a start fails, and "Maximum retries reached" names it first (#12806).
+      expect(check).toContain("`npm start` runs the doctor before it stops");
+      const retries = retriesEntryOf(page);
+      const doctor = retries.indexOf("```bash\nnpm run doctor\n```");
+
+      expect(doctor).toBeGreaterThan(-1);
+      expect(doctor).toBeLessThan(retries.indexOf("npm run ps"));
     },
   );
+});
+
+/*
+ * npm run doctor -- --fix (#12826): config.env kept in a copy and written
+ * whole or not at all, three secrets it never changes, and each other fix
+ * named with its command and made only on a yes - or with --yes.
+ */
+describe("npm run doctor -- --fix: a copy of config.env, whole writes, and fixes made on a yes (#12826)", () => {
+  const PLACEHOLDER = "please-change-this-to-random-value";
+  const BACKUP = "config.env.bak-20261112-100000";
+  // config.env as npm start leaves it, but with `keys` at the placeholder.
+  const configWithPlaceholders = (keys) => {
+    return healthyConfig()
+      .split("\n")
+      .map((line) => {
+        const key = line.split("=")[0];
+
+        return keys.indexOf(key) === -1 ? line : `${key}=${PLACEHOLDER}`;
+      })
+      .join("\n");
+  };
+  const lineOf = (config, key) => {
+    return config.split("\n").find((line) => {
+      return line.indexOf(`${key}=`) === 0;
+    });
+  };
+  const STOPPED_RUNNER = SERVICES.map((service) => {
+    return service === "global-runner"
+      ? running(service, { State: "exited", ExitCode: 0 })
+      : running(service);
+  });
+  const START = "docker compose up -d --no-recreate global-runner";
+  const answering = (answer, asked) => {
+    return (question, sofar) => {
+      asked.push(Object.assign({ question: question }, sofar));
+
+      return Promise.resolve(answer);
+    };
+  };
+
+  test("config.env is kept as it was in a copy, then written whole with the fix", async () => {
+    const config = configWithPlaceholders(["REGISTER_PROBE_KEY"]);
+    const result = await runDoctor({ argv: ["--fix"], config: config });
+
+    expect(Object.keys(result.files).sort()).toEqual(["config.env", BACKUP]);
+    expect(result.files[BACKUP]).toBe(config);
+    expect(lineOf(result.files["config.env"], "REGISTER_PROBE_KEY")).toMatch(
+      /^REGISTER_PROBE_KEY=[0-9a-f]{64}$/,
+    );
+    expect(result.output).toContain(
+      [
+        "  ✓ Fixed: Generated values for REGISTER_PROBE_KEY in config.env.",
+        `  • Kept config.env as it was in ${BACKUP}: copy it back to undo this.`,
+        "  • Run npm start so running containers pick up the updated config.env.",
+      ].join("\n"),
+    );
+    // The mark of a note, which StartOutput's MARKS has none of.
+    expect(result.output).not.toContain("undefined");
+  });
+
+  test("on a full disk config.env is left whole as it was, with no copy or temporary file, and the doctor says so", async () => {
+    const config = configWithPlaceholders(["REGISTER_PROBE_KEY"]);
+    // Writing the new config.env stops halfway, as on a full disk.
+    const fileSystem = Object.assign({}, fs, {
+      writeFileSync: (target, contents) => {
+        if (typeof target !== "number") {
+          return fs.writeFileSync(target, contents);
+        }
+
+        fs.writeSync(target, String(contents).slice(0, 40));
+        throw Object.assign(
+          new Error("ENOSPC: no space left on device, write"),
+          { code: "ENOSPC" },
+        );
+      },
+    });
+    const result = await runDoctor({
+      argv: ["--fix"],
+      config: config,
+      fileSystem: fileSystem,
+    });
+
+    expect(result.files).toEqual({ "config.env": config });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      [
+        "  ✗ config.env could not be changed, so it is as it was: the disk it is on is full (ENOSPC).",
+        "      Fix: Free up space on that disk, then run npm run doctor -- --fix again.",
+      ].join("\n"),
+    );
+    expect(result.output).not.toContain("Fixed:");
+  });
+
+  test("--fix --yes never changes DATABASE_PASSWORD, ENCRYPTION_SECRET or ONEUPTIME_SECRET of an install whose database exists", async () => {
+    const kept = ["DATABASE_PASSWORD", "ENCRYPTION_SECRET", "ONEUPTIME_SECRET"];
+    const config = configWithPlaceholders(kept.concat(["REGISTER_PROBE_KEY"]));
+    // PostgreSQL runs, its database made long ago.
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      config: config,
+    });
+    const written = result.files["config.env"];
+
+    for (const key of kept) {
+      expect(lineOf(written, key)).toBe(`${key}=${PLACEHOLDER}`);
+    }
+
+    expect(lineOf(written, "REGISTER_PROBE_KEY")).not.toBe(
+      `REGISTER_PROBE_KEY=${PLACEHOLDER}`,
+    );
+    // What is left is said, with who changes it.
+    expect(result.output).toContain(
+      "ONEUPTIME_SECRET in config.env is still the placeholder config.example.env ships",
+    );
+    expect(result.output).toContain(
+      "DATABASE_PASSWORD in config.env is still the placeholder config.example.env ships",
+    );
+  });
+
+  test("a stopped service is started only after it is named with its command, and a yes", async () => {
+    const asked = [];
+    const result = await runDoctor({
+      argv: ["--fix"],
+      docker: { containers: STOPPED_RUNNER },
+      ask: answering("y", asked),
+    });
+
+    expect(asked).toHaveLength(1);
+    expect(asked[0].question).toBe("  Start it? [y/N] ");
+    // Named, with the command, before it is asked; started only after.
+    expect(asked[0].output).toContain(
+      [
+        "What --fix can make now, each only when you say yes:",
+        "  Start the global-runner service, which is stopped:",
+        `      ${START}`,
+      ].join("\n"),
+    );
+    expect(asked[0].calls).not.toContain(START);
+    expect(result.docker.calls).toContain(START);
+    expect(
+      result.docker.options[result.docker.calls.indexOf(START)].timeout,
+    ).toBe(10 * 60 * 1000);
+    expect(result.output).toContain(
+      [
+        "  ✓ Started the global-runner service.",
+        "Run npm run doctor again to see what is left.",
+      ].join("\n"),
+    );
+    // What it found is said as before, and counted.
+    expect(result.output).toContain(
+      "  ✗ The global-runner service stopped (exit code 0).",
+    );
+    expect(result.code).toBe(1);
+  });
+
+  test("a no, or no answer, starts nothing", async () => {
+    for (const answer of ["n", "", "maybe"]) {
+      const result = await runDoctor({
+        argv: ["--fix"],
+        docker: { containers: STOPPED_RUNNER },
+        ask: answering(answer, []),
+      });
+
+      expect(result.docker.calls).not.toContain(START);
+      expect(result.output).toContain("  • Left as it is.");
+      expect(result.output).not.toContain("Run npm run doctor again");
+    }
+  });
+
+  test("--fix --yes starts it without asking", async () => {
+    const ask = jest.fn();
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      docker: { containers: STOPPED_RUNNER },
+      ask: ask,
+    });
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(result.docker.calls).toContain(START);
+    expect(result.output).toContain(
+      [
+        "What --fix makes now, as --yes says:",
+        "  Start the global-runner service, which is stopped:",
+        `      ${START}`,
+        "  ✓ Started the global-runner service.",
+      ].join("\n"),
+    );
+  });
+
+  test("where no one can answer, and without --yes, each fix is only named", async () => {
+    const result = await runDoctor({
+      argv: ["--fix"],
+      docker: { containers: STOPPED_RUNNER },
+    });
+
+    expect(result.docker.calls).not.toContain(START);
+    expect(result.output).toContain(
+      [
+        "  Start the global-runner service, which is stopped:",
+        `      ${START}`,
+        "No one can answer here, so none was made: run npm run doctor -- --fix --yes to make them.",
+      ].join("\n"),
+    );
+  });
+
+  test("without --fix nothing is offered, asked or run", async () => {
+    const ask = jest.fn();
+    const result = await runDoctor({
+      argv: ["--yes"],
+      docker: { containers: STOPPED_RUNNER },
+      ask: ask,
+    });
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(result.docker.calls).not.toContain(START);
+    expect(result.output).not.toContain("What --fix");
+  });
+
+  test("a start that fails says what Docker said", async () => {
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      docker: {
+        containers: STOPPED_RUNNER,
+        composeUp: {
+          status: 1,
+          stdout: "",
+          stderr:
+            " Container oneuptime-global-runner-1  Starting\nError response from daemon: driver failed programming external connectivity",
+        },
+      },
+    });
+
+    expect(result.output).toContain(
+      "  ✗ It could not be started: Error response from daemon: driver failed programming external connectivity.",
+    );
+    expect(result.output).not.toContain("Run npm run doctor again");
+  });
+
+  test("a service with no container is started, and one killed for memory or restarting is not", async () => {
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      docker: {
+        containers: SERVICES.filter((service) => {
+          return service !== "global-runner";
+        }).map((service) => {
+          if (service === "probe-1") {
+            return running(service, {
+              State: "exited",
+              ExitCode: 137,
+              OOMKilled: true,
+            });
+          }
+
+          return service === "ingress"
+            ? running(service, { State: "restarting" })
+            : running(service);
+        }),
+      },
+    });
+    const starts = result.docker.calls.filter((call) => {
+      return call.indexOf("docker compose up") === 0;
+    });
+
+    expect(result.output).toContain(
+      "  ✗ The global-runner service is not running: it has no container.",
+    );
+    expect(starts).toEqual([
+      "docker compose up -d --no-recreate global-runner",
+    ]);
+    expect(result.output).toContain(
+      "  Start the global-runner service, which has no container:",
+    );
+  });
+
+  test("a service the others wait for is started with them", async () => {
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      docker: {
+        containers: SERVICES.map((service) => {
+          if (service === "app") {
+            return running(service, { State: "exited", ExitCode: 1 });
+          }
+
+          return ["ingress", "probe-1", "global-runner"].indexOf(service) !== -1
+            ? running(service, { State: "created" })
+            : running(service);
+        }),
+      },
+    });
+    const starts = result.docker.calls.filter((call) => {
+      return call.indexOf("docker compose up") === 0;
+    });
+
+    expect(starts).toHaveLength(1);
+    expect(starts[0].split(" ").slice(5).sort()).toEqual(
+      ["app", "global-runner", "ingress", "probe-1"].sort(),
+    );
+    expect(starts[0].split(" ")[5]).toBe("app");
+  });
+
+  test("the containers' Compose files are named, so a fix keeps the install on the low-RAM overlay", async () => {
+    const labels =
+      "com.docker.compose.config-hash=4c1b,com.docker.compose.project=oneuptime,com.docker.compose.project.config_files=/srv/oneuptime/docker-compose.yml,/srv/oneuptime/docker-compose.low-ram.yml,com.docker.compose.service=app";
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      docker: {
+        containers: STOPPED_RUNNER.map((container) => {
+          return Object.assign({}, container, { Labels: labels });
+        }),
+      },
+    });
+
+    expect(result.docker.calls).toContain(
+      "docker compose -f /srv/oneuptime/docker-compose.yml -f /srv/oneuptime/docker-compose.low-ram.yml up -d --no-recreate global-runner",
+    );
+  });
+
+  test("the services that use what --fix changed in config.env are offered a recreate", async () => {
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      config: configWithPlaceholders(["REGISTER_PROBE_KEY"]),
+      docker: {
+        rendered: {
+          services: {
+            app: { environment: { REGISTER_PROBE_KEY: "anything" } },
+            ingress: { environment: { ONEUPTIME_HTTP_PORT: "80" } },
+          },
+        },
+      },
+    });
+
+    expect(result.docker.calls).toContain("docker compose up -d --no-deps app");
+    expect(result.output).toContain(
+      [
+        "  Recreate the app service, which uses what --fix changed in config.env, so it runs with it:",
+        "      docker compose up -d --no-deps app",
+        "  ✓ Recreated the app service.",
+      ].join("\n"),
+    );
+  });
+
+  describe("the bundled probes and the ingress's port", () => {
+    const MOVED = healthyConfig([
+      "ONEUPTIME_HTTP_PORT=8080",
+      "GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost",
+    ]);
+    const ingressOn = (port) => {
+      return SERVICES.map((service) => {
+        return service === "ingress"
+          ? running(service, {
+              Publishers: [
+                {
+                  URL: "0.0.0.0",
+                  TargetPort: 7849,
+                  PublishedPort: port,
+                  Protocol: "tcp",
+                },
+              ],
+            })
+          : running(service);
+      });
+    };
+
+    test("a probe calling where the ingress is not is something to fix, and --fix points it there and recreates it", async () => {
+      const result = await runDoctor({
+        argv: ["--fix", "--yes"],
+        config: MOVED,
+        docker: { containers: ingressOn(8080) },
+      });
+
+      expect(result.output).toContain(
+        [
+          "  ✗ The bundled probe calls OneUptime where the ingress is not (GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost in config.env): ONEUPTIME_HTTP_PORT publishes the ingress at http://localhost:8080. It reaches nothing there, so it shows Disconnected and runs no monitor.",
+          "      Fix: Run npm run doctor -- --fix to point it at the ingress, or npm start.",
+        ].join("\n"),
+      );
+      expect(result.output).toContain(
+        [
+          "  Point the bundled probe at the ingress: GLOBAL_PROBE_1_ONEUPTIME_URL becomes http://localhost:8080 in config.env, and the probe-1 service is recreated with it:",
+          "      GLOBAL_PROBE_1_ONEUPTIME_URL becomes http://localhost:8080 in config.env, then docker compose up -d --no-deps probe-1",
+          "  ✓ Pointed the bundled probe at the ingress, at http://localhost:8080.",
+        ].join("\n"),
+      );
+      expect(
+        lineOf(result.files["config.env"], "GLOBAL_PROBE_1_ONEUPTIME_URL"),
+      ).toBe("GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost:8080");
+      expect(result.files[BACKUP]).toBe(MOVED);
+      expect(result.docker.calls).toContain(
+        "docker compose up -d --no-deps probe-1",
+      );
+    });
+
+    test("while the ingress still runs where it was, npm start moves both, and --fix offers nothing", async () => {
+      const result = await runDoctor({
+        argv: ["--fix", "--yes"],
+        config: MOVED,
+        docker: { containers: ingressOn(80) },
+      });
+
+      expect(result.output).toContain(
+        [
+          "  ! The bundled probe calls OneUptime where the ingress is not (GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost in config.env): ONEUPTIME_HTTP_PORT publishes the ingress at http://localhost:8080. Started with these settings, it would reach nothing there.",
+          "      Fix: Run npm start: it publishes the ingress where ONEUPTIME_HTTP_PORT says, and points the probe at it.",
+        ].join("\n"),
+      );
+      expect(result.output).not.toContain("Point the bundled probe");
+      expect(result.files["config.env"]).toBe(MOVED);
+    });
+
+    test("a probe npm start pointed at the ingress says nothing", async () => {
+      const result = await runDoctor({
+        config: healthyConfig([
+          "ONEUPTIME_HTTP_PORT=8080",
+          "GLOBAL_PROBE_1_ONEUPTIME_URL=http://localhost:8080",
+        ]),
+        docker: { containers: ingressOn(8080) },
+      });
+
+      expect(result.output).not.toContain("The bundled probe");
+    });
+  });
+
+  test("on a nearly full disk, --fix removes the images of earlier OneUptime versions no container uses", async () => {
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      docker: {
+        free: 1000 * 1000 * 1000,
+        images: [
+          "aaaaaaaaaaaa oneuptime/app:release",
+          "bbbbbbbbbbbb oneuptime/app:<none>",
+          "cccccccccccc oneuptime/probe:9.1.0",
+          "dddddddddddd oneuptime/probe:release",
+          "eeeeeeeeeeee oneuptime/app:<none>",
+        ].join("\n"),
+        // A container made before an update pulled the new release: by its image's ID.
+        imagesInUse: [
+          "oneuptime/app:release",
+          "oneuptime/probe:release",
+          "eeeeeeeeeeee",
+          "postgres:15",
+        ].join("\n"),
+      },
+    });
+
+    expect(result.docker.calls).toContain(
+      "docker image ls --filter reference=oneuptime/* --format {{.ID}} {{.Repository}}:{{.Tag}}",
+    );
+    expect(result.docker.calls).toContain(
+      "docker image rm bbbbbbbbbbbb oneuptime/probe:9.1.0",
+    );
+    expect(result.output).toContain(
+      "  Remove the 2 images of earlier OneUptime versions that no container uses, to free up disk:",
+    );
+    // Never a volume.
+    expect(
+      result.docker.calls.filter((call) => {
+        return call.indexOf("volume") !== -1 || call.indexOf("prune") !== -1;
+      }),
+    ).toEqual([]);
+  });
+
+  test("a disk with room offers no image removal", async () => {
+    const result = await runDoctor({
+      argv: ["--fix", "--yes"],
+      docker: { images: "bbbbbbbbbbbb oneuptime/app:<none>" },
+    });
+
+    expect(
+      result.docker.calls.filter((call) => {
+        return call.indexOf("docker image") === 0;
+      }),
+    ).toEqual([]);
+  });
 });
 
 describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687)", () => {
@@ -3416,15 +6210,30 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     ]);
   });
 
-  test("a running service that logged it - started anyway with ALLOW_ENCRYPTION_SECRET_MISMATCH - is the server's to say, and a stopped one that did not is not this", () => {
+  test("with the key read from the file ENCRYPTION_SECRET_FILE names, the finding names the file, and the fix is the file's (#12881)", () => {
     expect(
       encryptionSecretMismatchFindings(
         ["app"],
-        [running("app")],
+        [running("app", { State: "restarting" })],
         () => {
           return ENCRYPTION_SECRET_MISMATCH_LOG;
         },
+        "/run/secrets/encryption_secret",
       ),
+    ).toEqual([
+      finding(
+        "fix",
+        "ENCRYPTION_SECRET, read from /run/secrets/encryption_secret (ENCRYPTION_SECRET_FILE in config.env), is not the key this database was encrypted with, so app stopped at start: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.",
+        "Put the value ENCRYPTION_SECRET had when the data was written (your config.env backup or your secret store) back in that file, then run npm start. https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
+      ),
+    ]);
+  });
+
+  test("a running service that logged it - started anyway with ALLOW_ENCRYPTION_SECRET_MISMATCH - is the server's to say, and a stopped one that did not is not this", () => {
+    expect(
+      encryptionSecretMismatchFindings(["app"], [running("app")], () => {
+        return ENCRYPTION_SECRET_MISMATCH_LOG;
+      }),
     ).toEqual([]);
     expect(
       encryptionSecretMismatchFindings(
@@ -3462,6 +6271,29 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     );
     expect(result.output).toContain(
       "Set ENCRYPTION_SECRET in config.env back to the value it had when the data was written",
+    );
+  });
+
+  test("npm run doctor names the file when config.env has the app read the key from one (#12881)", async () => {
+    const result = await runDoctor({
+      config: `${healthyConfig()}\nENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret\n`,
+      docker: {
+        containers: SERVICES.map((service) => {
+          return service === "app"
+            ? running(service, { State: "restarting" })
+            : running(service);
+        }),
+        logs: { app: `${ENCRYPTION_SECRET_MISMATCH_LOG.join("\n")}\n` },
+      },
+      network: { ready: { error: "ECONNREFUSED" } },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "ENCRYPTION_SECRET, read from /run/secrets/encryption_secret (ENCRYPTION_SECRET_FILE in config.env), is not the key this database was encrypted with, so app stopped at start",
+    );
+    expect(result.output).not.toContain(
+      "Set ENCRYPTION_SECRET in config.env back",
     );
   });
 
@@ -3574,13 +6406,14 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     expect(killed[0].fix).not.toContain("APP_NODE_MAX_HEAP_MB");
   });
 
-  test("applySafeConfigFixes repairs placeholders, blank ACME key, CNAME records, and backup passwords while leaving DATABASE_PASSWORD and ENCRYPTION_SECRET untouched", () => {
+  test("applySafeConfigFixes repairs placeholders, blank ACME key, CNAME records, and backup passwords while leaving DATABASE_PASSWORD, ENCRYPTION_SECRET and ONEUPTIME_SECRET untouched", () => {
     const input = [
       "HOST=oneuptime.mycompany.io",
       "HTTP_PROTOCOL=https",
       "PROVISION_SSL=true",
       "LETS_ENCRYPT_ACCOUNT_KEY=",
       "ONEUPTIME_SECRET=please-change-this-to-random-value",
+      "REGISTER_PROBE_KEY=please-change-this-to-random-value",
       "DATABASE_PASSWORD=please-change-this-to-random-value",
       "ENCRYPTION_SECRET=please-change-this-to-random-value",
       "STATUS_PAGE_CNAME_RECORD=oneuptime.yourcompany.com",
@@ -3600,8 +6433,15 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     });
 
     expect(fixed.fixes.length).toBe(3);
+    expect(fixed.fixes[0]).toBe(
+      "Generated values for LETS_ENCRYPT_ACCOUNT_KEY, REGISTER_PROBE_KEY in config.env.",
+    );
     const updated = readSettings(fixed.contents);
-    expect(updated.get("ONEUPTIME_SECRET")).toBe("9".repeat(64));
+    expect(updated.get("REGISTER_PROBE_KEY")).toBe("9".repeat(64));
+    // Every service takes a new cluster key together: npm start's to give (#12826).
+    expect(updated.get("ONEUPTIME_SECRET")).toBe(
+      "please-change-this-to-random-value",
+    );
     expect(updated.get("LETS_ENCRYPT_ACCOUNT_KEY")).toBe(VALID_ACME_KEY);
     expect(updated.get("STATUS_PAGE_CNAME_RECORD")).toBe(
       "oneuptime.mycompany.io",
@@ -3743,22 +6583,23 @@ describe("day2ConfigFindings", () => {
     "127.0.1.1:8443",
     "[::1]",
     "app.localhost",
-  ])("warns when HTTP_PROTOCOL=https is paired with loopback HOST=%s", (host) => {
-    const findings = day2ConfigFindings(
-      settingsOf(["HTTP_PROTOCOL=https", `HOST=${host}`]),
-    );
+  ])(
+    "warns when HTTP_PROTOCOL=https is paired with loopback HOST=%s",
+    (host) => {
+      const findings = day2ConfigFindings(
+        settingsOf(["HTTP_PROTOCOL=https", `HOST=${host}`]),
+      );
 
-    expect(findings.length).toBe(1);
-    expect(findings[0].level).toBe("warn");
-    expect(findings[0].message).toContain(`loopback HOST=${host}`);
-    expect(findings[0].fix).toContain("HTTP_PROTOCOL=http");
-  });
+      expect(findings.length).toBe(1);
+      expect(findings[0].level).toBe("warn");
+      expect(findings[0].message).toContain(`loopback HOST=${host}`);
+      expect(findings[0].fix).toContain("HTTP_PROTOCOL=http");
+    },
+  );
 
   test("does not warn for HTTP_PROTOCOL=http on localhost or https on a real domain", () => {
     expect(
-      day2ConfigFindings(
-        settingsOf(["HTTP_PROTOCOL=http", "HOST=localhost"]),
-      ),
+      day2ConfigFindings(settingsOf(["HTTP_PROTOCOL=http", "HOST=localhost"])),
     ).toEqual([]);
     expect(
       day2ConfigFindings(
@@ -3968,5 +6809,49 @@ describe("settings still at a default a release changed on purpose (#12836)", ()
         `  ! Telemetry writes: ${TELEMETRY_OFF_WORDS}`,
       ]);
     }
+  });
+});
+
+describe("a name in config.env that reaches no part of OneUptime (#12878)", () => {
+  const CHECKOUT = {
+    "config.example.env": TEMPLATE,
+    "docker-compose.base.yml": fs.readFileSync(
+      path.join(REPO_ROOT, "docker-compose.base.yml"),
+      "utf8",
+    ),
+  };
+
+  test("is said with the setting it was likely meant to be, and how to fix it", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(["PORT=4000", "PROVISON_SSL=true"]),
+      files: CHECKOUT,
+    });
+
+    expect(result.output).toContain(
+      "PORT in config.env is not a setting OneUptime reads, so it does nothing. Did you mean ONEUPTIME_HTTP_PORT?",
+    );
+    expect(result.output).toContain(
+      "Rename PORT to ONEUPTIME_HTTP_PORT in config.env, then run npm start.",
+    );
+    expect(result.output).toContain(
+      "PROVISON_SSL in config.env is not a setting OneUptime reads, so it does nothing. Did you mean PROVISION_SSL?",
+    );
+  });
+
+  test("a setting only the probes read is said to be theirs, not unknown", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(["PROBE_MONITOR_RETRY_LIMIT=5"]),
+      files: CHECKOUT,
+    });
+
+    expect(result.output).toContain(
+      "PROBE_MONITOR_RETRY_LIMIT in config.env does not reach the probes Docker Compose runs",
+    );
+  });
+
+  test("the doctor's own healthy config.env has no such name", async () => {
+    const result = await runDoctor({ files: CHECKOUT });
+
+    expect(result.output).not.toContain("is not a setting OneUptime reads");
   });
 });

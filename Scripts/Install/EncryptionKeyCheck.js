@@ -40,7 +40,8 @@ const crypto = require("crypto");
  *   3  it is not - the check does not decrypt with it, or none of the
  *      credentials read do: restore.sh stops.
  *   2  it cannot tell: the backup holds no check and no credential, or the
- *      key reads some of its credentials and not the others.
+ *      key reads some of its credentials and not the others, or config.env
+ *      has the app read the key from a file (ENCRYPTION_SECRET_FILE).
  *
  * restore.sh runs it through Scripts/Install/WithConfig.sh, so config.env's
  * settings are in its environment. CommonJS with no dependencies and no
@@ -266,6 +267,27 @@ const judge = (dump, secret) => {
       };
 };
 
+/*
+ * Pure: the answer when config.env names a file the app reads
+ * ENCRYPTION_SECRET from (ENCRYPTION_SECRET_FILE, #12881), else null. The
+ * key is then not in config.env, and the file's path is one inside the
+ * app's containers, such as a Docker secret's, which this server need not
+ * have: it cannot tell, and says why, so restore.sh reminds rather than
+ * stops.
+ */
+const keyFileAnswer = (env) => {
+  const file = String((env && env.ENCRYPTION_SECRET_FILE) || "").trim();
+
+  if (!file) {
+    return null;
+  }
+
+  return {
+    exitCode: EXIT_CANNOT_TELL,
+    line: `ENCRYPTION_SECRET is read from ${file}, the file ENCRYPTION_SECRET_FILE in config.env names, inside OneUptime's containers, so this backup's key was not checked: make sure that file holds the key of the installation that made this backup.`,
+  };
+};
+
 const readStandardInput = () => {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -291,12 +313,15 @@ module.exports = {
   decryptStrict,
   readDump,
   judge,
+  keyFileAnswer,
 };
 
 if (require.main === module) {
   readStandardInput()
     .then((script) => {
-      const answer = judge(readDump(script), process.env.ENCRYPTION_SECRET);
+      const answer =
+        keyFileAnswer(process.env) ||
+        judge(readDump(script), process.env.ENCRYPTION_SECRET);
       console.log(answer.line);
       process.exitCode = answer.exitCode;
     })

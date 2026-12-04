@@ -16,6 +16,7 @@ import MigrationRunRecorder, {
 import { MigrationRunPhase } from "Common/Types/Database/MigrationRun";
 import { PostgresLockTimeoutMs } from "Common/Server/EnvironmentConfig";
 import { withPostgresAdvisoryLock } from "Common/Server/Utils/Database/PostgresAdvisoryLock";
+import MigratedVersion from "Common/Server/Utils/Database/MigratedVersion";
 import logger from "Common/Server/Utils/Logger";
 import DataMigration from "Common/Models/DatabaseModels/DataMigration";
 import { LIMIT_INFINITY } from "Common/Types/Database/LimitMax";
@@ -102,6 +103,8 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
 
   if (pendingMigrations.length === 0) {
     logger.debug("No data migration is pending.", { service: "workers" });
+    // This version's migrations are complete: the next upgrade is checked from it (#12864).
+    await MigratedVersion.record(dataSource);
     return;
   }
 
@@ -284,6 +287,9 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
     );
   }
 
+  await MigratedVersion.record(dataSource);
+
+  // The step is done once the version is recorded, which never throws.
   await MigrationRunRecorder.endStep(step);
 };
 

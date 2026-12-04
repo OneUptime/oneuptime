@@ -349,7 +349,15 @@ Usage:
   only when valkey.queue.enabled says so.
 */ -}}
 {{- if or (kindIs "invalid" $queue.enabled) (eq (toString $queue.enabled) "") -}}
+{{- /*
+  highAvailability does the same, beside the chart's own cache Valkey and
+  with no queue Valkey of yours (oneuptime.highAvailability.auto).
+*/ -}}
+{{- $externalQueue := ((include "oneuptime.externalValkey" . | fromYaml).queue) | default dict -}}
 {{- $auto := false -}}
+{{- if and .Values.highAvailability $valkey.enabled (not $externalQueue.host) (not (($externalQueue.sentinel).enabled)) -}}
+{{- $auto = (include "oneuptime.highAvailability.auto" . | fromYaml).queue -}}
+{{- end -}}
 {{- $scale := include "oneuptime.scale" . -}}
 {{- if $scale -}}
 {{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
@@ -1340,10 +1348,10 @@ NOTES.txt.
 */}}
 {{- define "oneuptime.persistence.volumes" -}}
 {{- $volumes := list -}}
-{{- if and .Values.postgresql.enabled (not .Values.postgresOperator.cnpg.enabled) -}}
+{{- if include "oneuptime.postgres.standalone" . -}}
 {{- $volumes = append $volumes (dict "service" "postgresql" "statefulSet" (printf "%s-postgresql" .Release.Name) "configured" (toString .Values.postgresql.primary.persistence.size) "stockDefault" "25Gi" "sizeKey" "postgresql.primary.persistence.size") -}}
 {{- end -}}
-{{- if and .Values.clickhouse.enabled (not .Values.clickhouseOperator.altinity.enabled) -}}
+{{- if include "oneuptime.clickhouse.standalone" . -}}
 {{- $volumes = append $volumes (dict "service" "clickhouse" "statefulSet" (printf "%s-clickhouse-shard0" .Release.Name) "configured" (toString .Values.clickhouse.persistence.size) "stockDefault" "25Gi" "sizeKey" "clickhouse.persistence.size") -}}
 {{- end -}}
 {{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
@@ -1376,7 +1384,9 @@ explicitly set bigger size grows its existing claims in place instead
 does. A profile's size alone does not grow a volume that exists - a bigger disk
 costs money and cannot be undone - so it applies to new volumes, and NOTES.txt
 says which setting grows the existing one. lookup returns nothing under
-`helm template`, so that renders what the values ask for.
+`helm template`, so that renders what the values ask for; under gitops:
+argocd, templates/storage-sync-job.yaml then grows the claims and has the sync
+make the StatefulSet again, in the cluster (#12861).
 */}}
 {{- define "oneuptime.persistence.state" -}}
 {{- $root := .Root -}}
@@ -1426,36 +1436,43 @@ says which setting grows the existing one. lookup returns nothing under
 {{/*
 The CloudNativePG cluster's instances: postgresOperator.cnpg.instances, or,
 left at its stock 1 under a scale profile, the profile's (from medium up, a
-primary and two standbys). Adding standbys copies the data to them online, so
-this applies to an existing cluster too.
+primary and two standbys), and with highAvailability at least that. Adding
+standbys copies the data to them online, so this applies to an existing
+cluster too.
 */}}
 {{- define "oneuptime.cnpg.instances" -}}
 {{- $configured := int (.Values.postgresOperator.cnpg.instances | default 1) -}}
+{{- $stock := eq $configured 1 -}}
 {{- $scale := include "oneuptime.scale" . -}}
-{{- if and $scale (eq $configured 1) -}}
+{{- if and $scale $stock -}}
 {{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
-{{- int (($cfg.operators).cnpgInstances | default 1) -}}
-{{- else -}}
-{{- $configured -}}
+{{- $configured = int (($cfg.operators).cnpgInstances | default 1) -}}
 {{- end -}}
+{{- if and .Values.highAvailability $stock (lt $configured 3) -}}
+{{- $configured = 3 -}}
+{{- end -}}
+{{- $configured -}}
 {{- end -}}
 
 {{/*
 The Altinity ClickHouse cluster's replicas per shard:
 clickhouseOperator.altinity.cluster.replicasCount, or, left at its stock 1
-under a scale profile, the profile's (2 from medium up). A new replica fetches
-its shard's data from the others, so this applies to an existing installation
-too.
+under a scale profile, the profile's (2 from medium up), and with
+highAvailability at least 2. A new replica fetches its shard's data from the
+others, so this applies to an existing installation too.
 */}}
 {{- define "oneuptime.altinity.replicas" -}}
 {{- $configured := int (.Values.clickhouseOperator.altinity.cluster.replicasCount | default 1) -}}
+{{- $stock := eq $configured 1 -}}
 {{- $scale := include "oneuptime.scale" . -}}
-{{- if and $scale (eq $configured 1) -}}
+{{- if and $scale $stock -}}
 {{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
-{{- int (($cfg.operators).altinityReplicas | default 1) -}}
-{{- else -}}
-{{- $configured -}}
+{{- $configured = int (($cfg.operators).altinityReplicas | default 1) -}}
 {{- end -}}
+{{- if and .Values.highAvailability $stock (lt $configured 2) -}}
+{{- $configured = 2 -}}
+{{- end -}}
+{{- $configured -}}
 {{- end -}}
 
 {{/*
@@ -1742,6 +1759,37 @@ lifecycle:
         - /bin/sh
         - -c
         - {{ printf "sleep %d" $secs | quote }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS for a pod that runs OneUptime's code
+(#12921): the time Kubernetes gives the process after SIGTERM - the pod's
+terminationGracePeriodSeconds less its preStop sleep - less 5 seconds, and
+at least 5 seconds. The process then finishes, or gives up and says what it
+gave up on, before Kubernetes kills it, and its queue workers use that time
+to finish their jobs. Takes the same values the two helpers above take, and
+the merged ExtraEnv: an extraEnv entry of the same name wins.
+*/}}
+{{- define "oneuptime.env.gracefulShutdown" -}}
+{{- $grace := int (include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" .TerminationGracePeriodSeconds "Default" .DefaultTerminationGracePeriodSeconds)) -}}
+{{- $preStop := int (.DefaultPreStopSleepSeconds | default 0) -}}
+{{- if not (kindIs "invalid" .PreStopSleepSeconds) -}}
+{{- $preStop = int .PreStopSleepSeconds -}}
+{{- end -}}
+{{- $extraEnv := .ExtraEnv | default list -}}
+{{- if kindIs "string" $extraEnv -}}
+{{- $extraEnv = fromYamlArray $extraEnv -}}
+{{- end -}}
+{{- $setInExtraEnv := false -}}
+{{- range $extraEnv -}}
+{{- if and (kindIs "map" .) (eq (toString .name) "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS") -}}
+{{- $setInExtraEnv = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $setInExtraEnv }}
+- name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
+  value: {{ mul (max 5 (sub (sub $grace (max 0 $preStop)) 5)) 1000 | quote }}
 {{- end -}}
 {{- end -}}
 
@@ -2317,7 +2365,7 @@ externalPostgres) — never the pgbouncer pooler. These are what pgbouncer point
 its upstream at, and what the app points at directly when pgbouncer is disabled.
 */}}
 {{- define "oneuptime.postgres.backendHost" -}}
-{{- if .Values.postgresOperator.cnpg.enabled -}}
+{{- if include "oneuptime.postgres.onCnpg" . -}}
 {{ .Release.Name }}-postgresql-cnpg-rw.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
 {{- else if .Values.postgresql.enabled -}}
 {{ .Release.Name }}-postgresql.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
@@ -2327,7 +2375,7 @@ its upstream at, and what the app points at directly when pgbouncer is disabled.
 {{- end -}}
 
 {{- define "oneuptime.postgres.backendPort" -}}
-{{- if .Values.postgresOperator.cnpg.enabled -}}
+{{- if include "oneuptime.postgres.onCnpg" . -}}
 5432
 {{- else if .Values.postgresql.enabled -}}
 {{ .Values.postgresql.primary.service.ports.postgresql }}
@@ -2337,7 +2385,7 @@ its upstream at, and what the app points at directly when pgbouncer is disabled.
 {{- end -}}
 
 {{- define "oneuptime.postgres.backendUser" -}}
-{{- if or .Values.postgresOperator.cnpg.enabled .Values.postgresql.enabled -}}
+{{- if or (include "oneuptime.postgres.onCnpg" .) .Values.postgresql.enabled -}}
 postgres
 {{- else -}}
 {{ .Values.externalPostgres.username }}
@@ -2352,7 +2400,7 @@ its userlist at startup.
 */}}
 {{- define "oneuptime.postgres.backendPasswordEnv" -}}
 - name: PGB_DB_PASSWORD
-  {{- if .Values.postgresOperator.cnpg.enabled }}
+  {{- if include "oneuptime.postgres.onCnpg" . }}
   valueFrom:
     secretKeyRef:
       name: {{ printf "%s-postgresql-cnpg-superuser" .Release.Name }}
@@ -2382,83 +2430,6 @@ its userlist at startup.
     secretKeyRef:
       {{- $external | nindent 6 }}
   {{- end }}
-{{- end -}}
-
-{{/*
-An init container that holds a runtime pod until the PostgreSQL backend accepts
-connections: the app's, the worker's, the telemetry writer's and the ingress's,
-whose processes connect to PostgreSQL as they start.
-
-Those processes try four times, five seconds apart, and then exit
-(PostgresDatabase.connect()). On a fresh install the bundled PostgreSQL, or a
-CloudNativePG cluster, is still pulling its image and initializing then. The
-images run JavaScript compiled when they are built, and reach that connect
-within seconds of starting, so each of those pods exited and was restarted at
-least once. Here the pod waits for PostgreSQL first, not started, and its
-process then waits, not ready, for the schema migrations its code needs
-(SchemaMigrationWait). It waits for the backend, never the pooler, which
-accepts connections before PostgreSQL does.
-
-Unlike the migrate Job's own wait, it never holds a pod for good:
-
-  - A service mesh whose sidecar starts after the init containers (Istio's or
-    Linkerd's, when they do not run it as a native sidecar) sends every
-    connection they open to a proxy that is not running yet, so they reach
-    nothing. When the Kubernetes API does not answer either, that is where
-    this pod is, and it starts the process, which connects through the proxy
-    once it runs. The Job's pod can leave the mesh (migrate.podAnnotations);
-    these pods are what the mesh is for.
-  - After PG_WAIT_SECONDS it starts the process anyway, which tries again
-    itself, as before this wait.
-
-It runs the pod's own image, which has bash, so the node pulls nothing more,
-under the security context of the pod's own container.
-
-  initContainers:
-    {{`{{- include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Values" $.Values "Release" $.Release "ServiceName" "app" "SecurityContext" $.Values.containerSecurityContext) | nindent 8 }}`}}
-
-ServiceName and ImageName are oneuptime.image's; SecurityContext is optional.
-*/}}
-{{- define "oneuptime.postgres.runtimeWaitInitContainer" -}}
-- name: wait-for-postgres
-  image: {{ include "oneuptime.image" (dict "Values" .Values "ServiceName" .ServiceName "ImageName" .ImageName) }}
-  imagePullPolicy: {{ .Values.image.pullPolicy }}
-  {{- with .SecurityContext }}
-  securityContext:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-  {{- /* The migrate Job's wait-for-postgres resources: the same bash loop. */}}
-  {{- with ((.Values.migrate).waitForPostgres).resources }}
-  resources:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-  command:
-    - bash
-    - -c
-    - |
-      reachable() {
-        (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null
-      }
-      until reachable "$PGHOST" "$PGPORT"; do
-        if [ -n "${KUBERNETES_SERVICE_HOST:-}" ] && ! reachable "$KUBERNETES_SERVICE_HOST" "${KUBERNETES_SERVICE_PORT:-443}"; then
-          echo "Neither postgres at $PGHOST:$PGPORT nor the Kubernetes API answers: this pod's connections go through a proxy that starts after this container, such as a service mesh's sidecar. Starting the process, which connects through it."
-          exit 0
-        fi
-        if [ "$SECONDS" -ge "$PG_WAIT_SECONDS" ]; then
-          echo "postgres at $PGHOST:$PGPORT did not answer in $PG_WAIT_SECONDS s. Starting the process, which tries again itself."
-          exit 0
-        fi
-        echo "waiting for postgres at $PGHOST:$PGPORT ..."
-        sleep 3
-      done
-      echo "postgres reachable at $PGHOST:$PGPORT"
-  env:
-    - name: PGHOST
-      value: {{ include "oneuptime.envValue" (include "oneuptime.postgres.backendHost" .) }}
-    - name: PGPORT
-      value: {{ include "oneuptime.postgres.backendPort" . | quote }}
-    - name: PG_WAIT_SECONDS
-      value: "300"
 {{- end -}}
 
 {{- define "oneuptime.env.common" }}
@@ -2987,7 +2958,7 @@ oneuptime.externalPasswordSecret's (templates/_datastores.tpl), which refuses
 externalPostgres.password and externalPostgres.existingSecret together.
 */}}
 {{- define "oneuptime.postgres.passwordSecret" -}}
-{{- if .Values.postgresOperator.cnpg.enabled -}}
+{{- if include "oneuptime.postgres.onCnpg" . -}}
 name: {{ printf "%s-postgresql-cnpg-superuser" .Release.Name }}
 key: password
 {{- else if .Values.postgresql.enabled -}}
@@ -3918,7 +3889,8 @@ values are set. Secrets can come from an existing Kubernetes secret.
 - name: DISABLE_SIGNUP
   value: {{ toString (default false $.Values.disableSignup) | quote }}
 
-{{- $chAltinity := $.Values.clickhouseOperator.altinity }}
+{{- /* enabled: whether OneUptime connects to the Altinity operator's ClickHouse, which it does not while migrateFrom moves it there before the cutover (oneuptime.clickhouse.onAltinity). */}}
+{{- $chAltinity := set (deepCopy $.Values.clickhouseOperator.altinity) "enabled" (eq (include "oneuptime.clickhouse.onAltinity" $) "true") }}
 - name: CLICKHOUSE_USER
   {{- if $chAltinity.enabled }}
   value: {{ include "oneuptime.envValue" ($chAltinity.auth.username | default "oneuptime") }}
@@ -4300,7 +4272,8 @@ values are set. Secrets can come from an existing Kubernetes secret.
 {{- end }}
 
 # Postgres configuration
-{{- $cnpg := $.Values.postgresOperator.cnpg }}
+{{- /* enabled: whether OneUptime connects to CloudNativePG, which it does not while migrateFrom moves the data there before the cutover (oneuptime.postgres.onCnpg). */}}
+{{- $cnpg := set (deepCopy $.Values.postgresOperator.cnpg) "enabled" (eq (include "oneuptime.postgres.onCnpg" $) "true") }}
 {{- $pgbouncerEnabled := eq (include "oneuptime.pgbouncer.enabled" (dict "Values" $.Values)) "true" }}
 
 - name: DATABASE_HOST
@@ -4402,10 +4375,11 @@ values are set. Secrets can come from an existing Kubernetes secret.
 {{- end }}
 {{- if and $.Values.migrate.enabled (not $.DirectPostgres) }}
 # A dedicated migrate Job owns schema + data migrations, so runtime pods must
-# NOT run them on boot — this keeps the data-migration session advisory lock
-# off the pooled runtime connection, which is what makes pgbouncer
-# transaction-mode pooling safe. (The migrate Job sets DirectPostgres, so it is
-# excluded here and runs migrations itself.)
+# NOT run them on boot — this keeps the migrations' session advisory locks
+# (schema, data and startup) off the pooled runtime connection, which is what
+# makes pgbouncer transaction-mode pooling safe (migrate-on-boot-guard.yaml).
+# (The migrate Job sets DirectPostgres, so it is excluded here and runs
+# migrations itself.)
 - name: RUN_DATABASE_MIGRATIONS_ON_BOOT
   value: "false"
 # Nor do they start on a schema older than their code: each waits at boot for
@@ -4511,6 +4485,40 @@ values are set. Secrets can come from an existing Kubernetes secret.
 
 - name: TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT
   value: {{ dig "valkeyMemoryLimitPercent" 85 ($.Values.telemetry | default dict) | int64 | squote }}
+
+{{- /*
+  Session replay (#12877): the app answers the recorders, the ingest pods
+  take their uploads and the worker stores them, so every pod reads the same
+  block. Off unless sessionReplay.enabledByDefault is true, as Docker
+  Compose's config.env and the code ship it. Read through `dig` so a values
+  file written before the block existed still renders, and `int64` so a
+  large number is not written in exponent form. An extraEnv entry of the
+  same name comes after these, and wins.
+*/}}
+{{- $sessionReplay := ($.Values.sessionReplay | default dict) }}
+- name: SESSION_REPLAY_ENABLED_BY_DEFAULT
+  value: {{ include "oneuptime.envValue" (dig "enabledByDefault" false $sessionReplay) }}
+
+- name: SESSION_REPLAY_INGEST_ENABLED
+  value: {{ include "oneuptime.envValue" (dig "ingestEnabled" true $sessionReplay) }}
+
+- name: SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY
+  value: {{ dig "maxBytesPerProjectPerDay" 1073741824 $sessionReplay | int64 | squote }}
+
+- name: SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE
+  value: {{ dig "maxChunksPerProjectPerMinute" 20000 $sessionReplay | int64 | squote }}
+
+- name: SESSION_REPLAY_DEBUG
+  value: {{ include "oneuptime.envValue" (dig "debug" false $sessionReplay) }}
+
+- name: SESSION_REPLAY_TRUSTED_GEO_HEADER
+  value: {{ include "oneuptime.envValue" (dig "trustedGeoHeader" "" $sessionReplay) }}
+
+- name: SESSION_REPLAY_INLINE_STAGING_MAX_BYTES
+  value: {{ dig "inlineStagingMaxBytes" 65536 $sessionReplay | int64 | squote }}
+
+- name: SESSION_REPLAY_WORKER_CONCURRENCY
+  value: {{ dig "workerConcurrency" 20 $sessionReplay | int64 | squote }}
 
 {{- /*
   The products every project offers as the server starts (#6815): a starting
@@ -5023,6 +5031,7 @@ spec:
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
             {{- include "oneuptime.env.runtime" . | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.TerminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "ExtraEnv" $.ExtraEnv) | nindent 12 }}
             {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
             {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key")) }}
             {{- . | trim | nindent 12 }}
@@ -5597,7 +5606,7 @@ up for, not measured throughput. docs/sizing.md.
 {{- $lines = append $lines "" -}}
 {{- /* Databases: where the data lives, and how many copies. */ -}}
 {{- $cnpg := $V.postgresOperator.cnpg -}}
-{{- if $cnpg.enabled -}}
+{{- if include "oneuptime.postgres.onCnpg" . -}}
 {{- $lines = append $lines (printf "  Postgres: CloudNativePG, %s instance(s), a %s volume each." (include "oneuptime.cnpg.instances" .) (toString (($cnpg.persistence).size | default "25Gi"))) -}}
 {{- else if $V.postgresql.enabled -}}
 {{- $state := include "oneuptime.persistence.state" (dict "Root" . "Service" "postgresql") | fromYaml -}}
@@ -5606,7 +5615,7 @@ up for, not measured throughput. docs/sizing.md.
 {{- $lines = append $lines "  Postgres: your own (externalPostgres)." -}}
 {{- end -}}
 {{- $altinity := $V.clickhouseOperator.altinity -}}
-{{- if $altinity.enabled -}}
+{{- if include "oneuptime.clickhouse.onAltinity" . -}}
 {{- $shards := int (include "oneuptime.altinity.shards" .) -}}
 {{- $replicas := int (include "oneuptime.altinity.replicas" .) -}}
 {{- $lines = append $lines (printf "  ClickHouse: Altinity operator, %d shard(s) x %d replica(s) = %d pods, a %s volume each." $shards $replicas (mul $shards $replicas) (toString (($altinity.persistence).size | default "25Gi"))) -}}
@@ -5692,7 +5701,7 @@ Tested in tests/capacity-budget-warnings_test.yaml.
 {{- $pgLimit := 0 -}}
 {{- $pgSource := "" -}}
 {{- $cnpg := ($V.postgresOperator).cnpg | default dict -}}
-{{- if $cnpg.enabled -}}
+{{- if include "oneuptime.postgres.onCnpg" . -}}
 {{- $pgLimit = int (toString ((($cnpg.parameters | default dict).max_connections) | default "500")) -}}
 {{- $scale := include "oneuptime.scale" . -}}
 {{- if and $scale (eq $pgLimit 500) -}}
@@ -5730,7 +5739,7 @@ Tested in tests/capacity-budget-warnings_test.yaml.
 {{- $chLimit := 0 -}}
 {{- $chSource := "" -}}
 {{- $altinity := ($V.clickhouseOperator).altinity | default dict -}}
-{{- if $altinity.enabled -}}
+{{- if include "oneuptime.clickhouse.onAltinity" . -}}
 {{- $chLimit = int (toString ((($altinity.settings | default dict).max_concurrent_queries) | default "100")) -}}
 {{- $chSource = "clickhouseOperator.altinity.settings.max_concurrent_queries" -}}
 {{- else if ($V.clickhouse).enabled -}}
@@ -6065,7 +6074,7 @@ without them the first install with the operator on used to abort with
 CRDs to be applied by hand first. See postgresql-cnpg-cluster.yaml.
 */}}
 {{- define "oneuptime.cnpg.applyAfterInstall" -}}
-{{- if and .Values.postgresOperator.cnpg.enabled (not (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1")) -}}
+{{- if and (include "oneuptime.cnpg.on" .) (not (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1")) -}}
 {{- if lookup "v1" "Namespace" "" "kube-system" -}}true{{- end -}}
 {{- end -}}
 {{- end -}}

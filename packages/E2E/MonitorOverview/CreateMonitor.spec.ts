@@ -2112,16 +2112,23 @@ test.describe("Quick Setup's alert templates", () => {
       "The cluster's agent sends no data for 10 minutes.",
     );
 
-    // The rule the default made: the cluster is offline while silent (#11673).
+    /*
+     * The rule the default made: Stopped Reporting's own, a count of the
+     * cluster's heartbeat over ten minutes that fires when nothing arrives
+     * (RecommendationCriteriaBuilder), not the new monitor's "is offline"
+     * criteria it replaced - the picker and the rule say the same alert.
+     */
     await expect(page.getByTestId("telemetry-rule-editor")).toBeVisible();
     await expect(page.getByTestId("telemetry-rule-sentence")).toContainText(
-      "has no data",
+      "samples_received over the last 10 minutes",
     );
     await expect(
       page
         .getByTestId("telemetry-rule-incident")
         .getByPlaceholder("e.g., {{monitorName}} is down"),
-    ).toHaveValue("Production cluster health is offline");
+    ).toHaveValue(
+      "[K8s] Cluster Stopped Reporting - Production cluster health",
+    );
 
     // A metric of your own, or a query, waits under More fields.
     const moreFields: Locator = setup.getByTestId("folded-section").filter({
