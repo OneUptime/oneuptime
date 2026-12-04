@@ -130,6 +130,7 @@ import RelativeTime from "../EpisodeView/RelativeTime";
 import InlineValueSkeleton from "Common/UI/Components/Skeleton/InlineValueSkeleton";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import { formatMilliseconds } from "Common/Utils/Milliseconds";
+import { MONITORS_LIST_URL_STATE_KEY } from "../../Utils/ListUrlStateKeys";
 
 export interface ComponentProps {
   query?: Query<Monitor> | undefined;
@@ -549,7 +550,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
    * per-table id for the pages that embed this table without saved views.
    */
   const tableUrlStateKey: string =
-    props.saveFilterProps?.tableId || "monitors-table";
+    props.saveFilterProps?.tableId || MONITORS_LIST_URL_STATE_KEY;
 
   /*
    * One chip per custom field this project has defined, appended after the

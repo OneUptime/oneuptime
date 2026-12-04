@@ -40,6 +40,7 @@ const {
   bundledDatabaseState,
   run,
 } = require("../../Scripts/Install/GenerateDatabasePassword");
+const { installModulesRequiredBy } = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT_PATH = "./Scripts/Install/GenerateDatabasePassword.js";
@@ -713,10 +714,10 @@ describe("wiring", () => {
     const rest = start.split(" && ").slice(leading.length);
 
     expect(leading).toContain(`node ${SCRIPT_PATH}`);
-    // Compose starts next, with config.env's settings (WithConfig.sh).
+    // Compose starts next, with config.env's settings (WithConfig.sh), and the doctor when it fails (DoctorOnFailure.sh).
     expect(
       rest[0].startsWith(
-        "sh ./Scripts/Install/WithConfig.sh docker compose up ",
+        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
       ),
     ).toBe(true);
     expect(start.split(SCRIPT_PATH)).toHaveLength(2);
@@ -736,6 +737,18 @@ describe("wiring", () => {
       });
     }
   });
+
+  /*
+   * What npm start asks Docker once Compose has started everything: the app
+   * container, by Compose and then by the label Compose gives this folder's
+   * containers, whose release it records (Scripts/Install/RunningVersion.js).
+   */
+  const RECORD_RUNNING_VERSION_CALLS = [
+    "compose ps --all --quiet app",
+    expect.stringMatching(
+      /^ps --all --quiet --filter label=com\.docker\.compose\.project\.working_dir=\S+ --filter label=com\.docker\.compose\.service=app$/,
+    ),
+  ];
 
   /*
    * npm itself runs the root package's start script in a throwaway copy of
@@ -767,9 +780,12 @@ describe("wiring", () => {
       }
       /*
        * The modules the steps require besides one another: the one every
-       * step marks its lines with, and the one that sizes the memory limits.
+       * step marks its lines with, the one that sizes the memory limits, and
+       * those npm run doctor reads the log with (Utils/InstallModules.js).
        */
-      for (const file of ["StartOutput.js", "MemoryBudget.js"]) {
+      for (const file of installModulesRequiredBy(
+        fs.readdirSync(path.join(directory, "Scripts", "Install")),
+      )) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
           path.join(directory, "Scripts", "Install", file),
@@ -861,6 +877,8 @@ describe("wiring", () => {
       expect(result.calls).toEqual([
         DATABASE_STATE_COMMAND.join(" "),
         "compose up --remove-orphans -d",
+        // npm start records the release the app container runs (RunningVersion.js).
+        ...RECORD_RUNNING_VERSION_CALLS,
         "status-check",
       ]);
     },
@@ -880,6 +898,7 @@ describe("wiring", () => {
     expect(result.encryptionSecret).toBe(PLACEHOLDER);
     expect(result.calls).toEqual([
       "compose up --remove-orphans -d",
+      ...RECORD_RUNNING_VERSION_CALLS,
       "status-check",
     ]);
   });

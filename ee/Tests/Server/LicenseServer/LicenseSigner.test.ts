@@ -10,6 +10,10 @@ import crypto from "crypto";
 import JSONWebToken from "Common/Server/Utils/JsonWebToken";
 import logger, { RecentLogEntry } from "Common/Server/Utils/Logger";
 import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
+import {
+  levelOfPrintedLine,
+  messageOfPrintedLine,
+} from "Common/Tests/Helpers/PrintedLogLine";
 import ErrorClass from "Common/Types/Telemetry/ErrorClass";
 import { ERROR_CLASS_ATTRIBUTE_KEY } from "Common/Types/Telemetry/UnitOfWork";
 import {
@@ -819,7 +823,9 @@ describe("LicenseSigner.init - through the real logger at LOG_LEVEL=ERROR", () =
       const latest: RecentLogEntry | undefined = logger.getRecentLogs(1)[0];
 
       expect(latest?.level).toBe("ERROR");
-      expect(latest?.message).toBe(printed);
+      // The line printed is the one kept, after its time and level (#12829).
+      expect(levelOfPrintedLine(printed)).toBe("ERROR");
+      expect(latest?.message).toBe(messageOfPrintedLine(printed));
     },
   );
 

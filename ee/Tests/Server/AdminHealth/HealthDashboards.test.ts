@@ -168,6 +168,9 @@ import { EnterpriseServerModuleShape } from "Common/Server/Enterprise/Enterprise
 import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
+import QueueLiveness, {
+  QueueLivenessAnswer,
+} from "Common/Server/Infrastructure/QueueLiveness";
 import Redis from "Common/Server/Infrastructure/Redis";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
@@ -1030,12 +1033,77 @@ describe("the overview roll-up", () => {
         healthyQueues: 1 + otherQueues.length,
         failingQueues: 1,
         unavailableQueues: 1,
+        // With no Valkey here, who works each queue is unknown (#12927).
+        withoutWorkersQueues: 0,
+        overdueQueues: 0,
+        workersUnknownQueues: SUPPORT_QUEUE_NAMES.length,
         failedJobs: 2,
         waitingJobs: 8,
         delayedJobs: 1 + 2 * otherQueues.length,
       },
     });
     expect(queuesRead()).toEqual(SUPPORT_QUEUE_NAMES);
+  });
+
+  /*
+   * #12927: with no consumer, a scheduled-job queue shows nothing waiting
+   * and nothing failing: the overview counts it by its workers instead,
+   * and never as healthy.
+   */
+  test("a queue no server works, or whose scheduled jobs are overdue, is never healthy", async () => {
+    jest
+      .spyOn(QueueLiveness, "read")
+      .mockImplementation(
+        async (data: {
+          queueNames: Array<QueueName>;
+        }): Promise<Array<QueueLivenessAnswer>> => {
+          return data.queueNames.map(
+            (queueName: QueueName): QueueLivenessAnswer => {
+              if (queueName === QueueName.WorkerCritical) {
+                return { queueName, workers: 0, releases: [], overdue: 9 };
+              }
+
+              if (queueName === QueueName.Worker) {
+                return {
+                  queueName,
+                  workers: 2,
+                  releases: [{ release: "14.0.108", workers: 2 }],
+                  overdue: 4,
+                };
+              }
+
+              if (queueName === QueueName.Workflow) {
+                return { queueName, workers: null, releases: [], overdue: 0 };
+              }
+
+              return {
+                queueName,
+                workers: 1,
+                releases: [{ release: "14.0.108", workers: 1 }],
+                overdue: 0,
+              };
+            },
+          );
+        },
+      );
+    jest
+      .spyOn(Queue, "getQueueStats")
+      .mockResolvedValue(queueStats({ delayed: 3 }));
+
+    const summary: JSONObject = await getHealthSummary();
+
+    expect(summary["queues"]).toEqual({
+      totalQueues: SUPPORT_QUEUE_NAMES.length,
+      healthyQueues: SUPPORT_QUEUE_NAMES.length - 2,
+      failingQueues: 0,
+      unavailableQueues: 0,
+      withoutWorkersQueues: 1,
+      overdueQueues: 1,
+      workersUnknownQueues: 1,
+      failedJobs: 0,
+      waitingJobs: 0,
+      delayedJobs: 3 * SUPPORT_QUEUE_NAMES.length,
+    });
   });
 
   test("one unreachable datastore never blanks the others", async () => {
@@ -1054,6 +1122,9 @@ describe("the overview roll-up", () => {
         healthyQueues: 0,
         failingQueues: 0,
         unavailableQueues: SUPPORT_QUEUE_NAMES.length,
+        withoutWorkersQueues: 0,
+        overdueQueues: 0,
+        workersUnknownQueues: SUPPORT_QUEUE_NAMES.length,
         failedJobs: 0,
         waitingJobs: 0,
         delayedJobs: 0,

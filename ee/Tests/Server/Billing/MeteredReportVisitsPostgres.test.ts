@@ -11,7 +11,7 @@ import {
   expect,
   test,
 } from "@jest/globals";
-import { DataSource } from "typeorm";
+import { DataSource } from "Common/node_modules/typeorm";
 
 /*
  * WHICH PROJECTS THE DAILY USAGE REPORT VISITS, ON A REAL, MIGRATED

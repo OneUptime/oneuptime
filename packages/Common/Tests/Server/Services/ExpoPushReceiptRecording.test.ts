@@ -234,6 +234,8 @@ describe("a push Expo accepts, sent with this deployment's Expo access token", (
         userOnCallLogTimelineId: TIMELINE_ID.toString(),
         // For the receipt's delivery metric (#6648): it was a page.
         isOnCallPage: true,
+        // The kind of phone, for what its receipt says of the server's push (#12936).
+        deviceType: deviceType,
       });
       expect(entry.sentAt).toBeGreaterThanOrEqual(before);
       expect(entry.sentAt).toBeLessThanOrEqual(after);

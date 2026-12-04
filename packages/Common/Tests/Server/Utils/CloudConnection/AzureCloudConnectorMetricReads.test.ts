@@ -25,6 +25,7 @@ import {
   SERVER_BUSY,
   SERVER_BUSY_CALL,
   armIdOf,
+  couldNotResolve,
   createFakeAzureMonitor,
   fakeDefinition,
   samplingTypeNotFound,
@@ -48,6 +49,7 @@ const DAY_MS: number = 24 * 60 * 60 * 1000;
 const PLAN_TYPE: string = "Microsoft.Web/serverFarms";
 const FRONT_DOOR_TYPE: string = "Microsoft.Cdn/profiles";
 const COSMOS_TYPE: string = "Microsoft.DocumentDB/databaseAccounts";
+const NIC_TYPE: string = "Microsoft.Network/networkInterfaces";
 
 const connector: AzureCloudConnector = new AzureCloudConnector();
 
@@ -146,6 +148,14 @@ const DEFINITIONS: Record<string, Array<JSONObject>> = {
       served: ["Total"],
     }),
   ],
+  [NIC_TYPE]: [
+    "BytesReceivedRate",
+    "BytesSentRate",
+    "PacketsReceivedRate",
+    "PacketsSentRate",
+  ].map((name: string): JSONObject => {
+    return fakeDefinition({ name, primary: "Total", served: BYTES });
+  }),
   [COSMOS_TYPE]: [
     fakeDefinition({
       name: "TotalRequests",
@@ -267,6 +277,7 @@ function fakeAzure(options: FakeAzureMonitorOptions = {}): FakeAzureMonitor {
       metric: string;
       aggregations: Array<string>;
       attempt: number;
+      call: FakeMonitorCall;
     }): FakeMetricError | null => {
       return options.metricError?.(data) || unservedError(data);
     },
@@ -282,6 +293,7 @@ async function read(
   fake: FakeAzureMonitor,
   state: CloudConnectionPullState = {},
   at: Date = NOW,
+  knownResources: Array<CloudKnownResource> = KNOWN,
 ): Promise<ReadOutcome> {
   const waits: Array<number> = [];
   const result: CloudReadResult = await connector.read(settings(), {
@@ -297,7 +309,7 @@ async function read(
     },
     // Listed just now: this read reads the resources it holds.
     state: { ...state, inventoryAt: at.toISOString() },
-    knownResources: KNOWN,
+    knownResources,
     serviceName: "Microsoft Azure",
     connectionId: "33333333-3333-4333-8333-333333333333",
     maxRequests: 3000,
@@ -612,5 +624,309 @@ describe("the issue's tenant, read through the connection", () => {
       }).length,
     ).toBeGreaterThan(batchesBefore);
     expect(third.result.warnings).toHaveLength(1);
+  });
+});
+
+/*
+ * ---- NETWORK INTERFACES AZURE MONITOR CANNOT RESOLVE (#12990) ----------
+ *
+ * A subscription's network interfaces in North Central US: three VMs', and
+ * the network interface of a private endpoint, which Azure Monitor answers
+ * every metric asked of that it could not resolve the resource - in the
+ * worst case, every resource of its batch too. Read after read, with the
+ * state each read hands the next. Synthetic ids and names throughout.
+ */
+
+const VM_NICS: Array<string> = ["vm-web-nic", "vm-api-nic", "vm-jobs-nic"].map(
+  (name: string): string => {
+    return armIdOf({ type: NIC_TYPE, name });
+  },
+);
+const ENDPOINT_NIC_NAME: string =
+  "pe-orders-db.nic.0f3c5d2e-7a41-4b8e-9c6d-2e1f0a9b8c7d";
+const ENDPOINT_NIC: string = armIdOf({
+  type: NIC_TYPE,
+  name: ENDPOINT_NIC_NAME,
+});
+const NIC_KNOWN: Array<CloudKnownResource> = [
+  VM_NICS[0]!,
+  ENDPOINT_NIC,
+  VM_NICS[1]!,
+  VM_NICS[2]!,
+].map((armId: string): CloudKnownResource => {
+  return known(armId, "northcentralus");
+});
+const NIC_WRITTEN: Array<string> = [
+  "bytesreceivedrate",
+  "bytessentrate",
+  "packetsreceivedrate",
+  "packetssentrate",
+].map((metric: string): string => {
+  return `azure_${metric}_total`;
+});
+
+function isAbout(resourceIds: Array<string>, armId: string): boolean {
+  return resourceIds.some((resourceId: string): boolean => {
+    return resourceId.toLowerCase() === armId.toLowerCase();
+  });
+}
+
+// What each VM's network interface had written of it.
+function writtenOfVms(result: CloudReadResult): Array<string> {
+  return written(result).filter((line: string): boolean => {
+    return line.startsWith("vm-");
+  });
+}
+
+const EVERY_VM_METRIC: Array<string> = [
+  "vm-api-nic",
+  "vm-jobs-nic",
+  "vm-web-nic",
+].flatMap((name: string): Array<string> => {
+  return NIC_WRITTEN.map((metric: string): string => {
+    return `${name} ${metric}`;
+  });
+});
+
+function nicCallsSince(
+  fake: FakeAzureMonitor,
+  from: number,
+): Array<FakeMonitorCall> {
+  return fake.calls.slice(from).filter((call: FakeMonitorCall): boolean => {
+    return call.metrics.includes("BytesReceivedRate");
+  });
+}
+
+describe("a network interface Azure Monitor cannot resolve, read through the connection (#12990)", () => {
+  test("Azure answering its whole batch so: every other interface is written, it is said once - by name, in Azure's words - and it is not asked about for a day", async () => {
+    // As the issue's tenant saw it, at its worst: the batch's every resource answered with the one.
+    const fake: FakeAzureMonitor = fakeAzure({
+      metricError: (data: { call: FakeMonitorCall }) => {
+        return isAbout(data.call.resourceIds, ENDPOINT_NIC)
+          ? couldNotResolve(ENDPOINT_NIC)
+          : null;
+      },
+    });
+    const first: ReadOutcome = await read(fake, {}, NOW, NIC_KNOWN);
+
+    expect(first.result.warnings).toEqual([
+      `Azure Monitor could not resolve 1 resource, so it has no metrics of it: ${ENDPOINT_NIC_NAME}. ${couldNotResolve(ENDPOINT_NIC).errorMessage} Its metrics are not asked for again until 2026-10-22.`,
+    ]);
+    // Nothing lost of the others: each asked again on its own, at once.
+    expect(writtenOfVms(first.result)).toEqual(EVERY_VM_METRIC);
+    expect(written(first.result).join("\n")).not.toContain("pe-orders-db");
+
+    for (const vm of VM_NICS) {
+      expect(statusOf(first.result, vm)).toBeUndefined();
+    }
+
+    const status: CloudResourceMetricStatus | undefined = statusOf(
+      first.result,
+      ENDPOINT_NIC,
+    );
+
+    expect(status?.failed).toBeUndefined();
+    expect(
+      Object.values(status?.metrics || {}).map(
+        (metric: {
+          name: string;
+          kind: string;
+          until?: string | undefined;
+        }) => {
+          return `${metric.name} ${metric.kind} ${metric.until}`;
+        },
+      ),
+    ).toEqual(
+      [
+        "BytesReceivedRate",
+        "BytesSentRate",
+        "PacketsReceivedRate",
+        "PacketsSentRate",
+      ].map((name: string): string => {
+        return `${name} ${CloudMetricNotReadKind.Unsupported} ${new Date(NOW.getTime() + DAY_MS).toISOString()}`;
+      }),
+    );
+    // No refusal of the type's batches: the next read batches the rest.
+    expect(first.result.nextState.azureMetricBatchesOff).toEqual({});
+
+    // Five minutes on: not asked, nothing said - the others in one batch again.
+    const before: number = fake.calls.length;
+    const soon: Date = new Date(NOW.getTime() + 5 * 60 * 1000);
+    const second: ReadOutcome = await read(
+      fake,
+      first.result.nextState,
+      soon,
+      NIC_KNOWN,
+    );
+    const asked: Array<FakeMonitorCall> = nicCallsSince(fake, before);
+
+    expect(second.result.warnings).toEqual([]);
+    expect(
+      asked.map((call: FakeMonitorCall): string => {
+        return `${call.isBatch ? "batch" : "one"}:${call.resourceIds.length}`;
+      }),
+    ).toEqual(["batch:3"]);
+    expect(
+      asked.some((call: FakeMonitorCall): boolean => {
+        return isAbout(call.resourceIds, ENDPOINT_NIC);
+      }),
+    ).toBe(false);
+    expect(writtenOfVms(second.result)).toEqual(EVERY_VM_METRIC);
+    expect(statusOf(second.result, ENDPOINT_NIC)?.metrics).toEqual(
+      status?.metrics,
+    );
+  });
+
+  test("a day on it is asked again, and said again once; once Azure answers for it, it is read as any other and nothing is kept of it", async () => {
+    let isResolved: boolean = false;
+    const fake: FakeAzureMonitor = fakeAzure({
+      metricError: (data: { resourceId: string }) => {
+        return !isResolved && isAbout([data.resourceId], ENDPOINT_NIC)
+          ? couldNotResolve(ENDPOINT_NIC)
+          : null;
+      },
+    });
+    const first: ReadOutcome = await read(fake, {}, NOW, NIC_KNOWN);
+
+    expect(first.result.warnings).toHaveLength(1);
+
+    const tomorrow: Date = new Date(NOW.getTime() + DAY_MS + 5 * 60 * 1000);
+    const before: number = fake.calls.length;
+    const second: ReadOutcome = await read(
+      fake,
+      first.result.nextState,
+      tomorrow,
+      NIC_KNOWN,
+    );
+
+    // Asked again with the others, in their batch: answered alone so, the others read.
+    expect(
+      nicCallsSince(fake, before).map((call: FakeMonitorCall): string => {
+        return `${call.isBatch ? "batch" : "one"}:${call.resourceIds.length}`;
+      }),
+    ).toEqual(["batch:4"]);
+    expect(second.result.warnings).toEqual([
+      expect.stringMatching(
+        /^Azure Monitor could not resolve 1 resource, so it has no metrics of it: pe-orders-db\.nic\.0f3c5d2e-7a41-4b8e-9c6d-2e1f0a9b8c7d\. .* Its metrics are not asked for again until 2026-10-23\.$/,
+      ),
+    ]);
+    expect(writtenOfVms(second.result)).toEqual(EVERY_VM_METRIC);
+    expect(
+      statusOf(second.result, ENDPOINT_NIC)?.metrics?.["bytesreceivedrate"]
+        ?.since,
+    ).toBe(NOW.toISOString());
+
+    // Azure resolves it now: a day on, it is read, and nothing is kept or said of it.
+    isResolved = true;
+
+    const later: Date = new Date(tomorrow.getTime() + DAY_MS + 5 * 60 * 1000);
+    const third: ReadOutcome = await read(
+      fake,
+      second.result.nextState,
+      later,
+      NIC_KNOWN,
+    );
+
+    expect(third.result.warnings).toEqual([]);
+    expect(written(third.result)).toEqual(
+      expect.arrayContaining(
+        NIC_WRITTEN.map((metric: string): string => {
+          return `${ENDPOINT_NIC_NAME} ${metric}`;
+        }),
+      ),
+    );
+    expect(statusOf(third.result, ENDPOINT_NIC)).toBeUndefined();
+  });
+
+  test("however many it cannot resolve, and however many metrics each was asked for, the read says so in one warning that names them", async () => {
+    const other: string = armIdOf({
+      type: NIC_TYPE,
+      name: "pe-cache.nic.7d1e2f3a-4b5c-4d6e-8f70-819a2b3c4d5e",
+    });
+    const fake: FakeAzureMonitor = fakeAzure({
+      metricError: (data: { resourceId: string }) => {
+        const named: string | undefined = [ENDPOINT_NIC, other].find(
+          (armId: string): boolean => {
+            return isAbout([data.resourceId], armId);
+          },
+        );
+
+        return named ? couldNotResolve(named) : null;
+      },
+    });
+    const { result } = await read(fake, {}, NOW, [
+      ...NIC_KNOWN,
+      known(other, "northcentralus"),
+    ]);
+
+    expect(result.warnings).toEqual([
+      `Azure Monitor could not resolve 2 resources, so it has no metrics of them: ${ENDPOINT_NIC_NAME} and pe-cache.nic.7d1e2f3a-4b5c-4d6e-8f70-819a2b3c4d5e. ${couldNotResolve(ENDPOINT_NIC).errorMessage} Their metrics are not asked for again until 2026-10-22.`,
+    ]);
+    // Each of the two kept as not served, every metric of it.
+    expect(Object.keys(statusOf(result, other)?.metrics || {})).toHaveLength(4);
+    expect(writtenOfVms(result)).toEqual(EVERY_VM_METRIC);
+  });
+
+  test("a network interface the inventory found is a private endpoint's is never asked about, and nothing is said of it; what earlier reads kept of it is dropped", async () => {
+    const fake: FakeAzureMonitor = fakeAzure({
+      metricError: (data: { call: FakeMonitorCall }) => {
+        return isAbout(data.call.resourceIds, ENDPOINT_NIC)
+          ? couldNotResolve(ENDPOINT_NIC)
+          : null;
+      },
+    });
+    const { result } = await read(
+      fake,
+      {
+        azureResourcesWithoutMetrics: [ENDPOINT_NIC.toLowerCase()],
+        azureMetricStatus: {
+          [ENDPOINT_NIC.toLowerCase()]: {
+            metrics: {
+              bytesreceivedrate: {
+                name: "BytesReceivedRate",
+                kind: CloudMetricNotReadKind.Unsupported,
+                error: couldNotResolve(ENDPOINT_NIC).errorMessage.slice(0, 120),
+                since: NOW.toISOString(),
+                at: NOW.toISOString(),
+                until: new Date(NOW.getTime() - 60 * 1000).toISOString(),
+              },
+            },
+          },
+        },
+      },
+      NOW,
+      NIC_KNOWN,
+    );
+
+    expect(
+      fake.calls.some((call: FakeMonitorCall): boolean => {
+        return isAbout(call.resourceIds, ENDPOINT_NIC);
+      }),
+    ).toBe(false);
+    expect(
+      nicCallsSince(fake, 0).map((call: FakeMonitorCall): string => {
+        return `${call.isBatch ? "batch" : "one"}:${call.resourceIds.length}`;
+      }),
+    ).toEqual(["batch:3"]);
+    expect(result.warnings).toEqual([]);
+    expect(writtenOfVms(result)).toEqual(EVERY_VM_METRIC);
+    expect(statusOf(result, ENDPOINT_NIC)).toBeUndefined();
+    // Still known to have none: the inventory says otherwise, not a read.
+    expect(result.nextState.azureResourcesWithoutMetrics).toEqual([
+      ENDPOINT_NIC.toLowerCase(),
+    ]);
+    // Still listed among the subscription's resources.
+    expect(
+      result.resources.some(
+        (resource: {
+          resource: { providerResourceId?: string | undefined };
+        }) => {
+          return (
+            String(resource.resource.providerResourceId || "").toLowerCase() ===
+            ENDPOINT_NIC.toLowerCase()
+          );
+        },
+      ),
+    ).toBe(true);
   });
 });

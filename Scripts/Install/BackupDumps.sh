@@ -284,28 +284,73 @@ backup_dumps_free_bytes() {
     df -Pk "$1" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { printf "%.0f\n", $4 * 1024 }'
 }
 
+# The size of the file system that holds <folder>, in bytes, or nothing when
+# df cannot say.
+backup_dumps_disk_bytes() {
+    df -Pk "$1" 2>/dev/null | awk 'NR == 2 && $2 ~ /^[0-9]+$/ { printf "%.0f\n", $2 * 1024 }'
+}
+
+# What a scheduled backup leaves free on the disk of <folder> besides its
+# dump (#12897): 2 GB, or a tenth of a disk smaller than 20 GB. Nothing when
+# df cannot say.
+BACKUP_DUMPS_RESERVE_BYTES=2147483648
+backup_dumps_reserve_bytes() {
+    local disk
+
+    disk="$(backup_dumps_disk_bytes "$1")"
+
+    if [ -z "$disk" ]; then
+        return 0
+    fi
+
+    if [ $((disk / 10)) -lt "$BACKUP_DUMPS_RESERVE_BYTES" ]; then
+        printf '%s\n' "$((disk / 10))"
+    else
+        printf '%s\n' "$BACKUP_DUMPS_RESERVE_BYTES"
+    fi
+}
+
 # Whether <folder> has room for one more dump: the newest one's size and a
-# fifth more. When it has not, it says why and returns 1. With no dump yet to
-# go by, or a df that cannot say, there is nothing to compare: it returns 0.
+# fifth more, and [reserve] bytes still free after it (a scheduled run's,
+# backup_dumps_reserve_bytes, #12897). With no dump yet, [estimate] bytes
+# stand for one: the size of the database, which a scheduled run reads, and
+# which its compressed dump never comes near. When it has no room, it says
+# why and returns 1. With nothing to go by - no dump, no estimate and no
+# reserve - or a df that cannot say, it returns 0.
 backup_dumps_have_room() {
+    local reserve="${2:-0}" estimate="${3:-}"
     local newest size free needed
 
     newest="$(backup_dumps_newest "$1")"
     free="$(backup_dumps_free_bytes "$1")"
 
-    if [ -z "$newest" ] || [ -z "$free" ]; then
+    if [ -z "$free" ]; then
         return 0
     fi
 
-    size="$(backup_dump_size "$1/$newest")"
-    needed=$((size + size / 5))
-
-    if [ "$free" -lt "$needed" ]; then
-        echo "$1 has $(backup_dump_human_size "$free") free, and the last dump, $newest, is $(backup_dump_human_size "$size"), so the next one needs about $(backup_dump_human_size "$needed"): its size and a fifth more, so that it does not fill the disk."
-        return 1
+    if [ -n "$newest" ]; then
+        size="$(backup_dump_size "$1/$newest")"
+        needed=$((size + size / 5))
+    else
+        size="${estimate:-0}"
+        needed="$size"
     fi
 
-    return 0
+    if [ "$free" -ge $((needed + reserve)) ]; then
+        return 0
+    fi
+
+    if [ -n "$newest" ] && [ "$reserve" -eq 0 ]; then
+        echo "$1 has $(backup_dump_human_size "$free") free, and the last dump, $newest, is $(backup_dump_human_size "$size"), so the next one needs about $(backup_dump_human_size "$needed"): its size and a fifth more, so that it does not fill the disk."
+    elif [ -n "$newest" ]; then
+        echo "$1 has $(backup_dump_human_size "$free") free, and the last dump, $newest, is $(backup_dump_human_size "$size"), so the next one needs about $(backup_dump_human_size "$needed"): its size and a fifth more, and a scheduled backup leaves $(backup_dump_human_size "$reserve") free on the disk besides, so that it never fills the disk the database lives on."
+    elif [ "$size" -gt 0 ]; then
+        echo "$1 has $(backup_dump_human_size "$free") free, and the database is $(backup_dump_human_size "$size"), which its first dump could need, and a scheduled backup leaves $(backup_dump_human_size "$reserve") free on the disk besides, so that it never fills the disk the database lives on. Once npm run backup has made a dump here, scheduled backups go by its size instead."
+    else
+        echo "$1 has $(backup_dump_human_size "$free") free, and a scheduled backup leaves $(backup_dump_human_size "$reserve") free on the disk besides its dump, so that it never fills the disk the database lives on."
+    fi
+
+    return 1
 }
 
 # Deletes from <folder> the dumps made more than <days> days before the dump

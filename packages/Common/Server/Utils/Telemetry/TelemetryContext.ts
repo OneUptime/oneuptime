@@ -95,7 +95,7 @@ export default class TelemetryContext {
     fn: () => T,
   ): T {
     if (DisableTelemetry) {
-      return fn();
+      return this.runWithRequestIdOnly(attributes, fn, { isolated: false });
     }
 
     const inherited: Record<string, string | number | boolean> =
@@ -122,7 +122,7 @@ export default class TelemetryContext {
     fn: () => T,
   ): T {
     if (DisableTelemetry) {
-      return fn();
+      return this.runWithRequestIdOnly(attributes, fn, { isolated: true });
     }
 
     const store: TelemetryContextStore = {
@@ -132,6 +132,32 @@ export default class TelemetryContext {
     this.mergeInto(store.attributes, attributes);
 
     return this.storage.run(store, fn);
+  }
+
+  /*
+   * With telemetry disabled - Docker Compose's default - nothing reads this
+   * context but the request reference every log line of a request carries
+   * (Logger, #12829). So only a request's id is kept: a scope that names
+   * one runs with a store holding it alone, an isolated scope inside a
+   * request runs with an empty one, and any other scope runs in the scope
+   * it is in.
+   */
+  private static runWithRequestIdOnly<T>(
+    attributes: TelemetryContextAttributes,
+    fn: () => T,
+    options: { isolated: boolean },
+  ): T {
+    const requestId: TelemetryContextAttributeValue = attributes.requestId;
+
+    if (typeof requestId === "string" && requestId.length > 0) {
+      return this.storage.run({ attributes: { requestId: requestId } }, fn);
+    }
+
+    if (options.isolated && this.storage.getStore()) {
+      return this.storage.run({ attributes: {} }, fn);
+    }
+
+    return fn();
   }
 
   /**

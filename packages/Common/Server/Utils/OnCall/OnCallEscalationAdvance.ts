@@ -37,6 +37,9 @@ import { OnCallLevelInFlight } from "./OnCallLevelsInFlight";
 import OnCallMoveOnsInFlight, {
   OnCallMoveOnInFlight,
 } from "./OnCallMoveOnsInFlight";
+import OnCallPolicyOffHours, {
+  OnCallPolicyScheduleOffHours,
+} from "./OnCallPolicyOffHours";
 import {
   getOnCallLevelsBefore,
   getOnCallPolicyFirstLevel,
@@ -86,6 +89,16 @@ import {
  * would only wait: the run ends there, saying nobody was paged. A pass that
  * reached somebody repeats as its policy says.
  *
+ * UNLESS NOBODY WAS MEANT TO BE ON CALL (#12654). When a schedule its rules
+ * page covers only its layers' active hours and is outside them - its off
+ * hours - the pass that reached nobody waits for the schedule's on-call
+ * hours to begin, and pages again from the first level then
+ * (OnCallDutyPolicyExecutionLogService.holdRunForOnCallHours): a page at
+ * 22:00 to a team on call from 08:00 reaches them at 08:00, rather than
+ * ending having notified nobody. Several schedules in their off hours: the
+ * first whose hours begin. A test page says what a page does now, and does
+ * not wait.
+ *
  * A LATER LEVEL PICKED BY THE PERSON ESCALATING. Somebody who escalates their
  * page may pick which later level to page (OnCallPagePassOn's level choice):
  * the run moves on to that level instead of the next, and each level
@@ -126,6 +139,11 @@ export enum OnCallEscalationAdvanceKind {
   PolicyStartedAgain = "PolicyStartedAgain",
   // Nothing was left: the run ended.
   Ended = "Ended",
+  /*
+   * The pass reached nobody, with a schedule of the policy in its off
+   * hours: the run waits for its on-call hours to begin (#12654).
+   */
+  HeldForOnCallHours = "HeldForOnCallHours",
 }
 
 export interface OnCallEscalationAdvanceRule {
@@ -627,6 +645,17 @@ export default class OnCallEscalationAdvance {
        * The run ends here, as one that went through every rule.
        */
       if (!hasPassReachedAnybody) {
+        /*
+         * Nobody was meant to be on call: a schedule of the policy is in
+         * its off hours. The run waits for its on-call hours to begin.
+         */
+        const held: OnCallEscalationAdvanceResult | null =
+          await this.holdForOnCallHours({ run: run });
+
+        if (held) {
+          return held;
+        }
+
         logger.debug(
           `Execution log ${runId.toString()} went through a pass that paged nobody; not repeating it.`,
           {
@@ -1290,6 +1319,65 @@ export default class OnCallEscalationAdvance {
       status: OnCallDutyPolicyStatus.Completed,
       statusMessage: statusMessage,
     });
+  }
+
+  /*
+   * A pass that reached nobody, held until a schedule of the run's policy
+   * begins its on-call hours (#12654): the run waits, and pages again from
+   * its first level then. Null when none of its schedules is in its off
+   * hours - or the run is a test page, which says what a page does now and
+   * does not wait: the run ends as one that reached nobody does. A run that
+   * ended meanwhile - its record acknowledged - is left as it is.
+   */
+  private static async holdForOnCallHours(data: {
+    run: OnCallDutyPolicyExecutionLog;
+  }): Promise<OnCallEscalationAdvanceResult | null> {
+    const run: OnCallDutyPolicyExecutionLog = data.run;
+
+    if (isOnCallTestPage(run) || !run.onCallDutyPolicyId || !run.projectId) {
+      return null;
+    }
+
+    const now: Date = OneUptimeDate.getCurrentDate();
+
+    const offHours: OnCallPolicyScheduleOffHours | null =
+      await OnCallPolicyOffHours.getFirstToBegin({
+        projectId: run.projectId,
+        onCallDutyPolicyId: run.onCallDutyPolicyId,
+        at: now,
+      });
+
+    if (!offHours) {
+      return null;
+    }
+
+    const isHeld: boolean =
+      await OnCallDutyPolicyExecutionLogService.holdRunForOnCallHours({
+        run: run,
+        pagingStartsAt: offHours.onCallHoursBeginAt,
+        scheduleName: offHours.scheduleName,
+        timezone: offHours.timezone,
+        now: now,
+      });
+
+    if (!isHeld) {
+      logger.debug(
+        `Execution log ${run.id!.toString()} ended before it could wait for the on-call hours of schedule ${offHours.scheduleId.toString()}.`,
+        { projectId: run.projectId.toString() } as LogAttributes,
+      );
+
+      return { kind: OnCallEscalationAdvanceKind.NotClaimed, pagedUserIds: [] };
+    }
+
+    logger.debug(
+      `Execution log ${run.id!.toString()} reached nobody: schedule ${offHours.scheduleId.toString()} is in its off hours. It waits until ${offHours.onCallHoursBeginAt.toISOString()}.`,
+      { projectId: run.projectId.toString() } as LogAttributes,
+    );
+
+    return {
+      kind: OnCallEscalationAdvanceKind.HeldForOnCallHours,
+      pagedUserIds: [],
+    };
   }
 
   /*

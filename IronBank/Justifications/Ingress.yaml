@@ -18,238 +18,313 @@
 - id: CVE-2026-118764
   package: minimatch
   justification: >-
-    Not exploitable here. GHSA-g3hv-75wg-m249 is a denial of service that needs
-    an attacker-supplied glob pattern and optimizationLevel 2 or higher, which
-    runs firstPhasePreProcess. The ingress takes no glob pattern from a user or
-    the network, and OneUptime's code does not import minimatch. The 5.1.9 copy
-    (filelist, used by the command-line tool of ejs, which the server does not
-    run) is flagged by version range only: it contains neither
-    firstPhasePreProcess nor optimizationLevel. The 9.0.9 copy defaults to
-    optimizationLevel 1; glob raises it to 2, and its only caller here is
-    TypeORM's directory loader, which OneUptime does not reach: its data source
-    passes classes, not path strings. The 10.2.6 copy is npm's own, used only to
-    start the server. The first patched release, 11.0.1, is a major-version
-    change for every copy here.
+    Not exploitable here. GHSA-g3hv-75wg-m249 is a denial of service that
+    needs an attacker-supplied glob pattern and optimizationLevel 2 or
+    higher, which runs firstPhasePreProcess. The ingress takes no glob
+    pattern from a user or the network, and OneUptime's code does not import
+    minimatch. The 9.0.9 copy defaults to optimizationLevel 1; glob raises
+    it to 2, and its only caller here is TypeORM's directory loader, which
+    OneUptime does not reach: its data source passes classes, not path
+    strings. The 10.2.6 copy is npm's own, and the image never runs npm:
+    since 18.1.0 run.sh starts the certificate sidecar's start script
+    itself, which execs node. The first patched release, 11.0.1, is a
+    major-version change for both copies.
 - id: CVE-2026-118773
   package: glob
   justification: >-
-    Not exploitable here. GHSA-3g3m-2fjr-6pw4 affects callers that rely on the
-    signal option (an AbortSignal) to bound a glob walk: after the abort, the
-    walk carries on in the background. The 10.5.0 copy's only caller here is
-    TypeORM's directory loader, which calls glob.sync with no signal, and
-    OneUptime does not reach it: its data source passes classes, not path
-    strings. The 13.0.6 copy is npm's own, used only to start the server.
-- id: CVE-2026-137199
-  package: cross-spawn
+    Not exploitable here. GHSA-3g3m-2fjr-6pw4 affects callers that rely on
+    the signal option (an AbortSignal) to bound a glob walk: after the
+    abort, the walk carries on in the background. The 10.5.0 copy's only
+    caller here is TypeORM's directory loader, which calls glob.sync with no
+    signal, and OneUptime does not reach it: its data source passes classes,
+    not path strings.
+- id: CVE-2026-137196
+  package: glob
   justification: >-
-    Not exploitable here, and already fixed in OneUptime 18.1.0 (cross-spawn
-    7.1.2). GHSA-ghv9-86vm-4v8m is Windows-only command injection when spawning
-    batch files (.bat/.cmd); this image runs on Linux (Alpine). It appears in
-    preflight only because IronBank/Ingress/hardening_manifest.yaml pins the
-    published 16.0.0 release until 18.1.0 is published. Remove this entry once
-    Iron Bank pins 18.1.0.
-- id: CVE-2026-137200
-  package: engine.io
+    Not exploitable here. The copy flagged, 13.0.7, is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/glob), copied from the
+    release with Node.js, and the image never runs npm: since 18.1.0 run.sh
+    starts the certificate sidecar's start script itself, which execs node.
+    OneUptime's code does not import glob. The first patched release,
+    14.0.6, is outside the range npm declares (^13.0.6 in npm 12.2.3, its
+    newest release, checked on 2026-12-04), so the release's build, which
+    moves npm's bundled dependencies to the newest versions npm accepts,
+    cannot take it.
+- id: CVE-2026-140006
+  package: minimatch
   justification: >-
-    Not exploitable here, and already fixed in OneUptime 18.1.0 (engine.io
-    6.6.13 in packages/Common). The Ingress image runs nginx and a small
-    certificate-management helper and never starts a Socket.IO server.
-    GHSA-v775-f652-7rv6 appears in preflight only because
-    IronBank/Ingress/hardening_manifest.yaml pins the published 16.0.0 release
-    until 18.1.0 is published. Remove this entry once Iron Bank pins 18.1.0.
-# OpenSSL: libcrypto3, libssl3 and openssl are one Alpine build of it, so each
-# advisory is a finding in all three. Iron Bank's base image has every one of
-# these at 3.5.9-r1, but the image's apk upgrade installs 3.5.9-r2, and
-# NewFindings.js counts a finding as inherited only at the base image's own
-# version, so it lists them as new. No OpenSSL package fixes them yet. Remove
-# them once the run lists them as matching nothing: when OpenSSL is fixed, or
-# when the base image has the image's OpenSSL and they are inherited again.
-- id: CVE-2026-107493
-  package: libcrypto3
+    Not exploitable here. The ingress takes no glob pattern from a user or
+    the network, and OneUptime's code does not import minimatch. The 9.0.9
+    copy's only caller here is glob, whose only caller is TypeORM's
+    directory loader, which OneUptime does not reach: its data source passes
+    classes, not path strings. The 10.2.6 copy is npm's own, and the image
+    never runs npm: since 18.1.0 run.sh starts the certificate sidecar's
+    start script itself, which execs node. The first patched release,
+    11.0.8, is a major-version change for both copies, and outside the range
+    npm declares (^10.2.5 in npm 12.2.3).
+- id: CVE-2026-140230
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-107493
-  package: libssl3
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140231
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-107493
-  package: openssl
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140234
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-107494
-  package: libcrypto3
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140235
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-107494
-  package: libssl3
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140236
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-107494
-  package: openssl
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140237
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-121482
-  package: libcrypto3
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140238
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-121482
-  package: libssl3
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140239
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-121482
-  package: openssl
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140240
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-124709
-  package: libcrypto3
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140241
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-124709
-  package: libssl3
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140244
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-124709
-  package: openssl
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140245
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-35190
-  package: libcrypto3
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140246
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-35190
-  package: libssl3
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140247
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-35190
-  package: openssl
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140248
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-84786
-  package: libcrypto3
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140249
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-84786
-  package: libssl3
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140250
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-84786
-  package: openssl
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140251
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-95690
-  package: libcrypto3
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140252
+  package: tar
   justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-95690
-  package: libssl3
-  justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
-- id: CVE-2026-95690
-  package: openssl
-  justification: >-
-    No fix is released. Iron Bank's base image (opensource/nginx/nginx-alpine
-    1.30.3) has this OpenSSL advisory too, at 3.5.9-r1; the image's apk upgrade
-    installs Alpine 3.24's newest OpenSSL, 3.5.9-r2, which does not fix this
-    advisory. Grype matches it to OpenSSL 3.5.9 through NVD; Alpine's security
-    database, which Trivy reads, lists no fixed package. The image takes the
-    fix with the first OpenSSL package Alpine publishes with it.
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-04),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.

@@ -32,6 +32,14 @@ export enum InstanceHealthLogEventType {
   QueueBacklogNotification = "QueueBacklogNotification",
   PostgresConnectionCapacityNotification = "PostgresConnectionCapacityNotification",
   ProbeBacklogNotification = "ProbeBacklogNotification",
+  /*
+   * A service's log level a master admin raised for a while in OneUptime
+   * Health > Diagnostic Logs, ended early, or that ran out (#12835,
+   * Server/Utils/RaisedLogLevelAudit).
+   */
+  LogLevelRaised = "LogLevelRaised",
+  LogLevelRaiseEnded = "LogLevelRaiseEnded",
+  LogLevelRaiseRanOut = "LogLevelRaiseRanOut",
 }
 
 export enum InstanceHealthLogStatus {

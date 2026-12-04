@@ -28,6 +28,7 @@ import {
   PRODUCTION_POOL_ID,
   SCRAPE_1_NOW_SECONDS,
   UNNAMED_POOL_ID,
+  XCP_NG_AGENT_VERSION,
   parseOpenMetrics,
   readRecordedScrape,
   toAgentResourceMetrics,
@@ -428,7 +429,7 @@ describe("the XCP-ng Agent's data for a pool a probe connection reads", () => {
       "a probe reads the pool through `Paris connection`",
     );
     expect(item.feedInfoInMarkdown).toContain(
-      `Left out of its latest data: ${datapointsOfBlock(production).toLocaleString("en-US")} datapoints, from XCP-ng Agent \`0.165.0\`, reading Xen Orchestra \`Paris XO\`.`,
+      `Left out of its latest data: ${datapointsOfBlock(production).toLocaleString("en-US")} datapoints, from XCP-ng Agent \`${XCP_NG_AGENT_VERSION}\`, reading Xen Orchestra \`Paris XO\`.`,
     );
   });
 

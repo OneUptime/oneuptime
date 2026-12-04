@@ -55,22 +55,6 @@
     dynamic template data. Any other copy is never loaded by the server: a
     development dependency's (jest-config) or a front-end build's. No patched
     release exists.
-- id: CVE-2026-137199
-  package: cross-spawn
-  justification: >-
-    Not exploitable here, and already fixed in OneUptime 18.1.0 (cross-spawn
-    7.1.2). GHSA-ghv9-86vm-4v8m is Windows-only command injection when spawning
-    batch files (.bat/.cmd); this image runs on Linux (Alpine). It appears in
-    preflight only because IronBank/App/hardening_manifest.yaml pins the
-    published 16.0.0 release until 18.1.0 is published. Remove this entry once
-    Iron Bank pins 18.1.0.
-- id: CVE-2026-137200
-  package: engine.io
-  justification: >-
-    Already fixed in OneUptime 18.1.0 (engine.io 6.6.13 in packages/Common).
-    GHSA-v775-f652-7rv6 appears in preflight only because
-    IronBank/App/hardening_manifest.yaml pins the published 16.0.0 release
-    until 18.1.0 is published. Remove this entry once Iron Bank pins 18.1.0.
 # OpenSSL: libcrypto3, libssl3 and openssl are one Alpine build of it, so each
 # advisory is a finding in all three. Iron Bank's base image has every one of
 # these at 3.5.9-r0, but the image's apk upgrade installs 3.5.9-r1, and

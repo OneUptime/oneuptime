@@ -91,7 +91,7 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-Per terminare TLS su un tuo ingress controller, lascia `ssl.provision` disattivato e imposta solo `httpProtocol: https`.
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 :::
 
 **Ha funzionato quando** `https://oneuptime.example.com` si apre senza avvisi sul certificato. Il primo certificato di solito arriva in pochi minuti. Stai provando OneUptime su `localhost`? Salta questo passaggio: un certificato richiede un nome di dominio.
@@ -143,7 +143,7 @@ Controlla ogni container, `config.env`, che `HOST` raggiunga questo server, il c
 Esegui lo script di diagnostica del chart sul tuo cluster, come mostra la [guida alla risoluzione dei problemi del chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it). Legge soltanto, e termina con un riepilogo di ciò che ha trovato, prima il più grave.
 :::
 
-**Ha funzionato quando** il doctor termina con **Everything looks right.** ed esce con `0`. Esce con `1` quando c'è qualcosa da sistemare, e con `2` quando non è riuscito a fare i suoi controlli. Su Kubernetes, il riepilogo non ha alcun risultato `CRITICAL`.
+**Ha funzionato quando** il doctor termina con **Everything looks right.** ed esce con `0`. Esce con `1` quando c'è qualcosa da sistemare, e con `2` quando non è riuscito a fare i suoi controlli. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Monitorare qualcosa ed essere avvisati
 

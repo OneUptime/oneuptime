@@ -497,6 +497,7 @@ tests:
       host: oneuptime.example.com
       nginx.enabled: false
       ingress.enabled: true
+      ingress.className: nginx
     asserts:
       - hasDocuments:
           count: 1

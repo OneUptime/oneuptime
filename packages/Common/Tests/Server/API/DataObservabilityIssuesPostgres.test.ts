@@ -1,8 +1,14 @@
 import { mockRouter } from "./Helpers";
 import PostgresListRouteHarness from "./PostgresListRouteHarness";
 import DashboardHomeOverviewAPI from "../../../Server/API/DashboardHomeOverviewAPI";
-import DataObservabilityAPI from "../../../Server/API/DataObservabilityAPI";
+import DataObservabilityAPI, {
+  SCHEMA_CHANGE_EVENTS,
+} from "../../../Server/API/DataObservabilityAPI";
+import DataAssetFeedService from "../../../Server/Services/DataAssetFeedService";
 import DataAssetService from "../../../Server/Services/DataAssetService";
+import DataCheckService from "../../../Server/Services/DataCheckService";
+import QueryHelper from "../../../Server/Types/Database/QueryHelper";
+import Query from "../../../Server/Types/Database/Query";
 import DataObservabilityAttentionCount from "../../../Server/Utils/DataObservability/DataObservabilityAttentionCount";
 import DataObservabilityAttentionReader, {
   DataObservabilityAttention,
@@ -10,9 +16,16 @@ import DataObservabilityAttentionReader, {
 import DataObservabilityIssues from "../../../Server/Utils/DataObservability/DataObservabilityIssues";
 import DataObservabilityReadScope, {
   DataObservabilityScope,
+  withConditions,
 } from "../../../Server/Utils/DataObservability/DataObservabilityReadScope";
 import DataAsset from "../../../Models/DatabaseModels/DataAsset";
+import DataCheck from "../../../Models/DatabaseModels/DataCheck";
+import DataAssetFeed, {
+  DataAssetFeedEventType,
+} from "../../../Models/DatabaseModels/DataAssetFeed";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import Includes from "../../../Types/BaseDatabase/Includes";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../Types/Date";
 import {
   DASHBOARD_HOME_OVERVIEW_ROUTE,
@@ -29,18 +42,25 @@ import {
   getDataAssetFreshness,
   getDataAssetLateAt,
 } from "../../../Types/DataObservability/DataAssetFreshness";
+import { isDataAssetUnused } from "../../../Types/DataObservability/DataAssetReads";
 import {
   DATA_OBSERVABILITY_API_ROUTES,
   DataObservabilityIssueAlertFilter,
   DataObservabilityIssuesRequest,
   DataObservabilityIssuesResponse,
+  DataObservabilityOverview,
   DataObservabilityOverviewAsset,
+  DataObservabilityOverviewChange,
   DataObservabilityStoreSummary,
   MAX_DATA_OBSERVABILITY_ISSUES_PAGE,
+  SCHEMA_CHANGE_WINDOW_IN_DAYS,
 } from "../../../Types/DataObservability/DataObservabilityApiTypes";
 import {
   DataAttentionItem,
   DataAttentionKind,
+  DataCheckHealth,
+  DataCheckHealthAnswer,
+  sortDataAttentionItems,
 } from "../../../Types/DataObservability/DataObservabilityAttention";
 import { DataCheckType } from "../../../Types/DataObservability/DataCheckType";
 import { getDataPipelineLateAt } from "../../../Types/DataObservability/DataPipelineSchedule";
@@ -93,7 +113,10 @@ import {
  * memory. The same items, in the same order, with the same counts, owners
  * and databases; and the route reads none of the tables that are not late.
  * Home reads them in its one request now: its signal is set against the
- * Issues route, for every reader. The times - the route's, today's, and
+ * Issues route, for every reader. The Overview counts its figures - the
+ * tables, the dropped and the unused ones - instead of reading every table
+ * (#12987): they, and its schema changes, are set against today's
+ * computation for every reader too. The times - the routes', today's, and
  * Home's request with them and without - are printed.
  *
  * Opt in with RUN_POSTGRES_PICKER_SEARCH_TESTS=true against a database the
@@ -240,6 +263,7 @@ describePostgres(
         "DataAssetLabel",
         "DataAssetOwnerUser",
         "DataAssetOwnerTeam",
+        "DataAssetFeed",
         "DataCheck",
         "DataPipeline",
         "DataPipelineOwnerUser",
@@ -383,8 +407,16 @@ describePostgres(
           updateIntervalInSeconds: data.updateIntervalInSeconds,
         }),
         lastCollectedAt: new Date(NOW_MS - 5 * MINUTE),
+        /*
+         * Unread for ninety days to the millisecond - unused - and a moment
+         * short of it, not yet (isDataAssetUnused).
+         */
         unreadSince:
-          data.table.index % 6 === 0 ? new Date(NOW_MS - 90 * 24 * HOUR) : null,
+          data.table.index % 6 === 0
+            ? new Date(NOW_MS - 90 * 24 * HOUR)
+            : data.table.index % 6 === 3
+              ? new Date(NOW_MS - 90 * 24 * HOUR + 1)
+              : null,
         isDropped: data.isDropped,
         droppedAt: data.isDropped ? new Date(NOW_MS - 24 * HOUR) : null,
         version: 1,
@@ -851,6 +883,69 @@ describePostgres(
         );
       };
 
+    /*
+     * The tables' timelines (#12987): columns added over the last ten days -
+     * inside the Overview's window of seven, and before it - columns removed
+     * in the last hours, dropped tables' among them, and tables found, which
+     * are no schema change.
+     */
+    const seedTimelines: () => Promise<void> = async (): Promise<void> => {
+      const rows: Array<Dictionary<unknown>> = [];
+
+      const event: (
+        table: SeededTable,
+        type: DataAssetFeedEventType,
+        postedAt: Date,
+      ) => void = (
+        table: SeededTable,
+        type: DataAssetFeedEventType,
+        postedAt: Date,
+      ): void => {
+        rows.push({
+          _id: ObjectID.generate(),
+          projectId: project,
+          dataAssetId: table.id,
+          dataAssetFeedEventType: type,
+          feedInfoInMarkdown: `${type} on **${table.assetKey}**`,
+          displayColor: "#000000",
+          postedAt,
+          version: 1,
+        });
+      };
+
+      for (const table of tables) {
+        if (table.index % 40 === 1) {
+          event(
+            table,
+            DataAssetFeedEventType.ColumnAdded,
+            new Date(
+              NOW_MS -
+                (Math.floor(table.index / 40) % 10) * 24 * HOUR -
+                (table.index % 37) * MINUTE,
+            ),
+          );
+        }
+
+        if (table.index % 200 === 13) {
+          event(
+            table,
+            DataAssetFeedEventType.ColumnRemoved,
+            new Date(NOW_MS - HOUR - table.index * SECOND),
+          );
+        }
+
+        if (table.index % 25 === 2) {
+          event(
+            table,
+            DataAssetFeedEventType.AssetDiscovered,
+            new Date(NOW_MS - 2 * 24 * HOUR),
+          );
+        }
+      }
+
+      await insertMany("DataAssetFeed", rows);
+    };
+
     const seedReaders: () => Promise<void> = async (): Promise<void> => {
       await harness.insertMember({
         userId: member.userId,
@@ -1104,6 +1199,262 @@ describePostgres(
       };
     };
 
+    // The Overview's figures of the tables, and its schema changes (#12987).
+    interface OverviewFigures {
+      assetCount: number;
+      droppedAssetCount: number;
+      unusedAssetCount: number;
+      unusedSizeInBytes: number;
+      schemaChangeCount: number;
+      recentChanges: Array<DataObservabilityOverviewChange>;
+    }
+
+    const figuresOf: (
+      overview: DataObservabilityOverview,
+    ) => OverviewFigures = (
+      overview: DataObservabilityOverview,
+    ): OverviewFigures => {
+      return {
+        assetCount: overview.assetCount,
+        droppedAssetCount: overview.droppedAssetCount,
+        unusedAssetCount: overview.unusedAssetCount,
+        unusedSizeInBytes: overview.unusedSizeInBytes,
+        schemaChangeCount: overview.schemaChangeCount,
+        recentChanges: overview.recentChanges,
+      };
+    };
+
+    /*
+     * TODAY'S OVERVIEW FIGURES, as getOverview worked them out before
+     * #12987: every table its reader may read, read; the tables, the
+     * dropped ones and the unused ones counted in memory; a narrowed
+     * reader's schema changes scoped by the ids of those tables.
+     */
+    const todaysOverviewFigures: (
+      props: DatabaseCommonInteractionProps,
+    ) => Promise<OverviewFigures> = async (
+      props: DatabaseCommonInteractionProps,
+    ): Promise<OverviewFigures> => {
+      const scope: DataObservabilityScope =
+        await DataObservabilityReadScope.get(project, props);
+      const assets: Array<DataAsset> = await DataAssetService.findBy({
+        query: scope.assetQuery,
+        select: {
+          _id: true,
+          assetKey: true,
+          assetKind: true,
+          dataStoreId: true,
+          dataStoreName: true,
+          lastChangedAt: true,
+          updateIntervalInSeconds: true,
+          isDropped: true,
+          unreadSince: true,
+          sizeInBytes: true,
+        },
+        skip: 0,
+        limit: 50_000,
+        props: { isRoot: true },
+      });
+      let assetCount: number = 0;
+      let droppedAssetCount: number = 0;
+      let unusedAssetCount: number = 0;
+      let unusedSizeInBytes: number = 0;
+
+      for (const asset of assets) {
+        if (asset.isDropped) {
+          droppedAssetCount++;
+          continue;
+        }
+
+        assetCount++;
+
+        if (isDataAssetUnused({ unreadSince: asset.unreadSince, now: NOW })) {
+          unusedAssetCount++;
+          unusedSizeInBytes += asset.sizeInBytes || 0;
+        }
+      }
+
+      const since: Date = OneUptimeDate.addRemoveDurationInDays(
+        NOW,
+        -SCHEMA_CHANGE_WINDOW_IN_DAYS,
+      );
+      const feedScope: Query<DataAssetFeed> = scope.isWholeProject
+        ? { projectId: project }
+        : {
+            projectId: project,
+            dataAssetId: QueryHelper.any(
+              assets
+                .map((asset: DataAsset): string => {
+                  return asset.id?.toString() || "";
+                })
+                .filter(Boolean),
+            ),
+          };
+      const schemaChangeCount: number = (
+        await DataAssetFeedService.countBy({
+          query: {
+            ...feedScope,
+            dataAssetFeedEventType: new Includes(SCHEMA_CHANGE_EVENTS),
+            postedAt: QueryHelper.greaterThanEqualTo(since),
+          },
+          props: { isRoot: true },
+        })
+      ).toNumber();
+      const recentFeed: Array<DataAssetFeed> =
+        await DataAssetFeedService.findBy({
+          query: {
+            ...feedScope,
+            dataAssetFeedEventType: new Includes(SCHEMA_CHANGE_EVENTS),
+          },
+          select: {
+            _id: true,
+            dataAssetId: true,
+            dataAssetFeedEventType: true,
+            feedInfoInMarkdown: true,
+            postedAt: true,
+            dataAsset: { assetKey: true, dataStoreName: true },
+          },
+          sort: { postedAt: SortOrder.Descending },
+          skip: 0,
+          limit: 10,
+          props: { isRoot: true },
+        });
+
+      return {
+        assetCount,
+        droppedAssetCount,
+        unusedAssetCount,
+        unusedSizeInBytes,
+        schemaChangeCount,
+        recentChanges: recentFeed
+          .filter((item: DataAssetFeed): boolean => {
+            return Boolean(item.dataAssetId);
+          })
+          .map((item: DataAssetFeed): DataObservabilityOverviewChange => {
+            return {
+              dataAssetId: item.dataAssetId!.toString(),
+              assetKey: item.dataAsset?.assetKey || "",
+              dataStoreName: item.dataAsset?.dataStoreName || "",
+              eventType: item.dataAssetFeedEventType || "",
+              feedInfoInMarkdown: item.feedInfoInMarkdown || "",
+              postedAt: item.postedAt
+                ? OneUptimeDate.fromString(item.postedAt).toISOString()
+                : null,
+            };
+          }),
+      };
+    };
+
+    interface TodaysChecks {
+      // The failing checks and those that could not run, worst first.
+      items: Array<DataAttentionItem>;
+      failingCheckCount: number;
+      // The checks a person made: dbt's tests are dbt's.
+      checkCount: number;
+    }
+
+    /*
+     * TODAY'S CHECKS, as the attention reader read them before #12988:
+     * every check its reader may read, read, and how each stands worked
+     * out - the failing ones and those that could not run told of.
+     */
+    const todaysChecks: (
+      props: DatabaseCommonInteractionProps,
+    ) => Promise<TodaysChecks> = async (
+      props: DatabaseCommonInteractionProps,
+    ): Promise<TodaysChecks> => {
+      const scope: DataObservabilityScope =
+        await DataObservabilityReadScope.get(project, props);
+      const checks: Array<DataCheck> = await DataCheckService.findBy({
+        query: withConditions<DataCheck>(scope.checkQuery, {
+          dataReconciliationId: QueryHelper.isNull(),
+        }),
+        select: {
+          _id: true,
+          name: true,
+          checkType: true,
+          dataAssetId: true,
+          dataStoreId: true,
+          dataAsset: { assetKey: true },
+          isEnabled: true,
+          lastRunAt: true,
+          lastRunStatus: true,
+          lastRunMessage: true,
+          monitorId: true,
+        },
+        skip: 0,
+        limit: 5_000,
+        props: { isRoot: true },
+      });
+      const health: Map<string, DataCheckHealthAnswer> =
+        await DataObservabilityAttentionReader.getCheckHealth({
+          projectId: project,
+          reader: props,
+          checks,
+        });
+      const items: Array<DataAttentionItem> = [];
+      let failingCheckCount: number = 0;
+
+      for (const check of checks) {
+        const answer: DataCheckHealthAnswer | undefined = health.get(
+          check.id!.toString(),
+        );
+
+        if (answer?.health === DataCheckHealth.Failing) {
+          failingCheckCount++;
+        }
+
+        if (
+          answer?.health !== DataCheckHealth.Failing &&
+          answer?.health !== DataCheckHealth.CouldNotRun
+        ) {
+          continue;
+        }
+
+        items.push({
+          kind:
+            answer.health === DataCheckHealth.Failing
+              ? DataAttentionKind.CheckFailing
+              : DataAttentionKind.CheckCouldNotRun,
+          name: check.name || "",
+          where: check.dataAsset?.assetKey || null,
+          message: check.lastRunMessage || null,
+          overdueBySeconds: 0,
+          since: check.lastRunAt
+            ? new Date(check.lastRunAt).toISOString()
+            : null,
+          dataStoreId: null,
+          dataAssetId: check.dataAssetId?.toString() || null,
+          dataPipelineId: null,
+          dataCheckId: check.id!.toString(),
+          dataProductId: null,
+          dataReconciliationId: null,
+          alert: answer.alert,
+        });
+      }
+
+      return {
+        items: sortDataAttentionItems(items),
+        failingCheckCount,
+        checkCount: checks.filter((check: DataCheck): boolean => {
+          return check.checkType !== DataCheckType.DbtTest;
+        }).length,
+      };
+    };
+
+    const readOverview: (
+      reader: Reader,
+    ) => Promise<DataObservabilityOverview> = async (
+      reader: Reader,
+    ): Promise<DataObservabilityOverview> => {
+      return (await harness.postJsonObject({
+        uri: DATA_OBSERVABILITY_API_ROUTES.overview,
+        body: {},
+        userId: reader.userId,
+        projectId: project,
+      })) as unknown as DataObservabilityOverview;
+    };
+
     const storesOf: (
       answer: DataObservabilityIssuesResponse,
     ) => Array<[string, number]> = (
@@ -1173,12 +1524,14 @@ describePostgres(
       await seedChecks();
       await seedDataAlerts(await seedPipelines());
       await seedProductsAndReconciliations();
+      await seedTimelines();
 
       for (const table of [
         "DataAsset",
         "DataAssetLabel",
         "DataAssetOwnerUser",
         "DataAssetOwnerTeam",
+        "DataAssetFeed",
         "DataCheck",
         "DataAlert",
         "Alert",
@@ -1443,6 +1796,201 @@ describePostgres(
         });
       }
     }, 300_000);
+
+    test("the Overview's figures and schema changes are today's for every reader: counted, where every table was read (#12987)", async () => {
+      for (const reader of READERS) {
+        const overview: DataObservabilityOverview = await readOverview(reader);
+        const today: OverviewFigures = await todaysOverviewFigures(
+          propsOf.get(reader.userId.toString())!,
+        );
+
+        expect({ reader: reader.name, figures: figuresOf(overview) }).toEqual({
+          reader: reader.name,
+          figures: today,
+        });
+      }
+
+      // Something to compare: tables of every kind, and schema changes, for the whole project.
+      const whole: OverviewFigures = figuresOf(await readOverview(member));
+
+      expect(whole.assetCount).toBeGreaterThan(19_000);
+      expect(whole.droppedAssetCount).toBe(400);
+      expect(whole.unusedAssetCount).toBeGreaterThan(3_000);
+      expect(whole.unusedSizeInBytes).toBeGreaterThan(0);
+      expect(whole.schemaChangeCount).toBeGreaterThan(100);
+      expect(whole.recentChanges).toHaveLength(10);
+
+      // A narrowed reader's schema changes are their tables' alone.
+      const owned: OverviewFigures = figuresOf(await readOverview(ownedOnly));
+
+      expect(owned.schemaChangeCount).toBeGreaterThan(0);
+      expect(owned.schemaChangeCount).toBeLessThan(whole.schemaChangeCount);
+      expect(owned.assetCount).toBeLessThan(whole.assetCount / 5);
+    }, 300_000);
+
+    test("the checks told of are today's for every reader - the failing, those that could not run, in order - though only the checks that can need someone are read (#12988)", async () => {
+      // How many checks each reader's Issues read, and how many a person made of those they may read.
+      const reads: Map<Reader, { checksRead: number; checkCount: number }> =
+        new Map();
+
+      for (const reader of READERS) {
+        const props: DatabaseCommonInteractionProps = propsOf.get(
+          reader.userId.toString(),
+        )!;
+        const today: TodaysChecks = await todaysChecks(props);
+        const findBy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+          DataCheckService,
+          "findBy",
+        );
+        const every: DataObservabilityIssuesResponse = await readEveryIssue(
+          reader,
+          {
+            kinds: [
+              DataAttentionKind.CheckFailing,
+              DataAttentionKind.CheckCouldNotRun,
+            ],
+          },
+        );
+        const checksRead: number = (
+          await Promise.all(
+            findBy.mock.results.map(
+              async (result: { value: unknown }): Promise<number> => {
+                return ((await result.value) as Array<unknown>).length;
+              },
+            ),
+          )
+        ).reduce((sum: number, rows: number) => {
+          return sum + rows;
+        }, 0);
+
+        findBy.mockRestore();
+
+        const overview: DataObservabilityOverview = await readOverview(reader);
+
+        expect({
+          reader: reader.name,
+          items: every.items,
+          failingCheckCount: overview.failingCheckCount,
+          checkCount: overview.setup.checkCount,
+        }).toEqual({
+          reader: reader.name,
+          items: JSON.parse(JSON.stringify(today.items)),
+          failingCheckCount: today.failingCheckCount,
+          checkCount: today.checkCount,
+        });
+
+        reads.set(reader, { checksRead, checkCount: today.checkCount });
+      }
+
+      /*
+       * Read: the checks with an alert, and those whose last run failed or
+       * errored - 150 of a thousand here - never the rest.
+       */
+      for (const reader of [member, viewer]) {
+        expect(reads.get(reader)!.checkCount).toBeGreaterThan(900);
+        expect(reads.get(reader)!.checksRead).toBeLessThan(200);
+      }
+
+      // Something to compare: failing checks and checks that could not run.
+      expect(
+        (await todaysChecks(propsOf.get(member.userId.toString())!)).items
+          .length,
+      ).toBeGreaterThan(50);
+    }, 300_000);
+
+    test("the Overview reads no table for its figures, and a narrowed reader's tables' ids alone (#12987)", async () => {
+      for (const reader of READERS) {
+        const findBy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+          DataAssetService,
+          "findBy",
+        );
+
+        await readOverview(reader);
+
+        const selects: Array<Record<string, unknown>> = (
+          findBy.mock.calls as Array<Array<{ select: Record<string, unknown> }>>
+        ).map((call: Array<{ select: Record<string, unknown> }>) => {
+          return call[0]!.select;
+        });
+
+        findBy.mockRestore();
+
+        const reads: Array<string> = selects.map(
+          (select: Record<string, unknown>): string => {
+            return Object.keys(select).sort().join(",");
+          },
+        );
+        const lateTables: string =
+          "_id,assetKey,assetKind,dataStoreId,dataStoreName,lastChangedAt,updateIntervalInSeconds";
+
+        // The late tables' read once, and otherwise tables' ids alone: never their rows.
+        expect({
+          reader: reader.name,
+          lateTablesReads: reads.filter((read: string): boolean => {
+            return read === lateTables;
+          }).length,
+          otherReads: reads.filter((read: string): boolean => {
+            return read !== lateTables && read !== "_id";
+          }),
+        }).toEqual({ reader: reader.name, lateTablesReads: 1, otherReads: [] });
+
+        // A reader of the whole project needs no table's id; a narrowed one, its tables', for their schema changes.
+        expect({
+          reader: reader.name,
+          readsIds: reads.includes("_id"),
+        }).toEqual({
+          reader: reader.name,
+          readsIds: !(reader === member || reader === viewer),
+        });
+      }
+    }, 300_000);
+
+    test("timing: the Overview, against today's computation of its figures beside what needs someone", async () => {
+      const lines: Array<string> = [];
+      const ratios: Map<Reader, number> = new Map();
+
+      for (const reader of READERS) {
+        const props: DatabaseCommonInteractionProps = propsOf.get(
+          reader.userId.toString(),
+        )!;
+
+        const overview: Timing = await time(async () => {
+          await readOverview(reader);
+        });
+        // As the Overview read before #12987: every table, beside what needs someone.
+        const today: Timing = await time(async () => {
+          await Promise.all([
+            DataObservabilityAPI.readAttentionState({
+              projectId: project,
+              now: NOW,
+              reader: props,
+            }),
+            todaysOverviewFigures(props),
+          ]);
+        });
+
+        ratios.set(reader, today.median / overview.median);
+        lines.push(
+          `${reader.name}: the Overview ${overview.median.toFixed(1)} ms (slowest ${overview.slowest.toFixed(1)}), today's computation ${today.median.toFixed(1)} ms (slowest ${today.slowest.toFixed(1)})`,
+        );
+      }
+
+      // eslint-disable-next-line no-console
+      console.log(
+        [
+          `The Overview, ${TABLE_COUNT} tables (${TABLE_COUNT / 10} late), ${CHECK_COUNT} checks, median of ${TIMED_READS}:`,
+          ...lines,
+        ].join("\n"),
+      );
+
+      // A reader of the whole project read every table for the figures: in a fraction of the time now.
+      for (const reader of [member, viewer]) {
+        expect({
+          reader: reader.name,
+          isUnderHalfOfToday: ratios.get(reader)! > 2,
+        }).toEqual({ reader: reader.name, isUnderHalfOfToday: true });
+      }
+    }, 600_000);
 
     test("timing: Home's whole request, with Data Observability's issues among its signals and without", async () => {
       // A project member reads every part and total, as Home asks for them.

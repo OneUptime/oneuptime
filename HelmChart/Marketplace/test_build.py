@@ -17,7 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -372,6 +372,20 @@ class BuildTest(unittest.TestCase):
 
         public = build.ValuesEditor((build.PUBLIC_CHART / "values.yaml").read_text())
         self.assertEqual(public.get_scalar(["instanceCheckIn", "disabled"]), "false")
+
+    def test_every_edition_carries_the_version_it_packages_the_chart_as(self) -> None:
+        # The chart's notes warn when chartDefaultsVersion is not the chart's
+        # version, as after `helm upgrade --reuse-values` (#12863): a values.yaml
+        # that kept the public chart's would warn every marketplace install.
+        charts = {"aws": "oneuptime", "azure": "oneuptime", "google-cloud": "chart/oneuptime"}
+
+        for marketplace in build.MARKETPLACES:
+            build.build(marketplace, "1.2.3", self.out / marketplace)
+            chart: Path = self.out / marketplace / charts[marketplace]
+            values = build.ValuesEditor((chart / "values.yaml").read_text())
+
+            self.assertEqual(values.get_value(["chartDefaultsVersion"]), "1.2.3", marketplace)
+            self.assertIn("\nversion: 1.2.3\n", (chart / "Chart.yaml").read_text(), marketplace)
 
     def test_writes_the_plan_for_the_mirror(self) -> None:
         build.build("aws", "1.2.3", self.out)
@@ -1014,7 +1028,7 @@ class EksAddonBuildTest(unittest.TestCase):
                     template.name,
                 )
 
-    def test_its_notes_go_without_the_openshift_preset_check_and_keep_everything_else(
+    def test_its_notes_go_without_the_openshift_preset_check_and_the_upgrade_block_and_keep_everything_else(
         self,
     ) -> None:
         _, chart = self.built()
@@ -1023,23 +1037,27 @@ class EksAddonBuildTest(unittest.TestCase):
             encoding="utf-8"
         )
 
-        # The chart's own notes keep it, for every install but the add-on.
+        # The chart's own notes keep both, for every install but the add-on.
         self.assertIn('.Capabilities.APIVersions.Has "security.openshift.io/v1"', chart_notes)
+        self.assertIn(".Release.IsUpgrade", chart_notes)
         self.assertNotIn("This cluster is OpenShift", notes)
         self.assertNotIn("OpenShift admits pods later", notes)
+        self.assertNotIn(".Release.IsUpgrade", notes)
+        self.assertNotIn("Older charts collected them by default.", notes)
         self.assertIn("OneUptime Kubernetes Agent has been installed.", notes)
         self.assertIn("The agent is now collecting:", notes)
-        # Only that block went: every other line is the chart's.
+        # Only those blocks went: every other line is the chart's.
+        upgrade_block: Optional[Tuple[int, int]] = build.upgrade_notes_block(chart_notes)
+        self.assertIsNotNone(upgrade_block)
+        taken_out: str = (
+            build.OPENSHIFT_NOTES_BLOCK.search(chart_notes).group(0)
+            + chart_notes[upgrade_block[0] : upgrade_block[1]]
+        )
         removed: List[str] = [
             line for line in chart_notes.split("\n") if line not in notes.split("\n")
         ]
         self.assertTrue(removed)
-        self.assertTrue(
-            all(
-                line in build.OPENSHIFT_NOTES_BLOCK.search(chart_notes).group(0)
-                for line in removed
-            )
-        )
+        self.assertTrue(all(line in taken_out for line in removed))
 
     def test_refuses_notes_whose_openshift_check_it_cannot_find(self) -> None:
         chart: Path = self.out / "chart"
@@ -1048,6 +1066,95 @@ class EksAddonBuildTest(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             build.remove_openshift_notes(chart)
+
+    def write_notes(self, text: str) -> Path:
+        chart: Path = self.out / "chart"
+        (chart / "templates").mkdir(parents=True)
+        (chart / "templates" / "NOTES.txt").write_text(text, encoding="utf-8")
+        return chart
+
+    def test_takes_the_whole_upgrade_block_out_with_the_blocks_inside_it(self) -> None:
+        chart: Path = self.write_notes(
+            "Installed.\n"
+            "{{- /*\nWhat an upgrade is told.\n*/}}\n"
+            '{{- if and .Release.IsUpgrade (eq "a" "a") }}\n'
+            "{{- if .Values.a }}\n"
+            "A:{{ range .Values.list }} {{ . }}{{ end }}\n"
+            "{{- else if .Values.b }}\n"
+            "B\n"
+            "{{- end }}\n"
+            "{{- with .Values.c }}\n"
+            "C\n"
+            "{{- end }}\n"
+            "{{- end }}\n"
+            "{{- if .Values.d }}\n"
+            "D\n"
+            "{{- end }}\n"
+        )
+
+        build.remove_upgrade_notes(chart)
+
+        self.assertEqual(
+            "Installed.\n{{- if .Values.d }}\nD\n{{- end }}\n",
+            (chart / "templates" / "NOTES.txt").read_text(encoding="utf-8"),
+        )
+
+    def test_leaves_the_notes_of_a_chart_from_before_the_upgrade_block_as_they_are(
+        self,
+    ) -> None:
+        text: str = "Installed.\n{{- if .Values.debug.enabled }}\nDebug.\n{{- end }}\n"
+        chart: Path = self.write_notes(text)
+
+        build.remove_upgrade_notes(chart)
+
+        self.assertEqual(text, (chart / "templates" / "NOTES.txt").read_text(encoding="utf-8"))
+
+    def test_refuses_notes_that_tell_an_upgrade_in_a_block_it_cannot_find(self) -> None:
+        chart: Path = self.write_notes("Installed.\n{{ if .Release.IsUpgrade }}Upgraded.{{ end }}\n")
+
+        with self.assertRaises(ValueError):
+            build.remove_upgrade_notes(chart)
+
+    def test_refuses_an_upgrade_block_that_never_ends(self) -> None:
+        chart: Path = self.write_notes(
+            "Installed.\n{{- if and .Release.IsUpgrade true }}\n{{- if .Values.a }}\nA\n{{- end }}\n"
+        )
+
+        with self.assertRaises(ValueError):
+            build.remove_upgrade_notes(chart)
+
+    def test_names_no_release_object_but_its_name_and_namespace(self) -> None:
+        _, chart = self.built()
+
+        for template in sorted((chart / "templates").rglob("*")):
+            if template.is_file():
+                self.assertIsNone(
+                    build.EKS_RELEASE_OBJECT.search(template.read_text(encoding="utf-8")),
+                    template.name,
+                )
+
+    def test_refuses_a_template_that_names_a_release_object_eks_does_not_fill_in(
+        self,
+    ) -> None:
+        chart: Path = self.out / "chart"
+        (chart / "templates").mkdir(parents=True)
+        (chart / "templates" / "configmap.yaml").write_text(
+            'name: {{ .Release.Name }}\nnamespace: {{ .Release.Namespace }}\nrevision: "{{ .Release.Revision }}"\n',
+            encoding="utf-8",
+        )
+
+        with self.assertRaises(ValueError):
+            build.refuse_release_objects(chart)
+
+    def test_takes_a_template_that_names_only_the_release_name_and_namespace(self) -> None:
+        chart: Path = self.out / "chart"
+        (chart / "templates").mkdir(parents=True)
+        (chart / "templates" / "configmap.yaml").write_text(
+            "name: {{ .Release.Name }}\nnamespace: {{ .Release.Namespace }}\n",
+            encoding="utf-8",
+        )
+
+        build.refuse_release_objects(chart)
 
     def test_refuses_a_template_that_reads_an_api_version(self) -> None:
         chart: Path = self.out / "chart"

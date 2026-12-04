@@ -249,6 +249,16 @@ export const SUMMARY_NO_ONE_ON_CALL_NOW: PluralTemplate = {
   other: "{{count}} with no one on call now",
 };
 
+/*
+ * Schedules that cover only their layers' active hours and are outside
+ * them now (#12654): nobody is meant to be on call, so they are neither
+ * covered nor a warning.
+ */
+export const SUMMARY_OFF_HOURS_NOW: PluralTemplate = {
+  one: "{{count}} in off hours",
+  other: "{{count}} in off hours",
+};
+
 export const SUMMARY_GAPS_THIS_WEEK: PluralTemplate = {
   one: "{{count}} with coverage gaps this week",
   other: "{{count}} with coverage gaps this week",
@@ -350,6 +360,29 @@ export const SummaryBar: FunctionComponent<SummaryBarProps> = (
           />
         </span>
       )}
+
+      {/*
+       * Nobody is meant to be on call in these now: said calmly, beside
+       * the covered ones, and no filter of its own.
+       */}
+      {props.summary.offHoursNow !== null &&
+        props.summary.offHoursNow !== undefined &&
+        props.summary.offHoursNow > 0 && (
+          <span
+            className="inline-flex items-center gap-2 rounded-lg bg-white px-3 py-1.5 text-sm text-gray-600 ring-1 ring-inset ring-gray-200"
+            data-testid="timeline-summary-off-hours-now"
+            title={translator.translateText(
+              "Nobody is meant to be on call in these schedules now. A page that finds nobody waits until their on-call hours begin.",
+            )}
+          >
+            <Icon icon={IconProp.Moon} className="h-4 w-4 text-gray-400" />
+            <SummaryCount
+              template={SUMMARY_OFF_HOURS_NOW}
+              count={props.summary.offHoursNow}
+              countClassName="font-semibold text-gray-900"
+            />
+          </span>
+        )}
 
       {/*
        * The two attention chips are the only way to see or turn off their

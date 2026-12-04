@@ -545,14 +545,19 @@ export default function describeDaysAsLengthsOfTime(data: ZoneUnderTest): void {
         jest
           .spyOn(DataObservabilityAPI, "getStoreSummaries")
           .mockResolvedValue([]);
+        /*
+         * The Overview reads its late tables alone (#12739), and counts the
+         * rest without reading them (#12987).
+         */
         jest
-          .spyOn(
-            DataObservabilityAPI as unknown as {
-              readAssets: () => Promise<Array<unknown>>;
-            },
-            "readAssets",
-          )
+          .spyOn(DataObservabilityAttentionReader, "readLateTables")
           .mockResolvedValue([]);
+        jest.spyOn(DataObservabilityAPI, "countTables").mockResolvedValue({
+          assetCount: 0,
+          droppedAssetCount: 0,
+          unusedAssetCount: 0,
+          unusedSizeInBytes: 0,
+        });
         const counted: jest.SpyInstance = jest
           .spyOn(DataAssetFeedService, "countBy")
           .mockResolvedValue(new PositiveNumber(0) as never);

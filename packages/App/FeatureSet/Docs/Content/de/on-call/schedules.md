@@ -10,6 +10,7 @@ Ein Bereitschaftsplan legt fest, wer gerade Bereitschaft hat. Die Personen darin
 - [Ebenen](#ebenen): Rotationen stapeln, Bereitschaftszeiten begrenzen und eine Vertretung darunter legen.
 - [Wenn jemand abwesend ist](#wenn-jemand-abwesend-ist): Jemanden in der Rotation überspringen, bis die Person zurück ist.
 - [Feiertage](#feiertage): Die Feiertage Ihres Teams einmal hinterlegen und eine Ebene an ihnen aus der Bereitschaft nehmen.
+- [Bereitschaftszeiten](#bereitschaftszeiten): Festlegen, dass in einem Plan nur während der aktiven Stunden seiner Ebenen jemand Bereitschaft haben soll.
 - [API und Terraform](#pläne-mit-der-api-oder-terraform-anlegen): Pläne und ihre Rotationen als Code anlegen.
 :::
 
@@ -132,6 +133,21 @@ An jedem Feiertag hat vom Beginn bis zum Ende des Tages, nach der Uhr des Plans,
 
 Zum Beispiel hat eine Ebene, die montags bis freitags von 08:00 bis 16:00 in Europe/Copenhagen Bereitschaft hat und an den Feiertagen eines Kalenders mit dem 25. Dezember frei hat, am Freitag, dem 25. Dezember 2026, niemanden in Bereitschaft und ist ab Montag, dem 28. Dezember, um 08:00 wieder in Bereitschaft. Eine Bereitschaftsregel, die nur während der Arbeitszeiten alarmiert, kann dieselben Feiertage ausnehmen: siehe [Warnungsregeln & Einstellungen](/docs/alerts/settings) und [Vorfalleinstellungen & Automatisierung](/docs/incidents/settings).
 
+## Bereitschaftszeiten
+
+Ein Plan deckt rund um die Uhr ab, solange nichts anderes eingestellt ist: Jede Zeit, in der niemand darin Bereitschaft hat, ist eine Abdeckungslücke. Für ein Team, das nur zu Bürozeiten Bereitschaft hat und dessen Ebenen montags bis freitags von 08:00 bis 16:00 aktiv sind, wird so jeder Abend und jedes Wochenende zur Lücke.
+
+Damit nur während der aktiven Stunden der Ebenen jemand Bereitschaft hat, öffnen Sie die **Übersicht** des Plans und schalten auf der Karte **Bereitschaftszeiten** den Schalter **Nur während der aktiven Stunden der Ebenen** ein. Er wird gespeichert, sobald Sie ihn umlegen, und ist für jeden Plan aus, bis Sie ihn einschalten. Die Bereitschaftszeiten des Plans sind dann die Stunden, in denen mindestens eine seiner Ebenen aktiv ist: die Zeiten unter **Aktive Stunden** jeder Ebene, ab dem Start der Ebene, ohne ihre **Feiertage**. Außerhalb davon ist bereitschaftsfreie Zeit, in der niemand Bereitschaft haben soll:
+
+- Der endgültige Plan zeigt **Bereitschaftsfrei** und bis wann, statt einer Lücke, und zählt nur die Bereitschaftszeiten, wenn er angibt, wie viel abgedeckt ist.
+- Die **Zeitachse der Bereitschaftspläne** zeichnet außerhalb der Bereitschaftszeiten keine Lücke und zeigt unter dem Namen des Plans **Bereitschaftsfrei**.
+- Die Liste **Bereitschaftspläne** und die Bereitschaftsrichtlinien, die über den Plan alarmieren, zeigen ebenfalls **Bereitschaftsfrei**, und der Einrichtungsstatus zählt ihn nicht als Plan, in dem niemand Bereitschaft hat.
+- Eine Lücke innerhalb der Bereitschaftszeiten bleibt eine Lücke und wird wie bisher gemeldet.
+
+Keine Alarmierung geht wegen bereitschaftsfreier Zeit verloren. Durchläuft eine Alarmierung alle Eskalationsregeln und erreicht niemanden, während ein Plan, über den ihre Regeln alarmieren, bereitschaftsfrei ist, wartet ihr Lauf als **Wartet**, sagt, wann die Alarmierung beginnt, und alarmiert erneut ab der ersten Eskalationsregel, sobald die Bereitschaftszeiten des Plans beginnen. Wird der Vorfall oder die Warnung vorher bestätigt oder behoben, endet der Lauf ohne Alarmierung. Eine Testalarmierung wartet nicht: Sie zeigt, was eine Alarmierung jetzt tun würde.
+
+Bereitschaftszeiten, die nicht innerhalb von 62 Tagen wieder beginnen, sind keine bereitschaftsfreie Zeit: Hat dann niemand Bereitschaft, ist das eine Lücke. Solange ein Plan rund um die Uhr abdeckt, zeigen sein endgültiger Plan und seine Seite **Ebenen** an, wenn seine Lücken außerhalb der aktiven Stunden der Ebenen liegen, mit einem Link zum Schalter.
+
 ## Pläne mit der API oder Terraform anlegen
 
 Bereitschaftspläne sind die Ressource `/api/on-call-duty-policy-schedule`; ihre Ebenen und die Personen darin sind die Ressourcen `/api/on-call-duty-schedule-layer` und `/api/on-call-duty-schedule-layer-user`.
@@ -140,6 +156,7 @@ Bereitschaftspläne sind die Ressource `/api/on-call-duty-policy-schedule`; ihre
 - Ein Plan, der ohne sie angelegt wird, hat wie bisher keine Ebenen; die Plan-Ressource von Terraform sendet sie nicht.
 - Eine Ebene, die ohne `rotation` angelegt wird, übergibt jede Woche, und eine ohne `restrictionTimes` hat rund um die Uhr Bereitschaft, so wie eine neue Ebene im Dashboard beginnt.
 - Feiertagskalender sind die Ressource `/api/holiday-calendar` und ihre Feiertage die Ressource `/api/holiday`: `startsOn` und `endsOn` eines Feiertags sind Daten wie `2026-12-25`, und die `calendarUrl` eines Kalenders, sein iCal-Link, kann geschrieben, aber nie zurückgelesen werden. Die `holidayCalendarId` einer Ebene ist der Kalender, an dessen Feiertagen sie frei hat; `null` setzt sie auch an Feiertagen wieder in Bereitschaft.
+- `coversOnlyActiveHours` eines Plans ist ohne Angabe `false` und `true`, wenn nur während der aktiven Stunden seiner Ebenen jemand Bereitschaft haben soll. `rosterOffHoursUntil` ist schreibgeschützt: Solange der Plan bereitschaftsfrei ist, gibt es an, wann seine Bereitschaftszeiten beginnen.
 - Die `restrictionTimes` einer Ebene, ihre aktiven Stunden, nennen ihre Art unter `restrictionType`: `None` (rund um die Uhr Bereitschaft), `Daily` oder `Weekly`. `restictionType`, die ältere Schreibweise ohne das zweite "r", wird ebenfalls gelesen, und jede Antwort enthält die Art unter beiden, sodass ein Client oder eine Terraform-Konfiguration mit einer der beiden weiter funktioniert; gespeichert wird die Ebene mit `restrictionType`. `restictionType` in Antworten ist veraltet: Antworten enthalten es bis zur ersten Hauptversion, die am oder nach dem 1. Juni 2027 erscheint, und Schreibvorgänge lesen es auch künftig immer. Schreiben Sie `restrictionType`.
 - Ein `Weekly`-Fenster, `{"startDay", "startTime", "endDay", "endTime"}`, hat an den Tagen Bereitschaft, die es nennt: Seine `startTime` und `endTime` müssen in der Zeitzone des Plans auf seinen `startDay` und `endDay` fallen. Ein Fenster, dessen Zeit auf einen anderen Tag fällt, wird mit einem `400` abgelehnt, der das Fenster nennt, den Tag, auf den seine Zeit fällt, und eine Zeit am genannten Tag, die stattdessen gesendet werden kann. Ein weggelassener Tag ist der Tag, auf den seine Zeit fällt. Ein Fenster, das genau so zurückgesendet wird, wie die Ebene es enthält, wird nicht erneut geprüft, sodass ein Client, der eine Ebene liest und zurückschreibt, deswegen nicht abgelehnt wird. In einem Plan ohne Zeitzone, dessen Zeiten in der des Servers gelesen werden, wird eine Zeit nur abgelehnt, wenn sie in keiner Zeitzone auf ihren Tag fällt.
 - Ein Upgrade von OneUptime verschiebt jedes gespeicherte Fenster, dessen Zeiten auf andere Tage fallen als die, die es nennt, und in keiner Zeitzone auf diese Tage, zur selben Uhrzeit auf die Tage, die es nennt, und ermittelt erneut, wer Bereitschaft hat. Ein Fenster, dessen Zeiten in einer anderen Zeitzone auf seine Tage fallen, wie es bei einem in einer anderen Zone festgelegten oder vor der Änderung der Zeitzone seines Plans gespeicherten Fenster sein kann, bleibt unverändert, sodass es weiter wie bisher alarmiert, und wird mit **Aktive Stunden zu prüfen** markiert.

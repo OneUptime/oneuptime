@@ -218,6 +218,22 @@ statement, clear the cached permissions in Valkey
 `npm start` - and fail each step in turn: the step is named, the new database
 dropped, OneUptime started again, and nothing renamed.
 
+With `BACKUP_OFFSITE_DESTINATION` set, `backup.sh` copies each good dump off
+the server (#12899, `Scripts/Install/BackupOffsite.sh`), with rclone in a
+container. With `docker` stubbed by an rclone that copies into a local folder,
+the tests run each destination's settings (S3 with keys, an instance role or
+an S3-compatible endpoint; SFTP with a key and `known_hosts`, mounted
+read-only; a folder, written as the user that backs up), the size check, the
+deletion of old copies there (never the one just made, nor a file `backup.sh`
+did not name), `config.env` encrypted by OpenSSL and read back with the
+command the run prints (when `openssl` is on PATH), and a copy that fails:
+the run ends with an error, and
+OneUptime is told the backup succeeded and its copy failed. No key or
+passphrase is on a command line, or in what the scripts print.
+`BackupOffsite.sh --test`, which `npm run doctor` runs
+(`Scripts/Install/BackupOffsiteCheck.js`, tested in
+`BackupOffsiteCheck.test.js`), is run the same way.
+
 The scripts and the library are also checked with `bash -n`, and with
 `shellcheck` when it is on PATH (skipped, not failed, when it is not).
 

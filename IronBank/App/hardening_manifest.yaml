@@ -10,7 +10,7 @@ name: "oneuptime/app"
 
 # The first tag is the release the Dockerfile copies.
 tags:
-  - "16.0.0"
+  - "18.3.0"
   - "latest"
 
 # The Iron Bank image the Dockerfile builds on. renovate.json moves BASE_TAG
@@ -27,7 +27,7 @@ labels:
   org.opencontainers.image.licenses: "Apache-2.0 AND LicenseRef-OneUptime-Enterprise"
   org.opencontainers.image.url: "https://oneuptime.com"
   org.opencontainers.image.vendor: "OneUptime"
-  org.opencontainers.image.version: "16.0.0"
+  org.opencontainers.image.version: "18.3.0"
   mil.dso.ironbank.image.keywords: "observability, monitoring, status page, incident management, on-call, logs, metrics, traces"
   # ee/ is under the OneUptime Enterprise License, not an open-source one.
   mil.dso.ironbank.image.type: "commercial"
@@ -37,8 +37,8 @@ labels:
 # Bank's pipeline pulls it and gives it the name in `tag`, which the
 # Dockerfile's release stage starts from.
 resources:
-  - tag: "oneuptime/app:enterprise-16.0.0"
-    url: "docker://docker.io/oneuptime/app@sha256:f5e73433cd750cb36e6328a404c862eeb7ea0318f9384d7a02183204533ef410"
+  - tag: "oneuptime/app:enterprise-18.3.0"
+    url: "docker://docker.io/oneuptime/app@sha256:76d191a2a1d7dc58a327bddd86edcb2995e4bdb14364c4233144d3f5e8368417"
   # Data Security's names-and-addresses model (openmasq/ner-multilingual,
   # Apache-2.0), which the workers run inside the scanner: the files of the
   # pinned revision, with the checksums the release's build checks them
