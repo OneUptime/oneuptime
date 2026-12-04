@@ -50,7 +50,8 @@ const {
  *   - config.env: created from config.example.env when it is missing, so a
  *     fresh clone starts with `npm start` alone.
  *   - Docker: installed, running and usable by this user, with the Compose v2
- *     plugin (the `docker compose` command).
+ *     plugin (the `docker compose` command), and started at every boot
+ *     where systemd runs it, so OneUptime comes back after a reboot.
  *   - Memory and disk: what Docker has, against what OneUptime needs. On a
  *     server with less than 16 GB, each service's memory limit is sized to
  *     it and written into config.env where config.env has none
@@ -954,20 +955,141 @@ const DOCKER_MESSAGES = {
   permission:
     "Docker is installed, but your user cannot use it. Add your user to the docker group with sudo usermod -aG docker $USER, sign out and back in, then run npm start again.",
   "not-running":
-    "Docker is installed but not running. Start it, with sudo systemctl start docker or by opening Docker Desktop, then run npm start again.",
+    "Docker is installed but not running. Start it, and have it start at every boot, with sudo systemctl enable --now docker, or open Docker Desktop, then run npm start again.",
+};
+
+/*
+ * Whether Docker starts at boot (#12846). Every service of OneUptime comes
+ * back after a reboot (restart: always) only when the Docker daemon does,
+ * and Docker's packages for RHEL, Rocky, Alma and Fedora install it without
+ * starting it at boot, as a Docker started with `systemctl start docker`
+ * is. A server that rebooted for a kernel update then had no monitoring and
+ * no pager, and nothing said so. systemd is asked, without root, about the
+ * Docker that answered, when it runs on this machine: its name is this
+ * machine's, not Docker Desktop's or a remote one's.
+ */
+const DOCKER_UNIT = "docker.service";
+// What systemd says of a unit that does not start at the next boot (UnitFileState).
+const OFF_AT_BOOT = ["disabled", "enabled-runtime", "linked", "linked-runtime"];
+const MASKED_AT_BOOT = ["masked", "masked-runtime"];
+// There only when systemd started this system (what sd_booted() looks at).
+const SYSTEMD_RUNTIME_DIRECTORY = "/run/systemd/system";
+
+/*
+ * What to say about Docker starting at boot, for the daemon `daemon`
+ * ({ name, rootless }, from docker info) on `host` ({ platform, hostname,
+ * systemd }, this machine's when not given). A warning names the command
+ * that has Docker start at every boot. Where the answer cannot be told, as
+ * where systemd does not run Docker, nothing is said (npm start), or a note
+ * says so with `host.untold` (the doctor). Nothing at all for a daemon on
+ * another machine.
+ */
+const dockerBootFindings = (runCommand, daemon, host) => {
+  const given = Object.assign(
+    {
+      platform: process.platform,
+      hostname: os.hostname(),
+      systemd: fs.existsSync(SYSTEMD_RUNTIME_DIRECTORY),
+    },
+    host || {},
+  );
+
+  if (
+    given.platform !== "linux" ||
+    !daemon.name ||
+    daemon.name !== given.hostname
+  ) {
+    return [];
+  }
+
+  const untold = (reason) => {
+    return given.untold
+      ? [
+          {
+            level: "note",
+            message: `Could not tell whether Docker starts at boot: ${reason}. OneUptime comes back after a reboot only if Docker does, so make sure it starts at every boot.`,
+          },
+        ]
+      : [];
+  };
+
+  if (!given.systemd) {
+    return untold("this server does not run systemd");
+  }
+
+  if (daemon.rootless) {
+    return untold("it runs rootless, as a user's service");
+  }
+
+  const result = runCommand("systemctl", [
+    "show",
+    DOCKER_UNIT,
+    // A flag for each property, which every systemd takes.
+    "--property=ActiveState",
+    "--property=UnitFileState",
+  ]);
+
+  if (!result || result.error || result.status !== 0) {
+    return untold(`systemctl said ${firstLineOf(result)}`);
+  }
+
+  const state = {};
+
+  String(result.stdout || "")
+    .split("\n")
+    .forEach((line) => {
+      const at = line.indexOf("=");
+
+      if (at > 0) {
+        state[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+      }
+    });
+
+  // Docker runs, but not as systemd's docker.service: from a snap, or started some other way.
+  if (state.ActiveState !== "active") {
+    return untold(`systemd does not run it as ${DOCKER_UNIT}`);
+  }
+
+  if (state.UnitFileState === "enabled") {
+    return [];
+  }
+
+  const off = `Docker does not start at boot (${DOCKER_UNIT} is ${state.UnitFileState}), so OneUptime will not come back after a reboot`;
+
+  if (OFF_AT_BOOT.indexOf(state.UnitFileState) !== -1) {
+    return [
+      {
+        level: "warn",
+        message: `${off}: run sudo systemctl enable docker.`,
+      },
+    ];
+  }
+
+  if (MASKED_AT_BOOT.indexOf(state.UnitFileState) !== -1) {
+    return [
+      {
+        level: "warn",
+        message: `${off}: run sudo systemctl unmask docker, then sudo systemctl enable docker.`,
+      },
+    ];
+  }
+
+  return untold(
+    `${DOCKER_UNIT} is ${state.UnitFileState || "in no state systemd names"}`,
+  );
 };
 
 /*
  * Docker, its Compose plugin, and what Docker has: { findings, docker },
  * where docker is { version, memoryBytes, rootDirectory } once Docker
- * answers, and null when it does not.
+ * answers, and null when it does not. `host`: see dockerBootFindings.
  */
-const dockerFindings = (runCommand) => {
+const dockerFindings = (runCommand, host) => {
   const findings = [];
   const info = runCommand("docker", [
     "info",
     "--format",
-    "{{.ServerVersion}}|{{.MemTotal}}|{{.DockerRootDir}}",
+    "{{.ServerVersion}}|{{.MemTotal}}|{{.DockerRootDir}}|{{.Name}}|{{.SecurityOptions}}",
   ]);
 
   if (!info || info.error || info.status !== 0) {
@@ -1021,7 +1143,19 @@ const dockerFindings = (runCommand) => {
     });
   }
 
-  return { findings, docker };
+  return {
+    findings: findings.concat(
+      dockerBootFindings(
+        runCommand,
+        {
+          name: (fields[3] || "").trim(),
+          rootless: /\bname=rootless\b/.test(fields[4] || ""),
+        },
+        host,
+      ),
+    ),
+    docker,
+  };
 };
 
 /*
@@ -1575,8 +1709,9 @@ const lineOf = (finding) => {
  * exit code: 1 when something stops OneUptime from starting, 0 otherwise.
  * Every effect is passed in, so the tests run it without Docker, a network
  * or a terminal: cwd, env, log, runCommand (spawnSync's signature),
- * isPortInUse, lookupHost, interfaces, and ask (LowRamProfile.js's
- * askOnTerminal: without it, nothing is asked).
+ * isPortInUse, lookupHost, interfaces, ask (LowRamProfile.js's
+ * askOnTerminal: without it, nothing is asked), and host (this machine, as
+ * dockerBootFindings takes it).
  */
 const run = async (options) => {
   const given = options || {};
@@ -1626,7 +1761,7 @@ const run = async (options) => {
    */
   let filesEnv = composeEnvOf(composeEnv, cwd);
 
-  const docker = dockerFindings(runInCwd);
+  const docker = dockerFindings(runInCwd, given.host);
   report(docker.findings);
 
   const dockerWorks =
@@ -1801,6 +1936,7 @@ module.exports = {
   sslFindings,
   pickedPortFindings,
   dockerFailureOf,
+  dockerBootFindings,
   dockerFindings,
   freeDiskBytes,
   resourceFindings,

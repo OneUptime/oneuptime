@@ -97,6 +97,8 @@ flowchart TB
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+On a server with systemd, the installer also has Docker start at every boot (`systemctl enable docker`), so OneUptime comes back after a reboot.
+
 ### スタンドアロン・クイックスタート（クローン不要・Node.js 不要）
 
 Compose v2 プラグイン付きの Docker がすでに入っていて、リポジトリをクローンしたりホストに Node.js をインストールしたりせずに OneUptime を起動したい場合は、単独の `compose.quickstart.yml` ファイルをダウンロードして直接起動できます。
@@ -401,6 +403,7 @@ Docker Compose は 1 台のサーバーで各サービスを 1 つずつ実行�
 | **サインアップ** | チームのアカウントがそろったら、Admin Dashboard の **設定 > 認証** で **サインアップを許可** をオフにする。 |
 | **サインインリンク** | サインインページでは、サインイン用のリンクをメールで受け取れます。これにはメールサーバーが必要です。不要な場合は、Admin Dashboard の **設定 > 認証** で **メールで送信したリンクでのサインインを許可** をオフにする。 [メールで届いたリンクでサインインする](/docs/introduction/your-account#メールで届いたリンクでサインインする) を参照してください。 |
 | **ファイアウォール** | インターネットに開いているのはポート 80 と 443 (と SSH) だけ。OneUptime は PostgreSQL のポート 5400 を `127.0.0.1` だけで公開します。自分で公開するほかのポートは、クラウドプロバイダーのファイアウォールで閉じてください。`ufw` のルールは Docker が公開するポートには適用されません。 |
+| **Start at boot** | Docker starts at every boot, so OneUptime comes back after a reboot. On a server with systemd, `systemctl is-enabled docker` prints `enabled`; if it does not, run `sudo systemctl enable docker`. The installer turns this on, and `npm start` and `npm run doctor` say when it is off. |
 | **訪問者のアドレス** | Admin Dashboard の **OneUptime のヘルス** ページが、複数の人が 1 つのアドレスからサインインしていると知らせていない。[訪問者のアドレス](#訪問者のアドレス)を参照。 |
 | **バックアップ** | PostgreSQL を毎日バックアップし、コピーをサーバーの外に置く。 [バックアップと復元](#バックアップと復元) を参照してください。 |
 | **メール** | OneUptime が招待と通知を送れるよう、Admin Dashboard の **設定 > 通知 > メール** でメールサーバーを設定する。 [SMTP](/docs/emails/smtp) を参照してください。 |
@@ -667,7 +670,7 @@ sh Scripts/Install/WithConfig.sh docker compose down --volumes --remove-orphans
 npm run doctor
 ```
 
-問題を重要なものから順に一覧にし、各行に正確な直し方を示し、最後に **Everything looks right.** か直すべき項目の数を表示します。すべてのコンテナーを確認して動いていないもののログの最後の行を示すほか、`config.env`、`HOST` がこのサーバーに届くか、前段のプロキシーがホスト名と `X-Forwarded-Proto` を引き継いでいるか、`PROVISION_SSL` がオンのときの証明書、空きディスク容量を確認します。さらに OneUptime 自身に見えている状態も尋ねます。PostgreSQL、ClickHouse、Valkey、移行、キュー、バージョン、そしてメールやプローブなどサーバーのセットアップ手順です。• の付いた行は知っておくとよい情報で、問題ではなく、数にも入りません。このサーバーでオフになっている製品と、それがどこで設定されたかです。OneUptime が知らない名前が `SERVER_PRODUCTS` にあると、確認すべき項目として ! が付きます。`npm start` も最後に同じ確認を行い、対応が必要なものだけを表示します。
+問題を重要なものから順に一覧にし、各行に正確な直し方を示し、最後に **Everything looks right.** か直すべき項目の数を表示します。すべてのコンテナーを確認して動いていないもののログの最後の行を示すほか、`config.env`、`HOST` がこのサーバーに届くか、前段のプロキシーがホスト名と `X-Forwarded-Proto` を引き継いでいるか、`PROVISION_SSL` がオンのときの証明書、空きディスク容量を確認します。さらに OneUptime 自身に見えている状態も尋ねます。PostgreSQL、ClickHouse、Valkey、移行、キュー、バージョン、そしてメールやプローブなどサーバーのセットアップ手順です。• の付いた行は知っておくとよい情報で、問題ではなく、数にも入りません。このサーバーでオフになっている製品と、それがどこで設定されたかです。OneUptime が知らない名前が `SERVER_PRODUCTS` にあると、確認すべき項目として ! が付きます。`npm start` も最後に同じ確認を行い、対応が必要なものだけを表示します。 The doctor also warns when Docker does not start at boot, so OneUptime would not come back after a reboot, and marks with • a server where it cannot tell.
 
 各サービスの最近のエラーもサービス名付きで表示するには、次を実行します。
 

@@ -97,6 +97,8 @@ På en ny Ubuntu-, Debian- eller RHEL-baseret server kan én kommando køre trin
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+On a server with systemd, the installer also has Docker start at every boot (`systemctl enable docker`), so OneUptime comes back after a reboot.
+
 ### Selvstændig hurtigstart (ingen kloning, ingen Node.js)
 
 Hvis du allerede har Docker med Compose v2-pluginet og vil starte OneUptime uden at klone repositoryet eller installere Node.js på værten, skal du hente den selvstændige fil `compose.quickstart.yml` og starte den direkte:
@@ -401,6 +403,7 @@ Docker Compose kører én kopi af hver tjeneste på én server, hvilket passer t
 | **Tilmeldinger** | Når dit team har konti, så slå **Tillad tilmelding** fra under **Indstillinger > Godkendelse** i Admin Dashboard. |
 | **Login-links** | Loginsiden tilbyder at sende folk et link på e-mail, der logger dem ind, og det kræver en mailserver. Hvis du ikke ønsker det, så slå **Lad folk logge ind med et link sendt på e-mail** fra under **Indstillinger > Godkendelse** i Admin Dashboard. Se [Log ind med et link sendt på e-mail](/docs/introduction/your-account#log-ind-med-et-link-sendt-på-e-mail). |
 | **Firewall** | Kun port 80 og 443 (og SSH) er åbne mod internettet. OneUptime udgiver kun PostgreSQLs port 5400 på `127.0.0.1`. Luk enhver anden port, du udgiver, med din cloududbyders firewall: `ufw`-regler gælder ikke for porte, Docker udgiver. |
+| **Start at boot** | Docker starts at every boot, so OneUptime comes back after a reboot. On a server with systemd, `systemctl is-enabled docker` prints `enabled`; if it does not, run `sudo systemctl enable docker`. The installer turns this on, and `npm start` and `npm run doctor` say when it is off. |
 | **Besøgendes adresser** | Siden **OneUptime-tilstand** i Admin Dashboard melder ikke, at flere personer logger ind fra den samme adresse. Se [Besøgendes adresser](#besøgendes-adresser). |
 | **Backups** | PostgreSQL tages der backup af hver dag, og kopierne forlader serveren. Se [Backup og gendannelse](#backup-og-gendannelse). |
 | **E-mail** | Der er sat en mailserver op under **Indstillinger > Notifikationer > E-mails** i Admin Dashboard, så OneUptime kan sende invitationer og notifikationer. Se [SMTP](/docs/emails/smtp). |
@@ -667,7 +670,7 @@ Når noget ikke virker, så kør doctor i mappen `oneuptime`:
 npm run doctor
 ```
 
-Den viser, hvad der er galt, det alvorligste først, hver linje med den præcise løsning, og slutter med **Everything looks right.** eller antallet af ting, der skal rettes. Den tjekker hver container og viser de sidste linjer af loggen for dem, der ikke kører, `config.env`, at `HOST` når denne server, og at en proxy foran den sender værtsnavnet og `X-Forwarded-Proto` videre, certifikatet, når `PROVISION_SSL` er slået til, og ledig diskplads. Den spørger også OneUptime, hvad den ser af sig selv: PostgreSQL, ClickHouse og Valkey, migreringerne, køerne, versionen og serverens opsætningstrin, såsom e-mail og sonder. Linjer markeret med • er gode at vide, men ikke en fejl, og tælles ikke med: hvilke produkter der er slået fra på denne server, og hvor det blev valgt. Et navn i `SERVER_PRODUCTS`, som OneUptime ikke kender, markeres med ! som værd at se på. `npm start` slutter med de samme tjek og nævner kun det, der kræver opmærksomhed.
+Den viser, hvad der er galt, det alvorligste først, hver linje med den præcise løsning, og slutter med **Everything looks right.** eller antallet af ting, der skal rettes. Den tjekker hver container og viser de sidste linjer af loggen for dem, der ikke kører, `config.env`, at `HOST` når denne server, og at en proxy foran den sender værtsnavnet og `X-Forwarded-Proto` videre, certifikatet, når `PROVISION_SSL` er slået til, og ledig diskplads. Den spørger også OneUptime, hvad den ser af sig selv: PostgreSQL, ClickHouse og Valkey, migreringerne, køerne, versionen og serverens opsætningstrin, såsom e-mail og sonder. Linjer markeret med • er gode at vide, men ikke en fejl, og tælles ikke med: hvilke produkter der er slået fra på denne server, og hvor det blev valgt. Et navn i `SERVER_PRODUCTS`, som OneUptime ikke kender, markeres med ! som værd at se på. `npm start` slutter med de samme tjek og nævner kun det, der kræver opmærksomhed. The doctor also warns when Docker does not start at boot, so OneUptime would not come back after a reboot, and marks with • a server where it cannot tell.
 
 For også at se de seneste fejl fra hver tjeneste, hver med tjenestens navn:
 

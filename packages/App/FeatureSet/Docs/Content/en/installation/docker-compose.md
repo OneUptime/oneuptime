@@ -97,6 +97,8 @@ On a new Ubuntu, Debian or RHEL-based server, one command can run the steps belo
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+On a server with systemd, the installer also has Docker start at every boot (`systemctl enable docker`), so OneUptime comes back after a reboot.
+
 ### Standalone quickstart (no clone, no Node.js)
 
 If you already have Docker with the Compose v2 plugin and want to start OneUptime without cloning the repository or installing Node.js on the host, download the standalone `compose.quickstart.yml` file and start it directly:
@@ -401,6 +403,7 @@ Docker Compose runs one copy of every service on one server, which suits small t
 | **Sign-ups** | Once your team has accounts, turn off **Let people sign up** under **Settings > Authentication** in the Admin Dashboard. |
 | **Sign-in links** | The sign-in page offers to email people a link that signs them in, which needs a mail server. If you do not want that, turn off **Let people sign in with an emailed link** under **Settings > Authentication** in the Admin Dashboard. See [Sign in with an emailed link](/docs/introduction/your-account#sign-in-with-an-emailed-link). |
 | **Firewall** | Only ports 80 and 443 (and SSH) are open to the internet. OneUptime publishes PostgreSQL's port 5400 on `127.0.0.1` only. Close any other port you publish with your cloud provider's firewall: `ufw` rules do not apply to ports Docker publishes. |
+| **Start at boot** | Docker starts at every boot, so OneUptime comes back after a reboot. On a server with systemd, `systemctl is-enabled docker` prints `enabled`; if it does not, run `sudo systemctl enable docker`. The installer turns this on, and `npm start` and `npm run doctor` say when it is off. |
 | **Visitor addresses** | The **OneUptime Health** page of the Admin Dashboard does not say that several people sign in from one address. See [Visitor addresses](#visitor-addresses). |
 | **Backups** | PostgreSQL is backed up every day and the copies leave the server. See [Back up and restore](#back-up-and-restore). |
 | **Email** | A mail server is set up under **Settings > Notifications > Emails** in the Admin Dashboard, so OneUptime can send invitations and notifications. See [SMTP](/docs/emails/smtp). |
@@ -667,7 +670,7 @@ When something does not work, run the doctor in the `oneuptime` folder:
 npm run doctor
 ```
 
-It lists what is wrong, worst first, each line with the exact fix, and ends with **Everything looks right.** or the number of things to fix. It checks every container and shows the last lines of the log of any that is not running, `config.env`, that `HOST` reaches this server and that a proxy in front of it passes on the host name and `X-Forwarded-Proto`, the certificate when `PROVISION_SSL` is on, and free disk. It also asks OneUptime what it sees of itself: PostgreSQL, ClickHouse and Valkey, the migrations, the queues, the version, and the server's setup steps, such as email and probes. Lines marked • are worth knowing but no fault, and are not counted: which products are switched off on this server, and where that was set. A name in `SERVER_PRODUCTS` that OneUptime does not know is marked ! as worth a look. `npm start` ends with the same checks, and says only what needs attention.
+It lists what is wrong, worst first, each line with the exact fix, and ends with **Everything looks right.** or the number of things to fix. It checks every container and shows the last lines of the log of any that is not running, `config.env`, that `HOST` reaches this server and that a proxy in front of it passes on the host name and `X-Forwarded-Proto`, the certificate when `PROVISION_SSL` is on, and free disk. It also asks OneUptime what it sees of itself: PostgreSQL, ClickHouse and Valkey, the migrations, the queues, the version, and the server's setup steps, such as email and probes. Lines marked • are worth knowing but no fault, and are not counted: which products are switched off on this server, and where that was set. A name in `SERVER_PRODUCTS` that OneUptime does not know is marked ! as worth a look. `npm start` ends with the same checks, and says only what needs attention. The doctor also warns when Docker does not start at boot, so OneUptime would not come back after a reboot, and marks with • a server where it cannot tell.
 
 To see the recent errors of every service as well, each with the service named:
 

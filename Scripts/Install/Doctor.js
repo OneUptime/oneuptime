@@ -271,7 +271,12 @@ const http2Findings = (settings) => {
   return [];
 };
 
-const FROM_PREFLIGHT_LEVEL = { stop: "fix", warn: "warn", ok: "ok" };
+const FROM_PREFLIGHT_LEVEL = {
+  stop: "fix",
+  warn: "warn",
+  ok: "ok",
+  note: "note",
+};
 
 const fromPreflight = (list) => {
   return list.map((entry) => {
@@ -1661,7 +1666,8 @@ const succeeded = (result) => {
  * something is marked ✗, 0 otherwise (always 0 after `npm start`).
  * Options, every effect passed in: cwd, env, log, argv, runCommand
  * (spawnSync's signature), request(url, { method, headers }),
- * certificate(hostname, port), interfaces, now.
+ * certificate(hostname, port), interfaces, now, host (this machine, as
+ * Preflight.js's dockerBootFindings takes it).
  */
 const run = async (options) => {
   const given = options || {};
@@ -1774,7 +1780,7 @@ const run = async (options) => {
    */
   const docker = afterStart
     ? { findings: [], docker: null }
-    : dockerFindings(runInCwd);
+    : dockerFindings(runInCwd, Object.assign({ untold: true }, given.host));
   add(fromPreflight(docker.findings));
 
   const dockerWorks =

@@ -277,6 +277,7 @@ async function runWith(options) {
       interfaces:
         options.interfaces === undefined ? INTERFACES : options.interfaces,
       ask: options.ask,
+      host: options.host,
     });
 
     return {
@@ -1343,9 +1344,11 @@ describe("Docker and Docker Compose", () => {
     expect(DOCKER_MESSAGES.permission).toContain(
       "sudo usermod -aG docker $USER, sign out and back in",
     );
+    // Started for this boot and every one after it, not for this boot alone (#12846).
     expect(DOCKER_MESSAGES["not-running"]).toContain(
-      "sudo systemctl start docker",
+      "sudo systemctl enable --now docker",
     );
+    expect(DOCKER_MESSAGES["not-running"]).not.toContain("systemctl start");
     expect(
       new URL(DOCKER_MESSAGES["not-installed"].match(/https:\/\/\S+?(?=\))/)[0])
         .origin,
@@ -1433,6 +1436,231 @@ describe("Docker and Docker Compose", () => {
           "Docker 19.03.15 is older than OneUptime is tested with (20.10 and later). Update Docker if anything fails to start.",
       },
     ]);
+  });
+});
+
+describe("Docker at boot (#12846)", () => {
+  // A Linux server started by systemd, named server-1.
+  const SERVER = { platform: "linux", hostname: "server-1", systemd: true };
+  const SHOW =
+    "systemctl show docker.service --property=ActiveState --property=UnitFileState";
+  const DOCKER_OK = {
+    level: "ok",
+    message: "Docker 29.8.1 with Docker Compose 5.5.1.",
+  };
+  const COULD_NOT_TELL = (reason) => {
+    return {
+      level: "note",
+      message: `Could not tell whether Docker starts at boot: ${reason}. OneUptime comes back after a reboot only if Docker does, so make sure it starts at every boot.`,
+    };
+  };
+
+  // docker info for the Docker of a server named `name`.
+  const infoOf = (name, securityOptions) => {
+    return answered(
+      `29.8.1|16000000000|/var/lib/docker|${name}|${securityOptions || "[name=apparmor name=seccomp,profile=builtin name=cgroupns]"}\n`,
+    );
+  };
+
+  // server-1's Docker, run by docker.service in `unitFileState`.
+  const dockerAt = (unitFileState, overrides) => {
+    return commands(
+      healthyDocker(
+        Object.assign(
+          {
+            "docker info": infoOf("server-1"),
+            "systemctl show": answered(
+              `ActiveState=active\nUnitFileState=${unitFileState}\n`,
+            ),
+          },
+          overrides || {},
+        ),
+      ),
+    );
+  };
+
+  const linesOf = (docker) => {
+    return docker.calls.map((call) => {
+      return call.line;
+    });
+  };
+
+  test.each(["disabled", "enabled-runtime", "linked", "linked-runtime"])(
+    "docker.service %s: OneUptime would not come back after a reboot, and the line names sudo systemctl enable docker; nothing is changed",
+    (state) => {
+      const docker = dockerAt(state);
+      const found = dockerFindings(docker.runCommand, SERVER);
+
+      expect(found.findings).toEqual([
+        DOCKER_OK,
+        {
+          level: "warn",
+          message: `Docker does not start at boot (docker.service is ${state}), so OneUptime will not come back after a reboot: run sudo systemctl enable docker.`,
+        },
+      ]);
+      // systemd is asked, without root, and nothing else is run.
+      expect(
+        linesOf(docker).filter((line) => {
+          return line.startsWith("sudo") || line.startsWith("systemctl");
+        }),
+      ).toEqual([SHOW]);
+      // The doctor says the same.
+      expect(
+        dockerFindings(
+          dockerAt(state).runCommand,
+          Object.assign({ untold: true }, SERVER),
+        ).findings,
+      ).toEqual(found.findings);
+    },
+  );
+
+  test.each(["masked", "masked-runtime"])(
+    "a %s docker.service is unmasked, then enabled",
+    (state) => {
+      const found = dockerFindings(dockerAt(state).runCommand, SERVER);
+
+      expect(found.findings).toEqual([
+        DOCKER_OK,
+        {
+          level: "warn",
+          message: `Docker does not start at boot (docker.service is ${state}), so OneUptime will not come back after a reboot: run sudo systemctl unmask docker, then sudo systemctl enable docker.`,
+        },
+      ]);
+    },
+  );
+
+  test("an enabled docker.service says nothing more, and what Docker has is read as before", () => {
+    const docker = dockerAt("enabled");
+    const found = dockerFindings(
+      docker.runCommand,
+      Object.assign({ untold: true }, SERVER),
+    );
+
+    expect(found.findings).toEqual([DOCKER_OK]);
+    expect(found.docker).toEqual({
+      version: "29.8.1",
+      memoryBytes: 16000000000,
+      rootDirectory: "/var/lib/docker",
+    });
+    expect(linesOf(docker)).toContain(SHOW);
+  });
+
+  test.each([
+    ["Docker Desktop", { "docker info": infoOf("docker-desktop") }, SERVER],
+    ["a Docker on another server", { "docker info": infoOf("db-7") }, SERVER],
+    [
+      "a docker info that names no server",
+      { "docker info": answered("29.8.1|16000000000|/var/lib/docker\n") },
+      SERVER,
+    ],
+    ["a Mac", {}, Object.assign({}, SERVER, { platform: "darwin" })],
+  ])(
+    "%s: systemd is not asked, and neither npm start nor the doctor says a thing about it",
+    (name, overrides, host) => {
+      for (const untold of [false, true]) {
+        const docker = dockerAt("disabled", overrides);
+        const found = dockerFindings(
+          docker.runCommand,
+          Object.assign({ untold: untold }, host),
+        );
+
+        expect(found.findings).toEqual([DOCKER_OK]);
+        expect(
+          linesOf(docker).filter((line) => {
+            return line.startsWith("systemctl");
+          }),
+        ).toEqual([]);
+      }
+    },
+  );
+
+  test.each([
+    [
+      "a server systemd did not start",
+      {},
+      Object.assign({}, SERVER, { systemd: false }),
+      "this server does not run systemd",
+      false,
+    ],
+    [
+      "a rootless Docker",
+      {
+        "docker info": infoOf(
+          "server-1",
+          "[name=seccomp,profile=builtin name=rootless name=cgroupns]",
+        ),
+      },
+      SERVER,
+      "it runs rootless, as a user's service",
+      false,
+    ],
+    [
+      "a Docker systemd does not run, as from a snap",
+      {
+        "systemctl show": answered("ActiveState=inactive\nUnitFileState=\n"),
+      },
+      SERVER,
+      "systemd does not run it as docker.service",
+      true,
+    ],
+    [
+      "a docker.service that may start at boot or not",
+      {
+        "systemctl show": answered(
+          "ActiveState=active\nUnitFileState=generated\n",
+        ),
+      },
+      SERVER,
+      "docker.service is generated",
+      true,
+    ],
+    [
+      "a systemctl that fails",
+      {
+        "systemctl show": {
+          status: 1,
+          stdout: "",
+          stderr: "Failed to connect to bus: No such file or directory\n",
+        },
+      },
+      SERVER,
+      "systemctl said Failed to connect to bus: No such file or directory",
+      true,
+    ],
+  ])(
+    "%s: npm start says nothing of it, and the doctor says it could not tell",
+    (name, overrides, host, reason, asked) => {
+      const docker = dockerAt("disabled", overrides);
+
+      expect(dockerFindings(docker.runCommand, host).findings).toEqual([
+        DOCKER_OK,
+      ]);
+      expect(linesOf(docker).indexOf(SHOW) !== -1).toBe(asked);
+      expect(
+        dockerFindings(
+          dockerAt("disabled", overrides).runCommand,
+          Object.assign({ untold: true }, host),
+        ).findings,
+      ).toEqual([DOCKER_OK, COULD_NOT_TELL(reason)]);
+    },
+  );
+
+  test("npm start on a server whose docker.service is disabled says so, and OneUptime starts", async () => {
+    const result = await runWith({
+      config: TEMPLATE,
+      docker: healthyDocker({
+        "docker info": infoOf("server-1"),
+        "systemctl show": answered(
+          "ActiveState=active\nUnitFileState=disabled\n",
+        ),
+      }),
+      host: SERVER,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.lines).toContain(
+      "  ! Docker does not start at boot (docker.service is disabled), so OneUptime will not come back after a reboot: run sudo systemctl enable docker.",
+    );
   });
 });
 

@@ -85,6 +85,13 @@ function writeStub(directory, name, body) {
  *   existing      "clone" (an earlier install), "folder" (not a clone) or null
  *   osId          the ID /etc/os-release gives ("ubuntu", "rocky", ...)
  *   systemctl     "ok", or "fails" as it does where systemd does not run
+ *                 (and no /run/systemd/system then)
+ *   atBoot        what `systemctl is-enabled docker.service` prints
+ *                 ("enabled")
+ *   active        what `systemctl is-active docker.service` prints
+ *                 ("active")
+ *   enableFails   `systemctl enable` fails (false)
+ *   sudo          sudo is installed (true)
  *   memory        the bytes `docker info --format {{.MemTotal}}` prints, or
  *                 null for nothing
  */
@@ -101,6 +108,10 @@ function sandbox(options) {
       existingHost: "oneuptime.example.com",
       osId: "ubuntu",
       systemctl: "ok",
+      atBoot: "enabled",
+      active: "active",
+      enableFails: false,
+      sudo: true,
       memory: null,
     },
     options || {},
@@ -137,14 +148,31 @@ function sandbox(options) {
     'if [ "$1" = "-I" ]; then echo "10.0.0.5 172.17.0.1 fd00::5"; fi',
   );
   // sudo runs the command, marked so docker answers as for root.
-  writeStub(bin, "sudo", `${record}\nSUDO_USER=tester exec "$@"`);
+  if (given.sudo) {
+    writeStub(bin, "sudo", `${record}\nSUDO_USER=tester exec "$@"`);
+  }
+  /*
+   * systemctl says whether Docker starts at boot as systemd does, its exit
+   * status too (#12846); where systemd runs, /run/systemd/system is there.
+   */
   writeStub(
     bin,
     "systemctl",
     given.systemctl === "fails"
       ? `${record}\necho "System has not been booted with systemd as init system (PID 1). Can't operate." >&2\nexit 1`
-      : record,
+      : [
+          record,
+          `if [ "$1" = "is-enabled" ]; then echo "${given.atBoot}"; [ "${given.atBoot}" = "enabled" ]; exit $?; fi`,
+          `if [ "$1" = "is-active" ]; then echo "${given.active}"; [ "${given.active}" = "active" ]; exit $?; fi`,
+          given.enableFails
+            ? 'if [ "$1" = "enable" ]; then echo "Failed to enable unit: Access denied" >&2; exit 1; fi'
+            : "",
+        ].join("\n"),
   );
+
+  if (given.systemctl !== "fails") {
+    fs.mkdirSync(path.join(root, "systemd"));
+  }
   fs.writeFileSync(path.join(root, "os-release"), `ID=${given.osId}\n`);
   writeStub(bin, "usermod", record);
   // sg runs its command with the group the session lacks.
@@ -292,6 +320,7 @@ function run(options, env) {
           ONEUPTIME_REPOSITORY: REPOSITORY,
           ONEUPTIME_INSTALL_INPUT: box.input,
           ONEUPTIME_OS_RELEASE: path.join(box.root, "os-release"),
+          ONEUPTIME_SYSTEMD_DIR: path.join(box.root, "systemd"),
         },
         env || {},
       ),
@@ -347,12 +376,16 @@ describe("a server with everything installed", () => {
     expect(hostIn(result.config)).toBe("HOST=203.0.113.5");
     expect(result.output).toContain("✓ HOST=203.0.113.5 in config.env");
     // Nothing installed, nothing run as root.
-    for (const command of ["sudo", "curl", "apt-get", "systemctl", "sg"]) {
+    for (const command of ["sudo", "curl", "apt-get", "sg"]) {
       expect({ command, calls: callsOf(result, command) }).toEqual({
         command,
         calls: [],
       });
     }
+    // systemd is only asked whether Docker starts at boot, which needs no root; it does (#12846).
+    expect(callsOf(result, "systemctl")).toEqual([
+      "systemctl is-enabled docker.service",
+    ]);
   });
 
   test("config.env is config.example.env, with HOST alone changed - npm start makes the secrets", () => {
@@ -605,7 +638,10 @@ describe("installing what is missing", () => {
   test("a Docker that does not run is started; one that cannot be is said so, and nothing starts", () => {
     const started = run({ docker: "ok", answers: null });
 
-    expect(callsOf(started, "systemctl")).toEqual([]);
+    // A running Docker is not started again: systemd is only asked whether it starts at boot (#12846).
+    expect(callsOf(started, "systemctl")).toEqual([
+      "systemctl is-enabled docker.service",
+    ]);
 
     const result = run({
       docker: "not-running",
@@ -615,8 +651,9 @@ describe("installing what is missing", () => {
 
     expect(result.status).toBe(1);
     expect(result.calls).toContain("sudo systemctl enable --now docker");
+    // Started for this boot and every one after it (#12846).
     expect(result.output).toContain(
-      "Docker is installed but could not be started. Start it (sudo systemctl start docker, or by opening Docker Desktop), then run this again.",
+      "Docker is installed but could not be started. Start it, and have it start at every boot, with sudo systemctl enable --now docker, or open Docker Desktop, then run this again.",
     );
     expect(callsOf(result, "npm")).toEqual([]);
   });
@@ -671,6 +708,147 @@ describe("a user Docker refuses", () => {
     expect(result.status).toBe(1);
     expect(result.output).toContain("Docker does not answer");
     expect(callsOf(result, "npm")).toEqual([]);
+  });
+});
+
+describe("Docker at boot (#12846)", () => {
+  const AT_BOOT = "✓ Docker starts at every boot";
+
+  test("a Docker that does not start at boot is enabled, saying so first, and OneUptime starts", () => {
+    for (const atBoot of [
+      "disabled",
+      "enabled-runtime",
+      "linked",
+      "linked-runtime",
+    ]) {
+      const result = run({ atBoot: atBoot, answers: null });
+
+      expect({ atBoot, status: result.status }).toEqual({ atBoot, status: 0 });
+      expect(callsOf(result, "systemctl")).toEqual([
+        "systemctl is-enabled docker.service",
+        "systemctl is-active docker.service",
+        "systemctl enable docker",
+      ]);
+      expect(callsOf(result, "sudo")).toEqual(["sudo systemctl enable docker"]);
+
+      const said = result.output.indexOf(
+        "==> Having Docker start at every boot, so OneUptime comes back after a reboot (systemctl enable docker)",
+      );
+
+      expect(said).toBeGreaterThan(-1);
+      expect(result.output.indexOf(AT_BOOT)).toBeGreaterThan(said);
+      expect(callsOf(result, "npm")).toEqual(["npm start"]);
+    }
+  });
+
+  test("as root, it is enabled without sudo", () => {
+    const result = run({ uid: 0, atBoot: "disabled", answers: null });
+
+    expect(result.status).toBe(0);
+    expect(result.calls).toContain("systemctl enable docker");
+    expect(callsOf(result, "sudo")).toEqual([]);
+  });
+
+  test("a Docker that starts at boot needs nothing, and is said", () => {
+    const result = run({ answers: null });
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(AT_BOOT);
+    expect(callsOf(result, "sudo")).toEqual([]);
+  });
+
+  test("one that cannot be enabled, or with no sudo, is said with the command, and OneUptime still starts", () => {
+    const failed = run({
+      atBoot: "disabled",
+      enableFails: true,
+      answers: null,
+    });
+
+    expect(failed.status).toBe(0);
+    expect(failed.output).toContain(
+      "Could not have Docker start at boot, so OneUptime will not come back after a reboot: run sudo systemctl enable docker.",
+    );
+    expect(failed.output).not.toContain(AT_BOOT);
+    expect(callsOf(failed, "npm")).toEqual(["npm start"]);
+
+    const noSudo = run({ atBoot: "disabled", sudo: false, answers: null });
+
+    expect(noSudo.status).toBe(0);
+    expect(noSudo.output).toContain(
+      "Docker does not start at boot (docker.service is disabled), so OneUptime will not come back after a reboot: as root, run systemctl enable docker.",
+    );
+    expect(callsOf(noSudo, "systemctl")).toEqual([
+      "systemctl is-enabled docker.service",
+      "systemctl is-active docker.service",
+    ]);
+    expect(callsOf(noSudo, "npm")).toEqual(["npm start"]);
+  });
+
+  test("a masked docker.service is left as it is, with the commands that unmask and enable it", () => {
+    const result = run({ atBoot: "masked", answers: null });
+
+    expect(result.status).toBe(0);
+    expect(callsOf(result, "systemctl")).toEqual([
+      "systemctl is-enabled docker.service",
+      "systemctl is-active docker.service",
+    ]);
+    expect(result.output).toContain(
+      "Docker does not start at boot (docker.service is masked), so OneUptime will not come back after a reboot: run sudo systemctl unmask docker, then sudo systemctl enable docker.",
+    );
+  });
+
+  test("where it cannot tell, it says so, and changes nothing", () => {
+    const notFound = run({ atBoot: "not-found", answers: null });
+
+    expect(notFound.status).toBe(0);
+    expect(notFound.output).toContain(
+      "Could not tell whether Docker starts at boot: systemd has no docker.service here, as with Docker from a snap or rootless Docker.",
+    );
+    expect(callsOf(notFound, "systemctl")).toEqual([
+      "systemctl is-enabled docker.service",
+    ]);
+
+    const generated = run({ atBoot: "generated", answers: null });
+
+    expect(generated.output).toContain(
+      "Could not tell whether Docker starts at boot: docker.service is generated.",
+    );
+    expect(generated.calls).not.toContain("systemctl enable docker");
+  });
+
+  test("a docker.service turned off while Docker runs some other way, as rootless Docker, is left off", () => {
+    const result = run({
+      atBoot: "disabled",
+      active: "inactive",
+      answers: null,
+    });
+
+    expect(result.status).toBe(0);
+    expect(callsOf(result, "systemctl")).toEqual([
+      "systemctl is-enabled docker.service",
+      "systemctl is-active docker.service",
+    ]);
+    expect(callsOf(result, "sudo")).toEqual([]);
+    expect(result.output).toContain(
+      "Could not tell whether Docker starts at boot: docker.service is disabled, and Docker runs some other way here, as rootless Docker does. Make sure it starts at every boot, or OneUptime will not come back after a reboot.",
+    );
+  });
+
+  test("without systemd, it says what to do instead, and asks systemctl nothing", () => {
+    const result = run({ systemctl: "fails", answers: null });
+
+    expect(result.status).toBe(0);
+    expect(callsOf(result, "systemctl")).toEqual([]);
+    expect(result.output).toContain(
+      "This server does not run systemd, so the installer cannot have Docker start at boot. Have your init system start it at every boot (on Alpine, sudo rc-update add docker default), or OneUptime will not come back after a reboot.",
+    );
+  });
+
+  test("on a Mac, Docker Desktop is left alone", () => {
+    const result = run({ system: "Darwin", manager: null, answers: null });
+
+    expect(callsOf(result, "systemctl")).toEqual([]);
+    expect(result.output).not.toContain("at boot");
   });
 });
 

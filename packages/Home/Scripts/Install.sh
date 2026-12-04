@@ -5,6 +5,7 @@
 #   curl -fsSL https://oneuptime.com/install.sh | bash
 #
 # It installs what is missing (Git, Node.js, Docker with its Compose plugin),
+# has Docker start at every boot, so OneUptime comes back after a reboot,
 # fetches the latest release into ./oneuptime, asks which address people will
 # open OneUptime at (HOST in config.env) and, if you like, the admin account's
 # email and password, and starts it with npm start - which checks the server,
@@ -39,6 +40,8 @@
 #   ONEUPTIME_INSTALL_INPUT   where answers are read from (/dev/tty)
 #   ONEUPTIME_REPOSITORY      what to clone
 #   ONEUPTIME_OS_RELEASE      the system's os-release file (/etc/os-release)
+#   ONEUPTIME_SYSTEMD_DIR     there only where systemd runs the system
+#                             (/run/systemd/system)
 
 set -euo pipefail
 
@@ -47,6 +50,7 @@ BRANCH="${ONEUPTIME_BRANCH:-release}"
 INSTALL_DIR="${ONEUPTIME_DIR:-oneuptime}"
 INPUT="${ONEUPTIME_INSTALL_INPUT:-/dev/tty}"
 OS_RELEASE="${ONEUPTIME_OS_RELEASE:-/etc/os-release}"
+SYSTEMD_DIR="${ONEUPTIME_SYSTEMD_DIR:-/run/systemd/system}"
 DOCS_URL="https://oneuptime.com/docs/installation/docker-compose"
 
 # The oldest Node.js npm start's scripts run on.
@@ -250,16 +254,76 @@ ensure_docker() {
         esac
     fi
 
-    # A daemon that is installed but not running: start it.
+    # A daemon that is installed but not running: start it, now and at every boot.
     if ! docker info >/dev/null 2>&1 && ! as_root docker info >/dev/null 2>&1; then
         if command_exists systemctl; then
-            step "Starting Docker"
+            step "Starting Docker, and having it start at every boot (systemctl enable --now docker)"
             as_root systemctl enable --now docker ||
-                fail "Docker is installed but could not be started. Start it (sudo systemctl start docker, or by opening Docker Desktop), then run this again."
+                fail "Docker is installed but could not be started. Start it, and have it start at every boot, with sudo systemctl enable --now docker, or open Docker Desktop, then run this again."
         fi
     fi
 
     done_line "Docker $(docker --version 2>/dev/null | sed 's/^Docker version //; s/,.*//')"
+}
+
+# OneUptime's containers come back after a reboot only when Docker does
+# (#12846). Docker's packages for RHEL, Rocky, Alma and Fedora install it
+# without starting it at boot, and a Docker someone started with systemctl
+# start stays off at the next one. Asking systemd needs no root; having
+# Docker start at boot does, and is said before it is done. A Docker that
+# systemd's docker.service does not run, such as rootless Docker beside a
+# docker.service turned off on purpose, is left as it is.
+ensure_docker_at_boot() {
+    local state
+
+    if [ "$(uname -s)" = "Darwin" ]; then
+        return 0
+    fi
+
+    if [ ! -d "$SYSTEMD_DIR" ] || ! command_exists systemctl; then
+        warn "This server does not run systemd, so the installer cannot have Docker start at boot. Have your init system start it at every boot (on Alpine, sudo rc-update add docker default), or OneUptime will not come back after a reboot."
+        return 0
+    fi
+
+    state=$(systemctl is-enabled docker.service 2>/dev/null || true)
+
+    case "$state" in
+        enabled)
+            done_line "Docker starts at every boot"
+            return 0
+            ;;
+        "" | not-found)
+            warn "Could not tell whether Docker starts at boot: systemd has no docker.service here, as with Docker from a snap or rootless Docker. Make sure it starts at every boot, or OneUptime will not come back after a reboot."
+            return 0
+            ;;
+    esac
+
+    if [ "$(systemctl is-active docker.service 2>/dev/null || true)" != "active" ]; then
+        warn "Could not tell whether Docker starts at boot: docker.service is $state, and Docker runs some other way here, as rootless Docker does. Make sure it starts at every boot, or OneUptime will not come back after a reboot."
+        return 0
+    fi
+
+    case "$state" in
+        disabled | enabled-runtime | linked | linked-runtime)
+            if [ "$(id -u)" -ne 0 ] && ! command_exists sudo; then
+                warn "Docker does not start at boot (docker.service is $state), so OneUptime will not come back after a reboot: as root, run systemctl enable docker."
+                return 0
+            fi
+
+            step "Having Docker start at every boot, so OneUptime comes back after a reboot (systemctl enable docker)"
+            if as_root systemctl enable docker; then
+                done_line "Docker starts at every boot"
+            else
+                warn "Could not have Docker start at boot, so OneUptime will not come back after a reboot: run sudo systemctl enable docker."
+            fi
+            ;;
+        masked | masked-runtime)
+            warn "Docker does not start at boot (docker.service is $state), so OneUptime will not come back after a reboot: run sudo systemctl unmask docker, then sudo systemctl enable docker."
+            ;;
+        *)
+            warn "Could not tell whether Docker starts at boot: docker.service is $state. Make sure it starts at every boot, or OneUptime will not come back after a reboot."
+            ;;
+    esac
 }
 
 # How this user runs Docker: "" when it can, "sg" when it was just added to
@@ -715,6 +779,7 @@ BANNER
     ensure_git_and_curl
     ensure_node
     ensure_docker
+    ensure_docker_at_boot
     ensure_docker_access
     fetch_oneuptime
 

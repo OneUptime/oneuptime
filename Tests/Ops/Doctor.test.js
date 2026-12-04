@@ -129,8 +129,9 @@ const running = (service, extra) => {
 /*
  * A fake `docker`: { containers, logs: { service: text }, free (bytes),
  * dockerFails, services (the project's, SERVICES by default), labelled
- * (what `docker ps` finds by Compose's labels) } -> runCommand(command,
- * args), recording each call.
+ * (what `docker ps` finds by Compose's labels), dockerName (the server
+ * `docker info` names) and dockerUnit (what `systemctl show` says of
+ * docker.service) } -> runCommand(command, args), recording each call.
  */
 const fakeDocker = (state) => {
   const calls = [];
@@ -157,6 +158,17 @@ const fakeDocker = (state) => {
     const ok = (stdout) => {
       return { status: 0, stdout: stdout, stderr: "" };
     };
+
+    // Whether Docker starts at boot (#12846).
+    if (command === "systemctl" && given.dockerUnit !== undefined) {
+      return ok(given.dockerUnit);
+    }
+
+    if (args[0] === "info" && given.dockerName) {
+      return ok(
+        `29.0.1|16000000000|/var/lib/docker|${given.dockerName}|[name=seccomp,profile=builtin]`,
+      );
+    }
 
     if (command === "df") {
       return ok(
@@ -377,6 +389,7 @@ const runDoctor = async (options) => {
       },
       interfaces: {},
       now: NOW,
+      host: given.host,
     });
 
     return {
@@ -2775,6 +2788,52 @@ describe("npm run doctor", () => {
     expect(
       result.docker.calls.some((call) => call.indexOf("compose ps") !== -1),
     ).toBe(false);
+  });
+
+  // A Linux server started by systemd, named server-1, whose Docker answers.
+  const SERVER_1 = { platform: "linux", hostname: "server-1", systemd: true };
+
+  test("a Docker that does not start at boot: a warning that names sudo systemctl enable docker (#12846)", async () => {
+    const result = await runDoctor({
+      docker: {
+        dockerName: "server-1",
+        dockerUnit: "ActiveState=active\nUnitFileState=disabled\n",
+      },
+      host: SERVER_1,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toContain(
+      "  ! Docker does not start at boot (docker.service is disabled), so OneUptime will not come back after a reboot: run sudo systemctl enable docker.",
+    );
+    expect(result.docker.calls).toContain(
+      "systemctl show docker.service --property=ActiveState --property=UnitFileState",
+    );
+  });
+
+  test("a Docker that starts at boot says nothing; one systemd does not run is a note that the doctor could not tell (#12846)", async () => {
+    const enabled = await runDoctor({
+      docker: {
+        dockerName: "server-1",
+        dockerUnit: "ActiveState=active\nUnitFileState=enabled\n",
+      },
+      host: SERVER_1,
+    });
+
+    expect(enabled.output).not.toContain("at boot");
+
+    const snap = await runDoctor({
+      docker: {
+        dockerName: "server-1",
+        dockerUnit: "ActiveState=inactive\nUnitFileState=\n",
+      },
+      host: SERVER_1,
+    });
+
+    expect(snap.code).toBe(0);
+    expect(snap.output).toContain(
+      "  • Could not tell whether Docker starts at boot: systemd does not run it as docker.service. OneUptime comes back after a reboot only if Docker does, so make sure it starts at every boot.",
+    );
   });
 
   test("--logs shows the recent errors of every service, with the service named", async () => {
