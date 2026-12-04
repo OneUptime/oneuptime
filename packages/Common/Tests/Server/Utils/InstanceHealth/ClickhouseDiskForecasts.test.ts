@@ -323,7 +323,13 @@ describe("the partitions read", () => {
     expect(readTrends).not.toHaveBeenCalled();
   });
 
-  test("the doctor waits a few seconds at most: the disks are said without when they fill, and the read carries on for the next look", async () => {
+  test("two looks at once share one read", async () => {
+    await Promise.all([outlooksAt(NOW), outlooksAt(NOW)]);
+
+    expect(readFootprint).toHaveBeenCalledTimes(1);
+  });
+
+  test("the doctor waits a few seconds at most: with no partitions read yet, the disks are said without when they fill, and the read carries on for the next look", async () => {
     // Inside the ten seconds `npm run doctor` gives its whole answer.
     expect(CLICKHOUSE_DISK_OUTLOOKS_DOCTOR_WAIT_MS).toBeLessThan(10 * 1000);
 
@@ -343,11 +349,14 @@ describe("the partitions read", () => {
       ),
     );
 
+    // Not from the samples alone either: the partitions may tell otherwise.
     expect(
       await readClickhouseDiskOutlooks({ disks: DISKS, now: NOW, waitMs: 20 }),
     ).toEqual(new Map());
     expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining("were not forecast within 20\u00A0ms"),
+      expect.stringContaining(
+        "were not read within 20\u00A0ms; its disks are said without when they fill",
+      ),
     );
 
     answer({
@@ -374,6 +383,79 @@ describe("the partitions read", () => {
     expect(next.get("chi-0-0 default")!.forecast.basis).toBe(
       InstanceCapacityForecastBasis.Partitions,
     );
+  });
+
+  /*
+   * OneUptime Health's record keeps the doctor's answer every five minutes
+   * (#12786): a disk forecast to fill soon that lost its forecast for one
+   * slow read would have its finding closed and opened again.
+   */
+  test("past the doctor's wait, the disks are forecast from the last partitions read, as through a failed read", async () => {
+    await outlooksAt(NOW);
+
+    let answer: (
+      read: ClickhousePartitionFootprint.ClickhousePartitionFootprintRead,
+    ) => void = (): void => {};
+
+    readFootprint.mockReturnValue(
+      new Promise(
+        (
+          resolve: (
+            read: ClickhousePartitionFootprint.ClickhousePartitionFootprintRead,
+          ) => void,
+        ) => {
+          answer = resolve;
+        },
+      ),
+    );
+
+    const slow: Map<string, ClickhouseDiskOutlook> =
+      await readClickhouseDiskOutlooks({
+        disks: DISKS,
+        now: new Date(NOW.getTime() + 11 * 60 * 1000),
+        waitMs: 20,
+      });
+
+    expect(slow.get("chi-0-0 default")!.forecast).toMatchObject({
+      state: "days",
+      basis: InstanceCapacityForecastBasis.Partitions,
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "were not read within 20\u00A0ms; its disks are forecast from the last ones read",
+      ),
+    );
+
+    // A look while that read is under way waits for it, rather than start another.
+    const meanwhile: Map<string, ClickhouseDiskOutlook> =
+      await readClickhouseDiskOutlooks({
+        disks: DISKS,
+        now: new Date(NOW.getTime() + 12 * 60 * 1000),
+        waitMs: 20,
+      });
+
+    expect(meanwhile.get("chi-0-0 default")!.forecast.basis).toBe(
+      InstanceCapacityForecastBasis.Partitions,
+    );
+    expect(readFootprint).toHaveBeenCalledTimes(2);
+
+    answer({
+      partitions: partitionsOf({
+        host: "chi-0-0",
+        oldestAge: 7,
+        bytes: 40 * GB,
+        keptDays: 30,
+      }),
+      everyReplica: true,
+    });
+    await new Promise((resolve: (value: unknown) => void) => {
+      setTimeout(resolve, 0);
+    });
+
+    // Its answer is kept, so the next look reads nothing.
+    await outlooksAt(new Date(NOW.getTime() + 13 * 60 * 1000));
+
+    expect(readFootprint).toHaveBeenCalledTimes(2);
   });
 });
 

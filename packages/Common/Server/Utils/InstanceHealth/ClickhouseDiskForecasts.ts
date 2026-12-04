@@ -39,11 +39,13 @@ import { JSONArray, JSONObject } from "../../../Types/JSON";
  * (InstanceCapacitySamples), at the median of its daily changes over the
  * last two weeks. The samples are its trend too.
  *
- * The Workers' capacity job reads this every five minutes, and OneUptime
- * Health's pages on each look, so the partitions read are kept for ten
- * minutes, and for six hours when a read fails: a disk forecast to fill
- * soon stays so through a slow ClickHouse, rather than turn healthy for
- * five minutes and email the master admins again after.
+ * The Workers' capacity job and OneUptime Health's record (#12786) read
+ * this every five minutes, and OneUptime Health's pages on each look, so
+ * the partitions are read one read at a time and kept for ten minutes,
+ * and for six hours when a read fails or is slower than its reader waits:
+ * a disk forecast to fill soon stays so through a slow ClickHouse, rather
+ * than turn healthy for five minutes and email the master admins again
+ * after.
  *
  * Nothing here throws: a disk whose forecast cannot be read has none, and
  * is judged by how full it is alone.
@@ -68,6 +70,11 @@ export interface ClickhouseDiskForecastReads {
   partitions: Array<ClickhousePartitionFootprint> | null;
   // The disks' trends, by getInstanceCapacitySeriesKey; empty when unread.
   trends: Map<string, Array<InstanceCapacityTrendPoint>>;
+  /*
+   * True when the doctor did not wait for the first read of the
+   * partitions, none being kept: no disk is forecast until it answers.
+   */
+  isStillReading?: boolean | undefined;
 }
 
 const PARTITIONS_FRESH_MS: number = 10 * 60 * 1000;
@@ -80,9 +87,14 @@ let lastPartitions: {
   partitions: Array<ClickhousePartitionFootprint>;
 } | null = null;
 
-// Forgets the partitions kept, for the tests.
+// The read under way: a look while it lasts waits for it, rather than start another.
+let partitionsReading: Promise<Array<ClickhousePartitionFootprint> | null> | null =
+  null;
+
+// Forgets the partitions kept, and the read under way, for the tests.
 export function forgetClickhouseDiskPartitions(): void {
   lastPartitions = null;
+  partitionsReading = null;
 }
 
 function getClickhouseClient(): ClickhouseClient | null {
@@ -119,25 +131,10 @@ async function readWithin<T>(read: Promise<T>, timeoutMs: number): Promise<T> {
   }
 }
 
-// The partitions of every disk: kept a while, and a while longer when a read fails.
-async function readPartitions(
+// The partitions, read now and kept: null when they cannot be read.
+async function readPartitionsFromClickhouse(
   nowMs: number,
 ): Promise<Array<ClickhousePartitionFootprint> | null> {
-  const kept: {
-    readAtMs: number;
-    partitions: Array<ClickhousePartitionFootprint>;
-  } | null = lastPartitions;
-  const keptForMs: number | null = kept ? nowMs - kept.readAtMs : null;
-
-  if (
-    kept &&
-    keptForMs !== null &&
-    keptForMs >= 0 &&
-    keptForMs < PARTITIONS_FRESH_MS
-  ) {
-    return kept.partitions;
-  }
-
   try {
     const client: ClickhouseClient | null = getClickhouseClient();
 
@@ -157,35 +154,141 @@ async function readPartitions(
     return partitions;
   } catch (err) {
     logger.warn(
-      "ClickhouseDiskForecasts: could not read ClickHouse's partitions; each disk is forecast from its samples alone.",
+      "ClickhouseDiskForecasts: could not read ClickHouse's partitions; each disk is forecast from the last ones read, up to six hours old, or else from its samples.",
     );
     logger.warn(err);
 
-    return kept &&
-      keptForMs !== null &&
-      keptForMs >= 0 &&
-      keptForMs < PARTITIONS_KEPT_ON_FAILURE_MS
-      ? kept.partitions
-      : null;
+    return null;
   }
 }
 
-// What the outlooks are read from: the partitions, and the disks' samples.
+// One read at a time: every look while it is under way waits for that one.
+function readPartitionsOnce(
+  nowMs: number,
+): Promise<Array<ClickhousePartitionFootprint> | null> {
+  if (!partitionsReading) {
+    const reading: Promise<Array<ClickhousePartitionFootprint> | null> =
+      readPartitionsFromClickhouse(nowMs);
+    const forget: () => void = (): void => {
+      if (partitionsReading === reading) {
+        partitionsReading = null;
+      }
+    };
+
+    partitionsReading = reading;
+    reading.then(forget, forget);
+  }
+
+  return partitionsReading;
+}
+
+// The partitions a look has: none, while a first read is still under way.
+interface ClickhousePartitionsRead {
+  // Null when they could not be read, nor were within PARTITIONS_KEPT_ON_FAILURE_MS.
+  partitions: Array<ClickhousePartitionFootprint> | null;
+  isStillReading: boolean;
+}
+
+/*
+ * The partitions of every disk: kept a while, and a while longer when a
+ * read fails. Given `waitMs`, a read that takes longer is not waited for:
+ * the ones kept are used, as when a read fails, and the read carries on
+ * for the next look. With none kept, as on the first look after a start,
+ * the disks are not forecast this time.
+ */
+async function readPartitions(
+  nowMs: number,
+  waitMs?: number,
+): Promise<ClickhousePartitionsRead> {
+  const kept: {
+    readAtMs: number;
+    partitions: Array<ClickhousePartitionFootprint>;
+  } | null = lastPartitions;
+  const keptForMs: number | null = kept ? nowMs - kept.readAtMs : null;
+
+  if (
+    kept &&
+    keptForMs !== null &&
+    keptForMs >= 0 &&
+    keptForMs < PARTITIONS_FRESH_MS
+  ) {
+    return { partitions: kept.partitions, isStillReading: false };
+  }
+
+  const keptOnFailure: Array<ClickhousePartitionFootprint> | null =
+    kept &&
+    keptForMs !== null &&
+    keptForMs >= 0 &&
+    keptForMs < PARTITIONS_KEPT_ON_FAILURE_MS
+      ? kept.partitions
+      : null;
+  const read: Promise<ClickhousePartitionsRead> = readPartitionsOnce(
+    nowMs,
+  ).then(
+    (
+      partitions: Array<ClickhousePartitionFootprint> | null,
+    ): ClickhousePartitionsRead => {
+      return { partitions: partitions ?? keptOnFailure, isStillReading: false };
+    },
+  );
+
+  if (waitMs === undefined) {
+    return read;
+  }
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  try {
+    return await Promise.race([
+      read,
+      new Promise<ClickhousePartitionsRead>(
+        (resolve: (partitionsRead: ClickhousePartitionsRead) => void) => {
+          timer = setTimeout(() => {
+            logger.warn(
+              keptOnFailure
+                ? `ClickhouseDiskForecasts: ClickHouse's partitions were not read within ${waitMs}\u00A0ms; its disks are forecast from the last ones read.`
+                : `ClickhouseDiskForecasts: ClickHouse's partitions were not read within ${waitMs}\u00A0ms; its disks are said without when they fill.`,
+            );
+            resolve({
+              partitions: keptOnFailure,
+              isStillReading: keptOnFailure === null,
+            });
+          }, waitMs);
+          timer.unref?.();
+        },
+      ),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+/*
+ * What the outlooks are read from: the partitions, and the disks' samples.
+ * `waitMs`: how long to wait for the partitions at most (readPartitions).
+ */
 export async function readClickhouseDiskForecastReads(
   now: Date,
+  waitMs?: number,
 ): Promise<ClickhouseDiskForecastReads> {
-  const [partitions, trends]: [
-    Array<ClickhousePartitionFootprint> | null,
+  const [partitionsRead, trends]: [
+    ClickhousePartitionsRead,
     Map<string, Array<InstanceCapacityTrendPoint>>,
   ] = await Promise.all([
-    readPartitions(now.getTime()),
+    readPartitions(now.getTime(), waitMs),
     readInstanceCapacityTrendsOrNone({
       now: now,
       checks: [InstanceCapacityCheck.ClickhouseDisk],
     }),
   ]);
 
-  return { partitions: partitions, trends: trends };
+  return {
+    partitions: partitionsRead.partitions,
+    trends: trends,
+    ...(partitionsRead.isStillReading ? { isStillReading: true } : {}),
+  };
 }
 
 /*
@@ -228,12 +331,20 @@ export function getClickhouseDiskForecast(data: {
   });
 }
 
-// Each disk's outlook, keyed by getClickhouseDiskScope.
+/*
+ * Each disk's outlook, keyed by getClickhouseDiskScope: none while a first
+ * read of the partitions is still under way, rather than one from too
+ * little.
+ */
 export function getClickhouseDiskOutlooks(data: {
   disks: Array<ClickhouseDiskForecastInput>;
   reads: ClickhouseDiskForecastReads;
   now: Date;
 }): Map<string, ClickhouseDiskOutlook> {
+  if (data.reads.isStillReading) {
+    return new Map();
+  }
+
   const growths: Map<string, ClickhouseDiskGrowth> | null = data.reads
     .partitions
     ? getClickhouseDiskGrowths({
@@ -270,35 +381,20 @@ export function getClickhouseDiskOutlooks(data: {
 }
 
 /*
- * How long the doctor waits for the disks' forecasts. `npm run doctor`
- * gives its whole answer ten seconds, and a cold partitions read on a slow
- * ClickHouse can take longer: the disks are then said without when they
- * fill, and the read carries on, so the next look has its partitions.
+ * How long the doctor waits for ClickHouse's partitions. `npm run doctor`
+ * gives its whole answer ten seconds, and a read on a slow ClickHouse can
+ * take longer. The disks are then forecast from the last partitions read,
+ * as when a read fails, so a disk forecast to fill soon is not said to
+ * have room for one look: OneUptime Health's record, which keeps the
+ * doctor's answer every five minutes (#12786), would close its finding and
+ * open it again. The read carries on, for the next look.
  */
 export const CLICKHOUSE_DISK_OUTLOOKS_DOCTOR_WAIT_MS: number = 3 * 1000;
 
-async function readClickhouseDiskOutlooksNow(data: {
-  disks: Array<ClickhouseDiskForecastInput>;
-  now: Date;
-}): Promise<Map<string, ClickhouseDiskOutlook>> {
-  try {
-    return getClickhouseDiskOutlooks({
-      disks: data.disks,
-      reads: await readClickhouseDiskForecastReads(data.now),
-      now: data.now,
-    });
-  } catch (err) {
-    logger.warn(
-      "ClickhouseDiskForecasts: could not forecast ClickHouse's disks.",
-    );
-    logger.warn(err);
-    return new Map();
-  }
-}
-
 /*
  * Each disk's outlook, read: none for a disk whose forecast could not be
- * read, nor for any when `waitMs` is given and the reads take longer.
+ * read. `waitMs`: how long to wait for ClickHouse's partitions at most
+ * (readPartitions).
  */
 export async function readClickhouseDiskOutlooks(data: {
   disks: Array<ClickhouseDiskForecastInput>;
@@ -309,35 +405,18 @@ export async function readClickhouseDiskOutlooks(data: {
     return new Map();
   }
 
-  const read: Promise<Map<string, ClickhouseDiskOutlook>> =
-    readClickhouseDiskOutlooksNow({ disks: data.disks, now: data.now });
-
-  if (data.waitMs === undefined) {
-    return read;
-  }
-
-  const waitMs: number = data.waitMs;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-
   try {
-    return await Promise.race([
-      read,
-      new Promise<Map<string, ClickhouseDiskOutlook>>(
-        (resolve: (outlooks: Map<string, ClickhouseDiskOutlook>) => void) => {
-          timer = setTimeout(() => {
-            logger.warn(
-              `ClickhouseDiskForecasts: ClickHouse's disks were not forecast within ${waitMs}\u00A0ms; they are said without when they fill.`,
-            );
-            resolve(new Map());
-          }, waitMs);
-          timer.unref?.();
-        },
-      ),
-    ]);
-  } finally {
-    if (timer) {
-      clearTimeout(timer);
-    }
+    return getClickhouseDiskOutlooks({
+      disks: data.disks,
+      reads: await readClickhouseDiskForecastReads(data.now, data.waitMs),
+      now: data.now,
+    });
+  } catch (err) {
+    logger.warn(
+      "ClickhouseDiskForecasts: could not forecast ClickHouse's disks.",
+    );
+    logger.warn(err);
+    return new Map();
   }
 }
 
