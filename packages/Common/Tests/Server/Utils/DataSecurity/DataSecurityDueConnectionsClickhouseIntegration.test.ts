@@ -22,6 +22,7 @@ import DataSecurityRunner, {
   buildDataSecurityConnectionsStatement,
   LAST_CONFIGURATION_READS_STATEMENT,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityRunner";
+import { DataSecurityConnectionRead } from "../../../../Server/Utils/DataSecurity/DataSecurityJobs";
 import logger from "../../../../Server/Utils/Logger";
 import {
   buildChangeEventDbRow,
@@ -58,7 +59,10 @@ import ObjectID from "../../../../Types/ObjectID";
  *   - a change is its own account's connection's: the project's other
  *     connections, and its Azure one, are read once, when their day is up;
  *   - a table's new encryption key makes its connection due within the
- *     hour, in another project.
+ *     hour, in another project;
+ *   - in an AWS organization, a change in one member account is read in
+ *     that account alone, each account waiting on its own last read, and
+ *     every account is read once its day is up (#12625).
  *
  * The change log's statement runs as the product sends it; the reads,
  * connections and accounts Postgres holds are kept in memory.
@@ -113,15 +117,27 @@ const OTHER_PROJECT_ID: ObjectID = new ObjectID(
   "0192f1a0-0000-7000-8000-000000012358",
 );
 
-type ConnectionName = "scaled" | "policies" | "refused" | "azure" | "keyed";
+type ConnectionName =
+  | "scaled"
+  | "policies"
+  | "refused"
+  | "azure"
+  | "keyed"
+  | "organization";
 
 interface ConnectionSetup {
   id: ObjectID;
   projectId: ObjectID;
   provider: CloudProvider;
   account: string;
+  // An organization's member accounts, which it reads beside its own.
+  members?: Array<string> | undefined;
   level: string;
 }
+
+// The organization's two member accounts.
+const PAYMENTS: string = "666666666666";
+const SANDBOX: string = "777777777777";
 
 const CONNECTIONS: Readonly<Record<ConnectionName, ConnectionSetup>> = {
   // An account whose DynamoDB tables auto scaling resizes all day.
@@ -164,6 +180,15 @@ const CONNECTIONS: Readonly<Record<ConnectionName, ConnectionSetup>> = {
     account: "444444444444",
     level: "configuration",
   },
+  // An AWS organization, read through its management account's role, whose members' buckets change.
+  organization: {
+    id: new ObjectID("0192f1a0-0000-7000-8000-0000000c0006"),
+    projectId: PROJECT_ID,
+    provider: CloudProvider.AWS,
+    account: "555555555555",
+    members: [PAYMENTS, SANDBOX],
+    level: "configuration",
+  },
 };
 
 const NAMES: Array<ConnectionName> = Object.keys(
@@ -181,9 +206,10 @@ function nameOf(connectionId: ObjectID): ConnectionName {
 let client: ClickHouseClient;
 let eventNumber: number = 0;
 
-// A CloudTrail record of a call in one of the connections' accounts.
+// A CloudTrail record of a call in one of the connections' accounts: its own, or a member's.
 function trailRecord(data: {
   connection: ConnectionName;
+  account?: string | undefined;
   time: Date;
   eventSource: string;
   eventName: string;
@@ -192,7 +218,7 @@ function trailRecord(data: {
   byAutoScaling?: boolean | undefined;
   errorCode?: string | undefined;
 }): { record: JSONObject; resource: { type: string; name: string } } {
-  const account: string = CONNECTIONS[data.connection].account;
+  const account: string = data.account || CONNECTIONS[data.connection].account;
 
   eventNumber++;
 
@@ -256,7 +282,7 @@ function rowOf(data: {
       ],
       CloudTrailEvent: JSON.stringify(data.record),
     },
-    accountId: CONNECTIONS[data.connection].account,
+    accountId: String(data.record["recipientAccountId"]),
     region: "eu-west-1",
   })!;
   const readAt: jest.SpiedFunction<typeof OneUptimeDate.getCurrentDate> = jest
@@ -364,6 +390,27 @@ function theDay(): Array<{ time: Date; row: JSONObject; change: CloudChange }> {
     }),
   });
 
+  // In the organization, the payments account's bucket policy changes three times, the sandbox's once.
+  for (const [account, time] of [
+    [PAYMENTS, at(9, 0)],
+    [PAYMENTS, at(13, 0)],
+    [SANDBOX, at(13, 30)],
+    [PAYMENTS, at(15, 0)],
+  ] as Array<[string, Date]>) {
+    records.push({
+      connection: "organization",
+      ...trailRecord({
+        connection: "organization",
+        account,
+        time,
+        eventSource: "s3.amazonaws.com",
+        eventName: "PutBucketPolicy",
+        requestParameters: { bucketName: `exports-${account}`, policy: "{}" },
+        resource: { type: "AWS::S3::Bucket", name: `exports-${account}` },
+      }),
+    });
+  }
+
   return records.map(rowOf);
 }
 
@@ -398,6 +445,7 @@ integration(
       refused: [],
       azure: [],
       keyed: [],
+      organization: [],
     };
     // The reads the Workers recorded, as Postgres holds them.
     const scans: Array<DataSecurityScan> = [];
@@ -502,19 +550,28 @@ integration(
             findBy.query["accountId"]!.objectLiteralParameters,
           )[0] as Array<string>;
 
-          return NAMES.filter((name: ConnectionName): boolean => {
-            return named.includes(CONNECTIONS[name].account);
-          }).map((name: ConnectionName): CloudAccount => {
+          return NAMES.flatMap((name: ConnectionName): Array<CloudAccount> => {
             const setup: ConnectionSetup = CONNECTIONS[name];
-            const account: CloudAccount = new CloudAccount();
-            account.projectId = setup.projectId;
-            account.provider = setup.provider;
-            account.accountId = setup.account;
-            account.cloudConnectionId = setup.id;
-            return account;
+
+            return [setup.account, ...(setup.members || [])]
+              .filter((accountId: string): boolean => {
+                return named.includes(accountId);
+              })
+              .map((accountId: string): CloudAccount => {
+                const account: CloudAccount = new CloudAccount();
+                account.projectId = setup.projectId;
+                account.provider = setup.provider;
+                account.accountId = accountId;
+                account.cloudConnectionId = setup.id;
+                return account;
+              });
           });
         }) as never);
-      // Each connection's last read since the statement's time, as Postgres groups them.
+      /*
+       * Each connection's last read since the statement's time, as Postgres
+       * groups them: a row with no account for its reads of every account,
+       * a row per account for its reads of only some (#12625).
+       */
       jest.spyOn(DataSecurityScanService, "getRepository").mockReturnValue({
         manager: {
           query: async (
@@ -523,25 +580,40 @@ integration(
           ): Promise<Array<JSONObject>> => {
             expect(sql).toBe(LAST_CONFIGURATION_READS_STATEMENT);
 
-            const last: Map<string, Date> = new Map();
+            const last: Map<
+              string,
+              {
+                cloudConnectionId: string;
+                accountId: string | null;
+                lastReadAt: Date;
+              }
+            > = new Map();
 
             for (const scan of scans) {
-              const id: string = scan.cloudConnectionId!.toString();
-              const known: Date | undefined = last.get(id);
+              if (scan.startedAt!.getTime() < parameters[1].getTime()) {
+                continue;
+              }
 
-              if (
-                scan.startedAt!.getTime() >= parameters[1].getTime() &&
-                (!known || scan.startedAt!.getTime() > known.getTime())
-              ) {
-                last.set(id, scan.startedAt!);
+              for (const accountId of scan.accountScope || [null]) {
+                const cloudConnectionId: string =
+                  scan.cloudConnectionId!.toString();
+                const key: string = `${cloudConnectionId}|${accountId}`;
+                const known: { lastReadAt: Date } | undefined = last.get(key);
+
+                if (
+                  !known ||
+                  scan.startedAt!.getTime() > known.lastReadAt.getTime()
+                ) {
+                  last.set(key, {
+                    cloudConnectionId,
+                    accountId,
+                    lastReadAt: scan.startedAt!,
+                  });
+                }
               }
             }
 
-            return Array.from(last.entries()).map(
-              ([cloudConnectionId, lastReadAt]: [string, Date]) => {
-                return { cloudConnectionId, lastReadAt };
-              },
-            );
+            return [...last.values()];
           },
         },
       } as never);
@@ -607,15 +679,33 @@ integration(
           });
 
         try {
-          const due: Array<{ cloudConnectionId: ObjectID }> =
+          const due: Array<DataSecurityConnectionRead> =
             await DataSecurityRunner.dueConnections();
 
           for (const item of due) {
+            const name: ConnectionName = nameOf(item.cloudConnectionId);
             const scan: DataSecurityScan = new DataSecurityScan();
             scan.cloudConnectionId = item.cloudConnectionId;
             scan.startedAt = now;
+
+            /*
+             * As readConnection records it: an organization's read of the
+             * accounts named says which; a connection of one account is
+             * read whole, whatever is named.
+             */
+            if (CONNECTIONS[name].members) {
+              if (item.accountIds) {
+                scan.accountScope = item.accountIds;
+              }
+
+              reads[name].push(
+                `${clock(now)} ${item.accountIds?.join(" ") || "every account"}`,
+              );
+            } else {
+              reads[name].push(clock(now));
+            }
+
             scans.push(scan);
-            reads[nameOf(item.cloudConnectionId)].push(clock(now));
           }
         } finally {
           clockSpy.mockRestore();
@@ -649,11 +739,12 @@ integration(
         }),
       ).toHaveLength(24);
       expect(said).toContain("dynamodb:UpdateTable true");
+      // The pipeline's five, the refused one, and the organization's four.
       expect(
         said.filter((line: string): boolean => {
           return line === "s3:PutBucketPolicy -";
         }),
-      ).toHaveLength(6);
+      ).toHaveLength(10);
     });
 
     test("the change log was read once an hour, and never failed", () => {
@@ -681,6 +772,19 @@ integration(
       expect(reads.keyed).toEqual(["08:05"]);
     });
 
+    test("in an organization, a change in one member account is read in that account alone, each account waits on its own last read, and every account is read when its day is up (#12625)", () => {
+      expect(reads.organization).toEqual([
+        // The payments account's 09:00 change: that account alone.
+        `10:05 ${PAYMENTS}`,
+        // Its 13:00 change, its last read 4 hours old, with the sandbox's 13:30 one.
+        `14:05 ${PAYMENTS} ${SANDBOX}`,
+        // Its 15:00 change waits for its 14:05 read to be 3 hours old.
+        `17:05 ${PAYMENTS}`,
+        // A read of some accounts is never the day's: every account, once a day.
+        "23:05 every account",
+      ]);
+    });
+
     test("the change log names each account once, with its newest change that counts, to the millisecond", () => {
       // At 06:05 the policies account's newest is 05:45; the refused call and auto scaling are not there.
       const atSix: Array<JSONObject> = answers[6]!;
@@ -706,12 +810,12 @@ integration(
       ).toEqual(["222222222222 05:45", "444444444444 07:00"]);
     });
 
-    test("the whole day takes seven reads of the five connections", () => {
+    test("the whole day takes eleven reads of the six connections", () => {
       expect(
         NAMES.reduce((total: number, name: ConnectionName): number => {
           return total + reads[name].length;
         }, 0),
-      ).toBe(7);
+      ).toBe(11);
     });
   },
 );

@@ -643,31 +643,79 @@ export async function queueDataTypeDiscoveryForEach(
   );
 }
 
-function connectionReadOf(data: {
+/*
+ * A read of a cloud connection's stores: of every account it reads, or of
+ * only the accounts whose changes made it due (#12625), for an AWS
+ * organization connection.
+ */
+export interface DataSecurityConnectionRead {
   projectId: ObjectID;
   cloudConnectionId: ObjectID;
-}): DataSecurityWork {
+  accountIds?: Array<string> | undefined;
+}
+
+// Where a read of only some accounts carries them: one text, the ids comma separated.
+export const CONNECTION_READ_ACCOUNT_IDS_KEY: string = "accountIds";
+
+/*
+ * A read of only some accounts is queued apart from a read of every one:
+ * one waiting in the queue keeps the next from being queued by its key, and
+ * a read of every account asked for - by the schedule, or by someone - is
+ * never kept out by a read of a few.
+ */
+function connectionReadOf(data: DataSecurityConnectionRead): DataSecurityWork {
+  const accountIds: Array<string> = data.accountIds || [];
+  const payload: Record<string, string> = {
+    projectId: data.projectId.toString(),
+    cloudConnectionId: data.cloudConnectionId.toString(),
+  };
+
+  if (accountIds.length > 0) {
+    payload[CONNECTION_READ_ACCOUNT_IDS_KEY] = accountIds.join(",");
+  }
+
   return {
     jobName: DATA_SECURITY_READ_CONNECTION_JOB,
-    key: `data-security-read-${data.cloudConnectionId.toString()}`,
-    payload: {
-      projectId: data.projectId.toString(),
-      cloudConnectionId: data.cloudConnectionId.toString(),
-    },
-    description: `the read of connection ${data.cloudConnectionId.toString()}`,
+    key:
+      accountIds.length > 0
+        ? `data-security-read-accounts-${data.cloudConnectionId.toString()}`
+        : `data-security-read-${data.cloudConnectionId.toString()}`,
+    payload,
+    description:
+      accountIds.length > 0
+        ? `the read of connection ${data.cloudConnectionId.toString()}'s accounts ${accountIds.join(", ")}`
+        : `the read of connection ${data.cloudConnectionId.toString()}`,
   };
 }
 
+// The accounts a read's payload names (CONNECTION_READ_ACCOUNT_IDS_KEY): none for a read of every account.
+export function readConnectionReadAccountIds(payload: unknown): Array<string> {
+  const value: unknown =
+    payload && typeof payload === "object"
+      ? (payload as Record<string, unknown>)[CONNECTION_READ_ACCOUNT_IDS_KEY]
+      : undefined;
+
+  if (typeof value !== "string") {
+    return [];
+  }
+
+  return value
+    .split(",")
+    .map((accountId: string): string => {
+      return accountId.trim();
+    })
+    .filter(Boolean);
+}
+
 // Reads one cloud connection's stores' configuration and access now.
-export async function queueDataSecurityConnectionRead(data: {
-  projectId: ObjectID;
-  cloudConnectionId: ObjectID;
-}): Promise<void> {
+export async function queueDataSecurityConnectionRead(
+  data: DataSecurityConnectionRead,
+): Promise<void> {
   await queue(connectionReadOf(data));
 }
 
 export async function queueDataSecurityConnectionReadForEach(
-  connections: Array<{ projectId: ObjectID; cloudConnectionId: ObjectID }>,
+  connections: Array<DataSecurityConnectionRead>,
 ): Promise<number> {
   return await queueEach(
     connections.map(connectionReadOf),

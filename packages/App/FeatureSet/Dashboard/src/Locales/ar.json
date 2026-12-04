@@ -68929,5 +68929,6 @@
   "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "التكلفة لكل مليون رمز لاستدعاءات النموذج السريع، بالسنت الأمريكي. اتركه فارغًا لاحتسابها بالتكلفة لكل مليون رمز.",
   "Block Destination Confirmation": "تأكيد وجهة الحظر",
   "Block Destination Confirmations": "تأكيدات وجهات الحظر",
-  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "سجل داخلي لآخر مرة قرأ فيها OneUptime وجهة من وجهات قائمة الحظر ووجد فيها الحظر الذي تطبّقه."
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "سجل داخلي لآخر مرة قرأ فيها OneUptime وجهة من وجهات قائمة الحظر ووجد فيها الحظر الذي تطبّقه.",
+  "Accounts Read": "الحسابات المقروءة"
 }

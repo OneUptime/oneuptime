@@ -68929,5 +68929,6 @@
   "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Стоимость за миллион токенов для вызовов быстрой модели, в центах USD. Оставьте пустым, чтобы списывать за них стоимость за миллион токенов.",
   "Block Destination Confirmation": "Подтверждение места назначения блокировок",
   "Block Destination Confirmations": "Подтверждения мест назначения блокировок",
-  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "Служебная запись о том, когда OneUptime в последний раз считал место назначения списка блокировки и нашёл там блокировки, которые оно держит."
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "Служебная запись о том, когда OneUptime в последний раз считал место назначения списка блокировки и нашёл там блокировки, которые оно держит.",
+  "Accounts Read": "Прочитанные аккаунты"
 }

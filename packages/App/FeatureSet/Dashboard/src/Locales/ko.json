@@ -68929,5 +68929,6 @@
   "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "빠른 모델 호출의 백만 토큰당 비용(USD 센트)입니다. 비워 두면 백만 토큰당 비용으로 청구됩니다.",
   "Block Destination Confirmation": "차단 대상 확인",
   "Block Destination Confirmations": "차단 대상 확인",
-  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "OneUptime이 차단 목록 대상을 마지막으로 다시 읽어 그 대상이 유지하는 차단을 확인한 시각의 내부 기록입니다."
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "OneUptime이 차단 목록 대상을 마지막으로 다시 읽어 그 대상이 유지하는 차단을 확인한 시각의 내부 기록입니다.",
+  "Accounts Read": "읽은 계정"
 }

@@ -1312,6 +1312,7 @@ import { AddTelemetrySourceMapContentHashIndex1809188910000 } from "./1809188910
 import { AddLlmProviderFastModelCost1809188920000 } from "./1809188920000-AddLlmProviderFastModelCost";
 import { AddSecurityBlockDestinationConfirmation1809188930000 } from "./1809188930000-AddSecurityBlockDestinationConfirmation";
 import { AddEpisodeOnCallPoliciesStartedAt1809188940000 } from "./1809188940000-AddEpisodeOnCallPoliciesStartedAt";
+import { AddDataSecurityScanAccountScope1809188950000 } from "./1809188950000-AddDataSecurityScanAccountScope";
 
 export default [
   InitialMigration,
@@ -2628,4 +2629,5 @@ export default [
   AddLlmProviderFastModelCost1809188920000,
   AddSecurityBlockDestinationConfirmation1809188930000,
   AddEpisodeOnCallPoliciesStartedAt1809188940000,
+  AddDataSecurityScanAccountScope1809188950000,
 ];

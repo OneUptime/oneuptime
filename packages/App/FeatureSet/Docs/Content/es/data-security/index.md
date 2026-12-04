@@ -83,7 +83,7 @@ La **Cronología** de un almacén dice qué le ha pasado y quién lo hizo: cuán
 | Qué | Cuándo |
 | --- | --- |
 | Encontrar almacenes nuevos | Cada 15 minutos |
-| Leer la configuración de una conexión a la nube | Una vez al día, y en menos de una hora después de que CloudTrail registre un cambio en el acceso, el cifrado, las copias de seguridad o el uso compartido de un almacén de una de sus cuentas de AWS, pero no antes de 3 horas después de su última lectura |
+| Leer la configuración de una conexión a la nube | Una vez al día, y en menos de una hora después de que CloudTrail registre un cambio en el acceso, el cifrado, las copias de seguridad o el uso compartido de un almacén de una de sus cuentas de AWS, pero no antes de 3 horas después de la última lectura de esa cuenta. En una organización de AWS, esa lectura abarca solo las cuentas con un cambio así |
 | Muestrear el contenido de un almacén | Cada 24 horas, o con la frecuencia que indique **Escanear cada (horas)** |
 | Muestrear la telemetría de cada servicio | Cada hora, la última hora de telemetría |
 | Preguntar a un clúster de búsqueda que gestionas si responde sin credenciales | Con cada uno de sus escaneos de contenido |

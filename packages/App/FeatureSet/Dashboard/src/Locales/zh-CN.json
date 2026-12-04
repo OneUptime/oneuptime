@@ -68929,5 +68929,6 @@
   "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "快速模型调用每百万 Token 的成本（以美分计）。留空则按每百万 Token 的成本计费。",
   "Block Destination Confirmation": "封禁目标确认",
   "Block Destination Confirmations": "封禁目标确认",
-  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "OneUptime 最后一次回读封禁列表目标并在其中找到其所持有的封禁的时间的内部记录。"
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "OneUptime 最后一次回读封禁列表目标并在其中找到其所持有的封禁的时间的内部记录。",
+  "Accounts Read": "已读取的账户"
 }

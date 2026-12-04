@@ -68929,5 +68929,6 @@
   "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "तेज़ मॉडल पर हुई कॉल की USD सेंट में प्रति मिलियन टोकन लागत। खाली छोड़ने पर उनका शुल्क प्रति मिलियन टोकन लागत पर लगता है।",
   "Block Destination Confirmation": "ब्लॉक गंतव्य पुष्टि",
   "Block Destination Confirmations": "ब्लॉक गंतव्य पुष्टियाँ",
-  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "इसका आंतरिक रिकॉर्ड कि OneUptime ने किसी ब्लॉकलिस्ट गंतव्य को आख़िरी बार कब वापस पढ़ा और उसमें वे ब्लॉक पाए जो वह लागू करता है।"
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "इसका आंतरिक रिकॉर्ड कि OneUptime ने किसी ब्लॉकलिस्ट गंतव्य को आख़िरी बार कब वापस पढ़ा और उसमें वे ब्लॉक पाए जो वह लागू करता है।",
+  "Accounts Read": "पढ़े गए खाते"
 }

@@ -68929,5 +68929,6 @@
   "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Kosten per miljoen tokens van aanroepen van het snelle model, in USD-cent. Laat leeg om ze tegen de kosten per miljoen tokens te berekenen.",
   "Block Destination Confirmation": "Bevestiging van blokkeringsbestemming",
   "Block Destination Confirmations": "Bevestigingen van blokkeringsbestemmingen",
-  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "Interne registratie van wanneer OneUptime een bestemming van de blokkeerlijst voor het laatst teruglas en daar de blokkeringen vond die ze vasthoudt."
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "Interne registratie van wanneer OneUptime een bestemming van de blokkeerlijst voor het laatst teruglas en daar de blokkeringen vond die ze vasthoudt.",
+  "Accounts Read": "Gelezen accounts"
 }

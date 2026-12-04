@@ -47,6 +47,7 @@ import {
   queueDataStoreOwnerProposalsForEach,
   queueDataStoreScanForEach,
   queueDataTypeDiscoveryForEach,
+  readConnectionReadAccountIds,
 } from "Common/Server/Utils/DataSecurity/DataSecurityJobs";
 import {
   EVERY_DAY,
@@ -356,10 +357,21 @@ JobDictionary.setJobFunction(
   async (job?: QueueJob): Promise<void> => {
     const projectId: ObjectID | null = readId(job, "projectId");
     const cloudConnectionId: ObjectID | null = readId(job, "cloudConnectionId");
+    // A read the accounts' changes made due names them (#12625); one of every account, none.
+    const accountIds: Array<string> = readConnectionReadAccountIds(job?.data);
 
-    if (projectId && cloudConnectionId) {
-      await DataSecurityRunner.readConnection(projectId, cloudConnectionId);
+    if (!projectId || !cloudConnectionId) {
+      return;
     }
+
+    if (accountIds.length > 0) {
+      await DataSecurityRunner.readConnection(projectId, cloudConnectionId, {
+        accountIds,
+      });
+      return;
+    }
+
+    await DataSecurityRunner.readConnection(projectId, cloudConnectionId);
   },
 );
 JobDictionary.setTimeoutInMs(

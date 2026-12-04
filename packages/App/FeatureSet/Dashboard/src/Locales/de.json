@@ -68929,5 +68929,6 @@
   "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Kosten pro Million Tokens für Aufrufe des schnellen Modells, in US-Cent. Leer lassen, um sie zu den Kosten pro Million Tokens zu berechnen.",
   "Block Destination Confirmation": "Bestätigung des Sperrziels",
   "Block Destination Confirmations": "Bestätigungen der Sperrziele",
-  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "Interne Aufzeichnung, wann OneUptime ein Ziel der Sperrliste zuletzt zurückgelesen und dort die Sperren gefunden hat, die es hält."
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "Interne Aufzeichnung, wann OneUptime ein Ziel der Sperrliste zuletzt zurückgelesen und dort die Sperren gefunden hat, die es hält.",
+  "Accounts Read": "Gelesene Konten"
 }

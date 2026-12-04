@@ -736,6 +736,44 @@ describe("Data Security jobs: what each cron queues", () => {
     ]);
   });
 
+  test("ReadDueConnections queues a read of only the accounts that changed, apart from a read of every account (#12625)", async () => {
+    const other: ObjectID = new ObjectID(
+      "55555555-5555-4555-8555-555555555555",
+    );
+    mockDueConnections.mockResolvedValue([
+      {
+        projectId: PROJECT_A,
+        cloudConnectionId: CONNECTION_ID,
+        accountIds: ["111111111111", "222222222222"],
+      },
+      { projectId: PROJECT_B, cloudConnectionId: other },
+    ] as never);
+
+    await runCron("DataSecurity:ReadDueConnections");
+
+    expect(mockReadConnection).not.toHaveBeenCalled();
+    expect(queuedSinceReset()).toEqual([
+      [
+        DATA_SECURITY_READ_CONNECTION_JOB,
+        {
+          projectId: PROJECT_A.toString(),
+          cloudConnectionId: CONNECTION_ID.toString(),
+          accountIds: "111111111111,222222222222",
+        },
+        // Kept apart: a read of a few never keeps a read of every account from being queued.
+        `data-security-read-accounts-${CONNECTION_ID.toString()}`,
+      ],
+      [
+        DATA_SECURITY_READ_CONNECTION_JOB,
+        {
+          projectId: PROJECT_B.toString(),
+          cloudConnectionId: other.toString(),
+        },
+        `data-security-read-${other.toString()}`,
+      ],
+    ]);
+  });
+
   test("ScanDueStores claims at most 50 stores and queues a scan of each", async () => {
     mockClaimDueStores.mockResolvedValue([
       { projectId: PROJECT_B, dataStoreId: STORE_ID },
@@ -1116,6 +1154,37 @@ describe("Data Security jobs: what each queue job runs", () => {
     expect(mockReadConnection.mock.calls[0]!.map(String)).toEqual([
       PROJECT_B.toString(),
       CONNECTION_ID.toString(),
+    ]);
+  });
+
+  test("ReadConnection reads only the accounts its payload names, when it names any (#12625)", async () => {
+    await JobDictionary.getJobFunction(DATA_SECURITY_READ_CONNECTION_JOB)(
+      jobOf({
+        projectId: PROJECT_B.toString(),
+        cloudConnectionId: CONNECTION_ID.toString(),
+        accountIds: " 111111111111,,222222222222 ",
+      }),
+    );
+    await JobDictionary.getJobFunction(DATA_SECURITY_READ_CONNECTION_JOB)(
+      jobOf({
+        projectId: PROJECT_B.toString(),
+        cloudConnectionId: CONNECTION_ID.toString(),
+        accountIds: " , ",
+      }),
+    );
+
+    expect(
+      mockReadConnection.mock.calls.map((call: Array<unknown>): unknown => {
+        return [String(call[0]), String(call[1]), call[2]];
+      }),
+    ).toEqual([
+      [
+        PROJECT_B.toString(),
+        CONNECTION_ID.toString(),
+        { accountIds: ["111111111111", "222222222222"] },
+      ],
+      // None named: every account.
+      [PROJECT_B.toString(), CONNECTION_ID.toString(), undefined],
     ]);
   });
 

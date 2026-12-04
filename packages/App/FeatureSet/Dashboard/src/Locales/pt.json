@@ -68929,5 +68929,6 @@
   "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Custo por milhão de tokens das chamadas ao Modelo Rápido, em centavos de USD. Deixe vazio para cobrá-las pelo custo por milhão de tokens.",
   "Block Destination Confirmation": "Confirmação do destino de bloqueio",
   "Block Destination Confirmations": "Confirmações de destinos de bloqueio",
-  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "Registro interno de quando o OneUptime leu de volta pela última vez um destino da lista de bloqueio e encontrou ali os bloqueios que ele mantém."
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "Registro interno de quando o OneUptime leu de volta pela última vez um destino da lista de bloqueio e encontrou ali os bloqueios que ele mantém.",
+  "Accounts Read": "Contas lidas"
 }

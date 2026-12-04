@@ -68929,5 +68929,6 @@
   "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "هزینه هر یک میلیون توکن برای فراخوانی‌های مدل سریع، به سنت دلار. اگر خالی بماند، هزینه آن‌ها با هزینه هر میلیون توکن محاسبه می‌شود.",
   "Block Destination Confirmation": "تأیید مقصد مسدودسازی",
   "Block Destination Confirmations": "تأییدهای مقصد مسدودسازی",
-  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "سابقهٔ داخلی آخرین باری که OneUptime یک مقصد فهرست مسدودسازی را بازخوانی کرد و مسدودسازی‌هایی را که نگه می‌دارد در آن یافت."
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "سابقهٔ داخلی آخرین باری که OneUptime یک مقصد فهرست مسدودسازی را بازخوانی کرد و مسدودسازی‌هایی را که نگه می‌دارد در آن یافت.",
+  "Accounts Read": "حساب‌های خوانده‌شده"
 }

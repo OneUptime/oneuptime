@@ -655,8 +655,18 @@ describe("Data Security overview", () => {
         "POSTURE_CHANGE_READ_INTERVAL_IN_HOURS",
       ),
     ).toBe(3);
+    /*
+     * Each account waits on its own last read, and in an AWS organization a
+     * change's read covers only the accounts with one (#12625).
+     */
     expect(schedule).toContain(
-      "| Read a cloud connection's configuration | Once a day, and within the hour after CloudTrail records a change to the access, encryption, backups or sharing of a store in one of its AWS accounts, but at least 3 hours after its last read |",
+      "| Read a cloud connection's configuration | Once a day, and within the hour after CloudTrail records a change to the access, encryption, backups or sharing of a store in one of its AWS accounts, but at least 3 hours after that account's last read. In an AWS organization, that read covers only the accounts with such a change |",
+    );
+    expect(source(`${SERVER}/DataSecurityRunner.ts`)).toContain(
+      "accountIds: accountIds.sort()",
+    );
+    expect(source(`${SERVER}/Cloud/Aws/AwsDataSecurityReader.ts`)).toContain(
+      "scope.includes(account.id.trim())",
     );
     expect(settingDefault("Scan Every (Hours)")).toBe("24");
     expect(schedule).toContain("| Sample a store's content | Every 24 hours,");

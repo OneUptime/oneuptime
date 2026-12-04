@@ -68929,5 +68929,6 @@
   "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "高速モデルへの呼び出しの 100 万トークンあたりのコスト (米セント)。空のままにすると、100 万トークンあたりのコストで課金されます。",
   "Block Destination Confirmation": "ブロック宛先の確認",
   "Block Destination Confirmations": "ブロック宛先の確認",
-  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "OneUptime がブロックリストの宛先を最後に読み戻し、その宛先が保持するブロックを確認した日時の内部記録です。"
+  "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.": "OneUptime がブロックリストの宛先を最後に読み戻し、その宛先が保持するブロックを確認した日時の内部記録です。",
+  "Accounts Read": "読み取ったアカウント"
 }

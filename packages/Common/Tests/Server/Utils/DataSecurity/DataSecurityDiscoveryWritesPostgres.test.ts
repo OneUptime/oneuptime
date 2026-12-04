@@ -31,13 +31,19 @@ import DataSecurityIssueReconciler from "../../../../Server/Utils/DataSecurity/D
 import DataSecurityRunner, {
   DATA_SECURITY_CONNECTIONS_PAGE_SIZE,
   DISCOVERY_PROJECTS_PAGE_SIZE,
+  LAST_CONFIGURATION_READS_STATEMENT,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityRunner";
+import { DataSecurityConnectionRead } from "../../../../Server/Utils/DataSecurity/DataSecurityJobs";
+import DataSecurityScan from "../../../../Models/DatabaseModels/DataSecurityScan";
 import DataSecurityTracedAccess, {
   TRACED_ACCESS_CREATE_BATCH_SIZE,
   TRACED_USE_REFRESH_IN_MS,
   TracedUse,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityTracedAccess";
-import { DataSecurityScanKind } from "../../../../Server/Utils/DataSecurity/DataSecurityFindingWriter";
+import {
+  DataSecurityScanKind,
+  DataSecurityScanStatus,
+} from "../../../../Server/Utils/DataSecurity/DataSecurityFindingWriter";
 import { DECLARED_STORE_DISCOVERED_FROM } from "../../../../Server/Utils/DataSecurity/DataStoreSources";
 import DeclaredDataStores from "../../../../Server/Utils/DataSecurity/DeclaredDataStores";
 import logger from "../../../../Server/Utils/Logger";
@@ -66,8 +72,9 @@ import { DataSource, Logger } from "typeorm";
  * the statements TypeORM hands Postgres and the row versions (xmin) they
  * leave. A row found again as it is gets no new version. It also runs the
  * lists of projects each schedule is queued for (#12346, #12149), the
- * cloud connections Data Security judges due (#12626), and the access
- * entries of the services traces show using the stores (#12492).
+ * cloud connections Data Security judges due (#12626) and the reads of
+ * only some of their accounts (#12625), and the access entries of the
+ * services traces show using the stores (#12492).
  *
  * Opt in with RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS=true
  * against a Postgres migrated to the current head: the Postgres Schema
@@ -1329,6 +1336,87 @@ describePostgres(
         ).toMatchObject({ isExternal: true });
         expect(errorSpy).not.toHaveBeenCalled();
       });
+
+      /*
+       * A read of only the accounts whose changes made it due (#12625)
+       * writes their stores alone: a store in another account keeps what
+       * the last read of every account found, and so its issues.
+       */
+      test("a read of only some accounts writes their stores alone: another account's store and its access stay as the last read of every account left them (#12625)", async () => {
+        const PAYMENTS: string = "666666666666";
+        const SANDBOX: string = "777777777777";
+
+        function readIn(
+          accountNumber: string,
+          posture: { publicRead: boolean; encryptedAtRest: boolean },
+        ): CloudDataStoreRead {
+          return {
+            identity: {
+              kind: DataStoreKind.AwsS3Bucket,
+              name: `exports-${accountNumber}`,
+              providerResourceId: `arn:aws:s3:::exports-${accountNumber}`,
+              accountNumber,
+              region: "us-east-1",
+            },
+            posture: { readAt: clock.toISOString(), ...posture },
+            access: [
+              grantOf(0, {
+                principal: `arn:aws:iam::${accountNumber}:role/reader`,
+              }),
+            ],
+          };
+        }
+
+        async function storeIdIn(accountNumber: string): Promise<string> {
+          return (
+            await database.query(
+              `SELECT "_id"::text AS "_id" FROM "DataStore" WHERE "cloudAccountNumber" = $1`,
+              [accountNumber],
+            )
+          )[0]._id;
+        }
+
+        // The day's read of every account: the sandbox's bucket is public, and not encrypted.
+        expect(
+          await record([
+            readIn(PAYMENTS, { publicRead: false, encryptedAtRest: true }),
+            readIn(SANDBOX, { publicRead: true, encryptedAtRest: false }),
+          ]),
+        ).toBe(2);
+
+        const payments: string = await storeIdIn(PAYMENTS);
+        const sandbox: string = await storeIdIn(SANDBOX);
+        const stores: Map<string, string> = await versionsOf("DataStore");
+        const grants: Map<string, string> = await versionsOf("DataStoreAccess");
+        const sandboxBefore: Awaited<ReturnType<typeof storeRow>> =
+          await storeRow(sandbox);
+
+        // Three hours on, the payments account's bucket policy changes: that account alone is read.
+        clock = new Date(T0.getTime() + 3 * 60 * MINUTE_IN_MS);
+
+        expect(
+          await record([
+            readIn(PAYMENTS, { publicRead: true, encryptedAtRest: true }),
+          ]),
+        ).toBe(1);
+
+        expect(changedRows(stores, await versionsOf("DataStore"))).toEqual([
+          payments,
+        ]);
+        expect((await storeRow(payments)).posture).toMatchObject({
+          publicRead: true,
+        });
+        // Not a row of the sandbox's bucket, nor of its access, is written.
+        expect(
+          changedRows(grants, await versionsOf("DataStoreAccess")),
+        ).toEqual([]);
+        expect(await storeRow(sandbox)).toEqual(sandboxBefore);
+        expect(sandboxBefore).toMatchObject({
+          isArchived: false,
+          posture: { publicRead: true, encryptedAtRest: false },
+        });
+        expect(errorSpy).not.toHaveBeenCalled();
+      });
     });
 
     describe("the projects a sweep is queued for (#12346)", () => {
@@ -1927,6 +2015,183 @@ describePostgres(
         // Five full pages of the connections it is on for and a short one: none off.
         expect(DATA_SECURITY_CONNECTIONS_PAGE_SIZE).toBe(1_000);
         expect(connectionReads()).toHaveLength(6);
+      });
+
+      /*
+       * A read of only the accounts whose changes made it due (#12625),
+       * written as readConnection writes its scan: each account it read
+       * waits on it, and it never stands for the day's read of every one.
+       */
+      describe("a read of only some accounts (#12625)", () => {
+        const FIRST: string = "111111111111";
+        const SECOND: string = "222222222222";
+        const HOUR_IN_MS: number = 60 * MINUTE_IN_MS;
+
+        // A configuration read of a connection, `hoursAgo` before now: of every account, or of only `accountScope`.
+        async function readOf(data: {
+          connection: string;
+          hoursAgo: number;
+          accountScope?: Array<string> | undefined;
+          status?: DataSecurityScanStatus | undefined;
+          kind?: DataSecurityScanKind | undefined;
+        }): Promise<string> {
+          const scan: DataSecurityScan = new DataSecurityScan();
+          scan.projectId = projectId;
+          scan.cloudConnectionId = new ObjectID(data.connection);
+          scan.kind = data.kind || DataSecurityScanKind.Configuration;
+          scan.status = data.status || DataSecurityScanStatus.Succeeded;
+          scan.startedAt = new Date(T0.getTime() - data.hoursAgo * HOUR_IN_MS);
+
+          if (data.accountScope) {
+            scan.accountScope = data.accountScope;
+          }
+
+          const saved: DataSecurityScan = await database
+            .getRepository(DataSecurityScan)
+            .save(scan);
+
+          return saved.id!.toString();
+        }
+
+        // The change log's newest change of each account named, in the project.
+        function changedIn(
+          changes: Array<{ accountId: string; hoursAgo: number }>,
+        ): void {
+          jest.spyOn(ChangeEventService, "executeQuery").mockResolvedValue({
+            json: async () => {
+              return {
+                data: changes.map(
+                  (change: { accountId: string; hoursAgo: number }) => {
+                    return {
+                      projectId: projectId.toString(),
+                      cloudProvider: CloudProvider.AWS,
+                      cloudAccountId: change.accountId,
+                      changedAtInMs: String(
+                        T0.getTime() - change.hoursAgo * HOUR_IN_MS,
+                      ),
+                    };
+                  },
+                ),
+              };
+            },
+          } as never);
+        }
+
+        async function due(): Promise<Array<string>> {
+          return (await DataSecurityRunner.dueConnections())
+            .map((read: DataSecurityConnectionRead): string => {
+              return `${read.cloudConnectionId.toString()} ${
+                read.accountIds?.join(" ") || "every account"
+              }`;
+            })
+            .sort();
+        }
+
+        test("the statement answers a row per connection for its reads of every account, and a row per account its reads of some read, each the newest", async () => {
+          const connection: string = await insertConnection();
+          const scopedOnly: string = await insertConnection();
+
+          await readOf({ connection, hoursAgo: 10 });
+          // A failed read counts as a read, as it always has.
+          await readOf({
+            connection,
+            hoursAgo: 5,
+            status: DataSecurityScanStatus.Failed,
+          });
+          await readOf({ connection, hoursAgo: 3, accountScope: [FIRST] });
+          await readOf({
+            connection,
+            hoursAgo: 1,
+            accountScope: [FIRST, SECOND],
+          });
+          // Before the day: not there.
+          await readOf({ connection, hoursAgo: 30, accountScope: [SECOND] });
+          // Not a configuration read: not there.
+          await readOf({
+            connection,
+            hoursAgo: 0.5,
+            accountScope: [SECOND],
+            kind: DataSecurityScanKind.Content,
+          });
+          // Deleted: not there.
+          const deleted: string = await readOf({
+            connection,
+            hoursAgo: 0.2,
+            accountScope: [FIRST],
+          });
+          await database.query(
+            `UPDATE "DataSecurityScan" SET "deletedAt" = $2 WHERE "_id" = $1`,
+            [deleted, T0],
+          );
+          await readOf({
+            connection: scopedOnly,
+            hoursAgo: 2,
+            accountScope: [SECOND],
+          });
+
+          const rows: Array<{
+            cloudConnectionId: string;
+            accountId: string | null;
+            lastReadAt: Date;
+          }> = await database.query(LAST_CONFIGURATION_READS_STATEMENT, [
+            DataSecurityScanKind.Configuration,
+            new Date(T0.getTime() - DAY_IN_MS),
+          ]);
+
+          expect(
+            rows
+              .map(
+                (row: {
+                  cloudConnectionId: string;
+                  accountId: string | null;
+                  lastReadAt: Date;
+                }): string => {
+                  return `${row.cloudConnectionId} ${
+                    row.accountId === null ? "every account" : row.accountId
+                  } ${(T0.getTime() - new Date(row.lastReadAt).getTime()) / HOUR_IN_MS}h`;
+                },
+              )
+              .sort(),
+          ).toEqual(
+            [
+              `${connection} every account 5h`,
+              `${connection} ${FIRST} 1h`,
+              `${connection} ${SECOND} 1h`,
+              `${scopedOnly} ${SECOND} 2h`,
+            ].sort(),
+          );
+        });
+
+        test("an account read alone an hour ago waits on that read; one read only with every account is read now, alone", async () => {
+          const connection: string = await insertConnection();
+
+          await readOf({ connection, hoursAgo: 10 });
+          await readOf({ connection, hoursAgo: 1, accountScope: [FIRST] });
+          changedIn([
+            { accountId: FIRST, hoursAgo: 0.5 },
+            { accountId: SECOND, hoursAgo: 0.5 },
+          ]);
+
+          expect(await due()).toEqual([`${connection} ${SECOND}`]);
+
+          // Three hours on, the first account's read is old enough too.
+          clock = new Date(T0.getTime() + 2 * HOUR_IN_MS);
+          expect(await due()).toEqual([`${connection} ${FIRST} ${SECOND}`]);
+        });
+
+        test("reads of only some accounts in the last day are no read of every account: every account is read", async () => {
+          const connection: string = await insertConnection();
+
+          await readOf({ connection, hoursAgo: 2, accountScope: [FIRST] });
+          await readOf({
+            connection,
+            hoursAgo: 4,
+            accountScope: [FIRST, SECOND],
+          });
+          changedIn([]);
+
+          expect(await due()).toEqual([`${connection} every account`]);
+        });
       });
     });
   },
