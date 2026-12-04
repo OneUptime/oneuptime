@@ -260,4 +260,5 @@ Nachdem Sie das Ziel geändert haben, bleiben die am alten Ziel erstellten Backu
 - [Enterprise Edition](/docs/self-hosted/enterprise): Lizenzen und was die Enterprise Edition hinzufügt.
 - [Aktualisierung](/docs/installation/upgrading): Vor jedem Upgrade ein Backup erstellen.
 - [Docker Compose](/docs/installation/docker-compose): OneUptime auf einem Server betreiben.
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

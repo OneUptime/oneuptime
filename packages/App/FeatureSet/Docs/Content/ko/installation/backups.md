@@ -260,4 +260,5 @@ ALTER USER oneuptime CREATEDB;
 - [엔터프라이즈 에디션](/docs/self-hosted/enterprise): 라이선스와 엔터프라이즈 에디션이 추가하는 기능.
 - [업그레이드](/docs/installation/upgrading): 업그레이드할 때마다 먼저 백업하세요.
 - [Docker Compose](/docs/installation/docker-compose): 한 대의 서버에서 OneUptime을 운영합니다.
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

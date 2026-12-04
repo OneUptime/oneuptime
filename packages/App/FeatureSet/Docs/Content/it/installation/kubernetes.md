@@ -73,7 +73,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Con questa pianificazione il backup di PostgreSQL si fa ogni giorno alle 03:00. CloudNativePG non elimina i vecchi snapshot dei volumi: elimina tu quelli che non ti servono più.
 
-OneUptime non vede i backup fatti fuori da OneUptime. Quando i tuoi sono attivi, fai clic su **Questo server ha i backup** nella voce Backup della pagina **Configurazione del server** dell'Admin Dashboard.
+OneUptime non vede i backup fatti fuori da OneUptime. Quando i tuoi sono attivi, fai clic su **Questo server ha i backup** nella voce Backup della pagina **Configurazione del server** dell'Admin Dashboard. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## Conservare le chiavi
 

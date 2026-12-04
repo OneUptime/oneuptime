@@ -260,4 +260,5 @@ ALTER USER oneuptime CREATEDB;
 - [Редакция Enterprise](/docs/self-hosted/enterprise): Лицензии и возможности Редакции Enterprise.
 - [Обновление](/docs/installation/upgrading): Создавайте резервную копию перед каждым обновлением.
 - [Docker Compose](/docs/installation/docker-compose): Запустите OneUptime на одном сервере.
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

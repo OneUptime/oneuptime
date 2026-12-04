@@ -260,4 +260,5 @@ Dopo aver cambiato destinazione, i backup creati in quella vecchia restano nell'
 - [Edizione Enterprise](/docs/self-hosted/enterprise): Le licenze e cosa aggiunge la Edizione Enterprise.
 - [Aggiornamento](/docs/installation/upgrading): Esegui un backup prima di ogni aggiornamento.
 - [Docker Compose](/docs/installation/docker-compose): Esegui OneUptime su un solo server.
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

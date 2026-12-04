@@ -15,7 +15,7 @@ Trois règles rendent une mise à niveau sûre :
 
 - **Montez d'une seule version majeure à la fois** (par exemple 6 → 7 → 8). Ne sautez aucune version majeure.
 - **Sautez à votre gré les versions mineures et correctives** (par exemple 8.1 → 8.4), du moment que vous suivez leurs notes de version.
-- **Sauvegardez avant chaque mise à niveau**, et vérifiez que vous savez restaurer la sauvegarde.
+- **Sauvegardez avant chaque mise à niveau**, et [vérifiez que vous savez restaurer la sauvegarde](/docs/installation/disaster-recovery#rehearse-a-restore).
 
 ```mermaid title="Une version majeure à la fois"
 flowchart TB

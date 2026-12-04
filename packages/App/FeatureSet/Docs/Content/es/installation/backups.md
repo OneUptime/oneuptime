@@ -260,4 +260,5 @@ Después de cambiar de destino, las copias hechas en el anterior siguen en la li
 - [Edición Enterprise](/docs/self-hosted/enterprise): Licencias y lo que añade la Edición Enterprise.
 - [Actualización](/docs/installation/upgrading): Haz una copia antes de cada actualización.
 - [Docker Compose](/docs/installation/docker-compose): Ejecuta OneUptime en un solo servidor.
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

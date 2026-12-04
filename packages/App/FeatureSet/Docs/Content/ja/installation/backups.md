@@ -260,4 +260,5 @@ ALTER USER oneuptime CREATEDB;
 - [エンタープライズ版](/docs/self-hosted/enterprise): ライセンスと、エンタープライズ版で追加される機能。
 - [アップグレード](/docs/installation/upgrading): アップグレードの前には毎回バックアップします。
 - [Docker Compose](/docs/installation/docker-compose): 一台のサーバーで OneUptime を運用します。
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

@@ -73,7 +73,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 이 일정으로 PostgreSQL이 매일 03:00에 백업됩니다. CloudNativePG는 오래된 볼륨 스냅샷을 지우지 않으므로, 더 이상 필요 없는 스냅샷은 직접 지우세요.
 
-OneUptime은 OneUptime 밖에서 만든 백업을 볼 수 없습니다. 백업이 실행되기 시작하면 Admin Dashboard의 **서버 설정** 페이지에서 백업 항목의 **이 서버는 백업되고 있습니다**를 클릭하세요.
+OneUptime은 OneUptime 밖에서 만든 백업을 볼 수 없습니다. 백업이 실행되기 시작하면 Admin Dashboard의 **서버 설정** 페이지에서 백업 항목의 **이 서버는 백업되고 있습니다**를 클릭하세요. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## 키 보관하기
 

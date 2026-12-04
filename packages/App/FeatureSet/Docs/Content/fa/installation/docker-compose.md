@@ -402,7 +402,7 @@ Docker Compose از هر سرویس فقط یک نسخه را روی یک سرو
 | **لینک‌های ورود** | صفحه ورود پیشنهاد می‌دهد لینکی به ایمیل افراد فرستاده شود که آن‌ها را وارد می‌کند، و این کار به سرور ایمیل نیاز دارد. اگر این را نمی‌خواهید، **اجازه ورود با لینک ارسال‌شده به ایمیل** را زیر **تنظیمات** > **احراز هویت** در Admin Dashboard خاموش کنید. [با لینک ارسال‌شده به ایمیل وارد شوید](/docs/introduction/your-account#با-لینک-ارسالشده-به-ایمیل-وارد-شوید) را ببینید. |
 | **فایروال** | فقط پورت‌های ۸۰ و ۴۴۳ (و SSH) به روی اینترنت باز هستند. OneUptime پورت ۵۴۰۰ PostgreSQL را فقط روی `127.0.0.1` منتشر می‌کند. هر پورت دیگری را که منتشر می‌کنید با فایروال ارائه‌دهندهٔ ابری خود ببندید: قواعد `ufw` روی پورت‌هایی که Docker منتشر می‌کند اعمال نمی‌شوند. |
 | **نشانی بازدیدکنندگان** | صفحهٔ **سلامت OneUptime** در Admin Dashboard نمی‌گوید که چند نفر از یک نشانی وارد می‌شوند. [نشانی بازدیدکنندگان](#نشانی-بازدیدکنندگان) را ببینید. |
-| **پشتیبان‌گیری** | از PostgreSQL هر روز پشتیبان گرفته می‌شود و نسخه‌ها از سرور بیرون می‌روند. [پشتیبان‌گیری و بازیابی](#پشتیبانگیری-و-بازیابی) را ببینید. |
+| **پشتیبان‌گیری** | از PostgreSQL هر روز پشتیبان گرفته می‌شود و نسخه‌ها از سرور بیرون می‌روند. [پشتیبان‌گیری و بازیابی](#پشتیبانگیری-و-بازیابی) را ببینید. A restore has been rehearsed: see [Disaster Recovery](/docs/installation/disaster-recovery#rehearse-a-restore). |
 | **ایمیل** | یک سرور ایمیل زیر **تنظیمات** > **اعلان‌ها** > **ایمیل‌ها** در Admin Dashboard راه‌اندازی شده است تا OneUptime بتواند دعوت‌نامه‌ها و اعلان‌ها را بفرستد. [SMTP](/docs/emails/smtp) را ببینید. |
 | **دیسک** | فضای آزاد زیر نظر است. ClickHouse با تله‌متری‌ای که نگه می‌دارید بزرگ‌تر می‌شود ([تعیین اندازه و برنامه‌ریزی ظرفیت](/docs/installation/sizing) را ببینید)؛ لاگ هر کانتینر حداکثر ۵۰ MB (۳ فایل چرخشی) است. |
 | **به‌روزرسانی‌ها** | OneUptime دست‌کم هفته‌ای یک بار به‌روز می‌شود. نسخه‌های تازه زیاد منتشر می‌شوند. [به‌روزرسانی OneUptime](#بهروزرسانی-oneuptime) را ببینید. |
@@ -423,7 +423,7 @@ npm start
 
 ## پشتیبان‌گیری و بازیابی
 
-PostgreSQL holds everything you configure: monitors, incidents, status pages, users. `npm run backup` dumps it to a file in the `Backups` folder, and `npm start` schedules it every night. The Enterprise Edition can also back up PostgreSQL and ClickHouse on a schedule, to storage you own, from the Admin Dashboard: see [Backups](/docs/installation/backups).
+PostgreSQL holds everything you configure: monitors, incidents, status pages, users. `npm run backup` dumps it to a file in the `Backups` folder, and `npm start` schedules it every night. The Enterprise Edition can also back up PostgreSQL and ClickHouse on a schedule, to storage you own, from the Admin Dashboard: see [Backups](/docs/installation/backups). [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way of backing up can lose, and how to rehearse a restore.
 
 :::steps
 ### گذرواژهٔ پایگاه داده را به اسکریپت پشتیبان‌گیری بدهید

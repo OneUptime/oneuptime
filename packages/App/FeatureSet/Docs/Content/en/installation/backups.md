@@ -260,4 +260,5 @@ After you change the destination, the backups made at the old one stay in the li
 - [Enterprise Edition](/docs/self-hosted/enterprise): Licenses, and what the Enterprise Edition adds.
 - [Upgrading](/docs/installation/upgrading): Back up before every upgrade.
 - [Docker Compose](/docs/installation/docker-compose): Run OneUptime on one server.
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

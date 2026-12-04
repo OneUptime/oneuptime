@@ -260,4 +260,5 @@ Når du har skiftet destination, bliver de sikkerhedskopier, der blev lavet på 
 - [Enterprise Edition](/docs/self-hosted/enterprise): Licenser, og hvad Enterprise Edition tilføjer.
 - [Opgradering](/docs/installation/upgrading): Lav en sikkerhedskopi før hver opgradering.
 - [Docker Compose](/docs/installation/docker-compose): Kør OneUptime på én server.
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

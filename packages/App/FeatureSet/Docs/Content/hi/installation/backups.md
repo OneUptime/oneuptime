@@ -260,4 +260,5 @@ ALTER USER oneuptime CREATEDB;
 - [एंटरप्राइज़ संस्करण](/docs/self-hosted/enterprise): लाइसेंस, और एंटरप्राइज़ संस्करण क्या जोड़ता है।
 - [अपग्रेड करना](/docs/installation/upgrading): हर अपग्रेड से पहले बैकअप लें।
 - [Docker Compose](/docs/installation/docker-compose): एक सर्वर पर OneUptime चलाएँ।
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

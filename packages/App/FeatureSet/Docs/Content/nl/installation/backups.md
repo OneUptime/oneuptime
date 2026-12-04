@@ -260,4 +260,5 @@ Nadat u de bestemming hebt gewijzigd, blijven de back-ups die op de oude zijn ge
 - [Enterprise Edition](/docs/self-hosted/enterprise): Licenties, en wat de Enterprise Edition toevoegt.
 - [Upgraden](/docs/installation/upgrading): Maak een back-up vóór elke upgrade.
 - [Docker Compose](/docs/installation/docker-compose): OneUptime op één server draaien.
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

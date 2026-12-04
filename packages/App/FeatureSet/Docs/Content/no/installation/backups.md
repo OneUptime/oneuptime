@@ -260,4 +260,5 @@ Når du har endret mål, blir sikkerhetskopiene som ble laget i det gamle, ståe
 - [Enterprise Edition](/docs/self-hosted/enterprise): Lisenser, og hva Enterprise Edition legger til.
 - [Oppgradering](/docs/installation/upgrading): Ta en sikkerhetskopi før hver oppgradering.
 - [Docker Compose](/docs/installation/docker-compose): Kjør OneUptime på én server.
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

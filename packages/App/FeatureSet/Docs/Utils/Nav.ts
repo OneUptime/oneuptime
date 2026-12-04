@@ -1856,6 +1856,11 @@ const DocsNav: NavGroup[] = [
         title: "Move OneUptime",
         url: "/docs/installation/move",
       },
+      // What losing each volume costs, how much each backup can lose, and how to rehearse a restore (#12906).
+      {
+        title: "Disaster Recovery",
+        url: "/docs/installation/disaster-recovery",
+      },
       // A cluster with no route to the internet: a release's images and signed chart, carried across.
       {
         title: "Air-Gapped Installation",

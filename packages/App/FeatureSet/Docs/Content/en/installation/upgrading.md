@@ -15,7 +15,7 @@ Three rules keep an upgrade safe:
 
 - **Upgrade one major version at a time** (for example 6 → 7 → 8). Do not skip a major version.
 - **Skip minor and patch releases as you like** (for example 8.1 → 8.4), as long as you follow their release notes.
-- **Back up before every upgrade**, and check that you can restore the backup.
+- **Back up before every upgrade**, and [check that you can restore the backup](/docs/installation/disaster-recovery#rehearse-a-restore).
 
 ```mermaid title="Upgrade one major version at a time"
 flowchart TB

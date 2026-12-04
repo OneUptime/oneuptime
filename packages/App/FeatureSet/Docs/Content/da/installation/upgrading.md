@@ -15,7 +15,7 @@ Tre regler gør en opgradering sikker:
 
 - **Opgrader én hovedversion ad gangen** (for eksempel 6 → 7 → 8). Spring ikke nogen hovedversion over.
 - **Spring gerne mindre versioner og rettelsesversioner over** (for eksempel 8.1 → 8.4), så længe du følger deres udgivelsesnoter.
-- **Tag en backup før hver opgradering**, og kontrollér, at du kan gendanne den.
+- **Tag en backup før hver opgradering**, og [kontrollér, at du kan gendanne den](/docs/installation/disaster-recovery#rehearse-a-restore).
 
 ```mermaid title="Én hovedversion ad gangen"
 flowchart TB

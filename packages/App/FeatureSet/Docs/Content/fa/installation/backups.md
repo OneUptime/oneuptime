@@ -260,4 +260,5 @@ ALTER USER oneuptime CREATEDB;
 - [نسخه سازمانی](/docs/self-hosted/enterprise): پروانه‌ها، و آنچه نسخه سازمانی اضافه می‌کند.
 - [ارتقا](/docs/installation/upgrading): پیش از هر ارتقا پشتیبان بگیرید.
 - [Docker Compose](/docs/installation/docker-compose): OneUptime را روی یک سرور اجرا کنید.
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

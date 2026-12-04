@@ -260,4 +260,5 @@ Après un changement de destination, les sauvegardes créées à l'ancienne rest
 - [Édition Enterprise](/docs/self-hosted/enterprise): Les licences, et ce qu'ajoute l'Édition Enterprise.
 - [Mise à niveau](/docs/installation/upgrading): Sauvegarder avant chaque mise à niveau.
 - [Docker Compose](/docs/installation/docker-compose): Faire tourner OneUptime sur un seul serveur.
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

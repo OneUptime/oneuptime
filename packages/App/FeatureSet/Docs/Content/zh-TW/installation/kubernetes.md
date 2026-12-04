@@ -73,7 +73,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 依上面的排程，PostgreSQL 每天 03:00 備份一次。CloudNativePG 不會刪除舊的磁碟區快照，不再需要的請自行刪除。
 
-OneUptime 看不到在它之外建立的備份。你的備份開始執行後，請在 Admin Dashboard 的 **伺服器設定** 頁面上，點擊備份一項的 **此伺服器已有備份**。
+OneUptime 看不到在它之外建立的備份。你的備份開始執行後，請在 Admin Dashboard 的 **伺服器設定** 頁面上，點擊備份一項的 **此伺服器已有備份**。 [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## 保管你的金鑰
 

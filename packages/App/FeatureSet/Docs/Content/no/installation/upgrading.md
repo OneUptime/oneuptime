@@ -15,7 +15,7 @@ Tre regler gjør en oppgradering trygg:
 
 - **Oppgrader én hovedversjon om gangen** (for eksempel 6 → 7 → 8). Ikke hopp over noen hovedversjon.
 - **Hopp gjerne over mindre versjoner og rettelsesversjoner** (for eksempel 8.1 → 8.4), så lenge du følger utgivelsesnotatene deres.
-- **Ta en sikkerhetskopi før hver oppgradering**, og kontroller at du kan gjenopprette den.
+- **Ta en sikkerhetskopi før hver oppgradering**, og [kontroller at du kan gjenopprette den](/docs/installation/disaster-recovery#rehearse-a-restore).
 
 ```mermaid title="Én hovedversjon om gangen"
 flowchart TB

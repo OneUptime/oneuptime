@@ -260,4 +260,5 @@ ALTER USER oneuptime CREATEDB;
 - [企業版](/docs/self-hosted/enterprise): 授權，以及企業版新增的功能。
 - [升級](/docs/installation/upgrading): 每次升級前都先備份。
 - [Docker Compose](/docs/installation/docker-compose): 在一台伺服器上執行 OneUptime。
+- [Disaster Recovery](/docs/installation/disaster-recovery): What each backup can lose, and how to rehearse a restore.
 :::

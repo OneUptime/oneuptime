@@ -15,7 +15,7 @@ Tre regole rendono sicuro un aggiornamento:
 
 - **Aggiornate una versione principale alla volta** (per esempio 6 → 7 → 8). Non saltate nessuna versione principale.
 - **Saltate pure le versioni minori e le patch** (per esempio 8.1 → 8.4), purché seguiate le loro note di rilascio.
-- **Fate un backup prima di ogni aggiornamento**, e verificate di poterlo ripristinare.
+- **Fate un backup prima di ogni aggiornamento**, e [verificate di poterlo ripristinare](/docs/installation/disaster-recovery#rehearse-a-restore).
 
 ```mermaid title="Una versione principale alla volta"
 flowchart TB

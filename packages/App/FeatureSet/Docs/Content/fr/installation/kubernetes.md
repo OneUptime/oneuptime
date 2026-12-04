@@ -73,7 +73,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Ce planning sauvegarde PostgreSQL chaque jour à 03:00. CloudNativePG ne supprime pas les anciens instantanés de volume : supprimez vous-même ceux dont vous n'avez plus besoin.
 
-OneUptime ne voit pas les sauvegardes faites en dehors de lui. Une fois les vôtres en place, cliquez sur **Ce serveur est sauvegardé** dans l'élément Sauvegardes de la page **Configuration du serveur** de l'Admin Dashboard.
+OneUptime ne voit pas les sauvegardes faites en dehors de lui. Une fois les vôtres en place, cliquez sur **Ce serveur est sauvegardé** dans l'élément Sauvegardes de la page **Configuration du serveur** de l'Admin Dashboard. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
 
 ## Garder vos clés
 

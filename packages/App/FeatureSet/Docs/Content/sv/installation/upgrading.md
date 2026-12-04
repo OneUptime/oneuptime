@@ -15,7 +15,7 @@ Tre regler gör en uppgradering säker:
 
 - **Uppgradera en huvudversion i taget** (till exempel 6 → 7 → 8). Hoppa inte över någon huvudversion.
 - **Hoppa gärna över mindre versioner och korrigeringsversioner** (till exempel 8.1 → 8.4), så länge du följer deras versionsanteckningar.
-- **Ta en säkerhetskopia före varje uppgradering**, och kontrollera att du kan återställa den.
+- **Ta en säkerhetskopia före varje uppgradering**, och [kontrollera att du kan återställa den](/docs/installation/disaster-recovery#rehearse-a-restore).
 
 ```mermaid title="En huvudversion i taget"
 flowchart TB
