@@ -122,6 +122,21 @@ Hver ID en forespørsel filtrerer etter eller skriver - `_id`, et felt som `moni
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
 
+### Telling etter gruppe
+
+`POST /api/<resource>/count-by-group` forteller i én forespørsel hvor mange av postene en `query` matcher, som har hver verdi av ett til tre felt: monitorene med hver status, for eksempel, og hvor mange av dem som er satt på pause. Angi feltene i `groupBy`, hvert én gang:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+Svaret er `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: hver gruppes verdi av hvert felt, og hvor mange poster som har dem. En verdi er JSON: en ID som tekst, en dato som ISO-tekst, `null` for ingen. De største gruppene kommer først, høyst 1 000 av dem, og `hasMore` er `true` når det var flere.
+
+Et felt med få verdier kan grupperes: ID-en til en annen post, en bryter, kort tekst som en status eller en type, eller et tall. Postens egen `_id`, et felt som er unikt for hver post, en hemmelighet og en dato kan ikke det, og en `groupBy` som nevner ett av dem, avvises med en `400`, det samme gjør en som ikke nevner noe felt, flere enn tre eller ett felt to ganger. Et felt du ikke har lov til å lese, avvises med en `422`, slik en liste som velger det ville blitt. Som `/count` teller den bare postene du har lov til å lese: en privat hendelse bare for dem som har lov til å se den. Noen ressurser avviser en telling etter gruppe med en `400`, blant dem varsler: lesingene deres holder poster skjult for noen lesere på måter en telling etter gruppe ikke kan følge. Tell dem med `/count`, én verdi om gangen. Den [fullstendige API-referansen](/reference) viser feltene hver ressurs kan grupperes etter.
+
 ### Statuskoder
 
 | Kode | Hva den betyr | Les mer |

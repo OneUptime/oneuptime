@@ -49,7 +49,8 @@ import {
 } from "Common/Types/Telemetry/TelemetryIngestionBudget";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import { EVERY_DAY } from "Common/Utils/CronTime";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import {
   PROJECT_TELEMETRY_USAGE_READ_PERMISSIONS,

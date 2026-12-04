@@ -5,6 +5,7 @@ import ProfileStackService, {
 } from "../../../../Server/Services/ProfileStackService";
 import ProfileStackStore, {
   MAX_PROFILE_STACK_WRITES_IN_FLIGHT,
+  PROFILE_SAMPLES_LEAVE_OUT_FRAMES,
   PROFILE_STACK_FRAME_SEPARATOR,
   PROFILE_STACK_SETTLE_TIME_MS,
   ProfileStackBatch,
@@ -24,6 +25,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 jest.mock("../../../../Server/Utils/Logger", () => {
   return {
@@ -58,6 +60,12 @@ jest.mock("../../../../Server/Utils/Logger", () => {
  *
  * The rows as ClickHouse stores and folds them, and the reads over samples
  * written either way, are App's ProfileStackStoreClickhouse suite.
+ *
+ * Leaving frames out is gated (PROFILE_SAMPLES_LEAVE_OUT_FRAMES): off in
+ * the release that adds ProfileStackV1, which keeps every sample's frames
+ * so a rollback to the release before loses none, and on in the release
+ * after (#12728). The first describe pins this release's gate, off; the
+ * rest run with it on, as that release will.
  */
 
 const DAY: number = 24 * 60 * 60 * 1000;
@@ -186,6 +194,10 @@ async function ingest(samples: Array<SampleOf>): Promise<Array<boolean>> {
   return leftOut;
 }
 
+// The release's gate, as the tests run it: on, unless a test turns it off.
+let gateIsOn: boolean = true;
+let gate: SpyInstance<typeof ProfileStackStore.isLeavingOutFrames>;
+
 beforeEach(() => {
   clock = Date.UTC(2026, 11, 4, 12, 0, 0);
   submitted = [];
@@ -200,6 +212,13 @@ beforeEach(() => {
     return new Date(clock);
   });
   stubSubmit();
+
+  gateIsOn = true;
+  gate = jest
+    .spyOn(ProfileStackStore, "isLeavingOutFrames")
+    .mockImplementation((): boolean => {
+      return gateIsOn;
+    });
 });
 
 afterEach(async () => {
@@ -210,6 +229,81 @@ afterEach(async () => {
   await ProfileStackStore.whenIdle();
   ProfileStackStore.forget();
   jest.restoreAllMocks();
+});
+
+describe("This release keeps every sample's frames: its gate is off", () => {
+  test("the gate is off, and a batch takes the release's: a stored, settled stack's samples keep their frames", async () => {
+    gate.mockRestore();
+
+    expect(PROFILE_SAMPLES_LEAVE_OUT_FRAMES).toBe(false);
+    expect(ProfileStackStore.isLeavingOutFrames()).toBe(false);
+
+    expect(await ingest([keptFifteenDays(HANDLE_ORDER)])).toEqual([false]);
+
+    // Stored and settled: with the gate on, these would leave their frames out.
+    clock += PROFILE_STACK_SETTLE_TIME_MS;
+    expect(
+      await ingest([
+        keptFifteenDays(HANDLE_ORDER),
+        keptFifteenDays(HANDLE_ORDER),
+      ]),
+    ).toEqual([false, false]);
+
+    clock += 3 * DAY;
+    expect(await ingest([keptFifteenDays(HANDLE_ORDER)])).toEqual([false]);
+  });
+
+  test("the stacks are stored as with the gate on: once, for as long as their samples are kept, and again for a sample kept longer", async () => {
+    gateIsOn = false;
+
+    await ingest([keptFifteenDays(HANDLE_ORDER), keptFifteenDays(MARSHAL)]);
+
+    expect(submitted).toHaveLength(1);
+    expect(
+      submitted[0]!.rows.map((row: JSONObject): unknown => {
+        return row["stacktraceHash"];
+      }),
+    ).toEqual([hashOf(HANDLE_ORDER), hashOf(MARSHAL)]);
+
+    // Stored already: not written again, and the frames are kept.
+    clock += PROFILE_STACK_SETTLE_TIME_MS;
+    expect(await ingest([keptFifteenDays(HANDLE_ORDER)])).toEqual([false]);
+    expect(submitted).toHaveLength(1);
+
+    // A sample kept a year: its stack is written again, for as long.
+    const keptAYear: Date = new Date(clock + 365 * DAY);
+
+    expect(
+      await ingest([{ frames: HANDLE_ORDER, retentionDate: keptAYear }]),
+    ).toEqual([false]);
+    expect(submitted).toHaveLength(2);
+    expect(submitted[1]!.rows[0]!["retentionDate"]).toBe(
+      OneUptimeDate.toClickhouseDateTime(
+        ProfileStackServiceClass.getStoredUntil(keptAYear),
+      ),
+    );
+  });
+
+  test("a batch given a gate keeps to it, whatever the release's", async () => {
+    gateIsOn = false;
+    expect(await ingest([keptFifteenDays(HANDLE_ORDER)])).toEqual([false]);
+    clock += PROFILE_STACK_SETTLE_TIME_MS;
+
+    expect(
+      leavesOutFrames(
+        new ProfileStackBatch({ leavesOutFrames: true }),
+        keptFifteenDays(HANDLE_ORDER),
+      ),
+    ).toBe(true);
+
+    gateIsOn = true;
+    expect(
+      leavesOutFrames(
+        new ProfileStackBatch({ leavesOutFrames: false }),
+        keptFifteenDays(HANDLE_ORDER),
+      ),
+    ).toBe(false);
+  });
 });
 
 describe("How long a stack's row is kept", () => {
@@ -507,6 +601,37 @@ describe("When a stack cannot be stored, its samples keep their frames", () => {
     expect(await ingest([keptFifteenDays(bitset)])).toEqual([false]);
 
     expect(submitted).toHaveLength(0);
+  });
+
+  test("a frame holds the separator and another stack joins to the same text: its samples keep their frames, though that stack is stored under their hash", async () => {
+    // std::operator| of <bitset>, as ingest names its frames.
+    const bitset: Array<string> = [
+      "std::operator|@/usr/include/c++/12/bitset:1500",
+      "main@/app/src/main.cc:5",
+    ];
+    /*
+     * A frame whose function did not resolve, and its file's: the same
+     * text joined, so the same hash.
+     */
+    const unresolved: Array<string> = [
+      "std::operator",
+      "@/usr/include/c++/12/bitset:1500",
+      "main@/app/src/main.cc:5",
+    ];
+
+    expect(hashOf(unresolved)).toBe(hashOf(bitset));
+
+    // The unresolved stack is stored, and settles.
+    expect(await ingest([keptFifteenDays(unresolved)])).toEqual([false]);
+    clock += PROFILE_STACK_SETTLE_TIME_MS;
+    expect(await ingest([keptFifteenDays(unresolved)])).toEqual([true]);
+
+    /*
+     * A sample of <bitset>'s stack, under the same hash: read back without
+     * its frames, it would be given the unresolved stack's three.
+     */
+    expect(await ingest([keptFifteenDays(bitset)])).toEqual([false]);
+    expect(submitted).toHaveLength(1);
   });
 
   test("no frames, or no hash to read them back by: nothing to leave out", async () => {

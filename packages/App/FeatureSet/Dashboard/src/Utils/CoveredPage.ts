@@ -4,9 +4,10 @@ import { PageInertScope } from "Common/UI/Utils/PageInert";
 /*
  * The page under a surface that covers the whole window while the person
  * works on it - a dashboard shown full screen (issue #10409), a playlist
- * playing on a screen (issue #5235) - out of reach: its header, product
- * bar, breadcrumbs, side menu and footer are inert, so Tab and a screen
- * reader stay on the surface (Common/UI/Utils/PageInert).
+ * playing on a screen (issue #5235), a postmortem written full screen
+ * (issue #12705) - out of reach: its header, product bar, breadcrumbs,
+ * side menu and footer are inert, so Tab and a screen reader stay on the
+ * surface (Common/UI/Utils/PageInert).
  *
  * Not the app's own layers: the command palette, Ask AI and the dialogs any
  * page opens sit beside the page in its <main> (App.tsx), and the notes

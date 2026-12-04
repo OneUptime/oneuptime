@@ -48,6 +48,11 @@ import {
   HostCollectorOsType,
 } from "../../../Types/HostCollector/HostCollector";
 import ObjectID from "../../../Types/ObjectID";
+import {
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * The last step of adding a host, as the person sees it: waiting for the
@@ -288,6 +293,8 @@ beforeAll(async () => {
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["performance"] });
   jest.setSystemTime(OPENED_AT);
+  // The step's checks come exactly on their interval.
+  tickOnTheInterval();
   hosts = [];
   hostRequests = [];
   failingLooks = 0;
@@ -336,6 +343,7 @@ afterEach(async () => {
   cleanup();
   jest.restoreAllMocks();
   jest.useRealTimers();
+  resetTabVisibility();
   await act(async () => {
     await i18next.changeLanguage("en");
   });
@@ -708,6 +716,70 @@ describe("what to check, when a stage should have moved on", () => {
 
     expect(screen.getByTestId("host-connection-connected")).toBeInTheDocument();
     expect(screen.queryByTestId("host-connection-help")).toBeNull();
+  });
+});
+
+/*
+ * #12692: the step checks every five seconds only while its tab is shown -
+ * none while it is hidden, one on coming back - and never starts a check
+ * on top of one still running.
+ */
+describe("its checks, while the tab is hidden", () => {
+  test("hidden for an hour it checks nothing; shown again, once at once, and again five seconds later", async () => {
+    await renderWatch();
+    const looks: number = hostRequests.length;
+
+    await setTabVisibility("hidden");
+    await advance(60 * 60 * 1000);
+    expect(hostRequests.length).toBe(looks);
+
+    // The command ran while nobody looked: the first check back sees it.
+    register();
+    await setTabVisibility("visible");
+    expect(hostRequests.length).toBe(looks + 1);
+    expect(screen.getByTestId("host-connection-connected")).toBeInTheDocument();
+
+    await advance(HOST_CONNECTION_POLL_INTERVAL_MS - 1);
+    expect(hostRequests.length).toBe(looks + 1);
+    await advance(1);
+    expect(hostRequests.length).toBe(looks + 2);
+  });
+
+  test("a check that outlasts five seconds is left to land: no check starts on top of it", async () => {
+    await renderWatch();
+
+    // From now on a check waits until the test lets the server answer.
+    let checks: number = 0;
+    const answers: Array<() => void> = [];
+    jest
+      .spyOn(ModelAPI, "getList")
+      .mockImplementation(((): Promise<unknown> => {
+        checks++;
+
+        return new Promise((resolve: (value: unknown) => void) => {
+          answers.push(() => {
+            resolve({ data: [], count: 0, skip: 0, limit: 1 });
+          });
+        });
+      }) as never);
+
+    await nextLook();
+    expect(checks).toBe(1);
+
+    // Half a minute goes by while it runs: not a check among them.
+    await advance(6 * HOST_CONNECTION_POLL_INTERVAL_MS);
+    expect(checks).toBe(1);
+
+    await act(async () => {
+      for (const answer of answers.splice(0)) {
+        answer();
+      }
+    });
+    await flush();
+
+    // The next check comes on the next tick, not the six it skipped.
+    await nextLook();
+    expect(checks).toBe(2);
   });
 });
 

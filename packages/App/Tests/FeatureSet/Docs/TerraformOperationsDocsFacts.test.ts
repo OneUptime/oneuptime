@@ -1,4 +1,4 @@
-import HeldPermissionsUtil from "Common/Types/HeldPermissions";
+import PermissionRefusalUtil from "Common/Types/PermissionRefusal";
 import {
   DEVELOPER_DOCS_IMPORT_LIMIT,
   DeveloperDocsGuide,
@@ -587,13 +587,13 @@ describe("the troubleshooting page", () => {
 
     // "You do not have permission to create monitors", a 422 (#11058).
     expect(tablePermission).toContain(
-      "HeldPermissionsUtil.getMissingPermissionRefusal({",
+      "PermissionRefusalUtil.getMissingPermissionRefusal({",
     );
     expect(tablePermission).toContain("throw new NotAuthorizedException(");
     expect(
-      HeldPermissionsUtil.getMissingPermissionRefusal({
+      PermissionRefusalUtil.getMissingPermissionRefusal({
         operation: "create",
-        records: HeldPermissionsUtil.getRecordsInSentence(new Monitor()),
+        records: PermissionRefusalUtil.getRecordsInSentence(new Monitor()),
         permissions: new Monitor().createRecordPermissions,
       }),
     ).toMatch(/^You do not have permission to create monitors\. Ask /);

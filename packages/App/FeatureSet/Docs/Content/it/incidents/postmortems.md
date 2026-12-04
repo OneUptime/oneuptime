@@ -56,6 +56,8 @@ Una sessione di modifica termina quando nessuno ha modificato il post-mortem per
 
 Scrivere un post-mortem richiede il ruolo Proprietario del progetto, Amministratore del progetto, Membro del progetto, Amministratore degli incidenti o Membro degli incidenti, oppure un ruolo personalizzato con il permesso Edit Incident. Chi può leggere l'incidente può leggerne il post-mortem. Chi non può scriverlo vede **Sola lettura** nell'intestazione della scheda, e il post-mortem così com'è scritto.
 
+Per scrivere senza nient'altro sullo schermo, fate clic su **Schermo intero**, il pulsante quadrato accanto a **⋯** nell'intestazione della scheda, oppure nel menu **⋯**. Il post-mortem riempie allora la finestra, sotto una barra che nomina l'incidente e tiene in vista chi altro lo ha aperto, se le vostre modifiche vengono conservate, i commenti e il menu **⋯**. Su uno schermo ampio, i commenti restano accanto al post-mortem mentre scorrete. Entrando e uscendo non si riapre nulla: le parole che stavate leggendo restano dov'erano, e così un commento che stavate scrivendo. **Esci da schermo intero**, o Esc, lo riporta alla pagina; un Esc che chiude un menu, una finestra di dialogo o l'elenco `/` fa solo quello. Chiunque possa leggere il post-mortem può leggerlo a schermo intero.
+
 ## Commentare e menzionare le persone
 
 Discutete il post-mortem dove viene scritto. **Commenti**, accanto al post-mortem su uno schermo ampio e sotto di esso altrimenti, elenca i thread aperti: quelli sulle parole del post-mortem, nell'ordine in cui compaiono le parole, poi quelli sull'intero post-mortem. Il pannello compare finché ci sono thread aperti, e il pulsante nell'intestazione della scheda che li conta, **Mostra commenti** o **Nascondi commenti**, lo mostra e lo nasconde.

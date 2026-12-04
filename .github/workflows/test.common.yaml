@@ -231,6 +231,12 @@ jobs:
       # table included (DbtIngestWritesPostgres, #12296). A schema of its
       # own, dropped after.
       RUN_POSTGRES_DBT_INGEST_WRITES_TESTS: "true"
+      # A delete of source maps removes the maps its hook read, as the delete
+      # reads them: the purge of soft-deleted rows and the age purge reach
+      # soft-deleted maps, and a delete made in a project deletes that
+      # project's maps (TelemetrySourceMapDeletesPostgres). A schema of its
+      # own, dropped after.
+      RUN_POSTGRES_SOURCE_MAP_DELETE_TESTS: "true"
     steps:
       - uses: actions/checkout@v4
       # Core is the Community Edition by construction: it must build and pass

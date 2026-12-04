@@ -20,10 +20,13 @@ import TelemetryRowRetention from "../Utils/Telemetry/TelemetryRowRetention";
 /*
  * A SAMPLE'S FRAMES, WHEREVER THEY ARE KEPT (#12234).
  *
- * Ingest writes a sample without its frames once its stack is stored in
- * ProfileStackV1 (Models/AnalyticsModels/ProfileStack): an empty
- * stacktrace, and the stack's hash. Every read gives the frames back, so
- * it answers as it did when every sample carried them:
+ * Once its gate is on, ingest writes a sample without its frames once its
+ * stack is stored in ProfileStackV1 (Models/AnalyticsModels/ProfileStack):
+ * an empty stacktrace, and the stack's hash. The release that adds the
+ * table keeps every sample's frames, so a rollback to the release before
+ * it, which reads no stored stack, loses none (ProfileStackStore, "IN TWO
+ * RELEASES"; #12728 turns it on). Every read gives the frames back, so it
+ * answers as it did when every sample carried them:
  *
  *   - the profile reads join the stored stacks into their own statements
  *     (ProfileAggregationService);

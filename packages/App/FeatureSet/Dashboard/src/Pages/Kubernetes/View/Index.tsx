@@ -157,7 +157,10 @@ import {
   getNotMonitoredRegions,
 } from "../../../Utils/ReceivingGaps";
 import ValueFormatter from "Common/Utils/ValueFormatter";
-import { computeNetworkRate } from "../Utils/KubernetesNetworkUtils";
+import {
+  NETWORK_SERIES_KEYS,
+  computeNetworkRate,
+} from "../Utils/KubernetesNetworkUtils";
 import GoldenMetricTile, {
   tileColorClasses,
 } from "../../../Components/Infrastructure/GoldenMetricTile";
@@ -301,12 +304,6 @@ const FILESYSTEM_SERIES_KEYS: Array<string> = [
   "mountpoint",
   "device",
   "resource.k8s.volume.name",
-];
-const NETWORK_SERIES_KEYS: Array<string> = [
-  NODE_NAME_ATTRIBUTE,
-  "interface",
-  "network.interface",
-  "direction",
 ];
 
 /*

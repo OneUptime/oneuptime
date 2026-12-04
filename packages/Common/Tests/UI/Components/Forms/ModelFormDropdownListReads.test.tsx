@@ -20,18 +20,19 @@ import {
  * read with every record's labels, which only "Select items by Labels"
  * uses, and only a multi-select draws that link. The labels' join also
  * takes the read down TypeORM's paginated path: two queries where one does.
+ * Each list is now the first page its dropdown opens on, and the labels are
+ * read when the link is pressed (ModelFormDropdownFirstPage).
  *
  * Pinned here, against the real ModelForm, BasicForm, FormField and
  * EntityDropdown with only the network answered:
  *
  *   - every list is asked for at once, before any answers;
- *   - a single pick of a model with labels is read without them, a
- *     multi-select with them, and only the multi-select offers
- *     "Select items by Labels";
+ *   - no list is read with the records' labels, and a single pick and a
+ *     multi-select of one model share one list; only the multi-select
+ *     offers "Select items by Labels";
  *   - the first failure in the form's order is the one shown, whichever
  *     answered first;
- *   - a page drawing the form again asks for nothing again, a single pick
- *     and a multi-select of one model each keeping its own list.
+ *   - a page drawing the form again asks for nothing again.
  */
 
 let permissionsForTest: Array<unknown> = [];
@@ -248,13 +249,10 @@ function drawForm(fields: Fields<Incident>): React.ReactElement {
   );
 }
 
-// The form's own reads: a dropdown's search asks for 50 at a time.
+// The form's own reads: no dropdown is opened here, so every read is one.
 function formReads(tableName?: string): Array<ListRequest> {
   return listRequests.filter((request: ListRequest): boolean => {
-    return (
-      request.limit !== 50 &&
-      (tableName === undefined || request.tableName === tableName)
-    );
+    return tableName === undefined || request.tableName === tableName;
   });
 }
 
@@ -308,12 +306,21 @@ describe("a model form's dropdown lists (#12413)", () => {
       render(drawForm([SEVERITY_FIELD, MONITORS_FIELD, ONE_MONITOR_FIELD]));
     });
 
+    // One list of severities, and one of monitors for both monitor fields.
     await waitFor(() => {
-      expect(formReads()).toHaveLength(3);
+      expect(formReads()).toHaveLength(2);
     });
 
+    expect(
+      formReads()
+        .map((request: ListRequest): string => {
+          return request.tableName;
+        })
+        .sort(),
+    ).toEqual(["IncidentSeverity", "Monitor"]);
+
     // Nothing has answered: the form is still waiting for its lists.
-    expect(heldAnswers).toHaveLength(3);
+    expect(heldAnswers).toHaveLength(2);
     expect(
       screen.queryByRole("button", { name: "Create" }),
     ).not.toBeInTheDocument();
@@ -327,7 +334,7 @@ describe("a model form's dropdown lists (#12413)", () => {
     });
   });
 
-  test("reads a multi-select's records with their labels and a single pick's without, and only the multi-select selects by labels", async () => {
+  test("reads one page of a model's records for a multi-select and a single pick alike, without their labels, and only the multi-select selects by labels", async () => {
     await act(async (): Promise<void> => {
       render(drawForm([MONITORS_FIELD, ONE_MONITOR_FIELD]));
     });
@@ -340,26 +347,11 @@ describe("a model form's dropdown lists (#12413)", () => {
 
     const monitorReads: Array<ListRequest> = formReads("Monitor");
 
-    expect(monitorReads).toHaveLength(2);
-    expect(
-      monitorReads
-        .map((request: ListRequest): boolean => {
-          return "labels" in request.select;
-        })
-        .sort(),
-    ).toEqual([false, true]);
+    expect(monitorReads).toHaveLength(1);
+    expect(monitorReads[0]!.select).not.toHaveProperty("labels");
+    expect(monitorReads[0]!.limit).toBe(50);
 
-    // The labels are read as the link needs them: each one's name and color.
-    const withLabels: ListRequest = monitorReads.find(
-      (request: ListRequest): boolean => {
-        return "labels" in request.select;
-      },
-    )!;
-
-    expect(withLabels.select["labels"]).toEqual(
-      expect.objectContaining({ _id: true, name: true, color: true }),
-    );
-
+    // The link's list is read when it is pressed (ModelFormDropdownFirstPage).
     expect(screen.getAllByText("Select items by Labels")).toHaveLength(1);
   });
 
@@ -402,7 +394,7 @@ describe("a model form's dropdown lists (#12413)", () => {
     ).not.toBeInTheDocument();
   });
 
-  test("a page drawing the form again asks for nothing again, a single pick and a multi-select of one model each keeping its own list", async () => {
+  test("a page drawing the form again asks for nothing again", async () => {
     let view: ReturnType<typeof render> | null = null;
 
     await act(async (): Promise<void> => {
@@ -415,7 +407,7 @@ describe("a model form's dropdown lists (#12413)", () => {
       ).toBeInTheDocument();
     });
 
-    expect(formReads("Monitor")).toHaveLength(2);
+    expect(formReads("Monitor")).toHaveLength(1);
 
     // The page draws again: a new array of the same fields, as JSX writes it.
     await act(async (): Promise<void> => {
@@ -430,7 +422,7 @@ describe("a model form's dropdown lists (#12413)", () => {
       });
     });
 
-    expect(formReads("Monitor")).toHaveLength(2);
+    expect(formReads("Monitor")).toHaveLength(1);
     expect(screen.getAllByText("Select items by Labels")).toHaveLength(1);
   });
 });

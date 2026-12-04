@@ -98,7 +98,8 @@ import LogScrubAction from "Common/Types/Log/LogScrubAction";
 import LogScrubField from "Common/Types/Log/LogScrubField";
 import LogScrubPatternType from "Common/Types/Log/LogScrubPatternType";
 import ObjectID from "Common/Types/ObjectID";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS } from "Common/Types/Rum/SessionReplay";
 import EntityRelationshipType from "Common/Types/Telemetry/EntityRelationshipType";
 import EntitySource from "Common/Types/Telemetry/EntitySource";
@@ -134,6 +135,11 @@ import {
   CLOUD_FULL_CHECK_RETENTION_IN_DAYS,
   FULL_CHECK_RETENTION,
 } from "Common/Types/Retention/StoredCheckRetention";
+import {
+  LONGEST_SLO_WINDOW_IN_DAYS,
+  MONITOR_STATUS_HISTORY_RETENTION,
+} from "Common/Types/Retention/MonitorStatusHistoryRetention";
+import { KEPT_STATUS_HISTORY_DAYS } from "Common/Types/StateTimeline/RowsKeptOnDelete";
 import { LLM_LOG_CLOUD_RETENTION_IN_DAYS } from "Common/Server/Services/LlmLogService";
 import TelemetryIngestSurface, {
   BROWSER_ALLOWED_INGEST_SURFACES,
@@ -1694,6 +1700,10 @@ describe("Data Retention (telemetry/data-retention)", () => {
     const aiHistory: string = readPackageFile(
       "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/AIHistoryRetentionCopy.ts",
     );
+    // How long the server keeps its monitors' status history (#12211).
+    const monitorStatusHistory: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/MonitorStatusHistoryRetentionCopy.ts",
+    );
 
     for (const label of ADMIN_DASHBOARD_LABELS[DATA_RETENTION] || []) {
       expect({
@@ -1703,7 +1713,8 @@ describe("Data Retention (telemetry/data-retention)", () => {
           limits.includes(`translationKey("${label}")`) ||
           logs.includes(`translationKey("${label}")`) ||
           fullChecks.includes(`translationKey("${label}")`) ||
-          aiHistory.includes(`translationKey("${label}")`),
+          aiHistory.includes(`translationKey("${label}")`) ||
+          monitorStatusHistory.includes(`translationKey("${label}")`),
       }).toEqual({ label, isDrawn: true });
       expect(adminDashboardLabel("en", label)).toBe(label);
     }
@@ -1755,7 +1766,103 @@ describe("Data Retention (telemetry/data-retention)", () => {
       `${RUN_LOG_RETENTION.defaultInDays} days unless changed; on OneUptime Cloud, ${LLM_LOG_CLOUD_RETENTION_IN_DAYS} days, and 90 for data pipeline runs`,
       `In full for ${FULL_CHECK_RETENTION.defaultInDays} days unless changed, ${CLOUD_FULL_CHECK_RETENTION_IN_DAYS} days on OneUptime Cloud; then only its summary: status code, response time and the criteria it matched`,
       `${AI_HISTORY_RETENTION.defaultInDays} days unless changed, ${CLOUD_AI_HISTORY_RETENTION_IN_DAYS} days on OneUptime Cloud, counted from the last message of a task or chat; what is still going is kept, and so is a task whose pull request is open or whose merged fix is still being checked in production`,
+      // Every one until a length is picked (#12211).
+      "Every one unless changed; on OneUptime Cloud, feed items for 3 years",
     ]);
+  });
+
+  /*
+   * Each monitor's status changes and feed (#12211): kept in full until a
+   * server's admin picks a length, on every installation, OneUptime Cloud
+   * included. The row says where; the section under the table says what
+   * a length deletes, what always stays, and what it changes for uptime
+   * and SLOs - each figure the code's.
+   */
+  it("says how long monitor status history is kept, what always stays, and what a shorter length changes", () => {
+    const row: Array<string> | undefined = tableRows(page, "Data").find(
+      (cells: Array<string>): boolean => {
+        return (cells[0] || "").startsWith("Each monitor's status changes");
+      },
+    );
+    const copy: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/MonitorStatusHistoryRetentionCopy.ts",
+    );
+    const card: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/MonitorStatusHistoryRetentionCard.tsx",
+    );
+    const feed: string = readCommonSource(
+      "Server/Services/MonitorFeedService.ts",
+    );
+    const timeline: string = readCommonSource(
+      "Server/Services/MonitorStatusTimelineService.ts",
+    );
+    const slos: string = readCommonSource(
+      "Server/Services/ServiceLevelObjectiveService.ts",
+    );
+
+    expect(row).toEqual([
+      "Each monitor's status changes, with the check behind each, and its feed",
+      "Every one unless changed; on OneUptime Cloud, feed items for 3 years",
+      "On a self-hosted installation, **Status Changes** in the Admin Dashboard",
+    ]);
+
+    // Every one: no server starts with a length.
+    expect(MONITOR_STATUS_HISTORY_RETENTION.defaultInDays).toBe(0);
+    // OneUptime Cloud's own window on the feed: three years.
+    expect(feed).toContain(
+      'this.hardDeleteItemsOlderThanInDays("createdAt", 3 * 365); // 3 years',
+    );
+
+    // The lengths, as the Data Retention page words them.
+    expect(MONITOR_STATUS_HISTORY_RETENTION.choicesInDays).toEqual([
+      400, 730, 1095, 1825,
+    ]);
+    expect(page).toContain(
+      "until an admin picks a length under **Monitor Status History** in the Admin Dashboard: 400 days, or 2, 3 or 5 years. Then, every day:",
+    );
+
+    // Deleted by when a change ended, and the feed by when it was created.
+    expect(timeline).toMatch(
+      /kind: LogRetentionKind\.MonitorStatusHistory,\s*columnName: "endsAt",/,
+    );
+    expect(feed).toMatch(
+      /kind: LogRetentionKind\.MonitorStatusHistory,\s*columnName: "createdAt",/,
+    );
+    expect(page).toContain(
+      "- Each status change that ended longer ago than that is deleted, with the check behind it, and so is each item of a monitor's feed older than that.",
+    );
+
+    // What always stays: the rows every delete by query keeps.
+    expect(KEPT_STATUS_HISTORY_DAYS).toBe(90);
+    expect(timeline).toContain(
+      'StateTimelineRowsKept.forTable("MonitorStatusTimeline")',
+    );
+    expect(page).toContain(
+      `- A monitor's current status, and every change that covers part of the last ${KEPT_STATUS_HISTORY_DAYS} days, always stay, so status pages, monitor overviews and monitor groups never lose a day they show.`,
+    );
+
+    // Every length is longer than any SLO looks back.
+    expect(LONGEST_SLO_WINDOW_IN_DAYS).toBe(366);
+    expect(slos).toContain(`windowDays > ${LONGEST_SLO_WINDOW_IN_DAYS}`);
+    expect(
+      Math.min(...MONITOR_STATUS_HISTORY_RETENTION.choicesInDays),
+    ).toBeGreaterThan(LONGEST_SLO_WINDOW_IN_DAYS);
+    expect(page).toContain(
+      `- Every length is longer than the ${LONGEST_SLO_WINDOW_IN_DAYS} days an SLO can look back, so an SLO measures the same.`,
+    );
+    expect(page).toContain(
+      "- Uptime over a range that starts before the oldest change kept counts only the time the kept changes cover, and a monitor's status timeline starts at that change.",
+    );
+
+    // The labels the page names, on a card OneUptime Cloud draws too.
+    expect(copy).toContain('title: translationKey("Monitor Status History"),');
+    expect(copy).toContain(
+      'statusChangesTitle: translationKey("Status Changes"),',
+    );
+    expect(card).not.toContain("BILLING_ENABLED");
+    expect(card).toContain(
+      "MonitorStatusHistoryRetentionCopy.statusChangesTitle",
+    );
   });
 
   /*

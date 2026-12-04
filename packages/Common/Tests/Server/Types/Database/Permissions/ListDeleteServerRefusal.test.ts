@@ -7,7 +7,7 @@ import { getModelTypeByName } from "../../../../../Models/DatabaseModels/Index";
 import StatusPage from "../../../../../Models/DatabaseModels/StatusPage";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
-import HeldPermissionsUtil from "../../../../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../../../../Types/PermissionRefusal";
 import ObjectID from "../../../../../Types/ObjectID";
 import Permission, {
   UserPermission,
@@ -184,9 +184,9 @@ describe("every kind of record the lists' Delete dialogs speak about", () => {
        * give which permission that allows it.
        */
       expect(refusal!.message).toBe(
-        HeldPermissionsUtil.getMissingPermissionRefusal({
+        PermissionRefusalUtil.getMissingPermissionRefusal({
           operation: DatabaseRequestType.Delete,
-          records: HeldPermissionsUtil.getRecordsInSentence(new modelType()),
+          records: PermissionRefusalUtil.getRecordsInSentence(new modelType()),
           permissions: TablePermission.getTablePermission(
             modelType,
             DatabaseRequestType.Delete,

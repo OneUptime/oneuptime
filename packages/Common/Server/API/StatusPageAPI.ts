@@ -2730,7 +2730,8 @@ export default class StatusPageAPI extends BaseAPI<
      * Shared handler for the overview endpoint. Registered for both POST
      * (used by the status page SPA) and GET (machine-readable access for
      * crawlers / AI agents) so the authentication and authorization path
-     * can never drift between the two methods. It does not read req.body.
+     * can never drift between the two methods. A GET's answer is its URL's
+     * alone: it never reads req.body.
      */
     const overviewHandler: (
       req: ExpressRequest,
@@ -2760,6 +2761,17 @@ export default class StatusPageAPI extends BaseAPI<
           });
 
         /*
+         * What the reader asks for: from the body of a POST, and from the
+         * URL alone of a GET. A cache in front of OneUptime - the ingress's
+         * micro-cache, a CDN - keeps a GET's answer by its URL, so a GET's
+         * answer must depend on nothing else: one sent with a body naming
+         * another zone was kept, and served to every visitor of that URL.
+         */
+        const asked: JSONObject | undefined = options.isGet
+          ? undefined
+          : (req.body as JSONObject | undefined);
+
+        /*
          * The visitor's zone, so each bar of the uptime history is one of
          * their days: the status page sends it in the body; a GET can name
          * it with ?timezone=. Without one, the history is cut in UTC, as it
@@ -2767,18 +2779,15 @@ export default class StatusPageAPI extends BaseAPI<
          */
         const encoded: PreEncodedJsonPayload =
           await this.getCachedEncodedOverviewResponse(statusPageId, {
-            timezone:
-              (req.body as JSONObject | undefined)?.["timezone"] ??
-              req.query?.["timezone"],
+            timezone: asked?.["timezone"] ?? req.query?.["timezone"],
             /*
              * With its timeline rows, unless the reader says false, from the
              * body of a POST or the query of a GET. The status page does: it
              * draws nothing from them (StatusPageOverviewTimelines, #12393).
              */
             withMonitorStatusTimelines: StatusPageOverviewTimelines.areAskedFor(
-              (req.body as JSONObject | undefined)?.[
-                StatusPageOverviewTimelines.PARAMETER
-              ] ?? req.query?.[StatusPageOverviewTimelines.PARAMETER],
+              asked?.[StatusPageOverviewTimelines.PARAMETER] ??
+                req.query?.[StatusPageOverviewTimelines.PARAMETER],
             ),
           });
 

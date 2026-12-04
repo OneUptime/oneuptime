@@ -1868,6 +1868,9 @@
   "You can save the current table settings as a new view.": "你可以将当前表格设置保存为新视图。",
   "Saved view: {{name}}": "已保存的视图：{{name}}",
   "Clear saved view": "清除已保存的视图",
+  "Saved view: {{name}} (unsaved changes)": "已保存的视图：{{name}}（未保存的更改）",
+  "Unsaved changes": "未保存的更改",
+  "Discard Changes": "放弃更改",
   "You don't have permission to create these. Ask a Project Admin for access.": "您无权创建这些内容。请向项目管理员申请访问权限。",
   "You don't have access to this list": "您无权访问此列表",
   "Ask a Project Admin for access.": "请向项目管理员申请访问权限。",
@@ -5050,5 +5053,10 @@
   "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's replicaCount to {{copies}} and its networkDevicePollConcurrency to {{value}} in the Helm values, and give it the CPU to match.": "该探测器每分钟轮询{{polls}}，而要按设置的频率轮询每台设备，每分钟需要轮询{{due}}。要跟上进度，请在 Helm 值中将该探测器的 replicaCount 设为 {{copies}}、networkDevicePollConcurrency 设为 {{value}}，并为它分配相应的 CPU。",
   "It polls {{polls}} a minute and needs to poll only {{due}} a minute to poll each as often as set, so it is catching up: nothing on it needs to change.": "该探测器每分钟轮询{{polls}}，而按设置的频率轮询每台设备每分钟只需轮询{{due}}，因此它正在赶上进度：探测器上无需做任何更改。",
   "Fast Model Cost Per Million Tokens (USD Cents)": "快速模型每百万 Token 的成本（美分）",
-  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "快速模型调用每百万 Token 的成本（以美分计）。留空则按每百万 Token 的成本计费。"
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "快速模型调用每百万 Token 的成本（以美分计）。留空则按每百万 Token 的成本计费。",
+  "Monitor Status History": "监视器状态历史",
+  "How long this server keeps each monitor's status changes and feed. Uptime and SLOs are worked out from them. Older ones are deleted every day and can't be brought back.": "此服务器保留每个监视器的状态变更和动态的时长。运行时间和 SLO 都是据此计算的。更早的记录每天都会删除，且无法恢复。",
+  "Edit Monitor Status History Retention": "编辑监视器状态历史保留",
+  "Status Changes": "状态变化",
+  "A monitor's current status and last 90 days of changes always stay. Every length keeps what SLOs measure; uptime further back counts what's kept.": "监视器的当前状态和最近 90 天的变更始终保留。任何时长都会保留 SLO 所衡量的数据；更早的运行时间只按保留的记录计算。"
 }

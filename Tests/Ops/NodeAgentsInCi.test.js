@@ -36,8 +36,10 @@
  */
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const yaml = require("js-yaml");
+const { execFileSync, spawnSync } = require("child_process");
 
 const {
   commandsMentioning,
@@ -76,15 +78,55 @@ function readYaml(relativePath) {
   return yaml.load(read(relativePath));
 }
 
-const agentDirectories = fs
-  .readdirSync(path.join(REPO_ROOT, AGENTS_DIR), { withFileTypes: true })
-  .filter((entry) => {
-    return entry.isDirectory();
-  })
-  .map((entry) => {
-    return `${AGENTS_DIR}/${entry.name}`;
-  })
-  .sort();
+/*
+ * The repository as git has it: every file it tracks, and every new one it
+ * would (untracked, and not ignored). That is CI's checkout plus what is
+ * about to be committed, without what a local run leaves behind it - the
+ * output/ folder Playwright writes at the root, a build, node_modules. The
+ * walks below read this list, never the disk: an ignored folder at the root
+ * named like a word some test quotes (output) failed the check below on a
+ * machine that had one, and passed in CI.
+ * @param {string} root
+ * @returns {Array<string>} paths from the root, with forward slashes
+ */
+function filesGitHas(root) {
+  return execFileSync(
+    "git",
+    ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+    { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
+  )
+    .split("\0")
+    .filter(Boolean);
+}
+
+/**
+ * The directories directly under a directory ("" for the root) that hold a
+ * file of the list.
+ * @param {Array<string>} files
+ * @param {string} relativeDirectory
+ * @returns {Array<string>} their names, sorted
+ */
+function childDirectories(files, relativeDirectory) {
+  const prefix = relativeDirectory ? `${relativeDirectory}/` : "";
+  const names = new Set();
+
+  for (const file of files) {
+    if (file.startsWith(prefix)) {
+      const rest = file.slice(prefix.length).split("/");
+
+      if (rest.length > 1) {
+        names.add(rest[0]);
+      }
+    }
+  }
+  return [...names].sort();
+}
+
+const FILES = filesGitHas(REPO_ROOT);
+
+const agentDirectories = childDirectories(FILES, AGENTS_DIR).map((name) => {
+  return `${AGENTS_DIR}/${name}`;
+});
 
 const agentsWithTests = agentDirectories.filter((directory) => {
   const manifest = `${directory}/package.json`;
@@ -252,28 +294,23 @@ describe("every agent with npm tests has a workflow that runs them", () => {
  * the agent has no directory of that name of its own) must begin one of the
  * filter's paths.
  */
-const TOP_LEVEL_DIRECTORIES = fs
-  .readdirSync(REPO_ROOT, { withFileTypes: true })
-  .filter((entry) => {
-    return (
-      entry.isDirectory() &&
-      !entry.name.startsWith(".") &&
-      entry.name !== "node_modules"
-    );
-  })
-  .map((entry) => {
-    return entry.name;
+function topLevelDirectoriesOf(files) {
+  return childDirectories(files, "").filter((name) => {
+    return !name.startsWith(".");
   });
+}
+
+const TOP_LEVEL_DIRECTORIES = topLevelDirectoriesOf(FILES);
 
 // The top-level directories a source names in a string, quoted whole or as
 // the start of a path.
-function topLevelDirectoriesNamedIn(source) {
+function topLevelDirectoriesNamedIn(source, topLevelDirectories) {
   const named = new Set();
   const literal = /["'`]([A-Za-z][\w.-]*)(?:\/[^"'`\n]*)?["'`]/g;
   let match;
 
   while ((match = literal.exec(source))) {
-    if (TOP_LEVEL_DIRECTORIES.includes(match[1])) {
+    if ((topLevelDirectories || TOP_LEVEL_DIRECTORIES).includes(match[1])) {
       named.add(match[1]);
     }
   }
@@ -282,22 +319,14 @@ function topLevelDirectoriesNamedIn(source) {
 
 // Every .js and .ts file under a directory, as paths from the repository root.
 function sourcesUnder(relativeDirectory) {
-  if (!exists(relativeDirectory)) {
-    return [];
-  }
-
-  return fs
-    .readdirSync(path.join(REPO_ROOT, relativeDirectory), {
-      withFileTypes: true,
-    })
-    .flatMap((entry) => {
-      const child = `${relativeDirectory}/${entry.name}`;
-
-      if (entry.isDirectory()) {
-        return entry.name === "node_modules" ? [] : sourcesUnder(child);
-      }
-      return /\.(js|ts)$/.test(entry.name) ? [child] : [];
-    });
+  return FILES.filter((file) => {
+    return (
+      file.startsWith(`${relativeDirectory}/`) &&
+      /\.(js|ts)$/.test(file) &&
+      // A file git still tracks but the change deletes.
+      exists(file)
+    );
+  });
 }
 
 describe("a workflow that runs an agent's tests only for some pull requests", () => {
@@ -314,6 +343,89 @@ describe("a workflow that runs an agent's tests only for some pull requests", ()
     ).toEqual(["HelmChart", "packages"]);
   });
 
+  test("reads what git has, so an ignored folder named like a word a test quotes changes nothing", () => {
+    /*
+     * A repository of its own: an agent whose test quotes "output" (as
+     * agents/KubernetesLogTailer's Severity.test.js does, reading a router's
+     * `- output:` lines) and reads HelmChart, and an ignored output/ beside
+     * them, as a local Playwright run leaves one.
+     */
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-node-agents-"),
+    );
+    const write = (relativePath, content) => {
+      fs.mkdirSync(path.dirname(path.join(root, relativePath)), {
+        recursive: true,
+      });
+      fs.writeFileSync(path.join(root, relativePath), content);
+    };
+    const severity =
+      'const check = fieldOfOperator(next, "output");\n' +
+      'read(path.join("HelmChart", "values.yaml"));\n';
+
+    try {
+      execFileSync("git", ["init", "-q", "."], {
+        cwd: root,
+        env: {
+          ...process.env,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+        },
+      });
+      write(".gitignore", "/output/**\n");
+      write("agents/Tailer/Tests/Severity.test.js", severity);
+      write("HelmChart/values.yaml", "replicas: 1\n");
+      write("output/playwright/report.html", "<html></html>\n");
+      execFileSync("git", ["add", "-A"], { cwd: root });
+      // A file not added yet counts, as it will once committed.
+      write("Scripts/check.sh", "#!/bin/sh\n");
+
+      const files = filesGitHas(root);
+      const topLevel = topLevelDirectoriesOf(files);
+
+      expect(fs.existsSync(path.join(root, "output", "playwright"))).toBe(true);
+      expect(topLevel).toEqual(["HelmChart", "Scripts", "agents"]);
+      expect(topLevelDirectoriesNamedIn(severity, topLevel)).toEqual([
+        "HelmChart",
+      ]);
+      expect(childDirectories(files, "agents")).toEqual(["Tailer"]);
+
+      // What the disk would have said: output, a directory the test reads.
+      const onDisk = fs
+        .readdirSync(root, { withFileTypes: true })
+        .filter((entry) => {
+          return entry.isDirectory() && !entry.name.startsWith(".");
+        })
+        .map((entry) => {
+          return entry.name;
+        });
+
+      expect(topLevelDirectoriesNamedIn(severity, onDisk)).toEqual([
+        "HelmChart",
+        "output",
+      ]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the repository's own walk lists no directory git ignores", () => {
+    // Exit status 1: none of them is ignored.
+    const check = spawnSync("git", ["check-ignore", "--stdin", "--no-index"], {
+      cwd: REPO_ROOT,
+      input: TOP_LEVEL_DIRECTORIES.map((name) => {
+        return `${name}/`;
+      }).join("\n"),
+      encoding: "utf8",
+    });
+
+    expect({ status: check.status, ignored: check.stdout.trim() }).toEqual({
+      status: 1,
+      ignored: "",
+    });
+    expect(TOP_LEVEL_DIRECTORIES).not.toContain("node_modules");
+  });
+
   test.each(agentsWithTests)(
     "%s: names every part of the repository its tests read",
     (directory) => {
@@ -325,13 +437,7 @@ describe("a workflow that runs an agent's tests only for some pull requests", ()
           return ((workflow.on || {}).pull_request || {}).paths;
         })
         .filter(Boolean);
-      const ownDirectories = fs
-        .readdirSync(path.join(REPO_ROOT, directory))
-        .filter((name) => {
-          return fs
-            .statSync(path.join(REPO_ROOT, directory, name))
-            .isDirectory();
-        });
+      const ownDirectories = childDirectories(FILES, directory);
       const namedOutside = [
         ...new Set(
           sourcesUnder(`${directory}/Tests`).flatMap((file) => {

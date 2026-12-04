@@ -1,6 +1,7 @@
 import MonitorProbe from "../../../Models/DatabaseModels/MonitorProbe";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { describe, expect, it } from "@jest/globals";
 
 /*

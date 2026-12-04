@@ -19,6 +19,7 @@ import {
   CountByGroupResult,
   CountByGroupRow,
   CountByGroupValue,
+  isCountByGroupColumn,
   parseCountByGroupColumns,
 } from "../../Types/Database/CountByGroup";
 import FindAllBy from "../Types/Database/FindAllBy";
@@ -11063,48 +11064,84 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     }
   }
 
-  /*
-   * The kinds of column a grouped count may group on: an id, a flag, a
-   * number, a short text such as a status or a kind. Never a relation, a
-   * long text, a JSON document or a date, whose groups are as many as the
-   * rows.
-   */
-  private static readonly groupableColumnTypes: ReadonlyArray<TableColumnType> =
-    [
-      TableColumnType.ObjectID,
-      TableColumnType.Boolean,
-      TableColumnType.ShortText,
-      TableColumnType.MonitorType,
-      TableColumnType.WorkflowStatus,
-      TableColumnType.SmallNumber,
-      TableColumnType.Number,
-      TableColumnType.BigNumber,
-      TableColumnType.SmallPositiveNumber,
-      TableColumnType.PositiveNumber,
-      TableColumnType.BigPositiveNumber,
-    ];
+  // The reads a service may narrow with methods of its own (canCountByGroup).
+  private static readonly readHooks: ReadonlyArray<string> = [
+    "onBeforeFind",
+    "findBy",
+    "countBy",
+    "onCountSuccess",
+  ];
 
   /*
    * Whether a grouped count (countByGroup) may count this service's
-   * records: only when it reads them as DatabaseService does. A service
+   * records. Yes when it reads them as DatabaseService does. A service
    * with a read hook of its own (onBeforeFind), or a find or a count of its
    * own, may keep some records from some readers - a private incident kept
-   * to its owners - and a grouped count runs none of them (#12436).
+   * to its owners - and a grouped count runs none of them (#12436). Such a
+   * service answers one only where it narrows a grouped count's query as
+   * its count does (narrowGroupedCountQuery, #12442), in the class that
+   * declares those hooks: a class that adds a read hook of its own below it
+   * is refused again. The spec and the API reference, which load no
+   * service, name the models whose services refuse
+   * (DeveloperDocs/CountByGroupFacts, held to this by
+   * Tests/Server/Services/CountByGroupFacts).
    */
   public canCountByGroup(): boolean {
-    return (
-      this.onBeforeFind === DatabaseService.prototype.onBeforeFind &&
-      this.findBy === DatabaseService.prototype.findBy &&
-      this.countBy === DatabaseService.prototype.countBy &&
-      this.onCountSuccess === DatabaseService.prototype.onCountSuccess
+    const narrowedIn: unknown = DatabaseService.getDeclaringPrototype(
+      this,
+      "narrowGroupedCountQuery",
     );
+
+    return DatabaseService.readHooks.every((hook: string): boolean => {
+      const declaredIn: unknown = DatabaseService.getDeclaringPrototype(
+        this,
+        hook,
+      );
+
+      return (
+        declaredIn === DatabaseService.prototype ||
+        (narrowedIn !== DatabaseService.prototype && declaredIn === narrowedIn)
+      );
+    });
+  }
+
+  /*
+   * Where a method of a service is declared: the service itself (a function
+   * set on it), or the first class up from its own that declares it.
+   */
+  private static getDeclaringPrototype(
+    service: unknown,
+    method: string,
+  ): unknown {
+    let owner: unknown = service;
+
+    while (owner && !Object.prototype.hasOwnProperty.call(owner, method)) {
+      owner = Object.getPrototypeOf(owner);
+    }
+
+    return owner;
+  }
+
+  /*
+   * A grouped count's query, narrowed as this service's own count narrows
+   * a reader's (#12442): the private incidents a reader does not own left
+   * out, say. A service whose reads narrow by hooks of its own overrides
+   * it with the very narrowing those hooks apply, in the same class, and
+   * so may answer a grouped count (canCountByGroup). As DatabaseService
+   * reads, there is nothing to narrow.
+   */
+  protected async narrowGroupedCountQuery(
+    query: Query<TBaseModel>,
+    _props: DatabaseCommonInteractionProps,
+  ): Promise<Query<TBaseModel>> {
+    return query;
   }
 
   /*
    * A column a grouped count may group on, or why not: one the model has,
    * of a kind with few values, that holds nothing secret, and is not the
    * record's own id or a column unique to it - each would be a group a
-   * record.
+   * record (isCountByGroupColumn).
    */
   private assertGroupableColumn(column: string): void {
     const metadata: TableColumnMetadata | undefined =
@@ -11117,15 +11154,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       );
     }
 
-    if (
-      column === "_id" ||
-      metadata.unique ||
-      metadata.hashed ||
-      metadata.encrypted ||
-      metadata.secret ||
-      metadata.shownOnce ||
-      !DatabaseService.groupableColumnTypes.includes(metadata.type)
-    ) {
+    if (!isCountByGroupColumn(column, metadata)) {
       throw new BadDataException(
         `Can't group by "${column}": group by a column with few values, such as a status, a kind, a flag or the id of another record.`,
       );
@@ -11142,9 +11171,10 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * (checkReadQueryPermission, tenant scope and label rules), and only by
    * columns the reader may read (its readColumns), as a list read
    * selecting them would be refused. A service that keeps records from
-   * readers by hooks of its own is refused (canCountByGroup). The
-   * expressions are written here from the model's own columns, never from
-   * the request: a name it sends is only looked up.
+   * readers by hooks of its own is refused (canCountByGroup), unless it
+   * narrows the query here as its count does (narrowGroupedCountQuery).
+   * The expressions are written here from the model's own columns, never
+   * from the request: a name it sends is only looked up.
    *
    * The largest COUNT_BY_GROUP_MAX_GROUPS groups are answered; hasMore says
    * there were more.
@@ -11176,9 +11206,37 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       });
     });
 
+    /*
+     * Nor by a column the caller reads only on the records they or their
+     * teams own (OwnedScopePermission.getColumnsKeptToOwners): its groups
+     * would say what it holds on every other record, where a list leaves it
+     * out of them and an order by it is refused. A column read on fewer
+     * records by labels narrows the count to those records instead
+     * (aggregateBy's readColumns), as it narrows a count filtered by it.
+     */
+    const keptToOwners: Array<string> =
+      OwnedScopePermission.getColumnsKeptToOwners(this.modelType, data.props);
+
+    for (const column of columns) {
+      if (keptToOwners.includes(column)) {
+        throw new NotAuthorizedException(
+          OwnedScopePermission.getColumnKeptToOwnersGroupRefusal(
+            this.modelType,
+            column,
+          ),
+        );
+      }
+    }
+
+    // The records the service's own count would count, and no others.
+    const query: Query<TBaseModel> = await this.narrowGroupedCountQuery(
+      data.query,
+      data.props,
+    );
+
     // A column the model no longer has, read as empty, as countBy reads it.
     const retired: RetiredColumnsQuery<Query<TBaseModel>> =
-      RetiredColumns.readQuery(this.model, data.query);
+      RetiredColumns.readQuery(this.model, query);
 
     if (retired.matchesNothing) {
       return { groups: [], hasMore: false };

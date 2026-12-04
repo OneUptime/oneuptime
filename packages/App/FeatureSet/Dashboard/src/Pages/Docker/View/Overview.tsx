@@ -370,17 +370,15 @@ const DockerHostOverview: FunctionComponent<
         "container.cpu.utilization",
         AggregationType.Avg,
       );
-      cpuPerContainerAgg.groupBy = {
-        attributes: true,
-      };
+      // Grouped by the container each value is kept per (#12507).
+      cpuPerContainerAgg.groupByAttributeKeys = [CONTAINER_NAME_ATTR];
 
       const memPerContainerAgg: AggregateBy<Metric> = buildAggregateBy(
         "container.memory.percent",
         AggregationType.Avg,
       );
-      memPerContainerAgg.groupBy = {
-        attributes: true,
-      };
+      // Grouped by the container each value is kept per (#12507).
+      memPerContainerAgg.groupByAttributeKeys = [CONTAINER_NAME_ATTR];
 
       /*
        * `container.network.io.usage.{rx,tx}_bytes` are cumulative
@@ -395,17 +393,23 @@ const DockerHostOverview: FunctionComponent<
         "container.network.io.usage.rx_bytes",
         AggregationType.Max,
       );
-      netRxAgg.groupBy = {
-        attributes: true,
-      };
+      // Grouped by the container and interface each counter's rate is taken per (#12507).
+      netRxAgg.groupByAttributeKeys = [
+        CONTAINER_NAME_ATTR,
+        "interface",
+        "network.interface",
+      ];
 
       const netTxAgg: AggregateBy<Metric> = buildAggregateBy(
         "container.network.io.usage.tx_bytes",
         AggregationType.Max,
       );
-      netTxAgg.groupBy = {
-        attributes: true,
-      };
+      // Grouped by the container and interface each counter's rate is taken per (#12507).
+      netTxAgg.groupByAttributeKeys = [
+        CONTAINER_NAME_ATTR,
+        "interface",
+        "network.interface",
+      ];
 
       /*
        * `container.pids.count` is the number of processes inside each
@@ -416,9 +420,8 @@ const DockerHostOverview: FunctionComponent<
         "container.pids.count",
         AggregationType.Avg,
       );
-      pidsAgg.groupBy = {
-        attributes: true,
-      };
+      // Grouped by a row a container, summed per bucket (#12507).
+      pidsAgg.groupByAttributeKeys = [CONTAINER_NAME_ATTR];
 
       /*
        * Heartbeat uses the synthetic per-host beat. For Docker, the

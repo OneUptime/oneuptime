@@ -116,7 +116,8 @@ const TAILWIND_RUNTIME_FOLDER = path.join("public", "assets", "js");
 
 /*
  * The pages, each with its frontend, the chunk its route loads - none for a
- * page its frontend's entry draws, which has no chunk of its own - and its
+ * page its frontend's entry draws, which has no chunk of its own, and a
+ * list, outermost first, for a page a route of another page loads - and its
  * ceiling in the bytes a browser is sent over https (sentBytes' brotli;
  * gzip level 5 until #12520, which the dates before it measured). Each
  * ceiling was set about 2% above the page's size on the date beside it,
@@ -124,7 +125,10 @@ const TAILWIND_RUNTIME_FOLDER = path.join("public", "assets", "js");
  * `npm install` of Common and of each frontend. A checkout whose installs
  * differ - older ones, or packages linked from one frontend into another's
  * node_modules for development - can measure tens of KiB either way, so
- * measure in fresh installs before moving a ceiling.
+ * measure in fresh installs before moving a ceiling. A page may also name
+ * modules its first load leaves out (leavesOut, by their paths from
+ * packages/), which the run fails on: one the ceiling's 2% would let back in
+ * unnoticed (loadedLeftOut, #12645).
  */
 const PAGES = [
   {
@@ -183,7 +187,14 @@ const PAGES = [
     // 2026-12-03: 747,765 bytes (730.2 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,478 bytes less; plain http's gzip counts 904,102, 16,106 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 736,086 bytes (718.8 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 12,347 bytes less; plain http's gzip counts 890,025, 14,691 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 729,789 bytes (712.7 KiB), its scripts written in ES2020 as the source is, not rewritten for ES2017 (#12418): 6,570 bytes less; plain http's gzip counts 882,377, 7,736 less. The ceiling lowered to about 2% above it.
-    ceiling: 727 * KIB,
+    // 2026-12-04: 718,430 bytes (701.6 KiB), PermissionHelper's table in a module of its own, which only a page that shows a permission's title loads (#12645): 12,403 bytes less; plain http's gzip counts 863,921, 19,729 less. The ceiling lowered to about 2% above it.
+    ceiling: 716 * KIB,
+    /*
+     * PermissionHelper's table, which a status page shows nothing of: some
+     * 12 KiB, under the ceiling's 2%, were a module of its first load to
+     * import it again (#12645).
+     */
+    leavesOut: ["Common/Types/PermissionHelper.ts"],
   },
   {
     frontend: "PublicDashboard",
@@ -221,7 +232,8 @@ const PAGES = [
   {
     frontend: "Dashboard",
     page: "a project's monitors (/dashboard/:projectId/monitors)",
-    route: "src/Routes/MonitorsRoutes.tsx",
+    // The list, which App.tsx loads as an area of its own, not the monitors' routes (#12722).
+    route: "src/Pages/Monitor/Monitors.tsx",
     // 2026-12-03: first held to a ceiling (#12415): 4,171,252 bytes (4073.5 KiB) in 978 files as a browser is sent them over https, the entry 178,102 of it and its <head>'s Tailwind stylesheet 30,981; plain http's gzip counts 4,873,284. The ceiling about 2% above it. Its route brings every page of a monitor's with it (src/Routes/MonitorsRoutes.tsx imports them statically): 1,979,069 bytes more than a project's home.
     // 2026-12-03: 4,162,659 bytes (4065.1 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,178 bytes less; plain http's gzip counts 4,858,032, 15,817 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 2,538,429 bytes (2478.9 KiB) in 689 files, loading each page but the list when it is first opened (#12616): 1,624,266 bytes and 289 files less; plain http's gzip counts 2,970,444, 1,887,377 less. The ceiling lowered to about 2% above it. Its route brings the list and a monitor's frame; a monitor's tabs, create, guided setup, the settings, the workspace connections and the Developer pages each load when opened.
@@ -232,7 +244,37 @@ const PAGES = [
     // 2026-12-03: 1,906,446 bytes (1861.8 KiB), its scripts written in ES2020 as the source is, not rewritten for ES2017 (#12418): 17,426 bytes less; plain http's gzip counts 2,202,996, 20,610 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,881,274 bytes (1837.2 KiB) in 605 files, Import JSON's dialog loaded when it is opened, not with every table, and with it its code editor and the YAML reader the editor checks with (#12634): 24,829 bytes and 3 files less; plain http's gzip counts 2,175,000, 28,114 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,852,857 bytes (1809.4 KiB) in 604 files, highlight.js and the grammars a code block colours code with loaded the first time one shows code, not with every table, list and record's card, which draw their fields through Detail (#12635): 28,417 bytes and 1 file less; plain http's gzip counts 2,142,781, 32,219 less. The ceiling lowered to about 2% above it.
-    ceiling: 1846 * KIB,
+    // 2026-12-04: 1,848,562 bytes (1805.2 KiB) in 597 files, the list loaded by App.tsx as a page of its own, without the monitors' routes, which bring a monitor's frame and every other page's route (#12722): 12,114 bytes and 11 files less; plain http's gzip counts 2,136,774, 13,790 less. The ceiling lowered to about 2% above it.
+    ceiling: 1842 * KIB,
+  },
+  /*
+   * A monitor's pages, which the monitors' routes load when one is first
+   * opened (#12616): the page's own chunk after the routes' - a monitor's
+   * frame, which the routes bring, and since #12722 not the list - as a
+   * browser loads them.
+   * Creating a monitor is a new person's first hour; and #12633 took 378 to
+   * 545 KB off these two, loading a step's form when it is drawn, which
+   * only the test that builds a monitor step holds (MonitorStepFormsFirstLoadBuild):
+   * these ceilings hold the rest of what they load.
+   */
+  {
+    frontend: "Dashboard",
+    page: "a new monitor (/dashboard/:projectId/monitors/create)",
+    route: ["src/Routes/MonitorsRoutes.tsx", "src/Pages/Monitor/Create.tsx"],
+    // 2026-12-04: first held to a ceiling (#12633): 2,677,724 bytes (2615.0 KiB) in 841 files as a browser is sent them over https, the entry 95,366 of it and its <head>'s Tailwind stylesheet 31,011; plain http's gzip counts 3,085,228. The ceiling about 2% above it.
+    // 2026-12-04: 2,588,415 bytes (2527.7 KiB) in 797 files, the monitors' routes no longer bringing the list's code (#12722): 91,152 bytes and 44 files less; plain http's gzip counts 2,985,337, 101,823 less. The ceiling lowered to about 2% above it.
+    ceiling: 2579 * KIB,
+  },
+  {
+    frontend: "Dashboard",
+    page: "a monitor's criteria (/dashboard/:projectId/monitors/:id/criteria)",
+    route: [
+      "src/Routes/MonitorsRoutes.tsx",
+      "src/Pages/Monitor/View/Criteria.tsx",
+    ],
+    // 2026-12-04: first held to a ceiling (#12633): 2,773,002 bytes (2708.0 KiB) in 857 files as a browser is sent them over https, the entry 95,366 of it and its <head>'s Tailwind stylesheet 31,011; plain http's gzip counts 3,202,553. The ceiling about 2% above it.
+    // 2026-12-04: 2,678,738 bytes (2616.0 KiB) in 811 files, the monitors' routes no longer bringing the list's code (#12722): 96,144 bytes and 46 files less; plain http's gzip counts 3,097,212, 107,269 less. The ceiling lowered to about 2% above it.
+    ceiling: 2669 * KIB,
   },
   {
     frontend: "AdminDashboard",
@@ -485,12 +527,40 @@ function headAssets(builtFiles, sentOfBuilt, sentOfRuntime) {
 }
 
 /*
+ * Of the modules a page says its first load leaves out (`leavesOut`, each
+ * by its path from packages/: "Common/Types/PermissionHelper.ts"), those
+ * one of its outputs carries. A ceiling stands about 2% above what a page
+ * measured, and a module can come back under that unnoticed: the
+ * permission table, which a status page shows nothing of, is less than a
+ * status page's 2% (#12645).
+ */
+function loadedLeftOut(metafile, outputs, leavesOut = []) {
+  const loaded = new Set();
+
+  for (const output of outputs) {
+    for (const [input, info] of Object.entries(
+      metafile.outputs[output].inputs || {},
+    )) {
+      const module = input.replace(/^(\.\.\/)+/, "");
+
+      if (info.bytesInOutput > 0 && leavesOut.includes(module)) {
+        loaded.add(module);
+      }
+    }
+  }
+
+  return Array.from(loaded).sort();
+}
+
+/*
  * One page's first load: its outputs - its frontend's entry and its route's
- * chunk, or the entry alone for a page with no route (#12415), and what
- * they import statically - what a browser is sent for them, its entry's
- * share of it, what its <head> loads (headAssets), and the ceiling's
- * verdict on what it is sent over https. sentOf(file) says what a browser
- * is sent for a built file, by its metafile path (sentBytes).
+ * chunk, or each route's chunk on the way to a page that a route of
+ * another page loads (a list), or the entry alone for a page with no route
+ * (#12415), and what they import statically - what a browser is sent for
+ * them, its entry's share of it, what its <head> loads (headAssets), and
+ * the ceiling's verdict on what it is sent over https, and what of the
+ * modules it leaves out it carries (loadedLeftOut). sentOf(file) says what
+ * a browser is sent for a built file, by its metafile path (sentBytes).
  */
 function measurePage(
   metafile,
@@ -499,10 +569,13 @@ function measurePage(
   head = { assets: [], inPlaceOf: null },
 ) {
   const entry = outputFor(metafile, ENTRY);
-  const outputs = firstLoadOutputs(
-    metafile,
-    page.route ? [entry, outputFor(metafile, page.route)] : [entry],
-  );
+  const routes = [].concat(page.route || []);
+  const outputs = firstLoadOutputs(metafile, [
+    entry,
+    ...routes.map((route) => {
+      return outputFor(metafile, route);
+    }),
+  ]);
   const sent = new Map(
     outputs.map((file) => {
       return [file, sentOf(file)];
@@ -535,6 +608,8 @@ function measurePage(
     nearCeiling:
       !over && page.ceiling - bytes < page.ceiling * WARNING_HEADROOM_SHARE,
     heaviest: over ? heaviest(metafile, outputs) : [],
+    // What it carries of the modules it leaves out: the run fails on one.
+    leftOutLoaded: loadedLeftOut(metafile, outputs, page.leavesOut),
   };
 }
 
@@ -676,17 +751,33 @@ function describeEntry(result) {
   return ` (the entry, ${result.entry.name}, ${kib(result.entry.bytes)} of it)`;
 }
 
+// What to do about a module a page's first load carries though it leaves it out.
+function describeLeftOutLoaded(result) {
+  const loaded = result.leftOutLoaded || [];
+
+  if (loaded.length === 0) {
+    return [];
+  }
+
+  return [
+    `  It loads ${loaded.join(", ")}, which it leaves out (leavesOut). Find the module of its first load that imports it (esbuild's metafile, analyze=true), and import what that needs from a module that does not, as packages/Common/Scripts/first-load-budgets.js says beside the page.`,
+  ];
+}
+
 /*
  * "Accounts sign-in (/accounts/login): 638.5 KiB as brotli over https
  * (755.2 KiB as gzip over plain http) in 98 files (the entry, ...) and its
  * <head>'s ..., ceiling 652.0 KiB, 13.5 KiB under it", or what to do over
- * it.
+ * it, and about a module it leaves out that it loads.
  */
 function describe(result) {
   const line = `${result.frontend} ${result.page}: ${kib(result.bytes)} as brotli over https (${kib(result.gzipBytes)} as gzip over plain http) in ${result.outputs.length} files${describeEntry(result)}${describeHead(result)}, ceiling ${kib(result.ceiling)}`;
 
   if (!result.over) {
-    return `${line}, ${kib(result.headroom)} under it`;
+    return [
+      `${line}, ${kib(result.headroom)} under it`,
+      ...describeLeftOutLoaded(result),
+    ].join("\n");
   }
 
   return [
@@ -696,6 +787,7 @@ function describe(result) {
       return `    ${kib(bytes).padStart(12)}  ${name}`;
     }),
     "  Keep what this page does not need out of its static imports (import() it where it is used), or raise the ceiling in packages/Common/Scripts/first-load-budgets.js, saying when and why.",
+    ...describeLeftOutLoaded(result),
   ].join("\n");
 }
 
@@ -806,8 +898,9 @@ function describeSingleCopies(result) {
  * then a line for each frontend's languages (measureLanguageCores), with
  * the same warning; then, for each frontend checked for its copies
  * (singleCopies), what describeSingleCopies says of it. A page or a
- * language over its ceiling fails the run, as does a package a frontend's
- * code imports from two installs.
+ * language over its ceiling fails the run, as do a page that loads a module
+ * it leaves out (leavesOut, #12645) and a package a frontend's code imports
+ * from two installs.
  */
 function report(results, copies = [], cores = []) {
   return {
@@ -828,7 +921,7 @@ function report(results, copies = [], cores = []) {
     ],
     failed:
       results.some((result) => {
-        return result.over;
+        return result.over || (result.leftOutLoaded || []).length > 0;
       }) ||
       cores.some((result) => {
         return result.over;

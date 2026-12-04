@@ -1868,6 +1868,9 @@
   "You can save the current table settings as a new view.": "你可以將目前的表格設定儲存為新檢視。",
   "Saved view: {{name}}": "已儲存的檢視：{{name}}",
   "Clear saved view": "清除已儲存的檢視",
+  "Saved view: {{name}} (unsaved changes)": "已儲存的檢視：{{name}}（未儲存的變更）",
+  "Unsaved changes": "未儲存的變更",
+  "Discard Changes": "捨棄變更",
   "You don't have permission to create these. Ask a Project Admin for access.": "您沒有建立這些項目的權限。請向專案管理員申請存取權限。",
   "You don't have access to this list": "您沒有存取此清單的權限",
   "Ask a Project Admin for access.": "請向專案管理員申請存取權限。",
@@ -5050,5 +5053,10 @@
   "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's replicaCount to {{copies}} and its networkDevicePollConcurrency to {{value}} in the Helm values, and give it the CPU to match.": "該探測器每分鐘輪詢{{polls}}，而要按設定的頻率輪詢每台裝置，每分鐘需要輪詢{{due}}。要跟上進度，請在 Helm 值中將該探測器的 replicaCount 設為 {{copies}}、networkDevicePollConcurrency 設為 {{value}}，並為它分配相應的 CPU。",
   "It polls {{polls}} a minute and needs to poll only {{due}} a minute to poll each as often as set, so it is catching up: nothing on it needs to change.": "該探測器每分鐘輪詢{{polls}}，而按設定的頻率輪詢每台裝置每分鐘只需輪詢{{due}}，因此它正在趕上進度：探測器上無需做任何變更。",
   "Fast Model Cost Per Million Tokens (USD Cents)": "快速模型每百萬權杖成本（USD 分）",
-  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "快速模型呼叫每百萬權杖的成本，以 USD 分為單位。留空則按每百萬權杖成本計費。"
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "快速模型呼叫每百萬權杖的成本，以 USD 分為單位。留空則按每百萬權杖成本計費。",
+  "Monitor Status History": "監測器狀態歷史",
+  "How long this server keeps each monitor's status changes and feed. Uptime and SLOs are worked out from them. Older ones are deleted every day and can't be brought back.": "此伺服器保留每個監測器的狀態變更和動態的時間長度。運行時間和 SLO 都是據此計算的。較舊的記錄每天都會刪除，且無法復原。",
+  "Edit Monitor Status History Retention": "編輯監測器狀態歷史保留",
+  "Status Changes": "狀態變化",
+  "A monitor's current status and last 90 days of changes always stay. Every length keeps what SLOs measure; uptime further back counts what's kept.": "監測器的目前狀態和最近 90 天的變更始終保留。任何時長都會保留 SLO 所衡量的資料；更早的運行時間只按保留的記錄計算。"
 }

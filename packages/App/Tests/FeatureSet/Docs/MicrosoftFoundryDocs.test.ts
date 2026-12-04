@@ -10,7 +10,7 @@ import { JSONObject } from "Common/Types/JSON";
 import LlmType from "Common/Types/LLM/LlmType";
 import { LLM_PROVIDER_TYPE_COPY } from "Common/UI/Components/AI/LlmProviderFormCopy";
 import { FormValidationMessage } from "Common/UI/Components/Forms/Utils/FormValidationMessages";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import API from "Common/Utils/API";
 import LlmProviderEndpoint from "Common/Utils/LLM/LlmProviderEndpoint";
 import LlmProvider from "Common/Models/DatabaseModels/LlmProvider";

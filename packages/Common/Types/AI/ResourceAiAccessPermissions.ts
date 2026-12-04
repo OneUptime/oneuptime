@@ -1,4 +1,5 @@
-import Permission, { PermissionHelper } from "../Permission";
+import Permission from "../Permission";
+import { PermissionHelper } from "../PermissionHelper";
 import AiResourceType, {
   AI_RESOURCE_TYPE_INFO,
 } from "../ResourceAiAgent/AiResourceType";

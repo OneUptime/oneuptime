@@ -82,6 +82,15 @@ import { JSONObject, JSONValue } from "../../../Types/JSON";
  * every endpoint refers to (OpenAPI.ts, GENERIC_ERROR_RESPONSES):
  * 22,426,066 bytes. This leaves room for about 11% more, within
  * MAX_HEADROOM, so the budget stays.
+ *
+ * Kept on 2026-12-04, too, when the grouped count came to be documented
+ * (#12670): POST <path>/count-by-group on the 476 resources that answer
+ * it, 0.6 MB, each referring to one answer described once
+ * (CountByGroupAnswer) and to its resource's group by schema, which now
+ * lists the fields it groups by. That schema had been an empty object no
+ * path referred to, on every database model; a model that answers no
+ * grouped count has none now. 23,101,897 bytes: this leaves room for about
+ * 8% more.
  */
 const MAX_SPEC_BYTES: number = 25_000_000;
 
@@ -112,6 +121,12 @@ const MAX_SPEC_BYTES: number = 25_000_000;
  * Kept on 2026-12-04, too: 1,148,489 bytes gzipped with the error answers
  * described once (above) - their words, the same on every endpoint, had
  * compressed well. This leaves room for about 4.5% more.
+ *
+ * Kept on 2026-12-04, too: 1,173,651 bytes gzipped with the grouped count
+ * documented (#12670, above). Its endpoints take 18,930 bytes of that and
+ * the fields 23,003; the empty group by schemas they replaced had taken
+ * about 13,000, and a resource's fields sit beside its sort schema, which
+ * names them too. This leaves room for about 2.2% more.
  */
 const MAX_SPEC_GZIP_BYTES: number = 1_200_000;
 

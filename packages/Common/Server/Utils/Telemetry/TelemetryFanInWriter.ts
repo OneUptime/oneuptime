@@ -14,6 +14,12 @@ import {
   UnitOfWork,
 } from "../../../Types/Telemetry/UnitOfWork";
 import TelemetryInsertBackpressure from "./TelemetryInsertBackpressure";
+import {
+  MERGEABLE_MAX_PARTITIONS,
+  RowsPartition,
+  getRowsPartition,
+  sliceRowsByPartition,
+} from "./TelemetryInsertPartitions";
 import { mayRowsBeHeld } from "./FanInHoldContext";
 import TelemetryMilestones, {
   PendingTelemetryMilestones,
@@ -124,7 +130,11 @@ export { type ClickHouseSettings } from "@clickhouse/client";
  */
 
 export interface FanInInsertTarget {
-  model: { tableName: string };
+  /*
+   * The table, and the key it is partitioned by: a submission whose rows
+   * fall in many of its partitions is inserted on its own (submit).
+   */
+  model: { tableName: string; partitionKey?: string | undefined };
   insertJsonRows(
     rows: Array<JSONObject>,
     options?: {
@@ -702,7 +712,10 @@ const RETRYABLE_SOCKET_CODES: Set<string> = new Set([
  * Since #12509 every insert the writer makes allows that many partitions
  * itself (readAsyncInsertBufferSettingsFromEnv), so a flush is refused only
  * when its rows fall on more than 1,000 days, and what is above is for that
- * flush, or for a writer made without those settings.
+ * flush, or for a writer made without those settings. And since #12716 a
+ * submission whose rows fall on more than 100 days is never merged into a
+ * flush at all: it is inserted on its own, as above, in slices of at most
+ * 1,000 days (submitOnTheirOwn).
  */
 const TOO_MANY_PARTITIONS_MESSAGE: RegExp =
   /too many partitions for single insert block/i;
@@ -1232,6 +1245,17 @@ export class TelemetryFanInWriter {
 
     const tableName: string = target.model.tableName;
 
+    const slices: Array<Array<JSONObject>> | null = sliceRowsByPartition({
+      rows: rows,
+      partition: this.getRowsPartitionOf(target),
+      mergeableMaxPartitions: MERGEABLE_MAX_PARTITIONS,
+      sliceMaxPartitions: TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS,
+    });
+
+    if (slices) {
+      return this.submitOnTheirOwn(target, slices, options);
+    }
+
     /*
      * Which projects' first telemetry of this kind the rows may be (issue
      * #6830): read now, while the rows are the submitter's as handed over,
@@ -1255,6 +1279,111 @@ export class TelemetryFanInWriter {
       options,
       [pendingMilestones, pendingLlmCalls],
     );
+  }
+
+  /*
+   * ROWS OVER MANY DAYS, ON THEIR OWN (#12716).
+   *
+   * A submission's rows go into one insert with other submissions' rows of
+   * the same table, which ClickHouse merges further into an async flush.
+   * Rows a collector back-fills can fall in hundreds of partitions - days
+   * of event time - and on a cluster each shard is sent its slice of an
+   * insert, checked there against the partitions one insert may write
+   * (TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS, #12509). A job's rows over
+   * more days than that were refused: by the inserting server, for a table
+   * sharded with their time, so the job failed and its rows were lost; or,
+   * all sent to another shard, by that shard, in the background and out of
+   * the writer's sight - sent again for good, every slice queued after it
+   * for that shard waiting behind it.
+   *
+   * So rows that fall in more partitions than ClickHouse lets one insert
+   * write by default (MERGEABLE_MAX_PARTITIONS) are merged with no one
+   * else's: they are inserted on their own, synchronously, allowed up to
+   * TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS, as #12221's retry makes an
+   * insert ClickHouse refused. Rows over more partitions even than that are
+   * sliced, a partition's rows in one slice, and each slice is inserted so;
+   * they are stored where they failed before. No insert, and no shard's
+   * slice of one, then holds more partitions than ClickHouse takes, and a
+   * flush holds only submissions of a hundred days or fewer.
+   *
+   * Each slice is inserted under its own token, which its retries keep, and
+   * may be held as the submission's rows could be. The submission's ack
+   * waits for every slice; a slice that fails fails it, and the slices
+   * stored before stay stored.
+   */
+  private async submitOnTheirOwn(
+    target: FanInInsertTarget,
+    slices: Array<Array<JSONObject>>,
+    options: FanInSubmitOptions | undefined,
+  ): Promise<FanInSubmitResult> {
+    const tableName: string = target.model.tableName;
+    const token: string =
+      options?.dedupToken || `fanin:${tableName}:${UUID.generateTimeOrdered()}`;
+    const mayBeHeld: boolean =
+      options?.mayBeHeld ??
+      (!options?.dedupToken && !options?.coalesce && mayRowsBeHeld());
+    const acks: Array<Promise<void>> = [];
+
+    for (let index: number = 0; index < slices.length; index++) {
+      const rows: Array<JSONObject> = slices[index]!;
+
+      const submitted: FanInSubmitResult = await this.enqueue(
+        target,
+        {
+          rows: rows,
+          lines: null,
+          rowCount: rows.length,
+          estimatedBytes: this.hasByteLimits() ? estimateRowsBytes(rows) : 0,
+        },
+        {
+          ...options,
+          clickhouseSettings: {
+            ...(options?.clickhouseSettings || {}),
+            ...PARTITIONS_LIFTED_SETTINGS,
+          },
+          dedupToken:
+            slices.length === 1
+              ? token
+              : `${token}:${index + 1}/${slices.length}`,
+          coalesce: false,
+          mayBeHeld: mayBeHeld,
+        },
+        [
+          TelemetryMilestones.collect(tableName, rows),
+          TelemetryMilestones.collectLlmCalls(tableName, rows),
+        ],
+      );
+
+      acks.push(submitted.flushed);
+    }
+
+    return {
+      flushed: Promise.all(acks).then((): void => {
+        return undefined;
+      }),
+    };
+  }
+
+  // How a table's rows fall in partitions, read once from its partition key.
+  private readonly rowsPartitions: Map<string, RowsPartition | null> =
+    new Map();
+
+  private getRowsPartitionOf(target: FanInInsertTarget): RowsPartition | null {
+    const partitionKey: string | undefined = target.model.partitionKey;
+
+    if (!partitionKey) {
+      return null;
+    }
+
+    let partition: RowsPartition | null | undefined =
+      this.rowsPartitions.get(partitionKey);
+
+    if (partition === undefined) {
+      partition = getRowsPartition(partitionKey);
+      this.rowsPartitions.set(partitionKey, partition);
+    }
+
+    return partition;
   }
 
   /*

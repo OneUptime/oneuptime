@@ -1868,6 +1868,9 @@
   "You can save the current table settings as a new view.": "आप टेबल की मौजूदा सेटिंग्स को नए व्यू के रूप में सहेज सकते हैं।",
   "Saved view: {{name}}": "सहेजा गया व्यू: {{name}}",
   "Clear saved view": "सहेजा गया व्यू हटाएँ",
+  "Saved view: {{name}} (unsaved changes)": "सहेजा गया व्यू: {{name}} (सहेजे नहीं गए बदलाव)",
+  "Unsaved changes": "सहेजे नहीं गए बदलाव",
+  "Discard Changes": "परिवर्तन रद्द करें",
   "You don't have permission to create these. Ask a Project Admin for access.": "आपके पास इन्हें बनाने की अनुमति नहीं है। पहुंच के लिए किसी प्रोजेक्ट एडमिन से कहें।",
   "You don't have access to this list": "आपके पास इस सूची की पहुंच नहीं है",
   "Ask a Project Admin for access.": "पहुंच के लिए किसी प्रोजेक्ट एडमिन से कहें।",
@@ -5050,5 +5053,10 @@
   "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's replicaCount to {{copies}} and its networkDevicePollConcurrency to {{value}} in the Helm values, and give it the CPU to match.": "प्रोब हर मिनट {{polls}} पोल करता है, और हर डिवाइस को तय जितनी बार पोल करने के लिए उसे हर मिनट {{due}} पोल करने होंगे। साथ बने रहने के लिए, Helm वैल्यू में प्रोब का replicaCount {{copies}} पर और उसका networkDevicePollConcurrency {{value}} पर सेट करें, और उसे उसके हिसाब से CPU दें।",
   "It polls {{polls}} a minute and needs to poll only {{due}} a minute to poll each as often as set, so it is catching up: nothing on it needs to change.": "प्रोब हर मिनट {{polls}} पोल करता है, जबकि हर डिवाइस को तय जितनी बार पोल करने के लिए उसे हर मिनट सिर्फ़ {{due}} पोल करने होते हैं, इसलिए वह पिछड़ा काम पूरा कर रहा है: प्रोब पर कुछ भी बदलने की ज़रूरत नहीं है।",
   "Fast Model Cost Per Million Tokens (USD Cents)": "तेज़ मॉडल की प्रति मिलियन टोकन लागत (USD सेंट)",
-  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "तेज़ मॉडल पर हुई कॉल की USD सेंट में प्रति मिलियन टोकन लागत। खाली छोड़ने पर उनका शुल्क प्रति मिलियन टोकन लागत पर लगता है।"
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "तेज़ मॉडल पर हुई कॉल की USD सेंट में प्रति मिलियन टोकन लागत। खाली छोड़ने पर उनका शुल्क प्रति मिलियन टोकन लागत पर लगता है।",
+  "Monitor Status History": "मॉनिटर स्थिति इतिहास",
+  "How long this server keeps each monitor's status changes and feed. Uptime and SLOs are worked out from them. Older ones are deleted every day and can't be brought back.": "यह सर्वर हर मॉनिटर की स्थिति में बदलाव और फ़ीड कितने समय तक रखता है। अपटाइम और SLO इन्हीं से निकाले जाते हैं। पुराने हर दिन हटाए जाते हैं और वापस नहीं लाए जा सकते।",
+  "Edit Monitor Status History Retention": "मॉनिटर स्थिति इतिहास प्रतिधारण संपादित करें",
+  "Status Changes": "स्थिति परिवर्तन",
+  "A monitor's current status and last 90 days of changes always stay. Every length keeps what SLOs measure; uptime further back counts what's kept.": "मॉनिटर की मौजूदा स्थिति और पिछले 90 दिनों के बदलाव हमेशा बने रहते हैं। हर अवधि वह रखती है जो SLO मापते हैं; उससे पुराना अपटाइम केवल रखे गए बदलावों से गिना जाता है।"
 }

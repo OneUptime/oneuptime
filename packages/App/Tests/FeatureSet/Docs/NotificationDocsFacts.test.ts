@@ -76,7 +76,8 @@ import {
   PROJECT_NOTIFICATION_CHANNEL_UPDATE_PERMISSIONS,
   WHO_MAY_TURN_THEM_ON,
 } from "Common/Utils/Project/NotificationChannels";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { ColumnAccessControl } from "Common/Types/BaseDatabase/AccessControl";
 import Project from "Common/Models/DatabaseModels/Project";
 import UserCall from "Common/Models/DatabaseModels/UserCall";

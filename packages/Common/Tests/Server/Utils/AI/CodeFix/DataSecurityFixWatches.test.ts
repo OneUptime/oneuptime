@@ -1,9 +1,15 @@
 // The watches reach the job queue, which needs Redis; nothing here queues.
 jest.mock("../../../../../Server/Utils/DataSecurity/DataSecurityJobs", () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    "../../../../../Server/Utils/DataSecurity/DataSecurityJobs",
+  ) as Record<string, unknown>;
+
   return {
     queueDataSecurityEvaluation: jest.fn(),
     queueDataSecurityConnectionRead: jest.fn(),
     queueDataStoreScan: jest.fn(),
+    // Which accounts a read is of, worked out as it is (#12694).
+    getStoreReadAccountIds: actual["getStoreReadAccountIds"],
   };
 });
 
@@ -77,7 +83,10 @@ import DataSecurityIssueResolution, {
   readDataSecurityIssueResolutionDetails,
 } from "../../../../../Types/DataSecurity/DataSecurityIssueResolution";
 import DataSecurityIssueStatus from "../../../../../Types/DataSecurity/DataSecurityIssueStatus";
-import { DataStoreKind } from "../../../../../Types/DataSecurity/DataStoreKind";
+import {
+  DataStoreKind,
+  DataStoreProvider,
+} from "../../../../../Types/DataSecurity/DataStoreKind";
 import { DataStoreExposure } from "../../../../../Types/DataSecurity/DataStorePosture";
 import { JSONObject } from "../../../../../Types/JSON";
 import LogScrubPatternType from "../../../../../Types/Log/LogScrubPatternType";
@@ -1198,6 +1207,74 @@ describe("scenario: a Terraform fix merged and never applied", () => {
         mergedAt: MERGED_AT,
       }),
     ).toBe("Applied");
+  });
+
+  /*
+   * The read asked is of the stores' own accounts, of an AWS organization:
+   * a fix of two buckets in one member account read every account of the
+   * organization (#12694).
+   */
+  test("the stores are read with their accounts, and each connection reads its stores' accounts, or every account when one names none", async () => {
+    await StoreConfigurationFixWatch.verify(
+      fixOf(FixProductionCheck.StoreConfiguration),
+      runAt(hoursAfterMerge(1)),
+    );
+
+    expect(
+      (DataStoreService.findBy as unknown as jest.Mock).mock.calls[0]![0],
+    ).toMatchObject({
+      select: {
+        cloudConnectionId: true,
+        provider: true,
+        cloudAccountNumber: true,
+      },
+    });
+
+    (queueDataSecurityConnectionRead as jest.Mock).mockClear();
+
+    const otherConnectionId: ObjectID = new ObjectID(
+      "99999999-9999-4999-8999-999999999999",
+    );
+    const storeOf: (
+      connectionId: ObjectID,
+      accountNumber?: string | undefined,
+    ) => DataStore = (
+      connectionId: ObjectID,
+      accountNumber?: string | undefined,
+    ): DataStore => {
+      return Object.assign(new DataStore(ObjectID.generate()), {
+        cloudConnectionId: connectionId,
+        provider: DataStoreProvider.Aws,
+        cloudAccountNumber: accountNumber,
+      });
+    };
+
+    await StoreConfigurationFixWatch.askForRead({
+      projectId: PROJECT_ID,
+      stores: [
+        storeOf(CONNECTION_ID, "222222222222"),
+        storeOf(CONNECTION_ID, "111111111111"),
+        storeOf(CONNECTION_ID, "222222222222"),
+        storeOf(otherConnectionId, "333333333333"),
+        storeOf(otherConnectionId),
+      ],
+    });
+
+    expect(
+      (queueDataSecurityConnectionRead as jest.Mock).mock.calls.map(
+        (call: Array<unknown>): unknown => {
+          return call[0];
+        },
+      ),
+    ).toEqual([
+      {
+        projectId: PROJECT_ID,
+        cloudConnectionId: CONNECTION_ID,
+        accountIds: ["111111111111", "222222222222"],
+      },
+      // A store whose account is not known: its whole connection.
+      { projectId: PROJECT_ID, cloudConnectionId: otherConnectionId },
+    ]);
   });
 });
 

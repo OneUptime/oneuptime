@@ -452,7 +452,11 @@
       "schemaShowFewer": "Visa färre egenskaper",
       "aggregateFieldsHeading": "aggregateBy-fält",
       "responseStatusLabel": "Svarsstatus",
-      "codeLanguageSelectAria": "Välj kodspråk"
+      "codeLanguageSelectAria": "Välj kodspråk",
+      "countByGroupHeading": "Antal per grupp",
+      "countByGroupIntro": "Den här slutpunkten räknar dina {{title}} efter värdena av ett till tre fält, i en enda förfrågan: hur många av dem som frågan matchar som har varje värde. De största grupperna kommer först, högst 1 000 av dem, och hasMore är true när det fanns fler. Ett fält du inte får läsa avvisas, som en lista som väljer det skulle avvisas.",
+      "groupByDescription": "Ett till tre fält, vart och ett en gång. Det går att gruppera efter: {{fields}}.",
+      "countByGroupRequestTitle": "Antal per grupp-förfrågan"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "Läs lager",

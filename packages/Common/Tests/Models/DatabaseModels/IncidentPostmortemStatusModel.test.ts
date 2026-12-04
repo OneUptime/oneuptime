@@ -11,9 +11,9 @@ import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
   PermissionProps,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import PermissionDescriptions from "../../../Types/PermissionDescriptions";
 import { describe, expect, it } from "@jest/globals";
 import { getMetadataArgsStorage } from "typeorm";

@@ -13,7 +13,8 @@ import ProductKey from "../../../Types/Product/ProductKey";
 import EnableAuditLogOn from "../../../Types/BaseDatabase/EnableAuditLogOn";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import { isErrorSentence } from "../../../Types/Exception/ErrorMessageRule";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 
 /*

@@ -47,9 +47,14 @@ interface Head {
 interface Page {
   frontend: string;
   page: string;
-  // Left out for a page its frontend's entry draws (#12415).
-  route?: string | undefined;
+  /*
+   * Left out for a page its frontend's entry draws (#12415); a list,
+   * outermost first, for a page a route of another page loads (#12633).
+   */
+  route?: string | Array<string> | undefined;
   ceiling: number;
+  // The modules its first load leaves out, by their paths from packages/ (#12645).
+  leavesOut?: Array<string> | undefined;
 }
 
 interface Measured extends Page {
@@ -63,6 +68,8 @@ interface Measured extends Page {
   gzipBytes: number;
   over: boolean;
   headroom: number;
+  // What its first load carries of the modules it leaves out.
+  leftOutLoaded: Array<string>;
 }
 
 interface LanguageCores {
@@ -605,6 +612,149 @@ describe("a page's first load", () => {
     );
   });
 
+  test("is its entry, each route's chunk on the way and what they import statically, for a page a route of another page loads (#12633)", () => {
+    // The entry loads the routes lazily, and the routes the page.
+    const nested: unknown = {
+      outputs: {
+        "public/dist/Index.js": {
+          entryPoint: "src/Index.tsx",
+          imports: [
+            { path: "public/dist/chunk-SHARED12.js", kind: "import-statement" },
+            { path: "public/dist/Routes.js", kind: "dynamic-import" },
+          ],
+          inputs: {},
+        },
+        "public/dist/chunk-SHARED12.js": { imports: [], inputs: {} },
+        "public/dist/Routes.js": {
+          entryPoint: "src/Routes/MonitorsRoutes.tsx",
+          imports: [
+            { path: "public/dist/chunk-LIST1234.js", kind: "import-statement" },
+            { path: "public/dist/Create.js", kind: "dynamic-import" },
+            { path: "public/dist/Other.js", kind: "dynamic-import" },
+          ],
+          inputs: {},
+        },
+        "public/dist/chunk-LIST1234.js": { imports: [], inputs: {} },
+        "public/dist/Create.js": {
+          entryPoint: "src/Pages/Monitor/Create.tsx",
+          imports: [
+            { path: "public/dist/chunk-FORM1234.js", kind: "import-statement" },
+          ],
+          inputs: {},
+        },
+        "public/dist/chunk-FORM1234.js": { imports: [], inputs: {} },
+        "public/dist/Other.js": {
+          entryPoint: "src/Pages/Monitor/Other.tsx",
+          imports: [],
+          inputs: {},
+        },
+      },
+    };
+    const contents: Buffer = Buffer.from("page();".repeat(400));
+    const measured: Measured = Budgets.measurePage(
+      nested,
+      {
+        frontend: "Dashboard",
+        page: "a new monitor (/dashboard/:projectId/monitors/create)",
+        route: [
+          "src/Routes/MonitorsRoutes.tsx",
+          "src/Pages/Monitor/Create.tsx",
+        ],
+        ceiling: 1024 * 1024,
+      },
+      (): Sent => {
+        return shipped(contents);
+      },
+    );
+
+    // Neither another page the routes load nor what the page loads lazily.
+    expect(measured.outputs).toEqual([
+      "public/dist/Create.js",
+      "public/dist/Index.js",
+      "public/dist/Routes.js",
+      "public/dist/chunk-FORM1234.js",
+      "public/dist/chunk-LIST1234.js",
+      "public/dist/chunk-SHARED12.js",
+    ]);
+    expect(measured.bytes).toBe(6 * shipped(contents).brotli);
+    expect(measured.entry.name).toBe("Index.js");
+  });
+
+  test("fails the run where it carries a module its page leaves out, and says which, but not for one only a later chunk carries (#12645)", () => {
+    const leaving: (leavesOut: Array<string>) => Page = (
+      leavesOut: Array<string>,
+    ): Page => {
+      return { ...pageWithCeiling(1024 * 1024), leavesOut: leavesOut };
+    };
+    const outputs: Record<string, unknown> = (
+      METAFILE as { outputs: Record<string, unknown> }
+    ).outputs;
+    // A module of Common as a frontend's build names it.
+    const TABLE: string = "../../../Common/Types/PermissionHelper.ts";
+
+    // React is in the chunk the entry imports statically.
+    const carried: Measured = Budgets.measurePage(
+      METAFILE,
+      leaving(["node_modules/react/index.js"]),
+      sentOf,
+    );
+
+    expect(carried.leftOutLoaded).toEqual(["node_modules/react/index.js"]);
+    expect(carried.over).toBe(false);
+    expect(Budgets.report([carried]).failed).toBe(true);
+    expect(Budgets.describe(carried)).toContain(
+      "It loads node_modules/react/index.js, which it leaves out (leavesOut).",
+    );
+
+    // Common's module only in the chunk the entry loads lazily: left out.
+    const lazily: Measured = Budgets.measurePage(
+      {
+        outputs: {
+          ...outputs,
+          "public/dist/chunk-LAZY1234.js": {
+            imports: [],
+            inputs: { [TABLE]: { bytesInOutput: 295841 } },
+          },
+        },
+      },
+      leaving(["Common/Types/PermissionHelper.ts"]),
+      sentOf,
+    );
+
+    expect(lazily.leftOutLoaded).toEqual([]);
+    expect(Budgets.report([lazily]).failed).toBe(false);
+    expect(Budgets.describe(lazily)).not.toContain("leavesOut");
+
+    // The same module in the chunk the entry imports statically: loaded.
+    const statically: Measured = Budgets.measurePage(
+      {
+        outputs: {
+          ...outputs,
+          "public/dist/chunk-SHARED12.js": {
+            imports: [],
+            inputs: {
+              "node_modules/react/index.js": { bytesInOutput: 9000 },
+              [TABLE]: { bytesInOutput: 295841 },
+            },
+          },
+        },
+      },
+      leaving(["Common/Types/PermissionHelper.ts"]),
+      sentOf,
+    );
+
+    expect(statically.leftOutLoaded).toEqual([
+      "Common/Types/PermissionHelper.ts",
+    ]);
+    expect(Budgets.report([statically]).failed).toBe(true);
+
+    // A page that leaves nothing out carries nothing it leaves out.
+    expect(
+      Budgets.measurePage(METAFILE, pageWithCeiling(1024 * 1024), sentOf)
+        .leftOutLoaded,
+    ).toEqual([]);
+  });
+
   test("says so where its frontend's build wrote no stylesheet", () => {
     const measured: Measured = Budgets.measurePage(
       METAFILE,
@@ -910,8 +1060,19 @@ describe("the pages' ceilings", () => {
       return PUBLIC_FRONTENDS.includes(page.frontend);
     },
   );
+  // The monitor pages a route of the monitors' loads, held to a ceiling from 2026-12-04 (#12633).
+  const MONITOR_PAGES: Array<string> = [
+    "a new monitor (/dashboard/:projectId/monitors/create)",
+    "a monitor's criteria (/dashboard/:projectId/monitors/:id/criteria)",
+  ];
+  // The pages held to a ceiling on 2026-12-03, beside which every note of that day is.
+  const pagesOf1203: Array<Page> = Budgets.PAGES.filter(
+    (page: Page): boolean => {
+      return !MONITOR_PAGES.includes(page.page);
+    },
+  );
 
-  test("are the public pages' and the Dashboard's and the Admin Dashboard's (#12415)", () => {
+  test("are the public pages' and the Dashboard's and the Admin Dashboard's (#12415, #12633)", () => {
     expect(
       Budgets.PAGES.map((page: Page): string => {
         return `${page.frontend}: ${page.page}`;
@@ -923,9 +1084,12 @@ describe("the pages' ceilings", () => {
       "PublicDashboard: a public dashboard",
       "Dashboard: a project's home (/dashboard/:projectId/home)",
       "Dashboard: a project's monitors (/dashboard/:projectId/monitors)",
+      "Dashboard: a new monitor (/dashboard/:projectId/monitors/create)",
+      "Dashboard: a monitor's criteria (/dashboard/:projectId/monitors/:id/criteria)",
       "AdminDashboard: any page (/admin)",
     ]);
     expect(publicPages).toHaveLength(4);
+    expect(pagesOf1203).toHaveLength(7);
   });
 
   test("each public page's says beside it when its <head> was first counted", () => {
@@ -948,7 +1112,7 @@ describe("the pages' ceilings", () => {
       source.match(
         /\/\/ 2026-12-03: first held to a ceiling \(#12415\): [\d,]+ bytes \([\d.]+ KiB\) in [\d,]+ files as a browser is sent them over https, the entry [\d,]+ of it and its <head>'s Tailwind stylesheet [\d,]+; plain http's gzip counts [\d,]+\. The ceiling about 2% above it\./g,
       ),
-    ).toHaveLength(Budgets.PAGES.length - publicPages.length);
+    ).toHaveLength(pagesOf1203.length - publicPages.length);
   });
 
   test("each says beside it what loading moment-timezone's time zone data from 1970 on took off it, and its ceiling was lowered with it (#12417)", () => {
@@ -956,7 +1120,7 @@ describe("the pages' ceilings", () => {
       source.match(
         /\/\/ 2026-12-03: [\d,]+ bytes \([\d.]+ KiB\), loading moment-timezone's time zone data from 1970 on \(#12417\): [\d,]+ bytes less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\./g,
       ),
-    ).toHaveLength(Budgets.PAGES.length);
+    ).toHaveLength(pagesOf1203.length);
   });
 
   test("the monitors' says beside it what loading each page but the list when it is opened took off it, its ceiling lowered with it, and home's what that cost (#12616)", () => {
@@ -1003,7 +1167,7 @@ describe("the pages' ceilings", () => {
       return Number(written.replace(/,/g, ""));
     };
 
-    expect(notes).toHaveLength(Budgets.PAGES.length);
+    expect(notes).toHaveLength(pagesOf1203.length);
 
     for (const note of notes) {
       const twoPercentAbove: number = Math.ceil(
@@ -1080,7 +1244,7 @@ describe("the pages' ceilings", () => {
       AdminDashboard: "wordmark an image file of its own",
     };
 
-    for (const page of Budgets.PAGES) {
+    for (const page of pagesOf1203) {
       const notes: string = notesOf(page);
       const drawn: string | undefined = DRAWN[page.frontend];
 
@@ -1132,7 +1296,7 @@ describe("the pages' ceilings", () => {
     };
 
     // Every page: every frontend is built for the one target.
-    expect(notes).toHaveLength(Budgets.PAGES.length);
+    expect(notes).toHaveLength(pagesOf1203.length);
 
     for (const note of notes) {
       const twoPercentAbove: number = Math.ceil(
@@ -1213,8 +1377,46 @@ describe("the pages' ceilings", () => {
     }
   });
 
-  test("a page its entry draws has no route, and one a route draws names it", () => {
-    const routes: Record<string, string | undefined> = {};
+  test("the status page's says beside it what keeping PermissionHelper's table out of its first load took off it, its ceiling lowered with it, and it leaves the table out (#12645)", () => {
+    const statusPage: Page | undefined = Budgets.PAGES.find(
+      (page: Page): boolean => {
+        return page.frontend === "StatusPage";
+      },
+    );
+    const note: RegExpMatchArray | null = source.match(
+      /\/\/ 2026-12-04: ([\d,]+) bytes \([\d.]+ KiB\), PermissionHelper's table in a module of its own, which only a page that shows a permission's title loads \(#12645\): ([\d,]+) bytes less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*ceiling: (\d+) \* KIB,/,
+    );
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+
+    expect(note).not.toBeNull();
+
+    const twoPercentAbove: number = Math.ceil((bytes(note![1]!) * 1.02) / 1024);
+    const ceiling: number = Number(note![4]);
+
+    // The table was some 12 KB of the page's brotli.
+    expect(bytes(note![2]!)).toBeGreaterThan(11 * 1024);
+    expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
+    // A later change's note between it and the ceiling may have lowered it further.
+    if (note![3]!.trim().length === 0) {
+      expect(ceiling).toBe(twoPercentAbove);
+    }
+    expect(statusPage?.ceiling).toBe(ceiling * 1024);
+    // Under that 2%, the table could come back unnoticed: the run fails on it instead.
+    expect(statusPage?.leavesOut).toEqual(["Common/Types/PermissionHelper.ts"]);
+    // No other page leaves it out: each loads the permission gate, which names permissions by their titles.
+    expect(
+      Budgets.PAGES.filter((page: Page): boolean => {
+        return (page.leavesOut || []).length > 0;
+      }).map((page: Page): string => {
+        return page.frontend;
+      }),
+    ).toEqual(["StatusPage"]);
+  });
+
+  test("a page its entry draws has no route, one a route draws names it, and one a route of another page loads names each on the way (#12633)", () => {
+    const routes: Record<string, string | Array<string> | undefined> = {};
 
     for (const page of Budgets.PAGES) {
       routes[`${page.frontend}: ${page.page}`] = page.route;
@@ -1224,14 +1426,118 @@ describe("the pages' ceilings", () => {
       routes["Dashboard: a project's home (/dashboard/:projectId/home)"],
     ).toBeUndefined();
     expect(routes["AdminDashboard: any page (/admin)"]).toBeUndefined();
+    // The list, a page App.tsx loads itself (#12722).
     expect(
       routes[
         "Dashboard: a project's monitors (/dashboard/:projectId/monitors)"
       ],
-    ).toBe("src/Routes/MonitorsRoutes.tsx");
+    ).toBe("src/Pages/Monitor/Monitors.tsx");
+    expect(
+      routes[
+        "Dashboard: a new monitor (/dashboard/:projectId/monitors/create)"
+      ],
+    ).toEqual([
+      "src/Routes/MonitorsRoutes.tsx",
+      "src/Pages/Monitor/Create.tsx",
+    ]);
+    expect(
+      routes[
+        "Dashboard: a monitor's criteria (/dashboard/:projectId/monitors/:id/criteria)"
+      ],
+    ).toEqual([
+      "src/Routes/MonitorsRoutes.tsx",
+      "src/Pages/Monitor/View/Criteria.tsx",
+    ]);
 
     for (const page of publicPages) {
       expect(page.route).toMatch(/^src\/Pages\/.+\.tsx$/);
+    }
+  });
+
+  test("the monitors' list, a new monitor and a monitor's criteria each say beside them what the routes no longer bringing the list took off them, their ceilings lowered with it (#12722)", () => {
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+    // Each page, and the least its note may say came off it.
+    const PAGES_AND_LEAST: Array<[string, number]> = [
+      // The routes' own code and a monitor's frame, which the list does not draw.
+      ["a project's monitors (/dashboard/:projectId/monitors)", 8 * 1024],
+      // The list's, which these pages never drew.
+      ["a new monitor (/dashboard/:projectId/monitors/create)", 80 * 1024],
+      [
+        "a monitor's criteria (/dashboard/:projectId/monitors/:id/criteria)",
+        80 * 1024,
+      ],
+    ];
+
+    for (const [name, least] of PAGES_AND_LEAST) {
+      const page: Page | undefined = Budgets.PAGES.find(
+        (each: Page): boolean => {
+          return each.page === name;
+        },
+      );
+      const start: number = source.indexOf(`page: "${name}"`);
+      const notes: string = source.slice(
+        start,
+        source.indexOf("ceiling:", start),
+      );
+      const note: RegExpMatchArray | null = notes.match(
+        /\/\/ 2026-12-04: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, [^\n]*\(#12722\): ([\d,]+) bytes and [\d,]+ files less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*$/,
+      );
+
+      expect([name, note !== null]).toEqual([name, true]);
+      expect([name, bytes(note![2]!) >= least]).toEqual([name, true]);
+
+      const twoPercentAbove: number =
+        Math.ceil((bytes(note![1]!) * 1.02) / 1024) * 1024;
+
+      expect([name, page!.ceiling <= twoPercentAbove]).toEqual([name, true]);
+      // A later change's note between it and the ceiling may lower it further.
+      if (note![3]!.trim().length === 0) {
+        expect([name, page!.ceiling]).toEqual([name, twoPercentAbove]);
+      }
+    }
+  });
+
+  test("the monitor pages a route of the monitors' loads each say beside them when they were first held to one, and what they measured, the ceiling about 2% above it (#12633)", () => {
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+
+    for (const name of MONITOR_PAGES) {
+      const page: Page | undefined = Budgets.PAGES.find(
+        (each: Page): boolean => {
+          return each.page === name;
+        },
+      );
+      const start: number = source.indexOf(`page: "${name}"`);
+      const notes: string = source.slice(
+        start,
+        source.indexOf("ceiling:", start),
+      );
+      const note: RegExpMatchArray | null = notes.match(
+        /\/\/ 2026-12-04: first held to a ceiling \(#12633\): ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files as a browser is sent them over https, the entry [\d,]+ of it and its <head>'s Tailwind stylesheet [\d,]+; plain http's gzip counts [\d,]+\. The ceiling about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*$/,
+      );
+
+      expect([name, note !== null]).toEqual([name, true]);
+
+      const twoPercentAbove: number =
+        Math.ceil((bytes(note![1]!) * 1.02) / 1024) * 1024;
+
+      expect([name, page!.ceiling <= twoPercentAbove]).toEqual([name, true]);
+      // A later change's note between it and the ceiling may lower it further.
+      if (note![2]!.trim().length === 0) {
+        expect([name, page!.ceiling]).toEqual([name, twoPercentAbove]);
+      }
+      // Heavier than the monitors' list, whose routes they load first.
+      expect(page!.ceiling).toBeGreaterThan(
+        Budgets.PAGES.find((each: Page): boolean => {
+          return (
+            each.page ===
+            "a project's monitors (/dashboard/:projectId/monitors)"
+          );
+        })!.ceiling,
+      );
     }
   });
 });

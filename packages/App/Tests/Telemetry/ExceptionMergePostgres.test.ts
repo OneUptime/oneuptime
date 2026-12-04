@@ -20,6 +20,8 @@ import ExceptionMonitorMeasureReader, {
 import ExceptionInstanceService from "Common/Server/Services/ExceptionInstanceService";
 import ObjectID from "Common/Types/ObjectID";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import { CountByGroupResult } from "Common/Types/Database/CountByGroup";
+import ErrorClass from "Common/Types/Telemetry/ErrorClass";
 import ExceptionMonitorExclusion, {
   ExcludedExceptions,
 } from "Common/Server/Utils/Monitor/ExceptionMonitorExclusion";
@@ -564,6 +566,120 @@ describePostgres("merging exceptions against Postgres", () => {
     // Unmerged, b's fingerprint is its own again.
     await unmerge("b");
     expect(await lookUp(["b"])).toEqual(["b"]);
+  });
+
+  /*
+   * THE ERROR CLASS FACET'S ONE GROUPED COUNT (#12442), ON POSTGRES.
+   *
+   * The exceptions explorer's Error Class facet asks one grouped count of
+   * the exception groups by class, where it asked a count a class. A count
+   * of exception groups leaves merged ones out, and a merged exception's
+   * fingerprint finds the exception it was merged into
+   * (TelemetryExceptionService.countBy); the grouped count reads the same
+   * (narrowGroupedCountQuery). Each class's number in it is the number that
+   * class's own count gives.
+   */
+  test("the Error Class facet's grouped count leaves merged exceptions out, as each class's count does", async () => {
+    jest
+      .spyOn(TelemetryExceptionService, "getRepository")
+      .mockReturnValue(database.getRepository(TelemetryException) as never);
+
+    await ingest(["a", "b", "c", "d", "e"]);
+
+    const classOf: Record<string, ErrorClass> = {
+      a: ErrorClass.CodeFault,
+      b: ErrorClass.CodeFault,
+      c: ErrorClass.UserError,
+      d: ErrorClass.Infrastructure,
+      e: ErrorClass.Infrastructure,
+    };
+
+    for (const [fingerprint, errorClass] of Object.entries(classOf)) {
+      await database.query(
+        `UPDATE "${schema}"."TelemetryException" SET "errorClass" = $1 WHERE "fingerprint" = $2`,
+        [errorClass, fingerprint],
+      );
+    }
+
+    // b is merged into a, and e into d: each counts on the one it went into.
+    await merge("a", ["b"]);
+    await merge("d", ["e"]);
+
+    async function byClass(
+      query: Record<string, unknown>,
+    ): Promise<Record<string, number>> {
+      const grouped: CountByGroupResult =
+        await TelemetryExceptionService.countByGroup({
+          query: query as never,
+          groupBy: ["errorClass"],
+          props: { isRoot: true },
+        });
+      const counts: Record<string, number> = {};
+
+      for (const group of grouped.groups) {
+        counts[String(group.values["errorClass"])] = group.count;
+      }
+
+      return counts;
+    }
+
+    async function eachClassAlone(
+      query: Record<string, unknown>,
+    ): Promise<Record<string, number>> {
+      const counts: Record<string, number> = {};
+
+      for (const errorClass of Object.values(ErrorClass)) {
+        const count: number = (
+          await TelemetryExceptionService.countBy({
+            query: { ...query, errorClass: errorClass } as never,
+            props: { isRoot: true },
+          })
+        ).toNumber();
+
+        if (count > 0) {
+          counts[errorClass] = count;
+        }
+      }
+
+      return counts;
+    }
+
+    // The project's exceptions: a, c and d - b and e are merged away.
+    expect(await byClass({ projectId })).toEqual({
+      [ErrorClass.CodeFault]: 1,
+      [ErrorClass.UserError]: 1,
+      [ErrorClass.Infrastructure]: 1,
+    });
+    expect(await byClass({ projectId })).toEqual(
+      await eachClassAlone({ projectId }),
+    );
+
+    // A merged exception's fingerprint finds the one it was merged into.
+    expect(
+      await byClass({ projectId, fingerprint: new Includes(["b", "c"]) }),
+    ).toEqual({
+      [ErrorClass.CodeFault]: 1,
+      [ErrorClass.UserError]: 1,
+    });
+    expect(
+      await byClass({ projectId, fingerprint: new Includes(["b", "c"]) }),
+    ).toEqual(
+      await eachClassAlone({
+        projectId,
+        fingerprint: new Includes(["b", "c"]),
+      }),
+    );
+
+    // Unmerged, b counts in its own class again.
+    await unmerge("b");
+    expect(await byClass({ projectId })).toEqual({
+      [ErrorClass.CodeFault]: 2,
+      [ErrorClass.UserError]: 1,
+      [ErrorClass.Infrastructure]: 1,
+    });
+    expect(await byClass({ projectId })).toEqual(
+      await eachClassAlone({ projectId }),
+    );
   });
 
   /*

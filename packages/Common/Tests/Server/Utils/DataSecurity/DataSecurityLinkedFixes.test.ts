@@ -1,9 +1,15 @@
 // The checks reach the job queue, which needs Redis; nothing here queues.
 jest.mock("../../../../Server/Utils/DataSecurity/DataSecurityJobs", () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    "../../../../Server/Utils/DataSecurity/DataSecurityJobs",
+  ) as Record<string, unknown>;
+
   return {
     queueDataSecurityEvaluation: jest.fn(),
     queueDataSecurityConnectionRead: jest.fn(),
     queueDataStoreScan: jest.fn(),
+    // Which accounts a read is of, worked out as it is (#12694).
+    getStoreReadAccountIds: actual["getStoreReadAccountIds"],
   };
 });
 

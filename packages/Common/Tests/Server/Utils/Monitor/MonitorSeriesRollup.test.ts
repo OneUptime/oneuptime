@@ -12,6 +12,7 @@ import MonitorCriteriaInstance from "../../../../Types/Monitor/MonitorCriteriaIn
 import MonitorType from "../../../../Types/Monitor/MonitorType";
 import { PerSeriesCriteriaMatch } from "../../../../Types/Probe/ProbeApiIngestResponse";
 import MetricSeriesFingerprint from "../../../../Utils/Metrics/MetricSeriesFingerprint";
+import SeriesLabelDisplay from "../../../../Types/Monitor/SeriesContext/SeriesLabelDisplay";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -416,6 +417,213 @@ describe("what reads a record's fingerprint takes one that stands for many serie
       }),
     ).toBe(
       'None of the 4950 series it stood for satisfies criteria "Pod restarting" any more.',
+    );
+  });
+});
+
+/*
+ * A TEMPLATE THAT NAMES A SERIES, IN THE RECORD THAT STANDS FOR MANY (#12730).
+ *
+ * The record that stands for the rest is rendered as if for the whole
+ * monitor: the series it opens as has no labels. A template that named a
+ * series' labels kept them as written - in the #10108 fleet the alert for
+ * the rest read "{{resource.host.name}} {{resource.container.name}} holds too
+ * many tasks - 100 more series" - in every notification. Now it says what
+ * they all met, the criteria's name, and what the template says of the first
+ * of them.
+ */
+describe("a template that names a series, in the record that stands for many (#12730)", () => {
+  // The #10108 fleet's criteria "Container holds too many tasks".
+  const FLEET_TITLE: string =
+    "{{resource.host.name}} {{resource.container.name}} holds too many tasks";
+  const FLEET_DESCRIPTION: string =
+    "{{resource.container.name}} on {{resource.host.name}} held more than 2,000 tasks for the whole window.";
+
+  function fleetSeries(index: number): PerSeriesCriteriaMatch {
+    return {
+      criteriaMetId: "criteria-container-too-many-tasks",
+      fingerprint: `fleet-${index}`,
+      labels: {
+        "resource.host.name": `docker-host-${String(index).padStart(4, "0")}.prod.fleet.internal`,
+        "resource.container.name": `redis-cache-${index}`,
+      },
+      rootCause: "",
+    };
+  }
+
+  function fleetSeriesOf(count: number): Array<PerSeriesCriteriaMatch> {
+    return Array.from({ length: count }).map(
+      (_item: unknown, index: number): PerSeriesCriteriaMatch => {
+        return fleetSeries(index);
+      },
+    );
+  }
+
+  test("its title says what they all met - the criteria's name - and how many; never a placeholder as written", () => {
+    // Rendered for the whole monitor, the template's placeholders are left as written.
+    const title: string = MonitorSeriesRollup.buildTitle({
+      title: FLEET_TITLE,
+      seriesCount: 100,
+      titleTemplate: FLEET_TITLE,
+      criteriaName: "Container holds too many tasks",
+      monitorName: "Fleet containers",
+    });
+
+    expect(title).toBe("Container holds too many tasks - 100 more series");
+    expect(title).not.toContain("{{");
+  });
+
+  test("the monitor's name when the criteria has none, and the template's other words when neither has one", () => {
+    expect(
+      MonitorSeriesRollup.buildTitle({
+        title: FLEET_TITLE,
+        seriesCount: 7,
+        titleTemplate: FLEET_TITLE,
+        criteriaName: "  ",
+        monitorName: "Fleet containers",
+      }),
+    ).toBe("Fleet containers - 7 more series");
+
+    expect(
+      MonitorSeriesRollup.buildTitle({
+        title: FLEET_TITLE,
+        seriesCount: 7,
+        titleTemplate: FLEET_TITLE,
+      }),
+    ).toBe("holds too many tasks - 7 more series");
+
+    // Nothing left at all: the count alone.
+    expect(
+      MonitorSeriesRollup.buildTitle({
+        title: "{{resource.host.name}}",
+        seriesCount: 7,
+        titleTemplate: "{{resource.host.name}}",
+      }),
+    ).toBe("7 more series");
+  });
+
+  test("a series' rendering that reads as nothing for many names a series too; the title's suffix does not", () => {
+    // " is down": the subject read as nothing.
+    expect(
+      MonitorSeriesRollup.buildTitle({
+        title: " is down",
+        seriesCount: 3,
+        titleTemplate: "{{seriesResourceSummary}} is down",
+        criteriaName: "Host down",
+      }),
+    ).toBe("Host down - 3 more series");
+
+    // A loop over the series' labels, as a template may write one.
+    expect(
+      MonitorSeriesRollup.namesSeries({
+        template: "Down: {{#each seriesLabels}}{{@key}}={{this}} {{/each}}",
+        rendered: "Down: ",
+      }),
+    ).toBe(true);
+
+    // The suffix ends a title, and reads as nothing on a monitor that is not grouped too.
+    expect(
+      MonitorSeriesRollup.buildTitle({
+        title: "Pod restarting",
+        seriesCount: 3,
+        titleTemplate: "Pod restarting{{seriesResourceSuffix}}",
+        criteriaName: "Pod restarting criteria",
+      }),
+    ).toBe("Pod restarting - 3 more series");
+  });
+
+  test("a template that names nothing of a series reads as before", () => {
+    expect(
+      MonitorSeriesRollup.buildTitle({
+        title: "Fleet containers: too many tasks",
+        seriesCount: 4950,
+        titleTemplate: "{{monitorName}}: too many tasks",
+        criteriaName: "Container holds too many tasks",
+      }),
+    ).toBe("Fleet containers: too many tasks - 4950 more series");
+
+    const description: string = MonitorSeriesRollup.buildDescription({
+      description: "A container holds too many tasks.",
+      rolledUpSeries: fleetSeriesOf(3),
+      recordKind: "alert",
+      descriptionTemplate: "A container holds too many tasks.",
+      descriptionForFirstSeries: "A container holds too many tasks.",
+    });
+
+    expect(
+      description.startsWith(
+        "A container holds too many tasks.\n\n**3 more series**",
+      ),
+    ).toBe(true);
+    expect(description).not.toContain("The first of them");
+  });
+
+  test("its description: the series first, then what the template says of the first of them; never a placeholder as written", () => {
+    const rolledUpSeries: Array<PerSeriesCriteriaMatch> = fleetSeriesOf(100);
+    const description: string = MonitorSeriesRollup.buildDescription({
+      description: FLEET_DESCRIPTION,
+      rolledUpSeries: rolledUpSeries,
+      recordKind: "alert",
+      descriptionTemplate: FLEET_DESCRIPTION,
+      descriptionForFirstSeries:
+        "redis-cache-0 on docker-host-0000.prod.fleet.internal held more than 2,000 tasks for the whole window.",
+    });
+
+    expect(description).not.toContain("{{");
+    expect(description.startsWith("**100 more series**")).toBe(true);
+
+    const firstName: string = SeriesLabelDisplay.buildInlineSummary(
+      rolledUpSeries[0]!.labels,
+    );
+
+    expect(
+      description.endsWith(
+        `The first of them, ${firstName}:\n\nredis-cache-0 on docker-host-0000.prod.fleet.internal held more than 2,000 tasks for the whole window.`,
+      ),
+    ).toBe(true);
+    // Each of them named, in the list.
+    expect(description).toContain("redis-cache-99");
+  });
+
+  test("an incident's says incident too, and a template that says nothing of the first leaves the list alone", () => {
+    const description: string = MonitorSeriesRollup.buildDescription({
+      description: FLEET_DESCRIPTION,
+      rolledUpSeries: fleetSeriesOf(2),
+      recordKind: "incident",
+      descriptionTemplate: FLEET_DESCRIPTION,
+      descriptionForFirstSeries: "   ",
+    });
+
+    expect(description).not.toContain("{{");
+    expect(description).toContain("This incident stands for the 2 more");
+    expect(description).not.toContain("The first of them");
+  });
+
+  test("its remediation notes: as for the whole monitor when they name no series, else what they say of the first of them", () => {
+    const rolledUpSeries: Array<PerSeriesCriteriaMatch> = fleetSeriesOf(5);
+
+    expect(
+      MonitorSeriesRollup.buildRemediationNotes({
+        notes: "Scale the fleet out.",
+        notesTemplate: "Scale the fleet out.",
+        notesForFirstSeries: "Scale the fleet out.",
+        rolledUpSeries: rolledUpSeries,
+      }),
+    ).toBe("Scale the fleet out.");
+
+    const notes: string = MonitorSeriesRollup.buildRemediationNotes({
+      notes:
+        "Run `docker stats {{resource.container.name}}` on {{resource.host.name}}.",
+      notesTemplate:
+        "Run `docker stats {{resource.container.name}}` on {{resource.host.name}}.",
+      notesForFirstSeries:
+        "Run `docker stats redis-cache-0` on docker-host-0000.prod.fleet.internal.",
+      rolledUpSeries: rolledUpSeries,
+    });
+
+    expect(notes).not.toContain("{{");
+    expect(notes).toBe(
+      `The first of them, ${SeriesLabelDisplay.buildInlineSummary(rolledUpSeries[0]!.labels)}:\n\nRun \`docker stats redis-cache-0\` on docker-host-0000.prod.fleet.internal.`,
     );
   });
 });

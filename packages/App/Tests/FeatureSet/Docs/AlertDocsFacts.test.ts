@@ -3210,7 +3210,8 @@ describe("alert rules and settings", () => {
   });
 
   it("names the roles and the permissions the rules take, as the permissions describe them", () => {
-    const permissions: string = readCommonSource("Types/Permission.ts");
+    // The permission table's rows (Types/PermissionHelper since #12645).
+    const permissions: string = readCommonSource("Types/PermissionHelper.ts");
     // What each permission lets its holder do, apart from its row (#12424).
     const descriptions: string = readCommonSource(
       "Types/PermissionDescriptions.ts",

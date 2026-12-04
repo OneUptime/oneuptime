@@ -126,7 +126,8 @@ import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import PermissionDescriptions from "Common/Types/PermissionDescriptions";
 import IncidentPostmortemPublication, {
   PostmortemNotificationAction,
@@ -731,6 +732,13 @@ const POSTMORTEM_COMMENT_COMPOSER: string = readDashboardSource(
 );
 const POSTMORTEM_HISTORY_MODAL: string = readDashboardSource(
   "Components/Postmortem/Document/PostmortemHistoryModal.tsx",
+);
+// The postmortem written full screen (#12705), and the keys that leave it.
+const POSTMORTEM_FULL_SCREEN: string = readDashboardSource(
+  "Components/Postmortem/Document/usePostmortemFullScreen.ts",
+);
+const POSTMORTEM_FULL_SCREEN_KEYS: string = readDashboardSource(
+  "Components/Postmortem/Document/PostmortemFullScreenKeys.ts",
 );
 const COLLABORATIVE_EDITOR: string = readCommonSource(
   "UI/Components/CollaborativeEditor/CollaborativeEditor.tsx",
@@ -4097,8 +4105,12 @@ describe("where a postmortem is written", () => {
       "export const DocumentSaveStatus",
     );
 
-    const header: string = compact(
-      between(POSTMORTEM_WORKSPACE, "rightElement={", "buttons={["),
+    const presence: string = compact(
+      between(
+        POSTMORTEM_WORKSPACE,
+        "const presence: ReactElement = (",
+        "const commentsToggle:",
+      ),
     );
 
     // Each writer's cursor, by their name.
@@ -4106,10 +4118,11 @@ describe("where a postmortem is written", () => {
       "user: { name: person.name, color: person.color },",
     );
     // Who else has it open, and whether the edits are kept, in the card's header.
-    expect(header).toContain(compact("<DocumentPeople people={people} />"));
-    expect(header).toContain(
+    expect(presence).toContain(compact("<DocumentPeople people={people} />"));
+    expect(presence).toContain(
       compact("<DocumentSaveStatus state={syncState} />"),
     );
+    expect(POSTMORTEM_WORKSPACE).toContain("rightElement={presence}");
     expect(compact(statusLook)).toContain(
       compact(
         'case DocumentSyncStatus.Saving:\n      return {\n        icon: IconProp.ArrowPath,\n        label: "Saving…",',
@@ -4122,6 +4135,88 @@ describe("where a postmortem is written", () => {
     );
     expect(writing).toContain(
       "Everyone who has the postmortem open can write it at the same time: each edit shows for the others as it is typed, with the writer's cursor and name. The card's header shows who else has it open, and whether your edits are kept: **Saving…**, then **Saved**.",
+    );
+  });
+
+  it("is written full screen from Full Screen beside the card's ⋯ or in it, under a bar that keeps who is there, the saving, the comments and the ⋯, and left by Exit Full Screen or Esc", () => {
+    const header: string = compact(
+      between(POSTMORTEM_WORKSPACE, "buttons={[", 'id="incident-postmortem"'),
+    );
+    const toggle: string = compact(
+      between(
+        POSTMORTEM_WORKSPACE,
+        "const fullScreenToggle:",
+        "const incidentName:",
+      ),
+    );
+    const bar: string = compact(
+      between(
+        POSTMORTEM_WORKSPACE,
+        "const renderFullScreenBar:",
+        "const renderDocument:",
+      ),
+    );
+    const keys: string = between(
+      POSTMORTEM_FULL_SCREEN_KEYS,
+      "export function getPostmortemFullScreenKeyAction(",
+      "return PostmortemFullScreenKeyAction.Exit;",
+    );
+
+    expectLabelDeclared(POSTMORTEM_MORE_MENU, "FULL_SCREEN", "Full Screen");
+    expectLabelDeclared(
+      POSTMORTEM_MORE_MENU,
+      "EXIT_FULL_SCREEN",
+      "Exit Full Screen",
+    );
+    // The square beside the ⋯ in the card's header, for anyone who reads it...
+    expect(header).toContain(
+      compact("buttons={[commentsToggle, fullScreenToggle, moreMenu]}"),
+    );
+    expect(toggle).toContain(compact("icon={IconProp.Expand}"));
+    expect(toggle).toContain(compact("ariaLabel={FULL_SCREEN}"));
+    expect(toggle).not.toContain("isDisabled");
+    // ...and the last item of the ⋯.
+    expect(compact(POSTMORTEM_MORE_MENU)).toContain(
+      compact("text={props.isFullScreen ? EXIT_FULL_SCREEN : FULL_SCREEN}"),
+    );
+    expect(POSTMORTEM_MORE_MENU.indexOf('key="full-screen"')).toBeGreaterThan(
+      POSTMORTEM_MORE_MENU.indexOf('key="download-markdown"'),
+    );
+    expect(
+      POSTMORTEM_MORE_MENU.indexOf(
+        "items.push(",
+        POSTMORTEM_MORE_MENU.indexOf('key="full-screen"'),
+      ),
+    ).toBe(-1);
+    expect(POSTMORTEM_WORKSPACE).toContain(
+      "onToggleFullScreen={isFullScreen ? fullScreen.exit : fullScreen.enter}",
+    );
+    // The bar: the incident named, who is there, the saving, the comments and the ⋯.
+    expect(bar).toContain(compact("{incidentName}"));
+    expect(bar).toContain(compact("{presence}"));
+    expect(bar).toContain(compact("{commentsToggle}"));
+    expect(bar).toContain(compact("{moreMenu}"));
+    // The comments beside it on a wide screen, held in view as it scrolls.
+    expect(POSTMORTEM_WORKSPACE).toContain("lg:sticky lg:top-6");
+    // Nothing opened again: the same card, its header hidden under the bar.
+    expect(POSTMORTEM_WORKSPACE).toContain("isHeaderHidden={isFullScreen}");
+    // The words being read stay where they were on the screen.
+    expect(POSTMORTEM_FULL_SCREEN).toContain(
+      "scroller.scrollTop += now - before;",
+    );
+    // Exit Full Screen, and Esc, which does the same...
+    expect(toggle).toContain(compact("title={EXIT_FULL_SCREEN}"));
+    expect(toggle).toContain(compact('shortcutHint="Esc"'));
+    expect(keys).toContain(
+      'if (event.key !== "Escape" && event.key !== "Esc") {',
+    );
+    // ...unless a menu, a dialog or the / list took it first.
+    expect(keys).toContain("event.defaultPrevented ||");
+    expect(keys).toContain(
+      "if (data.hasOpenLayer || data.isBrowserFullScreen) {",
+    );
+    expect(writing).toContain(
+      "To write with nothing else on the screen, click **Full Screen**, the square button beside the **⋯** in the card's header, or in the **⋯** menu. The postmortem then fills the window, under a bar that names the incident and keeps in view who else has it open, whether your edits are kept, the comments and the **⋯** menu. On a wide screen, the comments stay beside the postmortem as you scroll. Nothing is opened again on the way in or out: the words you were reading stay where they were, and so does a comment you were writing. **Exit Full Screen**, or Esc, brings it back to the page; an Esc that closes a menu, a dialog or the `/` list does only that. Anyone who can read the postmortem can read it full screen.",
     );
   });
 
@@ -5026,8 +5121,19 @@ describe("a postmortem's version history", () => {
 
   it("copies or downloads the postmortem as Markdown from the same ⋯ as Version History, for anyone who reads it", () => {
     const header: string = compact(
-      between(POSTMORTEM_WORKSPACE, "buttons={[", 'id="incident-postmortem"'),
+      between(
+        POSTMORTEM_WORKSPACE,
+        "const moreMenu: ReactElement = (",
+        "const fullScreenToggle:",
+      ),
     );
+
+    // The card's ⋯ is the one its header draws.
+    expect(
+      compact(
+        between(POSTMORTEM_WORKSPACE, "buttons={[", 'id="incident-postmortem"'),
+      ),
+    ).toContain("moreMenu]");
 
     expectLabelDeclared(
       POSTMORTEM_MORE_MENU,

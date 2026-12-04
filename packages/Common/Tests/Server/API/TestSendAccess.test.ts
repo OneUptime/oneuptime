@@ -12,7 +12,7 @@ import DatabaseService from "../../../Server/Services/DatabaseService";
 import ModelPermission from "../../../Server/Types/Database/Permissions/Index";
 import TablePermission from "../../../Server/Types/Database/Permissions/TablePermission";
 import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
-import HeldPermissionsUtil from "../../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../../Types/PermissionRefusal";
 import { OneUptimeRequest } from "../../../Server/Utils/Express";
 import MultiTenantQuery from "../../../Server/Utils/MultiTenantQuery";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
@@ -430,9 +430,9 @@ describe("a test of something the project creates: who may send it", () => {
     expect(answer).toBeInstanceOf(NotAuthorizedException);
     // In the words a table's read refuses with, as TablePermission writes them (#11058).
     expect((answer as Error).message).toBe(
-      HeldPermissionsUtil.getMissingPermissionRefusal({
+      PermissionRefusalUtil.getMissingPermissionRefusal({
         operation: "read",
-        records: HeldPermissionsUtil.getRecordsInSentence(
+        records: PermissionRefusalUtil.getRecordsInSentence(
           new WorkspaceNotificationSummary(),
         ),
         permissions: TablePermission.getTablePermission(

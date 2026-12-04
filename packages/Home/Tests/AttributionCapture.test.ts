@@ -11,6 +11,7 @@ import {
 } from "../../Common/Types/Marketing/Attribution";
 import { getPageSEO, PageSEOData } from "../Utils/PageSEO";
 import ejs from "ejs";
+import fs from "fs";
 import path from "path";
 import { beforeAll, describe, expect, test } from "@jest/globals";
 
@@ -37,6 +38,15 @@ import { beforeAll, describe, expect, test } from "@jest/globals";
  */
 
 const VIEWS_ROOT: string = path.join(__dirname, "..", "Views");
+
+/*
+ * PostHog's loader, and the page view and CTA tracking: a file every page
+ * loads deferred, right after the stub that stays inline (#12711).
+ */
+const SITE_ANALYTICS: string = fs.readFileSync(
+  path.join(__dirname, "..", "Static", "js", "site-analytics.js"),
+  "utf-8",
+);
 const HOME_URL: string = "https://oneuptime.com";
 
 type RenderFunction = (
@@ -1273,9 +1283,10 @@ describe("attribution capture and consent", () => {
   });
 
   /*
-   * The marketing site's own PostHog loader (head-basic.ejs), run against a
-   * stand-in browser: idle callbacks are held until the test lets them run,
-   * and the library's <script> is recorded rather than fetched.
+   * The marketing site's own PostHog loader (Static/js/site-analytics.js,
+   * after the stub head-basic.ejs keeps inline), run against a stand-in
+   * browser: idle callbacks are held until the test lets them run, and the
+   * library's <script> is recorded rather than fetched.
    */
   describe("PostHog loading", () => {
     const POSTHOG_LIBRARY: string = "https://eu.posthog.com/static/array.js";
@@ -1298,10 +1309,10 @@ describe("attribution capture and consent", () => {
         html,
         "window.oneUptimeConsent = (function ()",
       );
-      const posthogSource: string = extractScript(
+      const posthogSource: string = `${extractScript(
         html,
-        "function initPostHog()",
-      );
+        "// PostHog stub - capture calls are queued until the library loads",
+      )}\n${SITE_ANALYTICS}`;
 
       const storage: FakeStorage = new FakeStorage();
 
@@ -1350,6 +1361,8 @@ describe("attribution capture and consent", () => {
         getElementsByTagName: (): Array<unknown> => {
           return [firstScript];
         },
+        // The page view and CTA tracking wait for DOMContentLoaded.
+        addEventListener: (): void => {},
       };
 
       // eslint-disable-next-line no-new-func

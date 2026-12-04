@@ -4,7 +4,8 @@ import PermissionScope from "../../../../../Types/Database/AccessControl/Permiss
 import PermissionScopeNarrowing, {
   NarrowedBy,
 } from "../../../../../Types/Database/AccessControl/PermissionScopeNarrowing";
-import Permission, { PermissionHelper } from "../../../../../Types/Permission";
+import Permission from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import {
   ScopeNarrowingFromModels,
   getScopeNarrowingFromModels,

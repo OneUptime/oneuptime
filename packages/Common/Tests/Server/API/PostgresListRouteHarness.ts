@@ -505,6 +505,75 @@ export default class PostgresListRouteHarness {
   }
 
   /*
+   * A grouped count, through POST <path>/count-by-group, as
+   * ModelAPI.countByGroup sends it (#12436): the query serialized for the
+   * wire, and the columns grouped on. In the project named, or - with no
+   * project - across every project the person is a member of. The groups it
+   * answers, each with its values and how many records hold them. Throws
+   * with the server's answer when the count is refused.
+   */
+  public async countByGroup(request: {
+    // The route the count is read from, without "/count-by-group": "/monitor".
+    path: string;
+    query: Dictionary<unknown>;
+    groupBy: Array<string>;
+    userId: ObjectID;
+    projectId?: ObjectID | undefined;
+  }): Promise<Array<{ values: JSONObject; count: number }>> {
+    jest.mocked(Response.sendJsonObjectResponse).mockClear();
+    jest.mocked(Response.sendErrorResponse).mockClear();
+
+    const body: JSONObject = JSON.parse(
+      JSON.stringify({
+        query: JSONFunctions.serialize(request.query as JSONObject),
+        groupBy: request.groupBy,
+      }),
+    );
+
+    await this.answer({
+      uri: `${request.path}/count-by-group`,
+      what: "The grouped count",
+      req: {
+        method: "POST",
+        params: {},
+        query: {},
+        cookies: {},
+        headers: request.projectId
+          ? {
+              authorization: `Bearer ${request.userId.toString()}`,
+              tenantid: request.projectId.toString(),
+            }
+          : {
+              authorization: `Bearer ${request.userId.toString()}`,
+              [MultiTenantQuery.HEADER]: "true",
+            },
+        body: body,
+      } as unknown as ExpressRequest,
+    });
+
+    const call: Array<unknown> | undefined = jest.mocked(
+      Response.sendJsonObjectResponse,
+    ).mock.calls[0];
+
+    if (!call) {
+      throw new Error(
+        `${request.path}/count-by-group answered nothing: ${String(
+          jest.mocked(Response.sendErrorResponse).mock.calls[0]?.[2],
+        )}`,
+      );
+    }
+
+    return (((call[2] as JSONObject)["groups"] as Array<JSONObject>) || []).map(
+      (group: JSONObject): { values: JSONObject; count: number } => {
+        return {
+          values: group["values"] as JSONObject,
+          count: Number(group["count"]),
+        };
+      },
+    );
+  }
+
+  /*
    * The Dashboard's project list, POST /project/list-user-projects, as its
    * App sends it - across projects - and read as root by the route (#11653).
    * The projects it answers, as the browser gets them.

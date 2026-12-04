@@ -47,7 +47,7 @@ import MonitorType, {
   MonitorTypeHelper,
   MonitorTypeProps,
 } from "Common/Types/Monitor/MonitorType";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import fs from "fs";
 import path from "path";
 

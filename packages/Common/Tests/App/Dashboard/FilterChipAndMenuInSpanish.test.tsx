@@ -344,6 +344,10 @@ beforeEach(() => {
         return rowsOf(options.modelType).length;
       },
     );
+  // The SLO list's status strip counts in one grouped read (#12442).
+  jest
+    .spyOn(ModelAPI, "countByGroup")
+    .mockResolvedValue({ groups: [], hasMore: false });
   jest.spyOn(API, "get").mockResolvedValue({ data: {} } as never);
   jest.spyOn(API, "post").mockResolvedValue({ data: {} } as never);
 });

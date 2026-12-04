@@ -56,6 +56,14 @@ import {
   VMwareVirtualMachinesTable,
 } from "../../../Components/VMware/VMwareResourceTables";
 import { VMwareHealthRuleBook } from "Common/Types/VMware/VMwareHealthRuleOverrides";
+import {
+  DIRECTION_SERIES_KEYS,
+  EFFECTIVE_SERIES_KEYS,
+  OPERATION_TYPE_SERIES_KEYS,
+  POWER_STATE_SERIES_KEYS,
+  VCENTER_HOST_SERIES_KEYS,
+  getSeriesNamedBy,
+} from "../../../Utils/MetricSeriesKeys";
 
 export const VMWARE_CLUSTER_TAB_OVERVIEW: string = "Overview";
 export const VMWARE_CLUSTER_TAB_HOSTS: string = "ESXi Hosts";
@@ -265,10 +273,9 @@ const VMwareVCenterClusterDetail: FunctionComponent<
         aggegationType: AggregationType.Max,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: EFFECTIVE_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(EFFECTIVE_SERIES_KEYS, tx("Hosts")),
   };
 
   const vmCountQuery: MetricQueryConfigData = {
@@ -288,10 +295,9 @@ const VMwareVCenterClusterDetail: FunctionComponent<
         aggegationType: AggregationType.Max,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: POWER_STATE_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(POWER_STATE_SERIES_KEYS, tx("VMs")),
   };
 
   const memberHostCpuQuery: MetricQueryConfigData = {
@@ -311,10 +317,9 @@ const VMwareVCenterClusterDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: VCENTER_HOST_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(VCENTER_HOST_SERIES_KEYS, tx("CPU")),
   };
 
   const memberHostMemoryQuery: MetricQueryConfigData = {
@@ -334,10 +339,9 @@ const VMwareVCenterClusterDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: VCENTER_HOST_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(VCENTER_HOST_SERIES_KEYS, tx("Memory")),
   };
 
   const effectiveCpuQuery: MetricQueryConfigData = {
@@ -356,9 +360,6 @@ const VMwareVCenterClusterDetail: FunctionComponent<
         attributes: idAttributes,
         aggegationType: AggregationType.Max,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
     yAxisValueFormatter: formatMhzForChart,
@@ -380,9 +381,6 @@ const VMwareVCenterClusterDetail: FunctionComponent<
         attributes: idAttributes,
         aggegationType: AggregationType.Max,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
     yAxisValueFormatter: formatBytesForChart,
@@ -409,10 +407,9 @@ const VMwareVCenterClusterDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: OPERATION_TYPE_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(OPERATION_TYPE_SERIES_KEYS, tx("Latency")),
   };
 
   const vsanThroughputQuery: MetricQueryConfigData = {
@@ -432,10 +429,9 @@ const VMwareVCenterClusterDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: DIRECTION_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(DIRECTION_SERIES_KEYS, tx("Throughput")),
     yAxisValueFormatter: (value: number): string => {
       return ValueFormatter.formatValue(value, "By/s");
     },
@@ -457,9 +453,6 @@ const VMwareVCenterClusterDetail: FunctionComponent<
         attributes: idAttributes,
         aggegationType: AggregationType.Max,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
   };

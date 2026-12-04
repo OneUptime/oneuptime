@@ -6,10 +6,10 @@ import Includes from "../../../../Types/BaseDatabase/Includes";
 import PermissionScope from "../../../../Types/Database/AccessControl/PermissionScope";
 import ObjectID from "../../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   PermissionProps,
   UserPermission,
 } from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 import {
   afterEach,
   beforeEach,

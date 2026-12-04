@@ -693,4 +693,78 @@ describe("the devices a pass is handed, and a connection let go", () => {
     // Every host of the connection's devices let go; the other connection's kept.
     expect(Array.from(db.items.keys())).toEqual([otherHost]);
   });
+
+  /*
+   * The prune of what telemetry stopped reporting finds its rows by
+   * coarseLastSeenAt (#12217), and the import's bumps of lastSeenAt never
+   * write it: a host handed back takes it from its lastSeenAt.
+   */
+  test("a host handed back to telemetry takes the coarse copy of its lastSeenAt, so the prune finds it once telemetry stops reporting it", async () => {
+    const seenAt: Date = new Date("2026-11-20T08:15:00.000Z");
+    const id: string = db.addItem({
+      projectId: PROJECT.toString(),
+      entityType: "host",
+      entityKey: "key-adopted",
+      source: "inventory",
+      resourceType: MANAGED_DEVICE_RESOURCE_TYPE,
+      resourceId: deviceId(1),
+      descriptiveAttributes: { "os.name": "iOS" },
+      isArchived: false,
+      lastSeenAt: seenAt,
+    });
+
+    await ManagedDeviceInventory.releaseHost({
+      item: host(id, {
+        source: "inventory",
+        resourceType: MANAGED_DEVICE_RESOURCE_TYPE,
+        resourceId: deviceId(1),
+        descriptiveAttributes: { "os.name": "iOS" },
+        lastSeenAt: seenAt,
+      }),
+      deleteIt: false,
+    });
+
+    expect(db.items.get(id)).toMatchObject({
+      source: "discovered",
+      resourceType: null,
+      resourceId: null,
+      lastSeenAt: seenAt,
+      coarseLastSeenAt: seenAt,
+    });
+    expect(db.itemWrites).toEqual([
+      {
+        kind: "update",
+        id,
+        data: expect.objectContaining({
+          source: "discovered",
+          coarseLastSeenAt: seenAt,
+        }),
+      },
+    ]);
+  });
+
+  test("a host never seen is handed back with no coarse copy: it has no lastSeenAt to age out by", async () => {
+    const id: string = db.addItem({
+      projectId: PROJECT.toString(),
+      entityType: "host",
+      entityKey: "key-never-seen",
+      source: "inventory",
+      resourceType: MANAGED_DEVICE_RESOURCE_TYPE,
+      resourceId: deviceId(2),
+      descriptiveAttributes: {},
+      isArchived: false,
+    });
+
+    await ManagedDeviceInventory.releaseHost({
+      item: host(id, {
+        source: "inventory",
+        resourceType: MANAGED_DEVICE_RESOURCE_TYPE,
+        resourceId: deviceId(2),
+      }),
+      deleteIt: false,
+    });
+
+    expect(db.items.get(id)!["source"]).toBe("discovered");
+    expect(db.items.get(id)).not.toHaveProperty("coarseLastSeenAt");
+  });
 });

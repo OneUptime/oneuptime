@@ -3,8 +3,10 @@ import Color from "../../Types/Color";
 import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
 import { IsBillingEnabled } from "../EnvironmentConfig";
 import logger, { LogAttributes } from "../Utils/Logger";
+import { ServerLogRetentionOfTable } from "./DatabaseService";
 import ProjectReferencesService from "./ProjectReferencesService";
 import MonitorFeed, {
   MonitorFeedEventType,
@@ -26,6 +28,19 @@ export class Service extends ProjectReferencesService<MonitorFeed> {
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 3 * 365); // 3 years
     }
+  }
+
+  /*
+   * Kept as long as the server's master admin sets for monitor status
+   * history, on every installation, OneUptime Cloud's three years where
+   * that is shorter; all of it until one is set (#12211,
+   * Types/Retention/MonitorStatusHistoryRetention).
+   */
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.MonitorStatusHistory,
+      columnName: "createdAt",
+    };
   }
 
   /*

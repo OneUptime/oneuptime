@@ -15,10 +15,8 @@ import TableColumnType from "../../../../../Types/Database/TableColumnType";
 import Dictionary from "../../../../../Types/Dictionary";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import { meetsCondition } from "../../../TestingUtils/QueryConditions";
 import { ON_HIGHEST_PLAN } from "../../../TestingUtils/RequestPlan";
 import { withLabelJoinTables } from "../../../TestingUtils/LabelJoinTables";

@@ -122,6 +122,21 @@ curl -X POST 'https://oneuptime.com/api/monitor/get-list' \
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
 
+### 依群組計數
+
+`POST /api/<resource>/count-by-group` 以一次請求說明 `query` 比對到的記錄中，一到三個欄位的每個值各有多少筆：例如每種狀態的監測器有多少個，其中有多少個已暫停。在 `groupBy` 中列出這些欄位，每個只列一次：
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+回應為 `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`：每個群組在每個欄位上的值，以及有多少筆記錄具有這些值。值是 JSON：ID 為文字，日期為 ISO 文字，沒有值時為 `null`。最大的群組排在最前，最多 1,000 個；還有更多群組時，`hasMore` 為 `true`。
+
+值較少的欄位可以分組：另一筆記錄的 ID、開關、狀態或類型之類的短文字，或數字。記錄本身的 `_id`、每筆記錄唯一的欄位、機密和日期不行，列出其中之一的 `groupBy` 會以 `400` 被拒絕，沒有列出欄位、列出超過三個或把一個欄位列了兩次的也一樣。你無權讀取的欄位會以 `422` 被拒絕，就像選取它的清單會被拒絕一樣。與 `/count` 一樣，它只計數你可以讀取的記錄：私人事件只對可以看到它的人計數。一些資源會以 `400` 拒絕依群組計數，警示就是其中之一：它們的讀取以依群組計數無法跟隨的方式對部分讀者隱藏記錄。請用 `/count` 一次一個值地計數。[完整的 API 參考](/reference)列出了每個資源可以依哪些欄位分組。
+
 ### 狀態碼
 
 | 狀態碼 | 意義 | 深入了解 |

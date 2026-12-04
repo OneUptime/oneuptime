@@ -53,6 +53,12 @@ import {
   REGISTRY_PROMOTED_TYPES,
   shouldWarnEntityBudgetOnce,
 } from "../Utils/Telemetry/EntityRegistry";
+import {
+  CoarseLastSeenAtBackfillPage,
+  CoarseLastSeenAtBackfillStatement,
+  buildCoarseLastSeenAtBackfillStatement,
+  readCoarseLastSeenAtBackfillPage,
+} from "../Utils/Telemetry/InventoryLastSeen";
 
 /*
  * WHAT EACH KIND OF DISCOVERED ITEM IS CALLED IN INVENTORY (#11254).
@@ -640,6 +646,8 @@ export class InventoryItemService extends DatabaseService<Model> {
         }
         model.firstSeenAt = now;
         model.lastSeenAt = now;
+        // The prune's copy of lastSeenAt (InventoryLastSeen): found from the start.
+        model.coarseLastSeenAt = now;
         return model;
       },
     });
@@ -1011,6 +1019,28 @@ export class InventoryItemService extends DatabaseService<Model> {
     }
 
     return entity.entityKey;
+  }
+
+  /*
+   * One page of the coarseLastSeenAt backfill, for the data migration
+   * BackfillInventoryCoarseLastSeenAt: see
+   * buildCoarseLastSeenAtBackfillStatement.
+   */
+  @CaptureSpan()
+  public async backfillCoarseLastSeenAtPage(data: {
+    afterId?: string | undefined;
+    limit: number;
+  }): Promise<CoarseLastSeenAtBackfillPage> {
+    const statement: CoarseLastSeenAtBackfillStatement =
+      buildCoarseLastSeenAtBackfillStatement({
+        tableName: "InventoryItem",
+        afterId: data.afterId,
+        limit: data.limit,
+      });
+
+    return readCoarseLastSeenAtBackfillPage(
+      await this.getRepository().manager.query(statement.sql, statement.params),
+    );
   }
 }
 

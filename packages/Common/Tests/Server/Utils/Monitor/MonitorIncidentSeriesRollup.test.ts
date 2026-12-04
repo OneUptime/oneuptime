@@ -43,6 +43,7 @@ import ObjectID from "../../../../Types/ObjectID";
 import { PerSeriesCriteriaMatch } from "../../../../Types/Probe/ProbeApiIngestResponse";
 import ProbeMonitorResponse from "../../../../Types/Probe/ProbeMonitorResponse";
 import MetricSeriesFingerprint from "../../../../Utils/Metrics/MetricSeriesFingerprint";
+import SeriesLabelDisplay from "../../../../Types/Monitor/SeriesContext/SeriesLabelDisplay";
 import { mockProjectStates } from "../../TestingUtils/Services/ProjectStatesHelper";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 
@@ -225,9 +226,10 @@ async function createPass(input: {
   series: Array<PerSeriesCriteriaMatch>;
   openIncidents?: Array<Incident> | undefined;
   summary?: MonitorEvaluationSummary | undefined;
+  instance?: MonitorCriteriaInstance | undefined;
 }): Promise<void> {
   await MonitorIncident.criteriaMetCreateIncidentsAndUpdateMonitorStatus({
-    criteriaInstance: criteriaInstance(),
+    criteriaInstance: input.instance || criteriaInstance(),
     monitor: monitor(),
     dataToProcess: dataToProcess,
     rootCause: "Nodes are not ready",
@@ -250,6 +252,70 @@ function openIncident(input: {
   incident.seriesFingerprint = input.fingerprint;
   return incident;
 }
+
+/*
+ * A TEMPLATE THAT NAMES THE SERIES (#12730). The incident that stands for
+ * the rest is rendered as if for the whole monitor, and kept a series'
+ * placeholders as written - "{{k8s.node.name}} not ready - 10 more series" -
+ * in its title, its description and its remediation notes. Now its title
+ * says what they all met, and the rest what the template says of the first
+ * of them.
+ */
+describe("the incident that stands for the rest, when its template names the series (#12730)", () => {
+  function namingInstance(): MonitorCriteriaInstance {
+    const instance: MonitorCriteriaInstance = new MonitorCriteriaInstance();
+    instance.data!.id = CRITERIA_ID;
+    instance.data!.name = CRITERIA_NAME;
+    instance.data!.createIncidents = true;
+    instance.data!.incidents = [
+      {
+        id: PAGE_TEMPLATE_ID,
+        title: "{{k8s.node.name}} not ready",
+        description: "{{k8s.node.name}} stopped reporting ready.",
+        remediationNotes: "Drain {{k8s.node.name}} and read its kubelet's log.",
+        incidentSeverityId: SEVERITY_ID,
+        autoResolveIncident: true,
+      },
+    ];
+    return instance;
+  }
+
+  it("says what they all met - its criteria's name - and how many; never a placeholder as written", async () => {
+    await createPass({ series: seriesOf(0, 60), instance: namingInstance() });
+
+    const rollup: Incident | undefined = created.find(isRollup);
+    const ofOneSeries: Array<Incident> = created.filter(
+      (incident: Incident): boolean => {
+        return !isRollup(incident);
+      },
+    );
+
+    // Each of the first 50 names its own node, as before.
+    expect(ofOneSeries).toHaveLength(MAX_SERIES_RECORDS_PER_EVALUATION);
+    expect(ofOneSeries[0]!.title).toBe("node-0 not ready");
+    expect(ofOneSeries[0]!.remediationNotes).toBe(
+      "Drain node-0 and read its kubelet's log.",
+    );
+
+    expect(rollup).toBeDefined();
+    expect(rollup!.title).toBe(`${CRITERIA_NAME} - 10 more series`);
+
+    const firstName: string = SeriesLabelDisplay.buildInlineSummary({
+      "k8s.node.name": "node-50",
+    });
+
+    expect(rollup!.description).not.toContain("{{");
+    expect(rollup!.description!.startsWith("**10 more series**")).toBe(true);
+    expect(
+      rollup!.description!.endsWith(
+        `The first of them, ${firstName}:\n\nnode-50 stopped reporting ready.`,
+      ),
+    ).toBe(true);
+    expect(rollup!.remediationNotes).toBe(
+      `The first of them, ${firstName}:\n\nDrain node-50 and read its kubelet's log.`,
+    );
+  }, 120000);
+});
 
 describe("the incident create pass, over more breaching series than it opens incidents for at once", () => {
   /*

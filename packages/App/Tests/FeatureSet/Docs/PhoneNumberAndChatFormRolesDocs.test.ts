@@ -3,10 +3,8 @@ import OnCallDutyPolicyExecutionLog from "Common/Models/DatabaseModels/OnCallDut
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import slugify from "Common/Server/Types/MarkdownSlugify";
 import { MICROSOFT_TEAMS_UNAVAILABLE_REFERENCE_MESSAGE } from "Common/Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeamsReplies";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import IncomingCallPhoneNumberAccess, {
   INCOMING_CALL_PHONE_NUMBER_REFUSALS,
   IncomingCallPhoneNumberAction,

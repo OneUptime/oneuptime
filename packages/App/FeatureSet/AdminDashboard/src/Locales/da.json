@@ -1868,6 +1868,9 @@
   "You can save the current table settings as a new view.": "Du kan gemme tabellens nuværende indstillinger som en ny visning.",
   "Saved view: {{name}}": "Gemt visning: {{name}}",
   "Clear saved view": "Ryd gemt visning",
+  "Saved view: {{name}} (unsaved changes)": "Gemt visning: {{name}} (ikke-gemte ændringer)",
+  "Unsaved changes": "Ikke-gemte ændringer",
+  "Discard Changes": "Kassér ændringer",
   "You don't have permission to create these. Ask a Project Admin for access.": "Du har ikke tilladelse til at oprette disse. Bed en Projektadministrator om adgang.",
   "You don't have access to this list": "Du har ikke adgang til denne liste",
   "Ask a Project Admin for access.": "Bed en Projektadministrator om adgang.",
@@ -5050,5 +5053,10 @@
   "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's replicaCount to {{copies}} and its networkDevicePollConcurrency to {{value}} in the Helm values, and give it the CPU to match.": "Sonden poller {{polls}} i minuttet og skal polle {{due}} i minuttet for at polle hver enkelt så ofte som indstillet. For at følge med skal du i Helm-værdierne sætte sondens replicaCount til {{copies}} og dens networkDevicePollConcurrency til {{value}} og give den den CPU, der skal til.",
   "It polls {{polls}} a minute and needs to poll only {{due}} a minute to poll each as often as set, so it is catching up: nothing on it needs to change.": "Sonden poller {{polls}} i minuttet og behøver kun at polle {{due}} i minuttet for at polle hver enkelt så ofte som indstillet, så den indhenter det: intet på den skal ændres.",
   "Fast Model Cost Per Million Tokens (USD Cents)": "Omkostning for hurtig model pr. million tokens (USD-cent)",
-  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Omkostning pr. million tokens for kald til den hurtige model, i USD-cent. Lad feltet stå tomt for at afregne dem til omkostningen pr. million tokens."
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Omkostning pr. million tokens for kald til den hurtige model, i USD-cent. Lad feltet stå tomt for at afregne dem til omkostningen pr. million tokens.",
+  "Monitor Status History": "Statushistorik for monitorer",
+  "How long this server keeps each monitor's status changes and feed. Uptime and SLOs are worked out from them. Older ones are deleted every day and can't be brought back.": "Hvor længe denne server gemmer hver monitors statusændringer og feed. Oppetid og SLO'er beregnes ud fra dem. Ældre slettes hver dag og kan ikke gendannes.",
+  "Edit Monitor Status History Retention": "Rediger opbevaring af statushistorik for monitorer",
+  "Status Changes": "Statusskift",
+  "A monitor's current status and last 90 days of changes always stay. Every length keeps what SLOs measure; uptime further back counts what's kept.": "En monitors aktuelle status og de seneste 90 dages ændringer bevares altid. Hver længde gemmer det, SLO'er måler; oppetid længere tilbage tæller det, der er gemt."
 }

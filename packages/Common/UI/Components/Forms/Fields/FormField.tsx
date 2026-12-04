@@ -13,6 +13,7 @@ import DictionaryForm from "../../Dictionary/LazyDictionary";
 import { ValueType } from "../../Dictionary/DictionaryValueType";
 import Dropdown, {
   DROPDOWN_NO_MATCHES_MESSAGE,
+  DropdownOption,
   DropdownValue,
 } from "../../Dropdown/Dropdown";
 import {
@@ -35,7 +36,11 @@ import Toggle from "../../Toggle/Toggle";
 import ColorPicker from "../Fields/LazyColorPicker";
 import IconPicker from "../Fields/LazyIconPicker";
 import FieldLabelElement from "../Fields/FieldLabel";
-import Field, { FormFieldStyleType } from "../Types/Field";
+import Field, {
+  CategoryCheckboxProps as FieldCategoryCheckboxProps,
+  FormFieldStyleType,
+} from "../Types/Field";
+import DetailListSkeleton from "../../Skeleton/DetailListSkeleton";
 import FormFieldSchemaType from "../Types/FormFieldSchemaType";
 import FormValues from "../Types/FormValues";
 import FileModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/FileModel";
@@ -121,6 +126,14 @@ export interface ComponentProps<T extends GenericObject> {
   setFormValues?: ((values: FormValues<T>) => void) | undefined;
   // What an entity dropdown searches through (BasicForm's modelAPI).
   modelAPI?: typeof ModelAPI | undefined;
+  /*
+   * The records an entity dropdown's pick named, with their names (#12413):
+   * a record found by a search is in no list the form read, and the form's
+   * summary and folded sections name a pick from the field's options.
+   */
+  onDropdownOptionsPicked?:
+    | ((fieldName: string, options: Array<DropdownOption>) => void)
+    | undefined;
 }
 
 const FormField: <T extends GenericObject>(
@@ -278,6 +291,74 @@ const FormField: <T extends GenericObject>(
       );
     }, [props.currentValues]);
 
+    /*
+     * The list "Select items by {{column}}" offers: handed in whole
+     * (selectByAccessControlProps), or read when the link is pressed
+     * (selectByAccessControlLoader, #12413) and kept for the next press -
+     * for the records the field lists now: a field whose query changed
+     * reads its list again.
+     */
+    const categoryListKey: string = JSON.stringify([
+      props.field.dropdownModal?.labelField || "",
+      props.field.dropdownModal?.valueField || "",
+      props.field.dropdownModal?.query || {},
+      props.field.dropdownModal?.sort || {},
+    ]);
+
+    const [loadedCategoryCheckbox, setLoadedCategoryCheckbox] = React.useState<{
+      listKey: string;
+      categoryCheckboxProps: FieldCategoryCheckboxProps;
+    } | null>(null);
+    const [categoryCheckboxLoadError, setCategoryCheckboxLoadError] =
+      React.useState<string>("");
+
+    const selectByAccessControlLoader: Field<T>["selectByAccessControlLoader"] =
+      props.field.selectByAccessControlLoader;
+
+    const categoryCheckboxProps: FieldCategoryCheckboxProps | null =
+      props.field.selectByAccessControlProps?.categoryCheckboxProps ||
+      (loadedCategoryCheckbox?.listKey === categoryListKey
+        ? loadedCategoryCheckbox.categoryCheckboxProps
+        : null);
+
+    // What the link selects by: the records' labels, as their column is titled.
+    const selectByAccessControlColumnTitle: string =
+      props.field.selectByAccessControlProps?.accessControlColumnTitle ||
+      selectByAccessControlLoader?.accessControlColumnTitle ||
+      "";
+
+    const offersSelectByAccessControl: boolean =
+      props.field.fieldType === FormFieldSchemaType.MultiSelectDropdown &&
+      Boolean(
+        props.field.selectByAccessControlProps || selectByAccessControlLoader,
+      );
+
+    const openSelectByAccessControl: () => void = (): void => {
+      setShowMultiSelectCheckboxCategoryModal(true);
+
+      if (categoryCheckboxProps || !selectByAccessControlLoader) {
+        return;
+      }
+
+      setCategoryCheckboxLoadError("");
+
+      const listKey: string = categoryListKey;
+
+      selectByAccessControlLoader.loadCategoryCheckboxProps().then(
+        (loaded: FieldCategoryCheckboxProps): void => {
+          setLoadedCategoryCheckbox({
+            listKey: listKey,
+            categoryCheckboxProps: loaded,
+          });
+        },
+        (err: unknown): void => {
+          setCategoryCheckboxLoadError(
+            err instanceof Error && err.message ? err.message : `${err}`,
+          );
+        },
+      );
+    };
+
     const getMultiSelectCheckboxCategoryModal: GetReactElementFunction =
       (): ReactElement => {
         return (
@@ -288,27 +369,65 @@ const FormField: <T extends GenericObject>(
               setShowMultiSelectCheckboxCategoryModal(false);
 
               onChange(checkboxCategoryValues);
+
+              /*
+               * The records picked by their labels, with their names
+               * (#12413): the dialog lists every record, and the form's
+               * list holds its first page only.
+               */
+              const pickedValues: Set<string> = new Set(
+                checkboxCategoryValues.map(
+                  (value: CategoryCheckboxValue): string => {
+                    return String(value);
+                  },
+                ),
+              );
+              const pickedOptions: Array<DropdownOption> = [];
+
+              for (const option of categoryCheckboxProps?.options || []) {
+                if (
+                  pickedValues.has(String(option.value)) &&
+                  typeof option.label === "string" &&
+                  (typeof option.value === "string" ||
+                    typeof option.value === "number")
+                ) {
+                  pickedOptions.push({
+                    value: option.value,
+                    label: option.label,
+                    isUserContent: option.isUserContent,
+                  });
+                }
+              }
+
+              if (pickedOptions.length > 0) {
+                props.onDropdownOptionsPicked?.(props.fieldName, pickedOptions);
+              }
+
               props.setFieldValue(props.fieldName, checkboxCategoryValues);
             }}
             onClose={() => {
               setShowMultiSelectCheckboxCategoryModal(false);
             }}
+            // Nothing to pick until the list is read.
+            disableSubmitButton={!categoryCheckboxProps}
+            error={categoryCheckboxLoadError || undefined}
           >
             <div className="max-h-96 overflow-y-auto">
-              <CategoryCheckbox
-                categories={
-                  props.field.selectByAccessControlProps?.categoryCheckboxProps
-                    .categories || []
-                }
-                options={
-                  props.field.selectByAccessControlProps?.categoryCheckboxProps
-                    .options || []
-                }
-                onChange={(value: Array<CategoryCheckboxValue>) => {
-                  setCheckboxCategoryValues(value);
-                }}
-                initialValue={checkboxCategoryValues}
-              />
+              {categoryCheckboxProps ? (
+                <CategoryCheckbox
+                  categories={categoryCheckboxProps.categories}
+                  options={categoryCheckboxProps.options}
+                  onChange={(value: Array<CategoryCheckboxValue>) => {
+                    setCheckboxCategoryValues(value);
+                  }}
+                  initialValue={checkboxCategoryValues}
+                />
+              ) : categoryCheckboxLoadError ? (
+                <></>
+              ) : (
+                // The records under their labels, while they are read.
+                <DetailListSkeleton fields={4} columns={1} />
+              )}
             </div>
           </Modal>
         );
@@ -507,10 +626,7 @@ const FormField: <T extends GenericObject>(
     const getFieldDescription: GetFieldDescriptionFunction = ():
       | ReactElement
       | string => {
-      if (
-        props.field.fieldType === FormFieldSchemaType.MultiSelectDropdown &&
-        props.field.selectByAccessControlProps
-      ) {
+      if (offersSelectByAccessControl) {
         /*
          * The description reaches FieldLabel inside an element here, and
          * FieldLabel looks up only a string: so it is looked up now, or it
@@ -521,17 +637,12 @@ const FormField: <T extends GenericObject>(
           <span>
             {translateValue(fieldDescription)}
             <Link
-              onClick={() => {
-                setShowMultiSelectCheckboxCategoryModal(true);
-              }}
+              onClick={openSelectByAccessControl}
               className="ml-1 underline text-blue-500 cursor-pointer"
             >
               <span>
                 {translator.translateTemplate("Select items by {{column}}", {
-                  column: translatableTerm(
-                    props.field.selectByAccessControlProps
-                      .accessControlColumnTitle || "",
-                  ),
+                  column: translatableTerm(selectByAccessControlColumnTitle),
                 })}
               </span>
             </Link>
@@ -587,11 +698,7 @@ const FormField: <T extends GenericObject>(
     // Whether help is drawn under the label, for the control to point at.
     const hasDescription: boolean =
       !drawsOwnLabel &&
-      (Boolean(fieldDescription) ||
-        Boolean(
-          props.field.fieldType === FormFieldSchemaType.MultiSelectDropdown &&
-            props.field.selectByAccessControlProps,
-        ));
+      (Boolean(fieldDescription) || offersSelectByAccessControl);
 
     const describedBy: string | undefined = hasDescription
       ? fieldDescriptionId
@@ -764,6 +871,18 @@ const FormField: <T extends GenericObject>(
                   change?: DropdownChange,
                 ) => {
                   onChange(value, change);
+
+                  /*
+                   * A pick the search found is in no list the form read:
+                   * its name is handed up with it (#12413).
+                   */
+                  if (change && change.selectedOptions.length > 0) {
+                    props.onDropdownOptionsPicked?.(
+                      props.fieldName,
+                      change.selectedOptions,
+                    );
+                  }
+
                   props.setFieldValue(props.fieldName, value as JSONValue);
                 }}
                 onBlur={() => {
@@ -778,6 +897,13 @@ const FormField: <T extends GenericObject>(
                 labelField={props.field.dropdownModal.labelField}
                 valueField={props.field.dropdownModal.valueField}
                 query={props.field.dropdownModal.query}
+                /*
+                 * The order the list opens in: the field's, which a model
+                 * form reads its first page in (#12413) - {} for the
+                 * server's own, where the field names none. A form that
+                 * reads no first page opens it by name.
+                 */
+                sort={props.field.dropdownModal.sort}
                 emptyListText={props.field.dropdownModal.emptyListText}
                 notFoundLabel={props.field.dropdownModal.notFoundLabel}
                 heldValueQuery={props.field.dropdownModal.heldValueQuery}

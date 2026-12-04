@@ -1941,6 +1941,7 @@ jobs:
           Tests/Server/Utils/Retention/OlderRowsPurgePostgres.test.ts
           Tests/Server/Utils/Retention/LogRetentionPurgePostgres.test.ts
           Tests/Server/Utils/Retention/AIHistoryRetentionPurgePostgres.test.ts
+          Tests/Server/Utils/Retention/MonitorStatusHistoryRetentionPurgePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/LinkCodeWorkToTheRecordsItCarriesPostgres.test.ts
           Tests/Server/Services/RunbookSchedulerPostgres.test.ts
           Tests/Server/Utils/Runbook/RunbookVariablesMovePostgres.test.ts
@@ -2132,6 +2133,9 @@ jobs:
         if: matrix.shard == 9
         working-directory: packages/Common
         env:
+          CLOUD_APP_LAST_SEEN_WRITES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          CLOUD_APP_LAST_SEEN_WRITES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          CLOUD_APP_LAST_SEEN_WRITES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           CROSS_PROJECT_SWEEP_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           CROSS_PROJECT_SWEEP_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           CROSS_PROJECT_SWEEP_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2144,6 +2148,9 @@ jobs:
           FIND_ALL_BY_KEYSET_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           FIND_ALL_BY_KEYSET_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           FIND_ALL_BY_KEYSET_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          INVENTORY_LAST_SEEN_WRITES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          INVENTORY_LAST_SEEN_WRITES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          INVENTORY_LAST_SEEN_WRITES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           KEYS_TO_USER_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           KEYS_TO_USER_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           KEYS_TO_USER_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2183,10 +2190,12 @@ jobs:
           RELATED_IDS_READ_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           RELATED_IDS_READ_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           RELATED_IDS_READ_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          RUN_POSTGRES_CLOUD_APP_LAST_SEEN_WRITES_TESTS: "true"
           RUN_POSTGRES_CROSS_PROJECT_SWEEP_INDEX_TESTS: "true"
           RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS: "true"
           RUN_POSTGRES_DELETE_WORKFLOW_EVENTS_TESTS: "true"
           RUN_POSTGRES_FIND_ALL_BY_KEYSET_TESTS: "true"
+          RUN_POSTGRES_INVENTORY_LAST_SEEN_WRITES_TESTS: "true"
           RUN_POSTGRES_KEYS_TO_USER_TESTS: "true"
           RUN_POSTGRES_MAINTENANCE_MONITORS_PAUSED_TOGETHER_TESTS: "true"
           RUN_POSTGRES_METRIC_TYPE_UNIQUE_NAME_TESTS: "true"
@@ -2220,6 +2229,7 @@ jobs:
           Tests/Server/API/SelectedColumnsEveryReaderReadsPostgres.test.ts
           Tests/Server/API/SsoAwaitedProjectReadsPostgres.test.ts
           Tests/Server/API/ActiveIncidentsAcrossProjectsPostgres.test.ts
+          Tests/Server/API/CountByGroupReadsWhatAListReadsPostgres.test.ts
           Tests/Server/API/HomeOwnerFilterPostgres.test.ts
           Tests/Server/Utils/DataSecurity/DataSecurityDiscoveryWritesPostgres.test.ts
           Tests/Server/Utils/DataObservability/TableUsageWritesPostgres.test.ts
@@ -2233,6 +2243,8 @@ jobs:
           Tests/Server/Infrastructure/Postgres/MarkIncidentEpisodePublicNotesAsToldPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/KeysToUserPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/CrossProjectSweepIndexesPostgres.test.ts
+          Tests/Server/Services/InventoryLastSeenWritesPostgres.test.ts
+          Tests/Server/Services/CloudAppLastSeenWritesPostgres.test.ts
           Tests/Server/Services/FindAllByKeysetPostgres.test.ts
           Tests/Server/Services/TelemetryUsageClaimPostgres.test.ts
           Tests/Server/Services/OnCallPoliciesStartPostgres.test.ts

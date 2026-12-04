@@ -34,13 +34,13 @@ import {
 } from "./PromQLFunctionEvaluators";
 import {
   PromQLLabels,
-  dropMetricName,
   formatPromQLLabels,
   formatPromQLValue,
   promQLLabelValue,
   promQLLabelsKey,
   promQLMatchSignature,
 } from "./PromQLLabels";
+import PromQLLabelSets from "./PromQLLabelSets";
 import {
   KahanSum,
   kahanAdd,
@@ -177,13 +177,17 @@ const dropsMetricName: (operator: PromQLBinaryOperator) => boolean = (
   );
 };
 
-const assertUniqueLabelSets: (samples: Array<PromQLSample>) => void = (
+const assertUniqueLabelSets: (
   samples: Array<PromQLSample>,
+  labelSets: PromQLLabelSets,
+) => void = (
+  samples: Array<PromQLSample>,
+  labelSets: PromQLLabelSets,
 ): void => {
   const seen: Set<string> = new Set<string>();
 
   for (const sample of samples) {
-    const key: string = promQLLabelsKey(sample.labels);
+    const key: string = labelSets.keyOf(sample.labels);
 
     if (seen.has(key)) {
       throw new PromQLError(
@@ -220,6 +224,8 @@ class PromQLEvaluation {
   > = new Map();
   private cachedSamples: number = 0;
   private stepsSinceClockCheck: number = 0;
+  // What every step works out from the same label sets, worked out once (#12708).
+  public readonly labelSets: PromQLLabelSets = new PromQLLabelSets();
 
   public constructor(
     private readonly options: ResolvedEngineOptions,
@@ -319,10 +325,11 @@ class PromQLEvaluation {
           evaluate: (expression: PromQLExpression): PromQLEvalValue => {
             return this.evaluate(expression, timeMs);
           },
+          labelSets: this.labelSets,
         });
 
         if (result.type === PromQLValueType.InstantVector) {
-          assertUniqueLabelSets(result.samples);
+          assertUniqueLabelSets(result.samples, this.labelSets);
         }
 
         return result;
@@ -356,14 +363,14 @@ class PromQLEvaluation {
         const negated: Array<PromQLSample> = operand.samples.map(
           (sample: PromQLSample): PromQLSample => {
             return {
-              labels: dropMetricName(sample.labels),
+              labels: this.labelSets.withoutMetricName(sample.labels),
               value: -sample.value,
               timestampMs: timeMs,
             };
           },
         );
 
-        assertUniqueLabelSets(negated);
+        assertUniqueLabelSets(negated, this.labelSets);
 
         return { type: PromQLValueType.InstantVector, samples: negated };
       }
@@ -483,7 +490,7 @@ class PromQLEvaluation {
       }
 
       for (const sample of samples) {
-        const key: string = promQLLabelsKey(sample.labels);
+        const key: string = this.labelSets.keyOf(sample.labels);
         let series:
           | {
               labels: PromQLLabels;
@@ -531,7 +538,7 @@ class PromQLEvaluation {
       parameter = this.evaluate(node.parameter, timeMs);
     }
 
-    return aggregate(node, input.samples, parameter, timeMs);
+    return aggregate(node, input.samples, parameter, timeMs, this.labelSets);
   }
 
   private evaluateBinary(node: PromQLBinary, timeMs: number): PromQLEvalValue {
@@ -568,6 +575,7 @@ class PromQLEvaluation {
           false,
           node.returnBool,
           timeMs,
+          this.labelSets,
         ),
       );
     }
@@ -584,6 +592,7 @@ class PromQLEvaluation {
           true,
           node.returnBool,
           timeMs,
+          this.labelSets,
         ),
       );
     }
@@ -605,24 +614,38 @@ class PromQLEvaluation {
       matchingLabels: [],
       include: [],
     };
+    // A series' signature under this node's matching: the node's, whatever the step.
+    const signature: (labels: PromQLLabels) => string = this.labelSets.madeBy(
+      node,
+      "signature",
+      (labels: PromQLLabels): string => {
+        return promQLMatchSignature(
+          labels,
+          matching.on,
+          matching.matchingLabels,
+        );
+      },
+    );
 
     switch (operator) {
       case PromQLBinaryOperator.And:
-        return vectorOf(setAnd(lhs.samples, rhs.samples, matching));
+        return vectorOf(setAnd(lhs.samples, rhs.samples, signature));
       case PromQLBinaryOperator.Or:
-        return vectorOf(setOr(lhs.samples, rhs.samples, matching));
+        return vectorOf(setOr(lhs.samples, rhs.samples, signature));
       case PromQLBinaryOperator.Unless:
-        return vectorOf(setUnless(lhs.samples, rhs.samples, matching));
+        return vectorOf(setUnless(lhs.samples, rhs.samples, signature));
       default: {
         const samples: Array<PromQLSample> = vectorBinop(
+          node,
           operator,
           lhs.samples,
           rhs.samples,
           matching,
-          node.returnBool,
+          signature,
           timeMs,
+          this.labelSets,
         );
-        assertUniqueLabelSets(samples);
+        assertUniqueLabelSets(samples, this.labelSets);
         return vectorOf(samples);
       }
     }
@@ -651,6 +674,7 @@ const vectorScalarBinop: (
   scalarOnLeft: boolean,
   returnBool: boolean,
   timeMs: number,
+  labelSets: PromQLLabelSets,
 ) => Array<PromQLSample> = (
   operator: PromQLBinaryOperator,
   samples: Array<PromQLSample>,
@@ -658,6 +682,7 @@ const vectorScalarBinop: (
   scalarOnLeft: boolean,
   returnBool: boolean,
   timeMs: number,
+  labelSets: PromQLLabelSets,
 ): Array<PromQLSample> => {
   const output: Array<PromQLSample> = [];
 
@@ -687,7 +712,7 @@ const vectorScalarBinop: (
     output.push({
       labels:
         dropsMetricName(operator) || returnBool
-          ? dropMetricName(sample.labels)
+          ? labelSets.withoutMetricName(sample.labels)
           : sample.labels,
       value,
       timestampMs: timeMs,
@@ -757,34 +782,47 @@ const resultLabels: (
 };
 
 const vectorBinop: (
+  node: PromQLBinary,
   operator: PromQLBinaryOperator,
   lhs: Array<PromQLSample>,
   rhs: Array<PromQLSample>,
   matching: PromQLVectorMatching,
-  returnBool: boolean,
+  signature: (labels: PromQLLabels) => string,
   timeMs: number,
+  labelSets: PromQLLabelSets,
 ) => Array<PromQLSample> = (
+  node: PromQLBinary,
   operator: PromQLBinaryOperator,
   lhs: Array<PromQLSample>,
   rhs: Array<PromQLSample>,
   matching: PromQLVectorMatching,
-  returnBool: boolean,
+  signature: (labels: PromQLLabels) => string,
   timeMs: number,
+  labelSets: PromQLLabelSets,
 ): Array<PromQLSample> => {
   if (lhs.length === 0 || rhs.length === 0) {
     return [];
   }
 
+  const returnBool: boolean = node.returnBool;
   const swapped: boolean =
     matching.cardinality === PromQLVectorMatchCardinality.OneToMany;
   // The "many" side is walked; the "one" side is looked up.
   const manySide: Array<PromQLSample> = swapped ? rhs : lhs;
   const oneSide: Array<PromQLSample> = swapped ? lhs : rhs;
-  const signature: (labels: PromQLLabels) => string = (
+  /*
+   * The labels each "many" series makes with each "one" series it is
+   * matched to: by the "many" series' labels, then the "one" series'.
+   */
+  const resultsOf: (
     labels: PromQLLabels,
-  ): string => {
-    return promQLMatchSignature(labels, matching.on, matching.matchingLabels);
-  };
+  ) => WeakMap<PromQLLabels, PromQLLabels> = labelSets.madeBy(
+    node,
+    "results",
+    (): WeakMap<PromQLLabels, PromQLLabels> => {
+      return new WeakMap();
+    },
+  );
 
   const oneBySignature: Map<string, PromQLSample> = new Map();
 
@@ -829,13 +867,21 @@ const vectorBinop: (
       continue;
     }
 
-    const labels: PromQLLabels = resultLabels(
+    const results: WeakMap<PromQLLabels, PromQLLabels> = resultsOf(
       sample.labels,
-      partner.labels,
-      operator,
-      matching,
-      returnBool,
     );
+    let labels: PromQLLabels | undefined = results.get(partner.labels);
+
+    if (!labels) {
+      labels = resultLabels(
+        sample.labels,
+        partner.labels,
+        operator,
+        matching,
+        returnBool,
+      );
+      results.set(partner.labels, labels);
+    }
 
     if (matching.cardinality === PromQLVectorMatchCardinality.OneToOne) {
       if (matched.has(key)) {
@@ -854,7 +900,7 @@ const vectorBinop: (
         matched.set(key, inserted);
       }
 
-      const labelsKey: string = promQLLabelsKey(labels);
+      const labelsKey: string = labelSets.keyOf(labels);
 
       if (inserted.has(labelsKey)) {
         throw new PromQLError(
@@ -874,35 +920,31 @@ const vectorBinop: (
 
 const signaturesOf: (
   samples: Array<PromQLSample>,
-  matching: PromQLVectorMatching,
+  signature: (labels: PromQLLabels) => string,
 ) => Array<string> = (
   samples: Array<PromQLSample>,
-  matching: PromQLVectorMatching,
+  signature: (labels: PromQLLabels) => string,
 ): Array<string> => {
   return samples.map((sample: PromQLSample): string => {
-    return promQLMatchSignature(
-      sample.labels,
-      matching.on,
-      matching.matchingLabels,
-    );
+    return signature(sample.labels);
   });
 };
 
 const setAnd: (
   lhs: Array<PromQLSample>,
   rhs: Array<PromQLSample>,
-  matching: PromQLVectorMatching,
+  signature: (labels: PromQLLabels) => string,
 ) => Array<PromQLSample> = (
   lhs: Array<PromQLSample>,
   rhs: Array<PromQLSample>,
-  matching: PromQLVectorMatching,
+  signature: (labels: PromQLLabels) => string,
 ): Array<PromQLSample> => {
   if (lhs.length === 0 || rhs.length === 0) {
     return [];
   }
 
-  const right: Set<string> = new Set<string>(signaturesOf(rhs, matching));
-  const leftSignatures: Array<string> = signaturesOf(lhs, matching);
+  const right: Set<string> = new Set<string>(signaturesOf(rhs, signature));
+  const leftSignatures: Array<string> = signaturesOf(lhs, signature);
 
   return lhs.filter((_sample: PromQLSample, index: number): boolean => {
     return right.has(leftSignatures[index]!);
@@ -912,14 +954,14 @@ const setAnd: (
 const setOr: (
   lhs: Array<PromQLSample>,
   rhs: Array<PromQLSample>,
-  matching: PromQLVectorMatching,
+  signature: (labels: PromQLLabels) => string,
 ) => Array<PromQLSample> = (
   lhs: Array<PromQLSample>,
   rhs: Array<PromQLSample>,
-  matching: PromQLVectorMatching,
+  signature: (labels: PromQLLabels) => string,
 ): Array<PromQLSample> => {
-  const left: Set<string> = new Set<string>(signaturesOf(lhs, matching));
-  const rightSignatures: Array<string> = signaturesOf(rhs, matching);
+  const left: Set<string> = new Set<string>(signaturesOf(lhs, signature));
+  const rightSignatures: Array<string> = signaturesOf(rhs, signature);
 
   return [
     ...lhs,
@@ -932,18 +974,18 @@ const setOr: (
 const setUnless: (
   lhs: Array<PromQLSample>,
   rhs: Array<PromQLSample>,
-  matching: PromQLVectorMatching,
+  signature: (labels: PromQLLabels) => string,
 ) => Array<PromQLSample> = (
   lhs: Array<PromQLSample>,
   rhs: Array<PromQLSample>,
-  matching: PromQLVectorMatching,
+  signature: (labels: PromQLLabels) => string,
 ): Array<PromQLSample> => {
   if (rhs.length === 0) {
     return lhs;
   }
 
-  const right: Set<string> = new Set<string>(signaturesOf(rhs, matching));
-  const leftSignatures: Array<string> = signaturesOf(lhs, matching);
+  const right: Set<string> = new Set<string>(signaturesOf(rhs, signature));
+  const leftSignatures: Array<string> = signaturesOf(lhs, signature);
 
   return lhs.filter((_sample: PromQLSample, index: number): boolean => {
     return !right.has(leftSignatures[index]!);
@@ -989,11 +1031,13 @@ const aggregate: (
   samples: Array<PromQLSample>,
   parameter: PromQLEvalValue | undefined,
   timeMs: number,
+  labelSets: PromQLLabelSets,
 ) => Array<PromQLSample> = (
   node: PromQLAggregate,
   samples: Array<PromQLSample>,
   parameter: PromQLEvalValue | undefined,
   timeMs: number,
+  labelSets: PromQLLabelSets,
 ): Array<PromQLSample> => {
   const operator: PromQLAggregateOperator = node.operator;
 
@@ -1053,21 +1097,33 @@ const aggregate: (
     string,
     { labels: PromQLLabels; members: Array<PromQLSample> }
   > = new Map();
+  // A series' group labels and their key: the node's grouping, whatever the step.
+  const groupOf: (labels: PromQLLabels) => {
+    labels: PromQLLabels;
+    key: string;
+  } = labelSets.madeBy(
+    node,
+    "group",
+    (labels: PromQLLabels): { labels: PromQLLabels; key: string } => {
+      const kept: PromQLLabels = groupingLabels(
+        labels,
+        node.grouping,
+        node.without,
+      );
+
+      return { labels: kept, key: labelSets.keyOf(kept) };
+    },
+  );
 
   for (const sample of samples) {
-    const labels: PromQLLabels = groupingLabels(
-      sample.labels,
-      node.grouping,
-      node.without,
-    );
-    const key: string = promQLLabelsKey(labels);
+    const of: { labels: PromQLLabels; key: string } = groupOf(sample.labels);
     let group:
       | { labels: PromQLLabels; members: Array<PromQLSample> }
-      | undefined = groups.get(key);
+      | undefined = groups.get(of.key);
 
     if (!group) {
-      group = { labels, members: [] };
-      groups.set(key, group);
+      group = { labels: of.labels, members: [] };
+      groups.set(of.key, group);
     }
 
     group.members.push(sample);
@@ -1491,7 +1547,7 @@ export default class PromQLEngine {
             : [];
 
       for (const sample of samples) {
-        const key: string = promQLLabelsKey(sample.labels);
+        const key: string = evaluation.labelSets.keyOf(sample.labels);
         let entry: PromQLMatrixResultSeries | undefined = series.get(key);
 
         if (!entry) {

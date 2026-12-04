@@ -122,6 +122,21 @@ Cada ID por el que una solicitud filtra o que escribe - `_id`, un campo como `mo
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
 
+### Contar por grupo
+
+`POST /api/<resource>/count-by-group` indica, en una sola solicitud, cuántos de los registros que coinciden con una `query` tienen cada valor de uno a tres campos: los monitores de cada estado, por ejemplo, y cuántos de ellos están en pausa. Nombra los campos en `groupBy`, cada uno una vez:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+La respuesta es `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: el valor de cada grupo en cada campo, y cuántos registros lo tienen. Un valor es JSON: un ID como texto, una fecha como texto ISO, `null` si no hay ninguno. Los grupos más grandes van primero, como mucho 1000 de ellos, y `hasMore` es `true` cuando había más.
+
+Se puede agrupar por un campo con pocos valores: el ID de otro registro, un interruptor, un texto corto como un estado o un tipo, o un número. El propio `_id` del registro, un campo único de cada registro, un secreto y una fecha no, y un `groupBy` que nombre uno de ellos se rechaza con un `400`, igual que uno que no nombre ningún campo, más de tres o uno dos veces. Un campo que no puedes leer se rechaza con un `422`, como se rechazaría una lista que lo seleccionara. Como `/count`, solo cuenta los registros que puedes leer: un incidente privado solo para quienes pueden verlo. Algunos recursos rechazan un recuento por grupo con un `400`, entre ellos las alertas: sus lecturas ocultan registros a algunos lectores de formas que un recuento por grupo no puede seguir. Cuéntalos con `/count`, un valor cada vez. La [referencia completa de la API](/reference) enumera los campos por los que se puede agrupar cada recurso.
+
 ### Códigos de estado
 
 | Código | Qué significa | Más información |

@@ -21,6 +21,12 @@ import type { SpyInstance } from "jest-mock";
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * The Events page (NetworkEventsView), rendered, in both of its places: the
@@ -635,6 +641,8 @@ function urlOf(route: Route): URL {
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
   jest.setSystemTime(NOW);
+  // The set-up guide's looks come exactly on their interval.
+  tickOnTheInterval();
   OneUptimeDate.setUserTimezone(Timezone.UTC);
   jest
     .spyOn(OneUptimeDate, "getUserPrefers12HourFormat")
@@ -660,6 +668,7 @@ afterEach(() => {
   jest.restoreAllMocks();
   jest.useRealTimers();
   OneUptimeDate.setUserTimezone(null);
+  resetTabVisibility();
 });
 
 describe("the network's Events page", () => {
@@ -1585,28 +1594,75 @@ describe("a page with nothing to list says why", () => {
     expect(createAlertButton()).toBeInTheDocument();
   });
 
-  test("the guide does not ask while nobody is looking at the tab", async () => {
+  /*
+   * #12692: hidden, the guide asks nothing however long; shown again, it
+   * asks once at once - the message may have arrived meanwhile - and on
+   * its interval after that.
+   */
+  test("the guide does not ask while nobody is looking at the tab: hidden for an hour, nothing; shown again, once at once, and again fifteen seconds later", async () => {
     await renderView(NETWORK);
 
-    const visibility: SpyInstance<() => DocumentVisibilityState> = jest
-      .spyOn(document, "visibilityState", "get")
-      .mockReturnValue("hidden");
     const requestsBefore: number = logsListMock.mock.calls.length;
 
-    await act(async () => {
-      jest.advanceTimersByTime(NETWORK_EVENTS_SETUP_POLL_IN_MS * 4);
-    });
-    await flush();
+    await setTabVisibility("hidden");
+    await advance(60 * 60 * 1000);
 
     expect(logsListMock.mock.calls.length).toBe(requestsBefore);
 
-    visibility.mockReturnValue("visible");
-    await act(async () => {
-      jest.advanceTimersByTime(NETWORK_EVENTS_SETUP_POLL_IN_MS);
-    });
-    await flush();
+    await setTabVisibility("visible");
 
-    expect(logsListMock.mock.calls.length).toBeGreaterThan(requestsBefore);
+    // One look's requests, made at once.
+    const oneLook: number = logsListMock.mock.calls.length - requestsBefore;
+    expect(oneLook).toBeGreaterThan(0);
+
+    await advance(NETWORK_EVENTS_SETUP_POLL_IN_MS - 1);
+    expect(logsListMock.mock.calls.length).toBe(requestsBefore + oneLook);
+
+    await advance(1);
+    expect(logsListMock.mock.calls.length).toBe(requestsBefore + 2 * oneLook);
+  });
+
+  test("a look for the first message that outlasts the interval is left to land: no look starts on top of it", async () => {
+    await renderView(NETWORK);
+
+    // From now on the counts' requests wait until the test answers them.
+    const answers: Array<() => void> = [];
+    apiPostMock.mockImplementation((args: unknown) => {
+      return new Promise((resolve: (value: unknown) => void) => {
+        answers.push(() => {
+          resolve(answerFacets(args));
+        });
+      });
+    });
+
+    const requestsBefore: number = logsListMock.mock.calls.length;
+
+    await advance(NETWORK_EVENTS_SETUP_POLL_IN_MS);
+
+    // What one look asks before it waits for its counts.
+    const oneLook: number = logsListMock.mock.calls.length - requestsBefore;
+    expect(oneLook).toBeGreaterThan(0);
+
+    // A minute goes by while it runs: not a look among them.
+    await advance(4 * NETWORK_EVENTS_SETUP_POLL_IN_MS);
+    expect(logsListMock.mock.calls.length).toBe(requestsBefore + oneLook);
+
+    // It answers, all of it.
+    while (answers.length > 0) {
+      await act(async () => {
+        for (const answer of answers.splice(0)) {
+          answer();
+        }
+      });
+      await flush();
+    }
+
+    const requestsAfter: number = logsListMock.mock.calls.length;
+
+    // The next look comes on the next tick, not the four it skipped.
+    await advance(NETWORK_EVENTS_SETUP_POLL_IN_MS);
+    expect(logsListMock.mock.calls.length).toBe(requestsAfter + oneLook);
+    expect(screen.getByTestId("syslog-setup-guide")).toBeInTheDocument();
   });
 
   test("a look for the first message that fails changes nothing, and the next one is made", async () => {

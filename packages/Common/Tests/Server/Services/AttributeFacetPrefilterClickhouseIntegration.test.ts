@@ -80,7 +80,8 @@ const SPARSE_KEY: string = "messaging.system";
 // The index hint as rowsWithAttribute writes it, and the prefilter it replaced.
 const HINT: RegExp =
   /indexHint\(hasAny\(attributeKeys, \{p\d+:Array\(String\)\}\)\)/g;
-const ATTRIBUTE_KEYS_INDEX_LINE: RegExp = /Name: idx_attribute_keys\s*$/;
+// Either index over the rows' attribute keys (#12623 added the map's own).
+const ATTRIBUTE_KEYS_INDEX_LINE: RegExp = /Name: idx_attribute_(map_)?keys\s*$/;
 
 interface Read {
   query: string;
@@ -260,8 +261,26 @@ async function granulesOfAttributeKeys(read: Read): Promise<Granules> {
     return row.explain;
   });
   const granules: Granules = { kept: 0, of: 0 };
+  /*
+   * Per read: the granules handed to the first key index, and those the
+   * last one keeps. idx_attribute_map_keys (#12623) prunes by the same keys
+   * before idx_attribute_keys, which is then handed only what it kept.
+   */
+  let current: Granules | null = null;
+  const addRead: () => void = (): void => {
+    if (current) {
+      granules.kept += current.kept;
+      granules.of += current.of;
+      current = null;
+    }
+  };
 
   for (const [index, line] of lines.entries()) {
+    if (line.includes("ReadFromMergeTree")) {
+      addRead();
+      continue;
+    }
+
     if (!ATTRIBUTE_KEYS_INDEX_LINE.test(line)) {
       continue;
     }
@@ -272,12 +291,14 @@ async function granulesOfAttributeKeys(read: Read): Promise<Granules> {
       );
 
       if (found) {
-        granules.kept += Number(found[1]);
-        granules.of += Number(found[2]);
+        const handed: number = current ? current.of : Number(found[2]);
+        current = { kept: Number(found[1]), of: handed };
         break;
       }
     }
   }
+
+  addRead();
 
   return granules;
 }

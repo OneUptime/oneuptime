@@ -1,9 +1,7 @@
 import WorkspaceUserGroup from "Common/Models/DatabaseModels/WorkspaceUserGroup";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { WORKSPACE_USER_GROUP_CHECK_EVERY_MINUTES } from "Common/Types/Workspace/WorkspaceUserGroup";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import slugify from "Common/Server/Types/MarkdownSlugify";

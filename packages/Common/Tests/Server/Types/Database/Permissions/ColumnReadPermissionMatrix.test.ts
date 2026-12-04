@@ -13,11 +13,11 @@ import WorkspaceNotificationLog from "../../../../../Models/DatabaseModels/Works
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ObjectID from "../../../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   PermissionProps,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import APIKeyAccessPermission from "../../../../../Server/Utils/APIKey/AccessPermission";
 import UserPermissionUtil from "../../../../../Server/Utils/UserPermission/UserPermission";
 import { describe, expect, test } from "@jest/globals";

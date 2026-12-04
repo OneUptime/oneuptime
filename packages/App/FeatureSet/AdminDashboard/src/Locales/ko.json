@@ -1868,6 +1868,9 @@
   "You can save the current table settings as a new view.": "현재 표 설정을 새 보기로 저장할 수 있습니다.",
   "Saved view: {{name}}": "저장된 보기: {{name}}",
   "Clear saved view": "저장된 보기 지우기",
+  "Saved view: {{name}} (unsaved changes)": "저장된 보기: {{name}} (저장되지 않은 변경 사항)",
+  "Unsaved changes": "저장되지 않은 변경 사항",
+  "Discard Changes": "변경 사항 취소",
   "You don't have permission to create these. Ask a Project Admin for access.": "이 항목을 만들 권한이 없습니다. 프로젝트 관리자에게 액세스 권한을 요청하세요.",
   "You don't have access to this list": "이 목록에 액세스할 권한이 없습니다",
   "Ask a Project Admin for access.": "프로젝트 관리자에게 액세스 권한을 요청하세요.",
@@ -5050,5 +5053,10 @@
   "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's replicaCount to {{copies}} and its networkDevicePollConcurrency to {{value}} in the Helm values, and give it the CPU to match.": "이 프로브는 1분에 {{polls}}를 폴링하지만, 각 디바이스를 설정한 빈도로 폴링하려면 1분에 {{due}}를 폴링해야 합니다. 따라잡으려면 Helm 값에서 프로브의 replicaCount를 {{copies}}(으)로, networkDevicePollConcurrency를 {{value}}(으)로 설정하고, 그에 맞는 CPU를 할당하세요.",
   "It polls {{polls}} a minute and needs to poll only {{due}} a minute to poll each as often as set, so it is catching up: nothing on it needs to change.": "이 프로브는 1분에 {{polls}}를 폴링하며, 각 디바이스를 설정한 빈도로 폴링하는 데 필요한 1분에 {{due}}보다 많으므로 따라잡는 중입니다. 프로브에서 바꿀 것은 없습니다.",
   "Fast Model Cost Per Million Tokens (USD Cents)": "빠른 모델의 백만 토큰당 비용 (USD 센트)",
-  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "빠른 모델 호출의 백만 토큰당 비용(USD 센트)입니다. 비워 두면 백만 토큰당 비용으로 청구됩니다."
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "빠른 모델 호출의 백만 토큰당 비용(USD 센트)입니다. 비워 두면 백만 토큰당 비용으로 청구됩니다.",
+  "Monitor Status History": "모니터 상태 기록",
+  "How long this server keeps each monitor's status changes and feed. Uptime and SLOs are worked out from them. Older ones are deleted every day and can't be brought back.": "이 서버가 각 모니터의 상태 변경과 피드를 보관하는 기간입니다. 가동 시간과 SLO는 이를 바탕으로 계산됩니다. 오래된 항목은 매일 삭제되며 복구할 수 없습니다.",
+  "Edit Monitor Status History Retention": "모니터 상태 기록 보존 편집",
+  "Status Changes": "상태 변경",
+  "A monitor's current status and last 90 days of changes always stay. Every length keeps what SLOs measure; uptime further back counts what's kept.": "모니터의 현재 상태와 최근 90일의 변경은 항상 남습니다. 어느 기간이든 SLO가 측정하는 범위는 보관되며, 그보다 이전의 가동 시간은 보관된 것만으로 계산됩니다."
 }

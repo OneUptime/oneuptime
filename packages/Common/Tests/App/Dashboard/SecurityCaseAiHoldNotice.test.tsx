@@ -51,6 +51,12 @@ import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import { SecurityCaseAiHoldOutcome } from "../../../Types/SecurityCase/SecurityCaseAiHold";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 const CASE_ID: ObjectID = new ObjectID("c4500000-0000-4000-8000-000000000001");
 
@@ -73,28 +79,38 @@ function ended(outcome: SecurityCaseAiHoldOutcome): Hold {
   return { outcome, until: null };
 }
 
+// The case as a read of it answers, with this hold.
+function caseRow(answer: Hold): SecurityCase {
+  const row: SecurityCase = new SecurityCase(CASE_ID);
+
+  if (answer.outcome) {
+    row.aiHoldOutcome = answer.outcome;
+  }
+
+  if (answer.until) {
+    row.aiHoldUntil = answer.until;
+  }
+
+  return row;
+}
+
 beforeEach(() => {
   holds = [];
   lastHold = { outcome: null, until: null };
   reads = [];
+  /*
+   * The read every 15 seconds is spread by up to 10% either way; pinned at
+   * the middle, it comes exactly on its interval, as these tests expect.
+   */
+  tickOnTheInterval();
 
   jest.spyOn(ModelAPI, "getItem").mockImplementation((async (args: {
     id: ObjectID;
     select: Record<string, unknown>;
   }) => {
     reads.push({ id: args.id, select: args.select });
-    const answer: Hold = holds.shift() || lastHold;
-    const row: SecurityCase = new SecurityCase(CASE_ID);
 
-    if (answer.outcome) {
-      row.aiHoldOutcome = answer.outcome;
-    }
-
-    if (answer.until) {
-      row.aiHoldUntil = answer.until;
-    }
-
-    return row;
+    return caseRow(holds.shift() || lastHold);
   }) as never);
 
   pageNow = jest
@@ -106,6 +122,7 @@ afterEach(() => {
   cleanup();
   jest.useRealTimers();
   jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 function shownTime(at: Date): string {
@@ -266,5 +283,89 @@ describe("a case OneUptime AI is responding first to", () => {
     ).toBeNull();
     expect(reads).toHaveLength(3);
     expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+});
+
+/*
+ * #12692: THE HOLD IS READ AGAIN ONLY WHILE ITS TAB IS SHOWN. The read every
+ * 15 seconds ran on a setInterval of its own, on and on in a tab left hidden
+ * for as long as the case was held. It runs on useVisibilityAwareInterval
+ * now: nothing while the tab is hidden, once when it is shown again, and
+ * nothing more while a read outlasts the 15 seconds.
+ */
+describe("while its tab is hidden", () => {
+  const MINUTE: number = 60_000;
+  const until: Date = OneUptimeDate.addRemoveMinutes(
+    OneUptimeDate.getCurrentDate(),
+    8,
+  );
+
+  test("hidden for an hour it reads nothing; shown again, once at once, and again 15 seconds later", async () => {
+    jest.useFakeTimers();
+    lastHold = held(until);
+
+    render(<SecurityCaseAiHoldNotice caseId={CASE_ID} />);
+    await settle();
+    expect(
+      screen.getByTestId(SECURITY_CASE_AI_HOLD_NOTICE_TEST_ID),
+    ).toBeInTheDocument();
+    expect(reads).toHaveLength(1);
+
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE);
+    expect(reads).toHaveLength(1);
+
+    await setTabVisibility("visible");
+    expect(reads).toHaveLength(2);
+
+    await advance(SECURITY_CASE_AI_HOLD_NOTICE_REFRESH_MS - 1_000);
+    expect(reads).toHaveLength(2);
+    await advance(1_000);
+    expect(reads).toHaveLength(3);
+  });
+
+  test("a read that outlasts the 15 seconds is left to land: no read starts on top of it", async () => {
+    jest.useFakeTimers();
+    lastHold = held(until);
+    const onChanged: ReturnType<typeof jest.fn> = jest.fn();
+
+    render(<SecurityCaseAiHoldNotice caseId={CASE_ID} onChanged={onChanged} />);
+    await settle();
+    expect(reads).toHaveLength(1);
+
+    // From now on a read answers only when the test says: the hold ended.
+    const answers: Array<() => void> = [];
+    jest.spyOn(ModelAPI, "getItem").mockImplementation(((args: {
+      id: ObjectID;
+      select: Record<string, unknown>;
+    }) => {
+      reads.push({ id: args.id, select: args.select });
+
+      return new Promise((resolve: (value: unknown) => void) => {
+        answers.push((): void => {
+          resolve(caseRow(ended(SecurityCaseAiHoldOutcome.Resolved)));
+        });
+      });
+    }) as never);
+
+    await advance(SECURITY_CASE_AI_HOLD_NOTICE_REFRESH_MS);
+    expect(reads).toHaveLength(2);
+
+    // A minute goes by while it runs: not a read among them.
+    await advance(4 * SECURITY_CASE_AI_HOLD_NOTICE_REFRESH_MS);
+    expect(reads).toHaveLength(2);
+
+    await act(async () => {
+      answers.shift()!();
+    });
+    await settle();
+
+    // It lands: the notice goes, the page hears of it once, and the reads stop.
+    expect(
+      screen.queryByTestId(SECURITY_CASE_AI_HOLD_NOTICE_TEST_ID),
+    ).toBeNull();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    await advance(4 * SECURITY_CASE_AI_HOLD_NOTICE_REFRESH_MS);
+    expect(reads).toHaveLength(2);
   });
 });

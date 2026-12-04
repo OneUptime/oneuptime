@@ -115,7 +115,7 @@ describe("a read of lines", () => {
       expect.arrayContaining([
         "checkout",
         "service_name",
-        "^(?s:GET|POST)$",
+        "(?s)\\A(?:GET|POST)\\z",
         "http_method",
       ]),
     );

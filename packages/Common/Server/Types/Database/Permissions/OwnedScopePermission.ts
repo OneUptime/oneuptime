@@ -36,10 +36,8 @@ import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import HeldPermissionsUtil from "../../../../Types/HeldPermissions";
 import ObjectID from "../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 import LabelAccess, {
   RecordOwners,
 } from "../../../../Types/LabelAccess/LabelAccess";
@@ -1361,6 +1359,21 @@ export default class OwnedScopePermission {
     const title: string = model.getTableColumnMetadata(column)?.title || column;
 
     return `Your access lets you read the ${title} only of the ${model.pluralName} you or your teams own, so you cannot sort or filter ${model.pluralName} by it.`;
+  }
+
+  /*
+   * How a grouped count by a column kept to the owners is refused
+   * (DatabaseService.countByGroup): its groups would say what the column
+   * holds on the records the caller does not own.
+   */
+  public static getColumnKeptToOwnersGroupRefusal(
+    modelType: { new (): BaseModel },
+    column: string,
+  ): string {
+    const model: BaseModel = new modelType();
+    const title: string = model.getTableColumnMetadata(column)?.title || column;
+
+    return `Your access lets you read the ${title} only of the ${model.pluralName} you or your teams own, so you cannot count ${model.pluralName} by it.`;
   }
 
   /*

@@ -12,10 +12,10 @@ import PermissionScope from "../../../Types/Database/AccessControl/PermissionSco
 import Dictionary from "../../../Types/Dictionary";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   PermissionProps,
   UserPermission,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import UserType from "../../../Types/UserType";
 import { ON_HIGHEST_PLAN } from "../TestingUtils/RequestPlan";
 import { describe, expect, jest, test } from "@jest/globals";

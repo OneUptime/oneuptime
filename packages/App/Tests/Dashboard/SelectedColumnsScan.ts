@@ -13,10 +13,10 @@ import HeldPermissionsUtil, {
 } from "Common/Types/HeldPermissions";
 import ObjectID from "Common/Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   UserPermission,
   UserTenantAccessPermission,
 } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import fs from "fs";
 import path from "path";
 

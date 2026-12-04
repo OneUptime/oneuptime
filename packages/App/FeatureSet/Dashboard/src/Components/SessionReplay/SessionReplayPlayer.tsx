@@ -34,6 +34,7 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import URL from "Common/Types/API/URL";
 import Route from "Common/Types/API/Route";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -1542,72 +1543,72 @@ const SessionReplayPlayer: FunctionComponent<SessionReplayPlayerProps> = (
     manifest !== null && isManifestRecordingLive(manifest);
   const viewId: string = manifest?.viewId ?? "";
 
-  useEffect(() => {
-    if (!isAwaitingFinalization) {
-      return;
-    }
+  /*
+   * Counts up whenever what the poll follows changes - the session, its
+   * view, the backend store, the wait for the finalized header - and when
+   * the player goes, so a refresh that answers after that is dropped.
+   */
+  const manifestPollGenerationRef: React.MutableRefObject<number> =
+    useRef<number>(0);
 
-    let isCancelled: boolean = false;
-    let isInFlight: boolean = false;
+  const poll: () => Promise<void> = async (): Promise<void> => {
+    const generation: number = manifestPollGenerationRef.current;
 
-    const poll: () => Promise<void> = async (): Promise<void> => {
-      if (isInFlight) {
+    try {
+      const refreshed: SessionReplayManifest = await fetchManifest({
+        rumApplicationId: rumApplicationIdString,
+        sessionId: sessionId,
+        refresh: { viewId: viewId },
+      });
+
+      if (generation !== manifestPollGenerationRef.current) {
         return;
       }
 
-      isInFlight = true;
+      /* The server echoes the same viewId; keep ours if it sent none. */
+      setManifest((previous: SessionReplayManifest | null) => {
+        return {
+          ...refreshed,
+          viewId: refreshed.viewId || previous?.viewId || "",
+        };
+      });
 
-      try {
-        const refreshed: SessionReplayManifest = await fetchManifest({
-          rumApplicationId: rumApplicationIdString,
-          sessionId: sessionId,
-          refresh: { viewId: viewId },
+      const tab: SessionReplayManifestTab | null = findTab(
+        refreshed,
+        activeTabIdRef.current,
+      );
+
+      if (engineRef.current && tab && tab.chunks.length > 0) {
+        engineRef.current.dispatch({
+          type: "APPEND_ENTRIES",
+          entries: tab.chunks,
         });
-
-        if (isCancelled) {
-          return;
-        }
-
-        /* The server echoes the same viewId; keep ours if it sent none. */
-        setManifest((previous: SessionReplayManifest | null) => {
-          return {
-            ...refreshed,
-            viewId: refreshed.viewId || previous?.viewId || "",
-          };
-        });
-
-        const tab: SessionReplayManifestTab | null = findTab(
-          refreshed,
-          activeTabIdRef.current,
-        );
-
-        if (engineRef.current && tab && tab.chunks.length > 0) {
-          engineRef.current.dispatch({
-            type: "APPEND_ENTRIES",
-            entries: tab.chunks,
-          });
-        }
-
-        backendStore?.setSessionBounds({
-          endTimeUnixMs: refreshed.endTimeUnixMs,
-          isFinalized: refreshed.isFinalized,
-          isRecordingLive: isManifestRecordingLive(refreshed),
-          traceIds: refreshed.details.traceIds,
-        });
-      } catch {
-        /* A missed poll is retried on the next tick; the footage is unchanged. */
-      } finally {
-        isInFlight = false;
       }
-    };
 
-    const timer: ReturnType<typeof setInterval> = setInterval((): void => {
-      void poll();
-    }, LIVE_MANIFEST_POLL_MS);
+      backendStore?.setSessionBounds({
+        endTimeUnixMs: refreshed.endTimeUnixMs,
+        isFinalized: refreshed.isFinalized,
+        isRecordingLive: isManifestRecordingLive(refreshed),
+        traceIds: refreshed.details.traceIds,
+      });
+    } catch {
+      /* A missed poll is retried on the next tick; the footage is unchanged. */
+    }
+  };
 
+  /*
+   * The manifest is read again every 30 seconds while its header is
+   * provisional, paused while the tab is hidden (#12692): one refresh on
+   * coming back, and none while the last one is still out.
+   */
+  useVisibilityAwareInterval(
+    poll,
+    isAwaitingFinalization ? LIVE_MANIFEST_POLL_MS : null,
+  );
+
+  useEffect(() => {
     return () => {
-      isCancelled = true;
-      clearInterval(timer);
+      manifestPollGenerationRef.current += 1;
     };
   }, [
     isAwaitingFinalization,

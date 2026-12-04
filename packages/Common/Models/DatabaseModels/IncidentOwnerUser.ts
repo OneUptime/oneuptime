@@ -72,6 +72,15 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   pluralName: "Incident User Owners",
   icon: IconProp.Signal,
   tableDescription: "Add users as owners to your incidents.",
+  /*
+   * An owner added or taken off shows at once on an open list of incidents
+   * (#12591). Not an update: what is changed of an owner in place - whether
+   * they were told - shows nowhere a list reads.
+   */
+  enableRealtimeEventsOn: {
+    create: true,
+    delete: true,
+  },
 })
 @Entity({
   name: "IncidentOwnerUser",

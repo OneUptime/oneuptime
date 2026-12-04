@@ -1868,6 +1868,9 @@
   "You can save the current table settings as a new view.": "You can save the current table settings as a new view.",
   "Saved view: {{name}}": "Saved view: {{name}}",
   "Clear saved view": "Clear saved view",
+  "Saved view: {{name}} (unsaved changes)": "Saved view: {{name}} (unsaved changes)",
+  "Unsaved changes": "Unsaved changes",
+  "Discard Changes": "Discard Changes",
   "You don't have permission to create these. Ask a Project Admin for access.": "You don't have permission to create these. Ask a Project Admin for access.",
   "You don't have access to this list": "You don't have access to this list",
   "Ask a Project Admin for access.": "Ask a Project Admin for access.",
@@ -5050,5 +5053,10 @@
   "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's replicaCount to {{copies}} and its networkDevicePollConcurrency to {{value}} in the Helm values, and give it the CPU to match.": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's replicaCount to {{copies}} and its networkDevicePollConcurrency to {{value}} in the Helm values, and give it the CPU to match.",
   "It polls {{polls}} a minute and needs to poll only {{due}} a minute to poll each as often as set, so it is catching up: nothing on it needs to change.": "It polls {{polls}} a minute and needs to poll only {{due}} a minute to poll each as often as set, so it is catching up: nothing on it needs to change.",
   "Fast Model Cost Per Million Tokens (USD Cents)": "Fast Model Cost Per Million Tokens (USD Cents)",
-  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens."
+  "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.": "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.",
+  "Monitor Status History": "Monitor Status History",
+  "How long this server keeps each monitor's status changes and feed. Uptime and SLOs are worked out from them. Older ones are deleted every day and can't be brought back.": "How long this server keeps each monitor's status changes and feed. Uptime and SLOs are worked out from them. Older ones are deleted every day and can't be brought back.",
+  "Edit Monitor Status History Retention": "Edit Monitor Status History Retention",
+  "Status Changes": "Status Changes",
+  "A monitor's current status and last 90 days of changes always stay. Every length keeps what SLOs measure; uptime further back counts what's kept.": "A monitor's current status and last 90 days of changes always stay. Every length keeps what SLOs measure; uptime further back counts what's kept."
 }

@@ -107,6 +107,7 @@ import {
   toLogRetentionServerValue,
 } from "../../Types/Retention/LogRetention";
 import { FULL_CHECK_RETENTION } from "../../Types/Retention/StoredCheckRetention";
+import { MONITOR_STATUS_HISTORY_RETENTION } from "../../Types/Retention/MonitorStatusHistoryRetention";
 import HashedString from "../../Types/HashedString";
 import { MasterApiKeyState } from "../../Types/MasterApiKey/MasterApiKeyAnswer";
 import MasterApiKey from "../Utils/MasterApiKey";
@@ -720,15 +721,22 @@ export class Service extends DatabaseService<Model> {
   /*
    * How long a self-hosted server keeps its notification logs and its run
    * logs (issue #12202, Types/Retention/LogRetention), and its checks in full
-   * (issue #12203, Types/Retention/StoredCheckRetention): each one of its
-   * choices, or empty (null, "" or 0) to keep every log of the kind, or every
-   * check in full, stored as null. Any other number is refused: a typo must
-   * never delete or trim more than was meant. A write that names none of
-   * them is not judged on them.
+   * (issue #12203, Types/Retention/StoredCheckRetention), and how long a
+   * server keeps its monitors' status history (issue #12211, Types/
+   * Retention/MonitorStatusHistoryRetention): each one of its choices, or
+   * empty (null, "" or 0) to keep every log of the kind, every check in
+   * full, or every status change, stored as null. Any other number is
+   * refused: a typo must never delete or trim more than was meant, and no
+   * status history shorter than an SLO looks back can be picked. A write
+   * that names none of them is not judged on them.
    */
   public static applyLogRetentionRules(data: Record<string, unknown>): void {
     const lengths: ReadonlyArray<RetentionLengthChoices & { column: string }> =
-      [...LOG_RETENTION_POLICIES, FULL_CHECK_RETENTION];
+      [
+        ...LOG_RETENTION_POLICIES,
+        FULL_CHECK_RETENTION,
+        MONITOR_STATUS_HISTORY_RETENTION,
+      ];
 
     for (const policy of lengths) {
       if (data[policy.column] === undefined) {

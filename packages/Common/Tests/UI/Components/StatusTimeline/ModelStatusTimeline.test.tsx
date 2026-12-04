@@ -789,6 +789,33 @@ describe("creating a status event", () => {
     expect(timelineReads().length).toBe(4);
   });
 
+  test("the form is named and found by its table's name, whatever a minified build calls the class (#12419)", async () => {
+    const name: PropertyDescriptor | undefined =
+      Object.getOwnPropertyDescriptor(MonitorStatusTimeline, "name");
+
+    try {
+      Object.defineProperty(MonitorStatusTimeline, "name", {
+        value: "e",
+        configurable: true,
+      });
+
+      await renderMonitor();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Create Monitor Status Event" }),
+      );
+
+      const formProps: Record<string, unknown> = createModalProps?.[
+        "formProps"
+      ] as Record<string, unknown>;
+
+      expect(formProps["id"]).toBe("create-MonitorStatusTimeline-from");
+      expect(formProps["name"]).toBe("create-MonitorStatusTimeline-from");
+    } finally {
+      Object.defineProperty(MonitorStatusTimeline, "name", name!);
+    }
+  });
+
   test("hands the page's onBeforeCreate the new row", async () => {
     const onBeforeCreate: MockFunction =
       getJestMockFunction().mockImplementation(

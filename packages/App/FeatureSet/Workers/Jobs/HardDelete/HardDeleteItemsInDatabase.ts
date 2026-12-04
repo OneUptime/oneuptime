@@ -23,22 +23,23 @@ import { TablePurgedTable } from "Common/Server/Utils/Retention/TablePurgeWalk";
 /*
  * How long this server keeps its notification and run logs (#12202) and
  * OneUptime AI's history (#12205), as its master admin set it, where
- * billing is off: OneUptime Cloud's tables keep their own windows. A read that fails leaves the run to the
- * services' own windows - no log is deleted by a length that could not be
- * read - and the next run reads it again.
+ * billing is off: OneUptime Cloud's tables keep their own windows. How long
+ * it keeps its monitors' status history (#12211), on every installation,
+ * OneUptime Cloud included (ServerLogRetention.forPurge). A read that fails
+ * leaves the run to the services' own windows - no row is deleted by a
+ * length that could not be read - and the next run reads it again.
  */
 async function readServerLogRetention(): Promise<
   OlderRowsPurgeLogRetention | undefined
 > {
-  if (IsBillingEnabled) {
-    return undefined;
-  }
-
   try {
-    return await ServerLogRetention.read();
+    return ServerLogRetention.forPurge(
+      await ServerLogRetention.read(),
+      IsBillingEnabled,
+    );
   } catch (error) {
     logger.error(
-      "Retention: reading how long this server keeps its notification and run logs and AI history failed. They are kept this run.",
+      "Retention: reading how long this server keeps its notification and run logs, AI history and monitor status history failed. They are kept this run.",
     );
     logger.error(error);
     return undefined;
@@ -107,7 +108,8 @@ RunCron(
  * (DatabaseService.hardDeleteItemsOlderThanInDays), most only where billing
  * is on, some on every install; where billing is off, the notification and
  * run logs (#12202) and OneUptime AI's history (#12205) as long as the
- * server's master admin set. See
+ * server's master admin set; and on every install, the monitors' status
+ * history once the master admin picks a length for it (#12211). See
  * OlderRowsPurge for which rows, how, and why (issue #8894).
  *
  * Daily, a bounded amount of work a run: 1,000 rows a statement, within a

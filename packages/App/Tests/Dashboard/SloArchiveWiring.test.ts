@@ -3,8 +3,10 @@ import fs from "fs";
 import path from "path";
 import {
   getSloListBaseQuery,
+  getSloStatusSummaryQuery,
   SLOS_TABLE_ID,
 } from "../../FeatureSet/Dashboard/src/Components/Slo/SloStatusSummaryTiles";
+import ObjectID from "Common/Types/ObjectID";
 import {
   SLO_ARCHIVE_CARD_DESCRIPTION,
   SLO_ARCHIVE_CONFIRM_MESSAGE,
@@ -114,7 +116,7 @@ describe("the live SLO list leaves archived SLOs out", () => {
 
     expect(SLOS_CODE).toContain(
       squash(
-        "<SloStatusSummaryCards projectId={ProjectUtil.getCurrentProjectId()!} facetSelections={facetSelections} facetOperators={facetOperators} onTileClick={onSummaryTileClick} refreshToken={summaryRefreshCount.toString()} />",
+        "<SloStatusSummaryCards projectId={ProjectUtil.getCurrentProjectId()!} facetSelections={facetSelections} facetOperators={facetOperators} onTileClick={onSummaryTileClick} refreshToken={firstRun.refreshToken} />",
       ),
     );
     expect(SLOS_CODE).toContain("applySloStatusSummaryTile({");
@@ -137,7 +139,12 @@ describe("the live SLO list leaves archived SLOs out", () => {
     expect(SLOS_TABLE_ID).toBe("slos-table");
   });
 
-  test("the strip counts from the tiles' own queries, scoped to the project", () => {
+  /*
+   * One grouped count of the project's live SLOs, which every tile's own
+   * query narrows (#12442): it starts from the list's base query, so it
+   * counts no archived SLO the table would not show.
+   */
+  test("the strip counts the project's live SLOs, in one grouped read", () => {
     const stripCode: string = readCode(
       "Components",
       "Slo",
@@ -146,24 +153,50 @@ describe("the live SLO list leaves archived SLOs out", () => {
 
     expect(stripCode).toContain(
       squash(
-        "query: { ...getSloStatusSummaryTileQuery(tile), projectId: props.projectId, },",
+        "await ModelAPI.countByGroup<ServiceLevelObjective>({ modelType: ServiceLevelObjective, query: getSloStatusSummaryQuery(props.projectId), groupBy: SLO_STATUS_SUMMARY_GROUP_BY, });",
       ),
     );
+    expect(stripCode).not.toContain("ModelAPI.count<");
+
+    const projectId: ObjectID = ObjectID.generate();
+
+    expect(getSloStatusSummaryQuery(projectId)).toEqual({
+      ...getSloListBaseQuery(),
+      projectId: projectId,
+    });
   });
 
-  test("the strip recounts when the table refetches, but not twice on first load", () => {
+  /*
+   * It recounted with every read of the table: every 5 s while SLOs
+   * changed, and on every page, sort and search. It hears the SLOs' changes
+   * itself now, at most every 30 s, and the list's own changes at once
+   * (#12442).
+   */
+  test("the strip does not read with the table: it hears the SLOs' changes and the list's changes itself", () => {
     const onFetchSuccess: string = between(
       SLOS_CODE,
       "onFetchSuccess={(data: Array<ServiceLevelObjective>) => {",
       "isDeleteable={true}",
     );
 
-    expect(onFetchSuccess).toContain(
+    expect(onFetchSuccess.trim()).toBe("onResourcesFetched(data); }}");
+    expect(SLOS_CODE).not.toContain("summaryRefreshCount");
+    expect(SLOS_CODE).not.toContain("hasFetchedTableRef");
+
+    const stripCode: string = readCode(
+      "Components",
+      "Slo",
+      "SloStatusSummaryCards.tsx",
+    );
+
+    expect(stripCode).toContain(
       squash(
-        "if (hasFetchedTableRef.current) { setSummaryRefreshCount((count: number): number => { return count + 1; }); }",
+        "useLiveRefresh({ modelTypes: [ServiceLevelObjective], isEnabled: true, getTenantId: (): ObjectID => { return props.projectId; }, refresh: fetchCounts, minIntervalInMs: SLO_STATUS_SUMMARY_MIN_INTERVAL_IN_MS, });",
       ),
     );
-    expect(onFetchSuccess).toContain("hasFetchedTableRef.current = true;");
+    expect(stripCode).toContain(
+      "GlobalEvents.addEventListener(REFRESH_SIDEBAR_COUNT_EVENT, onRecount);",
+    );
   });
 
   test("the Status column reads Archived before Disabled before the measured status", () => {

@@ -56,6 +56,8 @@ An editing session ends once nobody has edited the postmortem for two minutes. A
 
 Writing a postmortem takes the Project Owner, Project Admin, Project Member, Incident Admin or Incident Member role, or a custom role with the Edit Incident permission. Anyone who can read the incident can read its postmortem. Someone who cannot write it sees **View only** in the card's header, and the postmortem as it is written.
 
+To write with nothing else on the screen, click **Full Screen**, the square button beside the **⋯** in the card's header, or in the **⋯** menu. The postmortem then fills the window, under a bar that names the incident and keeps in view who else has it open, whether your edits are kept, the comments and the **⋯** menu. On a wide screen, the comments stay beside the postmortem as you scroll. Nothing is opened again on the way in or out: the words you were reading stay where they were, and so does a comment you were writing. **Exit Full Screen**, or Esc, brings it back to the page; an Esc that closes a menu, a dialog or the `/` list does only that. Anyone who can read the postmortem can read it full screen.
+
 ## Comment and mention people
 
 Discuss the postmortem where it is written. **Comments**, beside the postmortem on a wide screen and under it otherwise, lists the open threads: those on the postmortem's words in the order the words come, then those on the whole postmortem. It is shown while threads are open, and the button in the card's header that counts them, **Show comments** or **Hide comments**, shows and hides it.

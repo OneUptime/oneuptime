@@ -25,9 +25,9 @@ import { KubernetesAiRemediationMode } from "../../../Types/Kubernetes/Kubernete
 import { KUBERNETES_AI_ACCESS_ADMIN_PERMISSIONS } from "../../../Types/Kubernetes/KubernetesClusterAiAccessPermissions";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import AiResourceType, {
   ALL_AI_RESOURCE_TYPES,
   AI_RESOURCE_TYPE_INFO,

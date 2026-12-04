@@ -212,6 +212,11 @@ import Navigation from "../../../UI/Utils/Navigation";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import ProjectUtil from "../../../UI/Utils/Project";
 import MonitorUptimeSummaryUtil from "../../../Utils/Monitor/MonitorUptimeSummaryUtil";
+import {
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 const NOW: Date = new Date("2026-09-21T12:00:00.000Z");
 const DAY_SECONDS: number = 86400;
@@ -798,6 +803,11 @@ function heading(name: string): HTMLElement {
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["performance"] });
   jest.setSystemTime(NOW);
+  /*
+   * The poll spreads each minute by up to 10% either way (#12692); pinned
+   * at the middle, it comes exactly every minute.
+   */
+  tickOnTheInterval();
 
   currentMonitorId = MONITOR_A;
   heldMonitorReads = {};
@@ -1949,7 +1959,7 @@ describe("Monitor overview page: wiring", () => {
 describe("Monitor overview page: the moment it is judged at", () => {
   afterEach(() => {
     // Back to jsdom's own (visible) document.
-    delete (document as unknown as Record<string, unknown>)["visibilityState"];
+    resetTabVisibility();
   });
 
   test("a browser clock seven minutes fast is corrected by the server's clock", async () => {
@@ -1977,13 +1987,8 @@ describe("Monitor overview page: the moment it is judged at", () => {
 
     expect(screen.queryByText("Checks overdue")).toBeNull();
 
-    // Hidden for ten minutes: the ticks are skipped, nothing is re-read.
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      get: (): DocumentVisibilityState => {
-        return "hidden";
-      },
-    });
+    // Hidden for ten minutes: the poll waits, nothing is re-read.
+    await setTabVisibility("hidden");
     await act(async () => {
       jest.advanceTimersByTime(10 * 60 * 1000);
     });
@@ -1993,15 +1998,7 @@ describe("Monitor overview page: the moment it is judged at", () => {
 
     // Back to the tab: the catch-up poll starts, its Monitor read is slow.
     holdMonitorRead(MONITOR_A);
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      get: (): DocumentVisibilityState => {
-        return "visible";
-      },
-    });
-    await act(async () => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    await setTabVisibility("visible");
     await flush();
 
     expect(itemRequests()).toHaveLength(2);

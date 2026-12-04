@@ -1,6 +1,10 @@
 import { StaticPath, ViewsPath } from "../Utils/Config";
 import NotFoundUtil from "../Utils/NotFound";
 import {
+  STATIC_FILE_CACHE_CONTROL,
+  getStaticCacheControl,
+} from "../Utils/StaticAssets";
+import {
   ExpressApplication,
   ExpressRequest,
   ExpressResponse,
@@ -404,9 +408,14 @@ describe("how Home answers a request under /js/", () => {
     );
 
     expect(mount).toContain("root: StaticPath,");
+    /*
+     * A year, unless the address names content the file no longer has
+     * (Utils/StaticAssets.ts; CachedPageScripts.test.ts holds that).
+     */
     expect(mount).toContain(
-      `res.setHeader("Cache-Control", "${YEAR_LONG_CACHE}");`,
+      'getStaticCacheControl({\n              filePath: filePath,\n              version: res.req?.query?.["v"],\n            }),',
     );
+    expect(STATIC_FILE_CACHE_CONTROL).toBe(YEAR_LONG_CACHE);
   });
 
   test("and answers what Static does not have with the not-found page, as its last route", () => {
@@ -469,8 +478,14 @@ describe("a request for a script", () => {
     app.use(
       PrecompressedFiles.getStaticFilesHandler({
         root: StaticPath,
-        setHeaders: (res: ExpressResponse): void => {
-          res.setHeader("Cache-Control", YEAR_LONG_CACHE);
+        setHeaders: (res: ExpressResponse, filePath: string): void => {
+          res.setHeader(
+            "Cache-Control",
+            getStaticCacheControl({
+              filePath: filePath,
+              version: res.req?.query?.["v"],
+            }),
+          );
         },
       }),
     );

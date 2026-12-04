@@ -25,12 +25,17 @@ import Route from "../../../Types/API/Route";
 
 /*
  * Opening a project's monitors loads the list, not every monitor page
- * (#12616). The monitors' routes bring the list and a monitor's frame (its
- * header and side menu) with them; every other page - a monitor's tabs,
- * create, guided setup, the settings, the workspace connections - downloads
- * when it is first opened. So does a Developer page, in every section that
- * draws them, Import Alerts on the list, and the Security card on a
- * monitor's overview.
+ * (#12616). The monitors' routes bring a monitor's frame (its header and
+ * side menu) with them; every page - a monitor's tabs, create, guided
+ * setup, the settings, the workspace connections - downloads when it is
+ * first opened. So does a Developer page, in every section that draws
+ * them, Import Alerts on the list, and the Security card on a monitor's
+ * overview.
+ *
+ * The list is not among the routes' pages: App.tsx loads it at the
+ * section's own URL, as an area of its own, so a new monitor's page or a
+ * monitor's tab opened from a link no longer loads the list's code first
+ * (#12722). DashboardLazyPages draws it in the real App.
  *
  * The real routes run here, with each page replaced by a recorder at its
  * module: a page's module runs when its code is fetched, and not before, so
@@ -270,13 +275,47 @@ afterEach(() => {
 });
 
 describe("what the monitors' routes bring with them", () => {
-  test("the list and a monitor's frame, and no other page", () => {
+  test("a monitor's frame, and no page: not the list either (#12722)", () => {
     expect([...IMPORTED_PAGES].sort()).toEqual([
-      "Monitor/Monitors",
       "Monitor/View/Layout",
       // A type, which the build leaves out.
       "PageComponentProps",
     ]);
+    expect(ROUTES).not.toContain("Pages/Monitor/Monitors");
+  });
+
+  test("App.tsx loads the list at the section's own URL, as an area of its own, inside the monitors' layout and ahead of the routes (#12722)", () => {
+    const app: string = dense("App.tsx");
+
+    expect(app).toContain(
+      'const MonitorsList: LazyRoutes = lazy(() => { return withLocaleArea("./Pages/Monitor/Monitors", () => { return import("./Pages/Monitor/Monitors"); }); });',
+    );
+    // Its import is the list's only one, as an area must be.
+    expect(app.split('import("./Pages/Monitor/Monitors")').length).toBe(2);
+
+    const layout: number = app.indexOf(
+      "<PageRoute element={<MonitorLayout {...commonPageProps} />}>",
+    );
+    const list: number = app.indexOf(
+      'path={RouteMap[PageMap.MONITORS]?.toString() || ""}',
+    );
+    const routes: number = app.indexOf(
+      'path={RouteMap[PageMap.MONITORS_ROOT]?.toString() || ""}',
+    );
+
+    expect(layout).toBeGreaterThan(0);
+    expect(list).toBeGreaterThan(layout);
+    expect(routes).toBeGreaterThan(list);
+    expect(app.slice(list, routes)).toContain(
+      "<MonitorsListPage {...commonPageProps} pageRoute={RouteMap[PageMap.MONITORS] as Route} />",
+    );
+    // Once it has settled, it fetches the routes, with their words.
+    expect(app).toContain(
+      "return whenShellSettled(() => { loadMonitorsRoutes().catch(",
+    );
+    expect(app).toContain(
+      "const MonitorsRoutes: LazyRoutes = lazy(loadMonitorsRoutes);",
+    );
   });
 
   test("every other page loads when it is first opened, typed as the module it loads", () => {
@@ -341,22 +380,32 @@ describe("what the monitors' routes bring with them", () => {
 });
 
 describe("opening the monitors' pages", () => {
-  test("the list draws with no other page's code fetched", async () => {
+  test("the routes draw no page at the section's own URL, where App.tsx draws the list, and fetch no page's code", async () => {
     renderAt(BASE);
 
-    const page: HTMLElement = await pageDrawn("Pages/Monitor/Monitors");
+    // What the routes import ran; the list's module never did.
+    await waitFor(() => {
+      expect([...ran].sort()).toEqual([
+        "Components/Workspace/WorkspaceConnectionsOverview",
+        "Pages/Monitor/View/Layout",
+      ]);
+    });
+    expect(screen.queryByTestId("page")).not.toBeInTheDocument();
+    expect(fetchedWhenOpened()).toEqual([]);
+    expect(sectionFallbacks).toBe(0);
+  });
+
+  test("a new monitor's page fetches its own code alone, and no list's", async () => {
+    renderAt(`${BASE}/create`);
+
+    const page: HTMLElement = await pageDrawn("Pages/Monitor/Create");
 
     expect(page).toHaveAttribute(
       "data-page-route",
-      (RouteMap[PageMap.MONITORS] as Route).toString(),
+      (RouteMap[PageMap.MONITOR_CREATE] as Route).toString(),
     );
-    expect(fetchedWhenOpened()).toEqual([]);
-    expect([...ran].sort()).toEqual([
-      "Components/Workspace/WorkspaceConnectionsOverview",
-      "Pages/Monitor/Monitors",
-      "Pages/Monitor/View/Layout",
-    ]);
-    expect(sectionFallbacks).toBe(0);
+    expect(fetchedWhenOpened()).toEqual(["Pages/Monitor/Create"]);
+    expect(ran).not.toContain("Pages/Monitor/Monitors");
   });
 
   test("a link straight to a monitor's tab fetches that tab's code alone, and draws it in the monitor's frame", async () => {
