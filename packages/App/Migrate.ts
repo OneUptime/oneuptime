@@ -20,7 +20,9 @@ import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
  * which keeps boot DDL off the pooled runtime connections. Runners that do
  * start together take turns: the schema step, the startup migrations and the
  * data migrations each hold a Postgres advisory lock (see
- * Workers/Utils/DataMigration.ts).
+ * Common/Server/Infrastructure/Postgres/SchemaMigrationRunnerLock.ts and
+ * Workers/Utils/DataMigration.ts). The schema step's is taken only while it
+ * applies migrations, and given up before the data migrations.
  *
  * Connect to the backend DIRECTLY (the chart points this Job at the real
  * database, bypassing PgBouncer) so migrations never depend on the pooler.

@@ -53,6 +53,18 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
   running and its claim keeps its data. See
   [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
 
+- **Unreleased (after 18.3.0)** — **`migrate.enabled: false` behind PgBouncer
+  in transaction mode is refused.** With `migrate.enabled: false` every pod
+  applies the migrations when it starts. Pods that start together now take
+  turns at the schema migrations, as they already did at the data and startup
+  migrations, through Postgres session-level advisory locks, which do not hold
+  through transaction pooling. The upgrade stops and says so: set
+  `pgbouncer.poolMode: session`, or `migrate.enabled: true` (the default). A
+  pod that finds another one applying the schema migrations logs "Waiting for
+  another OneUptime process to finish the schema migrations" every 30 seconds,
+  for at most 15 minutes. See
+  [Connection pooling with PgBouncer](../../../Docs/Postgres.md#connection-pooling-with-pgbouncer-optional).
+
 - **Unreleased (after 18.3.0)** — Without a `scale` profile,
   every pod requests CPU and memory, and each Node.js service gets a
   memory limit ([Resources](configuration.md#resources)). Before, a service

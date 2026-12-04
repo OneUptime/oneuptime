@@ -1394,19 +1394,19 @@ clickhouseOperator:
 # and each waits at boot for the schema migrations its code needs before it
 # starts (migrate.runtimeWaitTimeoutSeconds). See HelmChart/Docs/Postgres.md.
 #
-# KEEP THIS ENABLED. The migration runners take no advisory lock, so this Job
-# is the only thing making one runner the single runner. Setting enabled: false
-# falls back to the legacy model where EVERY pod runs migrations on boot, all
-# at once and unserialized — two replicas can read the same migration as "not
-# executed" and both run it.
+# KEEP THIS ENABLED. Setting enabled: false falls back to the legacy model
+# where EVERY pod runs migrations on boot. Replicas that start together take
+# turns at them (the schema, data and startup migrations each hold a Postgres
+# session-level advisory lock), so each boot waits for the others' migrations,
+# and their DDL runs on the pooled runtime connections. Behind pgbouncer that
+# needs pgbouncer.poolMode: session: the chart refuses enabled: false with
+# transaction pooling, where such a lock does not hold.
 #
 # Behavior: one runner, so no cross-pod race, and no new pod serves until the
 # schema migrations it needs are applied. An init container waits for the
 # database first, so a fresh install does not race the bundled Postgres / CNPG
 # bootstrap; on a very slow first-time cluster bootstrap you may need a longer
 # `helm upgrade --install --timeout`.
-# docker-compose and enabled: false installs run the boot path with no lock at
-# all, so data migrations must be written to tolerate concurrent runs.
 migrate:
   enabled: true
   # Whether the deploy WAITS for migrations:
@@ -1535,9 +1535,10 @@ migrate:
 # pool after every transaction, so many mostly-idle client connections share a
 # small set of backend connections — the real connection reduction. This is safe
 # here because OneUptime's runtime traffic uses no session-level Postgres
-# features, and the migration runners no longer take a session-level advisory
-# lock either — so pool mode and migrate.enabled are now independent choices.
-# See HelmChart/Docs/Postgres.md.
+# features. The migrations do take session-level advisory locks: the migrate
+# Job connects to Postgres directly, but with migrate.enabled: false every pod
+# applies them through this pooler, so the chart refuses that with transaction
+# pooling (use poolMode: session with it). See HelmChart/Docs/Postgres.md.
 pgbouncer:
   enabled: false
   image:
@@ -1547,7 +1548,8 @@ pgbouncer:
   replicaCount: 1
   # session | transaction | statement.
   #   transaction (default): biggest connection reduction; requires
-  #     migrate.enabled=true (the default).
+  #     migrate.enabled=true (the default): the chart refuses it with
+  #     migrate.enabled=false.
   #   session: a backend connection is held for the whole client session — less
   #     reduction, but tolerates session-level features; use it with
   #     migrate.enabled=false.
