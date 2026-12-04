@@ -11,7 +11,10 @@
  * the plugin changed. It runs here against a bare repository on disk: what it
  * publishes, at which version, what it leaves alone, and that it stops before
  * touching the repository without a version or a key. The job is read from
- * the workflow: when it runs, and how little it is given.
+ * the workflow: when it runs, and how little it is given. It checks out only
+ * a few folders, so the script also runs from a copy of the repository that
+ * holds only those, as the runner's does: 18.3.0's run failed on a file the
+ * build reads from a folder the list left out (#12565).
  */
 
 const fs = require("fs");
@@ -97,6 +100,80 @@ function stepsUsing(definition, action) {
   });
 }
 
+/*
+ * What a job checks out: the folders its sparse-checkout lists, and whether
+ * it holds them in cone mode, actions/checkout's default.
+ */
+function sparseCheckoutOf(definition) {
+  const options = (stepsUsing(definition, "actions/checkout")[0] || {}).with;
+  const coneMode = (options || {})["sparse-checkout-cone-mode"];
+
+  return {
+    folders: String((options || {})["sparse-checkout"] || "")
+      .split("\n")
+      .map((line) => {
+        return line.trim();
+      })
+      .filter(Boolean),
+    isConeMode: coneMode === undefined || String(coneMode) === "true",
+  };
+}
+
+/*
+ * Whether a cone-mode checkout of these folders holds a file: every file at
+ * the root, every file under one of the folders, and the files directly in
+ * each folder on the way to one, as git sparse-checkout's cone mode has it.
+ */
+function isInCone(file, folders) {
+  const slash = file.lastIndexOf("/");
+
+  if (slash < 0) {
+    return true;
+  }
+
+  const parent = file.slice(0, slash);
+
+  return folders.some((folder) => {
+    return file.startsWith(`${folder}/`) || folder.startsWith(`${parent}/`);
+  });
+}
+
+// The files of a repository, as its index lists them: what a checkout holds.
+function trackedFiles(root) {
+  const result = run("git", ["ls-files", "-z"], {
+    cwd: root,
+    env: { ...process.env, ...ISOLATED_GIT },
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  if (result.status !== 0) {
+    throw new Error(`git ls-files failed: ${result.stderr}`);
+  }
+  return result.stdout.split("\0").filter(Boolean);
+}
+
+/*
+ * A copy of this repository, as it is on disk, holding only what a
+ * cone-mode checkout of these folders holds: what the job's runner has.
+ */
+function sparseCopyOf(folders, destination) {
+  for (const file of trackedFiles(REPO_ROOT)) {
+    const source = path.join(REPO_ROOT, file);
+    const stat = fs.statSync(source, { throwIfNoEntry: false });
+
+    // A file deleted here, and not yet from the index, is in no checkout.
+    if (!isInCone(file, folders) || !stat || !stat.isFile()) {
+      continue;
+    }
+
+    const target = path.join(destination, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(source, target);
+    fs.chmodSync(target, stat.mode);
+  }
+
+  return destination;
+}
+
 describe(`${RELEASE}: ${JOB}`, () => {
   const steps = job.steps;
   const check = steps[0];
@@ -162,6 +239,21 @@ describe(`${RELEASE}: ${JOB}`, () => {
     }
   });
 
+  test("checks out, in cone mode, folders that each hold files of the repository", () => {
+    const { folders, isConeMode } = sparseCheckoutOf(job);
+    const files = trackedFiles(REPO_ROOT);
+
+    expect(isConeMode).toBe(true);
+    expect(folders.length).toBeGreaterThan(0);
+    expect(
+      folders.filter((folder) => {
+        return !files.some((file) => {
+          return file.startsWith(`${folder}/`);
+        });
+      }),
+    ).toEqual([]);
+  });
+
   test("checks out the commit that triggered the run, and hands values to the script only through env", () => {
     const checkouts = stepsUsing(job, "actions/checkout");
     expect(checkouts).toHaveLength(1);
@@ -210,9 +302,9 @@ describe(`${SCRIPT}`, () => {
     });
   }
 
-  function publish(version, { key = "deploy key" } = {}) {
+  function publish(version, { key = "deploy key", from = REPO_ROOT } = {}) {
     return run("bash", [SCRIPT], {
-      cwd: REPO_ROOT,
+      cwd: from,
       env: {
         ...process.env,
         ...ISOLATED_GIT,
@@ -221,6 +313,12 @@ describe(`${SCRIPT}`, () => {
         CODING_AGENT_PLUGIN_REPOSITORY: repository,
       },
     });
+  }
+
+  // The script, from a copy of the repository holding only these folders.
+  function publishFromCheckoutOf(folders, version) {
+    const checkout = fs.mkdtempSync(path.join(work, "checkout-"));
+    return publish(version, { from: sparseCopyOf(folders, checkout) });
   }
 
   function commits() {
@@ -244,6 +342,16 @@ describe(`${SCRIPT}`, () => {
       .stdout.trim()
       .split("\n")
       .sort();
+  }
+
+  // The tree main holds: one hash for every file, its content and its mode.
+  function publishedTree() {
+    return git([
+      "--git-dir",
+      repository,
+      "rev-parse",
+      "main^{tree}",
+    ]).stdout.trim();
   }
 
   function publishedVersions() {
@@ -446,5 +554,141 @@ describe(`${SCRIPT}`, () => {
     expect(result.stderr).toContain(
       `could not read git@github.com:${name}.git (git ls-remote exited 128)`,
     );
+  });
+
+  test("copies what git's cone mode checks out: the root's files, everything under each folder listed, and the files directly in each folder on the way to one", () => {
+    const repo = path.join(work, "cone");
+    const files = [
+      "root.md",
+      "a/x.md",
+      "a/b/y.md",
+      "a/b/c/z.md",
+      "a/d/w.md",
+      "e/v.md",
+      "e/f/u.md",
+      "e/f/g/t.md",
+      "e/f/h/s.md",
+      "h/i.md",
+    ];
+    const folders = ["a/b", "e/f/g"];
+
+    expect(git(["init", "--quiet", repo]).status).toBe(0);
+    for (const file of files) {
+      fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+      fs.writeFileSync(path.join(repo, file), `${file}\n`);
+    }
+    expect(git(["-C", repo, "add", "--all"]).status).toBe(0);
+    expect(
+      git([
+        "-C",
+        repo,
+        "-c",
+        "user.name=Someone",
+        "-c",
+        "user.email=someone@example.com",
+        "commit",
+        "--quiet",
+        "-m",
+        "Files",
+      ]).status,
+    ).toBe(0);
+    expect(
+      git(["-C", repo, "sparse-checkout", "set", "--cone", ...folders]).status,
+    ).toBe(0);
+
+    const onDisk = (directory) => {
+      return fs
+        .readdirSync(directory, { withFileTypes: true })
+        .filter((entry) => {
+          return entry.name !== ".git";
+        })
+        .flatMap((entry) => {
+          const full = path.join(directory, entry.name);
+          return entry.isDirectory() ? onDisk(full) : [full];
+        });
+    };
+    const checkedOut = onDisk(repo)
+      .map((file) => {
+        return path.relative(repo, file).split(path.sep).join("/");
+      })
+      .sort();
+
+    expect(checkedOut).toEqual(
+      files
+        .filter((file) => {
+          return isInCone(file, folders);
+        })
+        .sort(),
+    );
+    expect(checkedOut).toEqual([
+      "a/b/c/z.md",
+      "a/b/y.md",
+      "a/x.md",
+      "e/f/g/t.md",
+      "e/f/u.md",
+      "e/v.md",
+      "root.md",
+    ]);
+  });
+
+  test("publishes from a checkout of only the folders the job checks out, as the release's runner has it, the same plugin as from the whole repository (#12565)", () => {
+    const result = publishFromCheckoutOf(
+      sparseCheckoutOf(job).folders,
+      "1.2.3",
+    );
+
+    expect({
+      status: result.status,
+      error: result.status === 0 ? "" : result.stderr,
+    }).toEqual({ status: 0, error: "" });
+    expect(commits()).toEqual(["OneUptime plugin 1.2.3"]);
+    const fromCheckout = publishedTree();
+    expect(fromCheckout).toMatch(/^[0-9a-f]{40,64}$/);
+
+    // The same release from the whole repository, to a repository of its own: every file, its content and its mode.
+    fs.rmSync(repository, { recursive: true, force: true });
+    expect(
+      git(["init", "--quiet", "--bare", "--initial-branch=main", repository])
+        .status,
+    ).toBe(0);
+    expect(publish("1.2.3").status).toBe(0);
+    expect(publishedTree()).toBe(fromCheckout);
+  });
+
+  test("needs every folder the job checks out: without any one it fails and pushes nothing, as 18.3.0's run did without the brand icon's (#12565)", () => {
+    const { folders } = sparseCheckoutOf(job);
+    const withoutEach = folders.map((left) => {
+      const result = publishFromCheckoutOf(
+        folders.filter((folder) => {
+          return folder !== left;
+        }),
+        "1.2.3",
+      );
+      return { left, result };
+    });
+
+    expect(
+      withoutEach.map(({ left, result }) => {
+        return { left, failed: result.status !== 0 };
+      }),
+    ).toEqual(
+      folders.map((left) => {
+        return { left, failed: true };
+      }),
+    );
+    expect(commits()).toEqual([]);
+
+    // 18.3.0's list, without the icon's folder: the build could not open it.
+    const icon =
+      "packages/Common/Server/Static/Brand/favicons/oneuptime-up-v1.svg";
+    const withoutIcon = withoutEach.find(({ left }) => {
+      return icon.startsWith(`${left}/`);
+    });
+    expect({ icon, checkedOut: Boolean(withoutIcon) }).toEqual({
+      icon,
+      checkedOut: true,
+    });
+    expect(withoutIcon.result.stderr).toContain("ENOENT");
+    expect(withoutIcon.result.stderr).toContain(icon);
   });
 });
