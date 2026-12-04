@@ -52,7 +52,20 @@ import IncludesNoneOrNull from "Common/Types/BaseDatabase/IncludesNoneOrNull";
 import { Amber500, Indigo500 } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
+import NotEqualOrNull from "Common/Types/BaseDatabase/NotEqualOrNull";
 import NotNull from "Common/Types/BaseDatabase/NotNull";
+import {
+  APP_PLATFORMS_SUMMARY_ROUTE,
+  appPlatformsSummaryToJSON,
+  countAppPlatformsEnvironmentGroups,
+  readAppPlatformsSummaryWindows,
+  summarizeAppPlatformsEnvironments,
+} from "Common/Types/Cloud/AppPlatformsSummary";
+import {
+  CloudEnvironmentStatus,
+  buildCloudEnvironmentStatusQuery,
+} from "Common/Types/Cloud/CloudEnvironmentStatus";
+import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import API from "Common/UI/Utils/API/API";
@@ -885,6 +898,20 @@ function rowMatches(row, query) {
       }
       continue;
     }
+    /*
+     * ...and not connected: anything but the value, a column that holds
+     * nothing included - the server's (<> value OR IS NULL).
+     */
+    if (wanted instanceof NotEqualOrNull) {
+      if (
+        row[field] !== undefined &&
+        row[field] !== null &&
+        String(row[field]) === String(wanted.value)
+      ) {
+        return false;
+      }
+      continue;
+    }
     if (wanted instanceof InBetween) {
       const time = new Date(row[field] || 0).getTime();
       if (
@@ -917,7 +944,12 @@ function rowMatches(row, query) {
 }
 
 function rowsOf(modelType, query) {
-  return (TABLES[tableName(modelType)] || []).filter((row) => {
+  return rowsNamed(tableName(modelType), query);
+}
+
+// A table's rows the query keeps, the table by its name.
+function rowsNamed(name, query) {
+  return (TABLES[name] || []).filter((row) => {
     return rowMatches(row, query);
   });
 }
@@ -1189,9 +1221,95 @@ function ok(data) {
   return new HTTPResponse(200, data, {});
 }
 
+// A grouped value as the text the column holds, or null for none.
+function textOf(value) {
+  return value === null || value === undefined ? null : String(value);
+}
+
+/*
+ * App Platforms at a glance, as the server counts it for the Overview's
+ * strip (AppPlatformsSummaryReader, #12437): the environments by cloud and
+ * by whether they report, in one grouped count, and those never heard
+ * from; the instances heard from in the live window; the environments'
+ * apps, those heard from in the live window, and their deploys in the
+ * deploys' window - an app and a deploy through the environment it runs
+ * in, archived ones left out.
+ */
+function appPlatformsSummaryOf(windows) {
+  const now = Date.now();
+  const liveSince = new Date(now - windows.liveWindowMinutes * MINUTE);
+  const deploysSince = new Date(now - windows.deploysWindowHours * HOUR);
+  const environments = {
+    isArchived: false,
+    cloudResourceKind: "environment",
+  };
+
+  const counted = countAppPlatformsEnvironmentGroups({
+    groups: countByGroupOf({
+      records: rowsNamed("CloudResource", environments),
+      groupBy: ["cloudProvider", "otelCollectorStatus"],
+    }).groups.map((group) => {
+      return {
+        cloudProvider: textOf(group.values["cloudProvider"]),
+        otelCollectorStatus: textOf(group.values["otelCollectorStatus"]),
+        count: group.count,
+      };
+    }),
+    providers: Object.values(CloudProvider),
+  });
+  const waiting = rowsNamed("CloudResource", {
+    ...environments,
+    ...buildCloudEnvironmentStatusQuery(CloudEnvironmentStatus.Waiting),
+  }).length;
+  const apps = rowsNamed("CloudApp", { cloudResource: environments }).length;
+  const runningApps = rowsNamed("CloudApp", {
+    cloudResource: environments,
+    lastSeenAt: new GreaterThan(liveSince),
+  }).length;
+
+  return {
+    liveWindowMinutes: windows.liveWindowMinutes,
+    deploysWindowHours: windows.deploysWindowHours,
+    ...summarizeAppPlatformsEnvironments({
+      total: counted.total,
+      connected: counted.connected,
+      waiting,
+      byProvider: counted.byProvider,
+    }),
+    liveInstances: rowsNamed("CloudResourceInstance", {
+      lastSeenAt: new GreaterThan(liveSince),
+    }).length,
+    apps,
+    runningApps: Math.min(apps, runningApps),
+    // A deploy names the revision it replaced; an app's first does not.
+    deploys: rowsNamed("CloudAppRevision", {
+      cloudResource: environments,
+      firstSeenAt: new GreaterThan(deploysSince),
+      previousRevision: new NotNull(),
+    }).length,
+  };
+}
+
 async function handleApi(method, options) {
   const url = new URL(options.url.toString(), window.location.origin);
   fixture.apiRequests.push({ method, url: url.pathname });
+
+  /*
+   * The Overview's strip, in one request (#12437): its numbers in the
+   * windows it names, and a window the server refuses refused the same way.
+   */
+  if (
+    method === "POST" &&
+    url.pathname.endsWith(`/cloud-resource${APP_PLATFORMS_SUMMARY_ROUTE}`)
+  ) {
+    let windows;
+    try {
+      windows = readAppPlatformsSummaryWindows(options.data);
+    } catch (error) {
+      return new HTTPErrorResponse(400, { message: error.message }, {});
+    }
+    return ok(appPlatformsSummaryToJSON(appPlatformsSummaryOf(windows)));
+  }
 
   /*
    * The grouped trace read: every app of an environment by the attributes
